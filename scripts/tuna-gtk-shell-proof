@@ -1012,6 +1012,9 @@
 #   G-SCROLL-WS-TOP-BAR workspaces-without-top-bar hides the top bar on
 #                    the listed workspace only, live, and Super+Ctrl+B
 #                    brings it back there (#2006)
+#   G-SCROLL-WS-BACKGROUND workspace-backgrounds publishes and decodes the
+#                    active named workspace's picture, live, and
+#                    GNOME's returns on another workspace (#2006)
 #   G-SCROLL-WS-KEEP keep-named-workspaces keeps every workspace up to the
 #                    last workspace-names entry, plus an empty one, live
 #                    in scroll mode (#2006)

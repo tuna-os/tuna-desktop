@@ -341,6 +341,7 @@ gtk-shell	assertions.txt	G-SCROLL-WHEEL
 gtk-shell	assertions.txt	G-SCROLL-WINDOWED-FULLSCREEN
 gtk-shell	assertions.txt	G-SCROLL-WORKSPACE-SWIPE-FINGERS
 gtk-shell	assertions.txt	G-SCROLL-WORKSPACES
+gtk-shell	assertions.txt	G-SCROLL-WS-BACKGROUND
 gtk-shell	assertions.txt	G-SCROLL-WS-COLOR
 gtk-shell	assertions.txt	G-SCROLL-WS-KEEP
 gtk-shell	assertions.txt	G-SCROLL-WS-NAME
@@ -1276,6 +1277,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-WHEEL
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-WINDOWED-FULLSCREEN
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-WORKSPACE-SWIPE-FINGERS
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-WORKSPACES
+tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-WS-BACKGROUND
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-WS-COLOR
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-WS-KEEP
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-WS-NAME

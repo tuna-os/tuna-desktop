@@ -3251,6 +3251,67 @@ cstate ".session_mode == \"gnome\" and .active_workspace == $ws_name_home" "floa
 pass G-SCROLL-WS-TOP-BAR "workspaces-without-top-bar hides the top bar on the listed workspace only, live, and Super+Ctrl+B brings it back there"
 sleep 1
 
+# The background of a named workspace (#2006): workspace-backgrounds puts
+# its picture in the wallpaper drop file while that workspace is active in
+# scroll mode, live, and GNOME's picture comes back everywhere else.
+ws_background_first() {
+    sed -n '1p' "$XDG_RUNTIME_DIR/tuna-wallpaper" 2>/dev/null || true
+}
+# Wait until line 1 of the drop file is $1.
+ws_background_until() {
+    ws_background_end=$(($(date +%s) + 15))
+    while :; do
+        ws_background_now="$(ws_background_first)"
+        [ "$ws_background_now" != "$1" ] || return 0
+        [ "$(date +%s)" -lt "$ws_background_end" ] || return 1
+        sleep 0.3
+    done
+}
+ws_background_before="$(ws_background_first)"
+ws_background_options="$(gsettings get org.gnome.desktop.background picture-options)"
+[ "$ws_background_options" != "'none'" ] ||
+    fail G-SCROLL-WS-BACKGROUND "picture-options is none, which allows no workspace picture"
+ws_background_picture="$ARTIFACTS/scroll-workspace-background.png"
+ffmpeg -loglevel error -y -f lavfi -i color=c=0x0050ff:s=64x64 -frames:v 1 -threads 1 "$ws_background_picture"
+ws_background_uri=$("$PY" -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).resolve().as_uri())' "$ws_background_picture")
+tuna_gsettings_set org.gnome.desktop.wm.preferences workspace-names "$ws_name_list"
+tuna_gsettings_set org.tuna.shell.wm layout-mode scrolling
+cstate ".session_mode == \"scroll\" and .active_workspace == $ws_name_home" "scroll for the workspace background" ||
+    fail G-SCROLL-WS-BACKGROUND "layout-mode scrolling did not enter scroll mode on the first workspace"
+tuna_gsettings_set org.tuna.shell.strip workspace-backgrounds "{'Gate Mail': '$ws_background_uri'}"
+ws_background_until "$ws_background_uri" ||
+    fail G-SCROLL-WS-BACKGROUND "the shell did not publish the workspace's picture (got '$ws_background_now')"
+ws_background_end=$(($(date +%s) + 20))
+while :; do
+    snapshot_state "$CSTATE" "$ARTIFACTS/scroll-ws-background.json"
+    "$PY" "$ROOT/scripts/lib/tuna-set-gates.py" wallpaper-check "$ARTIFACTS/scroll-ws-background.json" \
+        --uri "$ws_background_uri" --identity file --decoded \
+        >"$ARTIFACTS/scroll-ws-background-check.txt" 2>&1 && break
+    [ "$(date +%s)" -lt "$ws_background_end" ] ||
+        fail G-SCROLL-WS-BACKGROUND "the compositor never decoded the workspace's picture: $(cat "$ARTIFACTS/scroll-ws-background-check.txt")"
+    sleep 0.3
+done
+scrot -o "$ARTIFACTS/24o-scroll-workspace-background.png" >/dev/null
+xdotool key ctrl+alt+Right
+cstate ".active_workspace != $ws_name_home" "workspace without a background" ||
+    fail G-SCROLL-WS-BACKGROUND "Ctrl+Alt+Right did not switch workspace"
+ws_background_until "$ws_background_before" ||
+    fail G-SCROLL-WS-BACKGROUND "GNOME's picture did not return on a workspace that is not listed (got '$ws_background_now')"
+xdotool key ctrl+alt+Left
+cstate ".active_workspace == $ws_name_home" "back on the workspace with a background" ||
+    fail G-SCROLL-WS-BACKGROUND "Ctrl+Alt+Left did not return to the first workspace"
+ws_background_until "$ws_background_uri" ||
+    fail G-SCROLL-WS-BACKGROUND "the workspace's picture did not return with its workspace (got '$ws_background_now')"
+tuna_gsettings_reset org.tuna.shell.strip workspace-backgrounds
+ws_background_until "$ws_background_before" ||
+    fail G-SCROLL-WS-BACKGROUND "GNOME's picture did not return after the reset (got '$ws_background_now')"
+tuna_gsettings_reset org.gnome.desktop.wm.preferences workspace-names
+tuna_gsettings_set org.tuna.shell.wm layout-mode windowed
+cstate ".session_mode == \"gnome\" and .active_workspace == $ws_name_home" "floating after the workspace background" ||
+    fail G-SCROLL-WS-BACKGROUND "layout-mode windowed did not leave scroll mode on the first workspace"
+pass G-SCROLL-WS-BACKGROUND "workspace-backgrounds publishes and decodes the active named workspace's picture, live, and GNOME's returns on another workspace and after a reset"
+sleep 1
+
 # Named workspaces that always exist (#2006): keep-named-workspaces keeps
 # every position up to the last name, plus one empty workspace, in scroll
 # mode. The one name goes past every workspace there is now.

@@ -5411,7 +5411,8 @@ fn build(app: &adw::Application) {
 
     // GNOME's background settings: the picture (the dark variant under
     // the dark style, as GNOME picks it) and primary-color, published to
-    // the compositor's wallpaper drop file now and on every change.
+    // the compositor's wallpaper drop file now and on every change. Scroll
+    // mode's active workspace can replace the picture (#2006).
     {
         let background = settings("org.gnome.desktop.background");
         let interface = settings(INTERFACE_SCHEMA);
@@ -5419,13 +5420,18 @@ fn build(app: &adw::Application) {
         let publish: Rc<dyn Fn()> = {
             let (background, interface, screensaver) =
                 (background.clone(), interface.clone(), screensaver.clone());
+            let workspace_names = workspace_names.clone();
+            // A workspace switch runs this with `shell` borrowed.
             Rc::new(move || {
                 let Some(bg) = background.as_ref() else {
                     return;
                 };
-                let Some(text) =
-                    background_settings::drop_text(bg, interface.as_ref(), screensaver.as_ref())
-                else {
+                let Some(text) = background_settings::drop_text(
+                    bg,
+                    interface.as_ref(),
+                    screensaver.as_ref(),
+                    workspace_names.background().as_deref(),
+                ) else {
                     return;
                 };
                 let dir = std::env::var_os("XDG_RUNTIME_DIR")
@@ -5435,6 +5441,10 @@ fn build(app: &adw::Application) {
             })
         };
         publish();
+        {
+            let publish = publish.clone();
+            workspace_names.connect_background_changed(move || publish());
+        }
         for s in [background, interface, screensaver].into_iter().flatten() {
             let publish = publish.clone();
             // `publish` holds both settings objects, so they live as long
