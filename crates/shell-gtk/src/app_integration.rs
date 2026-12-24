@@ -114,7 +114,7 @@ pub fn watch_exported(
             );
             // The subscription lives as long as the shell.
             std::mem::forget(sub);
-            crate::services::watch_name(&conn, name, move |owned| {
+            crate::bus_names::watch_name(&conn, name, move |owned| {
                 if owned {
                     read();
                 }
