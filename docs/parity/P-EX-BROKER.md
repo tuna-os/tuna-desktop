@@ -1,10 +1,10 @@
 # P-EX-BROKER
 
-**Behavior:** Tuna extension broker (addition beyond GNOME 51): keep extension processes alive across shell reconnects, restore contributions, route presses and menu choices, deliver notifications and notification actions, withhold capabilities the user revoked, follow extensions being enabled, disabled or updated at run time, restart extensions that fail to say Hello, restart one extension when the user asks, report an extension whose restart budget is spent as failed with its reason and post one "was turned off" notice for it, show the sandbox status of each extension, carry overview searches and their answers behind the same prefix and grant checks, ask for a resource-limited scope around each extension, and restart a crashed broker from a finite budget
+**Behavior:** Tuna extension broker (addition beyond GNOME 51): keep extension processes alive across shell reconnects, restore contributions, route presses and menu choices, deliver notifications and notification actions, withhold capabilities the user revoked, follow extensions being enabled, disabled or updated at run time, restart extensions that fail to say Hello, restart one extension when the user asks, restart a running extension when its executable is replaced, report an extension whose restart budget is spent as failed with its reason and post one "was turned off" notice for it, show the sandbox status of each extension, carry overview searches and their answers behind the same prefix and grant checks, ask for a resource-limited scope around each extension, and restart a crashed broker from a finite budget
 
 **Status:** partial
 
-**Owner:** An opt-in prototype (`TUNA_EXTENSION_BROKER=1`), off by default; it does not support development extensions or restarting an extension whose executable is replaced yet; owner: project ([ADR 0014](../adr/0014-extension-broker-process.md))
+**Owner:** An opt-in prototype (`TUNA_EXTENSION_BROKER=1`), off by default; it does not support development extensions yet; owner: project ([ADR 0014](../adr/0014-extension-broker-process.md))
 
 **Tests:**
 
@@ -43,6 +43,11 @@
 - cargo:an_unreadable_manifest_leaves_its_extension_running
 - cargo:a_manual_restart_replaces_only_that_extension
 - cargo:a_manual_restart_waits_for_the_revocations
+- cargo:a_replaced_executable_relaunches_only_its_extension
+- cargo:a_replaced_executable_leaves_the_restart_budget_as_it_is
+- cargo:only_an_executable_file_is_an_image_and_a_new_file_is_a_new_one
+- cargo:check_executable_round_trips_and_is_not_routed
+- cargo:remote_checks_only_brokered_executables_and_only_on_connecting
 - cargo:a_spent_budget_is_reported_with_its_reason_until_a_manual_restart
 - cargo:a_failed_extension_keeps_its_reason_until_it_starts_again
 - cargo:a_failure_is_announced_until_a_frame_about_it_is_queued
@@ -81,11 +86,12 @@ after a shell restart it accepts a new connection on the `TUNA_EXTENSION_BROKER_
 it launches nothing until the shell has sent the revoked capabilities;
 the shell then sends the whole set of enabled extensions, and changes to it leave unchanged extensions running, as does a listed manifest that cannot be read, and a connected shell is told to drop an extension left out;
 Restart in the Extensions window or a notice reaches the broker, which replaces that one process with a fresh restart budget, and an extension held back after a shell crash is listed again so that it starts;
+the shell watches the executables of the extensions it lists and asks the broker about one that changed, and about all of them on each connection; the broker restarts a running extension whose file is not the one it launched, without charging or resetting its restart budget, and leaves it running while the file is missing or not executable;
 an extension whose budget is spent is reported as failed with its reason, in later snapshots too, until it is restarted;
 the shell posts the "was turned off" notice once for each such failure, also for one that happened while no shell was connected, but not for an extension it holds back or when the broker itself is unavailable;
 the broker reports the sandbox status each extension was launched with, and the Extensions window shows it;
 the shell sends a search only to the extensions it addresses, the broker's session checks the prefix and the grant again, and an answer or a chosen row counts only for the newest search; search rows go at once with the extension or the link, and are not kept through the grace period;
 the socket must be in a real 0700 directory owned by the user or the broker exits;
 `BrokerProcess` restarts a crashed broker three times in 60 s, then leaves it off, and the shell's view of the link then shows the extensions unavailable;
-with `TUNA_EXTENSION_BROKER=1` the compositor runs the broker beside the shell, and G-EXTENSION-BROKER-SHELL kills the real shell: the broker and extension PIDs stay, the restarted shell draws the contribution as it was, lists the same sandbox status and a press reaches the same process, then Restart replaces only the extension, and a search extension is sent nothing without its prefix, lists its row with it and hears the row chosen;
-the GTK shell lane proves reconnect stability, extension-set changes, manual restarts, failure reports and their announcements, the sandbox status, searches, the private socket directory, revoked capabilities, Hello-timeout containment, notification/action routing, broker crash supervision and the resource-scope request on every launch (the request only: `drm-smoke` proves the enforced memory limit, D-EXTENSION-MEMORY in P-EX-13)
+with `TUNA_EXTENSION_BROKER=1` the compositor runs the broker beside the shell, and G-EXTENSION-BROKER-SHELL kills the real shell: the broker and extension PIDs stay, the restarted shell draws the contribution as it was, lists the same sandbox status and a press reaches the same process, then Restart and a replaced executable each replace only the extension process, and a search extension is sent nothing without its prefix, lists its row with it and hears the row chosen;
+the GTK shell lane proves reconnect stability, extension-set changes, manual restarts, replaced executables, failure reports and their announcements, the sandbox status, searches, the private socket directory, revoked capabilities, Hello-timeout containment, notification/action routing, broker crash supervision and the resource-scope request on every launch (the request only: `drm-smoke` proves the enforced memory limit, D-EXTENSION-MEMORY in P-EX-13)
