@@ -82,11 +82,22 @@ impl Shield {
     }
 
     /// Whether the focus is on Ignore.
-    pub fn ignore_focused(&self) -> bool {
+    fn ignore_focused(&self) -> bool {
         self.root
             .root()
             .and_then(|root| root.focus())
             .is_some_and(|focus| focus.is_ancestor(&self.root))
+    }
+
+    /// Whether Return has no control to press: the focus is on the shield
+    /// itself, or nowhere.
+    pub fn stops_return(&self) -> bool {
+        self.is_shown()
+            && self.root.root().is_some_and(|window| {
+                window
+                    .focus()
+                    .is_none_or(|focus| focus == *self.root.upcast_ref::<gtk::Widget>())
+            })
     }
 
     /// Give the shield the keyboard focus; Ignore keeps it if it has it.

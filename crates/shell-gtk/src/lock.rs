@@ -1053,6 +1053,9 @@ impl LockUi {
                             screen.entry.clear();
                         }
                     }
+                    // The entry is not there to take it, and a control
+                    // focused beside the shield keeps it.
+                    Effect::Focus if limit_reached => {}
                     Effect::Focus => {
                         for screen in screens.iter() {
                             if view.sensitive && screen.curtain.active() == Page::Prompt {
@@ -2056,9 +2059,9 @@ impl LockUi {
                         key,
                         gtk::gdk::Key::Return | gtk::gdk::Key::KP_Enter | gtk::gdk::Key::ISO_Enter
                     );
-                    // Behind the shield Return answers nothing: Ignore takes
-                    // it only when it has the focus.
-                    if enter && input.shield.is_shown() && !input.shield.ignore_focused() {
+                    // Behind the shield Return answers nothing; a focused
+                    // control (Ignore, the power menu) still takes it.
+                    if enter && input.shield.stops_return() {
                         return glib::Propagation::Stop;
                     }
                     if enter {
@@ -4223,6 +4226,64 @@ mod auth_transport_ui_tests {
         }
         ignore.activate();
         assert!(soon(&|| asked.get() == 1), "Ignore asked for nothing");
+
+        // The controls around the shield keep their Return; with the focus
+        // on the shield itself, or nowhere, it presses nothing.
+        let (toggle, rows, other_user) = {
+            let screens = ui.screens.borrow();
+            let s = &screens[0];
+            (
+                s.power_toggle.clone(),
+                s.power_rows.clone(),
+                s.other_user.clone(),
+            )
+        };
+        toggle.set_visible(true);
+        toggle.set_active(true);
+        other_user.set_visible(true);
+        let row = rows.first_child().expect("no power rows");
+        let enters = [Key::Return, Key::KP_Enter, Key::ISO_Enter];
+        for (name, control) in [
+            ("Power", toggle.upcast_ref::<gtk::Widget>()),
+            ("Restart…", &row),
+            ("the switch-user button", other_user.upcast_ref()),
+        ] {
+            assert!(control.grab_focus(), "{name} takes no focus");
+            for key in enters {
+                assert!(!press(&window, key), "the window took {name}'s {key:?}");
+            }
+            assert!(control.is_focus(), "{name} lost the focus");
+        }
+        // Nor does the verification running underneath take their focus.
+        let running = calls
+            .begins
+            .borrow()
+            .iter()
+            .rev()
+            .find_map(|(service, id)| (*service == AuthService::Password).then_some(*id));
+        ui.auth_event(
+            running.expect("no verification"),
+            AuthService::Password,
+            &AuthEvent::Query {
+                sequence: 0,
+                question: "Password:".into(),
+                secret: true,
+            },
+        );
+        assert!(ui.auth.borrow().view().sensitive, "the question is up");
+        assert!(other_user.is_focus(), "the question took the focus");
+        toggle.set_active(false);
+        toggle.set_visible(false);
+        other_user.set_visible(false);
+        assert!(shown.grab_focus() && shown.is_focus());
+        for key in enters {
+            assert!(press(&window, key), "{key:?} went through the shield");
+        }
+        gtk::prelude::GtkWindowExt::set_focus(&window, gtk::Widget::NONE);
+        for key in enters {
+            assert!(press(&window, key), "{key:?} without a focus was kept");
+        }
+        assert_eq!(asked.get(), 1);
 
         // The approval opens over the shield and leaves it usable, without
         // the focus going to Ignore by itself.

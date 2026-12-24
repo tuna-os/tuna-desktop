@@ -95,7 +95,7 @@ While the limit is reached the compositor refuses to unlock, both after a succes
 the shell sends its verdict as `SetParentalLock` (control protocol 0.95) before the `Lock`, and only an explicit release clears it, so a shell that crashes or restarts does not.
 A restarted shell sends nothing until AccountsService or timerd has answered.
 From the same verdict the lock screen shows GNOME's shield (`crates/shell-gtk/src/lock_shield.rs`) on every monitor in place of the password entry, also while the compositor has not been told yet.
-The shield takes no text and no Return, and Login Options is hidden; a verification already under way goes on underneath, for the compositor to refuse.
+The shield takes no text and no Return, and Login Options is hidden, while the power menu and the switch-user button stay usable by keyboard; a verification already under way goes on underneath, for the compositor to refuse.
 Its Ignore, which is never focused automatically, asks timerd for an extension of the parent's choosing (`RequestExtension`), one request at a time;
 a refusal, a failed call, timerd leaving or the release makes it work again, and a grant releases nothing by itself: only the new estimate does.
 Nothing unlocks it automatically: after an extension the session stays locked until the user authenticates.
