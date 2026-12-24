@@ -35,7 +35,7 @@ Rust parser/state/peer tests run in the existing workspace test job. Run `python
 
 The existing GTK journey now needs G-IME-PROPERTIES after its composition and candidate gates. It uses the actual private daemon and shell, an owned two-engine fixture, PID/start/executable checks, and real accessibility actions. It checks toggle/radio/action traffic, hidden and disabled controls, forged peer denial, and an old accessible action after an engine change. A fresh action from the same GTK producer provides an ordered positive callback. The receipt records the old action's actual return and checks the exact daemon traffic and current checked state. The helper bounds each call with an external timeout.
 
-No live result exists for this source leaf yet. A successful gate qualifies its stated nested scope only. The successor adds live controls for context reentry, lock recovery with the same engine, and panel-owner loss. Those controls have not run yet. Installed package/image identities remain required. The GNOME 51 capture of the candidate popup is scripted ([pixel parity](../gnome-parity.md#ibus-candidate-popup-p-in-01)) but not yet run or compared; it does not cover this menu.
+No live result exists for this source leaf yet. A successful gate qualifies its stated nested scope only. The successor adds live controls for context reentry, lock recovery with the same engine, and panel-owner loss. Those controls have not run yet. Installed package/image identities remain required. The candidate popup's geometry and style were compared with a GNOME 51.2 capture, run 51494957184 ([figures](../gnome-parity.md#ibus-candidate-popup-p-in-01)); it does not cover this menu.
 
 ## Remaining #592 requirements
 
