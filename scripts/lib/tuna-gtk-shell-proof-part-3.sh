@@ -2922,6 +2922,97 @@ layout_key windowed || fail G-SCROLL-SETTING "Super+Shift+T did not save the flo
 pass G-SCROLL-SETTING "org.tuna.shell.wm layout-mode moves the session live; Super+Shift+T and the Quick Settings Window Layout tile write it"
 sleep 1
 
+# Scripts on the session bus (#2014): org.tuna.Shell.Strip is refused until
+# `scripting` is on, then drives this session's strip. Only the probe moves
+# or is resized, and focus only visits it and the window it opened beside, so
+# closing it leaves the columns, the focus and the stacking as they were.
+strip_call() {
+    strip_method=$1
+    shift
+    gdbus call --session --dest org.tuna.Shell.Strip --object-path /org/tuna/Shell/Strip \
+        --method "org.tuna.Shell.Strip1.$strip_method" "$@" 2>&1
+}
+# The compositor reads the key on its own tick: poll until GetLayout's answer
+# contains $1.
+strip_answers() {
+    end=$(($(date +%s) + 10))
+    until strip_answer="$(strip_call GetLayout)"; case $strip_answer in *"$1"*) true ;; *) false ;; esac; do
+        [ "$(date +%s)" -lt "$end" ] || return 1
+        sleep 0.2
+    done
+}
+strip_do() {
+    strip_want=$1
+    shift
+    strip_answer="$(strip_call "$@")" || true
+    [ "$strip_answer" = "($strip_want,)" ] ||
+        fail G-SCROLL-SCRIPTING "$* answered $strip_answer, not $strip_want"
+}
+# GetLayout satisfies the jq filter $1, where $probe and $parent are windows.
+strip_layout_is() {
+    strip_answer="$(strip_call GetLayout)" || true
+    printf '%s\n' "$strip_answer" | sed -n "s/^('\(.*\)',)$/\1/p" |
+        jq -e --argjson probe "$strip_probe" --argjson parent "$strip_parent" "$1" >/dev/null ||
+        fail G-SCROLL-SCRIPTING "$2: GetLayout answered $strip_answer"
+}
+strip_answers "org.tuna.Shell.Strip.Error.Disabled" ||
+    fail G-SCROLL-SCRIPTING "GetLayout with the key off answered $strip_answer, not Disabled"
+tuna_gsettings_set org.tuna.shell.strip scripting true
+strip_answers "('null',)" ||
+    fail G-SCROLL-SCRIPTING "GetLayout with the key on, outside scroll mode, answered $strip_answer, not null"
+strip_do false FocusColumnLeft
+tuna_gsettings_set org.tuna.shell.wm layout-mode scrolling
+cstate '.session_mode == "scroll"' "scroll mode for scripts" ||
+    fail G-SCROLL-SCRIPTING "layout-mode scrolling did not enter scroll mode"
+strip_parent="$(jq -r .focused "$CSTATE")"
+strip_count="$(jq '.windows | length' "$CSTATE")"
+WAYLAND_DISPLAY="$SOCKET_NAME" "$PY" "$ROOT/scripts/lib/tuna-test-window.py" Scripted '#00a040' >"$ARTIFACTS/strip-script.log" 2>&1 &
+SCROLL_PROBE_PID=$!
+cstate "(.windows | length) == $((strip_count + 1)) and .focused_app_id == \"tuna-test-scripted\"" "strip script window" ||
+    fail G-SCROLL-SCRIPTING "the probe window did not open focused"
+strip_probe="$(jq -r .focused "$CSTATE")"
+sleep 1
+strip_layout_is '(.columns | length) >= 2 and .columns[.focused_column].windows == [$probe] and
+    (.columns[.focused_column - 1].windows | index($parent)) != null' "the probe is not the focused column right of its parent"
+strip_do true FocusColumnLeft
+strip_layout_is '.columns[.focused_column].windows | index($parent) != null' "FocusColumnLeft did not focus the parent"
+cstate ".focused == $strip_parent" "script focused the parent" ||
+    fail G-SCROLL-SCRIPTING "the session's focus did not follow FocusColumnLeft"
+strip_do true FocusColumnRight
+strip_layout_is '.columns[.focused_column].windows == [$probe]' "FocusColumnRight did not focus the probe"
+strip_do true MoveColumnLeft
+strip_layout_is '.columns[.focused_column].windows == [$probe] and
+    (.columns[.focused_column + 1].windows | index($parent)) != null' "MoveColumnLeft did not move the probe"
+# As a script does: right until nothing changes.
+strip_moves=0
+while strip_answer="$(strip_call MoveColumnRight)" && [ "$strip_answer" = "(true,)" ]; do
+    strip_moves=$((strip_moves + 1))
+    [ "$strip_moves" -le "$strip_count" ] ||
+        fail G-SCROLL-SCRIPTING "MoveColumnRight still answers true after $strip_moves moves in a strip of $((strip_count + 1)) windows"
+done
+{ [ "$strip_answer" = "(false,)" ] && [ "$strip_moves" -ge 1 ]; } ||
+    fail G-SCROLL-SCRIPTING "MoveColumnRight answered $strip_answer after $strip_moves moves"
+strip_do false FocusColumnRight
+strip_layout_is '.focused_column == (.columns | length) - 1 and .columns[-1].windows == [$probe]' "the probe is not the last column, focused"
+strip_width="$(strip_call GetLayout | sed -n "s/^('\(.*\)',)$/\1/p" | jq '.columns[-1].width - 40')"
+strip_do true SetColumnWidth "$strip_width"
+strip_do false SetColumnWidth "$strip_width"
+strip_layout_is ".columns[-1].width == $strip_width" "SetColumnWidth did not make the probe $strip_width wide"
+cstate ".focused == $strip_probe and .focused_rect[2] == $strip_width" "probe resized" ||
+    fail G-SCROLL-SCRIPTING "the window did not follow SetColumnWidth $strip_width: $(jq -c .focused_rect "$CSTATE")"
+kill "$SCROLL_PROBE_PID" 2>/dev/null || true
+SCROLL_PROBE_PID=""
+cstate "(.windows | length) == $strip_count and .focused == $strip_parent" "strip script window closed" ||
+    fail G-SCROLL-SCRIPTING "closing the probe did not give its parent the focus back"
+tuna_gsettings_set org.tuna.shell.wm layout-mode windowed
+cstate '.session_mode == "gnome"' "floating after the scripts" ||
+    fail G-SCROLL-SCRIPTING "layout-mode windowed did not leave scroll mode"
+tuna_gsettings_reset org.tuna.shell.strip scripting
+strip_answers "org.tuna.Shell.Strip.Error.Disabled" ||
+    fail G-SCROLL-SCRIPTING "GetLayout with the key off again answered $strip_answer, not Disabled"
+pass G-SCROLL-SCRIPTING "with org.tuna.shell.strip scripting on, D-Bus calls focus, move and resize the live session's columns and answer false at the strip's end and for an unchanged width; with it off they are refused"
+sleep 1
+
 # The Window Layout tile (#2016): its menu picks Mosaic, which closes the
 # panel, and presses then go to Windowed and back to Mosaic, not to the
 # scroll mode used before it.

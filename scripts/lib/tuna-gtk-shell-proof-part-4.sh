@@ -1257,6 +1257,18 @@ gdbus call --session --dest org.gnome.ScreenSaver --object-path /org/gnome/Scree
     --method org.gnome.ScreenSaver.SetActive false >/dev/null || fail G-SCREENSAVER "SetActive failed"
 cstate '.locked' "still locked after SetActive(false)" 5 || fail G-SCREENSAVER "D-Bus unlocked without authentication"
 pass G-SCREENSAVER "GetActive reports the compositor lock; SetActive(false) cannot bypass PAM"
+# With `scripting` on, the lock still refuses scripts (#2014). Off answers
+# Disabled first, so Locked also shows that the key was read.
+tuna_gsettings_set org.tuna.shell.strip scripting true
+end=$(($(date +%s) + 10))
+until strip_locked="$(gdbus call --session --dest org.tuna.Shell.Strip --object-path /org/tuna/Shell/Strip \
+    --method org.tuna.Shell.Strip1.GetLayout 2>&1)"; case $strip_locked in *org.tuna.Shell.Strip.Error.Locked*) true ;; *) false ;; esac; do
+    [ "$(date +%s)" -lt "$end" ] ||
+        fail G-SCROLL-SCRIPTING-LOCKED "GetLayout on the lock screen answered $strip_locked, not Locked"
+    sleep 0.2
+done
+tuna_gsettings_reset org.tuna.shell.strip scripting
+pass G-SCROLL-SCRIPTING-LOCKED "org.tuna.Shell.Strip answers Locked on the lock screen with scripting on"
 
 # Lock-screen power rows follow org.gnome.desktop.screensaver restart-enabled
 # (gnome-shell 51 systemActions.js, #365). Drawn inside the lock surface: the

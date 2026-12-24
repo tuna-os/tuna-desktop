@@ -279,6 +279,7 @@ class Selection(unittest.TestCase):
         self.assertEqual(pr("scripts/tuna-scroll-proof"), ["desktop-proofs"])
         for path in ("crates/compositor/src/windows.rs",
                      "crates/compositor/src/wm_preferences.rs",
+                     "crates/compositor/src/strip_dbus.rs",
                      "crates/compositor/src/animation.rs",
                      "crates/compositor/src/animation_settings.rs",
                      "crates/compositor/src/spring.rs",
@@ -293,6 +294,8 @@ class Selection(unittest.TestCase):
             self.assertIn("desktop-proofs", pr(path), path)
         # Its nested proof (G-MOSAIC-FLOAT and the other gates) runs there.
         self.assertIn("gtk-shell", pr("crates/compositor/src/windows/mosaic.rs"))
+        # So does the strip's D-Bus interface's (G-SCROLL-SCRIPTING).
+        self.assertIn("gtk-shell", pr("crates/compositor/src/strip_dbus.rs"))
         # The vkms gates (D-*) live in the DRM smoke; its qualification
         # closure adds the native colour consumer (NEEDS: marlin-vm, which
         # needs arch-package).

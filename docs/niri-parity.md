@@ -502,9 +502,12 @@ strip SetColumnWidth 800    # logical pixels
 strip GetLayout
 ```
 
-An action answers `(true,)` when it changed something, and `(false,)` when it
-did not, as at the strip's end or outside scroll mode. `GetLayout` answers one
-JSON string, or `null` outside scroll mode:
+An action answers `(true,)` when it changed the focus, the order of the
+columns or a width. It answers `(false,)` when it changed none of them: at the
+strip's end, for a width the column already has or cannot take, when no column
+has the focus (a floating window has it, or the strip is empty), and outside
+scroll mode. So a script can repeat `FocusColumnRight` until it answers
+`(false,)`. `GetLayout` answers one JSON string, or `null` outside scroll mode:
 
 ```json
 {"workspace":0,"columns":[{"windows":[3,5],"width":800},{"windows":[8],"width":616}],"focused_column":0}
@@ -512,10 +515,19 @@ JSON string, or `null` outside scroll mode:
 
 Columns run left to right and a column's windows top to bottom, by window id;
 `focused_column` is an index into `columns` or `null`. Titles and app ids are
-left out. Calls fail with `org.tuna.Shell.Strip.Error.Disabled` while the key
-is off, `Locked` while the session is locked, `NotAllowed` for Flatpak and Snap
-apps, and `TooBusy` past 20 calls a second from one connection
-([security model](security-model.md#session-bus-interfaces)).
+left out.
+
+A refused call fails with one of these errors, named
+`org.tuna.Shell.Strip.Error.` and then
+([security model](security-model.md#session-bus-interfaces)):
+
+- `Disabled`: the key is off.
+- `Locked`: the session is locked.
+- `NotAllowed`: the caller is a Flatpak or Snap app or another user's program,
+  or the compositor could not identify it in time.
+- `TooBusy`: more than 20 calls in a second from one connection.
+- `Unavailable`: the compositor did not answer within 5 seconds. The action may
+  still run later, so read `GetLayout` before trying again.
 
 Still missing compared with `niri msg`: niri's other actions, an event stream
 (read `GetLayout` again instead) and a dedicated command.

@@ -67,6 +67,7 @@ impl From<Refusal> for StripDbusError {
 pub(crate) enum Method {
     Action {
         action: StripAction,
+        /// Whether it changed anything.
         reply: OneshotSender<Result<bool, Refusal>>,
     },
     GetLayout {
@@ -214,7 +215,10 @@ impl Service {
     }
 }
 
-/// Each action answers whether it changed anything.
+/// Each action answers whether it changed the focus, the order of the
+/// columns or a width: false at the strip's end, for a width the column
+/// already has, and when no column has the focus
+/// ([`strip_action`](crate::windows::WindowManager::strip_action)).
 #[interface(name = "org.tuna.Shell.Strip1")]
 impl Service {
     #[zbus(property)]
@@ -359,7 +363,9 @@ mod tests {
     }
 
     /// The service on a private bus, with a thread as the event loop: it
-    /// admits calls as the runtime does and records the actions that ran.
+    /// admits calls as the runtime does, records the actions that ran and
+    /// answers `changed` to them. What the window manager really answers is
+    /// `strip_protocol_actions_focus_move_and_resize_columns`'s to test.
     struct Fixture {
         bus: Bus,
         _server: Connection,
@@ -367,6 +373,7 @@ mod tests {
         locked: Arc<AtomicBool>,
         layout: Arc<Mutex<Option<StripLayout>>>,
         ran: Arc<Mutex<Vec<StripAction>>>,
+        changed: Arc<AtomicBool>,
     }
 
     fn fixture(lookup: CallerLookup) -> Fixture {
@@ -386,9 +393,11 @@ mod tests {
             locked: Arc::default(),
             layout: Arc::default(),
             ran: Arc::default(),
+            changed: Arc::default(),
         };
         let (scripting, locked) = (fixture.scripting.clone(), fixture.locked.clone());
         let (layout, ran) = (fixture.layout.clone(), fixture.ran.clone());
+        let changed = fixture.changed.clone();
         std::thread::spawn(move || {
             while let Ok(method) = from_dbus.recv() {
                 let admitted = admit(
@@ -398,8 +407,7 @@ mod tests {
                 match method {
                     Method::Action { action, reply } => reply.send(admitted.map(|()| {
                         ran.lock().unwrap().push(action);
-                        // As at the strip's right end.
-                        action != StripAction::MoveColumnRight
+                        changed.load(Ordering::SeqCst)
                     })),
                     Method::GetLayout { reply } => {
                         reply.send(admitted.map(|()| layout.lock().unwrap().clone()));
@@ -515,20 +523,20 @@ mod tests {
     fn a_native_caller_runs_every_method_on_a_private_bus() {
         let f = fixture(CallerLookup::Real);
         let client = f.client();
-        for (method, action, done) in [
-            ("FocusColumnLeft", StripAction::FocusColumnLeft, true),
-            ("FocusColumnRight", StripAction::FocusColumnRight, true),
-            ("MoveColumnLeft", StripAction::MoveColumnLeft, true),
-            ("MoveColumnRight", StripAction::MoveColumnRight, false),
-            (
-                "SetColumnWidth",
-                StripAction::SetColumnWidth { width: 640 },
-                true,
-            ),
+        for (method, action) in [
+            ("FocusColumnLeft", StripAction::FocusColumnLeft),
+            ("FocusColumnRight", StripAction::FocusColumnRight),
+            ("MoveColumnLeft", StripAction::MoveColumnLeft),
+            ("MoveColumnRight", StripAction::MoveColumnRight),
+            ("SetColumnWidth", StripAction::SetColumnWidth { width: 640 }),
         ] {
-            let reply: bool = call(&client, method).unwrap().body().deserialize().unwrap();
-            assert_eq!(reply, done, "{method}");
-            assert_eq!(std::mem::take(&mut *f.ran.lock().unwrap()), [action]);
+            // Either answer of the event loop reaches the caller.
+            for changed in [true, false] {
+                f.changed.store(changed, Ordering::SeqCst);
+                let reply: bool = call(&client, method).unwrap().body().deserialize().unwrap();
+                assert_eq!(reply, changed, "{method}");
+                assert_eq!(std::mem::take(&mut *f.ran.lock().unwrap()), [action]);
+            }
         }
         let layout = || -> String {
             let reply = call(&client, "GetLayout").unwrap();

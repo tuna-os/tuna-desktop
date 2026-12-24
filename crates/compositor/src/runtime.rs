@@ -6688,9 +6688,9 @@ impl Runtime {
         let admitted = crate::strip_dbus::admit(self.strip_scripting, self.is_locked());
         match method {
             Method::Action { action, reply } => reply.send(admitted.map(|()| {
-                let done = self.manager.strip_action(&mut self.state, action);
-                eprintln!("tuna-compositor: D-Bus strip action {action:?}: {done}");
-                done
+                let changed = self.manager.strip_action(&mut self.state, action);
+                eprintln!("tuna-compositor: D-Bus strip action {action:?}: changed {changed}");
+                changed
             })),
             Method::GetLayout { reply } => {
                 reply.send(admitted.map(|()| self.manager.strip_layout_info(&self.state)));
@@ -8213,8 +8213,8 @@ impl Runtime {
             self.manager.window_action(&mut self.state, window, action);
         }
         for action in outcome.strip_actions {
-            let done = self.manager.strip_action(&mut self.state, action);
-            eprintln!("tuna-compositor: strip action {action:?}: {done}");
+            let changed = self.manager.strip_action(&mut self.state, action);
+            eprintln!("tuna-compositor: strip action {action:?}: changed {changed}");
         }
         if let Some(thumbnails) = outcome.switcher_thumbnails {
             // A fade frame landing after the lock engaged draws nothing.
