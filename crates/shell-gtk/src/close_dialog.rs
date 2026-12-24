@@ -16,21 +16,25 @@
 //! it the keyboard while the window has focus. The card scales in from
 //! 0.8 over 150 ms with `EASE_OUT_BACK` (style.css `close-dialog-in`),
 //! and shows at once with animations off, as every GTK animation does.
+//! It hides as `vfunc_hide` does: the window's dimming goes at once, and
+//! the card fades out and scales to 0.8 over 150 ms with `EASE_OUT_QUAD`
+//! (style.css `closing`), taking no input. The lock removes it at once.
 //!
 //! Divergences, stated plainly: gnome-shell dims only the window's surface
 //! (a -0.3 `BrightnessContrastEffect`); here the layer surface dims the
-//! window's frame with 30% black, which is what brightness -0.3 does. It
-//! follows a moving window as the compositor resends the frame. It hides
-//! at once, without `vfunc_hide`'s 150 ms fade and scale-out.
+//! window's frame with 30% black, which is what brightness -0.3 does.
+//! After Force Quit the dialog goes with its killed window, whose close
+//! effect does not draw it.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::time::Duration;
 
 use gtk::prelude::*;
 use gtk4 as gtk;
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
-use tuna_shell_control::CloseDialogResponse;
+use tuna_shell_control::{CloseDialogResponse, MotionPolicy};
 use tuna_shell_host::control::CloseDialogRequest;
 
 /// closeDialog.js `_createDialogContent` description.
@@ -43,6 +47,19 @@ pub const WAIT: &str = "Wait";
 
 /// The card's class while shown: style.css scales it in as it is added.
 const OPENING_CLASS: &str = "opening";
+
+/// The shade's class while it dims the window.
+const SHADE_CLASS: &str = "close-dialog-shade";
+/// The card's class while it hides: style.css fades and scales it out.
+const CLOSING_CLASS: &str = "closing";
+/// closeDialog.js `DIALOG_TRANSITION_TIME`, as in style.css.
+const DIALOG_TRANSITION_TIME: Duration = Duration::from_millis(150);
+
+/// How long a hiding dialog stays for its animation; `None`: it goes at
+/// once, as GTK runs no animation without full motion (motion.rs).
+fn hide_time(motion: MotionPolicy) -> Option<Duration> {
+    motion.allows_motion().then_some(DIALOG_TRANSITION_TIME)
+}
 
 // The card's layout, with the paddings in style.css. The unit test
 // `card_layout_adds_up_to_gnomes` holds both to GNOME's measured dialog
@@ -92,7 +109,7 @@ pub fn response_for_key(key: gtk::gdk::Key) -> Option<CloseDialogResponse> {
 fn shaded_card() -> (gtk::Box, gtk::Box) {
     // The window dimmed as by closeDialog.js FROZEN_WINDOW_BRIGHTNESS.
     let shade = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    shade.add_css_class("close-dialog-shade");
+    shade.add_css_class(SHADE_CLASS);
     let card = gtk::Box::new(gtk::Orientation::Vertical, CARD_SPACING);
     card.set_property("accessible-role", gtk::AccessibleRole::AlertDialog);
     card.add_css_class("modal-dialog");
@@ -129,6 +146,8 @@ pub struct CloseDialogs {
     app: gtk::Application,
     answer: Answer,
     shown: RefCell<HashMap<u64, Dialog>>,
+    /// The windows of dialogs still animating out, by window id.
+    hiding: RefCell<HashMap<u64, gtk::Window>>,
     /// The control connection the shown dialogs came from.
     generation: Cell<Option<u64>>,
 }
@@ -139,6 +158,7 @@ impl CloseDialogs {
             app: app.clone(),
             answer,
             shown: RefCell::default(),
+            hiding: RefCell::default(),
             generation: Cell::new(None),
         })
     }
@@ -170,6 +190,8 @@ impl CloseDialogs {
 
     /// Show the dialog over `request`'s window, or move it there.
     fn show(self: &Rc<Self>, request: &CloseDialogRequest, app_name: &str) {
+        // One layer surface per window: a new dialog replaces a hiding one.
+        self.remove_hiding(request.window);
         let mut shown = self.shown.borrow_mut();
         let dialog = shown
             .entry(request.window)
@@ -200,28 +222,67 @@ impl CloseDialogs {
     }
 
     /// Hide `window`'s dialog without answering.
-    pub fn hide(&self, window: u64) {
+    pub fn hide(self: &Rc<Self>, window: u64) {
         let dialog = self.shown.borrow_mut().remove(&window);
         if let Some(dialog) = dialog {
-            dialog.window.destroy();
+            self.animate_out(window, dialog);
         }
     }
 
-    /// Hide every dialog without answering (lock, lost connection).
+    /// Remove every dialog at once, without answering (lock, lost
+    /// connection).
     pub fn hide_all(&self) {
-        let dialogs: Vec<Dialog> = self.shown.borrow_mut().drain().map(|(_, d)| d).collect();
-        for dialog in dialogs {
-            dialog.window.destroy();
+        let shown = self.shown.take().into_values().map(|d| d.window);
+        for window in shown.chain(self.hiding.take().into_values()) {
+            window.destroy();
         }
     }
 
-    /// `meta_close_dialog_response`: hide, then answer.
-    fn respond(&self, window: u64, response: CloseDialogResponse) {
+    /// `meta_close_dialog_response`: hide, then answer. Only a shown
+    /// dialog answers, so a hiding one never does again.
+    fn respond(self: &Rc<Self>, window: u64, response: CloseDialogResponse) {
         let Some(dialog) = self.shown.borrow_mut().remove(&window) else {
             return;
         };
-        dialog.window.destroy();
+        self.animate_out(window, dialog);
         (self.answer)(window, response);
+    }
+
+    /// `vfunc_hide`: undim the window, make the dialog inactive and ease
+    /// its card out, then destroy it. The compositor gives a hiding dialog
+    /// no input either (`windows/alive.rs`).
+    fn animate_out(self: &Rc<Self>, id: u64, dialog: Dialog) {
+        let Some(time) = hide_time(crate::motion::current()) else {
+            dialog.window.destroy();
+            return;
+        };
+        dialog.shade.remove_css_class(SHADE_CLASS);
+        dialog.shade.set_can_target(false);
+        // GTK starts the transition from the card's current look, so one
+        // still scaling in turns back from there.
+        dialog.card.remove_css_class(OPENING_CLASS);
+        dialog.card.add_css_class(CLOSING_CLASS);
+        self.hiding.borrow_mut().insert(id, dialog.window.clone());
+        // A timer, not the frame clock: a surface that is not drawn, as in
+        // the overview, gets no frames.
+        let weak = Rc::downgrade(self);
+        glib::timeout_add_local_once(time, move || {
+            if let Some(ui) = weak.upgrade() {
+                // Not a later dialog of the same window.
+                let ours = ui.hiding.borrow().get(&id) == Some(&dialog.window);
+                if ours {
+                    ui.remove_hiding(id);
+                }
+            }
+        });
+    }
+
+    /// Destroy `window`'s hiding dialog now.
+    fn remove_hiding(&self, window: u64) {
+        let hiding = self.hiding.borrow_mut().remove(&window);
+        if let Some(hiding) = hiding {
+            hiding.destroy();
+        }
     }
 
     fn build(self: &Rc<Self>, id: u64) -> Dialog {
@@ -352,6 +413,12 @@ pub(crate) mod tests {
         (points.try_into().unwrap(), before.trim().to_owned())
     }
 
+    /// One coordinate of a CSS `cubic-bezier` with control points `a`, `b`.
+    fn bezier(a: f64, b: f64, t: f64) -> f64 {
+        let u = 1.0 - t;
+        3.0 * u * u * t * a + 3.0 * u * t * t * b + t * t * t
+    }
+
     /// closeDialog.js `vfunc_show`: scale 0.8 to 1 over
     /// `DIALOG_TRANSITION_TIME` with Clutter's `EASE_OUT_BACK`
     /// (clutter-easing.c `clutter_ease_out_back`).
@@ -359,16 +426,73 @@ pub(crate) mod tests {
     fn the_scale_in_is_clutters_ease_out_back() {
         let ([x1, y1, x2, y2], rest) = scale_in_rule();
         assert_eq!(rest, "animation: close-dialog-in 150ms");
-        let bezier = |a: f64, b: f64, t: f64| {
-            let u = 1.0 - t;
-            3.0 * u * u * t * a + 3.0 * u * t * t * b + t * t * t
-        };
         for step in 0..=20 {
             let t = f64::from(step) / 20.0;
             let p = t - 1.0;
             let clutter = p * p * ((1.70158 + 1.0) * p + 1.70158) + 1.0;
             assert!((bezier(x1, x2, t) - t).abs() < 1e-4, "time at {t}");
             assert!((bezier(y1, y2, t) - clutter).abs() < 1e-4, "scale at {t}");
+        }
+    }
+
+    /// closeDialog.js `vfunc_hide`: opacity to 0 and scale to 0.8 over
+    /// `DIALOG_TRANSITION_TIME` with Clutter's `EASE_OUT_QUAD`.
+    #[test]
+    fn the_hide_is_gnomes_fade_and_scale_out() {
+        let closing = format!(".tuna-close-dialog .close-dialog.{CLOSING_CLASS}");
+        assert_eq!(css(&closing, "opacity"), "0");
+        assert_eq!(css(&closing, "transform"), "scale(0.8)");
+        assert_eq!(css(&closing, "transition-property"), "opacity, transform");
+        let ms = DIALOG_TRANSITION_TIME.as_millis();
+        assert_eq!(css(&closing, "transition-duration"), format!("{ms}ms"));
+        assert_eq!(ms, 150);
+        let curve: Vec<f64> = css(&closing, "transition-timing-function")
+            .trim_start_matches("cubic-bezier(")
+            .trim_end_matches(')')
+            .split(',')
+            .map(|n| n.trim().parse().unwrap())
+            .collect();
+        for step in 0..=20 {
+            let t = f64::from(step) / 20.0;
+            assert!((bezier(curve[0], curve[2], t) - t).abs() < 1e-4);
+            let clutter = crate::transient::ease_out_quad(t);
+            let eased = bezier(curve[1], curve[3], t);
+            assert!((eased - clutter).abs() < 1e-4, "at {t}");
+        }
+    }
+
+    /// With animations off, or only fades, the dialog hides at once, as
+    /// its card shows at once.
+    #[test]
+    fn the_hide_is_at_once_with_animations_off() {
+        let policy = |on, reduced| MotionPolicy::from_gnome(on, reduced, 1.0);
+        assert_eq!(hide_time(policy(true, false)), Some(DIALOG_TRANSITION_TIME));
+        assert_eq!(hide_time(policy(false, false)), None);
+        assert_eq!(hide_time(policy(true, true)), None);
+    }
+
+    /// GTK on the private X display, with the shell's style sheet.
+    fn styled_gtk() {
+        assert!(std::env::var_os("WAYLAND_DISPLAY").is_none());
+        gtk::init().expect("actual GTK display required");
+        let css = gtk::CssProvider::new();
+        css.connect_parsing_error(|_, section, error| {
+            panic!("style.css {}: {error}", section.to_str());
+        });
+        css.load_from_string(include_str!("style.css"));
+        gtk::style_context_add_provider_for_display(
+            &gtk::gdk::Display::default().unwrap(),
+            &css,
+            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+        );
+    }
+
+    /// Run the main loop for `ms`.
+    fn spin(ms: u64) {
+        let end = std::time::Instant::now() + std::time::Duration::from_millis(ms);
+        while std::time::Instant::now() < end {
+            glib::MainContext::default().iteration(false);
+            std::thread::sleep(std::time::Duration::from_millis(2));
         }
     }
 
@@ -383,18 +507,7 @@ pub(crate) mod tests {
             eprintln!("skipping actual_gtk_card_scales_in_unless_animations_are_off: needs TUNA_REQUIRE_CLOSE_DIALOG_GTK=1");
             return;
         }
-        assert!(std::env::var_os("WAYLAND_DISPLAY").is_none());
-        gtk::init().expect("actual GTK display required");
-        let css = gtk::CssProvider::new();
-        css.connect_parsing_error(|_, section, error| {
-            panic!("style.css {}: {error}", section.to_str());
-        });
-        css.load_from_string(include_str!("style.css"));
-        gtk::style_context_add_provider_for_display(
-            &gtk::gdk::Display::default().unwrap(),
-            &css,
-            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
-        );
+        styled_gtk();
         // Every width the card is drawn at, against its settled one.
         let scales = |animations: bool| -> Vec<f32> {
             crate::motion::set(tuna_shell_control::MotionPolicy::from_gnome(
@@ -403,13 +516,6 @@ pub(crate) mod tests {
             let window = gtk::Window::new();
             window.add_css_class("tuna-close-dialog");
             window.set_default_size(600, 400);
-            let spin = |ms| {
-                let end = std::time::Instant::now() + std::time::Duration::from_millis(ms);
-                while std::time::Instant::now() < end {
-                    glib::MainContext::default().iteration(false);
-                    std::thread::sleep(std::time::Duration::from_millis(2));
-                }
-            };
             // A window's first frame sets up its renderer, which can take
             // longer than the animation: have it over before the card maps.
             window.present();
@@ -450,6 +556,152 @@ pub(crate) mod tests {
             on.iter().copied().fold(1.0, f32::min),
             on.iter().filter(|scale| **scale != 1.0).count(),
             off.len()
+        );
+    }
+
+    /// The opacity GTK draws `card` with, from its render node.
+    fn drawn_opacity(card: &gtk::Box) -> f32 {
+        use gtk::gsk;
+        let snapshot = gtk::Snapshot::new();
+        let shade = card.parent().expect("a card in its shade");
+        shade.snapshot_child(card, &snapshot);
+        let mut node = snapshot.to_node().expect("a drawn card");
+        loop {
+            node = if let Some(node) = node.downcast_ref::<gsk::OpacityNode>() {
+                return node.opacity();
+            } else if let Some(node) = node.downcast_ref::<gsk::TransformNode>() {
+                node.child()
+            } else {
+                return 1.0;
+            };
+        }
+    }
+
+    /// The whole dialog as it hides (`vfunc_hide`), on the real widgets:
+    /// it fades and scales out with animations on, goes at once with them
+    /// off or when the session locks, and answers once. Run like the
+    /// scale-in's test, alone under private Xvfb.
+    #[test]
+    fn actual_gtk_card_fades_and_scales_out_unless_animations_are_off() {
+        if std::env::var("TUNA_REQUIRE_CLOSE_DIALOG_GTK").as_deref() != Ok("1") {
+            eprintln!("skipping actual_gtk_card_fades_and_scales_out_unless_animations_are_off: needs TUNA_REQUIRE_CLOSE_DIALOG_GTK=1");
+            return;
+        }
+        styled_gtk();
+        let app = gtk::Application::new(None::<&str>, gtk::gio::ApplicationFlags::NON_UNIQUE);
+        app.register(gtk::gio::Cancellable::NONE).unwrap();
+        let answers = Rc::new(RefCell::new(Vec::new()));
+        let heard = answers.clone();
+        let dialogs = CloseDialogs::new(
+            &app,
+            Rc::new(move |window, response| heard.borrow_mut().push((window, response))),
+        );
+        let animate = |on| {
+            crate::motion::set(tuna_shell_control::MotionPolicy::from_gnome(on, false, 1.0));
+        };
+        let show = || {
+            let request = CloseDialogRequest {
+                window: 7,
+                app_id: None,
+                connector: None,
+                x: 0,
+                y: 0,
+                width: 600,
+                height: 400,
+            };
+            dialogs.apply(vec![Update::Show(request)], |_| "Hung".to_owned());
+            spin(600);
+            let shown = dialogs.shown.borrow();
+            let dialog = &shown[&7];
+            (
+                dialog.window.clone(),
+                dialog.shade.clone(),
+                dialog.card.clone(),
+                dialog.force_quit.clone(),
+            )
+        };
+
+        // One hide: each frame's scale and opacity, and how long it took.
+        let measure = || {
+            let (window, shade, card, force_quit) = show();
+            let settled = card.compute_bounds(&window).unwrap().width();
+            assert_eq!(drawn_opacity(&card), 1.0);
+            let frames = Rc::new(RefCell::new(Vec::new()));
+            let gone = Rc::new(Cell::new(None));
+            let (seen, shown, drawn) = (frames.clone(), window.clone(), card.clone());
+            window
+                .frame_clock()
+                .expect("a presented window's clock")
+                .connect_after_paint(move |_| {
+                    if let Some(bounds) = drawn.compute_bounds(&shown) {
+                        let scale = bounds.width() / settled;
+                        seen.borrow_mut().push((scale, drawn_opacity(&drawn)));
+                    }
+                });
+            let went = gone.clone();
+            window.connect_unmap(move |_| went.set(Some(std::time::Instant::now())));
+            let start = std::time::Instant::now();
+            force_quit.emit_clicked();
+            // Hiding, it takes no input and gives no second answer.
+            assert!(window.is_visible(), "the dialog went without its animation");
+            assert!(!shade.can_target());
+            assert!(!shade.has_css_class("close-dialog-shade"), "still dimmed");
+            force_quit.emit_clicked();
+            window.close();
+            while gone.get().is_none() && start.elapsed().as_secs() < 5 {
+                spin(5);
+            }
+            assert_eq!(answers.take(), [(7, CloseDialogResponse::ForceClose)]);
+            let took = gone.get().expect("the dialog never went") - start;
+            assert!(took.as_millis() >= 150, "{took:?}");
+            (frames.take(), took)
+        };
+
+        animate(true);
+        // A software renderer may draw no late frame of a hide, so take
+        // the first of a few that has one; every frame must be right.
+        let mut best = None;
+        for _ in 0..5 {
+            let (frames, took) = measure();
+            for (scale, opacity) in &frames {
+                // Both ease alike, from 1 to 0.8 and to 0.
+                assert!((scale - (0.8 + 0.2 * opacity)).abs() < 0.01, "{frames:?}");
+            }
+            assert!(
+                frames.windows(2).all(|pair| pair[1].1 <= pair[0].1),
+                "{frames:?}"
+            );
+            if let Some(last) = frames.last().filter(|frame| frame.1 < 0.5) {
+                best = Some((*last, frames.len(), took));
+                break;
+            }
+        }
+        let (last, drawn, took) = best.expect("no frame past half of the hide in five");
+
+        // The lock takes a dialog that is still hiding, and so does its
+        // window's next one.
+        let hide = || dialogs.apply(vec![Update::Hide(7)], |_| String::new());
+        let (window, ..) = show();
+        hide();
+        spin(30);
+        assert!(window.is_visible());
+        dialogs.hide_all();
+        assert!(!window.is_visible(), "the lock left a hiding dialog");
+        let (window, ..) = show();
+        hide();
+        let (next, ..) = show();
+        assert!(!window.is_visible() && next.is_visible());
+
+        animate(false);
+        hide();
+        assert!(!next.is_visible(), "animated with animations off");
+        assert!(answers.borrow().is_empty(), "hiding answered");
+        println!(
+            "CLOSE-DIALOG-SCALE-OUT pass the close dialog's card fades to {:.2} and scales to {:.2} over {} frames and goes after {} ms, answering once; it goes at once for the lock and with animations off",
+            last.1,
+            last.0,
+            drawn,
+            took.as_millis()
         );
     }
 

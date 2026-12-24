@@ -15242,6 +15242,65 @@ mod unresponsive_windows {
         assert_eq!(dialog.client.pointer_local, Some((edge, 10.0)));
     }
 
+    /// The shell fades an answered dialog out over 150 ms (closeDialog.js
+    /// `vfunc_hide`): still mapped, it takes no more input, and its window
+    /// has the pointer and the keyboard again.
+    #[test]
+    fn a_hiding_close_dialog_takes_no_input() {
+        let mut f = two_windows();
+        f.client_a.frozen = true;
+        assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+        let timeout = Instant::now() + Duration::from_millis(5000);
+        sync_windows(&mut f);
+        f.manager
+            .run_alive_checks(&mut f.comp.state, timeout, false);
+        let (hung, ..) = shown(&mut f.manager);
+        let frame = f.manager.geometry(hung).unwrap();
+        let mut dialog = ShellDialog::map(&mut f, hung, frame);
+        let input = |f: &mut Fixture, dialog: &mut ShellDialog| {
+            click(f, alpha_only());
+            press(&mut f.manager, &mut f.comp, KEY_A);
+            release(&mut f.manager, &mut f.comp, KEY_A);
+            sync_windows(f);
+            dialog.sync(f);
+            [&f.client_a, &dialog.client]
+                .map(|client| (client.pointer_buttons.len(), client.keys.len()))
+        };
+        assert_eq!(input(&mut f, &mut dialog), [(0, 0), (2, 2)]);
+
+        assert!(f
+            .manager
+            .close_dialog_response(hung, CloseDialogResponse::Wait));
+        f.manager.take_close_dialogs();
+        f.manager.reconcile(&mut f.comp.state);
+        assert_eq!(input(&mut f, &mut dialog), [(2, 2), (2, 2)]);
+
+        // Still hung after Wait: the dialog shown again takes input again.
+        let rearmed = Instant::now() + Duration::from_millis(5000);
+        f.manager
+            .run_alive_checks(&mut f.comp.state, rearmed, false);
+        assert_eq!(shown(&mut f.manager).0, hung);
+        dialog.unmap(&mut f);
+        let mut dialog = ShellDialog::map(&mut f, hung, frame);
+        assert_eq!(input(&mut f, &mut dialog), [(2, 2), (2, 2)]);
+    }
+
+    /// A child of the window actor in GNOME, the dialog moves with its
+    /// window in the same frame, before the shell hears of the move.
+    #[test]
+    fn a_close_dialog_moves_with_its_window_at_once() {
+        let mut f = two_windows();
+        let (hung, frame) = (f.id_a, f.manager.geometry(f.id_a).unwrap());
+        assert!(f.manager.focus(&mut f.comp.state, Some(hung)));
+        let mut dialog = ShellDialog::map(&mut f, hung, frame);
+        assert!(f.manager.move_window(hung, 30, 40));
+        f.manager.reconcile(&mut f.comp.state);
+        let pos = (frame.loc + Point::from((40, 50))).to_f64();
+        f.manager.pointer_motion(&mut f.comp.state, pos, 1);
+        dialog.sync(&mut f);
+        assert_eq!(dialog.client.pointer_local, Some((10.0, 10.0)));
+    }
+
     /// A dialog that shows over a window without focus leaves the
     /// keyboard where it is.
     #[test]

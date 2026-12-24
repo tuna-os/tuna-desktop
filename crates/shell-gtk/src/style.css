@@ -1368,6 +1368,16 @@ window.tuna-close-dialog {
   animation: close-dialog-in 150ms cubic-bezier(0.33333, 1.56719, 0.66667, 1);
 }
 
+/* vfunc_hide: the card fades and scales out over 150 ms with Clutter's
+   EASE_OUT_QUAD, which this curve is exactly. */
+.tuna-close-dialog .close-dialog.closing {
+  opacity: 0;
+  transform: scale(0.8);
+  transition-property: opacity, transform;
+  transition-duration: 150ms;
+  transition-timing-function: cubic-bezier(0.33333, 0.66667, 0.66667, 1);
+}
+
 .tuna-close-dialog .message-dialog-description {
   color: #ffffff;
 }
