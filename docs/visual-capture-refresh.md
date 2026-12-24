@@ -77,8 +77,11 @@ The result enters an ordinary media-refresh PR and the existing full CI,
 never a direct-main commit or a gate/publication bypass. Newer main source
 makes an older promotion stale instead of allowing it to overwrite current
 media. A run that starts after main has moved on skips the refresh with a
-notice. A subsequent successful main CI is still required before claiming
-current merged qualification. Generated-media-only evolution does not create
+notice. So does a source run that skipped a job that makes a required artifact
+(lane selection often skips `gtk-shell`): there is nothing to refresh, and no
+partial set or other run's artifact is used. When the job ran, a missing or
+expired artifact still fails the refresh. A subsequent successful main CI is
+still required before claiming current merged qualification. Generated-media-only evolution does not create
 an endless refresh-commit loop and never manufactures a latest source SHA:
 the actual captured commit, run, image and package remain recorded.
 Recursion suppression first authenticates the already committed canonical

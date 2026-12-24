@@ -798,7 +798,8 @@ class ImeFieldFocusSettle(unittest.TestCase):
         import types
         order = []
         field = {'path': [0, 0, 1] if web else [1], 'name': 'Search', 'text': text, 'role': 'text',
-                 'editable': True, 'showing': True, 'sensitive': True, 'focused': focused}
+                 'editable': True, 'showing': True, 'sensitive': True, 'focused': focused,
+                 'bounds': None}
         # A web view hosting a document, as Epiphany's (run 45936499585).
         page = [{'path': [0], 'role': 'panel', 'bounds': [0, 46, 100, 50]},
                 {'path': [0, 0], 'role': 'document web', 'bounds': [0, 0, 100, 50]}] if web else []
@@ -917,6 +918,90 @@ class ImeFieldFocusSettle(unittest.TestCase):
         self.assertEqual(self.run_ime(web=True, text='你好')['preedit_ocr'], '你好')
         with self.assertRaisesRegex(RuntimeError, 'exact engine composition'):
             self.run_ime(web=True, text='')
+
+    def web_ime_with_drawn_pointer(self, pointer):
+        """Run ime() on Epiphany's entry; the frame shows the pointer where it is.
+
+        Geometry of run 45936499585: the 193x24 payload entry is drawn at
+        [299, 245]. Returns the image given to tesseract, the pointer's final
+        point, every QMP input event and the action order.
+        """
+        from unittest import mock
+        from PIL import Image, ImageDraw
+        desktop, actor, field, order, _, completed = self.rig(focused=True, web=True, text='你好')
+        del desktop._field_pixels
+        actor |= {'window_id': 1, 'a11y_scope': '/frame'}
+        window = {'id': 1, 'rect': [128, 32, 1024, 768], 'buffer_rect': [103, 7, 1074, 818]}
+        field |= {'object_path': '/entry', 'path': [0, 0, 0, 0], 'bounds': [171, 167, 193, 24]}
+        page = [
+            {'object_path': '/frame', 'path': [0], 'role': 'frame', 'bounds': [0, 0, 1024, 768]},
+            {'object_path': '/view', 'path': [0, 0], 'role': 'panel', 'bounds': [0, 46, 1024, 722]},
+            {'object_path': '/doc', 'path': [0, 0, 0], 'role': 'document web', 'bounds': [0, 0, 1024, 722]}]
+        position = list(pointer)
+        desktop.scale, desktop.width, desktop.height = 1.0, 1280, 800
+        desktop._select_mouse = lambda qmp, relative: 'tablet'
+        sent = []
+
+        def send(command, events=(), **arguments):
+            for event in events:
+                sent.append(event)
+                if event['type'] == 'abs':
+                    axis = 'xy'.index(event['data']['axis'])
+                    size = (desktop.width, desktop.height)[axis]
+                    position[axis] = round(event['data']['value'] * (size - 1) / 32767)
+                    order.append('pointer')
+        desktop.qmp = mock.Mock(cmd=send)
+        desktop.tree = lambda target: {'nodes': page + [dict(field)], 'state': {
+            'windows': [window], 'pointer_position': list(position)}}
+
+        def observe(label, target):
+            frame = Image.new('RGB', (desktop.width, desktop.height), 'white')
+            draw = ImageDraw.Draw(frame)
+            draw.text((305, 250), 'ab', fill='black')
+            draw.line([(305, 265), (331, 265)], fill='black')
+            # Adwaita's 24 px I-beam: a stem between two serifs.
+            x, y = position
+            draw.line([(x, y - 8), (x, y + 8)], fill='black')
+            for serif in (y - 9, y + 8):
+                draw.line([(x - 4, serif), (x + 4, serif)], fill='black')
+            path = desktop.out / 'frame.png'
+            frame.save(path)
+            return desktop.tree(target) | {'frame_path': str(path)}
+        desktop.observe = observe
+        rigged_await = desktop.await_state
+
+        def await_state(label, read, predicate, timeout=10):
+            if label != 'pointer-off-ime-field':
+                return rigged_await(label, read, predicate, timeout)
+            value = read()
+            self.assertTrue(predicate(value), 'the pointer still rests on the field')
+            return value
+        desktop.await_state = await_state
+        images = []
+
+        def tesseract(command, **options):
+            with Image.open(command[1]) as image:
+                images.append((image.size, image.convert('RGB').tobytes()))
+            return completed
+        with mock.patch.object(core_apps.subprocess, 'run', side_effect=tesseract):
+            desktop.ime(actor, field['name'], field_path=field['path'])
+        return images[0], tuple(position), sent, order
+
+    def test_pointer_resting_on_a_web_field_is_moved_off_before_the_capture(self):
+        # #2626: #1288's click leaves the I-beam in the middle of Epiphany's
+        # entry. Where its lower serif shares the composition underline's
+        # row, the underline no longer dominates that row and the whole
+        # entry, pointer included, goes to tesseract.
+        clear, unmoved, events, _ = self.web_ime_with_drawn_pointer((600, 600))
+        self.assertEqual((unmoved, events), ((600, 600), []))
+        image, moved, events, order = self.web_ime_with_drawn_pointer((395, 257))
+        self.assertEqual(image[0], clear[0], 'the composition was not isolated')
+        self.assertTrue(image == clear, 'the pointer reached the OCR image')
+        self.assertFalse(299 <= moved[0] < 492 and 245 <= moved[1] < 269)
+        self.assertEqual({event['type'] for event in events}, {'abs'}, 'the pointer moves without a click')
+        self.assertNotIn('click', order)
+        self.assertLess(order.index('real-ime-field-focused'), order.index('pointer'))
+        self.assertLess(order.index('pointer'), order.index(('type', 'nihao')))
 
 
 class PreeditInkIsolation(unittest.TestCase):
@@ -1876,6 +1961,22 @@ class ServiceRestart(unittest.TestCase):
         self.assertEqual(self.restart('org.gnome.Software', 'Software')[:3],
                          [('keys', 'ctrl', 'q'), ('desktop', 'quit-service'),
                           ('retain', 'software-service-quit')])
+
+
+class ClickRefusal(unittest.TestCase):
+    """A target gone from the click's own read sends no pointer input, and
+    says so in its type: only that refusal may be read again (#1881)."""
+
+    def test_missing_hidden_or_insensitive_target_is_refused_before_any_input(self):
+        node = {'path': [0], 'showing': True, 'sensitive': True}
+        for nodes in ([], [dict(node, showing=False)], [dict(node, sensitive=False)]):
+            with self.subTest(nodes=nodes):
+                desktop = core_apps.Desktop.__new__(core_apps.Desktop)
+                desktop.qmp = mock.Mock()
+                desktop.tree = lambda actor: {'nodes': nodes}
+                with self.assertRaisesRegex(core_apps.PointerTargetGone, 'no longer showing/sensitive'):
+                    desktop.click_path({'id': 'org.gnome.Software'}, [0])
+                desktop.qmp.cmd.assert_not_called()
 
 
 class ClickRevealed(unittest.TestCase):
