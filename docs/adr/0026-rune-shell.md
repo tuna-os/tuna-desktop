@@ -42,9 +42,7 @@ takes over, not whether.
 2. **The GTK shell stays the default until the switch.** It keeps getting
    fixes. New shell features go to Runa first, unless they are needed before
    the switch.
-3. **Until its security reviews are done, Runa is opt-in and marked
-   experimental.** The conditions of ADR 0024 and ADR 0025 stay. Offering it in
-   an image before those reviews is the owner's own decision for that image.
+3. **Until the switch, Runa is opt-in and marked experimental.**
 4. **What is missing in Rune or rune-adwaita is fixed there,** and Runa carries
    a patch only until that is possible.
 5. The applet contract stays toolkit-neutral, as ADR 0018 decided.
@@ -53,10 +51,10 @@ takes over, not whether.
 
 When all of these hold:
 
-- its password and consent dialogs have passed a security review (#2642), and
-  the gaps in #2643 are closed. The owner reports that the lock screen passed
-  its review (#2671); a later change to it, or to the pinned Rune or
-  rune-adwaita, is reviewed again as ADR 0025 says;
+- the password-handling gaps in #2643 are closed. The owner reports that the
+  lock screen (#2671) and the password and consent dialogs (#2642) passed their
+  security reviews on 2026-12-24. A later change to them, or to the pinned Rune
+  or rune-adwaita, is reviewed again, as ADR 0025 says for the lock screen;
 - Orca reads its open menus (#2562), and input methods and the on-screen
   keyboard work (#2563);
 - it covers what the GTK shell covers for the parity ledger's rows (#2557 to
@@ -82,8 +80,8 @@ proven.
 
 - **Keep Runa an experiment** and decide again later, as ADR 0018 had it. The
   owner decided against it.
-- **Switch at once.** Rejected: the password dialogs have had no security
-  review, and accessibility is not proven.
+- **Switch at once.** Rejected: accessibility is not proven, and features are
+  missing.
 - **Mix Rune and GTK in one shell process.** Still rejected, for ADR 0018's
   reasons: two event loops, text stacks and accessibility bridges.
 

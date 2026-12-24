@@ -1,7 +1,8 @@
 # ADR 0024: polkit, keyring, network password and consent dialogs in Runa
 
-- Status: Proposed; owner decision pending. A first version is built on the Runa branch and has had
-  no security review; it needs one before any of it is used on `main`
+- Status: Proposed; owner decision pending. A first version is built on the Runa branch. The
+  owner reports that it passed a security review (2026-12-24); the reviewed commit and the answer
+  for each dialog are still to be recorded in #2642. The gaps in #2643 remain
 - Date: 2026-12-23
 - Owner: project
 - Related: [#2568](https://github.com/tuna-os/tuna-desktop/issues/2568),

@@ -5,7 +5,7 @@
   maintainer's behalf. The owner reviewed the lock screen with a security
   agent and reports that it passed (2026-12-24). The reviewed commit and the
   result for each item under [Security review](#security-review) are still to
-  be recorded in #2671. The password dialogs of ADR 0024 are a separate review.
+  be recorded in #2671.
 - Date: 2026-12-23
 - Owner: project
 - Related: [#2567](https://github.com/tuna-os/tuna-desktop/issues/2567),

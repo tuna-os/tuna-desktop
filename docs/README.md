@@ -335,13 +335,14 @@ format. Architecture decisions are recorded there, not in other documents.
 - [0024](adr/0024-runa-polkit-keyring-consent.md) — polkit, keyring, network
   password and consent dialogs in Runa, the proof of concept on Rune: shared
   service code, refusal where a dialog is missing, and where passwords may go.
-  Proposed; the first version on the Runa branch needs a security review.
+  Proposed; the owner reports that the first version, on the Runa branch,
+  passed its security review.
 - [0025](adr/0025-runa-lock-screen.md) — the Runa proof of concept draws its
   own lock screen; the compositor keeps the lock and PAM, and the session
   stays locked if Rune cannot draw. Accepted; the owner
   reports that its security review passed.
 - [0026](adr/0026-rune-shell.md) — the shell moves to Rune: Runa replaces the
-  GTK shell once its security reviews, accessibility, coverage and performance
+  GTK shell once its password handling, accessibility, coverage and performance
   conditions hold. Decided.
 
 Design proposals, not yet decisions:
