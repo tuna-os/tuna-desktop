@@ -643,6 +643,7 @@ jobs:
       - run: python3 scripts/lib/tuna-aur-recipe-tests.py
       - run: python3 scripts/lib/tuna-copr-srpm-tests.py
       - run: python3 scripts/lib/tuna-orca-speech-tests.py
+      - run: python3 scripts/tests/test_identity_live_proof.py
       - run: python3 scripts/lib/marlin-kernel-tests.py
       - run: python3 scripts/lib/gnome-drained-tests.py
       - run: python3 scripts/lib/mutter-profiler-integrity-tests.py
@@ -1666,6 +1667,17 @@ jobs:
             cat "$RUNNER_TEMP/identity/test.log"
             exit 1
           fi
+      # #1547's exit scenario with two accounts and three machines on a real
+      # Synapse, pinned by hash and started on loopback for this step. The
+      # script appends G-IDENTITY-LIVE-* only when both live tests ran.
+      - name: Verify the identity binding on a real homeserver
+        if: ${{ !cancelled() && steps.accounts-deps.outcome == 'success' }}
+        timeout-minutes: 15
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
+        run: |
+          /usr/bin/python3 scripts/tuna-identity-live-proof --artifacts "$RUNNER_TEMP/identity" \
+            --assertions "$RUNNER_TEMP/identity/assertions.txt"
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
@@ -1748,8 +1760,18 @@ jobs:
               client_resize::strip_window_rule_workspace_leaves_a_window_the_user_moved \
               client_resize::strip_window_rule_workspace_combines_with_the_other_settings \
               client_resize::strip_window_rule_workspace_leaves_a_dialog_with_its_parent \
-              client_resize::strip_window_rule_workspace_ignores_the_launch_activation > "$RUNNER_TEMP/scroll-layout-settings/window-rules.log" 2>&1 \
-            && grep -q '^test result: ok. 16 passed' "$RUNNER_TEMP/scroll-layout-settings/window-rules.log" \
+              client_resize::strip_window_rule_workspace_ignores_the_launch_activation \
+              client_resize::strip_window_rule_opens_floating_at_the_size_the_client_chooses \
+              client_resize::strip_window_rule_opens_floating_by_a_late_title_once \
+              client_resize::strip_window_rule_opens_floating_beside_other_opening_windows \
+              client_resize::strip_window_rule_floating_keeps_what_others_chose_meanwhile \
+              client_resize::strip_window_rule_floating_ends_with_the_name_it_matched \
+              client_resize::strip_window_rule_opens_floating_on_a_named_workspace \
+              client_resize::strip_window_rule_floating_combines_with_fullscreen \
+              client_resize::strip_window_rule_floating_wins_over_open_maximized \
+              client_resize::strip_window_rule_floating_leaves_dialogs_and_other_modes_alone \
+              client_resize::strip_window_rule_floating_leaves_a_window_the_user_toggled > "$RUNNER_TEMP/scroll-layout-settings/window-rules.log" 2>&1 \
+            && grep -q '^test result: ok. 26 passed' "$RUNNER_TEMP/scroll-layout-settings/window-rules.log" \
             && cargo test --locked -p tuna-compositor --lib strip_dbus::tests:: > "$RUNNER_TEMP/scroll-layout-settings/strip-dbus.log" 2>&1 \
             && grep -Eq '^test result: ok\. [1-9][0-9]* passed' "$RUNNER_TEMP/scroll-layout-settings/strip-dbus.log" \
             && cargo test --locked -p tuna-compositor --lib wm_preferences::tests::strip_scripting_is_off_by_default_and_followed_live -- --exact > "$RUNNER_TEMP/scroll-layout-settings/strip-scripting.log" 2>&1 \
@@ -1773,6 +1795,7 @@ jobs:
             printf '%s\n' 'G-SCROLL-WINDOW-RULES pass A window rule matched on app id or title sets the width of new columns, and other windows keep the default' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-WINDOW-RULES-OPEN pass A window rule opens matching windows maximized or fullscreen, and leaving either gives the column its own width' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-WINDOW-RULES-WORKSPACE pass A window rule matched on app id or title opens windows on a named workspace without switching to it or taking focus' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
+            printf '%s\n' 'G-SCROLL-WINDOW-RULES-FLOATING pass A window rule matched on app id or title opens windows in the floating layer above the strip' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-FOCUS-MODE pass Super+Shift+C cycles how the strip positions the focused column' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-FOCUS-EDGE pass The edge focus mode aligns the focused column to the nearer edge' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
           else
@@ -3098,7 +3121,7 @@ jobs:
           PY
       # Each proof's marker line is its assertions.txt ("<ID> pass <desc>"):
       # the parity ledger reads lock-idle-frames' (#1122).
-      - name: Prove real GTK OSD fade-out, panel menu close/switch (#501), lock curtain (#502), a settled lock screen's idle frame clock (#1122), the lock screen's end-session card (#365) and polkit dialog (#1637), the busy-volume prompt (#361), remote access indicator (#1162 F2), quick-settings dimming (#1615), the end-session dialog's other users (#1210), the close dialog's scale-in (#2498), the background menu's rows (#1184) and the shortcuts card's fit (#2245)
+      - name: Prove real GTK OSD fade-out, panel menu close/switch (#501), lock curtain (#502), a settled lock screen's idle frame clock (#1122), the lock screen's end-session card (#365) and polkit dialog (#1637), the busy-volume prompt (#361), remote access indicator (#1162 F2), quick-settings dimming (#1615), the end-session dialog's other users (#1210), the close dialog's scale-in (#2498), the keyring dialog's entries (#2673), the background menu's rows (#1184) and the shortcuts card's fit (#2245)
         run: |
           /usr/bin/python3 - <<'PY'
           import hashlib, json, os, pathlib, signal, subprocess
@@ -3113,6 +3136,7 @@ jobs:
               ('osd-fade', 'TUNA_REQUIRE_OSD_FADE=1', 'osd::gtk_fade_tests::actual_gtk_show_during_fade_out_lets_the_fade_complete', 'OSD-FADE-OUT pass ', 'actual GTK widgets, frame clock and GLib timers under private X11; Wayland layer-shell and the compositor-drawn close are proven by G-TRANSIENT-CLOSE-CLOCK'),
               ('menu-motion', 'TUNA_REQUIRE_MENU_MOTION=1', 'transient::gtk_menu_tests::actual_gtk_menus_close_at_once_and_switch_fade_only', 'MENU-MOTION pass ', 'actual GTK widgets, frame clock and GLib timers under private X11; Wayland layer-shell and the compositor-drawn close are proven by G-TRANSIENT-CLOSE-CLOCK'),
               ('close-dialog-scale-in', 'TUNA_REQUIRE_CLOSE_DIALOG_GTK=1', 'close_dialog::tests::actual_gtk_card_scales_in_unless_animations_are_off', 'CLOSE-DIALOG-SCALE-IN pass ', 'actual GTK card, style sheet and frame clock under private X11 (#2498); the dialog of the running shell is proven by G-CLOSE-DIALOG'),
+              ('keyring-dialog-entries', 'TUNA_REQUIRE_KEYRING_DIALOG_GTK=1', 'keyring_dialog::tests::actual_gtk_entries_show_what_gnomes_do', 'KEYRING-DIALOG-ENTRIES pass ', 'actual GTK keyring dialog and style sheet under private X11 (#2673); the dialog of the running shell is proven by G-KEYRING-PROMPTER'),
               ('popup-submenu', 'TUNA_REQUIRE_MENU_MOTION=1', 'transient::gtk_menu_tests::actual_gtk_popup_submenus_ease_open_and_closed', 'POPUP-SUBMENU pass ', 'actual GTK widgets, frame clock and GLib timers under private X11 (PopupSubMenu height and arrow, #501); the NetworkManager and IBus menus holding them are not driven by a proof'),
               ('background-menu-rows', 'TUNA_REQUIRE_BACKGROUND_MENU=1', 'background_menu::tests::actual_gtk_background_menu_lists_gnomes_rows_and_opens_their_panels', 'BACKGROUND-MENU pass ', 'actual GTK popup rows and buttons under private X11 (#1184); the compositor gestures, the layer surface and the real click are proven by G-BACKGROUND-MENU'),
               ('lock-curtain', 'TUNA_REQUIRE_LOCK_CURTAIN=1', 'lock_curtain::gtk_curtain_tests::actual_gtk_curtain_pages_follow_progress_and_policy', 'LOCK-CURTAIN pass ', 'actual GTK widget allocation, focus and frame clock under private X11; the session-lock surface, real input and frozen-clock frames are proven by G-LOCK-CURTAIN-CLOCK, G-LOCK-CURTAIN-POLICY and G-LOCK-CURTAIN-DRAG'),
@@ -4752,6 +4776,8 @@ jobs:
         include:
           - report: sound-profile
             gate: V-SOUND-PROFILE
+          - report: settings-network
+            gate: V-SETTINGS-NETWORK
           - report: sound-profile-restart
             gate: V-SOUND-PROFILE-RESTART
     steps:
@@ -5349,6 +5375,7 @@ jobs:
             --assertions ledger-in/gtk-shell/mount-processes/assertions.txt \
             --assertions ledger-in/gtk-shell/lock-power-card/assertions.txt \
             --assertions ledger-in/gtk-shell/close-dialog-scale-in/assertions.txt \
+            --assertions ledger-in/gtk-shell/keyring-dialog-entries/assertions.txt \
             --assertions ledger-in/gtk-shell/qs-dim/assertions.txt \
             --assertions ledger-in/gtk-shell/notify-stack/assertions.txt \
             --assertions ledger-in/gtk-shell/notify-link/assertions.txt \

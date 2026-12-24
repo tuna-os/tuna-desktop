@@ -122,6 +122,9 @@ class Selection(unittest.TestCase):
                      "tests/gnome-reference/ibus-client.py",
                      "tests/gnome-reference/close-dialog.js",
                      "scripts/lib/tuna-close-dialog-compare",
+                     "tests/gnome-reference/keyring-prompt.js",
+                     "scripts/lib/tuna-keyring-prompt-client.sh",
+                     "scripts/lib/tuna-keyring-prompt-compare",
                      "scripts/tuna-parity-capture",
                      "scripts/lib/tuna-parity-close-dialog.sh"):
             for run in (0, 4):
@@ -137,6 +140,19 @@ class Selection(unittest.TestCase):
         for run in (0, 4):
             self.assertEqual(pr("tests/gnome-reference/close-dialog-reference.json", run=run),
                              ["desktop-proofs", "gtk-shell"])
+
+    def test_the_measured_keyring_reference_runs_what_reads_it(self):
+        # G-KEYRING-PROMPTER's measured sizes.
+        for run in (0, 4):
+            self.assertEqual(pr("tests/gnome-reference/keyring-prompt-reference.json", run=run),
+                             ["gtk-shell"])
+
+    def test_the_keyring_gates_run_the_size_checks_own_test(self):
+        # tuna-gnome-reference-tests.sh runs its size check in desktop-proofs.
+        for run in (0, 4):
+            lanes = pr("scripts/lib/tuna-keyring-prompter-proof.sh", run=run)
+            self.assertIn("desktop-proofs", lanes)
+            self.assertIn("gtk-shell", lanes)
 
     def test_the_measured_swipe_reference_runs_what_reads_it(self):
         # The distiller's lane, and G-SWIPE-GNOME51's replay of the capture.
@@ -391,6 +407,7 @@ class Selection(unittest.TestCase):
         self.assertEqual(pr("scripts/lib/vm_unlock_wake.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_usb_protection.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_retention.py"), ["arch-package", "marlin-vm"])
+        self.assertEqual(pr("scripts/lib/vm_datetime_persist.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("packaging/marlin/vm-lane/tuna-vm-retention-tick.c"),
                          ["arch-package", "marlin-image", "marlin-vm"])
         # The nested GTK gates (G-*) live in the GTK shell proof; journey
@@ -726,6 +743,14 @@ class Selection(unittest.TestCase):
             with self.subTest(run=run):
                 self.assertIn("orca-speech", pr("crates/compositor/src/popup_focus.rs", run=run, size=0))
 
+    def test_the_search_announcement_always_runs_the_speech_proof(self):
+        # G-ORCA-SPEECH-SEARCH is the only end-to-end proof that the default
+        # result is spoken: search_nav.rs decides it, overview.rs feeds it.
+        for path in ("crates/shell-gtk/src/search_nav.rs", "crates/shell-gtk/src/overview.rs"):
+            for run in range(len(m.ROTATION)):
+                with self.subTest(path=path, run=run):
+                    self.assertIn("orca-speech", pr(path, run=run, size=0))
+
     def test_gdm_reauthentication_always_runs_the_vm_lifecycle(self):
         # V-LOCK-FAILLOCK is the only gate that runs it against GDM itself;
         # a change never waits for the round-robin to pick marlin-vm.
@@ -881,6 +906,10 @@ class Selection(unittest.TestCase):
                     # journey builds the .deb that ships it (G-IDENTITY-DEB).
                     self.assertIn('journey', pr(path, run=run))
                     self.assertNotIn('gtk-shell', pr(path, run=run))
+        # Its run against a real Synapse (G-IDENTITY-LIVE-*).
+        for path in ("scripts/tuna-identity-live-proof",
+                     "scripts/lib/synapse-requirements.txt"):
+            self.assertEqual(pr(path), ["desktop-proofs"])
         # Its unit and activation file: only the packages install them.
         for path in ("share/systemd/user/tuna-identityd.service",
                      "share/dbus-1/services/org.tunaos.Identity1.service"):
@@ -2090,6 +2119,12 @@ sys.exit(subprocess.run(["jq", "-r", query], input=json.dumps(page), text=True).
         for gate in ("G-IDENTITY-DEVICE-SIGNED pass", "G-IDENTITY-TAMPER pass",
                      "G-IDENTITY-ACCOUNT pass"):
             self.assertIn(gate, step["run"])
+        # The live proof appends to the same file before it is uploaded.
+        live = next(i for i, s in enumerate(job["steps"])
+                    if "scripts/tuna-identity-live-proof" in str(s.get("run", "")))
+        self.assertIn('--assertions "$RUNNER_TEMP/identity/assertions.txt"', job["steps"][live]["run"])
+        self.assertLess(job["steps"].index(step), live)
+        self.assertEqual(job["steps"][live + 1]["with"]["name"], "identity")
         self.assertIn("identity", m._upload_names(job))
         ledger = self.jobs["parity-ledger"]["steps"]
         self.assertIn("identity", [s.get("with", {}).get("name") for s in ledger])

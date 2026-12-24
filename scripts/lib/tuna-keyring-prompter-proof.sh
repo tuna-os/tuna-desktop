@@ -14,6 +14,26 @@
 #
 # keyring_real_clients_proof then drives the real clients through the same
 # dialog (#2572): gnome-keyring-daemon, gcr-ssh-agent and pinentry-gnome3.
+
+# keyring_has_gnome_sizes DUMP: the new-password dialog of an accessible tree
+# has the sizes measured on GNOME 51 (#2673): the title's width, the entries and
+# the gap between them, and the buttons. The button's AT-SPI role name depends
+# on the installed version, as in button_showing.
+keyring_has_gnome_sizes() {
+    jq -en --slurpfile dump "$1" \
+        --slurpfile gnome "$ROOT/tests/gnome-reference/keyring-prompt-reference.json" '
+        def shown($name): first($dump[0][] | select(.showing and .bounds and .name == $name)) | .bounds;
+        def near($a; $b): ($a - $b) | fabs <= 1;
+        $gnome[0].states["25c-keyring-new"] as $g
+        | shown("Password") as $first | shown("Confirm Password") as $second
+        | first($dump[0][] | select(.showing and .bounds and .name == "Cancel"
+            and (.role == "push button" or .role == "button"))).bounds as $cancel
+        | near(shown("Choose password for new keyring")[2]; $g.title.rect[2])
+            and near($first[2]; $g.entries[0].rect[2]) and near($first[3]; $g.entries[0].rect[3])
+            and near($second[1] - $first[1]; $g.entries[1].rect[1] - $g.entries[0].rect[1])
+            and near($cancel[2]; $g.buttons[0].rect[2]) and near($cancel[3]; $g.buttons[0].rect[3])' >/dev/null
+}
+
 keyring_prompter_proof() {
     kp_marker="$ARTIFACTS/keyring-prompter.marker"
     kp_probe="$ROOT/scripts/lib/tuna-keyring-prompter-probe.py"
@@ -102,6 +122,8 @@ keyring_prompter_proof() {
     showing "$ARTIFACTS/a11y-keyring-new.json" "Confirm Password" ||
         fail G-KEYRING-PROMPTER "a new password shows no confirmation entry"
     scrot "$ARTIFACTS/keyring-new.png" >/dev/null
+    keyring_has_gnome_sizes "$ARTIFACTS/a11y-keyring-new.json" ||
+        fail G-KEYRING-PROMPTER "the new-password dialog does not have GNOME 51's sizes ($(jq -c '[.[] | select(.showing and .bounds) | [.name, .bounds]]' "$ARTIFACTS/a11y-keyring-new.json" | head -c 900))"
     xdotool type --delay 30 "abc"
     xdotool key Return
     xdotool type --delay 30 "abd"
@@ -173,7 +195,7 @@ keyring_prompter_proof() {
     kp_end quiet
     grep -q "keyring prompt callback" "$LOG" &&
         fail G-KEYRING-PROMPTER "the shell could not call a client back ($(grep 'keyring prompt callback' "$LOG" | head -2))"
-    pass G-KEYRING-PROMPTER "a gcr client's password, new-password (with a confirmation that must match) and confirm prompts show GNOME's dialog over a dimmed screen with the client's message, labels, warning and choice; Continue, Escape and StopPrompting answer them; Escape closes the dialog of a client that went quiet; the password reaches the client through the sx-aes-1 exchange"
+    pass G-KEYRING-PROMPTER "a gcr client's password, new-password (with a confirmation that must match) and confirm prompts show GNOME's dialog over a dimmed screen with the client's message, labels, warning and choice; its title, entries and buttons have the sizes measured on GNOME 51; Continue, Escape and StopPrompting answer them; Escape closes the dialog of a client that went quiet; the password reaches the client through the sx-aes-1 exchange"
 
     # Isolation: another client cannot answer, change or stop this client's
     # prompt or take its turn, and a process that watches the bus sees

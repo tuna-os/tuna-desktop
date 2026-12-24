@@ -1,0 +1,219 @@
+#!/usr/bin/env python3
+"""tuna-identity-live-proof — tuna-identityd against a real Synapse (#1547).
+
+Usage: scripts/tuna-identity-live-proof --artifacts DIR [--assertions FILE]
+
+Installs the Synapse pinned by hash in scripts/lib/synapse-requirements.txt
+into a temporary venv, starts it on a free 127.0.0.1 port with SQLite in a
+temporary directory, and runs crates/identityd/src/live_tests.rs against it.
+It takes no homeserver address: the tests only ever see the server started
+here. Online Accounts and the Secret Service are stand-ins. Needs cargo,
+dbus-daemon, python3-venv and network access to PyPI; no display.
+
+Writes synapse.log and live-test.log to DIR and, only when every live test
+really ran and passed, appends to FILE (default DIR/assertions.txt):
+
+  G-IDENTITY-LIVE-VERIFY   a peer's key is unverified, then verified, and
+                           gone once tampered with
+  G-IDENTITY-LIVE-RESTORE  a second machine restores the same key from 4S
+
+Exits 1 when the server does not start or a test fails or is skipped.
+"""
+import argparse
+import json
+import os
+import re
+import secrets
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+REQUIREMENTS = ROOT / "scripts/lib/synapse-requirements.txt"
+ENV = "TUNA_IDENTITYD_LIVE_HOMESERVER"
+TESTS = (
+    "live_tests::live_two_machines_sign_with_their_devices_and_share_one_key_through_4s",
+    "live_tests::live_two_accounts_verify_across_a_real_homeserver",
+)
+SKIPPED = "skipping the live homeserver test"
+ASSERTIONS = (
+    ("G-IDENTITY-LIVE-VERIFY pass On a real Synapse, a peer's daemon reads a published key as unverified before "
+     "and verified after the user-signing signature, and gets no key after the profile field is tampered with"),
+    ("G-IDENTITY-LIVE-RESTORE pass On a real Synapse, a second machine of the same account restores the same "
+     "p2panda key from 4S"),
+)
+START_SECONDS = 60
+TEST_SECONDS = 300
+
+
+def server_config(state, port):
+    """homeserver.yaml's content; YAML reads JSON."""
+    unlimited = {"per_second": 10000, "burst_count": 10000}
+    return {
+        "server_name": "localhost",
+        "pid_file": str(state / "synapse.pid"),
+        "listeners": [{
+            "port": port, "type": "http", "tls": False, "bind_addresses": ["127.0.0.1"],
+            "resources": [{"names": ["client"]}],  # no federation listener
+        }],
+        "federation_domain_whitelist": [],
+        "trusted_key_servers": [],
+        "report_stats": False,
+        "database": {"name": "sqlite3", "args": {"database": str(state / "homeserver.db")}},
+        "media_store_path": str(state / "media"),
+        "signing_key_path": str(state / "signing.key"),
+        "log_config": str(state / "log.json"),
+        "macaroon_secret_key": secrets.token_hex(32),
+        "form_secret": secrets.token_hex(32),
+        "enable_registration": True,
+        "enable_registration_without_verification": True,
+        "rc_message": unlimited,
+        "rc_registration": unlimited,
+        "rc_login": {"address": unlimited, "account": unlimited, "failed_attempts": unlimited},
+        "rc_joins": {"local": unlimited, "remote": unlimited},
+        "rc_invites": {"per_room": unlimited, "per_user": unlimited, "per_issuer": unlimited},
+    }
+
+
+def log_config():
+    return {
+        "version": 1,
+        "formatters": {"plain": {"format": "%(asctime)s %(levelname)s %(name)s: %(message)s"}},
+        "handlers": {"stderr": {"class": "logging.StreamHandler", "formatter": "plain"}},
+        "root": {"level": "INFO", "handlers": ["stderr"]},
+        "disable_existing_loggers": False,
+    }
+
+
+def free_port():
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+def wait_ready(server, base, seconds=START_SECONDS):
+    """Returns once `server` answers; raises if it exits or takes too long."""
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if server.poll() is not None:
+            raise RuntimeError(f"Synapse exited with status {server.returncode}")
+        try:
+            with opener.open(f"{base}/_matrix/client/versions", timeout=5) as answer:
+                if answer.status == 200:
+                    return
+        except (urllib.error.URLError, OSError):
+            pass
+        time.sleep(0.2)
+    raise RuntimeError(f"Synapse did not answer within {seconds} s")
+
+
+def test_binary(messages):
+    """The one test executable in cargo's JSON messages."""
+    built = [json.loads(line) for line in messages.splitlines() if line.startswith("{")]
+    binaries = [message["executable"] for message in built if message.get("executable")]
+    if len(binaries) != 1:
+        raise RuntimeError(f"expected one test binary, got {binaries}")
+    return binaries[0]
+
+
+def build_tests():
+    """Builds the unit tests; run directly, they never wait for cargo's locks
+    while the server is up."""
+    return test_binary(subprocess.run(
+        ["cargo", "test", "--locked", "-p", "tuna-identityd", "--lib", "--no-run",
+         "--message-format=json-render-diagnostics"],
+        cwd=ROOT, stdout=subprocess.PIPE, text=True, check=True).stdout)
+
+
+def problem(status, log):
+    """Why the run proves nothing, or None if every live test ran and passed."""
+    if SKIPPED in log:
+        return "a live test was skipped"
+    if status != 0:
+        return f"the live tests exited with status {status}"
+    results = re.findall(r"^test result: ok\. (\d+) passed; (\d+) failed; (\d+) ignored;", log, re.M)
+    if results != [(str(len(TESTS)), "0", "0")]:
+        return f"expected exactly {len(TESTS)} passed tests, got {results}"
+    for test in TESTS:
+        if f"test {test} ... ok" not in log.splitlines():
+            return f"{test} did not run"
+    return None
+
+
+def stop(server):
+    server.terminate()
+    try:
+        server.wait(timeout=15)
+    except subprocess.TimeoutExpired:
+        server.kill()
+        server.wait()
+
+
+def run_tests(command, environment, log_path):
+    with log_path.open("w") as log:
+        try:
+            status = subprocess.run(command, check=False, cwd=ROOT, env=environment, stdout=log,
+                                    stderr=subprocess.STDOUT, timeout=TEST_SECONDS).returncode
+        except subprocess.TimeoutExpired:
+            status = "timeout"
+    return problem(status, log_path.read_text(errors="replace"))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--artifacts", required=True, type=Path)
+    parser.add_argument("--assertions", type=Path, help="appended to on success (default: DIR/assertions.txt)")
+    args = parser.parse_args()
+    artifacts = args.artifacts.resolve()
+    artifacts.mkdir(parents=True, exist_ok=True)
+    assertions = args.assertions or artifacts / "assertions.txt"
+
+    tests = build_tests()
+
+    with tempfile.TemporaryDirectory(prefix="tuna-synapse-") as temp:
+        state = Path(temp)
+        subprocess.run([sys.executable, "-m", "venv", state / "venv"], check=True)
+        python = state / "venv/bin/python"
+        subprocess.run([python, "-m", "pip", "install", "--quiet", "--disable-pip-version-check",
+                        "--require-hashes", "--only-binary=:all:", "-r", REQUIREMENTS], check=True)
+        port = free_port()
+        base = f"http://127.0.0.1:{port}"
+        config = state / "homeserver.yaml"
+        config.write_text(json.dumps(server_config(state, port)))
+        (state / "log.json").write_text(json.dumps(log_config()))
+        synapse = [python, "-m", "synapse.app.homeserver", "--config-path", config]
+        with (artifacts / "synapse.log").open("w") as log:
+            subprocess.run([*synapse, "--generate-keys"], cwd=state, stdout=log, stderr=log, check=True)
+            server = subprocess.Popen(synapse, cwd=state, stdout=log, stderr=log)
+            try:
+                wait_ready(server, base)
+                failure = run_tests(
+                    [tests, "--exact", "--show-output", "--test-threads=1", *TESTS],
+                    {**os.environ, ENV: base}, artifacts / "live-test.log")
+            except RuntimeError as error:
+                failure = str(error)
+            finally:
+                stop(server)
+
+    if failure:
+        for name in ("synapse.log", "live-test.log"):
+            path = artifacts / name
+            if path.exists():
+                print(f"--- {name}", *path.read_text(errors="replace").splitlines()[-80:], sep="\n")
+        print(f"tuna-identity-live-proof: FAIL: {failure}", file=sys.stderr)
+        return 1
+    print((artifacts / "live-test.log").read_text(errors="replace"))
+    with assertions.open("a") as out:
+        out.writelines(f"{line}\n" for line in ASSERTIONS)
+    print(*ASSERTIONS, sep="\n")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

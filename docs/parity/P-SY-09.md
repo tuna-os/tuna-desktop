@@ -4,7 +4,7 @@
 
 **Status:** partial
 
-**Owner:** Remaining: explicit sync on a physical GPU (emulated virgl timeline syncobjs and feedback are proven by V-SYNCOBJ without virtio QMP surface capture; physical GPU drivers remain hardware-only), dmabuf scanout tranches (direct scanout of a fullscreen client is off by default, `TUNA_DIRECT_SCANOUT=1`, and unmeasured on a GPU; #1045), async page flips on a physical GPU (`TUNA_TEARING_CONTROL=1`, beyond GNOME 51; vkms has none; #2660), blur behind overview/Alt+Tab clones; Mutter's `xwayland-allow-grabs` focus lock for override-redirect windows (Tuna Desktop shows none); the colour protocols are tracked under P-DS-03. DRM lease: leasing a real VR headset (`non-desktop`) is hardware-only and unqualified; Mutter's monitors.xml for-lease option and per-GPU lease devices on multi-GPU systems are not implemented (Tuna Desktop drives one DRM device). Text-input v2 never sends action, language or preedit_hint (Mutter sends no language and no reachable action; preedit hints need IBus attributes input-method-v2 lacks). Toplevel drag: a still-maximized window does not move to another monitor, no move in scroll mode, no Firefox tab-detach proof, and Chromium proven nested only, not on native hardware
+**Owner:** Remaining: explicit sync on a physical GPU (emulated virgl timeline syncobjs and feedback are proven by V-SYNCOBJ without virtio QMP surface capture; physical GPU drivers remain hardware-only), direct scanout of a fullscreen client and its dmabuf scanout tranche are off by default (`TUNA_DIRECT_SCANOUT=1`) and unmeasured on a GPU (#1045), async page flips on a physical GPU (`TUNA_TEARING_CONTROL=1`, beyond GNOME 51; vkms has none; #2660), blur behind overview/Alt+Tab clones; Mutter's `xwayland-allow-grabs` focus lock for override-redirect windows (Tuna Desktop shows none); the colour protocols are tracked under P-DS-03. DRM lease: leasing a real VR headset (`non-desktop`) is hardware-only and unqualified; Mutter's monitors.xml for-lease option and per-GPU lease devices on multi-GPU systems are not implemented (Tuna Desktop drives one DRM device). Text-input v2 never sends action, language or preedit_hint (Mutter sends no language and no reachable action; preedit hints need IBus attributes input-method-v2 lacks). Toplevel drag: a still-maximized window does not move to another monitor, no move in scroll mode, no Firefox tab-detach proof, and Chromium proven nested only, not on native hardware
 
 **Tests:**
 
@@ -98,7 +98,22 @@
 - cargo:direct_scanout_leaves_what_only_the_renderer_can_do_to_it
 - cargo:direct_scanout_takes_only_a_whole_unscaled_buffer_of_a_known_layout
 - cargo:direct_scanout_asks_a_refusing_kernel_again_only_for_a_new_scene
+- cargo:direct_scanout_refuses_a_layout_only_for_errors_that_reject_the_buffer
+- cargo:a_failed_drm_commit_names_its_errno
+- cargo:direct_scanout_retries_an_import_that_failed_for_want_of_resources
 - cargo:direct_scanout_counts_client_frames_and_reports_the_last_queued
+- cargo:direct_scanout_is_not_in_use_once_the_output_stops_showing_it
+- proof:D-SCANOUT-TRANCHE
+- cargo:direct_scanout_reports_its_tranche_whatever_the_global_can_carry
+- cargo:a_scanout_tranche_is_what_the_renderer_and_the_plane_both_read
+- cargo:a_scanout_tranche_outlives_interruptions_but_not_fullscreen
+- cargo:a_window_is_fullscreen_on_its_own_output_until_it_leaves
+- cargo:a_fullscreen_window_moved_to_another_output_is_fullscreen_only_there
+- cargo:a_floating_window_that_covers_its_output_counts_as_fullscreen_there
+- cargo:a_fullscreen_column_stays_fullscreen_on_its_output_wherever_the_strip_scrolls
+- cargo:a_scanout_candidates_feedback_gains_a_scanout_tranche_and_loses_it_again
+- cargo:a_surface_asking_while_a_scanout_candidate_gets_the_tranche_at_once
+- cargo:a_version_3_dmabuf_global_sends_no_scanout_feedback
 - proof:D-TEARING-CONTROL
 - cargo:tearing_control_is_off_unless_the_flag_is_exactly_one
 - cargo:tearing_control_is_advertised_only_with_the_flag_and_async_page_flips
@@ -142,4 +157,5 @@ G-TOPLEVEL-DRAG-SHAKE does the same with a shown, maximized window: as Mutter's 
 G-TOPLEVEL-DRAG-BROWSER (blur-parity lane, `scripts/tuna-toplevel-drag-proof`) is a nested Chromium proof on the packaged compositor: Fedora's Chromium, driven by pointer and keyboard input alone, detaches a tab through `get_xdg_toplevel_drag` and `attach`, the window follows the pointer and stays where dropped, the tab reattaches over the original strip, Escape cancels, and the browser exiting mid-drag releases the grab;
 Firefox tab detach and native hardware remain unproven;
 D-DIRECT-SCANOUT (drm-smoke, vkms) has the kernel's primary plane read a fullscreen client's own dmabuf with `TUNA_DIRECT_SCANOUT=1` (`crates/compositor/src/drm/direct_scanout.rs`), and the compositor's buffer once the window leaves fullscreen;
+D-SCANOUT-TRANCHE, in the same session, has the output's scanout tranche list the XRGB8888 LINEAR layout that plane is reading. Where the global is version 4 or later the client must also get the tranche while fullscreen and lose it after; with a version 3 global the pass message says that delivery was not exercised, and headless client tests cover it;
 D-TEARING-CONTROL (drm-smoke, vkms) sets `TUNA_TEARING_CONTROL=1` too: the kernel reports no async page flips, so `wp_tearing_control_manager_v1` is absent and every direct frame is a normal flip. The hint, the flip decision, its fallback and the feedback flags are covered by headless and unit tests (`crates/compositor/src/tearing_control.rs`, `crates/compositor/src/drm/async_flip.rs`); a real async flip needs a physical GPU and is unproven

@@ -729,7 +729,8 @@ It depends on phase 1 only.
 Tracked in #1547.
 
 Build the key, the oo7 storage, the 4S backup, the signed binding, and
-`ResolveKey` / `ResolveUser`.
+`ResolveKey` / `ResolveUser`. SAS happens in a Matrix client, and the
+daemon only reads its result, the cross-signing signatures.
 
 Exit: two VMs with two accounts.
 
