@@ -1322,6 +1322,8 @@ pub struct Runtime {
     pipewire: Option<crate::screencast::PipeWire>,
     /// Running screen casts.
     casts: Vec<crate::screencast::Cast>,
+    /// The last capture frame went through the magnifier.
+    capture_magnified: bool,
     /// Per-monitor, size-qualified HDR capture targets; `None` caches a
     /// failed readback qualification instead of retrying every frame.
     #[cfg(feature = "drm")]
@@ -2437,6 +2439,7 @@ impl Runtime {
             a11y_keyboard,
             pipewire: None,
             casts: Vec::new(),
+            capture_magnified: false,
             #[cfg(feature = "drm")]
             capture_hdr: Default::default(),
             cast_outputs,
@@ -6106,6 +6109,7 @@ impl Runtime {
             .as_ref()
             .filter(|plan| !plan.effects.identity)
             .and_then(|_| crate::magnifier::effects_program(renderer));
+        self.capture_magnified = zoom_plan.is_some();
         // The magnifier's passes (#349): captures and casts carry the
         // zoom region as shown, without the pointer sprite.
         let zoomed = match zoom_plan.as_ref() {
@@ -6228,6 +6232,106 @@ impl Runtime {
             .ok()?;
         let bytes = renderer.map_texture(&mapping).ok()?.to_vec();
         Some((size.w, size.h, bytes))
+    }
+
+    /// The pointer for a `cursor-mode` metadata frame of `connector`'s
+    /// output (the primary when `None`) cropped to `source`, taken just
+    /// after [`render_pixels`](Self::render_pixels) rendered it. `None`
+    /// while locked, while no pointer is shown, while that frame was
+    /// magnified (which carries no pointer) and outside the source.
+    fn cursor_sample(
+        &mut self,
+        connector: Option<&str>,
+        source: (i32, i32, i32, i32),
+    ) -> Option<crate::screencast::CursorSample> {
+        #[cfg(not(feature = "drm"))]
+        let _ = connector;
+        if self.is_locked() || self.capture_magnified || !self.pointer_in_session_frames() {
+            return None;
+        }
+        let (offset, scale) = match &self.backend {
+            Backend::Winit(_) => ((0, 0), self.scale),
+            #[cfg(feature = "drm")]
+            Backend::Drm(drm) => {
+                let out = match connector {
+                    Some(name) => drm.outputs.iter().find(|o| o.name == name)?,
+                    None => drm.outputs.first()?,
+                };
+                (out.loc, out.scale)
+            }
+        };
+        let pointer = self.manager.pointer_pos();
+        let position =
+            crate::screencast::frame_position((pointer.x, pointer.y), offset, scale, source)?;
+        let (image, hotspot) = self.cursor_bitmap(scale)?;
+        Some(crate::screencast::CursorSample {
+            position,
+            hotspot,
+            image,
+        })
+    }
+
+    /// The pointer image alone at `scale`, and its hotspot in it.
+    fn cursor_bitmap(
+        &mut self,
+        scale: f64,
+    ) -> Option<(crate::screencast::CursorImage, (i32, i32))> {
+        use smithay::backend::renderer::element::Element;
+        use smithay::backend::renderer::{ExportMem, Offscreen};
+        let what = self.session_pointer();
+        let now = self.animation_clock.now();
+        let renderer = match &mut self.backend {
+            Backend::Winit(backend) => backend.renderer(),
+            #[cfg(feature = "drm")]
+            Backend::Drm(drm) => drm.renderer_mut(),
+        };
+        // Measured with the hotspot at the origin, then drawn with the
+        // image's corner there.
+        let probe = self
+            .cursor
+            .sprite_at(renderer, &what, (0.0, 0.0).into(), scale, now);
+        let bounds = probe
+            .images
+            .iter()
+            .map(|e| e.geometry(1.0.into()))
+            .chain(probe.surface.iter().map(|e| e.geometry(scale.into())))
+            .reduce(Rectangle::merge)
+            .unwrap_or_default();
+        let max = crate::screencast::MAX_CURSOR_SIDE as i32;
+        let (w, h) = (bounds.size.w.clamp(0, max), bounds.size.h.clamp(0, max));
+        let hotspot = (-bounds.loc.x, -bounds.loc.y);
+        let mut image = crate::screencast::CursorImage {
+            size: (w as u32, h as u32),
+            rgba: Vec::new(),
+        };
+        if w == 0 || h == 0 {
+            return Some((image, hotspot));
+        }
+        let sprite = self.cursor.sprite_at(
+            renderer,
+            &what,
+            (f64::from(hotspot.0), f64::from(hotspot.1)).into(),
+            scale,
+            now,
+        );
+        // Abgr8888 is RGBA in memory, SPA's bitmap format.
+        let fourcc = smithay::backend::allocator::Fourcc::Abgr8888;
+        let size: smithay::utils::Size<i32, smithay::utils::Physical> = (w, h).into();
+        let mut texture: smithay::backend::renderer::gles::GlesTexture =
+            renderer.create_buffer(fourcc, (w, h).into()).ok()?;
+        let mut target = renderer.bind(&mut texture).ok()?;
+        {
+            let full = Rectangle::from_size(size);
+            let mut frame = renderer.render(&mut target, size, Transform::Normal).ok()?;
+            frame.clear([0.0, 0.0, 0.0, 0.0].into(), &[full]).ok()?;
+            crate::cursor::draw_sprite(&mut frame, &sprite, scale, &[full], None).ok()?;
+            let _ = frame.finish().ok()?;
+        }
+        let mapping = renderer
+            .copy_framebuffer(&target, Rectangle::from_size((w, h).into()), fourcc)
+            .ok()?;
+        image.rgba = renderer.map_texture(&mapping).ok()?.to_vec();
+        Some((image, hotspot))
     }
 
     /// The screen magnifier's tracking points this frame (#349), in
@@ -6384,6 +6488,7 @@ impl Runtime {
     /// D-Bus side asked for, and feed every streaming cast a frame.
     fn screencast_tick(&mut self) {
         use crate::mutter::CastTarget;
+        use crate::screencast::CursorMode;
         if self.is_locked() {
             for grant in self.cast_grants.values() {
                 grant.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -6432,18 +6537,27 @@ impl Runtime {
         }
         // An area cast with no output under it gets no frames
         // (meta-stream-source-area.c watches only the views over it).
-        let wanted: Vec<(usize, CastTarget, crate::screencast::CaptureFrame, bool)> = self
+        let wanted: Vec<(
+            usize,
+            CastTarget,
+            crate::screencast::CaptureFrame,
+            CursorMode,
+        )> = self
             .casts
             .iter()
             .enumerate()
             .filter_map(|(i, cast)| {
                 cast.wants_frame()
-                    .map(|size| (i, cast.target.clone(), size, cast.embed_cursor))
+                    .map(|size| (i, cast.target.clone(), size, cast.cursor_mode))
             })
             .collect();
         drop(guard);
         let excluded = self.manager.capture_excluded();
-        for (index, target, negotiated, embed) in wanted {
+        for (index, target, negotiated, cursor_mode) in wanted {
+            let embed = cursor_mode == CursorMode::Embedded;
+            // The pointer for a metadata stream, taken with its frame.
+            let metadata = cursor_mode == CursorMode::Metadata;
+            let mut cursor = None;
             let size = negotiated.size;
             let fourcc = negotiated.format.fourcc();
             let frame = match &target {
@@ -6462,7 +6576,11 @@ impl Runtime {
                         #[cfg(feature = "drm")]
                         Backend::Drm(_) => Some(connector.as_str()),
                     };
-                    self.render_pixels(output, fourcc, embed, Ghosts::Drawn, &excluded)
+                    let frame = self.render_pixels(output, fourcc, embed, Ghosts::Drawn, &excluded);
+                    if let Some((w, h, _)) = frame.as_ref().filter(|_| metadata) {
+                        cursor = self.cursor_sample(output, (0, 0, *w, *h));
+                    }
+                    frame
                 }
                 CastTarget::Area(logical) => {
                     // Like meta-stream-source-area.c on_monitors_changed,
@@ -6485,7 +6603,9 @@ impl Runtime {
                     };
                     #[cfg(not(feature = "drm"))]
                     let _ = snapshot;
-                    self.render_pixels(output, fourcc, embed, Ghosts::Drawn, &excluded).and_then(|(w, h, pixels)| {
+                    let frame = self
+                        .render_pixels(output, fourcc, embed, Ghosts::Drawn, &excluded)
+                        .and_then(|(w, h, pixels)| {
                         let cropped = crate::screencast::crop(&pixels, (w, h), area);
                         if cropped.is_none() {
                             eprintln!(
@@ -6494,7 +6614,11 @@ impl Runtime {
                             );
                         }
                         cropped.map(|cropped| (area.2, area.3, cropped))
-                    })
+                    });
+                    if metadata && frame.is_some() {
+                        cursor = self.cursor_sample(output, area);
+                    }
+                    frame
                 }
             };
             let Some(cast) = self.casts.get_mut(index) else {
@@ -6515,7 +6639,7 @@ impl Runtime {
                 continue;
             };
             cast.frameless = false;
-            cast.send_frame(w, h, &bgrx);
+            cast.send_frame(w, h, &bgrx, cursor.as_ref());
         }
         #[cfg(feature = "drm")]
         if self.casts.is_empty() {
@@ -7112,7 +7236,7 @@ impl Runtime {
                 stream_id,
                 grant,
                 target,
-                embed_cursor,
+                cursor_mode,
                 monitor,
                 signal,
             } => {
@@ -7164,15 +7288,13 @@ impl Runtime {
                 let offer = crate::screencast::StreamOffer {
                     size,
                     hdr_available: self.hdr_capture_available(&target),
+                    cursor_mode,
                 };
                 let Some(pw) = self.pipewire.as_ref() else {
                     return;
                 };
                 match pw.start_cast(session_id, stream_id, target, monitor, offer, signal) {
-                    Some(mut cast) => {
-                        cast.embed_cursor = embed_cursor;
-                        self.casts.push(cast);
-                    }
+                    Some(cast) => self.casts.push(cast),
                     None => eprintln!("tuna-compositor: screen cast: stream failed to start"),
                 }
             }
