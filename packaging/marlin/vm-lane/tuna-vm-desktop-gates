@@ -154,12 +154,18 @@ PICTURE_SIZE, PICTURE_BORDER = 320, 40
 DAY = ("#ff0000", "#00ff00", "#0000ff", "#ffff00", "#ffffff")
 NIGHT = ("#0000ff", "#ffff00", "#ff0000", "#00ff00", "#000000")
 STATIC_SECONDS, BLEND_SECONDS = 15, 20
+# V-BACKGROUND-PERSIST: its dark-style SVG, the keys it keeps over a reboot and
+# where its files live, which unlike RUNTIME outlives the session.
+DARK = ("#ffff00", "#ff0000", "#00ff00", "#0000ff", "#000000")
+PERSIST_PARENT = pathlib.Path("/var/tmp")
+PERSIST_KEYS = ("picture-uri", "picture-uri-dark", "picture-options", "primary-color", "secondary-color",
+                "color-shading-type", "color-scheme")
 # V-BACKGROUND-* and V-ACCENT-COLOR: each key's schema and the new values it
 # accepts. The first `get` keeps the originals, which `set` always accepts; a
 # picture URI otherwise takes only the fixture's own files and installed backgrounds.
 COLOR = re.compile(r"#[0-9a-f]{6}")
 PICTURE_URI = re.compile(r"file:///\S+/tuna-vm-gates-[0-9a-f]{16,32}-wallpaper/"
-                         r"(?:day\.png|night\.svg|cut\.xml|slideshow\.xml)"
+                         r"(?:day\.png|night\.svg|dark\.svg|cut\.xml|slideshow\.xml)"
                          r"|file:///usr/share/backgrounds/(?:[\w-][\w.-]*/)*[\w-][\w.-]*", re.ASCII)
 APPEARANCE_SAVED = pathlib.Path("/run/tuna-vm-appearance.json")
 APPEARANCE = {
@@ -1205,11 +1211,14 @@ def motion_settings(action, *values):
     return {name: call_user("gsettings", "get", schema, name).strip("'") for schema, name, _ in keys}
 
 
+def read_appearance(name):
+    return ast.literal_eval(call_user("gsettings", "get", APPEARANCE[name][0], name))
+
+
 def appearance(action, key=None, value=None):
     """The desktop background's keys, accent-color and color-scheme, as plain values:
     gsettings prints and takes strings and enums as quoted GVariant text."""
-    def read(name):
-        return ast.literal_eval(call_user("gsettings", "get", APPEARANCE[name][0], name))
+    read = read_appearance
     if action == "get" and key is None:
         values = {name: read(name) for name in APPEARANCE}
         if not APPEARANCE_SAVED.exists():
@@ -1300,10 +1309,10 @@ def slideshow_xml(day, night, start):
             f"{slides}</background>\n")
 
 
-def wallpaper(action, key):
+def wallpaper(action, key, parent=None):
     """The V-BACKGROUND-PLACEMENT and V-BACKGROUND-SLIDESHOW files, which the
     session user can read, and the clock the slideshow runs on."""
-    directory = RUNTIME / f"tuna-vm-gates-{key}-wallpaper"
+    directory = (parent or RUNTIME) / f"tuna-vm-gates-{key}-wallpaper"
     day, night = directory / "day.png", directory / "night.svg"
     if action == "start":
         directory.mkdir()
@@ -1328,6 +1337,41 @@ def wallpaper(action, key):
             shutil.rmtree(directory)
         return {"removed": present}
     raise ValueError("unknown wallpaper action")
+
+
+def background_persist(action, key):
+    """V-BACKGROUND-PERSIST (#360): wallpaper()'s files and the user's own
+    values on storage a reboot keeps, and what one boot's session holds."""
+    directory = PERSIST_PARENT / f"tuna-vm-gates-{key}-wallpaper"
+    originals = directory / "originals.json"
+
+    def settings():
+        return {name: read_appearance(name) for name in PERSIST_KEYS}
+    if action == "start":
+        values = settings()
+        result = wallpaper("start", key, PERSIST_PARENT)
+        dark = directory / "dark.svg"
+        dark.write_text(svg(picture_rects(DARK)))
+        dark.chmod(0o644)
+        originals.write_text(json.dumps(values))
+        result["uris"][dark.name] = dark.as_uri()
+        result["originals"] = values
+        return result
+    if action in ("slideshow", "clock", "stop"):
+        return wallpaper(action, key, PERSIST_PARENT)
+    if action == "observe":
+        compositors = []
+        for pid in owned_processes("tuna-compositor"):
+            stat = pathlib.Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+            compositors.append({"pid": pid, "start_ticks": int(stat[19])})
+        return {"boot_id": pathlib.Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
+                "compositors": compositors, "settings": settings(),
+                "files": sorted(path.name for path in directory.glob("*"))}
+    if action == "restore":
+        for name, value in json.loads(originals.read_text()).items():
+            call_user("gsettings", "set", APPEARANCE[name][0], name, repr(value))
+        return settings()
+    raise ValueError("unknown background-persist action")
 
 
 def installed_package(name):
@@ -3676,6 +3720,8 @@ def main():
         result = screensaver(*args)
     elif action == "gates-wallpaper":
         result = wallpaper(args[0], nonce(args[1]))
+    elif action == "gates-background-persist":
+        result = background_persist(args[0], nonce(args[1]))
     elif action == "gates-stock-background":
         result = stock_background(*args)
     elif action.startswith("gates-tray-"):

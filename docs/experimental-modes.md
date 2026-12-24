@@ -34,7 +34,17 @@ turns Scrolling on if it is off. A small card at the screen's edge
 (`crates/shell-gtk/src/layout_tour_window.rs`) asks for one action at a
 time, with the keys and swipes set now, and goes on when the compositor
 reports the action done (`crates/compositor/src/layout_events.rs`, the
-named feature `layout_event`). The tour uses the windows the user has open.
+named feature `layout_event`).
+
+The tour practises on windows of its own, *Practice Window 1* and *Practice
+Window 2*, which it opens on an empty workspace. Opening them and switching
+there advance no step. However the tour ends, it closes those two and no
+other window, and goes back to the workspace and window you were on; if the
+session locks, the return waits for the unlock. When every workspace holds a
+window (a fixed number of workspaces, all in use), the tour runs on your open
+windows instead, and its card says so. If the shell restarts, the practice
+windows close with it and you stay on the workspace you are on.
+
 *Skip* and locking the session close the card and go back to the layout
 before the tour (Scrolling stays on when you had turned it on yourself); leaving Scrolling, for example with Super+Shift+T, closes
 it and keeps the layout chosen. Mosaic has no tour yet.

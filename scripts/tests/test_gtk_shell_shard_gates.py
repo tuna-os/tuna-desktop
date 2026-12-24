@@ -18,6 +18,7 @@ NOTIFY = (SCRIPTS / "lib/tuna-notify-lock-proof.sh").read_text()
 PART_2 = (SCRIPTS / "lib/tuna-gtk-shell-proof-part-2.sh").read_text()
 OSK = (SCRIPTS / "tuna-osk-proof").read_text()
 EXCLUSION = (SCRIPTS / "tuna-capture-exclusion-proof").read_text()
+SHELL_PROOF = (SCRIPTS / "tuna-gtk-shell-proof").read_text()
 
 
 def function(source, name):
@@ -142,6 +143,77 @@ class OskProofNamesItsFailure(Scratch):
     def test_success_prints_no_failure(self):
         out = self.run_proof("exit 0")
         self.assertEqual((out.returncode, out.stderr), (0, ""))
+
+
+@unittest.skipUnless(shutil.which("glib-compile-schemas") and shutil.which("gsettings"), "needs GLib tools")
+class OskProofReducedMotionSchema(Scratch):
+    """CI's schemas predate GNOME 51's reduced-motion key, so `gsettings set`
+    ended the OSK proof in G-OSK-POPUP-CLOSE with no failed check."""
+
+    def test_the_key_is_provided_before_the_shell_starts(self):
+        block = re.search(r"^if ! gsettings range org\.gnome\.desktop\.a11y\.interface reduced-motion.*?^fi$",
+                          OSK, re.M | re.S)
+        self.assertIsNotNone(block, "no schema for hosts without reduced-motion")
+        self.assertLess(block.start(), OSK.index('"$BIN_DIR/tuna-compositor" --backend'))
+        script = f'''set -eu
+ROOT="{SCRIPTS.parent}" ARTIFACTS="$PWD"
+gsettings() {{
+    [ -n "${{GSETTINGS_SCHEMA_DIR:-}}" ] || return 1
+    command gsettings "$@"
+}}
+{block.group()}
+command gsettings range org.gnome.desktop.a11y.interface reduced-motion
+printf '%s\\n' "$GSETTINGS_SCHEMA_DIR"
+'''
+        out = sh(script, self.dir)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn("'reduce'", out.stdout)
+
+    def test_a_setting_that_cannot_be_written_names_its_check(self):
+        calls = re.findall(r"^tuna_gsettings_(?:set|reset) .*(?:\n    .*)?", OSK, re.M)
+        self.assertEqual(len(calls), 6)
+        for call in calls:
+            script = ("tuna_gsettings_set() { return 1; }\ntuna_gsettings_reset() { return 1; }\n"
+                      'fail() { echo "$1 $2"; exit 1; }\nosk_close_fail() { fail G-OSK-POPUP-CLOSE "$1"; }\n'
+                      "set -e\n" + call)
+            self.assertRegex(sh(script, self.dir).stdout, "^G-OSK-", call)
+
+
+class NotificationExpandClick(Scratch):
+    """CI's click on the drawn Expand button dismissed the date menu: record
+    what the press met, and give the pointer time there before pressing."""
+
+    def test_a_failed_click_leaves_its_evidence(self):
+        step = NOTIFY[NOTIFY.index("    # Control: a click on the expand button"):
+                      NOTIFY.index('    sleep 1\n    nl_dump activate-expanded G-NOTIFY-LIST-ACTIVATE')]
+        helper = re.search(r"^nl_click\(\) \{.*?^\}$", NOTIFY, re.M | re.S)
+        script = '''
+ARTIFACTS=. WID=7
+sleep() { echo sleep >>calls; }
+xdotool() {
+    echo "xdotool $*" >>calls
+    [ "$1" != getmouselocation ] || echo "x:628 y:72 screen:0 window:7"
+}
+scrot() { for a; do f=$a; done; : >"$f"; }
+nl_dump() { : >"a11y-notify-$1.json"; }
+nl_card_point() { echo "628 72"; }
+nl_until() { return 1; }
+fail() { echo "$1 $2"; exit 1; }
+''' + (helper.group() if helper else "") + "\n" + step
+        out = sh(script, self.dir)
+        self.assertIn("did not expand the card", out.stdout, out.stderr)
+        calls = (self.dir / "calls").read_text().splitlines()
+        move = calls.index("xdotool mousemove --window 7 628 72")
+        press = calls.index("xdotool click 1")
+        self.assertIn("sleep", calls[move:press])
+        record = (self.dir / "notify-lock-activate-expand-pointer.txt").read_text()
+        self.assertIn("628 72", record)
+        self.assertIn("x:628 y:72", record)
+        self.assertTrue((self.dir / "notify-lock-activate-expand-after.png").exists())
+        self.assertTrue((self.dir / "a11y-notify-activate-expand-after.json").exists())
+
+    def test_the_compositor_logs_what_each_press_met(self):
+        self.assertRegex(SHELL_PROOF, r"(?m)^export TUNA_POINTER_TRACE$")
 
 
 class CaptureExclusionGeometry(unittest.TestCase):

@@ -61,6 +61,10 @@ pub struct OutputSnapshot {
 /// The runtime keeps this current; D-Bus calls read it.
 pub type Outputs = Arc<Mutex<Vec<OutputSnapshot>>>;
 
+/// The seat's xkb keymap as text. The runtime replaces the value when the
+/// keymap changes; live EIS connections compare it.
+pub type Keymap = Arc<Mutex<Arc<str>>>;
+
 /// What one stream shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CastTarget {
@@ -202,7 +206,7 @@ pub enum ToLoop {
         grant: Arc<AtomicBool>,
     },
     RemoteKeymap {
-        reply: std::sync::mpsc::Sender<String>,
+        reply: std::sync::mpsc::Sender<Keymap>,
     },
     /// A RemoteDesktop session's clipboard request (mutter's
     /// MetaClipboardSession); the loop owns the seat's selection.
