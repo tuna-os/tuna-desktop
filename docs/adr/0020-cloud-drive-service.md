@@ -55,6 +55,7 @@ interface `org.tuna.CloudDrive1`. Paths are absolute local paths in UTF-8.
 | `FreeUpSpace` | `s → ()` | Drop the pin and the local content |
 | `GetWebUrl` | `s → s` | The `https` address of the file's page on the service |
 | `ListVersions` | `s → a(sxt)` | The file's earlier versions, newest first: opaque id, modified in Unix seconds, size in bytes |
+| `RestoreVersion` | `ss → ()` | Make the earlier version with this id the file's content |
 | `GetStatus` | `() → su` | The state over all drives, and how many files are syncing or waiting for a sync |
 | `SetPaused` | `b → ()` | Pause or resume syncing on all drives |
 | `GetPauseReason` | `() → s` | `user`, `metered` or `power-saver`, or empty if not paused |
@@ -65,7 +66,8 @@ interface `org.tuna.CloudDrive1`. Paths are absolute local paths in UTF-8.
 
 Errors are `org.tuna.CloudDrive.Error.` followed by `InvalidPath`, `NotFound`,
 `UnsyncedChanges`, `NoWebUrl`, `NoVersions`, `WebOnly`, `Offline` or `Failed`. `Pin`,
-`FreeUpSpace`, `GetWebUrl` and `ListVersions` take files, not folders. A file
+`FreeUpSpace`, `GetWebUrl`, `ListVersions` and `RestoreVersion` take files, not
+folders. A file
 changed on one side and waiting for a sync is `syncing`.
 
 **Data safety in the sync core.**
@@ -380,9 +382,10 @@ nautilus-python plugin, adds Open in Browser and Copy Link to Files. Both use
   once each time the service appears. The plugin has not been tested inside a
   running Nautilus.
 
-**Version history (#1979).** `ListVersions` lists the earlier versions of a file.
+**Version history (#1979).** `ListVersions` lists the earlier versions of a file,
+and `RestoreVersion` restores one.
 
-- It is read-only: asking never creates, restores or deletes a version. It
+- Listing is read-only: asking never creates, restores or deletes a version. It
   downloads nothing, changes no state and does not wait for a transfer.
 - The current version is not in the list. The newest is first, and versions of
   the same time are in the order of their ids.
@@ -426,12 +429,45 @@ nautilus-python plugin, adds Open in Browser and Copy Link to Files. Both use
 - This has been tested only against the small test server, **not against a real
   Nextcloud**.
 
+*Restoring.* `RestoreVersion` takes an id from `ListVersions`.
+
+- An id that the rules above refuse, or that is not listed, is `NotFound`, and is
+  not in the error or logged. A file without a history is `NoVersions`, and a
+  web-only item `WebOnly`.
+- Nothing local is overwritten or uploaded for it. A file with local content must
+  equal the last synced content, and the remote must still have that revision,
+  else the call is `UnsyncedChanges`. A held file is `Failed`.
+- The engine is given the revision the core expects, and changes nothing if the
+  file has another one.
+- A placeholder stays one and nothing is downloaded. A file with local content is
+  then downloaded as by a sync, so a save made meanwhile becomes a conflict
+  copy. Its pin stays.
+- If that download fails, the call fails although the restore has happened. The
+  old local content and base stay, and a later sync fetches the restored
+  content.
+- It works while syncing is paused.
+- The WebDAV engine sends a `MOVE` of
+  `<server>/remote.php/dav/versions/<user id>/versions/<fileid>/<version id>`
+  with the `Destination` `<server>/remote.php/dav/versions/<user id>/restore/target`,
+  as Nextcloud's `files_versions` app expects. Both addresses are made of the
+  account's own, the user id, the file id and the version id as one path part.
+  An id that is empty, `.`, `..`, has a slash or is not in the listing sends no
+  `MOVE`.
+- Race: a `MOVE` cannot name the revision of the file it replaces. The engine
+  checks the file's ETag right before it, and a change between the two is not
+  noticed. The server saves the content it replaces as a version first, unless
+  it already has one with the same modification time, and then gives the file the
+  time of the restored version. So in that case the replaced content is not kept.
+- The server ignores a failed rollback and can still answer success. So the file
+  is looked up afterwards, and an unchanged ETag is `Failed`.
+- Restore has been tested only against stand-ins, **not against a real
+  Nextcloud**.
+
 Later slices of #1979:
 
 1. Opening a web-only item in the browser by default. This needs placeholders on
    disk: so far the core only refuses to download it.
-2. Version history: restoring a version, which must go through the sync core so
-   that unsynced local changes are never lost, then an entry in the Files menu.
+2. Version history: an entry in the Files menu to list and restore versions.
 3. Share: people, link scope, and view or edit access. This changes who can
    see a file, so it needs its own design and security review.
 4. Send to a cloud folder from the share portal.
@@ -646,7 +682,7 @@ For the service itself:
 - `crates/clouddrive/tests/sync.rs`: states, pinning, free up space,
   conflicts, races, hostile names, symlinks, new local files, what the scan
   leaves out or reports, clashes of a file with a folder, web addresses,
-  earlier versions, web-only items, the overall status and pausing.
+  earlier versions and restoring them, web-only items, the overall status and pausing.
 - `crates/clouddrive/src/tree.rs`: the scan's limits on depth, unreadable
   folders and other file systems.
 - `crates/clouddrive/tests/store.rs`: restarts, rejected and out-of-date
@@ -659,7 +695,8 @@ For the service itself:
   `G-CLOUDDRIVE-CONFLICT`, `G-CLOUDDRIVE-RESTART`, `G-CLOUDDRIVE-NEWFILE`,
   `G-CLOUDDRIVE-WEB-URL`, `G-CLOUDDRIVE-VERSIONS`, `G-CLOUDDRIVE-WEB-ONLY`,
   `G-CLOUDDRIVE-FILES-MENU`, `G-CLOUDDRIVE-WEBDAV`,
-  `G-CLOUDDRIVE-WEBDAV-VERSIONS`, `G-CLOUDDRIVE-STATUS`,
+  `G-CLOUDDRIVE-WEBDAV-VERSIONS`, `G-CLOUDDRIVE-RESTORE`,
+  `G-CLOUDDRIVE-WEBDAV-RESTORE`, `G-CLOUDDRIVE-STATUS`,
   `G-CLOUDDRIVE-SCHEDULE`, `G-CLOUDDRIVE-AUTO-PAUSE`, `G-CLOUDDRIVE-ACCOUNT`,
   `G-CLOUDDRIVE-ACCOUNT-LIVE` and `G-CLOUDDRIVE-SERVICE` for ledger row
   [P-EX-CLOUDDRIVE](../parity/P-EX-CLOUDDRIVE.md). The Files menu test runs the
