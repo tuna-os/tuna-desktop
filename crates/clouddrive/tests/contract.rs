@@ -1,9 +1,10 @@
-//! `org.tuna.CloudDrive1` on a private bus, over the mock remote and, in two
+//! `org.tuna.CloudDrive1` on a private bus, over the mock remote and, in three
 //! tests, over the WebDAV engine and a test server (G-CLOUDDRIVE-WEBDAV,
 //! G-CLOUDDRIVE-PLACEHOLDER, G-CLOUDDRIVE-PIN, G-CLOUDDRIVE-CONFLICT,
 //! G-CLOUDDRIVE-RESTART, G-CLOUDDRIVE-NEWFILE, G-CLOUDDRIVE-WEB-URL,
-//! G-CLOUDDRIVE-VERSIONS, G-CLOUDDRIVE-WEB-ONLY, G-CLOUDDRIVE-FILES-MENU,
-//! G-CLOUDDRIVE-STATUS, G-CLOUDDRIVE-SCHEDULE, G-CLOUDDRIVE-ACCOUNT). The Files menu test needs
+//! G-CLOUDDRIVE-VERSIONS, G-CLOUDDRIVE-WEBDAV-VERSIONS,
+//! G-CLOUDDRIVE-WEB-ONLY, G-CLOUDDRIVE-FILES-MENU, G-CLOUDDRIVE-STATUS,
+//! G-CLOUDDRIVE-SCHEDULE, G-CLOUDDRIVE-ACCOUNT). The Files menu test needs
 //! `/usr/bin/python3` with PyGObject, and fails without.
 
 mod support;
@@ -463,6 +464,31 @@ fn a_webdav_drive_syncs_over_the_bus() {
     session.pin("docs/a.txt").unwrap();
     assert_eq!(server.read("docs/a.txt").unwrap(), "mine");
     assert_eq!(session.state("docs/a.txt"), "synced");
+}
+
+#[test]
+fn the_versions_of_a_webdav_file_are_listed_over_the_bus() {
+    let server = DavServer::with(&[("docs/a.txt", "current")]);
+    server.set_file_id("4711");
+    let (old, new) = (
+        ("784111777", "Sun, 06 Nov 1994 08:49:37 GMT", 3),
+        ("1445412480", "Wed, 21 Oct 2015 07:28:00 GMT", 5),
+    );
+    server.set_versions("docs/a.txt", &[old, new]);
+    let session = Session::over(Arc::new(server.engine()));
+
+    let path = session.path("docs/a.txt");
+    let versions: Vec<(String, i64, u64)> = session.call("ListVersions", &(path,)).unwrap();
+    let expected = [
+        ("1445412480", 1_445_412_480, 5),
+        ("784111777", 784_111_777, 3),
+    ];
+    let expected = expected.map(|(id, modified, size)| (id.to_owned(), modified, size));
+    assert_eq!(versions, expected);
+
+    assert_eq!(session.state("docs/a.txt"), "online-only");
+    assert_eq!(std::fs::read_dir(&session.root).unwrap().count(), 0);
+    server.each_request(|request| assert_eq!(request.method, "PROPFIND"));
 }
 
 #[test]

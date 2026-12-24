@@ -41,7 +41,7 @@ const MAX_LISTING: u64 = 64 * 1024 * 1024;
 const DAV: &str = "DAV:";
 const OWNCLOUD: &str = "http://owncloud.org/ns";
 const PROPFIND: &str = r#"<?xml version="1.0" encoding="utf-8"?>
-<d:propfind xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns"><d:prop><d:resourcetype/><d:getetag/><oc:fileid/></d:prop></d:propfind>"#;
+<d:propfind xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns"><d:prop><d:resourcetype/><d:getetag/><d:getlastmodified/><d:getcontentlength/><oc:fileid/></d:prop></d:propfind>"#;
 
 /// All but the characters that never need encoding (RFC 3986, 2.3).
 const COMPONENT: &AsciiSet = &NON_ALPHANUMERIC
@@ -86,12 +86,41 @@ struct Resource {
     folder: bool,
     etag: Option<String>,
     file_id: Option<String>,
+    /// As the server sent them: only [`WebDav::versions`] needs these, so a bad
+    /// one must not break anything else.
+    modified: Option<String>,
+    size: Option<String>,
 }
 
 impl Resource {
     fn revision(&self) -> Result<Revision, EngineError> {
         let etag = self.etag.as_deref().and_then(strong);
         etag.ok_or_else(|| other("the server gives no strong ETag for a file"))
+    }
+
+    /// The Nextcloud file id, if it can be put in an address.
+    fn numeric_file_id(&self) -> Option<&str> {
+        self.file_id.as_deref().filter(|id| is_digits(id))
+    }
+
+    /// In seconds since the Unix epoch.
+    fn modified(&self) -> Option<i64> {
+        unix_time(self.modified.as_deref()?)
+    }
+
+    /// This entry of a versions collection as a version.
+    fn version(&self, id: &[u8]) -> Result<Version, EngineError> {
+        let id = String::from_utf8(id.to_vec());
+        let size = self.size.as_deref().filter(|size| is_digits(size));
+        Ok(Version {
+            id: id.map_err(|_| other("the id of a version is not UTF-8"))?,
+            modified: self
+                .modified()
+                .ok_or_else(|| other("a version has no valid time"))?,
+            size: size
+                .and_then(|size| size.parse().ok())
+                .ok_or_else(|| other("a version has no valid size"))?,
+        })
     }
 }
 
@@ -121,6 +150,55 @@ impl Read for Source<'_> {
 
 fn other(text: impl Into<String>) -> EngineError {
     EngineError::Other(text.into())
+}
+
+fn is_digits(text: &str) -> bool {
+    !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// An HTTP date in the form that servers must send (IMF-fixdate, RFC 9110,
+/// 5.6.7), such as `Sun, 06 Nov 1994 08:49:37 GMT`, in seconds since the Unix
+/// epoch.
+fn unix_time(date: &str) -> Option<i64> {
+    // 1 January 1970 was a Thursday.
+    const WEEKDAYS: [&str; 7] = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"];
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let number = |text: &str, length: usize| -> Option<i64> {
+        let valid = text.len() == length && is_digits(text);
+        valid.then(|| text.parse().ok())?
+    };
+    let (weekday, rest) = date.split_once(", ")?;
+    let mut parts = rest.strip_suffix(" GMT")?.split(' ');
+    let (day, month, year, time) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
+    if parts.next().is_some() {
+        return None;
+    }
+    let (day, year) = (number(day, 2)?, number(year, 4)?);
+    let month = MONTHS.iter().position(|name| *name == month)?;
+    let mut time = time.split(':').map(|part| number(part, 2));
+    let (hour, minute, second) = (time.next()??, time.next()??, time.next()??);
+    if time.next().is_some() || hour > 23 || minute > 59 || second > 59 {
+        return None;
+    }
+
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let february = if leap { 29 } else { 28 };
+    let lengths = [31, february, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    if !(1..=lengths[month]).contains(&day) {
+        return None;
+    }
+    // The leap days in the years from 0 up to `year`, without it.
+    let leap_days = |year: i64| (year + 3) / 4 - (year + 99) / 100 + (year + 399) / 400;
+    let days = (year - 1970) * 365 + leap_days(year) - leap_days(1970)
+        + lengths[..month].iter().sum::<i64>()
+        + day
+        - 1;
+    if WEEKDAYS[days.rem_euclid(7) as usize] != weekday {
+        return None;
+    }
+    Some(((days * 24 + hour) * 60 + minute) * 60 + second)
 }
 
 /// `etag` as a revision, unless it is weak, empty or malformed. One that is
@@ -231,6 +309,8 @@ fn resources(body: &str, host: &str) -> Result<Vec<Resource>, EngineError> {
                 folder: child(kind, DAV, "collection").is_some(),
                 etag: text(DAV, "getetag"),
                 file_id: text(OWNCLOUD, "fileid"),
+                modified: text(DAV, "getlastmodified"),
+                size: text(DAV, "getcontentlength"),
             })
         })
         .collect()
@@ -390,12 +470,17 @@ impl WebDav {
         folder: bool,
         depth: &str,
     ) -> Result<Vec<Resource>, EngineError> {
+        self.propfind_at(&self.address(path, folder)?, depth)
+    }
+
+    /// `address` must be made of the account's own and checked parts, never of
+    /// an `href`: the credential goes there.
+    fn propfind_at(&self, address: &str, depth: &str) -> Result<Vec<Resource>, EngineError> {
         let headers = [
             ("Depth", depth),
             ("Content-Type", "application/xml; charset=utf-8"),
         ];
-        let address = self.address(path, folder)?;
-        let response = self.send("PROPFIND", &address, &headers, PROPFIND)?;
+        let response = self.send("PROPFIND", address, &headers, PROPFIND)?;
         match response.status().as_u16() {
             207 => {}
             404 => return Err(EngineError::NotFound),
@@ -436,6 +521,41 @@ impl WebDav {
             return Err(EngineError::NotFound);
         }
         Ok(item)
+    }
+
+    /// The path of the collection with the versions of a file, if this account is
+    /// a user's files on Nextcloud. The user id comes from the address, as it can
+    /// differ from the name used to sign in.
+    fn versions_collection(&self, file_id: &str) -> Option<Vec<Vec<u8>>> {
+        const FILES: [&[u8]; 3] = [b"remote.php", b"dav", b"files"];
+        let entry = self
+            .collection
+            .windows(FILES.len())
+            .position(|names| names == FILES)?;
+        let user = self.collection.get(entry + FILES.len())?;
+        let mut path = self.collection[..entry].to_vec();
+        path.extend([b"remote.php".as_slice(), b"dav", b"versions"].map(<[u8]>::to_vec));
+        path.extend([user.clone(), b"versions".to_vec(), file_id.into()]);
+        Some(path)
+    }
+
+    /// Everything in a versions collection, which can include the current
+    /// version.
+    fn listed_versions(&self, collection: &[Vec<u8>]) -> Result<Vec<Version>, EngineError> {
+        let address = format!("{}{}/", self.origin, encode(collection));
+        let mut itself = false;
+        let mut versions = Vec::new();
+        for resource in self.propfind_at(&address, "1")? {
+            match resource.path.strip_prefix(collection) {
+                Some([]) if resource.folder => itself = true,
+                Some([id]) if !resource.folder => versions.push(resource.version(id)?),
+                _ => return Err(other("the list of versions has something else")),
+            }
+        }
+        if !itself {
+            return Err(other("the list of versions does not have its collection"));
+        }
+        Ok(versions)
     }
 
     /// Creates the folders above `path` that do not exist. Never the collection
@@ -586,27 +706,49 @@ impl Engine for WebDav {
 
     fn web_url(&self, path: &str) -> Result<Option<String>, EngineError> {
         // Also for a server that has no web pages: the file must exist.
-        let file_id = self.file(path)?.file_id;
+        let file = self.file(path)?;
         let entry = self
             .collection
             .iter()
             .position(|name| name == b"remote.php");
-        let (Some(id), Some(entry)) = (file_id, entry) else {
+        let (Some(id), Some(entry)) = (file.numeric_file_id(), entry) else {
             return Ok(None);
         };
-        if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
-            return Ok(None);
-        }
         let base = encode(&self.collection[..entry]);
         Ok(Some(format!("{}{base}/index.php/f/{id}", self.origin)))
     }
 
-    /// Nextcloud keeps versions in a separate DAV collection, which this does not
-    /// ask yet (ADR 0020).
+    /// Nextcloud has a DAV collection with the versions of each file. Current
+    /// servers list the current version there too, which only its time tells
+    /// apart (ADR 0020). Other servers have no history.
     fn versions(&self, path: &str) -> Result<Option<Vec<Version>>, EngineError> {
         // Also without a history: the file must exist.
-        self.file(path)?;
-        Ok(None)
+        let file = self.file(path)?;
+        let collection = file
+            .numeric_file_id()
+            .and_then(|id| self.versions_collection(id));
+        let Some(collection) = collection else {
+            return Ok(None);
+        };
+        let versions = match self.listed_versions(&collection) {
+            // The server has no versions app, or the file is gone.
+            Err(EngineError::NotFound) => None,
+            versions => Some(versions?),
+        };
+        // If the file changed meanwhile, the version that was current could pass
+        // for an earlier one.
+        let now = self.file(path)?;
+        if (&now.file_id, &now.etag, &now.modified) != (&file.file_id, &file.etag, &file.modified) {
+            return Err(EngineError::RevisionMismatch);
+        }
+        let Some(mut versions) = versions else {
+            return Ok(None);
+        };
+        let current = file
+            .modified()
+            .ok_or_else(|| other("the server gives no valid time for a file"))?;
+        versions.retain(|version| version.modified != current);
+        Ok(Some(versions))
     }
 
     fn delete(&self, path: &str, replaces: &Revision) -> Result<(), EngineError> {
@@ -626,7 +768,8 @@ impl Engine for WebDav {
     }
 }
 
-/// The other tests are in `tests/webdav.rs`; these need short timeouts.
+/// The other tests are in `tests/webdav.rs`; these need short timeouts or a
+/// private function.
 #[cfg(test)]
 mod tests {
     use std::net::{Ipv4Addr, TcpListener};
@@ -668,6 +811,61 @@ mod tests {
         result
             .recv_timeout(LONG / 4)
             .expect("the call is given up in time")
+    }
+
+    #[test]
+    fn an_http_date_is_read_as_unix_time() {
+        for (date, expected) in [
+            ("Thu, 01 Jan 1970 00:00:00 GMT", 0),
+            ("Wed, 31 Dec 1969 23:59:59 GMT", -1),
+            ("Sun, 06 Nov 1994 08:49:37 GMT", 784_111_777),
+            ("Tue, 29 Feb 2000 12:00:00 GMT", 951_825_600),
+            ("Thu, 29 Feb 2024 23:59:59 GMT", 1_709_251_199),
+            ("Fri, 01 Mar 2024 00:00:00 GMT", 1_709_251_200),
+            ("Mon, 01 Mar 2100 00:00:00 GMT", 4_107_542_400),
+            ("Fri, 31 Dec 9999 23:59:59 GMT", 253_402_300_799),
+            ("Sat, 01 Jan 0000 00:00:00 GMT", -62_167_219_200),
+        ] {
+            assert_eq!(unix_time(date), Some(expected), "{date}");
+        }
+    }
+
+    #[test]
+    fn a_malformed_http_date_is_refused() {
+        for date in [
+            "",
+            "garbage",
+            ", GMT",
+            "784111777",
+            "Sun, 00 Nov 1994 08:49:37 GMT",
+            "Thu, 31 Nov 1994 08:49:37 GMT",
+            "Wed, 29 Feb 2023 00:00:00 GMT",
+            "Mon, 29 Feb 2100 00:00:00 GMT",
+            "Sun, 06 Nox 1994 08:49:37 GMT",
+            "Sun, 06 nov 1994 08:49:37 GMT",
+            // It was a Sunday.
+            "Mon, 06 Nov 1994 08:49:37 GMT",
+            "Sun, 06 Nov 1994 24:00:00 GMT",
+            "Sun, 06 Nov 1994 08:60:00 GMT",
+            "Sun, 06 Nov 1994 08:49:60 GMT",
+            "Sun, 06 Nov 1994 08:49 GMT",
+            "Sun, 06 Nov 1994 08:49:37:00 GMT",
+            "Sun, 06 Nov 1994 08:49:37 UTC",
+            "Sun, 06 Nov 1994 08:49:37 +0100",
+            "Sun, 06 Nov 1994 08:49:37",
+            "Sun, 6 Nov 1994 08:49:37 GMT",
+            "Sun, +6 Nov 1994 08:49:37 GMT",
+            "Sun, 06 Nov 94 08:49:37 GMT",
+            "Sun, 06 Nov 99999999999999999999 08:49:37 GMT",
+            "Sun,  06 Nov 1994 08:49:37 GMT",
+            "Sun, 06 Nov 1994 08:49:37 x GMT",
+            "Sun, ٠٦ Nov 1994 08:49:37 GMT",
+            // The two obsolete forms.
+            "Sunday, 06-Nov-94 08:49:37 GMT",
+            "Sun Nov  6 08:49:37 1994",
+        ] {
+            assert_eq!(unix_time(date), None, "{date}");
+        }
     }
 
     #[test]

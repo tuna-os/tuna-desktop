@@ -12,9 +12,10 @@ use std::sync::Arc;
 
 use support::webdav::{
     entry, file_entry, multistatus, respond, status, DavServer, COLLECTION, PASSWORD, USER,
+    VERSIONS,
 };
 use tuna_clouddrive::drive::{Drive, DriveError, Event, ItemState, SyncReport};
-use tuna_clouddrive::engine::{Engine, EngineError, ItemKind, Revision};
+use tuna_clouddrive::engine::{Engine, EngineError, ItemKind, Revision, Version};
 use tuna_clouddrive::webdav::WebDav;
 
 struct Fixture {
@@ -784,14 +785,285 @@ fn a_webdav_web_address_needs_a_nextcloud_file_id() {
     assert_eq!(engine.web_url("a.txt").unwrap(), None);
 }
 
+/// Two versions, as the server tells them and as the engine does.
+const EARLIER: [(&str, &str, usize); 2] = [
+    ("1445412480", "Wed, 21 Oct 2015 07:28:00 GMT", 3),
+    ("784111777", "Sun, 06 Nov 1994 08:49:37 GMT", 0),
+];
+
+fn earlier() -> Vec<Version> {
+    let version = |id: &str, modified, size| Version {
+        id: id.to_owned(),
+        modified,
+        size,
+    };
+    vec![
+        version("1445412480", 1_445_412_480, 3),
+        version("784111777", 784_111_777, 0),
+    ]
+}
+
+/// A server with the versions app and one file, which has a file id.
+fn versioned(versions: &[(&str, &str, usize)]) -> DavServer {
+    let server = DavServer::with(&[("docs/a.txt", "current")]);
+    server.set_file_id("4711");
+    server.set_versions("docs/a.txt", versions);
+    server
+}
+
 #[test]
-fn a_webdav_file_has_no_version_history_yet() {
+fn earlier_webdav_versions_are_listed_without_the_current_one() {
+    let server = versioned(&EARLIER);
+    let versions = server.engine().versions("docs/a.txt").unwrap();
+    assert_eq!(versions, Some(earlier()));
+}
+
+#[test]
+fn listing_webdav_versions_only_sends_propfind() {
+    let server = versioned(&EARLIER);
+    server.engine().versions("docs/a.txt").unwrap();
+    let file = format!("PROPFIND {COLLECTION}/docs/a.txt");
+    let versions = format!("PROPFIND {VERSIONS}/4711/");
+    assert_eq!(server.requests(), [file.clone(), versions, file]);
+}
+
+#[test]
+fn an_older_webdav_server_that_omits_the_current_version_keeps_all() {
+    let server = versioned(&EARLIER);
+    server.omit_current_version();
+    let versions = server.engine().versions("docs/a.txt").unwrap();
+    assert_eq!(versions, Some(earlier()));
+}
+
+#[test]
+fn a_webdav_file_with_only_its_current_version_has_an_empty_list() {
+    let server = versioned(&[]);
+    let versions = server.engine().versions("docs/a.txt").unwrap();
+    assert_eq!(versions, Some(Vec::new()));
+}
+
+#[test]
+fn a_webdav_server_without_the_versions_app_has_no_history() {
+    let server = DavServer::with(&[("a.txt", "one")]);
+    server.set_file_id("4711");
+    assert_eq!(server.engine().versions("a.txt").unwrap(), None);
+    assert_eq!(server.requests().len(), 3);
+}
+
+#[test]
+fn a_webdav_file_without_a_usable_file_id_has_no_history() {
     let server = DavServer::with(&[("a.txt", "one")]);
     let engine = server.engine();
     assert_eq!(engine.versions("a.txt").unwrap(), None);
-    let missing = engine.versions("missing");
-    assert!(matches!(missing, Err(EngineError::NotFound)), "{missing:?}");
-    // Only the files themselves are looked up.
-    let expected = ["a.txt", "missing"].map(|name| format!("PROPFIND {COLLECTION}/{name}"));
+    for id in ["", " ", "12/../../x", "-1", "١"] {
+        server.set_file_id(id);
+        assert_eq!(engine.versions("a.txt").unwrap(), None, "{id}");
+    }
+    // Only the file itself is looked up.
+    let file = format!("PROPFIND {COLLECTION}/a.txt");
+    assert!(server.requests().iter().all(|request| *request == file));
+}
+
+#[test]
+fn a_webdav_server_that_is_not_nextcloud_has_no_version_history() {
+    for collection in [
+        "/dav",
+        "/remote.php/webdav",
+        "/remote.php/dav/files",
+        "/remote.php/x/dav/files/alice",
+    ] {
+        let server = DavServer::with(&[]);
+        let id = "<d:resourcetype/><oc:fileid>1</oc:fileid>";
+        let file = entry(&format!("{collection}/a.txt"), id);
+        server.answer(move |_| Some(multistatus(&file)));
+        let url = server.url().replace(COLLECTION, collection);
+        let engine = WebDav::new(&url, USER, PASSWORD).unwrap();
+        assert_eq!(engine.versions("a.txt").unwrap(), None, "{collection}");
+        assert_eq!(server.requests().len(), 1, "{collection}");
+    }
+}
+
+#[test]
+fn versions_of_a_missing_webdav_file_or_a_folder_are_not_found() {
+    let server = versioned(&EARLIER);
+    for path in ["missing", "docs", ""] {
+        let result = server.engine().versions(path);
+        assert!(
+            matches!(result, Err(EngineError::NotFound)),
+            "{path}: {result:?}"
+        );
+    }
+}
+
+/// The user id is in the address. A person may sign in with another name, and
+/// the account may be a folder below the user's files.
+#[test]
+fn webdav_versions_are_those_of_the_user_in_the_address() {
+    let files = "/remote.php/dav/files/id%20of%40alice/sub";
+    let versions = "/remote.php/dav/versions/id%20of%40alice/versions/7/";
+    let server = DavServer::with(&[]);
+    server.answer(move |request| {
+        let date = "<d:getlastmodified>Tue, 14 Nov 2023 22:13:20 GMT</d:getlastmodified>";
+        let file = format!("<d:resourcetype/><oc:fileid>7</oc:fileid>{date}");
+        let folder = "<d:resourcetype><d:collection/></d:resourcetype>";
+        Some(if request.target == versions {
+            multistatus(&entry(versions, folder))
+        } else {
+            multistatus(&entry(&format!("{files}/a.txt"), &file))
+        })
+    });
+    let url = server.url().replace(COLLECTION, files);
+    let engine = WebDav::new(&url, USER, PASSWORD).unwrap();
+    assert_eq!(engine.versions("a.txt").unwrap(), Some(Vec::new()));
+    let file = format!("PROPFIND {files}/a.txt");
+    let expected = [file.clone(), format!("PROPFIND {versions}"), file];
     assert_eq!(server.requests(), expected);
+}
+
+/// Lists the versions when the server answers with `entries` for them.
+fn versions_from(entries: &str) -> Result<Option<Vec<Version>>, EngineError> {
+    let server = versioned(&[]);
+    let answer = multistatus(entries);
+    server.answer(move |request| {
+        let versions = request.target.starts_with(VERSIONS);
+        versions.then(|| answer.clone())
+    });
+    server.engine().versions("docs/a.txt")
+}
+
+/// Checks that one bad entry among good ones fails the whole call, and that the
+/// error does not tell what the server sent.
+fn assert_versions_refused(own: &str, bad: &str) {
+    let good = version_entry("4711/1", GOOD_DATE, "3");
+    let result = versions_from(&format!("{own}{good}{bad}"));
+    let Err(EngineError::Other(text)) = &result else {
+        panic!("{own}{bad}: {result:?}");
+    };
+    for private in ["4711", "s3cret", "alice", "127.0.0.1", "remote.php"] {
+        assert!(!text.contains(private), "{text}");
+    }
+}
+
+const GOOD_DATE: &str = "Wed, 21 Oct 2015 07:28:00 GMT";
+
+/// `path` is below the collection of all versions.
+fn version_entry(path: &str, date: &str, size: &str) -> String {
+    let properties = format!(
+        "<d:resourcetype/><d:getlastmodified>{date}</d:getlastmodified>\
+         <d:getcontentlength>{size}</d:getcontentlength>"
+    );
+    entry(&format!("{VERSIONS}/{path}"), &properties)
+}
+
+fn own_entry() -> String {
+    let folder = "<d:resourcetype><d:collection/></d:resourcetype>";
+    entry(&format!("{VERSIONS}/4711/"), folder)
+}
+
+#[test]
+fn a_webdav_version_from_elsewhere_fails_the_whole_list() {
+    // The same shape is fine in its place, also without an ETag.
+    let good = version_entry("4711/1", GOOD_DATE, "3");
+    let versions = versions_from(&format!("{}{good}", own_entry())).unwrap();
+    assert_eq!(versions.unwrap().len(), 1);
+
+    let folder = "<d:resourcetype><d:collection/></d:resourcetype>";
+    for bad in [
+        // Another file's, a nested one, a folder, and a name that is not UTF-8.
+        version_entry("4712/s3cret", GOOD_DATE, "3"),
+        version_entry("4711/s3cret/2", GOOD_DATE, "3"),
+        entry(&format!("{VERSIONS}/4711/s3cret/"), folder),
+        version_entry("4711/s3cret%FF", GOOD_DATE, "3"),
+        file_entry(&format!("{COLLECTION}/s3cret")),
+    ] {
+        assert_versions_refused(&own_entry(), &bad);
+    }
+}
+
+#[test]
+fn a_webdav_version_with_a_bad_size_or_time_fails_the_whole_list() {
+    for size in ["", "-1", "+1", "1.5", "s3cret", "99999999999999999999"] {
+        assert_versions_refused(&own_entry(), &version_entry("4711/2", GOOD_DATE, size));
+    }
+    for date in ["", "s3cret", "1445412480", "Wed, 32 Oct 2015 07:28:00 GMT"] {
+        assert_versions_refused(&own_entry(), &version_entry("4711/2", date, "3"));
+    }
+    for property in [
+        "<d:getcontentlength>3</d:getcontentlength>".to_owned(),
+        format!("<d:getlastmodified>{GOOD_DATE}</d:getlastmodified>"),
+    ] {
+        let properties = format!("<d:resourcetype/>{property}");
+        let bad = entry(&format!("{VERSIONS}/4711/2"), &properties);
+        assert_versions_refused(&own_entry(), &bad);
+    }
+}
+
+#[test]
+fn a_webdav_version_list_without_its_own_collection_fails() {
+    assert_versions_refused("", "");
+    // There, but as a file.
+    assert_versions_refused(&version_entry("4711/", GOOD_DATE, "3"), "");
+}
+
+#[test]
+fn a_webdav_file_that_changes_while_its_versions_are_listed_is_a_mismatch() {
+    let file = |id: &str, etag: &str, date: &str| {
+        let properties = format!(
+            "<d:resourcetype/><d:getetag>&quot;{etag}&quot;</d:getetag><oc:fileid>{id}</oc:fileid>\
+             <d:getlastmodified>{date}</d:getlastmodified>"
+        );
+        multistatus(&entry(&format!("{COLLECTION}/docs/a.txt"), &properties))
+    };
+    let before = file("4711", "x", GOOD_DATE);
+    for after in [
+        file("4712", "x", GOOD_DATE),
+        file("4711", "y", GOOD_DATE),
+        file("4711", "x", "Wed, 21 Oct 2015 07:28:01 GMT"),
+    ] {
+        // With the versions app, and without it.
+        for server in [versioned(&EARLIER), DavServer::with(&[])] {
+            let mut answers = vec![after.clone(), before.clone()];
+            server.answer(move |request| {
+                let versions = request.target.starts_with(VERSIONS);
+                (!versions).then(|| answers.pop().unwrap())
+            });
+            let result = server.engine().versions("docs/a.txt");
+            assert!(
+                matches!(result, Err(EngineError::RevisionMismatch)),
+                "{result:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_webdav_file_deleted_while_its_versions_are_listed_is_not_found() {
+    let server = versioned(&EARLIER);
+    let mut requests = 0;
+    server.answer(move |_| {
+        requests += 1;
+        (requests == 3).then(|| status("404 Not Found"))
+    });
+    let result = server.engine().versions("docs/a.txt");
+    assert!(matches!(result, Err(EngineError::NotFound)), "{result:?}");
+}
+
+#[test]
+fn a_webdav_file_without_a_valid_time_works_but_its_versions_fail() {
+    for date in ["", "<d:getlastmodified>yesterday</d:getlastmodified>"] {
+        let server = versioned(&EARLIER);
+        let properties = format!(
+            "<d:resourcetype/><d:getetag>&quot;x&quot;</d:getetag><oc:fileid>4711</oc:fileid>{date}"
+        );
+        let file = multistatus(&entry(&format!("{COLLECTION}/docs/a.txt"), &properties));
+        server.answer(move |request| {
+            let versions = request.target.starts_with(VERSIONS);
+            (!versions).then(|| file.clone())
+        });
+        let engine = server.engine();
+        assert_eq!(engine.revision("docs/a.txt").unwrap().as_str(), "\"x\"");
+        assert!(engine.web_url("docs/a.txt").unwrap().is_some());
+        let result = engine.versions("docs/a.txt");
+        assert!(matches!(result, Err(EngineError::Other(_))), "{result:?}");
+    }
 }

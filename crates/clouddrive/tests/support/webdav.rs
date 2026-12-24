@@ -14,6 +14,8 @@ pub const USER: &str = "alice";
 pub const PASSWORD: &str = "s3cret-app-password";
 /// Where the server has its collection.
 pub const COLLECTION: &str = "/cloud/remote.php/dav/files/alice";
+/// Where the server has a collection of versions for each file id.
+pub const VERSIONS: &str = "/cloud/remote.php/dav/versions/alice/versions";
 
 /// One request, before its body is read.
 pub struct Received {
@@ -34,6 +36,9 @@ impl Received {
 /// it go on.
 type Rule = Box<dyn FnMut(&Received) -> Option<Vec<u8>> + Send>;
 
+/// An earlier version: the id, HTTP date and size.
+type Earlier = (String, String, usize);
+
 #[derive(Default)]
 struct State {
     /// Content and version.
@@ -45,6 +50,9 @@ struct State {
     weak: bool,
     drop_upload_etags: bool,
     file_id: Option<String>,
+    /// The file with earlier versions, and these. `None` without the versions app.
+    versions: Option<(String, Vec<Earlier>)>,
+    omit_current_version: bool,
     log: Vec<Received>,
     rule: Option<Rule>,
 }
@@ -62,6 +70,14 @@ impl State {
         let (_, version) = self.files.get(path)?;
         let weak = if self.weak { "W/" } else { "" };
         Some(format!("{weak}\"v{version}\""))
+    }
+
+    /// When a file was last written, as an HTTP date. Each write is a second
+    /// after the one before.
+    fn modified(&self, path: &str) -> Option<String> {
+        let (_, second) = self.files.get(path)?;
+        assert!(*second < 60);
+        Some(format!("Tue, 14 Nov 2023 22:13:{second:02} GMT"))
     }
 
     fn is_folder(&self, path: &str) -> bool {
@@ -183,6 +199,19 @@ impl DavServer {
         self.lock().file_id = Some(id.to_owned());
     }
 
+    /// Turns the versions app on and gives a file, which needs a
+    /// [file id](Self::set_file_id), these earlier versions: the id, HTTP date
+    /// and size of each.
+    pub fn set_versions(&self, path: &str, versions: &[(&str, &str, usize)]) {
+        let own = |&(id, date, size): &(&str, &str, usize)| (id.to_owned(), date.to_owned(), size);
+        self.lock().versions = Some((path.to_owned(), versions.iter().map(own).collect()));
+    }
+
+    /// Leaves the current version out of the versions, as older servers do.
+    pub fn omit_current_version(&self) {
+        self.lock().omit_current_version = true;
+    }
+
     /// Asked for each request after the credentials are checked, until it is
     /// replaced.
     pub fn answer(&self, rule: impl FnMut(&Received) -> Option<Vec<u8>> + Send + 'static) {
@@ -285,6 +314,9 @@ fn serve(stream: TcpStream, state: &Mutex<State>) -> std::io::Result<()> {
 
 fn handle(request: &Received, body: Vec<u8>, state: &mut State) -> Vec<u8> {
     let decoded = percent_decode_str(&request.target).decode_utf8().unwrap();
+    if let Some(id) = decoded.strip_prefix(VERSIONS) {
+        return versions(request, &body, id.trim_matches('/'), state);
+    }
     let Some(path) = decoded.strip_prefix(COLLECTION) else {
         return status("404 Not Found");
     };
@@ -305,7 +337,7 @@ fn handle(request: &Received, body: Vec<u8>, state: &mut State) -> Vec<u8> {
         }
     };
     match request.method.as_str() {
-        "PROPFIND" if exists => propfind(request, path, state),
+        "PROPFIND" if exists => propfind(request, &body, path, state),
         "GET" => match state.files.get(path) {
             Some((content, _)) => respond(
                 "200 OK",
@@ -349,15 +381,58 @@ fn handle(request: &Received, body: Vec<u8>, state: &mut State) -> Vec<u8> {
     }
 }
 
-fn propfind(request: &Received, path: &str, state: &State) -> Vec<u8> {
+/// `properties` as XML, but only those the request asks for.
+fn asked(body: &[u8], properties: &[(&str, &str)]) -> String {
+    let body = std::str::from_utf8(body).unwrap();
+    let asked = properties
+        .iter()
+        .filter(|(name, _)| body.contains(&format!("<{name}/>")));
+    asked
+        .map(|(name, value)| format!("<{name}>{value}</{name}>"))
+        .collect()
+}
+
+/// The versions of the file with this id: read-only, and only as a whole.
+fn versions(request: &Received, body: &[u8], id: &str, state: &State) -> Vec<u8> {
+    let (path, earlier) = match &state.versions {
+        Some((path, earlier)) if state.file_id.as_deref() == Some(id) => (path, earlier),
+        _ => return status("404 Not Found"),
+    };
+    if request.method != "PROPFIND" || request.header("depth") != Some("1") {
+        return status("403 Forbidden");
+    }
+    let mut all = earlier.clone();
+    if !state.omit_current_version {
+        let modified = state.modified(path).unwrap();
+        all.push(("current".to_owned(), modified, state.files[path].0.len()));
+    }
+    let folder = "<d:resourcetype><d:collection/></d:resourcetype>";
+    let mut entries = entry(&format!("{VERSIONS}/{id}/"), folder);
+    for (version, modified, size) in all {
+        let properties = [
+            ("d:getlastmodified", modified.as_str()),
+            ("d:getcontentlength", &size.to_string()),
+        ];
+        let properties = format!("<d:resourcetype/>{}", asked(body, &properties));
+        entries.push_str(&entry(&format!("{VERSIONS}/{id}/{version}"), &properties));
+    }
+    multistatus(&entries)
+}
+
+fn propfind(request: &Received, body: &[u8], path: &str, state: &State) -> Vec<u8> {
     let describe = |path: &str| match state.etag(path) {
         Some(etag) => {
             let id = state.file_id.as_ref();
             let id = id.map_or(String::new(), |id| format!("<oc:fileid>{id}</oc:fileid>"));
             let etag = etag.replace('"', "&quot;");
+            let properties = [
+                ("d:getlastmodified", &*state.modified(path).unwrap()),
+                ("d:getcontentlength", &state.files[path].0.len().to_string()),
+            ];
+            let more = asked(body, &properties);
             entry(
                 &href(path),
-                &format!("<d:resourcetype/><d:getetag>{etag}</d:getetag>{id}"),
+                &format!("<d:resourcetype/><d:getetag>{etag}</d:getetag>{id}{more}"),
             )
         }
         None => entry(
