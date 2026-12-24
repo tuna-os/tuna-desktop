@@ -347,10 +347,10 @@ class CommandLineTests(unittest.TestCase):
 
 
 class SummaryTests(unittest.TestCase):
-    def manifest(self, order, layout_ok=True):
+    def manifest(self, order, layout_ok=True, basis=None):
         return {"image": {"ref": IMAGE, "booted_manifest_digest": "sha256:" + "b" * 64},
                 "guest": {"packages": ["tuna-desktop 1.0.0beta.3-1"]}, "cleanup": {"deleted": True},
-                "session_restore": {"shutdown_ordering": {"order": order, "recorded_at_exit": None}},
+                "session_restore": {"shutdown_ordering": {"order": order, "basis": basis, "recorded_at_exit": None}},
                 "steps": [{"id": "sr-reboot-power-menu", "result": "fail", "checks": [
                     {"name": summary.ORDERING_CHECK, "ok": order != "unknown"},
                     {"name": "stored session matches latest pre-reboot layout", "ok": layout_ok}]}]}
@@ -361,6 +361,13 @@ class SummaryTests(unittest.TestCase):
         self.assertIn("| pass, except the shutdown order below |", steps)
         self.assertIn("- Result: fail\n- Order: unknown", order)
         self.assertIn("tuna-desktop 1.0.0beta.3-1", steps)
+
+    def test_the_order_is_shown_with_the_evidence_it_rests_on(self):
+        for basis, shown in (("journal", "journal"), ("store", "store"), (None, "none")):
+            with self.subTest(basis=basis):
+                text = summary.render(self.manifest("compositor_before_scope" if basis else "unknown", basis=basis))
+                self.assertIn(f"- Basis: {shown}\n", text)
+                self.assertEqual("before and after the reboot show" in text, basis == "store")
 
     def test_a_lost_layout_is_shown_with_the_restore_steps(self):
         text = summary.render(self.manifest("scope_before_compositor", layout_ok=False))

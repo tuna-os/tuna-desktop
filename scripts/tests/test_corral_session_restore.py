@@ -183,6 +183,66 @@ class LogicTests(unittest.TestCase):
         # Only a lower bound: the apps may have gone because the compositor did.
         self.assertEqual(self.order(self.REBOOT, self.SCOPE, stopped.format("900000"))["order"], "unknown")
 
+    MAIN, AUX = [450, 276, 540, 390], [480, 316, 420, 300]
+
+    @staticmethod
+    def stored(main, aux, mtime_ns=1700000050_000000000):
+        """A store as the journey reads it, holding both windows floating."""
+        return {"exists": True, "mtime_ns": mtime_ns, "doc": {"sessions": {"sid-1": {"toplevels": {
+            "main": {"state": 1, "floating-rect": main}, "aux": {"state": 1, "floating-rect": aux}}}}}}
+
+    def store_order(self, *lines, before=None, after=None):
+        """The verdict when the pre-reboot layout is known; by default the store shows it recorded at the exit."""
+        return sr.parse_shutdown_ordering(
+            "".join(lines or (self.LOGOUT, self.REBOOT, self.SCOPE)),
+            before_store_stat=before or self.stored([590, 346, 540, 390], self.AUX),
+            after_store_stat=after or self.stored(self.MAIN, self.AUX, 1700000100_900000000),
+            scope_unit="tuna-sr-session-2", session_id="sid-1", main_rect=self.MAIN, aux_rect=self.AUX)
+
+    def test_the_store_settles_an_order_the_journal_does_not_show(self):
+        order = self.store_order()
+        self.assertEqual((order["order"], order["basis"]), ("compositor_before_scope", "store"))
+        self.assertIsNone(order["recorded_at_exit"])
+        # Without the pre-reboot layout there is nothing to compare the stores with.
+        order = self.order(self.LOGOUT, self.REBOOT, self.SCOPE)
+        self.assertEqual((order["order"], order["basis"]), ("unknown", None))
+
+    def test_a_store_that_does_not_show_the_exit_recording_leaves_the_order_unknown(self):
+        no_main = self.stored(self.MAIN, self.AUX)
+        del no_main["doc"]["sessions"]["sid-1"]["toplevels"]["main"]
+        other_session = {"exists": True, "mtime_ns": 1, "doc": {"sessions": {}}}
+        cases = {
+            "before already matches": {"before": self.stored(self.MAIN, self.AUX)},
+            "before has main in place, only aux differs": {"before": self.stored(self.MAIN, [0, 32, 1280, 768])},
+            "before missing": {"before": {"exists": False}},
+            "before without the session": {"before": other_session},
+            "before without main": {"before": no_main},
+            "before without main's rectangle": {"before": self.stored(None, self.AUX)},
+            "after has another main": {"after": self.stored([590, 346, 540, 390], self.AUX)},
+            "after has another aux": {"after": self.stored(self.MAIN, [0, 32, 1280, 768])},
+            "after missing": {"after": {"exists": False}},
+        }
+        for name, stores in cases.items():
+            with self.subTest(name):
+                order = self.store_order(**stores)
+                self.assertEqual((order["order"], order["basis"]), ("unknown", None))
+
+    def test_journal_evidence_beats_the_store(self):
+        line = "1700000100.{} arch tuna-session[910]: tuna-compositor: {}\n"
+        left = line.format("100000", "a client left its window session: 2 open windows not recorded")
+        saved = line.format("200000", "window sessions saved at exit: {} open windows")
+        order = self.store_order(self.REBOOT, left, self.SCOPE)
+        self.assertEqual((order["order"], order["basis"]), ("scope_before_compositor", "journal"))
+        # The compositor's line decides also when the store shows nothing.
+        order = self.store_order(self.REBOOT, saved.format(2), before={"exists": False})
+        self.assertEqual((order["order"], order["basis"]), ("compositor_before_scope", "journal"))
+        # It says it recorded no window at its exit: the store cannot say it did.
+        order = self.store_order(self.REBOOT, saved.format(0))
+        self.assertEqual((order["order"], order["basis"]), ("unknown", None))
+        # Without the reboot request no line can be placed before or after it.
+        order = self.store_order(left, self.SCOPE)
+        self.assertEqual((order["order"], order["basis"]), ("unknown", None))
+
     def test_resize_edge_is_the_protocols_bottom_right(self):
         self.assertEqual(client.XDG_TOPLEVEL_RESIZE_BOTTOM_RIGHT, 10)
 
@@ -599,6 +659,18 @@ class JourneyFlowTests(unittest.TestCase):
         self.assertEqual(kills, ["kill -KILL 300"])
         self.assertEqual(receipt["session_restore"]["shutdown_ordering"]["order"], "compositor_before_scope")
         self.assertEqual(receipt["session_restore"]["package_version"], "tuna-desktop 1.0.0-1")
+
+    def test_reboot_of_an_image_without_the_exit_lines_is_ordered_by_the_store(self):
+        with patch.object(JourneyFlowTests, "REBOOT_JOURNAL", LogicTests.LOGOUT + LogicTests.REBOOT + LogicTests.SCOPE):
+            walk = self.run_journey()
+        self.assertEqual(walk.steps["sr-reboot-power-menu"]["result"], "pass")
+        restore = walk.receipt["session_restore"]
+        self.assertEqual((restore["shutdown_ordering"]["order"], restore["shutdown_ordering"]["basis"]),
+                         ("compositor_before_scope", "store"))
+        # Both stores the verdict rests on are in the receipt.
+        mains = [restore[key]["doc"]["sessions"]["sid-1"]["toplevels"]["main"]["floating-rect"]
+                 for key in ("store_before_reboot", "store_after_reboot")]
+        self.assertEqual(mains, [[260, 180, 540, 390], [120, 110, 540, 390]])
 
     def test_every_chord_the_journeys_press_names_a_playwright_key(self):
         source = (SCRIPTS / "tuna-corral-journey").read_text()

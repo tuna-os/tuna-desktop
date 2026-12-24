@@ -126,8 +126,14 @@ at the next login, and records reboot shutdown ordering under `session_restore` 
 after `logind Reboot sent`: `window sessions saved at exit: N open windows` means
 it went first and recorded them; `a client left its window session: N open windows
 not recorded` before that means the apps went first and their latest layout is
-lost. An image from before those lines yields `unknown`, which fails the step,
-unless its journal shows the session's scope stopping first.
+lost. On an image from before those lines, the session's scope stopping first
+in the journal also shows that the compositor went first. When such a journal
+does not show the order, the stores read just before and after the reboot can:
+if the first holds the session with the main window elsewhere and the second holds the layout on screen before the reboot,
+the compositor recorded the open windows at its exit, before the client left.
+`shutdown_ordering.basis` says which evidence decided, `journal` or `store`, and
+the journal always wins; `store_before_reboot` and `store_after_reboot` keep both
+stores. If neither shows it, the order is `unknown`, which fails the step.
 
 Each restore step needs what the steps before it produced: the arranged
 windows, the logout, the reboot. When an earlier step failed before producing
@@ -178,9 +184,9 @@ The steps, the checks and the noVNC input are the same. What differs is in
 
 The artifact `session-restore-journey` holds `manifest.json`, the frames, the
 serial log and the disk build log, also after a failure. The job summary lists
-the restore steps and the shutdown order in separate sections: an image from
-before the compositor logged its exit fails the order as `unknown`, and that
-is not a lost layout.
+the restore steps and the shutdown order, with its basis, in separate sections:
+an order neither the journal nor the stores show fails as `unknown`, and that is
+not a lost layout.
 
 ### Portal requesters
 
