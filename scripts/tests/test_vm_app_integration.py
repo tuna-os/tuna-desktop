@@ -179,6 +179,7 @@ class Run(unittest.TestCase):
                     run_screen_size=lambda lane, multi: [],
                     run_sandbox=lambda lane: [],
                     run_transient=lambda lane: [],
+                    run_introspect_x11=lambda lane: ['no X11 window'],
                     run_service_boundary=lambda lane: (['unmeasured'], {}),
                     run_picker_flatpak=lambda lane: ['OpenFile accept: no grant'],
                     run_picker_teardown=lambda lane: ['x11 caller-exit: unmeasured'],
@@ -195,6 +196,7 @@ class Run(unittest.TestCase):
                     run_protocol_clients=lambda lane: ['xdg-dialog: FAIL no dim']):
             app.run(guest, lambda: guest, out, lambda gate, ok, desc: recorded.append((gate, ok, desc)), 'unused')
         self.assertEqual([gate for gate, _, _ in recorded], list(app.GATES))
+        self.assertIn(('V-INTROSPECT-X11', False, 'no X11 window'), recorded)
         self.assertEqual(recorded[-14], ('V-PICKER-FLATPAK', False, 'OpenFile accept: no grant'))
         self.assertEqual(recorded[-13], ('V-PICKER-TEARDOWN', False, 'x11 caller-exit: unmeasured'))
         self.assertEqual(recorded[-12], ('V-CAPTURE-LOCK', False, 'lock-revokes: failed'))
@@ -3120,6 +3122,95 @@ class Pick(unittest.TestCase):
         self.assertIn('SelectSources answered 2', state['error'])
         self.assertIsNone(state['response'])
 
+
+
+class X11SandboxGuest:
+    """A guest with V-INTROSPECT-X11's client, unsandboxed ('forged') or as
+    the Flatpak ('sandboxed'). Each fault breaks one rule."""
+
+    def __init__(self, fault=None):
+        self.fault, self.client, self.log = fault, None, []
+        self.lingering = False
+
+    def apps(self):
+        listed = {'org.tuna.Other': 1}
+        if (self.client == 'forged' and self.fault == 'forged_trusted'
+                or self.client == 'sandboxed' and self.fault != 'sandboxed_missing' or self.lingering):
+            listed[app.X11_SANDBOX_APP] = 1
+        if self.client == 'sandboxed' and self.fault == 'class_listed':
+            listed[app.X11_SANDBOX_CLASS] = 1
+        return listed
+
+    def scene(self):
+        wm_class = {'forged': app.X11_SANDBOX_APP, 'sandboxed': app.X11_SANDBOX_CLASS}.get(self.client)
+        xid = None if self.fault == 'native_window' else 0x400001
+        return {'windows': [{'id': 1, 'app_id': 'org.tuna.Other', 'x11_window_id': None},
+                            *([{'id': 2, 'app_id': wm_class, 'x11_window_id': xid}] if wm_class else [])]}
+
+    def run(self, action, *args, timeout=60):
+        self.log.append(action)
+        if action == 'app-flatpak-x11-install':
+            return {'installed': app.X11_SANDBOX_APP}
+        if action in ('app-flatpak-x11-forged', 'app-flatpak-x11-sandboxed'):
+            assert self.client is None, self.client
+            self.client = action.rpartition('-')[2]
+        elif action == 'app-flatpak-x11-processes':
+            sandboxed = self.client == 'sandboxed' and self.fault != 'unsandboxed'
+            return {'clients': [{'pid': 7, 'flatpak_info': sandboxed}] if self.client else []}
+        elif action == 'app-flatpak-x11-stop':
+            self.lingering |= self.client == 'sandboxed' and self.fault == 'still_listed'
+            self.client = None
+        elif action == 'app-scene':
+            return self.scene()
+        elif action == 'app-background':
+            return {'raw': '', 'apps': self.apps()}
+        else:
+            raise AssertionError(action)
+        return {}
+
+    def close(self):
+        pass
+
+
+class X11Sandbox(unittest.TestCase):
+    def play(self, fault=None):
+        guest = X11SandboxGuest(fault)
+        with tempfile.TemporaryDirectory() as out, mock.patch.object(app, 'time', Clock()):
+            lane = app.Lane(guest, lambda: guest, out, None, 'unix:path=/unused')
+            failures = lane.run_introspect_x11()
+            lane.close()
+            evidence = json.loads((Path(out) / 'app-integration/introspect-x11.json').read_text())
+        # Whatever failed, no client is left for the next gate.
+        self.assertIsNone(guest.client)
+        self.assertEqual(guest.log[-1], 'app-flatpak-x11-stop')
+        return failures, evidence, guest
+
+    def test_the_sandboxed_x11_app_is_reported_and_its_forged_class_is_not(self):
+        failures, evidence, guest = self.play()
+        self.assertEqual(failures, [])
+        self.assertNotIn(app.X11_SANDBOX_APP, evidence['forged']['apps'])
+        self.assertEqual(evidence['sandboxed']['apps'][app.X11_SANDBOX_APP], 1)
+        self.assertNotIn(app.X11_SANDBOX_APP, evidence['stopped']['apps'])
+        self.assertLess(guest.log.index('app-flatpak-x11-forged'), guest.log.index('app-flatpak-x11-sandboxed'))
+
+    def test_each_broken_rule_fails(self):
+        for fault, message in (('forged_trusted', 'trusted a forged WM_CLASS'),
+                               ('sandboxed_missing', 'never reported the sandboxed X11 app'),
+                               ('still_listed', 'still reported after it exited'),
+                               ('native_window', 'never mapped an X11 window'),
+                               ('class_listed', 'reports the sandboxed client\'s WM_CLASS'),
+                               ('unsandboxed', 'not in a Flatpak sandbox')):
+            with self.subTest(fault=fault):
+                self.assertIn(message, '; '.join(self.play(fault)[0]))
+
+    def test_the_fixture_and_the_lane_name_the_same_app(self):
+        lane = Path(__file__).resolve().parents[2] / 'packaging/marlin/vm-lane'
+        guest = (lane / 'tuna-vm-app-integration').read_text()
+        self.assertIn(f'X11_APP = "{app.X11_SANDBOX_APP}"', guest)
+        self.assertIn(f'X11_CLASS = "{app.X11_SANDBOX_CLASS}"', guest)
+        build = (lane / 'tuna-vm-flatpak-build').read_text()
+        metadata = build[build.index(f'name={app.X11_SANDBOX_APP}\n'):].split('EOF', 1)[0]
+        self.assertIn('[Context]\nsockets=x11;\n', metadata)
 
 
 class CaptureGuest(PickGuest):
