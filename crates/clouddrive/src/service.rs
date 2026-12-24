@@ -496,6 +496,21 @@ impl CloudDrive {
         Ok(versions.into_iter().map(wire).collect())
     }
 
+    /// Makes an earlier version, by its id from `ListVersions`, the file's
+    /// content. Refuses a file with unsynced local changes, and leaves a
+    /// placeholder one.
+    async fn restore_version(
+        &self,
+        path: String,
+        id: String,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+    ) -> Result<(), Error> {
+        self.on_drive(path, emitter, move |drive, path, sink| {
+            drive.restore_version(path, &id, sink)
+        })
+        .await
+    }
+
     /// Always keep on this device. Returns once the file is synced.
     async fn pin(
         &self,

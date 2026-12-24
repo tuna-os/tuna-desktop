@@ -95,8 +95,8 @@ impl std::error::Error for EngineError {}
 /// [`EngineError::NotFound`].
 ///
 /// For an [`ItemKind::WebOnly`] item [`revision`](Self::revision),
-/// [`fetch`](Self::fetch), [`upload`](Self::upload) and
-/// [`versions`](Self::versions) return [`EngineError::WebOnly`], and
+/// [`fetch`](Self::fetch), [`upload`](Self::upload),
+/// [`versions`](Self::versions) and [`restore`](Self::restore) return [`EngineError::WebOnly`], and
 /// [`web_url`](Self::web_url) works as for a file.
 pub trait Engine: Send + Sync {
     fn list(&self, folder: &str) -> Result<Vec<RemoteItem>, EngineError>;
@@ -150,6 +150,15 @@ pub trait Engine: Send + Sync {
     ) -> Result<Vec<SearchHit>, EngineError> {
         Err(EngineError::Unsupported)
     }
+
+    /// Makes the content of an earlier version, named by its id, that of a
+    /// file still at `expected`; otherwise nothing changes and the result is
+    /// [`EngineError::RevisionMismatch`]. The replaced content is kept as an
+    /// earlier version. `None` if the service offers no version history for
+    /// the file, and [`EngineError::NotFound`] for an id that
+    /// [`versions`](Self::versions) does not list.
+    fn restore(&self, path: &str, id: &str, expected: &Revision)
+        -> Result<Option<()>, EngineError>;
 
     /// Deletes a file still at `replaces`. The sync core does not call this
     /// yet: a missing local file is a placeholder, not a deletion (ADR 0020).

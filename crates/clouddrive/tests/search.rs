@@ -298,6 +298,10 @@ impl Engine for Slow {
         Ok(None)
     }
 
+    fn restore(&self, _: &str, _: &str, _: &Revision) -> Result<Option<()>, EngineError> {
+        Ok(None)
+    }
+
     fn delete(&self, _: &str, _: &Revision) -> Result<(), EngineError> {
         Err(EngineError::Unsupported)
     }

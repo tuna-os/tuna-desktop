@@ -51,6 +51,8 @@ struct Remote {
     files: BTreeMap<String, (Vec<u8>, u64)>,
     web_urls: BTreeMap<String, String>,
     versions: BTreeMap<String, Vec<Version>>,
+    /// What the versions that can be restored hold, by file and id.
+    contents: BTreeMap<(String, String), Vec<u8>>,
     /// Those of `files` that have no bytes to transfer.
     web_only: BTreeSet<String>,
     /// Listed at the top level exactly as given, whatever they contain.
@@ -66,6 +68,7 @@ struct Remote {
     during_revision: Option<Hook>,
     during_upload: Option<Hook>,
     before_upload: Option<Hook>,
+    during_restore: Option<Hook>,
 }
 
 #[derive(Default)]
@@ -147,6 +150,28 @@ impl MockRemote {
         };
         let versions = versions.iter().map(version).collect();
         self.lock().versions.insert(path.to_owned(), versions);
+    }
+
+    /// Adds an earlier version that can be restored.
+    pub fn add_version(&self, path: &str, id: &str, modified: i64, content: &str) {
+        let mut remote = self.lock();
+        let version = Version {
+            id: id.to_owned(),
+            modified,
+            size: content.len() as u64,
+        };
+        remote
+            .versions
+            .entry(path.to_owned())
+            .or_default()
+            .push(version);
+        let key = (path.to_owned(), id.to_owned());
+        remote.contents.insert(key, content.as_bytes().to_vec());
+    }
+
+    /// Runs once as the next restore arrives, before its revision check.
+    pub fn during_next_restore(&self, hook: impl FnOnce() + Send + 'static) {
+        self.lock().during_restore = Some(Box::new(hook));
     }
 
     pub fn set_offline(&self, offline: bool) {
@@ -307,6 +332,49 @@ impl Engine for MockRemote {
         Ok(remote.versions.get(path).cloned())
     }
 
+    fn restore(
+        &self,
+        path: &str,
+        id: &str,
+        expected: &Revision,
+    ) -> Result<Option<()>, EngineError> {
+        let hook = self.up()?.during_restore.take();
+        if let Some(hook) = hook {
+            hook();
+        }
+        let mut remote = self.up_with_bytes(path)?;
+        let (replaced, number) = remote.files.get(path).ok_or(EngineError::NotFound)?.clone();
+        if revision(number) != *expected {
+            return Err(EngineError::RevisionMismatch);
+        }
+        if !remote.versions.contains_key(path) {
+            return Ok(None);
+        }
+        let key = (path.to_owned(), id.to_owned());
+        let content = remote
+            .contents
+            .get(&key)
+            .ok_or(EngineError::NotFound)?
+            .clone();
+        remote.clock += 1;
+        let now = remote.clock;
+        remote.files.insert(path.to_owned(), (content, now));
+        // The replaced content is an earlier version now.
+        let version = Version {
+            id: format!("replaced-{number}"),
+            modified: number as i64,
+            size: replaced.len() as u64,
+        };
+        let key = (path.to_owned(), version.id.clone());
+        remote.contents.insert(key, replaced);
+        remote
+            .versions
+            .entry(path.to_owned())
+            .or_default()
+            .push(version);
+        Ok(Some(()))
+    }
+
     fn delete(&self, path: &str, replaces: &Revision) -> Result<(), EngineError> {
         let mut remote = self.up()?;
         let (_, number) = remote.files.get(path).ok_or(EngineError::NotFound)?;
@@ -361,6 +429,15 @@ impl Engine for Https {
 
     fn versions(&self, path: &str) -> Result<Option<Vec<Version>>, EngineError> {
         self.0.versions(path)
+    }
+
+    fn restore(
+        &self,
+        path: &str,
+        id: &str,
+        expected: &Revision,
+    ) -> Result<Option<()>, EngineError> {
+        self.0.restore(path, id, expected)
     }
 
     fn delete(&self, path: &str, replaces: &Revision) -> Result<(), EngineError> {

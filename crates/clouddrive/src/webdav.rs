@@ -173,6 +173,16 @@ impl Resource {
     }
 }
 
+/// What [`WebDav::history`] found about a file.
+struct History {
+    /// The file as it was once the versions were read.
+    file: Resource,
+    /// The collection with the versions.
+    collection: Vec<Vec<u8>>,
+    /// The earlier versions.
+    versions: Vec<Version>,
+}
+
 /// The content of an upload. Keeps the error of a failed read, which `ureq`
 /// would mix up with those of the connection.
 struct Source<'a> {
@@ -722,6 +732,43 @@ impl WebDav {
         Ok(found.map(|(user, below)| (entry, user, below)))
     }
 
+    /// The earlier versions of a file, or `None` if it has no history.
+    /// Current servers list the current version too, which only its time
+    /// tells apart.
+    fn history(&self, path: &str) -> Result<Option<History>, EngineError> {
+        // Also without a history: the file must exist.
+        let file = self.file(path)?;
+        let Some(id) = file.numeric_file_id() else {
+            return Ok(None);
+        };
+        let Some(collection) = self.versions_collection(id)? else {
+            return Ok(None);
+        };
+        let versions = match self.listed_versions(&collection) {
+            // The server has no versions app, or the file is gone.
+            Err(EngineError::NotFound) => None,
+            versions => Some(versions?),
+        };
+        // If the file changed meanwhile, the version that was current could pass
+        // for an earlier one.
+        let now = self.file(path)?;
+        if (&now.file_id, &now.etag, &now.modified) != (&file.file_id, &file.etag, &file.modified) {
+            return Err(EngineError::RevisionMismatch);
+        }
+        let Some(mut versions) = versions else {
+            return Ok(None);
+        };
+        let current = now
+            .modified()
+            .ok_or_else(|| other("the server gives no valid time for a file"))?;
+        versions.retain(|version| version.modified != current);
+        Ok(Some(History {
+            file: now,
+            collection,
+            versions,
+        }))
+    }
+
     /// Creates the folders above `path` that do not exist. Never the collection
     /// itself: if that is gone, the account is.
     fn create_parents(&self, path: &str) -> Result<(), EngineError> {
@@ -882,37 +929,60 @@ impl Engine for WebDav {
         Ok(Some(format!("{}{base}/index.php/f/{id}", self.origin)))
     }
 
-    /// Nextcloud has a DAV collection with the versions of each file. Current
-    /// servers list the current version there too, which only its time tells
-    /// apart (ADR 0020). Other servers have no history.
+    /// Nextcloud has a DAV collection with the versions of each file (ADR
+    /// 0020). Other servers have no history.
     fn versions(&self, path: &str) -> Result<Option<Vec<Version>>, EngineError> {
-        // Also without a history: the file must exist.
-        let file = self.file(path)?;
-        let Some(id) = file.numeric_file_id() else {
+        Ok(self.history(path)?.map(|history| history.versions))
+    }
+
+    /// Nextcloud restores a version that is moved into `restore/target`. The
+    /// MOVE cannot be conditional on the file, so a change between the check of
+    /// its ETag and the MOVE is not noticed. The server keeps the content it
+    /// replaces as a version (ADR 0020).
+    fn restore(
+        &self,
+        path: &str,
+        id: &str,
+        expected: &Revision,
+    ) -> Result<Option<()>, EngineError> {
+        // It must be one component of an address.
+        if matches!(id, "" | "." | "..") || id.contains('/') {
+            return Err(EngineError::NotFound);
+        }
+        let Some(history) = self.history(path)? else {
             return Ok(None);
         };
-        let Some(collection) = self.versions_collection(id)? else {
-            return Ok(None);
-        };
-        let versions = match self.listed_versions(&collection) {
-            // The server has no versions app, or the file is gone.
-            Err(EngineError::NotFound) => None,
-            versions => Some(versions?),
-        };
-        // If the file changed meanwhile, the version that was current could pass
-        // for an earlier one.
-        let now = self.file(path)?;
-        if (&now.file_id, &now.etag, &now.modified) != (&file.file_id, &file.etag, &file.modified) {
+        if !history.versions.iter().any(|version| version.id == id) {
+            return Err(EngineError::NotFound);
+        }
+        // Looked up just now.
+        if history.file.revision()? != *expected {
             return Err(EngineError::RevisionMismatch);
         }
-        let Some(mut versions) = versions else {
-            return Ok(None);
-        };
-        let current = file
-            .modified()
-            .ok_or_else(|| other("the server gives no valid time for a file"))?;
-        versions.retain(|version| version.modified != current);
-        Ok(Some(versions))
+        let mut source = history.collection.clone();
+        source.push(id.into());
+        // From `versions/<file id>` of the user to `restore/target`.
+        let mut target = history.collection;
+        target.truncate(target.len() - 2);
+        target.extend([b"restore".to_vec(), b"target".to_vec()]);
+        let address = |path: &[Vec<u8>]| format!("{}{}", self.origin, encode(path));
+        let destination = address(&target);
+        let headers = [("Destination", destination.as_str())];
+        let response = self.send("MOVE", &address(&source), &headers, ())?;
+        match response.status().as_u16() {
+            201 | 204 => {}
+            // Only the file's own absence means that it is gone.
+            404 => {
+                self.file(path)?;
+                return Err(refusal("MOVE", &response));
+            }
+            _ => return Err(refusal("MOVE", &response)),
+        }
+        // The server ignores a failed rollback and may still answer so.
+        if self.file(path)?.etag == history.file.etag {
+            return Err(other("MOVE: the file did not change"));
+        }
+        Ok(Some(()))
     }
 
     /// Nextcloud's WebDAV `SEARCH`. Other servers are not searched.
