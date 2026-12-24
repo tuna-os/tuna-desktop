@@ -138,6 +138,7 @@ install -d %{buildroot}%{_datadir}/tuna/extensions/icons %{buildroot}%{_datadir}
 cp -a share/tuna/extensions/icons/. %{buildroot}%{_datadir}/tuna/extensions/icons/
 cp -a share/tuna/extensions/screenshots/. %{buildroot}%{_datadir}/tuna/extensions/screenshots/
 install -Dpm0644 share/nautilus-python/extensions/tuna-tailscale.py %{buildroot}%{_datadir}/nautilus-python/extensions/tuna-tailscale.py
+install -Dpm0644 share/nautilus-python/extensions/tuna-clouddrive.py %{buildroot}%{_datadir}/nautilus-python/extensions/tuna-clouddrive.py
 install -Dpm0644 share/dbus-1/services/org.tunaos.Identity1.service %{buildroot}%{_datadir}/dbus-1/services/org.tunaos.Identity1.service
 install -Dpm0644 share/dbus-1/services/org.tunaos.portal.Accounts.service %{buildroot}%{_datadir}/dbus-1/services/org.tunaos.portal.Accounts.service
 install -Dpm0644 share/greeter/gnome-login.session.conf %{buildroot}%{_datadir}/tuna-desktop/greeter/gnome-login.session.conf
@@ -187,6 +188,7 @@ glib-compile-schemas %{_datadir}/glib-2.0/schemas &>/dev/null || :
 %{_datadir}/dbus-1/services/org.tuna.Extensions.service
 %{_datadir}/gnome-control-center/keybindings/50-tuna-shell.xml
 %{_datadir}/nautilus-python/extensions/tuna-tailscale.py
+%{_datadir}/nautilus-python/extensions/tuna-clouddrive.py
 %{_datadir}/tuna/
 %{_libexecdir}/tuna-extensions/
 %{_datadir}/dbus-1/services/org.kde.StatusNotifierWatcher.service

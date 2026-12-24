@@ -131,6 +131,10 @@ cp -a share/tuna/extensions/icons/. "$STAGE/usr/share/tuna/extensions/icons/"
 # loaded by nautilus-python where it is installed.
 install -Dm0644 share/nautilus-python/extensions/tuna-tailscale.py \
     "$STAGE/usr/share/nautilus-python/extensions/tuna-tailscale.py"
+# The cloud drive's Files menu (Open in Browser, Copy Link, Version History;
+# docs/adr/0020-cloud-drive-service.md), inert while the service is not running.
+install -Dm0644 share/nautilus-python/extensions/tuna-clouddrive.py \
+    "$STAGE/usr/share/nautilus-python/extensions/tuna-clouddrive.py"
 install -d "$STAGE/usr/share/tuna/extensions/screenshots"
 cp -a share/tuna/extensions/screenshots/. "$STAGE/usr/share/tuna/extensions/screenshots/"
 install -d "$STAGE/usr/share/tuna-desktop/icons"
