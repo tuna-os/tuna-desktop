@@ -235,6 +235,8 @@ CODE_OWNED = [
     ("crates/compositor/src/drm/async_flip.rs", ["drm-smoke"]),
     ("crates/compositor/src/tearing_control.rs", ["drm-smoke"]),
     ("crates/compositor/examples/tuna-scanout-client.rs", ["drm-smoke"]),
+    # D-SMALL-DAMAGE's client: frames per commit of a small animation.
+    ("crates/compositor/examples/tuna-small-damage-client.rs", ["drm-smoke"]),
     # D-CURSOR-CONSTRAINED's pointer lock (#1931).
     ("crates/compositor/examples/tuna-pointer-lock-client.rs", ["drm-smoke"]),
     # Variable refresh rate (#2659): only D-VRR runs a session with it.
@@ -709,6 +711,7 @@ OWNED = [
     ("scripts/tests/test_drm_frame_cost.py", ["drm-smoke"]),
     ("scripts/tests/test_drm_hw_cursor.py", ["drm-smoke"]),
     ("scripts/tests/test_drm_input_startup.py", ["drm-smoke"]),
+    ("scripts/tests/test_drm_small_damage.py", ["drm-smoke"]),
     ("scripts/tests/test_display_state_watch.py", ["hotplug"]),
     ("scripts/tests/test_tablet_cycle.py", ["hotplug"]),
     ("scripts/tests/test_native_product.py", ["marlin-vm"]),
@@ -878,6 +881,7 @@ OWNED = [
     # D-SCANOUT-COST's and D-CURSOR-COST's sampler (#1045), and the GPU
     # measurement run on it, whose unit tests are the sampler's.
     ("scripts/lib/drm_frame_cost.py", ["drm-smoke"]),
+    ("scripts/lib/drm_small_damage.py", ["drm-smoke"]),
     ("scripts/tuna-drm-cost", ["drm-smoke"]),
     ("scripts/lib/drm_input_startup.py", ["drm-smoke"]),
     # D-TOUCHPAD-PINCH-HOLD's comparison of a fling with a held one.
