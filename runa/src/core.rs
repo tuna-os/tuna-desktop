@@ -31,12 +31,14 @@ use crate::displays::{self, Sources};
 use crate::extras::Extras;
 use crate::indicators::{self, Place, Status};
 use crate::input::Input;
+use crate::keynav;
 use crate::launcher::{self, Launcher, Undo};
 use crate::light::Light;
 use crate::logic::{self, ClockFormat};
 use crate::messages;
 use crate::monitors::Monitors;
 use crate::mpris::Mpris;
+use crate::parts::{Part, Parts};
 use crate::pictures::Pictures;
 use crate::power::{self, EndSession, Wanted};
 use crate::programs::{self, Asked, Programs};
@@ -51,9 +53,9 @@ use crate::sharing::Sharing;
 use crate::shell_dbus::{AcceleratorRequest, Service};
 use crate::shortcuts::{self, Does};
 use crate::shortcuts_overlay;
+use crate::switcher::{Follow, Switcher};
 use crate::tray::Tray;
 use crate::{bus_names, keybindings, tray_switch};
-use crate::switcher::{Follow, Switcher};
 
 /// `osdWindow.HIDE_TIMEOUT` of GNOME Shell 51, and the workspace popup's `DISPLAY_TIMEOUT`.
 const OSD_TIMEOUT: Duration = Duration::from_millis(1500);
@@ -159,6 +161,7 @@ struct Core {
     freezing: bool,
     light: Option<Rc<Light>>,
     monitors: Option<Rc<Monitors>>,
+    parts: Option<Rc<Parts>>,
     devices: Option<Rc<Devices>>,
     sharing: Sharing,
     /// While other programs may put icons in the top bar.
@@ -184,13 +187,13 @@ struct Core {
     /// The icon that says that something knows where the user is.
     located: Option<String>,
     input: Option<Rc<Input>>,
-}
-
-type Shared = Rc<RefCell<Core>>;
     switching: Follow,
     /// For when the windows of the chosen app show, and for their motion.
     switch_timer: Option<glib::SourceId>,
     switch_moves: bool,
+}
+
+type Shared = Rc<RefCell<Core>>;
 
 fn run(
     commands: async_channel::Receiver<Cmd>,
@@ -282,6 +285,7 @@ fn run(
         freezing: false,
         light: None,
         monitors: None,
+        parts: None,
         devices: None,
         sharing: Sharing::default(),
         tray: None,
@@ -299,13 +303,13 @@ fn run(
         prompts: None,
         located: None,
         input: None,
+        switching: Follow::default(),
+        switch_timer: None,
+        switch_moves: false,
     }));
     let services = {
         let core = core.clone();
         let shell = core.borrow().shell.clone();
-        switching: Follow::default(),
-        switch_timer: None,
-        switch_moves: false,
         Services::start(settings("org.gnome.desktop.sound"), shell, move || {
             // Some of these come from inside `execute`.
             let core = core.clone();
@@ -345,10 +349,6 @@ fn run(
         }
     });
     watch_input_settings(&core);
-    crate::background::watch();
-    start_programs(&core);
-    watch_control(&core);
-    watch_apps(&core);
     crate::switcher::watch({
         let core = core.clone();
         move |policy| {
@@ -357,6 +357,10 @@ fn run(
             }
         }
     });
+    crate::background::watch();
+    start_programs(&core);
+    watch_control(&core);
+    watch_apps(&core);
     watch_battery(&core);
     watch_shortcuts(&core);
     join_session_bus(&core);
@@ -634,6 +638,10 @@ fn refresh(core: &Shared) {
         c.session.shot.open = None;
     }
     c.session.monitors = c.monitors.as_ref().and_then(|m| m.choice());
+    if c.session.locked {
+        c.parts.iter().for_each(|p| p.end());
+    }
+    c.session.parts = c.parts.as_ref().and_then(|p| p.choice());
     c.session.devices = c.devices.as_ref().and_then(|d| d.asked());
     c.session.shared = c.sharing.shown();
     let in_bar = boolean(&c.interface, "show-battery-percentage") == Some(true);
@@ -654,6 +662,7 @@ fn refresh(core: &Shared) {
     if let Some(control) = c.control.as_mut() {
         crate::a11y::publish_reader(control);
     }
+    follow_switcher(core, c);
     show_dialogs(c);
     let redraw = match &mut c.drawn {
         Some(drawn) => c.session.redraw(drawn),
@@ -662,18 +671,9 @@ fn refresh(core: &Shared) {
     c.drawn = Some(c.session.clone());
     if redraw != Redraw::Nothing {
         (c.sink)(Arc::new(c.session.clone()), redraw);
-    follow_switcher(core, c);
     }
 }
 
-fn read_control(control: &ControlClient, launcher: &Launcher, session: &mut Session) {
-    let model = control.model();
-    session.connected = true;
-    session.locked = control.locked();
-    let ids: Vec<&str> = session.apps.iter().map(|a| a.id.as_str()).collect();
-    session.windows = model
-        .windows()
-        .iter()
 /// Has the compositor draw the windows of the switcher, now and as they move.
 fn follow_switcher(core: &Shared, c: &mut Core) {
     if let Some(timer) = c.switch_timer.take() {
@@ -707,6 +707,14 @@ fn follow_switcher(core: &Shared, c: &mut Core) {
     });
 }
 
+fn read_control(control: &ControlClient, launcher: &Launcher, session: &mut Session) {
+    let model = control.model();
+    session.connected = true;
+    session.locked = control.locked();
+    let ids: Vec<&str> = session.apps.iter().map(|a| a.id.as_str()).collect();
+    session.windows = model
+        .windows()
+        .iter()
         .map(|w| Window {
             id: w.id,
             title: w.title.clone(),
@@ -965,12 +973,17 @@ fn start_extras(core: &Shared) {
         }
     };
     let monitors = Monitors::new(choose, changed.clone());
+    let parts = {
+        let core = core.clone();
+        Parts::new(move |part| go_to(&core, part), changed.clone())
+    };
     let extras = Extras::start(changed, notify);
     let c = &mut *core.borrow_mut();
     c.extras = Some(extras);
     c.light = Some(light);
     c.devices = Some(devices);
     c.monitors = Some(monitors);
+    c.parts = Some(parts);
 }
 
 /// Has a tray for as long as the user wants one. Its name on the bus goes with it, so that no
@@ -1236,6 +1249,45 @@ fn handle(core: &Shared, message: Handled) {
     }
 }
 
+/// Gives the keyboard to a part of the shell, once the popup has let go of it.
+fn go_to(core: &Shared, part: Part) {
+    let c = &mut *core.borrow_mut();
+    let s = &mut c.session;
+    if part == Part::TopBar {
+        s.focus_bar = s.focus_bar.wrapping_add(1);
+        return;
+    }
+    s.leave_bar = s.leave_bar.wrapping_add(1);
+    let place = match part {
+        Part::Windows | Part::TopBar => {
+            // The focused window keeps the keyboard, and with none the last one gets it.
+            if let Some(control) = &mut c.control {
+                let model = control.model();
+                let none = !model.windows().iter().any(|w| w.active);
+                let last = model.mru_order().first().copied();
+                if let Some(id) = last.filter(|_| none) {
+                    let _ = control.activate_window(id);
+                }
+            }
+            return;
+        }
+        Part::Search => {
+            s.search_focus += 1;
+            return;
+        }
+        Part::Dash => keynav::Place::Dash,
+        Part::Apps => keynav::Place::Grid,
+        Part::Previews => keynav::Place::Previews,
+    };
+    if place != keynav::Place::Dash {
+        s.search_clears += 1;
+    }
+    s.go_to = (s.go_to.0.wrapping_add(1), Some(place));
+    if place != keynav::Place::Dash {
+        set_app_grid(c, place == keynav::Place::Grid);
+    }
+}
+
 /// (Re)starts a one-shot timer that changes the core and shows the result.
 fn rearm(core: &Shared, timer: &mut Option<glib::SourceId>, after: Duration, f: fn(&mut Core)) {
     if let Some(timer) = timer.take() {
@@ -1281,6 +1333,10 @@ fn execute(core: &Shared, cmd: Cmd) {
     if let Cmd::Monitors(request) = cmd {
         let monitors = core.borrow().monitors.clone();
         return monitors.into_iter().for_each(|m| m.ask(request.clone()));
+    }
+    if let Cmd::Parts(request) = cmd {
+        let parts = core.borrow().parts.clone();
+        return parts.into_iter().for_each(|p| p.ask(request.clone()));
     }
     if let Cmd::Device(device, settings) = cmd {
         let devices = core.borrow().devices.clone();
@@ -1814,7 +1870,6 @@ fn try_press(core: &Shared, does: Does) -> Result<(), ControlError> {
             let count = c.session.open_menu.0.wrapping_add(1);
             c.session.open_menu = (count, Some(menu));
         }
-        Does::Bar => c.session.focus_bar = c.session.focus_bar.wrapping_add(1),
         Does::Banner if c.session.banner.is_some() => {
             c.session.on_banner = true;
             // It stays for as long as the user is on it.
@@ -1849,6 +1904,12 @@ fn try_press(core: &Shared, does: Does) -> Result<(), ControlError> {
             {
                 show_level(core, c, "Brightness", level);
             }
+        }
+        Does::Parts { backward, mods } => {
+            let overview = c.session.overview;
+            c.parts
+                .iter()
+                .for_each(|p| p.press(overview, backward, mods));
         }
         Does::SwitchMonitor { mods } => c.monitors.iter().for_each(|m| m.press(mods)),
         Does::NewWindow => {
@@ -2385,6 +2446,9 @@ fn watch_apps(core: &Shared) {
             c.launcher.set_apps(entries.clone(), classes);
             c.entries = entries;
             c.session.apps = Same::new(shown);
+            if let Some(control) = c.control.as_mut() {
+                control.set_app_resolver(c.launcher.resolver(&c.session.apps));
+            }
             c.session.no_icon = Same::new(no_icon);
             let core = core.clone();
             glib::idle_add_local_once(move || refresh(&core));
@@ -2446,9 +2510,6 @@ fn watch_battery(core: &Shared) {
 
 #[cfg(test)]
 mod tests {
-            if let Some(control) = c.control.as_mut() {
-                control.set_app_resolver(c.launcher.resolver(&c.session.apps));
-            }
     use rune::SecretString;
 
     use super::*;

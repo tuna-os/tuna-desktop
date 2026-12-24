@@ -208,6 +208,8 @@ mod notify {
 }
 mod overview;
 mod panel;
+mod parts;
+mod picking;
 mod pictures;
 mod popups;
 mod power;
@@ -223,9 +225,9 @@ mod sharing;
 mod sheet;
 mod shortcuts;
 mod surfaces;
+mod switcher;
 #[cfg(test)]
 mod tests;
-mod switcher;
 mod tray;
 mod tray_view;
 mod words;

@@ -17,18 +17,20 @@ use crate::dates::Dates;
 use crate::displays::Displays;
 use crate::indicators::Status;
 use crate::input::{InputState, Request};
+use crate::keynav::Place;
 use crate::launcher::{Do, View};
 use crate::lock_notifications::MediaAction;
 use crate::monitors;
 use crate::network_agent::WifiSecret;
 use crate::network_secrets::Field;
 use crate::notices::{Notice, Player};
+use crate::parts;
 use crate::secret::{Typed, never};
 use crate::services::Ask;
 use crate::shortcuts_overlay::Entry;
+use crate::switcher::Switcher;
 use crate::tray::{TrayAsk, TrayItem};
 
-use crate::switcher::Switcher;
 /// An installed application.
 #[derive(Clone, Debug)]
 pub struct App {
@@ -339,6 +341,8 @@ pub struct Session {
     pub window_menu: Option<WindowMenu>,
     /// The screenshot tool.
     pub shot: crate::capture::Tool,
+    /// Ctrl+Alt+Tab.
+    pub parts: Option<parts::Choice>,
     /// Super+P.
     pub monitors: Option<monitors::Choice>,
     /// What may have been plugged in, while the user is asked.
@@ -349,6 +353,10 @@ pub struct Session {
     pub open_menu: (u32, Option<OpenMenu>),
     /// Counts up each time a key asks for the top bar.
     pub focus_bar: u32,
+    /// Counts up each time the top bar has to let go of the keyboard.
+    pub leave_bar: u32,
+    /// Counts up each time a key asks for a part of the overview.
+    pub go_to: (u32, Option<Place>),
     /// The keyboard is on the banner.
     pub on_banner: bool,
     /// How the user wants everything to look.
@@ -740,6 +748,8 @@ pub enum Cmd {
     Device(Option<Device>, bool),
     /// Something about the popup of Super+P.
     Monitors(Request),
+    /// The same for Ctrl+Alt+Tab.
+    Parts(Request),
     /// Something about how text gets typed.
     Input(Request),
 }
