@@ -356,7 +356,7 @@ class Tests(unittest.TestCase):
                 published_admission(altered, **arguments)
         for key, value in (('image_id', 'sha256:' + 'f' * 64), ('image_id', 'c' * 64), ('commit', 'main'),
                            ('harness_commit', ''), ('base_image', 'ghcr.io/tuna-os/marlin:tuna'),
-                           ('package', 'tuna-desktop'), ('package', 'roost 1.0-1')):
+                           ('package', 'tuna-desktop'), ('package', 'other-desktop 1.0-1')):
             with self.subTest(key=key, value=value), self.assertRaises(ValueError):
                 published_admission(observed, **{**arguments, key: value})
 
