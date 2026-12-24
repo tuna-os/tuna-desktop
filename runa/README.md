@@ -36,6 +36,10 @@ As a session at the login screen, next to Tuna Desktop's own: install `runa-tuna
 Vulkan driver, or when Runa fails three times before it has drawn its top bar, the GTK shell starts
 in its place (`src/guard.rs`).
 
+An image whose only session is Runa installs [`data/tuna.desktop`](data/tuna.desktop) instead, in the
+place of the GTK shell's file of that name: the session keeps its id, so accounts, GDM's
+`FallbackSession` and automatic logins that name `tuna` go on working.
+
 Without a display, use [`tuna-agent`](../docs/agent-testing.md). It takes a folder with the two
 programs, where Runa goes by the GTK shell's name:
 
@@ -56,16 +60,22 @@ runa/parity target/debug runa/target/debug/runa-tuna --out target/runa-parity --
 runa/accessible target/debug runa/target/debug/runa-tuna  # by role, name and keyboard
 runa/speech target/debug runa/target/debug/runa-tuna      # what Orca says; needs Orca 50
 runa/programs target/debug runa/target/debug/runa-tuna    # org.gnome.Shell, and keys of other programs
+runa/defaults target/debug runa/target/debug/runa-tuna    # with what Ohio switches on for everybody
+runa/effects target/debug runa/target/debug/runa-tuna     # what settings and keys have the compositor do
 runa/locks target/debug runa/target/debug/runa-tuna       # tries to get past the lock screen
 runa/prompts target/debug runa/target/debug/runa-tuna     # passwords and permission
+runa/policy target/debug runa/target/debug/runa-tuna      # when it locks, and what an administrator allows
+runa/methods target/debug runa/target/debug/runa-tuna     # passwords beside an input method
 runa/settings target/debug runa/target/debug/runa-tuna    # with Tuna Settings
 runa/fallback target/debug runa/target/debug/runa-tuna    # a computer without Vulkan
 runa/monitors runa/target/debug/runa-tuna                 # unplugs a monitor, under sway
+runa/lock-monitors runa/target/debug/runa-tuna runa/target/debug/examples/lock-says  # locks several
 runa/gpu target/release runa/target/release/runa-tuna     # costs on a real GPU
 runa/card target/release runa/target/release/runa-tuna    # on a virtual card (CI: loads a kernel module)
 ```
 
-`prompts` also needs `cargo build -p tuna-compositor --example shortcut-inhibit-client`.
+`prompts` also needs `cargo build -p tuna-compositor --example shortcut-inhibit-client`, and
+`lock-monitors` `cargo build --example lock-says` in `runa`.
 
 `parity` runs both shells side by side, takes the same screenshots of each and compares them. It
 takes about a minute and needs `tuna-shell-gtk` built too. See

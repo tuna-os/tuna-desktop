@@ -20,6 +20,15 @@
       "dependencyDashboardApproval": true
     },
     {
+      "description": "The CPace crates are unaudited and pinned to the exact version the security review of ADR 0023 read (#1825). Another version needs its own review; approve on the dependency dashboard to open a starting-point PR.",
+      "matchPackageNames": [
+        "pakery-core",
+        "pakery-cpace",
+        "pakery-crypto"
+      ],
+      "dependencyDashboardApproval": true
+    },
+    {
       "description": "The gdm51-native-package job reads its Arch image from the factory manifest at the pinned tunaos-packages commit. If a digest is ever written into ci.yml again, do not move it apart from that commit: that fails the job and skips marlin-vm (#365).",
       "matchFileNames": [
         ".github/workflows/ci.yml"

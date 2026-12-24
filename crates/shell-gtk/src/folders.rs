@@ -268,7 +268,7 @@ fn create_with_settings(
         return None;
     }
     let child = make_child();
-    let name = best_folder_name(apps).unwrap_or_else(|| "Unnamed Folder".to_owned());
+    let name = best_folder_name(apps).unwrap_or_else(|| crate::i18n::tr("Unnamed Folder"));
     if let Some(trace) = observation.as_deref_mut() {
         trace.expected_name = name.clone();
     }
@@ -1421,6 +1421,7 @@ mod tests {
             categories: categories.iter().map(|c| (*c).to_owned()).collect(),
             new_window: Default::default(),
             terminal: false,
+            startup_wm_class: None,
         }
     }
 

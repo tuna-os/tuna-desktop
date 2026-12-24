@@ -18,6 +18,7 @@ use rustix::process::{pidfd_open, Pid, PidfdFlags};
 use tuna_extension::broker::{Fault, Outcome, Session};
 use tuna_extension::broker_process::{follow_owner, RECONNECT_SOCKET_ENV};
 use tuna_extension::bus_proxy::BusProxy;
+use tuna_extension::image::Image;
 use tuna_extension::limits::HELLO_TIMEOUT_SECONDS;
 use tuna_extension::link::{write_link_frame, FromShell, Hub, ToShell};
 use tuna_extension::manifest::{Manifest, MAX_MANIFEST_BYTES};
@@ -144,6 +145,9 @@ fn known_at<'a>(known: &'a [Extension], path: &Path) -> Option<&'a Extension> {
 
 struct RunningExtension {
     child: Child,
+    /// The executable just before the launch, so that a replacement while
+    /// it was launched counts as a new one.
+    image: Option<Image>,
     /// Readable once `child` exits, even if a process it left behind
     /// still holds the socket.
     exit: OwnedFd,
@@ -527,6 +531,46 @@ impl Broker {
         }
     }
 
+    /// Restart one extension because the user asked: at once and with a
+    /// fresh budget, whether it runs, waits to restart or was turned off.
+    /// Before the first [`FromShell::SetRevoked`] it stays down, and is
+    /// launched with the others.
+    fn restart_extension(&mut self, id: &str) {
+        let Some(index) = self.extensions.iter().position(|e| e.manifest.id == id) else {
+            eprintln!("tuna-extension-broker: {id}: cannot restart an unknown extension");
+            return;
+        };
+        let extension = &mut self.extensions[index];
+        extension.budget.reset();
+        extension.disabled = false;
+        extension.restart_at = None;
+        self.stop_extension(index);
+        if self.revoked.is_some() {
+            self.launch_or_fail(index);
+        }
+    }
+
+    /// The executable of one extension may have been replaced: relaunch the
+    /// extension if it runs another image than the file is now. This is no
+    /// failure and no wish of the user's, so the restart budget stays as it
+    /// is. One that waits to restart takes the new file then, and one that
+    /// is off stays off. A file that is no image is still being replaced.
+    fn check_executable(&mut self, id: &str) {
+        let Some(index) = self.extensions.iter().position(|e| e.manifest.id == id) else {
+            return;
+        };
+        let extension = &self.extensions[index];
+        let Some(running) = extension.running.as_ref() else {
+            return;
+        };
+        let image = Image::read(&extension.manifest.exec);
+        if image.is_some() && image != running.image {
+            eprintln!("tuna-extension-broker: {id}: its executable was replaced; restarting");
+            self.stop_extension(index);
+            self.launch_or_fail(index);
+        }
+    }
+
     /// Launch the extension on the shell's request. The first snapshot,
     /// if still due, waits for it to start.
     fn launch_or_fail(&mut self, index: usize) {
@@ -535,7 +579,7 @@ impl Broker {
                 self.startup_deadline = Instant::now() + INITIAL_SNAPSHOT_TIMEOUT;
             }
             Ok(()) => {}
-            Err(error) => self.fail_extension(index, error, Instant::now()),
+            Err(error) => self.fail_extension(index, could_not_start(&error), Instant::now()),
         }
     }
 
@@ -548,11 +592,14 @@ impl Broker {
             .get(&manifest.id)
             .cloned()
             .unwrap_or_default();
+        let image = Image::read(&manifest.exec);
         let launched = launch(manifest)?;
         self.placer.place(&manifest.id, launched.child.id());
-        self.hub
-            .insert(Session::new(manifest, &revoked, Instant::now()));
-        self.extensions[index].running = Some(running(launched)?);
+        self.hub.insert(
+            Session::new(manifest, &revoked, Instant::now()),
+            launched.sandbox,
+        );
+        self.extensions[index].running = Some(running(launched, image)?);
         self.extensions[index].restart_at = None;
         Ok(())
     }
@@ -567,7 +614,9 @@ impl Broker {
         self.publish(&unavailable);
     }
 
-    fn fail_extension(&mut self, index: usize, reason: impl std::fmt::Display, now: Instant) {
+    /// Count a failure: restart after the backoff, or turn the extension
+    /// off and tell the shell why.
+    fn fail_extension(&mut self, index: usize, reason: Fault, now: Instant) {
         let id = self.extensions[index].manifest.id.clone();
         self.stop_extension(index);
         match self.extensions[index].budget.failed(now) {
@@ -582,6 +631,8 @@ impl Broker {
                 self.extensions[index].disabled = true;
                 self.extensions[index].restart_at = None;
                 eprintln!("tuna-extension-broker: {id}: unavailable for this session: {reason}");
+                let failed = self.hub.mark_failed(&id, reason.to_string());
+                self.publish(&failed);
             }
         }
     }
@@ -598,6 +649,13 @@ impl Broker {
             }
             return;
         }
+        // A search answer is worth nothing late and is in no snapshot: a
+        // shell that is behind goes without.
+        if matches!(message, ToShell::SearchResults { .. })
+            && (self.resync || self.link_writer.backlog() >= RESYNC_QUEUED_BYTES)
+        {
+            return;
+        }
         // Dropping state is safe: the hub keeps the full state, and the
         // snapshot sent once the queue drains replaces everything the
         // shell has. Notifications are in no snapshot, so they are always
@@ -610,8 +668,9 @@ impl Broker {
                 return;
             }
         }
-        if let Err(error) = self.link_writer.queue_for_shell(message) {
-            self.close_link(format!("shell link write failed: {error}"));
+        match self.link_writer.queue_for_shell(message) {
+            Ok(()) => self.hub.queued(message),
+            Err(error) => self.close_link(format!("shell link write failed: {error}")),
         }
     }
 
@@ -620,11 +679,13 @@ impl Broker {
         if self.link_closed {
             return;
         }
-        if let Err(error) = self.link_writer.queue_snapshot(&self.hub.snapshot()) {
+        let snapshot = self.hub.snapshot();
+        if let Err(error) = self.link_writer.queue_snapshot(&snapshot) {
             self.close_link(format!("shell link snapshot failed: {error}"));
         } else if let Err(error) = self.link_writer.append(&mut self.pending_notifications) {
             self.close_link(format!("pending notification delivery failed: {error}"));
         } else {
+            snapshot.iter().for_each(|frame| self.hub.queued(frame));
             self.snapshot_sent = true;
             self.resync = false;
         }
@@ -742,6 +803,7 @@ impl Broker {
                 self.snapshot_sent = false;
                 self.resync = false;
                 self.link_closed = false;
+                self.hub.end_searches();
             }
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
             Err(error) => {
@@ -758,7 +820,7 @@ impl Broker {
                 .is_some_and(|at| now >= at)
             {
                 if let Err(error) = self.launch_extension(index) {
-                    self.fail_extension(index, error, now);
+                    self.fail_extension(index, could_not_start(&error), now);
                 }
             }
         }
@@ -799,7 +861,8 @@ impl Broker {
                 .iter()
                 .try_for_each(|event| running.writer.queue(event));
             if let Err(error) = queued {
-                self.fail_extension(index, format!("status write failed: {error}"), now);
+                let fault = Fault::Exited(format!("status write failed: {error}"));
+                self.fail_extension(index, fault, now);
             }
         }
     }
@@ -812,7 +875,7 @@ impl Broker {
 
             if let Some(running) = self.extensions[index].running.as_mut() {
                 if !running.welcomed && now >= running.hello_deadline {
-                    failure = Some(Fault::HelloTimeout.to_string());
+                    failure = Some(Fault::HelloTimeout);
                 }
                 if failure.is_none() && now >= running.next_ping && running.welcomed {
                     match self
@@ -822,12 +885,13 @@ impl Broker {
                     {
                         Some(ping) => {
                             if let Err(error) = running.writer.queue(&ping) {
-                                failure = Some(format!("heartbeat write failed: {error}"));
+                                failure =
+                                    Some(Fault::Exited(format!("heartbeat write failed: {error}")));
                             } else {
                                 running.next_ping = now + HEARTBEAT;
                             }
                         }
-                        None => failure = Some(Fault::MissedHeartbeat.to_string()),
+                        None => failure = Some(Fault::MissedHeartbeat),
                     }
                 }
 
@@ -844,9 +908,9 @@ impl Broker {
                                         running.welcomed = true;
                                         running.next_ping = Instant::now() + HEARTBEAT;
                                         outputs.push(ExtensionOutput::Send(event));
-                                        outputs.push(ExtensionOutput::Shell(ToShell::Available {
-                                            extension: id.clone(),
-                                        }));
+                                        outputs.extend(
+                                            self.hub.available(&id).map(ExtensionOutput::Shell),
+                                        );
                                     }
                                     Ok(Outcome::Reply(event)) => {
                                         outputs.push(ExtensionOutput::Send(event))
@@ -881,11 +945,14 @@ impl Broker {
                                     Ok(Outcome::Subscribed) => {
                                         self.next_status = Some(Instant::now())
                                     }
-                                    // The link carries no searches yet, so
-                                    // no answer is ever due (ADR 0014).
-                                    Ok(Outcome::Nothing | Outcome::SearchResults(_)) => {}
+                                    Ok(Outcome::SearchResults(results)) => outputs.extend(
+                                        self.hub
+                                            .search_results(&id, results)
+                                            .map(ExtensionOutput::Shell),
+                                    ),
+                                    Ok(Outcome::Nothing) => {}
                                     Err(error) => {
-                                        failure = Some(error.to_string());
+                                        failure = Some(error);
                                         break;
                                     }
                                 }
@@ -893,12 +960,11 @@ impl Broker {
                             }
                             Ok(None) => break,
                             Err(FrameError::Closed) => {
-                                failure =
-                                    Some(Fault::Exited("connection closed".into()).to_string());
+                                failure = Some(Fault::Exited("connection closed".into()));
                                 break;
                             }
                             Err(FrameError::TooLarge(size)) => {
-                                failure = Some(Fault::FrameTooLarge.to_string());
+                                failure = Some(Fault::FrameTooLarge);
                                 eprintln!(
                                     "tuna-extension-broker: {} sent oversized frame ({size} bytes)",
                                     self.extensions[index].manifest.id
@@ -906,7 +972,7 @@ impl Broker {
                                 break;
                             }
                             Err(FrameError::Io(error)) => {
-                                failure = Some(error.to_string());
+                                failure = Some(Fault::Exited(error.to_string()));
                                 break;
                             }
                         }
@@ -919,7 +985,7 @@ impl Broker {
                     ExtensionOutput::Send(event) => {
                         if let Some(running) = self.extensions[index].running.as_mut() {
                             if let Err(error) = running.writer.queue(&event) {
-                                failure = Some(format!("extension write failed: {error}"));
+                                failure = Some(Fault::Exited(format!("write failed: {error}")));
                             }
                         }
                     }
@@ -930,7 +996,7 @@ impl Broker {
             if failure.is_none() {
                 if let Some(running) = self.extensions[index].running.as_mut() {
                     if let Err(error) = running.writer.flush(&mut running.socket) {
-                        failure = Some(format!("extension write failed: {error}"));
+                        failure = Some(Fault::Exited(format!("write failed: {error}")));
                     }
                 }
             }
@@ -945,16 +1011,31 @@ impl Broker {
                 match wait_result {
                     Some(Ok(Some(status))) => self.fail_extension(
                         index,
-                        format!("process exited with {status}"),
+                        Fault::Exited(status.to_string()),
                         Instant::now(),
                     ),
                     Some(Err(error)) => {
-                        self.fail_extension(index, format!("wait failed: {error}"), Instant::now())
+                        let fault = Fault::Exited(format!("wait failed: {error}"));
+                        self.fail_extension(index, fault, Instant::now())
                     }
                     _ => {}
                 }
             }
         }
+    }
+
+    /// The event a shell request puts to an extension, if any.
+    fn route(&mut self, request: FromShell) -> Option<(String, Event)> {
+        if let FromShell::Search {
+            extension,
+            serial,
+            query,
+        } = request
+        {
+            let event = self.hub.search(&extension, serial, &query)?;
+            return Some((extension, event));
+        }
+        self.hub.route(&request)
     }
 
     fn poll_link(&mut self) {
@@ -980,7 +1061,11 @@ impl Broker {
                         self.set_revoked(revoked);
                     } else if let FromShell::SetExtensions { manifests } = request {
                         self.set_extensions(manifests);
-                    } else if let Some((id, event)) = self.hub.route(&request) {
+                    } else if let FromShell::Restart { extension } = request {
+                        self.restart_extension(&extension);
+                    } else if let FromShell::CheckExecutable { extension } = request {
+                        self.check_executable(&extension);
+                    } else if let Some((id, event)) = self.route(request) {
                         if let Some(index) = self
                             .extensions
                             .iter()
@@ -993,7 +1078,7 @@ impl Broker {
                             if let Some(Err(error)) = result {
                                 self.fail_extension(
                                     index,
-                                    format!("shell event write failed: {error}"),
+                                    Fault::Exited(format!("shell event write failed: {error}")),
                                     Instant::now(),
                                 );
                             }
@@ -1018,6 +1103,10 @@ impl Broker {
     }
 }
 
+fn could_not_start(error: &io::Error) -> Fault {
+    Fault::Exited(format!("could not start: {error}"))
+}
+
 /// `id`'s revoked set; an empty one is the same as no entry.
 fn revoked_for<'a>(
     revoked: &'a BTreeMap<String, BTreeSet<Capability>>,
@@ -1031,7 +1120,7 @@ enum ExtensionOutput {
     Shell(ToShell),
 }
 
-fn running(mut launched: Launched) -> io::Result<RunningExtension> {
+fn running(mut launched: Launched, image: Option<Image>) -> io::Result<RunningExtension> {
     let exit = launched.socket.set_nonblocking(true).and_then(|()| {
         Ok(pidfd_open(
             Pid::from_child(&launched.child),
@@ -1048,6 +1137,7 @@ fn running(mut launched: Launched) -> io::Result<RunningExtension> {
     };
     Ok(RunningExtension {
         child: launched.child,
+        image,
         exit,
         socket: launched.socket,
         reader: FrameReader::new(),
@@ -1110,6 +1200,7 @@ mod tests {
     use tuna_extension::broker::Contribution;
     use tuna_extension::limits::MAX_FRAME;
     use tuna_extension::link::link_reader;
+    use tuna_extension::supervisor::MAX_RESTARTS;
 
     fn parse(args: &[&str]) -> Result<Arguments, String> {
         parse_args(args.iter().map(OsString::from))
@@ -1209,14 +1300,17 @@ mod tests {
     /// A broker with no extensions whose first snapshot has been sent,
     /// and the shell's end of its link.
     fn connected_broker() -> (Broker, UnixStream) {
+        // Tests run at once, and two can read the same time from the clock.
+        static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let (link, peer) = UnixStream::pair().unwrap();
         let path = std::env::temp_dir().join(format!(
-            "tuna-extension-broker-test-{}-{}.sock",
+            "tuna-extension-broker-test-{}-{}-{}.sock",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
-                .as_nanos()
+                .as_nanos(),
+            COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
         let listener = UnixListener::bind(&path).unwrap();
         listener.set_nonblocking(true).unwrap();
@@ -1312,7 +1406,7 @@ mod tests {
         expect_call(2, second);
 
         let now = Instant::now();
-        broker.fail_extension(0, "crashed", now);
+        broker.fail_extension(0, Fault::Exited("crashed".into()), now);
         broker.restart_due(now + Duration::from_secs(5));
         expect_call(3, child_pid(&broker));
 
@@ -1336,6 +1430,86 @@ mod tests {
     }
 
     #[test]
+    fn a_manual_restart_waits_for_the_revocations() {
+        let (mut broker, _peer) = placing_broker(Path::new("/nonexistent"));
+        let id = broker.extensions[0].manifest.id.clone();
+        broker.restart_extension(&id);
+        assert!(broker.extensions[0].running.is_none());
+        assert!(broker.extensions[0].restart_at.is_none());
+
+        broker.set_revoked(BTreeMap::new());
+        let first = child_pid(&broker);
+        // One already waiting out its backoff starts at once.
+        let fault = Fault::Exited("crashed".into());
+        broker.fail_extension(0, fault, Instant::now());
+        assert!(broker.extensions[0].restart_at.is_some());
+        broker.restart_extension(&id);
+        assert_ne!(child_pid(&broker), first);
+        assert!(broker.extensions[0].restart_at.is_none());
+        broker.stop_extension(0);
+    }
+
+    #[test]
+    fn a_replaced_executable_leaves_the_restart_budget_as_it_is() {
+        let directory = tempfile::tempdir().unwrap();
+        let exec = directory.path().join("extension");
+        // `install` for the reason in `broker_asks_for_a_scope_on_every_launch`.
+        let replace = || {
+            let staging = directory.path().join("staging");
+            assert!(Command::new("install")
+                .args(["-m", "755", "/bin/cat"])
+                .arg(&staging)
+                .status()
+                .unwrap()
+                .success());
+            std::fs::rename(&staging, &exec).unwrap();
+        };
+        replace();
+        let (mut broker, _peer) = placing_broker(Path::new("/nonexistent"));
+        broker.extensions[0].manifest.exec = exec.clone();
+        let id = broker.extensions[0].manifest.id.clone();
+        broker.set_revoked(BTreeMap::new());
+
+        // More replacements than the budget has restarts spend none of it.
+        let mut pid = child_pid(&broker);
+        for _ in 0..=MAX_RESTARTS {
+            broker.check_executable(&id);
+            assert_eq!(child_pid(&broker), pid, "not replaced");
+            replace();
+            broker.check_executable(&id);
+            assert_ne!(child_pid(&broker), pid);
+            pid = child_pid(&broker);
+        }
+
+        // One between any two failures gives none of it back.
+        let now = Instant::now();
+        for _ in 0..MAX_RESTARTS {
+            broker.fail_extension(0, Fault::Exited("crashed".into()), now);
+            let restart_at = broker.extensions[0].restart_at;
+            assert!(restart_at.is_some());
+            // Nor does it cut the backoff short.
+            replace();
+            broker.check_executable(&id);
+            assert!(broker.extensions[0].running.is_none());
+            assert_eq!(broker.extensions[0].restart_at, restart_at);
+            broker.restart_due(restart_at.unwrap());
+            pid = child_pid(&broker);
+            replace();
+            broker.check_executable(&id);
+            assert_ne!(child_pid(&broker), pid);
+        }
+        broker.fail_extension(0, Fault::Exited("crashed".into()), now);
+        assert!(broker.extensions[0].disabled);
+
+        // Turned off, it stays off.
+        replace();
+        broker.check_executable(&id);
+        assert!(broker.extensions[0].disabled);
+        assert!(broker.extensions[0].running.is_none());
+        assert!(broker.extensions[0].restart_at.is_none());
+    }
+
+    #[test]
     fn a_new_set_keeps_restart_state_until_the_extension_is_removed() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("org.example.State.toml");
@@ -1356,7 +1530,7 @@ mod tests {
 
         // A pending restart stays pending, and will use the new manifest.
         let now = Instant::now();
-        broker.fail_extension(0, "crashed", now);
+        broker.fail_extension(0, Fault::Exited("crashed".into()), now);
         let restart_at = broker.extensions[0].restart_at;
         assert!(restart_at.is_some());
         write("Two");
@@ -1366,7 +1540,7 @@ mod tests {
         assert!(broker.extensions[0].running.is_none());
 
         while !broker.extensions[0].disabled {
-            broker.fail_extension(0, "crashed", now);
+            broker.fail_extension(0, Fault::Exited("crashed".into()), now);
         }
         write("Three");
         broker.set_extensions(vec![path.clone()]);
@@ -1390,7 +1564,7 @@ mod tests {
         // Enabled again, it starts afresh.
         broker.set_extensions(vec![path.clone()]);
         assert!(broker.extensions[0].running.is_some());
-        broker.fail_extension(0, "crashed", now);
+        broker.fail_extension(0, Fault::Exited("crashed".into()), now);
         assert!(!broker.extensions[0].disabled);
     }
 
@@ -1451,6 +1625,7 @@ mod tests {
                     label: n.to_string(),
                     tooltip: "x".repeat(28 * 1024),
                     area: Default::default(),
+                    tone: Default::default(),
                 },
             });
         }
@@ -1458,6 +1633,60 @@ mod tests {
         assert!(!broker.link_closed);
         assert!(broker.resync);
         assert!(broker.link_writer.queued_bytes < MAX_QUEUED_BYTES);
+    }
+
+    /// Whether each queued report of a failure asks the shell for a notice.
+    fn queued_announcements(broker: &mut Broker) -> Vec<bool> {
+        std::mem::take(&mut broker.link_writer)
+            .frames
+            .iter()
+            .filter_map(|frame| match serde_json::from_slice(&frame[4..]).unwrap() {
+                ToShell::Failed { announce, .. } => Some(announce),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_dropped_failure_is_announced_by_the_next_snapshot() {
+        fn before_the_first_snapshot(broker: &mut Broker) {
+            broker.snapshot_sent = false;
+        }
+        fn without_a_link(broker: &mut Broker) {
+            broker.link_closed = true;
+        }
+        fn while_the_shell_is_behind(broker: &mut Broker) {
+            broker.link_writer.queued_bytes = RESYNC_QUEUED_BYTES;
+        }
+        let (mut broker, _peer) = placing_broker(Path::new("/nonexistent"));
+        let spend_budget = |broker: &mut Broker| {
+            // What a restart on request does, bar the launch.
+            broker.extensions[0].budget.reset();
+            broker.extensions[0].disabled = false;
+            while !broker.extensions[0].disabled {
+                broker.fail_extension(0, Fault::Exited("crashed".into()), Instant::now());
+            }
+        };
+        for drop_deltas in [
+            before_the_first_snapshot,
+            without_a_link,
+            while_the_shell_is_behind,
+        ] {
+            drop_deltas(&mut broker);
+            spend_budget(&mut broker);
+            assert!(queued_announcements(&mut broker).is_empty());
+            broker.link_closed = false;
+            broker.send_snapshot();
+            assert_eq!(queued_announcements(&mut broker), [true]);
+            broker.send_snapshot();
+            assert_eq!(queued_announcements(&mut broker), [false]);
+        }
+
+        // A delta that is queued leaves nothing to the snapshot.
+        spend_budget(&mut broker);
+        assert_eq!(queued_announcements(&mut broker), [true]);
+        broker.send_snapshot();
+        assert_eq!(queued_announcements(&mut broker), [false]);
     }
 
     #[test]
@@ -1480,6 +1709,7 @@ mod tests {
                     label: String::new(),
                     tooltip: "x".repeat(MAX_FRAME),
                     area: Default::default(),
+                    tone: Default::default(),
                 },
             })
             .collect();
@@ -1489,6 +1719,7 @@ mod tests {
         // Neither closes the link nor counts as the shell falling behind.
         broker.publish(&ToShell::Available {
             extension: "org.example.Test".into(),
+            sandbox: None,
         });
         broker.publish(&notification);
         assert!(!broker.link_closed);
@@ -1519,6 +1750,7 @@ mod tests {
         broker.link.set_nonblocking(true).unwrap();
         broker.publish(&ToShell::Available {
             extension: "org.example.Test".into(),
+            sandbox: None,
         });
         for _ in 0..50 {
             write_frame(&mut peer, &FromShell::Reconnect).unwrap();
@@ -1528,6 +1760,40 @@ mod tests {
 
         assert!(!broker.link_closed);
         assert!(broker.resync);
+        assert_eq!(broker.link_writer.frames.len(), 1);
+    }
+
+    #[test]
+    fn a_shell_that_is_behind_goes_without_search_answers() {
+        fn before_the_first_snapshot(broker: &mut Broker) {
+            broker.snapshot_sent = false;
+        }
+        fn resyncing(broker: &mut Broker) {
+            broker.resync = true;
+        }
+        fn backlogged(broker: &mut Broker) {
+            broker.link_writer.queued_bytes = RESYNC_QUEUED_BYTES;
+        }
+        fn full(broker: &mut Broker) {
+            broker.link_writer.queued_bytes = MAX_QUEUED_BYTES;
+        }
+        let answer = ToShell::SearchResults {
+            extension: "org.example.Test".into(),
+            serial: 1,
+            results: Vec::new(),
+        };
+        for behind in [before_the_first_snapshot, resyncing, backlogged, full] {
+            let (mut broker, _peer) = connected_broker();
+            behind(&mut broker);
+            let resync = broker.resync;
+            broker.publish(&answer);
+            assert!(!broker.link_closed);
+            assert_eq!(broker.resync, resync, "no snapshot makes up for it");
+            assert!(broker.link_writer.frames.is_empty());
+            assert!(broker.pending_notifications.frames.is_empty());
+        }
+        let (mut broker, _peer) = connected_broker();
+        broker.publish(&answer);
         assert_eq!(broker.link_writer.frames.len(), 1);
     }
 

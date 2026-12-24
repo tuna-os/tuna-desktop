@@ -2,7 +2,8 @@
 //! and the replies to them (gnome-shell 51
 //! `js/gdm/authServicesSSSDSwitchable.js`), shared by the login screen, which
 //! handles every mechanism, and the lock screen, which handles web login
-//! alone ([`web_login`]).
+//! ([`web_login`]), the passkey ([`passkey`]) and the smart card
+//! ([`smartcard`]).
 
 use serde_json::{json, Value};
 
@@ -10,7 +11,7 @@ use serde_json::{json, Value};
 pub const SERVICE: &str = "gdm-switchable-auth";
 /// The `protocol` of SSSD's requests.
 pub const PROTOCOL: &str = "auth-mechanisms";
-/// Longest request [`web_login`] reads, bytes.
+/// Longest request [`web_login`], [`passkey`] and [`smartcard`] read, bytes.
 pub const MAX_REQUEST_LEN: usize = 64 * 1024;
 
 /// authServices.js `Role`.
@@ -44,7 +45,7 @@ impl Role {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct Certificate {
     pub token_name: String,
     pub module_name: String,
@@ -54,6 +55,40 @@ pub struct Certificate {
     pub pin_prompt: String,
     /// The PIN is typed on the reader's own keypad (SSSD 2.13.3).
     pub uses_keypad: bool,
+}
+
+/// Never what names the certificate or its owner.
+impl std::fmt::Debug for Certificate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Certificate")
+            .field("uses_keypad", &self.uses_keypad)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Certificate {
+    /// How a list of certificates shows this one, as (title, subtitle):
+    /// the subject's common name (else the label) over the instruction's
+    /// first line and the organisation.
+    pub fn title_and_subtitle(&self) -> (String, Option<String>) {
+        let mut lines = self.instruction.splitn(2, '\n');
+        let description = lines.next().unwrap_or_default().to_owned();
+        let subject = lines.next().unwrap_or_default();
+        let field = |prefix: &str| {
+            subject
+                .split(',')
+                .map(str::trim)
+                .find_map(|f| f.strip_prefix(prefix))
+                .map(str::to_owned)
+        };
+        let title = field("CN=").unwrap_or_else(|| self.label.clone());
+        let subtitle = match field("O=") {
+            Some(org) if !description.is_empty() => Some(format!("{description} — {org}")),
+            Some(org) => Some(org),
+            None => Some(description).filter(|d| !d.is_empty()),
+        };
+        (title, subtitle)
+    }
 }
 
 /// One mechanism of SSSD's `authSelection`.
@@ -252,6 +287,125 @@ pub fn web_login(json: &str) -> Option<WebLogin> {
         })
 }
 
+/// The reply that carries a passkey's PIN, with the request's `kerberos` and
+/// `cryptoChallenge` echoed.
+pub fn passkey_reply(id: &str, pin: &str, kerberos: &Value, crypto_challenge: &Value) -> String {
+    reply(
+        id,
+        json!({ "pin": pin, "kerberos": kerberos, "cryptoChallenge": crypto_challenge }),
+    )
+}
+
+/// SSSD's passkey, ready to show.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Passkey {
+    /// The mechanism's id, for [`passkey_reply`].
+    pub id: String,
+    pub key_connected: bool,
+    pub init_instruction: String,
+    pub pin_prompt: String,
+    /// PIN tries left; 0 when SSSD did not say.
+    pub pin_attempts: u32,
+    pub touch_instruction: String,
+    /// For [`passkey_reply`] alone, as is the challenge.
+    pub kerberos: Value,
+    pub crypto_challenge: Value,
+}
+
+/// Never the challenge or kerberos data.
+impl std::fmt::Debug for Passkey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Passkey")
+            .field("key_connected", &self.key_connected)
+            .field("pin_attempts", &self.pin_attempts)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The first passkey of SSSD's request that can be shown: with the key in it
+/// has a PIN prompt, without it an instruction to insert it. `None` for
+/// anything else, an oversized or malformed request too.
+pub fn passkey(json: &str) -> Option<Passkey> {
+    if json.len() > MAX_REQUEST_LEN {
+        return None;
+    }
+    let (mechanisms, _) = parse_selection(json)?;
+    mechanisms
+        .into_iter()
+        .filter(|m| m.role == Role::Passkey)
+        .find(|m| {
+            let first = if m.key_connected {
+                &m.pin_prompt
+            } else {
+                &m.init_instruction
+            };
+            !first.is_empty()
+        })
+        .map(|m| Passkey {
+            id: m.id,
+            key_connected: m.key_connected,
+            init_instruction: m.init_instruction,
+            pin_prompt: m.pin_prompt,
+            pin_attempts: u32::try_from(m.pin_attempts).unwrap_or(0),
+            touch_instruction: m.touch_instruction,
+            kerberos: m.kerberos,
+            crypto_challenge: m.crypto_challenge,
+        })
+}
+
+/// The reply that carries the PIN of a smart card's certificate, which SSSD
+/// finds again by the four fields echoed. With its reader's own keypad the
+/// PIN is empty and the reply says so.
+pub fn smartcard_reply(id: &str, pin: &str, certificate: &Certificate) -> String {
+    let mut response = json!({
+        "pin": pin,
+        "tokenName": certificate.token_name,
+        "moduleName": certificate.module_name,
+        "keyId": certificate.key_id,
+        "label": certificate.label,
+    });
+    if certificate.uses_keypad {
+        response["usesKeypad"] = json!(true);
+    }
+    reply(id, response)
+}
+
+/// SSSD's smart card, ready to show.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Smartcard {
+    /// The mechanism's id, for [`smartcard_reply`].
+    pub id: String,
+    /// Empty without a card.
+    pub certificates: Vec<Certificate>,
+}
+
+/// Never the mechanism's id.
+impl std::fmt::Debug for Smartcard {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Smartcard")
+            .field("certificates", &self.certificates)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The first smart card of SSSD's request that can be shown: every
+/// certificate has a PIN prompt; without any the user is to insert the card.
+/// `None` for anything else, an oversized or malformed request too.
+pub fn smartcard(json: &str) -> Option<Smartcard> {
+    if json.len() > MAX_REQUEST_LEN {
+        return None;
+    }
+    let (mechanisms, _) = parse_selection(json)?;
+    mechanisms
+        .into_iter()
+        .filter(|m| m.role == Role::Smartcard)
+        .find(|m| m.certificates.iter().all(|c| !c.pin_prompt.is_empty()))
+        .map(|m| Smartcard {
+            id: m.id,
+            certificates: m.certificates,
+        })
+}
+
 /// An http or https URL with something after the scheme, and no space or
 /// control character that could disguise it.
 pub fn is_web_url(url: &str) -> bool {
@@ -362,5 +516,162 @@ mod tests {
             reply,
             json!({"authSelection": {"status": "Ok", "idp1": {}}})
         );
+    }
+
+    fn fido(connected: bool) -> Value {
+        json!({
+            "name": "Passkey", "role": "passkey",
+            "initInstruction": "Insert your passkey device, then press ENTER.",
+            "keyConnected": connected, "pinRequest": true, "pinPrompt": "Security key PIN",
+            "pinAttempts": 8, "touchInstruction": "Touch security key",
+            "kerberos": false, "cryptoChallenge": "challenge-1",
+        })
+    }
+
+    #[test]
+    fn a_passkey_is_found_beside_web_login_and_never_debugs_its_challenge() {
+        let json = request(json!({ "eidp": eidp(), "key1": fido(true) }));
+        assert!(web_login(&json).is_some());
+        let found = passkey(&json).unwrap();
+        assert_eq!(found.id, "key1");
+        assert!(found.key_connected);
+        assert_eq!(
+            found.init_instruction,
+            "Insert your passkey device, then press ENTER."
+        );
+        assert_eq!(found.pin_prompt, "Security key PIN");
+        assert_eq!(found.pin_attempts, 8);
+        assert_eq!(found.touch_instruction, "Touch security key");
+        let debug = format!("{found:?}");
+        assert!(!debug.contains("challenge-1") && !debug.contains("kerberos"));
+        // The reply echoes what came with the request.
+        let reply: Value = serde_json::from_str(&passkey_reply(
+            &found.id,
+            "4711",
+            &found.kerberos,
+            &found.crypto_challenge,
+        ))
+        .unwrap();
+        assert_eq!(
+            reply,
+            json!({"authSelection": {"status": "Ok", "key1": {
+                "pin": "4711", "kerberos": false, "cryptoChallenge": "challenge-1",
+            }}})
+        );
+    }
+
+    #[test]
+    fn requests_without_a_usable_passkey_offer_none() {
+        let with = |connected: bool, key: &str, value: Value| {
+            let mut m = fido(connected);
+            m[key] = value;
+            request(json!({ "passkey": m }))
+        };
+        for (what, json) in [
+            ("not JSON", "{".to_owned()),
+            ("no passkey", request(json!({ "eidp": eidp() }))),
+            ("no PIN prompt", with(true, "pinPrompt", json!(null))),
+            ("no instruction", with(false, "initInstruction", json!(""))),
+            (
+                "oversized",
+                with(true, "cryptoChallenge", json!("x".repeat(MAX_REQUEST_LEN))),
+            ),
+        ] {
+            assert_eq!(passkey(&json), None, "{what}");
+        }
+        for attempts in [json!(-1), json!("2"), json!(null), json!(u64::MAX)] {
+            let found = passkey(&with(true, "pinAttempts", attempts)).unwrap();
+            assert_eq!(found.pin_attempts, 0, "unreadable: no warning");
+        }
+    }
+
+    fn card(keypad: bool) -> Value {
+        let mut second = json!({
+            "tokenName": "token-2", "moduleName": "module-2.so", "keyId": "key-2",
+            "label": "label-2", "certInstruction": "Signing\nCN=Ada L", "pinPrompt": "PIN 2",
+        });
+        if keypad {
+            second["usesKeypad"] = json!(true);
+        }
+        json!({
+            "name": "Smartcard", "role": "smartcard", "certificates": [
+                {"tokenName": "token-1", "moduleName": "module-1.so", "keyId": "key-1",
+                 "label": "label-1", "pinPrompt": "PIN 1",
+                 "certInstruction": "Certificate for PIV\nCN=Ada Lovelace,O=Example"},
+                second,
+            ],
+        })
+    }
+
+    #[test]
+    fn a_smart_card_is_found_beside_the_others_and_never_debugs_its_certificates() {
+        let json = request(json!({ "eidp": eidp(), "card:1": card(false), "key1": fido(true) }));
+        assert!(web_login(&json).is_some() && passkey(&json).is_some());
+        let found = smartcard(&json).unwrap();
+        assert_eq!((found.id.as_str(), found.certificates.len()), ("card:1", 2));
+        let shown: Vec<_> = found
+            .certificates
+            .iter()
+            .map(Certificate::title_and_subtitle)
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                (
+                    "Ada Lovelace".to_owned(),
+                    Some("Certificate for PIV — Example".to_owned())
+                ),
+                ("Ada L".to_owned(), Some("Signing".to_owned())),
+            ]
+        );
+        let debug = format!("{found:?}");
+        for text in ["card:1", "token-", "module-", "key-", "label-", "Ada"] {
+            assert!(!debug.contains(text), "{debug}");
+        }
+        // Without a card there is only the instruction to insert it.
+        let empty = json!({"role": "smartcard", "certificates": []});
+        let found = smartcard(&request(json!({ "card": empty }))).unwrap();
+        assert!(found.certificates.is_empty());
+    }
+
+    #[test]
+    fn the_smart_card_reply_names_its_certificate_and_a_keypad_only_when_it_has_one() {
+        let sent = |keypad: bool, pin: &str| -> Value {
+            let found = smartcard(&request(json!({ "card:1": card(keypad) }))).unwrap();
+            serde_json::from_str(&smartcard_reply(&found.id, pin, &found.certificates[1])).unwrap()
+        };
+        let mut response = json!({
+            "pin": "4711", "tokenName": "token-2", "moduleName": "module-2.so",
+            "keyId": "key-2", "label": "label-2",
+        });
+        assert_eq!(
+            sent(false, "4711"),
+            json!({"authSelection": {"status": "Ok", "card:1": response}})
+        );
+        response["pin"] = json!("");
+        response["usesKeypad"] = json!(true);
+        assert_eq!(
+            sent(true, ""),
+            json!({"authSelection": {"status": "Ok", "card:1": response}})
+        );
+    }
+
+    #[test]
+    fn requests_without_a_usable_smart_card_offer_none() {
+        let mut silent = card(false);
+        silent["certificates"][1]["pinPrompt"] = json!("");
+        let mut oversized = card(false);
+        oversized["certificates"][0]["label"] = json!("x".repeat(MAX_REQUEST_LEN));
+        for (what, json) in [
+            ("not JSON", "{".to_owned()),
+            ("no smart card", request(json!({ "eidp": eidp() }))),
+            (
+                "a certificate without a prompt",
+                request(json!({ "c": silent })),
+            ),
+            ("oversized", request(json!({ "c": oversized }))),
+        ] {
+            assert_eq!(smartcard(&json), None, "{what}");
+        }
     }
 }

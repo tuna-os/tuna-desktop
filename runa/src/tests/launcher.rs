@@ -6,12 +6,12 @@ use rune::edit::Mods;
 use rune::{GesturePhase, Tx, WheelEvent};
 
 use super::*;
-use crate::app_menu::{Anchor, Command, Menu, Row};
+use crate::app_menu::{self, Anchor, Command, Menu, Row};
 use crate::dash::Names;
 use crate::drag::{Links, Target};
 use crate::grid::{self as app_grid, Grid};
 use crate::keynav::{At, Place};
-use crate::launcher::{Folder, Side};
+use crate::launcher::Folder;
 use crate::launcher_entries::Entry as Marks;
 use crate::results::{Hit, Section};
 use crate::sheet::{self, Sheet};
@@ -20,7 +20,8 @@ pub fn grid(s: Session) -> Surface<Grid> {
     let size = (s.screen.0, app_grid::height(s.screen));
     let make = |session, cmds| {
         let mut grid = Grid::new(cmds, Keys::default(), Links::default());
-        grid.set(session);
+        grid.shown = true;
+        _ = grid.set(session);
         grid
     };
     Surface::new(make, app_grid::grid, size, s)
@@ -30,7 +31,7 @@ pub fn dash(s: Session) -> Surface<Dash> {
     let size = overview::dash_size(&s);
     let make = |session, cmds| {
         let mut dash = Dash::new(cmds, Keys::default(), Names::default(), Links::default());
-        dash.session = session;
+        dash.set(session);
         dash
     };
     Surface::new(make, overview::dash_view, size, s)
@@ -355,7 +356,7 @@ fn a_secondary_press_opens_the_menu_of_an_app() {
     let top = app_grid::top((1280.0, 800.0));
     match &grid.secondary("app-app00")[..] {
         [Cmd::Launcher(Do::Menu(app, at))] => {
-            assert_eq!((app.as_str(), at.above), ("app00", false));
+            assert_eq!((app.as_str(), at.side), ("app00", app_menu::Side::Beside));
             let [left, above, width, height] = at.icon;
             assert_eq!((left + width / 2.0, above + height / 2.0), (x, y + top));
         }
@@ -363,7 +364,7 @@ fn a_secondary_press_opens_the_menu_of_an_app() {
     }
     match &dash(session()).secondary("dash-calc")[..] {
         [Cmd::Launcher(Do::Menu(app, at))] => {
-            assert_eq!((app.as_str(), at.above), ("calc", true));
+            assert_eq!((app.as_str(), at.side), ("calc", app_menu::Side::Above));
             // Where it is on the screen, not in the dash.
             let (width, _) = overview::dash_size(&session());
             assert_eq!(at.icon[0], ((1280.0 - width) / 2.0).floor() + 12.0);
@@ -384,7 +385,7 @@ fn a_menu_is_used_with_the_keyboard_and_the_pointer() {
         ],
         at: Anchor {
             icon: [600.0, 700.0, 76.0, 76.0],
-            above: true,
+            side: app_menu::Side::Above,
             keyboard: true,
         },
     });
@@ -497,12 +498,26 @@ fn apps_are_dragged_in_the_grid() {
     assert_eq!(grid.drop(to), does(Do::Into(id(3), Item::App(id(5)))));
     let beside = (to.0 + 50.0, to.1);
     grid.drag("app-app03", &[beside]);
-    assert!(grid.runtime.find("drop-line").is_some());
-    let moved = Do::Move(id(3) + ".desktop", id(5) + ".desktop", Side::After);
-    assert_eq!(grid.drop(beside), does(moved));
+    let before = grid.at("app-app04");
+    // They move aside after a while, and stay there.
+    for _ in 0..30 {
+        grid.runtime.frame(0.05);
+    }
+    let after = grid.at("app-app04");
+    assert!(after != before, "{after:?} {before:?}");
+    let order = |cmds: Vec<Cmd>| match &cmds[..] {
+        [Cmd::Launcher(Do::Arrange(pages))] => pages.concat(),
+        other => panic!("{other:?}"),
+    };
+    let order = order(grid.drop(beside));
+    let at = |n| order.iter().position(|i| *i == id(n) + ".desktop").unwrap();
+    assert!(at(4) < at(5) && at(5) < at(3), "{order:?}");
     grid.drag("app-app03", &[folder]);
     let onto = Item::Folder(self::folder(2));
-    assert_eq!(grid.drop(folder), does(Do::Into(id(3), onto)));
+    // The new order is kept as well.
+    let cmds = grid.drop(folder);
+    assert!(matches!(&cmds[..], [Cmd::Launcher(Do::Arrange(_)), _]));
+    assert_eq!(cmds[1..], does(Do::Into(id(3), onto)));
 
     // Down to the dash, which is under the grid's surface.
     let screen = (1280.0, 800.0);
@@ -570,7 +585,7 @@ fn the_surface_of_a_menu_goes_by_its_app() {
         rows: Vec::new(),
         at: Anchor {
             icon: [0.0; 4],
-            above: false,
+            side: app_menu::Side::Beside,
             keyboard: true,
         },
     });
@@ -596,4 +611,115 @@ fn an_app_counts_on_its_icon() {
         read.contains("Calculator, 7 unread notifications"),
         "{read}"
     );
+}
+
+#[test]
+fn a_drag_that_ends_elsewhere_puts_everything_back() {
+    let mut grid = grid(with_folder(2));
+    let (to, before) = (grid.at("app-app05"), grid.at("app-app04"));
+    grid.drag("app-app03", &[(to.0 + 50.0, to.1)]);
+    for _ in 0..30 {
+        grid.runtime.frame(0.05);
+    }
+    assert!(grid.runtime.state.moved.is_some());
+    // Above the grid.
+    let away = (640.0, -20.0);
+    grid.runtime.pointer_move(away.0, away.1);
+    grid.settle();
+    assert_eq!(grid.drop(away), []);
+    assert_eq!(grid.at("app-app04"), before);
+}
+
+#[test]
+fn pages_go_with_the_fingers() {
+    let mut grid = grid(many());
+    let mut swipe = |dx: f32, phase| {
+        let mut wheel = WheelEvent::default();
+        (wheel.x, wheel.y, wheel.dx) = (640.0, 200.0, dx);
+        (wheel.precise, wheel.phase) = (true, phase);
+        grid.runtime.wheel_event(wheel);
+        grid.runtime.frame(0.01);
+        (grid.at("app-app00").0, grid.runtime.state.page)
+    };
+    let (start, _) = swipe(0.0, GesturePhase::Began);
+    assert_eq!(swipe(-300.0, GesturePhase::Moved), (start - 300.0, 0));
+    assert_eq!(swipe(-400.0, GesturePhase::Moved), (start - 700.0, 0));
+    assert_eq!(swipe(0.0, GesturePhase::Ended).1, 1);
+}
+
+fn seen<T: 'static>(rt: &Runtime<T>, key: &str) -> Option<rune::ElementInfo> {
+    let mut all = rt.elements().into_iter();
+    all.find(|e| e.key.as_deref() == Some(key))
+}
+
+/// Rune draws what has another size once more, 0.1 seconds after its motion.
+fn rests<T: 'static>(rt: &mut Runtime<T>) -> bool {
+    (0..6).any(|_| !rt.frame(0.02))
+}
+
+#[test]
+fn the_grid_fades_and_follows_fingers() {
+    let mut s = grid(many());
+    s.runtime.update(|g, tx| {
+        g.shown = false;
+        tx.animated();
+    });
+    s.runtime.frame(0.0);
+    s.runtime.frame(0.2);
+    let going = seen(&s.runtime, "pages").expect("it is still seen").opacity;
+    assert!((0.05..0.95).contains(&going), "{going}");
+    s.runtime.frame(0.21);
+    assert!(rests(&mut s.runtime), "it is drawn after its end");
+    assert!(seen(&s.runtime, "pages").is_none());
+    // It is where the fingers are, without a motion of its own.
+    let height = app_grid::height((1280.0, 800.0));
+    for part in [0.25, 0.75] {
+        s.runtime.update(move |g, tx| {
+            g.pull = Some((part, 0.0));
+            tx.instant();
+        });
+        s.runtime.frame(0.0);
+        let pages = seen(&s.runtime, "pages").unwrap();
+        assert!((pages.opacity - part).abs() < 0.01, "{}", pages.opacity);
+        assert!((pages.rect[1] - (1.0 - part) * height).abs() < 1.0);
+    }
+    // They let go, and it goes on for as long as the compositor says.
+    s.runtime.update(|g, tx| {
+        (g.pull, g.shown) = (Some((1.0, 0.2)), true);
+        tx.animated();
+    });
+    s.runtime.frame(0.0);
+    s.runtime.frame(0.05);
+    let pages = seen(&s.runtime, "pages").unwrap();
+    assert!((0.76..0.99).contains(&pages.opacity), "{}", pages.opacity);
+    s.runtime.frame(0.16);
+    assert!(rests(&mut s.runtime));
+    assert_eq!(seen(&s.runtime, "pages").unwrap().rect[1], 0.0);
+}
+
+#[test]
+fn a_folder_starts_at_its_icon() {
+    let mut s = with_folder(5);
+    s.launcher.folder = Some("tools".into());
+    let mut sheet = sheet(s);
+    sheet.runtime.update(|s, tx| {
+        s.shown = false;
+        tx.animated();
+    });
+    sheet.runtime.frame(0.0);
+    sheet.runtime.frame(0.05);
+    let card = seen(&sheet.runtime, "card").unwrap();
+    assert!((0.05..0.95).contains(&card.opacity), "{}", card.opacity);
+    assert!((0.15..0.95).contains(&card.scale), "{}", card.scale);
+    sheet.runtime.frame(0.16);
+    assert!(rests(&mut sheet.runtime), "it is drawn after its end");
+    let card = seen(&sheet.runtime, "card").unwrap();
+    let screen = sheet.runtime.state.session.screen;
+    let (x, y) = app_grid::cell_at(0, sheet.runtime.state.session.launcher.columns, screen.0);
+    assert!(
+        (card.rect[0] - x).abs() < 1.0,
+        "{:?} and not {x}",
+        card.rect
+    );
+    assert!((card.rect[1] - y - app_grid::top(screen)).abs() < 1.0);
 }

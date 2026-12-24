@@ -4,26 +4,188 @@
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use adw::shell;
+use adw::shell::{self, DashLook};
 use rune::*;
 
+use crate::app_menu::Side;
+use crate::dock::{Do, Scroll};
 use crate::drag::{self, Target};
 use crate::grid;
 use crate::keynav::{self, At, Place, Way};
 use crate::launcher::Item;
-use crate::overview::{DASH_MARGIN, Dash, dash_size};
-use crate::session::Session;
+use crate::overview::Dash;
+use crate::session::{Cmd, Cmds, Session};
+use crate::zoom;
 
 /// How long the pointer rests on an item before its name shows (`DASH_ITEM_HOVER_TIMEOUT`).
 const REST: Duration = Duration::from_millis(300);
 
-/// The name of an item, and the middle of the item on the screen from the left.
+/// How far fingers go on a touchpad for a step of a wheel.
+const STEP: f32 = 30.0;
+
+/// The margin GNOME keeps under it.
+pub const MARGIN: f32 = 12.0;
+/// What a dock keeps between it and the edge of the screen.
+const DOCK_MARGIN: f32 = 8.0;
+
+/// Where the dash and the things in it are.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Layout {
+    pub look: DashLook,
+    /// Its surface on the screen: x, y, width and height.
+    pub at: [f32; 4],
+    /// The dash in its surface.
+    pub bar: [f32; 4],
+    /// How long everything in it is: it scrolls when that is longer than the dash.
+    pub length: f32,
+    /// The apps and places that the line is after.
+    pub line: Option<usize>,
+    /// Show Apps is at the start, or at the end.
+    pub apps_first: bool,
+    pub show_apps: bool,
+    apps: usize,
+}
+
+/// `room` makes room for one more app, which is dragged over it.
+pub fn layout(s: &Session, room: bool) -> Layout {
+    let items = s.dash();
+    let pinned = items.iter().filter(|i| i.favorite).count();
+    let apps = items.len();
+    let places = s.dock.as_ref().map_or(0, |d| d.places.len());
+    let line = Some(pinned).filter(|n| *n > 0 && *n < apps + places);
+    let (width, height) = s.screen;
+    let show_apps = s.dock.as_ref().is_none_or(|d| d.prefs.show_apps);
+    let count = apps + places + usize::from(show_apps);
+    let more = usize::from(room);
+    let Some(prefs) = s.dock.as_ref().map(|d| d.prefs) else {
+        let look = DashLook::default();
+        let (length, thick) = look.size(count + more, line.is_some());
+        let left = ((width - length) / 2.0).floor();
+        return Layout {
+            look,
+            at: [left, height - MARGIN - thick, length, thick],
+            bar: [0.0, 0.0, length, thick],
+            length,
+            line,
+            apps_first: false,
+            show_apps,
+            apps,
+        };
+    };
+    let bar = shell::panel_height();
+    let vertical = matches!(prefs.edge, ScreenEdge::Left | ScreenEdge::Right);
+    let edge = if vertical { height - bar } else { width };
+    let look = prefs.look(count, line.is_some(), edge);
+    let (length, thick) = look.size(count + more, line.is_some());
+    let most = prefs.most(edge);
+    let (long, margin) = match prefs.extended {
+        true => (edge, 0.0),
+        false => (length.min(most), DOCK_MARGIN),
+    };
+    let start = ((edge - long) / 2.0).floor();
+    let (w, h) = look.turned(long, thick + margin);
+    let [x, y] = match prefs.edge {
+        ScreenEdge::Top => [start, bar],
+        ScreenEdge::Bottom => [start, height - h],
+        ScreenEdge::Left => [0.0, bar + start],
+        ScreenEdge::Right => [width - w, bar + start],
+    };
+    // The margin is at the edge of the screen.
+    let inset = match prefs.edge {
+        ScreenEdge::Top | ScreenEdge::Left => margin,
+        _ => 0.0,
+    };
+    let (left, top) = look.turned(0.0, inset);
+    let (bar_w, bar_h) = look.turned(long, thick);
+    Layout {
+        look,
+        at: [x, y, w, h],
+        bar: [left, top, bar_w, bar_h],
+        length,
+        line,
+        apps_first: prefs.apps_first,
+        show_apps,
+        apps,
+    }
+}
+
+impl Layout {
+    /// How far into the dash the apps start.
+    pub fn start(&self) -> f32 {
+        let first = self.apps_first && self.show_apps;
+        10.0 + if first { self.look.item() } else { 0.0 }
+    }
+
+    /// The middle of an app or place along the dash.
+    fn middle(&self, at: usize) -> f32 {
+        let line = if self.line.is_some_and(|l| l <= at) {
+            9.0
+        } else {
+            0.0
+        };
+        self.start() + (at as f32 + 0.5) * self.look.item() + line
+    }
+
+    /// The same for Show Apps.
+    fn apps_middle(&self) -> f32 {
+        let half = self.look.item() / 2.0;
+        match self.apps_first {
+            true => 10.0 + half,
+            false => self.length - 10.0 - half,
+        }
+    }
+
+    /// How far along the dash a point of the screen is.
+    pub fn along(&self, [x, y]: [f32; 2]) -> f32 {
+        match self.look.vertical() {
+            true => y - self.at[1] - self.bar[1],
+            false => x - self.at[0] - self.bar[0],
+        }
+    }
+
+    /// Whether a point of the screen is on the dash or between it and the edge.
+    pub fn has(&self, [x, y]: [f32; 2]) -> bool {
+        let [left, top, width, height] = self.at;
+        let below = match self.look.edge {
+            ScreenEdge::Bottom => f32::INFINITY,
+            _ => top + height,
+        };
+        (left..left + width).contains(&x) && y >= top && y < below
+    }
+
+    /// The icon of an app on the screen.
+    fn icon(&self, at: usize) -> [f32; 4] {
+        let size = self.look.icon;
+        let along = self.middle(at) - size / 2.0;
+        // The padding of the dash and of the item.
+        let (x, y) = self.look.turned(along, 12.0 + 6.0);
+        [
+            self.at[0] + self.bar[0] + x,
+            self.at[1] + self.bar[1] + y,
+            size,
+            size,
+        ]
+    }
+}
+
+/// Where the compositor lets a window go that is minimized: to its icon.
+pub fn icons(s: &Session) -> Vec<(u64, [f32; 4])> {
+    let l = layout(s, false);
+    let items = s.dash().into_iter().enumerate();
+    let mut icons: Vec<_> = items
+        .flat_map(|(i, item)| item.windows.into_iter().map(move |w| (w, l.icon(i))))
+        .collect();
+    icons.sort_by_key(|(window, _)| *window);
+    icons
+}
+
+/// The name of an item.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Named {
     pub name: String,
-    pub at: f32,
-    /// Where the dash starts from the top.
-    pub over: f32,
+    /// The middle of the item at the inner side of the dash, on the screen.
+    pub at: [f32; 2],
+    pub edge: ScreenEdge,
 }
 
 type Namer = Box<dyn Fn(Option<Named>) + Send + Sync>;
@@ -44,17 +206,21 @@ impl Names {
     }
 }
 
-/// Where the dash is on the screen.
-fn origin(s: &Session, room: bool) -> [f32; 2] {
-    let (width, height) = dash_size(s);
-    let width = width + if room { shell::DASH_ITEM } else { 0.0 };
-    [
-        ((s.screen.0 - width) / 2.0).floor(),
-        s.screen.1 - DASH_MARGIN - height,
-    ]
+/// On which side of the dash menus are.
+fn menu_side(s: &Session) -> Side {
+    match layout(s, false).look.edge {
+        ScreenEdge::Bottom => Side::Above,
+        ScreenEdge::Top => Side::Below,
+        ScreenEdge::Left => Side::Beside,
+        ScreenEdge::Right => Side::Left,
+    }
 }
 
 impl Dash {
+    pub fn set(&mut self, session: Arc<Session>) {
+        self.session = session;
+    }
+
     /// Makes room for an app that is dragged over it.
     fn room(&self) -> Option<usize> {
         match self.over {
@@ -63,25 +229,86 @@ impl Dash {
         }
     }
 
+    pub fn layout(&self) -> Layout {
+        layout(&self.session, self.room().is_some())
+    }
+
     /// How big the surface has to be now.
     pub fn size(&self) -> (f32, f32) {
-        let (width, height) = dash_size(&self.session);
-        let room = if self.room().is_some() {
-            shell::DASH_ITEM
-        } else {
-            0.0
-        };
-        (width + room, height)
+        let [_, _, width, height] = self.layout().at;
+        (width, height)
+    }
+
+    /// The keys of everything in it, in order.
+    fn items(&self) -> Vec<String> {
+        let l = self.layout();
+        let items = self.session.dash();
+        let mut keys: Vec<_> = items.iter().map(|i| format!("dash-{}", i.app)).collect();
+        let places = self.session.dock.as_ref().map_or(0, |d| d.places.len());
+        keys.extend((0..places).map(|i| format!("place-{i}")));
+        if l.show_apps {
+            let at = if l.apps_first { 0 } else { keys.len() };
+            keys.insert(at, "show-apps".into());
+        }
+        keys
     }
 
     /// The keyboard comes in from another surface.
     pub fn enter(&mut self, tx: &mut Tx) {
-        let first = self
-            .session
-            .dash()
-            .first()
-            .map(|i| format!("dash-{}", i.app));
-        tx.focus_when_shown(first.unwrap_or_else(|| "show-apps".into()), true);
+        if let Some(first) = self.items().into_iter().next() {
+            tx.focus_when_shown(first, true);
+        }
+    }
+
+    /// The wheel turned over the dock, or over one of its apps.
+    pub fn wheel(&mut self, app: Option<&str>, w: WheelEvent, tx: &mut Tx) -> bool {
+        let wants = self.session.dock.as_ref().map(|d| d.prefs.scroll);
+        let wanted = match app {
+            Some(_) => Scroll::CycleWindows,
+            None => Scroll::SwitchWorkspace,
+        };
+        if wants != Some(wanted) {
+            return false;
+        }
+        tx.live_only();
+        self.scrolled += w.dy;
+        if w.precise && w.phase != GesturePhase::Ended && self.scrolled.abs() < STEP {
+            return true;
+        }
+        let by = std::mem::take(&mut self.scrolled);
+        if by != 0.0 && w.phase != GesturePhase::Ended {
+            // The content goes up when the wheel goes down.
+            self.cmds.send(Cmd::Dock(Do::Scroll {
+                app: app.map(str::to_owned),
+                down: by < 0.0,
+            }));
+        }
+        true
+    }
+
+    /// What a press on an app does.
+    pub fn press(&mut self, app: &str, middle: bool, tx: &mut Tx) {
+        let mods = tx.mods();
+        let l = self.layout();
+        zoom::launch::<Dash>(
+            &format!("dash-{app}"),
+            [l.at[0], l.at[1]],
+            &self.session,
+            (app, middle),
+            zoom::What::Icon(l.look.icon),
+            tx,
+        );
+        let app = app.to_owned();
+        self.cmds.send(match (self.session.dock.is_some(), middle) {
+            (true, _) => Cmd::Dock(Do::Click {
+                app,
+                middle,
+                shift: mods.shift,
+                plain: !middle && !mods.shift && !mods.ctrl,
+            }),
+            (false, true) => Cmd::LaunchApp(app),
+            (false, false) => Cmd::OpenApp(app),
+        });
     }
 
     fn dragged(&mut self, app: &str, d: &mut Drag, tx: &mut Tx) {
@@ -89,18 +316,18 @@ impl Dash {
             self.names.show(None);
         }
         let session = self.session.clone();
-        let origin = origin(&session, self.room().is_some());
+        let [x, y, ..] = self.layout().at;
         let item = || (Item::App(app.to_owned()), None);
         let aim = |held: &drag::Held, at| drag::dash_at(&session, held, at);
-        let then = self.drag.follow(&session, d, origin, item, aim);
+        let then = self.drag.follow(&session, d, [x, y], item, aim);
         drag::finish(then, &self.cmds, tx);
     }
 }
 
 /// Adds a menu, dragging and a name to an item.
-pub fn item(tile: El, id: &str, name: &str, middle: f32, d: &Dash) -> El {
+pub fn item(tile: El, id: &str, name: &str, at: usize, d: &Dash) -> El {
     let app = id.to_owned();
-    let mut tile = tile;
+    let mut tile = grid::greyed(tile, &d.session, id);
     if d.drag
         .held
         .as_ref()
@@ -108,26 +335,37 @@ pub fn item(tile: El, id: &str, name: &str, middle: f32, d: &Dash) -> El {
     {
         tile = tile.opacity(0.3);
     }
-    let place = |d: &Dash| (origin(&d.session, false), true);
+    let place = |d: &Dash| {
+        let [x, y, ..] = layout(&d.session, false).at;
+        ([x, y], menu_side(&d.session))
+    };
     let menu = grid::menu(tile, id, place, |d| &d.cmds)
         .click_slop(drag::FAR)
         .on_drag(move |d: &mut Dash, drag, tx| d.dragged(&app, drag, tx));
-    named(menu, name, middle)
+    named(menu, name, Some(at))
 }
 
-/// Shows the name of an item while the pointer rests on it. `middle` is that of the item in the
-/// dash.
-pub fn named(item: El, name: &str, middle: f32) -> El {
+/// Shows the name of an item while the pointer rests on it: of Show Apps, or of what is at this
+/// place in the dash.
+pub fn named(item: El, name: &str, at: Option<usize>) -> El {
     let name = name.to_owned();
     item.hover_delays(REST, Duration::ZERO)
         .on_hover_change(move |d: &mut Dash, on, tx| {
             tx.live_only();
-            let [left, over] = origin(&d.session, false);
+            let l = layout(&d.session, false);
+            let middle = at.map_or_else(|| l.apps_middle(), |at| l.middle(at));
+            let [x, y, width, height] = l.bar;
+            let [x, y] = [x + l.at[0], y + l.at[1]];
             let shown = on && d.drag.held.is_none() && d.session.launcher.menu.is_none();
             let named = Named {
                 name: name.clone(),
-                at: left + middle,
-                over,
+                at: match l.look.edge {
+                    ScreenEdge::Bottom => [x + middle, y],
+                    ScreenEdge::Top => [x + middle, y + height],
+                    ScreenEdge::Left => [x + width, y + middle],
+                    ScreenEdge::Right => [x, y + middle],
+                },
+                edge: l.look.edge,
             };
             d.names.show(shown.then_some(named));
         })
@@ -144,15 +382,18 @@ pub fn key(d: &mut Dash, key: &KeyEvent, tx: &mut Tx) -> bool {
     let Some(way) = keynav::way(key) else {
         return false;
     };
-    let items = d.session.dash();
-    let mut keys: Vec<String> = items.iter().map(|i| format!("dash-{}", i.app)).collect();
-    keys.push("show-apps".into());
+    let keys = d.items();
+    let vertical = d.layout().look.vertical();
     let focused = tx.focused().and_then(|k| k.rsplit('/').next());
     let at = keys.iter().position(|k| Some(k.as_str()) == focused);
     let at = at.unwrap_or_default();
     let to = match way {
-        Way::Left | Way::Previous if at > 0 => at - 1,
-        Way::Right | Way::Next if at + 1 < keys.len() => at + 1,
+        Way::Previous if at > 0 => at - 1,
+        Way::Next if at + 1 < keys.len() => at + 1,
+        Way::Left if !vertical && at > 0 => at - 1,
+        Way::Right if !vertical && at + 1 < keys.len() => at + 1,
+        Way::Up if vertical && at > 0 => at - 1,
+        Way::Down if vertical && at + 1 < keys.len() => at + 1,
         // Out of the dash, and around to the entry.
         Way::Up | Way::Previous | Way::Next => {
             d.keys.go(Place::Search, At::First);
@@ -169,24 +410,102 @@ const NAME_WIDTH: f32 = 400.0;
 
 /// Where a name goes on the screen: x, y, width and height.
 pub fn name_rect(named: &Named) -> [f32; 4] {
-    let left = (named.at - NAME_WIDTH / 2.0).floor();
-    [
-        left,
-        named.over - shell::DASH_LABEL - 6.0,
-        NAME_WIDTH,
-        shell::DASH_LABEL,
-    ]
+    const AWAY: f32 = 6.0;
+    let ([x, y], height) = (named.at, shell::DASH_LABEL);
+    let (centered, level) = ((x - NAME_WIDTH / 2.0).floor(), (y - height / 2.0).floor());
+    let [x, y] = match named.edge {
+        ScreenEdge::Bottom => [centered, y - height - AWAY],
+        ScreenEdge::Top => [centered, y + AWAY],
+        ScreenEdge::Left => [x + AWAY, level],
+        ScreenEdge::Right => [x - AWAY - NAME_WIDTH, level],
+    };
+    [x, y, NAME_WIDTH, height]
 }
 
 /// The name of an item.
-pub fn name(named: &Option<Named>, _: &mut Cx<Option<Named>>) -> El {
-    let Some(named) = named else { return el() };
+pub fn name(named: &Named) -> El {
     // The item has the same name for screen readers.
     let label = shell::dash_label(&named.name).max_w(NAME_WIDTH);
-    row()
-        .w_full()
+    let line = row().w_full().h_full().a11y_hidden();
+    let line = match named.edge {
+        ScreenEdge::Left => line,
+        ScreenEdge::Right => line.justify_end(),
+        ScreenEdge::Top | ScreenEdge::Bottom => line.justify_center(),
+    };
+    line.child(label)
+}
+
+/// The edge of the screen that brings a hidden dock back.
+pub struct Strip {
+    pub cmds: Cmds,
+}
+
+pub fn strip(_: &Strip, _: &mut Cx<Strip>) -> El {
+    el().w_full()
         .h_full()
-        .justify_center()
         .a11y_hidden()
-        .child(label)
+        .on_hover_change(|s: &mut Strip, on, _| s.cmds.send(Cmd::Dock(Do::AtEdge(on))))
+}
+
+/// Where it is on the screen: as long as the dock.
+pub fn strip_rect(l: &Layout) -> [f32; 4] {
+    let [x, y, width, height] = l.at;
+    match l.look.edge {
+        ScreenEdge::Top => [x, y, width, 1.0],
+        ScreenEdge::Bottom => [x, y + height - 1.0, width, 1.0],
+        ScreenEdge::Left => [x, y, 1.0, height],
+        ScreenEdge::Right => [x + width - 1.0, y, 1.0, height],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dock::{Prefs, View};
+
+    fn dock(edge: ScreenEdge, change: impl FnOnce(&mut Prefs)) -> Session {
+        let mut s = crate::tests::session();
+        let mut prefs = Prefs {
+            edge,
+            ..Prefs::default()
+        };
+        change(&mut prefs);
+        s.dock = Some(View {
+            prefs,
+            shown: true,
+            strip: false,
+            places: crate::session::Same::new(Vec::new()),
+        });
+        s
+    }
+
+    #[test]
+    fn a_dock_is_at_its_edge() {
+        let at = |edge| layout(&dock(edge, |_| {}), false);
+        // Two apps, a line and Show Apps.
+        let l = at(ScreenEdge::Bottom);
+        assert_eq!(l.at, [529.0, 708.0, 221.0, 92.0]);
+        assert_eq!(l.bar, [0.0, 0.0, 221.0, 84.0]);
+        let l = at(ScreenEdge::Left);
+        let bar = shell::panel_height();
+        let top = bar + ((800.0 - bar - 221.0) / 2.0).floor();
+        assert_eq!(l.at, [0.0, top, 92.0, 221.0]);
+        assert_eq!(l.bar, [8.0, 0.0, 84.0, 221.0]);
+        assert_eq!(strip_rect(&l), [0.0, top, 1.0, 221.0]);
+        assert_eq!(at(ScreenEdge::Right).at[0], 1280.0 - 92.0);
+        assert_eq!(at(ScreenEdge::Top).at[1], bar);
+        let l = layout(&dock(ScreenEdge::Bottom, |p| p.extended = true), false);
+        assert_eq!(l.at, [0.0, 800.0 - 84.0, 1280.0, 84.0]);
+    }
+
+    #[test]
+    fn things_are_where_they_are_drawn() {
+        let first = |p: &mut Prefs| p.apps_first = true;
+        let l = layout(&dock(ScreenEdge::Left, first), false);
+        assert_eq!((l.apps_middle(), l.middle(0)), (42.0, 106.0));
+        assert_eq!(l.icon(0)[0], 8.0 + 18.0);
+        let l = layout(&dock(ScreenEdge::Left, |p| p.show_apps = false), false);
+        assert_eq!((l.start(), l.at[3]), (10.0, 157.0));
+        assert!(l.has([5.0, l.at[1] + 4.0]) && !l.has([100.0, l.at[1] + 4.0]));
+    }
 }

@@ -1,34 +1,69 @@
 #!/usr/bin/python3
-"""Actual nested screenshot feedback and caller boundary; no GNOME win claim.
+"""GNOME 51's screenshot flash by nested output pixels.
 
-The screenshot caller is a supervised proof fixture, not the GTK UI.
-Production admission still authenticates its exact supervised PID. Output
-pixels come from Xvfb; saved PNG comes from production offscreen capture.
+Usage:
+  scripts/tuna-screenshot-flash-proof --compositor BIN [--codec BIN] --artifacts NEW-DIR
+
+The screenshot caller is a supervised proof fixture, not the GTK UI: it takes
+the shell's place, so production admission authenticates its declared bus
+name. Output pixels come from a private Xvfb with the animation clock frozen;
+the saved PNG comes from the production offscreen capture. --codec is
+tuna-color-cast-client (default: examples/ beside the compositor), whose wire
+codec modes the fixture uses. The expected fade is the one GNOME 51 drew
+(flash-screen in tests/gnome-reference/desktop-motion-reference.json); GNOME's
+opacities are compared, not its frames.
+
+Gates (assertions.txt):
+  G-SCREENSHOT-FLASH-CLOCK   GNOME 51's measured opacity at 0/125/250/375 ms,
+                             gone at 500 ms; the PNG has no flash in it and the
+                             reply waits for the fade; flash=false draws none
+  G-SCREENSHOT-FLASH-AREA    FlashArea stays in its rectangle; an invalid
+                             area is refused and draws nothing
+  G-SCREENSHOT-FLASH-POLICY  live changes: Reduced Motion keeps the fade,
+                             animations off draws none and replies at once,
+                             slow-down factor 2 takes 1000 ms
+  G-SCREENSHOT-FLASH-DENIED  an unrelated caller is refused, and a failed
+                             capture draws nothing
 """
-import argparse,hashlib,json,os,select,signal,subprocess,sys,time
+import argparse,hashlib,json,os,select,signal,subprocess,sys,tempfile,time
 from pathlib import Path
 if not os.environ.get('TUNA_PROOF_SESSION'):  # one owned session: nothing outlives the proof (#1082)
     session=str(Path(__file__).resolve().parent/'lib'/'tuna-proof-session');os.execv(session,[session,'--',sys.executable,*sys.argv])
 from PIL import Image
 p=argparse.ArgumentParser(description=__doc__)
-p.add_argument('--bundle',type=Path,required=True);p.add_argument('--artifacts',type=Path,required=True)
-a=p.parse_args();bundle=a.bundle.resolve();art=a.artifacts.resolve()
-client_script=Path(__file__).resolve().parent/'lib'/'tuna-screenshot-flash-client.py'
-manifest=json.loads((bundle/'manifest.json').read_text())
-assert manifest['source_dirty'] is False, 'dirty frozen source'
-import re
-assert re.fullmatch(r'[0-9a-f]{40}', manifest['source_revision']), 'invalid source identity'
-for name in ('tuna-compositor','tuna-shell-gtk'):
-    assert hashlib.sha256((bundle/name).read_bytes()).hexdigest()==manifest['binary_sha256'][name]
-art.mkdir(mode=0o700)
-runtime=art/'runtime';runtime.mkdir(mode=0o700)
+p.add_argument('--compositor',type=Path,required=True);p.add_argument('--codec',type=Path);p.add_argument('--artifacts',type=Path,required=True)
+a=p.parse_args();compositor=a.compositor.resolve();art=a.artifacts.resolve()
+codec=(a.codec or compositor.parent/'examples'/'tuna-color-cast-client').resolve()
+root=Path(__file__).resolve().parent.parent
+client_script=root/'scripts/lib/tuna-screenshot-flash-client.py'
+FLASH_TIMES=[0,125,250,375,500]
+def gnome_flash(path):
+    """GNOME 51's version and its flash's opacity (0 to 1) at each of FLASH_TIMES."""
+    try:
+        reference=json.loads(path.read_text());version=reference['gnome']['gnome_shell']
+        samples=reference['families']['flash-screen']['samples']
+        times=[s['t_ms'] for s in samples]
+        opacities=[s['flash']['opacity']/255*s['flash']['color'][3]/255 for s in samples]
+    except (OSError,ValueError,KeyError,TypeError,IndexError) as e:
+        sys.exit(f'tuna-screenshot-flash-proof: cannot read the GNOME 51 flash in {path}: {e!r}')
+    if times!=FLASH_TIMES:
+        sys.exit(f'tuna-screenshot-flash-proof: the GNOME 51 flash in {path} is sampled at {times} ms, expected {FLASH_TIMES}')
+    return version,opacities
+gnome_version,gnome_opacities=gnome_flash(root/'tests/gnome-reference/desktop-motion-reference.json')
+def sha(path):return hashlib.sha256(path.read_bytes()).hexdigest()
+def git(*args):return subprocess.check_output(['git','-C',str(root),*args],text=True).strip()
+binary_sha256={path.name:sha(path) for path in (compositor,codec)}
+art.mkdir(mode=0o700,parents=True)
+# Unix socket paths cap at 108 bytes (SUN_LEN); a runtime below a CI
+# checkout's artifacts directory is too deep for the control socket.
+runtime=Path(tempfile.mkdtemp(prefix='tuna-screenshot-flash.',dir='/tmp'))
 clock=art/'clock';clock.write_text('0\n');state=art/'state.json'
 env=os.environ.copy()
 for key in ('DISPLAY','WAYLAND_DISPLAY','WAYLAND_SOCKET','DBUS_SESSION_BUS_ADDRESS','AT_SPI_BUS_ADDRESS'):
     env.pop(key,None)
-env.update(XDG_RUNTIME_DIR=str(runtime),XDG_CONFIG_HOME=str(art/'config'),XDG_DATA_HOME=str(art/'data'),GSETTINGS_BACKEND='keyfile',LIBGL_ALWAYS_SOFTWARE='1',TUNA_XWAYLAND='0',TUNA_COMPOSITOR_STATE=str(state),TUNA_ANIMATION_CLOCK=str(clock),TUNA_FLASH_PROOF_ARTIFACTS=str(art))
-clock_base=0
-children=[];fds=[];logs=[];success=False;receipt={'scope':__doc__,'source_revision':manifest['source_revision'],'manifest_sha256':hashlib.sha256((bundle/'manifest.json').read_bytes()).hexdigest(),'proof_script_sha256':hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),'cases':{},'cleanup':{}}
+env.update(XDG_RUNTIME_DIR=str(runtime),XDG_CONFIG_HOME=str(art/'config'),XDG_DATA_HOME=str(art/'data'),XDG_STATE_HOME=str(art/'state'),XDG_CACHE_HOME=str(art/'cache'),GSETTINGS_BACKEND='keyfile',LIBGL_ALWAYS_SOFTWARE='1',TUNA_XWAYLAND='0',TUNA_COMPOSITOR_STATE=str(state),TUNA_ANIMATION_CLOCK=str(clock),TUNA_FLASH_PROOF_ARTIFACTS=str(art),TUNA_FLASH_PROOF_CODEC=str(codec))
+clock_base=0;clock_offset=0
+children=[];fds=[];logs=[];success=False;receipt={'scope':__doc__,'source_revision':git('rev-parse','HEAD'),'source_dirty':bool(git('status','--porcelain')),'binary_sha256':binary_sha256,'proof_script_sha256':sha(Path(__file__)),'cases':{},'cleanup':{}}
 def spawn(argv,name,**kw):
     log=(art/(name+'.log')).open('wb');logs.append(log)
     proc=subprocess.Popen(argv,env=env,stdout=log,stderr=log,start_new_session=True,**kw);children.append(proc);fds.append((proc.pid,os.pidfd_open(proc.pid)));return proc
@@ -47,8 +82,11 @@ def clock_reached(document, base, offset):
     value=document.get('animation_clock_ms')
     return document.get('animation_clock_manual') is True and type(value) is int and value==base+offset
 def advance(ms):
-    tmp=clock.with_suffix('.tmp');tmp.write_text(str(ms)+'\n');tmp.replace(clock)
-    wait(lambda:clock_reached(read(state),clock_base,ms),'clock '+str(ms))
+    """Step the frozen clock by ms and let the frame reach the display."""
+    global clock_offset
+    clock_offset+=ms
+    tmp=clock.with_suffix('.tmp');tmp.write_text(str(clock_offset)+'\n');tmp.replace(clock)
+    wait(lambda:clock_reached(read(state),clock_base,clock_offset),'clock '+str(clock_offset))
     time.sleep(.07)
 capture_counts={}
 def capture(name):
@@ -80,7 +118,7 @@ try:
         display_number+=chunk;assert len(display_number)<=32
     assert display_number.strip().isdigit()
     env['DISPLAY']=':'+display_number.decode().strip();os.close(r)
-    core=spawn([str(bundle/'tuna-compositor'),'--backend','winit','--width','1280','--height','800','--socket','tuna-flash-proof','--shell-bin',str(client_script)],'compositor')
+    core=spawn([str(compositor),'--backend','winit','--width','1280','--height','800','--socket','tuna-flash-proof','--shell-bin',str(client_script)],'compositor')
     ready=wait(lambda:read(art/'client-ready.json'),'supervised fixture');client_pid=ready['pid'];fds.append((client_pid,os.pidfd_open(client_pid)))
     window=wait(lambda:run(['xdotool','search','--pid',str(core.pid),'--name','Smithay']),'window');assert len(window.splitlines())==1
     run(['xdotool','windowfocus','--sync',window]);run(['xdotool','mousemove','--window',window,'1200','750'])
@@ -88,41 +126,63 @@ try:
     clock_base=ready_state['animation_clock_ms'];assert type(clock_base) is int
     receipt['animation_clock_base_ms']=clock_base
     time.sleep(.5)
-    assert Path('/proc',str(core.pid),'exe').resolve()==bundle/'tuna-compositor'
-    receipt['running_compositor']={'pid':core.pid,'sha256':hashlib.sha256(Path('/proc',str(core.pid),'exe').read_bytes()).hexdigest()}
-    assert receipt['running_compositor']['sha256']==manifest['binary_sha256']['tuna-compositor'], 'running compositor bytes differ'
-    receipt['supervised_fixture']={'pid':client_pid,'source_sha256':hashlib.sha256(client_script.read_bytes()).hexdigest()}
+    exe=Path('/proc',str(core.pid),'exe')
+    assert exe.resolve()==compositor and sha(exe)==binary_sha256[compositor.name], 'running compositor bytes differ'
+    receipt['supervised_fixture']={'pid':client_pid,'source_sha256':sha(client_script)}
     baseline=capture('00-baseline');base=pixel(baseline);assert max(base)<230,'baseline cannot distinguish flash'
     # Untrusted caller gets no authority even on the private bus.
     untrusted=subprocess.run(['gdbus','call','--session','--dest','org.gnome.Shell.Screenshot','--object-path','/org/gnome/Shell/Screenshot','--method','org.gnome.Shell.Screenshot.FlashArea','0','0','1280','800'],env=env,capture_output=True,text=True,timeout=5)
     assert untrusted.returncode!=0 and 'AccessDenied' in untrusted.stderr
     assert pixel(capture('01-untrusted'))==base
     receipt['cases']['untrusted']={'denied':True,'pixel':base}
-    number=request('Screenshot','(bbs)',[False,False,str(art/'no-flash.png')]);answer=response(number);assert answer['answer'][0]
-    assert pixel(capture('02-no-flash'))==base
-    receipt['cases']['flash-false']=answer
-    number=request('Screenshot','(bbs)',[False,True,str(art/'flash.png')]);wait((art/'flash.png').exists,'saved PNG')
-    start=wait(lambda: (value if min(value:=pixel(capture('03-start')))>245 else False),'visible flash start')
-    saved=Image.open(art/'flash.png').convert('RGB');assert pixel(saved)==base,{'saved':pixel(saved),'baseline':base}
-    # Saved pixels exist but the flashing method has not returned yet.
-    assert read(art/'response.json')['id']!=number,'reply preceded flash completion'
-    advance(250);half=pixel(capture('04-half'))
-    expected=[round(b*.75+255*.25) for b in base];assert all(abs(x-y)<=4 for x,y in zip(half,expected)),(half,expected)
-    assert read(art/'response.json')['id']!=number
-    advance(500);answer=response(number);end=pixel(capture('05-end'));assert end==base,(end,base)
-    receipt['cases']['flash-true']={'start':start,'half':half,'expected_half':expected,'end':end,'saved':pixel(saved),'reply':answer}
-    number=request('Screenshot','(bbs)',[False,True,str(art/'no-flash.png'/'failed.png')]);answer=response(number);assert not answer['answer'][0]
-    assert pixel(capture('06-failed'))==base
-    receipt['cases']['failed-capture']=answer
-    number=request('FlashArea','(iiii)',[200,200,500,300]);answer=response(number);assert 'answer' in answer
-    area=wait(lambda: (value if min(pixel(value:=capture('07-area-start')))>245 else False),'visible area flash start')
-    assert pixel(area,100,300)==pixel(baseline,100,300)
-    advance(1000);assert pixel(capture('08-area-end'))==base
-    receipt['cases']['area']={'reply':answer,'inside':pixel(area),'outside':pixel(area,100,300)}
-    number=request('FlashArea','(iiii)',[0,0,-1,20]);answer=response(number);assert 'error' in answer
-    assert pixel(capture('09-invalid'))==base;receipt['cases']['invalid-area']=answer
+    def replied(number):return read(art/'response.json')['id']==number
+    def faded(opacity):return [round(b+(255-b)*opacity) for b in base]
+    def sample(name,opacity):
+        got=pixel(capture(name));want=faded(opacity)
+        assert all(abs(x-y)<=4 for x,y in zip(got,want)),(name,got,want);return got
+    def flash(name,samples):
+        """A flashing Screenshot: white at once, `samples` of (step ms, opacity), then the reply."""
+        png=art/(name+'.png');number=request('Screenshot','(bbs)',[False,True,str(png)])
+        seen=[wait(lambda:(value if min(value:=pixel(capture(name+'-start')))>245 else False),name+' start')]
+        for index,(step,opacity) in enumerate(samples):
+            # Saved pixels exist, but the method returns only after the fade.
+            assert not replied(number),name+': reply preceded flash completion'
+            advance(step);seen.append(sample(name+'-'+str(index+1),opacity))
+        answer=response(number);assert answer.get('answer',[False])[0],answer
+        with Image.open(png) as saved:assert pixel(saved.convert('RGB'))==base,name+': flash in the saved PNG'
+        receipt['cases'][name]={'pixels':seen,'reply':answer};return seen
+    def unflashed(name):
+        # The reply is in, so a wrong flash would be on screen by now.
+        time.sleep(.2);assert pixel(capture(name))==base,name
+    def set_motion(level,factor):
+        answer=response(request('SetMotion','',[level,factor]));assert 'answer' in answer,answer
+        wait(lambda:read(state)['motion_policy']==level and read(state)['animation_slowdown']==factor,'motion '+level)
+    results=[]
+    answer=response(request('Screenshot','(bbs)',[False,False,str(art/'no-flash.png')]));assert answer.get('answer',[False])[0],answer
+    unflashed('02-no-flash');receipt['cases']['flash-false']=answer
+    assert gnome_opacities[0]==1,'GNOME 51 did not start at full white'  # flash() waits for white
+    seen=flash('flash-full',[(at-before,opacity) for before,at,opacity in zip(FLASH_TIMES,FLASH_TIMES[1:],gnome_opacities[1:])])
+    results.append(f'G-SCREENSHOT-FLASH-CLOCK pass white {seen[0]}, then {seen[1]} {seen[2]} {seen[3]} at 125/250/375 ms and {seen[4]} at 500 ms on background {base}, as GNOME {gnome_version} drew it (desktop-motion-reference.json); saved PNG clean, reply after the fade, none with flash=false')
+    answer=response(request('Screenshot','(bbs)',[False,True,str(art/'no-flash.png'/'failed.png')]));assert answer.get('answer',[True])[0] is False,answer
+    unflashed('06-failed');receipt['cases']['failed-capture']=answer
+    results.append('G-SCREENSHOT-FLASH-DENIED pass unrelated bus caller AccessDenied; failed capture reports failure; neither flashes')
+    answer=response(request('FlashArea','(iiii)',[200,200,500,300]));assert 'answer' in answer,answer
+    area=wait(lambda:(value if min(pixel(value:=capture('07-area-start')))>245 else False),'visible area flash start')
+    for x,y in ((199,300),(700,300),(400,199),(400,500)):assert pixel(area,x,y)==pixel(baseline,x,y),(x,y)
+    for x,y in ((200,300),(699,300),(400,200),(400,499)):assert min(pixel(area,x,y))>245,(x,y)
+    advance(500);sample('08-area-end',0)
+    receipt['cases']['area']={'reply':answer,'inside':pixel(area),'outside':pixel(area,199,300)}
+    answer=response(request('FlashArea','(iiii)',[0,0,-1,20]));assert 'error' in answer,answer
+    unflashed('09-invalid');receipt['cases']['invalid-area']=answer
+    results.append('G-SCREENSHOT-FLASH-AREA pass 500x300 rectangle white to its edge pixels and nothing beside them; negative width refused without a flash')
+    set_motion('fade-only',1.0);flash('flash-reduced',[(250,.25),(250,0)])
+    set_motion('off',1.0)
+    answer=response(request('Screenshot','(bbs)',[False,True,str(art/'flash-off.png')]));assert answer.get('answer',[False])[0],answer
+    unflashed('10-off');receipt['cases']['flash-off']=answer
+    set_motion('full',2.0);flash('flash-slow',[(500,.25),(499,0),(1,0)])
+    results.append('G-SCREENSHOT-FLASH-POLICY pass live: Reduced Motion keeps the 500 ms fade; animations off draws none and replies with the clock frozen; slow-down 2 is a quarter at 500 ms and ends at 1000 ms')
     assert core.poll() is None, 'original compositor exited'
-    assert hashlib.sha256(Path('/proc',str(core.pid),'exe').read_bytes()).hexdigest()==manifest['binary_sha256']['tuna-compositor']
+    assert sha(exe)==binary_sha256[compositor.name]
     assert not select.select([fds[-1][1]],[],[],0)[0], 'original supervised fixture exited'
     receipt['running_identity_verified_after_cases']=True
     success=True
@@ -155,7 +215,7 @@ finally:
     shutil.rmtree(runtime)
     receipt['cleanup']={'owned_processes_exited':True,'private_activated_pids':[pid for pid,_ in remaining],'runtime_removed':not runtime.exists()}
     receipt['passed']=success
-    (art/'receipt.json').write_text(json.dumps(receipt,indent=2)+'\n')
+    (art/'manifest.json').write_text(json.dumps(receipt,indent=2)+'\n')
 if success:
-    (art/'assertions.txt').write_text('nested screenshot flash pixels, saved PNG isolation, reply timing, bounded area, failed capture, caller denial, owned cleanup\n')
-    print(json.dumps(receipt))
+    (art/'assertions.txt').write_text('\n'.join(results)+'\n')
+    print('\n'.join(results))

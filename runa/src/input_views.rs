@@ -17,6 +17,7 @@ use crate::input::{Request, Switcher};
 use crate::keyboard::{self, Osk};
 use crate::session::{Cmd, Cmds, Session};
 use crate::surfaces::{Moving, Shown, layer, regions};
+use crate::words::trs_or;
 
 /// The namespace the GTK shell gives it too.
 const SWITCHER: &str = "tuna-input-source-switcher";
@@ -97,7 +98,7 @@ impl Surfaces {
         board.update(move |k: &mut Osk, _| k.host.bind_overlay(&parent));
         crate::a11y::name(&switcher, "Input Sources");
         crate::a11y::name(&candidates, "Input Method");
-        crate::a11y::name(&board, "On-Screen Keyboard");
+        crate::a11y::name(&board, trs_or("Screen Keyboard", "On-Screen Keyboard"));
         Self {
             switcher: Shown::new(switcher),
             candidates: Shown::new(candidates),
@@ -399,6 +400,7 @@ pub fn candidates(p: &Picker, _: &mut Cx<Picker>) -> El {
             p.size = (width, height);
             p.follow();
         });
+    card = shell::behind(card, shell::glass().candidates);
     for text in [preedit, hint].into_iter().flatten() {
         card = card.child(shell::line(text, shell::body()));
     }

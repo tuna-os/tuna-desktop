@@ -12,6 +12,7 @@ use crate::audio_selection_service::{Device, Selection, selected, serve};
 use crate::dialogs;
 use crate::popups::Popup;
 use crate::session::Cmd;
+use crate::words::tr;
 
 pub const NAMESPACE: &str = "tuna-audio-device-selection";
 const WIDTH: f32 = 429.0;
@@ -82,16 +83,16 @@ pub fn view(p: &Popup, cx: &mut Cx<Popup>) -> El {
     let Some(devices) = p.session.devices.as_ref().filter(|_| p.shown) else {
         return el();
     };
-    let title = "Select Audio Device";
+    let title = &tr("Select Audio Device");
     let choices = devices.iter().map(|device| {
         let device = *device;
         let picture = symbolic(device.icon(), 64.0, shell::tint(1.0));
-        shell::modal_choice(device.name(), device.label(), picture)
+        shell::modal_choice(device.name(), &tr(device.label()), picture)
             .on_press(move |p: &mut Popup| p.cmds.send(Cmd::Device(Some(device), false)))
     });
-    let cancel = shell::modal_button("cancel", "Cancel")
+    let cancel = shell::modal_button("cancel", &tr("Cancel"))
         .on_press(|p: &mut Popup| p.cmds.send(Cmd::Device(None, false)));
-    let settings = shell::modal_button("settings", "Sound Settings")
+    let settings = shell::modal_button("settings", &tr("Sound Settings"))
         .on_press(|p: &mut Popup| p.cmds.send(Cmd::Device(None, true)));
     let card = shell::modal_card(title, WIDTH)
         .child(shell::modal_title(title))

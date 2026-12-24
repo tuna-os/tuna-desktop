@@ -137,9 +137,14 @@ pub fn view(l: &LockScreen, cx: &mut Cx<LockScreen>) -> El {
         let question = place(col().child(question(l)), question_top);
         return screen.child(shell::curtain(question.key("question"), AWAY));
     }
+    let time = TextStyle {
+        // Digits of one width, so that the clock stays where it is.
+        features: "'tnum' 1",
+        ..shell::type_scale(6.546, 800.0)
+    };
     let clock = col()
         .items_center()
-        .child(shell::line(&*v.time, shell::type_scale(6.546, 800.0)))
+        .child(shell::line(&*v.time, time))
         .child(shell::line(&*v.date, shell::type_scale(TITLE, 400.0)).mt(29.0))
         .child(
             shell::line("Click or press a key", shell::bold())

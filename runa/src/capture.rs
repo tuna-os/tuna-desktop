@@ -90,8 +90,8 @@ pub enum Shot {
     Area(usize, Rect, (f64, f64)),
     Screen(usize),
     Window(usize),
-    /// Records this part of the desktop.
-    Record(Area),
+    /// Records this part of the desktop, with the pointer or without.
+    Record(Area, bool),
 }
 
 /// What there is to say about a screenshot.
@@ -157,7 +157,13 @@ pub async fn freeze(bus: gio::DBusConnection) -> Option<Frozen> {
     let read = move || Frozen {
         screens: outputs
             .into_iter()
-            .filter_map(|o| Picture::take(Path::new(&o.path)).map(|p| (o, p)))
+            .filter_map(|o| {
+                // The same picture with the pointer in it, which nothing here shows yet.
+                if let Some(path) = &o.pointer_path {
+                    let _ = std::fs::remove_file(path);
+                }
+                Picture::take(Path::new(&o.path)).map(|p| (o, p))
+            })
             .collect(),
         windows: windows
             .into_iter()
@@ -180,7 +186,7 @@ pub async fn take(frozen: Same<Frozen>, shot: Shot) -> Option<Taken> {
             Shot::Screen(i) => (*frozen.screens.get(i)?.1.image).clone(),
             Shot::Window(i) => (*frozen.windows.get(i)?.1.image).clone(),
             Shot::Area(i, area, size) => cut(&frozen.screens.get(i)?.1.pixels, area, size)?,
-            Shot::Close | Shot::Copied | Shot::Pointer(..) | Shot::Record(_) => return None,
+            Shot::Close | Shot::Copied | Shot::Pointer(..) | Shot::Record(..) => return None,
         };
         let file = to_disk.then(|| save(&image)).flatten();
         Some(Taken {

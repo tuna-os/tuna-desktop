@@ -257,6 +257,7 @@ mod tests {
             categories: Vec::new(),
             new_window: Default::default(),
             terminal: false,
+            startup_wm_class: None,
         }
     }
     #[test]

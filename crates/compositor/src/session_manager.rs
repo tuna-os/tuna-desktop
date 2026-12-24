@@ -29,7 +29,7 @@
 //! `gsm-inhibitor.c` (object paths
 //! `/org/gnome/SessionManager/Inhibitor<serial>`, removal when the
 //! caller's bus name vanishes) and `gsm-systemd.c` (the logind session's
-//! `Active`; `PowerOff(true)`/`Reboot(true)`;
+//! `Active` and `LockedHint`; `PowerOff(true)`/`Reboot(true)`;
 //! `SuspendWithFlags(SD_LOGIND_SKIP_INHIBITORS)`). gnome-session asks its
 //! registered clients before the dialog (QueryEndSession): `RegisterClient`
 //! exports `/org/gnome/SessionManager/Client<N>` (`Client` and
@@ -74,12 +74,15 @@
 //! `CanShutdown` answers as gnome-session 51 does: false under
 //! `disable-log-out`, otherwise whether logind can stop the machine.
 //! The logout and suspend flags also hold gnome-session's weak logind
-//! inhibitor ([`crate::session_system_inhibitor`]). Not provided:
+//! inhibitor ([`crate::session_system_inhibitor`]). `SessionIsLocked` is
+//! logind's `LockedHint`, which the compositor's own lock sets
+//! ([`crate::logind_session`]); gsd-usb-protection admits a keyboard
+//! plugged in while it is true. Not provided:
 //! presence, `Setenv`/`GetLocale`/
 //! `InitializationError` (only gnome-session's own leader and
 //! initialization helpers call them), `*RebootToFirmwareSetup` (the
-//! shell asks logind directly), the `SessionName`/`Renderer`/`SessionIsLocked`/
-//! `SessionClass` properties.
+//! shell asks logind directly), the `SessionName`/`Renderer`/`SessionClass`
+//! properties.
 
 use std::collections::HashMap;
 use std::hash::{BuildHasher, Hasher};
@@ -588,6 +591,8 @@ struct Manager {
     /// Atomic so the logind follower never waits for the interface's
     /// write lock behind an end-session request awaiting its dialog.
     active: AtomicBool,
+    /// logind's `LockedHint`, atomic as `active` is.
+    locked: AtomicBool,
     /// `(disable-log-out, logout-prompt)`, read per request.
     policy: Policy,
     /// Carries out a confirmed or unconfirmed end of the session and
@@ -651,6 +656,18 @@ fn read_policy() -> (bool, bool) {
 }
 
 impl Manager {
+    async fn set_active(&self, emitter: &SignalEmitter<'_>, active: bool) {
+        if self.active.swap(active, Ordering::AcqRel) != active {
+            let _ = self.session_is_active_changed(emitter).await;
+        }
+    }
+
+    async fn set_locked(&self, emitter: &SignalEmitter<'_>, locked: bool) {
+        if self.locked.swap(locked, Ordering::AcqRel) != locked {
+            let _ = self.session_is_locked_changed(emitter).await;
+        }
+    }
+
     fn publish(&self, registry: &Registry) -> bool {
         self.share.publish(registry.inhibited_actions())
     }
@@ -1110,6 +1127,11 @@ impl Manager {
     #[zbus(property)]
     fn session_is_active(&self) -> bool {
         self.active.load(Ordering::Acquire)
+    }
+
+    #[zbus(property)]
+    fn session_is_locked(&self) -> bool {
+        self.locked.load(Ordering::Acquire)
     }
 
     #[zbus(property)]
@@ -1989,6 +2011,7 @@ fn serve_timed(
                     restore: restore.clone(),
                     share: share.clone(),
                     active: AtomicBool::new(active),
+                    locked: AtomicBool::new(false),
                     policy,
                     perform,
                     dialogs: Arc::default(),
@@ -2035,55 +2058,75 @@ fn serve_timed(
         .map_err(|e| zbus::Error::Failure(e.to_string()))
 }
 
-/// Whether this process's logind session is the active one
-/// (`gsm-systemd.c`); without logind the session counts as active, as
-/// gnome-session's null system does. Follows later changes into the
-/// served `SessionIsActive`.
-fn follow_logind_session(session: zbus::Connection) -> bool {
-    let Ok((system, active, mut changes)) = zbus::block_on(async {
-        let system = zbus::Connection::system().await?;
-        let path = crate::logind_session::current_session_path(&system).await?;
-        let logind_session = zbus::Proxy::new(
-            &system,
+/// Make the served manager follow the logind session at `path` on
+/// `system` (`gsm-systemd.c` `on_session_property_changed`). Its current
+/// state is applied before this returns, and read only once the changes
+/// are subscribed to, so none is lost in between. Each property stands
+/// alone: one that cannot be read keeps the value it was served with.
+fn follow_logind_session(
+    session: &zbus::Connection,
+    system: &zbus::Connection,
+    path: zbus::OwnedObjectPath,
+) -> zbus::Result<()> {
+    let (manager, mut active_changes, mut locked_changes) = zbus::block_on(async {
+        let manager = session
+            .object_server()
+            .interface::<_, Manager>(PATH)
+            .await?;
+        let logind = zbus::Proxy::new(
+            system,
             "org.freedesktop.login1",
             path,
             "org.freedesktop.login1.Session",
         )
         .await?;
-        let active = logind_session
-            .get_property::<bool>("Active")
-            .await
-            .unwrap_or(true);
-        let changes = logind_session
-            .receive_property_changed::<bool>("Active")
-            .await;
-        zbus::Result::Ok((system, active, changes))
-    }) else {
-        return true;
-    };
-    let _ = std::thread::Builder::new()
-        .name("tuna-session-active".into())
+        let active_changes = logind.receive_property_changed::<bool>("Active").await;
+        let locked_changes = logind.receive_property_changed::<bool>("LockedHint").await;
+        let node = manager.get().await;
+        if let Ok(active) = logind.get_property::<bool>("Active").await {
+            node.set_active(manager.signal_emitter(), active).await;
+        }
+        if let Ok(locked) = logind.get_property::<bool>("LockedHint").await {
+            node.set_locked(manager.signal_emitter(), locked).await;
+        }
+        drop(node);
+        zbus::Result::Ok((manager, active_changes, locked_changes))
+    })?;
+    std::thread::Builder::new()
+        .name("tuna-session-logind".into())
         .spawn(move || {
-            let _system = system;
-            zbus::block_on(async {
-                while let Some(change) = changes.next().await {
-                    let Ok(active) = change.get().await else {
-                        continue;
-                    };
-                    let Ok(manager) = session.object_server().interface::<_, Manager>(PATH).await
-                    else {
-                        return;
-                    };
-                    let node = manager.get().await;
-                    if node.active.swap(active, Ordering::AcqRel) != active {
-                        let _ = node
-                            .session_is_active_changed(manager.signal_emitter())
-                            .await;
+            let active = async {
+                while let Some(change) = active_changes.next().await {
+                    if let Ok(active) = change.get().await {
+                        let node = manager.get().await;
+                        node.set_active(manager.signal_emitter(), active).await;
                     }
                 }
-            });
-        });
-    active
+            };
+            let locked = async {
+                while let Some(change) = locked_changes.next().await {
+                    if let Ok(locked) = change.get().await {
+                        let node = manager.get().await;
+                        node.set_locked(manager.signal_emitter(), locked).await;
+                    }
+                }
+            };
+            zbus::block_on(futures_lite::future::zip(active, locked));
+        })
+        .map_err(|e| zbus::Error::Failure(e.to_string()))?;
+    Ok(())
+}
+
+/// [`follow_logind_session`] for this process's own session. Without
+/// logind the session stays active and unlocked, as gnome-session's null
+/// system has it.
+fn follow_own_logind_session(session: &zbus::Connection) {
+    let _ = zbus::block_on(async {
+        let system = zbus::Connection::system().await?;
+        let path = crate::logind_session::current_session_path(&system).await?;
+        zbus::Result::Ok((system, path))
+    })
+    .and_then(|(system, path)| follow_logind_session(session, &system, path));
 }
 
 /// How long after the manager takes its name the first saved app is
@@ -2143,7 +2186,6 @@ pub fn start(wayland_display: &str) -> Share {
                     return;
                 }
             };
-            let active = follow_logind_session(conn.clone());
             if let Some(system) = crate::session_system_inhibitor::start() {
                 let _ = served.system.set(system);
             }
@@ -2154,13 +2196,16 @@ pub fn start(wayland_display: &str) -> Share {
             )
             .unwrap_or(false);
             let restore = Restore::new(enabled);
-            let watcher = match serve_on(&conn, registry, served, active, restore.clone()) {
+            let watcher = match serve_on(&conn, registry, served, true, restore.clone()) {
                 Ok(watcher) => watcher,
                 Err(e) => {
                     eprintln!("tuna-compositor: session manager: not served: {e}");
                     return;
                 }
             };
+            // Before the name is taken, so its first reader sees the session
+            // as logind does.
+            follow_own_logind_session(&conn);
             let flags = zbus::fdo::RequestNameFlags::DO_NOT_QUEUE;
             match zbus::block_on(conn.request_name_with_flags(NAME, flags)) {
                 Ok(zbus::fdo::RequestNameReply::PrimaryOwner) => {
@@ -2244,6 +2289,7 @@ mod tests {
             restore: Restore::disabled(),
             share: Share::default(),
             active: AtomicBool::new(true),
+            locked: AtomicBool::new(false),
             policy: Arc::new(|| (false, true)),
             perform: Arc::new(|_| {}),
             dialogs: Arc::default(),
@@ -2257,6 +2303,11 @@ mod tests {
         assert!(
             xml.contains("method name=\"Initialized\""),
             "introspection still documents Initialized:\n{xml}"
+        );
+        // As `org.gnome.SessionManager.xml` declares it.
+        assert!(
+            xml.contains("<property name=\"SessionIsLocked\" type=\"b\" access=\"read\"/>"),
+            "gsd-usb-protection reads SessionIsLocked:\n{xml}"
         );
     }
 
@@ -2463,6 +2514,8 @@ mod tests {
         let observer = bus.connect();
         let manager = proxy(&observer, PATH, "org.gnome.SessionManager");
         assert!(zbus::block_on(manager.get_property::<bool>("SessionIsActive")).unwrap());
+        // Until logind says otherwise.
+        assert!(!zbus::block_on(manager.get_property::<bool>("SessionIsLocked")).unwrap());
         assert_eq!(
             zbus::block_on(manager.get_property::<u32>("InhibitedActions")).unwrap(),
             0
@@ -2551,6 +2604,184 @@ mod tests {
                 if name.as_str() == "org.gnome.SessionManager.GeneralError"
                     && message == "Unable to uninhibit: Invalid cookie"),
             "{invalid:?}"
+        );
+    }
+
+    const LOGIND_SESSION: &str = "/org/freedesktop/login1/session/_31";
+
+    /// logind's session object; `active` is `None` when it cannot be read.
+    struct FakeLogindSession {
+        active: Option<bool>,
+        locked_hint: bool,
+    }
+
+    #[interface(name = "org.freedesktop.login1.Session")]
+    impl FakeLogindSession {
+        #[zbus(property)]
+        fn active(&self) -> zbus::fdo::Result<bool> {
+            self.active
+                .ok_or_else(|| zbus::fdo::Error::Failed("unreadable".into()))
+        }
+
+        #[zbus(property)]
+        fn locked_hint(&self) -> bool {
+            self.locked_hint
+        }
+    }
+
+    /// The manager served on a private bus and following a fake logind
+    /// session there. Every `PropertiesChanged` it sends arrives on `heard`.
+    struct Followed {
+        logind: zbus::Connection,
+        observer: zbus::Connection,
+        heard: std::sync::mpsc::Receiver<Vec<(String, bool)>>,
+        _service: zbus::Connection,
+        _bus: TestBus,
+    }
+
+    impl Followed {
+        fn new(session: FakeLogindSession) -> Self {
+            let bus = TestBus::spawn();
+            let logind = bus.connect();
+            zbus::block_on(logind.object_server().at(LOGIND_SESSION, session)).unwrap();
+            zbus::block_on(logind.request_name("org.freedesktop.login1")).unwrap();
+            let service = bus.connect();
+            let _watcher = serve_on(
+                &service,
+                Arc::new(Mutex::new(Registry::default())),
+                Share::default(),
+                true,
+                Restore::disabled(),
+            )
+            .unwrap();
+            zbus::block_on(service.request_name(NAME)).unwrap();
+
+            let observer = bus.connect();
+            let properties = proxy(&observer, PATH, "org.freedesktop.DBus.Properties");
+            let mut signals =
+                zbus::block_on(properties.receive_signal("PropertiesChanged")).unwrap();
+            let (tell, heard) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                while let Some(signal) = zbus::block_on(signals.next()) {
+                    let (_, changed, _): (
+                        String,
+                        HashMap<String, zbus::OwnedVariant>,
+                        Vec<String>,
+                    ) = signal.body().deserialize().unwrap();
+                    let changed = changed
+                        .into_iter()
+                        .map(|(name, value)| (name, bool::try_from(value).unwrap()))
+                        .collect();
+                    if tell.send(changed).is_err() {
+                        return;
+                    }
+                }
+            });
+
+            let path = zbus::OwnedObjectPath::try_from(LOGIND_SESSION).unwrap();
+            follow_logind_session(&service, &bus.connect(), path).unwrap();
+            Self {
+                logind,
+                observer,
+                heard,
+                _service: service,
+                _bus: bus,
+            }
+        }
+
+        fn read(&self, name: &str) -> bool {
+            let manager = proxy(&self.observer, PATH, NAME);
+            zbus::block_on(manager.get_property::<bool>(name)).unwrap()
+        }
+
+        /// logind changes one property of the session and says so.
+        fn logind_sets(&self, name: &str, value: bool) {
+            zbus::block_on(async {
+                let session = self
+                    .logind
+                    .object_server()
+                    .interface::<_, FakeLogindSession>(LOGIND_SESSION)
+                    .await
+                    .unwrap();
+                let mut state = session.get_mut().await;
+                let emitter = session.signal_emitter();
+                match name {
+                    "Active" => {
+                        state.active = Some(value);
+                        state.active_changed(emitter).await.unwrap();
+                    }
+                    "LockedHint" => {
+                        state.locked_hint = value;
+                        state.locked_hint_changed(emitter).await.unwrap();
+                    }
+                    other => panic!("no {other}"),
+                }
+            });
+        }
+
+        fn next_change(&self) -> Vec<(String, bool)> {
+            self.heard
+                .recv_timeout(Duration::from_secs(5))
+                .expect("PropertiesChanged arrives")
+        }
+    }
+
+    /// gsd-usb-protection caches `SessionIsLocked` on its change signal, so
+    /// each way needs one, and only its own.
+    #[test]
+    fn session_is_locked_follows_loginds_locked_hint() {
+        let followed = Followed::new(FakeLogindSession {
+            active: Some(true),
+            locked_hint: false,
+        });
+        assert!(!followed.read("SessionIsLocked"));
+        for locked in [true, false] {
+            followed.logind_sets("LockedHint", locked);
+            assert_eq!(
+                followed.next_change(),
+                [("SessionIsLocked".to_owned(), locked)]
+            );
+            assert_eq!(followed.read("SessionIsLocked"), locked);
+            assert!(followed.read("SessionIsActive"));
+        }
+        followed.logind_sets("LockedHint", true);
+        followed.next_change();
+        for active in [false, true] {
+            followed.logind_sets("Active", active);
+            assert_eq!(
+                followed.next_change(),
+                [("SessionIsActive".to_owned(), active)]
+            );
+            assert_eq!(followed.read("SessionIsActive"), active);
+            assert!(followed.read("SessionIsLocked"));
+        }
+        // The same value again is no change: the next signal is the unlock's.
+        followed.logind_sets("LockedHint", true);
+        followed.logind_sets("LockedHint", false);
+        assert_eq!(
+            followed.next_change(),
+            [("SessionIsLocked".to_owned(), false)]
+        );
+    }
+
+    /// The lock logind already holds counts at once, and an unreadable
+    /// `Active` neither hides it nor stops later changes.
+    #[test]
+    fn a_lock_from_before_the_follower_counts_even_when_active_is_unreadable() {
+        let followed = Followed::new(FakeLogindSession {
+            active: None,
+            locked_hint: true,
+        });
+        assert!(followed.read("SessionIsLocked"));
+        assert!(followed.read("SessionIsActive"));
+        assert_eq!(
+            followed.next_change(),
+            [("SessionIsLocked".to_owned(), true)]
+        );
+        followed.logind_sets("LockedHint", false);
+        assert_eq!(
+            followed.next_change(),
+            [("SessionIsLocked".to_owned(), false)]
         );
     }
 

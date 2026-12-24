@@ -2,13 +2,14 @@
 
 **Behavior:** Touchpad gestures (three-finger overview, workspace swipe)
 
-**Status:** partial
+**Status:** pass
 
-**Owner:** Remains: genuine physical touchpad hardware (the emulated clickpad is libinput-real but not a physical sensor); the paired GNOME 51 swipe capture compares synthetic events' held progress, release target and duration, not pixels or a physical touchpad's events; pinch and hold are proven on the emulated clickpad only, and their effect in real applications (zoom in Image Viewer or a browser, GTK's hold stopping a kinetic scroll) is unmeasured; owner #593
+**Owner:** passes for v1 on emulated clickpad input through real libinput (drm-smoke on vkms and the installed Marlin image); a physical touchpad is not measured, and the GNOME 51 pairing compares held progress, release target and duration, not pixels; both are tracked in [#2825](https://github.com/tuna-os/tuna-desktop/issues/2825)
 
 **Tests:**
 
 - proof:D-TOUCHPAD-SWIPE
+- proof:V-TOUCHPAD-SWIPE
 - proof:OV-SWIPE-STACK
 - cargo:a_held_swipe_keeps_window_clones_in_stacking_order
 - cargo:three_or_more_fingers_are_the_shells_and_fewer_propagate
@@ -58,7 +59,14 @@ other swipes, and every pinch and hold, reach apps;
 the overview follows a vertical three-finger swipe and settles where GNOME's swipe tracker projects the release, finishing with an out-cubic whose duration follows the fingers' velocity.
 While a swipe holds the overview part-way, the window clones keep window stacking order (workspace.js `syncStacking`), so the focused window stays over the windows below it: OV-SWIPE-STACK holds a swipe at progress 0, 0.1 and 0.5 over a focused linux-dmabuf window opened before the window under it and eases a slow release back to the same desktop (#1512).
 Four swipes are paired with a GNOME 51 capture (`tests/gnome-reference/swipe-motion-reference.json`, recorded by `.github/workflows/gnome-motion-reference.yml`): a slow one and a flick on each axis, as synthetic events handed to GNOME's own swipe trackers (`swipe-motion.js`), not libinput.
-G-SWIPE-GNOME51 replays the same events through the nested session's gesture handler and `a_swipe_matches_the_gnome_51_capture` through the trackers: held progress within 0.001, the same release target and settled state, the release duration within 1 ms, and in the unit test the strip's offset within 1 px of GNOME's on a 1280 px monitor. No pixels are paired.
+G-SWIPE-GNOME51 replays the same events through the nested session's gesture handler and `a_swipe_matches_the_gnome_51_capture` through the trackers: held progress within 0.001, the same release target and settled state, the release duration within 1 ms, and in the unit test the strip's offset within 1 px of GNOME's on a 1280 px monitor.
+Frames of both sides are now recorded.
+GNOME 51's are `swipe-<case>-held-<n>.png` and `swipe-<case>-settled.png` in the `gnome-reference-swipe-motion` artifact of `.github/workflows/gnome-motion-reference.yml`;
+Tuna's are `swipe-gnome51-<case>-held-<n>.png` and `swipe-gnome51-<case>-settled.png` in the gtk-shell proof's artifacts (`.github/workflows/ci.yml`), saved by G-SWIPE-GNOME51.
+Both sets cover `overview-return` and `workspace-return` (two held points and the settled state each) and `overview-flick` and `workspace-flick` (settled only).
+The gate fails on a frame that is missing, blank or not 1280x800, and on a held frame that does not differ below the top bar from its settled frame (`scripts/lib/tuna-swipe-frames.py`).
+The output size is the same, 1280x800; the scenes are not: GNOME's fixture is one test window on each of the first two workspaces over its default wallpaper, Tuna's frames show the nested proof session as its earlier gates left it (its own windows, wallpaper and shell).
+No pixel comparison between the two has been made or passed yet ([#2825](https://github.com/tuna-os/tuna-desktop/issues/2825)).
 Real libinput (proof:D-TOUCHPAD-SWIPE, drm-smoke on vkms): a uinput Synaptics TM3053-004 clickpad (the rmi4 driver's capabilities, libinput's litest-device-synaptics-rmi4.c) whose kernel-timestamped finger motion libinput classifies as a touchpad and turns into GESTURE_SWIPE events.
 Through it, three fingers up hold the overview part way (0.42, then 0.77) and open it eased;
 down closes it;
@@ -70,7 +78,11 @@ two-finger scrolling and pointer motion reach a GTK 4 client, no three- or four-
 natural-scroll off reverses scrolling and both gestures;
 reduced motion keeps following and the eased release;
 animations off follow and land at once.
+Interrupted (the same gate): the emulated clickpad unplugged under a held vertical or sideways swipe leaves the overview and the workspaces settled where they began (libinput ends the gesture before it reports the removal) and works again once replugged, and locking under a held swipe closes the overview, which the same fingers moving on and lifting do not reopen.
+On the installed Marlin image V-TOUCHPAD-SWIPE (marlin-vm, `scripts/lib/vm_shell_gates.py`) makes the same emulated clickpad in the guest (uinput, not hardware; ADR 0008 item 5): three fingers up hold the overview part way and open it, down closes it, a slow swipe released at rest short of half way settles back, and left/right slide to the next workspace and back.
+Scope: that installed-image gate covers overview open, close and cancel, and workspace next and previous; the multi-output rule (D-SWIPE-MULTI), right-to-left (D-SWIPE-RTL), device loss and lock interruption (D-TOUCHPAD-SWIPE), and pinch and hold (D-TOUCHPAD-PINCH-HOLD) are proven on vkms in drm-smoke, not on the installed image. [P-IN-05](P-IN-05.md) is the precedent for a row that passes on emulated input.
 Two resting fingers reach the GTK 4 client as a hold (begin, then end on lifting), and two- and three-finger pinches reach it with their finger count and a growing scale, while the shell stays at rest (proof:D-TOUCHPAD-PINCH-HOLD).
+The same gate measures their effect in GTK 4 widgets: a hold stops a GtkScrolledWindow's kinetic scroll within 50 ms of its begin, at a time after the lift when the same fling without a hold is still coasting, and a GtkGestureZoom's scale passes 1.2 as two fingers spread and falls below 0.8 as they close.
 GNOME 51's shell takes no pinch or hold: its swipe trackers read only TOUCHPAD_SWIPE (swipeTracker.js:120-204), and Mutter forwards TOUCHPAD_PINCH and TOUCHPAD_HOLD at every finger count to the client under the pointer through pointer-gestures (meta-wayland-pointer.c:999-1005 at 51.0).
 A pinch cut by a pointer focus change ends cancelled on the surface it began on, as in `meta_wayland_pointer_client_maybe_cancel_gesture` (meta-wayland-pointer.c:237-256);
 while the session is locked no client hears a pinch or hold.

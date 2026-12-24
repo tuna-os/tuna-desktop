@@ -208,6 +208,36 @@ fn dict_string(d: &glib::VariantDict, key: &str) -> Option<String> {
     d.lookup_value(key, None).and_then(|v| v.get::<String>())
 }
 
+type OnPowerSaver = Rc<dyn Fn(bool)>;
+
+/// Whether the power profile is power-saver, for what saves power with it
+/// (blur.rs): [`power_profiles`] sets it, one listener follows it.
+#[derive(Default)]
+pub struct PowerSaver {
+    on: Cell<bool>,
+    listener: RefCell<Option<OnPowerSaver>>,
+}
+
+impl PowerSaver {
+    /// Call `f` with the current value, then with each change.
+    pub fn follow(&self, f: impl Fn(bool) + 'static) {
+        let f: OnPowerSaver = Rc::new(f);
+        *self.listener.borrow_mut() = Some(f.clone());
+        f(self.on.get());
+    }
+
+    /// The daemon's active profile, or `None` when the daemon is gone.
+    fn set_profile(&self, active: Option<&str>) {
+        let on = active == Some("power-saver");
+        if self.on.replace(on) != on {
+            let listener = self.listener.borrow().clone();
+            if let Some(f) = listener {
+                f(on);
+            }
+        }
+    }
+}
+
 /// The tiles and sliders this module drives.
 pub struct Widgets {
     pub wifi: Tile,
@@ -226,6 +256,7 @@ pub struct Widgets {
     /// in-use indicator (the switch lives in Settings).
     pub location_agent: Rc<crate::location::LocationAgent>,
     pub power_mode: Tile,
+    pub power_saver: Rc<PowerSaver>,
     /// The Power Mode menu: its header icon and one item per profile
     /// (profile name, button, check ornament).
     pub power_header: gtk::Image,
@@ -555,6 +586,7 @@ fn power_profiles(conn: &gio::DBusConnection, w: &Rc<Widgets>, which: usize) {
                 let Some(active) = props.and_then(|p| dict_string(&p, "ActiveProfile")) else {
                     return;
                 };
+                w.power_saver.set_profile(Some(&active));
                 w.power_mode.present(true);
                 w.power_mode.show_state(
                     logic::power_mode_checked(&active),
@@ -596,6 +628,7 @@ fn power_profiles(conn: &gio::DBusConnection, w: &Rc<Widgets>, which: usize) {
                 refresh();
             } else {
                 if owned_once.get() {
+                    w.power_saver.set_profile(None);
                     w.power_mode.present(false);
                 }
                 // Fall back to the older name once if this one is absent.
@@ -1809,6 +1842,31 @@ fn audio(w: &Rc<Widgets>) {
         });
     }
     ui.start();
+}
+
+#[cfg(test)]
+mod power_saver_tests {
+    use super::*;
+
+    #[test]
+    fn only_the_power_saver_profile_of_a_present_daemon_counts() {
+        let power_saver = PowerSaver::default();
+        // The daemon may answer before anything follows.
+        power_saver.set_profile(Some("power-saver"));
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let log = seen.clone();
+        power_saver.follow(move |on| log.borrow_mut().push(on));
+        assert_eq!(*seen.borrow(), [true]);
+        power_saver.set_profile(Some("power-saver"));
+        assert_eq!(*seen.borrow(), [true]);
+        power_saver.set_profile(Some("balanced"));
+        power_saver.set_profile(Some("performance"));
+        assert_eq!(*seen.borrow(), [true, false]);
+        power_saver.set_profile(Some("power-saver"));
+        // The daemon went away.
+        power_saver.set_profile(None);
+        assert_eq!(*seen.borrow(), [true, false, true, false]);
+    }
 }
 
 #[cfg(test)]

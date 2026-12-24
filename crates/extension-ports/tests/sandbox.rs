@@ -74,6 +74,17 @@ fn manifest(id: &str, bin: &str, dir: &Path) -> Manifest {
     for granted in [dir, Path::new(bin).parent().unwrap()] {
         sandbox.fs_read.push(granted.display().to_string());
     }
+    // Without the filter nothing with `dbus-talk` starts: leave the bus
+    // out there, so the filesystem rules are still tested.
+    let proxy = tuna_extension::bus_proxy::PROGRAM;
+    if sandbox.dbus_talk.is_some() && !Path::new(proxy).exists() {
+        assert!(
+            std::env::var("TUNA_REQUIRE_DBUS_PROXY").as_deref() != Ok("1"),
+            "TUNA_REQUIRE_DBUS_PROXY=1 but {proxy} is missing"
+        );
+        eprintln!("{id}: D-Bus left unfiltered: no {proxy}");
+        sandbox.dbus_talk = None;
+    }
     m
 }
 

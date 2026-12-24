@@ -13,6 +13,7 @@
 //! Layer-shell is served from [`State`](crate::State) (see [`crate::layer`])
 //! so the supervised panel attaches over this same display.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -130,6 +131,22 @@ struct NextWake {
     /// only page flips ready before `after` ends is served by
     /// [`Runtime::dispatch_flips`] and [`Runtime::flip_tick`] (#503).
     flips: bool,
+}
+
+impl NextWake {
+    /// Also wake `after` from now, if that is earlier: at that very time,
+    /// not on the display rate's grid, as a commit timer under variable
+    /// refresh rate asks (#2659).
+    fn no_later_than(self, after: Option<Duration>) -> Self {
+        match after {
+            Some(after) if after <= self.after => Self {
+                after,
+                idle: false,
+                ..self
+            },
+            _ => self,
+        }
+    }
 }
 
 /// The DRM device's events (#503), on a loop of their own that the main
@@ -1087,15 +1104,35 @@ struct RemoteHeld {
     keysyms: std::collections::HashMap<u32, (u32, Option<u32>)>,
     /// Touch contacts this grant holds, by compositor slot.
     touches: std::collections::HashSet<u32>,
+    /// The grant has a virtual touchscreen: the seat advertises touch.
+    touchscreen: bool,
 }
 
 /// A remote contact's compositor slot: a prefix no physical device
-/// reports, then the session, then the caller's slot, so two grants (or a
+/// reports, then the session, then the caller's slot (17 bits: the
+/// `NotifyTouch*` slots and the EIS ones above them), so two grants (or a
 /// grant and the touchscreen) never share a contact.
 fn remote_touch_slot(session_id: u64, slot: u32) -> u32 {
-    0x4000_0000
-        | (((session_id & 0x3fff) as u32) << 16)
-        | (slot & crate::mutter::remote_desktop::MAX_TOUCH_SLOT)
+    0x4000_0000 | (((session_id & 0x1fff) as u32) << 17) | (slot & 0x1_ffff)
+}
+
+#[cfg(test)]
+mod remote_touch_slot_tests {
+    use super::remote_touch_slot;
+    use crate::mutter::remote_desktop::{EIS_TOUCH_SLOTS, MAX_TOUCH_SLOT};
+
+    #[test]
+    fn eis_legacy_and_other_sessions_contacts_never_collide() {
+        let slots = [
+            remote_touch_slot(1, 0),
+            remote_touch_slot(1, MAX_TOUCH_SLOT),
+            remote_touch_slot(1, EIS_TOUCH_SLOTS),
+            remote_touch_slot(2, 0),
+            remote_touch_slot(2, EIS_TOUCH_SLOTS),
+        ];
+        let unique: std::collections::HashSet<_> = slots.iter().collect();
+        assert_eq!(unique.len(), slots.len(), "{slots:x?}");
+    }
 }
 
 struct PendingScreenshotReply {
@@ -1127,6 +1164,11 @@ pub struct Runtime {
     dock_rects: std::collections::BTreeMap<String, Rectangle<i32, Logical>>,
     /// Which windows the shell asked to blur behind as a whole.
     blur_policy: crate::background_effect::WindowBlurPolicy,
+    /// The `static_blur` feature the shell sent, until the next tick
+    /// applies it.
+    static_blur_asked:
+        std::rc::Rc<std::cell::Cell<Option<tuna_shell_control::features::static_blur::StaticBlur>>>,
+    blur_sources: BlurSources,
     /// Blur my Shell's overview blur (`SetOverviewBlur`): the wallpaper
     /// blurred behind the overview, or `None` for GNOME's flat backdrop.
     overview_blur: Option<OverviewBlur>,
@@ -1178,7 +1220,9 @@ pub struct Runtime {
     /// ripples, startup, monitor change), sampled once per frame.
     transitions: crate::transitions::Transitions,
     screenshot_flashes: crate::screenshot_flash::Flashes,
-    /// Closing GTK panel menus (`crate::menu_close`), drawn over the bar.
+    /// Closing menus (`crate::menu_close`: the panel's, the on-screen
+    /// keyboard's popups, the login screen's), drawn over the layer they
+    /// hang off.
     menu_close: crate::menu_close::MenuClose,
     screenshot_replies: Vec<PendingScreenshotReply>,
     /// Worker threads (idle watches, Orca, wallpaper, Night Light, IME,
@@ -1187,6 +1231,8 @@ pub struct Runtime {
     /// The live `disable-lock-screen` key (#357), watched on its own GIO
     /// thread: a change wakes the loop, nothing polls it.
     lockdown_settings: crate::lockdown_settings::LockdownSettings,
+    /// The keys that lock the session, watched the same way.
+    lock_shortcut: crate::lock_shortcut::LockShortcut,
     /// GNOME's remembered Num Lock (#346): restore once, save changes.
     numlock: crate::numlock::NumlockMemory,
     /// On-demand XWayland server supervisor. Idle until the first X11
@@ -1360,6 +1406,9 @@ pub struct Runtime {
     /// `org.tuna.Shell.ClipboardHistory1` D-Bus service (#1651).
     clipboard_dbus: Option<crate::clipboard_dbus::Handle>,
     clipboard_grants: crate::clipboard_dbus::ClipboardGrants,
+    /// `org.tuna.shell.strip scripting`: whether `org.tuna.Shell.Strip`
+    /// answers scripts (#2014).
+    strip_scripting: bool,
     pending_clipboard_paste: Option<PendingClipboardPaste>,
     /// The touchpad swipe the shell holds (#60, GNOME's
     /// `TouchpadSwipeGesture`) and the tracker it drives.
@@ -1386,6 +1435,8 @@ pub struct Runtime {
     overview_motion: crate::overview::OverviewMotion,
     overview_progress_at: Duration,
     tile_animation: Option<(u64, crate::animation::EaseRect, Duration)>,
+    /// What the user did in scroll mode since the last tick (#2015).
+    layout_events: crate::layout_events::LayoutEvents,
     /// Last strip-view spring step, for the per-frame time delta.
     strip_view_at: Duration,
     /// Time base for the animations above: real, or manual for proofs.
@@ -1578,7 +1629,8 @@ impl Drop for Runtime {
         // Window sessions (P-SY-08): record every window still in one and
         // write the store before the clients lose their windows, as
         // Mutter does when its display closes at logout.
-        self.manager.save_window_sessions(&mut self.state);
+        let recorded = self.manager.save_window_sessions(&mut self.state);
+        eprintln!("tuna-compositor: window sessions saved at exit: {recorded} open windows");
         if let Some(worker) = &self.unlock_worker {
             worker.cancel.cancel();
         }
@@ -1678,9 +1730,7 @@ impl Runtime {
                 flips = Some(FlipLoop::new(sources.drm, &handle)?);
                 // Connector hotplug and lessee changes (Mutter's
                 // resources-changed and lease-changed) arrive as udev
-                // changes of the device: the lease device updates its
-                // leases and connectors first, so the desktop rescan sees
-                // the CRTCs leases still hold.
+                // changes of the device.
                 if let Some(udev) = sources.udev {
                     handle
                         .insert_source(udev, |event, _, rt: &mut Runtime| {
@@ -1693,9 +1743,6 @@ impl Runtime {
                             }
                             if matches!(&rt.backend, Backend::Drm(drm) if drm.is_device(device_id))
                             {
-                                if let Some(lease) = rt.state.protocols.drm_lease.as_mut() {
-                                    lease.device_changed();
-                                }
                                 rt.on_drm_hotplug();
                             }
                         })
@@ -1877,8 +1924,14 @@ impl Runtime {
         state.protocols.bell.set_wayland_display(&socket_name);
         let control_path = control_socket_path(&socket_name)
             .ok_or_else(|| RuntimeError::Socket("XDG_RUNTIME_DIR is unset".to_owned()))?;
-        let control = ControlHub::bind(control_path.clone(), tokens, crate::SEAT_NAME)
+        let mut control = ControlHub::bind(control_path.clone(), tokens, crate::SEAT_NAME)
             .map_err(|e| RuntimeError::Socket(e.to_string()))?;
+        let static_blur_asked = std::rc::Rc::new(std::cell::Cell::new(None));
+        let asked = static_blur_asked.clone();
+        control.on_feature(move |still, _locked| {
+            asked.set(Some(still));
+            tuna_shell_control::CommandStatus::Applied
+        });
         event_loop
             .handle()
             .insert_source(
@@ -1993,6 +2046,14 @@ impl Runtime {
                 Backend::Winit(winit) => crate::explicit_sync::probe(winit.renderer()),
                 Backend::Drm(drm) => crate::explicit_sync::probe(drm.renderer()),
             });
+            // Opt-in, and only where a client's buffer can be flipped async
+            // (#2660).
+            #[cfg(feature = "drm")]
+            if let Backend::Drm(drm) = &backend {
+                state.enable_tearing_control(crate::tearing_control::TearingSupport::from_env(
+                    drm.async_page_flips(),
+                ));
+            }
         }
         // On software GL the shell draws with cairo. Telling it here saves
         // it a GL context of its own made only to read GL_RENDERER, which
@@ -2199,6 +2260,17 @@ impl Runtime {
                 None
             };
 
+        if crate::login_services::Service::Strip.runs(session.greeter) {
+            event_loop
+                .handle()
+                .insert_source(crate::strip_dbus::start(), |event, _, rt: &mut Runtime| {
+                    if let calloop::channel::Event::Msg(method) = event {
+                        rt.on_strip_dbus_request(method);
+                    }
+                })
+                .map_err(|e| RuntimeError::Loop(e.to_string()))?;
+        }
+
         let loop_handle = event_loop.handle();
         let state_path = std::env::var_os("TUNA_COMPOSITOR_STATE")
             .map(std::path::PathBuf::from)
@@ -2215,6 +2287,8 @@ impl Runtime {
             layer_reserved: (0, 0, 0, 0),
             dock_rects: Default::default(),
             blur_policy: Default::default(),
+            static_blur_asked,
+            blur_sources: BlurSources::default(),
             overview_blur: None,
             lock_blur: None,
             dock_pressure_threshold: 0,
@@ -2269,6 +2343,10 @@ impl Runtime {
                 })
             },
             lockdown_settings: crate::lockdown_settings::LockdownSettings::start(&wake),
+            lock_shortcut: match session_locks(session.greeter) {
+                true => crate::lock_shortcut::LockShortcut::start(&wake),
+                false => crate::lock_shortcut::LockShortcut::idle(),
+            },
             wake,
             xwayland: XWaylandSupervisor::new(),
             loop_handle,
@@ -2335,6 +2413,7 @@ impl Runtime {
             overview_motion: Default::default(),
             overview_progress_at: Duration::ZERO,
             tile_animation: None,
+            layout_events: Default::default(),
             strip_view_at: Duration::ZERO,
             animation_clock: crate::animation_clock::AnimationClock::real(),
             scale: clamp_scale(session.scale),
@@ -2376,6 +2455,7 @@ impl Runtime {
             introspect,
             clipboard_dbus,
             clipboard_grants: Default::default(),
+            strip_scripting: false,
             pending_clipboard_paste: None,
             idle_since: Instant::now(),
             unlock_results,
@@ -2664,8 +2744,9 @@ impl Runtime {
             self.engage_lock();
             #[cfg(feature = "drm")]
             {
+                let leased = self.leased_crtcs();
                 if let Backend::Drm(drm) = &mut self.backend {
-                    drm.resume_from_sleep();
+                    drm.resume_from_sleep(&leased);
                 }
                 // Monitors (and their HDR signalling) may have changed
                 // while suspended.
@@ -2995,6 +3076,23 @@ impl Runtime {
         self.overlay.hide();
         #[cfg(feature = "drm")]
         self.sync_drm_pointer();
+    }
+
+    /// The user's lock shortcut: locks in this pass, without the shell, as
+    /// its `Lock` command would have.
+    fn lock_for_shortcut(&mut self) {
+        if self.is_locked() {
+            return;
+        }
+        if !self.control.lock_screen_allowed() {
+            eprintln!("tuna-compositor: lock shortcut refused by administrator policy");
+            return;
+        }
+        self.engage_lock();
+        // `screenShield.js` `lock(true)`, as for the shell's command.
+        if self.is_locked() {
+            self.transitions.lock_manually();
+        }
     }
 
     /// logind's `Lock` signal (`loginctl lock-session`): `screenShield.js`
@@ -3371,10 +3469,11 @@ impl Runtime {
             }
             // An open menu (an xdg popup holding the grab) takes Escape
             // first, as GNOME's menus do: it closes the menu and the
-            // overview stays. So do an open app folder and a running
-            // search: the shell's search takes it and clears
-            // (searchController.js `reset`), and the next Escape closes
-            // the overview (#1516).
+            // overview stays. So does a running search: the shell's
+            // search takes it and clears (searchController.js `reset`),
+            // and the next Escape closes the overview (#1516). The welcome
+            // dialog a login opens over the overview (#2530) and an open
+            // app folder take it too.
             if let ManagerInput::Key {
                 keycode: ESCAPE_KEYCODE,
                 pressed: true,
@@ -3383,8 +3482,9 @@ impl Runtime {
             {
                 if self.control.overview_open()
                     && !self.state.popup_grab_active()
-                    && !self.state.app_folder_has_keyboard()
                     && !self.overview_search
+                    && !self.state.welcome_dialog_open()
+                    && !self.state.app_folder_has_keyboard()
                 {
                     self.control.set_overview(false);
                     return;
@@ -3496,6 +3596,9 @@ impl Runtime {
             for (action, time, mode) in self.manager.take_accelerators_released() {
                 self.control
                     .queue_accelerator_deactivated(action, time, mode);
+            }
+            if self.manager.take_lock_pressed() {
+                self.lock_for_shortcut();
             }
             for (index, count) in self.manager.take_workspace_popups() {
                 self.control
@@ -3684,6 +3787,13 @@ impl Runtime {
     /// (xwayland feature only.)
     #[cfg(feature = "xwayland")]
     pub fn on_xwayland_event(&mut self, event: smithay::xwayland::XWaylandEvent) {
+        // Known before the window manager starts and any window maps.
+        self.manager.set_xwayland_pid(
+            self.active_x11_client
+                .as_ref()
+                .and_then(|client| client.get_data::<smithay::xwayland::XWaylandClientData>())
+                .and_then(|data| data.process_id()),
+        );
         crate::xwayland::on_xwayland_event(self, event);
     }
 
@@ -3808,6 +3918,10 @@ impl Runtime {
         let lock_blur_json = self
             .lock_blur
             .map(|blur| serde_json::json!({ "sigma": blur.sigma, "brightness": blur.brightness }));
+        let focused_border = self
+            .manager
+            .strip_selected()
+            .map(|id| self.manager.strip_border_look(&self.state, id));
         // Launcher placement rule (#1686): configured app ids, sorted.
         let mut launcher_app_ids: Vec<&str> = self
             .manager
@@ -3882,6 +3996,13 @@ impl Runtime {
                 .model()
                 .focused()
                 .is_some_and(|id| self.manager.is_windowed_fullscreen(id)),
+            // Super+Ctrl+V: whether the focused window is in scroll mode's
+            // floating layer.
+            "focused_strip_floating": self
+                .manager
+                .model()
+                .focused()
+                .is_some_and(|id| self.manager.floats_over_strip(id)),
             "tab_hidden": self.manager.tab_hidden_ids(),
             "tab_indicators": self
                 .manager
@@ -3914,7 +4035,8 @@ impl Runtime {
             "strip_keybindings_changed": self.manager.changed_strip_keybindings(),
             // How the focused column is marked (#1497), and where
             // PaperWM's selection frames this frame (the window rectangle;
-            // the selection reaches `selection_style.size` past it).
+            // the selection reaches `selection_style.size` past it and its
+            // border).
             "focus_indicator": match self.manager.focus_indicator() {
                 crate::windows::FocusIndicator::PaperWm => "paperwm",
                 crate::windows::FocusIndicator::Ring => "ring",
@@ -3933,22 +4055,22 @@ impl Runtime {
                 "color": self
                     .manager
                     .focus_ring_color(&self.state)
-                    .map(|color| color.map(|channel| (channel * 255.0).round() as u8)),
+                    .map(rgb_json),
             },
             // The gradient drawn instead of that colour, if one is set.
             "focus_ring_gradient": self
                 .manager
                 .focus_ring_gradient(&self.state)
-                .map(|gradient| {
-                    let rgb = |color: [f32; 3]| {
-                        color.map(|channel| (channel * 255.0).round() as u8)
-                    };
-                    serde_json::json!({
-                        "from": rgb(gradient.from),
-                        "to": rgb(gradient.to),
-                        "angle": gradient.angle,
-                    })
-                }),
+                .map(gradient_json),
+            // The width of every strip window's border, and the focused
+            // one's colour and gradient now (#2027).
+            "strip_border": {
+                "width": self.manager.strip_border().width,
+                "color": focused_border.map(|(color, _)| rgb_json(color)),
+                "gradient": focused_border
+                    .and_then(|(_, gradient)| gradient)
+                    .map(gradient_json),
+            },
             "high_contrast": self.manager.high_contrast(),
             "selection_rect": self
                 .manager
@@ -4025,6 +4147,11 @@ impl Runtime {
                     "application_window_id": self.manager.application_window(w.id),
                     "icon": model.window(w.id).and_then(|w| w.icon.clone()),
                     "workspace": w.workspace,
+                    "layout": self.manager.window_layout(w.id).map(|layout| format!("{layout:?}")),
+                    // Shown on every workspace; `workspace` is then the
+                    // active one.
+                    "on_all_workspaces": model.window(w.id)
+                        .is_some_and(|w| w.on_all_workspaces),
                     "rect": [w.geometry.loc.x, w.geometry.loc.y, w.geometry.size.w, w.geometry.size.h],
                     // The committed buffer, client shadows included (GNOME's buffer rect).
                     "buffer_rect": self.manager.surface_of(w.id).and_then(|s| {
@@ -4088,6 +4215,11 @@ impl Runtime {
             // Blur my Shell's lock background (`SetLockBlur`), or null for
             // GNOME's own.
             "lock_blur": lock_blur_json,
+            "resize_popup": self.control.resize_popup().map(|popup| serde_json::json!({
+                "rect": [popup.x, popup.y, popup.width, popup.height],
+                "columns": popup.columns,
+                "rows": popup.rows,
+            })),
             // GNOME's controls state: 0 desktop, 1 window picker, 2 app grid.
             "overview_state": self.overview_motion.controls_state(self.overview_app_grid),
             "workspace_cards": workspace_cards,
@@ -4126,6 +4258,10 @@ impl Runtime {
                             .map(|rects| rects.iter()
                                 .map(|r| [r.loc.x, r.loc.y, r.size.w, r.size.h])
                                 .collect::<Vec<_>>()),
+                        // Whether the last frame drew that blur "static"
+                        // (the wallpaper, blurred once) or "live".
+                        "blur_source": crate::background_effect::blur_region(surface)
+                            .and_then(|_| self.blur_sources.of(surface)),
                         // Its mapped xdg popups (the date menu, menus,
                         // popovers), bottom to top, in the global space,
                         // each with its own committed blur region.
@@ -4151,11 +4287,17 @@ impl Runtime {
         // One clock/sample also makes the diagnostic tuple internally coherent.
         let wellbeing_now = self.animation_clock.now();
         let wellbeing_sample = self.wellbeing_effects.sample(wellbeing_now);
+        // The minimap shown while Super is held (#2010).
+        doc["strip_minimap"] = serde_json::json!(self.manager.strip_minimap(&self.state));
         doc["wellbeing_effects"] = serde_json::json!({
             "desaturation": wellbeing_sample.desaturation,
             "brightness": wellbeing_sample.brightness,
             "animating": self.wellbeing_effects.animating(wellbeing_now),
         });
+        // Hide from Screen Sharing (#1725): a marked window's dialogs too.
+        let mut capture_excluded = Vec::from_iter(self.manager.capture_excluded());
+        capture_excluded.sort_unstable();
+        doc["capture_excluded"] = serde_json::json!(capture_excluded);
         let color_filter = self.wellbeing_effects.filter();
         doc["color_filter"] = serde_json::json!({
             "filter": color_filter.nick(),
@@ -4188,6 +4330,7 @@ impl Runtime {
             "workspaces_only_on_primary": policy.only_on_primary,
             "edge_tiling": policy.edge_tiling,
             "corner_tiling": policy.corner_tiling,
+            "capture_exclusion": policy.capture_exclusion,
             "center_new_windows": self.input_settings.center_new_windows,
             "auto_maximize": self.input_settings.auto_maximize,
             "overlay_key": self.input_settings.overlay_key,
@@ -4447,10 +4590,16 @@ impl Runtime {
         doc["input_devices"] = serde_json::Value::Array(self.input_device_states());
         #[cfg(feature = "drm")]
         if let Backend::Drm(drm) = &self.backend {
-            doc["tablets"] = drm.tablets_introspect();
+            doc["tablets"] = drm.tablets_introspect(self.is_locked());
             doc["touchscreens"] = drm.touchscreens_introspect();
             if let Some(planes) = drm.cursor_planes(self.is_locked()) {
                 doc["cursor_planes"] = serde_json::json!(planes);
+            }
+            if let Some(outputs) = drm.direct_scanout(self.state.offers_dmabuf_feedback()) {
+                doc["direct_scanout"] = serde_json::json!(outputs);
+            }
+            if let Some(outputs) = drm.vrr() {
+                doc["vrr"] = serde_json::json!(outputs);
             }
         }
         let doc = crate::grid_trace::operation(&self.state, "state_serialize", || doc.to_string());
@@ -5052,8 +5201,13 @@ impl Runtime {
     /// `workspace-swipe-fingers` does the same for the vertical swipes
     /// that switch workspaces (#2028); `touchpad-swipe 'gnome'` keeps
     /// GNOME's mapping in scroll mode too.
+    ///
+    /// In the overview's window picker, whose workspaces are a column in
+    /// scroll mode, the vertical workspace swipe moves them (#2004); every
+    /// other swipe there, and all of them over the app grid, are GNOME's.
     fn begin_swipe_target(&mut self, orientation: crate::touchpad_swipe::Orientation, time: u32) {
-        use crate::touchpad_swipe::{Orientation, ScrollModeSwipe};
+        use crate::touchpad_swipe::{Orientation, ScrollModeSwipe, TOUCHPAD_BASE_HEIGHT};
+        use crate::workspace_slide::TOUCHPAD_BASE_WIDTH;
         match self.scroll_mode_swipe(orientation) {
             ScrollModeSwipe::Strip => {
                 self.swipe_target = if self.manager.strip_swipe_begin(
@@ -5070,6 +5224,9 @@ impl Runtime {
             ScrollModeSwipe::Workspaces => {
                 self.swipe_target = if self.swipe_over_secondary() {
                     SwipeTarget::None
+                } else if self.control.overview_open() {
+                    self.overview_workspace_swipe_begin(time, TOUCHPAD_BASE_HEIGHT);
+                    SwipeTarget::OverviewWorkspaces
                 } else {
                     self.workspace_swipe_begin(time);
                     SwipeTarget::Workspaces
@@ -5086,19 +5243,7 @@ impl Runtime {
             }
             Orientation::Horizontal if self.swipe_over_secondary() => SwipeTarget::None,
             Orientation::Horizontal if self.control.overview_open() => {
-                // The overview's strip: GNOME's dynamic workspaces end
-                // with an empty one, which a swipe can reach.
-                let model = self.manager.model();
-                let workspaces = if model.fixed_workspace_count().is_none() {
-                    crate::overview::shown_workspaces(
-                        model.workspaces(),
-                        &self.manager.overview_windows(),
-                    )
-                } else {
-                    model.workspaces().to_vec()
-                };
-                let active = model.active_workspace();
-                self.overview_motion.scroll_begin(time, workspaces, active);
+                self.overview_workspace_swipe_begin(time, TOUCHPAD_BASE_WIDTH);
                 SwipeTarget::OverviewWorkspaces
             }
             Orientation::Horizontal => {
@@ -5145,20 +5290,37 @@ impl Runtime {
         &self,
         orientation: crate::touchpad_swipe::Orientation,
     ) -> crate::touchpad_swipe::ScrollModeSwipe {
-        use crate::touchpad_swipe::ScrollModeSwipe;
-        if self.strip_swipe_niri
-            && self.manager.session_mode() == crate::windows::SessionMode::Scroll
-            && !self.control.overview_open()
-        {
-            ScrollModeSwipe::of(
-                orientation,
-                self.shell_swipe.fingers(),
-                self.strip_swipe_fingers,
-                self.workspace_swipe_fingers,
-            )
+        use crate::touchpad_swipe::{SwipeMapping, SwipePlace};
+        let place = if !self.control.overview_open() {
+            SwipePlace::Desktop
+        } else if self.overview_app_grid || self.overview_search {
+            SwipePlace::AppGrid
         } else {
-            ScrollModeSwipe::Gnome
+            SwipePlace::WindowPicker
+        };
+        SwipeMapping {
+            scroll_mode: self.manager.session_mode() == crate::windows::SessionMode::Scroll,
+            niri: self.strip_swipe_niri,
+            place,
+            strip: self.strip_swipe_fingers,
+            workspace: self.workspace_swipe_fingers,
         }
+        .choose(orientation, self.shell_swipe.fingers())
+    }
+
+    /// A swipe holds the open overview's workspaces, `distance` touchpad
+    /// units apart. GNOME's dynamic workspaces end with an empty one,
+    /// which a swipe can reach.
+    fn overview_workspace_swipe_begin(&mut self, time: u32, distance: f64) {
+        let model = self.manager.model();
+        let workspaces = if model.fixed_workspace_count().is_none() {
+            crate::overview::shown_workspaces(model.workspaces(), &self.manager.overview_windows())
+        } else {
+            model.workspaces().to_vec()
+        };
+        let active = model.active_workspace();
+        self.overview_motion
+            .scroll_begin(time, workspaces, active, distance);
     }
 
     /// The fingers lifted (`interrupted`: the swipe was lost): finish
@@ -5317,8 +5479,9 @@ impl Runtime {
             return None;
         }
         let now = self.animation_clock.now();
+        let flash_ms = crate::screenshot_flash::FLASH_MS;
         let duration =
-            Duration::from_secs_f64(self.input_settings.motion.adjust_ms(500.0) / 1000.0);
+            Duration::from_secs_f64(self.input_settings.motion.adjust_ms(flash_ms) / 1000.0);
         self.screenshot_flashes.trigger(area, now, duration);
         now.checked_add(duration)
     }
@@ -5332,11 +5495,13 @@ impl Runtime {
         }
         let path =
             crate::screenshot::target_path(requested, &crate::screenshot::jiff_like::Stamp::now())?;
+        let excluded = self.manager.capture_excluded();
         let (w, h, rgba) = self.render_pixels(
             None,
             smithay::backend::allocator::Fourcc::Abgr8888,
             false,
             Ghosts::Omitted,
+            &excluded,
         )?;
         crate::screenshot::save_png(&path, w as u32, h as u32, &rgba).ok()?;
         eprintln!("tuna-compositor: screenshot saved to {}", path.display());
@@ -5351,6 +5516,9 @@ impl Runtime {
             return None;
         }
         let id = self.manager.model().focused()?;
+        if self.manager.capture_excluded().contains(&id) {
+            return None;
+        }
         let path =
             crate::screenshot::target_path(requested, &crate::screenshot::jiff_like::Stamp::now())?;
         let (w, h, rgba) =
@@ -5365,9 +5533,10 @@ impl Runtime {
 
     /// GNOME's screenshot window selector (screenshot.js
     /// `UIWindowSelector.capture`): every window on the active workspace,
-    /// minimized ones left out, each saved at full size into `directory`
-    /// and given its slot in the selector, laid out with GNOME's window
-    /// spread inside the selector's margins. Never while locked.
+    /// minimized ones and those hidden from captures left out, each saved
+    /// at full size into `directory` and given its slot in the selector,
+    /// laid out with GNOME's window spread inside the selector's margins.
+    /// Never while locked.
     pub fn capture_selector_windows(
         &mut self,
         directory: &std::path::Path,
@@ -5379,7 +5548,8 @@ impl Runtime {
         let model = self.manager.model();
         let active = model.active_workspace();
         let focused = model.focused();
-        let hidden = self.manager.hidden_by_minimize();
+        let mut hidden = self.manager.hidden_by_minimize();
+        hidden.extend(self.manager.capture_excluded());
         let mut windows: Vec<(u64, Rectangle<i32, Logical>)> = self
             .manager
             .overview_windows()
@@ -5436,7 +5606,9 @@ impl Runtime {
     /// output so the shell can lay one `UIMonitorBin` and screen
     /// selector over each: every output in layout order, rendered at its
     /// own scale and saved into `directory`, with its global logical
-    /// rectangle and whether it is the primary. Never while locked.
+    /// rectangle and whether it is the primary. The output the pointer is
+    /// on is also saved with the pointer drawn, for the UI's Show Pointer:
+    /// the pointer as it was when the screen froze. Never while locked.
     pub fn capture_outputs(
         &mut self,
         directory: &std::path::Path,
@@ -5451,6 +5623,18 @@ impl Runtime {
             .iter()
             .map(|e| (e.name.clone(), e.loc, e.size))
             .collect();
+        let excluded = self.manager.capture_excluded();
+        let pointer_on = self
+            .pointer_in_session_frames()
+            .then(|| {
+                let bounds: Vec<_> = entries
+                    .iter()
+                    .map(|(_, loc, size)| [loc.0, loc.1, size.w, size.h])
+                    .collect();
+                let at = self.manager.pointer_pos();
+                crate::screenshot::pointer_output(&bounds, (at.x, at.y))
+            })
+            .flatten();
         let mut shots = Vec::new();
         for (index, (name, loc, size)) in entries.into_iter().enumerate() {
             let (connector, scale): (Option<String>, f64) = match &self.backend {
@@ -5465,20 +5649,30 @@ impl Runtime {
                     (Some(name.clone()), out.scale)
                 }
             };
-            let Some((w, h, rgba)) = self.render_pixels(
-                connector.as_deref(),
-                smithay::backend::allocator::Fourcc::Abgr8888,
-                // The UI shows the frozen screen without the pointer,
-                // as GNOME's stage screenshot leaves it out.
-                false,
-                Ghosts::Omitted,
-            ) else {
+            let mut picture = |with_pointer: bool, file: String| {
+                let (w, h, rgba) = self.render_pixels(
+                    connector.as_deref(),
+                    smithay::backend::allocator::Fourcc::Abgr8888,
+                    with_pointer,
+                    Ghosts::Omitted,
+                    &excluded,
+                )?;
+                let path = directory.join(file);
+                if crate::screenshot::save_png(&path, w as u32, h as u32, &rgba).is_err() {
+                    // Nobody is told of a half-written picture.
+                    let _ = std::fs::remove_file(&path);
+                    return None;
+                }
+                Some(path)
+            };
+            // The pointer apart, as GNOME's stage screenshot keeps it: the
+            // UI's Show Pointer picks between the two.
+            let Some(path) = picture(false, format!("output-{index}.png")) else {
                 continue;
             };
-            let path = directory.join(format!("output-{index}.png"));
-            if crate::screenshot::save_png(&path, w as u32, h as u32, &rgba).is_err() {
-                continue;
-            }
+            let pointer_path = (pointer_on == Some(index))
+                .then(|| picture(true, format!("output-{index}-pointer.png")))
+                .flatten();
             shots.push(crate::screenshot::OutputShot {
                 primary: primary.as_deref() == Some(name.as_str()),
                 name,
@@ -5488,9 +5682,34 @@ impl Runtime {
                 height: size.h,
                 scale,
                 path,
+                pointer_path,
             });
         }
         shots
+    }
+
+    /// What the pointer looks like over the unlocked session.
+    fn session_pointer(&self) -> crate::cursor::Pointer {
+        crate::cursor::Pointer::resolve(
+            &self.state.cursor_image,
+            self.manager.grab_cursor(),
+            self.state.pointer_focused(),
+        )
+        .busy(self.state.startup.pending(Instant::now()))
+        .gesture(self.input_aids.gesture_active())
+    }
+
+    /// Whether the screen shows the pointer now, unlocked: not while it is
+    /// blanked or an InputCapture session holds the input, not while a
+    /// tablet tool's cursor stands in for it, and not hidden by a client.
+    fn pointer_in_session_frames(&mut self) -> bool {
+        pointer_drawn(
+            false,
+            false,
+            self.blank_alpha(),
+            self.input_capture.is_capturing(),
+        ) && self.state.tablet_cursor.is_none()
+            && !matches!(self.session_pointer(), crate::cursor::Pointer::Hidden)
     }
 
     /// Physical size of window `id` at its output's scale, and the scale.
@@ -5675,8 +5894,9 @@ impl Runtime {
     ///
     /// `with_pointer` draws the pointer image into the frame, as a
     /// screen cast asking for `cursor-mode` embedded gets it (mutter's
-    /// `META_SCREEN_CAST_CURSOR_MODE_EMBEDDED`); screenshots and the
-    /// default hidden mode leave it out. The magnifier's own frame keeps
+    /// `META_SCREEN_CAST_CURSOR_MODE_EMBEDDED`) and the screenshot UI's
+    /// Show Pointer; other screenshots and the default hidden mode leave
+    /// it out. The magnifier's own frame keeps
     /// its pointer handling.
     fn render_pixels(
         &mut self,
@@ -5684,6 +5904,7 @@ impl Runtime {
         fourcc: smithay::backend::allocator::Fourcc,
         with_pointer: bool,
         ghosts: Ghosts,
+        excluded: &HashSet<u64>,
     ) -> Option<(i32, i32, Vec<u8>)> {
         use smithay::backend::renderer::{ExportMem, Offscreen};
         #[cfg(not(feature = "drm"))]
@@ -5707,7 +5928,10 @@ impl Runtime {
             .is_none()
             .then(|| self.manager.tile_preview(&self.state))
             .flatten();
-        let tile = self.animated_tile_preview(tile);
+        let tile = self
+            .animated_tile_preview(tile)
+            .filter(|(id, _)| !excluded.contains(id));
+        let drag_icon = !self.manager.drag_icon_excluded(&self.state, excluded);
         let accent = self.wallpaper.accent();
         let decor_global = cards
             .map(|layout| overview_decor(layout, accent))
@@ -5722,17 +5946,7 @@ impl Runtime {
         let wellbeing = self.wellbeing_effects.sample(self.animation_clock.now());
         let zoom_inputs = self.magnifier_inputs();
         let zoom_now = self.animation_clock.now();
-        let pointer = with_pointer.then(|| {
-            let busy = self.state.startup.pending(Instant::now());
-            let what = crate::cursor::Pointer::resolve(
-                &self.state.cursor_image,
-                self.manager.grab_cursor(),
-                self.state.pointer_focused(),
-            )
-            .busy(busy)
-            .gesture(self.input_aids.gesture_active());
-            (what, self.manager.pointer_pos())
-        });
+        let pointer = with_pointer.then(|| (self.session_pointer(), self.manager.pointer_pos()));
         let (renderer, size, view, output_name) = match &mut self.backend {
             Backend::Winit(backend) => {
                 let size = backend.window_size();
@@ -5803,19 +6017,24 @@ impl Runtime {
                 .and_then(|(id, _)| self.manager.surface_of(*id))
                 .as_ref(),
             ghosts,
+            excluded,
         );
         if let Some((_, rect)) = tile {
             elements.tile = tile_elements(rect, view, accent);
         }
         if overview.is_none() {
-            elements
-                .tile
-                .extend(tab_indicator_elements(&self.manager, view, accent));
+            elements.tile.extend(tab_indicator_elements(
+                &self.manager,
+                view,
+                accent,
+                excluded,
+            ));
             elements.tile.extend(focus_ring_elements(
                 &self.manager,
                 &self.state,
                 view,
                 accent,
+                excluded,
             ));
         }
         elements.top = switcher_elements(
@@ -5825,20 +6044,30 @@ impl Runtime {
             &self.manager,
             view,
             &self.switcher_thumbnails,
+            excluded,
         );
-        elements.top.extend(
-            dnd_icon_elements(
-                renderer,
-                &self.state,
-                view,
-                self.manager.client_dnd_pos(&self.state),
-            )
-            .into_iter()
-            .map(crate::scaled_surface::ScaledSurface::flat),
-        );
+        if drag_icon {
+            elements.top.extend(
+                dnd_icon_elements(
+                    renderer,
+                    &self.state,
+                    view,
+                    self.manager.client_dnd_pos(&self.state),
+                )
+                .into_iter()
+                .map(crate::scaled_surface::ScaledSurface::flat),
+            );
+        }
         install_bell(&mut elements, view, bell, desktop);
         let decor = decor_for_output(&decor_global, view);
-        let previews = preview_elements(renderer, &mut self.mipmaps, &self.manager, view, cards);
+        let previews = preview_elements(
+            renderer,
+            &mut self.mipmaps,
+            &self.manager,
+            view,
+            cards,
+            excluded,
+        );
         let paper = backdrop(
             &mut self.wallpaper,
             renderer,
@@ -5849,6 +6078,17 @@ impl Runtime {
             None,
             None,
             overview_blur,
+        );
+        elements.use_stills(
+            &mut self.wallpaper,
+            renderer,
+            &self.state.protocols.background_effects,
+            StillOutput {
+                name: &output_name,
+                size,
+                scale: view.scale,
+                paper: overview.is_none(),
+            },
         );
         let full = Rectangle::from_size(size);
         self.zoom_targets.set_hdr(&output_name, hdr_requested);
@@ -6202,10 +6442,17 @@ impl Runtime {
             })
             .collect();
         drop(guard);
+        let excluded = self.manager.capture_excluded();
         for (index, target, negotiated, embed) in wanted {
             let size = negotiated.size;
             let fourcc = negotiated.format.fourcc();
             let frame = match &target {
+                // Black rather than no frame, which would leave the window's
+                // last picture up at the other end.
+                CastTarget::Window(id) if excluded.contains(id) => {
+                    let (w, h) = size;
+                    Some((w, h, vec![0; w.max(0) as usize * h.max(0) as usize * 4]))
+                }
                 CastTarget::Window(id) => self.render_window_pixels(*id, Some(size), fourcc),
                 CastTarget::Monitor(connector) => {
                     #[cfg(not(feature = "drm"))]
@@ -6215,7 +6462,7 @@ impl Runtime {
                         #[cfg(feature = "drm")]
                         Backend::Drm(_) => Some(connector.as_str()),
                     };
-                    self.render_pixels(output, fourcc, embed, Ghosts::Drawn)
+                    self.render_pixels(output, fourcc, embed, Ghosts::Drawn, &excluded)
                 }
                 CastTarget::Area(logical) => {
                     // Like meta-stream-source-area.c on_monitors_changed,
@@ -6238,7 +6485,7 @@ impl Runtime {
                     };
                     #[cfg(not(feature = "drm"))]
                     let _ = snapshot;
-                    self.render_pixels(output, fourcc, embed, Ghosts::Drawn).and_then(|(w, h, pixels)| {
+                    self.render_pixels(output, fourcc, embed, Ghosts::Drawn, &excluded).and_then(|(w, h, pixels)| {
                         let cropped = crate::screencast::crop(&pixels, (w, h), area);
                         if cropped.is_none() {
                             eprintln!(
@@ -6316,6 +6563,54 @@ impl Runtime {
             self.manager
                 .on_input(&mut self.state, ManagerInput::TouchFrame { time });
         }
+        if held.touchscreen {
+            let present = self.has_touchscreen();
+            self.manager.set_touch_capability(&mut self.state, present);
+        }
+    }
+
+    /// A physical touchscreen or a remote grant's virtual one. The nested
+    /// backend lists no devices, so there only remote ones count and a
+    /// physical touch adds the capability again.
+    pub(super) fn has_touchscreen(&self) -> bool {
+        if self.remote_held.values().any(|held| held.touchscreen) {
+            return true;
+        }
+        #[cfg(feature = "drm")]
+        if let Backend::Drm(drm) = &self.backend {
+            return drm.touch_mode().has_touchscreen;
+        }
+        false
+    }
+
+    /// What `session_id` holds, from its first input or device on.
+    fn remote_held(
+        &mut self,
+        session_id: u64,
+        grant: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> &mut RemoteHeld {
+        self.remote_held
+            .entry(session_id)
+            .or_insert_with(|| RemoteHeld {
+                grant,
+                keys: Default::default(),
+                buttons: Default::default(),
+                keysyms: Default::default(),
+                touches: Default::default(),
+                touchscreen: false,
+            })
+    }
+
+    fn remote_touchscreen(
+        &mut self,
+        session_id: u64,
+        grant: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) {
+        if self.is_locked() || grant.load(std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
+        self.remote_held(session_id, grant).touchscreen = true;
+        self.manager.set_touch_capability(&mut self.state, true);
     }
 
     fn remote_input(
@@ -6333,16 +6628,11 @@ impl Runtime {
             self.remote_keysym(session_id, grant, keysym, pressed);
             return;
         }
-        let held = self
-            .remote_held
-            .entry(session_id)
-            .or_insert_with(|| RemoteHeld {
-                grant,
-                keys: Default::default(),
-                buttons: Default::default(),
-                keysyms: Default::default(),
-                touches: Default::default(),
-            });
+        if matches!(input, RemoteInput::TouchDown { .. }) {
+            // `NotifyTouchDown` makes mutter's virtual touchscreen too.
+            self.remote_touchscreen(session_id, grant.clone());
+        }
+        let held = self.remote_held(session_id, grant);
         let input = match input {
             RemoteInput::Key { evdev, pressed } => {
                 // ManagerInput uses evdev; WindowManager adds the XKB offset
@@ -6595,6 +6885,24 @@ impl Runtime {
         self.sync_clipboard_dbus();
     }
 
+    /// A script's call on `org.tuna.Shell.Strip` (#2014). The tick that
+    /// follows every loop dispatch publishes what an action changed, as it
+    /// does for the control protocol's strip actions.
+    fn on_strip_dbus_request(&mut self, method: crate::strip_dbus::Method) {
+        use crate::strip_dbus::Method;
+        let admitted = crate::strip_dbus::admit(self.strip_scripting, self.is_locked());
+        match method {
+            Method::Action { action, reply } => reply.send(admitted.map(|()| {
+                let changed = self.manager.strip_action(&mut self.state, action);
+                eprintln!("tuna-compositor: D-Bus strip action {action:?}: changed {changed}");
+                changed
+            })),
+            Method::GetLayout { reply } => {
+                reply.send(admitted.map(|()| self.manager.strip_layout_info(&self.state)));
+            }
+        }
+    }
+
     fn sync_clipboard_dbus(&mut self) {
         if let Some(generation) = self.state.clipboard_history.take_dbus_changed() {
             if let Some(handle) = &self.clipboard_dbus {
@@ -6787,6 +7095,9 @@ impl Runtime {
                 self.remote_input(session_id, grant, input);
             }
             crate::mutter::ToLoop::RemoteStop { session_id } => self.stop_remote_input(session_id),
+            crate::mutter::ToLoop::RemoteTouchscreen { session_id, grant } => {
+                self.remote_touchscreen(session_id, grant)
+            }
             crate::mutter::ToLoop::InputCaptureWarp { x, y } => self.input_capture_warp(x, y),
             crate::mutter::ToLoop::RemoteClipboard(request) => {
                 let locked = self.is_locked();
@@ -6938,8 +7249,11 @@ impl Runtime {
                 eprintln!("tuna-compositor: display power save mode {mode}");
                 self.power_save_beat = None;
                 #[cfg(feature = "drm")]
-                if let Backend::Drm(drm) = &mut self.backend {
-                    drm.power_off(disable_outputs);
+                {
+                    let leased = self.leased_crtcs();
+                    if let Backend::Drm(drm) = &mut self.backend {
+                        drm.power_off(disable_outputs, &leased);
+                    }
                 }
                 #[cfg(not(feature = "drm"))]
                 let _ = disable_outputs;
@@ -7087,8 +7401,13 @@ impl Runtime {
         names
             .into_iter()
             .filter_map(|name| {
-                let (w, h, pixels) =
-                    self.render_pixels(name.as_deref(), Fourcc::Xrgb8888, false, Ghosts::Drawn)?;
+                let (w, h, pixels) = self.render_pixels(
+                    name.as_deref(),
+                    Fourcc::Xrgb8888,
+                    false,
+                    Ghosts::Drawn,
+                    &HashSet::new(),
+                )?;
                 Some((name, w, h, pixels))
             })
             .collect()
@@ -7219,6 +7538,38 @@ impl Runtime {
         self.control.set_strip_view(view);
     }
 
+    /// What the user did in scroll mode since the last tick
+    /// (`LayoutEvent`), for its tour (#2015). What changes behind the lock
+    /// screen is not reported, then or later.
+    fn publish_layout_events(&mut self) {
+        if self.is_locked() {
+            self.layout_events.reset();
+            return;
+        }
+        let events = self.layout_events.observe(self.manager.layout_snapshot());
+        for event in events {
+            if let Err(error) = self.control.send_feature(&event) {
+                eprintln!("tuna-compositor: layout event not sent: {error}");
+            }
+        }
+    }
+
+    /// The size of an X11 window being resized, for gnome-shell's resize
+    /// popup (`ResizePopup`); never while locked.
+    fn publish_resize_popup(&mut self) {
+        let popup = (!self.is_locked())
+            .then(|| self.manager.resize_popup(&self.state))
+            .flatten();
+        self.control.set_resize_popup(popup);
+    }
+
+    /// The strip in small while Super is held in a strip navigation
+    /// (`StripMinimap`); `None` when locked or in the overview.
+    fn publish_strip_minimap(&mut self) {
+        self.control
+            .set_strip_minimap(self.manager.strip_minimap(&self.state));
+    }
+
     /// Which windows reach each GTK dash surface (`DockOverlap`), for
     /// Dash to Dock's intellihide; and when what layer surfaces reserve
     /// on the primary output changed (a fixed dock), maximized and tiled
@@ -7309,7 +7660,7 @@ impl Runtime {
         self.control.set_window_attention(self.manager.attention());
     }
 
-    fn publish_cast_outputs(&self) {
+    fn publish_cast_outputs(&mut self) {
         self.introspect
             .publish_screen_size(self.state.desktop_size());
         let snapshot: Vec<crate::mutter::OutputSnapshot> = self
@@ -7343,7 +7694,7 @@ impl Runtime {
         // Windows for Introspect (signals only on change).
         let model = self.manager.model();
         let active = model.active_workspace();
-        let windows = model
+        let windows: Vec<crate::mutter::WindowSnapshot> = model
             .windows()
             .filter_map(|entry| {
                 let geometry = self.manager.geometry(entry.id)?;
@@ -7358,8 +7709,9 @@ impl Runtime {
                         owner.app_id.as_deref(),
                     )),
                     sandboxed_app_id: if self.manager.is_x11(entry.id) {
-                        // The Wayland peer here is Xwayland, not the X11 application.
-                        None
+                        // The Wayland peer here is Xwayland, not the X11
+                        // application: this one is the X server's answer.
+                        self.manager.x11_sandboxed_app_id(entry.id)
                     } else {
                         self.manager
                             .surface_of(entry.id)
@@ -7375,6 +7727,13 @@ impl Runtime {
                 })
             })
             .collect();
+        // The same apps for the shell (`WindowSandboxes`).
+        self.control.set_window_sandboxes(
+            windows
+                .iter()
+                .filter_map(|window| Some((window.id, window.sandboxed_app_id.clone()?)))
+                .collect(),
+        );
         self.introspect.publish(windows);
     }
 
@@ -7384,7 +7743,7 @@ impl Runtime {
     /// their event sources; this covers what only time moves, and
     /// coalesced motion falling due.
     fn next_wake(&self) -> NextWake {
-        let wake = self.producer_wake();
+        let wake = self.producer_wake().no_later_than(self.commit_timer_wake());
         match self.motion_wake() {
             Some(due) => NextWake {
                 after: wake.after.min(due),
@@ -7543,6 +7902,9 @@ impl Runtime {
             self.dnd_overview.deadline(),
             // Mutter's alive checks: a ping timing out, Wait, re-pings.
             self.manager.alive_deadline(),
+            // A held primary press on the bare wallpaper: GNOME's long
+            // press that opens the background menu.
+            self.manager.background_menu_deadline(),
             // Window sessions are written 3 s after a change (Mutter).
             self.state.window_sessions().save_deadline(),
             // The lock conversation's shared idle/total deadline.
@@ -7551,6 +7913,11 @@ impl Runtime {
             self.state.startup.next_deadline(),
             // The held OSK delete key's next deletion (#1201).
             self.osk_delete_deadline(),
+            // The held key's next repeat for wl_seat 10 clients.
+            self.state
+                .seat
+                .get_keyboard()
+                .and_then(|keyboard| keyboard.next_key_repeat()),
             // The shell's window activation tokens, before they expire.
             self.control.token_deadline(self.manager.model()),
             // A crashed extension broker's restart.
@@ -7721,10 +8088,16 @@ impl Runtime {
         // Motion folded since the last frame reaches the window manager
         // now, before client requests and this tick's frame.
         self.flush_motion_if_due();
+        // The input sources ran before this tick: a release already read
+        // stops the held key.
+        if let Some(keyboard) = self.state.seat.get_keyboard() {
+            keyboard.repeat_key_if_due(Instant::now());
+        }
         let requests = self
             .display
             .dispatch_clients(&mut self.state)
             .map_err(|e| RuntimeError::Dispatch(e.to_string()))?;
+        let timers_released = self.release_due_timers();
         self.state.send_color_information();
         // Smithay has stored this dispatch's selections: copy a new one,
         // Clipboard history (#1556): nothing is recorded while locked.
@@ -7855,7 +8228,7 @@ impl Runtime {
         let outcome = self.control.poll(self.manager.model_mut());
         crate::grid_trace::stage(&self.state, "control_poll");
         // What reached a socket after an idle wait ended (`idle_tick`).
-        let arrived = requests > 0 || outcome.received;
+        let arrived = requests > 0 || outcome.received || timers_released;
         for workspace in outcome.departed_workspaces.iter().copied() {
             self.manager.keep_departed_workspace_alive(workspace);
         }
@@ -7992,6 +8365,12 @@ impl Runtime {
                 .background_effects
                 .set_part_style(style);
         }
+        if let Some(still) = self.static_blur_asked.take() {
+            eprintln!("tuna-compositor: static blur: {still:?}");
+            self.state.protocols.background_effects.set_static(still);
+            // Repaint an idle desktop.
+            self.active_at = Instant::now();
+        }
         if let Some(blur) = outcome.overview_blur {
             self.overview_blur =
                 blur.map(|(sigma, brightness)| OverviewBlur::from_wire(sigma, brightness));
@@ -8087,6 +8466,10 @@ impl Runtime {
         for (window, action) in outcome.window_actions {
             self.manager.window_action(&mut self.state, window, action);
         }
+        for action in outcome.strip_actions {
+            let changed = self.manager.strip_action(&mut self.state, action);
+            eprintln!("tuna-compositor: strip action {action:?}: changed {changed}");
+        }
         if let Some(thumbnails) = outcome.switcher_thumbnails {
             // A fade frame landing after the lock engaged draws nothing.
             self.switcher_thumbnails = if self.is_locked() {
@@ -8127,7 +8510,18 @@ impl Runtime {
                     workspace_right: self.manager.workspace_right_of(window),
                     mosaic_floated: self.manager.mosaic_floated(window),
                     mosaic_can_toggle: self.manager.mosaic_can_toggle(window),
+                    capture_excluded: self.manager.capture_exclusion_of(window),
+                    strip_floated: self.manager.strip_floated(window),
                 });
+        }
+        // Right clicks and long presses on the bare wallpaper: GNOME's
+        // background menu, drawn by the shell.
+        let locked = self.is_locked();
+        for message in self
+            .manager
+            .take_background_menus(&self.state, Instant::now(), locked)
+        {
+            self.control.queue_message(message);
         }
         if !self.control.overview_open() {
             self.overview_search = false;
@@ -8138,6 +8532,9 @@ impl Runtime {
         // maps the same key onto its idle sender too.
         if let Some(disabled) = self.lockdown_settings.poll() {
             self.control.set_lock_screen_disabled(disabled);
+        }
+        if let Some(keys) = self.lock_shortcut.poll() {
+            self.manager.set_lock_keys(keys);
         }
         // GNOME's remembered Num Lock (#346): apply the restore once it
         // lands and save every change, as mutter does.
@@ -8500,9 +8897,14 @@ impl Runtime {
         self.publish_overview_previews();
         crate::grid_trace::stage(&self.state, "publish_overview_previews");
         self.publish_strip_view();
+        self.publish_strip_minimap();
+        self.publish_layout_events();
         self.publish_panel_proximity();
         crate::grid_trace::stage(&self.state, "publish_panel_proximity");
+        self.publish_resize_popup();
         self.publish_dock_overlap();
+        self.control
+            .set_strip_layout(self.manager.strip_layout_info(&self.state));
         let blurred = self.manager.blurred_windows(&self.blur_policy);
         self.state
             .protocols
@@ -8522,6 +8924,11 @@ impl Runtime {
             let strip_was_animating = self.manager.strip_animating();
             let mosaic_was_animating = self.manager.mosaic_animating();
             self.render()?;
+            // The state file says how this frame drew each blur, and the
+            // loop may idle now.
+            if std::mem::take(&mut self.blur_sources.changed) {
+                self.publish_state();
+            }
             // Rendering stepped Mosaic's springs: the state file says where
             // this frame drew its windows. Once they landed, the pointer
             // resting on one hears where it is now, before the loop goes idle.
@@ -8614,13 +9021,17 @@ impl Runtime {
     #[cfg(feature = "drm")]
     fn page_flipped(&mut self, flip: crate::drm::PageFlip) {
         use smithay::utils::Monotonic;
-        let (time, flags) =
-            crate::frame_timing::flip_presentation(flip.time, self.state.presentation_now());
+        let tearing = flip.flip.as_ref().is_some_and(|flip| flip.tearing);
+        let (time, flags) = crate::frame_timing::flip_presentation(
+            flip.time,
+            self.state.presentation_now(),
+            tearing,
+        );
         let mut callbacks = None;
         if let Some(mut queued) = flip.flip {
             queued.feedback.presented::<_, Monotonic>(
                 time,
-                smithay::wayland::presentation::Refresh::fixed(flip.refresh),
+                crate::frame_timing::flip_refresh(flip.refresh, flip.varies),
                 flip.sequence,
                 flags,
             );
@@ -8628,8 +9039,18 @@ impl Runtime {
         }
         if flip.primary {
             self.performance_trace.presented(flip.time, flip.sequence);
+        }
+        if flip.primary || flip.varies {
             let roots = crate::frame_timing::frame_roots(&self.state, &self.manager);
-            self.state.refresh_cycle(&roots, time, flip.refresh);
+            let varying = self.varying();
+            self.state.output_refreshed(
+                &roots,
+                &varying,
+                flip.primary,
+                &flip.shows,
+                time,
+                flip.refresh,
+            );
         }
         if let Some(callbacks) = callbacks {
             callbacks.send(&self.state, time);
@@ -8955,6 +9376,7 @@ impl Runtime {
                 self.manager.focus_indicator(),
                 self.manager.selection_style(),
                 self.manager.focus_ring(),
+                self.manager.strip_border(),
                 self.manager.high_contrast(),
             );
             self.manager
@@ -8962,6 +9384,7 @@ impl Runtime {
             if self.manager.set_strip_keybindings(&raw.strip_keybindings) {
                 self.publish_state();
             }
+            self.strip_scripting = raw.strip_scripting();
             if let Some(strip) = &raw.strip {
                 self.manager
                     .set_focus_indicator(crate::windows::FocusIndicator::from_nick(
@@ -9011,6 +9434,13 @@ impl Runtime {
                 {
                     self.active_at = now;
                 }
+                let border = strip.border.as_ref().map_or_else(
+                    crate::windows::FocusRing::border_default,
+                    crate::wm_preferences::RawFocusRing::border,
+                );
+                if self.manager.set_strip_border(&mut self.state, border) {
+                    self.active_at = now;
+                }
                 if self
                     .manager
                     .set_insert_hint(strip.insert_hint.unwrap_or(true))
@@ -9019,7 +9449,7 @@ impl Runtime {
                 }
                 // Read when the next strip move starts: nothing to redraw.
                 self.manager
-                    .set_move_leaves_layout(strip.move_leaves_layout.unwrap_or(false));
+                    .set_move_leaves_layout(strip.move_leaves_layout.unwrap_or(true));
                 let rules = strip.window_rules.clone().unwrap_or_default();
                 if self.window_rules != rules {
                     let (parsed, skipped) = crate::window_rules::WindowRules::from_raw(&rules);
@@ -9041,10 +9471,21 @@ impl Runtime {
                 if self.manager.set_kept_workspaces(raw.kept_workspaces()) {
                     self.active_at = now;
                 }
+                let top_bar_hidden = self.manager.top_bar_hidden();
                 self.manager.set_open_on_workspace(
                     strip.open_on_workspace.clone().unwrap_or_default(),
                     raw.workspace_names.clone().unwrap_or_default(),
                 );
+                self.manager.set_workspaces_without_top_bar(
+                    strip
+                        .workspaces_without_top_bar
+                        .as_deref()
+                        .unwrap_or_default(),
+                );
+                // The list or the names changed: the next tick syncs the bar.
+                if self.manager.top_bar_hidden() != top_bar_hidden {
+                    self.active_at = now;
+                }
                 self.manager.set_strip_drift_speed(
                     strip
                         .drift_speed
@@ -9130,6 +9571,7 @@ impl Runtime {
                     self.manager.focus_indicator(),
                     self.manager.selection_style(),
                     self.manager.focus_ring(),
+                    self.manager.strip_border(),
                     self.manager.high_contrast(),
                 )
             {
@@ -9294,7 +9736,21 @@ impl Runtime {
     fn recover_gpu(&mut self, status: crate::gpu_reset::ResetStatus) -> Result<(), RuntimeError> {
         let released = self.invalidate_gpu_resources();
         if let Backend::Drm(drm) = &mut self.backend {
+            // Every CRTC is reset and every surface made again, those of
+            // monitors for lease too.
+            if let Some(lease) = self.state.protocols.drm_lease.as_mut() {
+                lease.pause();
+            }
             drm.recover_gpu(status).map_err(RuntimeError::Dispatch)?;
+            if let Some(lease) = self
+                .state
+                .protocols
+                .drm_lease
+                .as_mut()
+                .filter(|_| drm.active)
+            {
+                lease.resume();
+            }
             let blank =
                 crate::buffer_upload::restore_released(drm.renderer_mut(), &self.state, &released);
             if blank > 0 {
@@ -9470,6 +9926,7 @@ impl Runtime {
             now,
             self.input_settings.motion,
             allowed,
+            self.greeter,
         );
         // The tint program is compiled once per renderer and cached;
         // a compile failure draws this frame untinted.
@@ -9656,19 +10113,24 @@ impl Runtime {
                             .and_then(|(id, _)| self.manager.surface_of(*id))
                             .as_ref(),
                         Ghosts::Drawn,
+                        &HashSet::new(),
                     );
                     if let Some((_, rect)) = tile {
                         elements.tile = tile_elements(rect, view, accent);
                     }
                     if overview.is_none() && show_content {
-                        elements
-                            .tile
-                            .extend(tab_indicator_elements(&self.manager, view, accent));
+                        elements.tile.extend(tab_indicator_elements(
+                            &self.manager,
+                            view,
+                            accent,
+                            &HashSet::new(),
+                        ));
                         elements.tile.extend(focus_ring_elements(
                             &self.manager,
                             &self.state,
                             view,
                             accent,
+                            &HashSet::new(),
                         ));
                     }
                     elements.top = switcher_elements(
@@ -9678,6 +10140,7 @@ impl Runtime {
                         &self.manager,
                         view,
                         &self.switcher_thumbnails,
+                        &HashSet::new(),
                     );
                     if !locked {
                         elements.top.extend(
@@ -9694,8 +10157,14 @@ impl Runtime {
                     elements.flashes = screenshot_flash_elements(&flashes, view);
                     install_bell(&mut elements, view, bell, desktop);
                     let decor = decor_for_output(&decor_global, view);
-                    let previews =
-                        preview_elements(renderer, &mut self.mipmaps, &self.manager, view, cards);
+                    let previews = preview_elements(
+                        renderer,
+                        &mut self.mipmaps,
+                        &self.manager,
+                        view,
+                        cards,
+                        &HashSet::new(),
+                    );
                     let paper = backdrop(
                         &mut self.wallpaper,
                         renderer,
@@ -9706,6 +10175,17 @@ impl Runtime {
                         lock_curtain,
                         lock_blur,
                         overview_blur,
+                    );
+                    elements.use_stills(
+                        &mut self.wallpaper,
+                        renderer,
+                        &self.state.protocols.background_effects,
+                        StillOutput {
+                            name: "tuna-0",
+                            size,
+                            scale: view.scale,
+                            paper: show_paper,
+                        },
                     );
                     elements.effects = self.transitions.overlay(
                         renderer,
@@ -9756,10 +10236,10 @@ impl Runtime {
                     let passes = [
                         Tracked::pass(&paper, 1.0),
                         Tracked::pass(&previews, view.scale),
-                        // A blur reads what lies under the windows in
+                        // A live blur reads what lies under the windows in
                         // front of it, so with one in the frame nothing is
-                        // culled (#503's cover only when no surface blurs).
-                        if elements.blur_markers.is_empty() {
+                        // culled (#503's cover only when none does).
+                        if !elements.blurs_live() {
                             Tracked::covered_pass(&elements.elements, view.scale, &cover)
                         } else {
                             Tracked::pass(&elements.elements, view.scale)
@@ -9957,6 +10437,8 @@ impl Runtime {
                             "nested_finish_begin",
                             format_args!(""),
                         );
+                        self.blur_sources
+                            .drew("tuna-0", elements.blur_sources(Rectangle::from_size(size)));
                         let finished = frame.finish();
                         crate::grid_trace::event(
                             &self.state,
@@ -10020,17 +10502,21 @@ impl Runtime {
                     return Ok(());
                 }
                 let pointer = drm.pointer();
+                let varying = drm.varying();
                 let crate::drm::DrmBackend {
                     renderer,
                     outputs,
                     reset_monitor,
                     reset_injection,
                     pending_gpu_reset,
+                    gbm,
                     ..
                 } = &mut **drm;
                 let renderer = renderer
                     .as_mut()
                     .expect("DRM renderer is unavailable during GPU recovery");
+                let lit = |name: &str| outputs.iter().any(|o| o.enabled && o.name == name);
+                self.wallpaper.keep_still_outputs(lit);
                 // What each output's frame draws, for presentation
                 // feedback at its page flip (#89): a surface belongs to
                 // the output under its center, else the primary.
@@ -10073,6 +10559,7 @@ impl Runtime {
                     roots: &timing_roots,
                     drawn: &drawn_anywhere,
                     throttled: &throttled,
+                    varying: &varying,
                 };
                 let mut queued = false;
                 let mut timing_skipped = false;
@@ -10158,19 +10645,24 @@ impl Runtime {
                             .and_then(|(id, _)| self.manager.surface_of(*id))
                             .as_ref(),
                         Ghosts::Drawn,
+                        &HashSet::new(),
                     );
                     if let Some((_, rect)) = tile {
                         elements.tile = tile_elements(rect, view, accent);
                     }
                     if overview.is_none() && show_content {
-                        elements
-                            .tile
-                            .extend(tab_indicator_elements(&self.manager, view, accent));
+                        elements.tile.extend(tab_indicator_elements(
+                            &self.manager,
+                            view,
+                            accent,
+                            &HashSet::new(),
+                        ));
                         elements.tile.extend(focus_ring_elements(
                             &self.manager,
                             &self.state,
                             view,
                             accent,
+                            &HashSet::new(),
                         ));
                     }
                     elements.top = switcher_elements(
@@ -10180,6 +10672,7 @@ impl Runtime {
                         &self.manager,
                         view,
                         &self.switcher_thumbnails,
+                        &HashSet::new(),
                     );
                     if !locked {
                         elements.top.extend(
@@ -10196,8 +10689,14 @@ impl Runtime {
                     elements.flashes = screenshot_flash_elements(&flashes, view);
                     install_bell(&mut elements, view, bell, desktop);
                     let decor = decor_for_output(&decor_global, view);
-                    let previews =
-                        preview_elements(renderer, &mut self.mipmaps, &self.manager, view, cards);
+                    let previews = preview_elements(
+                        renderer,
+                        &mut self.mipmaps,
+                        &self.manager,
+                        view,
+                        cards,
+                        &HashSet::new(),
+                    );
                     let paper = backdrop(
                         &mut self.wallpaper,
                         renderer,
@@ -10208,6 +10707,17 @@ impl Runtime {
                         lock_curtain,
                         lock_blur,
                         overview_blur,
+                    );
+                    elements.use_stills(
+                        &mut self.wallpaper,
+                        renderer,
+                        &self.state.protocols.background_effects,
+                        StillOutput {
+                            name: &out.name,
+                            size: logical,
+                            scale: view.scale,
+                            paper: show_paper,
+                        },
                     );
                     elements.effects = self.transitions.overlay(
                         renderer,
@@ -10243,12 +10753,13 @@ impl Runtime {
                     // The cursor plane shows the pointer (#1931): the frame
                     // leaves the sprite out, so a pure move changes nothing
                     // in it and queues no flip.
-                    let output = Rectangle::new(out.loc.into(), out.logical_size().into()).to_f64();
+                    let output = Rectangle::new(out.loc.into(), out.logical_size().into());
                     if let Some(plane) = &mut out.cursor_plane {
                         let magnification = self.cursor.shake.magnification(cursor_now);
                         let candidate = crate::drm::cursor_plane::Candidate {
+                            output,
                             crtc_lit: out.last_frame.is_some(),
-                            over_output: output.contains(pointer),
+                            over_output: output.to_f64().contains(pointer),
                             locked,
                             tablet_tool: cursor_pos_override.is_some(),
                             // Not loaded where scale already rules it out.
@@ -10265,8 +10776,7 @@ impl Runtime {
                         };
                         let drawn =
                             cursor.sprite_visible(view.scale, Rectangle::from_size(logical));
-                        if plane.present(&candidate, (pointer - output.loc).to_physical(1.0), drawn)
-                        {
+                        if plane.present(&candidate, pointer, drawn) {
                             cursor.remove_sprite();
                         }
                     }
@@ -10275,14 +10785,16 @@ impl Runtime {
                         crate::cursor::tracked(&cursor, view.scale, Rectangle::from_size(logical));
                     // Windows and layers damage only what shows (#503).
                     let cover = Cover::new(&elements.elements, view.scale);
+                    // Which of `passes` holds the windows and layers.
+                    const SCENE_PASS: usize = 2;
                     // Bottom to top, each pass at the scale it draws with.
                     let passes = [
                         Tracked::pass(&paper, 1.0),
                         Tracked::pass(&previews, view.scale),
-                        // A blur reads what lies under the windows in
+                        // A live blur reads what lies under the windows in
                         // front of it, so with one in the frame nothing is
-                        // culled (#503's cover only when no surface blurs).
-                        if elements.blur_markers.is_empty() {
+                        // culled (#503's cover only when none does).
+                        if !elements.blurs_live() {
                             Tracked::covered_pass(&elements.elements, view.scale, &cover)
                         } else {
                             Tracked::pass(&elements.elements, view.scale)
@@ -10375,6 +10887,132 @@ impl Runtime {
                         }
                         continue;
                     }
+                    // What the clients this frame shows get at its page flip.
+                    let take_flip = |output: &smithay::output::Output| {
+                        let feedback = crate::frame_timing::take_feedback(&mine, output);
+                        let mut callback_roots: Vec<_> = mine
+                            .iter()
+                            .filter(|root| !throttled.contains(root))
+                            .cloned()
+                            .collect();
+                        if index == 0 {
+                            for root in &timing_roots {
+                                if !throttled.contains(root)
+                                    && !drawn_anywhere.contains(root)
+                                    && !callback_roots.contains(root)
+                                {
+                                    callback_roots.push(root.clone());
+                                }
+                            }
+                        }
+                        let callbacks = crate::frame_timing::take_frame_callbacks(&callback_roots);
+                        crate::frame_timing::QueuedFlip {
+                            feedback,
+                            callbacks,
+                            tearing: false,
+                        }
+                    };
+                    // Before the frame is tested or queued: its commit
+                    // carries the change (#2659).
+                    if out.vrr.is_some() {
+                        let window = crate::drm::vrr::sole_window(
+                            &elements.elements,
+                            &elements.owners,
+                            view.scale,
+                            Rectangle::from_size(logical),
+                        )
+                        .filter(|id| self.manager.is_fullscreen(*id));
+                        out.vrr_frame(zoom_plan.is_some(), &signature, SCENE_PASS, window);
+                    }
+                    // One opaque client buffer is all there is to show (#1045):
+                    // the plane reads it itself.
+                    let client_frame = out.client_frame(
+                        gbm,
+                        renderer,
+                        zoom_plan.is_some(),
+                        output_tint.is_some(),
+                        crate::drm::direct_scanout::SceneView {
+                            signature: &signature,
+                            pass: SCENE_PASS,
+                            elements: &elements.elements,
+                            scale: view.scale,
+                            colors: &colors,
+                            roots: &mine,
+                        },
+                    );
+                    if let Some(client) = client_frame {
+                        // No GLES frame frees the textures of buffers the
+                        // clients destroyed meanwhile.
+                        if let Err(e) = renderer.cleanup_texture_cache() {
+                            eprintln!("tuna-compositor: drm: texture cache: {e}");
+                        }
+                        let cost = FrameCost::scanned_out(client.index, &elements.owners, size);
+                        let format = client.format;
+                        let flip = take_flip(&out.output);
+                        let wanted = crate::drm::async_flip::choose(
+                            self.state.protocols.tearing_control.is_some(),
+                            crate::tearing_control::hint_of_element(&mine, &client.element),
+                        );
+                        let used = match crate::drm::async_flip::queue(
+                            out.surface_mut(),
+                            wanted,
+                            client.fb,
+                            client.buffer,
+                            flip,
+                        ) {
+                            Ok(used) => used,
+                            Err(e) => {
+                                // Composite the frame instead.
+                                if let Some(direct) = &mut out.direct_scanout {
+                                    direct.commit_failed(format, &e);
+                                }
+                                out.vrr_commit_failed(&e.to_string());
+                                out.last_frame = None;
+                                out.damage_tracker = None;
+                                owed = true;
+                                let mut probe = crate::gpu_reset::RendererResetProbe::new(
+                                    renderer,
+                                    reset_injection,
+                                );
+                                if let Some(status) = reset_monitor.after_error(
+                                    crate::gpu_reset::error_is_context_lost(&e),
+                                    &mut probe,
+                                ) {
+                                    *pending_gpu_reset = Some(status);
+                                    break;
+                                }
+                                continue;
+                            }
+                        };
+                        if let Some(direct) = &mut out.direct_scanout {
+                            direct.queued(true);
+                            direct.flipped(wanted, used);
+                        }
+                        out.vrr_queued(&mine);
+                        out.trace_wake_submission();
+                        out.pending = true;
+                        out.scanout_lock.queued(locked);
+                        out.last_frame = Some(signature);
+                        let content_roots = mine.len() - usize::from(presented_cursor.is_some());
+                        self.frame_costs.insert(
+                            out.name.clone(),
+                            cost.with_roots(locked, false, content_roots),
+                        );
+                        if index == 0 {
+                            self.performance_trace.queued(
+                                Duration::from(self.state.presentation_now()),
+                                crate::performance_trace::CardReadiness {
+                                    expected: (!overview_requested && overview.is_none())
+                                        .then_some(0),
+                                    rendered: 0,
+                                    cached: self.wallpaper.card_counts().0,
+                                    pending: self.wallpaper.card_counts().1,
+                                },
+                            );
+                        }
+                        queued = true;
+                        continue;
+                    }
                     // Account for changes since this particular swapchain buffer
                     // was submitted, including intervening frames.
                     let (mut dmabuf, age) = match out.surface_mut().next_buffer() {
@@ -10398,7 +11036,10 @@ impl Runtime {
                     let reset = out
                         .last_frame
                         .as_ref()
-                        .is_none_or(|old| !signature.same_global_drawing(old));
+                        .is_none_or(|old| !signature.same_global_drawing(old))
+                        // A client's buffer is on screen: no swapchain
+                        // buffer's age counts from it.
+                        || out.direct_scanout.as_ref().is_some_and(|d| d.active());
                     if reset {
                         out.damage_tracker = None;
                     }
@@ -10532,6 +11173,10 @@ impl Runtime {
                             }
                         };
                         cost = FrameCost::new(&drew, &elements.owners, &damage, size);
+                        self.blur_sources.drew(
+                            &out.name,
+                            elements.blur_sources(Rectangle::from_size(logical)),
+                        );
                         frame.finish().map_err(runtime_gles_error)?
                     };
                     let sync = if hdr {
@@ -10554,27 +11199,7 @@ impl Runtime {
                     } else {
                         sync
                     };
-                    let feedback = crate::frame_timing::take_feedback(&mine, &out.output);
-                    let mut callback_roots: Vec<_> = mine
-                        .iter()
-                        .filter(|root| !throttled.contains(root))
-                        .cloned()
-                        .collect();
-                    if index == 0 {
-                        for root in &timing_roots {
-                            if !throttled.contains(root)
-                                && !drawn_anywhere.contains(root)
-                                && !callback_roots.contains(root)
-                            {
-                                callback_roots.push(root.clone());
-                            }
-                        }
-                    }
-                    let callbacks = crate::frame_timing::take_frame_callbacks(&callback_roots);
-                    let queued_flip = crate::frame_timing::QueuedFlip {
-                        feedback,
-                        callbacks,
-                    };
+                    let queued_flip = take_flip(&out.output);
                     if let Err(e) = out.surface_mut().queue_buffer(
                         Some(sync),
                         Some(crate::native_repaint::scanout_damage_rotated(
@@ -10585,6 +11210,7 @@ impl Runtime {
                         queued_flip,
                     ) {
                         eprintln!("tuna-compositor: drm: queue_buffer {}: {e}", out.name);
+                        out.vrr_commit_failed(&e.to_string());
                         // Never reuse history after an unsubmitted partial update.
                         out.last_frame = None;
                         out.damage_tracker = None;
@@ -10601,6 +11227,10 @@ impl Runtime {
                         out.revert_failed_mode();
                         continue;
                     }
+                    if let Some(direct) = &mut out.direct_scanout {
+                        direct.queued(false);
+                    }
+                    out.vrr_queued(&mine);
                     out.mode_committed();
                     out.trace_wake_submission();
                     out.pending = true;
@@ -10632,6 +11262,26 @@ impl Runtime {
                         break;
                     }
                 }
+                // Tell direct scanout's candidates what their output's plane
+                // reads (#1045), whether or not a frame was due: a window can
+                // leave fullscreen, or its output, while a flip is pending.
+                let slices = self.state.output_slices();
+                let mut hinted = Vec::new();
+                for out in outputs.iter_mut() {
+                    let name = out.logical_name().to_owned();
+                    let enabled = out.enabled;
+                    if let Some(direct) = &mut out.direct_scanout {
+                        if enabled {
+                            direct.settle(|surface| {
+                                self.manager.is_fullscreen_on(surface, &name, &slices)
+                            });
+                        } else {
+                            direct.withdraw();
+                        }
+                        hinted.extend(direct.hinted());
+                    }
+                }
+                self.state.set_scanout_feedback(&hinted);
                 send_surface_scales(&self.state, &self.manager);
                 if queued {
                     self.stats.frames += 1;
@@ -10674,6 +11324,38 @@ impl Runtime {
             })
     }
 
+    /// The outputs with variable refresh rate (#2659).
+    fn varying(&self) -> crate::frame_timing::Varying {
+        #[cfg(feature = "drm")]
+        if let Backend::Drm(drm) = &self.backend {
+            return drm.varying();
+        }
+        crate::frame_timing::Varying::default()
+    }
+
+    /// Apply the timed updates that waited for their deadline and reached
+    /// it (#2659). True if any did: there may be something to draw.
+    fn release_due_timers(&mut self) -> bool {
+        let varying = self.varying();
+        if !varying.primary && varying.shown.is_empty() {
+            return false;
+        }
+        let roots = crate::frame_timing::frame_roots(&self.state, &self.manager);
+        let now = self.state.presentation_now();
+        self.state.release_due_timers(&roots, &varying, now)
+    }
+
+    /// How long until [`Self::release_due_timers`] has an update to apply.
+    fn commit_timer_wake(&self) -> Option<Duration> {
+        let varying = self.varying();
+        if !varying.primary && varying.shown.is_empty() {
+            return None;
+        }
+        let roots = crate::frame_timing::frame_roots(&self.state, &self.manager);
+        let due = crate::frame_timing::next_commit_timer(&roots, &varying)?;
+        Some(due.saturating_sub(Duration::from(self.state.presentation_now())))
+    }
+
     /// Dispatch what a skipped timing-only frame owed (#1180): frame
     /// callbacks and the refresh cycle, at most once per refresh, as
     /// [`power_save_flip`] does for a dummy flip. No scanout, no
@@ -10690,7 +11372,8 @@ impl Runtime {
         {
             return;
         }
-        if power_save_flip(&mut self.state, &self.manager, throttled) {
+        let varying = self.varying();
+        if flipless_cycle(&mut self.state, &self.manager, throttled, &varying) {
             self.timing_beat = Some(now);
             self.timing_waiting = false;
         }
@@ -10770,13 +11453,27 @@ fn power_save_flip(
     manager: &WindowManager,
     throttled: &[smithay::reexports::wayland_server::protocol::wl_surface::WlSurface],
 ) -> bool {
+    // No output refreshes at all, at a fixed rate or not.
+    flipless_cycle(state, manager, throttled, &Default::default())
+}
+
+/// A refresh cycle without a scanout: the frame callbacks, fifo barriers
+/// and due commit timers, but for those that wait for their deadline on an
+/// output of `varying`. False without an output.
+fn flipless_cycle(
+    state: &mut State,
+    manager: &WindowManager,
+    throttled: &[smithay::reexports::wayland_server::protocol::wl_surface::WlSurface],
+    varying: &crate::frame_timing::Varying,
+) -> bool {
     let Some(output) = state.primary_output() else {
         return false;
     };
     send_frame_callbacks(state, manager, throttled);
     let roots = crate::frame_timing::frame_roots(state, manager);
     let time = state.presentation_now();
-    state.refresh_cycle(&roots, time, crate::frame_timing::refresh_of(&output));
+    let refresh = crate::frame_timing::refresh_of(&output);
+    state.output_refreshed(&roots, varying, true, &[], time, refresh);
     true
 }
 
@@ -10862,11 +11559,12 @@ fn preview_elements(
     manager: &WindowManager,
     view: View,
     overview: Option<&crate::overview::OverviewLayout>,
+    excluded: &HashSet<u64>,
 ) -> Vec<PreviewElement> {
     let Some(layout) = overview else {
         return Vec::new();
     };
-    previews_to_elements(renderer, mipmaps, manager, view, &layout.previews)
+    previews_to_elements(renderer, mipmaps, manager, view, &layout.previews, excluded)
 }
 
 /// Window surfaces drawn scaled into preview rects, front to back.
@@ -10876,9 +11574,13 @@ fn previews_to_elements(
     manager: &WindowManager,
     view: View,
     previews: &[crate::overview::Preview],
+    excluded: &HashSet<u64>,
 ) -> Vec<PreviewElement> {
     let mut out = Vec::new();
     for preview in previews {
+        if excluded.contains(&preview.id) {
+            continue;
+        }
         let Some(surface) = manager.surface_of(preview.id) else {
             continue;
         };
@@ -11119,6 +11821,7 @@ fn switcher_elements(
     manager: &WindowManager,
     view: View,
     thumbnails: &[tuna_shell_control::SwitcherThumbnail],
+    excluded: &HashSet<u64>,
 ) -> Vec<PreviewElement> {
     let mut icons = Vec::new();
     for (surface, (x, y)) in switcher_icon_layers(state, thumbnails) {
@@ -11136,6 +11839,7 @@ fn switcher_elements(
         manager,
         view,
         &switcher_previews(manager, thumbnails),
+        excluded,
     ));
     top
 }
@@ -11196,6 +11900,49 @@ struct Scene {
     /// Their sample areas, for damage tracking only (never drawn): a
     /// region that changes or moves repaints old and new areas.
     blur_markers: Vec<smithay::backend::renderer::element::solid::SolidColorRenderElement>,
+    /// The wallpaper copies drawn for the static ones, by element.
+    stills: Vec<(
+        usize,
+        smithay::backend::renderer::element::memory::MemoryRenderBufferRenderElement<GlesRenderer>,
+    )>,
+}
+
+/// The output [`Scene::use_stills`] draws on.
+struct StillOutput<'a> {
+    name: &'a str,
+    size: smithay::utils::Size<i32, smithay::utils::Physical>,
+    scale: f64,
+    /// The desktop's wallpaper shows on it.
+    paper: bool,
+}
+
+/// The blurs each output's last frame drew ([`Scene::blur_sources`]), for
+/// the state file.
+#[derive(Default)]
+struct BlurSources {
+    outputs:
+        std::collections::BTreeMap<String, Vec<(smithay::backend::renderer::element::Id, bool)>>,
+    /// Changed since the state file was last written after a frame.
+    changed: bool,
+}
+
+impl BlurSources {
+    fn drew(&mut self, output: &str, blurs: Vec<(smithay::backend::renderer::element::Id, bool)>) {
+        if self.outputs.get(output) != Some(&blurs) {
+            self.outputs.insert(output.to_owned(), blurs);
+            self.changed = true;
+        }
+    }
+
+    /// How `surface`'s blur was last drawn, `None` when it had none.
+    fn of(
+        &self,
+        surface: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
+    ) -> Option<&'static str> {
+        let id = smithay::backend::renderer::element::Id::from_wayland_resource(surface);
+        let (_, still) = self.outputs.values().flatten().find(|(of, _)| *of == id)?;
+        Some(if *still { "static" } else { "live" })
+    }
 }
 
 /// A size-change snapshot, drawn at scale 1.
@@ -11224,6 +11971,7 @@ impl Scene {
             owners: vec![None; above],
             blur: Vec::new(),
             blur_markers: Vec::new(),
+            stills: Vec::new(),
         }
     }
 
@@ -11231,7 +11979,7 @@ impl Scene {
     /// ext-background-effect blur region (none: no work at all), in
     /// frame pixels at the pass `scale`, clipped to the surface.
     fn with_blur(mut self, state: &State, scale: f64) -> Self {
-        use smithay::backend::renderer::element::{solid::SolidColorRenderElement, Element};
+        use smithay::backend::renderer::element::Element;
         let blurred = state.protocols.background_effects.blurred();
         if blurred.is_empty() {
             return self;
@@ -11263,6 +12011,10 @@ impl Scene {
                 ),
             };
             let frame_scale = sx.max(sy);
+            let look = surface
+                .style
+                .filter(|_| surface.still)
+                .and_then(|style| style.still_look(scale));
             let behind = crate::background_blur::Behind {
                 index: under,
                 rects,
@@ -11270,20 +12022,82 @@ impl Scene {
                 alpha: element.alpha(),
                 brightness,
                 effects: effects.scaled(frame_scale as f32),
+                look,
+                still: None,
+                marker: surface.marker.clone(),
+                commit: surface.commit,
             };
-            let Some(sample) = behind.sample() else {
+            let Some(mark) = behind.mark() else {
                 continue;
             };
-            self.blur_markers.push(SolidColorRenderElement::new(
-                surface.marker.clone(),
-                sample,
-                surface.commit,
-                Color32F::TRANSPARENT,
-                Kind::Unspecified,
-            ));
+            self.blur_markers.push(mark);
             self.blur.push(behind);
         }
         self
+    }
+
+    /// Blur my Shell's static blur: give each surface that asks for it the
+    /// wallpaper's blurred copy, once `backdrop` has put the picture on
+    /// this output. A surface whose copy is not there stays blurred live,
+    /// as all are where the desktop's wallpaper does not show (`!paper`):
+    /// the overview has a backdrop of its own.
+    fn use_stills(
+        &mut self,
+        wallpaper: &mut Wallpaper,
+        renderer: &mut GlesRenderer,
+        effects: &crate::background_effect::BackgroundEffects,
+        output: StillOutput<'_>,
+    ) {
+        let StillOutput {
+            name,
+            size,
+            scale,
+            paper,
+        } = output;
+        if !paper {
+            return;
+        }
+        wallpaper.keep_stills(name, (size.w, size.h), &effects.still_looks(scale));
+        let whole = Rectangle::from_size(size);
+        for (blur, marker) in self.blur.iter_mut().zip(&mut self.blur_markers) {
+            // The other outputs' layers are in the scene too.
+            if !blur.rects.iter().any(|rect| rect.overlaps(whole)) {
+                continue;
+            }
+            let still = blur.look.and_then(|look| {
+                wallpaper.still_element(renderer, (size.w, size.h), look, blur.alpha)
+            });
+            let Some((element, serial)) = still else {
+                continue;
+            };
+            blur.still = Some(serial);
+            if let Some(mark) = blur.mark() {
+                *marker = mark;
+            }
+            self.stills.push((blur.index, element));
+        }
+    }
+
+    /// Whether a blur reads what is beneath its surface.
+    fn blurs_live(&self) -> bool {
+        self.blur.iter().any(|blur| blur.still.is_none())
+    }
+
+    /// The surfaces drawn with a blur on `output`, by element, and whether
+    /// it is static.
+    fn blur_sources(
+        &self,
+        output: Rectangle<i32, smithay::utils::Physical>,
+    ) -> Vec<(smithay::backend::renderer::element::Id, bool)> {
+        use smithay::backend::renderer::element::Element;
+        self.blur
+            .iter()
+            .filter(|blur| blur.rects.iter().any(|rect| rect.overlaps(output)))
+            .map(|blur| {
+                let id = self.elements[blur.index].id().clone();
+                (id, blur.still.is_some())
+            })
+            .collect()
     }
 
     /// The frame's damage with every blur sample area it touches.
@@ -11292,7 +12106,7 @@ impl Scene {
         damage: Vec<Rectangle<i32, smithay::utils::Physical>>,
         output: Rectangle<i32, smithay::utils::Physical>,
     ) -> Vec<Rectangle<i32, smithay::utils::Physical>> {
-        if self.blur.is_empty() {
+        if !self.blurs_live() {
             return damage;
         }
         crate::native_repaint::coalesce(crate::background_blur::expand_damage(
@@ -11618,22 +12432,49 @@ mod open_position_follow_tests {
     }
 }
 
-/// The focused column's mark in scroll mode, by `org.tuna.shell.strip
-/// focus-indicator` (#1497): PaperWM's selection (the default), niri's
-/// ring, or nothing. Drawn with the tile preview, beneath the windows.
+/// A colour as the state dump writes it, in 8-bit channels.
+fn rgb_json(color: [f32; 3]) -> [u8; 3] {
+    color.map(|channel| (channel * 255.0).round() as u8)
+}
+
+/// A gradient as the state dump writes it.
+fn gradient_json(gradient: crate::windows::Gradient) -> serde_json::Value {
+    serde_json::json!({
+        "from": rgb_json(gradient.from),
+        "to": rgb_json(gradient.to),
+        "angle": gradient.angle,
+    })
+}
+
+/// The strip windows' borders (`org.tuna.shell.strip border-*`), and
+/// beneath them the focused column's mark, by `focus-indicator` (#1497):
+/// PaperWM's selection (the default), niri's ring, or nothing. The mark
+/// goes around the focused window's border. Drawn with the tile preview,
+/// beneath the windows.
 fn focus_ring_elements(
     manager: &WindowManager,
     state: &State,
     view: View,
     accent: [f32; 3],
+    excluded: &HashSet<u64>,
 ) -> Vec<smithay::backend::renderer::element::solid::SolidColorRenderElement> {
     if manager.session_mode() != crate::windows::SessionMode::Scroll {
         return Vec::new();
     }
-    match manager.focus_indicator() {
+    let mut elements = border_elements(manager, state, view, excluded);
+    if manager
+        .strip_selected()
+        .is_some_and(|id| excluded.contains(&id))
+    {
+        return elements;
+    }
+    let border = manager
+        .strip_selected()
+        .map_or(0, |id| manager.strip_border_width(id));
+    elements.extend(match manager.focus_indicator() {
         crate::windows::FocusIndicator::PaperWm => match manager.selection_rect() {
             Some(rect) => selection_elements(
-                rect,
+                grown(rect, border),
                 manager.selection_style(),
                 accent,
                 manager.high_contrast(),
@@ -11641,9 +12482,40 @@ fn focus_ring_elements(
             ),
             None => Vec::new(),
         },
-        crate::windows::FocusIndicator::Ring => niri_ring_elements(manager, state, view),
+        crate::windows::FocusIndicator::Ring => niri_ring_elements(manager, state, border, view),
         crate::windows::FocusIndicator::None => Vec::new(),
-    }
+    });
+    elements
+}
+
+/// `rect` with `by` more on every side.
+fn grown(rect: Rectangle<i32, Logical>, by: i32) -> Rectangle<i32, Logical> {
+    Rectangle::new(
+        (rect.loc.x - by, rect.loc.y - by).into(),
+        (rect.size.w + 2 * by, rect.size.h + 2 * by).into(),
+    )
+}
+
+/// niri's border just outside each drawn strip window, the topmost
+/// window's first.
+fn border_elements(
+    manager: &WindowManager,
+    state: &State,
+    view: View,
+    excluded: &HashSet<u64>,
+) -> Vec<smithay::backend::renderer::element::solid::SolidColorRenderElement> {
+    forget_borders(|id| manager.geometry(id).is_some());
+    let width = manager.strip_border().width;
+    manager
+        .bordered_windows()
+        .into_iter()
+        .rev()
+        .filter(|(id, ..)| !excluded.contains(id))
+        .flat_map(|(id, rect, alpha)| {
+            let look = manager.strip_border_look(state, id);
+            ring_elements(RingOwner::Border(id), rect, width, look, alpha, view)
+        })
+        .collect()
 }
 
 /// The tab indicators of tabbed columns ([`WindowManager::tab_indicators`]),
@@ -11652,8 +12524,11 @@ fn tab_indicator_elements(
     manager: &WindowManager,
     view: View,
     accent: [f32; 3],
+    excluded: &HashSet<u64>,
 ) -> Vec<smithay::backend::renderer::element::solid::SolidColorRenderElement> {
-    tab_elements(&manager.tab_indicators(), view, accent)
+    let mut tabs = manager.tab_indicators();
+    tabs.retain(|tab| !excluded.contains(&tab.id));
+    tab_elements(&tabs, view, accent)
 }
 
 /// Tabs as solids: the active one in the accent, the others in the accent
@@ -11941,10 +12816,12 @@ mod selection_style_tests {
 }
 
 /// niri's focus ring in scroll mode, around the focused column, in the
-/// width and colours or gradients of `org.tuna.shell.strip focus-ring-*` (#2027).
+/// width and colours or gradients of `org.tuna.shell.strip focus-ring-*`
+/// (#2027), outside the `border` the column has.
 fn niri_ring_elements(
     manager: &WindowManager,
     state: &State,
+    border: i32,
     view: View,
 ) -> Vec<smithay::backend::renderer::element::solid::SolidColorRenderElement> {
     let rect = manager
@@ -11952,29 +12829,72 @@ fn niri_ring_elements(
         .and_then(|id| manager.render_geometry(id));
     match (rect, manager.focus_ring_color(state)) {
         (Some(rect), Some(color)) => ring_elements(
-            rect,
+            RingOwner::Focus,
+            grown(rect, border),
             manager.focus_ring().width,
-            color,
-            manager.focus_ring_gradient(state),
+            (color, manager.focus_ring_gradient(state)),
+            1.0,
             view,
         ),
         _ => Vec::new(),
     }
 }
 
+/// What a ring is drawn for. Each owner's ring has its own element ids
+/// and commits, so rings drawn together do not damage each other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum RingOwner {
+    /// The focus indicator.
+    Focus,
+    /// The border of a window.
+    Border(u64),
+}
+
+/// What damage tracking knows a ring by, kept between frames.
+#[derive(Default)]
+struct RingTrack {
+    /// One per piece index.
+    ids: Vec<smithay::backend::renderer::element::Id>,
+    commit: smithay::backend::renderer::utils::CommitCounter,
+    /// The look the last commit was for.
+    look: Option<RingLook>,
+}
+
+/// The colour a ring is drawn in, and the gradient that replaces it with
+/// the logical size it spans.
+type RingLook = (
+    Color32F,
+    Option<(crate::windows::Gradient, smithay::utils::Size<i32, Logical>)>,
+);
+
+thread_local! {
+    static RINGS: std::cell::RefCell<std::collections::HashMap<RingOwner, RingTrack>> =
+        std::cell::RefCell::default();
+}
+
+/// Forget the borders of the windows that are gone.
+fn forget_borders(exists: impl Fn(u64) -> bool) {
+    RINGS.with_borrow_mut(|rings| {
+        rings.retain(|owner, _| match owner {
+            RingOwner::Focus => true,
+            RingOwner::Border(id) => exists(*id),
+        });
+    });
+}
+
 /// A ring `width` logical pixels wide just outside `rect`, as four
 /// solids: top, bottom, left and right. A gradient replaces `color` and
 /// splits each of them into [`gradient_segments`].
 fn ring_elements(
+    owner: RingOwner,
     rect: Rectangle<i32, Logical>,
     width: i32,
-    color: [f32; 3],
-    gradient: Option<crate::windows::Gradient>,
+    (color, gradient): ([f32; 3], Option<crate::windows::Gradient>),
+    alpha: f32,
     view: View,
 ) -> Vec<smithay::backend::renderer::element::solid::SolidColorRenderElement> {
     use smithay::backend::renderer::element::solid::SolidColorRenderElement;
     use smithay::backend::renderer::element::Id;
-    use smithay::backend::renderer::utils::CommitCounter;
     if width <= 0 {
         return Vec::new();
     }
@@ -11989,8 +12909,9 @@ fn ring_elements(
     if w <= 2 * b || h <= 2 * b {
         return Vec::new();
     }
-    let [red, green, blue] = color;
-    let color = Color32F::new(red, green, blue, 1.0);
+    // Premultiplied.
+    let [red, green, blue] = color.map(|channel| channel * alpha);
+    let color = Color32F::new(red, green, blue, alpha);
     let at = |x: i32, y: i32, w: i32, h: i32| -> Rectangle<i32, smithay::utils::Physical> {
         Rectangle::new((r.loc.x + x, r.loc.y + y).into(), (w, h).into())
     };
@@ -12006,39 +12927,28 @@ fn ring_elements(
             .into_iter()
             .zip([true, true, false, false])
             .flat_map(|(side, across)| gradient_segments(side, across, r, gradient))
+            .map(|(side, color)| (side, color * alpha))
             .collect(),
     };
     // Stable ids per piece index keep damage tracking quiet at rest. A new
     // colour moves nothing, so it damages the ring only through a new
     // commit, and so does a resize that recolours a segment in place. The
     // size is logical: outputs at different scales share the commit.
-    type Look = (
-        Color32F,
-        Option<(crate::windows::Gradient, smithay::utils::Size<i32, Logical>)>,
-    );
-    thread_local! {
-        static IDS: std::cell::RefCell<Vec<Id>> = const { std::cell::RefCell::new(Vec::new()) };
-        static LAST: std::cell::RefCell<(CommitCounter, Option<Look>)> =
-            std::cell::RefCell::new((CommitCounter::default(), None));
-    }
-    let commit = LAST.with(|last| {
-        let (commit, last) = &mut *last.borrow_mut();
+    RINGS.with_borrow_mut(|rings| {
+        let track = rings.entry(owner).or_default();
         let size = smithay::utils::Size::from((rect.size.w + 2 * width, rect.size.h + 2 * width));
         let look = Some((color, gradient.map(|gradient| (gradient, size))));
-        if *last != look {
-            *last = look;
-            commit.increment();
+        if track.look != look {
+            track.look = look;
+            track.commit.increment();
         }
-        *commit
-    });
-    IDS.with(|ids| {
-        let mut ids = ids.borrow_mut();
-        while ids.len() < pieces.len() {
-            ids.push(Id::new());
+        while track.ids.len() < pieces.len() {
+            track.ids.push(Id::new());
         }
+        let commit = track.commit;
         pieces
             .into_iter()
-            .zip(ids.iter())
+            .zip(track.ids.iter())
             .map(|((geo, color), id)| {
                 SolidColorRenderElement::new(id.clone(), geo, commit, color, Kind::Unspecified)
             })
@@ -12097,8 +13007,8 @@ mod focus_ring_tests {
 
     fn draw(ring: FocusRing, active: bool, urgent: bool) -> Vec<SolidColorRenderElement> {
         let rect = Rectangle::new((100, 50).into(), (300, 200).into());
-        let gradient = ring.gradient(active, urgent);
-        ring_elements(rect, ring.width, ring.color(active, urgent), gradient, VIEW)
+        let look = (ring.color(active, urgent), ring.gradient(active, urgent));
+        ring_elements(RingOwner::Focus, rect, ring.width, look, 1.0, VIEW)
     }
 
     const RED: [f32; 3] = [1.0, 0.0, 0.0];
@@ -12112,7 +13022,8 @@ mod focus_ring_tests {
             to: BLUE,
             angle,
         };
-        ring_elements(rect, 4, [0.0; 3], Some(gradient), view)
+        let look = ([0.0; 3], Some(gradient));
+        ring_elements(RingOwner::Focus, rect, 4, look, 1.0, view)
     }
 
     /// The colour drawn at one physical pixel; only one segment may cover it.
@@ -12195,7 +13106,7 @@ mod focus_ring_tests {
                 scale,
             };
             let rect = Rectangle::new((100, 50).into(), size.into());
-            let solids = ring_elements(rect, 4, RED, None, view);
+            let solids = ring_elements(RingOwner::Focus, rect, 4, (RED, None), 1.0, view);
             let segments = red_to_blue(180, size, view);
             assert_eq!(solids.len(), 4);
             assert!(segments.len() > 4 && segments.len() <= 4 * 64);
@@ -12248,7 +13159,8 @@ mod focus_ring_tests {
         // Without a gradient a resize needs no commit: the solids move.
         let plain = |size: (i32, i32)| {
             let rect = Rectangle::new((100, 50).into(), size.into());
-            commit(ring_elements(rect, 4, [0.0; 3], None, VIEW))
+            let look = ([0.0; 3], None);
+            commit(ring_elements(RingOwner::Focus, rect, 4, look, 1.0, VIEW))
         };
         let solid = plain(size);
         assert_ne!(solid, resized);
@@ -12334,13 +13246,74 @@ mod focus_ring_tests {
         assert_eq!(FocusRing::from_keys(4, "blue", "", "#12"), default);
         assert_eq!(FocusRing::from_keys(-3, "", "", "").width, 0);
     }
+
+    /// Two windows' borders, and a focus ring, in one frame.
+    #[test]
+    fn strip_borders_have_their_own_ids_and_stay_quiet_at_rest() {
+        let border = FocusRing::border_default().with_keys(8, "#ff0000", "#0000ff", "");
+        let rings = |focused: u64, alpha: f32| {
+            let mut drawn = Vec::new();
+            for id in [1, 2] {
+                let rect = Rectangle::new((400 * id as i32, 50).into(), (300, 200).into());
+                let look = (border.color(id == focused, false), None);
+                let owner = RingOwner::Border(id);
+                drawn.push(ring_elements(owner, rect, border.width, look, alpha, VIEW));
+            }
+            let rect = Rectangle::new((392, 42).into(), (316, 216).into());
+            let look = (RED, None);
+            drawn.push(ring_elements(RingOwner::Focus, rect, 4, look, 1.0, VIEW));
+            drawn
+        };
+        let commits = |drawn: &[Vec<SolidColorRenderElement>]| -> Vec<_> {
+            drawn.iter().map(|ring| ring[0].current_commit()).collect()
+        };
+        let first = rings(1, 1.0);
+        let still = rings(1, 1.0);
+        let ids: std::collections::HashSet<_> =
+            first.iter().flatten().map(|e| e.id().clone()).collect();
+        assert_eq!(ids.len(), 12, "every solid has its own id");
+        for (a, b) in first.iter().flatten().zip(still.iter().flatten()) {
+            assert_eq!(a.id(), b.id());
+            assert_eq!(a.current_commit(), b.current_commit());
+        }
+        // Focus moving recolours both borders and leaves the ring alone.
+        let moved = rings(2, 1.0);
+        let (before, after) = (commits(&still), commits(&moved));
+        assert_ne!(before[0], after[0]);
+        assert_ne!(before[1], after[1]);
+        assert_eq!(before[2], after[2]);
+        // A workspace crossfade fades them, premultiplied.
+        let faded = rings(2, 0.5);
+        assert_eq!(faded[1][0].color(), Color32F::new(0.5, 0.0, 0.0, 0.5));
+        assert_ne!(commits(&faded)[1], after[1]);
+        // A window that is gone leaves nothing behind.
+        forget_borders(|id| id == 2);
+        let kept = RINGS.with_borrow(|rings| {
+            [RingOwner::Focus, RingOwner::Border(1), RingOwner::Border(2)]
+                .map(|owner| rings.contains_key(&owner))
+        });
+        assert_eq!(kept, [true, false, true]);
+    }
+
+    #[test]
+    fn strip_border_keys_fall_back_to_niris_defaults() {
+        let default = FocusRing::border_default();
+        assert_eq!(default.width, 0, "niri's border is off by default");
+        assert_eq!(
+            default.with_keys(0, "#ffc87f", "#505050", "#9b0000"),
+            default
+        );
+        assert_eq!(default.with_keys(0, "orange", "", "#12"), default);
+        assert_eq!(default.with_keys(5000, "", "", "").width, 1024);
+    }
 }
 
 /// Window and layer-shell elements for one output whose top-left sits
 /// at `offset` in the global space. Empty while content is hidden
 /// (locked): nothing beneath the lock surface may show. `split` is the
 /// window being dragged over a snap edge: it and everything above it
-/// draw over the tile preview.
+/// draw over the tile preview. `excluded` are the windows a capture leaves
+/// out ([`WindowManager::capture_excluded`]); the screen leaves out none.
 /// Whether a scene draws the windows that are already gone: the
 /// retained frames of closing (and dead minimizing) windows, which
 /// `window_lifecycle` fades out after the client has unmapped them.
@@ -12447,6 +13420,7 @@ fn scene_elements(
     )>,
     split: Option<&smithay::reexports::wayland_server::protocol::wl_surface::WlSurface>,
     ghosts: Ghosts,
+    excluded: &HashSet<u64>,
 ) -> Scene {
     if !show_content {
         // Locked: only the shell's lock surface for this output, at its
@@ -12473,6 +13447,10 @@ fn scene_elements(
         // layers (and their popovers) go on top.
         let mut elements = Vec::new();
         for (surface, (x, y), _) in crate::layer::layer_layout(state) {
+            // Only over its window, not the window's preview.
+            if state.close_dialog_window(&surface).is_some() {
+                continue;
+            }
             elements.extend(surface_tree_bottom_to_top(
                 renderer,
                 &surface,
@@ -12525,6 +13503,30 @@ fn scene_elements(
                 }),
         );
     };
+    // A hung window's close dialog, right above the window as a child of
+    // its actor is in GNOME (closeDialog.js).
+    let close_dialog =
+        |renderer: &mut GlesRenderer,
+         elements: &mut Vec<PreviewElement>,
+         id: u64,
+         clip: Option<Rectangle<i32, smithay::utils::Physical>>| {
+            let Some(dialog) = manager.close_dialog_drawn(state, id) else {
+                return;
+            };
+            let at = dialog.placement;
+            let placement = lifecycle_placement(view, at.origin, at.scale);
+            elements.extend(
+                surface_tree_bottom_to_top(
+                    renderer,
+                    &dialog.surface,
+                    placement.anchor,
+                    view.scale,
+                    dialog.alpha,
+                )
+                .into_iter()
+                .map(|e| crate::scaled_surface::ScaledSurface::new(e, placement).clipped(clip)),
+            );
+        };
     // Size-change snapshots with the bottom-to-top index they sit at.
     let mut snapshots = Vec::new();
     for (id, window, geometry) in manager.render_entries() {
@@ -12532,7 +13534,7 @@ fn scene_elements(
         for ghost in manager
             .window_lifecycle()
             .ghosts()
-            .filter(|g| ghosts.drawn() && g.before == Some(id))
+            .filter(|g| ghosts.drawn() && !excluded.contains(&g.id) && g.before == Some(id))
         {
             snapshots.extend(
                 manager
@@ -12540,6 +13542,11 @@ fn scene_elements(
                     .element(ghost, renderer, view)
                     .map(|e| (elements.len(), e, 1.0)),
             );
+        }
+        // Hidden from this capture, popups and close dialog included. Its
+        // place in the stack still counts for the ghosts above.
+        if excluded.contains(&id) {
+            continue;
         }
         // Unassociated X11 windows contribute no surface yet and
         // render nothing this frame.
@@ -12656,6 +13663,7 @@ fn scene_elements(
                         |element| (elements.len(), element, manager.modal_dim().multiplier(id)),
                     ),
                 );
+                close_dialog(renderer, &mut elements, id, clip);
                 owners.resize(elements.len(), Some(id));
                 continue;
             }
@@ -12686,6 +13694,7 @@ fn scene_elements(
                         crate::scaled_surface::ScaledSurface::new(e, placement).clipped(clip),
                     );
                 }
+                close_dialog(renderer, &mut elements, id, clip);
                 owners.resize(elements.len(), Some(id));
                 continue;
             }
@@ -12706,6 +13715,7 @@ fn scene_elements(
                         crate::scaled_surface::ScaledSurface::new(e, placement).clipped(clip),
                     );
                 }
+                close_dialog(renderer, &mut elements, id, clip);
                 owners.resize(elements.len(), Some(id));
                 continue;
             }
@@ -12714,6 +13724,7 @@ fn scene_elements(
             let placement = manager.surface_placement(id, &surface, geometry);
             let committed_width = window.geometry().size.w;
             let scale = if manager.session_mode() == crate::windows::SessionMode::Scroll
+                && !manager.floats_over_strip(id)
                 && committed_width > 0
             {
                 (f64::from(geometry.size.w) / f64::from(committed_width), 1.0)
@@ -12724,6 +13735,7 @@ fn scene_elements(
             // Below 1 only while a fade-only workspace switch crossfades.
             let alpha = manager.render_alpha(&window);
             tree(renderer, &mut elements, &surface, at, scale, alpha, clip);
+            close_dialog(renderer, &mut elements, id, clip);
             // Popups (#88) right above their window at their anchors, or
             // above the miniatures while there is a stash (`stack_layers`).
             for popup in manager.window_popups(id, &surface, geometry) {
@@ -12751,11 +13763,11 @@ fn scene_elements(
         (popup_elements, popup_owners),
     );
     let rendered_ids: Vec<_> = manager.render_entries().iter().map(|e| e.0).collect();
-    for ghost in manager
-        .window_lifecycle()
-        .ghosts()
-        .filter(|g| ghosts.drawn() && g.before.is_none_or(|id| !rendered_ids.contains(&id)))
-    {
+    for ghost in manager.window_lifecycle().ghosts().filter(|g| {
+        ghosts.drawn()
+            && !excluded.contains(&g.id)
+            && g.before.is_none_or(|id| !rendered_ids.contains(&id))
+    }) {
         snapshots.extend(
             manager
                 .window_lifecycle()
@@ -12766,7 +13778,7 @@ fn scene_elements(
     // The strip's edge preview, over the windows and under the shell.
     // Its window counts as off screen, so these elements have no owner.
     if let Some(preview) = manager.edge_preview(state) {
-        let front = previews_to_elements(renderer, mipmaps, manager, view, &[preview]);
+        let front = previews_to_elements(renderer, mipmaps, manager, view, &[preview], excluded);
         elements.extend(front.into_iter().rev());
         owners.resize(elements.len(), None);
     }
@@ -12774,7 +13786,7 @@ fn scene_elements(
     // the shell's Top layer (the top bar), below its Overlay layer, where
     // GNOME Shell stacks Mutter's top window group (windows/unmanaged.rs).
     #[cfg(feature = "xwayland")]
-    let mut unmanaged = manager.x11_unmanaged_entries();
+    let mut unmanaged = manager.x11_unmanaged_entries_without(excluded);
     // Layer shell above windows: panel strip, then overview, each with
     // its popups (toolkit popovers hang off layer surfaces).
     for (surface, (x, y), layer) in crate::layer::layer_layout(state) {
@@ -12799,6 +13811,10 @@ fn scene_elements(
         if state.is_switcher_icons(&surface) {
             continue;
         }
+        // Drawn with its window.
+        if state.close_dialog_window(&surface).is_some() {
+            continue;
+        }
         tree(
             renderer,
             &mut elements,
@@ -12819,7 +13835,7 @@ fn scene_elements(
                 None,
             );
         }
-        // Panel menus closing over the bar they hang off.
+        // Menus closing over the layer they hang off.
         for ghost in menu_close.ghosts_of(&surface) {
             snapshots.extend(
                 menu_close
@@ -12869,6 +13885,7 @@ fn scene_elements(
         owners: crate::layer::front_to_back(owners),
         blur: Vec::new(),
         blur_markers: Vec::new(),
+        stills: Vec::new(),
     }
     .with_blur(state, view.scale)
 }
@@ -13414,7 +14431,8 @@ fn plan_slots(
 }
 
 /// Draw the slots bottom to top; a surface with a background blur gets
-/// it painted under itself first, over what is already drawn.
+/// it painted under itself first, over what is already drawn, and with a
+/// static one the wallpaper's blurred copy.
 #[allow(clippy::too_many_arguments)]
 fn draw_slots(
     frame: &mut smithay::backend::renderer::gles::GlesFrame<'_, '_>,
@@ -13436,7 +14454,28 @@ fn draw_slots(
                     .iter()
                     .flat_map(|rect| visible.iter().filter_map(|v| v.intersection(*rect)))
                     .collect();
-                crate::background_blur::draw_behind(frame, blur, &under, output)?;
+                let still = scene
+                    .stills
+                    .iter()
+                    .find(|(of, _)| *of == index && blur.still.is_some());
+                if let Some((_, still)) = still {
+                    // The wallpaper again, tinted as the backdrop is.
+                    if let Some(tint) = tint {
+                        frame
+                            .override_default_tex_program(tint.program.clone(), tint.uniforms(1.0));
+                    }
+                    let drawn = draw_planned::<GlesRenderer, _>(
+                        frame,
+                        1.0,
+                        std::slice::from_ref(still),
+                        std::slice::from_ref(&under),
+                        false,
+                    );
+                    frame.clear_tex_program_override();
+                    drawn?;
+                } else {
+                    crate::background_blur::draw_behind(frame, blur, &under, output)?;
+                }
             }
         }
         let visible = std::slice::from_ref(visible);
@@ -13864,9 +14903,14 @@ fn run_loop(
     }
     // The session's logind object, as GNOME's screen shield follows it:
     // Lock/Unlock signals in, LockedHint out (#846). Nested runs share
-    // the host's session and leave it alone.
+    // the host's session and leave it alone, except in a proof that
+    // brings its own logind (#1637).
     #[cfg(feature = "drm")]
-    let mut logind_session = if matches!(runtime.backend, Backend::Drm(_)) {
+    let mut logind_session = if crate::logind_session::follows_session(
+        matches!(runtime.backend, Backend::Drm(_)),
+        std::env::var_os(crate::logind_session::PROOF_SESSION_ENV).as_deref(),
+        std::env::var_os("DBUS_SYSTEM_BUS_ADDRESS").as_deref(),
+    ) {
         match crate::logind_session::Session::start() {
             Ok(session) => Some(session),
             Err(error) => {
@@ -14317,6 +15361,34 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+mod commit_timer_wake_tests {
+    use super::{NextWake, FRAME_BUDGET};
+    use std::time::Duration;
+
+    /// #2659: the loop wakes for a commit timer at its deadline, also when
+    /// that is less than a frame away.
+    #[test]
+    fn a_commit_timer_wakes_the_loop_at_its_deadline() {
+        let far = Duration::from_secs(60);
+        let wake = NextWake {
+            after: far,
+            idle: true,
+            flips: true,
+        };
+        for after in [Duration::ZERO, FRAME_BUDGET / 5, FRAME_BUDGET * 5 / 2] {
+            let next = wake.no_later_than(Some(after));
+            assert_eq!(next.after, after);
+            assert!(!next.idle, "the tick that follows draws");
+            assert!(next.flips, "a flip before then is served alone");
+        }
+        for after in [None, Some(far * 2)] {
+            let next = wake.no_later_than(after);
+            assert_eq!((next.after, next.idle), (far, true));
+        }
+    }
+}
+
 /// #1122: what the power-save dummy flip owes a real client's window,
 /// locked and unlocked, through the functions the runtime's frame path
 /// uses (`render`, `power_save_frame_beat`, `power_save_waiting`).
@@ -14609,7 +15681,7 @@ mod power_save_frame_tests {
 #[path = "runtime_surface_order_tests.rs"]
 mod surface_order_tests;
 
-/// Whether the cursor thread must decline motion and leave it to the main
+/// Whether the input thread must move no cursor and leave it to the main
 /// loop: session lock, an active or eligible Wayland pointer constraint, or
 /// active InputCapture (#1931).
 #[cfg(feature = "drm")]
@@ -14895,7 +15967,7 @@ mod cursor_constraint_sync_tests {
             vec![Rectangle::new((0, 0).into(), (1280, 800).into())],
         );
 
-        // Unlocked, unconstrained, uncaptured: the cursor thread moves freely.
+        // Unlocked, unconstrained, uncaptured: the input thread moves freely.
         sync_shared(&shared, false, &manager, &comp.state, false);
         assert!(!shared.is_constrained());
         assert_eq!(

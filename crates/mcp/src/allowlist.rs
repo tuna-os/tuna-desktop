@@ -14,6 +14,8 @@ pub const SETTINGS_SCHEMAS: &[&str] = &[
     "org.tuna.shell.blur",
     "org.tuna.shell.blur-my-shell",
     "org.tuna.shell.blur-my-shell.applications",
+    "org.tuna.shell.blur-my-shell.dash-to-dock",
+    "org.tuna.shell.blur-my-shell.panel",
     "org.tuna.shell.brightness",
     "org.tuna.shell.caffeine",
     "org.tuna.shell.clipboard",
@@ -65,14 +67,18 @@ pub const SETTINGS_SCHEMAS: &[&str] = &[
     "org.gnome.shell.window-switcher",
 ];
 
-/// Keys inside an allowed schema that are the desktop's own bookkeeping,
-/// not preferences: one-time migration flags, lists the shell writes for
-/// itself and history. Readable, never written by an agent.
+/// Keys inside an allowed schema that are not an agent's to change: the
+/// desktop's own bookkeeping (one-time migration flags, lists the shell
+/// writes for itself, history), and switches that let other programs
+/// control the desktop, which only the user turns on. Readable, never
+/// written by an agent.
 pub const READ_ONLY_KEYS: &[(&str, &str)] = &[
     ("org.tuna.shell.audio-devices", "migrated"),
     ("org.tuna.shell.audio-devices", "available-output-names"),
     ("org.tuna.shell.audio-devices", "available-input-names"),
     ("org.tuna.shell.caffeine", "migrated"),
+    // Opens the strip to scripts over D-Bus (#2014): the user's switch.
+    ("org.tuna.shell.strip", "scripting"),
     ("org.tuna.shell.wm", "previous-layout-mode"),
     ("org.tuna.shell.wm", "last-selected-layout-mode"),
     ("org.tuna.shell.wm", "scrolling-tour-offer"),
@@ -143,11 +149,17 @@ mod tests {
             // them through the consent prompt, so the settings tools never
             // touch them.
             "org.tuna.shell.launcher",
+            // Hide from Screen Sharing (#1725): turning it off shows windows
+            // the user hid, so only the user does.
+            "org.tuna.shell.privacy",
             // The default coding agent and its shortcut (#1912): which
             // agent runs, and how it opens, are the user's choice, never
             // an agent's.
             "org.tuna.shell",
             "org.tuna.shell.keybindings",
+            // Whether apps may open the screenshot UI through the portal
+            // (#590): screen capture policy stays with the user.
+            "org.tuna.shell.screenshot",
         ];
         for line in SETTINGS_MAP.lines() {
             let Some(cell) = line.strip_prefix("| ") else {
@@ -181,10 +193,19 @@ mod tests {
         // Compass's list-windows consent grants (#1940): the user sets them
         // through the consent prompt, never the agent.
         assert!(!schema_allowed("org.tuna.shell.launcher"));
+        // Which apps' requests may open the screenshot UI (#590).
+        assert!(!schema_allowed("org.tuna.shell.screenshot"));
         assert!(!schema_allowed("org.gnome.online-accounts"));
         assert!(!schema_allowed("ca.desrt.dconf-editor.Settings"));
         assert!(!schema_allowed(""));
         assert!(!schema_allowed("org.tuna.shell.blur "));
+    }
+
+    #[test]
+    fn strip_scripting_is_readable_but_never_writable() {
+        assert!(schema_allowed("org.tuna.shell.strip"));
+        assert!(!key_writable("org.tuna.shell.strip", "scripting"));
+        assert!(key_writable("org.tuna.shell.strip", "gaps"));
     }
 
     #[test]

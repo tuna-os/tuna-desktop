@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use crate::screencast_recorder::{self, Notify, Recorder, TEMPLATE};
 use crate::screenshot_screens::recording_area;
 use crate::screenshot_selection::Rect;
+use crate::words::later;
 
 /// The tool goes away before the first picture.
 const TOOL_GONE: Duration = Duration::from_millis(150);
@@ -25,6 +26,7 @@ pub type Area = (i32, i32, i32, i32);
 /// A recording that waits for its button.
 struct Waiting {
     area: Area,
+    pointer: bool,
     allowed: Box<dyn FnOnce() -> bool>,
     number: u32,
 }
@@ -88,7 +90,7 @@ impl Recording {
 
     /// Asks for the button once the tool is off the screen, unless `allowed` says no by then. The
     /// recording starts with [`Self::shown`].
-    pub fn begin(&self, area: Area, allowed: impl FnOnce() -> bool + 'static) {
+    pub fn begin(&self, area: Area, pointer: bool, allowed: impl FnOnce() -> bool + 'static) {
         let number = self.asked.get().wrapping_add(1);
         self.asked.set(number);
         let (waiting, asked) = (self.waiting.clone(), self.asked.clone());
@@ -104,11 +106,12 @@ impl Recording {
             // The recorder refuses these itself, and says so.
             let saves = crate::lockdown::read().entry_visibility().save_to_disk;
             if !saves || !screencast_recorder::supported() {
-                return start(&recorder, area);
+                return start(&recorder, area, pointer);
             }
             let allowed = Box::new(allowed);
             *waiting.borrow_mut() = Some(Waiting {
                 area,
+                pointer,
                 allowed,
                 number,
             });
@@ -118,7 +121,7 @@ impl Recording {
                 if late.is_some() {
                     eprintln!("runa-tuna: nothing is recorded: its button isn't on the screen");
                     changed();
-                    notify("Screencast Failed to Start", "");
+                    notify(later("Screencast Failed to Start"), "");
                 }
             });
         });
@@ -127,9 +130,15 @@ impl Recording {
     /// The button is on the screen: what waits for it starts, if it is still allowed.
     pub fn shown(&self) {
         let waiting = self.waiting.borrow_mut().take();
-        if let Some(Waiting { area, allowed, .. }) = waiting {
+        if let Some(Waiting {
+            area,
+            pointer,
+            allowed,
+            ..
+        }) = waiting
+        {
             if allowed() {
-                start(&self.recorder, area);
+                start(&self.recorder, area, pointer);
             } else {
                 (self.changed)();
             }
@@ -147,8 +156,8 @@ impl Recording {
     }
 }
 
-fn start(recorder: &Rc<Recorder>, area: Area) {
-    recorder.start(area, TEMPLATE, None, |done| {
+fn start(recorder: &Rc<Recorder>, area: Area, pointer: bool) {
+    recorder.start(area, pointer, TEMPLATE, None, |done| {
         if let Err(e) = done {
             eprintln!("runa-tuna: nothing is recorded: {e}");
         }
@@ -190,6 +199,7 @@ mod tests {
     fn waits(recording: &Recording, allowed: bool) {
         *recording.waiting.borrow_mut() = Some(Waiting {
             area: (0, 0, 0, 0),
+            pointer: false,
             allowed: Box::new(move || allowed),
             number: 1,
         });

@@ -15,7 +15,7 @@
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -54,6 +54,9 @@ pub struct AppEntry {
     /// `Terminal=true`: the `Exec` line (and its actions) runs inside a
     /// terminal emulator, as GLib's `prepend_terminal_to_vector` does.
     pub terminal: bool,
+    /// `StartupWMClass`: the app id its windows have when that is not the
+    /// desktop file's name.
+    pub startup_wm_class: Option<String>,
 }
 
 /// What gnome-shell 51's `shell_app_can_open_new_window` and
@@ -253,15 +256,27 @@ fn data_dirs() -> Vec<PathBuf> {
 /// field-code parsing — an app the shell cannot safely spawn is not an
 /// app the overview offers.
 pub fn discover(dirs: &[PathBuf]) -> Vec<AppEntry> {
+    discover_with_unlisted(dirs).0
+}
+
+/// [`discover`]'s entries, and those `NoDisplay` or `OnlyShowIn`/
+/// `NotShowIn` keep off the overview: their windows still belong to them.
+fn discover_with_unlisted(dirs: &[PathBuf]) -> (Vec<AppEntry>, Vec<AppEntry>) {
     let locales: Vec<String> = LOCALES.iter().map(|s| s.to_string()).collect();
     let desktops = current_desktops();
     let mut seen = std::collections::HashSet::new();
-    Iter::new(dirs.iter().cloned())
+    let (mut listed, mut unlisted) = (Vec::new(), Vec::new());
+    for entry in Iter::new(dirs.iter().cloned())
         .entries(Some(&locales))
         .filter(|entry| seen.insert(entry.id().to_owned()))
-        .filter(|entry| shown_in(entry.only_show_in(), entry.not_show_in(), &desktops))
-        .filter_map(|entry| from_crate_entry(&entry))
-        .collect()
+    {
+        let list =
+            !entry.no_display() && shown_in(entry.only_show_in(), entry.not_show_in(), &desktops);
+        if let Some(app) = from_crate_entry_for_launch(&entry, true) {
+            if list { &mut listed } else { &mut unlisted }.push(app);
+        }
+    }
+    (listed, unlisted)
 }
 
 /// `XDG_CURRENT_DESKTOP`'s names, in order.
@@ -290,11 +305,6 @@ pub fn shown_in(only: Option<Vec<&str>>, not: Option<Vec<&str>>, desktops: &[Str
         }
     }
     only.is_none()
-}
-
-/// Discover from the host's [`default_app_dirs`].
-pub fn discover_system() -> Vec<AppEntry> {
-    discover(&default_app_dirs())
 }
 
 fn from_crate_entry(entry: &CrateEntry) -> Option<AppEntry> {
@@ -383,6 +393,10 @@ fn from_crate_entry_for_launch(entry: &CrateEntry, allow_no_display: bool) -> Op
         icon: entry.icon().map(str::to_owned),
         new_window: new_window_hints(entry),
         terminal: entry.terminal(),
+        startup_wm_class: entry
+            .startup_wm_class()
+            .filter(|class| !class.is_empty())
+            .map(str::to_owned),
     })
 }
 
@@ -409,17 +423,28 @@ pub fn handler_entry_from_file(path: &std::path::Path) -> Option<AppEntry> {
 /// substring over name, id, generic name, and keywords.
 pub struct AppProvider {
     apps: Vec<AppEntry>,
+    /// Installed apps the overview leaves out, for their windows.
+    unlisted: Vec<AppEntry>,
 }
 
 impl AppProvider {
     /// Provider over already-discovered entries.
     pub fn new(apps: Vec<AppEntry>) -> Self {
-        Self { apps }
+        Self {
+            apps,
+            unlisted: Vec::new(),
+        }
     }
 
     /// Provider over the host's [`default_app_dirs`].
     pub fn system() -> Self {
-        Self::new(discover_system())
+        Self::in_dirs(&default_app_dirs())
+    }
+
+    /// Provider over the entries under `dirs`.
+    pub fn in_dirs(dirs: &[PathBuf]) -> Self {
+        let (apps, unlisted) = discover_with_unlisted(dirs);
+        Self { apps, unlisted }
     }
 
     /// Current entries (discovery snapshot).
@@ -431,6 +456,53 @@ impl AppProvider {
     pub fn entry(&self, app_id: &str) -> Option<&AppEntry> {
         self.apps.iter().find(|app| app.app_id == app_id)
     }
+
+    /// [`entry`](Self::entry), apps the overview leaves out included.
+    pub fn installed(&self, app_id: &str) -> Option<&AppEntry> {
+        self.installed_apps().find(|app| app.app_id == app_id)
+    }
+
+    fn installed_apps(&self) -> impl Iterator<Item = &AppEntry> {
+        self.apps.iter().chain(&self.unlisted)
+    }
+
+    /// The app a window belongs to, as GNOME's `shell-window-tracker.c`
+    /// finds it: the desktop file its app id (or X11 class) names, else the
+    /// one whose `StartupWMClass` that is. Then the same without letter
+    /// case, which GNOME does not try: Rio says `rio` and declares `Rio`.
+    /// `sandbox` is the Flatpak or Snap the window comes from: only that
+    /// sandbox's own desktop files match then, and its main one does
+    /// whatever the window says.
+    pub fn window_app(&self, app_id: Option<&str>, sandbox: Option<&str>) -> Option<&AppEntry> {
+        let same = |a: &str, b: &str| a == b;
+        let alike = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+        let class = |app: &AppEntry, name: &str, eq: &dyn Fn(&str, &str) -> bool| {
+            app.startup_wm_class.as_deref().is_some_and(|c| eq(c, name))
+        };
+        let find = |matches: &dyn Fn(&AppEntry) -> bool| {
+            self.installed_apps()
+                .find(|app| sandbox.is_none_or(|id| in_sandbox(&app.app_id, id)) && matches(app))
+        };
+        app_id
+            .filter(|id| !id.is_empty())
+            .and_then(|app_id| {
+                let id = app_id.strip_suffix(".desktop").unwrap_or(app_id);
+                // `Some App`'s file is `some-app.desktop`.
+                let dashed = id.replace(' ', "-");
+                find(&|app| app.app_id == id)
+                    .or_else(|| find(&|app| class(app, app_id, &same)))
+                    .or_else(|| find(&|app| alike(&app.app_id, &dashed)))
+                    .or_else(|| find(&|app| class(app, app_id, &alike)))
+            })
+            .or_else(|| find(&|app| sandbox == Some(app.app_id.as_str())))
+    }
+}
+
+/// Whether a sandbox may own the desktop file `id`: a Flatpak exports only
+/// names that start with its app id (`check_app_id_prefix`).
+fn in_sandbox(id: &str, sandbox: &str) -> bool {
+    id.strip_prefix(sandbox)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
 }
 
 impl SearchProvider for AppProvider {
@@ -490,6 +562,36 @@ pub fn set_launch_environment(vars: Vec<(String, String)>) {
 /// The session variables launched apps inherit.
 pub fn launch_environment() -> Vec<(String, String)> {
     LAUNCH_ENV.lock().map(|env| env.clone()).unwrap_or_default()
+}
+
+/// Where the programs a person starts from the shell start: the active
+/// workspace's directory (`org.tuna.shell.strip workspace-directories`).
+/// `None` leaves them the shell's own.
+static LAUNCH_DIRECTORY: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+
+/// Replace the directory launched programs start in.
+pub fn set_launch_directory(directory: Option<PathBuf>) {
+    if let Ok(mut current) = LAUNCH_DIRECTORY.lock() {
+        *current = directory;
+    }
+}
+
+/// Start `command` in the current launch directory. Only for what a person
+/// starts on the workspace: [`application_command`] also runs the shell's
+/// own helpers, such as Settings panels.
+pub fn apply_launch_directory(command: &mut Command) {
+    let directory = LAUNCH_DIRECTORY.lock().ok().and_then(|d| d.clone());
+    start_in(command, directory.as_deref());
+}
+
+/// Start `command` in `directory`, with `PWD` to match. One that is missing
+/// or cannot be entered is ignored: the spawn would fail with it, and a
+/// missing one reads as a missing program.
+fn start_in(command: &mut Command, directory: Option<&Path>) {
+    // Looking up `.` in it needs the permission that entering it does.
+    if let Some(directory) = directory.filter(|dir| dir.join(".").is_dir()) {
+        command.current_dir(directory).env("PWD", directory);
+    }
 }
 
 /// Caller environment for variables the shell overrides privately. Capture
@@ -651,7 +753,9 @@ fn spawn(
     let (program, args) = argv
         .split_first()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "empty Exec argv"))?;
-    let child = application_command(program)
+    let mut command = application_command(program);
+    apply_launch_directory(&mut command);
+    let child = command
         .args(args)
         .envs(environment.iter().map(|(k, v)| (k, v)))
         .stdin(Stdio::null())
@@ -771,7 +875,6 @@ mod tests {
     use super::*;
     use crate::search::SearchAction;
     use std::fs;
-    use std::path::Path;
 
     #[test]
     fn application_environment_is_restored_only_for_commands_and_gio_launches() {
@@ -913,6 +1016,79 @@ mod tests {
                 app_id: "term".to_owned()
             }
         );
+    }
+
+    fn window_apps(entries: &[(&str, &str)]) -> AppProvider {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for (id, extra) in entries {
+            write_entry(
+                dir.path(),
+                &format!("{id}.desktop"),
+                &format!("[Desktop Entry]\nName={id}\nExec=true\nType=Application\n{extra}"),
+            );
+        }
+        AppProvider::in_dirs(&[dir.path().to_owned()])
+    }
+
+    #[test]
+    fn a_window_belongs_to_the_app_its_id_or_startup_class_names() {
+        let apps = window_apps(&[
+            ("com.rioterm.Rio", "StartupWMClass=Rio\n"),
+            ("org.gnome.Nautilus", ""),
+            ("code", "StartupWMClass=Code\n"),
+            ("code-url-handler", "NoDisplay=true\nStartupWMClass=Code\n"),
+            ("some-app", ""),
+            ("org.example.Hidden", "NoDisplay=true\n"),
+        ]);
+        let app = |id| {
+            apps.window_app(Some(id), None)
+                .map(|app| app.app_id.as_str())
+        };
+        assert_eq!(app("rio"), Some("com.rioterm.Rio"));
+        assert_eq!(app("Rio"), Some("com.rioterm.Rio"));
+        assert_eq!(app("org.gnome.Nautilus"), Some("org.gnome.Nautilus"));
+        assert_eq!(
+            app("org.gnome.Nautilus.desktop"),
+            Some("org.gnome.Nautilus")
+        );
+        assert_eq!(app("Code"), Some("code"), "the listed app first");
+        assert_eq!(app("Some App"), Some("some-app"));
+        assert_eq!(app("org.example.Hidden"), Some("org.example.Hidden"));
+        assert_eq!(app("nautilus"), None);
+        assert_eq!(app(""), None);
+        assert_eq!(apps.window_app(None, None).map(|app| &app.app_id), None);
+        assert!(apps.entry("org.example.Hidden").is_none());
+        assert!(apps.installed("org.example.Hidden").is_some());
+    }
+
+    #[test]
+    fn a_sandboxed_window_belongs_only_to_its_sandboxs_apps() {
+        let apps = window_apps(&[
+            ("rio", "StartupWMClass=Rio\n"),
+            ("com.rioterm.Rio", "StartupWMClass=Rio\n"),
+            ("com.google.Chrome", ""),
+            (
+                "com.google.Chrome.flextop.chat",
+                "StartupWMClass=crx_chat\n",
+            ),
+            ("com.google.ChromeDev", "StartupWMClass=dev\n"),
+        ]);
+        let app = |id, sandbox| {
+            apps.window_app(id, Some(sandbox))
+                .map(|app| app.app_id.as_str())
+        };
+        let rio = "com.rioterm.Rio";
+        assert_eq!(app(Some("rio"), rio), Some(rio), "not the host's Rio");
+        assert_eq!(app(Some("anything"), rio), Some(rio));
+        assert_eq!(app(None, rio), Some(rio));
+        let chrome = "com.google.Chrome";
+        assert_eq!(
+            app(Some("crx_chat"), chrome),
+            Some("com.google.Chrome.flextop.chat"),
+            "a web app is an app of its own"
+        );
+        assert_eq!(app(Some("dev"), chrome), Some(chrome));
+        assert_eq!(app(Some("rio"), "org.example.Gone"), None);
     }
 
     #[test]
@@ -1098,6 +1274,7 @@ Type=Application
             categories: Vec::new(),
             new_window: Default::default(),
             terminal: false,
+            startup_wm_class: None,
         };
         let mut tracker = LaunchTracker::new();
         assert!(tracker.launch(&entry).is_err());
@@ -1279,5 +1456,66 @@ Type=Application
             std::thread::sleep(Duration::from_millis(5));
         }
         assert!(!proc.exists(), "launched pid {pid} was never reaped");
+    }
+
+    #[test]
+    fn a_launch_directory_sets_the_working_directory_and_pwd() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = dir.path().canonicalize().expect("canonical tempdir");
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "echo \"$PWD\"; readlink /proc/self/cwd"]);
+        start_in(&mut command, Some(&dir));
+        assert_eq!(command.get_current_dir(), Some(dir.as_path()));
+        assert!(command
+            .get_envs()
+            .any(|env| env == ("PWD".as_ref(), Some(dir.as_os_str()))));
+        let output = command.output().expect("run in the directory");
+        let dir = dir.display();
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            format!("{dir}\n{dir}\n")
+        );
+    }
+
+    #[test]
+    fn a_missing_launch_directory_leaves_the_command_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = dir.path().join("file");
+        fs::write(&file, "").expect("write file");
+        let missing = dir.path().join("missing");
+        for directory in [None, Some(missing.as_path()), Some(file.as_path())] {
+            let mut command = Command::new("/bin/true");
+            start_in(&mut command, directory);
+            assert_eq!(command.get_current_dir(), None, "{directory:?}");
+            assert_eq!(command.get_envs().count(), 0, "{directory:?}");
+            assert!(command.status().expect("still starts").success());
+        }
+        // One nobody may enter must not fail the launch either (root may).
+        let closed = dir.path().join("closed");
+        fs::create_dir(&closed).expect("create directory");
+        fs::set_permissions(&closed, fs::Permissions::from_mode(0o600)).expect("close it");
+        let mut command = Command::new("/bin/true");
+        start_in(&mut command, Some(&closed));
+        assert!(command.status().expect("still starts").success());
+    }
+
+    #[test]
+    fn an_app_starts_in_the_launch_directory() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let out = dir.path().join("cwd");
+        let argv = [
+            "/bin/sh".into(),
+            "-c".into(),
+            "readlink /proc/self/cwd >\"$0\"".into(),
+            out.clone().into(),
+        ];
+        // A directory that stays, as tests launching beside this one use it too.
+        set_launch_directory(Some("/usr".into()));
+        let launched = spawn("cwd-test", &argv, false, &[]);
+        set_launch_directory(None);
+        let mut child = launched.expect("launch").child.expect("child");
+        assert!(child.wait().expect("wait").success());
+        assert_eq!(fs::read_to_string(&out).expect("read cwd"), "/usr\n");
     }
 }

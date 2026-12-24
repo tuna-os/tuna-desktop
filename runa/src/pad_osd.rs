@@ -423,7 +423,7 @@ const GAP: f32 = 12.0;
 const LABEL: f32 = 320.0;
 const ACTION: f32 = 230.0;
 const KEYS: f32 = 160.0;
-const DONE: f32 = 80.0;
+const DONE: f32 = 130.0;
 const CONTROL: f32 = 34.0;
 
 fn control(key: &str, label: &str, width: f32, enabled: bool) -> El {
@@ -484,7 +484,7 @@ fn actions(edited: &Edited) -> El {
             },
         )
     });
-    list("pad-actions", &tr("Action"), rows)
+    list("pad-actions", "Action", rows)
 }
 
 pub fn view(p: &PadUi, cx: &mut Cx<PadUi>) -> El {
@@ -515,7 +515,7 @@ pub fn view(p: &PadUi, cx: &mut Cx<PadUi>) -> El {
     let others = || pad.info.group_pads.iter().filter(|g| g.pad != pad.info.pad);
     let mut lists = Vec::new();
     if others().next().is_some() {
-        let button = shell::round_button("pad-others", &tr("Pads"), "pan-down-symbolic")
+        let button = shell::round_button("pad-others", "Pads", "pan-down-symbolic")
             .expanded(p.pads)
             .on_press(|p: &mut PadUi| p.pads = !p.pads);
         top = top.child(button);
@@ -525,7 +525,7 @@ pub fn view(p: &PadUi, cx: &mut Cx<PadUi>) -> El {
                 shell::window_menu_row(&format!("pad-{pad}"), &g.name, true, false)
                     .on_press(move |p: &mut PadUi| p.ask(PadAsk::Other(pad)))
             });
-            let all = list("pad-list", &tr("Pads"), rows);
+            let all = list("pad-list", "Pads", rows);
             let all = row().w(width).justify_center().child(all);
             lists.push(all.absolute(0.0, PADDING + head + 6.0));
         }

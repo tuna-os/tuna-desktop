@@ -43,6 +43,93 @@ if grep -q 'GtkText - did not receive a focus-out event' "$ARTIFACTS/polkit-focu
 fi
 pass G-POLKIT-FOCUS "polkit rejection and acceptance leave no GtkText focus-out warning"
 
+# Another app's mount prompts (#361): one client asks over
+# org.gtk.MountOperationHandler as GtkMountOperation does, keeping its
+# connection, since prompts belong to the sender.
+MOUNT_REQUESTS="$ARTIFACTS/mount-requests"
+MOUNT_REPLIES="$ARTIFACTS/mount-replies"
+: >"$MOUNT_REQUESTS"
+"$PY" "$ROOT/scripts/lib/tuna-mount-handler-client.py" "$MOUNT_REQUESTS" "$MOUNT_REPLIES" \
+    >"$ARTIFACTS/mount-client.log" 2>&1 &
+mount_client=$!
+MOUNT_PIDS="$mount_client"
+# Two busy processes, each marked as GLib marks an app it launches.
+for mount_app in alpha beta; do
+    sh -c 'export GIO_LAUNCHED_DESKTOP_FILE="$1" GIO_LAUNCHED_DESKTOP_FILE_PID=$$; exec sleep 600' sh \
+        "$XDG_DATA_HOME/applications/tuna-test-$mount_app.desktop" &
+    MOUNT_PIDS="$MOUNT_PIDS $!"
+done
+read -r _ mount_alpha mount_beta <<EOF
+$MOUNT_PIDS
+EOF
+# TAG METHOD ARGUMENTS (JSON): the reply is logged as "TAG CODE DETAILS".
+mount_ask() { printf '%s\t%s\t%s\n' "$1" "$2" "$3" >>"$MOUNT_REQUESTS"; }
+mount_fail() {
+    scrot -o "$ARTIFACTS/24h-mount-fail.png" >/dev/null || true
+    cat "$ARTIFACTS/mount-client.log" "$MOUNT_REPLIES" >&2 || true
+    fail G-MOUNT-HANDLER "$1"
+}
+mount_replied() {
+    mount_end=$(($(date +%s) + 10))
+    until grep -qxF -- "$1" "$MOUNT_REPLIES" 2>/dev/null; do
+        [ "$(date +%s)" -lt "$mount_end" ] || return 1
+        sleep 0.2
+    done
+}
+# The tree $1.json holds a showing node named $2 and, given $3, none named $3.
+mount_shows() {
+    a11y_until "$ARTIFACTS/a11y-mount-$1.json" \
+        "any(.[]; .showing and .name == \"$2\") and (any(.[]; .showing and .name == \"${3:-no such node}\") | not)" 15
+}
+mount_layers() { cstate "([.layers[] | select(.namespace == \"tuna-mount-operation\")] | length) == $1" "$1 mount prompts" 10; }
+mount_ask busy ShowProcesses "[\"op\", \"Volume is busy\\nTwo processes\", \"\", [$mount_alpha, $mount_client], [\"Cancel\", \"Unmount Anyway\"]]"
+mount_shows busy "Tuna Desktop Test alpha" "Tuna Desktop Test beta" ||
+    mount_fail "the busy-volume prompt does not name the app holding the volume"
+showing "$ARTIFACTS/a11y-mount-busy.json" "Volume is busy" || mount_fail "the busy-volume prompt has no title"
+scrot -o "$ARTIFACTS/24h-mount-busy.png" >/dev/null
+mount_ask update ShowProcesses "[\"op\", \"Volume is still busy\", \"\", [$mount_beta], [\"Cancel\", \"Unmount Anyway\"]]"
+mount_shows update "Tuna Desktop Test beta" "Tuna Desktop Test alpha" ||
+    mount_fail "asking again did not update the listed apps"
+mount_replied "busy 2 {}" || mount_fail "the updated call was not answered unhandled"
+mount_layers 1 || mount_fail "asking again opened a second prompt"
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-mount-choice.json" 20 \
+    --press "Unmount Anyway" || mount_fail "could not press Unmount Anyway"
+mount_replied 'update 0 {"choice": 1}' || mount_fail "the choice did not reach the caller"
+mount_layers 0 || mount_fail "the answered prompt stayed up"
+mount_ask wrong AskPassword '["op", "Authentication Required\nUnlock “STICK”", "", "", "", 1]'
+mount_shows password "Unlock" || mount_fail "no passphrase prompt"
+sleep 0.5
+xdotool type --delay 30 "not-it"
+xdotool key Return
+mount_replied 'wrong 0 {"hidden_volume": false, "password": "not-it", "password_save": 0, "pim": 0, "system_volume": false}' ||
+    mount_fail "the passphrase did not reach the caller"
+mount_ask right AskPassword '["op", "Authentication Required\nUnlock “STICK”", "", "", "", 1]'
+mount_shows reask "Sorry, that didn’t work. Please try again." || mount_fail "a second ask did not say so"
+mount_layers 1 || mount_fail "the second ask opened a second prompt"
+xdotool type --delay 30 "tuna-proof"
+xdotool key Return
+mount_replied 'right 0 {"hidden_volume": false, "password": "tuna-proof", "password_save": 0, "pim": 0, "system_volume": false}' ||
+    mount_fail "the second passphrase did not reach the caller"
+mount_ask unlocked Close '[]'
+mount_layers 0 || mount_fail "Close left the passphrase prompt up"
+mount_ask escaped AskQuestion '["op", "Mount anyway?", "", ["Cancel", "Mount"]]'
+mount_shows question "Mount anyway?" || mount_fail "no question prompt"
+sleep 0.5
+xdotool key Escape
+mount_replied "escaped 1 {}" || mount_fail "Escape did not abort the question"
+mount_layers 0 || mount_fail "the escaped question stayed up"
+mount_ask closed ShowProcesses "[\"op\", \"Volume is busy\", \"\", [$mount_alpha], [\"Cancel\"]]"
+mount_layers 1 || mount_fail "no busy-volume prompt to close"
+mount_ask close Close '[]'
+mount_replied "closed 2 {}" || mount_fail "the call Close ended was not answered unhandled"
+mount_layers 0 || mount_fail "Close left the busy-volume prompt up"
+for mount_pid in $MOUNT_PIDS; do
+    kill "$mount_pid" 2>/dev/null || true
+    wait "$mount_pid" 2>/dev/null || true
+done
+MOUNT_PIDS=""
+pass G-MOUNT-HANDLER "another app's mount prompts: the busy apps by name, updated in the same dialog with the earlier call unhandled, a choice, a passphrase asked again, Escape aborting and Close unhandled"
+
 wait_log() {
     wl_from=$1
     wl_pattern=$2
@@ -1092,6 +1179,82 @@ manual_fade_pixel() {
         sleep 0.2
     done
 }
+# Wait until the lock screen's upper-left, bottom-left and bottom-right
+# pixels, left and right of the clock and prompt, below the top bar and
+# inside the bottom buttons' 32 px margin, are each within 26 of the given
+# "r g b". The background is multiplied by LOCK_BRIGHTNESS (0.65), so a full
+# channel reads 166. The tolerance covers a sample's distance from its
+# gradient stop and the blur. lock_seen keeps the last read.
+lock_colors_near() { # label upper-left bottom-left bottom-right
+    lock_shot="$ARTIFACTS/23b-lock-colors-$1.png"
+    lock_end=$(($(date +%s) + 20))
+    while :; do
+        scrot -o "$lock_shot" >/dev/null
+        lock_ul=$(px "$lock_shot" 10 80)
+        lock_bl=$(px "$lock_shot" 10 $((HEIGHT - 10)))
+        lock_br=$(px "$lock_shot" $((WIDTH - 10)) $((HEIGHT - 10)))
+        lock_seen="upper-left $lock_ul, bottom-left $lock_bl, bottom-right $lock_br"
+        if echo "$lock_ul $lock_bl $lock_br $2 $3 $4" | awk '
+            NF != 18 { exit 1 }
+            { for (i = 1; i <= 9; i++) { d = $i - $(i + 9); if (d > 26 || d < -26) exit 1 } }'; then
+            return 0
+        fi
+        [ "$(date +%s)" -ge "$lock_end" ] && return 1
+        sleep 0.5
+    done
+}
+# G-LOCK-BACKGROUND-COLORS, on the landed lock screen over G-LOCK-BACKGROUND's
+# opaque green picture. The desktop's colours are magenta meanwhile: the lock
+# screen clears to that, dimmed, until its own background is ready, and it
+# must never pass for the lock's colours.
+lock_background_colors_gate() {
+    wallpaper_colors_save
+    lock_colors_save
+    tuna_gsettings_set org.gnome.desktop.background color-shading-type solid
+    tuna_gsettings_set org.gnome.desktop.background primary-color '#ff00ff'
+    tuna_gsettings_set org.gnome.desktop.background secondary-color '#ff00ff'
+    # Negative control: an opaque picture hides every colour.
+    tuna_gsettings_set org.gnome.desktop.screensaver picture-options zoom
+    lock_colors_near picture "0 166 0" "0 166 0" "0 166 0" ||
+        fail G-LOCK-BACKGROUND-COLORS "the opaque green lock picture did not paint: $lock_seen"
+    tuna_gsettings_set org.gnome.desktop.screensaver color-shading-type horizontal
+    tuna_gsettings_set org.gnome.desktop.screensaver primary-color '#ff0000'
+    tuna_gsettings_set org.gnome.desktop.screensaver secondary-color '#0000ff'
+    # Nothing should change here or below for secondary-color under solid:
+    # leave a wrong repaint time to show.
+    sleep 2
+    lock_colors_near picture-over-colors "0 166 0" "0 166 0" "0 166 0" ||
+        fail G-LOCK-BACKGROUND-COLORS "the lock colours showed over an opaque picture: $lock_seen"
+    tuna_gsettings_set org.gnome.desktop.screensaver color-shading-type solid
+    tuna_gsettings_set org.gnome.desktop.screensaver picture-options none
+    lock_colors_near solid "166 0 0" "166 0 0" "166 0 0" ||
+        fail G-LOCK-BACKGROUND-COLORS "picture-options none with solid shading did not paint the dimmed primary-color red: $lock_seen"
+    tuna_gsettings_set org.gnome.desktop.screensaver secondary-color '#00ffff'
+    sleep 2
+    lock_colors_near solid-secondary "166 0 0" "166 0 0" "166 0 0" ||
+        fail G-LOCK-BACKGROUND-COLORS "secondary-color changed a solid lock background: $lock_seen"
+    tuna_gsettings_set org.gnome.desktop.screensaver primary-color '#ffff00'
+    lock_colors_near solid-primary "166 166 0" "166 166 0" "166 166 0" ||
+        fail G-LOCK-BACKGROUND-COLORS "a live primary-color change did not repaint yellow: $lock_seen"
+    tuna_gsettings_set org.gnome.desktop.screensaver primary-color '#ff0000'
+    tuna_gsettings_set org.gnome.desktop.screensaver secondary-color '#0000ff'
+    tuna_gsettings_set org.gnome.desktop.screensaver color-shading-type horizontal
+    lock_colors_near horizontal "166 0 0" "166 0 0" "0 0 166" ||
+        fail G-LOCK-BACKGROUND-COLORS "horizontal shading did not run from red on the left to blue on the right: $lock_seen"
+    tuna_gsettings_set org.gnome.desktop.screensaver color-shading-type vertical
+    lock_colors_near vertical "166 0 0" "0 0 166" "0 0 166" ||
+        fail G-LOCK-BACKGROUND-COLORS "vertical shading did not run from red at the top to blue at the bottom: $lock_seen"
+    tuna_gsettings_set org.gnome.desktop.screensaver secondary-color '#00ffff'
+    lock_colors_near vertical-secondary "166 0 0" "0 166 166" "0 166 166" ||
+        fail G-LOCK-BACKGROUND-COLORS "a live secondary-color change did not repaint the gradient's end cyan: $lock_seen"
+    lock_colors_restore
+    wallpaper_colors_restore
+    lock_colors_near restored "0 166 0" "0 166 0" "0 166 0" ||
+        fail G-LOCK-BACKGROUND-COLORS "the lock picture did not return with its settings: $lock_seen"
+    cstate '.locked' "still locked after the lock background changes" 5 ||
+        fail G-LOCK-BACKGROUND-COLORS "the session did not stay locked"
+    pass G-LOCK-BACKGROUND-COLORS "org.gnome.desktop.screensaver picture-options none, primary-color, secondary-color and color-shading-type paint dimmed solid, horizontal and vertical lock backgrounds and repaint live, never in the desktop's colours; an opaque picture hides them"
+}
 screen_active | grep -q false || fail G-SCREENSAVER "screen saver started active"
 
 # A distinct solid background makes the screen-saver URI observable.
@@ -1168,6 +1331,7 @@ while :; do
     sleep 0.3
 done
 pass G-LOCK-BACKGROUND "picture-uri supplies the blurred, dimmed lock background"
+lock_background_colors_gate
 pass G-SUSPEND-LOCK "Suspend asks logind, and PrepareForSleep locks the session"
 screen_active | grep -q true || fail G-SCREENSAVER "GetActive did not reflect the lock"
 xdotool key XF86AudioRaiseVolume
@@ -1180,6 +1344,18 @@ gdbus call --session --dest org.gnome.ScreenSaver --object-path /org/gnome/Scree
     --method org.gnome.ScreenSaver.SetActive false >/dev/null || fail G-SCREENSAVER "SetActive failed"
 cstate '.locked' "still locked after SetActive(false)" 5 || fail G-SCREENSAVER "D-Bus unlocked without authentication"
 pass G-SCREENSAVER "GetActive reports the compositor lock; SetActive(false) cannot bypass PAM"
+# With `scripting` on, the lock still refuses scripts (#2014). Off answers
+# Disabled first, so Locked also shows that the key was read.
+tuna_gsettings_set org.tuna.shell.strip scripting true
+end=$(($(date +%s) + 10))
+until strip_locked="$(gdbus call --session --dest org.tuna.Shell.Strip --object-path /org/tuna/Shell/Strip \
+    --method org.tuna.Shell.Strip1.GetLayout 2>&1)"; case $strip_locked in *org.tuna.Shell.Strip.Error.Locked*) true ;; *) false ;; esac; do
+    [ "$(date +%s)" -lt "$end" ] ||
+        fail G-SCROLL-SCRIPTING-LOCKED "GetLayout on the lock screen answered $strip_locked, not Locked"
+    sleep 0.2
+done
+tuna_gsettings_reset org.tuna.shell.strip scripting
+pass G-SCROLL-SCRIPTING-LOCKED "org.tuna.Shell.Strip answers Locked on the lock screen with scripting on"
 
 # Lock-screen power rows follow org.gnome.desktop.screensaver restart-enabled
 # (gnome-shell 51 systemActions.js, #365). Drawn inside the lock surface: the
@@ -1499,16 +1675,16 @@ EOF
     xdotool type --delay 30 "$UNLOCK_PASSWORD"
     xdotool key Return
     cstate '(.locked | not)' "shortcut lock unlocked through PAM" 15 || fail G-LOCK-KEY "shortcut lock did not unlock"
-    # Only after PAM: the curtain lifts off the session over 300 ms, from
+    # Only after PAM: the curtain lifts off the session over 250 ms, from
     # the frozen clock where the unlock happened (850 ms after the lock
     # landed, once the manual lock's fade has run its course).
     cstate ".transitions.lock_curtain.started > $curtain_started" "curtain lifting" 10 ||
         fail G-LOCK-SLIDE "the curtain did not start lifting after unlocking"
     tvalue lock_curtain 0 || fail G-LOCK-SLIDE "the lift did not start from the covering curtain"
-    anim_clock 1000
-    tvalue lock_curtain 0.75 || fail G-LOCK-SLIDE "the curtain was not at ease-out-quad 75% up 150 ms into the lift"
-    scrot "$ARTIFACTS/25b-unlock-curtain-150ms.png" >/dev/null
-    anim_clock 1150
+    anim_clock 975
+    tvalue lock_curtain 0.75 || fail G-LOCK-SLIDE "the curtain was not at ease-out-quad 75% up 125 ms into the lift"
+    scrot "$ARTIFACTS/25b-unlock-curtain-125ms.png" >/dev/null
+    anim_clock 1100
     tsettled lock_curtain "$curtain_started" "$curtain_frames" ||
         fail G-LOCK-SLIDE "the curtain did not lift and settle after unlocking"
     cstate '.transitions.lock_curtain.value == null' "curtain gone" 5 ||
@@ -1645,6 +1821,77 @@ EOF
     [ "$(wc -l <"$POWER_LOG")" -eq "$lockpow_log_lines" ] ||
         fail G-LOCK-POWER-UNLOCK "a cancelled Restart reached logind: $(tail -n +$((lockpow_log_lines + 1)) "$POWER_LOG")"
     pass G-LOCK-POWER-UNLOCK "an open Restart dialog moves from its overlay to the lock screen when the session locks and back when PAM unlocks it; Escape and Cancel end it without reaching logind"
+    # The polkit agent follows the lock (#1637): only a parent's approval of
+    # more screen time is asked for on the lock screen, where answering it
+    # unlocks nothing; any other request waits, unanswered, for the unlock.
+    polkit_ask() {
+        gdbus call --system --timeout 300 --dest "$agent_name" --object-path "$agent_path" \
+            --method org.freedesktop.PolicyKit1.AuthenticationAgent.BeginAuthentication \
+            "$1" "Authentication is required while locked." "" "{}" "$2" \
+            "[('unix-user', {'uid': <uint32 $(id -u)>})]" >"$ARTIFACTS/$2-reply" 2>&1 &
+    }
+    polkit_authenticate='any(.[]; .showing and .name == "Authenticate")'
+    polkit_overlay='any((.layers // [])[]; .namespace == "tuna-polkit")'
+    xdotool key super+l
+    cstate '.locked' "locked for the polkit agent" 10 || fail G-POLKIT-LOCKED "Super+L did not lock"
+    manual_fade_off || fail G-POLKIT-LOCKED "the lock's lightbox did not light off"
+    polkit_locked_mark=$(($(wc -l <"$LOG") + 1))
+    polkit_ask org.tuna.proof polkit-locked-other
+    polkit_other_pid=$!
+    wait_log "$polkit_locked_mark" '^tuna-shell-gtk: polkit request waits for the unlock$' 10 ||
+        fail G-POLKIT-LOCKED "the agent did not put org.tuna.proof off until the unlock"
+    sleep 1
+    end_dump_until polkit-locked-waiting "$polkit_authenticate | not" 5 ||
+        fail G-POLKIT-LOCKED "a request other than the extension showed a dialog on the lock screen"
+    cstate ".locked and ($polkit_overlay | not)" "no polkit overlay behind the lock" 5 ||
+        fail G-POLKIT-LOCKED "a request other than the extension opened its overlay behind the lock"
+    if [ -s "$ARTIFACTS/polkit-locked-other-reply" ] || ! kill -0 "$polkit_other_pid" 2>/dev/null; then
+        fail G-POLKIT-LOCKED "the waiting request was answered: $(cat "$ARTIFACTS/polkit-locked-other-reply")"
+    fi
+    polkit_ask org.freedesktop.Malcontent.SessionLimits.Extend polkit-locked-extend
+    polkit_extend_pid=$!
+    end_dump_until polkit-locked-extend "$polkit_authenticate" 10 ||
+        fail G-POLKIT-LOCKED "the extension's request shows no dialog on the lock screen: $(cat "$ARTIFACTS/polkit-locked-extend-reply")"
+    cstate ".locked and ($polkit_overlay | not)" "the dialog is the lock screen's" 5 ||
+        fail G-POLKIT-LOCKED "the extension's dialog is not on the lock screen"
+    sleep 1
+    scrot "$ARTIFACTS/24h-polkit-locked.png" >/dev/null
+    xdotool type --delay 30 "not-it"
+    xdotool key Return
+    end_dump_until polkit-locked-failed 'any(.[]; .showing and (.name | test("Please try again")))' 10 ||
+        fail G-POLKIT-LOCKED "a wrong password on the lock screen did not say so"
+    kill -0 "$polkit_extend_pid" 2>/dev/null ||
+        fail G-POLKIT-LOCKED "a wrong password answered the request: $(cat "$ARTIFACTS/polkit-locked-extend-reply")"
+    xdotool type --delay 30 "tuna-proof"
+    xdotool key Return
+    polkit_end=$(($(date +%s) + 10))
+    until [ -s "$ARTIFACTS/polkit-locked-extend-reply" ] || [ "$(date +%s)" -gt "$polkit_end" ]; do sleep 0.3; done
+    grep -q "^()" "$ARTIFACTS/polkit-locked-extend-reply" ||
+        fail G-POLKIT-LOCKED "the right password did not authorize: $(cat "$ARTIFACTS/polkit-locked-extend-reply")"
+    end_dump_until polkit-locked-answered "$polkit_authenticate | not" 5 ||
+        fail G-POLKIT-LOCKED "the answered dialog stayed on the lock screen, or the waiting one took its place"
+    sleep 1
+    cstate '.locked' "still locked after the approval" 2 ||
+        fail G-POLKIT-LOCKED "authorizing on the lock screen unlocked the session"
+    [ ! -s "$ARTIFACTS/polkit-locked-other-reply" ] ||
+        fail G-POLKIT-LOCKED "the waiting request was answered while locked: $(cat "$ARTIFACTS/polkit-locked-other-reply")"
+    xdotool mousemove --window "$WID" $((WIDTH / 2)) $((HEIGHT * 3 / 4)) click 1
+    sleep 1
+    xdotool type --delay 30 "$UNLOCK_PASSWORD"
+    xdotool key Return
+    cstate "(.locked | not) and ($polkit_overlay)" "unlocked with the waiting request's dialog" 15 ||
+        fail G-POLKIT-LOCKED "the waiting request got no dialog after the unlock"
+    end_dump_until polkit-unlocked "$polkit_authenticate" 10 ||
+        fail G-POLKIT-LOCKED "the waiting request's dialog does not ask after the unlock"
+    sleep 1
+    xdotool key Escape
+    polkit_end=$(($(date +%s) + 10))
+    until [ -s "$ARTIFACTS/polkit-locked-other-reply" ] || [ "$(date +%s)" -gt "$polkit_end" ]; do sleep 0.3; done
+    grep -q "PolicyKit1.Error.Cancelled" "$ARTIFACTS/polkit-locked-other-reply" ||
+        fail G-POLKIT-LOCKED "cancelling did not answer the call: $(cat "$ARTIFACTS/polkit-locked-other-reply")"
+    cstate "$polkit_overlay | not" "polkit dialog gone" 5 ||
+        fail G-POLKIT-LOCKED "the cancelled dialog stayed up"
+    pass G-POLKIT-LOCKED "while locked, only the screen-time extension's request shows its dialog, on the lock screen; a wrong password is refused there and the right one authorizes without unlocking; another request waits unanswered and is asked for after the PAM unlock"
     # Reduced Motion keeps GNOME's opacity change and drops the slide.
     tuna_gsettings_set org.gnome.desktop.a11y.interface reduced-motion 'reduce'
     cstate '.motion_policy == "fade-only"' "reduced curtain" ||
@@ -2236,6 +2483,7 @@ pass G-TRANSIENT-SETTLE "OSD, banners, panel menus (fade, rise and growth), quic
 # G-INSTALLED-STABLE, so it proves only the focus indication.
 a11y_focus_ring_proof
 if [ "$INSTALLED_PACKAGE" = 0 ]; then a11y_transient_stable_proof; fi
+if [ "$INSTALLED_PACKAGE" = 0 ]; then a11y_high_contrast_proof; fi
 if [ "$INSTALLED_PACKAGE" = 0 ]; then a11y_menu_restart_proof; fi
 
 grep -q panicked "$LOG" && fail G-NOPANIC "panic in nested log"

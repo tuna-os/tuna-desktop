@@ -29,6 +29,7 @@ use crate::logic::{
 use crate::session::{Cmd, Level, Quick, QuickMenu, QuickRow};
 use crate::shortcuts::Change;
 use crate::sound_feedback::{self, Stream};
+use crate::words::{fill, ntr, ptr, ptrs, tr, trs, trs_or};
 use crate::wwan::{self, WwanDevice};
 use crate::{audio_devices, mobile};
 
@@ -54,6 +55,8 @@ const POWER: [(&str, &str); 2] = [
     ),
     ("net.hadess.PowerProfiles", "/net/hadess/PowerProfiles"),
 ];
+/// Of the sound settings.
+const LOUDER: &str = "allow-volume-above-100-percent";
 /// `wpctl`'s and `pw-cli`'s words for the devices in use.
 const SINK: &str = "@DEFAULT_AUDIO_SINK@";
 const SOURCE: &str = "@DEFAULT_AUDIO_SOURCE@";
@@ -198,6 +201,15 @@ impl Services {
             });
         });
         glib::spawn_future_local(listen_to_audio(services.clone()));
+        if let Some(sound) = &services.sound {
+            let s = Rc::downgrade(&services);
+            sound.connect_changed(Some(LOUDER), move |_, _| {
+                if let Some(s) = s.upgrade() {
+                    s.keep_limit();
+                    (s.changed)();
+                }
+            });
+        }
         services
     }
 
@@ -290,7 +302,11 @@ impl Services {
             cmd: Some(Cmd::Ask(Ask::AudioOutput(row.output))),
             ..QuickRow::default()
         });
-        sound_menu("audio-headphones-symbolic", "Sound Output", rows.collect())
+        sound_menu(
+            "audio-headphones-symbolic",
+            &tr("Sound Output"),
+            rows.collect(),
+        )
     }
 
     /// The same beside the microphone's slider.
@@ -304,12 +320,34 @@ impl Services {
             cmd: Some(Cmd::Ask(Ask::AudioInput(input.clone()))),
             ..QuickRow::default()
         });
-        sound_menu(icon, "Sound Input", rows.collect())
+        sound_menu(icon, &tr("Sound Input"), rows.collect())
     }
 
     fn limit(&self) -> f64 {
-        const KEY: &str = "allow-volume-above-100-percent";
-        logic::volume_limit(self.sound.as_ref().is_some_and(|s| s.boolean(KEY)))
+        logic::volume_limit(self.sound.as_ref().is_some_and(|s| s.boolean(LOUDER)))
+    }
+
+    /// Turns down what is louder than the user allows (any more), muted or not.
+    fn keep_limit(self: &Rc<Self>) {
+        let limit = self.limit();
+        let loud = {
+            let state = self.state.borrow();
+            let level = state.sound.sink.map(|(percent, _)| percent);
+            level.map(|percent| state.audio.unbalanced_level(true).unwrap_or(percent))
+        };
+        if loud.is_some_and(|loud| too_loud(loud, limit)) {
+            let s = self.clone();
+            glib::spawn_future_local(async move { write_level(&s, true, limit, limit).await });
+        }
+    }
+
+    /// Whether the power profile is the one that saves power.
+    pub fn power_saver(&self) -> bool {
+        let state = self.state.borrow();
+        state
+            .power
+            .as_ref()
+            .is_some_and(|p| p.profile == "power-saver")
     }
 
     /// The toggles for what this computer has, in GNOME's order.
@@ -352,23 +390,27 @@ impl Services {
         let wire = logic::wired_toggle(&net.wired, net.connectivity);
         let wifi = net.wifi.as_ref().filter(|w| w.enabled);
         if wire.checked {
-            icons.push(Status::new(Place::Network, wire.icon, "Wired"));
+            icons.push(Status::new(Place::Network, wire.icon, wired_name()));
         } else if let Some(n) = wifi.and_then(|w| w.networks.iter().find(|n| n.active)) {
             icons.push(Status::new(
                 Place::Network,
                 logic::signal_icon(n.strength),
-                "Wi-Fi",
+                wifi_name(),
             ));
         }
         if let Some((percent, muted)) = sound.sink {
             let icon = logic::volume_icon(percent, muted);
-            icons.push(Status::new(Place::Volume, icon, "Volume"));
+            icons.push(Status::new(Place::Volume, icon, tr("Volume")));
         }
         if let Some(p) = &state.power
             && logic::power_mode_checked(&p.profile)
         {
             let icon = logic::power_mode_icon(&p.profile);
-            icons.push(Status::new(Place::PowerMode, icon, "Power Mode"));
+            icons.push(Status::new(
+                Place::PowerMode,
+                icon,
+                ptr(POWER_TITLE, "Power Mode"),
+            ));
         }
         icons
     }
@@ -545,9 +587,50 @@ fn sound_menu(icon: &str, title: &str, rows: Vec<QuickRow>) -> Option<QuickMenu>
         icon: icon.into(),
         title: title.into(),
         rows,
-        settings: Some(("Sound Settings", "sound")),
+        settings: Some((trs("Sound Settings"), "sound")),
         ..QuickMenu::default()
     })
+}
+
+/// GNOME's words for them, or in English the GTK shell's.
+pub fn wifi_name() -> &'static str {
+    trs_or("Wi–Fi", "Wi-Fi")
+}
+
+pub fn power_mode_name() -> &'static str {
+    ptrs(POWER_TITLE, "Power Mode")
+}
+
+pub fn mobile_name() -> &'static str {
+    trs_or("Mobile Connections", "Mobile Network")
+}
+
+pub fn wired_name() -> &'static str {
+    trs_or("Wired Connections", "Wired")
+}
+
+const POWER_TITLE: &str = "Quick settings button title";
+
+/// What pressing the row of a device does.
+fn connects(connected: bool) -> &'static str {
+    match connected {
+        true => trs("Disconnect"),
+        false => trs("Connect"),
+    }
+}
+
+/// All that screen readers say of a network.
+fn described(n: &WifiNetwork) -> String {
+    let secure = match n.security.secure() {
+        true => tr("Secure"),
+        false => tr("Not secure"),
+    };
+    let strength = tr("Signal strength %s%%");
+    let strength = strength.replacen("%s", &n.strength.to_string(), 1);
+    fill(
+        "%s, %s, %s",
+        &[&n.name, &secure, &strength.replace("%%", "%")],
+    )
 }
 
 fn wifi(w: &Wifi) -> Quick {
@@ -556,23 +639,14 @@ fn wifi(w: &Wifi) -> Quick {
         icon: logic::signal_icon(n.strength).into(),
         locked: n.security.secure(),
         label: n.name.clone(),
-        described: Some(format!(
-            "{}, {}, Signal strength {}%",
-            n.name,
-            if n.security.secure() {
-                "Secure"
-            } else {
-                "Not secure"
-            },
-            n.strength
-        )),
+        described: Some(described(n)),
         checked: n.active,
         cmd: Some(Cmd::Ask(Ask::WifiJoin(n.clone()))),
         ..QuickRow::default()
     };
     Quick {
         key: "wifi",
-        title: "Wi-Fi",
+        title: wifi_name(),
         subtitle: active.filter(|_| w.enabled).map(|n| n.name.clone()),
         icon: match active {
             _ if !w.enabled => "network-wireless-disabled-symbolic",
@@ -584,9 +658,9 @@ fn wifi(w: &Wifi) -> Quick {
         cmd: Cmd::Ask(Ask::Wifi(!w.enabled)),
         menu: Some(QuickMenu {
             icon: "network-wireless-signal-excellent-symbolic".into(),
-            title: "Wi–Fi".into(),
+            title: tr("Wi–Fi"),
             rows: w.networks.iter().map(row).collect(),
-            settings: Some(("All Networks", "wifi")),
+            settings: Some((trs("All Networks"), "wifi")),
             opening: Some(Cmd::Ask(Ask::WifiScan)),
             ..QuickMenu::default()
         }),
@@ -599,17 +673,18 @@ fn wired(net: &Network) -> Option<Quick> {
         return None;
     }
     let shown: Vec<_> = net.wired.iter().filter(|d| d.shown()).collect();
+    let active = shown.iter().filter(|d| d.is_active()).count();
     let mut rows = Vec::new();
     for d in &shown {
         let name = match shown.len() {
-            1 => "Wired".to_owned(),
-            _ => format!("Wired ({})", d.interface),
+            1 => wired_name().to_owned(),
+            _ => format!("{} ({})", wired_name(), d.interface),
         };
         let ask = |a: WiredAction| Some(Cmd::Ask(Ask::WiredDo(d.path.clone(), a)));
         rows.extend(d.menu(&name).into_iter().map(|row| match row {
             WiredRow::AutoConnect { label } => QuickRow {
                 label,
-                hint: Some("Connect"),
+                hint: Some(trs("Connect")),
                 cmd: ask(WiredAction::AutoConnect),
                 ..QuickRow::default()
             },
@@ -619,7 +694,7 @@ fn wired(net: &Network) -> Option<Quick> {
                 action,
             } => QuickRow {
                 label,
-                hint: Some(if active { "Disconnect" } else { "Connect" }),
+                hint: Some(connects(active)),
                 cmd: ask(action),
                 ..QuickRow::default()
             },
@@ -634,7 +709,7 @@ fn wired(net: &Network) -> Option<Quick> {
                 ..QuickRow::default()
             },
             WiredRow::TurnOff => QuickRow {
-                label: "Turn Off".into(),
+                label: tr("Turn Off"),
                 cmd: ask(WiredAction::Disconnect),
                 ..QuickRow::default()
             },
@@ -642,16 +717,16 @@ fn wired(net: &Network) -> Option<Quick> {
     }
     Some(Quick {
         key: "wired",
-        title: "Wired",
-        subtitle: toggle.subtitle,
+        title: wired_name(),
+        subtitle: (active > 1).then(|| ntr("%d connected", "%d connected", active as u64)),
         icon: toggle.icon.into(),
         on: toggle.checked,
         cmd: Cmd::Ask(Ask::Wired),
         menu: Some(QuickMenu {
             icon: "network-wired-symbolic".into(),
-            title: "Wired Connections".into(),
+            title: tr("Wired Connections"),
             rows,
-            settings: Some(("Wired Settings", "network")),
+            settings: Some((trs("Wired Settings"), "network")),
             ..QuickMenu::default()
         }),
     })
@@ -659,17 +734,21 @@ fn wired(net: &Network) -> Option<Quick> {
 
 fn bluetooth(b: &Bluetooth) -> Quick {
     let shown = logic::bt_devices(&b.devices, b.powered);
+    let connected = shown.iter().filter(|d| d.connected).count();
     let row = |d: &BtDevice| QuickRow {
         icon: logic::bt_icon(d.icon.as_deref()),
         label: d.alias.clone(),
-        hint: Some(if d.connected { "Disconnect" } else { "Connect" }),
+        hint: Some(connects(d.connected)),
         cmd: Some(Cmd::Ask(Ask::BluetoothDevice(d.path.clone(), !d.connected))),
         ..QuickRow::default()
     };
     Quick {
         key: "bluetooth",
-        title: "Bluetooth",
-        subtitle: logic::bt_subtitle(&shown),
+        title: trs("Bluetooth"),
+        subtitle: match connected {
+            0 | 1 => logic::bt_subtitle(&shown),
+            n => Some(ntr("%d Connected", "%d Connected", n as u64)),
+        },
         icon: match b.powered {
             true => "bluetooth-active-symbolic",
             false => "bluetooth-disabled-symbolic",
@@ -679,13 +758,13 @@ fn bluetooth(b: &Bluetooth) -> Quick {
         cmd: Cmd::Ask(Ask::Bluetooth(!b.powered)),
         menu: Some(QuickMenu {
             icon: "bluetooth-active-symbolic".into(),
-            title: "Bluetooth".into(),
+            title: tr("Bluetooth"),
             empty: match b.powered {
-                true => "No available or connected devices",
-                false => "Turn on Bluetooth to connect to devices",
+                true => trs("No available or connected devices"),
+                false => trs("Turn on Bluetooth to connect to devices"),
             },
             rows: shown.iter().map(row).collect(),
-            settings: Some(("Bluetooth Settings", "bluetooth")),
+            settings: Some((trs("Bluetooth Settings"), "bluetooth")),
             ..QuickMenu::default()
         }),
     }
@@ -694,7 +773,7 @@ fn bluetooth(b: &Bluetooth) -> Quick {
 fn power_mode(profile: &str) -> Quick {
     let row = |name: &'static str| QuickRow {
         icon: logic::power_mode_icon(name).into(),
-        label: logic::power_mode_label(name).into(),
+        label: ptr("Power profile", logic::power_mode_label(name)),
         checked: name == profile,
         cmd: Some(Cmd::Ask(Ask::PowerProfile(name))),
         ..QuickRow::default()
@@ -702,16 +781,16 @@ fn power_mode(profile: &str) -> Quick {
     let icon = logic::power_mode_icon(profile);
     Quick {
         key: "power-mode",
-        title: "Power Mode",
-        subtitle: Some(logic::power_mode_label(profile).into()),
+        title: power_mode_name(),
+        subtitle: Some(ptr("Power profile", logic::power_mode_label(profile))),
         icon: icon.into(),
         on: logic::power_mode_checked(profile),
         cmd: Cmd::Ask(Ask::PowerMode),
         menu: Some(QuickMenu {
             icon: icon.into(),
-            title: "Power Mode".into(),
+            title: ptr("Quick settings menu header", "Power Mode"),
             rows: ["performance", "balanced", "power-saver"].map(row).into(),
-            settings: Some(("Power Settings", "power")),
+            settings: Some((trs("Power Settings"), "power")),
             ..QuickMenu::default()
         }),
     }
@@ -1194,15 +1273,28 @@ async fn set_level(s: Rc<Services>, output: bool, percent: f64) {
         false => (SOURCE, 100.0),
     };
     let percent = percent.clamp(0.0, limit);
-    let (balanced, muted) = {
+    let muted = {
         let state = s.state.borrow();
         let level = if output {
             state.sound.sink
         } else {
             state.sound.source
         };
-        let muted = level.is_some_and(|(_, muted)| muted);
-        (state.audio.balanced_volume_write(output, percent), muted)
+        level.is_some_and(|(_, muted)| muted)
+    };
+    write_level(&s, output, percent, limit).await;
+    // Zero is mute, and moving the slider ends it, as in GNOME.
+    if muted != (percent <= 0.0) {
+        finish(&["wpctl", "set-mute", node, flag(percent <= 0.0)]).await;
+    }
+}
+
+/// Sets how loud it is and nothing else.
+async fn write_level(s: &Services, output: bool, percent: f64, limit: f64) {
+    let node = if output { SINK } else { SOURCE };
+    let balanced = {
+        let state = s.state.borrow();
+        state.audio.balanced_volume_write(output, percent)
     };
     match balanced {
         Some([command, target, param, value]) => {
@@ -1213,10 +1305,11 @@ async fn set_level(s: Rc<Services>, output: bool, percent: f64) {
             finish(&["wpctl", "set-volume", node, &level]).await;
         }
     }
-    // Zero is mute, and moving the slider ends it, as in GNOME.
-    if muted != (percent <= 0.0) {
-        finish(&["wpctl", "set-mute", node, flag(percent <= 0.0)]).await;
-    }
+}
+
+/// More than the limit, by more than reading it back can differ.
+fn too_loud(percent: f64, limit: f64) -> bool {
+    percent > limit + 0.1
 }
 
 async fn use_output(output: Output) {
@@ -1232,8 +1325,9 @@ async fn use_output(output: Output) {
 
 /// Follows PipeWire for as long as the shell runs, through restarts of it.
 async fn listen_to_audio(s: Rc<Services>) {
+    let mut heard = false;
     loop {
-        follow_pipewire(&s).await;
+        follow_pipewire(&s, &mut heard).await;
         let had = {
             let state = &mut *s.state.borrow_mut();
             state.audio = AudioState::default();
@@ -1246,7 +1340,7 @@ async fn listen_to_audio(s: Rc<Services>) {
     }
 }
 
-async fn follow_pipewire(s: &Rc<Services>) -> Option<()> {
+async fn follow_pipewire(s: &Rc<Services>, heard: &mut bool) -> Option<()> {
     let argv = ["pw-dump", "--monitor", "--no-colors"].map(std::ffi::OsStr::new);
     let quiet = gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_SILENCE;
     let dump = gio::Subprocess::newv(&argv, quiet).ok()?;
@@ -1279,6 +1373,11 @@ async fn follow_pipewire(s: &Rc<Services>) -> Option<()> {
             }
         };
         if new {
+            // Only once: other programs may be louder, as in GNOME.
+            if !*heard && s.state.borrow().sound.sink.is_some() {
+                *heard = true;
+                s.keep_limit();
+            }
             (s.changed)();
         }
     }
@@ -1330,6 +1429,15 @@ mod tests {
             precise: true,
         };
         assert_eq!(stepped(40.0, false, 100.0, 6.0, Some(little)).0, 42.0);
+    }
+
+    #[test]
+    fn only_what_is_over_the_limit_is_too_loud() {
+        assert!(too_loud(130.0, 100.0));
+        assert!(!too_loud(100.0, 100.0));
+        // As PipeWire rounds it.
+        assert!(!too_loud(100.000_01, 100.0));
+        assert!(!too_loud(130.0, logic::volume_limit(true)));
     }
 
     #[test]

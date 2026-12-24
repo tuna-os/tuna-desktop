@@ -31,6 +31,7 @@ fn frozen() -> Frozen {
         scale: 1.0,
         primary,
         path: String::new(),
+        pointer_path: None,
     };
     let window = |id, title: &str, focused, x| ShotWindow {
         id,
@@ -159,7 +160,7 @@ fn recorder(record: bool) -> Surface<Tool> {
 #[test]
 fn the_tool_records_an_area_or_a_monitor_but_no_window() {
     let mut tool = recorder(false);
-    let area = [Cmd::Shot(Shot::Record((480, 300, 320, 200)))];
+    let area = [Cmd::Shot(Shot::Record((480, 300, 320, 200), false))];
     tool.click("take-window");
     press(&mut tool, text("v"), plain());
     assert!(tool.runtime.state.records());
@@ -170,7 +171,8 @@ fn the_tool_records_an_area_or_a_monitor_but_no_window() {
     assert_eq!(press(&mut tool, Key::Enter, plain()), area);
     tool.click("take-screen");
     press(&mut tool, Key::Right, plain());
-    let second = Shot::Record((1280, 0, 1280, 800));
+    tool.click("show-pointer");
+    let second = Shot::Record((1280, 0, 1280, 800), true);
     assert_eq!(tool.click("capture"), [Cmd::Shot(second)]);
     tool.click("photo");
     assert_eq!(tool.click("capture"), [Cmd::Shot(Shot::Screen(1))]);

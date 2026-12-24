@@ -10,8 +10,8 @@ Every change under test is a real key event: Tab reaches the named control, and
 Return, the arrow keys and Return pick a device, or arrow keys move the Balance,
 Fade or Subwoofer slider, the System Sounds or an application's slider, the alert list or the shell's
 volume slider. `wpctl` only sets
-the baselines, `pw-dump` only reads results, and `pw-cli` creates the devices and
-removes one. The journey checks:
+the baselines, `pw-dump` only reads results, and `pw-cli` creates the devices,
+sets the six-channel one's baseline and removes one. The journey checks:
 
 - **Negative control:** opening and closing the panel changes no default and no
   channel volume.
@@ -61,10 +61,12 @@ removes one. The journey checks:
 - **Unavailable device:** the selected sink's node is destroyed with Settings open.
   The default, Settings and the shell slider move to the remaining sink, and
   Settings and the shell keep their processes.
-- **Fade and subwoofer:** last, `pw-cli` adds a null sink with the channels FL, FR,
+- **Fade and subwoofer:** last, as the separate phase `surround` in
+  the same session, `pw-cli` adds a null sink with the channels FL, FR,
   FC, LFE, RL and RR, all at one level, while the stereo sink is the configured
-  default. As a negative control, the panel shows Balance but neither Fade nor
-  Subwoofer for the stereo sink. Return and the arrow keys then choose the new sink,
+  default. It writes all six volumes itself: WirePlumber gives a new node that has no
+  format yet two volumes, and `wpctl` would only set those two. As a negative control, the panel
+  shows Balance but neither Fade nor Subwoofer for the stereo sink. Return and the arrow keys then choose the new sink,
   and both sliders show; as a second control, opening the panel and leaving it alone
   changes nothing. Moving Fade left of its centre lowers only FL, FR and FC, the shell
   slider stays at the loudest channel, and the centre restores the levels. Moving
@@ -75,7 +77,15 @@ The artifact directory `stock-sound` keeps the PipeWire readings, accessibility
 trees and a screenshot per case. For each alert case it also keeps the setting
 with the theme files, and the bell count with the themes asked for. A pass writes
 `V-STOCK-SOUND-MIXER`, `V-STOCK-SOUND-BALANCE`, `V-STOCK-SOUND-ALERT-VOLUME`,
-`V-STOCK-SOUND-ALERT` and `V-STOCK-SOUND-SURROUND` to `assertions.txt`.
+`V-STOCK-SOUND-ALERT` and, after the surround phase, `V-STOCK-SOUND-SURROUND` to
+`assertions.txt`.
+
+Every phase blocks: a failed one prints its `journey-*.log` and fails the stage,
+whose error annotation is the log's last line. While the six-channel sink is not at its
+starting level, the log names each different reading once. When a surround step fails, the log
+also says, before that line, which Output Device Settings shows, the name, value,
+visibility and focus of each of its sliders, and the six channel volumes with both
+defaults. A reading that fails itself is named there and does not replace the error.
 
 A bell is one `gdk_display_beep` from a GTK client without a window, which reaches
 the compositor as xdg-system-bell. The desktop's `canberra-gtk-play` is a wrapper

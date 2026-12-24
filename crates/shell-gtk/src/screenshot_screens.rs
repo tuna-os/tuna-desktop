@@ -22,28 +22,37 @@ pub struct ShotOutput {
     pub primary: bool,
     /// The output's picture at its own scale.
     pub path: String,
+    /// The same picture with the pointer in it, for the one output the
+    /// pointer was on, if it was drawn.
+    pub pointer_path: Option<String>,
 }
 
-/// Unpack a `ScreenshotOutputs` reply, `(a(siiiidbs))`.
+/// The type of a `ScreenshotOutputs` reply.
+pub const OUTPUTS_REPLY: &str = "(a(siiiidbss))";
+
+/// Unpack a `ScreenshotOutputs` reply, [`OUTPUTS_REPLY`].
 pub fn parse_outputs(reply: &glib::Variant) -> Vec<ShotOutput> {
     let Some(list) = reply.try_child_value(0) else {
         return Vec::new();
     };
     list.iter()
-        .filter_map(|o| o.get::<(String, i32, i32, i32, i32, f64, bool, String)>())
-        .filter(|(_, _, _, w, h, _, _, _)| *w > 0 && *h > 0)
-        .map(|(name, x, y, w, h, scale, primary, path)| ShotOutput {
-            name,
-            rect: Rect {
-                x: f64::from(x),
-                y: f64::from(y),
-                w: f64::from(w),
-                h: f64::from(h),
+        .filter_map(|o| o.get::<(String, i32, i32, i32, i32, f64, bool, String, String)>())
+        .filter(|(_, _, _, w, h, ..)| *w > 0 && *h > 0)
+        .map(
+            |(name, x, y, w, h, scale, primary, path, pointer_path)| ShotOutput {
+                name,
+                rect: Rect {
+                    x: f64::from(x),
+                    y: f64::from(y),
+                    w: f64::from(w),
+                    h: f64::from(h),
+                },
+                scale,
+                primary,
+                path,
+                pointer_path: Some(pointer_path).filter(|path| !path.is_empty()),
             },
-            scale,
-            primary,
-            path,
-        })
+        )
         .collect()
 }
 
@@ -151,6 +160,7 @@ mod tests {
             scale: 1.0,
             primary,
             path: format!("/run/{name}.png"),
+            pointer_path: None,
         }
     }
 
@@ -166,6 +176,7 @@ mod tests {
                 1.0f64,
                 true,
                 "/run/a.png".to_owned(),
+                "".to_owned(),
             ),
             (
                 "Virtual-2".to_owned(),
@@ -176,6 +187,7 @@ mod tests {
                 2.0,
                 false,
                 "/run/b.png".to_owned(),
+                "/run/b-pointer.png".to_owned(),
             ),
             // A zero-sized output has nothing to select.
             (
@@ -187,16 +199,23 @@ mod tests {
                 1.0,
                 false,
                 "/run/c.png".to_owned(),
+                "".to_owned(),
             ),
         ],)
             .to_variant();
-        assert_eq!(reply.type_().as_str(), "(a(siiiidbs))");
+        assert_eq!(reply.type_().as_str(), OUTPUTS_REPLY);
         let parsed = parse_outputs(&reply);
         assert_eq!(parsed.len(), 2);
         assert_eq!(parsed[1].name, "Virtual-2");
         assert_eq!(parsed[1].rect, rect(1024.0, 0.0, 800.0, 600.0));
         assert_eq!(parsed[1].scale, 2.0);
         assert!(parsed[0].primary && !parsed[1].primary);
+        // Only the output under the pointer has a picture with it.
+        assert_eq!(parsed[0].pointer_path, None);
+        assert_eq!(
+            parsed[1].pointer_path.as_deref(),
+            Some("/run/b-pointer.png")
+        );
         assert!(parse_outputs(&().to_variant()).is_empty());
     }
 

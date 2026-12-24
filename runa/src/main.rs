@@ -17,42 +17,49 @@ mod shared {
     pub mod audio_selection_service;
     pub mod audio_state;
     pub mod battery;
+    pub mod blur_my_shell;
+    pub mod blur_state;
     #[allow(unused_imports)]
     pub mod brightness;
     pub mod brightness_service;
     pub mod bus_names;
     pub mod caffeine;
-    /// Runa doesn't offer it yet.
+    pub mod captive_portal;
+    pub mod client_grants;
+    pub mod clipboard_rules;
+    pub mod cloud_state;
     pub mod compass_windows;
     pub mod consent;
     pub mod events;
     pub mod folders;
+    pub mod gradia;
+    pub mod hotplug_sniffer;
     pub mod i18n;
-    pub mod ibus_daemon;
     pub mod ibus_lookup;
-    pub mod input_source_policy;
+    pub mod idle_lock;
     pub mod introspect_forward;
     pub mod kbd_backlight;
     pub mod keybindings;
     pub mod keyring_exchange;
-    pub mod keyring_prompter;
     pub mod launcher_entries;
     pub mod layout_mode;
     pub mod location;
     pub mod logic;
+    pub mod magnifier_sync;
     pub mod monitor_switch_rules;
     pub mod mpris;
-    pub mod network_agent;
     pub mod network_secrets;
     pub mod pad_diagram;
     pub mod pad_osd_dbus;
-    pub mod polkit;
     pub mod printers;
     pub mod providers;
+    pub mod quick_layout;
     pub mod remote_access_rules;
+    pub mod removable_media;
     pub mod rfkill;
     pub mod run_completion;
     pub mod screencast_recorder;
+    pub mod screensaver;
     pub mod screenshot_rules;
     pub mod screenshot_screens;
     pub mod screenshot_selection;
@@ -68,8 +75,11 @@ mod shared {
     pub mod switcheroo;
     pub mod thunderbolt;
     pub mod tray_switch;
+    pub mod uninstall;
     pub mod updates;
     pub mod weather;
+    pub mod welcome_rules;
+    pub mod window_attention;
     pub mod wwan;
     /// For the shared files' own tests.
     #[cfg(test)]
@@ -105,53 +115,79 @@ mod shared {
 use shared::test_settings;
 use shared::{
     app_favorites, app_integration, audio_devices, audio_selection_service, audio_state, battery,
-    brightness, brightness_service, bus_names, caffeine, compass_windows, consent, events, folders,
-    i18n, ibus_daemon, ibus_lookup, input_source_policy, introspect_forward, kbd_backlight,
-    keybindings, keyring_exchange, keyring_prompter, launcher_entries, layout_mode, location,
-    logic, monitor_switch_rules, mpris, network_agent, network_secrets, pad_diagram, pad_osd_dbus,
-    polkit, printers, privacy, providers, remote_access_rules, rfkill, run_completion,
-    screencast_recorder, screenshot_rules, screenshot_screens, screenshot_selection, shell_callers,
-    shell_dbus, shortcut_consent, shortcuts_overlay, sound_feedback, store, strip_focus_mode,
-    strip_position, switcheroo, thunderbolt, tray_switch, updates, weather, wwan,
+    blur_my_shell, blur_state, brightness, brightness_service, bus_names, caffeine, captive_portal,
+    client_grants, clipboard_rules, cloud_state, compass_windows, consent, events, folders, gradia,
+    hotplug_sniffer, i18n, ibus_lookup, idle_lock, introspect_forward, kbd_backlight, keybindings,
+    keyring_exchange, launcher_entries, layout_mode, location, logic, magnifier_sync,
+    monitor_switch_rules, mpris, network_secrets, pad_diagram, pad_osd_dbus, printers, privacy,
+    providers, quick_layout, remote_access_rules, removable_media, rfkill, run_completion,
+    screencast_recorder, screensaver, screenshot_rules, screenshot_screens, screenshot_selection,
+    shell_callers, shell_dbus, shortcut_consent, shortcuts_overlay, sound_feedback, store,
+    strip_focus_mode, strip_position, switcheroo, thunderbolt, tray_switch, uninstall, updates,
+    weather, welcome_rules, window_attention, wwan,
 };
 mod a11y;
+#[cfg(test)]
+mod a11y_tests;
 mod app_menu;
+mod attention;
 mod auth;
 mod background;
 mod banner;
-/// The GTK shell's clipboard history, which Runa doesn't have: it has no shortcuts.
-mod clipboard {
-    pub fn settings() -> Option<gio::Settings> {
-        None
-    }
-
-    pub fn accelerators(_: Option<&gio::Settings>) -> Vec<String> {
-        Vec::new()
-    }
-}
-#[cfg(test)]
-mod a11y_tests;
+mod blur;
 mod capture;
+mod clipboard;
+mod clipboard_menu;
 mod clock;
 mod commands;
+mod compass;
 mod core;
 mod dash;
+mod dash_name;
 mod dates;
 mod device_dialog;
 mod dialogs;
+mod direction;
 mod displays;
+mod dock;
+mod dots;
 mod drag;
 mod extras;
+mod font;
 mod grid;
+/// The agents that ask for passwords. They began as the GTK shell's, which has gone on with its own.
+#[path = "agents/keyring_prompter.rs"]
+#[allow(dead_code, clippy::collapsible_if)]
+mod keyring_prompter;
+#[path = "agents/network_agent.rs"]
+#[allow(dead_code, clippy::collapsible_if)]
+mod network_agent;
+#[path = "agents/polkit.rs"]
+#[allow(dead_code, clippy::collapsible_if)]
+mod polkit;
 /// The one function `brightness_service` needs from the GTK shell's `fd_watch.rs`.
 mod fd_watch {
     pub use glib_unix::unix_fd_add_local as add_local;
 }
 mod guard;
 mod ibus;
+#[allow(dead_code, clippy::collapsible_if)]
+mod ibus_daemon;
+/// What counts as a picture for `hotplug_sniffer`: gdk-pixbuf says it in the GTK shell.
+mod image_types {
+    pub fn image_types() -> std::collections::HashSet<String> {
+        let all = gio::content_types_get_registered().into_iter();
+        all.map(String::from)
+            .filter(|kind| kind.starts_with("image/"))
+            .collect()
+    }
+}
 mod indicators;
 mod input;
 mod input_menu;
+mod input_settings;
+#[allow(dead_code, clippy::collapsible_if)]
+mod input_source_policy;
 #[cfg(test)]
 mod input_tests;
 mod input_views;
@@ -210,31 +246,40 @@ mod lock_notifications {
 mod messages;
 mod mobile;
 mod monitors;
-mod notices;
-/// The two functions `mpris` needs from the GTK shell's `notify.rs`.
-mod notify {
-    use gio::prelude::*;
-    use tuna_shell_host::apps::{self, AppEntry};
+mod motion;
+/// What `removable_media` mounts a drive with. The GTK shell's asks for the password of an encrypted
+/// one; this answers no question, so that such a drive stays locked.
+mod mount_operation {
+    use std::rc::Rc;
 
-    pub fn desktop_app(id: &str) -> Option<AppEntry> {
-        let files = apps::default_app_dirs();
-        let mut files = files.iter().map(|dir| dir.join(format!("{id}.desktop")));
-        apps::entry_from_file(&files.find(|path| path.is_file())?)
-    }
+    pub struct PasswordDialog;
 
-    pub fn source_icon(icon: &str) -> Option<gio::Icon> {
-        match icon {
-            "" => None,
-            path if path.starts_with('/') => {
-                Some(gio::FileIcon::new(&gio::File::for_path(path)).upcast())
-            }
-            name => Some(gio::ThemedIcon::new(name).upcast()),
+    pub struct ShellMountOperation(gio::MountOperation);
+
+    impl ShellMountOperation {
+        pub fn new() -> Rc<Self> {
+            Rc::new(Self(gio::MountOperation::new()))
         }
+
+        pub fn mount_op(&self) -> &gio::MountOperation {
+            &self.0
+        }
+
+        pub fn borrow_dialog(&self) -> Option<Rc<PasswordDialog>> {
+            None
+        }
+
+        pub fn close(&self) {}
     }
 }
+mod notices;
+mod notify;
 mod overview;
 mod pad_osd;
 mod panel;
+mod parts;
+mod permits;
+mod picking;
 mod pictures;
 mod popups;
 mod power;
@@ -242,6 +287,8 @@ mod programs;
 mod prompt;
 mod prompts;
 mod recording;
+mod removal;
+mod restart;
 mod results;
 mod screenshot;
 mod secret;
@@ -251,10 +298,15 @@ mod sharing;
 mod sheet;
 mod shortcuts;
 mod surfaces;
+mod switcher;
 #[cfg(test)]
 mod tests;
+mod tiles;
+mod tokens;
 mod tray;
 mod tray_view;
+mod turning;
+mod welcome;
 /// The one function `screencast_recorder` needs from the GTK shell's `wall_clock.rs`.
 mod wall_clock {
     pub fn now() -> jiff::ZonedDateTime {
@@ -262,6 +314,7 @@ mod wall_clock {
     }
 }
 mod words;
+mod zoom;
 /// The one function `compass_windows` needs from the GTK shell's `workspace_names.rs`.
 mod workspace_names {
     pub fn name_at(names: &[String], position: usize) -> Option<&str> {
@@ -280,6 +333,10 @@ mod media_keys {
 // Several of the GTK shell's files look for it here.
 use tuna_shell_control::gsettings::settings;
 
+/// What the shell calls itself in the journal, and what draws it.
+const NAME: &str = "runa-tuna";
+const TOOLKIT: &str = "Rune";
+
 /// Only one test at a time may use GLib's main context.
 #[cfg(test)]
 fn test_dispatch_guard() -> impl Drop {
@@ -290,6 +347,7 @@ fn test_dispatch_guard() -> impl Drop {
 fn main() {
     words::start();
     guard::start();
+    motion::start();
     adw::icon::add(include!(concat!(env!("OUT_DIR"), "/icons.rs")));
     surfaces::run();
 }

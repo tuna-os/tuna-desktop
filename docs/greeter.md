@@ -544,6 +544,17 @@ What the greeter itself reads, on the system bus unless noted:
   login screen; Large Text → `text-scaling-factor` 1.25 and the greeter's
   `gtk-xft-dpi`; High Contrast → the greeter's high-contrast style; Visual
   Alerts and the keyboard aids → the compositor (`SetInputSettings`).
+- **Menu motion:** every menu, and the on-screen keyboard's popups, opens
+  as GNOME's BoxPointer (`boxpointer.js`): it fades in, rises 6 px away from
+  its arrow and grows from 96% over 150 ms, following `enable-animations`
+  and `reduced-motion` live (`tuna_osk::boxpointer`, shared with the
+  shell's menus). The menus also close as GNOME's (`BoxPointer.close`): GTK
+  closes them at once, for focus and the accessible tree, and the
+  compositor draws the last frame fading out, moving 6 px back toward the
+  button and shrinking to 96% over 150 ms, under the same settings
+  (`crates/compositor/src/menu_close.rs`). The popups of the login
+  screen's on-screen keyboard still close at once, where GNOME (and the
+  shell's session keyboard) animates the close.
 - **Banner and logo** follow `org.gnome.login-screen` live: the banner
   shows `banner-message-text`, or with `banner-message-source` `file` the
   contents of `banner-message-path` (re-read when it changes); the logo is
@@ -629,7 +640,7 @@ and the compositor's state; `A-1-user-list.png`, `C-1-prompt.png`,
 `P-2-pin.png`, `P-3-touch.png`, `S-1-identity.png`, `X-2-new.png`,
 `J-1-policy.png`, `K-1-timed.png` and `L-1-prompt-timed.png` for the flows.
 Gates: `G-GREETER-READY`, `-USER-LIST`, `-NO-SHELL`, `-SERVICES`, `-IDLE-SHIELD`, `-LOGO`,
-`-INPUT-SOURCE`, `-A11Y-MENU`, `-LARGE-TEXT`, `-OSK`, `-POWER`,
+`-INPUT-SOURCE`, `-A11Y-MENU`, `-MENU-MOTION`, `-LARGE-TEXT`, `-OSK`, `-POWER`,
 `-NOT-LISTED`, `-GIVE-UP`, `-SESSION`, `-WRONG-PASSWORD`, `-PASSWORD`,
 `-START`, `-MULTISTEP`, `-SWITCH-RETURN`, `-CONFLICT`,
 `-CONFLICT-TIMEOUT`, `-SMARTCARD`, `-CHOICE-LIST`, `-WEB-LOGIN`,

@@ -1090,5 +1090,50 @@ class NightLightGuestControls(unittest.TestCase):
                 GUEST.dispatch(operation, {"latitude": 1}, self.context)
 
 
+class NativeConsumerAcquisition(unittest.TestCase):
+    """run_native's evidence says which image it ran on; no VM."""
+    POLICY = "/usr/libexec/tuna-geoclue-agent-policy"
+
+    def consume(self, metadata, observed_policy):
+        retained = {}
+
+        class Desktop:
+            _uncertain = None
+
+            def __init__(self, qmp, factory, out, metadata, *, action, source_members, nonce):
+                self._observer_members = {name: "source" for name in source_members}
+
+            def retain(self, label, value):
+                retained[label] = value
+
+            def guest(self, domain, operation):
+                if operation != "prepare":
+                    return {}
+                return {"fixture": "f", "observer_sha256": {**self._observer_members, NativeConsumerAcquisition.POLICY: observed_policy},
+                        "identity": {role: {"exe": role, "exe_sha256": role} for role in ("compositor", "shell")}}
+        native = mock.Mock(NativeDesktop=Desktop)
+        with mock.patch.dict(sys.modules, {"vm_native_desktop": native}), \
+                mock.patch.object(AUTOTZ, "run", return_value={"qualified": True}):
+            try:
+                AUTOTZ.run_native(None, None, None, metadata)
+            except RuntimeError:
+                pass
+        return retained["standalone-autotz-result"]
+
+    def test_scope_names_the_acquired_image(self):
+        members = {"compositor": "compositor", "shell": "shell"}
+        source = self.consume({"member_sha256": members}, "source")
+        self.assertEqual((source["qualified"], source["scope"]),
+                         (True, "independent-current-build-native-clock-not-whole359-or-Core397"))
+        published = {"acquisition": "published", "member_sha256": {**members, self.POLICY: "image"}}
+        result = self.consume(published, "image")
+        self.assertTrue(result["qualified"])
+        self.assertEqual(result["scope"], "independent-published-image-native-clock-not-whole359-or-Core397")
+        # The published policy helper is the image's own, bound to its receipt;
+        # the source-built one is still compared with the checkout's.
+        self.assertFalse(self.consume(published, "other")["qualified"])
+        self.assertFalse(self.consume({"member_sha256": members}, "image")["qualified"])
+
+
 if __name__ == "__main__":
     unittest.main()

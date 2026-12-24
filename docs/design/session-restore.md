@@ -9,9 +9,11 @@ The owner asked where GNOME's "restore session" work stands upstream and
 how Tuna Desktop should implement it. The short answer: GNOME 51 shipped
 only the window-placement half, and no stock GNOME 51 app uses it. The
 app-relaunch half is postponed to GNOME 52 or later. Tuna already ships
-the window-placement half (P-SY-08). What is left is to prove it with a
-real GTK app and on the installed image, harden it, and get ready for the
-relaunch half so Tuna can turn it on the day GTK 4.26 apps ask for it.
+the window-placement half (P-SY-08), proven with a real GTK app (a pinned
+GTK 4.23.2 build, nested, #1631) and across logout and reboot of the
+installed image (#1632). What is left is to prove it on multi-output
+hardware and with a stock GTK 4.26 app, harden it, and get ready for the
+relaunch half so Tuna can turn it on the day those apps ask for it.
 
 Labels used below: **shipped** (in a stable release), **merged** (on a
 main branch or in a development release, not yet in a stable release a
@@ -42,9 +44,10 @@ user runs), **proposed** (an open merge request, draft or discussion),
   draft).
 - **Tuna Desktop matches GNOME 51 today.** The compositor implements
   `xdg_session_manager_v1` v1 (#840), and `org.gnome.SessionManager`
-  reports `RestoreSupported` false. The ledger row P-SY-08 is **partial**:
-  it lacks a real GTK app, the installed logout and reboot path, and
-  multi-output hardware.
+  reports `RestoreSupported` false. The ledger row
+  [P-SY-08](../parity/P-SY-08.md) is **partial**: it lacks multi-output
+  hardware and a stock GTK 4.26 app. A pinned GTK 4.23.2 app (nested) and
+  the installed logout and reboot path are proven.
 - **Recommendation:** finish and prove the compositor half now (slices 1
   to 3, about 1.5 weeks). Build the relaunch half behind an off switch
   next (slice 4, about 1.5 weeks), using gnome-session 51's private API so
@@ -281,11 +284,14 @@ since #840, as Mutter 51 does, and on purpose differs in a few places:
   false. It does not implement `RegisterRestore`, so GTK's call gets
   `UnknownMethod`, which GTK treats as "no session manager".
 - Proofs: `scripts/tuna-session-restore-proof` (gtk-shell lane:
-  G-SESSION-RESTORE, -STATE, -OPTIN) and `crates/compositor/tests/xdg_session.rs`.
+  G-SESSION-RESTORE, -STATE, -OPTIN, -ORDER, -CRASH) and `crates/compositor/tests/xdg_session.rs`.
   The client in those proofs is Tuna's own Rust example
   (`crates/compositor/examples/tuna-session-restore-client.rs`), not GTK.
-- Not proven: a real GTK client, the installed session's logout and
-  reboot, and multi-output hardware. Those are the gaps in #338.
+  `scripts/tuna-session-restore-gtk-proof` (G-SESSION-RESTORE-GTK*) uses
+  a real GTK 4.23.2 app, and the `session-restore-journey` workflow
+  covers logout and reboot of the installed session.
+- Not proven: multi-output hardware and a stock GTK 4.26 app. Those are
+  the gaps in #338.
 
 ## Design
 

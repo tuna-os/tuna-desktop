@@ -4,6 +4,11 @@ if [ "$(id -u)" -eq 0 ]; then
     # Root prepares the bind-mounted evidence directory, then the complete
     # desktop/portal journey runs as the same ordinary user as Nautilus.
     chown -R --no-dereference tuna-proof:tuna-proof /out
+    # The color picker's lock journey unlocks again, through the real PAM
+    # stack: the fixture user's password is "portalproof" (SHA-512 crypt).
+    # shellcheck disable=SC2016
+    usermod --password '$6$tunaportal$1l74MRvVCjzEGs54EDQzT69oDEqU6sMD1ixyEwnVZnbQJndw5wqpFMHofXr9wrlkdFpbT6yKP6leulzkjNxW9.' tuna-proof
+    printf '%s\n' 'auth required pam_unix.so' 'account required pam_permit.so' > /etc/pam.d/tuna-lock
     status=0
     env -u TUNA_PORTAL_BUS -u DBUS_SESSION_BUS_ADDRESS runuser -u tuna-proof -- "$0" || status=$?
     # Never traverse artifacts while a writer may still be running.
@@ -124,6 +129,21 @@ PERMISSIONS
     fi
 done
 [ -s /out/screenshot-grant.png ] && [ ! -f /out/screenshot-cancel.png ]
+# Interactive requests open the shell's own screenshot UI (#590): Escape
+# gives the app nothing, a dragged area and Return exactly those pixels.
+for decision in interactive-cancel interactive-area; do
+    python3 /repo/scripts/lib/tuna-portal-screenshot-client.py "/out/screenshot-$decision.png" "$decision" >"/out/screenshot-$decision.log" 2>&1 & shot_client=$!
+    end=$((SECONDS + 15))
+    until [ -s "/out/screenshot-$decision.waiting" ]; do [ "$SECONDS" -lt "$end" ] || { cat "/out/screenshot-$decision.log"; echo "timed out waiting for the screenshot client: /out/screenshot-$decision.waiting" >&2; exit 1; }; sleep .1; done
+    python3 /repo/scripts/lib/tuna-portal-interactive-ui.py "/out/screenshot-$decision.png" "$decision" >"/out/screenshot-$decision-ui.log" 2>&1
+    wait "$shot_client"
+done
+[ -s /out/screenshot-interactive-area.png ] && [ ! -f /out/screenshot-interactive-cancel.png ]
+# PickColor opens the shell's color picker (#590): a click gives the app that
+# pixel's color, Escape nothing.
+for decision in pick cancel; do
+    python3 /repo/scripts/lib/tuna-portal-pick-color.py "/out/color-$decision" "$decision" >"/out/color-$decision.log" 2>&1 || { cat "/out/color-$decision.log"; exit 1; }
+done
 for decision in cancel grant disconnect; do
     python3 /repo/scripts/lib/tuna-portal-capture-client.py "/out/$decision.png" "$decision" >"/out/$decision.log" 2>&1 & client=$!
     python3 /repo/scripts/lib/tuna-portal-consent.py "/out/a11y-$decision.json" "$decision"
@@ -142,18 +162,43 @@ wait "$client"
 python3 /repo/scripts/lib/tuna-portal-ready.py org.freedesktop.impl.portal.desktop.gnome org.freedesktop.impl.portal.ScreenCast /out/backend-restarted-ready.json --pid "$portal_backend_pid"
 /usr/libexec/xdg-desktop-portal --replace >/out/frontend-restarted.log 2>&1 & portal_frontend_pid=$!
 python3 /repo/scripts/lib/tuna-portal-ready.py org.freedesktop.portal.Desktop org.freedesktop.portal.ScreenCast /out/frontend-restarted-ready.json --pid "$portal_frontend_pid"
+# A lock takes the color picker down without a color, and a locked session
+# opens none. The screenshot UI and the picker exclude each other, so this is
+# a lock of its own; the password ends it.
+python3 /repo/scripts/lib/tuna-portal-pick-color.py /out/color-revoke revoke >/out/color-revoke.log 2>&1 & color_client=$!
+end=$((SECONDS + 15))
+until [ -s /out/color-revoke.picking ]; do [ "$SECONDS" -lt "$end" ] || { cat /out/color-revoke.log; echo 'timed out waiting for the color picker before the lock' >&2; exit 1; }; sleep .1; done
+gdbus call --session --dest org.gnome.ScreenSaver --object-path /org/gnome/ScreenSaver --method org.gnome.ScreenSaver.SetActive true >/out/color-lock.log
+wait "$color_client" || { cat /out/color-revoke.log; exit 1; }
+python3 /repo/scripts/lib/tuna-portal-pick-color.py /out/color-locked locked >/out/color-locked.log 2>&1 || { cat /out/color-locked.log; exit 1; }
+sleep 1
+xdotool search --onlyvisible --name '^Smithay' windowfocus --sync
+# The first key lifts the clock curtain and is the password's first letter.
+xdotool type --delay 30 p
+sleep .3
+xdotool type --delay 30 ortalproof
+xdotool key Return
+end=$((SECONDS + 15))
+until jq -e '.locked | not' "$TUNA_COMPOSITOR_STATE" >/dev/null && [ "$(gdbus call --session --dest org.gnome.ScreenSaver --object-path /org/gnome/ScreenSaver --method org.gnome.ScreenSaver.GetActive)" = '(false,)' ]; do [ "$SECONDS" -lt "$end" ] || { scrot /out/color-unlock-failed.png; echo 'timed out unlocking after the color picker lock' >&2; exit 1; }; sleep .1; done
 # Keep a genuine external portal stream active across the lock transition.
 python3 /repo/scripts/lib/tuna-portal-capture-client.py /out/lock-grant.png revoke >/out/lock-grant.log 2>&1 & client=$!
 python3 /repo/scripts/lib/tuna-portal-consent.py /out/a11y-lock-grant.json grant
 end=$((SECONDS + 30))
 until [ -s /out/lock-grant.active ] && jq -e '.capture_streams > 0 and (.locked | not)' "$TUNA_COMPOSITOR_STATE" >/dev/null; do [ "$SECONDS" -lt "$end" ] || { echo 'timed out waiting for an active capture stream before the lock' >&2; exit 1; }; sleep .1; done
+# The same lock closes a screenshot UI an app is waiting on: the screen it
+# froze is not delivered.
+python3 /repo/scripts/lib/tuna-portal-screenshot-client.py /out/screenshot-interactive-revoke.png interactive-revoke >/out/screenshot-interactive-revoke.log 2>&1 & shot_client=$!
+end=$((SECONDS + 15))
+until [ -s /out/screenshot-interactive-revoke.waiting ] && jq -e 'any(.layers[]; .namespace == "tuna-screenshot-ui")' "$TUNA_COMPOSITOR_STATE" >/dev/null; do [ "$SECONDS" -lt "$end" ] || { cat /out/screenshot-interactive-revoke.log; echo 'timed out waiting for the screenshot UI before the lock' >&2; exit 1; }; sleep .1; done
 gdbus call --session --dest org.gnome.ScreenSaver --object-path /org/gnome/ScreenSaver --method org.gnome.ScreenSaver.SetActive true >/out/lock.log
 end=$((SECONDS + 5))
 touch /out/lock-grant.revoke
 wait "$client"
 until jq -e '.locked and .capture_streams == 0' "$TUNA_COMPOSITOR_STATE" >/dev/null; do [ "$SECONDS" -lt "$end" ] || { echo 'timed out waiting for the lock to revoke the capture streams' >&2; exit 1; }; sleep .1; done
+wait "$shot_client"
 python3 /repo/scripts/lib/tuna-capture-security-client.py > /out/locked-denial.log
 python3 /repo/scripts/lib/tuna-portal-screenshot-client.py /out/screenshot-locked.png locked >/out/screenshot-locked.log 2>&1
+python3 /repo/scripts/lib/tuna-portal-screenshot-client.py /out/screenshot-interactive-locked.png interactive-locked >/out/screenshot-interactive-locked.log 2>&1
 python3 /repo/scripts/lib/tuna-portal-capture-client.py /out/locked.png locked >/out/locked.log 2>&1 & client=$!
 sleep 2
 if [ ! -f /out/locked.response.json ]; then python3 /repo/scripts/lib/tuna-portal-consent.py /out/a11y-locked.json grant; fi
@@ -164,3 +209,6 @@ jq -e 'all(.[]; .type != "PipeWire:Interface:Node" or (.info.props["node.name"] 
 printf '%s\n' 'GNOME51 genuine portal: Screenshot Access Deny/Allow/readable1280x800PNG and authenticated locked false-result completion with empty URI/unchanged images; untrusted/spoof denial, ScreenCast picker Cancel, Share/FD/frame, foreign owner rejection, Close and client/backend-disconnect/node removal, active external stream revoked on lock, locked denial' > /out/assertions.txt
 # The GTK3 journey above runs under set -e: reaching here means all of it passed.
 printf '%s\n' 'V-GTK3-PORTAL pass GTK3 app FileChooser opens, is parented to the app window and returns a file through the real GNOME/Nautilus portal (six live journeys, revoked-handle negative)' >> /out/assertions.txt
+printf '%s\n' 'V-PORTAL-INTERACTIVE pass an interactive Screenshot request through the installed GNOME 51 portal opens the screenshot UI: Escape returns no URI or file, a dragged area returns exactly the pixels on screen there, a lock closes the waiting UI without a picture and a locked session returns nothing' >> /out/assertions.txt
+[ -z "$(find "$XDG_RUNTIME_DIR/tuna-screenshot-outputs" -mindepth 1)" ] || { echo 'pictures of the screen left behind' >&2; exit 1; }
+printf '%s\n' 'V-PORTAL-PICK-COLOR pass PickColor through the installed GNOME 51 portal answers nothing before a click; a click returns the color the screen had at that point (two points, within 1/255), Escape gives response 1 without a color, a lock closes the picker without a color, a locked session shows no picker, and no picture of the screen is left behind' >> /out/assertions.txt

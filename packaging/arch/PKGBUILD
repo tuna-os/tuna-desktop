@@ -56,13 +56,14 @@ depends=(
     'sound-theme-freedesktop'
     'systemd-libs'
     'wayland'
+    # Extensions that declare dbus-talk do not start without it.
+    'xdg-dbus-proxy'
 )
 makedepends=('cargo' 'clang' 'git' 'pkgconf')
 optdepends=(
     'orca: GNOME Screen Reader activation and speech'
     'gnome-keyring: user network secret storage'
     'xdg-desktop-portal-gnome: screenshots and screen sharing for apps'
-    'xdg-dbus-proxy: extensions that declare dbus-talk (they do not start without it)'
     'xorg-xwayland: X11 application support (tuna-x11-frames draws their title bars)'
     'ibus: input methods (tuna-ibus-bridge, as GNOME uses IBus)'
     'gst-plugin-pipewire: screen recording from the screenshot UI'

@@ -1,5 +1,5 @@
-//! The quick-settings printers menu, over the CUPS client in
-//! [`crate::printers`].
+//! The quick-settings printers menu, over the CUPS client `tuna-ipp` and
+//! [`crate::printers`]'s labels.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -7,6 +7,8 @@ use std::sync::mpsc;
 
 use gtk::prelude::*;
 use gtk4 as gtk;
+
+use tuna_ipp::PrinterEntry;
 
 use crate::printers::*;
 use crate::services::Tile;

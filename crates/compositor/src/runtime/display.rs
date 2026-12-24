@@ -15,6 +15,26 @@ use crate::display_config::{
 use crate::monitors::{MonitorSpec, MonitorsConfig};
 use crate::State;
 
+/// Apply `layouts` to the outputs, around the DRM leases: those in the way
+/// end first, since the layout is tested and committed on their CRTCs, and
+/// monitors are offered for lease only once they are off. A refused layout
+/// brings the previous offers back.
+#[cfg(feature = "drm")]
+fn apply_drm_layout(
+    drm: &mut crate::drm::DrmBackend,
+    mut lease: Option<&mut crate::drm::lease::LeaseDevice>,
+    layouts: &[display_config::OutputLayout],
+) -> Result<(), String> {
+    if let Some(lease) = &mut lease {
+        lease.make_way(&drm.lease_desktop_after(layouts));
+    }
+    let result = drm.apply_layout(layouts);
+    if let Some(lease) = lease {
+        lease.set_desktop(drm.lease_desktop());
+    }
+    result
+}
+
 impl Runtime {
     /// What GetCurrentState reports. The nested output is one monitor
     /// with one mode, the host window's size: a window cannot change
@@ -55,6 +75,7 @@ impl Runtime {
                         color_mode: display_config::ColorMode::Default,
                         supported_color_modes: vec![display_config::ColorMode::Default],
                         privacy_screen: None,
+                        for_lease: false,
                     }],
                     logical: vec![LogicalState {
                         x: 0,
@@ -91,7 +112,15 @@ impl Runtime {
             }
             #[cfg(feature = "drm")]
             Backend::Drm(drm) => {
+                // The layout to restore may light a monitor for lease.
+                let mut lease = self.state.protocols.drm_lease.as_mut();
+                if let (Some(lease), Some(layouts)) = (&mut lease, drm.layout_to_restore()) {
+                    lease.make_way(&drm.lease_desktop_after(layouts));
+                }
                 if drm.take_mode_reverted() {
+                    if let Some(lease) = lease {
+                        lease.set_desktop(drm.lease_desktop());
+                    }
                     self.display_published = None;
                     hardware_reverted = true;
                 }
@@ -308,14 +337,13 @@ impl Runtime {
     /// and wl_outputs, windows and DisplayConfig follow.
     #[cfg(feature = "drm")]
     pub(super) fn on_drm_hotplug(&mut self) {
+        // Leases and connectors for lease first, so the rescan sees the
+        // CRTCs leases still hold.
+        if let Some(lease) = self.state.protocols.drm_lease.as_mut() {
+            lease.device_changed();
+        }
         let live = self.display_state().live_config();
-        let leased = self
-            .state
-            .protocols
-            .drm_lease
-            .as_ref()
-            .map(|lease| lease.leased_crtcs())
-            .unwrap_or_default();
+        let leased = self.leased_crtcs();
         let Backend::Drm(drm) = &mut self.backend else {
             return;
         };
@@ -323,16 +351,23 @@ impl Runtime {
         if changes.is_empty() {
             return;
         }
-        if let Some(lease) = self.state.protocols.drm_lease.as_mut() {
-            let (crtcs, planes) = drm.desktop_resources();
-            lease.set_desktop(crtcs, planes);
-        }
         eprintln!(
             "tuna-compositor: drm: hotplug: connected [{}], disconnected [{}]",
             changes.added.join(", "),
             changes.removed.join(", ")
         );
         self.configure_connected(live);
+    }
+
+    /// The CRTCs live DRM leases hold.
+    #[cfg(feature = "drm")]
+    pub(super) fn leased_crtcs(&self) -> Vec<smithay::reexports::drm::control::crtc::Handle> {
+        self.state
+            .protocols
+            .drm_lease
+            .as_ref()
+            .map(|lease| lease.leased_crtcs())
+            .unwrap_or_default()
     }
 
     /// Mutter's `lid-is-closed` changed (#1363's daily-driver cutline):
@@ -383,6 +418,7 @@ impl Runtime {
         let Backend::Drm(drm) = &mut self.backend else {
             return;
         };
+        let mut lease = self.state.protocols.drm_lease.as_mut();
         let lid_closed = drm.lid_closed();
         self.lid_applied = lid_closed;
         let connectors = drm.startup_connectors();
@@ -404,7 +440,7 @@ impl Runtime {
                 fallback,
                 lid_closed,
             );
-            if let Err(error) = drm.apply_layout(&layouts) {
+            if let Err(error) = apply_drm_layout(drm, lease.as_deref_mut(), &layouts) {
                 eprintln!("tuna-compositor: drm: hotplug configuration not applied: {error}");
                 let linear = display_config::lid_aware_layouts(
                     |_| None,
@@ -414,10 +450,14 @@ impl Runtime {
                     fallback,
                     lid_closed,
                 );
-                if let Err(error) = drm.apply_layout(&linear) {
+                if let Err(error) = apply_drm_layout(drm, lease.as_deref_mut(), &linear) {
                     eprintln!("tuna-compositor: drm: linear configuration not applied: {error}");
                 }
             }
+        }
+        // Also without a layout to apply: the rescan may have dropped outputs.
+        if let Some(lease) = lease {
+            lease.set_desktop(drm.lease_desktop());
         }
         drm.log_outputs();
         self.color.set_gamma_sizes(drm.gamma_sizes());
@@ -494,7 +534,11 @@ impl Runtime {
             Backend::Drm(drm) => {
                 // A configuration applies as given; the sensor rotates
                 // the built-in panel on its next change, as in Mutter.
-                drm.apply_layout(&display_config::output_layouts(config))?;
+                apply_drm_layout(
+                    drm,
+                    self.state.protocols.drm_lease.as_mut(),
+                    &display_config::output_layouts(config),
+                )?;
             }
         }
         #[cfg(feature = "drm")]
@@ -609,6 +653,7 @@ impl Runtime {
                     "scale": logical.map(|l| l.scale),
                     "transform": logical.map(|l| l.transform),
                     "builtin": m.builtin,
+                    "for_lease": m.for_lease,
                     "position": logical.map(|l| [l.x, l.y]),
                     "mirrors": logical
                         .filter(|l| l.monitors.first() != Some(&m.spec.connector))

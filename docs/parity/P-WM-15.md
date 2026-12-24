@@ -1,10 +1,10 @@
 # P-WM-15
 
-**Behavior:** Niri scroll-layout preferences: focused-column centering, gaps, preset column widths, default column width, struts, the focus ring's width, colours and gradients, the PaperWM selection's size and corner radius, the focus-follows-mouse scroll limit and animations
+**Behavior:** Niri scroll-layout preferences: focused-column centering, gaps, preset column widths, default column width, struts, the focus ring's width, colours and gradients, the border's width, colours and gradients, the PaperWM selection's size and corner radius, the focus-follows-mouse scroll limit and animations
 
 **Status:** partial
 
-**Owner:** niri's negative struts are not accepted. niri's border (with its own gradients) and separate top and bottom selection radii are tracked in #2027.
+**Owner:** niri's negative struts are not accepted.
 
 **Tests:**
 
@@ -25,6 +25,28 @@
 - cargo:a_schema_without_ring_gradients_keeps_the_ring_keys
 - cargo:focus_ring_color_follows_the_settings_and_the_keyboard
 - cargo:focus_ring_is_urgent_while_the_focused_window_asks_for_attention
+- proof:G-SCROLL-BORDER
+- cargo:strip_border_makes_room_around_every_column_live
+- cargo:strip_border_makes_room_between_stacked_windows
+- cargo:strip_border_leaves_fixed_and_minimum_sizes_to_the_window
+- cargo:strip_border_leaves_the_hover_scroll_limit_alone
+- cargo:strip_border_leaves_the_swipe_speed_and_touch_units_alone
+- cargo:strip_border_leaves_the_drift_height_and_width_limits_alone
+- cargo:strip_border_bounds_the_window_heights
+- cargo:strip_border_bounds_the_column_widths
+- cargo:strip_border_bounds_the_width_a_window_chooses
+- cargo:strip_border_keeps_columns_centered_in_the_view
+- cargo:strip_border_is_whole_on_a_workspace_not_visited_yet
+- cargo:strip_border_is_whole_where_a_swipe_settles
+- cargo:strip_border_bounds_the_insert_hint_and_the_edge_scroll
+- cargo:strip_border_fits_between_struts_too_large_for_the_output
+- cargo:strip_border_is_drawn_inside_the_focus_indicator
+- cargo:strip_border_colors_follow_the_focus_and_the_keyboard
+- cargo:strip_border_is_urgent_on_any_window_that_asks_for_attention
+- cargo:strip_border_keys_fall_back_to_niris_defaults
+- cargo:strip_borders_have_their_own_ids_and_stay_quiet_at_rest
+- cargo:tab_indicator_stays_outside_the_strip_border
+- cargo:a_schema_without_the_border_keys_keeps_the_strip_settings
 - cargo:actual_gio_watch_delivers_live_strip_layout_setting_changes_on_owned_context
 - cargo:each_strip_key_changed_alone_is_read_live
 - cargo:strip_layout_settings_apply_live_to_gap_presets_and_centering
@@ -100,6 +122,8 @@ layout and gesture snap points follow centering mode, and the default width (or,
 With sloppy or mouse focus, hovering focuses a window only if showing its column scrolls the view by at most the live `focus-follows-mouse-max-scroll` (0 by default).
 `edge` (PaperWM's edge focus mode) keeps the focused column at the nearer edge of the work area, also after a swipe.
 Super+Shift+C cycles the centering mode, applies it at once and writes it back, and a top-panel icon shows it in scroll mode (also asserted by scripts/tuna-scroll-proof).
+`selection-border-radius` stays one setting for the selection's four corners, where PaperWM sets the top and bottom apart:
+a decision, not an open gap ([ruling on #2027](https://github.com/tuna-os/tuna-desktop/issues/2027#issuecomment-7979102149)).
 The nested proof verifies a live layout change;
 the struts and the scroll limit are proven by compositor tests.
 `animation-time` and an off, easing or spring setting each for workspace switches, view movement, window movement, window resize, window open and window close are read live and proven by compositor tests;

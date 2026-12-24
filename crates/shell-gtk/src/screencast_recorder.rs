@@ -11,8 +11,10 @@
 //! `gst-launch-1.0`, ending it with an EOS (SIGINT under `-e`) so the
 //! file is finalized.
 //!
-//! Not yet: the pointer in recordings (the compositor's streams carry
-//! no cursor), GNOME's hardware-encoder pipelines and their crash
+//! The pointer is in the recording when the UI's Show Pointer is on
+//! (GNOME's `draw-cursor` option), drawn into the frames by the compositor.
+//!
+//! Not yet: GNOME's hardware-encoder pipelines and their crash
 //! blocklist, and the `framerate` option.
 
 use std::cell::{Cell, RefCell};
@@ -165,6 +167,12 @@ pub fn pipeline(node: u32, encoder: Option<&str>, threads: u32, path: &Path) -> 
     args
 }
 
+/// Mutter's `cursor-mode` for GNOME's `draw-cursor` option
+/// (screencastService.js): embedded (1) in the frames, or hidden (0).
+fn cursor_mode(draw_cursor: bool) -> u32 {
+    u32::from(draw_cursor)
+}
+
 /// What a recording is doing.
 enum Phase {
     Idle,
@@ -230,11 +238,12 @@ impl Recorder {
     }
 
     /// Record `area` (global logical pixels) into a file named after
-    /// `template`. `done` gets the path once GStreamer runs, or why it could
-    /// not start.
+    /// `template`, with the pointer in it if `draw_cursor`. `done` gets the
+    /// path once GStreamer runs, or why it could not start.
     pub fn start(
         self: &Rc<Self>,
         area: (i32, i32, i32, i32),
+        draw_cursor: bool,
         template: &str,
         encoder: Option<String>,
         done: impl FnOnce(Result<PathBuf, String>) + 'static,
@@ -273,7 +282,7 @@ impl Recorder {
         let this = self.clone();
         glib::MainContext::default().spawn_local(async move {
             match this
-                .begin(area, &path, encoder.as_deref(), generation)
+                .begin(area, draw_cursor, &path, encoder.as_deref(), generation)
                 .await
             {
                 Ok(()) => done(Ok(path)),
@@ -291,6 +300,7 @@ impl Recorder {
     async fn begin(
         self: &Rc<Self>,
         (x, y, w, h): (i32, i32, i32, i32),
+        draw_cursor: bool,
         path: &Path,
         encoder: Option<&str>,
         generation: u64,
@@ -329,7 +339,7 @@ impl Recorder {
         let session = session.as_str().to_owned();
         let props = glib::VariantDict::new(None);
         props.insert("is-recording", true);
-        props.insert("cursor-mode", 1u32);
+        props.insert("cursor-mode", cursor_mode(draw_cursor));
         let stream = match call(
             session.clone(),
             "org.gnome.Mutter.ScreenCast.Session",
@@ -656,6 +666,12 @@ mod tests {
         assert_eq!(args.last().unwrap(), "location=/v/Screencast From x.webm");
         let custom = pipeline(1, Some("x264enc ! mp4mux"), 2, Path::new("/v/a.mp4")).join(" ");
         assert!(custom.contains("! x264enc ! mp4mux ! filesink"), "{custom}");
+    }
+
+    #[test]
+    fn show_pointer_decides_the_recordings_cursor_mode() {
+        assert_eq!(cursor_mode(true), 1, "embedded in the frames");
+        assert_eq!(cursor_mode(false), 0, "hidden");
     }
 
     #[test]

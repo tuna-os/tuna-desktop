@@ -27,6 +27,7 @@ use gio::prelude::*;
 
 use tuna_shell_host::favorites::{Favorites, FAVORITES_FILE};
 
+use crate::i18n::tr;
 use crate::live_apps::LiveApps;
 use crate::providers;
 
@@ -207,6 +208,12 @@ impl AppFavorites {
             .is_some_and(|settings| settings.is_writable(KEY))
     }
 
+    /// Whether `desktop_id` can be pinned or unpinned: the dash pins only
+    /// apps that the overview lists.
+    pub fn can_hold(&self, desktop_id: &str) -> bool {
+        self.writable() && self.name(desktop_id).is_some()
+    }
+
     /// Call `f` whenever the favorites change.
     pub fn connect_changed(&self, f: impl Fn() + 'static) {
         self.listeners.borrow_mut().push(Rc::new(f));
@@ -258,7 +265,7 @@ impl AppFavorites {
         };
         let (this, id) = (Rc::downgrade(self), desktop_id.to_owned());
         self.notify(
-            format!("{name} Pinned to Dash"),
+            tr("%s Pinned to Dash").replacen("%s", &name, 1),
             Rc::new(move || {
                 if let Some(this) = this.upgrade() {
                     this.unpin(&id);
@@ -305,7 +312,7 @@ impl AppFavorites {
         let Some(name) = name else { return };
         let (this, id) = (Rc::downgrade(self), desktop_id.to_owned());
         self.notify(
-            format!("{name} Unpinned From Dash"),
+            tr("%s Unpinned From Dash").replacen("%s", &name, 1),
             Rc::new(move || {
                 if let Some(this) = this.upgrade() {
                     this.add(&id, pos);

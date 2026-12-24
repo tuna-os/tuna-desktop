@@ -173,7 +173,7 @@ pub fn view(b: &Banner, cx: &mut Cx<Banner>) -> El {
     let some_actions = !n.actions.is_empty() || n.reply.is_some();
     let label = if b.open { "Collapse" } else { "Expand" };
     let arrow = "notification-expand-symbolic";
-    let expand = shell::message_button("expand", &tr(label), arrow)
+    let expand = shell::message_button("expand", label, arrow)
         .expanded(b.open)
         .on_press(|b: &mut Banner| {
             b.open = !b.open;
@@ -237,7 +237,7 @@ pub fn view(b: &Banner, cx: &mut Cx<Banner>) -> El {
             false => buttons(n),
         });
     }
-    shell::dropping(shell::banner(card).key(format!("banner-{id}")))
+    shell::dropping(crate::direction::read(shell::banner(card)).key(format!("banner-{id}")))
 }
 
 fn buttons(n: &notices::Notice) -> El {
@@ -277,8 +277,7 @@ fn field(b: &Banner, label: &str) -> El {
         })
         .on_submit(|b: &mut Banner, _| b.answer());
     let ready = !b.reply.text.trim().is_empty();
-    let send =
-        shell::message_action("send", &tr("Send"), ready).on_press(|b: &mut Banner| b.answer());
+    let send = shell::message_action("send", "Send", ready).on_press(|b: &mut Banner| b.answer());
     let row = row().w_full().gap(6.0).items_center();
     row.child(shell::message_entry().child(input)).child(send)
 }

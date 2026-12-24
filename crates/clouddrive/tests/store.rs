@@ -697,6 +697,38 @@ fn a_held_file_that_differs_from_the_remote_one_is_left_alone() {
     assert_eq!(f.remote.read(COPY).unwrap(), "mine");
 }
 
+/// A drive that syncs on a timer would otherwise download it each time.
+#[test]
+fn a_held_file_that_differs_is_downloaded_again_only_after_a_change() {
+    let f = held(&[("a.txt", "theirs")], &[("a.txt", "mine")]);
+    let fetches = |expected| {
+        for sync in 0..2 {
+            let report = f.drive().sync(&|_| {}).unwrap();
+            assert_eq!(report.held, ["a.txt"], "sync {sync}");
+            assert_eq!(f.remote.fetches(), expected, "sync {sync}");
+        }
+    };
+    fetches(1);
+    f.write("a.txt", "mine again");
+    fetches(2);
+    f.remote.write("a.txt", "theirs again");
+    fetches(3);
+
+    // Changed after its revision was asked for: what was compared is the
+    // version the download returned.
+    f.write("a.txt", "mine at last");
+    let remote = f.remote.clone();
+    f.remote
+        .during_next_revision(move || remote.write("a.txt", "theirs at last"));
+    fetches(4);
+
+    // Now the same on both sides.
+    f.remote.write("a.txt", "mine at last");
+    assert!(f.drive().sync(&|_| {}).unwrap().held.is_empty());
+    assert_eq!(f.remote.fetches(), 5);
+    assert_eq!(f.state("a.txt"), ItemState::Synced);
+}
+
 #[test]
 fn a_held_file_is_not_uploaded_when_the_remote_one_is_deleted() {
     // Deleted between two listings, or after the listing of the same sync.

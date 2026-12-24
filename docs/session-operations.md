@@ -361,9 +361,9 @@ For measurements:
 - `TUNA_PERF_TRACE=1` makes the compositor write overview action-to-scanout
   timings to the journal, which `journalctl -b -t tuna-perf-native` shows.
 - `frame_cost` in the `TUNA_COMPOSITOR_STATE` snapshot reports what the last
-  frame drew and culled ([frame cost](testing.md#frame-cost)).
+  frame drew and culled ([frame cost](testing/parity-and-performance.md#frame-cost)).
 - `scripts/tuna-stress` runs the bounded nested stress workload and records
-  memory and file descriptor growth ([nested stress and torture suite](testing.md#nested-stress-and-torture-suite)).
+  memory and file descriptor growth ([nested stress and torture suite](testing/nested-proofs.md#nested-stress-and-torture-suite)).
 - [Actual guest endurance evidence](soak.md) describes the long-running VM
   soak.
 

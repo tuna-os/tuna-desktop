@@ -20,6 +20,17 @@ the compositor's state document:
                     settings?" dialog, are saved to monitors.xml and the
                     next session starts mirrored, then with B off, in the
                     kernel (P-DS-02)
+  D-LEASE-CONFIGURED ApplyMonitorsConfig switching B off with it in
+                    monitors-for-lease turns its CRTC off, keeps it listed
+                    with is-for-lease and offers it, not A, over
+                    wp_drm_lease_device_v1 (without the property it is off
+                    and not offered; a lit monitor for lease is refused); a
+                    client leases it, it is withdrawn, then offered again,
+                    and A scans out throughout; kept on the dialog,
+                    monitors.xml holds <forlease> and the next session offers
+                    B; extending to B while a client scans out on the lease
+                    ends the lease, withdraws B and relights it in the kernel
+                    (P-SY-09, #364, mutter meta-drm-lease.c). Emulated: vkms
   D-WORKSPACES-PRIMARY with workspaces-only-on-primary a window on B stays
                     shown (unthrottled, drawing) when Super+Page_Down
                     switches workspace while A's window hides; with the key
@@ -313,6 +324,49 @@ class Vkms:
             sudo_sh(dual.configfs_teardown(self.path))
 
 
+class CardAccess:
+    """The session user's read-write ACL on the card, as logind's uaccess
+    gives a seat session: the lease device opens its own fd for clients. A
+    udev rule grants it again after every change event (each lease is one),
+    which flushes foreign entries (see tuna-drm-smoke)."""
+
+    def __init__(self, card):
+        self.card = card
+        self.user = subprocess.check_output(["id", "-un"], text=True).strip()
+        self.rule = Path(f"/run/udev/rules.d/99-tuna-drm-dual-{Path(card).name}.rules")
+
+    def grant(self):
+        rule = (f'SUBSYSTEM=="drm", KERNEL=="{Path(self.card).name}", '
+                f'RUN+="/usr/bin/setfacl -m u:{self.user}:rw $devnode"\n')
+        subprocess.run(["sudo", "mkdir", "-p", str(self.rule.parent)], check=True)
+        subprocess.run(["sudo", "tee", str(self.rule)], input=rule, text=True, stdout=subprocess.DEVNULL, check=True)
+        subprocess.run(["sudo", "udevadm", "control", "--reload"])
+        subprocess.run(["sudo", "setfacl", "-m", f"u:{self.user}:rw", self.card], check=True)
+
+    def revoke(self):
+        subprocess.run(["sudo", "rm", "-f", str(self.rule)])
+        subprocess.run(["sudo", "udevadm", "control", "--reload"])
+        subprocess.run(["sudo", "setfacl", "-x", f"u:{self.user}", self.card], stderr=subprocess.DEVNULL)
+
+
+def build_lease_probe(out):
+    """scripts/lib/tuna-drm-lease-probe.c, built as tuna-drm-smoke does."""
+    def pkg_config(*words):
+        return subprocess.check_output(["pkg-config", *words], text=True).split()
+    build = out / "lease-probe"
+    build.mkdir()
+    xml = Path(pkg_config("--variable=pkgdatadir", "wayland-protocols")[0]) / "staging/drm-lease/drm-lease-v1.xml"
+    code = build / "drm-lease-v1-protocol.c"
+    subprocess.run(["wayland-scanner", "client-header", str(xml), str(build / "drm-lease-v1-client-protocol.h")],
+                   check=True)
+    subprocess.run(["wayland-scanner", "private-code", str(xml), str(code)], check=True)
+    probe = build / "tuna-drm-lease-probe"
+    subprocess.run(["cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", *pkg_config("--cflags", "wayland-client"),
+                    "-I", str(build), str(ROOT / "scripts/lib/tuna-drm-lease-probe.c"), str(code),
+                    *pkg_config("--libs", "wayland-client"), "-o", str(probe)], check=True)
+    return probe
+
+
 CORE_PATTERN = Path("/proc/sys/kernel/core_pattern")
 
 
@@ -403,6 +457,8 @@ def run(args):
     # D-LID-DOCKED's logind inhibitor (root), released after the seat's
     # lid switch is gone.
     lid_inhibitor = None
+    # D-LEASE-CONFIGURED's ACL on the vkms card.
+    card_access = None
     dbus_pid = None
     state_path = out / "state.json"
     current = {"log": None, "card": None}
@@ -586,10 +642,14 @@ def run(args):
         def current_state():
             return display_call("GetCurrentState", None, STATE_SIG).unpack()
 
-        def apply(method, logical):
-            serial = current_state()[0]
+        def apply(method, logical, for_lease=()):
+            reply = current_state()
+            properties = {}
+            if for_lease:
+                specs = [spec for spec, _modes, _props in reply[1] if spec[0] in for_lease]
+                properties["monitors-for-lease"] = GLib.Variant("a(ssss)", specs)
             display_call("ApplyMonitorsConfig", GLib.Variant(
-                "(uua(iiduba(ssa{sv}))a{sv})", (serial, method, dual.apply_config(logical), {})))
+                "(uua(iiduba(ssa{sv}))a{sv})", (reply[0], method, dual.apply_config(logical), properties)))
 
         def pointer():
             return state().get("pointer_position")
@@ -738,6 +798,108 @@ def run(args):
         record("D-LAYOUT-KEEP", True,
                f"a persistent mirror and a persistent disable of {B}, each kept with Enter on the shell's dialog, "
                f"were saved to monitors.xml; the next sessions started mirrored, then with {B}'s CRTC off")
+
+        # D-LEASE-CONFIGURED: a monitor the configuration offers for lease.
+        gate[0] = "D-LEASE-CONFIGURED"
+        card_access = CardAccess(current["card"])
+        card_access.grant()
+        lease_probe = build_lease_probe(out)
+        only_a = [(0, 0, 1.0, True, [(A, mode_a)])]
+
+        def probe_command():
+            return [str(lease_probe)], env | {"WAYLAND_DISPLAY": current["socket"]}
+
+        def probe(label, *words):
+            """Run the lease client to its end; its events."""
+            command, probe_env = probe_command()
+            result = subprocess.run([*command, *words], env=probe_env, capture_output=True, text=True, timeout=60)
+            (out / f"lease-{label}.jsonl").write_text(result.stdout)
+            if result.returncode != 0:
+                raise GateFailure(f"{label}: the lease client failed: {result.stderr.strip()}")
+            return [json.loads(line) for line in result.stdout.splitlines()]
+
+        def expect(label, problems):
+            if problems:
+                raise GateFailure(f"{label}: {'; '.join(problems)}")
+
+        def expect_flags(label, b):
+            flags = dual.lease_flags(current_state())
+            expect(label, [] if flags == {A: False, B: b} else [f"is-for-lease is {flags}, not {b} for {B} alone"])
+
+        def expect_events(label, events, names):
+            seen = [event["event"] for event in events]
+            expect(label, [] if seen == names else [f"the lease client saw {seen}, not {names}"])
+
+        start_session("lease")
+        # Off, but not for lease: listed and not offered.
+        apply(1, only_a)
+        wait_kernel("off-not-for-lease", lambda k: dual.check_disabled(k, B, [A]))
+        expect_flags("off, not for lease", False)
+        expect("off, not for lease", dual.check_offered(probe("not-offered")[0], []))
+        # Verifying offers nothing; a lit monitor for lease is refused.
+        apply(0, only_a, for_lease=[B])
+        expect_flags("verified only", False)
+        try:
+            apply(1, only_a, for_lease=[A])
+        except GLib.Error as error:
+            if "For lease monitor must be explicitly disabled" not in error.message:
+                raise GateFailure(f"a lit monitor for lease: {error.message}") from None
+        else:
+            raise GateFailure("a lit monitor was accepted for lease")
+        apply(1, only_a, for_lease=[B])
+        wait_kernel("for-lease", lambda k: dual.check_disabled(k, B, [A]))
+        expect_flags("for lease", True)
+        events = probe("destroyed", "--lease", B)
+        expect_events("a lease of the configured monitor", events, ["devices", "leased", "withdrawn", "reoffered"])
+        for event, names in zip(events, ([B], None, [], [B])):
+            if names is not None:
+                expect(event["event"], dual.check_offered(event, names))
+        wait_kernel("after-lease", lambda k: dual.check_disabled(k, B, [A]))
+        apply(2, only_a, for_lease=[B])
+        keep("persistent lease")
+        wait_for("the configuration for lease saved",
+                 lambda: not dual.check_kept(saved.read_text(), disabled=B, connectors=[A, B], for_lease=[B]), 5)
+        shutil.copy(saved, out / "monitors-kept-for-lease.xml")
+        stop_session()
+        start_session("kept-for-lease")
+        wait_kernel("restored-for-lease", lambda k: dual.check_disabled(k, B, [A]))
+        expect_flags("restored for lease", True)
+        expect("restored for lease", dual.check_offered(probe("restored")[0], [B]))
+        # Extending to B while a client scans out on its lease.
+        held = out / "lease-held.jsonl"
+
+        def held_events():
+            return [json.loads(line) for line in held.read_text().splitlines() if line.endswith("}")]
+        command, probe_env = probe_command()
+        with held.open("w") as stream:
+            holder = launch([*command, "--lease", B, "--hold"], "lease-holder", probe_env, stdout=stream)
+        wait_for("the client scans out on the lease",
+                 lambda: holder.poll() is not None or any(e["event"] == "holding" for e in held_events()), 15)
+        if holder.poll() is not None:
+            raise GateFailure(f"the lease client ended early: {(out / 'lease-holder.log').read_text().strip()}")
+        wait_kernel("leased", lambda k: dual.check_extended(k, {A: size})
+                    + ([] if dual.lit(dual.by_connector(k).get(B)) else [f"the lessee does not scan out on {B}"]))
+        apply(1, [*only_a, (wa, 0, 1.0, False, [(B, mode_b)])])
+        wait_for("the held lease ends", lambda: holder.poll() is not None, 15)
+        if holder.returncode != 0:
+            raise GateFailure(f"the held lease did not end: {(out / 'lease-holder.log').read_text().strip()}")
+        events = held_events()
+        expect_events("the held lease", events, ["devices", "leased", "withdrawn", "holding", "finished", "ended"])
+        expect("after the held lease", dual.check_offered(events[-1], []))
+        # The client and its framebuffer are gone: what lights B is Tuna's.
+        wait_state("lit again after a lease", lambda s: dual.check_outputs(s, extended))
+        wait_kernel("relit-after-lease", lambda k: dual.check_extended(k, {A: size, B: size}))
+        expect_flags("lit again", False)
+        expect("lit again", dual.check_offered(probe("relit")[0], []))
+        stop_session()
+        saved.unlink()
+        card_access.revoke()
+        card_access = None
+        record("D-LEASE-CONFIGURED", True,
+               f"{B} off without the property was not offered; in monitors-for-lease its CRTC went off, "
+               f"GetCurrentState kept it with is-for-lease and wp_drm_lease_device_v1 offered it alone; leased, "
+               f"withdrawn and offered again with {A} scanning out; kept as <forlease>, the next session offered it; "
+               f"extending while a client scanned out on the lease ended it, withdrew {B} and relit it (vkms)")
 
         # D-WORKSPACES-PRIMARY: secondary-output windows on every workspace.
         gate[0] = "D-WORKSPACES-PRIMARY"
@@ -1423,6 +1585,8 @@ def run(args):
                 pass
         for log in logs:
             log.close()
+        if card_access is not None:
+            card_access.revoke()
         try:
             vkms.destroy()
         except subprocess.CalledProcessError as error:

@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import base64
 import itertools
+from pathlib import Path
 import re
+import sys
 import time
 
 
@@ -130,9 +132,16 @@ def alarm_dialog_button(desktop, actor, name):
     desktop.click_path(actor, (cancel if name == "Cancel" else add)[0]["path"])
 
 
-def _alarm_row_summary(observation):
-    """The alarm row's nodes on one line, its labels first. Nameless and
-    non-showing nodes count: whether the title is one of them is the question."""
+def _alarm_row_summary(observation, name):
+    """The alarm row on one line: why a label holding `name` was not counted
+    as visible, the row's and its window's bounds, then its nodes, labels first.
+    Nameless and non-showing nodes count: whether the title is one of them is
+    the question.
+
+    The switch and the Delete button share an inner box; the title and time
+    labels sit in a sibling box (Clocks 51.0 alarm-row.ui), so the row is the
+    list item around both.
+    """
     tree = (observation or {}).get("nodes", [])
     switches, deletes = ([node["path"] for node in tree if node.get("name") == name]
                          for name in ("Enable Alarm", "Delete"))
@@ -140,14 +149,30 @@ def _alarm_row_summary(observation):
               for switch in switches for delete in deletes]
     if not shared:
         return "not found"
-    row = max(shared, key=len)
+    controls = max(shared, key=len)
+    above = [node for node in tree if node["path"] == controls[:len(node["path"])]]
+    items = [node for node in above if node.get("role") in ("list item", "row")]
+    row = max(items, key=lambda node: len(node["path"]))["path"] if items else controls[:-1] or controls
     members = sorted((node for node in tree if node["path"][:len(row)] == row),
                      key=lambda node: node.get("role") != "label")
-    return ", ".join('{} "{}" {} {} {}'.format(
+
+    def bounds(node):
+        return "[" + ",".join(map(str, node["bounds"])) + "]" if node and node.get("bounds") else "no-bounds"
+    window = max((node for node in above if node.get("role") in ("frame", "dialog", "window")),
+                 key=lambda node: len(node["path"]), default=None)
+    visible = nodes(observation)
+    summary = "" if items else "no list item found, using the parent of the controls' box; "
+    for node in members:
+        if node.get("role") == "label" and any(name in str(node.get(key) or "") for key in ("name", "text")) \
+                and not any(node is other for other in visible):
+            summary += "the label with the expected name is in the row but filtered out: {} {}; ".format(
+                "outside the window" if node.get("showing") else "not showing", bounds(node))
+    summary += "row {}, {} {}; ".format(bounds(next((node for node in above if node["path"] == row), None)),
+                                        window.get("role") if window else "window", bounds(window))
+    return summary + ", ".join('{} "{}" {} {} {}'.format(
         node.get("role"), (node.get("name") or "")[:40], "text" if node.get("text") else "no-text",
         "shown" if node.get("showing") else "hidden",
-        "[" + ",".join(map(str, node["bounds"])) + "]" if node.get("bounds") else "no-bounds")
-        for node in members)
+        bounds(node)) for node in members)
 
 
 def alarm_config_content(desktop, actor, name, hour, minute):
@@ -168,7 +193,7 @@ def alarm_config_content(desktop, actor, name, hour, minute):
             persisted = any((alarm.get("name"), alarm.get("hour"), alarm.get("minute")) == (name, hour, minute)
                             for alarm in alarms)
             detail = (f"; alarm persisted: {'yes' if persisted else 'no'}; alarm row: "
-                      + _alarm_row_summary(observation))
+                      + _alarm_row_summary(observation, name))
         except Exception:
             detail = None
         if detail is None:
@@ -229,6 +254,64 @@ def replace_field(desktop, actor, value, name=None, roles=EDITABLE_ROLES):
                                                for n in nodes(row)))
 
 
+FOCUS_TRACE_RE = re.compile(r"tuna-compositor: focus trace:.*|tuna-ibus-bridge: text field.*")
+CONSOLE_CONTROL_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+
+
+def _focus_trace(serial, offset, limit=40):
+    """The last `limit` focus lines the guest logged after byte `offset`, or
+    why there are none. Never raises: it only explains a focus failure."""
+    try:
+        with open(serial, "rb") as stream:
+            stream.seek(offset)
+            text = CONSOLE_CONTROL_RE.sub("", stream.read().decode("utf-8", "replace"))
+    except OSError as error:
+        return f"{serial.name} could not be read ({type(error).__name__}), so who dropped focus is unknown"
+    lines = [found.group().rstrip() for found in map(FOCUS_TRACE_RE.search, text.splitlines()) if found]
+    if not lines:
+        return f"{serial.name} has no focus trace or text field line since the click"
+    return f"last {len(lines[-limit:])} focus lines in {serial.name} since the click:\n" + "\n".join(lines[-limit:])
+
+
+def click_focused_field(desktop, actor, name):
+    """Click the entry that already holds focus once; it must stay focused.
+
+    #1288: in run 44850865831 this click, after a guest clipboard read,
+    ended Epiphany's text-input focus for good. Fresh trees are read for two
+    seconds because the loss may show late, and nothing here clicks again or
+    otherwise restores focus.
+    """
+    node = field(desktop, actor, name)
+    require(node.get("focused"), f"{name} does not hold focus before the #1288 click: the click was not tested")
+    # The lane writes serial.log beside Desktop's own output directory.
+    serial = Path(desktop.out).parent / "serial.log"
+    try:
+        offset = serial.stat().st_size
+    except OSError:
+        offset = 0
+    desktop.click_path(actor, node["path"])
+    clicked = time.monotonic()
+    reads = 0
+    while reads < 3 or time.monotonic() - clicked <= 2:
+        # Any readable tree is taken as it is: await_state only retries a
+        # read that failed, never one that shows the entry unfocused.
+        tree = desktop.await_state("web-clicked-focused-field", lambda: desktop.tree(actor), lambda row: True)
+        reads += 1
+        entry = next((n for n in nodes(tree) if n.get("path") == node["path"]), None)
+        if entry is None or not entry.get("focused"):
+            elapsed = time.monotonic() - clicked
+            time.sleep(1)  # let the guest's journal reach the serial log
+            message = (f"#1288: {name} lost focus after a click while focused "
+                       f"({'unfocused' if entry else 'no longer in the tree'} at read {reads}, {elapsed:.1f} s); "
+                       + _focus_trace(serial, offset))
+            # The lane cuts a leg's cause to 500 characters, so the whole
+            # trace goes to the job log here.
+            print(message, file=sys.stderr, flush=True)
+            raise RuntimeError(message)
+        time.sleep(0.25)
+    return {"path": node["path"], "focused_reads": reads}
+
+
 def clipboard_text(desktop, expected):
     receipt = desktop.clipboard()
     value = base64.b64decode(receipt["base64"], validate=True)
@@ -284,6 +367,7 @@ def _browser(desktop, fixture, endpoint):
     desktop.keys("ctrl", "a")
     desktop.keys("ctrl", "c")
     evidence["keyboard_copy"] = clipboard_text(desktop, "cobalt-" + desktop.nonce)
+    evidence["focused_field_click"] = click_focused_field(desktop, actor, "Qualification payload")
     replace_field(desktop, actor, "", "Qualification payload")
     desktop.keys("ctrl", "v")
     desktop.await_state("web-actual-paste", lambda: desktop.tree(actor),

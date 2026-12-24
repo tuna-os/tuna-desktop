@@ -33,6 +33,16 @@ The installed-image proof of rows the nested session already passes:
                                 reading Gtk.Settings) follows the session's
                                 enable-animations preference live, false then
                                 true, in step with the compositor's own state
+  V-A11Y-RESTART       P-A11Y-05 the always-shown accessibility menu and a row
+                                toggled in it outlive one shell restart (Alt+F2
+                                `r`), windows untouched; a GTK3 client then
+                                follows enable-animations as V-A11Y-CLIENT's does
+  V-A11Y-FOCUS         P-A11Y-05 keyboard-focus-visible-timeout through GTK's own
+                                gtk-keyboard-focus-visible-timeout property:
+                                Ctrl+Alt+Tab, Tab and Shift+Tab light exactly the
+                                focused top bar control, and the fill clears at
+                                3 s by default, at 2 and 5 s when set and never
+                                at 0, live, with keyboard focus kept
   V-NIGHT-LIGHT        P-DS-01 an installed framebuffer's 2700 K Night Light
                                 pixels against GNOME 51's colord reference
   V-BACKGROUND-COLORS  P-ST-11 the desktop background's primary-color,
@@ -41,6 +51,13 @@ The installed-image proof of rows the nested session already passes:
                                 hidden by the image's own opaque picture, then
                                 solid, horizontal and vertical without one,
                                 repainted live; every original is restored
+  V-BACKGROUND-PLACEMENT  P-ST-08 one PNG at the six picture-options that
+                                draw a picture, told apart by framebuffer
+                                pixels, then an SVG centered and zoomed
+  V-BACKGROUND-SLIDESHOW  P-ST-08 a GNOME XML slideshow over that PNG and SVG
+                                follows the guest's clock through one whole
+                                cycle: still, blend, still, blend and still
+                                again; a malformed XML paints primary-color
   V-CLOSE-DIALOG       P-WM-11 a Wayland window that answers its pings gets no
                                 "not responding" dialog; held with SIGSTOP it
                                 does, Wait hides it and leaves the app, it
@@ -73,7 +90,8 @@ _PIXELS = importlib.util.module_from_spec(_PIXELS_SPEC)
 _PIXELS_LOADER.exec_module(_PIXELS)
 
 GATES = ("V-CURSOR", "V-APP-POPOVER", "V-WINDOW-BUTTONS", "V-MINIMIZE-ANIMATION", "V-MOTION-POLICY",
-         "V-TRAY", "V-A11Y-CLIENT", "V-NIGHT-LIGHT", "V-BACKGROUND-COLORS", "V-CLOSE-DIALOG")
+         "V-TRAY", "V-A11Y-CLIENT", "V-A11Y-RESTART", "V-A11Y-FOCUS", "V-NIGHT-LIGHT",
+         "V-BACKGROUND-COLORS", "V-BACKGROUND-PLACEMENT", "V-BACKGROUND-SLIDESHOW", "V-CLOSE-DIALOG")
 WIDTH, HEIGHT = 1280, 800
 # GNOME Shell 51 windowManager.js MINIMIZE_WINDOW_ANIMATION_TIME.
 MINIMIZE_MS = 400
@@ -96,7 +114,48 @@ REPAINT_SECONDS, CROSSFADE_SECONDS = 20, 2
 RED, BLUE, YELLOW = (255, 0, 0), (0, 0, 255), (255, 255, 0)
 BACKGROUND_KEYS = ("primary-color", "secondary-color", "color-shading-type", "picture-uri", "picture-uri-dark",
                    "picture-options")
+# V-BACKGROUND-PLACEMENT and V-BACKGROUND-SLIDESHOW: the guest probe's square
+# fixture pictures, a border round four quadrants, on a magenta primary-color.
+GREEN, WHITE, BLACK, MAGENTA = (0, 255, 0), (255, 255, 255), (0, 0, 0), (255, 0, 255)
+PICTURE_SIZE, PICTURE_BORDER = 320, 40
+PARTS = ("upper-left", "upper-right", "bottom-left", "bottom-right", "border")
+PICTURES = {"day.png": dict(zip(PARTS, (RED, GREEN, BLUE, YELLOW, WHITE))),
+            "night.svg": dict(zip(PARTS, (BLUE, YELLOW, RED, GREEN, BLACK)))}
+# Desktop points, and the part of the picture GNOME (Mutter 51
+# meta-background.c get_texture_area) shows there; None is primary-color.
+# On one output spanned covers the same rectangle as stretched.
+PICTURE_POINTS = {"left edge": (50, 330), "top": (600, 60), "left of the middle": (400, 330),
+                  "middle": (560, 330), "lower right": (880, 620)}
+PLACEMENT_PARTS = {
+    "centered": (None, None, None, "upper-left", None),
+    "scaled": (None, "border", "upper-left", "upper-left", "bottom-right"),
+    "stretched": ("border", "border", "upper-left", "upper-left", "bottom-right"),
+    "wallpaper": ("upper-right", "upper-left", "upper-right", "upper-left", "upper-left"),
+    "zoom": ("border", "upper-left", "upper-left", "upper-left", "bottom-right"),
+    "spanned": ("border", "border", "upper-left", "upper-left", "bottom-right"),
+}
+# The slideshow: day, a blend to night, night, a blend back. What is on screen
+# may trail the clock by a resample, a decode and the 1 s picture crossfade.
+STATIC_SECONDS, BLEND_SECONDS, LAG_SECONDS = 15, 20, 5
+CYCLE_SECONDS = 2 * (STATIC_SECONDS + BLEND_SECONDS)
+# What one cycle must show in this order: the least and most share of night.
+STAGES = (("day", 0, 0.1), ("day-to-night", 0.3, 0.7), ("night", 0.9, 1), ("night-to-day", 0.3, 0.7),
+          ("day-again", 0, 0.1))
 TRAY_TITLE, TRAY_ROW = "Tuna Desktop Tray Probe", "Open Probe"
+A11Y_MENU, A11Y_ROW = "Accessibility", "Visual Alerts"
+RUN_DIALOG_LAYER = "tuna-run-dialog"
+# V-A11Y-FOCUS: each setting and the seconds its fill shows, None for ever; -1
+# is GTK's own default (gtkwindow.c DEFAULT_VISIBLE_FOCUS_DURATION).
+FOCUS_PROPERTY = "gtk-keyboard-focus-visible-timeout"
+FOCUS_CASES = (("default", -1, 3), ("two", 2, 2), ("five", 5, 5), ("forever", 0, None))
+ACTIVITIES, CLOCK, SYSTEM = "Activities", "Date and Time", "System"
+FOCUS_FILL = 0.17  # style.css: the focused panel button is white at 17%
+FOCUS_ONSET_SECONDS, FOREVER_SECONDS = 2, 8
+# g_timeout_add_seconds lands every timer of a process on one sub-second phase:
+# N seconds take from N - 0.25 to N + 0.75. The windows of 2 and 3 s only
+# touch. A measurement that is not clearly in or out is taken again.
+FOCUS_EARLY, FOCUS_LATE, FOCUS_MARGIN = 0.15, 0.85, 0.15
+FOCUS_ATTEMPTS = 4
 
 
 class GateError(RuntimeError):
@@ -406,6 +465,61 @@ def background_problems(seen, want, tolerance):
             for name in want if not near_color(seen[name], want[name], tolerance)]
 
 
+def part_color(name, part):
+    return MAGENTA if part is None else PICTURES[name][part]
+
+
+def picture_color(name, column, row):
+    """The fixture picture's own colour at one of its pixels."""
+    if not all(PICTURE_BORDER <= at < PICTURE_SIZE - PICTURE_BORDER for at in (column, row)):
+        return PICTURES[name]["border"]
+    half = PICTURE_SIZE / 2
+    return PICTURES[name][PARTS[2 * (row >= half) + (column >= half)]]
+
+
+def placement_colors(name, placement):
+    return {point: part_color(name, part)
+            for point, part in zip(PICTURE_POINTS, PLACEMENT_PARTS[placement], strict=True)}
+
+
+def night_share(phase):
+    """How much of the night picture shows `phase` seconds into a cycle."""
+    phase %= CYCLE_SECONDS
+    if phase < STATIC_SECONDS + BLEND_SECONDS:
+        return max(0.0, (phase - STATIC_SECONDS) / BLEND_SECONDS)
+    return min(1.0, (CYCLE_SECONDS - phase) / BLEND_SECONDS)
+
+
+def slideshow_colors(share):
+    day, night = placement_colors("day.png", "zoom"), placement_colors("night.svg", "zoom")
+    return {point: tuple(round(a + (b - a) * share) for a, b in zip(day[point], night[point])) for point in day}
+
+
+def slideshow_problems(seen, earliest, latest):
+    """The frame shows the slideshow at some moment from LAG_SECONDS before
+    `earliest` up to `latest`, both in seconds since its start."""
+    phase = max(0.0, earliest - LAG_SECONDS)
+    while phase < latest:
+        if not background_problems(seen, slideshow_colors(night_share(phase)), COLOR_TOLERANCE):
+            return []
+        phase += 0.25
+    want = slideshow_colors(night_share(latest))
+    problems = background_problems(seen, want, COLOR_TOLERANCE)
+    return problems and [f"{latest:.1f} s into the slideshow the desktop is not where the clock is: "
+                         + "; ".join(problems)]
+
+
+def shown_share(seen):
+    """The night picture's share by the middle point, red to blue."""
+    return seen["middle"][2] / 255
+
+
+def empty_workspace(scene):
+    """The first workspace from the active one on that has no window."""
+    home, used = scene["active_workspace"], {window.get("workspace") for window in scene["windows"]}
+    return next(n for n in range(home, home + len(used) + 1) if n not in used)
+
+
 def clear_point(scene, columns, rows):
     """The first point of `columns` x `rows` where only the desktop is drawn:
     40 px clear of every window of the active workspace (its shadow), and
@@ -481,9 +595,12 @@ def clip(rect):
     return [x0, y0, max(0, x1 - x0), max(0, y1 - y0)]
 
 
-def a11y_client_problems(value):
+def a11y_client_problems(value, gtk=None):
     """The guest's two preference flips: each must have reached the external
-    client's toolkit and the compositor, in the order set."""
+    client's toolkit and the compositor, in the order set. `gtk` is the major
+    version that client must have run."""
+    if gtk is not None and (not isinstance(value, dict) or value.get("gtk") != gtk):
+        return [f"the external client is not a GTK {gtk} one"]
     steps = value.get("steps") if isinstance(value, dict) else None
     if not isinstance(steps, list) or [s.get("set") for s in steps] != ["false", "true"]:
         return ["the guest did not report the false-then-true preference flips"]
@@ -497,6 +614,21 @@ def a11y_client_problems(value):
     return problems
 
 
+def baseline_after_restarts(before, restarts):
+    """The lifecycle's inventory baseline with the shell process each reported
+    restart replaced. Only that exact old shell becomes that exact new one, so
+    any other change of process still differs from the baseline."""
+    processes = list(before["processes"])
+    for restart in restarts:
+        old = [p for p in processes if p["executable"] == "tuna-shell-gtk"
+               and all(p[key] == value for key, value in restart["old"].items())]
+        if len(old) != 1:
+            raise RuntimeError("the restarted shell was not the lifecycle baseline's")
+        processes.remove(old[0])
+        processes.append({**old[0], **restart["new"]})
+    return {**before, "processes": sorted(processes, key=lambda p: p["pid"])}
+
+
 def tray_nodes(observed, name):
     return [n for n in observed.get("nodes") or [] if n.get("name") == name]
 
@@ -508,13 +640,17 @@ def contains(outer, inner):
 
 
 def tray_point(observed, scene):
-    """The item's centre on screen: the top bar layer's origin plus the
+    """The tray item's centre on screen."""
+    return bar_button_point([n for n in tray_nodes(observed, TRAY_TITLE) if n.get("showing")], scene)
+
+
+def bar_button_rect(nodes, scene):
+    """The rectangle on screen of the top bar button these nodes describe: the top bar layer's origin plus the
     button's window-relative AT-SPI extents (Wayland exposes no global ones).
     GTK's MenuButton exposes the item twice under one name (the outer
     `button` and its inner `toggle button`); those nest and count as one
-    item, clicked at the innermost. Two items that don't nest are refused."""
-    items = [n for n in tray_nodes(observed, TRAY_TITLE)
-             if n.get("showing") and len(n.get("extents") or ()) == 4]
+    item, the innermost. Two items that don't nest are refused."""
+    items = [n for n in nodes if len(n.get("extents") or ()) == 4]
     bar = top_bar(scene, primary_output(scene))
     if not items or bar is None:
         return None
@@ -522,8 +658,94 @@ def tray_point(observed, scene):
     if not all(contains(n["extents"], inner["extents"]) for n in items):
         return None
     x, y, w, h = inner["extents"]
-    point = (bar[0] + x + w // 2, bar[1] + y + h // 2)
-    return point if w > 0 and h > 0 and inside(point, bar) else None
+    centre = (bar[0] + x + w // 2, bar[1] + y + h // 2)
+    return [bar[0] + x, bar[1] + y, w, h] if w > 0 and h > 0 and inside(centre, bar) else None
+
+
+def bar_button_point(nodes, scene):
+    """That button's centre, where it is clicked."""
+    rect = bar_button_rect(nodes, scene)
+    return rect and (rect[0] + rect[2] // 2, rect[1] + rect[3] // 2)
+
+
+def focus_level(reference, image, rect):
+    """How much of the focus fill a top bar button shows, per channel: 0 as in
+    the unlit `reference`, 1 at white 17%. The median over a strip in the middle
+    half of its width, above the label or icons: the clock's text never
+    reaches it."""
+    if tuple(reference[:2]) != (WIDTH, HEIGHT) or tuple(image[:2]) != (WIDTH, HEIGHT):
+        raise GateError(f"the framebuffer is {image[:2]}, not {(WIDTH, HEIGHT)}")
+    x, y, w, h = rect
+    if w < 24 or h < 20:
+        raise GateError(f"a top bar button at {rect} is too small to sample")
+    before, now, level = _PixelFrame(reference), _PixelFrame(image), []
+    points = [(column, row) for row in range(y + 2, y + 6) for column in range(x + w // 4, x + w - w // 4)]
+    for channel in range(3):
+        shares = []
+        for point in points:
+            dark = before.getpixel(point)[channel]
+            if dark > 128:
+                raise GateError(f"the unlit top bar is not dark at {point}: {before.getpixel(point)}")
+            shares.append((now.getpixel(point)[channel] - dark) / (FOCUS_FILL * (255 - dark)))
+        level.append(round(sorted(shares)[len(shares) // 2], 2))
+    return level
+
+
+def fill_shows(level):
+    return min(level) >= 0.5
+
+
+def unlit(level):
+    return max(level) <= 0.2
+
+
+def focus_verdict(run, seconds):
+    """One key's timeline against a timeout of `seconds`, None for ever:
+    (pass, fail or again, why, [least, most] seconds the fill showed).
+
+    A frame shows the screen at some moment between its `start` and `end`. So
+    the fill showed for at least the time from the end of its first lit frame
+    to the start of its last, and for at most the time from the key to the end
+    of the first unlit one. A slow capture only widens that; a span too wide
+    to judge is `again`, never a pass or a fail."""
+    target, samples = run["target"], run["samples"]
+    for sample in samples:
+        others = [name for name, level in sample["levels"].items() if name != target and not unlit(level)]
+        if others:
+            return "fail", f"{', '.join(others)} lit while {target} was the focused control", None
+    lit = [sample for sample in samples if fill_shows(sample["levels"][target])]
+    if not lit:
+        return "fail", f"{target} showed no focus fill within {FOCUS_ONSET_SECONDS} s", None
+    if any(max(sample["levels"][target]) > 1.3 for sample in lit):
+        return "fail", f"{target} is brighter than white at 17%: not the focus fill", None
+    first = lit[0]
+    after = samples[samples.index(first):]
+    dark = next((n for n, sample in enumerate(after) if not fill_shows(sample["levels"][target])), None)
+    if dark is None:
+        shown = round(after[-1]["start"] - first["end"], 3)
+        if seconds is None:
+            if shown >= FOREVER_SECONDS:
+                return "pass", f"{target} still lit after {shown} s", [shown, None]
+            return "again", f"{target} was watched for {shown} s only", [shown, None]
+        return "fail", f"{target}'s fill never cleared: still lit after {shown} s, not {seconds} s", [shown, None]
+    span = [round(max(0.0, after[dark - 1]["start"] - first["end"]), 3), round(after[dark]["end"] - run["key"], 3)]
+    if seconds is None:
+        return "fail", f"{target}'s fill cleared at {span[0]} to {span[1]} s with a timeout of 0", span
+    least, most = seconds - FOCUS_EARLY, seconds + FOCUS_LATE
+    if least <= span[0] and span[1] <= most:
+        return "pass", f"{target} cleared at {span[0]} to {span[1]} s", span
+    for missed, what in ((span[1] < least - FOCUS_MARGIN, "early"), (span[0] > most + FOCUS_MARGIN, "late")):
+        if missed:
+            return "fail", f"{target}'s fill cleared too {what}: at {span[0]} to {span[1]} s, not {seconds} s", span
+    return "again", f"{target}'s fill cleared at {span[0]} to {span[1]} s: not clearly {seconds} s", span
+
+
+def named(nodes, name):
+    return [n for n in nodes if n.get("name") == name]
+
+
+def run_dialog_open(value):
+    return any(layer.get("namespace") == RUN_DIALOG_LAYER for layer in value["scene"].get("layers") or [])
 
 
 def window_mapped(scene, ident):
@@ -626,6 +848,7 @@ class Gates:
         self.key = secrets.token_hex(16)
         self.log = []
         self.recorded = set()
+        self.shell_restarts = []  # deliberate ones: baseline_after_restarts
 
     def guest(self, action, *args, timeout=40):
         value = self.agent.run(action, *args, timeout=timeout)
@@ -675,6 +898,10 @@ class Gates:
 
     def frame(self, label):
         self.qmp.frame(os.path.join(self.evidence, f"{label}.png"))
+        return self.grab(label)
+
+    def grab(self, label):
+        """The framebuffer now, without the PNG `frame` keeps as evidence."""
         ppm = os.path.join(self.evidence, f"{label}.ppm")
         self.qmp.cmd("screendump", filename=ppm, format="ppm")
         image = self.read_ppm(ppm)
@@ -1121,6 +1348,245 @@ class Gates:
                 "and the compositor's animations_enabled agreed after each change "
                 "(desktop-gates/a11y-client.json)")
 
+    # ---- V-A11Y-RESTART -------------------------------------------------
+    def wait_guest(self, action, args, predicate, timeout, message):
+        """Poll a guest read that may itself fail while the shell restarts."""
+        deadline = time.monotonic() + timeout
+        last = None
+        while time.monotonic() < deadline:
+            try:
+                last = self.guest(action, *args, timeout=60)
+                if predicate(last):
+                    return last
+            except GateError as error:
+                last = {"error": str(error)}
+            time.sleep(0.3)
+        self.save(f"timeout-{len(self.log):03d}.json", {"message": message, "last": last})
+        raise GateError(message)
+
+    def wait_bar(self, predicate, message, timeout=30):
+        return self.wait_guest("gates-a11y", ["Top Bar"], lambda o: predicate(o["nodes"]), timeout, message)
+
+    def wait_menu_key(self, name, want, message):
+        return self.wait_guest("gates-a11y-menu", ["get"], lambda v: v[name] == want, 10, message)
+
+    def open_a11y_menu(self, when):
+        """Click the indicator, then Tab to the row. Returns its node."""
+        shown = self.wait_bar(lambda nodes: named(nodes, A11Y_MENU),
+                              f"the accessibility indicator did not show {when}")
+        point = bar_button_point(named(shown["nodes"], A11Y_MENU), shown["scene"])
+        if point is None:
+            raise GateError(f"the accessibility indicator is not one top bar button {when}")
+        self.qmp.click(*point)
+        opened = self.wait_bar(lambda nodes: named(nodes, A11Y_ROW),
+                               f"a click on the indicator did not open its menu {when}")
+        for _ in range(16):
+            rows = [n for n in named(opened["nodes"], A11Y_ROW) if n["focused"]]
+            if len(rows) == 1:
+                return rows[0]
+            self.qmp.keys("tab")
+            time.sleep(0.3)
+            opened = self.guest("gates-a11y", "Top Bar", timeout=60)
+        raise GateError(f"Tab never reached {A11Y_ROW} in the accessibility menu {when}")
+
+    def close_a11y_menu(self):
+        self.qmp.keys("esc")
+        self.wait_bar(lambda nodes: not named(nodes, A11Y_ROW), "Escape left the accessibility menu open")
+
+    def dismiss_a11y(self):
+        """Whatever a failed step left open: the run dialog or the menu."""
+        if run_dialog_open(self.state()):
+            self.qmp.keys("esc")
+            self.wait(lambda v: not run_dialog_open(v), 10, "Escape left the run dialog open")
+        if named(self.guest("gates-a11y", "Top Bar", timeout=60)["nodes"], A11Y_ROW):
+            self.close_a11y_menu()
+
+    def restart_shell(self):
+        """Alt+F2, r, Return: GNOME's internal restart command."""
+        before = self.guest("gates-shell")
+        if len(before["shells"]) != 1 or before["shells"][0]["pid"] != before["supervised"]:
+            raise GateError(f"not one supervised shell before the restart: {before}")
+        self.qmp.keys("alt", "f2")
+        self.wait(run_dialog_open, 10, "Alt+F2 did not open the run dialog")
+        time.sleep(1)  # its fade, and the entry's focus
+        self.qmp.keys("r")
+        self.qmp.keys("ret")
+        after = self.wait_guest(
+            "gates-shell", [], lambda v: len(v["shells"]) == 1 and v["shells"] != before["shells"]
+            and v["shells"][0]["pid"] == v["supervised"], 30, "Alt+F2 r did not restart the shell")
+        self.shell_restarts.append({"old": before["shells"][0], "new": after["shells"][0]})
+        if after["restarts_used"] != before["restarts_used"]:
+            raise GateError(f"the restart spent the crash budget: {before} -> {after}")
+
+    def a11y_restart(self):
+        original = self.guest("gates-a11y-menu", "get")
+        evidence = {"original": original}
+        try:
+            for name in original:
+                self.guest("gates-a11y-menu", "set", name, "false")
+            self.wait_bar(lambda nodes: nodes and not named(nodes, A11Y_MENU),
+                          "the accessibility indicator shows with always-show off and no feature on")
+            self.guest("gates-a11y-menu", "set", "always-show", "true")
+            evidence["row"] = self.open_a11y_menu("before the restart")
+            if evidence["row"]["checked"]:
+                raise GateError(f"{A11Y_ROW} is checked with visual-bell off")
+            self.qmp.keys("spc")
+            self.wait_menu_key("visual-bell", "true", f"Space on {A11Y_ROW} did not set visual-bell")
+            self.frame("a11y-menu-before-restart")
+            self.close_a11y_menu()
+
+            windows = sorted(w["id"] for w in self.state()["scene"]["windows"])
+            self.restart_shell()
+            evidence["restart"] = self.shell_restarts[-1]
+            evidence["kept"] = self.guest("gates-a11y-menu", "get")
+            if evidence["kept"] != {"always-show": "true", "visual-bell": "true"}:
+                raise GateError(f"always-show or visual-bell did not persist: {evidence['kept']}")
+            evidence["restarted_row"] = self.open_a11y_menu("after the restart")
+            self.frame("a11y-menu-after-restart")
+            if not evidence["restarted_row"]["checked"]:
+                raise GateError(f"the restarted menu shows {A11Y_ROW} unchecked")
+            now = sorted(w["id"] for w in self.state()["scene"]["windows"])
+            if now != windows:
+                raise GateError(f"the open windows changed across the restart: {windows} -> {now}")
+            self.qmp.keys("spc")
+            self.wait_menu_key("visual-bell", "false", f"the restarted menu's {A11Y_ROW} did not clear visual-bell")
+            self.close_a11y_menu()
+            # The preference alone still holds the indicator up, until it goes.
+            self.wait_bar(lambda nodes: named(nodes, A11Y_MENU),
+                          "always-show did not keep the restarted shell's indicator up")
+            self.guest("gates-a11y-menu", "set", "always-show", "false")
+            self.wait_bar(lambda nodes: nodes and not named(nodes, A11Y_MENU),
+                          "the restarted shell's indicator did not follow always-show off")
+
+            evidence["gtk3"] = self.guest("gates-a11y-client", self.key, "3.0", timeout=120)
+            problems = a11y_client_problems(evidence["gtk3"], gtk=3)
+            if problems:
+                raise GateError("; ".join(problems))
+        finally:
+            self.save("a11y-restart.json", evidence)
+            self.unwind(self.dismiss_a11y,
+                        *[lambda name=name: self.guest("gates-a11y-menu", "set", name, original[name])
+                          for name in original])
+        old, new = evidence["restart"]["old"]["pid"], evidence["restart"]["new"]["pid"]
+        return (f"always-show-universal-access-status shows the accessibility menu and Space checks {A11Y_ROW}; "
+                f"Alt+F2 r restarts the shell once ({old} -> {new}) with every window kept, and its menu shows again, "
+                "the row still checked, and follows both settings live; an external GTK3 client followed "
+                "enable-animations false then true with the compositor (desktop-gates/a11y-restart.json, "
+                "a11y-menu-*.png)")
+
+    # ---- V-A11Y-FOCUS ---------------------------------------------------
+    def bar_sample(self, run, reference, rects, label=None):
+        """One frame's fill levels, timed on this clock before and after its
+        capture; kept as a PNG when it has a label."""
+        start = time.monotonic()
+        image = self.frame(label) if label else self.grab("a11y-focus-sample")
+        sample = {"start": start, "end": time.monotonic(),
+                  "levels": {name: focus_level(reference, image, rect) for name, rect in rects.items()}}
+        run["samples"].append(sample)
+        return sample
+
+    def focus_run(self, run, seconds, chord, reference, rects):
+        """Press `chord` and follow the fill until it clears, or long enough to
+        say that it does not."""
+        label, target = f"a11y-focus-{run['case']}", run["target"]
+        before = self.bar_sample({"samples": []}, reference, rects, f"{label}-before")
+        shown = [name for name, level in before["levels"].items() if not unlit(level)]
+        if shown:
+            raise GateError(f"{', '.join(shown)} lit before {'+'.join(chord)}")
+        if run["phase"] is not None:
+            # GTK's timers end on one sub-second phase. A key 0.45 s past it
+            # keeps the time shown clear of where that rounding jumps.
+            time.sleep((run["phase"] + 0.45 - time.monotonic()) % 1)
+        run["key"] = time.monotonic()
+        self.qmp.keys(*chord)
+        lit = None
+        while True:
+            sample = self.bar_sample(run, reference, rects)
+            shows = fill_shows(sample["levels"][target])
+            if lit is None and shows:
+                lit = sample["end"]
+                self.bar_sample(run, reference, rects, f"{label}-lit")
+            elif lit is None and sample["end"] - run["key"] > FOCUS_ONSET_SECONDS:
+                break
+            elif lit is not None and (not shows or sample["start"] - lit
+                                      >= (FOREVER_SECONDS if seconds is None else seconds + 2)):
+                break
+            time.sleep(0.03)
+        self.frame(f"{label}-end")
+
+    def bar_focus(self, message):
+        """The names of the top bar controls AT-SPI reports focused."""
+        nodes = self.wait_bar(bool, message)["nodes"]
+        return sorted({n["name"] for n in nodes if n["focused"]})
+
+    def leave_bar(self):
+        self.qmp.keys("esc")
+        self.wait_bar(lambda nodes: nodes and not any(n["focused"] for n in nodes),
+                      "Escape did not return the keyboard from the top bar")
+
+    def restore_focus_timeout(self, original):
+        value = self.guest("gates-a11y-focus", "restore")
+        if value["timeout"] != original:
+            raise GateError(f"keyboard-focus-visible-timeout is {value['timeout']}, not the original {original}")
+
+    def a11y_focus(self):
+        toolkit = self.guest("gates-a11y-focus", "get")
+        evidence = {"toolkit": toolkit, "runs": []}
+        spans = {}
+        try:
+            if toolkit["property"] is not True:
+                raise GateError(f"GTK {toolkit['gtk']} has no {FOCUS_PROPERTY} property: "
+                                "this image would only test the shell's fallback timer")
+            shell = self.guest("gates-shell")["shells"]
+            self.move(1200, 780)  # a hovered button has the same fill
+            bar = self.wait_bar(lambda nodes: all(named(nodes, name) for name in (ACTIVITIES, CLOCK, SYSTEM)),
+                                "the top bar does not show its three buttons")
+            rects = {name: bar_button_rect(named(bar["nodes"], name), bar["scene"])
+                     for name in (ACTIVITIES, CLOCK, SYSTEM)}
+            evidence["rects"] = rects
+            if None in rects.values():
+                raise GateError(f"a top bar control is not one button: {rects}")
+            time.sleep(1)  # the hover fill fades
+            reference = self.frame("a11y-focus-reference")
+
+            target, phase = None, None
+            for case, value, seconds in FOCUS_CASES:
+                self.guest("gates-a11y-focus", "set", value)
+                time.sleep(0.5)
+                for _ in range(FOCUS_ATTEMPTS):
+                    target, chord = {None: (ACTIVITIES, ("ctrl", "alt", "tab")), ACTIVITIES: (CLOCK, ("tab",)),
+                                     CLOCK: (ACTIVITIES, ("shift", "tab"))}[target]
+                    run = {"case": case, "timeout": value, "target": target, "chord": chord, "phase": phase,
+                           "samples": []}
+                    evidence["runs"].append(run)
+                    self.focus_run(run, seconds, chord, reference, rects)
+                    run["verdict"], run["why"], run["seconds"] = verdict, why, span = focus_verdict(run, seconds)
+                    if verdict == "fail":
+                        raise GateError(f"timeout {value}: {why}")
+                    run["focused"] = self.bar_focus("the top bar's AT-SPI tree did not answer")
+                    if run["focused"] != [target]:
+                        raise GateError(f"timeout {value}: AT-SPI reports keyboard focus on {run['focused']}, "
+                                        f"not only {target}, at the end of its fill")
+                    if span[1] is not None:
+                        phase = run["samples"][-1]["start"]  # the first unlit frame
+                    if verdict == "pass":
+                        spans[case] = span
+                        break
+                else:
+                    raise GateError(f"timeout {value}: captures too slow to time the fill in {FOCUS_ATTEMPTS} "
+                                    f"tries, the last: {why}")
+            now = self.guest("gates-shell")["shells"]
+            if now != shell:
+                raise GateError(f"the shell restarted during the gate: {shell} -> {now}")
+        finally:
+            self.save("a11y-focus.json", evidence)
+            self.unwind(self.leave_bar, lambda: self.restore_focus_timeout(toolkit["timeout"]))
+        return (f"GTK {toolkit['gtk']} has {FOCUS_PROPERTY}; Ctrl+Alt+Tab, Tab and Shift+Tab light exactly the "
+                "focused top bar control, and with no shell restart its fill clears after "
+                + ", ".join(f"{least} to {most} s ({case})" for case, (least, most) in spans.items() if most)
+                + f" and is still lit after {spans['forever'][0]} s at 0, with keyboard focus kept "
+                "(desktop-gates/a11y-focus.json, a11y-focus-*.png)")
+
     def night_light(self):
         original = self.guest("gates-night-light", "get")
         cursor_moved = False
@@ -1171,6 +1637,18 @@ class Gates:
                 if cursor_moved:
                     self.move(1200, 780)
 
+    def painted(self, evidence, label, points, want, message, tolerance=COLOR_TOLERANCE):
+        """Wait for the desktop to show `want` at `points`."""
+        deadline = time.monotonic() + REPAINT_SECONDS
+        while True:
+            seen = evidence[label] = self.pixels(f"background-{label}", points)
+            problems = background_problems(seen, want, tolerance)
+            if not problems:
+                return seen
+            if time.monotonic() >= deadline:
+                raise GateError(f"{message}: " + "; ".join(problems))
+            time.sleep(0.5)
+
     # ---- V-BACKGROUND-COLORS --------------------------------------------
     def background_colors(self):
         """The nested G-WALLPAPER-COLORS on the installed session. Windows
@@ -1178,21 +1656,11 @@ class Gates:
         own), so it samples on the first empty one."""
         original = self.guest("gates-appearance", "get")
         scene = self.state()["scene"]
-        home = scene["active_workspace"]
-        used = {window.get("workspace") for window in scene["windows"]}
-        empty = next(n for n in range(home, home + len(used) + 1) if n not in used)
+        home, empty = scene["active_workspace"], empty_workspace(scene)
         evidence = {"original": original}
 
         def painted(label, want, message, tolerance=COLOR_TOLERANCE):
-            deadline = time.monotonic() + REPAINT_SECONDS
-            while True:
-                seen = evidence[label] = self.pixels(f"background-{label}", points)
-                problems = background_problems(seen, want, tolerance)
-                if not problems:
-                    return seen
-                if time.monotonic() >= deadline:
-                    raise GateError(f"{message}: " + "; ".join(problems))
-                time.sleep(0.5)
+            return self.painted(evidence, label, points, want, message, tolerance)
 
         def unchanged(label, before, message):
             # Nothing should repaint: leave a wrong one its crossfade to show.
@@ -1236,6 +1704,87 @@ class Gates:
                 "shading paints primary-color and ignores secondary-color, a live primary-color change repaints, "
                 "horizontal and vertical shading run between the two colours on their own axis, and restoring the "
                 "settings brings the first picture back (desktop-gates/background-*.png, background-colors.json)")
+
+    # ---- V-BACKGROUND-PLACEMENT, V-BACKGROUND-SLIDESHOW ------------------
+    def with_pictures(self, label, body):
+        """Run `body(uris, evidence)` over an empty workspace with the
+        fixture's pictures in place, then put everything back: the settings,
+        the first picture's pixels, the files and the workspace."""
+        original = self.guest("gates-appearance", "get")
+        scene = self.state()["scene"]
+        home, evidence = scene["active_workspace"], {"original": original, "points": PICTURE_POINTS}
+        try:
+            uris = self.guest("gates-wallpaper", "start", self.key)["uris"]
+            shown = self.to_workspace(empty_workspace(scene))["scene"]
+            for x, y in PICTURE_POINTS.values():
+                clear_point(shown, [x], [y])
+            time.sleep(1)  # the switch's slide and the popup's fade
+            first = evidence["before"] = self.pixels(f"background-{label}-before", PICTURE_POINTS)
+            try:
+                self.set_appearance(primary_color="#ff00ff", color_shading_type="solid")
+                body(uris, evidence)
+            finally:
+                self.unwind(*[lambda key=key: self.guest("gates-appearance", "set", key, original[key])
+                              for key in BACKGROUND_KEYS])
+            self.painted(evidence, f"{label}-restored", PICTURE_POINTS, first,
+                         "restoring the settings did not bring the first picture back", SAME_TOLERANCE)
+        finally:
+            self.save(f"background-{label}.json", evidence)
+            self.unwind(lambda: self.guest("gates-wallpaper", "stop", self.key), lambda: self.to_workspace(home))
+
+    def set_picture(self, uri):
+        """Both keys: whichever the session's colour scheme reads."""
+        self.set_appearance(picture_uri=uri, picture_uri_dark=uri)
+
+    def background_placement(self):
+        def body(uris, evidence):
+            for name, placements in (("day.png", PLACEMENT_PARTS), ("night.svg", ("centered", "zoom"))):
+                self.set_picture(uris[name])
+                for placement in placements:
+                    self.set_appearance(picture_options=placement)
+                    self.painted(evidence, f"{name.replace('.', '-')}-{placement}", PICTURE_POINTS,
+                                 placement_colors(name, placement), f"{name} is not drawn {placement}")
+        self.with_pictures("placement", body)
+        return ("on the installed framebuffer a 320 px PNG is drawn centered, scaled, stretched, tiled, zoomed and "
+                "spanned where GNOME places it on this one output (spanned as stretched), with primary-color where it "
+                "does not reach, and an SVG of that size centered and zoomed; the first picture comes back "
+                "(desktop-gates/background-placement.json, background-*.png)")
+
+    def background_slideshow(self):
+        def body(uris, evidence):
+            self.set_appearance(picture_options="zoom")
+            show = evidence["slideshow"] = self.guest("gates-wallpaper", "slideshow", self.key)
+            self.set_picture(show["uri"])
+            samples = evidence["samples"] = []
+            self.painted(evidence, "slideshow-first", PICTURE_POINTS, slideshow_colors(0),
+                         "the slideshow did not start with its day picture")
+            deadline = time.monotonic() + CYCLE_SECONDS + STATIC_SECONDS + LAG_SECONDS
+
+            def phase():
+                return self.guest("gates-wallpaper", "clock", self.key)["now"] - show["start"]
+            before = phase()
+            for stage, least, most in STAGES:
+                while True:
+                    seen = self.pixels(f"background-slideshow-{stage}", PICTURE_POINTS)
+                    after = phase()
+                    samples.append({"stage": stage, "from": before, "to": after, "seen": seen})
+                    problems = slideshow_problems(seen, before, after)
+                    if problems:
+                        raise GateError("; ".join(problems))
+                    before = after
+                    if least <= shown_share(seen) <= most:
+                        break
+                    if time.monotonic() >= deadline:
+                        raise GateError(f"one cycle of the slideshow never showed {stage}")
+                    time.sleep(0.5)
+            self.set_picture(uris["cut.xml"])
+            self.painted(evidence, "slideshow-malformed", PICTURE_POINTS, dict.fromkeys(PICTURE_POINTS, MAGENTA),
+                         "a malformed XML slideshow did not fall back to primary-color")
+        self.with_pictures("slideshow", body)
+        return (f"on the installed framebuffer a {CYCLE_SECONDS} s GNOME XML slideshow follows the guest's clock for a "
+                f"whole cycle, within {LAG_SECONDS} s: its PNG day, a blend, its SVG night, a blend back and day "
+                "again; a malformed XML paints primary-color, and the first picture comes back "
+                "(desktop-gates/background-slideshow.json, background-slideshow-*.png)")
 
     # ---- V-CLOSE-DIALOG -------------------------------------------------
     def close_dialog(self):
@@ -1358,7 +1907,8 @@ class Gates:
 def run(qmp, agent, out, record, read_ppm):
     """All gates; each records pass or fail on its own. Raises only when
     fixture cleanup is unconfirmed, which would leave the lifecycle's own
-    window baseline changed."""
+    window baseline changed. Returns the deliberate shell restarts, for
+    `baseline_after_restarts`."""
     gates = Gates(qmp, agent, out, record, read_ppm)
     setup_error = None
     original = None
@@ -1394,8 +1944,12 @@ def run(qmp, agent, out, record, read_ppm):
         gates.recorded.add("V-WINDOW-BUTTONS")
         gates.gate("V-TRAY", gates.tray)
         gates.gate("V-A11Y-CLIENT", gates.a11y_client)
+        gates.gate("V-A11Y-RESTART", gates.a11y_restart)
+        gates.gate("V-A11Y-FOCUS", gates.a11y_focus)
         gates.gate("V-NIGHT-LIGHT", gates.night_light)
         gates.gate("V-BACKGROUND-COLORS", gates.background_colors)
+        gates.gate("V-BACKGROUND-PLACEMENT", gates.background_placement)
+        gates.gate("V-BACKGROUND-SLIDESHOW", gates.background_slideshow)
         gates.gate("V-CLOSE-DIALOG", gates.close_dialog)
     except (GateError, RuntimeError, ValueError, KeyError, TypeError, OSError) as error:
         setup_error = f"{type(error).__name__}: {error}"
@@ -1415,3 +1969,4 @@ def run(qmp, agent, out, record, read_ppm):
             record(name, False, f"not reached: {setup_error or cleanup_error}"[:900])
     if cleanup_error:
         raise RuntimeError(f"desktop gate fixtures not retired: {cleanup_error}")
+    return gates.shell_restarts

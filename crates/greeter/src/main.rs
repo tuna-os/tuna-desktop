@@ -211,7 +211,7 @@ impl Greeter {
         if gtk4_layer_shell::is_supported() {
             window.init_layer_shell();
             window.set_layer(Layer::Top);
-            window.set_namespace(Some("tuna-greeter"));
+            window.set_namespace(Some(tuna_shell_control::GREETER_NAMESPACE));
             for edge in [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right] {
                 window.set_anchor(edge, true);
             }
@@ -376,7 +376,7 @@ impl Greeter {
         let menu = gtk::Box::new(gtk::Orientation::Vertical, 12);
         menu.append(&mechanism_box);
         menu.append(&session_box);
-        let popover = gtk::Popover::new();
+        let popover = tuna_osk::boxpointer::new_popover();
         popover.add_css_class("login-dialog-auth-menu-button-popup");
         popover.set_child(Some(&menu));
         let options = gtk::MenuButton::new();

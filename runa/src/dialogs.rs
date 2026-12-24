@@ -6,11 +6,17 @@ use adw::icon::symbolic;
 use adw::shell;
 use rune::*;
 
+use crate::direction;
 use crate::popups::Popup;
+use crate::removal::Answer;
 use crate::session::{Cmd, Cmds, Dialog, Same, Session, Stuck, WindowMenu};
+use crate::uninstall::text;
+use crate::words::{later, tr};
 
 /// The width GNOME gives dialogs, without their padding.
 const WIDTH: f32 = 352.0;
+/// The same of the question before an app is uninstalled.
+const REMOVE_WIDTH: f32 = 312.0;
 /// The same of the dialog over a window.
 const STUCK_WIDTH: f32 = 411.0;
 
@@ -46,14 +52,40 @@ pub struct Warning {
     pub window: u64,
 }
 
-fn card<S: Answers>(s: &Session, dialog: &Dialog, width: f32) -> El {
-    let mut card = shell::modal_card(&dialog.title, width)
+/// Whether an app's data goes with it.
+fn data_choice(delete: bool) -> El {
+    let row = |key: &str, title, detail, on, answer| {
+        shell::modal_radio(key, title, detail, on)
+            .on_press(move |p: &mut Popup| p.cmds.send(Cmd::Remove(answer)))
+    };
+    let keep = row(
+        "keep-data",
+        text::KEEP_DATA,
+        text::KEEP_DATA_SUBTITLE,
+        !delete,
+        Answer::DeleteData(false),
+    );
+    let gone = row(
+        "delete-data",
+        text::DELETE_DATA,
+        text::DELETE_DATA_SUBTITLE,
+        delete,
+        Answer::DeleteData(true),
+    );
+    shell::modal_radios("App Data", [keep, gone])
+}
+
+fn card<S: Answers>(s: &Session, dialog: &Dialog, more: Option<El>, width: f32) -> El {
+    let mut card = direction::read(shell::modal_card(&dialog.title, width))
         .description(dialog.body.clone())
         .child(shell::modal_title(&dialog.title))
-        .child(shell::modal_text(&dialog.body, shell::body()));
+        .child(match more {
+            Some(_) => shell::modal_text(&dialog.body, shell::body()).mt(12.0),
+            None => shell::modal_text(&dialog.body, shell::body()),
+        });
     if !dialog.busy.is_empty() {
-        let title = "Some applications are busy or have unsaved work";
-        card = card.child(shell::modal_text(title, shell::bold()));
+        let title = later("Some applications are busy or have unsaved work");
+        card = card.child(shell::modal_text(&tr(title), shell::bold()));
         let rows = dialog.busy.iter().map(|busy| {
             let app = s.app(&busy.app);
             let name = app.map_or(busy.app.clone(), |a| a.name.clone());
@@ -72,9 +104,15 @@ fn card<S: Answers>(s: &Session, dialog: &Dialog, width: f32) -> El {
         let list = col().w_full().mt(12.0).gap(6.0).children(rows);
         card = card.child(list.max_h(200.0).scroll(ScrollSpec::default()));
     }
+    card = card.children(more);
     let buttons = dialog.buttons.iter().enumerate().map(|(i, (label, cmd))| {
         let cmd = cmd.clone();
-        shell::modal_button(&format!("answer-{i}"), label)
+        let key = format!("answer-{i}");
+        let button = match cmd {
+            Cmd::Remove(Answer::Uninstall) => shell::modal_destructive(&key, label),
+            _ => shell::modal_button(&key, label),
+        };
+        button
             .focus_ring_always()
             .on_press(move |p: &mut S| p.answer(&cmd))
     });
@@ -104,11 +142,14 @@ pub fn dialog(p: &Popup, cx: &mut Cx<Popup>) -> El {
         return el();
     };
     let (w, h) = p.session.screen;
-    over(
-        (w, h),
-        shell::modal_shade(w, h),
-        card::<Popup>(&p.session, dialog, WIDTH),
-    )
+    let choice = p.session.delete_data.map(data_choice);
+    let width = if choice.is_some() {
+        REMOVE_WIDTH
+    } else {
+        WIDTH
+    };
+    let card = card::<Popup>(&p.session, dialog, choice, width);
+    over((w, h), shell::modal_shade(w, h), card)
 }
 
 pub fn stuck(p: &Warning, cx: &mut Cx<Warning>) -> El {
@@ -124,7 +165,7 @@ pub fn stuck(p: &Warning, cx: &mut Cx<Warning>) -> El {
     over(
         (w, h),
         shade,
-        card::<Warning>(&p.session, &stuck.dialog, STUCK_WIDTH),
+        card::<Warning>(&p.session, &stuck.dialog, None, STUCK_WIDTH),
     )
 }
 
@@ -227,15 +268,15 @@ pub fn run(r: &Run, cx: &mut Cx<Run>) -> El {
     };
     let field = text_input(&r.edit, shell::body())
         .key("command")
-        .label("Run a Command")
+        .label(tr("Run a Command"))
         .single_line()
         .grow(1.0)
         .color(shell::tint(0.98))
         .on_edit(|r: &mut Run| &mut r.edit)
         .on_submit(|r: &mut Run, _| r.run(false))
         .on_key_preview(run_key);
-    let hint = run.error.as_deref().unwrap_or("Press ESC to close");
-    let hint = text(hint.to_owned())
+    let hint = run.error.clone();
+    let hint = text(hint.unwrap_or_else(|| tr("Press ESC to close")))
         .font(shell::small(400.0))
         .color(Color::srgb(0xc4c4c7))
         .align(Align::Center)
@@ -243,9 +284,9 @@ pub fn run(r: &Run, cx: &mut Cx<Run>) -> El {
         .wrap()
         .mt(12.0)
         .role("status");
-    let card = shell::modal_card("Run a Command", WIDTH)
+    let card = direction::read(shell::modal_card(&tr("Run a Command"), WIDTH))
         .pb(6.0)
-        .child(shell::modal_title("Run a Command"))
+        .child(shell::modal_title(&tr("Run a Command")))
         .child(shell::modal_entry().mt(11.0).child(field))
         .child(hint);
     let (w, h) = r.session.screen;
@@ -291,14 +332,14 @@ pub fn window_menu(p: &Popup, cx: &mut Cx<Popup>) -> El {
         }
     });
     let (x, y) = menu_at(menu, p.session.screen);
-    let card = shell::window_menu("Window Menu")
+    let card = direction::read(shell::window_menu("Window Menu"))
         .absolute(x, y)
         .w(menu_width())
         .children(rows);
     let close = |p: &mut Popup| p.cmds.send(Cmd::CloseWindowMenu(None));
     let (w, h) = p.session.screen;
     el().size(w, h)
-        .child(shell::unfolding(card).modal(true, close))
+        .child(shell::appearing(card).modal(true, close))
 }
 
 /// Up and down go through the menu's rows.

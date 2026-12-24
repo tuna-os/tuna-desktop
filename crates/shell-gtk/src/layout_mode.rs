@@ -16,6 +16,8 @@ pub const TITLE: &str = "Window Layout";
 /// (`extension_settings::builtins`, #2017).
 pub const SETTINGS_TITLE: &str = "Window Layout Settings";
 pub const SETTINGS_PAGE: &str = "window-layout";
+/// The menu's item that starts the Scrolling tour (`layout_tour`, #2015).
+pub const TOUR_TITLE: &str = "Take the Scrolling Tour";
 
 /// A window layout, in the tile's menu order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

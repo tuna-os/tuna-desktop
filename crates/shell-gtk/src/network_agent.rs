@@ -4,14 +4,16 @@
 //! GNOME's "Authentication required" dialog when NetworkManager needs
 //! one to connect. It also handles 802.1X, mobile PINs and VPN plugin
 //! external-UI prompts, and stores agent-owned secrets through libsecret.
-//! [`crate::network_dialog`] draws the dialog.
 
-use crate::network_secrets::{self, Field};
+use crate::network_secrets::{self, Field, Secret};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
-use std::rc::{Rc, Weak};
+use std::rc::Rc;
 
 use gio::prelude::*;
+use gtk::prelude::*;
+use gtk4 as gtk;
+use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 
 const NM: &str = "org.freedesktop.NetworkManager";
 const AGENT_MANAGER_PATH: &str = "/org/freedesktop/NetworkManager/AgentManager";
@@ -142,35 +144,157 @@ struct Pending {
     connection_path: String,
     setting: String,
     fields: Vec<Field>,
-    values: BTreeMap<String, String>,
+    values: BTreeMap<String, Secret>,
 }
 
-/// The dialog, which gives back what is typed through
-/// [`NetworkAgent::submit`].
-pub trait Dialog {
-    /// Show the dialog with these fields. Connect works while all of them
-    /// are [valid](Field::valid).
-    fn show(&self, title: &str, message: &str, fields: &[Field]);
-    /// Hide it and empty its entries.
-    fn close(&self);
+/// The setting's dictionary in a GetSecrets reply: VPN nests an `a{ss}`
+/// under `secrets`, every other setting has its string values directly.
+fn reply_settings(setting: &str, values: &BTreeMap<String, Secret>) -> glib::Variant {
+    let inner = glib::VariantDict::new(None);
+    if setting == "vpn" {
+        let secrets: BTreeMap<&str, &str> = values
+            .iter()
+            .map(|(key, value)| (key.as_str(), value.expose()))
+            .collect();
+        inner.insert_value("secrets", &secrets.to_variant());
+    } else {
+        for (key, value) in values {
+            inner.insert_value(key, &value.expose().to_variant());
+        }
+    }
+    inner.end()
 }
 
 /// The agent owns one modal request; cancellation also invalidates async work.
 pub struct NetworkAgent {
-    dialog: Box<dyn Dialog>,
+    window: gtk::Window,
+    /// The modal fade in and out (`ModalDialog`, 100 ms).
+    fade: crate::transient::ModalFade,
+    title: gtk::Label,
+    message: gtk::Label,
+    content: gtk::Box,
+    entries: RefCell<Vec<gtk::Entry>>,
+    ok: gtk::Button,
     pending: RefCell<Option<Pending>>,
     generation: Cell<u64>,
     replying: RefCell<Option<(String, String)>>,
 }
 impl NetworkAgent {
-    /// `make` gets the agent, to hand it what the user does.
-    pub fn new(make: impl FnOnce(Weak<Self>) -> Box<dyn Dialog>) -> Rc<Self> {
-        Rc::new_cyclic(|weak| Self {
-            dialog: make(weak.clone()),
+    fn new(app: &gtk::Application) -> Rc<Self> {
+        let window = gtk::Window::new();
+        window.set_application(Some(app));
+        window.add_css_class("tuna-end-session");
+        window.add_css_class("tuna-network-agent");
+        window.set_title(Some("Authentication required"));
+        window.init_layer_shell();
+        window.set_layer(Layer::Overlay);
+        window.set_namespace(Some(tuna_shell_control::NETWORK_AGENT_NAMESPACE));
+        for edge in [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right] {
+            window.set_anchor(edge, true);
+        }
+        window.set_exclusive_zone(-1);
+        window.set_keyboard_mode(KeyboardMode::Exclusive);
+        let card = gtk::Box::new(gtk::Orientation::Vertical, 18);
+        card.add_css_class("modal-dialog");
+        card.add_css_class("prompt-dialog");
+        card.set_halign(gtk::Align::Center);
+        card.set_valign(gtk::Align::Center);
+        card.set_size_request(411, -1);
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 18);
+        content.add_css_class("modal-dialog-content-box");
+        let title = gtk::Label::new(Some("Authentication required"));
+        title.add_css_class("message-dialog-title");
+        let message = gtk::Label::new(None);
+        message.add_css_class("message-dialog-description");
+        message.set_wrap(true);
+        message.set_max_width_chars(1);
+        message.set_hexpand(true);
+        message.set_justify(gtk::Justification::Center);
+        content.append(&title);
+        content.append(&message);
+        card.append(&content);
+        let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        buttons.add_css_class("modal-dialog-button-box");
+        buttons.set_homogeneous(true);
+        let cancel = gtk::Button::with_label("Cancel");
+        cancel.add_css_class("modal-dialog-button");
+        let ok = gtk::Button::with_label("Connect");
+        ok.add_css_class("modal-dialog-button");
+        ok.set_sensitive(false);
+        buttons.append(&cancel);
+        buttons.append(&ok);
+        card.append(&buttons);
+        window.set_child(Some(&card));
+        let agent = Rc::new(Self {
+            fade: crate::transient::ModalFade::new(&window),
+            window,
+            title,
+            message,
+            content,
+            entries: RefCell::default(),
+            ok,
             pending: RefCell::default(),
             generation: Cell::new(0),
             replying: RefCell::default(),
-        })
+        });
+        let weak = Rc::downgrade(&agent);
+        cancel.connect_clicked(move |_| {
+            if let Some(a) = weak.upgrade() {
+                a.reply(false);
+            }
+        });
+        let weak = Rc::downgrade(&agent);
+        agent.ok.connect_clicked(move |_| {
+            if let Some(a) = weak.upgrade() {
+                a.reply(true);
+            }
+        });
+        let keys = gtk::EventControllerKey::new();
+        let weak = Rc::downgrade(&agent);
+        keys.connect_key_pressed(move |_, key, _, _| {
+            if key == gtk::gdk::Key::Escape {
+                if let Some(a) = weak.upgrade() {
+                    a.reply(false);
+                }
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+        agent.window.add_controller(keys);
+        // Administrative lockdown (#357 follow-up): live-reset open
+        // secret entries when `disable-show-password` flips (GNOME 51).
+        if let Some(lockdown) = crate::lockdown::settings() {
+            let weak = Rc::downgrade(&agent);
+            lockdown.connect_changed(None, move |_, _| {
+                if let Some(a) = weak.upgrade() {
+                    a.apply_lockdown(&crate::lockdown::read().entry_visibility());
+                }
+            });
+            // Keep the settings object (and its signal) alive.
+            std::mem::forget(lockdown);
+        }
+        agent
+    }
+
+    /// Apply the live `disable-show-password` policy to the open prompt
+    /// (GNOME 51 live-reset): deny hides revealed answers and drops the
+    /// toggle; lift restores the toggle with answers still hidden, so
+    /// the prior state returns only through a fresh reveal. Harmless
+    /// with no prompt open.
+    pub fn apply_lockdown(&self, visibility: &crate::lockdown::EntryVisibility) {
+        let pending = self.pending.borrow();
+        let Some(request) = pending.as_ref() else {
+            return;
+        };
+        for (field, entry) in request.fields.iter().zip(self.entries.borrow().iter()) {
+            entry.set_visibility(live_entry_visibility(
+                field.password,
+                gtk::prelude::EntryExt::is_visible(entry),
+                visibility.password_reveal,
+            ));
+            let icon = crate::lockdown::password_reveal_icon(field.password, visibility);
+            entry.set_icon_from_icon_name(gtk::EntryIconPosition::Secondary, icon);
+        }
     }
 
     fn get_secrets(
@@ -182,7 +306,7 @@ impl NetworkAgent {
         flags: u32,
         invocation: gio::DBusMethodInvocation,
     ) {
-        self.dismiss();
+        self.reply(false);
         let generation = self.generation.get();
         *self.pending.borrow_mut() = Some(Pending {
             invocation,
@@ -234,7 +358,7 @@ impl NetworkAgent {
             for field in &mut prompt.fields {
                 if field.password {
                     if flags & 2 != 0 {
-                        field.value.clear();
+                        field.value = Secret::default();
                     } else if let Some(key) = field.key.as_deref() {
                         if let Some(stored) = network_secrets::lookup(&uuid, &setting, key).await {
                             field.value = stored;
@@ -245,7 +369,7 @@ impl NetworkAgent {
             if agent.generation.get() != generation {
                 return;
             }
-            let complete = prompt.fields.iter().all(|f| f.valid(&f.value));
+            let complete = prompt.fields.iter().all(|f| f.valid(f.value.expose()));
             {
                 let mut request = agent.pending.borrow_mut();
                 let Some(pending) = request.as_mut() else {
@@ -273,53 +397,134 @@ impl NetworkAgent {
             }
         });
     }
-    fn show(&self, title: &str, message: &str) {
-        let fields = self.pending.borrow().as_ref().map(|p| p.fields.clone());
-        if let Some(fields) = fields {
-            self.dialog.show(title, message, &fields);
+    fn show(self: &Rc<Self>, title: &str, message: &str) {
+        self.title.set_text(title);
+        self.window.set_title(Some(title));
+        self.message.set_text(message);
+        for entry in self.entries.take() {
+            self.content.remove(&entry);
+        }
+        // Each stored value moves out once, so the request holds none while
+        // the dialog is open. The borrow ends here: GTK may re-enter below.
+        let Some(fields) = self.pending.borrow_mut().as_mut().map(|p| {
+            p.fields
+                .iter_mut()
+                .map(|f| Field {
+                    key: f.key.clone(),
+                    label: f.label.clone(),
+                    value: std::mem::take(&mut f.value),
+                    password: f.password,
+                    validator: None,
+                })
+                .collect::<Vec<_>>()
+        }) else {
+            return;
+        };
+        let mut entries = vec![];
+        for field in fields {
+            let entry = gtk::Entry::new();
+            entry.add_css_class("prompt-dialog-password-entry");
+            entry.set_halign(gtk::Align::Center);
+            entry.set_placeholder_text(Some(&field.label));
+            entry.set_text(field.value.expose());
+            entry.set_visibility(!field.password);
+            entry.set_editable(field.key.is_some());
+            entry.set_can_focus(field.key.is_some());
+            entry.update_property(&[gtk::accessible::Property::Label(&field.label)]);
+            // Administrative lockdown (#357): no reveal toggle while
+            // `disable-show-password` denies (live read per prompt, so
+            // lifting the policy restores the toggle on the next one).
+            // The toggle handler stays wired while denied (no icon to
+            // press), so the follow-up's live `apply_lockdown` restores
+            // reveal on the open prompt when the policy lifts.
+            if field.password {
+                entry.connect_icon_press(|e, _| {
+                    // Stale-action guard (#357 fd3): re-read the live
+                    // `disable-show-password` policy on every press — an
+                    // icon shown while allowed must not reveal once the
+                    // policy denies.
+                    let allowed = crate::lockdown::read().entry_visibility().password_reveal;
+                    e.set_visibility(reveal_toggle_visibility(
+                        gtk::prelude::EntryExt::is_visible(e),
+                        allowed,
+                    ));
+                });
+            }
+            if let Some(icon) = crate::lockdown::password_reveal_icon(
+                field.password,
+                &crate::lockdown::read().entry_visibility(),
+            ) {
+                entry.set_icon_from_icon_name(gtk::EntryIconPosition::Secondary, Some(icon));
+            }
+            let weak = Rc::downgrade(self);
+            entry.connect_changed(move |_| {
+                if let Some(a) = weak.upgrade() {
+                    a.validate();
+                }
+            });
+            let weak = Rc::downgrade(self);
+            entry.connect_activate(move |_| {
+                if let Some(a) = weak.upgrade() {
+                    a.reply(true);
+                }
+            });
+            self.content.append(&entry);
+            entries.push(entry);
+        }
+        *self.entries.borrow_mut() = entries;
+        self.validate();
+        self.fade.present();
+        if let Some(entry) = self.entries.borrow().iter().find(|e| e.is_editable()) {
+            entry.grab_focus();
         }
     }
-    /// Connect was pressed with these values, one for each field. Refused
-    /// unless all are valid.
-    pub fn submit(self: &Rc<Self>, values: Vec<String>) {
-        {
-            let mut pending = self.pending.borrow_mut();
-            let Some(pending) = pending.as_mut() else {
-                return;
-            };
-            let valid = |(f, v): (&Field, &String)| f.valid(v);
-            if values.len() != pending.fields.len()
-                || !pending.fields.iter().zip(&values).all(valid)
-            {
-                return;
-            }
-            for (field, value) in pending.fields.iter_mut().zip(values) {
-                field.value = value;
-            }
-        }
-        self.reply_values();
+    fn validate(&self) {
+        let pending = self.pending.borrow();
+        self.ok.set_sensitive(pending.as_ref().is_some_and(|p| {
+            p.fields
+                .iter()
+                .zip(self.entries.borrow().iter())
+                .all(|(f, e)| f.valid(&e.text()))
+        }));
     }
-    /// The user or NetworkManager gave up.
-    pub fn dismiss(&self) {
-        self.generation.set(self.generation.get() + 1);
-        self.replying.borrow_mut().take();
-        if let Some(p) = self.pending.borrow_mut().take() {
-            p.invocation
-                .return_dbus_error(USER_CANCELED, "the user cancelled");
+    fn reply(self: &Rc<Self>, submit: bool) {
+        if submit {
+            if !self.ok.is_sensitive() {
+                return;
+            }
+            if let Some(pending) = self.pending.borrow_mut().as_mut() {
+                for (field, entry) in pending.fields.iter_mut().zip(self.entries.borrow().iter()) {
+                    field.value = Secret::new(entry.text().to_string());
+                }
+            }
+            self.reply_values();
+        } else {
+            self.generation.set(self.generation.get() + 1);
+            self.replying.borrow_mut().take();
+            if let Some(p) = self.pending.borrow_mut().take() {
+                p.invocation
+                    .return_dbus_error(USER_CANCELED, "the user cancelled");
+            }
+            self.clear();
         }
-        self.dialog.close();
+    }
+    fn clear(&self) {
+        self.fade.hide();
+        for entry in self.entries.borrow().iter() {
+            entry.set_text("");
+        }
     }
     fn fail(&self, error: &str) {
         if let Some(p) = self.pending.borrow_mut().take() {
             p.invocation.return_dbus_error(NO_SECRETS, error);
         }
-        self.dialog.close();
+        self.clear();
     }
     fn reply_values(self: &Rc<Self>) {
         let Some(mut p) = self.pending.borrow_mut().take() else {
             return;
         };
-        self.dialog.close();
+        self.clear();
         for f in p.fields {
             if let Some(key) = f.key {
                 p.values.insert(key, f.value);
@@ -364,15 +569,8 @@ impl NetworkAgent {
                     .return_dbus_error(USER_CANCELED, "the agent stopped");
                 return;
             }
-            let inner = glib::VariantDict::new(None);
-            if p.setting == "vpn" {
-                inner.insert_value("secrets", &p.values.to_variant());
-            } else {
-                for (key, value) in p.values {
-                    inner.insert_value(&key, &value.to_variant());
-                }
-            }
-            let entry = glib::Variant::from_dict_entry(&p.setting.to_variant(), &inner.end());
+            let settings = reply_settings(&p.setting, &p.values);
+            let entry = glib::Variant::from_dict_entry(&p.setting.to_variant(), &settings);
             let dict = glib::Variant::array_from_iter_with_type(
                 glib::VariantTy::new("{sa{sv}}").expect("valid type"),
                 [entry],
@@ -393,7 +591,7 @@ impl NetworkAgent {
                 .as_ref()
                 .is_some_and(|(path, name)| path == connection_path && name == setting)
         {
-            self.dismiss();
+            self.reply(false);
         }
     }
 }
@@ -414,10 +612,8 @@ fn keyring_method(connection: glib::Variant, delete: bool, invocation: gio::DBus
                 continue;
             }
             let values = if setting == "vpn" {
-                glib::VariantDict::new(Some(&entry.child_value(1)))
-                    .lookup_value("secrets", None)
-                    .and_then(|v| v.get::<BTreeMap<String, String>>())
-                    .unwrap_or_default()
+                let dict = glib::VariantDict::new(Some(&entry.child_value(1)));
+                network_secrets::secret_map(&dict, "secrets")
             } else {
                 entry
                     .child_value(1)
@@ -425,7 +621,7 @@ fn keyring_method(connection: glib::Variant, delete: bool, invocation: gio::DBus
                     .filter_map(|e| {
                         Some((
                             e.child_value(0).str()?.to_owned(),
-                            e.child_value(1).as_variant()?.get::<String>()?,
+                            Secret::new(e.child_value(1).as_variant()?.get::<String>()?),
                         ))
                     })
                     .collect()
@@ -447,7 +643,8 @@ fn keyring_method(connection: glib::Variant, delete: bool, invocation: gio::DBus
 
 /// Serve the agent on the system bus and register it with
 /// NetworkManager, again whenever NetworkManager (re)starts.
-pub fn start(agent: Rc<NetworkAgent>) {
+pub fn start(app: &gtk::Application) {
+    let agent = NetworkAgent::new(app);
     let node = match gio::DBusNodeInfo::for_xml(XML) {
         Ok(n) => n,
         Err(e) => {
@@ -512,7 +709,7 @@ pub fn start(agent: Rc<NetworkAgent>) {
         }
         let conn2 = conn.clone();
         let owner = NM_OWNER.with(|o| o.clone());
-        crate::bus_names::watch_name(&conn, NM, move |owned| {
+        crate::services::watch_name(&conn, NM, move |owned| {
             if !owned {
                 owner.borrow_mut().take();
                 return;
@@ -637,6 +834,22 @@ mod tests {
         assert_eq!(
             wifi_message("Home"),
             "Passwords or encryption keys are required to access the wireless network \u{201c}Home\u{201d}"
+        );
+    }
+
+    #[test]
+    fn reply_types_match_what_networkmanager_expects() {
+        let values = BTreeMap::from([("password".to_owned(), Secret::new("typed".into()))]);
+        let plain = glib::VariantDict::new(Some(&reply_settings("802-1x", &values)));
+        let password = plain.lookup_value("password", None).unwrap();
+        assert_eq!(password.type_().as_str(), "s");
+        assert_eq!(password.str(), Some("typed"));
+        let vpn = glib::VariantDict::new(Some(&reply_settings("vpn", &values)));
+        let secrets = vpn.lookup_value("secrets", None).unwrap();
+        assert_eq!(secrets.type_().as_str(), "a{ss}");
+        assert_eq!(
+            secrets.get::<BTreeMap<String, String>>().unwrap()["password"],
+            "typed"
         );
     }
 }

@@ -47,6 +47,8 @@ pub const FEATURE_SYSTEM_STATUS: &str = "system-status";
 /// [`Event::Search`], [`Request::SearchResults`] and
 /// [`Event::ActivateResult`].
 pub const FEATURE_SEARCH_PROVIDER: &str = "search-provider";
+/// [`IconTone`] as `tone` on indicators, panel menus and toggles.
+pub const FEATURE_TONE: &str = "tone";
 
 /// Every API 1 addition this shell names in [`Event::Welcome`], oldest
 /// first. Names are stable: append one per addition, with its row in
@@ -63,6 +65,7 @@ pub const FEATURES: &[&str] = &[
     FEATURE_MENU_ITEM_KINDS,
     FEATURE_SYSTEM_STATUS,
     FEATURE_SEARCH_PROVIDER,
+    FEATURE_TONE,
 ];
 
 /// One row of the answer to a search.
@@ -318,6 +321,41 @@ pub enum IndicatorArea {
     Panel,
 }
 
+/// How much attention a contribution's icon asks for. The extension names
+/// a tone; the shell chooses the colour and speaks the tone in the
+/// accessible description. Added within v1 ([`FEATURE_TONE`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum IconTone {
+    Accent,
+    Warning,
+    Error,
+    /// The icon's own colour. Also what a tone this shell does not know
+    /// becomes.
+    #[default]
+    #[serde(other)]
+    Normal,
+}
+
+impl IconTone {
+    /// Every tone but [`IconTone::Normal`].
+    pub const MARKED: [IconTone; 3] = [IconTone::Accent, IconTone::Warning, IconTone::Error];
+
+    /// The tone's name, or `None` for [`IconTone::Normal`].
+    pub fn name(self) -> Option<&'static str> {
+        match self {
+            IconTone::Normal => None,
+            IconTone::Accent => Some("accent"),
+            IconTone::Warning => Some("warning"),
+            IconTone::Error => Some("error"),
+        }
+    }
+
+    fn is_normal(&self) -> bool {
+        *self == IconTone::Normal
+    }
+}
+
 /// Extension to shell. Each contribution has a `key` chosen by the
 /// extension; sending the same kind with the same key again updates
 /// it in place.
@@ -337,6 +375,9 @@ pub enum Request {
         /// Optional; see [`IndicatorArea`].
         #[serde(default)]
         area: IndicatorArea,
+        /// Optional; see [`IconTone`].
+        #[serde(default, skip_serializing_if = "IconTone::is_normal")]
+        tone: IconTone,
     },
     /// Needs [`Capability::AddPanelMenu`].
     SetPanelMenu {
@@ -353,6 +394,9 @@ pub enum Request {
         /// extensions re-add theirs.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         placement: Option<PanelPlacement>,
+        /// Optional; see [`IconTone`].
+        #[serde(default, skip_serializing_if = "IconTone::is_normal")]
+        tone: IconTone,
     },
     /// Needs [`Capability::AddQuickSettingsToggle`]. With `items` the
     /// toggle gets a menu arrow (GNOME's QuickMenuToggle).
@@ -367,6 +411,9 @@ pub enum Request {
         menu_title: String,
         #[serde(default)]
         items: Vec<MenuItem>,
+        /// Optional; see [`IconTone`].
+        #[serde(default, skip_serializing_if = "IconTone::is_normal")]
+        tone: IconTone,
     },
     /// Needs [`Capability::DecorateShell`]. Marks the shell-owned
     /// control `anchor` with a `tone` (`accent`, `warning` or `error`)
@@ -420,6 +467,18 @@ pub enum Request {
 }
 
 impl Request {
+    /// Give an indicator, panel menu or toggle a tone. Other requests
+    /// have none and are unchanged.
+    pub fn with_tone(mut self, to: IconTone) -> Self {
+        if let Request::SetIndicator { tone, .. }
+        | Request::SetPanelMenu { tone, .. }
+        | Request::SetToggle { tone, .. } = &mut self
+        {
+            *tone = to;
+        }
+        self
+    }
+
     /// The capability the request needs, if any.
     pub fn capability(&self) -> Option<Capability> {
         match self {
@@ -680,6 +739,7 @@ mod tests {
             active: true,
             menu_title: String::new(),
             items: vec![MenuItem::check("exit", "Exit node", false)],
+            tone: Default::default(),
         };
         let mut wire = Vec::new();
         write_frame(&mut wire, &request).unwrap();
@@ -865,6 +925,53 @@ mod tests {
                 features: vec![],
             }
         );
+    }
+
+    #[test]
+    fn tones_round_trip_and_a_missing_or_unknown_one_is_normal() {
+        let frames = [
+            r#"{"type":"set-indicator","key":"k","icon":"x""#,
+            r#"{"type":"set-panel-menu","key":"k","icon":"x""#,
+            r#"{"type":"set-toggle","key":"k","title":"T","icon":"x","active":true"#,
+        ];
+        for frame in frames {
+            let sent_back = |tone: &str| {
+                let request = decode_request(format!("{frame}{tone}}}").as_bytes()).unwrap();
+                let mut wire = Vec::new();
+                write_frame(&mut wire, &request).unwrap();
+                assert_eq!(decode_request(&wire[4..]).unwrap(), request);
+                let json: serde_json::Value = serde_json::from_slice(&wire[4..]).unwrap();
+                json.get("tone").cloned()
+            };
+            for tone in ["accent", "warning", "error"] {
+                assert_eq!(
+                    sent_back(&format!(r#","tone":"{tone}""#)),
+                    Some(tone.into()),
+                    "{frame}"
+                );
+            }
+            // Normal says nothing, so an older shell sees the frame it
+            // always did.
+            for normal in ["", r#","tone":"normal""#, r#","tone":"success""#] {
+                assert_eq!(sent_back(normal), None, "{frame} {normal}");
+            }
+        }
+    }
+
+    #[test]
+    fn with_tone_marks_contributions_and_nothing_else() {
+        let bare = br#"{"type":"set-toggle","key":"k","title":"T","icon":"x","active":true}"#;
+        for tone in IconTone::MARKED {
+            let marked = decode_request(bare).unwrap().with_tone(tone);
+            let json = serde_json::to_value(&marked).unwrap();
+            assert_eq!(json["tone"].as_str(), tone.name());
+            assert_eq!(
+                marked.with_tone(IconTone::Normal),
+                decode_request(bare).unwrap()
+            );
+            let pong = Request::Pong { serial: 1 };
+            assert_eq!(pong.clone().with_tone(tone), pong);
+        }
     }
 
     #[test]
