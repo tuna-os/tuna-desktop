@@ -596,7 +596,7 @@ class Wiring(unittest.TestCase):
                                     r"/usr/libexec/tuna-vm-input-aids", name)
         self.assertTrue(os.access(GUEST, os.X_OK))
         ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
-        self.assertRegex(ci, r"vm_input_aids\.py compare --report-only\s+"
+        self.assertRegex(ci, r"vm_input_aids\.py compare\s+"  # blocking: no --report-only
                              r"--gnome native-reference-in/gnome/input-aids/member\.json\s+"
                              r"--tuna native-reference-in/tuna/input-aids/member\.json")
         row = (ROOT / "docs" / "parity" / "P-A11Y-04.md").read_text().splitlines()

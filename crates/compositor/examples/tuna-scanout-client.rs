@@ -9,7 +9,8 @@
 //! it shows, so the kernel's framebuffer pitch tells them from the
 //! compositor's own. It hides the pointer, draws a frame for every frame
 //! callback and only into buffers the compositor released. SIGUSR1 takes the
-//! window out of fullscreen. Prints `PITCH <bytes>` once its first frame is
+//! window out of fullscreen. Where wp_tearing_control_v1 is offered (#2660)
+//! it asks for async page flips. Prints `TEARING offered` or `TEARING absent`, `PITCH <bytes>` once its first frame is
 //! committed and `FRAMES <n>` every 30 frames.
 use std::collections::{HashMap, HashSet};
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
@@ -29,6 +30,10 @@ use wayland_client::{delegate_noop, Connection, Dispatch, Proxy, QueueHandle, WE
 use wayland_protocols::wp::linux_dmabuf::zv1::client::{
     zwp_linux_buffer_params_v1::{Flags, ZwpLinuxBufferParamsV1},
     zwp_linux_dmabuf_v1::{self as linux_dmabuf, ZwpLinuxDmabufV1},
+};
+use wayland_protocols::wp::tearing_control::v1::client::{
+    wp_tearing_control_manager_v1::WpTearingControlManagerV1,
+    wp_tearing_control_v1::{PresentationHint, WpTearingControlV1},
 };
 use wayland_protocols::xdg::shell::client::{
     xdg_surface::{self, XdgSurface},
@@ -233,6 +238,8 @@ impl Dispatch<WlPointer, ()> for Client {
 
 delegate_noop!(Client: WlCompositor);
 delegate_noop!(Client: ignore WlSurface);
+delegate_noop!(Client: WpTearingControlManagerV1);
+delegate_noop!(Client: WpTearingControlV1);
 delegate_noop!(Client: ignore ZwpLinuxBufferParamsV1);
 
 /// `struct drm_mode_create_dumb`.
@@ -345,6 +352,17 @@ fn main() {
     let dmabuf: ZwpLinuxDmabufV1 = client.bind(&registry, &qh, 3);
     let _seat: WlSeat = client.bind(&registry, &qh, 1);
     let surface = compositor.create_surface(&qh, ());
+    let tearing = WpTearingControlManagerV1::interface().name;
+    let _tearing = if client.globals.contains_key(tearing) {
+        let manager: WpTearingControlManagerV1 = client.bind(&registry, &qh, 1);
+        let control = manager.get_tearing_control(&surface, &qh, ());
+        control.set_presentation_hint(PresentationHint::Async);
+        println!("TEARING offered");
+        Some(control)
+    } else {
+        println!("TEARING absent");
+        None
+    };
     let xdg_surface = wm.get_xdg_surface(&surface, &qh, ());
     let toplevel = xdg_surface.get_toplevel(&qh, ());
     toplevel.set_title("Tuna direct scanout".into());

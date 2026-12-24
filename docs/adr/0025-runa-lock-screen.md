@@ -1,14 +1,17 @@
 # ADR 0025: The Runa shell draws its own lock screen; the compositor keeps the lock
 
-- Status: Proposed (#2567); owner decision pending. Needs a security review
-  before any use outside the proof of concept
+- Status: Accepted for the Runa proof of concept only (#2567); revisable. The
+  ruling was made by hive-lite, the delegated decision agent, on the
+  maintainer's behalf. The code on the Runa branch has had no security review,
+  and needs one before any use on `main` or in a real session.
 - Date: 2026-12-23
-- Owner: project (decision pending)
+- Owner: project
 - Related: [#2567](https://github.com/tuna-os/tuna-desktop/issues/2567),
   [ADR 0003](0003-nested-supervision-and-recovery.md) (supervision),
   [ADR 0010](0010-same-uid-trusted-identity.md) (who is trusted) and
   [ADR 0011](0011-lock-auth-and-capture-grant-lifecycle.md) (lock lifecycle),
-  both still proposed, [ADR 0018](0018-rune-ui-framework-evaluation.md) (Rune),
+  both still proposed, [ADR 0018](0018-rune-ui-framework-evaluation.md) (Rune
+  and the future of the Runa branch, accepted),
   [ADR 0024](0024-runa-polkit-keyring-consent.md) (Runa's other password
   dialogs, proposed),
   [security model](../security-model.md)
@@ -20,8 +23,10 @@ shell drawn with Rune that replaces only the shell process. The compositor
 locks after five idle minutes, so a Runa session needs a lock screen.
 
 This record answers the three questions of #2567. It covers Runa only. The GTK
-shell stays the production shell, nothing here adds Rune to `main`, and whether
-Runa goes on at all is #2569.
+shell stays the production shell, and nothing here adds Rune to `main`.
+[ADR 0018](0018-rune-ui-framework-evaluation.md#the-runa-tuna-branch) has settled
+what happens to Runa (#2569): it stays an experiment on its own branch, and the
+project decides again when that record's bar is met.
 
 At the owner's request the branch already has a lock screen. This record was
 checked against the branch at
@@ -49,7 +54,7 @@ What the compositor on `main` does for any shell:
 - On a real (DRM) session Ctrl+Alt+F1 to F12 switch VT while locked, with or
   without a lock surface (`VtChord` in `crates/compositor/src/drm.rs`).
 
-## Decision (proposed)
+## Decision
 
 1. **The supervised Runa shell draws the lock screen, with Rune's own
    `ext-session-lock-v1` client.** No separate lock program. Lock state, PAM
@@ -95,6 +100,25 @@ it before there is work to lose, not at the first idle lock. This check does not
 help when the GPU fails or the shell stalls later; the review must say whether
 that remaining risk is acceptable.
 
+### What acceptance covers
+
+Accepted, for the Runa proof of concept only: decisions 1 to 3 above. The
+supervised Runa shell draws the lock screen with Rune's own
+`ext-session-lock-v1` client; only `crates/auth-prompt` is shared, and nothing
+is extracted from the GTK lock screen; and the session stays locked and hidden
+if Rune cannot draw.
+
+Acceptance does not:
+
+- approve the code on the branch;
+- allow Rune or Runa's lock screen on `main`;
+- decide ADR 0010, ADR 0011 or ADR 0024, which are still proposed;
+- change ADR 0018, which is accepted and stands as it is, its ruling on #2569
+  included: Runa stays an experiment on its branch until that record's bar is
+  met;
+- accept the remaining risk of a frozen lock screen, which stays with the
+  security review.
+
 ## Alternatives considered
 
 - **A small separate lock program for both shells.** It could use a toolkit
@@ -102,8 +126,9 @@ that remaining risk is acceptable.
   child, so this needs a second trusted process, with its own identity,
   supervision and control connection, while ADR 0010 and ADR 0011 are still
   open. It would also change the GTK shell's working lock screen for the sake
-  of a proof of concept. Look at it again if Runa goes on and Rune still needs
-  Vulkan for these surfaces.
+  of a proof of concept. Look at it again only when the project decides on Runa
+  again under ADR 0018, if there are still cases where Rune cannot draw these
+  surfaces, such as a lost GPU device.
 - **Start the GTK shell's lock screen when Rune fails.** The same second trusted
   process, plus a handover while locked, on the path that is tested least.
 - **Have the compositor draw a password prompt.** It would put text entry,
@@ -127,10 +152,25 @@ that remaining risk is acceptable.
 
 ## Security review
 
-The review comes after the owner accepts this design, and before any use on
-`main` or in a real session. A maintainer other than the author of the code
-does it, on a fixed commit, and records the findings in #2567, each with a
-disposition as in ADR 0010. It must cover:
+The design is accepted, so this review is the next step for the lock screen. It
+comes before any use on `main` or in a real session, and passing it is one of
+the conditions in ADR 0018's bar for deciding on Runa again.
+
+ADR 0018 puts [#2562](https://github.com/tuna-os/tuna-desktop/issues/2562) (Orca
+reads open menus) and
+[#2564](https://github.com/tuna-os/tuna-desktop/issues/2564) (real hardware, and
+no Vulkan driver) first, and the other Runa feature issues wait for them. The
+review may go ahead of both. It adds no feature, and any part of #2564 that uses
+the lock screen in a real session needs the review first, so making the review
+wait could block both. The cost is that the review is wasted if either issue
+rules Rune out.
+
+A maintainer other than the author of the code does the review, on a fixed
+commit, and records the findings in the security review's own tracking issue,
+linked from #2567, each with a disposition as in ADR 0010. **That issue is not
+filed yet.** #2567 stays open and holds the review until it is filed and linked.
+
+The review must cover:
 
 1. **Failing closed.** Kill, stall and restart the shell while locked; use up
    its restarts; run without a Vulkan driver; lose the GPU device while locked.
@@ -158,7 +198,10 @@ disposition as in ADR 0010. It must cover:
 
 ## Follow-up work
 
-File these as issues only after the review, changed by what it finds:
+File these as issues only after the review, changed by what it finds. The
+security review's tracking issue also holds the filing of these issues; until it
+is filed, #2567 holds this step too. Building any Runa feature from this list
+still waits for #2562 and #2564, as ADR 0018 says:
 
 1. The startup check of decision 3, with a test that runs without a Vulkan
    driver.
@@ -170,8 +213,8 @@ File these as issues only after the review, changed by what it finds:
 Prompts for other passwords are [#2568](https://github.com/tuna-os/tuna-desktop/issues/2568)
 and ADR 0024, whose follow-up 2 also changes how the lock screen passes on its
 answers.
-Whether Runa goes on is [#2569](https://github.com/tuna-os/tuna-desktop/issues/2569).
-If it does not, none of this work is needed.
+If work on Runa stops, as ADR 0018 says it does when #2562 or #2564 shows a
+blocker that cannot be fixed, none of this work is needed.
 
 ## Evidence
 
