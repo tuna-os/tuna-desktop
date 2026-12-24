@@ -82,7 +82,16 @@ frame per time. `scripts/tuna-desktop-motion-reference` distils
 `desktop-motion.json` and rejects a failed, incomplete or implausible capture,
 but not one that differs from Tuna Desktop. The `gnome-motion-reference`
 workflow runs both and publishes the result as above, with one notice per
-transition if it is too long. No reference is committed yet
+transition if it is too long.
+
+The recorded reference is `tests/gnome-reference/desktop-motion-reference.json`.
+`cargo:flashes_match_the_gnome_51_capture`,
+`cargo:the_crossfade_matches_the_gnome_51_capture` and
+`cargo:ripples_match_the_gnome_51_capture` compare Tuna Desktop's timing,
+opacity and scale with it, and `G-SCREENSHOT-FLASH-CLOCK` takes the opacities it
+expects in the output pixels from it. The wallpaper's and the ripples' pixels
+are not compared with GNOME's. Captures of the lock curtain, startup and monitor
+change are not scripted yet
 ([#1455](https://github.com/tuna-os/tuna-desktop/issues/1455)).
 
 `scripts/tuna-gnome-reference --transient-motion` records GNOME 51's transient
@@ -261,6 +270,17 @@ lock-pipeline and lock-off):
   blur-resize-popups false` removes the region and leaves the popup showing,
   flat and opaque. Its judge is unit-tested by
   `scripts/lib/tuna-shell-blur-tests.py`.
+- G-SHELL-BLUR-STATIC: with `panel-opaque-near-windows` false and the root
+  `sigma` at 30, a maximized all-white window
+  (`tests/blur-reference/blur-client.py solid`) under the bar. With `panel
+  static-blur` false the live blur reaches into the window and the bar's
+  lowest rows get at least 8 of 255 lighter than without it; with the
+  default they stay within 2. The stripes behind the bar are smooth in every
+  capture (mean step under 16), and each layer's `blur_source` in the state
+  snapshot says `live` or `static`. Its judge is unit-tested by
+  `scripts/lib/tuna-shell-blur-tests.py`, equal captures failing. The lane's
+  other captures of the bar wait for its default, static blur, but
+  G-SHELL-BLUR-PART-STYLES', which is live for its colour effect.
 - G-SHELL-BLUR-POWER-SAVER: with the blur on, a stand-in power-profiles-daemon
   (`scripts/lib/tuna-service-stubs.py`, on a private system bus) switches
   to `power-saver`: no layer keeps a blur region and the bar is opaque

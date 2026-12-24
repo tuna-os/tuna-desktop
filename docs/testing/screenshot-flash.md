@@ -8,8 +8,8 @@ Feedback is a separate output scene pass, above normal content and below the idl
 
 ## Verification scope
 
-Unit tests in `crates/compositor/src/screenshot_flash.rs` cover opacity at 0/250/500 ms, zero duration, invalid geometry, and bounded concurrent feedback with immediate clearing.
+Unit tests in `crates/compositor/src/screenshot_flash.rs` cover GNOME 51's captured flashes, opacity at 0/250/500 ms, zero duration, invalid geometry, and bounded concurrent feedback with immediate clearing.
 
 [`scripts/tuna-screenshot-flash-proof`](screenshot-flash-proof.md) runs in CI's gtk-shell lane and checks production D-Bus admission through a supervised proof caller and actual nested output pixels. Its `G-SCREENSHOT-FLASH-*` gates are cited by P-AN-10.
 
-The proof does not exercise the GTK screenshot UI, hardware scanout, cursor inclusion, a locked session, or a paired GNOME comparison. Those remain separate qualification work.
+The proof does not exercise the GTK screenshot UI, hardware scanout, cursor inclusion, a locked session, or a frame-by-frame comparison with GNOME (it compares GNOME's measured opacities). Those remain separate qualification work.

@@ -296,6 +296,10 @@ CODE_OWNED = [
     # another monitor) needs two connectors: D-LID-DOCKED in drm-smoke's
     # two-output leg (scripts/tuna-drm-dual) is its only end-to-end proof.
     ("crates/compositor/src/display_config.rs", ["drm-smoke"]),
+    # Monitors for lease (#364) and the leases themselves: D-LEASE and, in
+    # the same leg, D-LEASE-CONFIGURED.
+    ("crates/compositor/src/monitors.rs", ["drm-smoke"]),
+    ("crates/compositor/src/drm/lease.rs", ["drm-smoke"]),
     ("crates/compositor/src/runtime/display.rs", ["drm-smoke"]),
     ("crates/compositor/src/runtime/orientation.rs", ["drm-smoke"]),
     # Hover click's pie timer and gesture crosshair on a second output:
@@ -313,6 +317,10 @@ CODE_OWNED = [
     ("crates/compositor/src/background_effect.rs", ["blur-parity"]),
     # Scene::with_blur integrates the effect into compositor rendering.
     ("crates/compositor/src/runtime.rs", ["blur-parity"]),
+    # Blur my Shell's static blur (G-SHELL-BLUR-STATIC): the wallpaper's
+    # blurred copies, and the shell's keys on the wire.
+    ("crates/compositor/src/wallpaper.rs", ["blur-parity"]),
+    ("crates/shell-control-schema/src/features/static_blur.rs", ["blur-parity"]),
     # A real browser's tab drag runs only there (G-TOPLEVEL-DRAG-BROWSER);
     # gtk-shell's G-TOPLEVEL-DRAG drives a probe client. The jump to
     # another output needs two: hotplug's D-TOPLEVEL-DRAG-MONITOR.
@@ -344,6 +352,8 @@ CODE_OWNED = [
     # search it speaks for.
     ("crates/shell-gtk/src/search_nav.rs", ["orca-speech"]),
     ("crates/shell-gtk/src/overview.rs", ["orca-speech"]),
+    # And the time on the top bar's clock (G-ORCA-SPEECH-CLOCK).
+    ("crates/shell-gtk/src/panel_clock.rs", ["orca-speech"]),
     # A closed panel menu leaves no shell frame active on AT-SPI:
     # G-ORCA-SPEECH-PANEL-INACTIVE runs only in orca-speech.
     ("crates/compositor/src/popup_focus.rs", ["orca-speech"]),
@@ -460,6 +470,8 @@ OWNED = [
     ("scripts/lib/tuna-desktop-motion-reference-tests.py", ["desktop-proofs"]),
     ("scripts/lib/tuna-desktop-motion-tests.mjs", ["desktop-proofs"]),
     ("tests/gnome-reference/desktop-motion.js", ["desktop-proofs"]),
+    # What it measured: G-SCREENSHOT-FLASH-CLOCK expects its opacities (P-AN-10).
+    ("tests/gnome-reference/desktop-motion-reference.json", ["desktop-proofs", "gtk-shell"]),
     ("scripts/tuna-transient-motion-reference", ["desktop-proofs"]),
     ("scripts/lib/tuna-transient-motion-reference-tests.py", ["desktop-proofs"]),
     ("scripts/lib/tuna-transient-motion-tests.mjs", ["desktop-proofs"]),
@@ -797,6 +809,8 @@ OWNED = [
     ("crates/compositor/src/screenshot.rs",
      ["drm-smoke", "gtk-shell", "marlin-vm", "portal-security"]),
     ("crates/shell-gtk/src/screenshot_request.rs", [*CORE, "portal-security"]),
+    # V-PORTAL-PICK-COLOR: the portal's color picker, proven there too.
+    ("crates/shell-gtk/src/color_picker.rs", [*CORE, "portal-security"]),
     ("crates/compositor/examples/tuna-color-*", ["drm-smoke", "gtk-shell", "marlin-vm"]),
     ("crates/compositor/tests/color_management.rs", ["drm-smoke", "gtk-shell", "marlin-vm"]),
     # The two-output leg the drm-smoke job runs after tuna-drm-smoke.
@@ -851,6 +865,7 @@ OWNED = [
     ("scripts/lib/tuna_picker_gtk3.py", ["portal-security"]),
     ("scripts/lib/tuna-portal-filechooser-*", ["portal-security"]),
     ("scripts/lib/tuna-portal-interactive-ui.py", ["portal-security"]),
+    ("scripts/lib/tuna-portal-pick-color.py", ["portal-security"]),
     ("scripts/lib/tuna_portal_area.py", ["portal-security"]),
     ("tests/portal-reference/*", ["portal-security"]),
     ("scripts/tuna-remote-security", ["remote-security"]),
@@ -910,6 +925,7 @@ OWNED = [
     ("scripts/lib/tuna-fprintd-mock.py", [*CORE, "marlin-vm"]),
     ("scripts/lib/vm_retention.py", ["marlin-vm"]),
     ("scripts/lib/vm_datetime_persist.py", ["marlin-vm"]),
+    ("scripts/lib/vm_focus_persist.py", ["marlin-vm"]),
     ("scripts/lib/vm_guest_agent.py", ["marlin-vm"]),
     # The fresh-accounts journey (tuna-vm-lane --fresh-accounts).
     ("scripts/lib/fresh_accounts.py", ["marlin-vm"]),
@@ -939,7 +955,7 @@ OWNED = [
     ("tests/a11y/*.txt", [*CORE, "marlin-vm"]),
     # The nested tray proof's stub, also V-TRAY's fixture in the VM images.
     ("scripts/lib/tuna-tray-item-stub.py", ["gtk-shell", "journey", "marlin-vm"]),
-    # The nested focus-policy proof's targeting, also V-FOCUS-MODES' and V-FOCUS-CLICK's.
+    # The nested focus-policy proof's targeting, also that of the V-FOCUS-* gates.
     ("scripts/lib/tuna-focus-points.py", ["gtk-shell", "journey", "marlin-vm"]),
     # The nested G-IME proof's IBus engine, also V-IME's in the VM image.
     ("scripts/lib/tuna-ibus-test-engine.py", ["gtk-shell", "journey", "marlin-vm"]),

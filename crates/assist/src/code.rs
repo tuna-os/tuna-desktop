@@ -3,7 +3,7 @@ use std::str::FromStr;
 
 use rand::rngs::SysRng;
 use rand::TryRng;
-use subtle::ConstantTimeEq;
+use zeroize::{Zeroize, Zeroizing};
 
 /// Crockford base32: no I, L, O or U.
 const ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
@@ -13,34 +13,55 @@ const LEN: usize = 10;
 /// The one-time code the host tells the helper.
 ///
 /// There is no `Display` and no `==`: [`reveal`](Self::reveal) is the only way
-/// to get the text, and [`Invitation::claim`](crate::Invitation::claim)
-/// compares in constant time.
-pub struct InvitationCode([u8; LEN]);
+/// to get the text, and nothing compares two codes. The handshake proves that
+/// both sides hold the same one.
+///
+/// Boxed, so that moving a code leaves no copy behind: there is one buffer,
+/// and it is wiped on drop.
+pub struct InvitationCode(Box<[u8; LEN]>);
+
+impl Drop for InvitationCode {
+    fn drop(&mut self) {
+        self.0.zeroize();
+    }
+}
 
 impl InvitationCode {
     /// Draws a code from the operating system's secure random source.
     pub(crate) fn generate() -> Result<Self, RandomSourceError> {
-        let mut bytes = [0; LEN];
+        let mut code = Self(Box::new([0; LEN]));
         SysRng
-            .try_fill_bytes(&mut bytes)
+            .try_fill_bytes(code.0.as_mut_slice())
             .map_err(|_| RandomSourceError)?;
-        Ok(Self::from_random(bytes))
+        code.make_symbols();
+        Ok(code)
     }
 
-    /// 256 is a multiple of 32, so every character is equally likely.
-    fn from_random(bytes: [u8; LEN]) -> Self {
-        Self(bytes.map(|byte| ALPHABET[usize::from(byte % 32)]))
+    /// Turns random bytes into characters, in place. 256 is a multiple of 32,
+    /// so every character is equally likely.
+    fn make_symbols(&mut self) {
+        for byte in self.0.iter_mut() {
+            *byte = ALPHABET[usize::from(*byte % 32)];
+        }
     }
 
-    /// The code as `XXXXX-XXXXX`, to show to the host. Never log it.
-    pub fn reveal(&self) -> String {
-        let mut text: String = self.0.iter().copied().map(char::from).collect();
-        text.insert(LEN / 2, '-');
+    /// The code as `XXXXX-XXXXX`, to show to the host. Never log it. The text
+    /// is wiped on drop; a copy of it is the caller's to wipe.
+    pub fn reveal(&self) -> Zeroizing<String> {
+        // The full size at once: growing would leave an unwiped copy.
+        let mut text = Zeroizing::new(String::with_capacity(LEN + 1));
+        for (at, &symbol) in self.0.iter().enumerate() {
+            if at == LEN / 2 {
+                text.push('-');
+            }
+            text.push(char::from(symbol));
+        }
         text
     }
 
-    pub(crate) fn matches(&self, other: &Self) -> bool {
-        self.0.ct_eq(&other.0).into()
+    /// The ten canonical characters, without the hyphen: the PAKE password.
+    pub(crate) fn password(&self) -> &[u8] {
+        self.0.as_slice()
     }
 }
 
@@ -50,7 +71,8 @@ impl FromStr for InvitationCode {
     type Err = InvalidCode;
 
     fn from_str(text: &str) -> Result<Self, InvalidCode> {
-        let mut code = [0; LEN];
+        // A code from the start, so that a refused text is wiped too.
+        let mut code = Self(Box::new([0; LEN]));
         let mut len = 0;
         for typed in text.chars().filter(|c| !matches!(c, ' ' | '-')) {
             let symbol = match typed.to_ascii_uppercase() {
@@ -61,11 +83,11 @@ impl FromStr for InvitationCode {
             if !ALPHABET.contains(&symbol) {
                 return Err(InvalidCode);
             }
-            *code.get_mut(len).ok_or(InvalidCode)? = symbol;
+            *code.0.get_mut(len).ok_or(InvalidCode)? = symbol;
             len += 1;
         }
         if len == LEN {
-            Ok(Self(code))
+            Ok(code)
         } else {
             Err(InvalidCode)
         }
@@ -123,7 +145,9 @@ mod tests {
     fn every_invitation_code_character_is_equally_likely() {
         let mut seen = std::collections::BTreeMap::new();
         for byte in 0..=u8::MAX {
-            for symbol in InvitationCode::from_random([byte; LEN]).0 {
+            let mut code = InvitationCode(Box::new([byte; LEN]));
+            code.make_symbols();
+            for &symbol in code.password() {
                 *seen.entry(symbol).or_insert(0) += 1;
             }
         }
@@ -134,7 +158,8 @@ mod tests {
     #[test]
     fn two_invitation_codes_differ() {
         let first = InvitationCode::generate().unwrap();
-        assert!(!first.matches(&InvitationCode::generate().unwrap()));
+        let second = InvitationCode::generate().unwrap();
+        assert_ne!(first.password(), second.password());
     }
 
     #[test]
@@ -147,7 +172,8 @@ mod tests {
             "olABC-DEFGH",
         ] {
             let code: InvitationCode = typed.parse().unwrap();
-            assert_eq!(code.reveal(), "01ABC-DEFGH", "{typed}");
+            assert_eq!(code.reveal().as_str(), "01ABC-DEFGH", "{typed}");
+            assert_eq!(code.password(), b"01ABCDEFGH", "{typed}");
         }
     }
 

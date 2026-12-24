@@ -19,6 +19,7 @@ import importlib.machinery
 import importlib.util
 import inspect
 import json
+import pathlib
 import subprocess
 import sys
 import tempfile
@@ -597,6 +598,11 @@ def network_reading(connection=WIRED, **changes):
             "state": 100 if connection else 30, "connection": connection, **changes}
 
 
+REFUSAL = ('Dec 24 09:19:57.1 marlin NetworkManager[707]: <info>  [1.2] audit: op="connection-deactivate" '
+           f'uuid="{WIRED["uuid"]}" name="Wired connection 1" pid=900 uid=1000 result="fail" '
+           'reason="Not authorized to deactivate connections"')
+
+
 def network_panel(title="Connected", checked=True, focused=None, switch=True):
     """Stock Settings' Network panel as the settings probe recorded it on the
     installed image (ci run 51465574688), without its unnamed containers. The
@@ -641,6 +647,20 @@ class SettingsNetwork(unittest.TestCase):
                 (False, network_reading(state=30), "still names")):
             with self.subTest(message):
                 self.assertIn(message, "; ".join(shell.network_problems(start, now, up)))
+
+
+    def test_the_conclusion_names_the_decisive_fact(self):
+        on, off = ({"checked": checked, "name": "Connected", "focus": None} for checked in (True, False))
+        for diagnosis, up, message in (
+                ({"switch": off, "states": [100]}, False, "the switch reads off, but"),
+                ({"switch": on, "states": [100, 30, 40]}, False, "saw the states 100, 30, 40"),
+                ({"switch": off, "states": [30]}, True, "the switch still reads off, with the focus on nothing"),
+                ({"switch": {"checked": None}, "states": [100]}, False, "the switch is gone"),
+                ({"switch": {"error": "x"}, "states": [100]}, False, "the switch could not be read"),
+                ({"switch": off, "states": [100], "journal": {"lines": None}}, False, "the switch reads off"),
+                ({"switch": off, "states": [100], "journal": {"lines": [REFUSAL]}}, False, "refused: Not authorized")):
+            with self.subTest(message):
+                self.assertIn(message, shell.network_conclusion(diagnosis, up))
 
 
 # ---- a fake session the gates drive ----------------------------------------
@@ -710,6 +730,9 @@ class World:
         self.volumes, self.muted, self.balance_saved = [0.512, 0.512], True, None
         self.osd_until = 0.0
         self.panel, self.wired, self.wired_saved = None, WIRED, None
+        # Where Space landed in the Network panel, a focus move still to come, and
+        # the switch's own state when it is not the device's.
+        self.spaces, self.late_tab, self.switch_shows = [], "network-late-tab" in self.quirks, None
         self.accent, self.accents = "purple", []
 
     def appearance(self, sub, key=None, value=None):
@@ -739,6 +762,9 @@ class World:
         """Settings' switch: its device goes down, or up on a connection."""
         if "network-settings-dead" in self.quirks:
             return
+        if "network-refused" in self.quirks:  # the switch moves, the device does not
+            self.switch_shows = False
+            return
         again = OTHER_WIRED if "network-wrong-connection" in self.quirks else WIRED
         self.wired = None if self.wired else again
 
@@ -756,6 +782,16 @@ class World:
         elif sub == "settings":
             self.open_settings("network")
             return {"pid": 900}
+        elif sub in ("settings-log", "journal", "session"):
+            assert 90 in self.windows, "Settings is still open"
+            if "diagnosis-fails" in self.quirks:
+                return {"gates_error": f"RuntimeError: no {sub}"}
+            if sub == "session":
+                return {"pid": 900, "cgroup": "/user.slice/x.service", "session": None}
+            lines = [f"{sub} {n} " + "x" * 280 for n in range(15)]
+            if sub == "journal" and "network-refused" in self.quirks:
+                lines.append(REFUSAL)
+            return {"lines": lines}
         else:
             assert sub == "read", sub
         return network_reading(self.wired)
@@ -764,9 +800,13 @@ class World:
         """Stock Settings' panel. Sound: Tab reaches Configuration, whose list opens on the active profile."""
         self.land_arrows()
         if self.panel == "network":
-            return network_panel("Connected" if self.wired else "a title no run has recorded", bool(self.wired),
-                                 ("button", "list item", "switch", "list")[self.settings_focus],
-                                 "network-no-switch" not in self.quirks)
+            nodes = network_panel("Connected" if self.wired else "a title no run has recorded",
+                                  bool(self.wired) if self.switch_shows is None else self.switch_shows,
+                                  ("button", "list item", "switch", "list")[self.settings_focus],
+                                  "network-no-switch" not in self.quirks)
+            if self.late_tab and self.settings_focus == 2:  # a queued Tab lands right after this read
+                self.late_tab, self.settings_focus = False, 3
+            return nodes
         nodes = [{"role": "list item", "name": "", "depth": 4, "focused": False},
                  {"role": "label", "name": "Sound", "depth": 5, "focused": False},
                  {"role": "combo box", "name": "Output Device", "depth": 4, "focused": self.settings_focus == 1},
@@ -799,6 +839,7 @@ class World:
     def settings_key(self, names):
         self.land_arrows()
         if self.panel == "network" and names == ("spc",):
+            self.spaces.append(self.settings_focus)
             if self.settings_focus == 2:
                 self.switch_wired()
         elif names == ("tab",):
@@ -866,9 +907,17 @@ class World:
         return [HDA_OUTPUT] + (["Analog Output \u2013 QEMU USB Audio " + card["description"]] if card else [])
 
     def profile(self, sub, *args):
-        if sub in ("settings-log", "journal"):
+        if sub == "stored":
+            assert self.card is None and args == (CARD,), "read before the card is back, by its name"
+            if "profile-lost" in self.quirks:
+                self.stored = None
+            return {"stored": self.stored}
+        if sub in ("settings-log", "journal", "boot-journal"):
+            assert sub != "boot-journal" or self.card is not None, "read before the card is unplugged"
             if "diagnosis-fails" in self.quirks:
                 return {"gates_error": f"RuntimeError: no {sub}"}
+            if "journal-hangs" in self.quirks:
+                raise TimeoutError("guest agent")
             return {"lines": [f"{sub} {n} " + "x" * 180 for n in range(15)]}
         if sub == "control":
             if "diagnosis-fails" in self.quirks:
@@ -889,6 +938,9 @@ class World:
             self.close_settings()
             return {"released": True}
         assert sub in ("read", "attach", "await")
+        if sub == "await" and "profile-no-output" in self.quirks:
+            self.card = {"name": "off", "description": "Off"}
+            return {"gates_error": "RuntimeError: the USB sound card never came up in PipeWire"}
         if self.card is None:
             return {"card": None, "default": SINK, "default_device": 40, "stored": self.stored, "outputs": [HDA_OUTPUT]}
         outputs = [HDA_OUTPUT, "Analog Output \u2013 QEMU USB Audio " + self.card["description"]]
@@ -1798,6 +1850,10 @@ class EndToEnd(unittest.TestCase):
             profile, restart = (json.loads(Path(out, "shell-gates", f"{name}-result.json").read_text())
                                 for name in ("sound-profile", "sound-profile-restart"))
             text = Path(out, "shell-gates", "sound-profile.json").read_text()
+            path = Path(out, "shell-gates", "sound-profile-restart.json")
+            restarted = path.read_text() if path.exists() else "null"
+        self.assertLess(len(restarted), 8192, "the report prints only the last 8 KB")
+        self.restarted = json.loads(restarted)
         self.assertEqual(records, dict.fromkeys(shell.GATES, True))
         self.assertIsNone(world.card, "the card is unplugged")
         self.assertNotIn(90, world.windows, "Settings is closed")
@@ -1820,6 +1876,60 @@ class EndToEnd(unittest.TestCase):
                 results = self.profile_outcome(quirk)[:2]
                 self.assertEqual(tuple(r["passed"] for r in results), passed, results)
                 self.assertIn(message, next(r["detail"] for r in results if not r["passed"]))
+
+    def test_the_restart_evidence_tells_the_causes_of_a_lost_profile_apart(self):
+        """Not stored or lost over the reboot, or stored and not applied; a pass saves the same reading."""
+        for quirks, passed, stored, active in (((), True, SURROUND, SURROUND),
+                                               (("profile-lost",), False, None, STEREO),
+                                               (("profile-forgotten",), False, SURROUND, STEREO)):
+            with self.subTest(quirks):
+                profile, restart, _ = self.profile_outcome(*quirks)
+                self.assertEqual((profile["passed"], restart["passed"]), (True, passed), restart)
+                evidence, stored = self.restarted, stored and stored["name"]
+                self.assertEqual(evidence["before_reboot"],
+                                 {"card": CARD, "chosen": SURROUND["name"], "stored": SURROUND["name"]})
+                self.assertEqual(evidence["login"], {"stored": stored})
+                after = evidence["after"]
+                self.assertEqual((after["card"]["name"], after["card"]["active"], after["stored"], after["default"]),
+                                 (CARD, active, stored, "usb"))
+                self.assertEqual(evidence["diagnosis"]["journal"]["lines"][-1].split(" x")[0], "boot-journal 14")
+                self.assertEqual(evidence["released"], {"released": True})
+                if not passed:
+                    self.assertIn(f"not the chosen {SURROUND['name']}", restart["detail"])
+                    self.assertIn(f"stored {SURROUND['name']} before the reboot, {stored} after the login and "
+                                  f"{stored} with the card back", restart["detail"])
+
+    def test_a_card_without_an_output_after_the_restart_is_still_read(self):
+        profile, restart, _ = self.profile_outcome("profile-no-output")
+        self.assertEqual((profile["passed"], restart["passed"]), (True, False))
+        self.assertIn("never came up", restart["detail"])
+        self.assertEqual(self.restarted["after"]["card"]["active"]["name"], "off")
+        self.assertEqual(self.restarted["after"]["stored"], SURROUND["name"])
+        self.assertTrue(self.restarted["diagnosis"]["journal"]["lines"])
+
+    def test_a_failed_journal_never_changes_the_restart_verdict(self):
+        for quirk, message in (("diagnosis-fails", "no boot-journal"), ("journal-hangs", "TimeoutError")):
+            for quirks, passed in (((), True), (("profile-forgotten",), False)):
+                with self.subTest(quirk, quirks=quirks):
+                    _, restart, _ = self.profile_outcome(quirk, *quirks)
+                    self.assertIs(restart["passed"], passed, restart)
+                    self.assertIn(message, self.restarted["diagnosis"]["journal"]["error"])
+                    self.assertEqual(self.restarted["after"]["card"]["name"], CARD)
+
+    def test_the_restart_evidence_is_saved_when_the_release_fails(self):
+        release = World.profile
+
+        def failing(world, sub, *args):
+            if sub == "release" and world.restarting:
+                return {"gates_error": "RuntimeError: the USB sound card is still present"}
+            world.restarting = world.restarting or sub == "stored"
+            return release(world, sub, *args)
+        with mock.patch.object(World, "restarting", False, create=True), \
+                mock.patch.object(World, "profile", failing):
+            _, restart, _ = self.profile_outcome()
+        self.assertIs(restart["passed"], False)
+        self.assertIn("still present", restart["detail"])
+        self.assertEqual(self.restarted["after"]["card"]["active"], SURROUND)
 
     def test_the_configuration_target_is_surround_51_or_else_the_first_other_profile(self):
         for quirks, target in (((), SURROUND), (("profile-no-51",), SURROUND_50)):
@@ -1916,6 +2026,7 @@ class EndToEnd(unittest.TestCase):
                 profile, restart, evidence = self.profile_outcome(quirk)
                 self.assertEqual((profile["passed"], restart["passed"]), (False, False))
                 self.assertIn("not run", restart["detail"])
+                self.assertIsNone(self.restarted, "nothing was read after the reboot")
                 self.assertNotIn("chosen", evidence)
                 # The lane's own annotation keeps 400 characters of a detail.
                 self.assertIn(f"the Configuration row showed '{row['description']}'", profile["detail"][:400])
@@ -2028,6 +2139,43 @@ class EndToEnd(unittest.TestCase):
                 self.assertIn(message, evidence["failure"])
                 self.assertEqual(world.wired, WIRED, "the saved connection is back")
                 self.assertEqual(evidence["released"]["restored"], network_reading())
+
+    def test_a_focus_that_moves_on_after_one_read_never_gets_the_space(self):
+        world, result, _, _, _ = self.network_outcome("network-late-tab")
+        self.assertFalse(world.late_tab, "the focus did move on")
+        self.assertEqual(world.spaces, [2, 2], "Space reached only the switch")
+        self.assertIs(result["passed"], True, result)
+
+    def test_a_device_that_ignores_the_switch_leaves_the_diagnostics(self):
+        for quirk, checked, fact in (
+                ("network-settings-dead", True, "the switch still reads on, with the focus on switch 'Connected'"),
+                ("network-refused", False, "refused: Not authorized to deactivate connections")):
+            with self.subTest(quirk):
+                world, result, evidence, frames, actions = self.network_outcome(quirk)
+                self.assertTrue(result["detail"].startswith(f"GateError: {fact}"), result["detail"])
+                self.assertIn("state 100, not disconnected (30)", evidence["failure"])
+                self.assertEqual(world.wired, WIRED)
+                self.assertEqual(evidence["released"]["restored"], network_reading())
+                diagnosis = evidence["diagnosis"]
+                self.assertEqual((diagnosis["wanted"], diagnosis["states"]), ("off", [100]))
+                self.assertEqual(diagnosis["switch"], {"checked": checked, "name": "Connected",
+                                                       "focus": "switch 'Connected'"})
+                self.assertEqual(diagnosis["session"]["pid"], 900)
+                self.assertTrue(diagnosis["settings_log"]["lines"])
+                self.assertTrue(diagnosis["journal"]["lines"])
+                self.assertIn("settings-network-failed", frames)
+                self.assertLessEqual(len(json.dumps(evidence, indent=2)), 6000)
+                self.assertLess(actions.index(("gates-network", "session")), actions.index(("gates-network", "release")))
+
+    def test_an_error_while_diagnosing_keeps_the_first_failure(self):
+        world, result, evidence, _, _ = self.network_outcome("network-settings-dead", "diagnosis-fails")
+        self.assertIn("state 100, not disconnected (30)", result["detail"])
+        self.assertIn("no journal", evidence["diagnosis"]["journal"]["error"])
+        self.assertEqual((world.wired, evidence["released"]["restored"]), (WIRED, network_reading()))
+        with mock.patch.object(shell, "network_conclusion", side_effect=KeyError("broken")):
+            world, result, evidence, _, _ = self.network_outcome("network-settings-dead")
+        self.assertTrue(result["detail"].startswith("GateError: NetworkManager reports"), result["detail"])
+        self.assertEqual((world.wired, evidence["released"]["restored"]), (WIRED, network_reading()))
 
     def test_a_connection_that_does_not_come_back_fails_the_gate(self):
         _, result, evidence, _, _ = self.network_outcome("network-wrong-connection", "network-not-restored")
@@ -2482,11 +2630,26 @@ class NetworkGuest(unittest.TestCase):
                 raise RuntimeError(message)
             return value
         self.scope = guest_scope(
-            "wired_reading", "wired_up", "network", NM_DEVICE_IFACE="device", NM_ACTIVE_IFACE="active",
+            "wired_reading", "wired_up", "network", "network_unit", "start_network_settings", "network_session",
+            "tail_lines", "journal_lines", NM_DEVICE_IFACE="device", NM_ACTIVE_IFACE="active",
             nm_system_bus=lambda: None, nm_props=nm_props, nm_activate=nm_activate, wait_for=wait_for,
-            network_saved=lambda _key: self.saved, owned_processes=lambda _name: [900],
-            start_settings=lambda _key, panel: {"panel": panel},
+            network_saved=lambda _key: self.saved,
+            pathlib=__import__("pathlib"), OWNER=mock.Mock(pw_name="tuna-test", pw_uid=1000),
+            settings_pid=lambda: 900, session_env=lambda: ["WAYLAND_DISPLAY=wayland-1", "GDK_BACKEND=wayland"],
+            call_user=self.call_user, subprocess=mock.Mock(run=self.run_root),
             terminate=lambda pids, _what: self.closed.append(pids) or pids)
+        self.running, self.user_calls, self.root_calls, self.unit_state = [], [], [], "not-found"
+        self.scope["owned_processes"] = lambda _name: self.running
+
+    def call_user(self, *command, timeout=15):
+        self.user_calls.append(command)
+        if command[0] == "systemd-run":
+            self.running = [900]
+        return self.unit_state if command[0] == "systemctl" else ""
+
+    def run_root(self, command, **_options):
+        self.root_calls.append(command)
+        return mock.Mock(stdout="\n".join(f"line {n} " + "x" * 500 for n in range(40)))
 
     def test_the_reading_is_the_one_wired_device_and_its_connection(self):
         self.assertEqual(self.scope["network"]("read", "k"), network_reading())
@@ -2500,9 +2663,63 @@ class NetworkGuest(unittest.TestCase):
             self.scope["network"]("read", "k")
 
     def test_settings_opens_on_the_network_panel_and_no_other_action_exists(self):
-        self.assertEqual(self.scope["network"]("settings", "k"), {"panel": "network"})
+        self.assertEqual(self.scope["network"]("settings", "k"), {"pid": 900})
+        # In the user's own manager, so in no session of the guest agent's.
+        self.assertEqual(self.user_calls, [(
+            "systemd-run", "--user", "--quiet", "--collect", "--unit=tuna-vm-settings-k.service",
+            "--setenv=WAYLAND_DISPLAY=wayland-1", "--setenv=GDK_BACKEND=wayland",
+            "--setenv=XDG_CURRENT_DESKTOP=Tuna:GNOME", "gnome-control-center", "network")])
+        with self.assertRaisesRegex(RuntimeError, "already running"):
+            self.scope["network"]("settings", "k")
         with self.assertRaises(ValueError):
             self.scope["network"]("disconnect", "k")
+
+    def test_the_sound_panel_is_still_launched_through_runuser(self):
+        spawned, running = [], []
+
+        def spawn_user(*command, log):
+            spawned.append((command, log))
+            running.append(900)
+        scope = guest_scope("start_settings", "settings_log", "profile", pathlib=__import__("pathlib"),
+                            spawn_user=spawn_user, owned_processes=lambda _name: running,
+                            settings_pid=lambda: 900, wait_for=lambda predicate, *_: predicate())
+        self.assertEqual(scope["profile"]("settings", "k"), {"pid": 900})
+        self.assertEqual(spawned, [(("XDG_CURRENT_DESKTOP=Tuna:GNOME", "gnome-control-center", "sound"),
+                                    "/run/tuna-vm-settings-k.log")])
+
+    def test_the_logs_are_short_and_start_with_the_gate(self):
+        network = self.scope["network"]
+        network("start", "k")
+        since = json.loads(self.saved.read_text())["since"]
+        for action, matches in (("journal", ["_SYSTEMD_UNIT=NetworkManager.service", "_SYSTEMD_UNIT=polkit.service"]),
+                                ("settings-log", ["_UID=1000", "_SYSTEMD_USER_UNIT=tuna-vm-settings-k.service"])):
+            with self.subTest(action):
+                lines = network(action, "k")["lines"]
+                self.assertEqual((len(lines), max(map(len, lines))), (15, 320))
+                self.assertIn(f"--since=@{since}", self.root_calls[-1])
+                self.assertEqual(self.root_calls[-1][-2:], matches)
+
+    def test_the_session_is_the_cgroups_own_or_the_users_display(self):
+        for cgroup, asked, session in (
+                ("0::/user.slice/user-1000.slice/session-3200.scope\n", ["show-session", "3200"], "3200"),
+                ("0::/user.slice/user-1000.slice/user@1000.service/app.slice/x.service\n",
+                 ["show-user", "1000"], None)):
+            with self.subTest(cgroup):
+                self.root_calls.clear()
+                self.scope["pathlib"] = mock.Mock(Path=lambda _path, text=cgroup: mock.Mock(read_text=lambda: text))
+                found = self.scope["network"]("session", "k")
+                self.assertEqual((found["pid"], found["cgroup"], found["session"]), (900, cgroup.strip()[3:], session))
+                self.assertEqual(self.root_calls[0][1:3], asked)
+
+    def test_release_leaves_no_settings_unit_behind(self):
+        network = self.scope["network"]
+        network("start", "k")
+        network("settings", "k")
+        self.unit_state = "loaded"
+        with self.assertRaisesRegex(RuntimeError, "unit"):
+            network("release", "k")
+        self.assertEqual(self.closed, [[900]])
+        self.assertFalse(self.saved.exists(), "the connection was still restored")
 
     def test_release_brings_the_saved_connection_back_only_when_it_is_not_up(self):
         network = self.scope["network"]
@@ -2576,6 +2793,26 @@ class ProfileGuest(unittest.TestCase):
         text = f"[default-profile]\nother=off\n{CARD}=output:analog-stereo\n{CARD}:eld=x\n"
         self.assertEqual(scope["stored_profile"](text, CARD), "output:analog-stereo")
         self.assertIsNone(scope["stored_profile"](text, "missing"))
+
+    def test_the_stored_profile_and_the_boots_journal_need_neither_the_card_nor_the_attach_time(self):
+        run = mock.Mock(return_value=mock.Mock(stdout="one\ntwo\n"))
+        with tempfile.TemporaryDirectory() as home:
+            scope = guest_scope("profile", "profile_stored", "stored_profile", "audio_journal", "journal_lines",
+                                "tail_lines", pathlib=pathlib, subprocess=mock.Mock(run=run),
+                                OWNER=mock.Mock(pw_dir=home, pw_uid=1000))
+            self.assertEqual(scope["profile"]("stored", "missing", CARD), {"stored": None})
+            state = Path(home, ".local/state/wireplumber/default-profile")
+            state.parent.mkdir(parents=True)
+            state.write_text(f"[default-profile]\n{CARD}={SURROUND['name']}\n")
+            self.assertEqual(scope["profile"]("stored", "missing", CARD), {"stored": SURROUND["name"]})
+            self.assertEqual(scope["profile"]("boot-journal", "missing"), {"lines": ["one", "two"]})
+            command = run.call_args.args[0]
+            self.assertIn("--boot", command)
+            self.assertFalse([word for word in command if word.startswith("--since")])
+            self.assertIn("_SYSTEMD_USER_UNIT=wireplumber.service", command)
+            scope["audio_journal"](7)
+            self.assertIn("--since=@7", run.call_args.args[0])
+            self.assertNotIn("--boot", run.call_args.args[0])
 
     def control(self, takes, fails=False):
         """profile_control on a card that takes the profile set directly, or not."""

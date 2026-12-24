@@ -646,6 +646,12 @@ old behaviour produces:
   disable, each kept with Enter on the shell's "Keep these display
   settings?" dialog, land in `tuna/monitors.xml`, and the next session
   starts mirrored, then with B off, in the kernel;
+- `D-LEASE-CONFIGURED` (P-SY-09, #364): `ApplyMonitorsConfig` with B in
+  `monitors-for-lease` turns B off, keeps it listed with `is-for-lease` and
+  offers it alone over `wp_drm_lease_device_v1`; off without the property it
+  is not offered. A client leases it and gives it back while A scans out;
+  kept on the dialog, `<forlease>` makes the next session offer it; extending
+  to B while a client scans out on the lease ends it and relights B;
 - `D-WORKSPACES-PRIMARY` (P-WM-08): with `workspaces-only-on-primary`,
   Super+Page_Down hides A's window (throttled frame callbacks) while B's
   stays on the active workspace and keeps drawing; with the key false
@@ -968,6 +974,12 @@ window previews, app grid tiles, quick settings, Alt+Tab and notification gates
 (run 51472733960; the differences are in
 [P-A11Y-06](../parity/P-A11Y-06.md)). The lock screen is not in the recording.
 The recording is a reference and qualifies nothing by itself.
+
+`G-ORCA-SPEECH-CLOCK` needs the top bar clock's text spoken when Right reaches
+"Date and Time", in the format the session's `clock-*` settings give (the proof
+turns `clock-show-seconds` off). Orca also speaks the new text when the minute
+turns while the clock has the keyboard, so the proof presses Right 2 to 25
+seconds into a minute and accepts only that minute's text, heard before it ends.
 
 `G-ORCA-SPEECH-SEARCH` also needs the default search result announced while the
 query is typed, before any key moves into the results, and requires it to be the

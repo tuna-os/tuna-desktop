@@ -5,7 +5,8 @@
 #   scripts/tuna-gtk-shell-proof [--display :N] [--artifacts DIR]
 #   --screenshot-keys-only runs panel readiness and actual keyboard captures only.
 #   --a11y-focus-only runs panel readiness, G-FOCUS-RING, G-FOCUS-RING-TIMEOUT,
-#   G-A11Y-MENU-CLOSE-STABLE, G-A11Y-MENU-RESTART and G-SHELL-STABLE only.
+#   G-A11Y-MENU-CLOSE-STABLE, G-A11Y-HIGH-CONTRAST, G-A11Y-MENU-RESTART and
+#   G-SHELL-STABLE only.
 #   --folder-dnd-only runs panel readiness and the unchanged G-FOLDER-DND gate.
 #   --notify-lock-only runs panel readiness and the lock-screen notification
 #   and notification sound gates only (needs pam_wrapper).
@@ -454,6 +455,9 @@
 #                  becomes IBus's global engine and composes, an XKB source
 #                  types Latin again, the held popup shows its name and
 #                  mru-sources keeps it (#346)
+#   G-INPUT-SOURCE-IBUS-PASSWORD a password field drops the IBus sources: its
+#                  keys arrive as typed through xkb:us::eng and mru-sources
+#                  stays; the normal field has the IBus source back (#346)
 #   G-INPUT-SOURCE-MRU Super+Space flips between the two most recent
 #                  sources (also when Super is up before the popup holds
 #                  the keyboard), the held popup steps through the MRU
@@ -887,6 +891,10 @@
 #                  settings, the calendar and a banner opening and closing;
 #                  the shell process survives and no accessible object path
 #                  is NULL (#1077, GNOME/gtk#8444)
+#   G-A11Y-HIGH-CONTRAST the high-contrast key, switched live, outlines quick
+#                  settings' buttons on a darker menu and raises the Run a
+#                  Command dialog's text contrast, read from X frames; off
+#                  again, both look as before (P-A11Y-05, #351)
 #   G-A11Y-MENU-RESTART a menu row toggled with real keys persists across
 #                  one deliberate shell restart and the restarted menu
 #                  follows the settings live
@@ -1016,6 +1024,9 @@
 #                    opens its settings page (#2017), and pressing
 #                    the tile switches between Windowed and the last
 #                    other layout (#2016)
+#   G-SCROLL-TOUR    the same menu starts the Scrolling tour, whose card goes
+#                    on with what the user does; Skip and Super+Shift+T
+#                    close it (#2015)
 #   G-SCROLL-WS-NAME the panel shows the active workspace's GNOME
 #                    workspace-names entry after Activities, in scroll
 #                    mode only, and follows a workspace switch (#2006)
@@ -4329,6 +4340,7 @@ if [ "$A11Y_FOCUS_ONLY" = 1 ]; then
     sleep 3
     a11y_focus_ring_proof
     if [ "$INSTALLED_PACKAGE" = 0 ]; then a11y_transient_stable_proof; fi
+    if [ "$INSTALLED_PACKAGE" = 0 ]; then a11y_high_contrast_proof; fi
     if [ "$INSTALLED_PACKAGE" = 0 ]; then a11y_menu_restart_proof; fi
     grep -q panicked "$LOG" && fail G-NOPANIC "panic in nested log"
     shell_stable_gate

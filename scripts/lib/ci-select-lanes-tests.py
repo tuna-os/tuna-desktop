@@ -170,6 +170,12 @@ class Selection(unittest.TestCase):
             self.assertEqual(pr("tests/gnome-reference/swipe-motion-reference.json", run=run),
                              ["desktop-proofs", "gtk-shell"])
 
+    def test_the_measured_desktop_motion_reference_runs_what_reads_it(self):
+        # The distiller's lane, and G-SCREENSHOT-FLASH-CLOCK's opacities.
+        for run in (0, 4):
+            self.assertEqual(pr("tests/gnome-reference/desktop-motion-reference.json", run=run),
+                             ["desktop-proofs", "gtk-shell"])
+
     def test_shared_inputs_run_every_lane(self):
         for path in (".github/workflows/ci.yml", "Cargo.lock", "Cargo.toml",
                      "third-party/smithay/src/lib.rs", "scripts/ci-prepare-artifacts",
@@ -354,6 +360,12 @@ class Selection(unittest.TestCase):
             for run in (0, 4, 19):
                 with self.subTest(path=path, run=run):
                     self.assertEqual(pr(path, run=run), ["drm-smoke", "arch-package", "marlin-vm"])
+        # Monitors configured for DRM lease: its D-LEASE-CONFIGURED.
+        for path in ("crates/compositor/src/monitors.rs", "crates/compositor/src/drm/lease.rs",
+                     "scripts/lib/tuna-drm-lease-probe.c"):
+            for run in (0, 4, 19):
+                with self.subTest(path=path, run=run):
+                    self.assertIn("drm-smoke", pr(path, run=run))
         self.assertEqual(pr("docs/walkthrough.tsv"), ["gtk-shell"])
         # The extension broker's gates (G-EXTENSION-BROKER,
         # G-EXTENSION-BROKER-SHELL) need no other lane.
@@ -426,6 +438,7 @@ class Selection(unittest.TestCase):
                              ["desktop-proofs", "gtk-shell", "arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_retention.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_datetime_persist.py"), ["arch-package", "marlin-vm"])
+        self.assertEqual(pr("scripts/lib/vm_focus_persist.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("packaging/marlin/vm-lane/tuna-vm-retention-tick.c"),
                          ["arch-package", "marlin-image", "marlin-vm"])
         # The nested GTK gates (G-*) live in the GTK shell proof; journey
@@ -474,6 +487,10 @@ class Selection(unittest.TestCase):
         for path in ("crates/shell-gtk/src/services.rs", "scripts/lib/tuna-service-stubs.py"):
             self.assertIn("blur-parity", pr(path, run=0), path)
             self.assertIn("gtk-shell", pr(path, run=0), path)
+        # G-SHELL-BLUR-STATIC: the wallpaper's copies and the keys' feature.
+        for path in ("crates/compositor/src/wallpaper.rs",
+                     "crates/shell-control-schema/src/features/static_blur.rs"):
+            self.assertIn("blur-parity", pr(path, run=0), path)
         self.assertNotIn("blur-parity", pr("crates/compositor/src/occlusion.rs", run=0))
         # The real-GTK session restore gate (#1631): its harness and pinned
         # GTK build alone, and the window session code beside the code lanes.
@@ -517,7 +534,7 @@ class Selection(unittest.TestCase):
                          ["arch-package", "marlin-image", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/tuna-tray-item-stub.py"),
                          ["journey", "gtk-shell", "arch-package", "marlin-vm"])
-        # G-FOCUS-*'s targeting is also V-FOCUS-MODES' and V-FOCUS-CLICK's.
+        # G-FOCUS-*'s targeting is also that of the V-FOCUS-* gates.
         self.assertEqual(pr("scripts/lib/tuna-focus-points.py"),
                          ["journey", "gtk-shell", "arch-package", "marlin-vm"])
         # The goldens the nested gtk-shell proof checks are the installed V-A11Y-TREE's
@@ -781,6 +798,12 @@ class Selection(unittest.TestCase):
             for run in range(len(m.ROTATION)):
                 with self.subTest(path=path, run=run):
                     self.assertIn("orca-speech", pr(path, run=run, size=0))
+
+    def test_the_panel_clocks_text_always_runs_the_speech_proof(self):
+        # G-ORCA-SPEECH-CLOCK is the only proof that the time is spoken.
+        for run in range(len(m.ROTATION)):
+            with self.subTest(run=run):
+                self.assertIn("orca-speech", pr("crates/shell-gtk/src/panel_clock.rs", run=run, size=0))
 
     def test_gdm_reauthentication_always_runs_the_vm_lifecycle(self):
         # V-LOCK-FAILLOCK is the only gate that runs it against GDM itself;
@@ -1195,10 +1218,13 @@ class Selection(unittest.TestCase):
         self.assertEqual(set(m.rotation(3, 2)) - set(lanes), set())
 
     def test_interactive_portal_screenshots_run_portal_security(self):
-        # V-PORTAL-INTERACTIVE (#590) runs only in portal-security.
+        # V-PORTAL-INTERACTIVE and V-PORTAL-PICK-COLOR (#590) run only in
+        # portal-security.
         for path in ("crates/shell-gtk/src/screenshot_request.rs",
+                     "crates/shell-gtk/src/color_picker.rs",
                      "crates/compositor/src/screenshot.rs",
                      "scripts/lib/tuna-portal-interactive-ui.py",
+                     "scripts/lib/tuna-portal-pick-color.py",
                      "scripts/lib/tuna_portal_area.py"):
             for run in range(len(m.ROTATION)):
                 with self.subTest(path=path, run=run):

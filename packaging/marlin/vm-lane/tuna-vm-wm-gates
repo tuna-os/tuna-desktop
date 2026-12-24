@@ -66,7 +66,7 @@ DWELL = {
     "dwell-time": re.compile(r"[0-9]{1,3}\.[0-9]{1,20}"),
     "dwell-threshold": re.compile(r"[0-9]{1,3}"),
 }
-# The focus-policy keys V-FOCUS-MODES and V-FOCUS-CLICK may change, all in
+# The focus-policy keys the V-FOCUS-* gates may change, all in
 # FOCUS_SCHEMA, with the values the probe accepts; apart from MULTITASKING for
 # the same reason. auto-raise-delay's schema range is 0 to 10000. The modifier
 # is what Mutter's meta_parse_modifier reads, without a trailing key name.
@@ -78,6 +78,7 @@ FOCUS_POLICY = {
     "raise-on-click": re.compile(r"true|false"),
     "mouse-button-modifier": re.compile(
         r"|disabled|(<(primary|control|ctrl|ctl|shift|shft|alt|meta|super|hyper|mod[1-5])>){1,4}", re.IGNORECASE),
+    "resize-with-right-button": re.compile(r"true|false"),
 }
 # GNOME 51's window menu rows (windowMenu.js), as the shell labels them.
 MENU_LABELS = ("Take Screenshot", "Hide", "Maximize", "Restore", "Move", "Resize", "Always on Top",
@@ -519,6 +520,13 @@ def focus_policy(base, action, *values):
     return {name: read(name)}
 
 
+def focus_observe(base):
+    """V-FOCUS-PERSIST's read-only look at one boot: its ID, the stored keys
+    and the policy the running compositor reports."""
+    return {"boot_id": pathlib.Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
+            "settings": focus_policy(base, "get"), "focus_policy": scene(base)["focus_policy"]}
+
+
 def modal(base, key):
     """Have the desktop gates' modal-parent fixture open its modal dialog, or
     close it again; returns once the client says it did."""
@@ -583,6 +591,8 @@ def main():
         result = dwell(base, *args)
     elif action == "wm-focus-policy":
         result = focus_policy(base, *args)
+    elif action == "wm-focus-observe":
+        result = focus_observe(base)
     elif action == "wm-modal":
         result = modal(base, nonce(args[0]))
     elif action == "wm-stop":

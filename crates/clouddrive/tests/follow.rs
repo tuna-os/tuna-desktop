@@ -1,0 +1,505 @@
+//! A running service follows the accounts of a stand-in for GNOME Online
+//! Accounts, on a private bus, with the WebDAV test server.
+
+mod support;
+
+use std::path::PathBuf;
+use std::sync::mpsc;
+use std::time::Duration;
+
+use futures_lite::{future, StreamExt};
+use support::bus::{call, connect, Bus};
+use support::goa::{self, Account, Goa};
+use support::webdav::DavServer;
+use support::{give_it_time, wait_until, FAST, ONCE};
+use tuna_clouddrive::accounts::{self, Following};
+use tuna_clouddrive::schedule::Schedule;
+use tuna_clouddrive::service::{self, Syncing};
+use zbus::Connection;
+
+/// The delay of the tests that need no particular one.
+const SHORT: Duration = Duration::from_millis(20);
+
+/// A bus, and a home and a state folder.
+struct Machine {
+    client: Connection,
+    home: PathBuf,
+    state: PathBuf,
+    bus: Bus,
+    _dir: tempfile::TempDir,
+}
+
+/// A service that follows the accounts.
+struct Running {
+    following: Following,
+    syncing: Syncing,
+    service: Connection,
+}
+
+impl Machine {
+    fn new() -> Self {
+        let bus = Bus::start();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let (home, state) = (root.join("home"), root.join("state"));
+        std::fs::create_dir(&home).unwrap();
+        std::fs::create_dir(&state).unwrap();
+        Self {
+            client: zbus::block_on(connect(&bus.address).build()).unwrap(),
+            home,
+            state,
+            bus,
+            _dir: dir,
+        }
+    }
+
+    fn goa(&self, accounts: &[Account]) -> Goa {
+        Goa::start(&self.bus.address, accounts)
+    }
+
+    fn run(&self, schedule: Schedule, settle: Duration) -> Running {
+        let builder = service::serve(connect(&self.bus.address), Vec::new());
+        zbus::block_on(async {
+            let service = builder.build().await.unwrap();
+            let syncing = service::start_syncing(&service, schedule).await.unwrap();
+            let following = accounts::follow(&service, &self.home, &self.state, settle);
+            Running {
+                following: following.await.unwrap(),
+                syncing,
+                service,
+            }
+        })
+    }
+
+    /// The names of the listed folders.
+    fn folders(&self) -> Vec<String> {
+        let folders: Vec<(String, String)> = call(&self.client, "ListFolders", &()).unwrap();
+        folders.into_iter().map(|(name, _)| name).collect()
+    }
+
+    fn wait_for_folders(&self, names: &[&str]) {
+        wait_until(&format!("folders {names:?}"), || self.folders() == names);
+    }
+
+    fn status(&self) -> (String, u32) {
+        call(&self.client, "GetStatus", &()).unwrap()
+    }
+
+    /// `path` is below the home folder.
+    fn write(&self, path: &str, content: &str) {
+        std::fs::write(self.home.join(path), content).unwrap();
+    }
+
+    fn names(&self, folder: &str) -> Vec<String> {
+        let entries = std::fs::read_dir(self.home.join(folder)).unwrap();
+        let name = |entry: std::io::Result<std::fs::DirEntry>| entry.unwrap().file_name();
+        let mut names: Vec<_> = entries
+            .map(|entry| name(entry).into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// No store was set aside.
+    fn all_stores_are_trusted(&self) -> bool {
+        let files = std::fs::read_dir(&self.state).unwrap();
+        let mut names = files.map(|file| file.unwrap().file_name().into_string().unwrap());
+        names.all(|name| !name.contains("rejected"))
+    }
+
+    /// The signals of the service with this name.
+    fn signals(&self, member: &str) -> zbus::MessageStream {
+        let rule = zbus::MatchRule::builder()
+            .msg_type(zbus::message::Type::Signal)
+            .interface("org.tuna.CloudDrive1")
+            .member(member)
+            .build()
+            .unwrap();
+        let stream = zbus::MessageStream::for_match_rule(rule, &self.client, None);
+        zbus::block_on(stream).unwrap()
+    }
+}
+
+/// How many signals came that were not read yet.
+fn drain(stream: &mut zbus::MessageStream) -> usize {
+    let mut count = 0;
+    while let Some(message) = zbus::block_on(future::poll_once(stream.next())) {
+        message.unwrap().unwrap();
+        count += 1;
+    }
+    count
+}
+
+fn wait_for_upload(server: &DavServer, path: &str, content: &str) {
+    wait_until(path, || server.read(path).as_deref() == Some(content));
+}
+
+/// The next upload waits until something is sent, or the sender is dropped. The
+/// receiver tells that it has begun.
+fn hold_next_upload(server: &DavServer) -> (mpsc::Receiver<()>, mpsc::Sender<()>) {
+    let (entered, uploading) = mpsc::channel();
+    let (finish, finished) = mpsc::channel::<()>();
+    let mut held = false;
+    server.answer(move |request| {
+        if request.method == "PUT" && !std::mem::replace(&mut held, true) {
+            entered.send(()).unwrap();
+            let _ = finished.recv();
+        }
+        None
+    });
+    (uploading, finish)
+}
+
+fn asked(goa: &Goa) -> Vec<String> {
+    goa.asked().into_iter().map(|(id, _)| id).collect()
+}
+
+const LIMIT: Duration = Duration::from_secs(20);
+
+#[test]
+fn an_account_added_while_the_service_runs_gets_a_synced_folder() {
+    let machine = Machine::new();
+    // Not even Online Accounts runs at first.
+    let _running = machine.run(FAST, SHORT);
+    give_it_time();
+    assert_eq!(machine.folders(), [""; 0]);
+    let mut changes = machine.signals("StatusChanged");
+    let goa = machine.goa(&[]);
+    let server = DavServer::with(&[]);
+    // Its first sync fails, so the status of the service changes with it.
+    server.answer(|_| Some(support::webdav::status("500 Internal Server Error")));
+    goa.add(&Account::nextcloud("a", &server));
+    machine.wait_for_folders(&["Nextcloud"]);
+    wait_until("the error", || machine.status().0 == "error");
+    assert!(drain(&mut changes) > 0);
+
+    // The error goes with the folder.
+    goa.remove("a");
+    machine.wait_for_folders(&[]);
+    assert_eq!(machine.status(), ("up-to-date".to_owned(), 0));
+    wait_until("its signal", || drain(&mut changes) > 0);
+    server.answer_normally();
+    goa.add(&Account::nextcloud("a", &server));
+    machine.wait_for_folders(&["Nextcloud"]);
+    machine.write("Nextcloud/a.txt", "one");
+    wait_for_upload(&server, "a.txt", "one");
+}
+
+#[test]
+fn an_account_removed_during_a_transfer_keeps_its_files_and_signals_no_more() {
+    let machine = Machine::new();
+    let server = DavServer::with(&[]);
+    let goa = machine.goa(&[Account::nextcloud("a", &server)]);
+    let _running = machine.run(ONCE, SHORT);
+    machine.wait_for_folders(&["Nextcloud"]);
+    wait_until("the first sync", || !server.requests().is_empty());
+
+    let (uploading, finish) = hold_next_upload(&server);
+    machine.write("Nextcloud/a.txt", "one");
+    machine.write("Nextcloud/b.txt", "two");
+    for paused in [true, false] {
+        call::<_, ()>(&machine.client, "SetPaused", &(paused,)).unwrap();
+    }
+    uploading.recv_timeout(LIMIT).unwrap();
+    goa.remove("a");
+    machine.wait_for_folders(&[]);
+    assert_eq!(machine.status(), ("up-to-date".to_owned(), 0));
+    // A signal sent before the folder went has arrived after this call.
+    let mut items = machine.signals("ItemStateChanged");
+    give_it_time();
+    drain(&mut items);
+
+    // The end of a pause does not bring it back.
+    for paused in [true, false] {
+        call::<_, ()>(&machine.client, "SetPaused", &(paused,)).unwrap();
+    }
+    finish.send(()).unwrap();
+    // A sync saves what it did at its end.
+    let store = machine.state.join("drive-a.json");
+    wait_until("the end of the sync", || {
+        std::fs::read_to_string(&store).unwrap().contains("a.txt")
+    });
+    assert_eq!(server.paths(), ["a.txt"], "it ends after the current file");
+    assert_eq!(drain(&mut items), 0);
+    assert_eq!(machine.names("Nextcloud"), ["a.txt", "b.txt"]);
+}
+
+#[test]
+fn an_account_that_needs_attention_is_closed_until_it_does_not() {
+    let machine = Machine::new();
+    let server = DavServer::with(&[]);
+    let goa = machine.goa(&[Account::nextcloud("a", &server)]);
+    let _running = machine.run(FAST, SHORT);
+    machine.wait_for_folders(&["Nextcloud"]);
+    let set_attention: fn(&mut Account, bool) = |account, on| account.attention_needed = on;
+    let set_any_certificate: fn(&mut Account, bool) = |account, on| account.accept_ssl_errors = on;
+    for (content, set) in [("one", set_attention), ("two", set_any_certificate)] {
+        goa.change("a", |account| set(account, true));
+        machine.wait_for_folders(&[]);
+        machine.write("Nextcloud/a.txt", content);
+        give_it_time();
+        assert_ne!(server.read("a.txt").as_deref(), Some(content));
+        goa.change("a", |account| set(account, false));
+        machine.wait_for_folders(&["Nextcloud"]);
+        wait_for_upload(&server, "a.txt", content);
+    }
+    assert_eq!(machine.names(""), ["Nextcloud"]);
+    assert_eq!(machine.names("Nextcloud"), ["a.txt"]);
+}
+
+#[test]
+fn a_change_that_does_not_matter_neither_reopens_a_drive_nor_asks_again() {
+    let machine = Machine::new();
+    let server = DavServer::with(&[]);
+    let goa = machine.goa(&[Account::nextcloud("a", &server)]);
+    let _running = machine.run(FAST, SHORT);
+    machine.wait_for_folders(&["Nextcloud"]);
+    // A new password alone does not matter either.
+    goa.change("a", |account| account.password = None);
+    give_it_time();
+    assert_eq!(machine.folders(), ["Nextcloud"]);
+    // This one shows that the accounts are listed again.
+    goa.add(&Account::nextcloud("b", &server));
+    machine.wait_for_folders(&["Nextcloud", "Nextcloud 2"]);
+    assert_eq!(asked(&goa), ["a", "b"]);
+}
+
+#[test]
+fn a_burst_of_changes_is_one() {
+    let machine = Machine::new();
+    let server = DavServer::with(&[]);
+    let goa = machine.goa(&[Account::nextcloud("a", &server)]);
+    // Long enough for the changes below on a slow machine.
+    let _running = machine.run(FAST, Duration::from_secs(2));
+    machine.wait_for_folders(&["Nextcloud"]);
+    for on in [false, true, false, true] {
+        goa.switch_files("a", on);
+    }
+    goa.add(&Account::nextcloud("b", &server));
+    machine.wait_for_folders(&["Nextcloud", "Nextcloud 2"]);
+    assert_eq!(asked(&goa), ["a", "b"]);
+}
+
+#[test]
+fn a_restart_of_online_accounts_closes_nothing() {
+    let machine = Machine::new();
+    let server = DavServer::with(&[]);
+    let account = |id| Account::nextcloud(id, &server);
+    let goa = machine.goa(&[account("a")]);
+    let _running = machine.run(FAST, SHORT);
+    machine.wait_for_folders(&["Nextcloud"]);
+    drop(goa);
+    give_it_time();
+    assert_eq!(machine.folders(), ["Nextcloud"]);
+    machine.write("Nextcloud/a.txt", "one");
+    wait_for_upload(&server, "a.txt", "one");
+
+    // One that cannot list its accounts does not count either.
+    let broken = goa::broken(&machine.bus.address);
+    give_it_time();
+    assert_eq!(machine.folders(), ["Nextcloud"]);
+    zbus::block_on(broken.close()).unwrap();
+
+    let goa = machine.goa(&[account("a"), account("b")]);
+    machine.wait_for_folders(&["Nextcloud", "Nextcloud 2"]);
+    assert_eq!(asked(&goa), ["b"]);
+    // The signals of the new one count.
+    goa.remove("a");
+    machine.wait_for_folders(&["Nextcloud 2"]);
+}
+
+#[test]
+fn an_account_back_during_a_transfer_waits_for_the_end_of_its_old_drive() {
+    let machine = Machine::new();
+    let servers = [DavServer::with(&[]), DavServer::with(&[])];
+    let goa = machine.goa(&[Account::nextcloud("a", &servers[0])]);
+    let _running = machine.run(FAST, SHORT);
+    machine.wait_for_folders(&["Nextcloud"]);
+    let (uploading, finish) = hold_next_upload(&servers[0]);
+    machine.write("Nextcloud/a.txt", "one");
+    uploading.recv_timeout(LIMIT).unwrap();
+    goa.switch_files("a", false);
+    machine.wait_for_folders(&[]);
+    goa.switch_files("a", true);
+
+    // Meanwhile another account is not delayed.
+    goa.add(&Account::nextcloud("b", &servers[1]));
+    machine.wait_for_folders(&["Nextcloud 2"]);
+    give_it_time();
+    assert_eq!(machine.folders(), ["Nextcloud 2"]);
+    assert_eq!(asked(&goa), ["a", "b"]);
+
+    machine.write("Nextcloud/b.txt", "two");
+    finish.send(()).unwrap();
+    machine.wait_for_folders(&["Nextcloud 2", "Nextcloud"]);
+    wait_for_upload(&servers[0], "b.txt", "two");
+    assert_eq!(servers[0].paths(), ["a.txt", "b.txt"]);
+    assert_eq!(machine.names("Nextcloud"), ["a.txt", "b.txt"]);
+    assert!(machine.all_stores_are_trusted());
+}
+
+#[test]
+fn an_account_added_while_paused_starts_paused() {
+    let machine = Machine::new();
+    let goa = machine.goa(&[]);
+    let _running = machine.run(ONCE, SHORT);
+    let paused = |paused: bool| call::<_, ()>(&machine.client, "SetPaused", &(paused,)).unwrap();
+    // Without any folder.
+    paused(true);
+    assert_eq!(machine.status(), ("paused".to_owned(), 0));
+    let server = DavServer::with(&[]);
+    goa.add(&Account::nextcloud("a", &server));
+    machine.wait_for_folders(&["Nextcloud"]);
+    machine.write("Nextcloud/a.txt", "one");
+    give_it_time();
+    assert_eq!(server.requests(), [""; 0]);
+    assert_eq!(machine.status(), ("paused".to_owned(), 0));
+    paused(false);
+    wait_for_upload(&server, "a.txt", "one");
+}
+
+#[test]
+fn a_stuck_account_does_not_delay_another() {
+    let machine = Machine::new();
+    let server = DavServer::with(&[]);
+    let account = |id| Account::nextcloud(id, &server);
+    let goa = machine.goa(&[account("a"), account("b")]);
+    goa.set_stuck("a", true);
+    let _running = machine.run(FAST, SHORT);
+    machine.wait_for_folders(&["Nextcloud"]);
+    assert!(machine.state.join("drive-b.json").exists());
+    goa.add(&account("c"));
+    machine.wait_for_folders(&["Nextcloud", "Nextcloud 2"]);
+    goa.remove("b");
+    machine.wait_for_folders(&["Nextcloud 2"]);
+    // Still the first question.
+    let calls = asked(&goa);
+    assert_eq!(calls.iter().filter(|id| *id == "a").count(), 1);
+    goa.set_stuck("a", false);
+    machine.wait_for_folders(&["Nextcloud 2", "Nextcloud 3"]);
+}
+
+#[test]
+fn an_account_switched_off_while_its_password_is_awaited_gets_no_folder() {
+    let machine = Machine::new();
+    let server = DavServer::with(&[]);
+    let goa = machine.goa(&[Account::nextcloud("a", &server)]);
+    goa.set_stuck("a", true);
+    let _running = machine.run(FAST, SHORT);
+    wait_until("the question", || !goa.asked().is_empty());
+    goa.switch_files("a", false);
+    // This one shows that the change was seen.
+    goa.add(&Account::nextcloud("b", &server));
+    machine.wait_for_folders(&["Nextcloud"]);
+    goa.set_stuck("a", false);
+    give_it_time();
+    assert_eq!(machine.folders(), ["Nextcloud"]);
+    assert_eq!(machine.names(""), ["Nextcloud"]);
+    assert!(!machine.state.join("drive-a.json").exists());
+}
+
+#[test]
+fn a_changed_address_opens_the_folder_again_and_holds_its_files() {
+    let machine = Machine::new();
+    let servers = [DavServer::with(&[]), DavServer::with(&[("new.txt", "x")])];
+    let goa = machine.goa(&[Account::nextcloud("a", &servers[0])]);
+    let _running = machine.run(FAST, SHORT);
+    machine.wait_for_folders(&["Nextcloud"]);
+    machine.write("Nextcloud/a.txt", "one");
+    wait_for_upload(&servers[0], "a.txt", "one");
+
+    let uri = Account::nextcloud("a", &servers[1]).uri;
+    goa.change("a", |account| account.uri = uri);
+    let file = machine.home.join("Nextcloud/new.txt");
+    let state = || call::<_, String>(&machine.client, "GetState", &(file.to_str().unwrap(),));
+    wait_until("the new server", || state().as_deref() == Ok("online-only"));
+    give_it_time();
+    assert_eq!(machine.folders(), ["Nextcloud"]);
+    assert_eq!(servers[1].paths(), ["new.txt"]);
+    assert_eq!(machine.names("Nextcloud"), ["a.txt"]);
+    assert_eq!(asked(&goa), ["a", "a"]);
+}
+
+#[test]
+fn a_damaged_names_file_closes_only_what_is_gone_and_opens_nothing() {
+    let machine = Machine::new();
+    let server = DavServer::with(&[]);
+    let account = |id| Account::nextcloud(id, &server);
+    let goa = machine.goa(&[account("a"), account("b")]);
+    let _running = machine.run(FAST, SHORT);
+    wait_until("both", || machine.folders().len() == 2);
+    let file = machine.state.join("folders.json");
+    let good = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, "{").unwrap();
+    goa.add(&account("c"));
+    goa.switch_files("a", false);
+    wait_until("one is gone", || machine.folders().len() == 1);
+    goa.switch_files("a", true);
+    give_it_time();
+    assert_eq!(machine.folders().len(), 1);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "{");
+    assert_eq!(machine.names(""), ["Nextcloud", "Nextcloud 2"]);
+
+    std::fs::write(&file, good).unwrap();
+    goa.change("b", |_| {});
+    wait_until("all", || machine.folders().len() == 3);
+    let mut calls = asked(&goa);
+    calls.sort();
+    assert_eq!(calls, ["a", "a", "b", "c"]);
+}
+
+#[test]
+fn only_signals_of_online_accounts_count() {
+    let machine = Machine::new();
+    let server = DavServer::with(&[]);
+    let goa = machine.goa(&[Account::nextcloud("a", &server)]);
+    let running = machine.run(FAST, SHORT);
+    machine.wait_for_folders(&["Nextcloud"]);
+    goa.change_silently("a", |account| account.attention_needed = true);
+    // Sent to the service itself, the bus delivers it whatever was subscribed.
+    let to = running.service.unique_name().unwrap().as_str();
+    goa.signal_change(&machine.client, Some(to), "a");
+    give_it_time();
+    assert_eq!(machine.folders(), ["Nextcloud"]);
+    goa.change("a", |_| {});
+    machine.wait_for_folders(&[]);
+}
+
+#[test]
+fn dropping_the_handle_stops_following_and_releases_the_connection() {
+    let machine = Machine::new();
+    let server = DavServer::with(&[]);
+    let goa = machine.goa(&[Account::nextcloud("a", &server)]);
+    let running = machine.run(FAST, SHORT);
+    machine.wait_for_folders(&["Nextcloud"]);
+    // Also with a question that is not answered.
+    goa.set_stuck("b", true);
+    goa.add(&Account::nextcloud("b", &server));
+    wait_until("the question", || goa.asked().len() == 2);
+    drop(running.following);
+    goa.remove("a");
+    give_it_time();
+    assert_eq!(machine.folders(), ["Nextcloud"], "it is still served");
+    drop(running.syncing);
+    let (done, stopped) = mpsc::channel();
+    std::thread::spawn(move || {
+        zbus::block_on(running.service.graceful_shutdown());
+        done.send(()).unwrap();
+    });
+    stopped.recv_timeout(LIMIT).expect("nothing keeps it open");
+}
+
+#[test]
+fn following_ends_when_the_connection_closes() {
+    let machine = Machine::new();
+    let server = DavServer::with(&[]);
+    let goa = machine.goa(&[Account::nextcloud("a", &server)]);
+    let first = machine.run(FAST, SHORT);
+    machine.wait_for_folders(&["Nextcloud"]);
+    zbus::block_on(first.service.close()).unwrap();
+    // The handles of the first are still held.
+    let _second = machine.run(FAST, SHORT);
+    machine.wait_for_folders(&["Nextcloud"]);
+    goa.remove("a");
+    machine.wait_for_folders(&[]);
+}
