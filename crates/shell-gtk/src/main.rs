@@ -1636,8 +1636,8 @@ struct QsGrid {
     /// The headings of [`QS_CATEGORIES`].
     headings: [gtk::Label; QS_CATEGORIES.len()],
     edit_button: gtk::Button,
-    /// The panel's menus outside the grid (power, sound), which dim it
-    /// too: the editor opens with every menu closed.
+    /// The panel's menus outside the grid (power, sound, brightness),
+    /// which dim it too: the editor opens with every menu closed.
     panel_menus: RefCell<Vec<gtk::Box>>,
 }
 
@@ -1806,7 +1806,8 @@ impl QsGrid {
         self.sync_dimmed();
     }
 
-    /// Dim the panel while one of the grid's menus is open.
+    /// Dim the panel while any of its menus is open, in the grid or
+    /// outside it.
     fn sync_dimmed(&self) {
         let Some(panel) = self.panel.upgrade() else {
             return;
@@ -1817,7 +1818,9 @@ impl QsGrid {
             .items
             .borrow()
             .iter()
-            .any(|item| item.menu.as_ref().is_some_and(transient::submenu_is_open));
+            .filter_map(|item| item.menu.as_ref())
+            .chain(self.panel_menus.borrow().iter())
+            .any(transient::submenu_is_open);
         if dims {
             panel.add_css_class(QS_DIMMED);
         } else {
@@ -1928,10 +1931,12 @@ impl QsGrid {
         quick_settings_move(&registered, &self.stored("layout"), id, direction)
     }
 
-    /// Close `menu`, one of the panel's outside the grid, when the
-    /// editor opens.
-    fn close_while_editing(&self, menu: &gtk::Box) {
+    /// Take on `menu`, one of the panel's outside the grid: it dims the
+    /// panel while open and closes when the editor opens.
+    fn add_panel_menu(self: &Rc<Self>, menu: &gtk::Box) {
         self.panel_menus.borrow_mut().push(menu.clone());
+        let this = self.clone();
+        transient::connect_submenu_open(menu, move |_| this.sync_dimmed());
     }
 
     /// Show the editor in the grid's place.
@@ -2317,16 +2322,6 @@ fn quick_settings_popover(
         on_popup_menu_key(&power, move || {
             motion.set_open(true);
             true
-        });
-    }
-    {
-        let popover = popover.clone();
-        transient::connect_submenu_open(&power_menu, move |menu| {
-            if transient::submenu_is_open(menu) {
-                popover.add_css_class(QS_DIMMED);
-            } else {
-                popover.remove_css_class(QS_DIMMED);
-            }
         });
     }
     {
@@ -2843,9 +2838,9 @@ fn quick_settings_popover(
             remove: Rc::new(move |outer| remove.remove(outer)),
         });
     }
-    // While a toggle menu is open GNOME dims everything else in the
-    // panel (brightness -0.4): the grid dims for its own menus and
-    // closes them with the panel (`QsGrid`). Selecting an item closes
+    // While a menu is open GNOME dims everything else in the panel
+    // (brightness -0.4): `QsGrid` dims for its toggles' menus and the
+    // panel's others (`add_panel_menu`). Selecting an item closes
     // the panel, as PopupMenu activation does.
     for (_, button, _) in &power_items {
         let popover = popover.clone();
@@ -2856,30 +2851,10 @@ fn quick_settings_popover(
         power_settings.connect_clicked(move |_| popover.popdown());
     }
     // The sound output menu hangs off the volume slider, not the grid,
-    // and dims the panel and resets on close the same way.
-    {
-        let popover = popover.clone();
-        transient::connect_submenu_open(&sound_menu_ui.revealer, move |menu| {
-            if transient::submenu_is_open(menu) {
-                popover.add_css_class(QS_DIMMED);
-            } else {
-                popover.remove_css_class(QS_DIMMED);
-            }
-        });
-    }
+    // and resets on close the same way.
     {
         let menu = sound_menu_ui.revealer.clone();
         popover.connect_closed(move |_| menu.set_visible(false));
-    }
-    {
-        let popover = popover.clone();
-        transient::connect_submenu_open(&input_menu_ui.revealer, move |menu| {
-            if transient::submenu_is_open(menu) {
-                popover.add_css_class(QS_DIMMED);
-            } else {
-                popover.remove_css_class(QS_DIMMED);
-            }
-        });
     }
     {
         let menu = input_menu_ui.revealer.clone();
@@ -3128,7 +3103,7 @@ fn quick_settings_popover(
         &input_menu_ui.revealer,
         &brightness_menu_ui.revealer,
     ] {
-        grid.close_while_editing(menu);
+        grid.add_panel_menu(menu);
     }
     // Everything but an open toggle menu dims with the panel.
     // The toggles dim with the grid that holds them (`QsGrid::add`).
@@ -7085,7 +7060,7 @@ mod qs_grid_tests {
         let wifi = QsMenu::new("network-wireless-symbolic", "Wi-Fi");
         fixture.add("wifi", "Connectivity", "Wi-Fi", Some(&wifi));
         let sound = QsMenu::new("audio-headphones-symbolic", "Sound Output");
-        fixture.grid.close_while_editing(&sound.revealer);
+        fixture.grid.add_panel_menu(&sound.revealer);
         for menu in [&wifi, &sound] {
             menu.revealer.set_visible(true);
         }
@@ -7198,6 +7173,39 @@ mod qs_grid_tests {
         assert!(!grid.edit_button.get_visible());
     }
 
+    /// The menus outside the grid (power, sound output and input,
+    /// brightness) dim the panel as the grid's do: until they start to
+    /// close, and never brightening it under another open menu.
+    fn panel_menus_dim_like_the_grids(grid: &Rc<QsGrid>, panel: &gtk::Popover, wifi: &QsMenu) {
+        let power = QsMenu::new("system-shutdown-symbolic", "Power Off");
+        let sound = QsMenu::new("audio-headphones-symbolic", "Sound Output");
+        for menu in [&power, &sound] {
+            grid.add_panel_menu(&menu.revealer);
+        }
+        let dimmed = || panel.has_css_class(QS_DIMMED);
+        for menu in [&power, &sound] {
+            menu.revealer.set_visible(true);
+            assert!(dimmed(), "an open panel menu leaves the panel bright");
+            menu.motion.set_open(false);
+            assert!(menu.revealer.is_visible(), "the menu closed at once");
+            assert!(!dimmed(), "a closing panel menu still dims the panel");
+            menu.motion.set_open(true);
+            assert!(dimmed(), "reopened while closing, the panel is bright");
+            menu.revealer.set_visible(false);
+            assert!(!dimmed(), "a closed panel menu leaves the panel dimmed");
+        }
+        for (closed, open) in [(&sound, wifi), (wifi, &sound), (&power, &sound)] {
+            open.revealer.set_visible(true);
+            closed.revealer.set_visible(true);
+            closed.motion.set_open(false);
+            assert!(dimmed(), "closing one menu brightens another's panel");
+            closed.revealer.set_visible(false);
+            assert!(dimmed(), "a closed menu brightens another's panel");
+            open.revealer.set_visible(false);
+            assert!(!dimmed());
+        }
+    }
+
     /// The gtk-shell job runs this under private Xvfb/D-Bus with
     /// `TUNA_REQUIRE_QS_DIM=1` and requires its pass marker; anywhere
     /// else it skips.
@@ -7288,6 +7296,7 @@ mod qs_grid_tests {
             "a menu reopened while closing leaves the panel bright"
         );
         wifi_menu.revealer.set_visible(false);
+        panel_menus_dim_like_the_grids(&grid, &panel, &wifi_menu);
         // Closing the panel closes its open menu and undims it.
         printers_menu.revealer.set_visible(true);
         panel.emit_by_name::<()>("closed", &[]);
