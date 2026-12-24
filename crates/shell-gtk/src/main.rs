@@ -2638,7 +2638,7 @@ fn quick_settings_popover(
     {
         let prompt = location::LocationPrompt::new(|chosen| {
             let (name, namespace) = ("Location access", "tuna-location-consent");
-            ConsentWindow::new(app.upcast_ref(), name, namespace, chosen)
+            ConsentWindow::view(app.upcast_ref(), name, namespace, chosen)
         });
         location_agent.on_prompt(move |app_id, req, respond| {
             prompt.show(app_id, req, respond);
@@ -5563,7 +5563,7 @@ fn build(app: &adw::Application) {
             |chosen| {
                 let name = "Allow inhibiting shortcuts";
                 let namespace = tuna_shell_control::SHORTCUT_CONSENT_NAMESPACE;
-                ConsentWindow::new(app.upcast_ref(), name, namespace, chosen)
+                ConsentWindow::view(app.upcast_ref(), name, namespace, chosen)
             },
             Rc::new(move |request, allow| {
                 if let Some(control) = shell.borrow_mut().control.as_mut() {

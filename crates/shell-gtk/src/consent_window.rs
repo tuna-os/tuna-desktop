@@ -18,8 +18,8 @@ pub struct ConsentWindow {
 
 impl ConsentWindow {
     /// Makes the window called `name`, on a layer surface of `namespace`.
-    #[allow(clippy::new_ret_no_self)] // Only its questions are of use to others.
-    pub fn new(
+    /// Only its [`View`] is of use to others.
+    pub fn view(
         app: &gtk::Application,
         name: &str,
         namespace: &str,

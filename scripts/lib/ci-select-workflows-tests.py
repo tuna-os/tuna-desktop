@@ -166,6 +166,15 @@ class WorkflowSync(unittest.TestCase):
                 on = triggers(yaml.safe_load(path.read_text())) or {}
                 self.assertEqual(set(on["pull_request"]), {"paths"})
                 continue
+            if path.name == "runa-gpu.yml":
+                # This workflow exists for the Runa proof of concept: it runs
+                # Runa's session scripts on pull requests into that branch
+                # (#2564). Only a path filter that covers Runa is allowed.
+                # Reconsider this exception before Runa goes to main.
+                on = triggers(yaml.safe_load(path.read_text())) or {}
+                self.assertEqual(set(on["pull_request"]), {"paths"})
+                self.assertIn("runa/**", on["pull_request"]["paths"])
+                continue
             with self.subTest(workflow=path.name):
                 on = triggers(yaml.safe_load(path.read_text())) or {}
                 if isinstance(on, (str, list)):
