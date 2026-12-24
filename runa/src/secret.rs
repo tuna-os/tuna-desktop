@@ -8,6 +8,8 @@ use std::fmt;
 
 use rune::*;
 
+use crate::network_secrets::{Field, Secret as NetworkSecret};
+
 /// Text somebody typed as an answer, also when it was not masked.
 pub struct Typed(SecretString);
 
@@ -64,6 +66,17 @@ never!(Typed: std::ops::Deref);
 never!(Typed: serde::Serialize);
 #[cfg(test)]
 never!(Typed: serde::de::DeserializeOwned);
+
+// NetworkManager's agent is the GTK shell's file, so its secrets are guarded here.
+never!(NetworkSecret: Clone);
+never!(NetworkSecret: PartialEq);
+never!(NetworkSecret: fmt::Display);
+never!(NetworkSecret: std::ops::Deref);
+#[cfg(test)]
+never!(NetworkSecret: serde::Serialize);
+#[cfg(test)]
+never!(NetworkSecret: serde::de::DeserializeOwned);
+never!(Field: Clone);
 
 /// A field for an answer: masked, or for something anybody may read, such as a user name.
 pub enum Entry {
