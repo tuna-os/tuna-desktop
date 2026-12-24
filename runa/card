@@ -20,6 +20,7 @@ import grp
 import json
 import os
 import pwd
+import signal
 import subprocess
 import sys
 import tempfile
@@ -45,6 +46,24 @@ def wait(what, ready, seconds=30):
             raise RuntimeError(f"no {what} in {seconds} s")
         time.sleep(0.1)
     return found
+
+
+def end_group(process):
+    """Ends it and what it started: the card takes one compositor at a time."""
+    def gone():
+        process.poll()
+        try:
+            os.killpg(process.pid, 0)
+        except ProcessLookupError:
+            return True
+
+    with contextlib.suppress(ProcessLookupError):
+        os.killpg(process.pid, signal.SIGTERM)
+    try:
+        wait("end of the session", gone, 10)
+    except RuntimeError:
+        os.killpg(process.pid, signal.SIGKILL)
+        wait("end of the session", gone, 5)
 
 
 def virtual_card():
@@ -88,7 +107,7 @@ def visit(name, compositor, shell, card, out):
                 "TUNA_COMPOSITOR_STATE": str(home / "state.json"), "GSETTINGS_BACKEND": "memory"}
         session = subprocess.Popen(
             ["dbus-run-session", "--", compositor, "--backend", "drm", "--socket", "runa-card",
-             "--shell-bin", shell], env=env, stdout=log, stderr=log)
+             "--shell-bin", shell], env=env, stdout=log, stderr=log, start_new_session=True)
 
         def state():
             if session.poll() is not None:
@@ -122,11 +141,13 @@ def visit(name, compositor, shell, card, out):
             seat("move 4000 0", "move 0 -4000", "move -30 14", "button BTN_LEFT 1", "button BTN_LEFT 0")
             shots["quick-settings"] = shot("quick-settings")
             return shots, redraws
+        except Exception:
+            print(*(out / f"{name}.log").read_text().splitlines()[-40:], sep="\n", file=sys.stderr)
+            raise
         finally:
             if seat:
                 seat.stop()
-            session.terminate()
-            session.wait(15)
+            end_group(session)
 
 
 def unlike(a, b):
