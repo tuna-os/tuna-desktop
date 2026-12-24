@@ -49,3 +49,64 @@ pub fn watch_name(conn: &gio::DBusConnection, name: &str, f: impl Fn(bool) + 'st
         },
     );
 }
+
+/// Where [`bus_watch_name`] watches: a bus GLib connects to, or a
+/// connection the caller made.
+pub enum WatchBus<'a> {
+    Type(gio::BusType),
+    Connection(&'a gio::DBusConnection),
+}
+
+/// A `g_bus_watch_name` watch. Dropping it keeps watching; only
+/// [`NameWatch::unwatch`] stops.
+pub struct NameWatch(u32);
+
+impl NameWatch {
+    pub fn unwatch(self) {
+        unsafe { gio::ffi::g_bus_unwatch_name(self.0) }
+    }
+}
+
+/// `g_bus_watch_name`: `appeared` when `name` gains an owner, `vanished`
+/// when it has none. GLib calls the vanished handler with a NULL
+/// connection once the bus connection closes (session end) or could not
+/// be made, which `gio::bus_watch_name` unwraps and panics on; these
+/// handlers take no connection.
+pub fn bus_watch_name(
+    bus: WatchBus,
+    name: &str,
+    flags: gio::BusNameWatcherFlags,
+    appeared: impl Fn() + 'static,
+    vanished: impl Fn() + 'static,
+) -> NameWatch {
+    use glib::translate::{IntoGlib, ToGlibPtr};
+    let appeared = glib::Closure::new_local(move |_| {
+        appeared();
+        None
+    });
+    let vanished = glib::Closure::new_local(move |_| {
+        vanished();
+        None
+    });
+    let id = unsafe {
+        match bus {
+            WatchBus::Type(bus_type) => gio::ffi::g_bus_watch_name_with_closures(
+                bus_type.into_glib(),
+                name.to_glib_none().0,
+                flags.into_glib(),
+                appeared.to_glib_none().0,
+                vanished.to_glib_none().0,
+            ),
+            WatchBus::Connection(connection) => {
+                gio::ffi::g_bus_watch_name_on_connection_with_closures(
+                    connection.to_glib_none().0,
+                    name.to_glib_none().0,
+                    flags.into_glib(),
+                    appeared.to_glib_none().0,
+                    vanished.to_glib_none().0,
+                )
+            }
+        }
+    };
+    NameWatch(id)
+}

@@ -115,10 +115,10 @@ class Settings(unittest.TestCase):
         self.assertIn(("org.gnome.desktop.interface", "icon-theme"), asked)
 
     def test_quick_settings_crops_show_the_same_button(self):
-        """Do Not Disturb: the GTK shell has Printers and Night Light before Dark Style."""
+        """Do Not Disturb: before it, the shells have Night Light and Dark Style the other way round."""
         crops = {name: crop for name, _, crop, _ in parity.elements()}
         self.assertEqual(crops["quick-settings-off"],
-                         {"gtk": "1078,166,178,50", "runa": "890,166,178,50"})
+                         {"gtk": "1078,166,178,50", "runa": "1078,166,178,50"})
 
 
 if __name__ == "__main__":

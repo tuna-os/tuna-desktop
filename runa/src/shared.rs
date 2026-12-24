@@ -8,11 +8,29 @@
 #[path = "../../crates/shell-gtk/src/app_favorites.rs"]
 pub mod app_favorites;
 #[rustfmt::skip]
+#[path = "../../crates/shell-gtk/src/audio_devices.rs"]
+pub mod audio_devices;
+#[rustfmt::skip]
+#[path = "../../crates/shell-gtk/src/audio_selection_service.rs"]
+pub mod audio_selection_service;
+#[rustfmt::skip]
 #[path = "../../crates/shell-gtk/src/audio_state.rs"]
 pub mod audio_state;
 #[rustfmt::skip]
+#[path = "../../crates/shell-gtk/src/battery.rs"]
+pub mod battery;
+#[rustfmt::skip]
+#[path = "../../crates/shell-gtk/src/brightness.rs"]
+pub mod brightness;
+#[rustfmt::skip]
+#[path = "../../crates/shell-gtk/src/brightness_service.rs"]
+pub mod brightness_service;
+#[rustfmt::skip]
 #[path = "../../crates/shell-gtk/src/bus_names.rs"]
 pub mod bus_names;
+#[rustfmt::skip]
+#[path = "../../crates/shell-gtk/src/caffeine.rs"]
+pub mod caffeine;
 #[rustfmt::skip]
 #[path = "../../crates/shell-gtk/src/compass_windows.rs"]
 pub mod compass_windows;
@@ -23,6 +41,9 @@ pub mod consent;
 #[path = "../../crates/shell-gtk/src/folders.rs"]
 pub mod folders;
 #[rustfmt::skip]
+#[path = "../../crates/shell-gtk/src/i18n.rs"]
+pub mod i18n;
+#[rustfmt::skip]
 #[path = "../../crates/shell-gtk/src/ibus_daemon.rs"]
 pub mod ibus_daemon;
 #[rustfmt::skip]
@@ -31,6 +52,9 @@ pub mod ibus_lookup;
 #[rustfmt::skip]
 #[path = "../../crates/shell-gtk/src/input_source_policy.rs"]
 pub mod input_source_policy;
+#[rustfmt::skip]
+#[path = "../../crates/shell-gtk/src/kbd_backlight.rs"]
+pub mod kbd_backlight;
 #[rustfmt::skip]
 #[path = "../../crates/shell-gtk/src/keybindings.rs"]
 pub mod keybindings;
@@ -41,11 +65,17 @@ pub mod keyring_exchange;
 #[path = "../../crates/shell-gtk/src/keyring_prompter.rs"]
 pub mod keyring_prompter;
 #[rustfmt::skip]
+#[path = "../../crates/shell-gtk/src/layout_mode.rs"]
+pub mod layout_mode;
+#[rustfmt::skip]
 #[path = "../../crates/shell-gtk/src/location.rs"]
 pub mod location;
 #[rustfmt::skip]
 #[path = "../../crates/shell-gtk/src/logic.rs"]
 pub mod logic;
+#[rustfmt::skip]
+#[path = "../../crates/shell-gtk/src/monitor_switch_rules.rs"]
+pub mod monitor_switch_rules;
 #[rustfmt::skip]
 #[path = "../../crates/shell-gtk/src/network_agent.rs"]
 pub mod network_agent;
@@ -55,6 +85,9 @@ pub mod network_secrets;
 #[rustfmt::skip]
 #[path = "../../crates/shell-gtk/src/polkit.rs"]
 pub mod polkit;
+#[rustfmt::skip]
+#[path = "../../crates/shell-gtk/src/printers.rs"]
+pub mod printers;
 /// The one type `audio_state` names from the GTK shell's `privacy.rs`, whose rest needs the
 /// PipeWire library. Runa doesn't enforce the privacy switches (docs/spec/runa).
 pub mod privacy {
@@ -85,6 +118,24 @@ pub mod privacy {
 #[path = "../../crates/shell-gtk/src/providers.rs"]
 pub mod providers;
 #[rustfmt::skip]
+#[path = "../../crates/shell-gtk/src/remote_access_rules.rs"]
+pub mod remote_access_rules;
+#[rustfmt::skip]
+#[path = "../../crates/shell-gtk/src/rfkill.rs"]
+pub mod rfkill;
+#[rustfmt::skip]
+#[path = "../../crates/shell-gtk/src/run_completion.rs"]
+pub mod run_completion;
+#[rustfmt::skip]
+#[path = "../../crates/shell-gtk/src/screenshot_rules.rs"]
+pub mod screenshot_rules;
+#[rustfmt::skip]
+#[path = "../../crates/shell-gtk/src/screenshot_screens.rs"]
+pub mod screenshot_screens;
+#[rustfmt::skip]
+#[path = "../../crates/shell-gtk/src/screenshot_selection.rs"]
+pub mod screenshot_selection;
+#[rustfmt::skip]
 #[path = "../../crates/shell-gtk/src/shell_dbus.rs"]
 pub mod shell_dbus;
 #[rustfmt::skip]
@@ -94,8 +145,29 @@ pub mod shortcut_consent;
 #[path = "../../crates/shell-gtk/src/shortcuts_overlay.rs"]
 pub mod shortcuts_overlay;
 #[rustfmt::skip]
+#[path = "../../crates/shell-gtk/src/sound_feedback.rs"]
+pub mod sound_feedback;
+#[rustfmt::skip]
+#[path = "../../crates/shell-gtk/src/store.rs"]
+pub mod store;
+#[rustfmt::skip]
+#[path = "../../crates/shell-gtk/src/strip_focus_mode.rs"]
+pub mod strip_focus_mode;
+#[rustfmt::skip]
+#[path = "../../crates/shell-gtk/src/strip_position.rs"]
+pub mod strip_position;
+#[rustfmt::skip]
 #[path = "../../crates/shell-gtk/src/switcheroo.rs"]
 pub mod switcheroo;
+#[rustfmt::skip]
+#[path = "../../crates/shell-gtk/src/tray_switch.rs"]
+pub mod tray_switch;
+#[rustfmt::skip]
+#[path = "../../crates/shell-gtk/src/updates.rs"]
+pub mod updates;
+#[rustfmt::skip]
+#[path = "../../crates/shell-gtk/src/wwan.rs"]
+pub mod wwan;
 /// For the shared files' own tests.
 #[cfg(test)]
 #[rustfmt::skip]

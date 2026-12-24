@@ -65,6 +65,7 @@ fn menu(
         month: 0,
         picked: None,
         unfolded: None,
+        tray: None,
         shown: true,
         keyboard: true,
         sender: None,

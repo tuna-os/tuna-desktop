@@ -36,7 +36,7 @@ Share of visibly different pixels, at 1280×800 and scale 1, drawn with Mesa's s
 | calendar-menu | 2.2 | 1.2 | 2.2 |
 | month | 4.0 | 1.1 | 2.7 |
 | no-notifications | 0.9 | 0.6 | 1.1 |
-| quick-settings-off | 12.7 | 3.4 | 7.5 |
+| quick-settings-off | 12.7 | 3.8 | 4.0 |
 | system-button | 0.2 | 0.2 | 0.8 |
 | overview | 0.1 | 0.1 | 0.6 |
 | search-entry | 2.2 | 2.1 | 3.4 |
@@ -82,8 +82,8 @@ What is left:
 - **XTerm's icon** is made of text, which Rune leaves out of icons.
 - **Menus of apps:** the GTK shell marks the rows of a menu opened with the pointer.
 - **What programs find** has a wider button for the app, so that its name fits.
-- **Quick settings** lack some of the GTK shell's buttons, so Do Not Disturb, which is compared, is
-  in another column.
+- **Quick settings** have Dark Style before Night Light, which the GTK shell has after it, so Do Not
+  Disturb is compared.
 
 Not compared: scale 2, light style, high contrast, hovering and pressing (other than previews),
 and anything in motion.

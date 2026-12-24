@@ -1,0 +1,293 @@
+//! Screenshots. The compositor takes every picture, for the supervised shell only, and refuses
+//! while the screen is locked; here they are kept while the user chooses, cut, copied and saved.
+//!
+//! An administrator can forbid saving. Then a screenshot goes to the clipboard and nowhere else.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use gio::prelude::*;
+use glib::Variant;
+use rune::{ClipboardImage, Pixels};
+use tuna_shell_control::gsettings::settings;
+
+use crate::screenshot_rules::{ShotWindow, file_name, parse_windows};
+use crate::screenshot_screens::{ShotOutput, parse_outputs};
+use crate::screenshot_selection::Rect;
+use crate::session::Same;
+
+const NAME: &str = "org.gnome.Shell.Screenshot";
+const PATH: &str = "/org/gnome/Shell/Screenshot";
+const BIGGEST_FILE: u64 = 256 << 20;
+/// A menu goes away before the picture is taken.
+const MENU_GONE: Duration = Duration::from_millis(400);
+
+/// A picture as the compositor took it.
+#[derive(Clone)]
+pub struct Picture {
+    pub pixels: Pixels,
+    image: Arc<ClipboardImage>,
+}
+
+impl Picture {
+    fn new(image: ClipboardImage) -> Option<Self> {
+        let rgba = image.to_rgba()?;
+        let (w, h) = rgba.dimensions();
+        Some(Self {
+            pixels: Pixels::from_rgba(w, h, rgba.into_raw()),
+            image: Arc::new(image),
+        })
+    }
+
+    /// Takes the file away, whatever is in it.
+    fn take(path: &Path) -> Option<Self> {
+        let bytes = std::fs::metadata(path)
+            .ok()
+            .filter(|about| about.is_file() && about.len() <= BIGGEST_FILE)
+            .and_then(|_| std::fs::read(path).ok());
+        let _ = std::fs::remove_file(path);
+        Self::new(ClipboardImage::from_png(bytes?)?)
+    }
+}
+
+/// The frozen screen that the screenshot tool shows.
+pub struct Frozen {
+    pub screens: Vec<(ShotOutput, Picture)>,
+    pub windows: Vec<(ShotWindow, Picture)>,
+}
+
+impl Frozen {
+    pub fn primary(&self) -> usize {
+        let primary = self.screens.iter().position(|(o, _)| o.primary);
+        primary.unwrap_or(0)
+    }
+}
+
+/// What the tool was opened with, until it is closed.
+#[derive(Clone, Default, PartialEq)]
+pub struct Tool {
+    pub open: Option<Same<Frozen>>,
+    /// The surface keeps the keyboard, which the clipboard needs, but shows nothing.
+    pub busy: bool,
+    /// A picture for the clipboard, and a number that is another one for each.
+    pub copy: (u32, Option<Same<ClipboardImage>>),
+}
+
+/// What the tool says.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Shot {
+    Close,
+    /// The picture is on the clipboard, or never will be.
+    Copied,
+    /// Puts the pointer there on the primary monitor, after a key moved the area.
+    Pointer(f64, f64),
+    /// This part, in points, of a picture that is so big on the screen.
+    Area(usize, Rect, (f64, f64)),
+    Screen(usize),
+    Window(usize),
+}
+
+/// What there is to say about a screenshot.
+pub struct Taken {
+    pub image: Option<ClipboardImage>,
+    pub file: Option<PathBuf>,
+}
+
+/// Read for every picture, as in GNOME.
+fn saves_to_disk() -> bool {
+    settings("org.gnome.desktop.lockdown").is_none_or(|s| {
+        !(crate::core::has(&s, "disable-save-to-disk") && s.boolean("disable-save-to-disk"))
+    })
+}
+
+async fn ask(
+    bus: &gio::DBusConnection,
+    interface: &str,
+    method: &str,
+    args: Variant,
+) -> Option<Variant> {
+    let flags = gio::DBusCallFlags::NONE;
+    let reply = bus
+        .call_future(
+            Some(NAME),
+            PATH,
+            interface,
+            method,
+            Some(&args),
+            None,
+            flags,
+            10_000,
+        )
+        .await;
+    reply
+        .inspect_err(|e| eprintln!("runa-tuna: {method}: {e}"))
+        .ok()
+}
+
+/// Has the compositor picture each monitor and each window, for the tool.
+pub async fn freeze(bus: gio::DBusConnection) -> Option<Frozen> {
+    let into = |name: &str| {
+        let folder = glib::user_runtime_dir().join(name);
+        (folder.to_string_lossy().into_owned(),).to_variant()
+    };
+    let own = "org.tuna.Screenshot";
+    let outputs = ask(
+        &bus,
+        own,
+        "ScreenshotOutputs",
+        into("tuna-screenshot-outputs"),
+    );
+    let outputs = parse_outputs(&outputs.await?);
+    let windows = ask(
+        &bus,
+        own,
+        "ScreenshotWindows",
+        into("tuna-screenshot-windows"),
+    );
+    let windows = windows
+        .await
+        .map_or(Vec::new(), |reply| parse_windows(&reply));
+    let read = move || Frozen {
+        screens: outputs
+            .into_iter()
+            .filter_map(|o| Picture::take(Path::new(&o.path)).map(|p| (o, p)))
+            .collect(),
+        windows: windows
+            .into_iter()
+            .filter_map(|w| Picture::take(Path::new(&w.path)).map(|p| (w, p)))
+            .collect(),
+    };
+    let frozen = gio::spawn_blocking(read).await.ok()?;
+    if frozen.screens.is_empty() {
+        eprintln!("runa-tuna: the compositor has no picture of the screen");
+        return None;
+    }
+    Some(frozen)
+}
+
+/// Cuts, saves where that is allowed, and gives the picture back for the clipboard.
+pub async fn take(frozen: Same<Frozen>, shot: Shot) -> Option<Taken> {
+    let to_disk = saves_to_disk();
+    let work = move || {
+        let image = match shot {
+            Shot::Screen(i) => (*frozen.screens.get(i)?.1.image).clone(),
+            Shot::Window(i) => (*frozen.windows.get(i)?.1.image).clone(),
+            Shot::Area(i, area, size) => cut(&frozen.screens.get(i)?.1.pixels, area, size)?,
+            Shot::Close | Shot::Copied | Shot::Pointer(..) => return None,
+        };
+        let file = to_disk.then(|| save(&image)).flatten();
+        Some(Taken {
+            image: Some(image),
+            file,
+        })
+    };
+    gio::spawn_blocking(work).await.ok()?
+}
+
+/// The part of a picture that is `size` big on the screen.
+fn cut(pixels: &Pixels, area: Rect, size: (f64, f64)) -> Option<ClipboardImage> {
+    pixels.with_rgba(|w, h, rgba| {
+        let (sx, sy) = (f64::from(w) / size.0, f64::from(h) / size.1);
+        let from = |at: f64, scale: f64, all: u32| {
+            ((at * scale).round().max(0.0) as u32).min(all.saturating_sub(1))
+        };
+        let (x, y) = (from(area.x, sx, w), from(area.y, sy, h));
+        let wide = |len: f64, scale: f64, room: u32| ((len * scale).round() as u32).clamp(1, room);
+        let (cw, ch) = (wide(area.w, sx, w - x), wide(area.h, sy, h - y));
+        let mut out = Vec::with_capacity(4 * cw as usize * ch as usize);
+        for line in y..y + ch {
+            let start = 4 * (line as usize * w as usize + x as usize);
+            out.extend_from_slice(rgba.get(start..start + 4 * cw as usize)?);
+        }
+        ClipboardImage::from_rgba(cw, ch, &out)
+    })?
+}
+
+/// Where the compositor's own screenshots go too.
+fn save(image: &ClipboardImage) -> Option<PathBuf> {
+    let pictures = std::env::var_os("XDG_PICTURES_DIR")
+        .map(PathBuf::from)
+        .or_else(|| glib::user_special_dir(glib::UserDirectory::Pictures))
+        .unwrap_or_else(|| glib::home_dir().join("Pictures"));
+    let path = pictures
+        .join("Screenshots")
+        .join(file_name(&jiff::ZonedDateTime::now().datetime()));
+    let folder = path.parent()?;
+    let written = std::fs::create_dir_all(folder).and_then(|()| std::fs::write(&path, image.png()));
+    written
+        .inspect_err(|e| eprintln!("runa-tuna: {}: {e}", path.display()))
+        .ok()?;
+    Some(path)
+}
+
+/// A picture of the whole screen or the focused window, with nothing to choose. The compositor
+/// saves it, unless saving is forbidden: then it goes through a private file that is gone at once.
+pub async fn shoot(bus: gio::DBusConnection, window: bool) -> Option<Taken> {
+    glib::timeout_future(MENU_GONE).await;
+    let scratch = (!saves_to_disk()).then(|| {
+        glib::user_runtime_dir().join(format!("runa-screenshot-{}.png", std::process::id()))
+    });
+    let into = scratch.as_deref().unwrap_or(Path::new(""));
+    let into = into.to_string_lossy().into_owned();
+    let (method, args) = match window {
+        true => ("ScreenshotWindow", (true, false, true, into).to_variant()),
+        false => ("Screenshot", (false, true, into).to_variant()),
+    };
+    let reply = ask(&bus, NAME, method, args).await;
+    let done = reply.and_then(|r| r.get::<(bool, String)>());
+    let done = done.filter(|(done, _)| *done);
+    let Some(scratch) = scratch else {
+        let (_, file) = done?;
+        return Some(Taken {
+            image: None,
+            file: Some(file.into()),
+        });
+    };
+    let read = move || Picture::take(&scratch).map(|p| (*p.image).clone());
+    let image = gio::spawn_blocking(read).await.ok()?;
+    done?;
+    Some(Taken {
+        image: Some(image?),
+        file: None,
+    })
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+
+    /// Four by two pixels, each with its place in it.
+    pub fn picture() -> Picture {
+        let rgba: Vec<u8> = (0..8).flat_map(|i| [i, 0, 0, 255]).collect();
+        Picture::new(ClipboardImage::from_rgba(4, 2, &rgba).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn the_cut_is_in_the_pictures_own_pixels() {
+        let area = |x, y, w, h| Rect { x, y, w, h };
+        let cut = |a| {
+            let image = cut(&picture().pixels, a, (2.0, 1.0)).unwrap();
+            let rgba = image.to_rgba().unwrap();
+            let reds: Vec<u8> = rgba.as_raw().chunks(4).map(|p| p[0]).collect();
+            (image.size(), reds)
+        };
+        assert_eq!(cut(area(1.0, 0.0, 1.0, 1.0)), ((2, 2), vec![2, 3, 6, 7]));
+        // An area that reaches past the edge ends there.
+        assert_eq!(cut(area(1.5, 0.5, 9.0, 9.0)), ((1, 1), vec![7]));
+    }
+
+    #[test]
+    fn a_picture_leaves_no_file_behind() {
+        let dir = std::env::temp_dir().join(format!("runa-capture-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.png");
+        std::fs::write(&path, picture().image.png()).unwrap();
+        assert_eq!(Picture::take(&path).unwrap().pixels.size(), (4, 2));
+        assert!(!path.exists());
+        std::fs::write(&path, "no picture").unwrap();
+        assert!(Picture::take(&path).is_none());
+        assert!(!path.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
