@@ -579,6 +579,9 @@ class GuestAgent:
             # The keyboard input aids' probe is the same file in the lifecycle
             # image and the paired reference images, which have no lifecycle probe.
             path = "/usr/libexec/tuna-vm-input-aids"
+        if action.startswith("prefs-"):
+            # Only the paired reference images have this probe.
+            path = "/usr/libexec/tuna-vm-a11y-prefs"
         if action.startswith("suite-"):
             path = "/usr/libexec/tuna-vm-suite-search"
         if action.startswith("settings-"):
