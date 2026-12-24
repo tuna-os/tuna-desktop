@@ -52,6 +52,7 @@ interface `org.tuna.CloudDrive1`. Paths are absolute local paths in UTF-8.
 | `Pin` | `s → ()` | Sync the file now and keep it on this device |
 | `FreeUpSpace` | `s → ()` | Drop the pin and the local content |
 | `GetWebUrl` | `s → s` | The `https` address of the file's page on the service |
+| `ListVersions` | `s → a(sxt)` | The file's earlier versions, newest first: opaque id, modified in Unix seconds, size in bytes |
 | `GetStatus` | `() → su` | The state over all drives, and how many files are syncing or waiting for a sync |
 | `SetPaused` | `b → ()` | Pause or resume syncing on all drives |
 | `ItemStateChanged` (signal) | `ss` | Path, new state |
@@ -59,8 +60,9 @@ interface `org.tuna.CloudDrive1`. Paths are absolute local paths in UTF-8.
 | `StatusChanged` (signal) | `su` | What `GetStatus` now returns |
 
 Errors are `org.tuna.CloudDrive.Error.` followed by `InvalidPath`, `NotFound`,
-`UnsyncedChanges`, `NoWebUrl`, `WebOnly`, `Offline` or `Failed`. `Pin`, `FreeUpSpace` and
-`GetWebUrl` take files, not folders. A file changed on one side and waiting for a sync is `syncing`.
+`UnsyncedChanges`, `NoWebUrl`, `NoVersions`, `WebOnly`, `Offline` or `Failed`. `Pin`,
+`FreeUpSpace`, `GetWebUrl` and `ListVersions` take files, not folders. A file
+changed on one side and waiting for a sync is `syncing`.
 
 **Data safety in the sync core.**
 
@@ -264,11 +266,29 @@ nautilus-python plugin, adds Open in Browser and Copy Link to Files. Both use
   once each time the service appears. The plugin has not been tested inside a
   running Nautilus.
 
+**Version history (#1979).** `ListVersions` lists the earlier versions of a file.
+
+- It is read-only: asking never creates, restores or deletes a version. It
+  downloads nothing, changes no state and does not wait for a transfer.
+- The current version is not in the list. The newest is first, and versions of
+  the same time are in the order of their ids.
+- An empty list means that the file has a history but no earlier version. A file
+  for which the service offers no history is `NoVersions`. A folder is
+  `NotFound`, and a web-only item `WebOnly`.
+- An id is opaque and untrusted. If any is empty, longer than 1024 bytes, has a
+  control character or occurs twice, the whole call is `Failed`, and the id is
+  not in the error or logged.
+- The WebDAV engine has no history yet, so each of its files is `NoVersions`.
+  Nextcloud keeps versions in a separate DAV collection, which the engine does
+  not ask. So far the list works only against the mock remote.
+
 Later slices of #1979:
 
 1. Opening a web-only item in the browser by default. This needs placeholders on
    disk: so far the core only refuses to download it.
-2. Version history: list revisions, then restore one.
+2. Version history: Nextcloud's versions in the WebDAV engine, then restoring a
+   version, which must go through the sync core so that unsynced local changes
+   are never lost, then an entry in the Files menu.
 3. Share: people, link scope, and view or edit access. This changes who can
    see a file, so it needs its own design and security review.
 4. Send to a cloud folder from the share portal.
@@ -332,8 +352,8 @@ watch because a watch cannot see remote changes, so a timer is needed anyway.
   - A file that an app saves in parts may be uploaded half-written, and again by
     a later sync.
 
-**Shell integration (#1978).** The Quick Settings tile uses this; items 2 to 4
-are later slices, in order:
+**Shell integration (#1978).** The Quick Settings tile uses this; items 3
+and 4 are later slices, in order:
 
 1. Done: a "Cloud Drives" tile in Quick Settings, with Pause/Resume and Open
    folder (`crates/shell-gtk/src/cloud_drives.rs`). It is hidden while no service
@@ -342,8 +362,13 @@ are later slices, in order:
    folders changed: the tile reads them when the service appears, when its menu
    opens and, while it knows of none, at each `StatusChanged`. Proved in the
    nested shell against a stub service.
-2. Notifications for conflicts, with Show conflict, and for errors. Sign in
-   again waits for the GOA slice.
+2. Done, except Sign in again, which waits for the GOA slice: notifications for
+   conflicts, with Show Conflict, and for errors. Conflicts share one
+   notification that counts the files until the user closes or uses it. The shell
+   reads the folders again first and ignores a conflict that is not below one of
+   them. An error is told once, until everything is up to date or the service
+   leaves. Limits: a conflict signalled while the shell is not running is not
+   shown, and an error names no file or drive. Proved like the tile.
 3. Automatic pause on metered connections and in power-saver mode, with an
    override, and the reason shown in the row.
 4. Remote search and Recent, once a real engine and GOA accounts exist. Search
@@ -439,7 +464,7 @@ For the service itself:
 - `crates/clouddrive/tests/sync.rs`: states, pinning, free up space,
   conflicts, races, hostile names, symlinks, new local files, what the scan
   leaves out or reports, clashes of a file with a folder, web addresses,
-  web-only items, the overall status and pausing.
+  earlier versions, web-only items, the overall status and pausing.
 - `crates/clouddrive/src/tree.rs`: the scan's limits on depth, unreadable
   folders and other file systems.
 - `crates/clouddrive/tests/store.rs`: restarts, rejected and out-of-date
@@ -448,17 +473,18 @@ For the service itself:
 - `crates/clouddrive/tests/contract.rs`: the interface on a private bus.
   CI records it as `G-CLOUDDRIVE-PLACEHOLDER`, `G-CLOUDDRIVE-PIN`,
   `G-CLOUDDRIVE-CONFLICT`, `G-CLOUDDRIVE-RESTART`, `G-CLOUDDRIVE-NEWFILE`,
-  `G-CLOUDDRIVE-WEB-URL`, `G-CLOUDDRIVE-WEB-ONLY`, `G-CLOUDDRIVE-FILES-MENU`,
-  `G-CLOUDDRIVE-WEBDAV`, `G-CLOUDDRIVE-STATUS` and `G-CLOUDDRIVE-SCHEDULE` for
-  ledger row
+  `G-CLOUDDRIVE-WEB-URL`, `G-CLOUDDRIVE-VERSIONS`, `G-CLOUDDRIVE-WEB-ONLY`,
+  `G-CLOUDDRIVE-FILES-MENU`, `G-CLOUDDRIVE-WEBDAV`, `G-CLOUDDRIVE-STATUS` and
+  `G-CLOUDDRIVE-SCHEDULE` for ledger row
   [P-EX-CLOUDDRIVE](../parity/P-EX-CLOUDDRIVE.md). The Files menu test runs the
   plugin's own functions with PyGObject; only the launcher and the clipboard are
   stand-ins.
 - `scripts/tuna-gtk-shell-proof --cloud-drives-only`: the Quick Settings tile
-  against a stub service, as `G-QS-CLOUD-DRIVES` and `G-QS-CLOUD-DRIVES-ABSENT`.
+  and the notifications against a stub service, as `G-QS-CLOUD-DRIVES`,
+  `G-QS-CLOUD-DRIVES-ABSENT` and `G-CLOUD-DRIVES-NOTIFY`.
 - `scripts/tests/test_nautilus_clouddrive.py`: when the menu items show, that
   building the menu calls nothing, refused addresses, and each failure message.
 - `crates/clouddrive/tests/webdav.rs`: the WebDAV engine under a drive, against
   the test server.
 - Open: a real Nextcloud, OneDrive and Google Drive, accounts, the menu in a
-  running Files, conflict notifications and the Flatpak portal journey.
+  running Files and the Flatpak portal journey.

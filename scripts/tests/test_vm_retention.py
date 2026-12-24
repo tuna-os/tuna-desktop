@@ -309,7 +309,7 @@ class LaneRouting(unittest.TestCase):
                 results = {}
                 self.execute([defaults], {"a": SimpleNamespace(tour=True, published=published), "results": results,
                                           "CONFIRMED_POWER_GATES": ("V-RESTART", "V-POWER-OFF")})
-                for name in (gate.GATE, gate.PERSIST_GATE):
+                for name in (gate.GATE, gate.PERSIST_GATE, "V-DATETIME-PERSIST"):
                     self.assertFalse(results[name][0])
 
 
@@ -422,6 +422,24 @@ class Guest(unittest.TestCase):
         self.assertEqual(asked, ["disable-camera", "disable-microphone"])
         self.assertEqual(observed["lockdown"], {"disable-camera": True, "disable-microphone": False})
         self.assertEqual(set(observed["settings"]), set(gate.PERSIST_VALUES))
+
+    def test_the_datetime_probe_reads_through_the_installed_proof_and_sets_through_timedate1(self):
+        """V-DATETIME-PERSIST (#359): as root, not the session user."""
+        ran = []
+
+        def call(*args, user=False, check=True, timeout=15):
+            self.assertFalse(user)
+            self.assertTrue(check)
+            ran.append(args)
+            return '{"timezone": "Etc/UTC"}'
+        scope = guest("datetime_persist_observe", "datetime_persist_set", call=call, sys=sys,
+                      OWNER=SimpleNamespace(pw_name="tuna-test"))
+        self.assertEqual(scope["datetime_persist_observe"](), {"timezone": "Etc/UTC"})
+        self.assertEqual(scope["datetime_persist_set"]("Pacific/Auckland"), {"set": "Pacific/Auckland"})
+        self.assertEqual(ran, [
+            (sys.executable, "/usr/libexec/tuna-datetime-proof", "observe", "--desktop-user", "tuna-test"),
+            ("busctl", "call", "org.freedesktop.timedate1", "/org/freedesktop/timedate1",
+             "org.freedesktop.timedate1", "SetTimezone", "sb", "Pacific/Auckland", "false")])
 
 
 if __name__ == "__main__":

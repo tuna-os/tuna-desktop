@@ -4063,6 +4063,10 @@ impl Runtime {
                     "application_window_id": self.manager.application_window(w.id),
                     "icon": model.window(w.id).and_then(|w| w.icon.clone()),
                     "workspace": w.workspace,
+                    // Shown on every workspace; `workspace` is then the
+                    // active one.
+                    "on_all_workspaces": model.window(w.id)
+                        .is_some_and(|w| w.on_all_workspaces),
                     "rect": [w.geometry.loc.x, w.geometry.loc.y, w.geometry.size.w, w.geometry.size.h],
                     // The committed buffer, client shadows included (GNOME's buffer rect).
                     "buffer_rect": self.manager.surface_of(w.id).and_then(|s| {
@@ -4500,7 +4504,7 @@ impl Runtime {
             if let Some(planes) = drm.cursor_planes(self.is_locked()) {
                 doc["cursor_planes"] = serde_json::json!(planes);
             }
-            if let Some(outputs) = drm.direct_scanout() {
+            if let Some(outputs) = drm.direct_scanout(self.state.offers_dmabuf_feedback()) {
                 doc["direct_scanout"] = serde_json::json!(outputs);
             }
         }
@@ -7681,6 +7685,9 @@ impl Runtime {
             self.dnd_overview.deadline(),
             // Mutter's alive checks: a ping timing out, Wait, re-pings.
             self.manager.alive_deadline(),
+            // A held primary press on the bare wallpaper: GNOME's long
+            // press that opens the background menu.
+            self.manager.background_menu_deadline(),
             // Window sessions are written 3 s after a change (Mutter).
             self.state.window_sessions().save_deadline(),
             // The lock conversation's shared idle/total deadline.
@@ -8282,6 +8289,15 @@ impl Runtime {
                     capture_excluded: self.manager.capture_exclusion_of(window),
                     strip_floated: self.manager.strip_floated(window),
                 });
+        }
+        // Right clicks and long presses on the bare wallpaper: GNOME's
+        // background menu, drawn by the shell.
+        let locked = self.is_locked();
+        for message in self
+            .manager
+            .take_background_menus(&self.state, Instant::now(), locked)
+        {
+            self.control.queue_message(message);
         }
         if !self.control.overview_open() {
             self.overview_search = false;
@@ -10623,6 +10639,7 @@ impl Runtime {
                             elements: &elements.elements,
                             scale: view.scale,
                             colors: &colors,
+                            roots: &mine,
                         },
                     );
                     if let Some(client) = client_frame {
@@ -10647,13 +10664,24 @@ impl Runtime {
                         ) {
                             Ok(used) => used,
                             Err(e) => {
-                                // Composite from here on.
+                                // Composite the frame instead.
                                 if let Some(direct) = &mut out.direct_scanout {
-                                    direct.refuse(format, &e);
+                                    direct.commit_failed(format, &e);
                                 }
                                 out.last_frame = None;
                                 out.damage_tracker = None;
                                 owed = true;
+                                let mut probe = crate::gpu_reset::RendererResetProbe::new(
+                                    renderer,
+                                    reset_injection,
+                                );
+                                if let Some(status) = reset_monitor.after_error(
+                                    crate::gpu_reset::error_is_context_lost(&e),
+                                    &mut probe,
+                                ) {
+                                    *pending_gpu_reset = Some(status);
+                                    break;
+                                }
                                 continue;
                             }
                         };
@@ -10928,6 +10956,26 @@ impl Runtime {
                         break;
                     }
                 }
+                // Tell direct scanout's candidates what their output's plane
+                // reads (#1045), whether or not a frame was due: a window can
+                // leave fullscreen, or its output, while a flip is pending.
+                let slices = self.state.output_slices();
+                let mut hinted = Vec::new();
+                for out in outputs.iter_mut() {
+                    let name = out.logical_name().to_owned();
+                    let enabled = out.enabled;
+                    if let Some(direct) = &mut out.direct_scanout {
+                        if enabled {
+                            direct.settle(|surface| {
+                                self.manager.is_fullscreen_on(surface, &name, &slices)
+                            });
+                        } else {
+                            direct.withdraw();
+                        }
+                        hinted.extend(direct.hinted());
+                    }
+                }
+                self.state.set_scanout_feedback(&hinted);
                 send_surface_scales(&self.state, &self.manager);
                 if queued {
                     self.stats.frames += 1;

@@ -3,11 +3,11 @@
 //!
 //! Each rule is one dictionary: what it matches (`app-id`, `title`) and
 //! what it sets (`default-column-width`, `open-maximized`,
-//! `open-fullscreen`, `open-on-workspace`). As in PaperWM, a matcher is the exact text, or a
-//! regular expression when written between slashes; every matcher given must
-//! match. As in niri, each setting comes from the last matching rule that
-//! sets it. A rule that is not valid is skipped and reported, never guessed
-//! at.
+//! `open-fullscreen`, `open-floating`, `open-on-workspace`). As in PaperWM, a
+//! matcher is the exact text, or a regular expression when written between
+//! slashes; every matcher given must match. As in niri, each setting comes
+//! from the last matching rule that sets it. A rule that is not valid is
+//! skipped and reported, never guessed at.
 
 use gio::glib::Variant;
 use regex::Regex;
@@ -21,6 +21,7 @@ const TITLE: &str = "title";
 const DEFAULT_COLUMN_WIDTH: &str = "default-column-width";
 const OPEN_MAXIMIZED: &str = "open-maximized";
 const OPEN_FULLSCREEN: &str = "open-fullscreen";
+const OPEN_FLOATING: &str = "open-floating";
 const OPEN_ON_WORKSPACE: &str = "open-on-workspace";
 
 /// How a rule recognises an app id or a title.
@@ -60,6 +61,7 @@ struct WindowRule {
     default_column_width: Option<f64>,
     open_maximized: Option<bool>,
     open_fullscreen: Option<bool>,
+    open_floating: Option<bool>,
     /// A workspace name, never blank.
     open_on_workspace: Option<String>,
 }
@@ -72,6 +74,7 @@ impl WindowRule {
             DEFAULT_COLUMN_WIDTH,
             OPEN_MAXIMIZED,
             OPEN_FULLSCREEN,
+            OPEN_FLOATING,
             OPEN_ON_WORKSPACE,
         ];
         if let Some(key) = raw.keys().find(|key| !known.contains(&key.as_str())) {
@@ -112,6 +115,7 @@ impl WindowRule {
                 .transpose()
         };
         let (open_maximized, open_fullscreen) = (flag(OPEN_MAXIMIZED)?, flag(OPEN_FULLSCREEN)?);
+        let open_floating = flag(OPEN_FLOATING)?;
         let open_on_workspace = raw
             .get(OPEN_ON_WORKSPACE)
             .map(|name| {
@@ -125,11 +129,12 @@ impl WindowRule {
         if default_column_width.is_none()
             && open_maximized.is_none()
             && open_fullscreen.is_none()
+            && open_floating.is_none()
             && open_on_workspace.is_none()
         {
             return Err(format!(
-                "none of {DEFAULT_COLUMN_WIDTH}, {OPEN_MAXIMIZED}, {OPEN_FULLSCREEN} and \
-                 {OPEN_ON_WORKSPACE} is given"
+                "none of {DEFAULT_COLUMN_WIDTH}, {OPEN_MAXIMIZED}, {OPEN_FULLSCREEN}, \
+                 {OPEN_FLOATING} and {OPEN_ON_WORKSPACE} is given"
             ));
         }
         Ok(Self {
@@ -138,6 +143,7 @@ impl WindowRule {
             default_column_width,
             open_maximized,
             open_fullscreen,
+            open_floating,
             open_on_workspace,
         })
     }
@@ -186,6 +192,12 @@ impl WindowRules {
     /// Whether this window opens covering the output.
     pub fn open_fullscreen(&self, app_id: Option<&str>, title: &str) -> bool {
         self.last_set(app_id, title, |rule| rule.open_fullscreen)
+            .unwrap_or(false)
+    }
+
+    /// Whether this window opens in the floating layer above the strip.
+    pub fn open_floating(&self, app_id: Option<&str>, title: &str) -> bool {
+        self.last_set(app_id, title, |rule| rule.open_floating)
             .unwrap_or(false)
     }
 
@@ -270,6 +282,7 @@ mod tests {
               {'app-id': <'a'>, 'default-column-width': <0.5>, 'open-fullscreen': <1>},
               {'app-id': <'a'>, 'open-on-workspace': <2>},
               {'app-id': <'a'>, 'open-on-workspace': <' '>},
+              {'app-id': <'a'>, 'open-floating': <'yes'>},
               {'app-id': <'a'>, 'default-column-width': <0.25>}]",
         );
         assert_eq!(
@@ -279,19 +292,21 @@ mod tests {
                 "rule 2: unknown key app_id",
                 "rule 3: app-id is not a string",
                 "rule 4: neither app-id nor title is given",
-                "rule 5: none of default-column-width, open-maximized, open-fullscreen and \
-                 open-on-workspace is given",
+                "rule 5: none of default-column-width, open-maximized, open-fullscreen, \
+                 open-floating and open-on-workspace is given",
                 "rule 6: default-column-width is not a number from 0 to 1",
                 "rule 7: default-column-width is not a number from 0 to 1",
                 "rule 8: open-maximized is not a boolean",
                 "rule 9: open-fullscreen is not a boolean",
                 "rule 10: open-on-workspace is not a workspace name",
                 "rule 11: open-on-workspace is not a workspace name",
+                "rule 12: open-floating is not a boolean",
             ]
         );
         assert_eq!(rules.default_column_width(Some("a"), ""), Some(0.25));
         assert!(!rules.open_maximized(Some("a"), ""));
         assert!(!rules.open_fullscreen(Some("a"), ""));
+        assert!(!rules.open_floating(Some("a"), ""));
         assert_eq!(rules.open_on_workspace(Some("a"), ""), None);
     }
 
@@ -330,6 +345,25 @@ mod tests {
         assert!(rules.open_maximized(Some("term"), "Inbox"));
         assert!(!rules.open_maximized(Some("web"), "Inbox"));
         assert_eq!(rules.default_column_width(Some("web"), "Inbox"), Some(0.5));
+    }
+
+    #[test]
+    fn window_rules_open_floating_by_the_last_match_independently() {
+        let rules = valid(
+            "[{'app-id': <'calc'>, 'open-floating': <true>},
+              {'title': <'/History/'>, 'open-floating': <false>, 'open-maximized': <true>},
+              {'app-id': <'calc'>, 'default-column-width': <0.25>}]",
+        );
+        assert!(rules.open_floating(Some("calc"), "Calculator"));
+        assert!(!rules.open_floating(Some("calc"), "History"));
+        assert!(!rules.open_floating(Some("web"), "Calculator"));
+        assert!(!rules.open_floating(None, ""));
+        assert!(!rules.open_maximized(Some("calc"), "Calculator"));
+        assert!(rules.open_maximized(Some("calc"), "History"));
+        assert!(!rules.open_fullscreen(Some("calc"), "Calculator"));
+        assert_eq!(rules.open_on_workspace(Some("calc"), ""), None);
+        let width = rules.default_column_width(Some("calc"), "Calculator");
+        assert_eq!(width, Some(0.25));
     }
 
     /// Runs the guide's command through a shell, as a reader pastes it: its
