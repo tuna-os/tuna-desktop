@@ -2456,6 +2456,44 @@ fn cache_path(path: &std::path::Path, w: u32, h: u32) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    /// The background swap gnome-shell 51.2 drew
+    /// (`tests/gnome-reference/desktop-motion.js`).
+    #[test]
+    fn the_crossfade_matches_the_gnome_51_capture() {
+        let reference: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../tests/gnome-reference/desktop-motion-reference.json"
+        ))
+        .unwrap();
+        let gnome = &reference["families"]["wallpaper"];
+        let transitions = gnome["transitions"].as_array().unwrap();
+        assert_eq!(transitions.len(), 1);
+        assert_eq!(transitions[0]["actor"], "outgoing");
+        assert_eq!(transitions[0]["property"], "opacity");
+        assert_eq!(transitions[0]["mode"], "EASE_OUT_QUAD");
+        assert_eq!(transitions[0]["delay_ms"].as_u64(), Some(0));
+        assert_eq!(
+            transitions[0]["duration_ms"].as_u64(),
+            Some(tuna_wallpaper::CROSSFADE_MS)
+        );
+        let samples = gnome["samples"].as_array().unwrap();
+        let times: Vec<_> = samples
+            .iter()
+            .map(|s| s["t_ms"].as_u64().unwrap())
+            .collect();
+        assert_eq!(times, [0, 250, 500, 750, 1000]);
+        for (sample, t) in samples.iter().zip(times) {
+            let alpha = f64::from(tuna_wallpaper::crossfade_old_alpha(t).unwrap_or(0.0));
+            let expected = sample["outgoing"]["opacity"].as_f64().unwrap() / 255.0;
+            // GNOME truncates opacity to 8 bits.
+            assert!(
+                (alpha - expected).abs() < 1.0 / 255.0 + 1e-4,
+                "{t} ms: outgoing opacity {alpha}, GNOME {expected}"
+            );
+            // The new picture is opaque under it from the start, as here.
+            assert_eq!(sample["incoming"]["opacity"].as_u64(), Some(255));
+        }
+    }
+
     #[test]
     fn file_identity_receipts_are_typed_metadata_and_content_digest() {
         let identity = FileIdentity {
