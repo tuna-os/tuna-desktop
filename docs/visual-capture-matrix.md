@@ -122,7 +122,7 @@ state records its state observation next to its stills and clips.
 | P-IN-04 | Mouse/touchpad/stick settings | `nonvisual` | No adequate capture | libinput policy has no pixels; behavior in CI proofs |
 | P-IN-05 | Graphics tablets and Wacom settings | `missing-product` | No adequate capture | tablet protocol and routing absent |
 | P-IN-06 | Input-source policy, Num Lock, custom shortcuts | `nonvisual` | No adequate capture | live sources/repeat in CI proofs; per-window/NumLock/custom keys have no consumer |
-| P-NT-03 | Per-app notification prefs, lock privacy | `missing-product` | No adequate capture | global banners/DND captured under P-NT-02; per-app and lock-screen keys have no consumer |
+| P-NT-03 | Per-app notification prefs, lock privacy | `unproven` | No adequate capture | global banners/DND captured under P-NT-02; the per-app and lock-screen keys are live (nested G-NOTIFY proofs), their capture is missing |
 | P-A11Y-03 | Magnifier and on-screen keyboard | `missing-product` | No adequate capture | magnifier applies to captures only (no live on-screen zoom); OSK keys ignored |
 | P-A11Y-04 | Sticky/slow/bounce keys, Mouse Keys, dwell | `missing-product` | No adequate capture | seat-level input policy absent |
 | P-A11Y-05 | Reduced motion, focus visibility, a11y menu | stage:settings-a11y `partial` | No adequate capture | a11y indicator/menu still; motion-preference transition variants unproven |
@@ -303,7 +303,7 @@ their ledger rows above:
   P-ST-11 (`nonvisual`).
 - a11y: P-A11Y-01/P-A11Y-06 (`nonvisual`), P-A11Y-05 (`partial`),
   P-A11Y-03/P-A11Y-04 (`missing-product`).
-- privacy: P-ST-04 (`missing-product`), P-NT-03 (`missing-product`).
+- privacy: P-ST-04 (`missing-product`), P-NT-03 (`unproven`).
 - nightlight: P-DS-01 (tile `nested`, transform `missing-product`).
 - session restore: P-SY-08 (`unproven`).
 - rotation: P-DS-02 (rejected, `partial` for scale/position),
