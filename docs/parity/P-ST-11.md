@@ -4,7 +4,7 @@
 
 **Status:** partial
 
-**Owner:** Remaining under [#365](https://github.com/tuna-os/tuna-desktop/issues/365): the search-provider key `enabled` has only the report-only `suite-search` leg on the installed image; and no paired GNOME 51 capture for V-BACKGROUND-COLORS, V-ACCENT-COLOR, V-LOCK-BACKGROUND-COLORS, V-LOCK-POWER-MENU, V-ICON-THEME, V-SEARCH-DISABLE-EXTERNAL or `sort-order` (J-SEARCH-COMPOSE-SOURCES). Tracked elsewhere: the 11 `observable proof pending` keys in [#1049](https://github.com/tuna-os/tuna-desktop/issues/1049) (4 keyboard beeps, moved to the post-v1 hardware matrix), [#361](https://github.com/tuna-os/tuna-desktop/issues/361) (4 autorun keys) and [#356](https://github.com/tuna-os/tuna-desktop/issues/356) (3 privacy keys), and the 2 unimplemented keys in [#356](https://github.com/tuna-os/tuna-desktop/issues/356) and [#347](https://github.com/tuna-os/tuna-desktop/issues/347).
+**Owner:** Remaining under [#365](https://github.com/tuna-os/tuna-desktop/issues/365): no paired GNOME 51 capture for V-BACKGROUND-COLORS, V-ACCENT-COLOR, V-LOCK-BACKGROUND-COLORS, V-LOCK-POWER-MENU, V-ICON-THEME, V-SEARCH-DISABLE-EXTERNAL, V-SEARCH-ENABLED or `sort-order` (J-SEARCH-COMPOSE-SOURCES). Tracked elsewhere: the 11 `observable proof pending` keys in [#1049](https://github.com/tuna-os/tuna-desktop/issues/1049) (4 keyboard beeps, moved to the post-v1 hardware matrix), [#361](https://github.com/tuna-os/tuna-desktop/issues/361) (4 autorun keys) and [#356](https://github.com/tuna-os/tuna-desktop/issues/356) (3 privacy keys), and the 2 unimplemented keys in [#356](https://github.com/tuna-os/tuna-desktop/issues/356) and [#347](https://github.com/tuna-os/tuna-desktop/issues/347).
 
 **Tests:**
 
@@ -30,6 +30,7 @@
 - proof:V-ICON-THEME
 - proof:G-SEARCH-PROVIDER-SETTINGS
 - proof:V-SEARCH-DISABLE-EXTERNAL
+- proof:V-SEARCH-ENABLED
 - journey:J-SEARCH-COMPOSE-SOURCES
 
 **Evidence:**
@@ -53,7 +54,7 @@ V-LOCK-BACKGROUND-COLORS (`scripts/lib/vm_lockdown_gates.py`) checks `picture-op
 Both lock-screen gates run on one output at scale 1, without a shell restart or a paired GNOME 51 capture.
 The search-provider keys `disable-external`, `enabled` and `sort-order` change the running overview's results live (`proof:G-SEARCH-PROVIDER-SETTINGS`, nested, with two fixture providers).
 On the installed image, `journey:J-SEARCH-COMPOSE-SOURCES` (`scripts/lib/vm_search_gates.py`, passed in the same run) shows the provider named in `sort-order` above the unlisted ones, though it answers last;
-`enabled` is exercised only by the report-only `suite-search` leg ([P-OV-04](P-OV-04.md));
 V-SEARCH-DISABLE-EXTERNAL (`scripts/lib/vm_search_gates.py`) checks there that `disable-external`, set live, leaves a fresh search the app's tile with no provider row and no provider asked, and that the row returns when the key is restored;
+V-SEARCH-ENABLED (`scripts/lib/vm_search_gates.py`) checks there that a `DefaultDisabled` provider is not asked until `enabled`, set live, names it, that it is then asked and shows its rows, and that it is off again when the key is restored, while another provider answers the same query throughout;
 their paired GNOME 51 capture is unmeasured.
-Key-count coverage is not behaviour coverage: 11 GNOME-Settings-exposed implemented keys still have only consumer tests (listed as `observable proof pending`), and 2 keys are unimplemented ([#365](https://github.com/tuna-os/tuna-desktop/issues/365))
+Key-count coverage is not behaviour coverage: 11 GNOME-Settings-exposed implemented keys still have only consumer tests (listed as `observable proof pending`), and 2 keys are unimplemented ([#356](https://github.com/tuna-os/tuna-desktop/issues/356) and [#347](https://github.com/tuna-os/tuna-desktop/issues/347))
