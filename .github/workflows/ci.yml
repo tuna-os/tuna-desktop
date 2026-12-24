@@ -230,15 +230,16 @@ jobs:
           # If a full push battery already ran in the last 3 hours, this
           # push runs the fast battery (check + gtk-shell-smoke) and the
           # next full battery covers the batch; the nightly still runs if none passed.
-          # A full run is recognised by its job count (>20; a light run
-          # has a handful). Any API failure fails open to full.
+          # A full run is recognised by how many of its jobs were not skipped
+          # (>20; a light run has a handful, and lists every other job as
+          # skipped). Any API failure fails open to full.
           PUSH_BATTERY=full
           if [ "$GITHUB_EVENT_NAME" = push ]; then
             SINCE=$(date -u -d '3 hours ago' +%Y-%m-%dT%H:%M:%SZ)
-            RECENT=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?event=push&branch=main&per_page=20&created=>=$SINCE" \
+            RECENT=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?event=push&branch=main&per_page=100&created=>=$SINCE" \
               --jq "[.workflow_runs[] | select(.id != $GITHUB_RUN_ID) | .id] | .[]" 2>/dev/null) || RECENT=""
             for run_id in $RECENT; do
-              JOBS=$(gh api "repos/$REPO/actions/runs/$run_id/jobs?per_page=1" --jq .total_count 2>/dev/null) || JOBS=0
+              JOBS=$(gh api "repos/$REPO/actions/runs/$run_id/jobs?per_page=100" --jq '[.jobs[] | select(.conclusion != "skipped")] | length' 2>/dev/null) || JOBS=0
               if [ "${JOBS:-0}" -gt 20 ]; then PUSH_BATTERY=light; break; fi
             done
             echo "push battery: $PUSH_BATTERY (full battery in last 3h: $([ "$PUSH_BATTERY" = light ] && echo yes || echo no))" | tee -a "$GITHUB_STEP_SUMMARY" >&2
@@ -1720,8 +1721,15 @@ jobs:
               client_resize::strip_window_rule_opens_by_an_app_id_sent_before_the_first_commit \
               client_resize::strip_window_rule_and_the_state_a_client_asks_for_as_it_opens \
               client_resize::strip_window_rule_open_states_leave_shared_columns_and_dialogs_alone \
-              client_resize::strip_window_rule_opens_on_another_workspace_without_taking_focus > "$RUNNER_TEMP/scroll-layout-settings/window-rules.log" 2>&1 \
-            && grep -q '^test result: ok. 9 passed' "$RUNNER_TEMP/scroll-layout-settings/window-rules.log"; then
+              client_resize::strip_window_rule_opens_on_another_workspace_without_taking_focus \
+              client_resize::strip_window_rule_opens_matching_windows_on_a_named_workspace \
+              client_resize::strip_window_rule_opens_on_a_workspace_by_a_late_title_once \
+              client_resize::strip_window_rule_workspace_wins_over_open_on_workspace \
+              client_resize::strip_window_rule_workspace_leaves_a_window_the_user_moved \
+              client_resize::strip_window_rule_workspace_combines_with_the_other_settings \
+              client_resize::strip_window_rule_workspace_leaves_a_dialog_with_its_parent \
+              client_resize::strip_window_rule_workspace_ignores_the_launch_activation > "$RUNNER_TEMP/scroll-layout-settings/window-rules.log" 2>&1 \
+            && grep -q '^test result: ok. 16 passed' "$RUNNER_TEMP/scroll-layout-settings/window-rules.log"; then
             cat "$RUNNER_TEMP/scroll-layout-settings/test.log"
             printf '%s\n' 'G-SCROLL-LAYOUT-SETTINGS pass Live centering, gaps, preset widths and default width update strip layout' > "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-WORKSPACE-VIEW pass Scroll-mode view offset is restored per workspace' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
@@ -1739,6 +1747,7 @@ jobs:
             printf '%s\n' 'G-SCROLL-STRIP-PROTOCOL pass Control-protocol strip actions focus, move and resize columns, and the reported layout follows' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-WINDOW-RULES pass A window rule matched on app id or title sets the width of new columns, and other windows keep the default' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-WINDOW-RULES-OPEN pass A window rule opens matching windows maximized or fullscreen, and leaving either gives the column its own width' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
+            printf '%s\n' 'G-SCROLL-WINDOW-RULES-WORKSPACE pass A window rule matched on app id or title opens windows on a named workspace without switching to it or taking focus' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-FOCUS-MODE pass Super+Shift+C cycles how the strip positions the focused column' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-FOCUS-EDGE pass The edge focus mode aligns the focused column to the nearer edge' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
           else
@@ -3441,6 +3450,10 @@ jobs:
       # prove blur absent before commit, present while the object lives,
       # and gone after destroy. tuna-shell-blur-tests.py is
       # G-SHELL-BLUR-OSK's judge on synthetic captures (#1946).
+      # G-TOPLEVEL-DRAG-BROWSER: the image also holds Fedora's Chromium, whose
+      # tab detaches, drops, reattaches and cancels through xdg_toplevel_drag
+      # on the same packaged compositor (#364). It runs whether or not the
+      # background-effect capture passed, for eight minutes at most.
       - name: Compare background blur with GNOME 51
         id: blur-parity
         if: ${{ !cancelled() && steps.candidate.outcome == 'success' && contains(fromJSON(needs.select-lanes.outputs.lanes), 'blur-parity') }}
@@ -3449,7 +3462,7 @@ jobs:
           trap 'podman rmi --force localhost/tuna-blur-reference || true' EXIT
           python3 scripts/lib/background-effect-oracle-tests.py
           python3 scripts/lib/tuna-shell-blur-tests.py
-          shellcheck scripts/tuna-blur-parity tests/blur-reference/run-gnome.sh tests/blur-reference/run-tuna.sh tests/blur-reference/run-shell.sh tests/blur-reference/run-background-effect.sh tests/blur-reference/no-shell.sh
+          shellcheck scripts/tuna-blur-parity tests/blur-reference/run-gnome.sh tests/blur-reference/run-tuna.sh tests/blur-reference/run-shell.sh tests/blur-reference/run-background-effect.sh tests/blur-reference/run-toplevel-drag.sh tests/blur-reference/no-shell.sh
           scripts/tuna-blur-parity --candidate "$RUNNER_TEMP/candidate" --out blur-parity-artifacts
           printf '%s\n' "$GITHUB_SHA" >blur-parity-artifacts/candidate-revision.txt
       - if: ${{ always() && contains(fromJSON(needs.select-lanes.outputs.lanes), 'blur-parity') }}

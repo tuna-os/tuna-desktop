@@ -185,8 +185,9 @@ CODE_OWNED = [
     ("crates/compositor/src/animation.rs", ["desktop-proofs"]),
     ("crates/compositor/src/animation_settings.rs", ["desktop-proofs"]),
     ("crates/compositor/src/spring.rs", ["desktop-proofs"]),
-    # G-SCROLL-WINDOW-RULES, G-SCROLL-WINDOW-RULES-OPEN (#2007): per-app
-    # column widths, and opening maximized or fullscreen.
+    # G-SCROLL-WINDOW-RULES, G-SCROLL-WINDOW-RULES-OPEN,
+    # G-SCROLL-WINDOW-RULES-WORKSPACE (#2007): per-app column widths, and
+    # opening maximized, fullscreen or on a named workspace.
     ("crates/compositor/src/window_rules.rs", ["desktop-proofs"]),
     # G-SCROLL-WINDOW-ANIMATIONS (#2025): its window open and close keys.
     ("crates/compositor/src/window_lifecycle.rs", ["desktop-proofs"]),
@@ -290,6 +291,10 @@ CODE_OWNED = [
     ("crates/compositor/src/background_effect.rs", ["blur-parity"]),
     # Scene::with_blur integrates the effect into compositor rendering.
     ("crates/compositor/src/runtime.rs", ["blur-parity"]),
+    # A real browser's tab drag runs only there (G-TOPLEVEL-DRAG-BROWSER);
+    # gtk-shell's G-TOPLEVEL-DRAG drives a probe client.
+    ("crates/compositor/src/toplevel_drag.rs", ["blur-parity"]),
+    ("crates/compositor/src/windows/toplevel_drag.rs", ["blur-parity"]),
     # Tuna's opt-in shell blur is proven there too (run-shell.sh).
     ("crates/shell-gtk/src/blur.rs", ["blur-parity"]),
     ("crates/shell-gtk/src/blur_my_shell.rs", ["blur-parity"]),
@@ -793,6 +798,9 @@ OWNED = [
     ("scripts/lib/background_effect_oracle.py", ["blur-parity"]),
     ("scripts/lib/background-effect-oracle-tests.py", ["blur-parity"]),
     ("scripts/lib/tuna-background-effect-client.c", ["blur-parity"]),
+    # The real-Chromium xdg_toplevel_drag journey (G-TOPLEVEL-DRAG-BROWSER,
+    # #364): that lane's image holds the browser.
+    ("scripts/tuna-toplevel-drag-proof", ["blur-parity"]),
     # The real-GTK session restore gate (G-SESSION-RESTORE-GTK*, #1631):
     # its harness and the pinned GTK 4.23.2 build.
     ("scripts/tuna-session-restore-gtk-proof", ["session-restore-gtk"]),
@@ -898,9 +906,6 @@ NO_LANE = [
     ".github/workflows/session-restore-journey.yml",
     "scripts/tuna-variant-qualification",
     "scripts/tuna-hero-media",
-    # The real-Chromium xdg_toplevel_drag stage (#1742): run by hand against an
-    # already isolated nested session; check runs its unit tests.
-    "scripts/tuna-toplevel-drag-proof",
     "scripts/tuna-coverage-report",
     "scripts/tuna-stress",
     "scripts/lib/vm_release*",

@@ -409,11 +409,15 @@ class Selection(unittest.TestCase):
         # The rounded-blur parity harness and the blur code it alone covers.
         for path in ("scripts/tuna-blur-parity", "scripts/lib/tuna-blur-parity.py",
                      "tests/blur-reference/blur.js", "scripts/lib/background_effect_oracle.py",
-                     "scripts/tuna-background-effect-proof",
+                     "scripts/tuna-background-effect-proof", "scripts/tuna-toplevel-drag-proof",
                      "scripts/lib/tuna-background-effect-client.c"):
             self.assertEqual(pr(path), ["blur-parity", "arch-package"], path)
         self.assertIn("blur-parity", pr("crates/compositor/src/background_blur.rs"))
         self.assertIn("blur-parity", pr("crates/compositor/src/runtime.rs"))
+        # G-TOPLEVEL-DRAG-BROWSER, beside gtk-shell's G-TOPLEVEL-DRAG.
+        for path in ("crates/compositor/src/toplevel_drag.rs", "crates/compositor/src/windows/toplevel_drag.rs"):
+            self.assertIn("blur-parity", pr(path), path)
+            self.assertIn("gtk-shell", pr(path), path)
         self.assertIn("blur-parity", pr("crates/shell-gtk/src/blur_my_shell.rs"))
         self.assertNotIn("blur-parity", pr("crates/compositor/src/occlusion.rs", run=0))
         # The real-GTK session restore gate (#1631): its harness and pinned
@@ -1743,6 +1747,50 @@ class WorkflowSync(unittest.TestCase):
         self.assertIn("${{ matrix.artifact }}", uploads)
         self.assertEqual(self.jobs["marlin-vm"]["strategy"]["matrix"],
                          "${{ fromJSON(needs.select-lanes.outputs.vm_matrix) }}")
+
+    @unittest.skipUnless(shutil.which("jq"), "needs jq")
+    def test_only_a_run_whose_jobs_really_ran_makes_the_next_push_light(self):
+        selector = next(step for step in self.jobs["select-lanes"]["steps"] if step.get("id") == "lanes")["run"]
+        snippet = selector[selector.index("PUSH_BATTERY=full"):]
+        snippet = snippet[:snippet.index('if [ "$DRAFT" = true ]')]
+        job = lambda conclusion, count: [{"conclusion": conclusion}] * count
+        light = job("success", 7) + job("skipped", 38)
+        full = job("success", 24) + job("failure", 9) + job("skipped", 19)
+        running = job("success", 7) + job(None, 27) + job("skipped", 19)
+
+        def battery(runs, broken=False):
+            """The battery a push picks after `runs`, newest first."""
+            with tempfile.TemporaryDirectory() as tmp:
+                tmp = Path(tmp)
+                ids = [{"id": 100 + n} for n in range(len(runs))]
+                # `gh api URL --jq FILTER`, serving one page as GitHub does.
+                (tmp / "gh").write_text(f"""#!/usr/bin/env python3
+import json, re, subprocess, sys
+if {broken}: sys.exit(1)
+url, query = sys.argv[2], sys.argv[4]
+size = int(re.search(r"per_page=(\\d+)", url)[1])
+runs, jobs = json.load(open({str(tmp / "data")!r}))
+found = re.search(r"/runs/(\\d+)/jobs", url)
+items = jobs[int(found[1]) - 100] if found else runs
+page = {{"total_count": len(items), "jobs" if found else "workflow_runs": items[:size]}}
+sys.exit(subprocess.run(["jq", "-r", query], input=json.dumps(page), text=True).returncode)
+""")
+                (tmp / "gh").chmod(0o755)
+                (tmp / "data").write_text(json.dumps([ids, runs]))
+                done = subprocess.run(
+                    ["bash", "-euo", "pipefail", "-c", snippet + '\necho "$PUSH_BATTERY"'],
+                    env={**os.environ, "PATH": f"{tmp}:{os.environ['PATH']}", "GITHUB_EVENT_NAME": "push",
+                         "GITHUB_RUN_ID": "1", "REPO": "o/r", "GITHUB_STEP_SUMMARY": str(tmp / "summary")},
+                    capture_output=True, text=True, check=True)
+                return done.stdout.strip()
+
+        self.assertEqual(battery([]), "full")
+        self.assertEqual(battery([light] * 3), "full")
+        self.assertEqual(battery([[], light, full]), "light")
+        self.assertEqual(battery([running]), "light")
+        # A busy three hours: the full run is far down the list.
+        self.assertEqual(battery([light] * 40 + [full]), "light")
+        self.assertEqual(battery([full], broken=True), "full")
 
     def test_core_consumer_jobs_follow_one_selection_inside_the_marlin_vm_lane(self):
         consumer = ("core-apps-image", "core-apps-leg", "native-core-apps")

@@ -146,6 +146,12 @@ The steps, the checks and the noVNC input are the same. What differs is in
   key, the `tuna-test` account and a serial console, all before the first boot
   and all recorded under `provision`. The private key stays outside the
   evidence directory and is deleted with the run.
+- The published image ships sshd off. This path turns it on with the kernel
+  argument `systemd.wants=sshd.service`, in the installed boot entry only; the
+  image is not changed.
+- If the VM does not become ready, the run stops and leaves a screenshot of
+  it, `not-ready.png`. The manifest records the screenshot command and its
+  result under `not_ready_capture`, also when the screenshot fails.
 - The VM has 4 vCPUs, 6 GiB, UEFI, virtio video at 1280x800 and a USB tablet.
   Corral gives an amd64 VM no tablet, so the module adds one to the launch
   command Corral recorded. Another console size stops the run.

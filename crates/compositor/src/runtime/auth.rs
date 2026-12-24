@@ -11,8 +11,8 @@
 //! services run PAM's auth and account stacks; nothing unlocks on a
 //! fingerprint match alone (#1162 F5). In a session GDM started a third
 //! one may run beside them: web login on GDM's `gdm-switchable-auth`, which
-//! offers a URL to log in at, a passkey or both, and unlocks only on GDM's
-//! own result.
+//! offers a URL to log in at, a passkey, SSSD's smart card or several of them,
+//! and unlocks only on GDM's own result.
 //!
 //! Ownership rules (docs/security/lock-conversations.md): each
 //! conversation holds its own Slot attempt — the password one the common
@@ -27,13 +27,13 @@
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use tuna_shell_control::{AuthEvent, AuthService, Secret};
+use tuna_shell_control::{AuthEvent, AuthService, Secret, SmartcardCertificate};
 
 use super::Runtime;
 use crate::auth_owner::{Attempt, MethodKind, Origin, Slot};
 use crate::lock::UnlockDecision;
 use crate::pam_backend::{ConversationTicket, Verification};
-use crate::pam_conversation::{Binding, Policy, ResponseHandle};
+use crate::pam_conversation::{Binding, Offered, Policy, ResponseHandle};
 use crate::pam_helper::{Answer, AnswerText, Message, Refusal, Style};
 
 /// GDM 51's `get_generic_error_message` for `gdm-password`
@@ -211,16 +211,22 @@ impl FingerprintConversation {
     }
 }
 
-/// SSSD's request on the lock screen: its web login's terms, and the response
-/// that a passkey's PIN ([`WebLoginConversation::pin_asked`]) uses as well.
+/// SSSD's request on the lock screen: the terms of each mechanism it offers,
+/// and the one response that answers any of them.
 struct WebOffer {
     binding: Binding,
     /// The relay's sequence.
     sequence: u32,
-    /// The wire sequence Done must name; `None` once expired, or when only a
-    /// passkey was offered.
+    /// The wire sequence Done must name; `None` once expired, or when no web
+    /// login was offered.
     asked: Option<u32>,
     expires: Option<Instant>,
+    /// The wire sequence a passkey's PIN must name, while its key is in. The
+    /// web login's time does not end it, nor the certificates.
+    pin_asked: Option<u32>,
+    /// The smart card's certificates: each one's wire sequence, and whether
+    /// its reader's keypad takes the PIN.
+    certificates: Vec<(u32, bool)>,
     /// Kept until Done: dropping it would cancel the conversation, and with
     /// it every other one on GDM's channel.
     response: Option<ResponseHandle>,
@@ -236,6 +242,36 @@ impl WebOffer {
     fn expired(&self, now: Instant) -> bool {
         self.expires.is_some_and(|expires| now >= expires)
     }
+
+    /// Which mechanism `answer` of `service` answers, and with what; `None`
+    /// (and the answer wiped) unless it names one offered here and fits it.
+    fn accept(
+        &self,
+        service: AuthService,
+        sequence: u32,
+        answer: AnswerText,
+        now: Instant,
+    ) -> Option<Offered> {
+        match service {
+            AuthService::WebLogin => self
+                .takes(sequence, &answer, now)
+                .then_some(Offered::WebLogin),
+            AuthService::Passkey => {
+                takes_pin(self.pin_asked, sequence, &answer).then_some(Offered::Passkey(answer))
+            }
+            AuthService::SssdSmartcard => {
+                let certificate = self.certificates.iter().position(|(s, _)| *s == sequence)?;
+                // Nothing typed is an answer only where the reader takes the
+                // PIN, and the only one there.
+                let (_, uses_keypad) = self.certificates[certificate];
+                (answer.as_str().is_empty() == uses_keypad).then_some(Offered::Smartcard {
+                    certificate,
+                    pin: answer,
+                })
+            }
+            _ => None,
+        }
+    }
 }
 
 /// Web login's conversation, beside the password's.
@@ -246,10 +282,8 @@ struct WebLoginConversation {
     ticket: ConversationTicket,
     source: Option<calloop::RegistrationToken>,
     offer: Option<WebOffer>,
-    /// The wire sequence a passkey's PIN must name, while its key is in. The
-    /// web login's time does not end it.
-    pin_asked: Option<u32>,
-    /// Offers sent so far: the wire sequence.
+    /// The last wire sequence used: each certificate of a smart card takes one
+    /// of its own, and no later offer uses it again.
     offers: u32,
     /// Done went to GDM: a failure from now on is the user's to know.
     answered: bool,
@@ -262,7 +296,6 @@ impl WebLoginConversation {
     fn cancel(&mut self) {
         self.canceled = true;
         self.offer = None;
-        self.pin_asked = None;
         self.ticket.cancel();
     }
 }
@@ -271,6 +304,28 @@ impl WebLoginConversation {
 /// `asked`: its own sequence, and not empty.
 fn takes_pin(asked: Option<u32>, sequence: u32, answer: &AnswerText) -> bool {
     asked == Some(sequence) && !answer.as_str().is_empty()
+}
+
+/// A smart card's certificates as the shell gets them, each with the wire
+/// sequence after the `last` one used, so an answer names one certificate of
+/// one offer.
+fn number_certificates(
+    last: &mut u32,
+    certificates: Vec<crate::pam_conversation::Certificate>,
+) -> Vec<SmartcardCertificate> {
+    certificates
+        .into_iter()
+        .map(|certificate| {
+            *last = last.saturating_add(1);
+            SmartcardCertificate {
+                sequence: *last,
+                title: certificate.title,
+                subtitle: certificate.subtitle,
+                pin_prompt: certificate.pin_prompt,
+                uses_keypad: certificate.uses_keypad,
+            }
+        })
+        .collect()
 }
 
 /// A verified success waiting for the common Slot to be free.
@@ -403,6 +458,7 @@ fn service_name(service: AuthService) -> &'static str {
         AuthService::Smartcard => "smartcard",
         AuthService::WebLogin => "web-login",
         AuthService::Passkey => "passkey",
+        AuthService::SssdSmartcard => "sssd-smartcard",
     }
 }
 
@@ -432,8 +488,9 @@ fn fingerprint_enabled() -> bool {
 }
 
 /// `org.gnome.login-screen enable-smartcard-authentication`, read afresh
-/// for each conversation, with the same defaults as the fingerprint key.
-fn smartcard_enabled() -> bool {
+/// for each conversation (and each request of SSSD's that offers its smart
+/// card), with the same defaults as the fingerprint key.
+pub(crate) fn smartcard_enabled() -> bool {
     login_screen_enabled(SMARTCARD_KEY)
 }
 
@@ -499,7 +556,9 @@ impl Runtime {
             AuthEvent::ChoiceQuery { .. } => "choices",
             AuthEvent::FingerprintScan { .. } => "scan",
             AuthEvent::Unavailable => "unavailable",
-            AuthEvent::WebLogin { .. } | AuthEvent::Passkey { .. } => "offer",
+            AuthEvent::WebLogin { .. }
+            | AuthEvent::Passkey { .. }
+            | AuthEvent::SssdSmartcard { .. } => "offer",
         };
         let detail = match &event {
             AuthEvent::Query {
@@ -516,6 +575,10 @@ impl Runtime {
                 key_connected,
                 ..
             } => serde_json::json!({ "sequence": sequence, "key_connected": key_connected }),
+            // Never whose they are.
+            AuthEvent::SssdSmartcard { certificates } => {
+                serde_json::json!({ "count": certificates.len() })
+            }
             _ => serde_json::json!({}),
         };
         let sent = self.control.send_auth_event(origin, service, event);
@@ -553,8 +616,10 @@ impl Runtime {
             }
             AuthService::Fingerprint => self.begin_fingerprint(origin),
             AuthService::WebLogin => self.begin_web_login(origin),
-            // Web login's conversation offers it; the hub refuses it before.
-            AuthService::Passkey => self.control.finish_unlock(origin, false),
+            // Web login's conversation offers them; the hub refuses them before.
+            AuthService::Passkey | AuthService::SssdSmartcard => {
+                self.control.finish_unlock(origin, false);
+            }
         }
     }
 
@@ -612,7 +677,6 @@ impl Runtime {
                     ticket,
                     source,
                     offer: None,
-                    pin_asked: None,
                     offers: 0,
                     answered: false,
                     withdrawn: false,
@@ -852,7 +916,10 @@ impl Runtime {
         answer: Secret,
     ) {
         let answer = AnswerText::new(answer.0);
-        if matches!(service, AuthService::WebLogin | AuthService::Passkey) {
+        if matches!(
+            service,
+            AuthService::WebLogin | AuthService::Passkey | AuthService::SssdSmartcard
+        ) {
             return self.answer_web_login(connection, service, sequence, answer);
         }
         let Some(conversation) = self.auth.password.as_mut().filter(|conversation| {
@@ -886,8 +953,9 @@ impl Runtime {
     }
 
     /// The shell's Done for the web login offer `sequence`, or the PIN for the
-    /// passkey offered with it; either one uses up both. It only tells GDM to
-    /// look: GDM's `VerificationComplete` alone unlocks.
+    /// passkey or the smart card's certificate offered with it; any one uses up
+    /// all. It only tells GDM to look: GDM's `VerificationComplete` alone
+    /// unlocks.
     fn answer_web_login(
         &mut self,
         connection: u64,
@@ -901,25 +969,18 @@ impl Runtime {
             return;
         };
         let origin = conversation.origin;
-        let pin_asked = conversation.pin_asked;
-        let Some(offer) = conversation.offer.take_if(|offer| match service {
-            AuthService::Passkey => takes_pin(pin_asked, sequence, &answer),
-            _ => offer.takes(sequence, &answer, Instant::now()),
-        }) else {
+        let Some(offered) = conversation
+            .offer
+            .as_ref()
+            .and_then(|offer| offer.accept(service, sequence, answer, Instant::now()))
+        else {
             return;
         };
-        conversation.pin_asked = None;
+        let offer = conversation.offer.take().expect("checked");
         conversation.answered = true;
         let submitted = offer.response.is_some_and(|response| {
             response
-                .submit(
-                    offer.binding,
-                    offer.sequence,
-                    vec![Answer {
-                        index: 0,
-                        text: Some(answer),
-                    }],
-                )
+                .submit_offered(offer.binding, offer.sequence, offered)
                 .is_ok()
         });
         self.trace_conversation(
@@ -1409,8 +1470,9 @@ impl Runtime {
         self.control.finish_unlock(origin, false);
     }
 
-    /// Relay web login's and the passkey's offers and their messages, withdraw
-    /// a web login whose time passed, then act on the retired result.
+    /// Relay the offers of web login, the passkey and the smart card and their
+    /// messages, withdraw a web login whose time passed, then act on the
+    /// retired result.
     fn poll_web_login(&mut self) {
         const SERVICE: AuthService = AuthService::WebLogin;
         let Some(conversation) = self.auth.web_login.as_ref() else {
@@ -1421,6 +1483,7 @@ impl Runtime {
             self.auth.web_login.as_mut().expect("checked").cancel();
         }
         let takes_passkey = self.control.takes_passkey(origin);
+        let takes_smartcard = self.control.takes_sssd_smartcard(origin);
         let conversation = self.auth.web_login.as_mut().expect("checked");
         let mut events = Vec::new();
         if !conversation.canceled {
@@ -1430,29 +1493,47 @@ impl Runtime {
                         .messages
                         .first()
                         .map(|m| (m.style, m.text.clone()));
-                    let offered = challenge.web_login.is_some() || challenge.passkey.is_some();
+                    let offered = challenge.web_login.is_some()
+                        || challenge.passkey.is_some()
+                        || challenge.smartcard.is_some();
                     match text {
                         Some((_, message)) if offered => {
                             conversation.offers = conversation.offers.saturating_add(1);
                             let sequence = conversation.offers;
                             let web_login = challenge.web_login;
-                            // An older shell is told nothing of the passkey.
+                            // An older shell is told nothing of the passkey
+                            // or the smart card.
                             let passkey = challenge.passkey.filter(|_| takes_passkey);
+                            let certificates = challenge
+                                .smartcard
+                                .filter(|_| takes_smartcard)
+                                .map(|list| number_certificates(&mut conversation.offers, list));
                             conversation.offer = Some(WebOffer {
                                 binding: challenge.binding,
                                 sequence: challenge.sequence,
                                 asked: web_login.is_some().then_some(sequence),
                                 expires: web_login.as_ref().and_then(|offer| offer.expires),
+                                pin_asked: passkey
+                                    .as_ref()
+                                    .is_some_and(|offer| offer.key_connected)
+                                    .then_some(sequence),
+                                certificates: certificates
+                                    .iter()
+                                    .flatten()
+                                    .map(|cert| (cert.sequence, cert.uses_keypad))
+                                    .collect(),
                                 response: Some(challenge.response),
                             });
-                            conversation.pin_asked = passkey
-                                .as_ref()
-                                .is_some_and(|offer| offer.key_connected)
-                                .then_some(sequence);
                             conversation.withdrawn = web_login.is_none();
-                            // The passkey first: the shell knows with the web
-                            // login, or that there is none, that the request
-                            // is complete.
+                            // The smart card and the passkey first: the shell
+                            // knows with the web login, or that there is none,
+                            // that the request is complete.
+                            if let Some(certificates) = certificates {
+                                events.push((
+                                    AuthService::SssdSmartcard,
+                                    AuthEvent::SssdSmartcard { certificates },
+                                ));
+                            }
                             if let Some(offer) = passkey {
                                 events.push((
                                     AuthService::Passkey,
@@ -1687,6 +1768,8 @@ mod tests {
             sequence: 1,
             asked: Some(2),
             expires,
+            pin_asked: None,
+            certificates: Vec::new(),
             response: None,
         };
         let done = AnswerText::new(String::new());
@@ -1712,6 +1795,68 @@ mod tests {
         assert!(!takes_pin(Some(2), 1, &pin), "stale");
         assert!(!takes_pin(None, 2, &pin), "answered, or no key in");
         assert!(!takes_pin(Some(2), 2, &AnswerText::new(String::new())));
+    }
+
+    /// One request with all three mechanisms: an answer is read only as its
+    /// own service's, and an empty one is Done or a keypad's PIN by what it
+    /// names, never by being empty.
+    #[test]
+    fn an_answer_is_only_for_the_mechanism_and_certificate_it_names() {
+        let certificate = |uses_keypad| crate::pam_conversation::Certificate {
+            title: "Ada".into(),
+            subtitle: None,
+            pin_prompt: "PIN".into(),
+            uses_keypad,
+        };
+        // The request's own sequence is 5; the certificates follow it.
+        let mut last = 5;
+        let shown = number_certificates(&mut last, vec![certificate(false), certificate(true)]);
+        assert_eq!((shown[0].sequence, shown[1].sequence, last), (6, 7, 7));
+        let next = number_certificates(&mut last, vec![certificate(false)]);
+        assert_eq!(next[0].sequence, 8, "a later offer reuses none");
+        let offer = WebOffer {
+            binding: batch(Style::Visible, None).binding,
+            sequence: 1,
+            asked: Some(5),
+            expires: None,
+            pin_asked: Some(5),
+            certificates: shown.iter().map(|c| (c.sequence, c.uses_keypad)).collect(),
+            response: None,
+        };
+        let read = |service, sequence, text: &str| {
+            let answer = AnswerText::new(text.into());
+            let accepted = offer.accept(service, sequence, answer, Instant::now())?;
+            Some(match accepted {
+                Offered::WebLogin => "web".to_owned(),
+                Offered::Passkey(pin) => format!("passkey {}", pin.as_str()),
+                Offered::Smartcard { certificate, pin } => {
+                    format!("card {certificate} {}", pin.as_str())
+                }
+            })
+        };
+        const CARD: AuthService = AuthService::SssdSmartcard;
+        for (service, sequence, text, expected) in [
+            (AuthService::WebLogin, 5, "", Some("web")),
+            (AuthService::Passkey, 5, "4711", Some("passkey 4711")),
+            (CARD, 6, "4711", Some("card 0 4711")),
+            (CARD, 7, "", Some("card 1 ")),
+            // An empty PIN without a keypad, and one typed where it has one.
+            (CARD, 6, "", None),
+            (CARD, 7, "4711", None),
+            // Another offer's, the other mechanisms' and a later sequence.
+            (CARD, 5, "4711", None),
+            (CARD, 8, "4711", None),
+            (AuthService::WebLogin, 7, "", None),
+            (AuthService::Passkey, 6, "4711", None),
+            (AuthService::Password, 6, "4711", None),
+            (AuthService::Smartcard, 6, "4711", None),
+        ] {
+            assert_eq!(
+                read(service, sequence, text).as_deref(),
+                expected,
+                "{service:?} {sequence} {text}"
+            );
+        }
     }
 
     #[test]
