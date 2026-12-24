@@ -12,6 +12,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
+
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts/lib"))
@@ -38,12 +39,25 @@ class Seat:
         self.sessions, self.compositors = ["2"], copy.deepcopy(COMPOSITOR)
         self.users = ["tuna-zz-switch", "tuna-test"]
         self.fixture = self.started = False
+        self.menu, self.pending, self.reauthentication_lag = False, 0, 0
 
     def open_row(self):
         self.keyed.append("Switch User…")
+        self.menu = True
         if self.fault == "no-row":
             raise RuntimeError("bounded physical Tab did not focus Switch User…")
-        self.locked = self.fault != "not-locked"
+        self.menu = False
+        # The row only sends the lock command; the lock and the login window
+        # show a few polls later.
+        if self.fault in ("slow-lock", "slow-greeter"):
+            self.pending, self.locked = 3, self.fault == "slow-greeter"
+            return
+        self.locked = self.fault not in ("not-locked", "late-lock")
+        if self.fault == "late-lock":
+            self.pending = 1
+        self.show_greeter()
+
+    def show_greeter(self):
         if self.fault != "no-greeter":
             self.active, self.greeter, self.page = "c3", True, "users"
 
@@ -51,7 +65,9 @@ class Seat:
         self.keyed.append(keys)
         if keys == ("down",):
             self.cursor += 1
-        elif keys == ("esc",) and self.greeter:
+        elif keys == ("esc",) and not self.greeter:
+            self.menu = False
+        elif keys == ("esc",):
             self.page, self.page_user, self.cursor = "users", None, 0
         elif keys == ("ret",) and self.greeter and self.page == "users":
             self.page, self.page_user = "prompt", self.users[self.cursor]
@@ -74,6 +90,8 @@ class Seat:
             self.questions += 1
             return
         self.reauthenticated += self.fault != "not-reauthenticated"
+        if self.fault == "late-reauthenticated-trace":
+            self.reauthentication_lag = 3
         if self.fault == "right-refused":
             return
         self.greeter, self.active, self.failures = False, "2", 0
@@ -89,6 +107,20 @@ class Seat:
             self.locked = False
 
     def observe(self):
+        value = self.snapshot()
+        # The journal can trail what logind and faillock already say.
+        if self.reauthentication_lag:
+            self.reauthentication_lag -= 1
+            value["greeter"]["reauthenticated"] = 0
+        if self.pending:
+            self.pending -= 1
+            if not self.pending:
+                self.locked = True
+                if self.fault != "late-lock":
+                    self.show_greeter()
+        return value
+
+    def snapshot(self):
         hint = "yes" if self.locked else "no"
         if self.fault == "no-locked-hint":
             hint = "no"
@@ -164,11 +196,27 @@ class Drive(unittest.TestCase):
         self.assertNotIn("wrongpass", written)
         self.assertNotIn('"tuna"', written, "no password is ever written")
         self.assertNotIn(("userswitch-activate",), seat.actions)
+        self.assertNotIn(("esc",), seat.keyed)
+
+    def test_a_healthy_switch_that_shows_late_holds(self):
+        for fault in ("slow-lock", "slow-greeter", "late-reauthenticated-trace"):
+            with self.subTest(fault):
+                records, _, error = drive(Seat(fault))
+                self.assertEqual([row[:2] for row in records], [(gate.GATE, True)], records)
+                self.assertIsNone(error)
+
+    def test_a_failed_run_closes_the_menu_it_left_open(self):
+        seat, _, error = self.fails("no-row", "did not focus")
+        self.assertIsNone(error)
+        self.assertEqual(seat.keyed, ["Switch User…", ("esc",)])
+        self.assertFalse(seat.menu)
 
     def test_each_fault_fails_and_the_seat_is_restored(self):
         for fault, text in (
-                ("no-row", "did not focus"), ("not-locked", "GDM's login window"),
-                ("no-greeter", "GDM's login window"), ("no-locked-hint", "GDM's login window"),
+                ("no-row", "did not focus"), ("not-locked", "was active while the first session was not locked"),
+                ("late-lock", "was active while the first session was not locked"),
+                ("no-greeter", "behind GDM's login window"),
+                ("no-locked-hint", "was active while the first session was not locked"),
                 ("fresh-login-channel", "re-authentication"), ("no-question", "never asked for the password"),
                 ("wrong-not-counted", "did not refuse"), ("wrong-unlocks", "did not stay locked"),
                 ("right-refused", "did not bring back"), ("stays-locked", "did not bring back"),
@@ -196,7 +244,7 @@ class Drive(unittest.TestCase):
     def test_a_session_that_stays_locked_is_force_unlocked_and_fails(self):
         seat = Seat("never-unlocks")
         seat.answer = lambda: None
-        records, written, error = drive(seat)
+        records, _written, error = drive(seat)
         self.assertFalse(records[0][1])
         self.assertIsNone(error)
         self.assertIn(("unlock-session",), seat.actions)
@@ -231,6 +279,20 @@ class Problems(unittest.TestCase):
                     report = copy.deepcopy(self.report)
                     next(value for value in report["samples"] if value["step"] == step).update(change)
                     self.assertIn(f"{step}: the first session did not stay locked", "; ".join(gate.problems(report)))
+
+    def test_one_open_sample_behind_the_login_window_fails_while_switching(self):
+        greeter = {"id": "c3", "class": "greeter", "service": "gdm-launch-environment"}
+        for change in ({"locked": False}, {"sessions": [{"id": "2", "locked_hint": "no", "active": False}]}):
+            with self.subTest(change=change):
+                report = copy.deepcopy(self.report)
+                sample = next(value for value in report["samples"] if value["step"] == "switching")
+                sample.update(change | {"seat_active": greeter})
+                self.assertIn("was active while the first session was not locked", "; ".join(gate.problems(report)))
+
+    def test_a_verification_while_switching_fails(self):
+        next(value for value in self.report["samples"]
+             if value["step"] == "switching")["greeter"]["reauthenticated"] = 1
+        self.assertIn("switching: GDM's login window verified", "; ".join(gate.problems(self.report)))
 
     def test_a_forced_recovery_fails(self):
         self.report["stop"]["forced"] = ["activate"]
@@ -321,6 +383,13 @@ class Guest(unittest.TestCase):
             "channel": "reauthentication", "reauthenticated": 1, "questions": 1, "answers": 1})
         self.assertIs(observed["locked"], True)
 
+    def test_the_seat_is_read_before_the_locks(self):
+        # The lock comes before the switch, so only this order cannot show the
+        # login window beside a lock state from before the lock.
+        self.scope["userswitch_observe"](1700)
+        verbs = [args[1] for args in self.calls if args[0] == "loginctl"]
+        self.assertLess(verbs.index("show-seat"), verbs.index("list-sessions"))
+
     def test_stop_ends_only_new_greeters_and_clears_the_tally(self):
         self.sessions["c1"] = dict(self.sessions["c3"], Active="no")
         del self.sessions["c3"]
@@ -353,9 +422,9 @@ class Lane(unittest.TestCase):
             ran, rows = [], []
             scope = dict.fromkeys(("qmp", "agent", "evidence", "record"))
             scope |= {"published": published, "password_unlock": "clock",
-                      "open_power_menu_row": lambda _qmp, _agent, row: rows.append(row)}
+                      "open_power_menu_row": lambda _qmp, _agent, row, rows=rows: rows.append(row)}
 
-            def run(*args):
+            def run(*args, ran=ran):
                 args[4]()
                 ran.append(args[5])
             with self.subTest(published=published), patch("vm_lock_user_switch.run", run):

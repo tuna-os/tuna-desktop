@@ -34,6 +34,10 @@ POLL = 0.5
 KEY_GAP = 0.5
 STEPS = ("before", "switched", "prompt", "refused", "returned")
 AWAY = ("switched", "prompt", "refused")
+# The polls between choosing the row and the first sample that is both locked
+# and at the login window carry the step "switching": the lock may not show yet,
+# but the login window must never be active without it.
+EXPOSED = "GDM's login window was active while the first session was not locked"
 CAUGHT = (OSError, RuntimeError, ValueError, KeyError, TypeError, IndexError)
 
 
@@ -46,6 +50,10 @@ def locked(value, identity):
 def at_login_window(value):
     seat = value["seat_active"]
     return (seat["class"], seat["service"]) == ("greeter", "gdm-launch-environment")
+
+
+def exposed(value, identity):
+    return at_login_window(value) and not locked(value, identity)
 
 
 def back(value, identity):
@@ -84,10 +92,14 @@ def judge(report):
         found.append("the user did not keep exactly one session")
     if any(value["compositors"] != start["compositors"] for value in report["samples"]):
         found.append("the same compositor process did not serve the session throughout")
+    switching = [value for value in report["samples"] if value["step"] == "switching"]
+    if any(exposed(value, identity) for value in switching):
+        found.append(EXPOSED)
     for step in AWAY:
         if not all(locked(value, identity) for value in steps[step]):
             found.append(f"{step}: the first session did not stay locked")
-        if any(value["greeter"]["reauthenticated"] for value in steps[step]):
+    for step, values in [("switching", switching), *((step, steps[step]) for step in AWAY)]:
+        if any(value["greeter"]["reauthenticated"] for value in values):
             found.append(f"{step}: GDM's login window verified the user before the right password")
     for step in ("switched", "refused"):
         if steps[step][-1]["elapsed"] - steps[step][0]["elapsed"] < MIN_HOLD:
@@ -181,7 +193,12 @@ def run(qmp, agent, evidence, record, switch_user, password_unlock):
         observe("before")
         report["inputs"].append({"sent": ROW})
         switch_user()
-        until("switched", lambda value: at_login_window(value) and locked(value, identity), SWITCH_TIMEOUT,
+
+        def switched(value):
+            if exposed(value, identity):
+                raise RuntimeError(EXPOSED)
+            return at_login_window(value)
+        until("switching", switched, SWITCH_TIMEOUT,
               "Switch User… did not leave the session locked behind GDM's login window")
         hold("switched", identity)
 
@@ -202,13 +219,17 @@ def run(qmp, agent, evidence, record, switch_user, password_unlock):
         hold("refused", identity)
 
         password("password", "tuna")
-        until("returned", lambda value: back(value, identity), RETURN_TIMEOUT,
+        # The login window's own trace of the verification can trail the unlock.
+        until("returned", lambda value: back(value, identity) and value["greeter"]["reauthenticated"],
+              RETURN_TIMEOUT,
               "the right password did not bring back the first session unlocked")
 
     def recover():
         """The first session active, unlocked and lit, whatever happened:
         logind activates it, the lock screen takes the password, and only then
-        logind unlocks it."""
+        logind unlocks it. A failed run may have left a shell menu open;
+        Escape closes it, so that it does not hold the keyboard for the later
+        gates."""
         identity = report["start"]["sessions"][0]["id"]
         ways = ["password", "unlock"]
         deadline, tried = time.monotonic() + RECOVER_TIMEOUT, None
@@ -217,6 +238,8 @@ def run(qmp, agent, evidence, record, switch_user, password_unlock):
             seat, dark = value["seat_active"]["id"], value["power_save_mode"] not in (0, None)
             report["recovery"].append({"seat": seat, "locked": value["locked"], "dark": dark})
             if seat == identity and value["locked"] is False and not dark:
+                if report["error"]:
+                    press("esc")
                 return
             if now >= deadline:
                 raise RuntimeError(f"the session did not come back after {GATE}: {report['recovery'][-1]}")

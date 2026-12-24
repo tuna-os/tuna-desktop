@@ -1902,12 +1902,14 @@ def userswitch_greeter(since, seat):
 
 def userswitch_observe(since=None):
     """The fixture user's login sessions, seat0's active session, the
-    compositor processes and lock, and the login screen."""
+    compositor processes and lock, and the login screen. The seat is read
+    before the locks: the lock comes before the switch, so a login window seen
+    here is never beside a lock state from before it."""
     if since is None:
         since = json.loads(USERSWITCH_STATE.read_text())["since"]
-    sessions = userswitch_sessions()
     active = call("loginctl", "show-seat", "seat0", "--property=ActiveSession", "--value", check=False)
     seat = userswitch_session(active) if active else {}
+    sessions = userswitch_sessions()
     state = json.loads(STATE.read_text())
     return {"sessions": [{"id": row["Id"], "locked_hint": row.get("LockedHint"), "active": row.get("Active") == "yes"}
                          for row in sessions
