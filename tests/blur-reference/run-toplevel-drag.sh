@@ -1,0 +1,169 @@
+#!/usr/bin/env bash
+# Inside the blur reference container: Fedora's real Chromium tears a tab
+# off, drops it, reattaches it, cancels with Escape and exits mid-drag
+# (scripts/tuna-toplevel-drag-proof) on the candidate Tuna Desktop
+# compositor, nested on an Xvfb of its own.
+#
+# Usage: run-toplevel-drag.sh SOURCE_REVISION SOURCE_STATUS_FILE
+# (the host's checkout: scripts/tuna-blur-parity reads both from git).
+# Everything it writes is OUT/toplevel-drag*; the proof's manifest, browser
+# log and screenshots are in OUT/toplevel-drag.
+set -euo pipefail
+[[ $# -eq 2 ]] || { echo "usage: $0 SOURCE_REVISION SOURCE_STATUS_FILE" >&2; exit 2; }
+# A session bus of its own.
+if [[ -z "${TOPLEVEL_DRAG_BUS:-}" ]]; then
+    export TOPLEVEL_DRAG_BUS=1
+    exec dbus-run-session -- "$0" "$@"
+fi
+
+OUT="${OUT:-/out}"
+BREF="${BREF:-/bref}"
+SCRIPTS="${SCRIPTS:-/proof-scripts}"
+COMPOSITOR="${COMPOSITOR:-/candidate/usr/bin/tuna-compositor}"
+BROWSER="${BROWSER:-/usr/bin/chromium-browser}"
+# A passing journey takes about a minute.
+PROOF_TIMEOUT="${PROOF_TIMEOUT:-300}"
+export DISPLAY="${DISPLAY:-:97}" GSK_RENDERER=gl GDK_BACKEND=wayland GSETTINGS_BACKEND=memory
+# Short paths: Unix socket names hold 107 bytes.
+export HOME="$OUT/toplevel-drag-home" XDG_RUNTIME_DIR="$OUT/toplevel-drag-runtime"
+export XDG_CONFIG_HOME="$HOME/.config" XDG_DATA_HOME="$HOME/.local/share" XDG_STATE_HOME="$HOME/.local/state"
+export XDG_CACHE_HOME="$HOME/.cache"
+unset WAYLAND_DISPLAY
+umask 077
+mkdir -p "$OUT" "$HOME" "$XDG_RUNTIME_DIR"
+
+pids=()
+# Why the harness itself gave up, repeated after the logs: tuna-blur-parity
+# reports the last line as the cause when the proof left none.
+failure=""
+cleanup() {
+    local pid
+    for pid in "${pids[@]}"; do
+        kill "$pid" 2>/dev/null || true
+    done
+    for pid in "${pids[@]}"; do
+        wait "$pid" 2>/dev/null || true
+    done
+    # Not evidence; the proof removes the profile itself unless killed.
+    rm -rf "$HOME" "$XDG_RUNTIME_DIR" "$OUT/toplevel-drag/profile" || true
+}
+
+failure_diagnostics() {
+    local log
+    for log in \
+        "$OUT/toplevel-drag-compositor.log" \
+        "$OUT/toplevel-drag/browser.log" \
+        "$OUT/toplevel-drag-proof.log"; do
+        if [[ -f "$log" ]]; then
+            printf '\n--- last 40 lines of %s ---\n' "$log" >&2
+            tail -n 40 "$log" >&2
+        fi
+    done
+    if [[ -n "$failure" ]]; then
+        printf '\n%s\n' "$failure" >&2
+    fi
+}
+
+on_exit() {
+    local status=$?
+    trap - EXIT
+    cleanup
+    if [[ "$status" -ne 0 ]]; then
+        failure_diagnostics
+    fi
+    exit "$status"
+}
+trap on_exit EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+Xvfb "$DISPLAY" -screen 0 1920x1200x24 >"$OUT/toplevel-drag-xvfb.log" 2>&1 &
+pids+=("$!")
+for _ in $(seq 1 50); do
+    xdotool getdisplaygeometry >/dev/null 2>&1 && break
+    sleep 0.2
+done
+xdotool getdisplaygeometry >/dev/null || {
+    failure="toplevel-drag: Xvfb did not start"
+    exit 1
+}
+
+cd "$BREF"
+export TUNA_COMPOSITOR_STATE="$OUT/toplevel-drag-state.json"
+rm -f "$TUNA_COMPOSITOR_STATE"
+"$COMPOSITOR" --backend winit --width 1920 --height 1200 --scale 1 \
+    --shell-bin "$BREF/no-shell.sh" --socket tuna-drag >"$OUT/toplevel-drag-compositor.log" 2>&1 &
+compositor_pid=$!
+pids+=("$compositor_pid")
+
+# The host window by the proof's own lookup: exactly one, owned by this PID.
+wids=()
+for _ in $(seq 1 60); do
+    mapfile -t wids < <(xdotool search --all --onlyvisible --pid "$compositor_pid" --name '^Smithay' 2>/dev/null)
+    [[ "${#wids[@]}" -gt 0 ]] && break
+    sleep 0.2
+done
+[[ "${#wids[@]}" -eq 1 ]] || {
+    failure="toplevel-drag: expected one window of compositor $compositor_pid, found ${#wids[@]}"
+    exit 1
+}
+wid="${wids[0]}"
+[[ "$(readlink -f "/proc/$compositor_pid/exe")" == "$(readlink -f "$COMPOSITOR")" ]] || {
+    failure="toplevel-drag: process $compositor_pid is not $COMPOSITOR"
+    exit 1
+}
+xdotool windowsize "$wid" 1920 1200
+
+wait_for() {
+    for _ in $(seq 1 50); do
+        jq -e "$1" "$TUNA_COMPOSITOR_STATE" >/dev/null 2>&1 && return 0
+        sleep 0.2
+    done
+    failure="toplevel-drag: compositor state never satisfied $1"
+    return 1
+}
+wait_for '.windows | length == 0'
+
+# Park the pointer away from the top-left hot corner, which would open the
+# overview. A move to the same place sends no motion, so alternate until the
+# compositor has it.
+parked=""
+for try in $(seq 1 50); do
+    xdotool mousemove --window "$wid" "$((1916 - try % 2))" 1196
+    sleep 0.2
+    if jq -e '.pointer_position[0] > 1900 and .pointer_position[1] > 1180 and .overview_open == false' \
+        "$TUNA_COMPOSITOR_STATE" >/dev/null 2>&1; then
+        parked=1
+        break
+    fi
+done
+[[ -n "$parked" ]] || {
+    failure="toplevel-drag: the pointer was not parked with the overview closed: $(
+        jq -c '{pointer_position, overview_open}' "$TUNA_COMPOSITOR_STATE" 2>&1 || true)"
+    exit 1
+}
+
+for _ in $(seq 1 50); do
+    [[ -S "$XDG_RUNTIME_DIR/tuna-drag" ]] && break
+    sleep 0.2
+done
+[[ -S "$XDG_RUNTIME_DIR/tuna-drag" ]] || {
+    failure="toplevel-drag: candidate Wayland socket did not appear"
+    exit 1
+}
+
+# SIGINT lets the proof stop its browser and write its manifest. The
+# container runs as root, where Chromium's sandbox refuses to start.
+status=0
+timeout --signal=INT --kill-after=60 "$PROOF_TIMEOUT" "$SCRIPTS/tuna-toplevel-drag-proof" \
+    --browser "$BROWSER" --browser-no-sandbox \
+    --compositor-pid "$compositor_pid" --state "$TUNA_COMPOSITOR_STATE" \
+    --artifacts "$OUT/toplevel-drag" \
+    --input-display "$DISPLAY" --wayland-display tuna-drag \
+    --source-revision "$1" --source-status "$2" \
+    >"$OUT/toplevel-drag-proof.log" 2>&1 || status=$?
+if [[ "$status" -eq 124 || "$status" -eq 137 ]]; then
+    failure="toplevel-drag: the browser journey exceeded $PROOF_TIMEOUT seconds"
+fi
+[[ "$status" -eq 0 ]] || exit "$status"
+cat "$OUT/toplevel-drag-proof.log"

@@ -8,7 +8,7 @@
 //! close first in GNOME; here the menu closes and Settings opens.
 //!
 //! The compositor recognizes the gestures
-//! (`crates/compositor/src/background_menu.rs`, wire 0.103
+//! (`crates/compositor/src/background_menu.rs`, wire 0.104
 //! `BackgroundMenu`) because the wallpaper is its own, not a shell
 //! surface; the shell draws the menu with the window menu's popup
 //! ([`crate::window_menu::WindowMenu::show`]), opened with BoxPointer's

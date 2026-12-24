@@ -23,7 +23,7 @@ use gio::prelude::*;
 use tuna_compositor::gdm_reauth::{Reauth, Source};
 use tuna_compositor::pam_backend::{Backend, ConversationTicket, Initial, Verification};
 use tuna_compositor::pam_cancel::Cancellation;
-use tuna_compositor::pam_conversation::{Binding, Challenge, Origin, Policy};
+use tuna_compositor::pam_conversation::{Binding, Challenge, Offered, Origin, Policy};
 use tuna_compositor::pam_helper::{Answer, AnswerText, Refusal, Style};
 use tuna_shell_control::Secret;
 
@@ -88,9 +88,9 @@ struct Card {
     json_enabled: AtomicBool,
     /// Whether the user logged in online.
     approved: Arc<AtomicBool>,
-    /// The one reply (the right PIN, everything echoed) that lets a passkey
-    /// in, whatever `approved` says.
-    passkey_reply: Option<&'static str>,
+    /// The replies by mechanism id (the right PIN, everything echoed) that let
+    /// a passkey or a smart card in, whatever `approved` says.
+    pin_replies: &'static [(&'static str, &'static str)],
 }
 
 impl Card {
@@ -504,12 +504,15 @@ fn json_reply(
             .unwrap();
     };
     let value = |json: &str| serde_json::from_str::<serde_json::Value>(json).unwrap();
-    let right = match card.passkey_reply {
-        Some(right) if value(&json)["authSelection"].get("key1").is_some() => {
-            value(&json) == value(right)
-        }
-        _ => card.approved.load(Ordering::SeqCst),
-    };
+    let sent = value(&json);
+    let right = card
+        .pin_replies
+        .iter()
+        .find(|(id, _)| sent["authSelection"].get(id).is_some())
+        .map_or_else(
+            || card.approved.load(Ordering::SeqCst),
+            |(_, right)| sent == value(right),
+        );
     if right {
         emit("VerificationComplete", (service.as_str(),).to_variant());
     } else {
@@ -812,16 +815,21 @@ struct Web {
 
 impl Web {
     fn start(json: Option<String>, switchable: bool) -> Self {
+        Self::with_card_setting(json, switchable, true)
+    }
+
+    fn with_card_setting(json: Option<String>, switchable: bool, smartcard: bool) -> Self {
         let approved: Arc<AtomicBool> = Arc::default();
         let card = Card {
             json: json.map(|json| (WEB, json)),
             approved: approved.clone(),
-            passkey_reply: Some(PASSKEY_REPLY),
+            pin_replies: &[("key1", PASSKEY_REPLY), ("card:1", SMARTCARD_REPLY)],
             ..Card::default()
         };
         let gdm = FakeGdm::with_card(false, right_password(), card);
         let helpers = Arc::new(AtomicUsize::new(0));
-        let source = Source::with_switchable(&gdm.manager, true, move || switchable);
+        let source =
+            Source::with_settings(&gdm.manager, true, move || switchable, move || smartcard);
         Self {
             password: backend(Reauth::password(source.clone()), &helpers),
             web: backend(Reauth::web_login(source), &helpers),
@@ -868,7 +876,7 @@ fn a_web_login_unlocks_only_once_it_was_approved() {
         assert!(offer.web_login.as_ref().unwrap().expires.is_some());
         assert_eq!(web.gdm.count("Reply"), usize::from(approved));
         assert!(ticket.try_outcome().is_none(), "an offer is no result");
-        reply(offer, request, "");
+        choose(offer, request, Offered::WebLogin);
         assert_eq!(
             outcome(&mut ticket),
             Verification::Retired {
@@ -888,7 +896,7 @@ fn a_web_login_unlocks_only_once_it_was_approved() {
 /// stays locked, even with the login approved.
 #[test]
 fn a_cancelled_expired_or_stale_web_login_stays_locked() {
-    for case in ["cancel", "expired", "stale", "text", "reset"] {
+    for case in ["cancel", "expired", "stale", "text", "nothing", "reset"] {
         let web = Web::start(
             Some(web_request(if case == "expired" { 1 } else { 0 })),
             true,
@@ -904,23 +912,21 @@ fn a_cancelled_expired_or_stale_web_login_stays_locked() {
             "expired" => {
                 let expires = offer.web_login.as_ref().unwrap().expires.unwrap();
                 std::thread::sleep(expires.saturating_duration_since(Instant::now()));
-                reply(offer, 1, "");
+                choose(offer, 1, Offered::WebLogin);
             }
             "stale" => {
                 let sequence = offer.sequence + 1;
-                let answer = Answer {
-                    index: 0,
-                    text: Some(AnswerText::new(String::new())),
-                };
                 assert!(offer
                     .response
-                    .submit(binding(1), sequence, vec![answer])
+                    .submit_offered(binding(1), sequence, Offered::WebLogin)
                     .is_err());
             }
+            // Plain text is no answer to an offer, whatever it says.
             "text" => reply(offer, 1, "typed"),
+            "nothing" => reply(offer, 1, ""),
             _ => {
                 web.gdm.reset();
-                reply(offer, 1, "");
+                choose(offer, 1, Offered::WebLogin);
             }
         }
         assert_eq!(
@@ -982,7 +988,7 @@ fn a_passkey_unlocks_only_with_the_right_pin() {
         let offer = passkey_offer(&ticket, true);
         assert!(offer.web_login.is_none());
         assert!(ticket.try_outcome().is_none(), "an offer is no result");
-        reply(offer, request, pin);
+        choose(offer, request, passkey_pin(pin));
         assert_eq!(
             outcome(&mut ticket),
             Verification::Retired {
@@ -1011,19 +1017,15 @@ fn a_cancelled_empty_stale_or_keyless_passkey_stays_locked() {
                 ticket.cancel();
                 drop(offer);
             }
-            "empty" => reply(offer, 1, ""),
+            "empty" => choose(offer, 1, passkey_pin("")),
             "stale" => {
                 let sequence = offer.sequence + 1;
-                let answer = Answer {
-                    index: 0,
-                    text: Some(AnswerText::new("4711".into())),
-                };
                 assert!(offer
                     .response
-                    .submit(binding(1), sequence, vec![answer])
+                    .submit_offered(binding(1), sequence, passkey_pin("4711"))
                     .is_err());
             }
-            _ => reply(offer, 1, "4711"),
+            _ => choose(offer, 1, passkey_pin("4711")),
         }
         assert!(!outcome(&mut ticket).authenticated(), "{case}");
         assert_eq!(web.gdm.count("Reply"), 0, "{case}");
@@ -1052,7 +1054,12 @@ fn a_passkey_and_a_web_login_share_one_request_and_one_answer() {
         if let Some(expires) = expires {
             std::thread::sleep(expires.saturating_duration_since(Instant::now()));
         }
-        reply(offer, 1, answer);
+        let answer = if answer.is_empty() {
+            Offered::WebLogin
+        } else {
+            passkey_pin(answer)
+        };
+        choose(offer, 1, answer);
         assert_eq!(outcome(&mut ticket).authenticated(), unlocks, "{case}");
         assert_eq!(web.gdm.count("Reply"), usize::from(unlocks), "{case}");
         let begins = web
@@ -1061,6 +1068,184 @@ fn a_passkey_and_a_web_login_share_one_request_and_one_answer() {
         assert_eq!(begins, 1, "one conversation for both");
         web.finish();
     }
+}
+
+/// The right PIN for the second certificate, everything SSSD needs echoed.
+const SMARTCARD_REPLY: &str = r#"{"authSelection": {"status": "Ok", "card:1":
+    {"pin": "4711", "tokenName": "token-2", "moduleName": "module.so",
+     "keyId": "key-2", "label": "label-2"}}}"#;
+
+/// `json` with SSSD's smart card of two certificates added, the second one's
+/// reader with its own keypad if `keypad`.
+fn with_smartcard(json: &str, keypad: bool) -> String {
+    let mut request: serde_json::Value = serde_json::from_str(json).unwrap();
+    let certificate = |number: u32, keypad: bool| {
+        let mut certificate = serde_json::json!({
+            "tokenName": format!("token-{number}"), "moduleName": "module.so",
+            "keyId": format!("key-{number}"), "label": format!("label-{number}"),
+            "certInstruction": format!("Certificate {number}\nCN=Ada,O=Example"),
+            "pinPrompt": format!("PIN {number}"),
+        });
+        if keypad {
+            certificate["usesKeypad"] = true.into();
+        }
+        certificate
+    };
+    request["authSelection"]["mechanisms"]["card:1"] = serde_json::json!({
+        "name": "Smartcard", "role": "smartcard",
+        "certificates": [certificate(1, false), certificate(2, keypad)],
+    });
+    request.to_string()
+}
+
+const NOTHING: &str = r#"{"authSelection": {"mechanisms": {}, "priority": []}}"#;
+
+/// The conversation's smart card, as SSSD offered it.
+fn smartcard_offer(ticket: &ConversationTicket) -> Challenge {
+    let offer = challenge(ticket);
+    let certificates = offer.smartcard.as_ref().expect("a smart card");
+    let shown: Vec<_> = certificates
+        .iter()
+        .map(|c| {
+            (
+                c.title.as_str(),
+                c.subtitle.as_deref(),
+                c.pin_prompt.as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            ("Ada", Some("Certificate 1 — Example"), "PIN 1"),
+            ("Ada", Some("Certificate 2 — Example"), "PIN 2"),
+        ]
+    );
+    offer
+}
+
+fn card_pin(certificate: usize, pin: &str) -> Offered {
+    Offered::Smartcard {
+        certificate,
+        pin: AnswerText::new(pin.into()),
+    }
+}
+
+/// The PIN goes back once, for the certificate chosen, and only GDM's
+/// completion unlocks; the password beside it goes on.
+#[test]
+fn an_sssd_smart_card_unlocks_only_with_the_right_pin() {
+    let web = Web::start(Some(with_smartcard(NOTHING, false)), true);
+    web.approved.store(true, Ordering::SeqCst);
+    let mut typed = conversation(&web.password, 1);
+    for (request, certificate, pin, right) in [
+        (2, 1, "1234", false),
+        (3, 0, "4711", false),
+        (4, 1, "4711", true),
+    ] {
+        let mut ticket = conversation(&web.web, request);
+        let offer = smartcard_offer(&ticket);
+        assert!(offer.web_login.is_none() && offer.passkey.is_none());
+        assert!(ticket.try_outcome().is_none(), "an offer is no result");
+        choose(offer, request, card_pin(certificate, pin));
+        assert_eq!(
+            outcome(&mut ticket),
+            Verification::Retired {
+                authenticated: right
+            }
+        );
+    }
+    assert_eq!(web.gdm.count("Reply"), 3);
+    assert_eq!(web.gdm.count("Cancel"), 0);
+    answer_password(&typed, 1, "right");
+    assert!(outcome(&mut typed).authenticated());
+    web.finish();
+}
+
+/// Nothing but the PIN of a certificate of this request goes to GDM: an empty
+/// one only with a keypad, where it is no web login's Done.
+#[test]
+fn a_cancelled_empty_stale_or_wrong_certificate_answer_stays_locked() {
+    for (case, keypad, answer, replies) in [
+        ("cancel", false, None, 0),
+        ("stale", false, Some(card_pin(1, "4711")), 0),
+        ("empty", false, Some(card_pin(1, "")), 0),
+        ("no such certificate", false, Some(card_pin(2, "4711")), 0),
+        ("not offered", false, Some(passkey_pin("4711")), 0),
+        ("typed beside a keypad", true, Some(card_pin(1, "4711")), 0),
+        // The reader's own PIN decides, which this GDM refuses.
+        ("keypad", true, Some(card_pin(1, "")), 1),
+    ] {
+        let web = Web::start(Some(with_smartcard(&web_request(0), keypad)), true);
+        web.approved.store(true, Ordering::SeqCst);
+        let mut ticket = conversation(&web.web, 1);
+        let offer = smartcard_offer(&ticket);
+        assert_eq!(offer.smartcard.as_ref().unwrap()[1].uses_keypad, keypad);
+        match answer {
+            None => {
+                ticket.cancel();
+                drop(offer);
+            }
+            Some(answer) if case == "stale" => {
+                let sequence = offer.sequence + 1;
+                assert!(offer
+                    .response
+                    .submit_offered(binding(1), sequence, answer)
+                    .is_err());
+            }
+            Some(answer) => choose(offer, 1, answer),
+        }
+        assert!(!outcome(&mut ticket).authenticated(), "{case}");
+        assert_eq!(web.gdm.count("Reply"), replies, "{case}");
+        if replies == 1 {
+            let sent = web.gdm.log.lock().unwrap().join("\n");
+            assert!(sent.contains(r#""usesKeypad":true"#) && sent.contains(r#""pin":"","#));
+            assert!(!sent.contains("idp1"), "not the web login's Done");
+        }
+        web.finish();
+    }
+}
+
+/// One request with all three offers all, and takes one answer, for any.
+#[test]
+fn a_smart_card_shares_one_request_and_one_answer_with_the_others() {
+    for (case, answer) in [
+        ("smart card", card_pin(1, "4711")),
+        ("passkey", passkey_pin("4711")),
+        ("web login", Offered::WebLogin),
+    ] {
+        let request = with_smartcard(&passkey_request(true, Some(0)), false);
+        let web = Web::start(Some(request), true);
+        web.approved.store(true, Ordering::SeqCst);
+        let mut ticket = conversation(&web.web, 1);
+        let offer = smartcard_offer(&ticket);
+        assert!(offer.web_login.is_some() && offer.passkey.is_some());
+        choose(offer, 1, answer);
+        assert!(outcome(&mut ticket).authenticated(), "{case}");
+        assert_eq!(web.gdm.count("Reply"), 1, "{case}");
+        web.finish();
+    }
+}
+
+/// `enable-smartcard-authentication` off: the compositor itself drops the
+/// smart card, and declines the request when nothing else is left.
+#[test]
+fn the_smart_card_setting_drops_only_the_smart_card() {
+    let web = Web::with_card_setting(Some(with_smartcard(&web_request(0), false)), true, false);
+    let ticket = conversation(&web.web, 1);
+    let offer = web_offer(&ticket);
+    assert!(offer.smartcard.is_none());
+    drop(offer);
+    drop(ticket);
+    web.finish();
+    let web = Web::with_card_setting(Some(with_smartcard(NOTHING, false)), true, false);
+    let mut typed = conversation(&web.password, 1);
+    let mut ticket = conversation(&web.web, 2);
+    assert_eq!(ticket_refusal(&mut ticket), Some(Refusal::Unavailable));
+    assert_eq!(web.gdm.count("Reply") + web.gdm.count("Cancel"), 0);
+    answer_password(&typed, 1, "right");
+    assert!(outcome(&mut typed).authenticated());
+    web.finish();
 }
 
 /// Without a web login to offer the service is left as it is: no `Cancel`,
@@ -1213,6 +1398,19 @@ fn reply(query: Challenge, request: u64, text: &str) {
             }],
         )
         .unwrap();
+}
+
+/// Answer one of the mechanisms offered together.
+fn choose(offer: Challenge, request: u64, offered: Offered) {
+    let sequence = offer.sequence;
+    offer
+        .response
+        .submit_offered(binding(request), sequence, offered)
+        .unwrap();
+}
+
+fn passkey_pin(pin: &str) -> Offered {
+    Offered::Passkey(AnswerText::new(pin.into()))
 }
 
 /// The conversation's choice list.

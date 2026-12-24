@@ -145,7 +145,7 @@ class QemuVM:
             'image_changed': False, 'builder': 'corral pkg/bootc LocalBuilder (bootc install to-disk)',
             'helper': f'scripts/lib/{DISK_HELPER.name}', 'log': 'disk-build.log',
             'helper_sha256': hashlib.sha256(DISK_HELPER.read_bytes()).hexdigest(),
-            'kernel_arguments': ['console=tty0', 'console=ttyS0,115200n8'],
+            'kernel_arguments': ['console=tty0', 'console=ttyS0,115200n8', 'systemd.wants=sshd.service'],
             'root_ssh_key': {'public_key': public.read_text().strip(), 'private_key_recorded': False,
                              'lifetime': 'generated for this run and deleted with it'},
             'account': {'user': user, 'created': 'in the installed system, before the first boot'}})
