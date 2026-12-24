@@ -457,6 +457,8 @@ jobs:
       - id: test-strategy
         run: scripts/tuna-test-strategy --test-list test-list.txt --report test-strategy-report.md
       - run: python3 scripts/lib/victory-signal-tests.py
+      # G-SWIPE-GNOME51's frame check (P-IN-02).
+      - run: python3 scripts/lib/tuna-swipe-frames-tests.py
       - uses: actions/upload-artifact@v7.0.2
         if: ${{ !cancelled() && steps.test-strategy.outcome != 'skipped' }}
         with:
