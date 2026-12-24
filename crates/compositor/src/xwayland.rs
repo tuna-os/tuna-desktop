@@ -342,17 +342,25 @@ impl X11Frame {
         }
     }
 
-    /// The client size inside a frame size:
-    /// `meta_window_frame_rect_to_client_rect`.
+    /// The client size inside a frame size.
     pub fn client_size(
         &self,
         frame: smithay::utils::Size<i32, smithay::utils::Logical>,
     ) -> smithay::utils::Size<i32, smithay::utils::Logical> {
-        let rect = smithay::utils::Rectangle::from_size(frame);
+        self.client_rect(smithay::utils::Rectangle::from_size(frame))
+            .size
+    }
+
+    /// The client rectangle inside a frame rectangle:
+    /// `meta_window_frame_rect_to_client_rect`.
+    pub fn client_rect(
+        &self,
+        frame: smithay::utils::Rectangle<i32, smithay::utils::Logical>,
+    ) -> smithay::utils::Rectangle<i32, smithay::utils::Logical> {
         if self.framed {
-            self.extents.frame_rect_to_client_rect(rect).size
+            self.extents.frame_rect_to_client_rect(frame)
         } else {
-            self.extents.frame_rect_to_buffer_rect(rect).size
+            self.extents.frame_rect_to_buffer_rect(frame)
         }
     }
 

@@ -286,8 +286,13 @@ before decoding.
   card. One answer uses up every offer of the request. `sssd_smartcard_valid`
   bounds the list (`MAX_AUTH_CHOICES`) and its texts. SSSD's token, module,
   key id, label and mechanism id stay in the compositor (#366).
-- Background menu (0.104): `Message::BackgroundMenu { connector, x, y }`
-  (appended, peers >=104) asks for gnome-shell's background menu ("Change
+- Resize popup (0.104): `Message::ResizePopup { popup: Option<ResizePopup> }`
+  (appended, peers >=104) carries the client area of an X11 window with resize
+  increments while it is resized, and its size in them (a terminal's columns
+  and rows); `None` once the resize ends. Decoding bounds the rectangle as
+  `ShowCloseDialog`'s and refuses a negative count (#1946).
+- Background menu (0.105): `Message::BackgroundMenu { connector, x, y }`
+  (appended, peers >=105) asks for gnome-shell's background menu ("Change
   Background…", "Display Settings", "Settings") after a right click, or a
   press or touch held 500 ms, on the bare wallpaper. `x`/`y` are logical
   pixels local to the output `connector` (`None`: the primary output). Never

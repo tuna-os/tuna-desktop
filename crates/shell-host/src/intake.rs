@@ -117,6 +117,19 @@ fn system_scope_hint(hints: &HashMap<String, zbus::OwnedVariant>) -> bool {
     string_hint(hints, "x-gnome-privacy-scope") == "system"
 }
 
+/// The `resident` hint: the notification outlives its actions. GNOME reads
+/// it by JavaScript truthiness (`!!hints.resident`), so a number that is
+/// not zero counts as well as `true`.
+fn resident_hint(hints: &HashMap<String, zbus::OwnedVariant>) -> bool {
+    match hint_value(hints, "resident") {
+        Some(zbus::Variant::Bool(on)) => on,
+        Some(zbus::Variant::U8(n)) => n != 0,
+        Some(zbus::Variant::I32(n)) => n != 0,
+        Some(zbus::Variant::U32(n)) => n != 0,
+        _ => false,
+    }
+}
+
 /// The conversation the notification belongs to: Tuna's `x-tuna-thread`
 /// hint, told apart by the standard `category`. A category alone names
 /// none.
@@ -190,6 +203,7 @@ impl Notifications {
                 .unwrap_or_default(),
             gtk: None,
             thread: thread_hint(&hints),
+            resident: resident_hint(&hints),
         };
         drop(hints);
         let center = self.center.clone();
@@ -550,6 +564,9 @@ impl NotificationBus {
                 return Err(NotificationError::UnknownAction);
             }
             center.invoke_action(id as u64, action)?;
+            // A resident notification's banner survives its actions, but
+            // not a reply: the field it was typed in is done.
+            center.dismiss(id as u64)?;
             origin
         };
         let Some(origin) = origin else {
@@ -845,6 +862,7 @@ mod tests {
             ("sound-file", Variant::from("/usr/share/sounds/proof.oga")),
             ("suppress-sound", Variant::Bool(true)),
             ("x-gnome-privacy-scope", Variant::from("system")),
+            ("resident", Variant::Bool(true)),
         ]);
         assert_eq!(urgency_hint(&hints), Urgency::Critical);
         assert_eq!(string_hint(&hints, "desktop-entry"), "tuna-proof-notes");
@@ -855,6 +873,11 @@ mod tests {
             ("message-new-instant", "/usr/share/sounds/proof.oga")
         );
         assert!(system_scope_hint(&hints));
+        assert!(resident_hint(&hints));
+        assert!(resident_hint(&wrapped_hints(&[(
+            "resident",
+            Variant::I32(1)
+        )])));
 
         let hints = wrapped_hints(&[("sound-name", Variant::from("message-new-instant"))]);
         assert_eq!(sound_hints(&hints).name, "message-new-instant");
@@ -863,11 +886,14 @@ mod tests {
         let hints = wrapped_hints(&[
             ("urgency", Variant::U8(0)),
             ("x-gnome-privacy-scope", Variant::from("user")),
+            ("resident", Variant::Bool(false)),
         ]);
         assert_eq!(urgency_hint(&hints), Urgency::Low);
         assert_eq!(string_hint(&hints, "desktop-entry"), "");
         assert!(sound_hints(&hints).is_empty());
         assert!(!system_scope_hint(&hints));
+        assert!(!resident_hint(&hints));
+        assert!(!resident_hint(&wrapped_hints(&[])));
     }
 
     #[test]

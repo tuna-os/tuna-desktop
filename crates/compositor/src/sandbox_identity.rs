@@ -221,17 +221,69 @@ fn discover(credentials: &zbus::fdo::ConnectionCredentials) -> Option<String> {
         .flatten()
 }
 
-type ResultCell = Arc<OnceLock<Option<String>>>;
-type Job = (
-    Arc<zbus::fdo::ConnectionCredentials>,
-    ResultCell,
-    fn(&zbus::fdo::ConnectionCredentials) -> Option<String>,
-);
+/// Whether a caller runs in an app sandbox. Unlike the app ids above, where
+/// "none" also covers a failed lookup, this says when it could not tell, so
+/// an interface open to native processes can refuse those callers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Confinement {
+    /// Neither Flatpak nor Snap; a systemd `app-*.scope` does not count.
+    Native,
+    Sandboxed,
+    /// The process is gone or its metadata may not be read.
+    Unknown,
+}
 
-fn spawn_metadata_job(
+fn confinement_from_proc(process: &Path) -> Confinement {
+    use std::io::ErrorKind;
+    // Any `.flatpak-info` counts, well-formed or not.
+    match std::fs::symlink_metadata(process.join("root/.flatpak-info")) {
+        Ok(_) => return Confinement::Sandboxed,
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(_) => return Confinement::Unknown,
+    }
+    let mut profile = Vec::new();
+    let read = std::fs::File::open(process.join("attr/current"))
+        .and_then(|file| file.take(4096).read_to_end(&mut profile));
+    match read {
+        Ok(_) if snap_id(&profile).is_some() => Confinement::Sandboxed,
+        Err(error) if error.kind() == ErrorKind::PermissionDenied => Confinement::Unknown,
+        // Without a security module the kernel has no profile to read.
+        _ => Confinement::Native,
+    }
+}
+
+/// The confinement of a D-Bus peer, pinned by its pidfd where the bus
+/// supplies one (as [`discover_app_id`]).
+pub(crate) fn confinement(credentials: &zbus::fdo::ConnectionCredentials) -> Confinement {
+    let Some(pid) = credentials.process_id().filter(|pid| *pid != 0) else {
+        return Confinement::Unknown;
+    };
+    let process = std::path::PathBuf::from(format!("/proc/{pid}"));
+    let found = confinement_from_proc(&process);
+    // Checked last: a process that died meanwhile left no files to find.
+    let alive = match credentials.process_fd() {
+        Some(pin) => {
+            crate::capture_security::pidfd_pid(pin.as_fd()) == Some(pid)
+                && crate::capture_security::pidfd_live(pin.as_fd())
+        }
+        None => process.exists(),
+    };
+    if alive {
+        found
+    } else {
+        Confinement::Unknown
+    }
+}
+
+type ResultCell<T> = Arc<OnceLock<T>>;
+type Job = Box<dyn FnOnce() + Send>;
+
+/// Run `resolver` on a worker; `busy` is the result when none is free.
+fn spawn_metadata_job<T: Send + Sync + 'static>(
     credentials: Arc<zbus::fdo::ConnectionCredentials>,
-    resolver: fn(&zbus::fdo::ConnectionCredentials) -> Option<String>,
-) -> ResultCell {
+    resolver: fn(&zbus::fdo::ConnectionCredentials) -> T,
+    busy: T,
+) -> ResultCell<T> {
     // A peer's root can contain a slow FUSE/network filesystem. Never read
     // it in client acceptance, D-Bus admission or the compositor event loop.
     // Bound both blocked workers and queued process descriptors.
@@ -249,10 +301,10 @@ fn spawn_metadata_job(
                         .lock()
                         .ok()
                         .and_then(|receiver| receiver.recv().ok());
-                    let Some((credentials, result, resolver)) = job else {
+                    let Some(job) = job else {
                         break;
                     };
-                    let _ = result.set(resolver(&credentials));
+                    job();
                 })
                 .is_ok()
             {
@@ -262,24 +314,35 @@ fn spawn_metadata_job(
         (workers > 0).then_some(sender)
     });
     let result = ResultCell::default();
-    if queue.as_ref().is_none_or(|queue| {
-        queue
-            .try_send((credentials, result.clone(), resolver))
-            .is_err()
-    }) {
-        let _ = result.set(None);
+    let resolved = result.clone();
+    let job: Job = Box::new(move || {
+        let _ = resolved.set(resolver(&credentials));
+    });
+    if queue
+        .as_ref()
+        .is_none_or(|queue| queue.try_send(job).is_err())
+    {
+        let _ = result.set(busy);
     }
     result
 }
 
-pub(crate) fn discover_async(credentials: Arc<zbus::fdo::ConnectionCredentials>) -> ResultCell {
-    spawn_metadata_job(credentials, discover)
+pub(crate) fn discover_async(
+    credentials: Arc<zbus::fdo::ConnectionCredentials>,
+) -> ResultCell<Option<String>> {
+    spawn_metadata_job(credentials, discover, None)
+}
+
+pub(crate) fn confinement_async(
+    credentials: Arc<zbus::fdo::ConnectionCredentials>,
+) -> ResultCell<Confinement> {
+    spawn_metadata_job(credentials, confinement, Confinement::Unknown)
 }
 
 pub(crate) fn discover_app_id_async(
     credentials: Arc<zbus::fdo::ConnectionCredentials>,
-) -> ResultCell {
-    spawn_metadata_job(credentials, discover_app_id)
+) -> ResultCell<Option<String>> {
+    spawn_metadata_job(credentials, discover_app_id, None)
 }
 
 #[cfg(test)]
@@ -413,6 +476,61 @@ mod tests {
             caller_app_id_from_proc(dir.path()),
             Some("org.tunaos.compass".into())
         );
+    }
+
+    #[test]
+    fn confinement_tells_sandboxes_from_native_app_scopes() {
+        let dir = tempfile::tempdir().unwrap();
+        let process = dir.path();
+        std::fs::create_dir_all(process.join("root")).unwrap();
+        std::fs::create_dir_all(process.join("attr")).unwrap();
+        // A terminal's scope is no sandbox.
+        std::fs::write(
+            process.join("cgroup"),
+            b"0::/user.slice/app-gnome-org.gnome.Ptyxis-123.scope\n",
+        )
+        .unwrap();
+        assert_eq!(confinement_from_proc(process), Confinement::Native);
+        std::fs::write(process.join("attr/current"), b"unconfined\n").unwrap();
+        assert_eq!(confinement_from_proc(process), Confinement::Native);
+        std::fs::write(
+            process.join("attr/current"),
+            b"snap.firefox.firefox (enforce)\n",
+        )
+        .unwrap();
+        assert_eq!(confinement_from_proc(process), Confinement::Sandboxed);
+        std::fs::remove_file(process.join("attr/current")).unwrap();
+        std::fs::write(process.join("root/.flatpak-info"), b"not a key file").unwrap();
+        assert_eq!(confinement_from_proc(process), Confinement::Sandboxed);
+        // A root that cannot be looked into proves nothing.
+        std::fs::remove_dir_all(process.join("root")).unwrap();
+        std::fs::write(process.join("root"), b"").unwrap();
+        assert_eq!(confinement_from_proc(process), Confinement::Unknown);
+    }
+
+    #[test]
+    fn confinement_needs_a_live_process_of_the_right_pin() {
+        let pid = std::process::id();
+        let credentials = |pid| zbus::fdo::ConnectionCredentials::default().set_process_id(pid);
+        let pidfd = || {
+            rustix::process::pidfd_open(
+                rustix::process::getpid(),
+                rustix::process::PidfdFlags::empty(),
+            )
+            .unwrap()
+        };
+        assert_eq!(confinement(&Default::default()), Confinement::Unknown);
+        assert_eq!(confinement(&credentials(u32::MAX)), Confinement::Unknown);
+        assert_eq!(
+            confinement(&credentials(1).set_process_fd(pidfd().into())),
+            Confinement::Unknown
+        );
+        assert_eq!(
+            confinement(&credentials(pid).set_process_fd(pidfd().into())),
+            Confinement::Native
+        );
+        // A bus that sends no pidfd.
+        assert_eq!(confinement(&credentials(pid)), Confinement::Native);
     }
 
     #[test]

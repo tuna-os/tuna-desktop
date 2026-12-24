@@ -303,6 +303,10 @@
 #                    disabled back to the list, with no banner
 #   G-NOTIFY-EXPANDED banners open collapsed unless critical or
 #                    force-expanded; the pointer expands and holds them
+#   G-NOTIFY-HOVER-FOCUS the pointer on a banner gives it the keyboard,
+#                    and the session's shortcuts still work
+#   G-NOTIFY-LIST-EXPANDED a date-menu card's expand button shows the
+#                    whole body and the actions, which reach the sender
 #   G-NOTIFY-CALENDAR-MEDIA an MPRIS player lists in the date menu above
 #                    the notifications, its controls reach it, by its
 #                    app's enable, gone when it leaves the bus (#1037)
@@ -543,6 +547,8 @@
 #                  the right way up (#61)
 #   G-SCREENSHOT-BUTTON the quick-settings button saves one under
 #                  Pictures/Screenshots and lists "Screenshot captured"
+#   G-SCREENSHOT-INTERACTIVE-OFF interactive-portal off refuses the
+#                  portal's interactive screenshot without showing the UI (#590)
 #   G-SCREENCAST   a client doing what xdg-desktop-portal-gnome does lists
 #                  the monitor (Mutter DisplayConfig), records it (Mutter
 #                  ScreenCast) and pulls a frame over PipeWire (#61)
@@ -983,6 +989,11 @@
 #   G-SCROLL-DIALOG  GTK dialogs float over their parent in the strip
 #   G-SCROLL-SETTING org.tuna.shell.wm layout-mode moves the session live;
 #                    Super+Shift+T and the Window Layout tile write it
+#   G-SCROLL-SCRIPTING org.tuna.Shell.Strip on the session bus is refused
+#                    until org.tuna.shell.strip scripting is on, then
+#                    focuses, moves and resizes columns and reads the
+#                    layout, answering false when nothing changed (#2014)
+#   G-SCROLL-SCRIPTING-LOCKED it answers Locked on the lock screen
 #   G-QS-WINDOW-LAYOUT the Window Layout tile's menu picks Mosaic and
 #                    opens its settings page (#2017), and pressing
 #                    the tile switches between Windowed and the last

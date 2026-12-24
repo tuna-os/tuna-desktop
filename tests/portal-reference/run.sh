@@ -124,6 +124,16 @@ PERMISSIONS
     fi
 done
 [ -s /out/screenshot-grant.png ] && [ ! -f /out/screenshot-cancel.png ]
+# Interactive requests open the shell's own screenshot UI (#590): Escape
+# gives the app nothing, a dragged area and Return exactly those pixels.
+for decision in interactive-cancel interactive-area; do
+    python3 /repo/scripts/lib/tuna-portal-screenshot-client.py "/out/screenshot-$decision.png" "$decision" >"/out/screenshot-$decision.log" 2>&1 & shot_client=$!
+    end=$((SECONDS + 15))
+    until [ -s "/out/screenshot-$decision.waiting" ]; do [ "$SECONDS" -lt "$end" ] || { cat "/out/screenshot-$decision.log"; echo "timed out waiting for the screenshot client: /out/screenshot-$decision.waiting" >&2; exit 1; }; sleep .1; done
+    python3 /repo/scripts/lib/tuna-portal-interactive-ui.py "/out/screenshot-$decision.png" "$decision" >"/out/screenshot-$decision-ui.log" 2>&1
+    wait "$shot_client"
+done
+[ -s /out/screenshot-interactive-area.png ] && [ ! -f /out/screenshot-interactive-cancel.png ]
 for decision in cancel grant disconnect; do
     python3 /repo/scripts/lib/tuna-portal-capture-client.py "/out/$decision.png" "$decision" >"/out/$decision.log" 2>&1 & client=$!
     python3 /repo/scripts/lib/tuna-portal-consent.py "/out/a11y-$decision.json" "$decision"
@@ -147,13 +157,20 @@ python3 /repo/scripts/lib/tuna-portal-capture-client.py /out/lock-grant.png revo
 python3 /repo/scripts/lib/tuna-portal-consent.py /out/a11y-lock-grant.json grant
 end=$((SECONDS + 30))
 until [ -s /out/lock-grant.active ] && jq -e '.capture_streams > 0 and (.locked | not)' "$TUNA_COMPOSITOR_STATE" >/dev/null; do [ "$SECONDS" -lt "$end" ] || { echo 'timed out waiting for an active capture stream before the lock' >&2; exit 1; }; sleep .1; done
+# The same lock closes a screenshot UI an app is waiting on: the screen it
+# froze is not delivered.
+python3 /repo/scripts/lib/tuna-portal-screenshot-client.py /out/screenshot-interactive-revoke.png interactive-revoke >/out/screenshot-interactive-revoke.log 2>&1 & shot_client=$!
+end=$((SECONDS + 15))
+until [ -s /out/screenshot-interactive-revoke.waiting ] && jq -e 'any(.layers[]; .namespace == "tuna-screenshot-ui")' "$TUNA_COMPOSITOR_STATE" >/dev/null; do [ "$SECONDS" -lt "$end" ] || { cat /out/screenshot-interactive-revoke.log; echo 'timed out waiting for the screenshot UI before the lock' >&2; exit 1; }; sleep .1; done
 gdbus call --session --dest org.gnome.ScreenSaver --object-path /org/gnome/ScreenSaver --method org.gnome.ScreenSaver.SetActive true >/out/lock.log
 end=$((SECONDS + 5))
 touch /out/lock-grant.revoke
 wait "$client"
 until jq -e '.locked and .capture_streams == 0' "$TUNA_COMPOSITOR_STATE" >/dev/null; do [ "$SECONDS" -lt "$end" ] || { echo 'timed out waiting for the lock to revoke the capture streams' >&2; exit 1; }; sleep .1; done
+wait "$shot_client"
 python3 /repo/scripts/lib/tuna-capture-security-client.py > /out/locked-denial.log
 python3 /repo/scripts/lib/tuna-portal-screenshot-client.py /out/screenshot-locked.png locked >/out/screenshot-locked.log 2>&1
+python3 /repo/scripts/lib/tuna-portal-screenshot-client.py /out/screenshot-interactive-locked.png interactive-locked >/out/screenshot-interactive-locked.log 2>&1
 python3 /repo/scripts/lib/tuna-portal-capture-client.py /out/locked.png locked >/out/locked.log 2>&1 & client=$!
 sleep 2
 if [ ! -f /out/locked.response.json ]; then python3 /repo/scripts/lib/tuna-portal-consent.py /out/a11y-locked.json grant; fi
@@ -164,3 +181,4 @@ jq -e 'all(.[]; .type != "PipeWire:Interface:Node" or (.info.props["node.name"] 
 printf '%s\n' 'GNOME51 genuine portal: Screenshot Access Deny/Allow/readable1280x800PNG and authenticated locked false-result completion with empty URI/unchanged images; untrusted/spoof denial, ScreenCast picker Cancel, Share/FD/frame, foreign owner rejection, Close and client/backend-disconnect/node removal, active external stream revoked on lock, locked denial' > /out/assertions.txt
 # The GTK3 journey above runs under set -e: reaching here means all of it passed.
 printf '%s\n' 'V-GTK3-PORTAL pass GTK3 app FileChooser opens, is parented to the app window and returns a file through the real GNOME/Nautilus portal (six live journeys, revoked-handle negative)' >> /out/assertions.txt
+printf '%s\n' 'V-PORTAL-INTERACTIVE pass an interactive Screenshot request through the installed GNOME 51 portal opens the screenshot UI: Escape returns no URI or file, a dragged area returns exactly the pixels on screen there, a lock closes the waiting UI without a picture and a locked session returns nothing' >> /out/assertions.txt

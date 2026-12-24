@@ -25,14 +25,14 @@
 - cargo:an_open_window_switcher_opens_no_menu
 - cargo:the_strips_tabs_previews_and_held_column_are_not_the_wallpaper
 - cargo:the_menu_position_is_local_to_the_output_it_is_on
-- cargo:background_menu_reaches_current_peers_and_is_gated_at_minor104
+- cargo:background_menu_reaches_current_peers_and_is_gated_at_minor105
 - cargo:rows_open_the_background_display_and_settings_panels
 
 **Evidence:**
 
 The wallpaper is the compositor's, so `crates/compositor/src/background_menu.rs` recognizes GNOME's two gestures on a press that lands on no window, layer surface or popup while the overview is closed: the secondary button on press, and the primary button or one finger held 500 ms within 36 px (`ClutterPressGesture`).
 A press made while a window move or resize, a client's drag, a button held from a window or the window switcher has the input belongs to that, and one of these starting cancels a long press in progress.
-It sends wire 0.104 `BackgroundMenu`;
+It sends wire 0.105 `BackgroundMenu`;
 the shell opens the window menu's popup there (`crates/shell-gtk/src/background_menu.rs`) and each row runs `gnome-control-center background`, `display` or bare.
 The nested proof drives real clicks and a held press against a stand-in `gnome-control-center`.
 Not done: the long press is fixed at GNOME's 500 ms default, touch is unit-tested only, and there is no paired capture against GNOME 51.

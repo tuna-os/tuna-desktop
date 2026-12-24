@@ -46,10 +46,12 @@ pub enum Service {
     IbusBridge,
     /// `org.tuna.Shell.ClipboardHistory` (#1651).
     ClipboardHistory,
+    /// `org.tuna.Shell.Strip` (#2014).
+    Strip,
 }
 
 impl Service {
-    pub const ALL: [Service; 15] = [
+    pub const ALL: [Service; 16] = [
         Service::DisplayConfig,
         Service::MutterX11,
         Service::IdleMonitor,
@@ -65,6 +67,7 @@ impl Service {
         Service::SessionManager,
         Service::IbusBridge,
         Service::ClipboardHistory,
+        Service::Strip,
     ];
 
     /// The bus name it owns, or the helper's name.
@@ -85,6 +88,7 @@ impl Service {
             Service::SessionManager => "org.gnome.SessionManager",
             Service::IbusBridge => "tuna-ibus-bridge",
             Service::ClipboardHistory => "org.tuna.Shell.ClipboardHistory",
+            Service::Strip => crate::strip_dbus::NAME,
         }
     }
 
@@ -112,6 +116,7 @@ impl Service {
             Service::SessionManager => Some("gnome-session owns it"),
             Service::IbusBridge => Some("the login screen's input sources are XKB layouts"),
             Service::ClipboardHistory => Some("clipboard history is off on the login screen"),
+            Service::Strip => Some("the login screen has no windows to script"),
         }
     }
 }
@@ -168,6 +173,7 @@ mod tests {
             Service::SessionManager,
             Service::IbusBridge,
             Service::ClipboardHistory,
+            Service::Strip,
         ] {
             assert!(!refused.runs(true), "{refused:?}");
         }

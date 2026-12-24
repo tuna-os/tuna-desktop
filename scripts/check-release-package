@@ -37,12 +37,15 @@ for path in \
     usr/bin/tuna-wallpaper-svg \
     usr/bin/tuna-x11-frames \
     usr/bin/tuna-greeter \
+    usr/bin/tuna-identityd \
     usr/share/wayland-sessions/tuna.desktop \
     usr/lib/systemd/user/tuna-session.target \
     usr/lib/systemd/user/tuna-greeter.service \
     usr/share/tuna-desktop/greeter/gnome-login.session.conf \
     usr/lib/systemd/user/tuna-initial-setup.service \
     usr/share/tuna-desktop/initial-setup/gnome-initial-setup.conf \
+    usr/lib/systemd/user/tuna-identityd.service \
+    usr/share/dbus-1/services/org.tunaos.Identity1.service \
     usr/share/glib-2.0/schemas/org.tuna.shell.gschema.xml \
     usr/share/gnome-control-center/keybindings/50-tuna-shell.xml \
     usr/share/glib-2.0/schemas/org.tuna.dictation.gschema.xml \
@@ -72,6 +75,8 @@ for path in usr/share/wayland-sessions/tuna.desktop usr/lib/systemd/user/tuna-se
     usr/lib/systemd/user/tuna-greeter.service usr/share/tuna-desktop/greeter/gnome-login.session.conf \
     usr/lib/systemd/user/tuna-initial-setup.service \
     usr/share/tuna-desktop/initial-setup/gnome-initial-setup.conf \
+    usr/lib/systemd/user/tuna-identityd.service \
+    usr/share/dbus-1/services/org.tunaos.Identity1.service \
     usr/share/glib-2.0/schemas/org.tuna.shell.gschema.xml \
     etc/pam.d/tuna-lock etc/pam.d/tuna-lock-fingerprint; do
     [ -f "$DIR/$path" ] && [ ! -L "$DIR/$path" ] || fail "invalid required file $path"
@@ -91,7 +96,19 @@ grep -Fxq 'Requires=tuna-initial-setup.service' "$DIR/usr/share/tuna-desktop/ini
     || fail "gnome-initial-setup.conf does not require tuna-initial-setup.service"
 ! printf '%s' "$CONTENTS" | grep -q 'gnome-session@gnome-initial-setup.target.d' \
     || fail "the package must not install an active gnome-initial-setup drop-in"
-for bin in tuna-compositor tuna-session tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter; do
+# The identity service (#1547): the session bus starts the unit the
+# activation file names, and that unit runs the packaged daemon.
+IDENTITY_UNIT="$DIR/usr/lib/systemd/user/tuna-identityd.service"
+IDENTITY_ACTIVATION="$DIR/usr/share/dbus-1/services/org.tunaos.Identity1.service"
+grep -Fxq 'ExecStart=/usr/bin/tuna-identityd' "$IDENTITY_UNIT" \
+    || fail "tuna-identityd.service does not start the packaged daemon"
+grep -Fxq 'BusName=org.tunaos.Identity1' "$IDENTITY_UNIT" \
+    || fail "tuna-identityd.service does not own org.tunaos.Identity1"
+grep -Fxq 'Name=org.tunaos.Identity1' "$IDENTITY_ACTIVATION" \
+    || fail "org.tunaos.Identity1.service does not activate org.tunaos.Identity1"
+grep -Fxq 'SystemdService=tuna-identityd.service' "$IDENTITY_ACTIVATION" \
+    || fail "org.tunaos.Identity1.service does not start tuna-identityd.service"
+for bin in tuna-compositor tuna-session tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter tuna-identityd; do
     [ -f "$DIR/usr/bin/$bin" ] && [ ! -L "$DIR/usr/bin/$bin" ] && [ -x "$DIR/usr/bin/$bin" ] || fail "invalid executable $bin"
     (ulimit -f 8; timeout 10 "$DIR/usr/bin/$bin" --version) >"$DIR/version-output" || fail "$bin version command failed"
     printf '%s\n' "$bin $SEMVER" >"$DIR/version-expected"
