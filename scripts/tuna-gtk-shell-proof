@@ -783,6 +783,11 @@
 #                  GNOME, by real keys once bound, and not after a reset
 #   G-WM-KEYS-NUMBERED-ALL switch-/move-to-workspace-3 to -12 the same
 #                  way on 12 fixed workspaces; with 4 the 12th's do nothing
+#   G-WM-KEYS-PLACE maximize-vertically/-horizontally (and back) and the
+#                  nine move-to-corner/-side/-center keys, once bound, in
+#                  the work area
+#   G-WM-KEYS-STACK raise, lower, raise-or-lower and always-on-top, once
+#                  bound, on two overlapping windows
 #   G-FOCUS-SLOPPY GNOME's focus-mode sloppy: entering a window focuses
 #                  it without raising; the desktop keeps focus
 #   G-FOCUS-STICKY a window activated by Alt+Tab keeps focus until the
