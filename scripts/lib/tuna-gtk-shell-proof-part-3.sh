@@ -1351,8 +1351,7 @@ for keys_sym in ffc0 ffc1 ffc2 ffc3; do stack_tap "$keys_sym" "reset chord $keys
 sleep 1.5
 [ "$(numbered_state)" = "$keys_unbound" ] ||
     fail G-WM-KEYS-STACK "after the reset Super+F3..F6 still act: $keys_unbound became $(numbered_state)"
-# shellcheck disable=SC2086 # the fixture pid list
-kill $keys_pids 2>/dev/null || true
+echo "$keys_pids" | xargs kill 2>/dev/null || true
 cstate "(any(.windows[]; .id == $keys_one or .id == $keys_two) | not) and .focused == $numbered_window" "fixtures gone" ||
     fail G-WM-KEYS-STACK "closing the two windows did not give the focus back"
 sleep 1
