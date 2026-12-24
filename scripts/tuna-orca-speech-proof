@@ -83,7 +83,10 @@
 # 51472733960); a comment at a gate says where Tuna Desktop differs. Orca 50,
 # used here, speaks a name and its role as two utterances, Orca 51 as one.
 # The app names differ because the sessions have different apps installed.
-# The dialog gates are not yet compared with a recorded GNOME 51 session.
+# The Run a Command and lock screen speech was compared with run 51635268514
+# (gnome-shell 51.2, Orca 51.2); P-A11Y-06 lists what differs and what that
+# recording cannot show (its GDM is a stub, no unlock). The Log Out and
+# keyring dialogs were not recorded.
 # Writes assertions.txt for the parity ledger.
 set -eu
 
