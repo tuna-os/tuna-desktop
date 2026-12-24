@@ -8369,6 +8369,26 @@ fn strip_columns_resize_on_primary_output_failover_without_losing_focus() {
     assert_eq!(f.manager.model().active_workspace(), workspace);
 }
 
+/// Direct scanout keeps a window's dmabuf hint for as long as this holds
+/// (#1045), whether or not the window shows.
+#[test]
+fn a_window_is_fullscreen_on_its_own_output_until_it_leaves() {
+    let mut f = layout_windows();
+    f.comp.state.add_output("secondary", None, 1024, 768);
+    let surface = f.manager.surface_of(f.id_b).unwrap();
+    let on = |f: &Fixture, name: &str| {
+        f.manager
+            .is_fullscreen_on(&surface, name, &f.comp.state.output_slices())
+    };
+    assert!(!on(&f, "tuna-0") && !on(&f, "secondary"));
+    assert!(f.manager.set_fullscreen(&mut f.comp.state, f.id_b, true));
+    assert!(on(&f, "tuna-0") && !on(&f, "secondary"));
+    assert!(f.manager.minimize(&mut f.comp.state, f.id_b));
+    assert!(on(&f, "tuna-0"), "hidden, but still fullscreen");
+    assert!(f.manager.set_fullscreen(&mut f.comp.state, f.id_b, false));
+    assert!(!on(&f, "tuna-0") && !on(&f, "secondary"));
+}
+
 #[test]
 fn exclusive_overlay_receives_navigation_and_retains_popup_system_accelerators() {
     use tuna_shell_control::{Accelerator, MODE_NORMAL, MODE_POPUP, MOD_ALT, MOD_CTRL};

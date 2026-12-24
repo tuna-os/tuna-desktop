@@ -2841,6 +2841,32 @@ impl WindowManager {
         })
     }
 
+    /// Whether `surface` is part of a window that is fullscreen on, or
+    /// covers, the output called `name` of `outputs`. Hidden windows count:
+    /// they are still fullscreen there.
+    pub fn is_fullscreen_on(
+        &self,
+        surface: &WlSurface,
+        name: &str,
+        outputs: &[(String, Rectangle<i32, Logical>)],
+    ) -> bool {
+        let mut root = surface.clone();
+        while let Some(parent) = smithay::wayland::compositor::get_parent(&root) {
+            root = parent;
+        }
+        self.windows
+            .iter()
+            .filter(|(_, window)| window.surface.wl_surface().is_some_and(|s| *s == root))
+            .any(|(id, window)| {
+                let on = Self::output_of(window.geometry, outputs);
+                // Scroll mode can move a fullscreen column off every output.
+                on.is_none_or(|(output, _)| output == name) && self.is_fullscreen(*id)
+                    || on.is_some_and(|(output, rect)| {
+                        output == name && window.geometry.contains_rect(*rect)
+                    })
+            })
+    }
+
     /// Whether `id` is a scroll-mode column whose client is told it is
     /// fullscreen ([`Self::set_windowed_fullscreen`]).
     pub fn is_windowed_fullscreen(&self, id: u64) -> bool {

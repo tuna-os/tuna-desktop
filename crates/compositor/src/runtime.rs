@@ -4491,7 +4491,7 @@ impl Runtime {
             if let Some(planes) = drm.cursor_planes(self.is_locked()) {
                 doc["cursor_planes"] = serde_json::json!(planes);
             }
-            if let Some(outputs) = drm.direct_scanout() {
+            if let Some(outputs) = drm.direct_scanout(self.state.offers_dmabuf_feedback()) {
                 doc["direct_scanout"] = serde_json::json!(outputs);
             }
         }
@@ -10608,6 +10608,7 @@ impl Runtime {
                             elements: &elements.elements,
                             scale: view.scale,
                             colors: &colors,
+                            roots: &mine,
                         },
                     );
                     if let Some(client) = client_frame {
@@ -10903,6 +10904,26 @@ impl Runtime {
                         break;
                     }
                 }
+                // Tell direct scanout's candidates what their output's plane
+                // reads (#1045), whether or not a frame was due: a window can
+                // leave fullscreen, or its output, while a flip is pending.
+                let slices = self.state.output_slices();
+                let mut hinted = Vec::new();
+                for out in outputs.iter_mut() {
+                    let name = out.logical_name().to_owned();
+                    let enabled = out.enabled;
+                    if let Some(direct) = &mut out.direct_scanout {
+                        if enabled {
+                            direct.settle(|surface| {
+                                self.manager.is_fullscreen_on(surface, &name, &slices)
+                            });
+                        } else {
+                            direct.withdraw();
+                        }
+                        hinted.extend(direct.hinted());
+                    }
+                }
+                self.state.set_scanout_feedback(&hinted);
                 send_surface_scales(&self.state, &self.manager);
                 if queued {
                     self.stats.frames += 1;

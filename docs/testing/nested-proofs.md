@@ -544,6 +544,17 @@ least 60 frames, and the compositor's before and after. The client draws only
 into released buffers, so it also proves that it gets them back. vkms shows
 no GPU saving; that needs a measurement on hardware.
 
+`D-SCANOUT-TRANCHE` (P-SY-09, #1045) checks the linux-dmabuf hint in that
+same run. The state file's `direct_scanout[].tranche` lists the layouts that
+both the renderer and the output's primary plane read. It must contain
+XRGB8888 with the LINEAR modifier, which the client allocates and the plane is
+reading. If the compositor offers linux-dmabuf version 4 or later, the client
+asks for its surface's feedback: the latest must have a scanout tranche with
+that layout while it is fullscreen, and none after SIGUSR1. If the renderer
+names no device, the global stays at version 3, which carries no feedback. The
+pass message then says that delivery to the client was not exercised; the
+headless tests in `crates/compositor/tests/protocols.rs` cover it.
+
 `D-OVERVIEW-EXIT` starts a session in the overview, as a GDM login does,
 and presses Escape once on an emulated USB keyboard
 (`scripts/lib/tuna-uinput-keyboard.py`, `tap KEY...` on stdin). After

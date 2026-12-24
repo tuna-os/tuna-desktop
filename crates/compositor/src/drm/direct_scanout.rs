@@ -13,17 +13,26 @@
 //! A composited pointer is part of the frame, so an output with one is
 //! composited: direct scanout needs a hidden pointer, one on another output
 //! or one on the cursor plane ([`super::cursor_plane`]).
+//!
+//! A client can only be scanned out if it allocates a layout the plane reads,
+//! so a candidate's dmabuf feedback lists those ahead of the renderer's
+//! ([`tranche_formats`], [`crate::State::set_scanout_feedback`]).
 
 use std::ffi::OsStr;
 
-use smithay::backend::allocator::{Buffer as _, Format, Modifier};
+use smithay::backend::allocator::{
+    format::{get_opaque, FormatSet},
+    Buffer as _, Format, Modifier,
+};
 use smithay::backend::drm::gbm::{framebuffer_from_dmabuf, GbmFramebuffer};
 use smithay::backend::renderer::{
-    element::{Element, RenderElement, UnderlyingStorage},
+    element::{Element, Id, RenderElement, UnderlyingStorage},
     gles::GlesRenderer,
     utils::Buffer,
 };
+use smithay::reexports::wayland_server::{protocol::wl_surface::WlSurface, Resource as _};
 use smithay::utils::Rectangle;
+use smithay::wayland::compositor::{with_surface_tree_downward, TraversalAction};
 
 use crate::native_repaint::FrameSignature;
 use crate::scaled_surface::ScaledSurface;
@@ -104,10 +113,69 @@ fn fits(
     size == output
         && source == Rectangle::from_size((f64::from(size.0), f64::from(size.1)).into())
         && !y_inverted
-        // Without a modifier the layout is the driver's guess, and the
-        // plane would show garbage where it guesses differently.
-        && format.modifier != Modifier::Invalid
-        && !crate::color_management::is_ycbcr(format.code)
+        && scannable(format)
+}
+
+/// Whether a buffer of `format` may go to the plane at all.
+fn scannable(format: Format) -> bool {
+    // Without a modifier the layout is the driver's guess, and the plane
+    // would show garbage where it guesses differently.
+    format.modifier != Modifier::Invalid && !crate::color_management::is_ycbcr(format.code)
+}
+
+/// The formats of a scanout tranche: those the renderer imports, so that the
+/// buffer can still be composited, and a primary plane of `plane` formats
+/// reads.
+pub(crate) fn tranche_formats(
+    renderer: impl IntoIterator<Item = Format>,
+    plane: &FormatSet,
+) -> Vec<Format> {
+    renderer
+        .into_iter()
+        .filter(|format| {
+            scannable(*format)
+                // The framebuffer is made opaque ([`DirectScanout::import`]).
+                && plane.contains(&Format {
+                    code: get_opaque(format.code).unwrap_or(format.code),
+                    modifier: format.modifier,
+                })
+        })
+        .collect()
+}
+
+/// The surfaces whose feedback has an output's scanout tranche.
+#[derive(Debug)]
+struct Hinted<T> {
+    /// The latest frame's candidate.
+    candidate: Option<T>,
+    surfaces: Vec<T>,
+}
+
+impl<T: Clone + PartialEq> Hinted<T> {
+    const NONE: Self = Self {
+        candidate: None,
+        surfaces: Vec::new(),
+    };
+
+    /// A frame has, or has not, a candidate, which gets the tranche.
+    fn decided(&mut self, candidate: Option<T>) {
+        if let Some(surface) = &candidate {
+            if !self.surfaces.contains(surface) {
+                self.surfaces.push(surface.clone());
+            }
+        }
+        self.candidate = candidate;
+    }
+
+    /// Withdraw the tranche from what is neither the candidate nor still
+    /// `fullscreen` on the output. A pointer, a notification or the lock
+    /// screen in front of a fullscreen window ends its candidacy but not its
+    /// tranche: the client would allocate all its buffers twice over.
+    fn settle(&mut self, fullscreen: impl Fn(&T) -> bool) {
+        let candidate = &self.candidate;
+        self.surfaces
+            .retain(|surface| candidate.as_ref() == Some(surface) || fullscreen(surface));
+    }
 }
 
 /// A client's buffer as a framebuffer the plane accepted.
@@ -129,6 +197,45 @@ pub(crate) struct SceneView<'a> {
     pub elements: &'a [ScaledSurface],
     pub scale: f64,
     pub colors: &'a crate::color_render::ColorFrame,
+    /// The surface trees the frame shows.
+    pub roots: &'a [WlSurface],
+}
+
+impl SceneView<'_> {
+    /// The element that is all the output shows, once [`plan`] accepted the
+    /// frame, and its place in the scene.
+    fn candidate(&self) -> Result<(usize, &ScaledSurface), Fallback> {
+        let frame = Rectangle::from_size(self.signature.size.into());
+        let found = self
+            .elements
+            .iter()
+            .enumerate()
+            .find(|(_, e)| e.geometry(self.scale.into()).overlaps(frame))
+            .ok_or(Fallback::NotFullscreen)?;
+        if self.colors.manages(found.1.id()) {
+            return Err(Fallback::ColorManaged);
+        }
+        Ok(found)
+    }
+
+    /// The surface the element called `id` draws.
+    fn surface(&self, id: &Id) -> Option<WlSurface> {
+        let mut found = None;
+        for root in self.roots.iter().filter(|root| root.is_alive()) {
+            with_surface_tree_downward(
+                root,
+                (),
+                |_, _, ()| TraversalAction::DoChildren(()),
+                |surface, _, ()| {
+                    if Id::from_wayland_resource(surface) == *id {
+                        found = Some(surface.clone());
+                    }
+                },
+                |_, _, ()| true,
+            );
+        }
+        found
+    }
 }
 
 /// One output's direct scanout.
@@ -141,20 +248,26 @@ pub struct DirectScanout {
     /// Kinds of buffer refused since the last frame that had no candidate:
     /// composited without asking for every frame again.
     refused: Vec<Format>,
+    /// What both the renderer and the primary plane read.
+    tranche: Vec<Format>,
+    hinted: Hinted<WlSurface>,
 }
 
 impl DirectScanout {
-    pub(crate) fn from_env(name: &str) -> Option<Self> {
-        enabled(std::env::var_os(ENV).as_deref()).then(|| Self::new(name))
+    /// `tranche` gives the output's [`tranche_formats`].
+    pub(crate) fn from_env(name: &str, tranche: impl FnOnce() -> Vec<Format>) -> Option<Self> {
+        enabled(std::env::var_os(ENV).as_deref()).then(|| Self::new(name, tranche()))
     }
 
-    fn new(name: &str) -> Self {
+    fn new(name: &str, tranche: Vec<Format>) -> Self {
         Self {
             name: name.to_owned(),
             active: false,
             frames: 0,
             fallback: None,
             refused: Vec::new(),
+            tranche,
+            hinted: Hinted::NONE,
         }
     }
 
@@ -168,8 +281,19 @@ impl DirectScanout {
         conditions: Conditions,
         scene: SceneView<'_>,
     ) -> Option<ClientFrame> {
-        let frame = plan(conditions, scene.signature, scene.pass)
-            .and_then(|()| self.import(surface, gbm, renderer, scene));
+        let candidate =
+            plan(conditions, scene.signature, scene.pass).and_then(|()| scene.candidate());
+        // Even one whose present buffer is turned down below: its client is
+        // the one that needs to hear what the plane reads. An unlit CRTC
+        // says nothing of the scene.
+        if !matches!(candidate, Err(Fallback::CrtcUnlit)) {
+            let element = candidate.as_ref().ok().map(|(_, element)| element.id());
+            self.hinted
+                .decided(element.and_then(|id| scene.surface(id)));
+        }
+        let frame = candidate.and_then(|(index, element)| {
+            self.import(surface, gbm, renderer, index, element, scene.signature.size)
+        });
         self.decided(frame.as_ref().err().copied());
         frame.ok()
     }
@@ -192,19 +316,10 @@ impl DirectScanout {
         surface: &super::ScanoutSurface,
         gbm: &smithay::backend::allocator::gbm::GbmDevice<smithay::backend::drm::DrmDeviceFd>,
         renderer: &mut GlesRenderer,
-        scene: SceneView<'_>,
+        index: usize,
+        element: &ScaledSurface,
+        output: (i32, i32),
     ) -> Result<ClientFrame, Fallback> {
-        let output = scene.signature.size;
-        let frame = Rectangle::from_size(output.into());
-        let (index, element) = scene
-            .elements
-            .iter()
-            .enumerate()
-            .find(|(_, e)| e.geometry(scene.scale.into()).overlaps(frame))
-            .ok_or(Fallback::NotFullscreen)?;
-        if scene.colors.manages(element.id()) {
-            return Err(Fallback::ColorManaged);
-        }
         if element.brightness() != 1.0 {
             return Err(Fallback::NoDmabuf);
         }
@@ -272,8 +387,43 @@ impl DirectScanout {
         self.active
     }
 
-    pub(crate) fn snapshot(&self) -> serde_json::Value {
+    /// Withdraw the tranche from windows no longer `fullscreen` here.
+    pub(crate) fn settle(&mut self, fullscreen: impl Fn(&WlSurface) -> bool) {
+        self.hinted
+            .settle(|surface| surface.is_alive() && fullscreen(surface));
+    }
+
+    /// The output shows nothing: withdraw the tranche from every surface.
+    pub(crate) fn withdraw(&mut self) {
+        self.hinted = Hinted::NONE;
+    }
+
+    /// The surfaces to tell of the tranche, for
+    /// [`crate::State::set_scanout_feedback`].
+    pub(crate) fn hinted(&self) -> impl Iterator<Item = (WlSurface, &[Format])> {
+        self.hinted
+            .surfaces
+            .iter()
+            .map(|surface| (surface.clone(), self.tranche.as_slice()))
+    }
+
+    /// `feedback`: the dmabuf global can carry the tranche to a client.
+    pub(crate) fn snapshot(&self, feedback: bool) -> serde_json::Value {
+        let tranche: Vec<_> = self
+            .tranche
+            .iter()
+            .map(|format| {
+                serde_json::json!({
+                    "code": format.code.to_string(),
+                    // Hexadecimal: JSON readers round large numbers.
+                    "modifier": format!("{:#x}", u64::from(format.modifier)),
+                })
+            })
+            .collect();
         serde_json::json!({
+            "tranche_given":
+                feedback && !tranche.is_empty() && !self.hinted.surfaces.is_empty(),
+            "tranche": tranche,
             "output": self.name,
             "in_use": self.active,
             "frames": self.frames,
@@ -446,12 +596,75 @@ mod tests {
     }
 
     #[test]
+    fn a_scanout_tranche_is_what_the_renderer_and_the_plane_both_read() {
+        let tiled = Modifier::I915_x_tiled;
+        let f = |code, modifier| Format { code, modifier };
+        let renderer = [
+            f(Fourcc::Argb8888, tiled),
+            f(Fourcc::Xrgb8888, Modifier::Linear),
+            f(Fourcc::Xrgb8888, Modifier::Invalid),
+            f(Fourcc::Xrgb8888, Modifier::I915_y_tiled),
+            f(Fourcc::Abgr8888, Modifier::Linear),
+            f(Fourcc::Nv12, Modifier::Linear),
+        ];
+        let plane: FormatSet = [
+            f(Fourcc::Xrgb8888, tiled),
+            f(Fourcc::Xrgb8888, Modifier::Linear),
+            f(Fourcc::Xrgb8888, Modifier::Invalid),
+            // Its framebuffer would be XBGR8888, which this plane lacks.
+            f(Fourcc::Abgr8888, Modifier::Linear),
+            f(Fourcc::Nv12, Modifier::Linear),
+            f(Fourcc::Rgb565, Modifier::Linear),
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(
+            tranche_formats(renderer, &plane),
+            [
+                f(Fourcc::Argb8888, tiled),
+                f(Fourcc::Xrgb8888, Modifier::Linear)
+            ]
+        );
+        assert!(tranche_formats(renderer, &FormatSet::default()).is_empty());
+    }
+
+    #[test]
+    fn a_scanout_tranche_outlives_interruptions_but_not_fullscreen() {
+        let mut hinted = Hinted::NONE;
+        hinted.decided(None);
+        hinted.settle(|_| true);
+        assert!(hinted.surfaces.is_empty(), "no candidate yet");
+        hinted.decided(Some(1));
+        hinted.settle(|_| true);
+        assert_eq!(hinted.surfaces, [1]);
+        // A pointer, a notification or the lock screen over the window.
+        hinted.decided(None);
+        hinted.settle(|_| true);
+        assert_eq!(hinted.surfaces, [1]);
+        // Another fullscreen window on the output, then back.
+        hinted.decided(Some(2));
+        hinted.settle(|_| true);
+        hinted.decided(Some(1));
+        hinted.settle(|_| true);
+        assert_eq!(hinted.surfaces, [1, 2]);
+        // The second leaves fullscreen, moves to another output or closes.
+        hinted.settle(|surface| *surface != 2);
+        assert_eq!(hinted.surfaces, [1]);
+        // One that merely covers the output has it while it is a candidate.
+        hinted.settle(|_| false);
+        assert_eq!(hinted.surfaces, [1]);
+        hinted.decided(None);
+        hinted.settle(|_| false);
+        assert!(hinted.surfaces.is_empty());
+    }
+
+    #[test]
     fn direct_scanout_asks_a_refusing_kernel_again_only_for_a_new_scene() {
         let format = Format {
             code: Fourcc::Xrgb8888,
             modifier: Modifier::Linear,
         };
-        let mut direct = DirectScanout::new("Virtual-1");
+        let mut direct = DirectScanout::new("Virtual-1", Vec::new());
         direct.refuse(format, "EINVAL");
         // A refused commit leaves the CRTC unlit for a frame.
         for reason in [Some(Fallback::Refused), Some(Fallback::CrtcUnlit), None] {
@@ -464,18 +677,36 @@ mod tests {
 
     #[test]
     fn direct_scanout_counts_client_frames_and_reports_the_last_queued() {
-        let mut direct = DirectScanout::new("Virtual-1");
+        let mut direct = DirectScanout::new("Virtual-1", Vec::new());
         direct.queued(true);
         direct.queued(true);
         assert!(direct.active());
-        assert_eq!(direct.snapshot()["frames"], 2);
+        assert_eq!(direct.snapshot(true)["frames"], 2);
         direct.decided(Some(Fallback::NotFullscreen));
         direct.queued(false);
         assert_eq!(
-            direct.snapshot(),
+            direct.snapshot(true),
             serde_json::json!({
                 "output": "Virtual-1", "in_use": false, "frames": 2, "fallback": "NotFullscreen",
+                "tranche": [], "tranche_given": false,
             })
         );
+    }
+
+    #[test]
+    fn direct_scanout_reports_its_tranche_whatever_the_global_can_carry() {
+        let linear = Format {
+            code: Fourcc::Xrgb8888,
+            modifier: Modifier::Linear,
+        };
+        let direct = DirectScanout::new("Virtual-1", vec![linear]);
+        for feedback in [false, true] {
+            let state = direct.snapshot(feedback);
+            assert_eq!(
+                state["tranche"],
+                serde_json::json!([{ "code": "XR24", "modifier": "0x0" }])
+            );
+            assert_eq!(state["tranche_given"], false, "no surface has it");
+        }
     }
 }
