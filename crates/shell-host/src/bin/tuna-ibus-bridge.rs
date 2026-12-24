@@ -1571,11 +1571,6 @@ mod tests {
         assert_eq!(value.get::<(u32, u32)>(), Some((8, 2048)));
     }
 
-    /// #503: the loop sleeps until the Wayland socket or GLib has
-    /// something (the old loop woke every 50 ms): with neither, a wait
-    /// lasts its whole limit; a readable socket ends it at once; work
-    /// queued on GLib's context from another thread, as GDBus's worker
-    /// queues IBus's signals, ends it and is dispatched.
     #[test]
     fn a_left_fields_context_ends_its_content_type_before_the_focus() {
         let calls = retirement_calls();
@@ -1585,6 +1580,11 @@ mod tests {
         assert_eq!(calls[0], (interface, set, Some(args)));
     }
 
+    /// #503: the loop sleeps until the Wayland socket or GLib has
+    /// something (the old loop woke every 50 ms): with neither, a wait
+    /// lasts its whole limit; a readable socket ends it at once; work
+    /// queued on GLib's context from another thread, as GDBus's worker
+    /// queues IBus's signals, ends it and is dispatched.
     #[test]
     fn the_loop_sleeps_until_the_socket_or_glib_has_something() {
         use std::io::{Read, Write};
