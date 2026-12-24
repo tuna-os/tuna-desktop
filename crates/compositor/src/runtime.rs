@@ -5555,8 +5555,8 @@ impl Runtime {
     /// GNOME's screenshot window selector (screenshot.js
     /// `UIWindowSelector.capture`): every window on the active workspace,
     /// minimized ones and those hidden from captures left out, each saved
-    /// at full size into `directory` and given its slot in the selector,
-    /// laid out with GNOME's window spread inside the selector's margins.
+    /// at full size into `directory` and given its slot in its monitor's
+    /// selector ([`crate::screenshot::selector_slots`]).
     /// Never while locked.
     pub fn capture_selector_windows(
         &mut self,
@@ -5565,7 +5565,6 @@ impl Runtime {
         if self.is_locked() || crate::screenshot::private_directory(directory).is_err() {
             return Vec::new();
         }
-        let size = self.state.primary_size();
         let model = self.manager.model();
         let active = model.active_workspace();
         let focused = model.focused();
@@ -5580,19 +5579,22 @@ impl Runtime {
             .collect();
         // GNOME sorts by stable sequence: creation order (Tuna Desktop ids rise).
         windows.sort_by_key(|(id, _)| *id);
-        let top = crate::windows::WORK_AREA_TOP;
-        let workarea = Rectangle::new((0, top).into(), (size.w, (size.h - top).max(1)).into());
-        let (ax, ay, aw, ah) = crate::screenshot::selector_area(size.w, size.h);
-        let area = Rectangle::new((ax, ay).into(), (aw, ah).into());
-        let slots = crate::overview::window_slots_spaced(
-            workarea,
-            size.h,
-            area,
-            &windows,
-            crate::overview::SELECTOR_SPACING,
-        );
+        let names: Vec<String> = self.state.outputs.iter().map(|e| e.name.clone()).collect();
+        let outputs: Vec<_> = self
+            .state
+            .outputs
+            .iter()
+            .map(|e| crate::workspace_policy::OutputBounds {
+                x: e.loc.0,
+                y: e.loc.1,
+                width: e.size.w,
+                height: e.size.h,
+                primary: e.primary,
+            })
+            .collect();
+        let slots = crate::screenshot::selector_slots(&outputs, &windows);
         let mut shots = Vec::new();
-        for (id, rect, _) in slots {
+        for (output, id, rect) in slots {
             let title = self
                 .manager
                 .model()
@@ -5619,6 +5621,7 @@ impl Runtime {
                 y: rect.loc.y,
                 width: rect.size.w,
                 height: rect.size.h,
+                output: names[output].clone(),
                 path,
             });
         }

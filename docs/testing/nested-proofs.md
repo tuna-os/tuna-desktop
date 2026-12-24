@@ -759,6 +759,13 @@ old behaviour produces:
   shapes: one overlay over either monitor only, and a Screen capture that
   is the primary's frame whatever Right selected, B in logical pixels, or
   the whole desktop.
+- `D-SCREENSHOT-WINDOWS-MULTI` (P-SY-05): the same monitors, a marker
+  client on B and a focused window on A; Print, W and Enter save A's
+  window alone; a click in the middle of B (where B's own window
+  selector puts its one window) and Enter save the marker window alone at
+  scale 2; Right, and Right then Left, move the check to B's window and
+  back. Each saved PNG is the window's logical size times its monitor's
+  scale.
 - `D-MAGNIFIER-MULTI` (P-A11Y-03): on the same layout, with the screen
   magnifier full-screen at factor 2 and the pointer tracked centred, the
   compositor state has one zoom region per connector, each over that

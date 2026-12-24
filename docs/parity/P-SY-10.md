@@ -41,4 +41,4 @@ Escape cancels.
 D-SCREENSHOT-KEYS-MULTI drives this on a two-connector vkms device with A at scale 1 and B at scale 2 and checks each saved PNG's size and a marker client's pixels;
 its unit tests reject the old single-overlay behaviour.
 Unit tests cover oriented endpoint crossings, modifier precedence, exact binding matches, odd output sizes, reset and monitor navigation;
-paired GNOME 51 interactive capture, a window selector per monitor, the area selection across monitors, and hardware qualification remain missing ([#363](https://github.com/tuna-os/tuna-desktop/issues/363))
+paired GNOME 51 interactive capture, the area selection across monitors, and hardware qualification remain missing ([#363](https://github.com/tuna-os/tuna-desktop/issues/363))
