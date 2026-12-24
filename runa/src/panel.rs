@@ -177,8 +177,11 @@ impl Panel {
                 system_size(&self.session, self.unfolded.as_deref()),
             ),
             Menu::Access => (self.access_at, a11y::menu_size(&self.session)),
-            Menu::Input => (self.input_at, input_menu::size(&self.session)),
             Menu::Click => (self.click_at, click_type::size()),
+            Menu::Input => (
+                self.input_at,
+                input_menu::size(&self.session, self.unfolded.as_deref()),
+            ),
             Menu::Tray(id) => (
                 self.tray_at.get(&id).copied().unwrap_or_default(),
                 tray_view::size(&self.session, id, self.unfolded.as_deref()),

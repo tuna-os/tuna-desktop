@@ -29,6 +29,10 @@ const SOURCE: &str = "source";
 const SETTINGS: &str = "settings";
 /// Around the popups, for their shadow.
 const SHADOW: f32 = 12.0;
+/// What points from a popup at its key, as GNOME's: how wide and how high it is.
+const ARROW: (f32, f32) = (20.0, 10.0);
+/// How round the corners of the popups are.
+const CORNER: f32 = 18.0;
 const LANGUAGE_ROW: f32 = 37.0;
 const LANGUAGE_WIDTH: f32 = 300.0;
 /// The dots under the emoji of a section.
@@ -237,13 +241,19 @@ impl Osk {
 
     fn open(&mut self, label: &'static str, at: Rect4, size: (f32, f32), what: More) {
         self.close();
+        let size = (size.0, size.1 + ARROW.1);
+        let arrow = points_at(at, size.0, self.session.screen.0);
         let spec = PopupSpec::new(over(at, size))
             .label(label)
             // The text field keeps the keyboard.
             .grab(PopupGrabPolicy::None)
             .dismiss_on_outside_click(false)
             .dismiss_on_parent_deactivate(false);
-        let make = |sender| MoreState { what, sender };
+        let make = |sender| MoreState {
+            what,
+            arrow,
+            sender,
+        };
         match self.host.open_stateful(&spec, make, more_view) {
             PopupOutcome::Native(handle) => self.popup = Some(handle.id()),
             PopupOutcome::FallbackInWindow(why) => eprintln!("runa-tuna: no popup: {why:?}"),
@@ -321,6 +331,14 @@ pub fn poll(k: &mut Osk, _: f64, tx: &mut Tx) -> bool {
         }
     }
     changed
+}
+
+/// Where a popup of this width has its arrow, for it doesn't leave the screen with its key.
+fn points_at(at: Rect4, width: f32, screen: f32) -> f32 {
+    let middle = at[0] + at[2] / 2.0;
+    let left = (middle - width / 2.0).clamp(0.0, (screen - width).max(0.0));
+    let edge = SHADOW + CORNER + ARROW.0 / 2.0;
+    (middle - left).clamp(edge, (width - edge).max(edge))
 }
 
 /// Over the middle of a key, with the popup's shadow on the key.
@@ -617,17 +635,20 @@ enum More {
 
 struct MoreState {
     what: More,
+    /// Where the middle of its key is.
+    arrow: f32,
     sender: PopupActionSender,
 }
 
 fn more_view(m: &MoreState, _: &mut Cx<MoreState>) -> El {
+    let (ground, line) = (Color::srgb(0x2e2e33), Color::srgb(0x44444a));
     let card = |padding: f32| {
         col()
             .role("group")
             .padding(padding)
-            .radius(18.0)
-            .fill(Color::srgb(0x2e2e33))
-            .border(1.0, Color::srgb(0x44444a))
+            .radius(CORNER)
+            .fill(ground)
+            .border(1.0, line)
             .shadow(0.0, 12.0, Color::BLACK.alpha(0.1))
     };
     let card = match &m.what {
@@ -656,7 +677,28 @@ fn more_view(m: &MoreState, _: &mut Cx<MoreState>) -> El {
                 .child(settings)
         }
     };
-    col().w_full().h_full().padding(SHADOW).child(card)
+    // It covers the card's line where it begins.
+    let (left, right, tip) = (1.0, 1.0 + ARROW.0, (1.0 + ARROW.0 / 2.0, 1.0 + ARROW.1));
+    let sides = vec![[left, 0.0], [tip.0, tip.1], [right, 0.0]];
+    let arrow = Shape::new().fill(sides.clone(), ground).stroke_with(
+        sides,
+        false,
+        1.0,
+        LineCap::Butt,
+        line,
+    );
+    let arrow = canvas(arrow)
+        .key("arrow")
+        .size(ARROW.0 + 2.0, ARROW.1 + 2.0)
+        .ml(m.arrow - SHADOW - right / 2.0 - 0.5)
+        .mt(-1.0)
+        .a11y_hidden();
+    col()
+        .w_full()
+        .h_full()
+        .padding(SHADOW)
+        .child(card)
+        .child(arrow)
 }
 
 /// A row for an input source, with a dot when it is the one in use.
@@ -725,5 +767,22 @@ impl Osk {
             key_name(key, false) == name
         });
         found.map(|(key, _)| format!("{}-{}-{}", keys.level_name(), key.row, key.index))
+    }
+}
+
+#[cfg(test)]
+mod arrow_tests {
+    use super::points_at;
+
+    #[test]
+    fn the_arrow_is_over_its_key_at_the_edges_too() {
+        let key = |x| [x, 0.0, 60.0, 50.0];
+        // In the middle of the screen, in the middle of the popup.
+        assert_eq!(points_at(key(600.0), 300.0, 1280.0), 150.0);
+        // The popup stops at the edge, and its arrow goes on.
+        assert_eq!(points_at(key(40.0), 300.0, 1280.0), 70.0);
+        assert_eq!(points_at(key(1180.0), 300.0, 1280.0), 230.0);
+        // It doesn't leave the straight part of the popup.
+        assert_eq!(points_at(key(0.0), 300.0, 1280.0), 40.0);
     }
 }

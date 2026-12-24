@@ -11,14 +11,17 @@ use std::time::Duration;
 
 use gio::prelude::*;
 use tuna_ibus::engines::parse_engines;
+use tuna_ibus::ibus_properties::Token;
 use tuna_ibus::text;
 
+use crate::engine_menu::EngineRows;
 use crate::ibus_daemon::{
     ACTIVATION_TIMEOUT, Activations, DIRECT_SENDER, Peer, Settled, answers, trusted_sender,
 };
 use crate::ibus_lookup::{
     NAME_FLAGS, PANEL_NAME, PANEL_PATH, Page, XML, ibus_installed, lookup_table,
 };
+use crate::ibus_properties::Engine;
 use crate::input_source_policy::{Engines, XKB_ENGINE};
 
 const IBUS: &str = "org.freedesktop.IBus";
@@ -101,6 +104,8 @@ struct Bus {
     /// The daemon's own name. Calls go to it, never to the name anyone can take.
     owner: RefCell<Option<String>>,
     _names: RefCell<Option<gio::SignalSubscription>>,
+    /// Says which engine the daemon uses.
+    engine: RefCell<Option<gio::SignalSubscription>>,
 }
 
 pub struct Ibus {
@@ -120,6 +125,8 @@ pub struct Ibus {
     question: Cell<u64>,
     known: Cell<bool>,
     activations: RefCell<Activations>,
+    /// What the input method in use offers in the menu.
+    engine: Engine,
 }
 
 impl Ibus {
@@ -146,6 +153,7 @@ impl Ibus {
             question: Cell::default(),
             known: Cell::default(),
             activations: RefCell::default(),
+            engine: Engine::default(),
         });
         if std::env::var_os("IBUS_ADDRESS").is_none_or(|a| a.is_empty()) {
             ibus.watch_address();
@@ -260,6 +268,7 @@ impl Ibus {
             peer,
             owner: RefCell::default(),
             _names: RefCell::default(),
+            engine: RefCell::default(),
         });
         self.bus.replace(Some(bus.clone()));
         let (own, on) = (self.own.clone(), Rc::downgrade(&bus));
@@ -285,7 +294,13 @@ impl Ibus {
                             ibus.find_daemon(&bus);
                         }
                     }
-                    PANEL_NAME if Some(owner.as_str()) != bus.conn.unique_name().as_deref() => {
+                    // What the daemon told since it gave us the name is kept.
+                    PANEL_NAME if Some(owner.as_str()) == bus.conn.unique_name().as_deref() => {
+                        ibus.owns();
+                    }
+                    PANEL_NAME => {
+                        ibus.engine.owned.set(false);
+                        ibus.engine.forget();
                         ibus.hide();
                         // Another panel had it for a while, and is gone.
                         if owner.is_empty() {
@@ -318,6 +333,7 @@ impl Ibus {
     }
 
     fn take_name(&self, bus: &Rc<Bus>) {
+        let (own, on) = (self.own.clone(), Rc::downgrade(bus));
         bus.conn.call(
             Some(DIRECT_SENDER),
             DBUS_PATH,
@@ -328,10 +344,15 @@ impl Ibus {
             gio::DBusCallFlags::NONE,
             -1,
             gio::Cancellable::NONE,
-            |reply| match reply.map(|r| r.child_value(0).get::<u32>()) {
+            move |reply| match reply.map(|r| r.child_value(0).get::<u32>()) {
                 // It is ours, now or already.
                 Ok(Some(1 | 4)) => {
                     eprintln!("runa-tuna: IBus panel: owns {PANEL_NAME} on the IBus bus");
+                    if let (Some(ibus), Some(bus)) = (own.upgrade(), on.upgrade())
+                        && ibus.is(&bus)
+                    {
+                        ibus.owns();
+                    }
                 }
                 other => eprintln!("runa-tuna: IBus panel: {PANEL_NAME} not owned ({other:?})"),
             },
@@ -360,7 +381,9 @@ impl Ibus {
                 let owner = reply.ok().and_then(|v| v.get::<(String,)>());
                 if let Some((owner,)) = owner.filter(|(o,)| !o.is_empty() && ibus.is(&bus)) {
                     bus.owner.replace(Some(owner));
+                    ibus.watch_engine(&bus);
                     ibus.ask_engines();
+                    ibus.ask_engine();
                 }
             },
         );
@@ -386,9 +409,14 @@ impl Ibus {
                 return Err("org.freedesktop.DBus.Error.AccessDenied");
             }
         }
-        if self.popup.borrow_mut().take(method, args) {
+        let told = match own && !hides {
+            true => self.engine.told(method, args),
+            false => Ok(false),
+        };
+        if self.popup.borrow_mut().take(method, args) || told != Ok(false) {
             (self.changed)();
         }
+        told?;
         // The emoji extension's keys, of which GNOME's panel takes none.
         Ok((method == "ProcessKeyEvent").then(|| (false,).to_variant()))
     }
@@ -410,8 +438,129 @@ impl Ibus {
     }
 
     /// Nothing composed before stays for after, on either side of the lock.
-    pub fn lock(&self, _: bool) {
+    pub fn lock(&self, locked: bool) {
+        self.engine.locked.set(locked);
+        self.engine.forget();
         self.hide();
+        if !locked {
+            self.tell_again();
+        }
+    }
+
+    // What the input method offers in the menu.
+
+    pub fn rows(&self) -> EngineRows {
+        self.engine.rows()
+    }
+
+    /// A row of the menu was picked.
+    pub fn pick(&self, token: &Token) {
+        let bus = self.bus.borrow().clone();
+        let known = bus
+            .is_some_and(|b| b.owner.borrow().is_some() && b.peer.as_ref().is_some_and(Peer::live));
+        if !known {
+            return;
+        }
+        for (key, state) in self.engine.pick(token) {
+            self.emit("PropertyActivate", Some((key, state).to_variant()));
+        }
+        (self.changed)();
+    }
+
+    /// The panel's name is ours on this bus.
+    fn owns(&self) {
+        if !self.engine.owned.replace(true) {
+            self.ask_engine();
+            (self.changed)();
+        }
+    }
+
+    /// Has the daemon tell of the text field and its rows once more, which it only does for a panel
+    /// that is new: the name is taken again as soon as it is seen to be free.
+    fn tell_again(&self) {
+        let bus = self.bus.borrow().clone();
+        let trusted =
+            bus.filter(|b| b.owner.borrow().is_some() && b.peer.as_ref().is_some_and(Peer::live));
+        let Some(bus) = trusted.filter(|_| self.engine.owned.get()) else {
+            return;
+        };
+        bus.conn.call(
+            Some(DIRECT_SENDER),
+            DBUS_PATH,
+            DIRECT_SENDER,
+            "ReleaseName",
+            Some(&(PANEL_NAME,).to_variant()),
+            glib::VariantTy::new("(u)").ok(),
+            gio::DBusCallFlags::NONE,
+            2000,
+            gio::Cancellable::NONE,
+            |reply| {
+                if let Err(e) = reply {
+                    eprintln!("runa-tuna: IBus panel: {PANEL_NAME} not released: {e}");
+                }
+            },
+        );
+    }
+
+    fn watch_engine(&self, bus: &Rc<Bus>) {
+        let owner = bus.owner.borrow().clone();
+        let (own, on) = (self.own.clone(), Rc::downgrade(bus));
+        let watch = bus.conn.subscribe_to_signal(
+            owner.as_deref(),
+            Some(IBUS),
+            Some("GlobalEngineChanged"),
+            Some(IBUS_PATH),
+            None,
+            gio::DBusSignalFlags::NONE,
+            move |signal| {
+                let (Some(ibus), Some(bus)) = (own.upgrade(), on.upgrade()) else {
+                    return;
+                };
+                let from = bus.owner.borrow().as_deref() == Some(signal.sender_name);
+                if let Some((name,)) = signal.parameters.get::<(String,)>()
+                    && from
+                    && ibus.is(&bus)
+                {
+                    ibus.engine.changed(name);
+                    (ibus.changed)();
+                }
+            },
+        );
+        bus.engine.replace(Some(watch));
+    }
+
+    /// Asks which engine and text field are in use, for the daemon only tells of changes.
+    fn ask_engine(&self) {
+        if self.engine.locked.get() {
+            return;
+        }
+        let question = self.engine.ask();
+        let own = self.own.clone();
+        self.daemon("GlobalEngine", move |engine| {
+            let ibus = own.upgrade();
+            let Some(ibus) = ibus.filter(|i| i.engine.is(question, &engine)) else {
+                return;
+            };
+            let own = ibus.own.clone();
+            ibus.daemon("CurrentInputContext", move |context| {
+                if let Some(ibus) = own.upgrade() {
+                    ibus.engine.is_in(question, &context);
+                    (ibus.changed)();
+                }
+            });
+            (ibus.changed)();
+        });
+    }
+
+    /// Reads a property of the daemon.
+    fn daemon(&self, name: &str, done: impl FnOnce(glib::Variant) + 'static) {
+        let args = (IBUS, name).to_variant();
+        let interface = "org.freedesktop.DBus.Properties";
+        self.call(interface, "Get", &args, "(v)", 2000, move |reply| {
+            if let Ok(reply) = reply {
+                done(reply);
+            }
+        });
     }
 
     fn hide(&self) {
@@ -422,6 +571,8 @@ impl Ibus {
     /// The daemon is gone from this bus.
     fn forget(&self, bus: &Bus) {
         bus.owner.replace(None);
+        bus.engine.replace(None);
+        self.engine.forget();
         self.hide();
         // An answer to an older question is none any more.
         self.question.set(self.question.get().wrapping_add(1));
@@ -430,6 +581,7 @@ impl Ibus {
 
     fn closed(&self) {
         let Some(bus) = self.bus.take() else { return };
+        self.engine.owned.set(false);
         eprintln!("runa-tuna: IBus: its bus closed");
         self.forget(&bus);
         self.connect();
@@ -612,6 +764,7 @@ mod tests {
             question: Cell::default(),
             known: Cell::default(),
             activations: RefCell::default(),
+            engine: Engine::default(),
         });
         let nothing = ().to_variant();
         let denied = Err("org.freedesktop.DBus.Error.AccessDenied");

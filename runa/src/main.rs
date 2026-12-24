@@ -141,6 +141,7 @@ mod dialogs;
 mod direction;
 mod displays;
 mod drag;
+mod engine_menu;
 mod extras;
 mod gauge;
 mod grid;
@@ -150,6 +151,7 @@ mod fd_watch {
 }
 mod guard;
 mod ibus;
+mod ibus_properties;
 mod indicators;
 mod input;
 mod input_menu;
