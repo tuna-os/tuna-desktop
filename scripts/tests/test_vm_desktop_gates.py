@@ -1820,6 +1820,7 @@ class MultiOutput(unittest.TestCase):
                                           "V-INTROSPECT-PICK",
                                           "V-SERVICE-BOUNDARY", "V-PICKER-FLATPAK",
                                           "V-PICKER-TEARDOWN", "V-CAPTURE-LOCK",
+                                          "V-REMOTE-LOCK",
                                           "V-GLOBAL-SHORTCUTS",
                                           "V-SWITCH-MONITOR", "V-SCALE-MIXED", "V-BACKGROUND-OUTPUTS",
                                           "V-BACKGROUND-STOCK",

@@ -77,6 +77,7 @@
 - cargo:the_shipped_switch_is_on_until_switched_off
 - proof:V-SERVICE-BOUNDARY
 - proof:V-CAPTURE-LOCK
+- proof:V-REMOTE-LOCK
 - cargo:a_stream_announces_its_node_serial_then_the_deprecated_node_id
 - proof:G-INTROSPECT-SIZE
 - proof:G-INTROSPECT-TYPES
@@ -101,4 +102,5 @@ an app's PickColor request opens the shell's color picker through `org.gnome.She
 ScreenCast is API version 5 (GNOME 52, mutter !5467): a stream announces its node with `PipeWireStreamAddedV2` (`node-id` and the never-reused `node-serial`), which is all xdg-desktop-portal-gnome 52 listens to, then with the deprecated `PipeWireStreamAdded` for 51 (V-PORTAL52-SCREENCAST runs that backend from its pinned main commit, #1636);
 ScreenCast stream/close signals and Introspect change signals leave the event loop through an ordered queue, as GDBus emission does, so a bus that stops reading cannot stall frames or input, and a bus that stops answering revokes capture owners within 5 s (fail closed) instead of stalling the revocation scan (#657);
 on the source-built Marlin image only, V-SERVICE-BOUNDARY checks that an untrusted app is refused capture, remote input and typed portal bootstrap, unlocked, locked and while holding any forged provider name it acquired (#776);
-on the source-built Marlin image only, V-CAPTURE-LOCK checks that locking the session ends a window screen cast that was already granted, and that it stays ended after unlocking (#776)
+on the source-built Marlin image only, V-CAPTURE-LOCK checks that locking the session ends a window screen cast that was already granted, and that it stays ended after unlocking (#776);
+on the source-built Marlin image only, V-REMOTE-LOCK checks that locking the session ends a granted RemoteDesktop session's keyboard and pointer, through both `Notify*` and EIS, and that they stay ended after unlocking (#776)

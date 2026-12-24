@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CI-only root probes for V-PICKER, V-INTROSPECT (-PICK included), V-XWAYLAND, V-X11-*, V-GLOBAL-SHORTCUTS, V-SWITCH-MONITOR, V-PICKER-FLATPAK, V-PICKER-TEARDOWN, V-CAPTURE-LOCK, V-REMOVABLE-MEDIA, V-IME and V-PROTOCOL-CLIENTS (reached through tuna-vm-lifecycle).
+"""CI-only root probes for V-PICKER, V-INTROSPECT (-PICK included), V-XWAYLAND, V-X11-*, V-GLOBAL-SHORTCUTS, V-SWITCH-MONITOR, V-PICKER-FLATPAK, V-PICKER-TEARDOWN, V-CAPTURE-LOCK, V-REMOTE-LOCK, V-REMOVABLE-MEDIA, V-IME and V-PROTOCOL-CLIENTS (reached through tuna-vm-lifecycle).
 
 Every action prints one JSON object. Clients run as the fixture session's
 own user with the session's real Wayland/X11 displays and session bus; this
@@ -67,6 +67,12 @@ PROTOCOL_PROBES = ("xdg-foreign-v1", "frame-pacing", "idle-inhibit", "xdg-dialog
 PROTOCOL_TIMEOUT, PROTOCOL_KILL_AFTER, PROTOCOL_OUTPUT = 60, 5, 4000
 # V-CAPTURE-LOCK: what the consuming ScreenCast caller builds its pipeline from.
 CAPTURE_ELEMENTS = ("pipewiresrc", "videoconvert", "capsfilter", "fakesink")
+# V-REMOTE-LOCK: the RemoteDesktop caller's libei sender
+# (tuna-vm-remote-eis-client.c), and what each route's identity is read from.
+REMOTE_CLIENT = "/usr/libexec/tuna-vm-remote-eis-client"
+REMOTE_SERVICES = {"frontend": "org.freedesktop.portal.Desktop",
+                   "backend": "org.freedesktop.impl.portal.desktop.gnome",
+                   "provider": "org.gnome.Mutter.RemoteDesktop"}
 NONCE = re.compile(r"[0-9a-f]{16}")
 
 
@@ -414,7 +420,7 @@ def scale_client_worker(role, key):
     state = {"role": role, "nonce": key, "pid": os.getpid(), "uid": os.getuid(),
              "app_id": app_id, "xid": None, "mapped": False, "active": False,
              "size": [0, 0], "scale": None, "scale_factor": None,
-             "motion": None, "motions": 0, "click_at": None, "clicks": 0}
+             "motion": None, "motions": 0, "click_at": None, "clicks": 0, "keys": []}
 
     def publish():
         temporary = path.with_suffix(".tmp")
@@ -453,6 +459,16 @@ def scale_client_worker(role, key):
 
         clicks.connect("pressed", on_pressed)
         window.add_controller(clicks)
+
+        keyboard = Gtk.EventControllerKey()
+
+        def on_key(_controller, _keyval, keycode, _modifiers):
+            state["keys"] = [*state["keys"], keycode - 8][-64:]  # XKB to evdev
+            publish()
+            return False
+
+        keyboard.connect("key-pressed", on_key)
+        window.add_controller(keyboard)
 
         def sync():
             surface = window.get_surface()
@@ -911,7 +927,48 @@ def load_gstreamer():
     return Gst
 
 
-def screencast_worker(key, consume=False):
+class EisClient:
+    """The libei sender on a ConnectToEIS descriptor. It answers each command
+    with one line and prints "disconnected" whenever that happens."""
+    def __init__(self, fd):
+        self.process = subprocess.Popen([REMOTE_CLIENT, str(fd)], pass_fds=(fd,), stdin=subprocess.PIPE,
+                                        stdout=subprocess.PIPE)
+        self.lines, self.partial, self.disconnected_at = [], b"", None
+
+    def pump(self, timeout=0):
+        while select.select([self.process.stdout], [], [], timeout)[0]:
+            data = os.read(self.process.stdout.fileno(), 4096)
+            if not data:
+                return
+            *lines, self.partial = (self.partial + data).split(b"\n")
+            for line in lines:
+                if line == b"disconnected":
+                    self.disconnected_at = time.monotonic()
+                else:
+                    self.lines.append(line.decode())
+            timeout = 0
+
+    def line(self, timeout):
+        deadline = time.monotonic() + timeout
+        while not self.lines:
+            if time.monotonic() >= deadline or self.process.poll() is not None:
+                raise RuntimeError(f"the EIS client gave no answer (exit {self.process.poll()})")
+            self.pump(0.05)
+        return self.lines.pop(0)
+
+    def ask(self, command):
+        self.process.stdin.write(f"{command}\n".encode())
+        self.process.stdin.flush()
+        return self.line(5)
+
+    def close(self):
+        self.process.kill()
+        self.process.wait()
+        self.process.stdin.close()
+        self.process.stdout.close()
+
+
+def screencast_worker(key, consume=False, remote=False):
     """Session user: an app asking org.freedesktop.portal.ScreenCast for one
     window. It publishes Start's answer, keeps the session open until SIGTERM,
     then closes it, with the dialog if that is still unanswered.
@@ -919,14 +976,23 @@ def screencast_worker(key, consume=False):
     With `consume` (V-CAPTURE-LOCK) it also reads the granted stream and
     publishes, ten times a second, the frames it got and whether its session
     was Closed or its pipeline ended; both are observations, not failures. On
-    SIGUSR1 it tries OpenPipeWireRemote on the same session handle again."""
+    SIGUSR1 it tries OpenPipeWireRemote on the same session handle again.
+
+    With `remote` (V-REMOTE-LOCK) it asks org.freedesktop.portal.RemoteDesktop
+    for keyboard and pointer instead and connects to EIS. It publishes when
+    its session was Closed and EIS disconnected it; on each SIGUSR1 it injects
+    one key and one button click through Notify* and through EIS."""
     from gi.repository import Gio, GLib
     signal.alarm(300)
     path = screencast_path(nonce(key))
     state = {"pid": os.getpid(), "stage": None, "session": None, "response": None, "streams": None, "error": None}
     stopping, responses = [], {}
     signal.signal(signal.SIGTERM, lambda *_: stopping.append(True))
-    closed, reopening = [], []
+    closed, reopening, injecting = [], [], []
+    interface = "RemoteDesktop" if remote else "ScreenCast"
+    if remote:
+        state.update(now=None, devices=None, eis=None, eis_disconnected_at=None, closed_at=None, attempts=[])
+        signal.signal(signal.SIGUSR1, lambda *_: injecting.append(True))
     if consume:
         state.update(consume=True, now=None, node=None, serial=None, frames=0, last_frame_at=None, closed_at=None,
                      ended=[], reopen=None)
@@ -998,6 +1064,49 @@ def screencast_worker(key, consume=False):
                 pipeline.set_state(Gst.State.NULL)
             os.close(fd)
 
+    def notify():
+        """One key and one click through the portal; the first refusal."""
+        refused = None
+        for method, signature, code in (("NotifyKeyboardKeycode", "(oa{sv}iu)", 30),
+                                        ("NotifyPointerButton", "(oa{sv}iu)", 0x110)):
+            for pressed in (1, 0):
+                try:
+                    call(interface, method, GLib.Variant(signature, (state["session"], {}, code, pressed)))
+                except GLib.Error as error:
+                    refused = refused or Gio.DBusError.get_remote_error(error) or str(error)[:200]
+        return refused
+
+    def inject_until_stopped():
+        """Connect to EIS, then inject whenever told to."""
+        publish(stage="ConnectToEIS")
+        reply, fds = bus.call_with_unix_fd_list_sync(
+            "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop",
+            "org.freedesktop.portal.RemoteDesktop", "ConnectToEIS", GLib.Variant("(oa{sv})", (state["session"], {})),
+            None, Gio.DBusCallFlags.NONE, 30000, None, None)
+        fd = fds.get(reply.unpack()[0])
+        try:
+            eis = EisClient(fd)
+        finally:
+            os.close(fd)
+        try:
+            publish(eis=eis.line(15), stage="injecting")
+            published = 0
+            while not stopping:
+                GLib.MainContext.default().iteration(False)
+                eis.pump()
+                if injecting:
+                    injecting.clear()
+                    attempt = {"notify": notify(), "eis": eis.ask("inject"), "fd": eis.ask("fd")}
+                    publish(attempts=[*state["attempts"], attempt])
+                now = time.monotonic()
+                if now - published >= 0.1:
+                    published = now
+                    publish(now=now, closed_at=closed[0] if closed else None,
+                            eis_disconnected_at=eis.disconnected_at)
+                time.sleep(0.02)
+        finally:
+            eis.close()
+
     def on_response(_bus, _sender, request, _interface, _signal, parameters, _data):
         responses[request] = parameters.unpack()
 
@@ -1015,7 +1124,7 @@ def screencast_worker(key, consume=False):
         """One portal request's (response, results), None when told to stop."""
         publish(stage=method)
         options["handle_token"] = GLib.Variant("s", f"tuna{key}{method.lower()}")
-        handle, = call("ScreenCast", method, GLib.Variant(signature, (*arguments, options)))
+        handle, = call(interface, method, GLib.Variant(signature, (*arguments, options)))
         until(lambda: handle in responses, timeout)
         if handle not in responses:
             try:
@@ -1043,16 +1152,23 @@ def screencast_worker(key, consume=False):
             return
         session = created[1]["session_handle"]
         publish(session=session)
-        if consume:  # before Start, so that no Closed is missed
+        if consume or remote:  # before Start, so that no Closed is missed
             bus.signal_subscribe("org.freedesktop.portal.Desktop", "org.freedesktop.portal.Session", "Closed", session,
                                  None, Gio.DBusSignalFlags.NONE, lambda *_: closed.append(time.monotonic()), None)
+        if remote:  # types 3: keyboard and pointer, no screen.
+            if granted(ask("SelectDevices", "(oa{sv})", session, types=GLib.Variant("u", 3))) is None:
+                return
         # types 2: windows only, so the dialog shows the window list alone.
-        if granted(ask("SelectSources", "(oa{sv})", session, types=GLib.Variant("u", 2),
+        elif granted(ask("SelectSources", "(oa{sv})", session, types=GLib.Variant("u", 2),
                        multiple=GLib.Variant("b", False), cursor_mode=GLib.Variant("u", 1))) is None:
             return
         answer = ask("Start", "(osa{sv})", session, "", timeout=240)
         if answer is not None:
-            publish(response=answer[0], streams=answer[1].get("streams", []))
+            # In one write, so the lane never reads a grant without its devices.
+            publish(response=answer[0], streams=answer[1].get("streams", []),
+                    **({"devices": answer[1].get("devices")} if remote else {}))
+            if remote and answer[0] == 0:
+                inject_until_stopped()
             if consume and answer[0] == 0 and state["streams"]:
                 capture(gstreamer, state["streams"][0][0])
             until(lambda: False, 300)
@@ -1068,6 +1184,9 @@ def screencast_worker(key, consume=False):
 
 
 def screencast(action, *args):
+    if action == "identity":
+        owners = json.loads(as_user(sys.executable, __file__, "user-remote-owners").stdout)
+        return {name: None if pid is None else process_identity(pid) for name, pid in owners.items()}
     if action == "tree":
         # The share dialog is the portal backend's own window.
         backend = json.loads(as_user(sys.executable, __file__, "user-shortcut-owners").stdout)["backend"]
@@ -1076,10 +1195,10 @@ def screencast(action, *args):
         return json.loads(as_user(sys.executable, DESKTOP_GATES, "--a11y-dump-all", str(backend), timeout=40).stdout)
     key = nonce(args[0])
     path = screencast_path(key)
-    if action in ("start", "consume"):
+    if action in ("start", "consume", "remote"):
         if path.exists():
             raise RuntimeError("screencast caller already exists")
-        spawn_user(sys.executable, __file__, "--screencast-app", key, *(["consume"] if action == "consume" else []))
+        spawn_user(sys.executable, __file__, "--screencast-app", key, *([] if action == "start" else [action]))
         return wait_for(lambda: path.exists() and owned_json(path), 20, "the screencast caller did not start")
     client = owned_json(path)
     if action == "state":
@@ -1092,6 +1211,12 @@ def screencast(action, *args):
             raise RuntimeError("the caller has no granted node")
         found = node_serials(as_user("pw-dump", "--no-colors").stdout, node)
         return {"node": node, "serial": serial, "present": serial in found, "now": time.monotonic()}
+    if action == "inject":
+        if "attempts" not in client or client["eis"] is None:
+            raise RuntimeError("only a granted remote caller injects")
+        before = len(client["attempts"])
+        os.kill(client_pid(client["pid"], "tuna-vm-app-integration"), signal.SIGUSR1)
+        return wait_for(lambda: owned_json(path)["attempts"][before:], 40, "the caller never injected")[0]
     if action == "reopen":
         if not client.get("consume") or client["reopen"] is not None:
             raise RuntimeError("only a consuming caller tries its old session again, and once")
@@ -1765,6 +1890,12 @@ def main():
         return
     if len(sys.argv) == 4 and sys.argv[1] == "--screencast-app" and sys.argv[3] == "consume":
         screencast_worker(sys.argv[2], consume=True)
+        return
+    if len(sys.argv) == 4 and sys.argv[1] == "--screencast-app" and sys.argv[3] == "remote":
+        screencast_worker(sys.argv[2], remote=True)
+        return
+    if len(sys.argv) == 2 and sys.argv[1] == "user-remote-owners":
+        print(json.dumps(user_owners(REMOTE_SERVICES)))
         return
     if len(sys.argv) == 2 and sys.argv[1] == "user-shortcut-owners":
         print(json.dumps(user_owners(SHORTCUTS_SERVICES)))

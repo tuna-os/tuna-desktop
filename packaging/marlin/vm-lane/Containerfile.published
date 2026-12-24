@@ -15,12 +15,15 @@ COPY packaging/marlin/vm-lane/tuna-vm-retention-tick.c /build/tuna-vm-retention-
 COPY packaging/marlin/vm-lane/tuna-vm-sandbox-client.c /build/tuna-vm-sandbox-client.c
 COPY packaging/marlin/vm-lane/tuna-vm-shortcuts-client.c /build/tuna-vm-shortcuts-client.c
 COPY packaging/marlin/vm-lane/tuna-vm-documents-client.c /build/tuna-vm-documents-client.c
+COPY packaging/marlin/vm-lane/tuna-vm-remote-eis-client.c /build/tuna-vm-remote-eis-client.c
 COPY packaging/marlin/vm-lane/tuna-vm-flatpak-build /build/tuna-vm-flatpak-build
 COPY scripts/tuna-frame-pacer-build /build/soak/tuna-frame-pacer-build
 COPY scripts/lib/tuna-frame-pacer.c /build/soak/lib/tuna-frame-pacer.c
-RUN bash /build/tuna-vm-published-pacman gcc pkgconf wayland wayland-protocols glib2 flatpak ostree \
+RUN bash /build/tuna-vm-published-pacman gcc pkgconf wayland wayland-protocols glib2 flatpak ostree libei \
     && TUNA_CI_ONLY=1 /build/tuna-vm-constraints-build \
     && TUNA_CI_ONLY=1 /build/tuna-vm-flatpak-build \
+    && cc -std=c11 -O2 -Wall -Wextra -Werror /build/tuna-vm-remote-eis-client.c -o /usr/libexec/tuna-vm-remote-eis-client \
+         $(pkg-config --cflags --libs libei-1.0) \
     && bash /build/soak/tuna-frame-pacer-build /build/soak/out
 
 FROM ${BASE_IMAGE}
@@ -45,6 +48,8 @@ COPY scripts/lib/endurance_presentation.py /usr/libexec/tuna-soak/lib/endurance_
 # the image's own: a gate that lacks one must fail here.
 COPY --from=constraint-builder /usr/libexec/tuna-vm-sandbox-client /usr/libexec/tuna-vm-sandbox-client
 COPY --from=constraint-builder /usr/libexec/tuna-vm-shortcuts-client /usr/libexec/tuna-vm-shortcuts-client
+# V-REMOTE-LOCK's libei sender; libei itself is installed below.
+COPY --from=constraint-builder /usr/libexec/tuna-vm-remote-eis-client /usr/libexec/tuna-vm-remote-eis-client
 COPY --from=constraint-builder /usr/share/tuna-vm-sandbox /usr/share/tuna-vm-sandbox
 COPY --from=constraint-builder /usr/share/tuna-vm/flatpak-repo /usr/share/tuna-vm/flatpak-repo
 COPY packaging/marlin/vm-lane/tuna-vm-picker /usr/libexec/tuna-vm-picker
@@ -115,7 +120,7 @@ RUN --mount=type=bind,source=packaging/marlin/vm-lane/tuna-vm-published-pacman,t
          "$@" > /usr/share/tuna-vm/shipped-payload.sha256 \
     && test "$(readlink -f /etc/systemd/system/display-manager.service)" = /usr/lib/systemd/system/gdm.service \
     && ! grep -Eiq '^[[:space:]]*(AutomaticLoginEnable|TimedLoginEnable)[[:space:]]*=[[:space:]]*(true|yes|y|1)[[:space:]]*$' /etc/gdm/custom.conf \
-    && bash /run/tuna-vm-published-pacman qemu-guest-agent python python-gobject python-evdev python-cairo grim wtype wayland-utils gnome-disk-utility gnome-system-monitor libnotify \
+    && bash /run/tuna-vm-published-pacman qemu-guest-agent python python-gobject python-evdev python-cairo grim wtype wayland-utils libei gnome-disk-utility gnome-system-monitor libnotify \
     && useradd -M -d /home/tuna-test -s /bin/bash -U tuna-test \
     && echo 'tuna-test:tuna' | chpasswd \
     && chmod 0755 /usr/libexec/tuna-vm-lifecycle /usr/libexec/tuna-vm-input /usr/libexec/tuna-vm-shell-focus \
