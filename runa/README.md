@@ -57,6 +57,7 @@ runa/accessible target/debug runa/target/debug/runa-tuna  # by role, name and ke
 runa/speech target/debug runa/target/debug/runa-tuna      # what Orca says; needs Orca 50
 runa/programs target/debug runa/target/debug/runa-tuna    # org.gnome.Shell, and keys of other programs
 runa/effects target/debug runa/target/debug/runa-tuna     # what settings and keys have the compositor do
+runa/aids target/debug runa/target/debug/runa-tuna        # hover click, keyboard aids, sensors, the gauge, an IBus engine
 runa/locks target/debug runa/target/debug/runa-tuna       # tries to get past the lock screen
 runa/prompts target/debug runa/target/debug/runa-tuna     # passwords and permission
 runa/settings target/debug runa/target/debug/runa-tuna    # with Tuna Settings

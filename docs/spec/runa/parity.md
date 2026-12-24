@@ -63,6 +63,11 @@ Share of visibly different pixels, at 1280×800 and scale 1, drawn with Mesa's s
 | app-grid-page | 0.9 | 0.9 | 1.7 |
 | search-provider | – | 3.2 | 4.7 |
 | folder | – | 0.2 | 0.8 |
+| click-type | – | 0.3 | 0.9 |
+| click-type-menu | – | 5.2 | 7.3 |
+| sticky-keys | – | 4.9 | 6.9 |
+| battery-gauge | – | 1.8 | 2.8 |
+| battery-pill | – | 1.5 | 2.5 |
 
 "First" for quick settings, search, the app grid and the switcher also includes a wrong crop,
 broken search and a different choice of apps, not only looks.
@@ -73,7 +78,10 @@ What is left:
   most of the difference in the bar, messages and labels.
 - **Labels** in the app grid are cut off a letter or two later.
 - **XTerm's icon** is made of text, which Rune leaves out of icons.
-- **Menus of apps:** the GTK shell marks the rows of a menu opened with the pointer.
+- **Menus of apps:** the GTK shell marks the rows of a menu opened with the pointer. The menu of
+  hover clicks is compared without its first row for that reason.
+- **The lock screen's clock:** a 1 is as wide as other digits in the GTK shell only, so `lock` is
+  over its limit at some times of day.
 - **What programs find** has a wider button for the app, so that its name fits.
 - **Quick settings** lack some of the GTK shell's buttons, so they are compared one row apart.
 
