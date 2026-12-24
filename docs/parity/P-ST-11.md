@@ -4,7 +4,7 @@
 
 **Status:** partial
 
-**Owner:** Remaining: V-BACKGROUND-COLORS and V-ACCENT-COLOR (the marlin-vm leg, installed-image pixels) are written but not yet confirmed green in CI, so they are not cited ([#365](https://github.com/tuna-os/tuna-desktop/issues/365)).
+**Owner:** Remaining: V-ACCENT-COLOR (the marlin-vm leg, installed-image pixels) is written but not yet confirmed green in CI, so it is not cited ([#365](https://github.com/tuna-os/tuna-desktop/issues/365)).
 
 **Tests:**
 
@@ -17,6 +17,7 @@
 - proof:G-LOCK-POWER-UNLOCK
 - proof:G-WALLPAPER-COLORS
 - proof:G-WALLPAPER-COLORS-RESTART
+- proof:V-BACKGROUND-COLORS
 - proof:G-LOCK-BACKGROUND-COLORS
 - proof:G-LOCK-BACKGROUND-COLORS-RESTART
 - proof:G-ACCENT-COLOR
@@ -33,10 +34,10 @@ Stale `Ignored` and `observable proof pending` rows corrected (locate-pointer, s
 The lock-screen power rows that follow `restart-enabled` have nested gates (`proof:G-LOCK-POWER-MENU`, `proof:G-LOCK-POWER-UNLOCK`);
 matched-image capture is still pending.
 The desktop background's `primary-color`, `secondary-color` and `color-shading-type` have nested gates too (`proof:G-WALLPAPER-COLORS`, `proof:G-WALLPAPER-COLORS-RESTART`);
-their matched-image capture is unmeasured: V-BACKGROUND-COLORS (`scripts/lib/vm_desktop_gates.py`) is written to check the installed Marlin image's framebuffer pixels.
+and V-BACKGROUND-COLORS (`scripts/lib/vm_desktop_gates.py`) passed in CI run 51467868304 on the framebuffer of the Marlin test image built from source `b63c0b1cf01b95dc6f4eeb0b89cbd00570587386`, on one output at scale 1; their paired GNOME 51 capture is unmeasured.
 So do `accent-color`, on the compositor's tile preview (`proof:G-ACCENT-COLOR`; `proof:G-ACCENT-COLOR-RESTART` proves republication only), and `icon-theme`, on an overview search result (`proof:G-ICON-THEME`, `proof:G-ICON-THEME-RESTART`);
 matched-image capture for both is unmeasured: V-ACCENT-COLOR (`scripts/lib/vm_shell_gates.py`) is written to check `accent-color` on the installed image's tile preview only, and `icon-theme` has no installed-image gate.
-Neither written gate restarts the shell or compares with a paired GNOME 51 capture.
+Neither V-BACKGROUND-COLORS nor V-ACCENT-COLOR restarts the shell or compares with a paired GNOME 51 capture.
 The lock screen's own `picture-options`, `primary-color`, `secondary-color` and `color-shading-type` are shown on dimmed lock-screen pixels, apart from the desktop's colours (`proof:G-LOCK-BACKGROUND-COLORS`; of the placements only `none` and `zoom`), and `proof:G-LOCK-BACKGROUND-COLORS-RESTART` proves that a restarted shell publishes them again, not new lock pixels;
 their matched-image capture is unmeasured, and no installed-image gate is written.
 The search-provider keys `disable-external`, `enabled` and `sort-order` change the running overview's results live (`proof:G-SEARCH-PROVIDER-SETTINGS`, nested only, with two fixture providers);

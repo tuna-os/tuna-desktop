@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# Compare the two sides' keyring dialog frames (P-SY-19, #2673).
+#
+# Usage: tuna-keyring-prompt-compare GNOME_DIR TUNA_DIR OUT_DIR
+#
+# For 25-keyring-unlock, 25b-keyring-wrong and 25c-keyring-new it runs
+# tuna-parity-compare.py on the whole frame and on GNOME's card, whose rectangle
+# GNOME_DIR/<state>.json gives. The table goes to stdout, OUT_DIR/comparison.txt
+# and, in GitHub Actions, the step summary. GNOME's dialog (rectangles, texts,
+# fonts and colours) and the packages behind it go to
+# OUT_DIR/keyring-prompt-reference.json, the measured part of
+# tests/gnome-reference/keyring-prompt-reference.json. It measures and reports;
+# it judges no threshold. A state without a frame or a dialog fails.
+set -euo pipefail
+[ $# -eq 3 ] || { sed -n '4p' "$0" >&2; exit 2; }
+HERE="$(cd -- "$(dirname -- "$0")" && pwd)"
+gnome="$1" tuna="$2" out="$3"
+states=(25-keyring-unlock 25b-keyring-wrong 25c-keyring-new)
+mkdir -p "$out"
+specs=()
+reference='{}'
+for state in "${states[@]}"; do
+    for frame in "$gnome/$state.png" "$tuna/$state.png"; do
+        [ -s "$frame" ] || { echo "tuna-keyring-prompt-compare: $frame is missing or empty" >&2; exit 1; }
+    done
+    # The dump is a flat list of the whole stage, a parent before its children:
+    # keep the card and the styled parts whose centre is inside it.
+    dialog="$(jq -ce '
+        def has_class($c): (.class // "") | split(" ") | index($c) != null;
+        first(.[] | select(has_class("prompt-dialog"))) as $d
+        | def part($c): [.[] | select(has_class($c))
+            | select((.rect[0] + .rect[2] / 2 - $d.rect[0]) as $x | (.rect[1] + .rect[3] / 2 - $d.rect[1]) as $y
+                | $x >= 0 and $y >= 0 and $x <= $d.rect[2] and $y <= $d.rect[3])
+            | {text, rect, font, color: .fg, background_color: .bg} | with_entries(select(.value != null))];
+        {card: ($d | {rect, font, color: .fg, background_color: .bg}),
+         title: part("message-dialog-title")[0], description: part("message-dialog-description")[0],
+         entries: part("prompt-dialog-password-entry"), peek_icons: part("peek-password"),
+         warning: part("prompt-dialog-error-label")[0], buttons: part("modal-dialog-button")}
+        | select(.title and .description and .warning and (.entries | length) > 0 and (.buttons | length) == 2)' \
+        "$gnome/$state.json")" || {
+        echo "tuna-keyring-prompt-compare: $gnome/$state.json holds no complete keyring dialog" >&2
+        exit 1
+    }
+    specs+=("$state" "$state:$(jq -r '.card.rect | map(tostring) | join(",")' <<<"$dialog")")
+    reference="$(jq -c --arg state "$state" --argjson dialog "$dialog" '.[$state] = $dialog' <<<"$reference")"
+done
+jq --indent 1 --rawfile image "$gnome/image.txt" \
+    '{gnome: {packages: ($image | split("\n") | map(select(test("^(image |gnome-shell-|mutter-|gnome-keyring-)")))),
+      source: "https://gitlab.gnome.org/GNOME/gnome-shell/-/blob/51.2/js/ui/components/keyring.js"}} + {states: .}' \
+    <<<"$reference" >"$out/keyring-prompt-reference.json"
+# The system Python: it has the distribution's Pillow.
+"${TUNA_COMPARE_PYTHON:-/usr/bin/python3}" "$HERE/tuna-parity-compare.py" "$gnome" "$tuna" "$out" "${specs[@]}" |
+    tee "$out/comparison.txt"
+if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+    {
+        echo '### Keyring dialog: GNOME 51 and Tuna Desktop'
+        echo '```'
+        cat "$out/comparison.txt"
+        echo '```'
+        echo '```json'
+        cat "$out/keyring-prompt-reference.json"
+        echo '```'
+    } >>"$GITHUB_STEP_SUMMARY"
+fi

@@ -344,5 +344,9 @@ This is the published image, so it runs main's shell, not this change.
 - Automatic time zone is qualified by `V-AUTOTZ` on the current-build image
   only, with a static GeoClue source and a stubbed reverse geocoder: not GPS,
   the live geocoding provider or the published image.
-- Reboot persistence is Corral evidence only; the VM lane gates run
-  within one boot, so no CI gate covers it yet.
+- The gates above run within one boot. A zone surviving a reboot is
+  `V-DATETIME-PERSIST`'s ([vm-lifecycle.md](vm-lifecycle.md)): it sets the
+  zone through timedate1 as root before `V-RESTART`'s real restart and reads
+  timedate1, `/etc/localtime` and the panel clock in the next session
+  (`observe`, the script's read-only mode; `scripts/lib/vm_datetime_persist.py`).
+  A manually set time over a reboot is not covered.

@@ -1,0 +1,213 @@
+{
+ "gnome": {
+  "gnome_shell": "51.2",
+  "monitor": "1280x800",
+  "scale": 1,
+  "captured": "2026-12-24",
+  "script": "scripts/tuna-gnome-reference --keyring-prompt",
+  "packages": [
+   "gnome-shell-51.2-1.fc45.x86_64",
+   "mutter-51.2-1.fc45.x86_64",
+   "gnome-keyring-51.1-1.fc45.x86_64"
+  ],
+  "host": "the Fedora 45 packages of tests/gnome-reference/Containerfile that these frames need, unpacked and run under bubblewrap instead of podman (#2673); orca, speech-dispatcher and ibus were absent",
+  "source": "https://gitlab.gnome.org/GNOME/gnome-shell/-/blob/51.2/js/ui/components/keyring.js"
+ },
+ "states": {
+  "25-keyring-unlock": {
+   "card": {
+    "rect": [410, 241, 459, 318],
+    "font": "Adwaita Sans 14.666px",
+    "color": "#ffffffff",
+    "background_color": "#36363aff"
+   },
+   "title": {
+    "text": "Authentication required",
+    "rect": [434, 277, 411, 25],
+    "font": "Adwaita Sans Ultra-Bold 20.004px",
+    "color": "#ffffffff",
+    "background_color": "#00000000"
+   },
+   "description": {
+    "text": "The login keyring did not get unlocked when you logged into your computer.",
+    "rect": [434, 320, 411, 38],
+    "font": "Adwaita Sans 14.666px",
+    "color": "#ffffffff",
+    "background_color": "#00000000"
+   },
+   "entries": [
+    {
+     "rect": [484, 376, 311, 43],
+     "font": "Adwaita Sans 14.666px",
+     "color": "#ffffffff",
+     "background_color": "#4b4d54ff"
+    }
+   ],
+   "peek_icons": [
+    {
+     "rect": [762, 389, 24, 16],
+     "font": "Adwaita Sans 14.666px",
+     "color": "#ffffffff",
+     "background_color": "#00000000"
+    }
+   ],
+   "warning": {
+    "text": "",
+    "rect": [434, 431, 411, 33],
+    "font": "Adwaita Sans 11.996px",
+    "color": "#cd9309ff",
+    "background_color": "#cd930919"
+   },
+   "buttons": [
+    {
+     "text": "Cancel",
+     "rect": [434, 492, 200, 43],
+     "font": "Adwaita Sans Bold 14.666px",
+     "color": "#ffffffff",
+     "background_color": "#ffffff19"
+    },
+    {
+     "text": "Unlock",
+     "rect": [646, 492, 199, 43],
+     "font": "Adwaita Sans Bold 14.666px",
+     "color": "#ffffffff",
+     "background_color": "#ffffff19"
+    }
+   ]
+  },
+  "25b-keyring-wrong": {
+   "card": {
+    "rect": [410, 241, 459, 318],
+    "font": "Adwaita Sans 14.666px",
+    "color": "#ffffffff",
+    "background_color": "#36363aff"
+   },
+   "title": {
+    "text": "Authentication required",
+    "rect": [434, 277, 411, 25],
+    "font": "Adwaita Sans Ultra-Bold 20.004px",
+    "color": "#ffffffff",
+    "background_color": "#00000000"
+   },
+   "description": {
+    "text": "The login keyring did not get unlocked when you logged into your computer.",
+    "rect": [434, 320, 411, 38],
+    "font": "Adwaita Sans 14.666px",
+    "color": "#ffffffff",
+    "background_color": "#00000000"
+   },
+   "entries": [
+    {
+     "rect": [484, 376, 311, 43],
+     "font": "Adwaita Sans 14.666px",
+     "color": "#ffffffff",
+     "background_color": "#4b4d54ff"
+    }
+   ],
+   "peek_icons": [
+    {
+     "rect": [762, 389, 24, 16],
+     "font": "Adwaita Sans 14.666px",
+     "color": "#ffffffff",
+     "background_color": "#00000000"
+    }
+   ],
+   "warning": {
+    "text": "The unlock password was incorrect",
+    "rect": [434, 431, 411, 33],
+    "font": "Adwaita Sans 11.996px",
+    "color": "#cd9309ff",
+    "background_color": "#cd930919"
+   },
+   "buttons": [
+    {
+     "text": "Cancel",
+     "rect": [434, 492, 200, 43],
+     "font": "Adwaita Sans Bold 14.666px",
+     "color": "#ffffffff",
+     "background_color": "#ffffff19"
+    },
+    {
+     "text": "Unlock",
+     "rect": [646, 492, 199, 43],
+     "font": "Adwaita Sans Bold 14.666px",
+     "color": "#ffffffff",
+     "background_color": "#ffffff19"
+    }
+   ]
+  },
+  "25c-keyring-new": {
+   "card": {
+    "rect": [410, 215, 459, 369],
+    "font": "Adwaita Sans 14.666px",
+    "color": "#ffffffff",
+    "background_color": "#36363aff"
+   },
+   "title": {
+    "text": "Choose password for new keyring",
+    "rect": [434, 251, 411, 25],
+    "font": "Adwaita Sans Ultra-Bold 20.004px",
+    "color": "#ffffffff",
+    "background_color": "#00000000"
+   },
+   "description": {
+    "text": "An application wants to create a new keyring called “Proof keyring”. Choose the password you want to use for it.",
+    "rect": [434, 294, 411, 38],
+    "font": "Adwaita Sans 14.666px",
+    "color": "#ffffffff",
+    "background_color": "#00000000"
+   },
+   "entries": [
+    {
+     "rect": [484, 350, 311, 43],
+     "font": "Adwaita Sans 14.666px",
+     "color": "#ffffffff",
+     "background_color": "#4b4d54ff"
+    },
+    {
+     "rect": [484, 401, 311, 43],
+     "font": "Adwaita Sans 14.666px",
+     "color": "#ffffffb3",
+     "background_color": "#48484cff"
+    }
+   ],
+   "peek_icons": [
+    {
+     "rect": [762, 363, 24, 16],
+     "font": "Adwaita Sans 14.666px",
+     "color": "#ffffffff",
+     "background_color": "#00000000"
+    },
+    {
+     "rect": [762, 414, 24, 16],
+     "font": "Adwaita Sans 14.666px",
+     "color": "#ffffffb3",
+     "background_color": "#00000000"
+    }
+   ],
+   "warning": {
+    "text": "",
+    "rect": [434, 456, 411, 33],
+    "font": "Adwaita Sans 11.996px",
+    "color": "#cd9309ff",
+    "background_color": "#cd930919"
+   },
+   "buttons": [
+    {
+     "text": "Cancel",
+     "rect": [434, 517, 200, 43],
+     "font": "Adwaita Sans Bold 14.666px",
+     "color": "#ffffffff",
+     "background_color": "#ffffff19"
+    },
+    {
+     "text": "Continue",
+     "rect": [646, 517, 199, 43],
+     "font": "Adwaita Sans Bold 14.666px",
+     "color": "#ffffffff",
+     "background_color": "#ffffff19"
+    }
+   ]
+  }
+ }
+}
