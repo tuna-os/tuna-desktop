@@ -153,9 +153,10 @@
 #   emulated gsd-rfkill and gsd-power over UPower's KbdBacklight, P-PN-05,
 #   #1038; scripts/lib/tuna-airplane-kbd-proof.sh) and G-SHELL-STABLE only.
 #   --cloud-drives-only runs panel readiness, G-QS-CLOUD-DRIVES,
-#   G-QS-CLOUD-DRIVES-ABSENT and G-CLOUD-DRIVES-NOTIFY (Tuna's Cloud Drives
-#   tile and notifications, clicked with real input against an emulated
-#   cloud drive service, P-EX-CLOUDDRIVE, #1978;
+#   G-QS-CLOUD-DRIVES-REASON, G-QS-CLOUD-DRIVES-ABSENT and
+#   G-CLOUD-DRIVES-NOTIFY (Tuna's Cloud Drives tile and notifications,
+#   clicked with real input against an emulated cloud drive service,
+#   P-EX-CLOUDDRIVE, #1978;
 #   scripts/lib/tuna-cloud-drives-proof.sh) and G-SHELL-STABLE only.
 #   Run at most one --*-only slice at a time.
 #   --shard N runs the full proof's gates in part N of 4 alone (CI runs the
@@ -247,7 +248,8 @@
 #   G-SEARCH-ACTIVATE  clicking it calls ActivateResult, closes overview
 #   G-FOLDER-ZOOM  the folder dialog zooms out of its icon and back in
 #                  over 200 ms while the icon fades; with animations off
-#                  it jumps, and Reduced Motion keeps only the fades
+#                  it jumps, and Reduced Motion keeps only the fades;
+#                  Escape closes the dialog and the overview stays
 #   G-LAUNCH-ZOOM  launching from the grid zooms the icon and label out
 #                  over 250 ms
 #   G-GRID-ACTIVATE-RUNNING a running app's grid tile raises its window
@@ -373,6 +375,9 @@
 #   G-QS-CLOUD-DRIVES (--cloud-drives-only) the Cloud Drives tile tells the
 #               service's state, real clicks pause and resume syncing, and
 #               its menu opens a drive's folder (emulated service)
+#   G-QS-CLOUD-DRIVES-REASON (--cloud-drives-only) the tile says that
+#               syncing is paused on a metered connection or in power
+#               saver, and a real click overrides it (emulated service)
 #   G-QS-CLOUD-DRIVES-ABSENT (--cloud-drives-only) no tile without the
 #               service, without a folder, or after the service leaves
 #   G-CLOUD-DRIVES-NOTIFY (--cloud-drives-only) a conflict's banner shows

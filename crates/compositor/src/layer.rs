@@ -888,6 +888,18 @@ impl State {
         })
     }
 
+    /// Whether an open app folder has the keyboard. Escape is the folder's
+    /// then and closes it alone, as in GNOME (appDisplay.js
+    /// `AppFolderDialog`); the overview stays.
+    pub fn app_folder_has_keyboard(&self) -> bool {
+        self.keyboard_focus_root().is_some_and(|focus| {
+            self.panel_surfaces.iter().any(|record| {
+                record.surface == focus
+                    && record.namespace == tuna_shell_control::FOLDER_DIALOG_NAMESPACE
+            })
+        })
+    }
+
     /// Where the open overview parks the keyboard: the welcome dialog over
     /// it, the Ctrl+Alt+Tab popup or the top bar it focused, the app folder
     /// dialog, or the app grid, window picker or dash while the shell
