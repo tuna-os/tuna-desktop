@@ -45,6 +45,7 @@ use tuna_shell_control::{
 
 use crate::lockdown::{LockdownPolicy, RestrictedAction};
 use crate::osk::InputPanel;
+use crate::pam_helper::wipe;
 use crate::state::{StateChange, StateModel, TokenPolicy, TokenStore, WindowEntry};
 
 /// How soon the hub wants another [`ControlHub::poll`] while a handshake
@@ -123,7 +124,7 @@ impl ControlConn {
                 let message = decode_frame(&self.rbuf[..total]).map_err(ControlError::Decode);
                 let len = self.rbuf.len();
                 self.rbuf.copy_within(total.., 0);
-                crate::pam_helper::wipe(&mut self.rbuf[len - total..]);
+                wipe(&mut self.rbuf[len - total..]);
                 self.rbuf.truncate(len - total);
                 return message;
             }
@@ -140,7 +141,7 @@ impl ControlConn {
                 }
                 Ok(n) => {
                     self.buffer(&chunk[..n]);
-                    crate::pam_helper::wipe(&mut chunk[..n]);
+                    wipe(&mut chunk[..n]);
                 }
                 Err(e) => return Err(ControlError::from(e)),
             }
@@ -154,7 +155,7 @@ impl ControlConn {
         if len > self.rbuf.capacity() {
             let mut grown = Vec::with_capacity(len.next_power_of_two());
             grown.extend_from_slice(&self.rbuf);
-            crate::pam_helper::wipe(&mut self.rbuf);
+            wipe(&mut self.rbuf);
             self.rbuf = grown;
         }
         self.rbuf.extend_from_slice(bytes);
