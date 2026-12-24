@@ -1281,7 +1281,8 @@ steps="overview dash-enter dash-first dash-second dash-close app-grid app-grid-c
     grid grid-first grid-next grid-up grid-close
     qs qs-next qs-next-2 qs-close
     switcher switcher-next switcher-release
-    notify notify-focus notify-close"
+    notify notify-focus notify-close
+    run-dialog run-dialog-close lock lock-prompt lock-type lock-leave"
 mkdir -p "$TMP/orca-complete" "$TMP/orca-missing" "$TMP/orca-local"
 {
     echo 'fake startup speech'
@@ -1319,6 +1320,8 @@ fi
 grep -Fxq '::notice title=GNOME 51 Orca group switcher::=== group-switcher%0A  | fake group-switcher%0A=== group-switcher-overview%0A  | fake group-switcher-overview' \
     "$TMP/orca-complete.stdout"
 grep -Fxq '::notice title=GNOME 51 Orca notification::=== notify%0A  | fake notify%0A=== notify-focus%0A  | fake notify-focus%0A=== notify-close%0A  | fake notify-close' \
+    "$TMP/orca-complete.stdout"
+grep -Fxq '::notice title=GNOME 51 Orca run dialog and lock screen::=== run-dialog%0A  | fake run-dialog%0A=== run-dialog-close%0A  | fake run-dialog-close%0A=== lock%0A  | fake lock%0A=== lock-prompt%0A  | fake lock-prompt%0A=== lock-type%0A  | fake lock-type%0A=== lock-leave%0A  | fake lock-leave' \
     "$TMP/orca-complete.stdout"
 grep -Fxq '::notice title=GNOME 51 Orca calendar::=== calendar%0A  | 100%25 fake%0A  | ::error::fake speech%0A=== calendar-tab%0A  | fake calendar-tab%0A=== calendar-tab-2%0A  | fake calendar-tab-2%0A=== calendar-tab-3%0A  | fake calendar-tab-3%0A=== calendar-tab-4%0A  | fake calendar-tab-4%0A=== calendar-tab-5%0A  | fake calendar-tab-5%0A=== calendar-day%0A  | fake calendar-day%0A=== calendar-arrow%0A  | fake calendar-arrow%0A=== calendar-close%0A  | fake calendar-close' \
     "$TMP/orca-complete.stdout"
@@ -1408,15 +1411,43 @@ const source = readFileSync(process.argv[2], 'utf8')
     .replace(/^import .*;$/gm, '').replace(/^export /gm, '');
 
 // failAt: the step whose mark throws. unmapped: a probe that never maps.
-function load({failAt = null, unmapped = null} = {}) {
-    const events = [], windows = [], running = new Set(), held = new Set(), steps = new Map();
+// shield: whether GNOME has a screen shield; prompts: whether Return raises
+// the unlock prompt; cancels: whether Escape cancels it.
+function load({failAt = null, unmapped = null, shield = true, prompts = true, cancels = true} = {}) {
+    const events = [], windows = [], running = new Set(), held = new Set(), steps = new Map(), pages = new Map();
     let keys = null;
+    // UnlockDialog, as far as the script sees it. _fail shows the curtain.
+    const dialog = {_promptBox: {}, _clock: {}, _authPrompt: null, _fail() {
+        this._activePage = this._clock;
+        events.push('curtain');
+    }};
+    dialog._activePage = dialog._clock;
+    let onFailed = null, onCancelled = null;
+    const up = () => dialog._activePage === dialog._promptBox;
+    const screenShield = {
+        _dialog: dialog,
+        lock: animate => events.push(`lock ${animate}`),
+        showDialog: () => events.push('show dialog'),
+    };
+    const raisePrompt = () => {
+        dialog._activePage = dialog._promptBox;
+        dialog._authPrompt = {
+            setMessage() {},
+            setQuestion: question => events.push(`question ${question}`),
+        };
+        // As GNOME 51's _ensureAuthPrompt(): both signals are bound to the
+        // _fail of this moment, so reassigning it later changes nothing.
+        onFailed = dialog._fail.bind(dialog);
+        onCancelled = dialog._fail.bind(dialog);
+        // The stubbed display manager fails the verification.
+        onFailed();
+    };
     const fakes = {
         Clutter: {
             InputDeviceType: {KEYBOARD_DEVICE: 'keyboard'},
             KeyState: {PRESSED: '+', RELEASED: '-'},
             ...Object.fromEntries(['Super_L', 'Control_L', 'Alt_L', 'Shift_L', 'Tab', 'Escape', 'Left',
-                'Right', 'Up', 'Down', ...'avnsprobe'].map(key => [`KEY_${key}`, key])),
+                'Right', 'Up', 'Down', 'Return', 'F2', ...'avnsprobetuk'].map(key => [`KEY_${key}`, key])),
         },
         Gio: {
             _promisify() {},
@@ -1436,6 +1467,7 @@ function load({failAt = null, unmapped = null} = {}) {
                     if (name === failAt)
                         throw new Error(`fake failure at ${name}`);
                     steps.set(name, keys = []);
+                    pages.set(name, up() ? 'prompt' : 'curtain');
                 },
                 close() {},
             })})},
@@ -1455,7 +1487,7 @@ function load({failAt = null, unmapped = null} = {}) {
             get_monotonic_time: () => 0,
             Variant: class { constructor(type, value) { Object.assign(this, {type, value}); } },
         },
-        Main: {overview: {visible: false, hide() {}}},
+        Main: {overview: {visible: false, hide() {}}, screenShield: shield ? screenShield : null},
         Scripting: {sleep: async () => {}, disableHelperAutoExit: async () => {}},
         global: {
             display: {focus_window: null},
@@ -1465,6 +1497,16 @@ function load({failAt = null, unmapped = null} = {}) {
                     assert(key, 'an unknown key');
                     held[state === '+' ? 'add' : 'delete'](key);
                     keys?.push(`${state}${key}`);
+                    if (state !== '-')
+                        return;
+                    if (key === 'Return' && prompts)
+                        raisePrompt();
+                    else if (key === 'Escape') {
+                        if (up() && cancels)
+                            onCancelled();
+                    } else if (up()) {
+                        onFailed();
+                    }
                 },
             })})})}},
         },
@@ -1472,7 +1514,7 @@ function load({failAt = null, unmapped = null} = {}) {
     };
     const run = new Function(...Object.keys(fakes),
         `"use strict";\n${source}\nreturn run;`)(...Object.values(fakes));
-    return {run, events, running, held, steps};
+    return {run, events, running, held, steps, pages, up};
 }
 
 const tap = key => `+${key} -${key}`;
@@ -1500,6 +1542,40 @@ const tests = {
         };
         assert.deepEqual(Object.fromEntries(Object.keys(want).map(name => [name, pressed[name]])), want);
         assert.equal(fake.events.at(-1), 'GREF orca done');
+    },
+    async 'the run dialog and the lock screen come last'() {
+        const fake = load();
+        await fake.run();
+        const pressed = [...fake.steps].slice(-6).map(([name, keys]) => [name, keys.join(' ')]);
+        assert.deepEqual(pressed, [
+            ['run-dialog', combo('Alt_L', 'F2')], ['run-dialog-close', tap('Escape')],
+            ['lock', ''], ['lock-prompt', tap('Return')],
+            ['lock-type', [...'tunaspeak'].map(tap).join(' ')], ['lock-leave', tap('Escape')],
+        ]);
+        assert(fake.events.includes('lock false'));
+        assert(fake.events.includes('question Password'));
+    },
+    async 'the prompt outlives the stubbed failure until Escape leaves it'() {
+        const fake = load();
+        await fake.run();
+        // The page each step starts on, and the one the run ends on.
+        assert.equal(fake.pages.get('lock-type'), 'prompt');
+        assert.equal(fake.pages.get('lock-leave'), 'prompt');
+        assert(!fake.up(), 'lock-leave never reached the curtain');
+        assert.equal(fake.events.filter(e => e === 'curtain').length, 1);
+    },
+    async 'an Escape that leaves the prompt up is named'() {
+        const fake = load({cancels: false});
+        await assert.rejects(fake.run(), {message: 'Escape left the unlock prompt up'});
+        assert(!fake.events.includes('GREF orca done'));
+    },
+    async 'no screen shield or no prompt is named'() {
+        const bare = load({shield: false});
+        await assert.rejects(bare.run(), {message: 'no screen shield to lock'});
+        assert(!bare.steps.has('lock-prompt'));
+        const silent = load({prompts: false});
+        await assert.rejects(silent.run(), {message: 'Return raised no unlock prompt'});
+        assert(!silent.steps.has('lock-type'));
     },
     async 'Alpha then Beta open between the group switcher and the top bar, and close at the end'() {
         const fake = load();

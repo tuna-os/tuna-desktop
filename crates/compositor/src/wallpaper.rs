@@ -17,6 +17,7 @@ use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::PathBuf;
 use tuna_background::{BackgroundMetadata, PictureSettings};
+use tuna_shell_control::features::lock_effects::LockEffects;
 use tuna_wallpaper::background::Geometry;
 
 use smithay::backend::allocator::Fourcc;
@@ -275,6 +276,9 @@ pub struct Wallpaper {
     locked: Vec<(String, Size<i32, Logical>, MemoryRenderBuffer)>,
     /// Lock-screen blurs running on worker threads (see [`LockBlurs`]).
     lock_blurs: LockBlurs,
+    /// Blur my Shell's lockscreen effects (the `lock_effects` feature),
+    /// drawn only with its lock blur.
+    lock_effects: LockEffects,
     /// The copies Blur my Shell's static blur draws.
     stills: Stills,
     /// What each output size last showed, with the picture it is fading
@@ -297,23 +301,76 @@ pub struct Wallpaper {
 struct Blur {
     sigma: f32,
     brightness: f32,
+    /// The lockscreen pipeline's other effects; neutral elsewhere.
+    effects: LockEffects,
     key: Option<String>,
 }
 
 /// The lock background's look: `blur`'s sigma (physical pixels) and
-/// brightness under a cache key of its own, or GNOME's under the bare URI.
-fn lock_look(blur: Option<(f32, f32)>) -> Blur {
+/// brightness, with `effects`, under a cache key of its own, or GNOME's (no
+/// effects) under the bare URI.
+fn lock_look(blur: Option<(f32, f32)>, effects: LockEffects) -> Blur {
     match blur {
-        Some((sigma, brightness)) => Blur {
-            sigma,
-            brightness,
-            key: Some(format!("lock:{}:{}", sigma.to_bits(), brightness.to_bits())),
-        },
+        Some((sigma, brightness)) => {
+            let mut key = format!("lock:{}:{}", sigma.to_bits(), brightness.to_bits());
+            if !effects.is_neutral() {
+                key.push_str(&format!(
+                    ":{:?}:{}:{}:{}",
+                    effects.color_rgba_milli,
+                    effects.blend_mode,
+                    effects.noise_milli,
+                    effects.saturation_milli
+                ));
+            }
+            Blur {
+                sigma,
+                brightness,
+                effects,
+                key: Some(key),
+            }
+        }
         None => Blur {
             sigma: tuna_wallpaper::LOCK_BLUR_SIGMA,
             brightness: tuna_wallpaper::LOCK_BRIGHTNESS,
+            effects: LockEffects::NEUTRAL,
             key: None,
         },
+    }
+}
+
+/// Blur my Shell's lockscreen effects on the blurred copy (`w` pixels
+/// wide, B, G, R, A bytes), in the live composite shader's order:
+/// saturation, grain, then the colour. Without Mutter's saturation and
+/// grain. No channel is left brighter than GNOME's lock screen can be, so
+/// a light colour cannot wash out the clock or the prompt.
+fn draw_lock_effects(pixels: &mut [u8], w: usize, effects: LockEffects) {
+    if effects.is_neutral() || w == 0 {
+        return;
+    }
+    let unit = |milli: u32| milli as f32 / 1000.0;
+    let saturation = unit(effects.saturation_milli);
+    let noise = unit(effects.noise_milli);
+    let tint = effects.color_rgba_milli.map(unit);
+    let mode = crate::background_blur::resolve_blend_mode(effects.blend_mode);
+    let cap = (tuna_wallpaper::LOCK_BRIGHTNESS * 255.0).round();
+    for (i, pixel) in pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let mut color = [2, 1, 0].map(|c| f32::from(pixel[c]) / 255.0);
+        let luma = 0.299 * color[0] + 0.587 * color[1] + 0.114 * color[2];
+        color = color.map(|c| luma + (c - luma) * saturation);
+        if noise > 0.0 {
+            // The shader's `random_noise`, by the pixel: the same every time.
+            let dot = (i % w) as f32 * 0.067_110_56 + (i / w) as f32 * 0.005_837_15;
+            let random = (52.982_918 * dot.fract()).fract();
+            let grain = crate::background_blur::grain(random) * noise;
+            color = color.map(|c| c + grain);
+        }
+        if tint[3] > 0.0 {
+            let base = color.map(|c| c.clamp(0.0, 1.0));
+            color = crate::background_blur::apply_color(mode, base, tint);
+        }
+        for (channel, value) in [2, 1, 0].into_iter().zip(color) {
+            pixel[channel] = (value * 255.0).round().clamp(0.0, cap) as u8;
+        }
     }
 }
 
@@ -1045,6 +1102,13 @@ struct Paint {
 }
 
 impl Wallpaper {
+    /// Blur my Shell's lockscreen effects; whether they changed.
+    pub(crate) fn set_lock_effects(&mut self, effects: LockEffects) -> bool {
+        std::mem::replace(&mut self.lock_effects, effects) != effects
+    }
+    pub(crate) fn lock_effects(&self) -> LockEffects {
+        self.lock_effects
+    }
     pub(crate) fn set_wake(&self, wake: &crate::wake::Wake) {
         self.wake.connect(wake);
     }
@@ -1606,6 +1670,7 @@ impl Wallpaper {
             uri,
             lock_look(
                 blur.map(|(sigma, brightness)| (sigma * geometry.scale() as f32, brightness)),
+                self.lock_effects,
             ),
             lift,
             alpha,
@@ -1641,6 +1706,7 @@ impl Wallpaper {
             Blur {
                 sigma,
                 brightness: brightness.clamp(0.0, 1.0),
+                effects: LockEffects::NEUTRAL,
                 key: Some(key),
             },
             0,
@@ -1745,18 +1811,23 @@ impl Wallpaper {
                 .find(|l| l.uri == uri && l.size == Some(output))
                 .and_then(|l| l.pixels.clone());
             let Blur {
-                sigma, brightness, ..
+                sigma,
+                brightness,
+                effects,
+                ..
             } = blur;
             let pixels =
                 self.lock_blurs
                     .poll(&cached, output, full, &self.wake, move |full, size| {
-                        tuna_wallpaper::blur_dim_argb(
+                        let mut pixels = tuna_wallpaper::blur_dim_argb(
                             &full,
                             size.w as u32,
                             size.h as u32,
                             sigma,
                             brightness,
-                        )
+                        )?;
+                        draw_lock_effects(&mut pixels, size.w as usize, effects);
+                        Some(pixels)
                     })?;
             if self.locked.len() >= MAX_CARDS {
                 self.locked.remove(0);
@@ -3361,7 +3432,7 @@ mod tests {
     #[test]
     fn the_locks_configured_blur_has_a_cache_key_of_its_own() {
         // GNOME's look: the constants, under the bare URI.
-        let gnome = lock_look(None);
+        let gnome = lock_look(None, LockEffects::NEUTRAL);
         assert_eq!(
             (gnome.sigma, gnome.brightness, gnome.key),
             (
@@ -3370,12 +3441,115 @@ mod tests {
                 None
             )
         );
-        let dim = lock_look(Some((15.0, 0.3)));
+        let dim = lock_look(Some((15.0, 0.3)), LockEffects::NEUTRAL);
         assert_eq!((dim.sigma, dim.brightness), (15.0, 0.3));
         let key = dim.key.unwrap();
         assert!(key.starts_with("lock:"), "{key}");
-        assert_ne!(Some(&key), lock_look(Some((30.0, 0.3))).key.as_ref());
-        assert_ne!(Some(&key), lock_look(Some((15.0, 0.4))).key.as_ref());
+        assert_ne!(
+            Some(&key),
+            lock_look(Some((30.0, 0.3)), LockEffects::NEUTRAL)
+                .key
+                .as_ref()
+        );
+        assert_ne!(
+            Some(&key),
+            lock_look(Some((15.0, 0.4)), LockEffects::NEUTRAL)
+                .key
+                .as_ref()
+        );
+    }
+
+    #[test]
+    fn lock_effects_tint_within_gnomes_brightness() {
+        // B, G, R, A: a dark grey, and GNOME's white at 0.65.
+        let source = [40, 40, 40, 255, 166, 166, 166, 255];
+        let drawn = |effects| {
+            let mut pixels = source;
+            draw_lock_effects(&mut pixels, 2, effects);
+            pixels
+        };
+        assert_eq!(drawn(LockEffects::NEUTRAL), source);
+        // A mode alone, or a clear colour, changes nothing either.
+        let clear = LockEffects {
+            color_rgba_milli: [1000, 1000, 1000, 0],
+            blend_mode: 2,
+            ..LockEffects::NEUTRAL
+        };
+        assert_eq!(drawn(clear), source);
+        let red = LockEffects {
+            color_rgba_milli: [1000, 0, 0, 500],
+            ..LockEffects::NEUTRAL
+        };
+        assert_eq!(drawn(red), [20, 20, 148, 255, 83, 83, 166, 255]);
+        // White, Normal or Screen, never passes the cap.
+        for blend_mode in [0, 2] {
+            let white = LockEffects {
+                color_rgba_milli: [1000; 4],
+                blend_mode,
+                ..LockEffects::NEUTRAL
+            };
+            assert_eq!(drawn(white), [166, 166, 166, 255, 166, 166, 166, 255]);
+        }
+    }
+
+    #[test]
+    fn lock_effects_saturate_and_grain_the_same_way_every_time() {
+        let grey = LockEffects {
+            saturation_milli: 0,
+            ..LockEffects::NEUTRAL
+        };
+        let mut pixels = [0, 0, 100, 255];
+        draw_lock_effects(&mut pixels, 1, grey);
+        assert_eq!(pixels, [30, 30, 30, 255], "BT.601 luma of red");
+        let noisy = LockEffects {
+            noise_milli: 500,
+            ..LockEffects::NEUTRAL
+        };
+        let draw = || {
+            let mut pixels = [100u8; 16 * 4];
+            draw_lock_effects(&mut pixels, 4, noisy);
+            pixels
+        };
+        let first = draw();
+        assert_eq!(first, draw());
+        assert!(first.chunks(4).any(|p| p[0] != 100), "{first:?}");
+        assert!(first
+            .chunks(4)
+            .all(|p| p[0] <= 166 && p[0] == p[2] && p[3] == 100));
+    }
+
+    #[test]
+    fn the_locks_effects_have_a_cache_key_of_their_own() {
+        let tint = LockEffects {
+            color_rgba_milli: [1000, 0, 0, 500],
+            ..LockEffects::NEUTRAL
+        };
+        let key = |effects| lock_look(Some((15.0, 0.3)), effects).key.unwrap();
+        let plain = key(LockEffects::NEUTRAL);
+        assert_eq!(
+            plain,
+            format!("lock:{}:{}", 15f32.to_bits(), 0.3f32.to_bits())
+        );
+        for other in [
+            tint,
+            LockEffects {
+                blend_mode: 2,
+                ..tint
+            },
+            LockEffects {
+                noise_milli: 1,
+                ..tint
+            },
+            LockEffects {
+                saturation_milli: 999,
+                ..tint
+            },
+        ] {
+            assert_ne!(key(other), plain);
+            assert_eq!(key(other) == key(tint), other == tint);
+        }
+        // GNOME's own look takes none.
+        assert_eq!(lock_look(None, tint).key, None);
     }
 
     #[test]

@@ -659,6 +659,7 @@ type SentStaticBlur = (u64, tuna_shell_control::features::static_blur::StaticBlu
 type SentOverviewBlur = (u64, Option<(u32, u32)>);
 /// The lock background's blur last sent, the same way (off: GNOME's).
 type SentLockBlur = (u64, Option<(u32, u32)>);
+type SentLockEffects = (u64, tuna_shell_control::features::lock_effects::LockEffects);
 
 /// The Activities span last sent: connection generation, start, width.
 type SentActivitiesBounds = (u64, (u32, u32));
@@ -5813,6 +5814,7 @@ fn build(app: &adw::Application) {
             Rc::default();
         let overview_blur_sent: Rc<Cell<Option<SentOverviewBlur>>> = Rc::default();
         let lock_blur_sent: Rc<Cell<Option<SentLockBlur>>> = Rc::default();
+        let lock_effects_sent: Rc<Cell<Option<SentLockEffects>>> = Rc::default();
         let dock_pressure_sent: Rc<Cell<Option<(u64, u32)>>> = Rc::default();
         let clipboard_sent: Rc<Cell<Option<(u64, ClipboardWire)>>> = Rc::default();
         let clipboard_clients_sent: Rc<RefCell<Option<SentClipboardClients>>> = Rc::default();
@@ -6352,6 +6354,14 @@ fn build(app: &adw::Application) {
                                 && control.set_overview_blur(key.1).is_ok()
                             {
                                 overview_blur_sent.set(Some(key));
+                            }
+                            // Its lockscreen's colour, noise and luminosity,
+                            // sent as the static blur is.
+                            let key = (control.connection_generation(), shell_blur.lock_effects());
+                            if lock_effects_sent.get() != Some(key)
+                                && control.send_feature(&key.1).is_ok()
+                            {
+                                lock_effects_sent.set(Some(key));
                             }
                             // Its lockscreen: the lock background's look,
                             // while locked too.

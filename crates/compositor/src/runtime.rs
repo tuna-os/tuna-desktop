@@ -1168,6 +1168,11 @@ pub struct Runtime {
     /// applies it.
     static_blur_asked:
         std::rc::Rc<std::cell::Cell<Option<tuna_shell_control::features::static_blur::StaticBlur>>>,
+    /// The `lock_effects` feature the shell sent, until the next tick
+    /// applies it.
+    lock_effects_asked: std::rc::Rc<
+        std::cell::Cell<Option<tuna_shell_control::features::lock_effects::LockEffects>>,
+    >,
     blur_sources: BlurSources,
     /// Blur my Shell's overview blur (`SetOverviewBlur`): the wallpaper
     /// blurred behind the overview, or `None` for GNOME's flat backdrop.
@@ -1930,6 +1935,12 @@ impl Runtime {
             asked.set(Some(still));
             tuna_shell_control::CommandStatus::Applied
         });
+        let lock_effects_asked = std::rc::Rc::new(std::cell::Cell::new(None));
+        let asked = lock_effects_asked.clone();
+        control.on_feature(move |effects, _locked| {
+            asked.set(Some(effects));
+            tuna_shell_control::CommandStatus::Applied
+        });
         event_loop
             .handle()
             .insert_source(
@@ -2286,6 +2297,7 @@ impl Runtime {
             dock_rects: Default::default(),
             blur_policy: Default::default(),
             static_blur_asked,
+            lock_effects_asked,
             blur_sources: BlurSources::default(),
             overview_blur: None,
             lock_blur: None,
@@ -3892,6 +3904,15 @@ impl Runtime {
         let lock_blur_json = self
             .lock_blur
             .map(|blur| serde_json::json!({ "sigma": blur.sigma, "brightness": blur.brightness }));
+        let lock_effects = self.wallpaper.lock_effects();
+        let lock_effects_json = (!lock_effects.is_neutral()).then(|| {
+            serde_json::json!({
+                "color_rgba_milli": lock_effects.color_rgba_milli,
+                "blend_mode": lock_effects.blend_mode,
+                "noise_milli": lock_effects.noise_milli,
+                "saturation_milli": lock_effects.saturation_milli,
+            })
+        });
         let focused_border = self
             .manager
             .strip_selected()
@@ -4189,6 +4210,8 @@ impl Runtime {
             // Blur my Shell's lock background (`SetLockBlur`), or null for
             // GNOME's own.
             "lock_blur": lock_blur_json,
+            // Its lockscreen effects (`lock_effects`), or null for none.
+            "lock_effects": lock_effects_json,
             "resize_popup": self.control.resize_popup().map(|popup| serde_json::json!({
                 "rect": [popup.x, popup.y, popup.width, popup.height],
                 "columns": popup.columns,
@@ -8357,6 +8380,13 @@ impl Runtime {
                 // The lock screen may be showing with nothing moving.
                 self.active_at = Instant::now();
                 eprintln!("tuna-compositor: lock blur: {blur:?}");
+            }
+        }
+        if let Some(effects) = self.lock_effects_asked.take() {
+            if self.wallpaper.set_lock_effects(effects) {
+                // The lock screen may be showing with nothing moving.
+                self.active_at = Instant::now();
+                eprintln!("tuna-compositor: lock effects: {effects:?}");
             }
         }
         if let Some(threshold) = outcome.dock_pressure {

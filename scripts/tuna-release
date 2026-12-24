@@ -4,7 +4,7 @@
 # Usage:
 #   scripts/tuna-release [--out DIR] [--allow-dirty] [--help]
 #
-# Builds the eight release binaries with the version stamped from the git tag,
+# Builds the nine release binaries with the version stamped from the git tag,
 # stages the documented install layout (binaries side by side plus the
 # login-screen session entry), generates the package metadata from the same
 # stamp, and produces tuna-desktop_<version>_amd64.deb via dpkg-deb.
@@ -78,7 +78,7 @@ if [ -z "$VERSION" ]; then
 fi
 
 export TUNA_VERSION="$VERSION"
-cargo build --locked --release -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-gtk -p tuna-shell-host -p tuna-x11-frames -p tuna-greeter -p tuna-extension-ports -p tuna-dictation -p tuna-identityd
+cargo build --locked --release -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-gtk -p tuna-shell-host -p tuna-x11-frames -p tuna-greeter -p tuna-extension-ports -p tuna-dictation -p tuna-identityd -p tuna-clouddrive
 
 STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT INT TERM
@@ -183,6 +183,11 @@ install -Dm0644 share/systemd/user/tuna-identityd.service \
     "$STAGE/usr/lib/systemd/user/tuna-identityd.service"
 install -Dm0644 share/dbus-1/services/org.tunaos.Identity1.service \
     "$STAGE/usr/share/dbus-1/services/org.tunaos.Identity1.service"
+# The cloud drive service (#1977, ADR 0020): shipped, but nothing enables or
+# starts it, as there is no D-Bus activation file and no [Install] section.
+install -m0755 target/release/tuna-clouddrive "$STAGE/usr/bin/tuna-clouddrive"
+install -Dm0644 share/systemd/user/tuna-clouddrive.service \
+    "$STAGE/usr/lib/systemd/user/tuna-clouddrive.service"
 # Retained regular session bridge: hidden from menus, still resolvable by ID.
 # tuna-rename: keep-begin
 install -m0644 share/compat/wayland-sessions/roost.desktop \
@@ -200,7 +205,7 @@ chmod 0644 "$STAGE/DEBIAN/conffiles"
 LEGACY_PACKAGE=roost  # tuna-rename: keep
 
 # Agreement check: the stamped binaries must report the stamped version.
-for bin in tuna-compositor tuna-session tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter tuna-identityd; do
+for bin in tuna-compositor tuna-session tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter tuna-identityd tuna-clouddrive; do
     (ulimit -f 8; timeout 10 "$STAGE/usr/bin/$bin" --version) >"$STAGE/version-output" || { echo "tuna-release: version command failed" >&2; exit 1; }
     [ "$(wc -c <"$STAGE/version-output")" -le 256 ] || exit 1
     LINE="$(cat "$STAGE/version-output")"
@@ -221,7 +226,7 @@ rm "$STAGE/version-output" "$STAGE/version-expected"
 # shlibs/symbols information. Explicit dependencies below cover dlopen/tools.
 mkdir "$STAGE/debian"
 printf 'Source: tuna-desktop\nSection: x11\nPriority: optional\nMaintainer: Tuna Desktop Developers <tuna@example.invalid>\n\nPackage: tuna\nArchitecture: any\nDescription: Tuna Desktop\n' >"$STAGE/debian/control"
-SHLIBS="$(cd "$STAGE" && dpkg-shlibdeps -O -eusr/bin/tuna-compositor -eusr/bin/tuna-session -eusr/bin/tuna-shell-gtk -eusr/bin/tuna-ibus-bridge -eusr/bin/tuna-wallpaper-svg -eusr/bin/tuna-x11-frames -eusr/bin/tuna-greeter -eusr/bin/tuna-identityd -eusr/bin/tuna-extensions -eusr/libexec/tuna-dictation-engine)" || exit 1
+SHLIBS="$(cd "$STAGE" && dpkg-shlibdeps -O -eusr/bin/tuna-compositor -eusr/bin/tuna-session -eusr/bin/tuna-shell-gtk -eusr/bin/tuna-ibus-bridge -eusr/bin/tuna-wallpaper-svg -eusr/bin/tuna-x11-frames -eusr/bin/tuna-greeter -eusr/bin/tuna-identityd -eusr/bin/tuna-clouddrive -eusr/bin/tuna-extensions -eusr/libexec/tuna-dictation-engine)" || exit 1
 case "$SHLIBS" in shlibs:Depends=*) SHLIBS="${SHLIBS#shlibs:Depends=}" ;; *) echo "tuna-release: missing ELF dependency closure" >&2; exit 1 ;; esac
 [ -n "$SHLIBS" ] || exit 1
 rm -r "$STAGE/debian"

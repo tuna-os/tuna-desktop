@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Unit tests for tuna-shell-blur.py: G-SHELL-BLUR-PART-STYLES' colours, and
 the judges of G-SHELL-BLUR-OSK, G-SHELL-BLUR-DIALOG, G-SHELL-BLUR-SCREENSHOT,
-G-SHELL-BLUR-RESIZE, G-SHELL-BLUR-STATIC, G-SHELL-BLUR-POWER-SAVER and
-G-SHELL-BLUR-LOCK on synthetic captures, one-pixel stripes behind the bar, behind a keyboard of
+G-SHELL-BLUR-RESIZE, G-SHELL-BLUR-STATIC, G-SHELL-BLUR-POWER-SAVER,
+G-SHELL-BLUR-LOCK and G-SHELL-BLUR-LOCK-EFFECTS on synthetic captures, one-pixel stripes behind the bar, behind a keyboard of
 opaque keys, behind a modal dialog's vignette and card, behind the screenshot
 UI's panel, behind the resize popup, and blurred on the lock screen."""
 import importlib.util
@@ -551,6 +551,47 @@ class StaticBlur(unittest.TestCase):
         black = BAR_KEPT.copy()
         black.paste(0, (0, 0, W, BAR[3]))
         self.assertFalse(self.verdict(images=(BAR_ALONE, BAR_ALONE, BAR_BLED, black)))
+
+
+def lock_rgb(rgb):
+    return Image.new("RGB", (W, H), rgb)
+
+
+PLAIN_LOCK = lock_rgb((38, 38, 38))
+RED_LOCK = lock_rgb((166, 8, 8))
+
+
+class LockEffects(unittest.TestCase):
+    def verdict(self, before=PLAIN_LOCK, tinted=RED_LOCK, after=PLAIN_LOCK, effects=True,
+                left=False, locked=True):
+        state = {"color_rgba_milli": [1000, 0, 0, 800]}
+        metas = [dict(lock_meta(PIPELINE, locked), lock_effects=value)
+                 for value in (None, state if effects else None, state if left else None)]
+        return shell_blur.judge_lock_effects(*metas, before, tinted, after)[0]
+
+    def test_a_tint_within_the_cap_that_goes_away_again_passes(self):
+        self.assertTrue(self.verdict())
+
+    def test_a_tint_that_draws_nothing_fails(self):
+        self.assertFalse(self.verdict(tinted=PLAIN_LOCK))
+
+    def test_a_tint_brighter_than_gnomes_lock_fails(self):
+        self.assertFalse(self.verdict(tinted=lock_rgb((212, 8, 8))))
+
+    def test_one_pixel_over_the_cap_fails(self):
+        bright = RED_LOCK.copy()
+        bright.putpixel((20, H // 2), (200, 8, 8))
+        self.assertFalse(self.verdict(tinted=bright))
+
+    def test_a_tint_that_stays_fails(self):
+        self.assertFalse(self.verdict(after=RED_LOCK))
+        self.assertFalse(self.verdict(left=True))
+
+    def test_effects_that_never_reach_the_compositor_fail(self):
+        self.assertFalse(self.verdict(effects=False))
+
+    def test_an_unlocked_capture_fails(self):
+        self.assertFalse(self.verdict(locked=False))
 
 
 if __name__ == "__main__":
