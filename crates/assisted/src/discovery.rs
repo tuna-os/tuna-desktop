@@ -1,14 +1,21 @@
 //! What a helper believes of the announcements on its LAN. Anyone can send
 //! one, with any address or relay URL in it (ADR 0023, requirements 13
-//! and 14). These are pure functions: the mDNS events come in step 3b.
+//! and 14). Nothing here touches the network: [`LanBrowser`](crate::LanBrowser)
+//! feeds it the mDNS events.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 use iroh::EndpointAddr;
+use iroh_mdns_address_lookup::DiscoveryEvent;
 use sha2::{Digest, Sha256};
 
-/// How many waiting hosts a helper lists. Later ones are ignored.
+use crate::mdns::parse_invitation;
+
+/// How many waiting hosts a helper lists. Later ones wait for a place.
 pub const MAX_HOSTS: usize = 16;
+/// How many announcements are remembered, listed or not. Further ones are
+/// ignored.
+const MAX_HEARD: usize = 64;
 /// How many addresses are kept for one host.
 pub const MAX_ADDRESSES: usize = 8;
 
@@ -120,22 +127,70 @@ impl FoundHost {
 
 /// The hosts announced on the LAN, filtered and capped, in the order first
 /// seen.
+///
+/// Once an identifier is seen with two endpoint keys, each host announcing it
+/// stays warned about until it leaves, even if the other leaves first.
 #[derive(Debug, Default)]
 pub struct HostList {
     subnets: Vec<Subnet>,
-    hosts: Vec<FoundHost>,
+    /// The first [`MAX_HOSTS`] are listed. The rest still count as copies of
+    /// an identifier, and move up when a listed one leaves.
+    heard: Vec<FoundHost>,
 }
 
 impl HostList {
     pub fn new(subnets: Vec<Subnet>) -> Self {
         Self {
             subnets,
-            hosts: Vec::new(),
+            heard: Vec::new(),
         }
     }
 
     pub fn hosts(&self) -> &[FoundHost] {
-        &self.hosts
+        &self.heard[..self.heard.len().min(MAX_HOSTS)]
+    }
+
+    /// Records one mDNS event, and says whether the list changed.
+    ///
+    /// A discovery carries everything its endpoint key announces now, so it
+    /// replaces what was heard from that key before. One with no readable
+    /// invitation identifier or no local address removes the host. Relay URLs
+    /// are never read.
+    pub fn apply(&mut self, event: &DiscoveryEvent) -> bool {
+        let before = self.hosts().to_vec();
+        match event {
+            DiscoveryEvent::Discovered { endpoint_info, .. } => {
+                let key = *endpoint_info.endpoint_id.as_bytes();
+                let announced = endpoint_info.to_endpoint_addr();
+                let addresses = local_addresses(&announced, &self.subnets);
+                let invitation = endpoint_info
+                    .user_data()
+                    .and_then(|data| parse_invitation(data.as_ref()))
+                    .filter(|_| !addresses.is_empty());
+                let known = self
+                    .heard
+                    .iter_mut()
+                    .find(|h| h.endpoint_key == key && Some(h.invitation) == invitation);
+                if let Some(host) = known {
+                    // In place, so that it keeps its position.
+                    host.addresses = addresses.into_iter().take(MAX_ADDRESSES).collect();
+                } else {
+                    self.remove(key);
+                    if let Some(invitation) = invitation {
+                        self.add(invitation, &announced);
+                    }
+                }
+            }
+            DiscoveryEvent::Expired { endpoint_id } => self.remove(*endpoint_id.as_bytes()),
+            // The enum is non-exhaustive: an event we do not know changes
+            // nothing.
+            _ => {}
+        }
+        self.hosts() != before
+    }
+
+    fn remove(&mut self, endpoint_key: [u8; 32]) {
+        self.heard.retain(|host| host.endpoint_key != endpoint_key);
     }
 
     /// Records an announcement of `invitation` by the endpoint in `announced`.
@@ -147,14 +202,14 @@ impl HostList {
         let endpoint_key = *announced.id.as_bytes();
         // Before the cap: a full list must not hide a copied identifier.
         let mut contested = false;
-        for host in &mut self.hosts {
+        for host in &mut self.heard {
             if host.invitation == invitation && host.endpoint_key != endpoint_key {
                 host.contested = true;
                 contested = true;
             }
         }
         let known = self
-            .hosts
+            .heard
             .iter_mut()
             .find(|h| h.invitation == invitation && h.endpoint_key == endpoint_key);
         if let Some(host) = known {
@@ -163,8 +218,8 @@ impl HostList {
                     host.addresses.push(address);
                 }
             }
-        } else if self.hosts.len() < MAX_HOSTS {
-            self.hosts.push(FoundHost {
+        } else if self.heard.len() < MAX_HEARD {
+            self.heard.push(FoundHost {
                 invitation,
                 endpoint_key,
                 addresses: addresses.into_iter().take(MAX_ADDRESSES).collect(),

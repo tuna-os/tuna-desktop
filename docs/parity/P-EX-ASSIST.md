@@ -20,6 +20,8 @@
 - proof:G-ASSIST-LAN-LIMITS
 - proof:G-ASSIST-LAN-KEYS
 - proof:G-ASSIST-LAN-FILTER
+- proof:G-ASSIST-LAN-ANNOUNCE
+- proof:G-ASSIST-LAN-DISCOVERY
 - proof:G-IDENTITY-ASSIST-SIGN
 - proof:G-IDENTITY-ASSIST-REFUSED
 - cargo:the_assist_signed_bytes_match_the_pairing_library
@@ -99,12 +101,25 @@
 - cargo:the_label_comes_from_the_invitation_and_the_endpoint_key
 - cargo:one_identifier_with_two_endpoint_keys_is_warned_about_and_not_chosen
 - cargo:a_full_list_still_warns_about_a_second_endpoint_key
+- cargo:a_discovery_event_lists_updates_and_removes_a_host
+- cargo:malformed_or_over_long_user_data_is_not_listed
+- cargo:a_copied_identifier_stays_warned_about_while_a_copy_is_announced
+- cargo:a_host_heard_beyond_the_cap_still_counts_and_moves_up
+- cargo:the_invitation_identifier_is_announced_as_hex_and_read_strictly
+- cargo:both_sides_use_our_service_name_and_only_the_host_advertises
+- cargo:an_announcement_holds_the_identifier_and_addresses_and_ends_when_dropped
+- cargo:announcing_stops_when_the_invitation_is_claimed
+- cargo:announcing_stops_when_the_attempts_are_spent
+- cargo:announcing_stops_when_the_invitation_expires
+- cargo:a_cancelled_invitation_is_never_announced
+- cargo:announcing_stops_when_the_host_is_dropped
 
 **Evidence:**
 
 Only libraries exist. `crates/assist` has the invitation (the code, its single use, expiry, cancelling, the limit on attempts, and the binding to one helper key) and the pairing handshake as a state machine over byte messages.
 The handshake uses CPace over the code, key confirmation both ways and a signature by each identity key, so a claim needs a helper key that was proved. The CPace crates are unaudited and accepted for LAN use only.
 `tuna-identityd` can sign one pairing transcript with the p2panda key (`SignAssistPairing`), only for the installed, root-owned `tuna-assisted` that owns `org.tunaos.Assist1`. Nothing installs that binary, so the shipped daemon refuses every caller; the accepted path is tested with a policy that admits the test process.
-`crates/assisted` (ADR 0023 step 3a) runs the handshake between two iroh endpoints with direct addresses, no relay, port mapper or address lookup, and filters announced addresses. Its tests use loopback, so they do not prove what reaches a network or that no relay is contacted; iroh's own NAT traversal can probe addresses a peer gives it.
-Nothing is user-visible or installed: there is no mDNS discovery, assist service, app, consent dialog or screen sharing yet. Consent stays with the portal.
+`crates/assisted` (ADR 0023 step 3a) runs the handshake between two iroh endpoints with direct addresses, no relay or port mapper, and filters announced addresses. Its tests use loopback, so they do not prove what reaches a network or that no relay is contacted; iroh's own NAT traversal can probe addresses a peer gives it.
+It also has mDNS discovery (step 3b-i): a host can announce its waiting invitation, and a helper can list the announced hosts. CI runs these tests without multicast, with a stand-in for the mDNS crate and events made by the test, so they do not show what a host or helper sends on a network. No test does a round trip over real multicast.
+Nothing is user-visible or installed: there is no assist service, app, consent dialog or screen sharing yet. Consent stays with the portal.
 Decisions and rules: [ADR 0022](../adr/0022-attended-remote-assistance.md) and [ADR 0023](../adr/0023-remote-assistance-pairing-handshake.md). Later slices: [design](../design/remote-assist.md#delivery-slices).
