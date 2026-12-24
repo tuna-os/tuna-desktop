@@ -956,6 +956,7 @@ class FixtureLoginSession(unittest.TestCase):
         named = set(re.findall(r'^[A-Z_]+ = "(/usr/(?:libexec|share)/[^"]+)"$',
                                self.fixture("tuna-vm-app-integration"), re.M))
         self.assertLessEqual({"/usr/libexec/tuna-vm-picker", "/usr/libexec/tuna-vm-sandbox-client",
+                              "/usr/libexec/tuna-vm-xcb-client",
                               "/usr/libexec/tuna-ibus-test-engine", "/usr/share/tuna-vm/flatpak-repo"}, named)
         # The Wayland clients of V-PROTOCOL-CLIENTS, V-VIEWPORTER and
         # V-SHORTCUT-INHIBIT come from the integration leg's own overlay; on an
@@ -967,7 +968,7 @@ class FixtureLoginSession(unittest.TestCase):
             named.remove(client)
         named |= {"/usr/libexec/tuna-vm-app-integration", "/usr/share/tuna-vm-sandbox"}
         sources = set(re.findall(r"/build/tuna-vm-[a-z-]+\.c", self.fixture("tuna-vm-flatpak-build")))
-        self.assertEqual(len(sources), 3)
+        self.assertEqual(len(sources), 4)
         for name in ("Containerfile", "Containerfile.published"):
             with self.subTest(fixture=name):
                 builder, final = re.split(r"(?m)^FROM \$\{BASE_IMAGE\}$", self.fixture(name))
