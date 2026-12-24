@@ -177,31 +177,33 @@ Run the phases in this order, on battery, from one directory (results go to
    the Tuna session, then leave the keyboard and pointer alone for a minute:
 
    ```sh
-   sudo -v
    display() { busctl --user set-property org.gnome.Mutter.DisplayConfig /org/gnome/Mutter/DisplayConfig org.gnome.Mutter.DisplayConfig PowerSaveMode i "$1"; }
-   display 3; sudo scripts/tuna-package-sleep measure no-usb; display 0
+   sudo -v && { display 3; sudo scripts/tuna-package-sleep measure no-usb; display 0; }
    ```
 
 2. **If C3 or deeper appeared:** plug devices back one at a time, and repeat
    step 1's last line after each, with a new label (`hub`, `ethernet`,
    `phone`).
 3. **Otherwise, a text console:** stop the graphical session
-   (`sudo systemctl isolate multi-user.target`), log in on the console, then:
+   (`sudo systemctl isolate multi-user.target`), log in on the console, `cd` to
+   the same directory, then (each command blanks the console and turns it back
+   on when the measurement ends):
 
    ```sh
-   sudo sh -c 'echo 4 > /sys/class/graphics/fb0/blank; scripts/tuna-package-sleep measure console'
+   sudo sh -c 'echo 4 > /sys/class/graphics/fb0/blank; scripts/tuna-package-sleep measure console; echo 0 > /sys/class/graphics/fb0/blank'
    ```
 
 4. **Wi-Fi off**, still on the console:
 
    ```sh
    nmcli radio wifi off
-   sudo sh -c 'echo 4 > /sys/class/graphics/fb0/blank; scripts/tuna-package-sleep measure console-wifi-off'
+   sudo sh -c 'echo 4 > /sys/class/graphics/fb0/blank; scripts/tuna-package-sleep measure console-wifi-off; echo 0 > /sys/class/graphics/fb0/blank'
    ```
 
    Then `nmcli radio wifi on`.
-5. **GNOME 51** on the same laptop: repeat the phases that mattered, with
-   labels such as `gnome-no-usb`.
+5. **GNOME 51** on the same laptop. If you stopped the graphical session, start
+   it again first (`sudo systemctl isolate graphical.target`). Under GNOME,
+   repeat the phases that mattered, with labels such as `gnome-no-usb`.
 
 Then print the phases side by side:
 

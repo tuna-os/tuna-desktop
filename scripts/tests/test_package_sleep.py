@@ -133,5 +133,35 @@ class Compare(unittest.TestCase):
         self.assertEqual(result.returncode, 2)
 
 
+class RunOrder(unittest.TestCase):
+    """The documented commands must not leave the laptop dark or changed."""
+
+    @classmethod
+    def setUpClass(cls):
+        text = (SCRIPT.parents[1] / "docs/benchmarks.md").read_text()
+        cls.section = text.split("## Package sleep (C-states)")[1].split("\n## ")[0]
+        cls.lines = [line.strip() for line in cls.section.splitlines()]
+
+    def test_console_blank_is_lifted_by_the_same_command(self):
+        blank = "> /sys/class/graphics/fb0/blank"
+        blanking = [line for line in self.lines if f"echo 4 {blank}" in line]
+        self.assertEqual(len(blanking), 2)
+        for line in blanking:
+            self.assertTrue(line.endswith(f"; echo 0 {blank}'"), line)
+
+    def test_display_off_asks_for_the_password_first_and_turns_it_back_on(self):
+        # sudo's timestamp can expire between phases: no prompt on a dark screen.
+        off = [line for line in self.lines if "display 3" in line]
+        self.assertTrue(off)
+        for line in off:
+            self.assertTrue(line.startswith("sudo -v && "), line)
+            self.assertIn("; display 0", line)
+
+    def test_what_a_step_stops_is_started_again(self):
+        for stop, start in (("nmcli radio wifi off", "nmcli radio wifi on"),
+                            ("isolate multi-user.target", "isolate graphical.target")):
+            self.assertIn(start, self.section.split(stop, 1)[1])
+
+
 if __name__ == "__main__":
     unittest.main()
