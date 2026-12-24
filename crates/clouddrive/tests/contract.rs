@@ -475,7 +475,7 @@ fn the_versions_of_a_webdav_file_are_listed_over_the_bus() {
         ("1445412480", "Wed, 21 Oct 2015 07:28:00 GMT", 5),
     );
     server.set_versions("docs/a.txt", &[old, new]);
-    let session = Session::over(Arc::new(server.engine()));
+    let session = Session::over(Arc::new(server.account_engine()));
 
     let path = session.path("docs/a.txt");
     let versions: Vec<(String, i64, u64)> = session.call("ListVersions", &(path,)).unwrap();

@@ -331,9 +331,17 @@ nautilus-python plugin, adds Open in Browser and Copy Link to Files. Both use
 - The WebDAV engine reads Nextcloud's versions with `PROPFIND`, depth 1, on
   `<server>/remote.php/dav/versions/<user id>/versions/<fileid>/`. Each entry is a
   version: the last part of its path is the id, `getlastmodified` the time and
-  `getcontentlength` the size. The user id is the one in the account's address,
-  as it can differ from the name used to sign in. The request goes to an address
-  made of the account's own and the file id, never to one from a listing.
+  `getcontentlength` the size. The request goes to an address made of the
+  account's own, the user id and the file id, never to one from a listing.
+- The user id can differ from the name used to sign in. It is in an address of
+  the form `<server>/remote.php/dav/files/<user id>`. But GOA gives every Nextcloud
+  account the address `<server>/remote.php/webdav`, which does not have it. There,
+  each call first asks `<server>/remote.php/dav/` for `current-user-principal`
+  (RFC 5397), with `PROPFIND`, depth 0. The answer must be exactly
+  `<server>/remote.php/dav/principals/users/<user id>/` on the same host. The id is
+  decoded as one part of the path and encoded again. An empty one, `.`, `..` or one
+  with a slash is refused, and so is an answer without a principal: the call is
+  `Failed`, and no request is made with it.
 - Current Nextcloud servers list the current version there too, with the file's
   own modification time. So an entry with that time is left out. Older servers do
   not list it, and then every entry is kept. Limit: an earlier version with
@@ -343,10 +351,10 @@ nautilus-python plugin, adds Open in Browser and Copy Link to Files. Both use
   time changed meanwhile, the call is `Failed`, as the version that was current
   could pass for an earlier one. A later call can succeed.
 - A file is `NoVersions` if it has no numeric `fileid`, if the server has no
-  versions app (404), or if the account's address is not below
-  `remote.php/dav/files/<user id>`. The last holds for other WebDAV servers, and
-  for Nextcloud's old address `remote.php/webdav`, which does not tell the user
-  id.
+  versions app (404), or if the account's address is at or below neither
+  `remote.php/dav/files/<user id>` nor `remote.php/webdav`, as on other WebDAV
+  servers. The same holds for `remote.php/webdav` if the server has no
+  `remote.php/dav/` (404).
 - An entry from anywhere else, a folder, a missing or malformed time or size, or
   a list without the collection itself fails the whole call. So does a file
   without a valid modification time. Nothing but `ListVersions` needs these

@@ -84,6 +84,11 @@
 - cargo:a_webdav_server_that_is_not_nextcloud_has_no_version_history
 - cargo:versions_of_a_missing_webdav_file_or_a_folder_are_not_found
 - cargo:webdav_versions_are_those_of_the_user_in_the_address
+- cargo:webdav_versions_are_listed_at_the_address_of_online_accounts
+- cargo:a_webdav_user_id_is_decoded_and_encoded_again
+- cargo:a_webdav_user_id_from_a_bad_principal_is_never_requested
+- cargo:a_webdav_server_that_does_not_answer_who_is_signed_in_is_told_apart
+- cargo:an_online_accounts_drive_lists_the_versions_of_a_file
 - cargo:a_webdav_version_from_elsewhere_fails_the_whole_list
 - cargo:a_webdav_version_with_a_bad_size_or_time_fails_the_whole_list
 - cargo:a_webdav_version_list_without_its_own_collection_fails
@@ -190,7 +195,7 @@ The WebDAV engine has not been tested against a real Nextcloud.
 The service can sync its drives by itself on a timer, which backs off after failures and respects the pause; nothing starts the service yet, and there is no file watch.
 The library can open a drive, in a new folder of its own, for each Nextcloud account in GNOME Online Accounts (GOA) that has Files switched on. It reads the accounts once, at the start, and leaves the files of an account that is switched off or removed in place. This is tested only against a stand-in for GOA and the WebDAV test server.
 The contract can give a file's web address, and a Files menu plugin (`share/nautilus-python/extensions/tuna-clouddrive.py`) uses it for Open in Browser and Copy Link on cloud items ([#1979](https://github.com/tuna-os/tuna-desktop/issues/1979)). The plugin's functions are tested against the service; it is not installed yet and has not been tested inside a running Nautilus.
-The contract can list a file's earlier versions, and the WebDAV engine reads them from Nextcloud's versions collection when the account's address has the form `remote.php/dav/files/<user id>`. This is tested only against the WebDAV test server, and no version can be restored.
+The contract can list a file's earlier versions, and the WebDAV engine reads them from Nextcloud's versions collection. This works for the address that GOA gives every Nextcloud account, `remote.php/webdav`, where the engine asks the server for the user id, and for `remote.php/dav/files/<user id>`. It is tested only against the stand-in for GOA and the WebDAV test server, and no version can be restored.
 Items without bytes, such as native Google Docs, are web-only: the core never downloads them as an empty file. Opening them in the browser by default still needs placeholders on disk.
 The contract also gives the overall status and can pause syncing. The shell's Cloud Drives tile (`crates/shell-gtk/src/cloud_drives.rs`, [#1978](https://github.com/tuna-os/tuna-desktop/issues/1978)) shows it, pauses and resumes, and opens a drive's folder. The shell also shows a notification for conflicts, whose Show Conflict selects both versions in the file manager, and one when syncing fails. All of it is proved in the nested shell against a stand-in for the service (`scripts/tuna-gtk-shell-proof --cloud-drives-only`), and users see none of it yet, because no service is installed yet.
 Nothing is installed or user-visible yet: no reaction to accounts that change while the service runs, no question about unsynced changes, and no OneDrive or Google Drive engine, FUSE placeholders, emblems, Sign in again or Flatpak portal journey.

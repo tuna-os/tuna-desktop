@@ -42,6 +42,9 @@ const DAV: &str = "DAV:";
 const OWNCLOUD: &str = "http://owncloud.org/ns";
 const PROPFIND: &str = r#"<?xml version="1.0" encoding="utf-8"?>
 <d:propfind xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns"><d:prop><d:resourcetype/><d:getetag/><d:getlastmodified/><d:getcontentlength/><oc:fileid/></d:prop></d:propfind>"#;
+/// Asks who is signed in (RFC 5397).
+const PROPFIND_PRINCIPAL: &str = r#"<?xml version="1.0" encoding="utf-8"?>
+<d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/><d:current-user-principal/></d:prop></d:propfind>"#;
 
 /// All but the characters that never need encoding (RFC 3986, 2.3).
 const COMPONENT: &AsciiSet = &NON_ALPHANUMERIC
@@ -90,6 +93,8 @@ struct Resource {
     /// one must not break anything else.
     modified: Option<String>,
     size: Option<String>,
+    /// The `href` of the user who is signed in, as the server sent it.
+    principal: Option<String>,
 }
 
 impl Resource {
@@ -301,7 +306,8 @@ fn resources(body: &str, host: &str) -> Result<Vec<Resource>, EngineError> {
                     .filter_map(|node| child(node, DAV, "prop"))
                     .find_map(|node| child(node, space, name))
             };
-            let text = |space, name| Some(found(space, name)?.text()?.trim().to_owned());
+            let trimmed = |node: Node| Some(node.text()?.trim().to_owned());
+            let text = |space, name| found(space, name).and_then(trimmed);
             // Without it a folder would pass for a file.
             let kind = found(DAV, "resourcetype").ok_or_else(malformed)?;
             Ok(Resource {
@@ -311,21 +317,29 @@ fn resources(body: &str, host: &str) -> Result<Vec<Resource>, EngineError> {
                 file_id: text(OWNCLOUD, "fileid"),
                 modified: text(DAV, "getlastmodified"),
                 size: text(DAV, "getcontentlength"),
+                principal: found(DAV, "current-user-principal")
+                    .and_then(|node| child(node, DAV, "href"))
+                    .and_then(trimmed),
             })
         })
         .collect()
 }
 
-/// The decoded path of an `href`: an absolute path, or an absolute address on
-/// `host`. The scheme and port may differ, as they do behind a reverse proxy:
-/// no request is ever sent to an `href`. It is not parsed as a URL, which would
-/// resolve `..`.
+/// The decoded path of an `href`.
 fn href_path(href: &str, host: &str) -> Option<Vec<Vec<u8>>> {
+    raw_href_path(href, host).map(components)
+}
+
+/// The path of an `href`, still encoded and without its first slash. The `href`
+/// is an absolute path, or an absolute address on `host`. The scheme and port may
+/// differ, as they do behind a reverse proxy: no request is ever sent to an
+/// `href`. It is not parsed as a URL, which would resolve `..`.
+fn raw_href_path<'a>(href: &'a str, host: &str) -> Option<&'a str> {
     if href.contains(['?', '#']) {
         return None;
     }
-    if href.starts_with('/') && !href.starts_with("//") {
-        return Some(components(href));
+    if let Some(path) = href.strip_prefix('/') {
+        return (!path.starts_with('/')).then_some(path);
     }
     let (scheme, rest) = href.split_once("://")?;
     if !["http", "https"]
@@ -336,7 +350,25 @@ fn href_path(href: &str, host: &str) -> Option<Vec<Vec<u8>>> {
     }
     let (_, path) = rest.split_once('/')?;
     let same = Url::parse(href).ok()?.host_str() == Some(host);
-    same.then(|| components(path))
+    same.then_some(path)
+}
+
+/// The user id in the `href` of a principal, which must be exactly
+/// `<entry>/principals/users/<id>/`. The id is safe as one component of an
+/// address once it is encoded again.
+fn principal_user(href: &str, host: &str, entry: &[Vec<u8>]) -> Option<Vec<u8>> {
+    let path = raw_href_path(href, host)?.strip_suffix('/')?;
+    // Unlike `components`, this keeps empty ones, so that they do not match.
+    let path: Vec<Vec<u8>> = path
+        .split('/')
+        .map(|component| percent_decode_str(component).collect())
+        .collect();
+    let [principals, users, id] = path.strip_prefix(entry)? else {
+        return None;
+    };
+    // Some servers decode an encoded slash before they split the path.
+    let safe = !matches!(id.as_slice(), b"" | b"." | b"..") && !id.contains(&b'/');
+    (principals == b"principals" && users == b"users" && safe).then(|| id.clone())
 }
 
 /// The address, if [`WebDav::new`] takes it and the user name.
@@ -470,17 +502,22 @@ impl WebDav {
         folder: bool,
         depth: &str,
     ) -> Result<Vec<Resource>, EngineError> {
-        self.propfind_at(&self.address(path, folder)?, depth)
+        self.propfind_at(&self.address(path, folder)?, depth, PROPFIND)
     }
 
     /// `address` must be made of the account's own and checked parts, never of
     /// an `href`: the credential goes there.
-    fn propfind_at(&self, address: &str, depth: &str) -> Result<Vec<Resource>, EngineError> {
+    fn propfind_at(
+        &self,
+        address: &str,
+        depth: &str,
+        asked: &str,
+    ) -> Result<Vec<Resource>, EngineError> {
         let headers = [
             ("Depth", depth),
             ("Content-Type", "application/xml; charset=utf-8"),
         ];
-        let response = self.send("PROPFIND", address, &headers, PROPFIND)?;
+        let response = self.send("PROPFIND", address, &headers, asked)?;
         match response.status().as_u16() {
             207 => {}
             404 => return Err(EngineError::NotFound),
@@ -495,8 +532,12 @@ impl WebDav {
             return Err(other("the server's listing is too large"));
         }
         let body = String::from_utf8(body).map_err(|_| other("the listing is not UTF-8"))?;
-        let host = Url::parse(&self.origin).map_err(|error| other(error.to_string()))?;
-        resources(&body, host.host_str().unwrap_or_default())
+        resources(&body, &self.host()?)
+    }
+
+    fn host(&self) -> Result<String, EngineError> {
+        let origin = Url::parse(&self.origin).map_err(|error| other(error.to_string()))?;
+        Ok(origin.host_str().unwrap_or_default().to_owned())
     }
 
     /// The decoded path of an item on the server.
@@ -524,19 +565,48 @@ impl WebDav {
     }
 
     /// The path of the collection with the versions of a file, if this account is
-    /// a user's files on Nextcloud. The user id comes from the address, as it can
-    /// differ from the name used to sign in.
-    fn versions_collection(&self, file_id: &str) -> Option<Vec<Vec<u8>>> {
-        const FILES: [&[u8]; 3] = [b"remote.php", b"dav", b"files"];
-        let entry = self
-            .collection
-            .windows(FILES.len())
-            .position(|names| names == FILES)?;
-        let user = self.collection.get(entry + FILES.len())?;
-        let mut path = self.collection[..entry].to_vec();
-        path.extend([b"remote.php".as_slice(), b"dav", b"versions"].map(<[u8]>::to_vec));
-        path.extend([user.clone(), b"versions".to_vec(), file_id.into()]);
-        Some(path)
+    /// a user's files on Nextcloud. The user id is in the address, or the server
+    /// tells it. It is not the name used to sign in, which can differ.
+    fn versions_collection(&self, file_id: &str) -> Result<Option<Vec<Vec<u8>>>, EngineError> {
+        let Some(entry) = self.collection.iter().position(|n| n == b"remote.php") else {
+            return Ok(None);
+        };
+        let mut path = self.collection[..=entry].to_vec();
+        path.push(b"dav".to_vec());
+        let below: Vec<&[u8]> = self.collection[entry + 1..]
+            .iter()
+            .map(Vec::as_slice)
+            .collect();
+        let user = match below[..] {
+            [b"dav", b"files", user, ..] => user.to_vec(),
+            // What GNOME Online Accounts gives every Nextcloud account.
+            [b"webdav", ..] => match self.signed_in_user(&path)? {
+                Some(user) => user,
+                None => return Ok(None),
+            },
+            _ => return Ok(None),
+        };
+        path.extend([b"versions".to_vec(), user, b"versions".to_vec()]);
+        path.push(file_id.into());
+        Ok(Some(path))
+    }
+
+    /// The id of the user on Nextcloud, whose DAV entry point is at `entry`.
+    /// `None` if there is nothing at `entry`.
+    fn signed_in_user(&self, entry: &[Vec<u8>]) -> Result<Option<Vec<u8>>, EngineError> {
+        let address = format!("{}{}/", self.origin, encode(entry));
+        let found = match self.propfind_at(&address, "0", PROPFIND_PRINCIPAL) {
+            Err(EngineError::NotFound) => return Ok(None),
+            found => found?,
+        };
+        let href = match found.as_slice() {
+            [root] if root.path == entry => root.principal.as_deref(),
+            _ => return Err(other("the server described another item")),
+        };
+        let host = self.host()?;
+        let user = href.and_then(|href| principal_user(href, &host, entry));
+        user.map(Some)
+            .ok_or_else(|| other("the server gives no usable user id"))
     }
 
     /// Everything in a versions collection, which can include the current
@@ -545,7 +615,7 @@ impl WebDav {
         let address = format!("{}{}/", self.origin, encode(collection));
         let mut itself = false;
         let mut versions = Vec::new();
-        for resource in self.propfind_at(&address, "1")? {
+        for resource in self.propfind_at(&address, "1", PROPFIND)? {
             match resource.path.strip_prefix(collection) {
                 Some([]) if resource.folder => itself = true,
                 Some([id]) if !resource.folder => versions.push(resource.version(id)?),
@@ -724,10 +794,10 @@ impl Engine for WebDav {
     fn versions(&self, path: &str) -> Result<Option<Vec<Version>>, EngineError> {
         // Also without a history: the file must exist.
         let file = self.file(path)?;
-        let collection = file
-            .numeric_file_id()
-            .and_then(|id| self.versions_collection(id));
-        let Some(collection) = collection else {
+        let Some(id) = file.numeric_file_id() else {
+            return Ok(None);
+        };
+        let Some(collection) = self.versions_collection(id)? else {
             return Ok(None);
         };
         let versions = match self.listed_versions(&collection) {

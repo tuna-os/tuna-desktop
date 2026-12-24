@@ -11,8 +11,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use support::webdav::{
-    entry, file_entry, multistatus, respond, status, DavServer, COLLECTION, PASSWORD, USER,
-    VERSIONS,
+    dav_root, entry, file_entry, multistatus, respond, status, DavServer, ACCOUNT_COLLECTION,
+    COLLECTION, DAV_ROOT, PASSWORD, USER, VERSIONS,
 };
 use tuna_clouddrive::drive::{Drive, DriveError, Event, ItemState, SyncReport};
 use tuna_clouddrive::engine::{Engine, EngineError, ItemKind, Revision, Version};
@@ -868,7 +868,8 @@ fn a_webdav_file_without_a_usable_file_id_has_no_history() {
 fn a_webdav_server_that_is_not_nextcloud_has_no_version_history() {
     for collection in [
         "/dav",
-        "/remote.php/webdav",
+        "/webdav",
+        "/remote.php/webdavs",
         "/remote.php/dav/files",
         "/remote.php/x/dav/files/alice",
     ] {
@@ -918,6 +919,119 @@ fn webdav_versions_are_those_of_the_user_in_the_address() {
     let file = format!("PROPFIND {files}/a.txt");
     let expected = [file.clone(), format!("PROPFIND {versions}"), file];
     assert_eq!(server.requests(), expected);
+}
+
+/// GNOME Online Accounts gives every Nextcloud account this address. The user id
+/// is not in it, and is not the name used to sign in.
+#[test]
+fn webdav_versions_are_listed_at_the_address_of_online_accounts() {
+    let server = versioned(&EARLIER);
+    let versions = server.account_engine().versions("docs/a.txt").unwrap();
+    assert_eq!(versions, Some(earlier()));
+    let file = format!("PROPFIND {ACCOUNT_COLLECTION}/docs/a.txt");
+    let user = format!("PROPFIND {DAV_ROOT}");
+    let versions = format!("PROPFIND {VERSIONS}/4711/");
+    assert_eq!(server.requests(), [file.clone(), user, versions, file]);
+
+    // The account may also be a folder below the user's files.
+    let url = format!("{}/docs", server.account_url());
+    let engine = WebDav::new(&url, USER, PASSWORD).unwrap();
+    assert_eq!(engine.versions("a.txt").unwrap(), Some(earlier()));
+}
+
+/// Lists the versions at the address of Online Accounts when the server answers
+/// with `root` for [`DAV_ROOT`]. Also gives the requests after the first one,
+/// which is for the file.
+fn versions_as(root: Vec<u8>) -> (Result<Option<Vec<Version>>, EngineError>, Vec<String>) {
+    let server = versioned(&EARLIER);
+    server.answer(move |request| (request.target == DAV_ROOT).then(|| root.clone()));
+    let result = server.account_engine().versions("docs/a.txt");
+    (result, server.requests().split_off(1))
+}
+
+fn principal(href: &str) -> String {
+    format!("<d:current-user-principal><d:href>{href}</d:href></d:current-user-principal>")
+}
+
+#[test]
+fn a_webdav_user_id_is_decoded_and_encoded_again() {
+    let users = format!("{DAV_ROOT}principals/users");
+    for (href, id) in [
+        (format!("{users}/id%20of@alice/"), "id%20of%40alice"),
+        (format!("{users}/%C3%A9/"), "%C3%A9"),
+        // The scheme and port can be wrong behind a reverse proxy.
+        (format!("https://127.0.0.1:1{users}/alice-id/"), "alice-id"),
+    ] {
+        let (_, requests) = versions_as(dav_root(&principal(&href)));
+        let versions = format!("PROPFIND {DAV_ROOT}versions/{id}/versions/4711/");
+        assert_eq!(requests[1], versions, "{href}");
+    }
+}
+
+#[test]
+fn a_webdav_user_id_from_a_bad_principal_is_never_requested() {
+    let users = format!("{DAV_ROOT}principals/users");
+    let mut answers: Vec<Vec<u8>> = [
+        // Another host.
+        format!("https://elsewhere.example{users}/s3cret/"),
+        format!("//elsewhere.example{users}/s3cret/"),
+        format!("ftp://127.0.0.1{users}/s3cret/"),
+        // Not one component in the right place.
+        format!("{users}/s3cret/more/"),
+        format!("{users}//s3cret/"),
+        format!("{users}/s3cret//"),
+        format!("{users}/s3cret"),
+        format!("{users}/"),
+        format!("{users}//"),
+        users.clone(),
+        format!("{DAV_ROOT}principals/groups/s3cret/"),
+        "/remote.php/dav/principals/users/s3cret/".to_owned(),
+        "principals/users/s3cret/".to_owned(),
+        // Leads elsewhere.
+        format!("{users}/./"),
+        format!("{users}/../"),
+        format!("{users}/%2E%2e/"),
+        format!("{users}/s3cret%2F..%2Fbob/"),
+        format!("{users}/s3cret/?x"),
+        format!("{users}/s3cret/#x"),
+        String::new(),
+    ]
+    .iter()
+    .map(|href| dav_root(&principal(href)))
+    .collect();
+    let good = principal(&format!("{users}/s3cret/"));
+    let folder = "<d:resourcetype><d:collection/></d:resourcetype>";
+    let own = entry(DAV_ROOT, &format!("{folder}{good}"));
+    answers.extend([
+        dav_root(""),
+        dav_root("<d:current-user-principal><d:unauthenticated/></d:current-user-principal>"),
+        // About another item, or more than one.
+        multistatus(&own.replace(DAV_ROOT, "/cloud/")),
+        multistatus(&format!("{own}{own}")),
+        multistatus(""),
+    ]);
+    for answer in answers {
+        let shown = String::from_utf8(answer.clone()).unwrap();
+        let (result, requests) = versions_as(answer);
+        let Err(EngineError::Other(text)) = &result else {
+            panic!("{shown}: {result:?}");
+        };
+        for private in ["s3cret", "alice", "127.0.0.1", "elsewhere", "remote.php"] {
+            assert!(!text.contains(private), "{text}");
+        }
+        assert_eq!(requests, [format!("PROPFIND {DAV_ROOT}")], "{shown}");
+    }
+}
+
+#[test]
+fn a_webdav_server_that_does_not_answer_who_is_signed_in_is_told_apart() {
+    // Not a Nextcloud, or one too old to have versions there.
+    let (result, _) = versions_as(status("404 Not Found"));
+    assert_eq!(result.unwrap(), None);
+    let (result, _) = versions_as(status("403 Forbidden"));
+    assert!(matches!(result, Err(EngineError::Other(_))), "{result:?}");
+    let (result, _) = versions_as(status("503 Service Unavailable"));
+    assert!(matches!(result, Err(EngineError::Offline)), "{result:?}");
 }
 
 /// Lists the versions when the server answers with `entries` for them.

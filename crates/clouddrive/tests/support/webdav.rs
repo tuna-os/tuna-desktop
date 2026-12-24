@@ -12,10 +12,16 @@ use tuna_clouddrive::webdav::WebDav;
 
 pub const USER: &str = "alice";
 pub const PASSWORD: &str = "s3cret-app-password";
-/// Where the server has its collection.
-pub const COLLECTION: &str = "/cloud/remote.php/dav/files/alice";
+/// Where the server has its collection. The user id differs from the name used to
+/// sign in, as it can on Nextcloud.
+pub const COLLECTION: &str = "/cloud/remote.php/dav/files/alice-id";
+/// The same collection at the address that GNOME Online Accounts gives every
+/// Nextcloud account. It does not have the user id.
+pub const ACCOUNT_COLLECTION: &str = "/cloud/remote.php/webdav";
+/// Where the server tells who is signed in.
+pub const DAV_ROOT: &str = "/cloud/remote.php/dav/";
 /// Where the server has a collection of versions for each file id.
-pub const VERSIONS: &str = "/cloud/remote.php/dav/versions/alice/versions";
+pub const VERSIONS: &str = "/cloud/remote.php/dav/versions/alice-id/versions";
 
 /// One request, before its body is read.
 pub struct Received {
@@ -127,12 +133,18 @@ pub fn multistatus(entries: &str) -> Vec<u8> {
     respond("207 Multi-Status", "", &body)
 }
 
-fn href(path: &str) -> String {
+/// The answer about [`DAV_ROOT`], with these properties.
+pub fn dav_root(properties: &str) -> Vec<u8> {
+    let folder = "<d:resourcetype><d:collection/></d:resourcetype>";
+    multistatus(&entry(DAV_ROOT, &format!("{folder}{properties}")))
+}
+
+fn href(collection: &str, path: &str) -> String {
     let encoded = path
         .split('/')
         .filter(|name| !name.is_empty())
         .map(|name| format!("/{}", utf8_percent_encode(name, NON_ALPHANUMERIC)));
-    format!("{COLLECTION}{}", encoded.collect::<String>())
+    format!("{collection}{}", encoded.collect::<String>())
 }
 
 impl DavServer {
@@ -157,6 +169,15 @@ impl DavServer {
 
     pub fn url(&self) -> String {
         format!("http://{}{COLLECTION}", self.address)
+    }
+
+    /// The address in an Online Accounts account.
+    pub fn account_url(&self) -> String {
+        format!("http://{}{ACCOUNT_COLLECTION}", self.address)
+    }
+
+    pub fn account_engine(&self) -> WebDav {
+        WebDav::new(&self.account_url(), USER, PASSWORD).unwrap()
     }
 
     pub fn engine(&self) -> WebDav {
@@ -317,7 +338,13 @@ fn handle(request: &Received, body: Vec<u8>, state: &mut State) -> Vec<u8> {
     if let Some(id) = decoded.strip_prefix(VERSIONS) {
         return versions(request, &body, id.trim_matches('/'), state);
     }
-    let Some(path) = decoded.strip_prefix(COLLECTION) else {
+    if decoded == DAV_ROOT {
+        return principal(request, &body);
+    }
+    let found = [COLLECTION, ACCOUNT_COLLECTION]
+        .into_iter()
+        .find_map(|collection| Some((collection, decoded.strip_prefix(collection)?)));
+    let Some((collection, path)) = found else {
         return status("404 Not Found");
     };
     let path = path.trim_matches('/');
@@ -337,7 +364,7 @@ fn handle(request: &Received, body: Vec<u8>, state: &mut State) -> Vec<u8> {
         }
     };
     match request.method.as_str() {
-        "PROPFIND" if exists => propfind(request, &body, path, state),
+        "PROPFIND" if exists => propfind(request, &body, collection, path, state),
         "GET" => match state.files.get(path) {
             Some((content, _)) => respond(
                 "200 OK",
@@ -392,6 +419,15 @@ fn asked(body: &[u8], properties: &[(&str, &str)]) -> String {
         .collect()
 }
 
+/// Who is signed in, if the request asks for it.
+fn principal(request: &Received, body: &[u8]) -> Vec<u8> {
+    if request.method != "PROPFIND" || request.header("depth") != Some("0") {
+        return status("403 Forbidden");
+    }
+    let href = format!("<d:href>{DAV_ROOT}principals/users/alice-id/</d:href>");
+    dav_root(&asked(body, &[("d:current-user-principal", &href)]))
+}
+
 /// The versions of the file with this id: read-only, and only as a whole.
 fn versions(request: &Received, body: &[u8], id: &str, state: &State) -> Vec<u8> {
     let (path, earlier) = match &state.versions {
@@ -419,7 +455,13 @@ fn versions(request: &Received, body: &[u8], id: &str, state: &State) -> Vec<u8>
     multistatus(&entries)
 }
 
-fn propfind(request: &Received, body: &[u8], path: &str, state: &State) -> Vec<u8> {
+fn propfind(
+    request: &Received,
+    body: &[u8],
+    collection: &str,
+    path: &str,
+    state: &State,
+) -> Vec<u8> {
     let describe = |path: &str| match state.etag(path) {
         Some(etag) => {
             let id = state.file_id.as_ref();
@@ -431,12 +473,12 @@ fn propfind(request: &Received, body: &[u8], path: &str, state: &State) -> Vec<u
             ];
             let more = asked(body, &properties);
             entry(
-                &href(path),
+                &href(collection, path),
                 &format!("<d:resourcetype/><d:getetag>{etag}</d:getetag>{id}{more}"),
             )
         }
         None => entry(
-            &format!("{}/", href(path)),
+            &format!("{}/", href(collection, path)),
             "<d:resourcetype><d:collection/></d:resourcetype>",
         ),
     };
