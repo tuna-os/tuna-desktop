@@ -37,6 +37,8 @@ CORNER = (SIZE[0] - 4, SIZE[1] - 4)
 CLOCK = (SIZE[0] // 2, 16)
 SYSTEM = (SIZE[0] - 30, 16)
 INPUT = (SIZE[0] - 65, 16)
+# Quick settings' Edit button. Here only the GTK shell has one for Settings before it.
+EDIT = {"gtk": (1021, 76), "runa": (972, 76)}
 # Apps for the grid, and how many of them are in a folder.
 MANY, FOLDER = 60, 5
 # The icon of a program in the tray, in the same place without the input source.
@@ -193,6 +195,7 @@ class Capture:
         self.shot("03-quick-settings")
         self.key("Escape")
         time.sleep(0.5)
+        self.own_look()
         self.key("super")
         self.overview(True)
         self.shot("04-overview-empty")
@@ -278,6 +281,29 @@ class Capture:
         self.shot("23-lock", 1.6)
         self.key("o")
         self.shot("24-lock-question", 1)
+
+    def own_look(self):
+        """Week numbers, and quick settings in the user's own order with their editor."""
+        weeks = ("org.gnome.desktop.calendar", "show-weekdate")
+        self.run("gsettings", "set", *weeks, "true")
+        time.sleep(0.5)
+        self.click(CLOCK)
+        self.shot("50-week-numbers")
+        self.key("Escape")
+        self.run("gsettings", "reset", *weeks)
+        tiles = "org.tuna.shell.quick-settings"
+        self.run("gsettings", "set", tiles, "editable", "true")
+        self.run("gsettings", "set", tiles, "layout", "['scrolling', 'dark-style']")
+        self.run("gsettings", "set", tiles, "hidden", "['do-not-disturb', 'printers']")
+        time.sleep(0.5)
+        self.click(SYSTEM)
+        self.shot("51-own-quick-settings")
+        self.click(EDIT[self.name])
+        self.shot("52-quick-settings-editor")
+        self.key("Escape")
+        for key in ("editable", "layout", "hidden"):
+            self.run("gsettings", "reset", tiles, key)
+        time.sleep(0.5)
 
     def notify(self, app, title, body, actions="[]", hints="{}", icon="cog-wheel-symbolic"):
         self.run("gdbus", "call", "--session", "--dest", "org.freedesktop.Notifications",

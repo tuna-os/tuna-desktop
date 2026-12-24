@@ -200,6 +200,7 @@ pub fn menu(view: fn(&MenuState, &mut Cx<MenuState>) -> El, s: Session) -> Surfa
         day: None,
         open_groups: Default::default(),
         unfolded: None,
+        editing: false,
         tray: None,
         shown: true,
         keyboard: false,

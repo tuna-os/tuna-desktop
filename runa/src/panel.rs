@@ -24,7 +24,7 @@ use crate::session::{
 };
 use crate::tray::TrayAsk;
 use crate::words::{later, ptr, tr, tr_or, trs};
-use crate::{extras, kbd_backlight, tray_view};
+use crate::{extras, kbd_backlight, tiles, tray_view};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Menu {
@@ -45,6 +45,8 @@ pub struct Panel {
     open: Option<(Menu, PopupId)>,
     /// The menu open in quick settings, by the key of its button.
     unfolded: Option<String>,
+    /// Quick settings show their editor.
+    editing: bool,
     /// The day whose events the date menu shows, instead of today.
     day: Option<Date>,
     size: (f32, f32),
@@ -70,6 +72,7 @@ impl Panel {
             bar: None,
             open: None,
             unfolded: None,
+            editing: false,
             day: None,
             size: (0.0, 0.0),
             clock_at: [0.0; 4],
@@ -103,6 +106,7 @@ impl Panel {
         }
         let close = session.overview && !self.session.overview;
         self.session = session.clone();
+        self.editing &= self.session.tiles.editable;
         let gone = self.is_open(Menu::Input) && self.session.input.current().is_none();
         if close || gone || self.session.locked {
             self.close();
@@ -136,13 +140,17 @@ impl Panel {
         }
         let same = self.unfolded.as_deref() == Some(key);
         self.unfolded = (!same).then(|| key.to_owned());
+        if key == tiles::EDIT {
+            (self.editing, self.unfolded) = (!self.editing, None);
+        }
         if !same && let Some(cmd) = menu_of(&self.session, key).and_then(|m| m.opening) {
             self.cmds.send(cmd);
         }
         if let Some((_, id)) = self.open {
-            let unfolded = self.unfolded.clone();
-            self.host
-                .update_popup_state(id, |m: &mut MenuState| m.unfolded = unfolded);
+            let now = (self.editing, self.unfolded.clone());
+            self.host.update_popup_state(id, |m: &mut MenuState| {
+                (m.editing, m.unfolded) = now;
+            });
             self.fit();
         }
     }
@@ -164,7 +172,7 @@ impl Panel {
             Menu::Date => (self.clock_at, date_size(&self.session, self.day)),
             Menu::System => (
                 self.system_at,
-                system_size(&self.session, self.unfolded.as_deref()),
+                system_size(&self.session, self.unfolded.as_deref(), self.editing),
             ),
             Menu::Access => (self.access_at, a11y::menu_size(&self.session)),
             Menu::Input => (self.input_at, input_menu::size(&self.session)),
@@ -310,7 +318,7 @@ impl Panel {
             Menu::Input => (*KEYBOARD, input_menu::view),
             Menu::Tray(_) => ("Tray Icon Menu", tray_view::view),
         };
-        (self.unfolded, self.day) = (None, None);
+        (self.unfolded, self.day, self.editing) = (None, None, false);
         let keyboard = keyboard || self.held;
         let (at, size) = self.room(menu);
         self.size = size;
@@ -337,6 +345,7 @@ impl Panel {
             day: None,
             open_groups: HashSet::new(),
             unfolded: None,
+            editing: false,
             tray,
             shown: false,
             keyboard,
@@ -525,6 +534,8 @@ pub struct MenuState {
     pub open_groups: HashSet<String>,
     /// The part of quick settings that is open.
     pub unfolded: Option<String>,
+    /// The editor of quick settings is in the place of the toggles.
+    pub editing: bool,
     /// The program in the tray whose menu this is.
     pub tray: Option<u64>,
     /// Not in the first frame, so that the menu moves in.
@@ -551,6 +562,7 @@ fn events_needed(s: &Session, months: i32) -> Cmd {
 impl MenuState {
     fn set(&mut self, session: Arc<Session>) {
         self.session = session;
+        self.editing &= self.session.tiles.editable;
         notices::still_open(&self.session, &mut self.open_groups);
     }
 
@@ -605,6 +617,9 @@ impl MenuState {
         let key = key.to_owned();
         match &self.sender {
             Some(sender) => e.on_press(sender.on_press_with(UNFOLD, key)),
+            None if key == tiles::EDIT => e.on_press(|m: &mut MenuState| {
+                (m.editing, m.unfolded) = (!m.editing, None);
+            }),
             None => e.on_press(move |m: &mut MenuState| {
                 m.unfolded = match m.tray {
                     Some(_) => tray_view::pressed(m.unfolded.as_deref(), &key),
@@ -637,7 +652,7 @@ const INPUT_MENU: &str = "sound-input";
 /// GTK's time for the second click of a double click.
 const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 
-/// Every toggle this desktop supports.
+/// The toggles to show: those this desktop supports and the user didn't hide.
 fn toggles(s: &Session) -> Vec<Quick> {
     let t = s.toggles;
     let own = |key, title, icon: &str, on: Option<bool>, set: fn(bool) -> Cmd| {
@@ -677,7 +692,7 @@ fn toggles(s: &Session) -> Vec<Quick> {
     let mut all = s.quick.clone();
     all.extend(own.into_iter().flatten());
     all.extend(s.more.iter().cloned());
-    all
+    tiles::arranged(all, &s.tiles)
 }
 
 /// The settings app that is installed.
@@ -694,8 +709,8 @@ fn menu_of(s: &Session, key: &str) -> Option<QuickMenu> {
         SOUND_MENU => s.outputs.clone(),
         INPUT_MENU => s.inputs.clone(),
         key => {
-            let mut all = s.quick.iter().chain(&s.more);
-            all.find(|q| q.key == key)?.menu.clone()
+            let mut all = toggles(s).into_iter();
+            all.find(|q| q.key == key)?.menu
         }
     }
 }
@@ -745,16 +760,23 @@ fn sliders(s: &Session) -> usize {
         .count()
 }
 
-fn system_size(s: &Session, unfolded: Option<&str>) -> (f32, f32) {
+fn system_size(s: &Session, unfolded: Option<&str>, editing: bool) -> (f32, f32) {
     let rows = toggles(s).len().div_ceil(2) as f32;
     let (width, height) = shell::quick_toggle_size();
     let gap = shell::QUICK_GAP;
-    let mut content = shell::ROUND_BUTTON + rows * (height + gap);
+    let mut width = 2.0 * width + gap;
+    let mut content = shell::ROUND_BUTTON;
+    if editing {
+        width = width.max(shell::quick_editor_width());
+        content += tiles::height() + gap;
+    } else {
+        content += rows * (height + gap);
+    }
     content += sliders(s) as f32 * (shell::QUICK_SLIDER + gap);
     if let Some(menu) = unfolded.and_then(|key| menu_of(s, key)) {
         content += unfolded_height(&menu) + gap;
     }
-    let (width, height) = shell::menu_size((2.0 * width + gap, content), shell::QUICK_PADDING);
+    let (width, height) = shell::menu_size((width, content), shell::QUICK_PADDING);
     // It scrolls where the screen is too low.
     (width, height.min(s.screen.1 - panel_height()))
 }
@@ -815,11 +837,18 @@ pub fn system_menu(m: &MenuState, cx: &mut Cx<MenuState>) -> El {
             |_| None,
         )));
     }
-    for pair in toggles(s).chunks(2) {
+    let shown = match m.editing {
+        true => Vec::new(),
+        false => toggles(s),
+    };
+    for pair in shown.chunks(2) {
         let cells = pair.iter().map(|q| toggle(m, q, accent));
         let line = row().gap(shell::QUICK_GAP).children(cells);
         let keys: Vec<&str> = pair.iter().map(|q| q.key).collect();
         content = menu_under(content.child(dim(line)), &keys);
+    }
+    if m.editing {
+        content = content.child(dim(tiles::editor(s)));
     }
     let content = content.grow(1.0).min_h(0.0).scroll(ScrollSpec::default());
     let content = content.directional_focus();
@@ -858,6 +887,9 @@ fn first_row(m: &MenuState) -> El {
         let button =
             shell::round_button("settings", &tr("Settings"), "org.gnome.Settings-symbolic");
         first = first.child(m.opens(button, app));
+    }
+    if s.tiles.editable {
+        first = first.child(tiles::button(m));
     }
     if s.battery.is_none() {
         first = first.child(el().grow(1.0));

@@ -63,6 +63,9 @@ Share of visibly different pixels, at 1280×800 and scale 1, drawn with Mesa's s
 | app-grid-page | 0.9 | 0.9 | 1.7 |
 | search-provider | – | 3.2 | 4.7 |
 | folder | – | 0.2 | 0.8 |
+| days-beside-week-numbers | – | 1.1 | 1.9 |
+| own-quick-settings | – | 2.7 | 4.0 |
+| quick-settings-editor | – | 6.3 | 8.7 |
 
 "First" for quick settings, search, the app grid and the switcher also includes a wrong crop,
 broken search and a different choice of apps, not only looks.
@@ -75,6 +78,8 @@ What is left:
 - **XTerm's icon** is made of text, which Rune leaves out of icons.
 - **Menus of apps:** the GTK shell marks the rows of a menu opened with the pointer.
 - **What programs find** has a wider button for the app, so that its name fits.
+- **Week numbers** are GNOME's small ones in a box. The GTK shell writes them as plain text.
+- **The editor of quick settings** shows no scroll bar at rest, and has no row for Auto Rotate.
 - **Quick settings** lack some of the GTK shell's buttons, so they are compared one row apart.
 
 Not compared: scale 2, light style, high contrast, hovering and pressing (other than previews),

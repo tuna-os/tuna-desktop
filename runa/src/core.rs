@@ -51,6 +51,7 @@ use crate::sharing::Sharing;
 use crate::shell_dbus::{AcceleratorRequest, Service};
 use crate::shortcuts::{self, Does};
 use crate::shortcuts_overlay;
+use crate::tiles::{self, Tiles};
 use crate::tray::Tray;
 use crate::words::{ntr, ptr, ptrs, tr, tr_or, trs};
 use crate::{bus_names, keybindings, tray_switch};
@@ -131,6 +132,8 @@ struct Core {
     color: Option<gio::Settings>,
     notifications: Option<gio::Settings>,
     shell: Option<gio::Settings>,
+    /// The user's own order of quick settings.
+    tiles: Option<gio::Settings>,
     launcher: Launcher,
     undo: Undo,
     osd_timer: Option<glib::SourceId>,
@@ -258,6 +261,7 @@ fn run(
         color: settings("org.gnome.settings-daemon.plugins.color"),
         notifications: settings("org.gnome.desktop.notifications"),
         shell: settings("org.gnome.shell"),
+        tiles: settings(tiles::SCHEMA),
         launcher,
         undo: undo.clone(),
         osd_timer: None,
@@ -587,6 +591,7 @@ fn refresh(core: &Shared) {
         night_light: boolean(&c.color, "night-light-enabled"),
         do_not_disturb: boolean(&c.notifications, "show-banners").map(|show| !show),
     };
+    c.session.tiles = Tiles::read(c.tiles.as_ref());
     if let Some(services) = &c.services {
         let extras = c.extras.as_ref();
         c.session.quick = services.quick(extras.map(|e| e.printers()));
@@ -866,6 +871,13 @@ fn keep_banner(core: &Shared, c: &mut Core, then: Option<Duration>) {
     }
 }
 
+/// Changes the user's toggles as they are stored now.
+fn edit_tiles(c: &Core, edit: impl Fn(&mut Tiles)) {
+    let mut tiles = Tiles::read(c.tiles.as_ref());
+    edit(&mut tiles);
+    c.tiles.iter().for_each(|s| report(tiles.write(s)));
+}
+
 fn read_dates(calendar: Option<&gio::Settings>) -> Dates {
     const KEY: &str = "week-start-day";
     let start = calendar.filter(|s| has(s, KEY)).map(|s| s.string(KEY));
@@ -990,7 +1002,7 @@ fn tick_clock(core: &Shared) {
 fn watch_settings(core: &Shared) {
     let all = {
         let c = core.borrow();
-        [&c.interface, &c.color, &c.notifications, &c.shell].map(Clone::clone)
+        [&c.interface, &c.color, &c.notifications, &c.shell, &c.tiles].map(Clone::clone)
     };
     for s in all.into_iter().flatten() {
         let core = core.clone();
@@ -1319,6 +1331,14 @@ fn execute(core: &Shared, cmd: Cmd) {
             c.notifications
                 .iter()
                 .for_each(|s| report(s.set_boolean("show-banners", !on)));
+            Ok(())
+        }
+        (Cmd::HideTile(id, hide), _) => {
+            edit_tiles(c, |t| t.hide(id, hide));
+            Ok(())
+        }
+        (Cmd::MoveTile(id, way), _) => {
+            edit_tiles(c, |t| t.shift(id, way));
             Ok(())
         }
         (Cmd::QuickOpened, _) => {

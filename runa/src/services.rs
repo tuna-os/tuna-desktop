@@ -560,11 +560,19 @@ fn sound_menu(icon: &str, title: &str, rows: Vec<QuickRow>) -> Option<QuickMenu>
 }
 
 /// GNOME's words for them, or in English the GTK shell's.
-fn wifi_name() -> &'static str {
+pub fn wifi_name() -> &'static str {
     trs_or("Wi–Fi", "Wi-Fi")
 }
 
-fn wired_name() -> &'static str {
+pub fn power_mode_name() -> &'static str {
+    ptrs(POWER_TITLE, "Power Mode")
+}
+
+pub fn mobile_name() -> &'static str {
+    trs_or("Mobile Connections", "Mobile Network")
+}
+
+pub fn wired_name() -> &'static str {
     trs_or("Wired Connections", "Wired")
 }
 
@@ -740,7 +748,7 @@ fn power_mode(profile: &str) -> Quick {
     let icon = logic::power_mode_icon(profile);
     Quick {
         key: "power-mode",
-        title: ptrs(POWER_TITLE, "Power Mode"),
+        title: power_mode_name(),
         subtitle: Some(ptr("Power profile", logic::power_mode_label(profile))),
         icon: icon.into(),
         on: logic::power_mode_checked(profile),
