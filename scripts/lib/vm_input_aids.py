@@ -409,14 +409,23 @@ def collect_reference(qmp, agent, out, *, profile, provenance):
     return value
 
 
-def load_member(path, profile):
+def load_member(path, profile, kind="input-aids-member"):
     with open(path) as stream:
         value = json.load(stream)
-    if value.get("kind") != "input-aids-member" or value.get("profile") != profile:
+    if value.get("kind") != kind or value.get("profile") != profile:
         raise AidError(f"{path} is not the {profile} member")
     if value.get("complete") is not True:
         raise AidError(f"the {profile} member is incomplete: {value.get('error')}")
     return value
+
+
+def load_pair(gnome_path, tuna_path, kind="input-aids-member"):
+    """Both complete members, of one commit and one base image."""
+    gnome, tuna = load_member(gnome_path, "gnome", kind), load_member(tuna_path, "tuna", kind)
+    for field in ("commit", "base_image"):
+        if not gnome["provenance"].get(field) or gnome["provenance"][field] != tuna["provenance"].get(field):
+            raise AidError(f"the members differ in {field}")
+    return gnome, tuna
 
 
 def restarts_on_autorepeat(path):
@@ -456,10 +465,7 @@ def compare(gnome_path, tuna_path, out):
     result = {"schema": 1, "kind": "input-aids-pair", "match": False, "explained": None, "differences": [],
               "error": None}
     try:
-        gnome, tuna = load_member(gnome_path, "gnome"), load_member(tuna_path, "tuna")
-        for field in ("commit", "base_image"):
-            if not gnome["provenance"].get(field) or gnome["provenance"][field] != tuna["provenance"].get(field):
-                raise AidError(f"the members differ in {field}")
+        gnome, tuna = load_pair(gnome_path, tuna_path)
         result.update(provenance=gnome["provenance"], conditions=gnome["conditions"],
                       observed={"gnome": gnome["observed"], "tuna": tuna["observed"]},
                       measured={"gnome": gnome["measured"], "tuna": tuna["measured"]})
@@ -491,6 +497,13 @@ def mouse_paths(result):
     return {name: {key: value.get(key) for key in ("distance_px", "path")} for name, value in measured.items()}
 
 
+def annotate(level, title, parts):
+    """One bounded, escaped GitHub annotation line."""
+    message = " ".join("; ".join(parts).split())[:2000]
+    message = message.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+    return f"::{level} title={title}::{message}"
+
+
 def annotation(result, report_only):
     """The verdict as one GitHub annotation, readable without the job log."""
     if result["match"] and result["explained"]:  # the paths are in the job log and input-aids-pair.json
@@ -507,9 +520,7 @@ def annotation(result, report_only):
             f"{label} not measured" if paths[name]["path"] is None else
             f"{label} {paths[name]['distance_px']} px {json.dumps(paths[name]['path'], separators=(',', ':'))}"
             for label, name in (("GNOME", "gnome"), ("Tuna", "tuna"))))
-    message = " ".join("; ".join(parts).split())[:2000]
-    message = message.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
-    return f"::{level} title=P-A11Y-04 input aids pair::{message}"
+    return annotate(level, "P-A11Y-04 input aids pair", parts)
 
 
 def main(argv=None):
