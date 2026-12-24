@@ -27,7 +27,8 @@ PUBLIC_ROLES = {"entry", "text", "push button", "slider", "frame"}
 # End-session mode alone reads countdown/title labels. GNOME 51 personalizes
 # Log Out using AccountsService; accept only that account's exact name and
 # canonicalize it to the generic vocabulary so receipts contain no user data.
-END_SESSION_LABELS = {"Suspend", "Restart…", "Power Off…", "Log Out…", "Cancel", "Restart", "Power Off", "Log Out"}
+END_SESSION_LABELS = {"Suspend", "Restart…", "Power Off…", "Log Out…", "Cancel", "Restart", "Power Off", "Log Out",
+                      "Switch User…"}
 # The rows tuna-vm-lifecycle's end-session-other-user fixture gives Restart…
 # (OTHER_USER_NAMES there). Any other user's name stays out of the receipts.
 OTHER_USER_LABELS = {"Tuna Other Proof (console)", "Tuna Other Live (console)"}

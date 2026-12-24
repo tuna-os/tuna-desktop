@@ -40,6 +40,7 @@
 - cargo:x11_sandbox_identity_is_published_apart_from_a_forged_wm_class
 - proof:V-GLOBAL-SHORTCUTS
 - proof:V-REMOVABLE-MEDIA
+- proof:V-MOUNT-HANDLER
 
 **Evidence:**
 
@@ -61,5 +62,7 @@ GNOME Settings' per-app list is empty on the image (libmalcontent without the ma
 The shell also owns `org.gtk.MountOperationHandler` (`mount_handler.rs`: AskPassword, AskQuestion, ShowProcesses, Close, re-ask and update in the same dialog, a replaced or closed call answered unhandled as GNOME does).
 ShowProcesses names the apps holding the volume, found from GLib's launch record or the process's systemd app unit; GNOME matches the pid of an app's windows instead, so a helper process is listed here under its app and not there.
 In the nested session a D-Bus client drives all four methods through the real dialogs (G-MOUNT-HANDLER, MOUNT-PROCESSES);
-not yet exercised from a real gvfs or sandboxed client.
-Remaining: per-app permissions through Settings (blocked on `malcontent` in the tunaOS image), the mount handler driven by a real gvfs or sandboxed client, the candidate in a published image, and physical USB/optical media ([#361](https://github.com/tuna-os/tuna-desktop/issues/361))
+that client used the wrong interface name (`org.gtk.…`), so until this was corrected to GTK's `org.Gtk.MountOperationHandler` the shell refused every real GTK caller.
+V-MOUNT-HANDLER drives it on the source-built Marlin image with a real GTK 4 client and gvfs: unmounting a busy emulated USB stick must open the shell's own dialog naming the app that holds it, Cancel must leave the stick mounted, and closing that app must finish the unmount and end the dialog unanswered once the client exits.
+It has not passed in a VM yet: gvfs finds the busy processes with `lsof`, which the retained Marlin package lists (October 2026) do not have, and without it the dialog names no app and the gate fails.
+Remaining: per-app permissions through Settings (blocked on `malcontent` in the tunaOS image, tuna-os/tunaOS#6122), `lsof` in the Marlin image, a sandboxed caller of the mount handler, encrypted volumes in a repeatable gate, the candidate in a published image, and physical USB/optical media ([#361](https://github.com/tuna-os/tuna-desktop/issues/361))
