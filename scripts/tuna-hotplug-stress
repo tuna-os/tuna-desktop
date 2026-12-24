@@ -156,7 +156,8 @@ def client_worker(name):
 def seat_worker():
     """uinput keyboard and relative mouse (root): one command per stdin
     line, `key NAME`, `chord NAME...` (pressed in order, released in
-    reverse) or `move DX DY`, each answered with `ok`."""
+    reverse), `move DX DY`, or `press` and `release` (the left mouse
+    button), each answered with `ok`."""
     from evdev import UInput, ecodes as e
     keyboard = UInput({e.EV_KEY: list(range(e.KEY_ESC, e.KEY_MICMUTE + 1))},
                       name="Tuna hotplug keyboard", bustype=e.BUS_VIRTUAL)
@@ -184,6 +185,10 @@ def seat_worker():
         elif words[0] == "move":
             mouse.write(e.EV_REL, e.REL_X, int(words[1]))
             mouse.write(e.EV_REL, e.REL_Y, int(words[2]))
+            mouse.syn()
+            time.sleep(0.02)
+        elif words[0] in ("press", "release"):
+            mouse.write(e.EV_KEY, e.BTN_LEFT, int(words[0] == "press"))
             mouse.syn()
             time.sleep(0.02)
         else:

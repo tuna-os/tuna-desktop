@@ -1482,12 +1482,16 @@ jobs:
       - run: python3 scripts/tests/test_tablet_cycle.py
       - run: scripts/ci-install-vkms
       - run: cargo build -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-gtk
+      # D-TOPLEVEL-DRAG-MONITOR's client (tuna-dock-monitors-proof).
+      - run: cargo build -p tuna-compositor --example protocol-probe
       - name: Plug and unplug outputs under a hardware session; gate outputs, windows, lock, colord, casts and growth
         run: scripts/tuna-hotplug-stress --rounds 4 --out hotplug-artifacts
       # Tuna's built-in Dash to Dock on real DRM outputs
       # (docs/dock-and-blur.md): the dock on the primary, on the preferred
       # connector, on every output with multi-monitor across plugs, and
       # the pressure barrier on its edge fed by a uinput relative mouse.
+      # Then a maximized window dragged to the other output with
+      # xdg_toplevel_drag_v1 (D-TOPLEVEL-DRAG-MONITOR, P-SY-09).
       - name: Dash to Dock on several outputs and its pressure barrier
         if: ${{ !cancelled() }}
         run: scripts/tuna-dock-monitors-proof --out hotplug-artifacts/dock-monitors
