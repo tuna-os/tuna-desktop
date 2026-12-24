@@ -6,8 +6,10 @@ Usage: tuna-shell-blur.py OUT
 OUT holds shell-<step>.png and shell-<step>.json for the steps off,
 off-overview, on, overview, near, on-again, parts, parts-menu and off-again
 (run-shell.sh), plus datemenu, banner, banner-off, dialog, dialog-off,
-screenshot, screenshot-off, resize, resize-off, osk, osk-off, osk-disabled, lock, lock-pipeline and lock-off, shell-compositor.log (with the shell's WAYLAND_DEBUG=client
-requests) and shell-off.offset (its size when the key was set). The
+screenshot, screenshot-off, resize, resize-off, power-saver,
+power-saver-key-off, power-saver-over, osk, osk-off, osk-disabled, lock,
+lock-pipeline and lock-off, shell-compositor.log (with the shell's
+WAYLAND_DEBUG=client requests) and shell-off.offset (its size when the key was set). The
 wallpaper is one-pixel black and white columns at scale 1, so a bar pixel
 shows whether the blur covers it: unblurred, neighbours differ by the
 stripes' full step through the bar's tint; blurred, they average out.
@@ -52,6 +54,10 @@ Appends to OUT/assertions.txt and writes OUT/shell-report.json:
                       smoothed, while those beside it stay sharp, with white
                       text at 4.5:1; blur-resize-popups false removes the
                       region and leaves the popup showing, opaque
+  G-SHELL-BLUR-POWER-SAVER in the Power Saver profile no layer has a region
+                      and the bar is opaque; blur-my-shell power-saver false
+                      brings its blur back in that profile, and so does the
+                      balanced profile
   G-SHELL-BLUR-OSK    the tuna-osk layer commits a region and the stripes
                       behind its keyless margins are blurred, with white
                       text at 4.5:1; blur-keyboard false, and disabling the
@@ -110,7 +116,8 @@ def mean_step(image, columns, rows):
 TEXT_CONTRAST = 4.5
 EXTRA = ("on-again", "datemenu", "banner", "banner-off", "parts", "parts-menu",
          "dialog", "dialog-off", "screenshot", "screenshot-off",
-         "resize", "resize-off", "osk", "osk-off", "osk-disabled",
+         "resize", "resize-off",
+         "power-saver", "power-saver-key-off", "power-saver-over", "osk", "osk-off", "osk-disabled",
          "lock", "lock-pipeline", "lock-off")
 
 
@@ -394,6 +401,44 @@ def judge_resize(on_meta, off_meta, on, off):
     return ok, report, text
 
 
+def judge_power_saver(saver_meta, key_off_meta, over_meta, saver, key_off, over, columns):
+    """G-SHELL-BLUR-POWER-SAVER: (passed, report, text) from the power-saver,
+    power-saver-key-off and power-saver-over layers and frames, over the
+    bar's glyph-free `columns` of the balanced captures. The bar shows an icon
+    for the profile, which moves its neighbours: a few columns it now covers
+    are left out, and a bar not opaque would lose nearly all of them."""
+    bars = [panel_of(meta) or {} for meta in (saver_meta, key_off_meta, over_meta)]
+    regions = [bar.get("blur_region") for bar in bars]
+    layers = sorted(layer["namespace"] for layer in saver_meta["layers"]
+                    if layer.get("blur_region") is not None)
+    shown = all(bar.get("rect") for bar in bars)
+    width, height = bars[0]["rect"][2:] if shown else (0, 0)
+    box = [[0, 0, width, height]]
+    dark = set(blank_columns([saver], height)) if shown else set()
+    clear = [x for x in columns if x in dark]
+    rows = range(2, height - 2)
+    brightest = max((saver.getpixel((x, y)) for x in clear for y in rows), default=None)
+    steps = [mean_step(image, clear, rows) for image in (key_off, over)]
+    lightest = [max((image.getpixel((x, y)) for x in clear for y in rows), default=0)
+                for image in (key_off, over)]
+    report = {"layers_with_a_region": layers, "popup_regions": regions_of(saver_meta),
+              "panel_blur_regions": regions, "columns": len(columns),
+              "opaque_columns": len(clear), "brightest": brightest, "mean_steps": steps,
+              "brightest_when_back": lightest}
+    ok = shown and not layers and not report["popup_regions"] \
+        and len(clear) >= 200 and len(clear) >= 0.8 * len(columns) \
+        and brightest is not None and brightest <= BLACK \
+        and regions[1] == box and regions[2] == box \
+        and all(step is not None and step < SMOOTH for step in steps) \
+        and all(value > BLACK for value in lightest)
+    text = (f"in the Power Saver profile no shell surface keeps a blur region ({layers}) and the bar "
+            f"is opaque black (brightest {brightest} over {len(clear)} of {len(columns)} glyph-free "
+            f"columns); blur-my-shell power-saver false brings its {width}x{height} region back in "
+            f"that profile ({regions[1]}, mean step {round(steps[0] or 0, 2)}), and so does the "
+            f"balanced profile with the key on ({regions[2]}, mean step {round(steps[1] or 0, 2)})")
+    return ok, report, text
+
+
 # GNOME 51's lock-screen brightness (tuna_wallpaper::LOCK_BRIGHTNESS), the
 # lockscreen pipeline's in run-shell.sh, and how far a brightness measured
 # from the captures may be from either.
@@ -606,6 +651,11 @@ def main():
         extra_meta["resize"], extra_meta["resize-off"],
         extra_img["resize"], extra_img["resize-off"])
     verdict("G-SHELL-BLUR-RESIZE", resize_ok, resize_text)
+    saver_ok, report["power_saver"], saver_text = judge_power_saver(
+        extra_meta["power-saver"], extra_meta["power-saver-key-off"],
+        extra_meta["power-saver-over"], extra_img["power-saver"],
+        extra_img["power-saver-key-off"], extra_img["power-saver-over"], columns)
+    verdict("G-SHELL-BLUR-POWER-SAVER", saver_ok, saver_text)
     osk_ok, report["osk"], osk_text = judge_osk(
         extra_meta["osk"], extra_meta["osk-off"], extra_meta["osk-disabled"],
         extra_img["osk"], extra_img["osk-off"], extra_img["osk-disabled"],
