@@ -1,0 +1,243 @@
+/* High Contrast (org.gnome.desktop.a11y.interface high-contrast): what
+   changes over style.css, loaded by high_contrast.rs above it and only
+   while the key is on. Colours only: outlines are inset shadows, never
+   borders of their own, so nothing moves when the key is switched.
+
+   Values are gnome-shell 51.0's (data/theme/gnome-shell-high-contrast.scss,
+   gnome-shell-sass/_high-contrast-colors.scss and _drawing.scss):
+   $bg_color #1a1a1a, $borders_color white at 50%, $hc_inset_color white at
+   40% drawn 1px inside every control, and backgrounds lifted by
+   hc_color_mix() (87% colour, 13% white). Its plain buttons come out at
+   #4a4a4a and #535353 hovered, within two levels of style.css, so those
+   fills are not repeated here.
+
+   Where Tuna goes further than GNOME, a rule says so. */
+
+/* The top bar. Its background is black and its text white already, and
+   GNOME keeps its translucent fills; the outline is Tuna's, because 17%
+   white alone is a faint sign of hover or focus. */
+.tuna-panel button.panel-button:hover,
+.tuna-panel button.panel-button:active,
+.tuna-panel button.panel-button:checked,
+.tuna-panel button.panel-button.checked,
+.tuna-panel menubutton.panel-button > button:hover,
+.tuna-panel menubutton.panel-button > button:active,
+.tuna-panel menubutton.panel-button > button:checked {
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.4);
+}
+.tuna-panel button.panel-button:focus:focus-visible,
+.tuna-panel menubutton.panel-button > button:focus:focus-visible {
+  box-shadow: inset 0 0 0 2px #ffffff;
+}
+
+/* Panel menus (.popup-menu-content): GNOME drops the shadow too. */
+popover.tuna-shell-popover > contents {
+  background-color: #1a1a1a;
+  color: #ffffff;
+  border-color: rgba(255, 255, 255, 0.5);
+  box-shadow: none;
+}
+/* The panel at 60% brightness under an open toggle menu. */
+popover.tuna-qs.qs-dimmed > contents {
+  background-color: #101010;
+  border-color: rgba(153, 153, 153, 0.5);
+}
+
+/* The keyboard focus, on any control in a menu: $accent_color, the accent
+   with 40% white, over the 1px outline the neighbours have. */
+popover.tuna-shell-popover button:focus:focus-visible {
+  outline: 2px solid mix(@accent_bg_color, #ffffff, 0.4);
+  outline-offset: -2px;
+}
+/* On an accent fill it is $accent_borders_color, nearly white. */
+popover.tuna-qs .qs-toggle:checked:focus:focus-visible,
+popover.tuna-qs .qs-toggle-has-menu.checked .qs-menu-button:focus:focus-visible,
+popover.tuna-qs .qs-round:checked:focus:focus-visible,
+popover.tuna-cal .calendar-day.calendar-today:focus:focus-visible {
+  outline-color: mix(@accent_bg_color, #ffffff, 0.7);
+}
+
+/* Menu rows (.popup-menu-item) and their submenus. */
+popover.tuna-shell-popover button.popup-menu-item:hover,
+popover.tuna-shell-popover button.popup-menu-item:focus,
+popover.tuna-shell-popover button.popup-submenu-menu-item.open {
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.4);
+}
+popover.tuna-shell-popover .popup-sub-menu {
+  background-color: #3b3b3b;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.4);
+}
+popover.tuna-shell-popover .popup-heading-menu-item label {
+  color: #ffffff;
+}
+popover.tuna-shell-popover .popup-separator-menu-item-separator,
+.tuna-qs .qs-menu-separator {
+  background-color: rgba(255, 255, 255, 0.5);
+}
+
+/* Quick settings. GNOME outlines every control but the accent-filled
+   ones (%default_button). */
+.tuna-qs .qs-round:not(:checked):not(:disabled),
+.tuna-qs .qs-power-item:not(:disabled),
+.tuna-qs .qs-toggle:not(:checked):not(:disabled),
+.tuna-qs .qs-toggle-has-menu:not(.checked) .qs-menu-button:not(:disabled),
+.tuna-qs .qs-menu,
+.tuna-qs .qs-menu-icon:not(.active),
+.tuna-qs .qs-menu-item:hover,
+.tuna-qs .qs-slider-menu-button:hover,
+.tuna-qs .qs-slider-menu-button:checked {
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.4);
+}
+.tuna-qs .qs-toggle-has-menu:not(.checked) .qs-menu-button {
+  background-color: #767676;
+}
+.tuna-qs .qs-toggle-has-menu:not(.checked) .qs-menu-button:hover {
+  background-color: #7f7f7f;
+}
+/* The two outlines meet here instead. */
+.tuna-qs .qs-toggle-has-menu:not(.checked) .qs-separator {
+  background-color: transparent;
+}
+.tuna-qs .qs-menu {
+  background-color: #383838;
+}
+.tuna-qs scale > trough {
+  background-color: rgba(255, 255, 255, 0.4);
+}
+/* Full strength, where GNOME keeps 50%. */
+.tuna-qs .device-subtitle {
+  color: #ffffff;
+}
+
+/* The date menu. $insensitive_fg_color and $card_insensitive_fg_color are
+   $fg_color here, so its grey texts turn white; the day headings and
+   today's date, which GNOME leaves at 50%, do too. */
+.tuna-cal .message-list {
+  border-right-color: rgba(255, 255, 255, 0.5);
+}
+.tuna-cal .message-list-placeholder,
+.tuna-cal .datemenu-today-button:disabled,
+.tuna-cal .calendar-day-heading,
+.tuna-cal .events-button,
+.tuna-cal .events-title,
+.tuna-cal .event-placeholder,
+.tuna-cal .event-time,
+.tuna-cal .world-clocks-header,
+.tuna-cal .world-clocks-timezone,
+.tuna-cal .weather-header {
+  color: #ffffff;
+}
+/* Told apart by the slant instead of by grey. */
+.tuna-cal .calendar-day.calendar-weekend:not(.calendar-today),
+.tuna-cal .calendar-day.calendar-other-month:not(.calendar-today) {
+  color: #ffffff;
+  font-style: italic;
+}
+.tuna-cal .pager-button:not(:hover),
+.tuna-cal .calendar-day:not(:hover):not(.selected):not(.calendar-today) {
+  background-color: #1a1a1a;
+}
+.tuna-cal .message-list-clear-button:not(:disabled),
+.tuna-cal .datemenu-today-button:hover,
+.tuna-cal .pager-button:hover,
+.tuna-cal .calendar-day.selected:not(.calendar-today),
+.tuna-cal .calendar-day:hover:not(.calendar-today),
+.tuna-cal .events-button,
+.tuna-cal .world-clocks-button,
+.tuna-cal .weather-button {
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.4);
+}
+.tuna-cal .events-button,
+.tuna-cal .world-clocks-button,
+.tuna-cal .weather-button {
+  background-color: #383838;
+}
+.tuna-cal .events-button:hover,
+.tuna-cal .world-clocks-button:hover,
+.tuna-cal .weather-button:hover {
+  background-color: #414141;
+}
+.tuna-cal .events-button:active,
+.tuna-cal .world-clocks-button:active,
+.tuna-cal .weather-button:active {
+  background-color: #4c4c4c;
+}
+/* The fades end in the menu's background. */
+.tuna-cal .datemenu-fade-top {
+  background: linear-gradient(to bottom, #1a1a1a, rgba(26, 26, 26, 0));
+}
+.tuna-cal .datemenu-fade-bottom {
+  background: linear-gradient(to top, #1a1a1a, rgba(26, 26, 26, 0));
+}
+
+/* Notifications: banners and the date menu's list, not the lock screen's
+   cards. */
+window.tuna-banners .message,
+.tuna-cal .message {
+  background-color: #272727;
+  color: #ffffff;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.4);
+}
+.tuna-cal .message:focus-visible {
+  box-shadow: inset 0 0 0 2px mix(@accent_bg_color, #ffffff, 0.4);
+}
+window.tuna-banners .message-header,
+.tuna-cal .message-header {
+  color: #ffffff;
+}
+window.tuna-banners .message button:not(:disabled),
+.tuna-cal .message button:not(:disabled),
+.tuna-cal .message-collapse-button,
+.tuna-cal .message-group-count {
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.4);
+}
+window.tuna-banners button:focus:focus-visible {
+  outline: 2px solid mix(@accent_bg_color, #ffffff, 0.4);
+  outline-offset: -2px;
+}
+/* The outline is Tuna's: GNOME's stacked cards are all but the menu's own
+   colour. */
+.tuna-cal .message-stack-card {
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.4);
+}
+.tuna-cal .message-stack-card.second-in-stack {
+  background-color: #171717;
+}
+.tuna-cal .message-stack-card.lower-in-stack {
+  background-color: #101010;
+}
+
+/* Modal dialogs, by their windows: the lock screen shows cards of the
+   same classes, which keep their look. */
+window.tuna-end-session .modal-dialog,
+window.tuna-audio-device-selection .modal-dialog,
+window.tuna-close-dialog .modal-dialog {
+  background-color: #1a1a1a;
+  color: #ffffff;
+}
+window.tuna-end-session .dialog-list-item-description,
+window.tuna-end-session .run-dialog-description {
+  color: #ffffff;
+}
+window.tuna-end-session .modal-dialog-button:not(:disabled),
+window.tuna-audio-device-selection .modal-dialog-button:not(:disabled),
+window.tuna-close-dialog .modal-dialog-button:not(:disabled) {
+  background-color: rgba(255, 255, 255, 0.217);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.4);
+}
+window.tuna-end-session .modal-dialog-button:hover:not(:disabled),
+window.tuna-audio-device-selection .modal-dialog-button:hover:not(:disabled),
+window.tuna-close-dialog .modal-dialog-button:hover:not(:disabled) {
+  background-color: rgba(255, 255, 255, 0.243);
+}
+window.tuna-end-session entry:not(:focus-within),
+window.tuna-audio-device-selection .audio-selection-device:hover {
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.4);
+}
+window.tuna-end-session .modal-dialog-button:focus:not(:disabled),
+window.tuna-audio-device-selection .modal-dialog-button:focus:not(:disabled),
+window.tuna-close-dialog .modal-dialog-button:focus:not(:disabled),
+window.tuna-end-session entry:focus-within,
+window.tuna-audio-device-selection .audio-selection-device:focus {
+  box-shadow: inset 0 0 0 2px mix(@accent_bg_color, #ffffff, 0.4);
+}

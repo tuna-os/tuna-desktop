@@ -8,6 +8,7 @@
 //! answers. In the nested preview the host's GNOME Shell owns the name,
 //! so this service stays down there.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::Duration;
@@ -271,6 +272,36 @@ impl Service {
         }
     }
 
+    /// `() -> a{sv}` with `color`, `(ddd)`: the colour of the pixel the user
+    /// clicks, each channel 0 to 1, for a portal `PickColor` request
+    /// (GNOME 51's `PickColorAsync`). The caller is checked as for a
+    /// screenshot, which GNOME does not do here. The click is the consent,
+    /// there is no deadline, and the save-to-disk lockdown does not apply:
+    /// nothing is saved.
+    async fn pick_color(
+        &self,
+        #[zbus(connection)] conn: &zbus::Connection,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+    ) -> Result<HashMap<&'static str, zbus::Variant<'static>>, PickColorError> {
+        self.authority.authenticate(conn, &header).await?;
+        self.authority
+            .unlocked()
+            .map_err(|_| zbus::fdo::Error::Failed("session locked".into()))?;
+        let Some(shell) = self.authority.shell_owner(conn).await else {
+            return Err(zbus::fdo::Error::Failed("no supervised shell".into()).into());
+        };
+        let answer = shell_color_picker(conn, &shell).await.map_err(|e| {
+            eprintln!("tuna-compositor: color picker: {e}");
+            zbus::fdo::Error::Failed("the color picker failed".into())
+        })?;
+        // A lock while picking: nothing is handed out.
+        if self.authority.unlocked().is_err() {
+            return Err(PickColorError::Cancelled);
+        }
+        let color = picked_color(answer)?;
+        Ok(HashMap::from([("color", zbus::Variant::from(color))]))
+    }
+
     async fn flash_area(
         &self,
         x: i32,
@@ -335,6 +366,76 @@ impl Service {
         }
         self.request(filename, true, flash)
     }
+}
+
+/// Why `PickColor` gave no colour.
+#[derive(Debug)]
+enum PickColorError {
+    /// The user cancelled, or a lock did: `G_IO_ERROR_CANCELLED`, which
+    /// GDBus sends under this name, and which the portal backend reports as
+    /// a cancelled request. Any other error it reports as a failure.
+    Cancelled,
+    Other(zbus::fdo::Error),
+}
+
+impl From<zbus::fdo::Error> for PickColorError {
+    fn from(error: zbus::fdo::Error) -> Self {
+        Self::Other(error)
+    }
+}
+
+impl zbus::DBusError for PickColorError {
+    fn create_reply(&self, call: &zbus::message::Header<'_>) -> zbus::Result<zbus::Message> {
+        match self {
+            Self::Cancelled => {
+                zbus::Message::error(call, self.name()).build(&(self.description().unwrap_or(""),))
+            }
+            Self::Other(error) => error.create_reply(call),
+        }
+    }
+
+    fn name(&self) -> zbus::names::ErrorName<'_> {
+        match self {
+            Self::Cancelled => zbus::names::ErrorName::from_static_str_unchecked(
+                "org.gtk.GDBus.UnmappedGError.Quark._g_2dio_2derror_2dquark.Code19",
+            ),
+            Self::Other(error) => error.name(),
+        }
+    }
+
+    fn description(&self) -> Option<&str> {
+        match self {
+            Self::Cancelled => Some("Operation was cancelled"),
+            Self::Other(error) => error.description(),
+        }
+    }
+}
+
+/// The colour in the shell's `(success, r, g, b)` answer.
+fn picked_color(
+    (success, r, g, b): (bool, f64, f64, f64),
+) -> Result<(f64, f64, f64), PickColorError> {
+    if !success {
+        return Err(PickColorError::Cancelled);
+    }
+    // A NaN is in no range.
+    if ![r, g, b].iter().all(|c| (0.0..=1.0).contains(c)) {
+        return Err(zbus::fdo::Error::Failed("the color picker gave no color".into()).into());
+    }
+    Ok((r, g, b))
+}
+
+/// Show the colour picker of `shell`, a unique name the supervised shell
+/// declared, and wait for the user.
+async fn shell_color_picker(
+    conn: &zbus::Connection,
+    shell: &str,
+) -> zbus::Result<(bool, f64, f64, f64)> {
+    use tuna_shell_control::screenshot_ui::{INTERFACE, PATH, PICK_COLOR};
+    conn.call_method(Some(shell), PATH, Some(INTERFACE), PICK_COLOR, &())
+        .await?
+        .body()
+        .deserialize()
 }
 
 /// Show the screenshot UI of `shell`, a unique name the supervised shell
@@ -782,6 +883,144 @@ mod tests {
             }
             self.answer.clone()
         }
+    }
+
+    /// The shell's colour picker for the test below, likewise.
+    struct FakePicker {
+        opened: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        answer: (bool, f64, f64, f64),
+        lock_first: Option<crate::capture_security::Authority>,
+    }
+
+    #[zbus::interface(name = "org.tuna.Shell.ScreenshotUi")]
+    impl FakePicker {
+        fn pick_color(&self) -> (bool, f64, f64, f64) {
+            self.opened
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if let Some(authority) = &self.lock_first {
+                authority.publish(true, std::iter::empty());
+            }
+            self.answer
+        }
+    }
+
+    /// `PickColor` over a private bus: which callers reach the supervised
+    /// shell's picker, and what each of its answers becomes.
+    #[test]
+    fn pick_color_opens_only_the_supervised_shells_picker_for_admitted_callers() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tuna_shell_control::screenshot_ui::{PATH as UI_PATH, SHELL_NAME};
+
+        let (_daemon, address) = private_bus();
+        let builder = || {
+            zbus::connection::Builder::address(address.as_str())
+                .method_timeout(Duration::from_secs(5))
+        };
+        let authority = crate::capture_security::Authority::default();
+        let (to_loop, _from_dbus) = calloop::channel::channel();
+        let server = zbus::block_on(
+            builder()
+                .serve_at(
+                    PATH,
+                    Service {
+                        authority: authority.clone(),
+                        to_loop,
+                    },
+                )
+                .build(),
+        )
+        .unwrap();
+        let server_name = server.unique_name().unwrap().to_string();
+        let caller = zbus::block_on(builder().build()).unwrap();
+        let caller_name = caller.unique_name().unwrap().to_string();
+        // The colour, or the error's D-Bus name.
+        let call = || -> Result<(f64, f64, f64), String> {
+            let reply = zbus::block_on(caller.call_method(
+                Some(server_name.as_str()),
+                PATH,
+                Some(NAME),
+                "PickColor",
+                &(),
+            ));
+            match reply {
+                Ok(reply) => {
+                    let body = reply.body();
+                    assert_eq!(body.signature().to_string(), "a{sv}");
+                    let results: HashMap<String, zbus::OwnedVariant> = body.deserialize().unwrap();
+                    assert_eq!(results.len(), 1);
+                    let color = &results["color"];
+                    assert_eq!(color.value_signature().to_string(), "(ddd)");
+                    Ok(color.try_clone().unwrap().try_into().unwrap())
+                }
+                Err(zbus::Error::MethodError(name, _, _)) => Err(name.to_string()),
+                Err(zbus::Error::FDO(error)) => Err(zbus::DBusError::name(&*error).to_string()),
+                Err(other) => panic!("expected a D-Bus error, got {other:?}"),
+            }
+        };
+        // What GDBus turns back into G_IO_ERROR_CANCELLED.
+        let cancelled =
+            Err("org.gtk.GDBus.UnmappedGError.Quark._g_2dio_2derror_2dquark.Code19".to_owned());
+        let denied = Err("org.freedesktop.DBus.Error.AccessDenied".to_owned());
+        let failed = Err("org.freedesktop.DBus.Error.Failed".to_owned());
+        let blue = (0.0, 0.5, 1.0);
+        let opened = std::sync::Arc::new(AtomicUsize::new(0));
+        let shell = |answer, lock_first| {
+            let conn = zbus::block_on(
+                builder()
+                    .serve_at(
+                        UI_PATH,
+                        FakePicker {
+                            opened: opened.clone(),
+                            answer,
+                            lock_first,
+                        },
+                    )
+                    .name(SHELL_NAME)
+                    .build(),
+            )
+            .unwrap();
+            let name = conn.unique_name().unwrap().to_string();
+            (conn, name)
+        };
+
+        // No shell at all.
+        authority.publish(false, [caller_name.as_str()]);
+        assert_eq!(call(), failed);
+
+        let (ui, ui_name) = shell((true, blue.0, blue.1, blue.2), None);
+        // An unadmitted caller.
+        authority.publish(false, [ui_name.as_str()]);
+        assert_eq!(call(), denied);
+        // An owner of the shell's name the shell never declared: not asked.
+        authority.publish(false, [caller_name.as_str()]);
+        assert_eq!(call(), failed);
+        // Locked: refused, and no picker.
+        authority.publish(true, [caller_name.as_str(), ui_name.as_str()]);
+        assert_eq!(call(), failed);
+        assert_eq!(opened.load(Ordering::SeqCst), 0);
+        // Unlocked: the colour the user picked.
+        authority.publish(false, [caller_name.as_str(), ui_name.as_str()]);
+        assert_eq!(call(), Ok(blue));
+        assert_eq!(opened.load(Ordering::SeqCst), 1);
+        zbus::block_on(ui.close()).unwrap();
+
+        for (answer, lock, expected) in [
+            // The user pressed Escape.
+            ((false, 0.0, 0.0, 0.0), false, &cancelled),
+            // Locked before the picker answered: no colour is handed out.
+            ((true, 0.0, 0.5, 1.0), true, &cancelled),
+            // Not colours.
+            ((true, 0.0, 0.5, 1.01), false, &failed),
+            ((true, -0.01, 0.5, 1.0), false, &failed),
+            ((true, 0.0, f64::NAN, 1.0), false, &failed),
+            ((true, f64::INFINITY, 0.5, 1.0), false, &failed),
+        ] {
+            let (ui, ui_name) = shell(answer, lock.then(|| authority.clone()));
+            authority.publish(false, [caller_name.as_str(), ui_name.as_str()]);
+            assert_eq!(&call(), expected, "{answer:?}");
+            zbus::block_on(ui.close()).unwrap();
+        }
+        assert_eq!(opened.load(Ordering::SeqCst), 7);
     }
 
     /// `InteractiveScreenshot` over a private bus: which callers reach the

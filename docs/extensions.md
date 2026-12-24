@@ -433,8 +433,9 @@ also for one that happened while the shell was away, and the Extensions
 window shows the sandbox status. Overview search works too, but its rows
 go at once when the broker is lost and return only when the search text
 changes. A running extension whose executable is replaced is restarted, also
-when that happened while the shell was away. This is a prototype:
-`tuna-extensions dev` does not work in this mode yet.
+when that happened while the shell was away. `tuna-extensions dev` works as
+without the broker: the shell runs that extension itself, so it ends with
+the command or with the shell. This is a prototype.
 
 ### Process environment
 

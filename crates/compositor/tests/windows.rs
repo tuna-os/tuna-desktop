@@ -3629,6 +3629,50 @@ fn an_exclusive_layer_gets_the_keyboard_back_when_the_overview_closes() {
     );
 }
 
+/// The shell's scroll-mode tour (#2015) maps an on-demand card beside the
+/// windows: mapping it leaves the keyboard where it is. A press on its Skip
+/// button gives it the keyboard, and the focused window has that back once
+/// the card is gone.
+#[test]
+fn an_on_demand_layer_takes_the_keyboard_on_a_press_and_gives_it_back() {
+    let mut f = two_windows();
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+    // Whether alpha, the focused window, gets an Escape typed now.
+    fn window_hears(f: &mut Fixture) -> bool {
+        f.client_a.keys.clear();
+        press(&mut f.manager, &mut f.comp, ESCAPE_KEYCODE);
+        release(&mut f.manager, &mut f.comp, ESCAPE_KEYCODE);
+        sync_client(&mut f.comp, &f.conn_a, &mut f.queue_a, &mut f.client_a);
+        f.client_a.keys == [(ESCAPE_KEYCODE, true), (ESCAPE_KEYCODE, false)]
+    }
+    assert!(window_hears(&mut f));
+    let mut card = shell_layer(
+        &mut f.comp,
+        tuna_shell_control::LAYOUT_TOUR_NAMESPACE,
+        KeyboardInteractivity::OnDemand,
+    );
+    attach_buffer(&card.2, &card.1.handle(), &card.3, (100, 100));
+    card.3.commit();
+    sync_client(&mut f.comp, &card.0, &mut card.1, &mut card.2);
+    f.manager.reconcile(&mut f.comp.state);
+    assert!(window_hears(&mut f), "mapping took the keyboard");
+
+    let (_, (x, y), _) = tuna_compositor::layer::layer_layout(&f.comp.state)[0].clone();
+    let pos = (f64::from(x) + 2.0, f64::from(y) + 2.0).into();
+    f.manager.pointer_motion(&mut f.comp.state, pos, 1);
+    for (pressed, time) in [(true, 2), (false, 3)] {
+        f.manager
+            .pointer_button(&mut f.comp.state, BTN_LEFT, pressed, time);
+    }
+    assert!(!window_hears(&mut f), "the press went elsewhere");
+
+    card.4.destroy();
+    card.3.destroy();
+    sync_client(&mut f.comp, &card.0, &mut card.1, &mut card.2);
+    f.manager.reconcile(&mut f.comp.state);
+    assert!(window_hears(&mut f), "no window has the keyboard");
+}
+
 #[test]
 fn fresh_session_defaults_to_gnome_mode() {
     let f = two_windows();

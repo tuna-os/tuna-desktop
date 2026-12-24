@@ -255,7 +255,7 @@ windows, Tuna's turns opaque), so Tuna keeps its own schema,
 | Panel, dash, pop-up and app folder tints | GNOME's colours at brightness 1. A lower `brightness` darkens the worst backdrop (white), so each tint thins to the alpha that keeps the same contrast, by the brightness its own part is drawn at: the bar by the panel pipeline's, the dash and dock by dash-to-dock's, quick settings and every other pop-up but the screenshot UI's panel by popup's, the app folder dialog by appfolder's (all by the root `brightness` without pipelines). A `color` effect that lightens the backdrop is not counted. Blur my Shell's 0.6 leaves the bar about half as opaque, the dash about a fifth |
 | `applications blur`, `whitelist`, `enable-all`, `blacklist` | Honoured, as `org.tuna.shell.blur-my-shell.applications` at Blur my Shell's dconf path with its key names and types: while the shell blur is on, the compositor blurs behind the whole window (its frame, not its client-side shadow) of each app in `whitelist`, or of every app with `enable-all`, never of one in `blacklist`. Names match an app id or its last part, case-insensitively (`Ghostty` names `com.mitchellh.ghostty`). `blur` is off by default, as in Blur my Shell, so `enable-all` alone blurs nothing; Tuna's `whitelist` default holds Blueshell (`org.tunaos.blueshell`) and Ghostty. Apps that ask for a region themselves keep theirs. Blur my Shell's `opacity` and `dynamic-opacity` are not read: Tuna does not make windows translucent, only blurs behind ones that already are |
 | `power-saver` | Honoured, as `org.tuna.shell.blur-my-shell power-saver`, on by default as in Blur my Shell: while the power profile is Power Saver (power-profiles-daemon's `ActiveProfile`) nothing is blurred: the shell's own surfaces, the windows of `applications` and the overview, and the lock screen keeps GNOME's own look. The blur comes back live with another profile, or with the key false |
-| `static-blur` | Not yet: the blur is drawn live each frame, as Mutter's is |
+| `panel static-blur`, `dash-to-dock static-blur` | Honoured, on by default as in Blur my Shell: the bar, or the dock, shows the wallpaper blurred once and cached, so windows under or beside it do not show through and nothing is blurred again each frame. False blurs the live scene, as Mutter does; each key applies live. See [Static blur](#static-blur) for when the blur is live anyway. Every other part (pop-ups, app folders, `applications`) is always live |
 
 The shell sends the windows to blur behind with `SetBlurWindows`
 (control protocol 0.71); the compositor gives each matching toplevel a
@@ -310,6 +310,9 @@ G-SHELL-BLUR-RESIZE (resizing an X11 window with resize increments shows its
 columns and rows in the middle of it, the popup's layer commits a region,
 white text keeps 4.5:1, and `blur-my-shell/popup blur-resize-popups false`
 removes the region),
+G-SHELL-BLUR-STATIC (a white maximized window lightens the bar's lowest rows
+through the live blur, with `blur-my-shell/panel static-blur false`, and not
+through the static one; the stripes are smooth in both),
 G-SHELL-BLUR-POWER-SAVER (in the Power Saver profile no layer keeps a region
 and the bar is opaque; `blur-my-shell power-saver false`, or the balanced
 profile, brings the bar's blur back live), and
@@ -321,6 +324,33 @@ GNOME's look again with `lockscreen blur` off.
 
 Follow-up work is tracked in ledger row
 [P-EX-02](parity/P-EX-02.md).
+
+### Static blur
+
+The shell sends both `static-blur` keys as the named control feature
+`static_blur` (`crates/shell-control-schema/src/features/static_blur.rs`), on
+each connection and when one changes; both are false while the shell blur is
+off. The compositor (`Scene::use_stills` in
+`crates/compositor/src/runtime.rs`) then draws, under the bar's or the dock's
+blur region, a copy of the output's wallpaper blurred on a worker thread at
+the part's own sigma and brightness (`Wallpaper::still_element`). The bar and
+the dock share a copy when they look the same. At most eight copies are kept,
+only for pictures on screen and looks in the settings.
+
+The copy is the plain gaussian, as in Blur my Shell: Mutter's 1.25 saturation
+and grain belong to the live blur. The blur is live, never missing, while:
+
+- there is no picture, or it is still being decoded or blurred: after a new
+  wallpaper, a new `sigma` or `brightness`, and each step of an animated one;
+- the overview is open, whose backdrop is not the desktop's wallpaper;
+- the part's brightness is above 1;
+- the part's pipeline has a colour, noise, luminosity or refraction effect,
+  which only the live blur's shader draws;
+- eight copies are already in use on other outputs;
+- the compositor does not list the feature.
+
+In the state snapshot each layer's `blur_source` says whether the last frame
+drew its blur `static` or `live`; it is null without a blur region.
 
 ### Effects
 
