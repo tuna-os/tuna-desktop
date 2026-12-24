@@ -4787,7 +4787,8 @@ pointer_cast() {
 # Pointer on and then off, which is how the UI starts and is left.
 screencast_pointer_gate() {
     cast_focus="$(jq -r .focused "$CSTATE")"
-    cast_home="$(jq -r '.pointer_position | map(floor) | join(" ")' "$CSTATE")"
+    cast_home_x="$(jq -r '.pointer_position[0] | floor' "$CSTATE")"
+    cast_home_y="$(jq -r '.pointer_position[1] | floor' "$CSTATE")"
     TUNA_TEST_SOLID_BACKGROUND=1 WAYLAND_DISPLAY="$SOCKET_NAME" "$PY" "$ROOT/scripts/lib/tuna-test-window.py" Pointer "#2a9d3a" \
         >"$ARTIFACTS/window-Pointer.log" 2>&1 &
     COVER_PID=$!
@@ -4834,8 +4835,7 @@ screencast_pointer_gate() {
     COVER_PID=""
     cstate ".focused == $cast_focus" "the focus back where it was" ||
         fail G-SCREENCAST-POINTER "closing the still window did not give the focus back"
-    # shellcheck disable=SC2086
-    xdotool mousemove --window "$WID" $cast_home
+    xdotool mousemove --window "$WID" "$cast_home_x" "$cast_home_y"
     pass G-SCREENCAST-POINTER "Show Pointer on records the pointer ($cast_on_off pixels at it) and off leaves it out ($cast_off_plain); the rest of the picture is the same ($cast_away)"
 }
 
