@@ -25,6 +25,9 @@
 - cargo:input_sources_become_one_keymap
 - cargo:idle_lock_follows_gnome_keys
 - proof:G-ACCEL
+- cargo:shell_callers::tests::only_the_current_owner_of_an_allowlisted_name_is_allowed
+- cargo:shell_callers::tests::a_call_without_a_sender_is_refused
+- cargo:shell_callers::tests::an_unlisted_call_is_answered_access_denied
 - proof:G-KEYBINDINGS
 - proof:G-KEY-BRIGHTNESS
 - proof:G-WM-KEYS

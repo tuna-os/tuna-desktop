@@ -7,8 +7,7 @@
 //! (`introspect_forward.rs`), as GNOME Shell serves it under this name.
 //!
 //! As in GNOME, those methods answer only allowlisted callers (Settings,
-//! the media-keys daemon, the GNOME portal backend). Harnesses set
-//! `TUNA_SHELL_DBUS_UNRESTRICTED=1`, GNOME's unsafe mode.
+//! the media-keys daemon, the GNOME portal backend): `shell_callers.rs`.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, VecDeque};
@@ -26,13 +25,6 @@ pub const PATH: &str = "/org/gnome/Shell";
 /// The GNOME Shell version Tuna Desktop matches: the `ShellVersion`
 /// property, and what the welcome dialog records as shown.
 pub const SHELL_VERSION: &str = "51.0";
-
-/// GNOME's DBusSenderChecker allowlist for these methods.
-pub const ALLOWED_SENDERS: &[&str] = &[
-    "org.gnome.Settings",
-    "org.gnome.SettingsDaemon.MediaKeys",
-    "org.freedesktop.impl.portal.desktop.gnome",
-];
 
 const XML: &str = r#"<node>
   <interface name="org.gnome.Shell">
@@ -864,32 +856,6 @@ pub fn parse_osd(params: &glib::Variant) -> OsdRequest {
     }
 }
 
-/// Whether `sender` (a unique bus name) owns one of the allowlisted names.
-fn sender_allowed(conn: &gio::DBusConnection, sender: Option<&str>) -> bool {
-    if std::env::var_os("TUNA_SHELL_DBUS_UNRESTRICTED").is_some_and(|v| v == "1") {
-        return true;
-    }
-    let Some(sender) = sender else {
-        return false;
-    };
-    ALLOWED_SENDERS.iter().any(|name| {
-        conn.call_sync(
-            Some("org.freedesktop.DBus"),
-            "/org/freedesktop/DBus",
-            "org.freedesktop.DBus",
-            "GetNameOwner",
-            Some(&(*name,).to_variant()),
-            Some(glib::VariantTy::new("(s)").unwrap()),
-            gio::DBusCallFlags::NONE,
-            500,
-            gio::Cancellable::NONE,
-        )
-        .ok()
-        .and_then(|v| v.get::<(String,)>())
-        .is_some_and(|(owner,)| owner == sender)
-    })
-}
-
 /// Own `org.gnome.Shell` and serve it for the session. Another owner
 /// (a real GNOME Shell) keeps the name.
 pub fn start(
@@ -936,13 +902,11 @@ pub fn start(
             let registered = conn
                 .register_object(PATH, &info)
                 .method_call(move |conn, sender, _, _, method, params, invocation| {
-                    if !sender_allowed(&conn, sender) {
-                        invocation.return_dbus_error(
-                            "org.freedesktop.DBus.Error.AccessDenied",
-                            &format!("{method} is not allowed"),
-                        );
+                    let Some(invocation) =
+                        crate::shell_callers::admit(&conn, sender, method, invocation)
+                    else {
                         return;
-                    }
+                    };
                     let sender = sender.unwrap_or_default().to_owned();
                     let mut operation = None;
                     let reply = match method {
