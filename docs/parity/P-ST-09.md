@@ -32,6 +32,7 @@
 - proof:MOUNT-PROCESSES
 - proof:V-INTROSPECT-SANDBOX
 - proof:V-INTROSPECT-TRANSIENT
+- proof:V-INTROSPECT-PICK
 - proof:V-GLOBAL-SHORTCUTS
 
 **Evidence:**
@@ -39,6 +40,7 @@
 Shortcut-inhibit requests need consent and the decision persists per app in PermissionStore (G-SHORTCUT-CONSENT).
 The Background portal reads a sandboxed Flatpak app's state through Introspect on a Marlin VM (V-INTROSPECT-SANDBOX).
 It omits an app whose only window is a dialog on another app's window, and gets no answer while the session is locked (V-INTROSPECT-TRANSIENT, source-built image, #410).
+The ScreenCast portal's GNOME share dialog offers ordinary, sandboxed and transient dialog windows, shares the picked one and drops a closed one (V-INTROSPECT-PICK, source-built image, #410).
 On the source-built Marlin image, a native and a Flatpak app each bind, rebind and get back a global shortcut under their own app ID through the real portal, across app and portal service restarts, and a host process without an app ID is refused (V-GLOBAL-SHORTCUTS, #776).
 The GTK shell now carries GNOME Shell 51's automount/autorun components (`media-handling` consumer, passphrase prompt, in-process hotplug sniffer; unit-tested with fake volumes).
 Corral VM on the published Marlin image (2026-10-30): shipped build leaves a hotplugged volume unmounted (no consumer, no org.gnome.SessionManager in that build);

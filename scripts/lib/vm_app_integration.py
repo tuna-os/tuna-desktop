@@ -34,6 +34,9 @@ PICKER_CASES = (("OpenFile", "cancel"), ("OpenFile", "accept"), ("SaveFile", "ca
 PICKER_SECOND, PICKER_SCALE = (1920, 1080), 1.25
 # V-PICKER-FLATPAK: the sandboxed caller, tuna-vm-documents-client.
 DOCUMENTS_APP = "org.tuna.VmDocuments"
+# The document portal's mount as a Flatpak app sees it, and as the portal names
+# it to one; GetMountPoint tells a host process /run/user/UID/doc.
+SANDBOX_DOCUMENTS = "/run/flatpak/doc"
 # Every gate this boot records, in order.
 # The shell's switch-monitor popup: its layer-shell namespace
 # (crates/shell-gtk/src/monitor_switch.rs NAMESPACE) and GNOME's choices in
@@ -66,6 +69,15 @@ CANDIDATES = ("你", "尼", "泥")
 POPUP_RISE, POPUP_SHADOW = 6, 6
 IME_MOVE = (65, 45)
 IME_BINARIES = {"daemon": ("/usr/bin/ibus-daemon", "ibus"), "bridge": ("/usr/bin/tuna-ibus-bridge", "tuna-desktop")}
+
+# V-INTROSPECT-PICK: the portal backend, which its share dialog's window has as
+# app ID (xdg-desktop-portal-gnome 51.0 src/xdg-desktop-portal-gnome.c sets it
+# as the program name), ScreenCast's source type for a window, and the title of
+# each candidate window (tuna-vm-sandbox-client.c, tuna-vm-app-integration).
+SHARE_APP = "xdg-desktop-portal-gnome"
+SOURCE_WINDOW = 2
+PICK_TITLES = {"host": "Tuna VM sandbox host", "dialog": "Tuna VM sandbox dialog",
+               "ordinary": "Tuna VM scale wayland"}
 
 
 class AppError(RuntimeError):
@@ -292,11 +304,13 @@ def ime_identity_problems(rows):
 
 
 def document_id(uri, mount, name):
-    """The document a portal URI names: file://MOUNT/ID/NAME, else None."""
+    """The document a portal URI names: file://MOUNT/ID/NAME, with the mount
+    reported to the host or the sandbox's own, else None."""
     parts = urllib.parse.urlsplit(uri)
     folder, _, file = urllib.parse.unquote(parts.path).rpartition("/")
     parent, _, doc = folder.rpartition("/")
-    if (parts.scheme, parts.netloc, parent, file) != ("file", "", mount, name) or not re.fullmatch(r"[0-9a-f]+", doc):
+    if ((parts.scheme, parts.netloc, file) != ("file", "", name) or parent not in (mount, SANDBOX_DOCUMENTS)
+            or not re.fullmatch(r"[0-9A-Za-z_-]+", doc)):
         return None
     return doc
 
@@ -369,6 +383,39 @@ def focus_is(nodes, name):
             if below["name"] == name:
                 return True
     return False
+
+
+def share_rows(nodes):
+    """The share dialog's rows in order, as (title, focused). A row is named
+    by its title label, below it in the tree."""
+    rows = []
+    for index, node in enumerate(nodes):
+        if node["role"] != "list item":
+            continue
+        name = node["name"]
+        for below in nodes[index + 1:]:
+            if name or below["depth"] <= node["depth"]:
+                break
+            name = below["name"]
+        rows.append((name, bool(node.get("focused"))))
+    return rows
+
+
+def share_problems(answer, rects, picked):
+    """Why the portal's answer is not one stream of the picked window. The
+    windows differ in size, and a window's stream has its window's size."""
+    if answer["response"] != 0:
+        return [f"Share answered {answer['response']}, not 0"]
+    streams = answer["streams"] or []
+    if len(streams) != 1:
+        return [f"Share gave {len(streams)} streams, not one"]
+    properties = streams[0][1]
+    problems = []
+    if properties.get("source_type") != SOURCE_WINDOW:
+        problems.append(f"the stream has source_type {properties.get('source_type')}, not a window's {SOURCE_WINDOW}")
+    if properties.get("size") != rects[picked][2:]:
+        problems.append(f"the stream is {properties.get('size')}, not the {picked} window's {rects[picked][2:]}")
+    return problems
 
 
 class Lane:
@@ -1455,6 +1502,168 @@ class Lane:
             self.save("introspect-transient.json", steps)
         return failures
 
+    # ---- V-INTROSPECT picking a window in the share dialog --------------
+    def share_tree(self):
+        """The portal backend's showing controls; none while it is busy."""
+        try:
+            return self.app("app-screencast-tree")["nodes"]
+        except AppError:
+            return []
+
+    def share_focus(self, name):
+        """Real Tab, Down and Up until the row or button `name` has the focus:
+        Tab enters and leaves a GtkListBox, the arrows move in it."""
+        for _ in range(24):
+            nodes = self.share_tree()
+            rows = share_rows(nodes)
+            titles = [title for title, _ in rows]
+            at = next((index for index, (_, focused) in enumerate(rows) if focused), None)
+            if (at is not None and titles[at] == name) or any(
+                    node.get("focused") and node["name"] == name for node in nodes):
+                return
+            if nodes:
+                self.qmp.keys("tab" if at is None or name not in titles
+                              else "down" if titles.index(name) > at else "up")
+            time.sleep(0.3)
+        raise AppError(f"the keyboard never reached {name!r} in the share dialog")
+
+    def pick_windows(self, ordinary):
+        """The rectangles of the candidate windows now mapped, by role."""
+        app, host = "org.tuna.VmSandbox", "org.tuna.VmSandboxHost"
+        windows = self.app("app-scene")["windows"]
+        parents = {w["id"] for w in windows if w.get("app_id") == host}
+        return {"host" if w["id"] in parents else "ordinary" if w["id"] == ordinary else "dialog": w["rect"]
+                for w in windows if w["id"] in parents or w["id"] == ordinary
+                or (w.get("app_id") == app and w.get("parent_window_id") in parents)}
+
+    def pick_case(self, step, name, expected, clients, act):
+        """One ScreenCast request for a window: its dialog must offer exactly
+        the `expected` candidates; `act` answers it, and the answer returns.
+
+        xdg-desktop-portal-gnome 51.0 src/screencastwidget.c: the list is
+        Introspect GetWindows (shellintrospect.c), one AdwActionRow titled with
+        each window's title (create_window_widget), less only the dialog itself
+        (should_show_window). It names no app and does not mark a transient
+        dialog, which GetWindows lists although it makes no app run."""
+        client = secrets.token_hex(8)
+        clients.append(client)
+        self.app("app-screencast-start", client)
+
+        def state():
+            value = step["client"] = self.app("app-screencast-state", client)
+            if value["error"]:
+                raise AppError(f"{name}: the portal failed {value['stage']}: {value['error']}")
+            return value
+
+        def dialog():
+            return self.only_window(SHARE_APP) if state()["response"] is None else None
+
+        def listed():
+            step["rows"] = [title for title, _ in share_rows(self.share_tree())]
+            return {title for title in step["rows"] if title in PICK_TITLES.values()} == wanted
+        wanted = {PICK_TITLES[role] for role in expected}
+        wait_for(dialog, 40, f"{name}: the GNOME share dialog never mapped")
+        self.focus_dialog(SHARE_APP, "the GNOME share dialog")
+        try:
+            wait_for(listed, 20, "wrong rows")
+        except AppError as error:
+            shown = set(step["rows"]) & set(PICK_TITLES.values())
+            raise AppError(f"{name}: the share dialog lists {step['rows']}: missing {sorted(wanted - shown)}, "
+                           f"closed {sorted(shown - wanted)}") from error
+        self.frame(f"introspect-pick-{name}.png")
+        act()
+        step["answer"] = wait_for(lambda: (lambda value: value if value["response"] is not None else None)(state()),
+                                  30, f"{name}: Start was never answered")
+        self.pick_end(client, clients)
+        return step["answer"]
+
+    def pick_end(self, client, clients):
+        """Close the caller's session; its dialog, if still open, goes too."""
+        clients.remove(client)
+        self.app("app-screencast-stop", client)
+        wait_for(lambda: not self.only_window(SHARE_APP), 10, "the share dialog outlived its caller")
+
+    def run_pick(self):
+        """The ScreenCast portal's share dialog offers the mapped windows, a
+        transient dialog among them, and shares the one the user picks.
+        run_transient has installed both Flatpaks."""
+        failures, steps, clients = [], {}, []
+        key, ordinary = secrets.token_hex(8), None
+
+        def escape():
+            self.qmp.keys("esc")
+
+        def share():
+            self.share_focus(PICK_TITLES["dialog"])
+            self.qmp.keys("ret")
+            # The dialog enables Share once a row is chosen.
+            self.share_focus("Share")
+            self.qmp.keys("ret")
+
+        def cancelled(name, answer):
+            if answer["response"] == 0 or answer["streams"]:
+                failures.append(f"{name}: Start answered {answer['response']} with streams {answer['streams']} "
+                                "after Escape")
+        started = False
+        try:
+            self.app("app-flatpak-host")
+            handle = wait_for(lambda: self.app("app-flatpak-host-handle")["handle"], 60,
+                              "the parent app never exported its window")
+            self.app("app-flatpak-dialog", handle)
+            started = True
+            ordinary = self.app("app-scale-start", "wayland", key)["window"]["id"]
+            rects = steps["windows"] = wait_for(
+                lambda: (lambda found: found if set(found) == set(PICK_TITLES) else None)(self.pick_windows(ordinary)),
+                60, "the three candidate windows never mapped")
+            if len({tuple(rect[2:]) for rect in rects.values()}) != len(rects):
+                raise AppError(f"the candidate windows cannot be told apart by size: {rects}")
+            everything = set(PICK_TITLES)
+            cancelled("cancel", self.pick_case(steps.setdefault("cancel", {}), "cancel", everything, clients, escape))
+            answer = self.pick_case(steps.setdefault("pick", {}), "pick", everything, clients, share)
+            failures.extend(f"pick: {problem}" for problem in share_problems(answer, rects, "dialog"))
+            self.app("app-flatpak-stop-dialog")
+            left = everything - {"dialog"}
+            wait_for(lambda: set(self.pick_windows(ordinary)) == left, 15, "the dialog window did not close alone")
+            cancelled("closed", self.pick_case(steps.setdefault("closed", {}), "closed", left, clients, escape))
+        except (AppError, KeyError, TypeError, IndexError) as error:
+            failures.append(str(error) if isinstance(error, AppError) else f"{type(error).__name__}: {error}")
+            self.frame("introspect-pick-failure.png")
+        finally:
+            for client in list(clients):
+                try:
+                    self.pick_end(client, clients)
+                except AppError as error:
+                    failures.append(f"cleanup: {error}")
+            if started:
+                try:
+                    self.app("app-scale-stop", "wayland", key)
+                except AppError as error:
+                    failures.append(f"cleanup: {error}")
+            try:
+                self.app("app-flatpak-stop")
+            except AppError:
+                pass
+            self.save("introspect-pick.json", steps)
+        return failures
+
+    # ---- a portal service's own dialog ----------------------------------
+    def only_window(self, app_id):
+        """(scene, window) for the app's one mapped window, else None."""
+        scene = self.app("app-scene")
+        windows = [w for w in scene["windows"] if w.get("app_id") == app_id]
+        return (scene, windows[0]) if len(windows) == 1 else None
+
+    def focus_dialog(self, app_id, what):
+        """The service's dialog, mapped and holding the keyboard."""
+        scene, window = wait_for(lambda: self.only_window(app_id), 40, f"{what} never mapped")
+        if scene["focused"] != window["id"]:
+            # Its title, between its two header buttons. The dialog has no
+            # parent, so focus-stealing prevention may leave it unfocused.
+            x, y, width, _ = window["rect"]
+            self.qmp.click(int(x + width / 2), int(y + 24))
+        wait_for(lambda: (lambda found: found and found[0]["focused"] == found[1]["id"])(self.only_window(app_id)),
+                 10, f"{what} never took the focus")
+
     # ---- V-GLOBAL-SHORTCUTS ---------------------------------------------
     def shortcuts(self, action, *args, timeout=60):
         return self.app(f"app-shortcuts-{action}", *args, timeout=timeout)
@@ -1467,20 +1676,10 @@ class Lane:
         return wait_for(seen, timeout, message)
 
     def provider_window(self):
-        scene = self.app("app-scene")
-        windows = [w for w in scene["windows"] if w.get("app_id") == SHORTCUT_PROVIDER]
-        return (scene, windows[0]) if len(windows) == 1 else None
+        return self.only_window(SHORTCUT_PROVIDER)
 
     def provider_dialog(self):
-        """GNOME Settings' dialog, mapped and holding the keyboard."""
-        scene, window = wait_for(self.provider_window, 40, "GNOME Settings' shortcut dialog never mapped")
-        if scene["focused"] != window["id"]:
-            # Its title, between Cancel and Add. The dialog has no parent, so
-            # focus-stealing prevention may leave it unfocused.
-            x, y, width, _ = window["rect"]
-            self.qmp.click(int(x + width / 2), int(y + 24))
-        wait_for(lambda: (lambda found: found and found[0]["focused"] == found[1]["id"])(self.provider_window()),
-                 10, "GNOME Settings' shortcut dialog never took the focus")
+        self.focus_dialog(SHORTCUT_PROVIDER, "GNOME Settings' shortcut dialog")
 
     def tree(self, consent=False):
         """The provider's (or the shell question's) controls; none while it
@@ -2442,8 +2641,8 @@ X11_APP_GATES = {
                      "(app-integration/x11-apps.json)",
 }
 GATES = ("V-XWAYLAND", *X11_APP_GATES, "V-PICKER", "V-PICKER-LOCKED", "V-INTROSPECT-SCREEN", "V-MULTI-OUTPUT",
-         "V-INTROSPECT-SANDBOX", "V-INTROSPECT-TRANSIENT", "V-SERVICE-BOUNDARY", "V-PICKER-FLATPAK",
-         "V-GLOBAL-SHORTCUTS", "V-SWITCH-MONITOR", "V-SCALE-MIXED", "V-PICKER-OUTPUTS", "V-IME")
+         "V-INTROSPECT-SANDBOX", "V-INTROSPECT-TRANSIENT", "V-INTROSPECT-PICK", "V-SERVICE-BOUNDARY",
+         "V-PICKER-FLATPAK", "V-GLOBAL-SHORTCUTS", "V-SWITCH-MONITOR", "V-SCALE-MIXED", "V-PICKER-OUTPUTS", "V-IME")
 
 
 DBUS_ERROR = "org.freedesktop.DBus.Error."
@@ -2599,6 +2798,7 @@ def run(qmp, connect, out, record, display_bus):
         size = lane.run_screen_size(multi)
         sandbox = lane.run_sandbox()
         transient = lane.run_transient()
+        pick = lane.run_pick()
         record("V-INTROSPECT-SCREEN", not size,
                "; ".join(size)[:900] if size else
                "Introspect ScreenSize equals the union of Mutter logical monitors and notifies once per "
@@ -2618,6 +2818,12 @@ def run(qmp, connect, out, record, display_bus):
                "reports it once it has a standalone window or its dialog loses the parent, and fails while the "
                "session is locked; Introspect denies the user's ordinary caller GetWindows and "
                "GetRunningApplications under both names, unlocked and locked (app-integration/introspect-transient.json)")
+        record("V-INTROSPECT-PICK", not pick,
+               "; ".join(pick)[:900] if pick else
+               "the installed ScreenCast portal's GNOME share dialog offers an ordinary window, a Flatpak app's window "
+               "and the transient dialog on it; Escape grants nothing; the dialog window picked with real keys and "
+               "Share gives one window stream of exactly its size; once closed it is no longer offered while the "
+               "other two are (app-integration/introspect-pick.json, introspect-pick-*.png)")
         boundary, report = lane.run_service_boundary()
         record("V-SERVICE-BOUNDARY", not boundary,
                "; ".join(boundary)[:900] if boundary else boundary_detail(report))

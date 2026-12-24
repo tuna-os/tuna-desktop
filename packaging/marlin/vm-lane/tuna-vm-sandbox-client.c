@@ -3,9 +3,11 @@
  *   tuna-vm-sandbox-client APP_ID [export | dialog HANDLE]
  *
  * Maps one 320x200 xdg toplevel with the given app_id and keeps it mapped
- * until killed. `export` also prints the window's xdg-foreign handle;
- * `dialog` makes the window, before it maps, a child of the window another
- * client exported as HANDLE (V-INTROSPECT-TRANSIENT). The same binary runs inside a Flatpak sandbox (as the
+ * until killed. `export` makes it 480x300 and also prints its xdg-foreign
+ * handle; `dialog` makes the window, before it maps, a child of the window
+ * another client exported as HANDLE (V-INTROSPECT-TRANSIENT). Each mode has
+ * its own title, and the two sizes differ, so that V-INTROSPECT-PICK can tell
+ * the windows apart in the share dialog and by their streams. The same binary runs inside a Flatpak sandbox (as the
  * org.tuna.VmSandbox app from the lane's local repository) and unsandboxed
  * claiming that same app_id, so only the compositor's authenticated process
  * metadata can tell the two apart. Original code. */
@@ -20,9 +22,6 @@
 #include <wayland-client.h>
 #include "xdg-foreign-client.h"
 #include "xdg-shell-client.h"
-
-#define WIDTH 320
-#define HEIGHT 200
 
 static struct wl_compositor *compositor;
 static struct wl_shm *shm;
@@ -102,8 +101,8 @@ static void imported_destroyed(void *data, struct zxdg_imported_v2 *imported) {
 }
 static const struct zxdg_imported_v2_listener imported_listener = {imported_destroyed};
 
-static struct wl_buffer *buffer(void) {
-    int stride = WIDTH * 4, size = stride * HEIGHT;
+static struct wl_buffer *buffer(int width, int height) {
+    int stride = width * 4, size = stride * height;
     int fd = memfd_create("tuna-vm-sandbox", MFD_CLOEXEC);
     if (fd < 0 || ftruncate(fd, size) < 0) {
         perror("memfd");
@@ -114,12 +113,12 @@ static struct wl_buffer *buffer(void) {
         perror("mmap");
         exit(1);
     }
-    for (int i = 0; i < WIDTH * HEIGHT; i++)
+    for (int i = 0; i < width * height; i++)
         pixels[i] = 0xff3a7f5c;
     munmap(pixels, size);
     struct wl_shm_pool *pool = wl_shm_create_pool(shm, fd, size);
     struct wl_buffer *result =
-        wl_shm_pool_create_buffer(pool, 0, WIDTH, HEIGHT, stride, WL_SHM_FORMAT_XRGB8888);
+        wl_shm_pool_create_buffer(pool, 0, width, height, stride, WL_SHM_FORMAT_XRGB8888);
     wl_shm_pool_destroy(pool);
     close(fd);
     return result;
@@ -132,6 +131,7 @@ int main(int argc, char **argv) {
         fprintf(stderr, "usage: tuna-vm-sandbox-client APP_ID [export | dialog HANDLE]\n");
         return 2;
     }
+    int width = export ? 480 : 320, height = export ? 300 : 200;
     struct wl_display *display = wl_display_connect(NULL);
     if (!display) {
         fprintf(stderr, "no Wayland display: %s\n", strerror(errno));
@@ -154,7 +154,9 @@ int main(int argc, char **argv) {
     struct xdg_toplevel *toplevel = xdg_surface_get_toplevel(xdg);
     xdg_toplevel_add_listener(toplevel, &toplevel_listener, NULL);
     xdg_toplevel_set_app_id(toplevel, argv[1]);
-    xdg_toplevel_set_title(toplevel, "Tuna VM sandbox client");
+    xdg_toplevel_set_title(toplevel, export   ? "Tuna VM sandbox host"
+                                     : dialog ? "Tuna VM sandbox dialog"
+                                              : "Tuna VM sandbox client");
     if (dialog) {
         struct zxdg_imported_v2 *imported = zxdg_importer_v2_import_toplevel(importer, argv[3]);
         zxdg_imported_v2_add_listener(imported, &imported_listener, NULL);
@@ -169,8 +171,8 @@ int main(int argc, char **argv) {
     while (!configured)
         if (wl_display_dispatch(display) < 0)
             return 1;
-    wl_surface_attach(surface, buffer(), 0, 0);
-    wl_surface_damage(surface, 0, 0, WIDTH, HEIGHT);
+    wl_surface_attach(surface, buffer(width, height), 0, 0);
+    wl_surface_damage(surface, 0, 0, width, height);
     wl_surface_commit(surface);
     if (export)
         zxdg_exported_v2_add_listener(zxdg_exporter_v2_export_toplevel(exporter, surface),
