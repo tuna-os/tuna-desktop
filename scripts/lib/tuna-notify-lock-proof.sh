@@ -51,6 +51,13 @@
 #                        force-expanded is on, read as it shows; the
 #                        pointer coming onto it expands and holds it
 #                        (messageTray.js _expandBanner)
+#   G-NOTIFY-HOVER-FOCUS that pointer also gives the banner the keyboard
+#                        (messageTray.js _ensureBannerFocused), and the
+#                        session's shortcuts still work
+#   G-NOTIFY-LIST-EXPANDED a date-menu card opens on one body line with no
+#                        actions; its expand button shows the rest and the
+#                        actions, one of which reaches the sender and takes
+#                        the card away (messageList.js Message.expand)
 
 NL_SCHEMA=org.gnome.desktop.notifications
 NL_APP_SCHEMA=org.gnome.desktop.notifications.application
@@ -463,6 +470,11 @@ notify_lock_proof() {
         nl_shot "expand-$1-$3"
     }
     nl_expand_step tuna-expand-plain "Plain Banner" 1 collapsed "a plain banner opened expanded"
+    nl_focused() { # name: a jq filter, the focused message of that name
+        printf 'any(.[]; .showing and .focused and .name == "%s")' "$1"
+    }
+    jq -e "$(nl_focused "Plain Banner")" "$nl_tree" >/dev/null &&
+        fail G-NOTIFY-HOVER-FOCUS "the banner took the keyboard before the pointer came onto it"
     # The pointer onto the banner expands it, and holds it there.
     xdotool mousemove --window "$WID" $((WIDTH / 2)) 60
     nl_until expand-hover 'any(.[]; .showing and .name == "Reply" and (.role == "push button" or .role == "button"))' G-NOTIFY-EXPANDED ||
@@ -471,6 +483,8 @@ notify_lock_proof() {
     [ "${nl_hover_h:-0}" -gt $((nl_line_h * 3 / 2)) ] ||
         fail G-NOTIFY-EXPANDED "hover showed the actions but the body stayed ${nl_hover_h:-0} px"
     nl_shot expand-hover
+    nl_until hover-focus "$(nl_focused "Plain Banner")" G-NOTIFY-HOVER-FOCUS ||
+        fail G-NOTIFY-HOVER-FOCUS "the banner under the pointer has no keyboard focus"
     sleep 5
     nl_dump expand-held G-NOTIFY-EXPANDED
     showing "$nl_tree" "Plain Banner" || fail G-NOTIFY-EXPANDED "the banner under the pointer timed out"
@@ -494,6 +508,52 @@ notify_lock_proof() {
     nl_close "$nl_id"
     sleep 1
     pass G-NOTIFY-EXPANDED "banners open collapsed (one body line, no actions) unless critical or force-expanded, read as each shows; the pointer expands a banner and holds it until it leaves"
+
+    # Date-menu cards, opened with Super+V while a hovered banner holds the
+    # keyboard: that focus is not modal. Every earlier notification is
+    # closed, so the list holds this one alone.
+    nl_expand_step tuna-expand-plain "Listed Banner" 1 collapsed "a plain banner opened expanded"
+    nl_card=$nl_id
+    xdotool mousemove --window "$WID" $((WIDTH / 2)) 60
+    nl_until hover-again "$(nl_focused "Listed Banner")" G-NOTIFY-HOVER-FOCUS ||
+        fail G-NOTIFY-HOVER-FOCUS "the second banner under the pointer has no keyboard focus"
+    xdotool key super+v
+    nl_until hover-menu 'any(.[]; .showing and .name == "Clear")' G-NOTIFY-HOVER-FOCUS ||
+        fail G-NOTIFY-HOVER-FOCUS "Super+V did nothing while a hovered banner had the keyboard"
+    pass G-NOTIFY-HOVER-FOCUS "the pointer coming onto a shown banner gives it the keyboard focus, which it did not have before, and Super+V still opens the date menu"
+    # The open menu hides the banner, so what shows is the card.
+    nl_until list-collapsed 'any(.[]; .showing and .name == "Expand")' G-NOTIFY-LIST-EXPANDED ||
+        fail G-NOTIFY-LIST-EXPANDED "the card has no expand button"
+    button_showing "$nl_tree" "Reply" &&
+        fail G-NOTIFY-LIST-EXPANDED "the collapsed card shows its action"
+    nl_card_h=$(nl_body_h "$nl_tree")
+    [ -n "$nl_card_h" ] && [ "$nl_card_h" -le $((nl_line_h * 3 / 2)) ] ||
+        fail G-NOTIFY-LIST-EXPANDED "the collapsed card's body is ${nl_card_h:-0} px, one line is $nl_line_h px"
+    nl_shot list-collapsed
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-notify-list-expand.json" 20 \
+        --press "Expand" || fail G-NOTIFY-LIST-EXPANDED "could not press Expand"
+    nl_until list-expanded 'any(.[]; .showing and .name == "Reply" and (.role == "push button" or .role == "button"))' G-NOTIFY-LIST-EXPANDED ||
+        fail G-NOTIFY-LIST-EXPANDED "expanding the card did not show its action"
+    nl_card_h=$(nl_body_h "$nl_tree")
+    [ "${nl_card_h:-0}" -gt $((nl_line_h * 3 / 2)) ] ||
+        fail G-NOTIFY-LIST-EXPANDED "the expanded card's body stayed ${nl_card_h:-0} px"
+    nl_shot list-expanded
+    gdbus monitor --session --dest org.freedesktop.Notifications \
+        --object-path /org/freedesktop/Notifications >"$ARTIFACTS/notify-list-signals.log" 2>&1 &
+    nl_monitor=$!
+    sleep 1
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-notify-list-reply.json" 20 \
+        --press "Reply" || fail G-NOTIFY-LIST-EXPANDED "could not press the card's action"
+    nl_until list-acted '(any(.[]; .showing and .name == "Listed Banner")) | not' G-NOTIFY-LIST-EXPANDED ||
+        fail G-NOTIFY-LIST-EXPANDED "the card stayed after its action"
+    kill "$nl_monitor" 2>/dev/null || true
+    wait "$nl_monitor" 2>/dev/null || true
+    grep -q "ActionInvoked (uint32 $nl_card, 'reply')" "$ARTIFACTS/notify-list-signals.log" ||
+        fail G-NOTIFY-LIST-EXPANDED "the card's action did not reach the sender"
+    xdotool key Escape
+    xdotool mousemove --window "$WID" $((WIDTH / 3)) $((HEIGHT / 2))
+    sleep 1
+    pass G-NOTIFY-LIST-EXPANDED "a date-menu card opens on one body line with no actions; its expand button shows the rest and the action, which reaches the sender and takes the card away"
 
     # The date menu's media section (messageList.js MessageView
     # _setupMpris, #1037): the player above the notifications, live.

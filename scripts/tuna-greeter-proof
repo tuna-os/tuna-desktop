@@ -1030,7 +1030,7 @@ for name in org.gnome.Mutter.DisplayConfig org.gnome.Mutter.IdleMonitor org.free
         fail G-GREETER-SERVICES "the compositor says it refuses $name, which the gdm mode runs"
 done
 for name in org.gnome.Mutter.ScreenCast org.gnome.Mutter.RemoteDesktop org.gnome.Mutter.InputCapture \
-    org.gnome.SettingsDaemon.Color org.gnome.SessionManager; do
+    org.gnome.SettingsDaemon.Color org.gnome.SessionManager org.tuna.Shell.Strip; do
     ! grep -qF "'$name'" "$ARTIFACTS/session-bus-names.txt" ||
         fail G-GREETER-SERVICES "$name is served at the login screen"
     grep -qF "tuna-compositor: greeter: not serving $name (" "$LOG" ||

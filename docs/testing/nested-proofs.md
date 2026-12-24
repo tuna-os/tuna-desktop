@@ -192,6 +192,7 @@ drop mid-bracket. The bracket checks themselves are unchanged.
 |---|---|---|---|
 | `journey-package` | `scripts/tuna-journey --artifacts journey-artifacts` | `xvfb xdotool x11-apps scrot jq dbus at-spi2-core python3-pyatspi`, Mesa EGL (`libegl1 libgl1-mesa-dri`) | Overview, search, launch from search, Escape, workspace switch, Alt+Tab in `tuna-shell-gtk`; writes `assertions.txt` |
 | `journey-package` | `scripts/tuna-release --allow-dirty --out package-artifacts && scripts/check-release-package package-artifacts/*.deb` | as above | The Debian package builds and passes its checks |
+| `journey-package` | `scripts/check-deb-clean-install package-artifacts/*.deb ubuntu:26.04` | docker or podman | The package installs on a clean Ubuntu image with only its declared dependencies and every binary loads and reports the version; last, the packaged D-Bus activation file starts `tuna-identityd` on a private bus, and `WhoAmI` answers `NoAccount` without Online Accounts; the job writes `assertions.txt` (`G-IDENTITY-DEB`), uploaded as `identity-deb` |
 | `desktop-proofs` | `scripts/tuna-app-content --artifacts "$RUNNER_TEMP/app-content-artifacts"` | `python3-venv`; the script installs Playwright and Chromium itself | Chromium maps as a Wayland client, tiles with Super+Left, closes with Alt+F4; uploaded as `app-content-shots` |
 | `desktop-proofs` | `scripts/tuna-scroll-proof --artifacts "$RUNNER_TEMP/scroll-proof-artifacts"` | `python3-venv` | Scroll-mode strip: Super+Shift+T, Super+R, Super+Shift+wheel column focus, gap geometry; uploaded as `scroll-proof-shots` |
 | `desktop-proofs` | `scripts/tuna-agent-proof --bin-dir "$CARGO_TARGET_DIR/debug" --artifacts "$RUNNER_TEMP/agent-proof"` | `python3-gi` | [Agent tools](../agent-testing.md) in a live session: controls clicked by role and name, `tuna-mcp` changing the running shell and undoing it, the `tuna-agent` MCP server; writes `assertions.txt`, uploaded as `agent-proof` |
@@ -258,10 +259,12 @@ TUNA_REQUIRE_PAM_WRAPPER=1 scripts/tuna-gtk-shell-proof --artifacts gtk-shell-ar
 
 `--notify-lock-only` stops after panel readiness and runs just the
 lock-screen notification, screen wake, media player, notification sound,
-disabled-app restore, banner expansion and date-menu media gates
+disabled-app restore, banner expansion and hover focus, date-menu card
+expansion and date-menu media gates
 (G-NOTIFY-LOCK, G-NOTIFY-LOCK-PIXELS, G-NOTIFY-LOCK-PUSH,
 G-NOTIFY-LOCK-LIVE, G-NOTIFY-WAKE, G-NOTIFY-LOCK-MEDIA, G-NOTIFY-SOUND,
-G-NOTIFY-RESTORE, G-NOTIFY-EXPANDED, G-NOTIFY-CALENDAR-MEDIA); it needs
+G-NOTIFY-RESTORE, G-NOTIFY-EXPANDED, G-NOTIFY-HOVER-FOCUS,
+G-NOTIFY-LIST-EXPANDED, G-NOTIFY-CALENDAR-MEDIA); it needs
 pam_wrapper to unlock. The proof's `canberra-gtk-play` stand-in records
 every event sound the shell asks for in `canberra-calls`, and
 `tuna-mpris-player-stub.py` is the media player.

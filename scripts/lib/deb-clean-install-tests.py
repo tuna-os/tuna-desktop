@@ -204,7 +204,7 @@ sys.exit(int(os.environ['ENGINE_FAILURE']))
 
     def test_greeter_ships_beside_the_compositor_and_inactive(self):
         body, _ = self.greeter_checks()
-        self.assertIn('tuna-x11-frames tuna-greeter; do', body)
+        self.assertIn('tuna-x11-frames tuna-greeter tuna-identityd; do', body)
         self.assertIn('/usr/lib/systemd/user/tuna-greeter.service \\\n'
                       '    /usr/share/tuna-desktop/greeter/gnome-login.session.conf', body)
         result = self.run_greeter_checks()
@@ -222,6 +222,70 @@ sys.exit(int(os.environ['ENGINE_FAILURE']))
         result = self.run_greeter_checks(drop_in=True)
         self.assertEqual(result.returncode, 1)
         self.assertIn('the package enabled the Tuna login screen by itself', result.stderr)
+
+    def run_identity_probe(self, *, status, stderr, installed=0):
+        """Run the container's identity activation probe against stand-in tools.
+
+        The stand-ins record their arguments; the bus runner answers with
+        `status` and `stderr`, as gdbus does for the daemon's reply.
+        """
+        result = self.run_check()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        body = json.loads(self.log.read_text())[-1]
+        probe = body[body.index('# The identity service starts from its packaged activation file'):]
+        fixture = Path(tempfile.mkdtemp(dir=self.root))
+        log = fixture / 'calls'
+        for name, code in (('apt-get', installed), ('dbus-run-session', status)):
+            tool = fixture / name
+            tool.write_text('#!/bin/sh\necho "' + name + ' $*" >>"$CALLS"\n'
+                            + ('printf "%s\\n" "$REPLY_ERROR" >&2\n' if name == 'dbus-run-session' else '')
+                            + f'exit {code}\n')
+            tool.chmod(0o755)
+        script = 'fail() { echo "check-deb-clean-install (container): $1" >&2; exit 1; }\n' + probe
+        ran = subprocess.run(['/bin/sh', '-euc', script],
+                             env={'PATH': f'{fixture}{os.pathsep}{os.environ["PATH"]}', 'CALLS': str(log),
+                                  'REPLY_ERROR': stderr, 'TMPDIR': str(fixture)},
+                             text=True, capture_output=True, timeout=30)
+        return ran, log.read_text().splitlines()
+
+    IDENTITY_LINE = 'identity service: packaged D-Bus activation OK (WhoAmI answers NoAccount)'
+
+    def test_identity_service_files_are_checked_after_install(self):
+        self.assertEqual(self.run_check().returncode, 0)
+        body = json.loads(self.log.read_text())[-1]
+        self.assertIn('for path in /usr/lib/systemd/user/tuna-identityd.service \\\n'
+                      '    /usr/share/dbus-1/services/org.tunaos.Identity1.service; do\n'
+                      '    [ -f "$path" ] && [ ! -L "$path" ] || fail "invalid identity service file $path"\n'
+                      '    [ "$(stat -c "%u:%g %a" "$path")" = "0:0 644" ]', body)
+
+    def test_identity_probe_accepts_only_the_no_account_error(self):
+        no_account = ('Error: GDBus.Error:org.tunaos.Identity1.Error.NoAccount: '
+                      'No Matrix account in Online Accounts')
+        ran, calls = self.run_identity_probe(status=1, stderr=no_account)
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        self.assertEqual(ran.stdout.splitlines(), [self.IDENTITY_LINE])
+        # The tools come last, so they cannot hide a missing dependency, and
+        # nothing but the bus starts the daemon.
+        self.assertEqual(calls, [
+            'apt-get install -y --no-install-recommends dbus-daemon libglib2.0-bin',
+            'dbus-run-session -- gdbus call --session --timeout 30 --dest org.tunaos.Identity1 '
+            '--object-path /org/tunaos/Identity1 --method org.tunaos.Identity1.WhoAmI'])
+        for status, stderr in (
+                (0, ''), (0, no_account), (124, ''),
+                (1, 'Error: GDBus.Error:org.freedesktop.DBus.Error.ServiceUnknown: The name is not activatable'),
+                (1, 'Error: GDBus.Error:org.freedesktop.DBus.Error.Spawn.ChildExited: exited with status 127'),
+                (1, 'Error: GDBus.Error:org.tunaos.Identity1.Error.Failed: Online Accounts')):
+            with self.subTest(status=status, stderr=stderr):
+                ran, _ = self.run_identity_probe(status=status, stderr=stderr)
+                self.assertEqual(ran.returncode, 1)
+                self.assertIn('did not answer WhoAmI with NoAccount', ran.stderr)
+                self.assertNotIn(self.IDENTITY_LINE, ran.stdout)
+
+    def test_identity_probe_needs_its_bus_tools(self):
+        ran, calls = self.run_identity_probe(status=1, stderr='', installed=100)
+        self.assertNotEqual(ran.returncode, 0)
+        self.assertEqual(len(calls), 1)
+        self.assertNotIn(self.IDENTITY_LINE, ran.stdout)
 
     def test_container_failure_is_not_a_pass(self):
         self.env['ENGINE_FAILURE'] = '8'

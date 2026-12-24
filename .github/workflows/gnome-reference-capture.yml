@@ -9,7 +9,13 @@ name: gnome-reference-capture
 # gnome51-close-dialog artifact. pointer-a11y takes GNOME 51's hover-click pie
 # timer and click-type chooser for P-A11Y-07 (#1203), prints the distilled
 # reference in the job log, notices and step summary, and uploads it with its frames as the
-# gnome51-pointer-a11y artifact.
+# gnome51-pointer-a11y artifact. ibus-candidates takes GNOME 51's own IBus
+# candidate popup for P-IN-01 (#592), prints the distilled reference in the job
+# log and step summary, and uploads it with its frame as the
+# gnome51-ibus-candidates artifact. overview-transitions takes GNOME 51's window
+# picker <-> app grid swap and its search fade for P-AN-07 (#499), publishes the
+# distilled reference the same way, and uploads it with its frames as the
+# gnome51-overview-transitions artifact.
 on:
   workflow_dispatch:
     inputs:
@@ -20,6 +26,8 @@ on:
           - overview-motion
           - close-dialog
           - pointer-a11y
+          - ibus-candidates
+          - overview-transitions
         default: overview-motion
   # No `pull_request` or `schedule` trigger: the capture is not a check of
   # the pull request (scripts/ci-select-workflows).
@@ -106,6 +114,53 @@ jobs:
         with:
           name: gnome51-pointer-a11y
           path: ${{ runner.temp }}/pointer-a11y/
+          retention-days: 90
+      - name: Capture the GNOME 51 IBus candidate popup
+        if: inputs.mode == 'ibus-candidates'
+        env:
+          OUT: ${{ runner.temp }}/ibus-candidates
+        run: |
+          status=0
+          PODMAN='sudo -n podman' scripts/tuna-gnome-reference --ibus-candidates --out "$OUT" || status=$?
+          sudo chown -R "$(id -u):$(id -g)" "$OUT"
+          exit "$status"
+      - name: Validate the candidate popup capture and print its reference
+        if: inputs.mode == 'ibus-candidates'
+        env:
+          OUT: ${{ runner.temp }}/ibus-candidates
+        run: |
+          scripts/tuna-ibus-candidates-reference --capture "$OUT" --out "$OUT/ibus-candidates-reference.json"
+          {
+            echo '### GNOME 51 IBus candidate popup'
+            echo '```json'
+            cat "$OUT/ibus-candidates-reference.json"
+            echo '```'
+          } >>"$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7.0.2
+        if: always() && inputs.mode == 'ibus-candidates'
+        with:
+          name: gnome51-ibus-candidates
+          path: ${{ runner.temp }}/ibus-candidates/
+          retention-days: 90
+      - name: Capture the GNOME 51 app-grid and search transitions
+        if: inputs.mode == 'overview-transitions'
+        env:
+          OUT: ${{ runner.temp }}/overview-transitions
+        run: |
+          status=0
+          PODMAN='sudo -n podman' scripts/tuna-gnome-reference --overview-transitions --out "$OUT" || status=$?
+          sudo chown -R "$(id -u):$(id -g)" "$OUT"
+          exit "$status"
+      - name: Validate the transitions capture and publish its reference
+        if: inputs.mode == 'overview-transitions'
+        env:
+          OUT: ${{ runner.temp }}/overview-transitions
+        run: scripts/tuna-overview-transitions-reference --publish --capture "$OUT" --out "$OUT/overview-transitions-reference.json"
+      - uses: actions/upload-artifact@v7.0.2
+        if: always() && inputs.mode == 'overview-transitions'
+        with:
+          name: gnome51-overview-transitions
+          path: ${{ runner.temp }}/overview-transitions/
           retention-days: 90
       # close-dialog: both sides of the pair, on this runner.
       - name: Capture the GNOME 51 close dialog

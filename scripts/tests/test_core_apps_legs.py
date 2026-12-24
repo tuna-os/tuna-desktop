@@ -883,6 +883,8 @@ class Workflow(unittest.TestCase):
         self.assertEqual(job['name'], '${{ matrix.report }}-report (report-only)')
         self.assertIs(job['strategy']['fail-fast'], False)
         rows = job['strategy']['matrix']['include']
+        # A promoted gate writes no result file: its row would report MISSING.
+        self.assertEqual([row['gate'] for row in rows], ['V-SOUND-PROFILE', 'V-SOUND-PROFILE-RESTART'])
         self.assertEqual(rows, [{'report': gate.removeprefix('V-').lower(), 'gate': gate}
                                 for gate in vm_shell_gates.REPORT_ONLY_GATES])
         step = self.step(job, 'Report gate result')
@@ -913,7 +915,7 @@ class Workflow(unittest.TestCase):
         self.assertIs(fetch.get('continue-on-error'), True)
         download = fetch['with']
         self.assertEqual(download, {'name': 'marlin-vm', 'path': 'report-artifact'})
-        report, gate = 'sound-feedback', 'V-SOUND-FEEDBACK'
+        report, gate = 'sound-profile', 'V-SOUND-PROFILE'
 
         def run_step(root):
             summary = root / 'summary.md'

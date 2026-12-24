@@ -69,6 +69,9 @@ run_stage stock-sound "$out/stock-sound" localhost/tuna-portal-reference /repo/t
 # The Seeing page's Screen Reader switch, with Fedora's Orca 51 (#352).
 run_stage stock-screen-reader "$out/stock-screen-reader" localhost/tuna-portal-reference /repo/tests/portal-reference/screen-reader-run.sh
 
+# Custom shortcuts added, edited and removed in the Keyboard panel (#346).
+run_stage stock-custom-shortcuts "$out/stock-custom-shortcuts" localhost/tuna-portal-reference /repo/tests/portal-reference/custom-shortcuts-run.sh
+
 # GNOME 52's portal backend, built from its pinned main commit (#1636).
 podman build --tag localhost/tuna-portal52-reference --file "$ROOT/tests/portal-reference/Containerfile.gnome52" "$ROOT/tests/portal-reference"
 run_stage gnome52-screencast "$out/gnome52-screencast" localhost/tuna-portal52-reference /repo/tests/portal-reference/gnome52-screencast-run.sh

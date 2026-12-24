@@ -714,6 +714,16 @@
         step alone, as do Reduced Motion and disabled animations.
       </description>
     </key>
+    <key name="scripting" type="b">
+      <default>false</default>
+      <summary>Let scripts drive the scrolling layout</summary>
+      <description>
+        Answer org.tuna.Shell.Strip on the session bus: your own programs
+        can focus, move and resize columns, and read the columns' widths
+        and window numbers. Off, and while the session is locked, every
+        call is refused. Flatpak and Snap apps are always refused.
+      </description>
+    </key>
   </schema>
   <!-- Scroll mode's shortcuts (#2002). Their defaults are also in
        crates/compositor/src/windows/strip_keys.rs, for a session without
@@ -1173,12 +1183,12 @@
         Blur my Shell's popup component does: the top bar's and the dash's
         menus, the date menu, notification banners, on-screen displays,
         the Alt+Tab switcher, the shell's dialogs and the dimmed screen
-        behind them, IBus candidates, the on-screen keyboard and the
-        screenshot UI's panel. Each
-        follows Blur my Shell's own switch for it (blur-menus,
+        behind them, IBus candidates, the on-screen keyboard, the
+        screenshot UI's panel and the size shown while a window is
+        resized. Each follows Blur my Shell's own switch for it (blur-menus,
         blur-calendar, blur-notifications, blur-osds, blur-switchers,
         blur-dialogs, blur-behind-dialogs, blur-candidates,
-        blur-keyboard, blur-screenshot).
+        blur-keyboard, blur-screenshot, blur-resize-popups).
       </description>
     </key>
     <key name="app-folder" type="b">
@@ -1441,6 +1451,10 @@
     <key name="blur-screenshot" type="b">
       <default>true</default>
       <summary>Blur behind the screenshot UI's panel</summary>
+    </key>
+    <key name="blur-resize-popups" type="b">
+      <default>true</default>
+      <summary>Blur behind the size shown while a window is resized</summary>
     </key>
     <key name="screenshot-corner-radius" type="i">
       <default>32</default>
@@ -1814,6 +1828,16 @@
         offers Open in Gradia and Extract Text, as the Gradia integration
         extension does. Off by default: GNOME Shell 51's notification has
         no such actions.
+      </description>
+    </key>
+    <key name="interactive-portal" type="b">
+      <default>true</default>
+      <summary>Let apps ask for an interactive screenshot</summary>
+      <description>
+        An app that asks the Screenshot portal for an interactive
+        screenshot opens the screenshot UI, and gets the picture only if
+        the user captures one, as in GNOME Shell 51. Off: such requests
+        fail without showing anything.
       </description>
     </key>
   </schema>

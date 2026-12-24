@@ -63,6 +63,29 @@ release target and settled state, and the release duration within 1 ms.
 and also compares the workspace strip's offset, within 1 px. Both compare
 positions and timing from synthetic events, not pixels or a physical touchpad.
 
+`scripts/tuna-gnome-reference --ibus-candidates` records GNOME 51's own IBus
+candidate popup under a GTK 4 entry, and `scripts/tuna-ibus-candidates-reference`
+validates and distils it
+([details](../gnome-parity.md#ibus-candidate-popup-p-in-01)). The dispatched
+`gnome-reference-capture` workflow runs both with mode `ibus-candidates`. It has
+not run yet, so there is no recorded reference and nothing is compared with it.
+
+`scripts/tuna-gnome-reference --overview-transitions` samples two more pairs of
+GNOME 51 overview transitions on a host with podman
+(`tests/gnome-reference/overview-transitions.js`): the window picker to app grid
+swap and back, and search shown and cleared. Every transition GNOME starts is
+paused and seeked to the sample time minus its own delay. The sampled search is
+the session's second: GNOME shows the results of the first without a fade.
+`overview-transitions.json` lists each transition's target, property, duration,
+easing and delay, and at each sample and once settled the overview state and the
+opacity and rectangle of the active workspace's card, the app display, the
+thumbnails and the search results, with a frame.
+`scripts/tuna-overview-transitions-reference` distils it and rejects a failed or
+incomplete capture and a direction that never moved. The
+`gnome-reference-capture` workflow runs both with mode `overview-transitions`
+and publishes the distilled JSON in its log, one job notice per direction and
+the step summary. No reference has been recorded yet.
+
 ## Rounded background blur parity
 
 The `blur-parity` lane runs `scripts/tuna-blur-parity --candidate DIR`
@@ -132,7 +155,7 @@ columns, changes the key live through dconf, and
 `scripts/lib/tuna-shell-blur.py` appends to `assertions.txt`
 (`shell-report.json`, `shell-<step>.png` for off, off-overview, on,
 overview, near, on-again, parts, parts-menu, dialog, dialog-off,
-screenshot, screenshot-off, osk, osk-off, osk-disabled, off-again, lock,
+screenshot, screenshot-off, resize, resize-off, osk, osk-off, osk-disabled, off-again, lock,
 lock-pipeline and lock-off):
 
 - G-SHELL-BLUR-OFF: with the key unset, GNOME 51's default, no shell
@@ -166,6 +189,16 @@ lock-pipeline and lock-off):
   stay sharp (over 64: the selection's shade halves them). In
   `screenshot-off`, reopened with `popup blur-screenshot false`, the
   panel is flat and opaque. Its judge is unit-tested by
+  `scripts/lib/tuna-shell-blur-tests.py`.
+- G-SHELL-BLUR-RESIZE: Alt+F8 and the pointer resize a striped X11 window
+  with 10×20 resize increments (`tests/blur-reference/x11-grid-client.py`, on
+  XWayland) from 80 by 20 to 100 by 25; `tuna-resize-popup` shows in the
+  middle of it (`resize_popup` in the state snapshot holds the count) and
+  commits a blur region. The window's stripes in the popup's side padding
+  (GNOME's 12px), which holds no glyph, are smooth (mean step under 16) with
+  4.5:1 for white text, those beside it sharp (over 128). `popup
+  blur-resize-popups false` removes the region and leaves the popup showing,
+  flat and opaque. Its judge is unit-tested by
   `scripts/lib/tuna-shell-blur-tests.py`.
 - G-SHELL-BLUR-OSK: with `screen-keyboard-enabled` on, a tap into a GTK
   entry (`GTK_DEBUG=touch-ui`: GTK 4.24 does not ask for the keyboard on a

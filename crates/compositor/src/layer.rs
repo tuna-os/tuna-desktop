@@ -546,22 +546,35 @@ fn wants_exclusive_keyboard(surface: &WlSurface) -> bool {
 /// The topmost mapped surface on the top or overlay layer that asked
 /// for exclusive keyboard interactivity: under wlr-layer-shell it gets
 /// the keyboard while mapped (a modal dialog, the unlock prompt).
+///
+/// The notification banner asks for it when the pointer comes onto it, but
+/// is not modal: while a menu is open elsewhere the menu keeps the
+/// keyboard, as under GNOME's modal grab, and the banner's turn comes once
+/// it has closed.
 pub fn exclusive_keyboard_layer(state: &State) -> Option<WlSurface> {
+    let menu_root = state.popup_grab_root();
     layer_layout(state)
         .into_iter()
         .rev()
         .filter(|(_, _, layer)| matches!(layer, Layer::Top | Layer::Overlay))
         .map(|(surface, _, _)| surface)
-        .find(wants_exclusive_keyboard)
+        .filter(wants_exclusive_keyboard)
+        .find(|surface| {
+            menu_root.as_ref().is_none_or(|root| root == surface)
+                || !state.is_banner_surface(surface)
+        })
 }
 
-/// Exclusive popups use their own accelerator mode. The shell's overview
-/// surfaces also own the keyboard exclusively (the search entry, and the
+/// Exclusive popups use their own accelerator mode. A focused notification
+/// banner is no popup: GNOME's tray moves the key focus without a modal
+/// grab (messageTray.js FocusGrabber), so every shortcut still works. The
+/// shell's overview surfaces also own the keyboard exclusively (the search entry, and the
 /// app grid or window picker under keyboard navigation), but retain
 /// overview navigation/accelerators.
 pub fn exclusive_popup_keyboard_layer(state: &State) -> Option<WlSurface> {
     let surface = exclusive_keyboard_layer(state)?;
     (state.overview_surface().as_ref() != Some(&surface)
+        && !state.is_banner_surface(&surface)
         && !state.is_overview_keynav_surface(&surface))
     .then_some(surface)
 }
@@ -814,6 +827,14 @@ impl State {
         self.panel_surfaces.iter().any(|record| {
             &record.surface == surface
                 && OVERVIEW_KEYNAV_NAMESPACES.contains(&record.namespace.as_str())
+        })
+    }
+
+    /// Whether `surface` is the shell's notification banners.
+    pub fn is_banner_surface(&self, surface: &WlSurface) -> bool {
+        self.panel_surfaces.iter().any(|record| {
+            &record.surface == surface
+                && record.namespace == tuna_shell_control::GTK_BANNERS_NAMESPACE
         })
     }
 
