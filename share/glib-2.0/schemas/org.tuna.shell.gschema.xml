@@ -714,6 +714,16 @@
         step alone, as do Reduced Motion and disabled animations.
       </description>
     </key>
+    <key name="scripting" type="b">
+      <default>false</default>
+      <summary>Let scripts drive the scrolling layout</summary>
+      <description>
+        Answer org.tuna.Shell.Strip on the session bus: your own programs
+        can focus, move and resize columns, and read the columns' widths
+        and window numbers. Off, and while the session is locked, every
+        call is refused. Flatpak and Snap apps are always refused.
+      </description>
+    </key>
   </schema>
   <!-- Scroll mode's shortcuts (#2002). Their defaults are also in
        crates/compositor/src/windows/strip_keys.rs, for a session without
