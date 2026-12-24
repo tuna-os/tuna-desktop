@@ -143,6 +143,13 @@ pub enum FromShell {
     /// The user asked to restart this one extension: end its process, if
     /// any, and launch it at once with a fresh restart budget.
     Restart { extension: String },
+    /// The extension's executable may have been replaced. The broker
+    /// compares it with the one it launched and relaunches a running
+    /// extension if it differs, which costs no restart budget; asking
+    /// without need does nothing. The shell sends it for every extension
+    /// it lists after [`FromShell::SetExtensions`] on every connection, and
+    /// for one whose file it saw change.
+    CheckExecutable { extension: String },
     Press {
         extension: String,
         key: String,
@@ -371,6 +378,7 @@ impl Hub {
             | FromShell::SetRevoked { .. }
             | FromShell::SetExtensions { .. }
             | FromShell::Restart { .. }
+            | FromShell::CheckExecutable { .. }
             | FromShell::Search { .. } => return None,
             FromShell::Press {
                 extension,
@@ -778,6 +786,23 @@ mod tests {
             message
         );
         assert!(Hub::new().route(&message).is_none());
+    }
+
+    #[test]
+    fn check_executable_round_trips_and_is_not_routed() {
+        let id = "org.example.Test";
+        let message = FromShell::CheckExecutable {
+            extension: id.into(),
+        };
+        let json = serde_json::json!({"type": "check_executable", "extension": id});
+        assert_eq!(serde_json::to_value(&message).unwrap(), json);
+        assert_eq!(
+            serde_json::from_slice::<FromShell>(&frame(&message)).unwrap(),
+            message
+        );
+        let mut hub = Hub::new();
+        welcome(&mut hub, id, Instant::now());
+        assert!(hub.route(&message).is_none());
     }
 
     #[test]

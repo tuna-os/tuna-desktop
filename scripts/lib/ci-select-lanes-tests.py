@@ -110,6 +110,10 @@ class Selection(unittest.TestCase):
                      "scripts/lib/tuna-desktop-motion-reference-tests.py",
                      "scripts/lib/tuna-desktop-motion-tests.mjs",
                      "tests/gnome-reference/desktop-motion.js",
+                     "scripts/tuna-transient-motion-reference",
+                     "scripts/lib/tuna-transient-motion-reference-tests.py",
+                     "scripts/lib/tuna-transient-motion-tests.mjs",
+                     "tests/gnome-reference/transient-motion.js",
                      "scripts/tuna-overview-transitions-reference",
                      "scripts/lib/tuna-overview-transitions-reference-tests.py",
                      "tests/gnome-reference/overview-transitions.js",
@@ -412,7 +416,9 @@ class Selection(unittest.TestCase):
             self.assertEqual(pr(path), ["gtk-shell"], path)
         self.assertEqual(pr("scripts/lib/vm_unlock_wake.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_usb_protection.py"), ["arch-package", "marlin-vm"])
+        self.assertEqual(pr("scripts/lib/vm_removable_media.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_lock_fprint.py"), ["arch-package", "marlin-vm"])
+        self.assertEqual(pr("scripts/lib/vm_lock_smartcard.py"), ["arch-package", "marlin-vm"])
         # The fprintd mock serves the nested lock proof and V-LOCK-FPRINT,
         # whichever lanes the rotation would pick.
         for run in range(len(m.ROTATION)):
@@ -458,6 +464,9 @@ class Selection(unittest.TestCase):
         for path in ("crates/compositor/src/toplevel_drag.rs", "crates/compositor/src/windows/toplevel_drag.rs"):
             self.assertIn("blur-parity", pr(path), path)
             self.assertIn("gtk-shell", pr(path), path)
+        # D-TOPLEVEL-DRAG-MONITOR needs two outputs, whatever the rotation.
+        for run in range(len(m.ROTATION)):
+            self.assertIn("hotplug", pr("crates/compositor/src/windows/toplevel_drag.rs", run=run), run)
         self.assertIn("blur-parity", pr("crates/shell-gtk/src/blur_my_shell.rs"))
         self.assertIn("blur-parity", pr("crates/shell-gtk/src/resize_popup.rs"))
         self.assertIn("blur-parity", pr("crates/compositor/src/windows/resize_popup.rs"))
@@ -497,6 +506,9 @@ class Selection(unittest.TestCase):
         self.assertEqual(pr("scripts/lib/vm_input_aids.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("packaging/marlin/vm-lane/tuna-vm-input-aids"),
                          ["arch-package", "marlin-image", "marlin-vm"])
+        self.assertEqual(pr("scripts/lib/vm_a11y_prefs.py"), ["arch-package", "marlin-vm"])
+        self.assertEqual(pr("packaging/marlin/vm-lane/tuna-vm-a11y-prefs"),
+                         ["arch-package", "marlin-image", "marlin-vm"])
         # G-IME's engine is also V-IME's, copied into the VM image.
         self.assertEqual(pr("scripts/lib/tuna-ibus-test-engine.py"),
                          ["journey", "gtk-shell", "arch-package", "marlin-vm"])
@@ -504,6 +516,9 @@ class Selection(unittest.TestCase):
         self.assertEqual(pr("packaging/marlin/vm-lane/tuna-vm-settings-probe"),
                          ["arch-package", "marlin-image", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/tuna-tray-item-stub.py"),
+                         ["journey", "gtk-shell", "arch-package", "marlin-vm"])
+        # G-FOCUS-*'s targeting is also V-FOCUS-MODES' and V-FOCUS-CLICK's.
+        self.assertEqual(pr("scripts/lib/tuna-focus-points.py"),
                          ["journey", "gtk-shell", "arch-package", "marlin-vm"])
         # The goldens the nested gtk-shell proof checks are the installed V-A11Y-TREE's
         # baseline, so editing one runs both (and the core proofs a code change runs).
@@ -1082,8 +1097,15 @@ class Selection(unittest.TestCase):
             self.assertIn("drm-smoke", lanes, run)
             self.assertIn("hotplug", lanes, run)
 
+    def test_the_cursor_thread_always_runs_drm_smoke(self):
+        # #1931: D-CURSOR-STALL is its only proof against a kernel.
+        for run in range(len(m.ROTATION)):
+            lanes = pr("crates/compositor/src/drm/cursor_thread.rs", run=run)
+            self.assertIn("drm-smoke", lanes, run)
+            self.assertIn("hotplug", lanes, run)
+
     def test_the_main_loop_stall_always_runs_drm_smoke(self):
-        # #1931: only D-CURSOR-STALL-CONTROL stalls the main loop.
+        # #1931: only D-CURSOR-STALL stalls the main loop.
         for run in range(len(m.ROTATION)):
             lanes = pr("crates/compositor/src/drm/main_loop_stall.rs", run=run)
             self.assertIn("drm-smoke", lanes, run)
@@ -1978,13 +2000,14 @@ sys.exit(subprocess.run(["jq", "-r", query], input=json.dumps(page), text=True).
 
     def test_the_protocol_probe_selects_its_installed_session_lane(self):
         # V-PROTOCOL-CLIENTS runs protocol-probe in the marlin-vm integration
-        # leg; its nested gates keep every lane a compositor example selects.
+        # leg and D-TOPLEVEL-DRAG-MONITOR in hotplug; its nested gates keep
+        # every lane a compositor example selects.
         probe = "crates/compositor/examples/protocol-probe.rs"
         for run in range(len(m.ROTATION)):
             with self.subTest(run=run):
                 selected = pr(probe, run=run, size=0)
                 self.assertLessEqual(set(pr("crates/compositor/examples/unlisted.rs", run=run, size=0)), set(selected))
-                self.assertLessEqual({"gtk-shell", "arch-package", "marlin-vm"}, set(selected))
+                self.assertLessEqual({"gtk-shell", "arch-package", "marlin-vm", "hotplug"}, set(selected))
                 self.assertIn("marlin-vm", pr("packaging/marlin/vm-lane/Containerfile.protocol-clients",
                                               run=run, size=0))
 

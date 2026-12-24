@@ -26,6 +26,7 @@ pub mod capability;
 pub mod decoration;
 pub mod dev_dir;
 pub mod discovery;
+pub mod image;
 pub mod journal;
 pub mod limits;
 pub mod link;

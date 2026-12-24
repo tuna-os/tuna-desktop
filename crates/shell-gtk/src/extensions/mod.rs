@@ -849,12 +849,20 @@ impl Host {
                     if host.rescan_pending.replace(false) {
                         host.reload();
                     }
-                    let mut registry = host.registry.borrow_mut();
-                    let actions = host
+                    let replaced = host
                         .binary_watches
                         .borrow_mut()
                         .iter_mut()
-                        .filter_map(|(id, watch)| watch.refresh().then_some(id))
+                        .filter_map(|(id, watch)| watch.refresh().then(|| id.clone()))
+                        .collect::<Vec<_>>();
+                    if let Some(remote) = host.remote.as_ref() {
+                        let mut remote = remote.borrow_mut();
+                        replaced.iter().for_each(|id| remote.check_executable(id));
+                        return;
+                    }
+                    let mut registry = host.registry.borrow_mut();
+                    let actions = replaced
+                        .iter()
                         .flat_map(|id| registry.binary_updated(id))
                         .collect::<Vec<_>>();
                     drop(registry);
@@ -880,6 +888,30 @@ impl Host {
         }
     }
 
+    /// Tell the extension broker, if there is one, what to run, and watch
+    /// the executables of just those extensions.
+    fn send_settings(self: &Rc<Self>) {
+        let Some(remote) = self.remote.as_ref() else {
+            return;
+        };
+        let registry = self.registry.borrow();
+        let brokered: BTreeMap<&String, &Path> = registry
+            .brokered_entries()
+            .map(|(id, entry)| (id, entry.installed.manifest.exec.as_path()))
+            .collect();
+        let mut watches = self.binary_watches.borrow_mut();
+        // A watch that stays is not refreshed: that would swallow a change
+        // the broker has not been asked about yet.
+        watches.retain(|id, watch| brokered.get(id).is_some_and(|exec| *exec == watch.path()));
+        for (id, exec) in brokered {
+            watches
+                .entry(id.clone())
+                .or_insert_with(|| watch::Binary::new(exec.to_owned(), self.watch_callback(false)));
+        }
+        drop(watches);
+        remote.borrow_mut().send_settings(&registry);
+    }
+
     /// Rescan manifests and re-apply settings.
     pub fn reload(self: &Rc<Self>) {
         for watch in self.discovery_watches.borrow_mut().iter_mut() {
@@ -893,8 +925,8 @@ impl Host {
         self.load_development(&mut found, &mut settings);
         let actions = self.registry.borrow_mut().reconcile(found, settings);
         self.run(actions);
-        if let Some(remote) = self.remote.as_ref() {
-            remote.borrow_mut().send_settings(&self.registry.borrow());
+        if self.remote.is_some() {
+            self.send_settings();
             self.follow_broker();
         }
         self.changed();
@@ -1043,6 +1075,10 @@ impl Host {
                 Action::Notice { id, title, body } => self.notice(&id, &title, &body),
                 Action::TrayRules(rules) => crate::tray::set_superseding(rules),
             }
+        }
+        if self.remote.is_some() {
+            // `send_settings` keeps the broker's, also while one restarts.
+            return;
         }
         let registry = self.registry.borrow();
         self.binary_watches.borrow_mut().retain(|id, _| {
@@ -1238,8 +1274,8 @@ impl Host {
         }
         let actions = self.registry.borrow_mut().manual_restart(id);
         self.run(actions);
-        if let Some(remote) = self.remote.as_ref().filter(|_| !listed) {
-            remote.borrow_mut().send_settings(&self.registry.borrow());
+        if self.remote.is_some() && !listed {
+            self.send_settings();
             self.follow_broker();
         }
         self.changed();
@@ -2979,6 +3015,7 @@ mod tests {
         broker_mode_draws_presses_dims_and_gives_up();
         broker_mode_restarts_a_quarantined_extension();
         broker_mode_searches_only_the_addressed_extension();
+        broker_mode_asks_once_about_a_replaced_executable();
     }
 
     /// The extension broker's link end to end in the host, bar the socket.
@@ -3014,6 +3051,10 @@ mod tests {
             manifests: vec![path],
         };
         assert_eq!(next(), listed);
+        let check = FromShell::CheckExecutable {
+            extension: id.into(),
+        };
+        assert_eq!(next(), check);
         let frame = |frame: ToShell| {
             host.link_event(LinkEvent::Frame(serde_json::to_vec(&frame).unwrap()));
         };
@@ -3176,6 +3217,118 @@ mod tests {
         assert_eq!(state(), State::Running);
     }
 
+    /// The shell watches the executables of just the broker's extensions,
+    /// also while one restarts, and asks the broker about a new file once.
+    fn broker_mode_asks_once_about_a_replaced_executable() {
+        let _dispatch = crate::test_dispatch_guard();
+        let host = Host::headless_with(Some(Remote::new("/nonexistent/shell.sock")));
+        let (id, off) = ("org.example.Replaced", "org.example.Off");
+        let dir = tempfile::tempdir().unwrap();
+        let replace = |id: &str| {
+            use std::os::unix::fs::PermissionsExt;
+            let staging = dir.path().join("staging");
+            std::fs::write(&staging, "image").unwrap();
+            std::fs::set_permissions(&staging, std::fs::Permissions::from_mode(0o700)).unwrap();
+            std::fs::rename(&staging, dir.path().join(id)).unwrap();
+        };
+        let extensions: BTreeMap<_, _> = [id, off]
+            .map(|id| {
+                replace(id);
+                let mut manifest = test_manifest(id, &[Capability::AddIndicator]);
+                manifest.exec = dir.path().join(id);
+                let installed = Installed {
+                    manifest,
+                    path: PathBuf::from(format!("/x/{id}.toml")),
+                    origin: Origin::User,
+                };
+                (id.to_owned(), installed)
+            })
+            .into();
+        // What a reload does, bar reading the disk.
+        let set_enabled = |enabled: &[&str]| {
+            let actions = host.registry.borrow_mut().reconcile(
+                Found {
+                    extensions: extensions.clone(),
+                    problems: Vec::new(),
+                },
+                Settings {
+                    enabled: enabled.iter().map(|id| id.to_string()).collect(),
+                    ..Settings::default()
+                },
+            );
+            host.run(actions);
+            host.send_settings();
+            host.follow_broker();
+        };
+        let watched = || -> Vec<String> { host.binary_watches.borrow().keys().cloned().collect() };
+        let (out, sent) = std::sync::mpsc::sync_channel::<Vec<u8>>(32);
+        let checked = || -> Vec<String> {
+            sent.try_iter()
+                .filter_map(|frame| match serde_json::from_slice(&frame[4..]).unwrap() {
+                    FromShell::CheckExecutable { extension } => Some(extension),
+                    _ => None,
+                })
+                .collect()
+        };
+        let context = glib::MainContext::default();
+        // Dispatch until a check is sent, then as long again as one takes.
+        let checks = |patience: Duration| {
+            let mut found = Vec::new();
+            let mut deadline = Instant::now() + patience;
+            while Instant::now() < deadline {
+                while context.iteration(false) {}
+                let new = checked();
+                if !new.is_empty() {
+                    found.extend(new);
+                    deadline = Instant::now() + 3 * WATCH_QUIET;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            found
+        };
+
+        set_enabled(&[id]);
+        assert_eq!(watched(), [id]);
+        host.link_event(LinkEvent::Connected(out));
+        assert_eq!(checked(), [id]);
+        for frame in [
+            ToShell::SnapshotBegin,
+            ToShell::Available {
+                extension: id.into(),
+                sandbox: None,
+            },
+            ToShell::SnapshotEnd,
+        ] {
+            host.link_event(LinkEvent::Frame(serde_json::to_vec(&frame).unwrap()));
+        }
+
+        // The other one is not the broker's to run.
+        replace(off);
+        assert_eq!(checks(3 * WATCH_QUIET), [] as [&str; 0]);
+        // A reload that comes first does not swallow the change.
+        replace(id);
+        set_enabled(&[id]);
+        assert_eq!(checks(Duration::from_secs(5)), [id]);
+
+        let down = ToShell::Unavailable {
+            extension: id.into(),
+        };
+        host.link_event(LinkEvent::Frame(serde_json::to_vec(&down).unwrap()));
+        assert_eq!(
+            host.registry.borrow().entry(id).unwrap().state,
+            State::Restarting
+        );
+        host.run(Vec::new());
+        assert_eq!(watched(), [id], "it restarts");
+        replace(id);
+        assert_eq!(checks(Duration::from_secs(5)), [id]);
+
+        set_enabled(&[off]);
+        assert_eq!(watched(), [off]);
+        set_enabled(&[]);
+        assert!(watched().is_empty());
+    }
+
     /// The overview's search over the broker's link, as
     /// [`a_search_reaches_only_the_addressed_extension_and_its_rows_go_with_it`]
     /// has it without one.
@@ -3223,6 +3376,10 @@ mod tests {
         host.link_event(LinkEvent::Connected(out));
         assert!(matches!(next(), Some(FromShell::SetRevoked { .. })));
         assert!(matches!(next(), Some(FromShell::SetExtensions { .. })));
+        for id in [id, other] {
+            let extension = id.to_owned();
+            assert_eq!(next(), Some(FromShell::CheckExecutable { extension }));
+        }
         frame(ToShell::SnapshotBegin);
         frame(available(id));
         frame(available(other));

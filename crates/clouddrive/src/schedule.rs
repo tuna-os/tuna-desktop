@@ -47,7 +47,8 @@ impl Schedule {
 pub(crate) enum Woken {
     /// No further sync may start.
     Stopped,
-    /// The connection may have closed.
+    /// Something that was polled with the alarm as its waker may be ready, such
+    /// as the end of the connection.
     Connection,
     /// Syncing was resumed.
     Resumed,
@@ -63,7 +64,8 @@ struct Signals {
 }
 
 /// What ends the wait of one drive's worker early. A signal given while the
-/// worker is syncing ends its next wait.
+/// worker is syncing ends its next wait. The thread that follows the conditions
+/// for a pause waits with one too.
 #[derive(Default)]
 pub(crate) struct Alarm {
     signals: Mutex<Signals>,

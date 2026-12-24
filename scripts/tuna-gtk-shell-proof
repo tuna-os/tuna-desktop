@@ -82,7 +82,8 @@
 #   it, #1185) and G-SHELL-STABLE only.
 #   --keyring-prompter-only runs panel readiness, G-KEYRING-PROMPTER and
 #   G-KEYRING-ISOLATION (a gcr client's password prompts in the shell's
-#   system-modal dialog, #1188), G-KEYRING-GNOME-KEYRING,
+#   system-modal dialog, #1188), G-KEYRING-CAPS-LOCK (its Caps Lock
+#   warning, #2736), G-KEYRING-GNOME-KEYRING,
 #   G-KEYRING-SSH-AGENT and G-KEYRING-PINENTRY (the real gnome-keyring,
 #   gcr-ssh-agent and pinentry-gnome3 through it, #2572) and G-SHELL-STABLE
 #   only.
@@ -523,7 +524,9 @@
 #                  session then stays locked until the password is typed
 #                  (lock assertions need pam_wrapper). Active time is
 #                  recorded with timerd only while limits are on, also with
-#                  the screen-time history off, and never in a loop (#1637)
+#                  the screen-time history off, and never in a loop. While
+#                  they are on, Alt+F2 r does not restart the shell but ends
+#                  in "Command not found" (#1637)
 #   G-WELLBEING-BEDTIME controlled-clock bedtime schedule: entering,
 #                  10 min warning, reaching (Time for bed + grayscale),
 #                  leaving at 03:00 rollover, and earliest-wins with a
@@ -730,6 +733,8 @@
 #   G-SCREENSHOT-UI-WINDOW Window shows GNOME's window selector, the
 #                  focused window chosen; picking another and Capture
 #                  saves that window alone at its own size
+#   G-SCREENSHOT-POINTER a Selection screenshot taken with Show Pointer on
+#                  has the pointer in it, and with it off does not (#590)
 #   G-SCREENCAST-UI the video switch records the selection: the red
 #                  indicator shows in the panel, its stop button ends it,
 #                  and a VP8 WebM of the selection's size lands in
@@ -1023,6 +1028,9 @@
 #   G-SCROLL-WS-BACKGROUND workspace-backgrounds publishes and decodes the
 #                    active named workspace's picture, live, and
 #                    GNOME's returns on another workspace (#2006)
+#   G-SCROLL-WS-DIRECTORY workspace-directories starts the Run dialog's
+#                    command in the active named workspace's directory,
+#                    and not on another workspace or after a reset (#2006)
 #   G-SCROLL-WS-KEEP keep-named-workspaces keeps every workspace up to the
 #                    last workspace-names entry, plus an empty one, live
 #                    in scroll mode (#2006)
@@ -4234,6 +4242,7 @@ if [ "$KEYRING_PROMPTER_ONLY" = 1 ]; then
     # Let the startup cover settle before the first prompt.
     sleep 3
     keyring_prompter_proof
+    keyring_caps_lock_proof
     keyring_real_clients_proof
     grep -q panicked "$LOG" && fail G-NOPANIC "panic in nested log"
     shell_stable_gate

@@ -1798,7 +1798,7 @@ class SessionRestoreJourney(MultiBootJourney):
                 'main moved before reboot',
                 interval=1,
             )
-            state['before_reboot_store'] = self.read_store()
+            self.sr['store_before_reboot'] = state['before_reboot_store'] = self.read_store()
             state['reboot_arranged'] = {'main': moved[0], 'aux': moved[1]}
             self.sr['reboot_arranged'] = state['reboot_arranged']
             check('main moved to new rect before reboot',
@@ -1828,6 +1828,9 @@ class SessionRestoreJourney(MultiBootJourney):
                 before_store_stat=state['before_reboot_store'],
                 after_store_stat=after_store,
                 scope_unit='tuna-sr-session-2',
+                session_id=state['session_id'],
+                main_rect=state['reboot_arranged']['main']['rect'],
+                aux_rect=state['reboot_arranged']['aux']['rect'],
             )
             self.sr['shutdown_ordering'] = ordering
             self.sr['store_after_reboot'] = after_store

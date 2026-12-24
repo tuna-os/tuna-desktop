@@ -32,6 +32,7 @@ session-user GTK fixtures it launches from this same file:
                              on every change, one JSON line each
   --gtk-focus-property       the image's GTK 4 version, and whether Gtk.Settings
                              has gtk-keyboard-focus-visible-timeout
+  --screensaver-user-keys    which gates-screensaver keys the user has set
   --notify-monitor NONCE     the session bus's NotificationClosed and
                              ActionInvoked signals, one JSON line each
   --portal-server NONCE      local HTTP server for V-CAPTIVE-PORTAL: redirects
@@ -174,6 +175,16 @@ STOCK_PACKAGE, STOCK_DEFAULT = "gnome-backgrounds", ("adwaita-l.jxl", "adwaita-d
 STOCK_PROPERTIES = pathlib.Path("/usr/share/gnome-background-properties")
 # Linear Display P3 to linear sRGB, both D65 (CSS Color 4).
 P3_TO_SRGB = ((1.2249402, -0.2249402, 0.0), (-0.0420570, 1.0420570, 0.0), (-0.0196376, -0.0786360, 1.0982736))
+# V-LOCK-BACKGROUND-COLORS and V-LOCK-POWER-MENU: the lock screen's own keys,
+# apart from APPEARANCE, which has the desktop's under the same names. The
+# first `get` keeps the user's values, None for a key the user never set.
+SCREENSAVER_SCHEMA = "org.gnome.desktop.screensaver"
+SCREENSAVER_SAVED = pathlib.Path("/run/tuna-vm-screensaver.json")
+SCREENSAVER = {
+    **{name: APPEARANCE[name][1] for name in
+       ("picture-options", "primary-color", "secondary-color", "color-shading-type")},
+    "restart-enabled": ("true", "false"),
+}
 # V-A11Y-FOCUS: the original keyboard-focus-visible-timeout, and its new values.
 FOCUS_SAVED = pathlib.Path("/run/tuna-vm-a11y-focus-timeout")
 FOCUS_TIMEOUTS = ("-1", "2", "5", "0")
@@ -679,6 +690,12 @@ def gtk_focus_property():
                             for p in GObject.list_properties(Gtk.Settings))}
 
 
+def screensaver_user_keys():
+    from gi.repository import Gio
+    settings = Gio.Settings.new(SCREENSAVER_SCHEMA)
+    return [name for name in SCREENSAVER if settings.get_user_value(name) is not None]
+
+
 def notify_monitor(key):
     """Session user: append the notification server's closed and action
     signals to a private log, one JSON line each, after a `ready` line."""
@@ -917,7 +934,9 @@ def owned_json(path):
 
 def scene():
     state = json.loads(SCENE.read_text())
-    return {key: state.get(key) for key in SCENE_KEYS}
+    # A manual lock's fade to black, which the lock-screen gates wait out.
+    return {**{key: state.get(key) for key in SCENE_KEYS},
+            "manual_fade": (state.get("transitions") or {}).get("manual_fade")}
 
 
 def wait_for(predicate, timeout, message):
@@ -1157,6 +1176,40 @@ def appearance(action, key=None, value=None):
     if not known and value != saved.get(key):
         raise ValueError(f"invalid {key}")
     call_user("gsettings", "set", schema, key, repr(value))
+    return {key: read(key)}
+
+
+def screensaver(action, key=None, value=None):
+    """The lock screen's own keys, as plain values. `restore` puts back the
+    value the user had, or resets a key the user never set."""
+    def read(name):
+        raw = call_user("gsettings", "get", SCREENSAVER_SCHEMA, name)
+        return raw if name == "restart-enabled" else ast.literal_eval(raw)
+
+    def write(name, new):
+        call_user("gsettings", "set", SCREENSAVER_SCHEMA, name, new if name == "restart-enabled" else repr(new))
+    if action == "get" and key is None:
+        values = {name: read(name) for name in SCREENSAVER}
+        if not SCREENSAVER_SAVED.exists():
+            user = json.loads(call_user(sys.executable, SELF, "--screensaver-user-keys"))
+            SCREENSAVER_SAVED.write_text(json.dumps({name: values[name] if name in user else None
+                                                     for name in SCREENSAVER}))
+        return values
+    if key not in SCREENSAVER or not SCREENSAVER_SAVED.exists():
+        raise ValueError("invalid screensaver request")
+    if action == "set" and isinstance(value, str):
+        accepted = SCREENSAVER[key]
+        if not (accepted.fullmatch(value) if isinstance(accepted, re.Pattern) else value in accepted):
+            raise ValueError(f"invalid {key}")
+        write(key, value)
+    elif action == "restore" and value is None:
+        saved = json.loads(SCREENSAVER_SAVED.read_text())[key]
+        if saved is None:
+            call_user("gsettings", "reset", SCREENSAVER_SCHEMA, key)
+        else:
+            write(key, saved)
+    else:
+        raise ValueError("invalid screensaver request")
     return {key: read(key)}
 
 
@@ -3202,6 +3255,9 @@ def main():
     if sys.argv[1:] == ["--gtk-focus-property"]:
         print(json.dumps(gtk_focus_property()))
         return
+    if sys.argv[1:] == ["--screensaver-user-keys"]:
+        print(json.dumps(screensaver_user_keys()))
+        return
     if len(sys.argv) == 3 and sys.argv[1] == "--notify-monitor":
         notify_monitor(nonce(sys.argv[2]))
         return
@@ -3242,6 +3298,8 @@ def main():
         result = night_light_settings(*args)
     elif action == "gates-appearance":
         result = appearance(*args)
+    elif action == "gates-screensaver":
+        result = screensaver(*args)
     elif action == "gates-wallpaper":
         result = wallpaper(args[0], nonce(args[1]))
     elif action == "gates-stock-background":

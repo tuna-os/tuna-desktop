@@ -4,8 +4,8 @@ Status: **accepted as the base**, 2026-12-23; written 2026-12-13. Only the
 invitation library exists (`crates/assist`, slice 1a): no transport, service,
 app, consent dialog or media, and nothing is installed. The decisions are in
 [ADR 0022](../adr/0022-attended-remote-assistance.md). The pairing handshake is
-proposed in [ADR 0023](../adr/0023-remote-assistance-pairing-handshake.md) and
-needs a security review before any code. Tracking: #1825.
+accepted in [ADR 0023](../adr/0023-remote-assistance-pairing-handshake.md) but
+not built. Tracking: #1825.
 
 The owner asked for a Linux/GNOME/Tuna equivalent of Windows Quick Assist
 and Apple Remote Desktop, on "the latest best tech", with p2panda as the
@@ -118,7 +118,7 @@ the identity service for a signature through a narrow D-Bus method
 rather than reading the key. That method does not exist yet:
 `org.tunaos.Identity1` signs nothing for a caller today.
 [ADR 0023](../adr/0023-remote-assistance-pairing-handshake.md#orgtunaosidentity1-signs-nothing)
-proposes one that signs only a pairing transcript.
+specifies one that signs only a pairing transcript.
 
 ```text
 helper's Tuna Desktop                        helped person's Tuna Desktop
@@ -150,7 +150,7 @@ media path is the existing RDP one, or a later negotiated transport.
    because five wrong codes end the invitation. It does not resist offline
    guessing, so nothing derived directly from it may be published: not a
    `Topic`, and not a value a guess can be checked against. How the two
-   sides find each other and prove the code is proposed in
+   sides find each other and prove the code is decided in
    [ADR 0023](../adr/0023-remote-assistance-pairing-handshake.md).
 3. The code goes to the helper by any channel: a phone call, chat, or
    QR. It is not published anywhere.
@@ -230,10 +230,10 @@ requires.
      use, expiry, cancelling, the limit on wrong codes, and the binding to
      one helper key. The gate is its contract test (`G-ASSIST-*`, ledger row
      [P-EX-ASSIST](../parity/P-EX-ASSIST.md)).
-   - **1b. LAN pairing**, with no relay. The handshake is proposed in
-     [ADR 0023](../adr/0023-remote-assistance-pairing-handshake.md) and needs a
-     security review before any of these steps. Each is one pull request with
-     its own tests and gate:
+   - **1b. LAN pairing**, with no relay. The handshake is accepted in
+     [ADR 0023](../adr/0023-remote-assistance-pairing-handshake.md). Each step
+     is one pull request with its own tests and gate, and the code of steps 2
+     and 3 each needs a security review before it merges:
      1. The handshake as a transport-free state machine in `crates/assist`,
         not installed.
      2. The narrow signing method in `tuna-identityd`.
