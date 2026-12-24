@@ -442,6 +442,8 @@ gtk-shell	assertions.txt	G-WM-KEYS
 gtk-shell	assertions.txt	G-WM-KEYS-NUMBERED
 gtk-shell	assertions.txt	G-WM-KEYS-NUMBERED-ALL
 gtk-shell	assertions.txt	G-WM-KEYS-PARITY
+gtk-shell	assertions.txt	G-WM-KEYS-PLACE
+gtk-shell	assertions.txt	G-WM-KEYS-STACK
 gtk-shell	assertions.txt	G-WM-REBIND
 gtk-shell	assertions.txt	G-WORKSPACE-SLIDE
 gtk-shell	assertions.txt	G-WORKSPACE-SLIDE-GNOME51
@@ -1392,6 +1394,8 @@ tuna-deb-installed-proof	controls/assertions.txt	G-WM-KEYS
 tuna-deb-installed-proof	controls/assertions.txt	G-WM-KEYS-NUMBERED
 tuna-deb-installed-proof	controls/assertions.txt	G-WM-KEYS-NUMBERED-ALL
 tuna-deb-installed-proof	controls/assertions.txt	G-WM-KEYS-PARITY
+tuna-deb-installed-proof	controls/assertions.txt	G-WM-KEYS-PLACE
+tuna-deb-installed-proof	controls/assertions.txt	G-WM-KEYS-STACK
 tuna-deb-installed-proof	controls/assertions.txt	G-WM-REBIND
 tuna-deb-installed-proof	controls/assertions.txt	G-WORKSPACE-SLIDE
 tuna-deb-installed-proof	controls/assertions.txt	G-WORKSPACE-SLIDE-GNOME51

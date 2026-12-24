@@ -41,6 +41,9 @@
 - proof:G-WM-KEYS-PARITY
 - proof:G-WM-KEYS-NUMBERED
 - proof:G-WM-KEYS-NUMBERED-ALL
+- proof:G-WM-KEYS-PLACE
+- proof:G-WM-KEYS-STACK
+- proof:D-WM-KEYS-MONITOR
 - proof:V-WM-KEYS
 - cargo:toggle_sticky_twice_ends_on_the_workspace_in_view
 - proof:G-EXT-RESTORE
@@ -66,7 +69,11 @@ of these `switch-to-workspace-2`, `move-to-workspace-2`, `toggle-above` and `tog
 `switch-to-workspace-3`–`12` and `move-to-workspace-3`–`12` are each bound and driven by real keys on 12 fixed workspaces in G-WM-KEYS-NUMBERED-ALL, where with 4 workspaces the keys for the 12th do nothing;
 `panel-main-menu` (legacy) and `set-spew-mark` (debug) are deliberately unsupported, with the reasons in [docs/keybinding-parity.md](../keybinding-parity.md#legacy-and-debug-keys) (cargo:every_unregistered_wm_key_has_a_recorded_compatibility_decision);
 every other key of GNOME 51's `org.gnome.desktop.wm.keybindings` and `org.gnome.mutter.keybindings` is now grabbed with GNOME 51.1's defaults (cargo:every_gnome_51_keybinding_is_grabbed_with_gnome_51s_defaults compares against a dump of GNOME 51.1's session): `show-desktop` (Dakota binds Super+D) and a bound `toggle-fullscreen` are driven by real keys in G-WM-KEYS-PARITY;
-`move-to-monitor-*` (Super+Shift+arrows), `raise`, `lower`, `raise-or-lower`, `maximize-vertically`/`-horizontally`, `move-to-corner-*`/`-side-*`/`-center` and `always-on-top` are unit-tested on the compositor;
+`raise`, `lower`, `raise-or-lower` and `always-on-top` are each bound, driven by real keys and reset in G-WM-KEYS-STACK on two exactly overlapping GTK windows: `lower` puts the focused window at the bottom of the stack and `raise` on top, `raise-or-lower` lowers it from the top and raises it when covered, and `always-on-top` turns on and off (the gate reads the flag, not a later attempt to cover the window);
+G-WM-KEYS-PLACE does the same for `maximize-vertically`/`-horizontally` (one axis fills the work area, a second press restores the window) and for all nine `move-to-corner-*`/`-side-*`/`-center` keys (the window lands at its place in the work area with its size kept, a side key keeping the other axis);
+in both, the chords do nothing before binding and after reset;
+`move-to-monitor-*` (Super+Shift+arrows, GNOME's defaults) is driven by a uinput keyboard over two side-by-side vkms outputs in D-WM-KEYS-MONITOR: left and right move a floating GTK window to the neighbouring output, wholly inside it at its size, and back, and each arrow with no output that way leaves it where it is;
+`move-to-monitor-up`/`-down` are proven at runtime only as that no-op, their moves by cargo:move_to_monitor_follows_the_neighbouring_output's shared neighbour logic (which drives left and right);
 `cycle-panels` is grabbed and does nothing, and so are `switch-`/`move-to-workspace-up`/`-down` outside scroll mode, as in GNOME's one-row layout; in scroll mode, which stacks workspaces, they go to the previous and next one (#2004; cargo:up_and_down_workspace_keys_act_in_scroll_mode_only, G-SCROLL-WS-VERTICAL).
 Keys Tiling Shell or PaperWM cleared are put back once at session start (G-EXT-RESTORE).
 Mutter's `switch-monitor` (Super+P, XF86Display; P-DS-05) and `rotate-monitor` (XF86RotateWindows; D-ROTATE-MONITOR) are grabbed too;
@@ -84,4 +91,5 @@ V-FOCUS-CLICK proves raise-on-click off and on, and that `mouse-button-modifier`
 V-FOCUS-X11 proves the same on two XWayland windows, the clicked one also taking the X server's input focus, and that `resize-with-right-button` makes a modifier+right-drag resize the window from its bottom-right corner instead of opening the window menu;
 V-FOCUS-PERSIST proves that the six `org.gnome.desktop.wm.preferences` focus-policy keys keep non-default values over a real restart and that the next session's compositor reports them;
 V-WM-KEYS proves that six chords do nothing until they are bound, and that `move-to-workspace-3`, `switch-to-workspace-3`, `switch-to-workspace-12`, `toggle-above`, `toggle-on-all-workspaces` and `show-desktop` then act on a GTK window, the last three undone by a second press.
-Still open: a runtime proof with real keys for `move-to-monitor-*` on two outputs, and for `raise`, `lower`, `raise-or-lower`, `always-on-top`, `maximize-vertically`/`-horizontally` and `move-to-corner-*`/`-side-*`/`-center`, which are unit-tested only
+Still open: G-WM-KEYS-PLACE, G-WM-KEYS-STACK and D-WM-KEYS-MONITOR have not yet run in CI;
+`move-to-monitor-up`/`-down` moving a window between vertically stacked outputs has no unit or runtime test.

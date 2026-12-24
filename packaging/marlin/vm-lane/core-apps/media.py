@@ -158,8 +158,7 @@ def _state(c):
     for flag, key, units in (
             ("audio_stopped", "audio_before", ("pipewire-pulse.socket", "pipewire-pulse.service")),
             ("index_stopped", "index_before", ("localsearch-3.service",)),
-            ("camera_stopped", "camera_units_before",
-             ("pipewire.socket", "pipewire.service", "wireplumber.service"))):
+            ("camera_stopped", "camera_units_before", CAMERA_UNITS)):
         if state[flag]:
             rows = state.get(key)
             _require(isinstance(rows, list) and len(rows) == len(units) and
@@ -430,6 +429,12 @@ def _restore_units(c, rows):
         c.user(["systemctl", "--user", "start", *active])
     _require(_unit_states(c, [row["Id"] for row in rows]) == rows,
              "original media service/socket state was not restored")
+
+
+# Both sockets too: a listening pipewire-pulse.socket lets any PulseAudio
+# client (gsd-media-keys, run 51460800990) start the whole stack again.
+CAMERA_UNITS = ("pipewire.socket", "pipewire-pulse.socket", "pipewire-pulse.service",
+                "pipewire.service", "wireplumber.service")
 
 
 def _audio_service(c, mode):
@@ -711,20 +716,24 @@ def _service_process(c, unit):
 def _camera_service(c, mode):
     state = _state(c)
     services = ("pipewire.service", "wireplumber.service")
+    if mode == "status":
+        output = c.user(["systemctl", "--user", "show", *CAMERA_UNITS,
+                         "--property=Id,ActiveState,MainPID"]).stdout
+        return {"units": [dict(line.split("=", 1) for line in block.splitlines() if "=" in line)
+                          for block in output.strip().split("\n\n")]}
     if mode == "stop":
         _require(not state["camera_stopped"], "camera backend already stopped")
         before = [_service_process(c, unit) for unit in services]
         _require([row["package"] for row in before] == ["pipewire", "wireplumber"],
                  "camera services do not belong to normal native packages")
         state["camera_before"] = before
-        state["camera_units_before"] = _unit_states(c, ["pipewire.socket", *services])
+        state["camera_units_before"] = _unit_states(c, CAMERA_UNITS)
         state["camera_stopped"] = True
         _save(c, state)
-        c.user(["systemctl", "--user", "stop", "wireplumber.service",
-                "pipewire.socket", "pipewire.service"])
-        observed = c.user(["systemctl", "--user", "show", *services,
+        c.user(["systemctl", "--user", "stop", *CAMERA_UNITS])
+        observed = c.user(["systemctl", "--user", "show", *CAMERA_UNITS,
                           "--property=Id,ActiveState,MainPID"]).stdout
-        _require(observed.count("ActiveState=inactive") == 2,
+        _require(observed.count("ActiveState=inactive") == len(CAMERA_UNITS),
                  "real camera backend did not stop: " + observed)
         return {"status": "expected-service-unavailable", "baseline": before,
                 "stopped": observed, "portal_owner": _owner(c, "org.freedesktop.portal.Desktop")}
