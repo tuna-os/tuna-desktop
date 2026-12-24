@@ -778,6 +778,7 @@ gtk-shell	protocols/assertions.txt	G-OSK-INPUT-PANEL
 gtk-shell	protocols/assertions.txt	G-SHELL-CAIRO
 gtk-shell	protocols/assertions.txt	G-SYNCOBJ
 gtk-shell	protocols/assertions.txt	G-TOPLEVEL-DRAG
+gtk-shell	protocols/assertions.txt	G-TOPLEVEL-DRAG-SHAKE
 gtk-shell	protocols/assertions.txt	G-VIEWPORTER
 gtk-shell	protocols/assertions.txt	G-WAYLAND-INFO
 gtk-shell	protocols/assertions.txt	G-WL-FIXES
