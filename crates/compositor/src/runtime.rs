@@ -5524,8 +5524,12 @@ impl Runtime {
         }
         let path =
             crate::screenshot::target_path(requested, &crate::screenshot::jiff_like::Stamp::now())?;
-        let (w, h, rgba) =
-            self.render_window_pixels(id, None, smithay::backend::allocator::Fourcc::Abgr8888)?;
+        let (w, h, rgba) = self.render_window_pixels(
+            id,
+            None,
+            smithay::backend::allocator::Fourcc::Abgr8888,
+            None,
+        )?;
         crate::screenshot::save_png(&path, w as u32, h as u32, &rgba).ok()?;
         eprintln!(
             "tuna-compositor: window screenshot saved to {}",
@@ -5581,9 +5585,12 @@ impl Runtime {
                 .window(id)
                 .map(|w| w.title.clone())
                 .unwrap_or_default();
-            let Some((w, h, rgba)) =
-                self.render_window_pixels(id, None, smithay::backend::allocator::Fourcc::Abgr8888)
-            else {
+            let Some((w, h, rgba)) = self.render_window_pixels(
+                id,
+                None,
+                smithay::backend::allocator::Fourcc::Abgr8888,
+                None,
+            ) else {
                 continue;
             };
             let path = directory.join(format!("window-{id}.png"));
@@ -5735,12 +5742,15 @@ impl Runtime {
 
     /// Render one window offscreen with its visible geometry at (0, 0),
     /// into `size` physical pixels (default: the window's own), and read
-    /// it back in `fourcc` byte order. Never while locked.
+    /// it back in `fourcc` byte order, with the pointer's hotspot drawn at
+    /// `pointer` in the buffer when there is one (embedded screen casts
+    /// only; screenshots pass none). Never while locked.
     fn render_window_pixels(
         &mut self,
         id: u64,
         size: Option<(i32, i32)>,
         fourcc: smithay::backend::allocator::Fourcc,
+        pointer: Option<(i32, i32)>,
     ) -> Option<(i32, i32, Vec<u8>)> {
         use smithay::backend::renderer::{ExportMem, Offscreen};
         if self.is_locked() {
@@ -5754,11 +5764,22 @@ impl Runtime {
             scale,
         };
         let wellbeing = self.wellbeing_effects.sample(self.animation_clock.now());
+        let pointer = pointer.map(|at| (self.session_pointer(), at));
+        let now = self.animation_clock.now();
         let renderer = match &mut self.backend {
             Backend::Winit(backend) => backend.renderer(),
             #[cfg(feature = "drm")]
             Backend::Drm(drm) => drm.renderer_mut(),
         };
+        let pointer_sprite = pointer.map(|(what, (x, y))| {
+            self.cursor.sprite_at(
+                renderer,
+                &what,
+                (f64::from(x), f64::from(y)).into(),
+                scale,
+                now,
+            )
+        });
         let color_effect = crate::wellbeing_effects::FrameColor::new(renderer, wellbeing, None);
         let colors = crate::color_render::ColorFrame::for_capture(renderer, &mut self.state);
         // Surface-local origin such that the window geometry (inside any
@@ -5808,6 +5829,10 @@ impl Runtime {
                 &[],
             )
             .ok()?;
+            if let Some(sprite) = pointer_sprite.as_ref() {
+                let full = [Rectangle::from_size(size)];
+                crate::cursor::draw_sprite(&mut frame, sprite, scale, &full, None).ok()?;
+            }
             let _ = frame.finish().ok()?;
         }
         let mapping = renderer
@@ -6278,6 +6303,40 @@ impl Runtime {
         let pointer = self.manager.pointer_pos();
         let position =
             crate::screencast::frame_position((pointer.x, pointer.y), offset, scale, source)?;
+        self.cursor_sample_at(position, scale)
+    }
+
+    /// Where a `size` frame of window `id` has the pointer, and the
+    /// window's scale. `None` while locked, while there is no pointer
+    /// [on screen](Self::pointer_on_screen), while the magnifier is on (as
+    /// for monitor casts) and while the pointer is not
+    /// [in the stream](crate::windows::Manager::window_stream_pointer).
+    fn window_pointer(&mut self, id: u64, size: (i32, i32)) -> Option<((i32, i32), f64)> {
+        if self.is_locked() || self.magnifier.is_on() || !self.pointer_on_screen() {
+            return None;
+        }
+        let (_, scale) = self.window_pixel_size(id)?;
+        let excluded = self.manager.capture_excluded();
+        let (placement, shadow) = self
+            .manager
+            .window_stream_pointer(&self.state, id, &excluded)?;
+        let pointer = self.manager.pointer_pos();
+        let position = crate::screencast::window_frame_position(
+            (pointer.x, pointer.y),
+            placement,
+            (shadow.x, shadow.y),
+            scale,
+            size,
+        )?;
+        Some((position, scale))
+    }
+
+    /// The metadata for a pointer at `position` in a frame at `scale`.
+    fn cursor_sample_at(
+        &mut self,
+        position: (i32, i32),
+        scale: f64,
+    ) -> Option<crate::screencast::CursorSample> {
         if matches!(self.session_pointer(), crate::cursor::Pointer::Hidden) {
             return Some(crate::screencast::CursorSample::hidden(position));
         }
@@ -6585,7 +6644,17 @@ impl Runtime {
                     let (w, h) = size;
                     Some((w, h, vec![0; w.max(0) as usize * h.max(0) as usize * 4]))
                 }
-                CastTarget::Window(id) => self.render_window_pixels(*id, Some(size), fourcc),
+                CastTarget::Window(id) => {
+                    let pointer = (embed || metadata)
+                        .then(|| self.window_pointer(*id, size))
+                        .flatten();
+                    let drawn = pointer.filter(|_| embed).map(|(at, _)| at);
+                    let frame = self.render_window_pixels(*id, Some(size), fourcc, drawn);
+                    if let Some((at, scale)) = pointer.filter(|_| metadata && frame.is_some()) {
+                        cursor = self.cursor_sample_at(at, scale);
+                    }
+                    frame
+                }
                 CastTarget::Monitor(connector) => {
                     #[cfg(not(feature = "drm"))]
                     let _ = connector;

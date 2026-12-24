@@ -196,8 +196,8 @@ in Settings and restarting grd end the session, and a new connection works
 afterwards.
 
 Not covered: RecordVirtual (so grd's extend mode and remote login through
-GDM's headless sessions), pointer shapes in grd (monitor and area casts now
-send `cursor-mode` metadata, proven with the repository's own PipeWire
+GDM's headless sessions), pointer shapes in grd (monitor, area and window casts
+now send `cursor-mode` metadata, proven with the repository's own PipeWire
 consumer and not with grd or an RDP client), `disable-animations`,
 touch from grd, smartcard and Kerberos redirection, and physical hardware. The
 published Marlin image does not ship gnome-remote-desktop, so Settings shows
