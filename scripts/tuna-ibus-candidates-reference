@@ -1,0 +1,233 @@
+#!/usr/bin/python3
+"""Distil a GNOME 51 candidate popup capture into tests/gnome-reference/ibus-candidates-reference.json.
+
+Usage: tuna-ibus-candidates-reference [--capture DIR] [--out FILE]
+
+DIR is the output of `scripts/tuna-gnome-reference --ibus-candidates`
+(ibus-candidates.json, its frame and image.txt; default
+target/gnome-reference-ibus-candidates). The reference keeps the popup's
+place under the caret, its rows, their index labels, the selected row, the
+page buttons' visibility and the theme's padding, spacing, fonts and colours.
+Rectangles are [x, y, width, height] on the stage; padding is top, right,
+bottom, left; gap is from the caret's bottom to the drawn box.
+
+A record that is incomplete, or whose parts contradict each other, is
+rejected, so it cannot become the measured reference. Stdout is the reference
+as one line of JSON, for the CI job log.
+"""
+import argparse
+import hashlib
+import json
+import math
+import re
+import sys
+from pathlib import Path
+
+root = Path(__file__).resolve().parent.parent
+ENGINE = "tuna-test"
+CANDIDATES = ["你", "尼", "泥"]
+LABELS = ["1", "2", "3"]
+# Rectangles are compared to within rounding.
+SLACK = 0.01
+STYLE = {
+    "boxpointer": {"arrow_rise": "number"},
+    "content": {"padding": "sides", "spacing": "number", "border_width": "number",
+                "border_radius": "number", "background_color": "text"},
+    "row": {"padding": "sides", "border_radius": "number"},
+    "selected_row": {"background_color": "text", "color": "text"},
+    "index_label": {"padding": "sides", "font": "text", "color": "text"},
+    "candidate_label": {"font": "text", "color": "text"},
+}
+
+
+def fail(message):
+    raise SystemExit(f"tuna-ibus-candidates-reference: {message}")
+
+
+def is_number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def number(where, record, name):
+    if not is_number(record.get(name)):
+        fail(f"{where}: {name} was not recorded")
+    return record[name]
+
+
+def text(where, record, name):
+    if not isinstance(record.get(name), str) or not record[name]:
+        fail(f"{where}: {name} was not recorded")
+    return record[name]
+
+
+def numbers(where, name, value, count):
+    if not isinstance(value, list) or len(value) != count or not all(map(is_number, value)):
+        fail(f"{where}: {name} is not {count} numbers")
+    return value
+
+
+def rect(where, name, value):
+    numbers(where, name, value, 4)
+    if value[2] <= 0 or value[3] <= 0:
+        fail(f"{where}: {name} is empty")
+    return value
+
+
+def inside(inner, outer):
+    return all(inner[i] >= outer[i] - SLACK
+               and inner[i] + inner[i + 2] <= outer[i] + outer[i + 2] + SLACK for i in (0, 1))
+
+
+def distil_popup(capture):
+    popup = capture["popup"]
+    box = rect("popup", "rect", popup.get("rect"))
+    pointer = rect("popup", "boxpointer_rect", popup.get("boxpointer_rect"))
+    caret = rect("caret", "rect", capture["caret"])
+    client = rect("client", "rect", capture["client"].get("rect"))
+    if not inside(caret, client):
+        fail(f"the caret is outside the client window: {caret} in {client}")
+    if not inside(box, [0, 0, *numbers("capture", "monitor", capture["monitor"], 2)]):
+        fail(f"the popup is outside the monitor: {box} in {capture['monitor']}")
+    if not is_number(capture.get("gap")):
+        fail("the gap was not recorded")
+    measured = box[1] - (caret[1] + caret[3])
+    if abs(capture["gap"] - measured) > SLACK:
+        fail(f"the gap is {capture['gap']}, but the rectangles leave {measured}")
+    if measured < 0:
+        fail(f"the popup covers the caret or is above it: gap {measured}")
+    return {
+        "client_rect": client,
+        "caret": caret,
+        "popup": {"rect": box, "boxpointer_rect": pointer, "arrow_side": text("popup", popup, "arrow_side")},
+        "gap": capture["gap"],
+    }
+
+
+def distil_candidates(capture, box):
+    rows = capture["candidates"]
+    texts = [row.get("text") for row in rows]
+    if texts != CANDIDATES:
+        fail(f"the candidates are {texts}, expected {CANDIDATES}")
+    labels = [row.get("label") for row in rows]
+    if labels != LABELS:
+        fail(f"the index labels are {labels}, expected {LABELS}")
+    result = []
+    for i, row in enumerate(rows):
+        where = f"candidate {i}"
+        rects = {name: rect(where, name, row.get(name)) for name in ("rect", "label_rect", "text_rect")}
+        if not inside(rects["rect"], box):
+            fail(f"{where}: rect is outside the popup")
+        for name in ("label_rect", "text_rect"):
+            if not inside(rects[name], rects["rect"]):
+                fail(f"{where}: {name} is outside its row")
+        if number(where, row, "unknown_glyphs") != 0:
+            fail(f"{where}: {row['unknown_glyphs']} glyphs have no font")
+        result.append({"label": row["label"], "text": row["text"], **rects})
+    selected = [i for i, row in enumerate(rows) if row.get("selected") is True]
+    if selected != [0]:
+        fail(f"the selected rows are {selected}, expected the first")
+    if not is_number(capture.get("selected_row")) or capture["selected_row"] != 0:
+        fail(f"selected_row is {capture.get('selected_row')!r}, but row 0 is selected")
+    orientation = capture.get("orientation")
+    if orientation not in ("vertical", "horizontal"):
+        fail(f"the orientation is {orientation!r}")
+    axis = 1 if orientation == "vertical" else 0
+    for before, after in zip(result, result[1:]):
+        if after["rect"][axis] < before["rect"][axis] + before["rect"][axis + 2] - SLACK:
+            fail(f"the rows do not follow each other in a {orientation} popup")
+    visible = capture["page_buttons"].get("visible")
+    if not isinstance(visible, bool):
+        fail("page_buttons: visible was not recorded")
+    if visible:
+        fail("the page buttons show, but the three candidates fill one page")
+    return {"orientation": orientation, "selected_row": 0, "candidates": result, "page_buttons": {"visible": visible}}
+
+
+def distil_style(style):
+    readers = {
+        "number": number,
+        "text": text,
+        "sides": lambda where, record, name: numbers(where, name, record.get(name), 4),
+    }
+    return {part: {name: readers[kind](f"style {part}", style[part], name) for name, kind in fields.items()}
+            for part, fields in STYLE.items()}
+
+
+def read_image(lines):
+    """image.txt: the image's ID, then one installed package per line."""
+    if not lines or not re.fullmatch(r"image \S+", lines[0]):
+        fail("image.txt names no image")
+    packages = [line for line in lines[1:] if line and " " not in line]
+    for name in ("gnome-shell", "ibus"):
+        if not any(re.match(rf"{name}-\d", package) for package in packages):
+            fail(f"image.txt has no {name} package")
+    return {"image": lines[0].split()[1], "packages": packages}
+
+
+def check_frame(capture, directory):
+    name = text("capture", capture, "png")
+    if not (directory / name).is_file():
+        fail(f"frame {name} is missing")
+    if not (directory / name).read_bytes().startswith(b"\x89PNG\r\n\x1a\n"):
+        fail(f"frame {name} is not a PNG")
+
+
+def rounded(value):
+    if isinstance(value, float):
+        return round(value, 5)
+    if isinstance(value, list):
+        return [rounded(v) for v in value]
+    if isinstance(value, dict):
+        return {k: rounded(v) for k, v in value.items()}
+    return value
+
+
+def build_reference(capture, image, directory):
+    if "error" in capture:
+        fail(f"capture failed at {capture.get('stage')}: {capture['error']}")
+    for field in ("gnome_shell", "monitor", "accent_color", "engine", "client", "caret", "popup",
+                  "candidates", "page_buttons", "style"):
+        if not capture.get(field):
+            fail(f"capture is missing {field}")
+    if capture["engine"] != ENGINE:
+        fail(f"the engine is {capture['engine']!r}, expected {ENGINE!r}")
+    identity = read_image(image)
+    check_frame(capture, directory)
+    popup = distil_popup(capture)
+    return rounded({
+        "gnome": {
+            **{name: capture[name] for name in ("gnome_shell", "monitor", "accent_color", "engine")},
+            **identity,
+            "ibus_candidates_js_sha256": hashlib.sha256(
+                (root / "tests/gnome-reference/ibus-candidates.js").read_bytes()).hexdigest(),
+            "source": "https://gitlab.gnome.org/GNOME/gnome-shell/-/blob/51.0/js/ui/ibusCandidatePopup.js",
+        },
+        **popup,
+        **distil_candidates(capture, popup["popup"]["rect"]),
+        "style": distil_style(capture["style"]),
+    })
+
+
+def main(argv):
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--capture", type=Path, default=root / "target/gnome-reference-ibus-candidates")
+    p.add_argument("--out", type=Path, default=root / "tests/gnome-reference/ibus-candidates-reference.json")
+    a = p.parse_args(argv)
+    try:
+        capture = json.loads((a.capture / "ibus-candidates.json").read_text(encoding="utf-8"))
+        image = (a.capture / "image.txt").read_text(encoding="utf-8").splitlines()
+    except (OSError, ValueError) as e:
+        fail(f"cannot read the capture in {a.capture}: {e}")
+    try:
+        reference = build_reference(capture, image, a.capture)
+    except (AttributeError, KeyError, TypeError) as e:
+        fail(f"capture is malformed: {e!r}")
+    a.out.parent.mkdir(parents=True, exist_ok=True)
+    a.out.write_text(json.dumps(reference, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
+    print(f"tuna-ibus-candidates-reference: GNOME {capture['gnome_shell']} candidate popup -> {a.out}", file=sys.stderr)
+    # Escaped, so the job log's encoding does not matter.
+    print(json.dumps(reference, separators=(",", ":")))
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

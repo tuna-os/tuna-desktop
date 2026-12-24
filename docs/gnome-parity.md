@@ -183,6 +183,33 @@ pixel diff of the frames:
 Unit tests in `crates/shell-gtk/src/pointer_a11y.rs` read the reference, and
 `G-A11Y-DWELL-CHOOSER` compares the running chooser's button and rows with it.
 
+### IBus candidate popup (P-IN-01)
+
+`scripts/tuna-gnome-reference --ibus-candidates` lets GNOME Shell start its own
+IBus daemon and own the IBus panel, selects the proofs' engine
+(`scripts/lib/tuna-ibus-test-engine.py`), focuses the entry of a GTK 4 window
+(`tests/gnome-reference/ibus-client.py`, text-input-v3) and types `ni` on a
+virtual keyboard. When GNOME's popup shows 你, 尼 and 泥 it records the popup and
+caret rectangles, the gap between them, each row's index label, text and
+rectangles, the selected row, the orientation, whether the page buttons show,
+and the theme's padding, spacing, fonts and colours, with one frame.
+
+```sh
+scripts/tuna-gnome-reference --ibus-candidates
+scripts/tuna-ibus-candidates-reference
+```
+
+A capture that fails writes only its stage (`ibus`, `engine`, `client`,
+`popup`, `candidates` or `record`) and error. The second command rejects an
+incomplete or inconsistent record and writes `ibus-candidates-reference.json`
+to `tests/gnome-reference/`, with the image, the package versions (`ibus`
+included) and the capture script's hash. The `gnome-reference-capture` workflow
+runs both with mode `ibus-candidates`, prints the reference in the job log and
+the step summary, and uploads it with the frame as `gnome51-ibus-candidates`.
+
+The capture has not run yet: no reference is committed and Tuna Desktop's popup
+is not compared with GNOME's.
+
 ### Shared capture conditions
 
 Both sides run the same services: the stubs serve power-profiles and

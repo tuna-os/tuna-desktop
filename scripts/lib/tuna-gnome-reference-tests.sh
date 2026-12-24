@@ -13,7 +13,11 @@ case "$1" in
     image) printf 'sha256:fake-image\n'; exit 0 ;;
     run)
         case " $* " in
-            *" rpm -q "*) printf 'fake packages\n'; exit 0 ;;
+            *" rpm -q "*)
+                printf '%s\n' "$*" >"$TUNA_GREF_TEST_DIR/rpm-query"
+                printf 'fake packages\n'
+                exit 0
+                ;;
             *"/gref/run.sh"*)
                 state="${TUNA_GREF_TEST_DIR}/attempts"
                 attempt=1
@@ -37,6 +41,22 @@ case "$1" in
                 if [ "$TUNA_GREF_TEST_MODE" = pointer-a11y ]; then
                     printf 'script %s\nGREF pointer a11y done\n' "$(printf '%s\n' "$@" | grep '^GREF_SCRIPT=')"
                     exit 0
+                fi
+                if [ "$TUNA_GREF_TEST_MODE" = ibus-candidates ]; then
+                    printf 'script %s\nGREF ibus candidates done\n' "$(printf '%s\n' "$@" | grep '^GREF_SCRIPT=')"
+                    exit 0
+                fi
+                if [[ "$TUNA_GREF_TEST_MODE" = ibus-shutdown-* ]]; then
+                    for arg in "$@"; do
+                        case "$arg" in *:/out:Z) json="${arg%:/out:Z}/ibus-candidates.json" ;; esac
+                    done
+                    case "$TUNA_GREF_TEST_MODE" in
+                        *-good) printf '{"gnome_shell":"fake"}\n' >"$json" ;;
+                        *-error) printf '{"stage":"popup","error":"fake no popup"}\n' >"$json" ;;
+                    esac
+                    printf 'GREF ibus candidates done\n'
+                    printf 'gnome-shell session exit status: 139 (124 means timeout)\n'
+                    exit 139
                 fi
                 # Shutdown failures, as run.sh reports them: a-b-c is record
                 # a (good, none, error or broken), marker b (done or stall)
@@ -483,6 +503,200 @@ if grep -q '^::warning ' "$TMP"/shutdown-{none,broken,error}-*.stderr "$TMP/shut
     exit 1
 fi
 
+# --ibus-candidates runs its own script and needs its own marker; a complete
+# record outlives a failed shutdown, as pointer-a11y's does.
+run_ibus_candidates() {
+    mkdir -p "$TMP/$1"
+    TUNA_GREF_TEST_MODE="$1" TUNA_GREF_TEST_DIR="$TMP/$1" \
+        PODMAN="$TMP/podman" "$ROOT/scripts/tuna-gnome-reference" \
+            --ibus-candidates --out "$TMP/out-$1" >"$TMP/$1.stdout" 2>"$TMP/$1.stderr"
+}
+run_ibus_candidates ibus-candidates
+grep -Fxq 'script GREF_SCRIPT=ibus-candidates.js' "$TMP/out-ibus-candidates/gnome-shell.log"
+# image.txt names the ibus the popup was drawn for.
+grep -Eq ' rpm -q .* ibus( |$)' "$TMP/ibus-candidates/rpm-query"
+if grep -q '^::' "$TMP/ibus-candidates.stderr"; then
+    echo 'a clean ibus-candidates capture must not be annotated' >&2
+    exit 1
+fi
+grep -Fq -- '# --ibus-candidates runs ibus-candidates.js' "$TMP/help"
+rm -f "$TMP/success/attempts"
+check_failure_log success 'GREF workspace motion done' --ibus-candidates
+grep -Fq "capture incomplete (no 'GREF ibus candidates done')" "$TMP/success.stderr"
+run_ibus_candidates ibus-shutdown-good
+[ "$(grep -c '^::warning title=GNOME 51 reference capture::ibus-candidates.js: ' "$TMP/ibus-shutdown-good.stderr")" = 1 ]
+check_failure_log ibus-shutdown-error 'GREF ibus candidates done' --ibus-candidates
+check_annotation ibus-shutdown-error 'ibus-candidates.js stage=popup: fake no popup (session exit 139)'
+
+# ibus-candidates.js itself, against a fake GNOME: its imports become
+# arguments, and typing "ni" shows the fake popup.
+cat >"$TMP/ibus-candidates-tests.mjs" <<'NODE'
+import assert from 'node:assert/strict';
+import {readFileSync, writeFileSync} from 'node:fs';
+
+const source = readFileSync(process.argv[2], 'utf8')
+    .replace(/^import .*;$/gm, '').replace(/^export /gm, '');
+
+function actor(rect, {classes = [], style = {}, ...more} = {}) {
+    return {
+        mapped: true, visible: true,
+        get_transformed_position: () => rect.slice(0, 2),
+        get_transformed_size: () => rect.slice(2),
+        has_style_pseudo_class: name => classes.includes(name),
+        get_theme_node: () => ({
+            get_length: name => style[name] ?? 0,
+            get_padding: () => 6,
+            get_border_width: () => 1,
+            get_border_radius: () => 8,
+            get_font: () => ({to_string: () => 'Fake 11'}),
+            get_background_color: () => ({to_string: () => '#010203ff'}),
+            get_foreground_color: () => ({to_string: () => '#040506ff'}),
+        }),
+        ...more,
+    };
+}
+const label = (rect, text) => actor(rect, {
+    text, clutter_text: {get_layout: () => ({get_unknown_glyphs_count: () => 0})},
+});
+
+// texts: what GNOME's popup shows; engineDies, engineReady, focus, popupShows: the fixture's faults.
+function load({texts = ['你', '尼', '泥'], engineReady = true, engineDies = false, focus = true, popupShows = true} = {}) {
+    const files = new Map(), log = [], typed = [], processes = [], windows = [];
+    const content = actor([600, 420, 100, 120], {style: {spacing: 6}});
+    const popup = actor([600, 414, 100, 126], {
+        mapped: false,
+        style: {'-arrow-rise': 6},
+        _arrowSide: 0,
+        bin: {get_child: () => content},
+        _dummyCursor: actor([610, 394, 1, 20]),
+        _candidateArea: Object.assign(actor([606, 426, 88, 108]), {
+            orientation: 1,
+            _buttonBox: actor([0, 0, 0, 0], {visible: false}),
+            _candidateBoxes: Array.from({length: 16}, (_, i) => actor([606, 426 + 36 * i, 88, 36], {
+                classes: i === 0 ? ['selected'] : [], visible: i < texts.length,
+                _indexLabel: label([618, 432 + 36 * i, 14, 24], `${i + 1}`),
+                _candidateLabel: label([632, 432 + 36 * i, 15, 24], texts[i]),
+            })),
+        }),
+    });
+    const manager = {_ready: true, _currentEngineName: 'xkb:us::eng', _candidatePopup: popup};
+    const Main = {
+        overview: {visible: true, hide() { this.visible = false; }},
+        inputMethod: {currentFocus: null},
+        layoutManager: {primaryMonitor: {width: 1280, height: 800}},
+    };
+    const display = {focus_window: null};
+    const fakes = {
+        Clutter: {
+            InputDeviceType: {KEYBOARD_DEVICE: 'keyboard'}, KeyState: {PRESSED: 1, RELEASED: 0},
+            Orientation: {VERTICAL: 1, HORIZONTAL: 0}, KEY_n: 'n', KEY_i: 'i',
+        },
+        Gio: {
+            _promisify() {},
+            SubprocessFlags: {NONE: 0},
+            SubprocessLauncher: class {
+                env = {};
+                setenv(name, value) { this.env[name] = value; }
+                set_stdout_file_path(path) { this.path = path; }
+                spawnv(argv) {
+                    const process = {argv, env: this.env, exited: false,
+                        get_identifier() { return this.exited ? null : '1'; },
+                        force_exit() { this.exited = true; }};
+                    processes.push(process);
+                    if (argv.some(a => a.includes('tuna-ibus-test-engine'))) {
+                        process.exited = engineDies;
+                        if (engineReady && !engineDies) {
+                            files.set(this.path, 'tuna-ibus-test-engine: ready\n');
+                            manager._currentEngineName = 'tuna-test';
+                        }
+                    } else {
+                        const window = {
+                            get_title: () => argv.at(-1),
+                            get_frame_rect: () => ({x: 400, y: 300, width: 480, height: 200}),
+                        };
+                        windows.push({mapped: true, meta_window: window});
+                        display.focus_window = window;
+                        Main.inputMethod.currentFocus = focus ? {} : null;
+                    }
+                    return process;
+                }
+            },
+            FileCreateFlags: {NONE: 0},
+            File: {new_for_path: path => ({replace: () => ({close: () => files.set(path, 'png')})})},
+            Settings: class { get_string() { return 'blue'; } },
+        },
+        GLib: {
+            getenv: () => null, get_monotonic_time: () => 0,
+            file_set_contents: (path, text) => files.set(path, text),
+            file_get_contents: path => {
+                if (!files.has(path))
+                    throw new Error('no such file');
+                return [true, new TextEncoder().encode(files.get(path))];
+            },
+        },
+        Shell: {Screenshot: class { async screenshot() {} }},
+        St: {
+            Side: {TOP: 0, RIGHT: 1, BOTTOM: 2, LEFT: 3}, Corner: {TOPLEFT: 0},
+        },
+        Config: {PACKAGE_VERSION: 'fake'},
+        getIBusManager: () => manager,
+        Main,
+        Scripting: {sleep: async () => {}, waitLeisure: async () => {}, disableHelperAutoExit: async () => {}},
+        global: {
+            display, get_window_actors: () => windows,
+            stage: {context: {get_backend: () => ({get_default_seat: () => ({create_virtual_device: () => ({
+                notify_keyval: (_time, key, state) => {
+                    if (state !== 1)
+                        return;
+                    typed.push(key);
+                    popup.mapped = popupShows && typed.join('') === 'ni';
+                },
+            })})})}},
+        },
+        print: line => log.push(line),
+        printerr: () => {},
+    };
+    const run = new Function(...Object.keys(fakes), `"use strict";\n${source}\nreturn run;`)(...Object.values(fakes));
+    return {run, log, typed, processes,
+        saved: () => JSON.parse(files.get('/out/ibus-candidates.json')), shot: () => files.has('/out/ibus-candidates.png')};
+}
+
+const complete = load();
+await complete.run();
+assert(complete.log.includes('GREF ibus candidates done'));
+assert.deepEqual(complete.typed, ['n', 'i']);
+assert(complete.shot());
+assert.equal(complete.processes.length, 2);
+assert.equal(complete.processes[1].env.GTK_IM_MODULE, 'wayland');
+assert(complete.processes.every(p => p.exited), 'the engine and the client were left running');
+writeFileSync(process.argv[3], JSON.stringify(complete.saved()));
+
+for (const [stage, error, faults] of [
+    ['engine', /ready/, {engineReady: false}],
+    ['engine', /exited/, {engineDies: true}],
+    ['client', /input method/, {focus: false}],
+    ['popup', /candidate popup/, {popupShows: false}],
+    ['candidates', /你,尼 /, {texts: ['你', '尼']}],
+    ['candidates', /你,泥,尼 /, {texts: ['你', '泥', '尼']}],
+]) {
+    const fake = load(faults);
+    await assert.rejects(fake.run(), error);
+    assert.equal(fake.saved().stage, stage);
+    assert.match(fake.saved().error, error);
+    assert.equal(fake.saved().popup, undefined);
+    assert(!fake.log.includes('GREF ibus candidates done'));
+    assert(fake.processes.length > 0 && fake.processes.every(p => p.exited), `${stage}: a process was left running`);
+}
+NODE
+mkdir -p "$TMP/ibus-record"
+node "$TMP/ibus-candidates-tests.mjs" "$ROOT/tests/gnome-reference/ibus-candidates.js" \
+    "$TMP/ibus-record/ibus-candidates.json"
+# The record the script writes is one the distiller takes.
+printf 'image fake\ngnome-shell-0-fake\nibus-0-fake\n' >"$TMP/ibus-record/image.txt"
+printf '\211PNG\r\n\032\nfake' >"$TMP/ibus-record/ibus-candidates.png"
+python3 -I "$ROOT/scripts/tuna-ibus-candidates-reference" --capture "$TMP/ibus-record" \
+    --out "$TMP/ibus-record/reference.json" >/dev/null
+
 # --close-dialog runs its own script and needs its own marker.
 mkdir -p "$TMP/close-dialog"
 TUNA_GREF_TEST_MODE=close-dialog TUNA_GREF_TEST_DIR="$TMP/close-dialog" \
@@ -836,5 +1050,6 @@ hung_line="$(capture_line 'tuna-test-window.py" Hung ')"
 python3 "$ROOT/scripts/lib/tuna-workspace-motion-reference-tests.py"
 python3 "$ROOT/scripts/lib/tuna-swipe-motion-reference-tests.py"
 python3 "$ROOT/scripts/lib/tuna-pointer-a11y-reference-tests.py"
+python3 "$ROOT/scripts/lib/tuna-ibus-candidates-reference-tests.py"
 
 echo 'tuna-gnome-reference tests: passed'
