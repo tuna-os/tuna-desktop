@@ -29,11 +29,14 @@ M = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(M)
 # Expectations are maintained here, never imported from the policy under test.
 BINS = ('tuna-compositor', 'tuna-session', 'tuna-shell-gtk',
-        'tuna-ibus-bridge', 'tuna-wallpaper-svg', 'tuna-x11-frames', 'tuna-greeter')
+        'tuna-ibus-bridge', 'tuna-wallpaper-svg', 'tuna-x11-frames', 'tuna-greeter',
+        'tuna-identityd')
 GREETER_UNIT = 'usr/lib/systemd/user/tuna-greeter.service'
 GREETER_DROP_IN = 'usr/share/tuna-desktop/greeter/gnome-login.session.conf'
 INITIAL_SETUP_UNIT = 'usr/lib/systemd/user/tuna-initial-setup.service'
 INITIAL_SETUP_DROP_IN = 'usr/share/tuna-desktop/initial-setup/gnome-initial-setup.conf'
+IDENTITY_UNIT = 'usr/lib/systemd/user/tuna-identityd.service'
+IDENTITY_ACTIVATION = 'usr/share/dbus-1/services/org.tunaos.Identity1.service'
 SHELL_SCHEMA = 'usr/share/glib-2.0/schemas/org.tuna.shell.gschema.xml'
 SHELL_KEYS = 'usr/share/gnome-control-center/keybindings/50-tuna-shell.xml'
 DICTATION_SCHEMA = 'usr/share/glib-2.0/schemas/org.tuna.dictation.gschema.xml'
@@ -140,6 +143,8 @@ int main(int argc, char **argv) {
                            (GREETER_DROP_IN, (ROOT / 'share/greeter/gnome-login.session.conf').read_text()),
                            (INITIAL_SETUP_UNIT, (ROOT / 'share/systemd/user/tuna-initial-setup.service').read_text()),
                            (INITIAL_SETUP_DROP_IN, (ROOT / 'share/initial-setup/gnome-initial-setup.conf').read_text()),
+                           (IDENTITY_UNIT, (ROOT / 'share/systemd/user/tuna-identityd.service').read_text()),
+                           (IDENTITY_ACTIVATION, (ROOT / 'share/dbus-1/services/org.tunaos.Identity1.service').read_text()),
                            (SHELL_SCHEMA, (ROOT / 'share/glib-2.0/schemas/org.tuna.shell.gschema.xml').read_text()),
                            (SHELL_KEYS, (ROOT / 'share/gnome-control-center/keybindings/50-tuna-shell.xml').read_text()),
                            (DICTATION_SCHEMA, (ROOT / 'share/glib-2.0/schemas/org.tuna.dictation.gschema.xml').read_text()),
@@ -231,13 +236,13 @@ Provides: roost
         delegates = work / 'controlled-delegates'
         delegates.mkdir()
         commands = {
-            'cargo': '''test "$*" = 'build --locked --release -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-gtk -p tuna-shell-host -p tuna-x11-frames -p tuna-greeter -p tuna-extension-ports -p tuna-dictation'
+            'cargo': '''test "$*" = 'build --locked --release -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-gtk -p tuna-shell-host -p tuna-x11-frames -p tuna-greeter -p tuna-extension-ports -p tuna-dictation -p tuna-identityd'
 test "$TUNA_VERSION" = '0.1.0-beta.1'
 ''',
             'git': '''test "$*" = 'describe --tags --exact-match --match v[0-9]* HEAD'
 printf '%s\\n' v0.1.0-beta.1
 ''',
-            'dpkg-shlibdeps': '''test "$*" = '-O -eusr/bin/tuna-compositor -eusr/bin/tuna-session -eusr/bin/tuna-shell-gtk -eusr/bin/tuna-ibus-bridge -eusr/bin/tuna-wallpaper-svg -eusr/bin/tuna-x11-frames -eusr/bin/tuna-greeter -eusr/bin/tuna-extensions -eusr/libexec/tuna-dictation-engine'
+            'dpkg-shlibdeps': '''test "$*" = '-O -eusr/bin/tuna-compositor -eusr/bin/tuna-session -eusr/bin/tuna-shell-gtk -eusr/bin/tuna-ibus-bridge -eusr/bin/tuna-wallpaper-svg -eusr/bin/tuna-x11-frames -eusr/bin/tuna-greeter -eusr/bin/tuna-identityd -eusr/bin/tuna-extensions -eusr/libexec/tuna-dictation-engine'
 printf '%s\\n' 'shlibs:Depends=libc6 (>= 2.34)'
 ''',
         }
@@ -279,6 +284,8 @@ printf '%s\\n' 'shlibs:Depends=libc6 (>= 2.34)'
                              (GREETER_DROP_IN, 'share/greeter/gnome-login.session.conf'),
                              (INITIAL_SETUP_UNIT, 'share/systemd/user/tuna-initial-setup.service'),
                              (INITIAL_SETUP_DROP_IN, 'share/initial-setup/gnome-initial-setup.conf'),
+                             (IDENTITY_UNIT, 'share/systemd/user/tuna-identityd.service'),
+                             (IDENTITY_ACTIVATION, 'share/dbus-1/services/org.tunaos.Identity1.service'),
                              (SHELL_SCHEMA, 'share/glib-2.0/schemas/org.tuna.shell.gschema.xml'),
                              (SHELL_KEYS, 'share/gnome-control-center/keybindings/50-tuna-shell.xml'),
                              (DICTATION_SCHEMA, 'share/glib-2.0/schemas/org.tuna.dictation.gschema.xml'),
@@ -287,6 +294,11 @@ printf '%s\\n' 'shlibs:Depends=libc6 (>= 2.34)'
             self.assertEqual((item.mode, item.uid, item.gid), (0o644, 0, 0))
             self.assertEqual(body, (ROOT / source).read_bytes())
         self.assertFalse([name for name in data if 'gnome-session@' in name])
+        # The identity service (#1547) is D-Bus activated, never enabled.
+        item, _ = data['usr/bin/tuna-identityd']
+        self.assertEqual((item.mode, item.uid, item.gid), (0o755, 0, 0))
+        self.assertEqual({name for name in data if 'identityd' in name.lower()},
+                         {'usr/bin/tuna-identityd', IDENTITY_UNIT})
         checked = subprocess.run([str(SCRIPT), str(package)],
             text=True, capture_output=True, timeout=30, umask=0o002)
         self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
@@ -309,6 +321,35 @@ printf '%s\\n' 'shlibs:Depends=libc6 (>= 2.34)'
         self.reject(data=replace(self.data, INITIAL_SETUP_UNIT, member(INITIAL_SETUP_UNIT,
                     '[Service]\nExecStart=/usr/bin/tuna-compositor\n')),
                     reason='tuna-initial-setup.service does not start the initial-setup compositor')
+
+    def test_package_without_the_identity_service_is_rejected(self):
+        for path in ('usr/bin/tuna-identityd', IDENTITY_UNIT, IDENTITY_ACTIVATION):
+            with self.subTest(path=path):
+                self.reject(data=replace(self.data, path), reason='missing ' + path)
+
+    def test_identity_service_files_must_be_regular(self):
+        for path in (IDENTITY_UNIT, IDENTITY_ACTIVATION):
+            with self.subTest(path=path):
+                self.reject(data=replace(self.data, path, member(path, kind=tarfile.DIRTYPE, mode=0o755)),
+                            reason='invalid required file ' + path)
+
+    def test_identity_unit_and_activation_file_must_name_the_packaged_service(self):
+        # #1547: a wrong command, bus name or unit leaves WhoAmI unanswered.
+        for path, line, wrong, reason in (
+                (IDENTITY_UNIT, 'ExecStart=/usr/bin/tuna-identityd', 'ExecStart=/usr/libexec/tuna-identityd',
+                 'tuna-identityd.service does not start the packaged daemon'),
+                (IDENTITY_UNIT, 'BusName=org.tunaos.Identity1', 'BusName=org.tunaos.Identity2',
+                 'tuna-identityd.service does not own org.tunaos.Identity1'),
+                (IDENTITY_ACTIVATION, 'Name=org.tunaos.Identity1', 'Name=org.tunaos.Identity2',
+                 'org.tunaos.Identity1.service does not activate org.tunaos.Identity1'),
+                (IDENTITY_ACTIVATION, 'SystemdService=tuna-identityd.service', 'SystemdService=other.service',
+                 'org.tunaos.Identity1.service does not start tuna-identityd.service')):
+            with self.subTest(wrong=wrong):
+                lines = next(body for item, body in self.data
+                             if item.name.removeprefix('./') == path).decode().splitlines()
+                self.assertEqual(lines.count(line), 1)
+                content = '\n'.join(wrong if text == line else text for text in lines) + '\n'
+                self.reject(data=replace(self.data, path, member(path, content)), reason=reason)
 
     def test_package_never_enables_initial_setup_itself(self):
         active = 'usr/lib/systemd/user/gnome-session@gnome-initial-setup.target.d/gnome-initial-setup.conf'
@@ -479,7 +520,7 @@ printf '%s\\n' 'shlibs:Depends=libc6 (>= 2.34)'
     def test_actual_arch_package_stages_regular_bridge_and_declares_exact_backup(self):
         target = self.root / 'arch-target/release'
         target.mkdir(parents=True)
-        for name in (*BINS, 'tuna-extensions', 'tuna-identityd', 'tuna-mcp', 'tuna-dictation-engine', 'tuna-crash-agent',
+        for name in (*BINS, 'tuna-extensions', 'tuna-mcp', 'tuna-dictation-engine', 'tuna-crash-agent',
                      'tuna-portal-accounts'):
             shutil.copyfile(self.elf, target / name)
         stage = self.root / 'arch-stage'

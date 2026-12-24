@@ -17,8 +17,7 @@
 //! nothing here starts the tokio runtime that crate's dependencies link.
 //! The few client-server calls go through ureq on blocking threads.
 //!
-//! Follow-ups on #1547: interactive SAS verification and the `.deb`
-//! packaging route.
+//! Follow-up on #1547: interactive SAS verification.
 
 mod backup;
 pub mod binding;
