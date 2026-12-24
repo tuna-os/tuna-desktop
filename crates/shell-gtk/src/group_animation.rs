@@ -62,6 +62,13 @@ impl Group {
         self.height.set(height);
         h
     }
+    /// The animation is over: follow the content's natural height again,
+    /// so a card expanding inside the group makes it taller.
+    fn settle(&self) {
+        self.widget.set_min_content_height(-1);
+        self.widget.set_max_content_height(-1);
+        self.height.set(-1.0);
+    }
     pub fn set_expanded(self: &Rc<Self>, open: bool) {
         let from = if self.height.get() < 0.0 {
             f64::from(self.widget.height())
@@ -96,6 +103,7 @@ impl Group {
         self.generation.set(generation);
         if !enabled {
             self.set_height(to);
+            self.settle();
             trace(format_args!("instant"));
             return;
         }
@@ -129,6 +137,7 @@ impl Group {
                 trace(format_args!("frame height={h} from={from_h} to={to_h}"));
             }
             if !enabled || elapsed_ms >= GROUP_MS {
+                group.settle();
                 if !enabled {
                     trace(format_args!("instant"));
                 } else {

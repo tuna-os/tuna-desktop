@@ -3816,14 +3816,35 @@ impl WindowManager {
         let serial = SERIAL_COUNTER.next_serial();
         match wanted.clone() {
             Some(surface) => {
+                // Its own open menu has the keyboard already (the panel,
+                // next in line once a banner under that menu gave way).
+                let target = state
+                    .popup_grab_surface()
+                    .filter(|_| state.popup_grab_root().as_ref() == Some(&surface))
+                    .cloned()
+                    .unwrap_or(surface);
                 if let Some(keyboard) = self.keyboard.clone() {
-                    keyboard.set_focus(state, Some(surface.clone()), serial);
+                    keyboard.set_focus(state, Some(target.clone()), serial);
                 }
-                state.sync_selection_focus(Some(&surface));
+                state.sync_selection_focus(Some(&target));
             }
             None => {
-                let focused = self.model.focused();
-                self.apply_focus(state, focused);
+                // A menu open elsewhere (the date menu, over a notification
+                // banner that had the keyboard) keeps it: losing it to the
+                // window would close the menu. Its closing hands it over.
+                let menu = state
+                    .popup_grab_root()
+                    .filter(|root| self.exclusive_held.as_ref() != Some(root))
+                    .and_then(|_| state.popup_grab_surface().cloned());
+                if let Some(menu) = menu {
+                    if let Some(keyboard) = self.keyboard.clone() {
+                        keyboard.set_focus(state, Some(menu.clone()), serial);
+                    }
+                    state.sync_selection_focus(Some(&menu));
+                } else {
+                    let focused = self.model.focused();
+                    self.apply_focus(state, focused);
+                }
             }
         }
         self.exclusive_held = wanted;
