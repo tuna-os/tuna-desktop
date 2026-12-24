@@ -773,7 +773,9 @@ OWNED = [
     # H-TABLET-CYCLE's on three outputs (#1262).
     ("scripts/lib/tuna-uinput-tablet.py", ["drm-smoke", "hotplug"]),
     ("tests/settings/gnome51-peripherals-tablet.gschema.xml", ["drm-smoke", "hotplug"]),
-    # The uinput keyboard and touchpad emulators tuna-drm-smoke drives.
+    # D-TOUCHPAD-SWIPE's emulated clickpad, also V-TOUCHPAD-SWIPE's in the VM images.
+    ("scripts/lib/tuna-uinput-touchpad.py", ["drm-smoke", "marlin-vm"]),
+    # The uinput keyboard and pointer emulators tuna-drm-smoke drives.
     ("scripts/lib/tuna-uinput-*.py", ["drm-smoke"]),
     # D-TOUCHPAD-SWIPE's GTK client (P-IN-02): what a toolkit hears of
     # touchpad scrolls, swipes, pinches and holds.

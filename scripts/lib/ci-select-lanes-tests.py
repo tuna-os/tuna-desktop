@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """ci-select-lanes picks real coverage and stays in step with ci.yml."""
+import fnmatch
 import importlib.machinery
 import importlib.util
 import json
@@ -972,6 +973,10 @@ class Selection(unittest.TestCase):
             for run in range(len(m.ROTATION)):
                 self.assertEqual(pr(f"scripts/lib/tuna-uinput-{name}.py", run=run),
                                  ["drm-smoke", "arch-package", "marlin-vm"], name)
+        # The clickpad is also V-TOUCHPAD-SWIPE's, copied into the VM image:
+        # marlin-vm by its own rule, not only as drm-smoke's companion.
+        lanes = next(lanes for pattern, lanes in m.OWNED if fnmatch.fnmatchcase("scripts/lib/tuna-uinput-touchpad.py", pattern))
+        self.assertEqual(lanes, ["drm-smoke", "marlin-vm"])
         # The hotplug storm drives the tablet too (H-TABLET-CYCLE, #1262).
         for path in ("scripts/lib/tuna-uinput-tablet.py",
                      "tests/settings/gnome51-peripherals-tablet.gschema.xml"):
