@@ -240,6 +240,7 @@ impl Pairing {
 mod tests {
     use std::io::Read as _;
     use std::os::unix::fs::PermissionsExt as _;
+    use std::os::unix::process::CommandExt as _;
     use std::path::Path;
     use std::process::{Child, Command};
 
@@ -363,7 +364,13 @@ mod tests {
     impl Sleeper {
         fn start(program: &Path) -> Self {
             let (mut exec_done, inherited) = std::os::unix::net::UnixStream::pair().unwrap();
-            let child = Command::new(program).arg("60").spawn().unwrap();
+            let child = Command::new(program)
+                // A multicall `sleep` (uutils) picks its program by argv[0],
+                // which a renamed copy would otherwise get wrong.
+                .arg0("sleep")
+                .arg("60")
+                .spawn()
+                .unwrap();
             drop(inherited);
             assert_eq!(exec_done.read(&mut [0u8; 1]).unwrap(), 0);
             Self(child)
