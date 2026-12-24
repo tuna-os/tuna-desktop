@@ -1,7 +1,8 @@
 //! `org.freedesktop.a11y.PointerLocator`, Orca's mouse review, served to
 //! the same owned reader as the KeyboardMonitor beside it.
-use super::{Event, Monitor, PATH};
+use super::{Event, Inner, Monitor, PATH};
 use std::collections::HashMap;
+use std::sync::MutexGuard;
 use zbus::object_server::ResponseDispatchNotifier;
 use zbus::{fdo, interface, message::Header, Connection, OwnedVariant};
 
@@ -46,13 +47,16 @@ struct Pending {
 }
 
 impl Monitor {
+    fn state(&self) -> MutexGuard<'_, Inner> {
+        self.inner.lock().expect("a11y monitor lock poisoned")
+    }
     /// Whether a reader is admitted, so the pointer is worth publishing.
     pub fn wants_pointer(&self) -> bool {
-        self.inner.lock().unwrap().pid != 0
+        self.state().pid != 0
     }
     /// The frame thread's view of the pointer. Never blocks on D-Bus.
     pub fn publish_pointer(&self, stage: (f64, f64), under: Under) {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.state();
         let locator = &mut inner.locator;
         if locator.stage != stage {
             locator.stage = stage;
@@ -78,7 +82,7 @@ impl Monitor {
     }
     /// Whether the admission `event` was queued under still stands.
     pub(super) fn pointer_event_current(&self, event: &Event) -> bool {
-        let inner = self.inner.lock().unwrap();
+        let inner = self.state();
         inner.pid != 0
             && inner.epoch == event.epoch
             && inner.lifetime == event.lifetime
@@ -87,7 +91,7 @@ impl Monitor {
     }
     #[cfg(test)]
     fn pointer_query_pending(&self) -> bool {
-        self.inner.lock().unwrap().locator.pending.is_some()
+        self.state().locator.pending.is_some()
     }
 }
 
@@ -118,7 +122,7 @@ impl PointerLocator {
             .await
             .map_err(zbus::Error::from)?;
         let (stage, under, pending) = {
-            let mut inner = monitor.inner.lock().unwrap();
+            let mut inner = monitor.state();
             if inner.epoch != epoch || inner.pid == 0 || inner.revoked.contains(&owner) {
                 return Err(
                     zbus::Error::from(fdo::Error::AccessDenied("reader revoked".into())).into(),
@@ -175,7 +179,7 @@ impl PointerLocator {
 
 impl Monitor {
     fn arm_pointer(&self, pending: Pending) {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = self.state();
         // Revocation between the call and its reply cancels it.
         if inner.pid != 0
             && inner.epoch == pending.epoch
