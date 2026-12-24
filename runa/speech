@@ -155,7 +155,20 @@ said "quick settings" quick "Take Screenshot" "button."
 step quick-next Tab
 # Orca drops the role when it echoes the key late.
 said "Tab goes on" quick-next "Lock Screen"
-step quick-dark Tab Tab
+# tab_to NAME LINE: Tab goes on until Orca says LINE; what it said of the last one is NAME's.
+tab_to() {
+    for _ in $(seq 15); do
+        step "$1" Tab
+        for _ in $(seq 10); do
+            [ "$("$PY" "$LIB" count "$SPOKEN" "$1" "$2")" = 0 ] || return 0
+            sleep 0.2
+        done
+        # The same name once more would be what the next one said, too.
+        sed -i "s/^=== $1\$/=== before-$1/" "$SPOKEN"
+    done
+    step "$1"
+}
+tab_to quick-dark "Dark Style"
 said "a switch" quick-dark "Dark Style" "toggle button not pressed."
 step quick-press space
 said "Space presses it" quick-press "pressed"
@@ -174,6 +187,8 @@ step calendar-week Down
 said "a week later" calendar-week "button."
 "$PY" "$LIB" week-later "$SPOKEN" calendar-day calendar-week "$(date +%Y-%m-%d)" >/dev/null 2>"$OUT/said.err" &&
     ok "the days are a week apart" || bad "the days: $(cat "$OUT/said.err")"
+sed '1,/^=== calendar-week$/d; /^===/,$d' "$SPOKEN" | grep -qE '^[A-Z][a-z]+day, [A-Z][a-z]+ [0-9]+ [0-9]{4}\.$' &&
+    ok "and say their whole date" || bad "a day doesn't say its date"
 step calendar-close Escape
 said "Escape goes back" calendar-close "Beta button"
 
@@ -187,6 +202,25 @@ step banner-focus super+n
 said "Super+N goes to it" banner-focus "notification" "$words."
 step banner-leave Escape
 said "Escape goes back" banner-leave "Beta button"
+
+step reply
+WAYLAND_DISPLAY=$SOCKET notify-send -a "Tuna Mail" -A "inline-reply=Answer" -A "open=Open" \
+    "Ada" "Lunch at noon" >"$OUT/answered.log" 2>&1 &
+PIDS="$PIDS $!"
+said "a banner with buttons" reply "notification" "Tuna Mail, Ada, Lunch at noon Just now"
+step reply-focus super+n
+said "Super+N goes to it" reply-focus "Tuna Mail, Ada, Lunch at noon."
+tab_to reply-button "Answer"
+said "Tab goes to its button" reply-button "Answer" "button."
+step reply-field space
+said "which opens a field" reply-field "Answer" "entry."
+echo "=== reply-typed" >>"$SPOKEN"
+xdotool type --delay 300 yes
+said "what is typed there" reply-typed y e s
+step reply-back Escape
+said "Escape leaves the field" reply-back "Tuna Mail, Ada, Lunch at noon."
+step reply-leave Escape
+said "Escape goes back" reply-leave "Beta button"
 
 echo "=== switcher" >>"$SPOKEN"
 xdotool keydown alt key Tab
@@ -228,6 +262,44 @@ fi
 step search-clear Escape
 step search-close Escape
 said "Escape goes back" search-close "Beta button"
+
+FOLDER=org.gnome.desktop.app-folders.folder:/org/gnome/desktop/app-folders/folders/probes/
+gsettings set "$FOLDER" name Zoo
+gsettings set "$FOLDER" apps "['tuna-Speech-probe.desktop', 'tuna-Grid-probe.desktop']"
+gsettings set org.gnome.desktop.app-folders folder-children "['probes']"
+sleep 2
+step grid super+a
+said "the app grid" grid "Search" "entry"
+step grid-first Tab
+said "Tab goes to an app" grid-first "button."
+step grid-menu Menu
+said "its menu" grid-menu "New Window."
+app=$(sed '1,/^=== grid-first$/d; /^===/,$d' "$SPOKEN" | grep -B1 -x 'button\.' | head -1)
+[ "$("$PY" "$LIB" count "$SPOKEN" grid-menu "$app")" -gt 0 ] &&
+    ok "which goes by the app's name" || bad "the menu isn't called $app"
+step grid-menu-next Down
+said "Down goes on" grid-menu-next "Pin to Dash."
+step grid-menu-close Escape
+said "Escape goes back to the app" grid-menu-close "button."
+step grid-menu-again Menu
+said "the menu once more" grid-menu-again "New Window."
+step grid-menu-gone Escape
+said "and back" grid-menu-gone "button."
+# A folder is among the apps by its name.
+step grid-last End
+said "a folder" grid-last "Zoo" "button."
+step folder Return
+said "Enter opens it" folder "Zoo" "dialog" "Rename Folder" "button."
+step folder-next Right
+said "an app in it" folder-next "Grid Probe" "button."
+step folder-close Escape
+said "Escape goes back to the folder" folder-close "Zoo" "button."
+step folder-again Return
+said "Enter opens it once more" folder-again "Zoo" "dialog" "Rename Folder" "button."
+step folder-gone Escape
+said "and back" folder-gone "Zoo" "button."
+step grid-close Escape Escape
+said "Escape goes back" grid-close "Beta button"
 
 step access
 gsettings set org.gnome.desktop.a11y.applications screen-reader-enabled true

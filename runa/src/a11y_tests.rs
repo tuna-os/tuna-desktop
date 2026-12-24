@@ -8,11 +8,13 @@ use rune::edit::{Key, KeyEvent};
 use rune::{Cx, El, Env, Runtime};
 
 use crate::a11y;
+use crate::banner::{self, Banner};
 use crate::keynav::Keys;
+use crate::notices::{Notice, Styled};
 use crate::overview::{self, Search};
 use crate::panel::{self, MenuState, Panel};
-use crate::popups::{self, Popup};
-use crate::session::{Access, App, Cmd, Cmds, Notice, Same, Session};
+use crate::popups;
+use crate::session::{Access, App, Cmd, Cmds, Same, Session};
 
 type Sent = async_channel::Receiver<Cmd>;
 
@@ -22,7 +24,12 @@ fn surface<T: 'static>(
     size: (f32, f32),
 ) -> (Runtime<T>, Sent) {
     let (send, sent) = async_channel::unbounded();
-    let mut rt = Runtime::new(make(Cmds(send)), view, size, Env::new(true, 1.0));
+    let mut rt = Runtime::new(
+        make(Cmds(send, async_channel::unbounded().0)),
+        view,
+        size,
+        Env::new(true, 1.0),
+    );
     settle(&mut rt);
     (rt, sent)
 }
@@ -63,7 +70,8 @@ fn menu(
         session: Arc::new(session),
         cmds,
         month: 0,
-        picked: None,
+        day: None,
+        open_groups: Default::default(),
         unfolded: None,
         tray: None,
         shown: true,
@@ -138,22 +146,22 @@ fn days_can_be_picked_with_the_keyboard() {
     for name in ["Sunday", "Thursday", "Saturday"] {
         assert!(read.contains(name), "{name} is missing from {read}");
     }
-    focus(&mut menu, "day-1-2");
+    focus(&mut menu, "day-9");
     press(&mut menu, Key::Down);
-    assert_eq!(menu.presented_focus_key(), Some("day-2-2"));
+    assert_eq!(menu.presented_focus_key(), Some("day-16"));
     press(&mut menu, Key::Right);
-    assert_eq!(menu.presented_focus_key(), Some("day-2-3"));
+    assert_eq!(menu.presented_focus_key(), Some("day-17"));
     press(&mut menu, Key::Text(" ".into()));
-    let picked = menu.state.picked.expect("a day is picked");
+    let picked = menu.state.day.expect("a day is picked");
     assert_eq!(picked.weekday(), jiff::civil::Weekday::Wednesday);
     assert_eq!(menu.state.month, 0);
     // The last days of the page are in the next month, and turn it.
-    menu.click("day-5-6");
+    menu.click("day-41");
     settle(&mut menu);
     assert_eq!(menu.state.month, 1);
     menu.click("today");
     settle(&mut menu);
-    assert_eq!((menu.state.month, menu.state.picked), (0, None));
+    assert_eq!((menu.state.month, menu.state.day), (0, None));
 }
 
 #[test]
@@ -161,27 +169,30 @@ fn banners_answer_to_keys() {
     let banner = Notice {
         id: 7,
         app: "Mail".into(),
-        icon: String::new(),
         title: "New message".into(),
-        body: "Hello".into(),
-        received: 0,
-        actions: Vec::new(),
-        has_default: false,
+        body: Styled::read("Hello"),
+        ..Notice::default()
     };
     let session = Arc::new(Session {
         banner: Some(banner),
         ..session()
     });
-    let make = |cmds| Popup {
-        session,
-        cmds,
-        shown: true,
+    let make = |cmds| {
+        let mut banner = Banner::new(cmds);
+        banner.set(session);
+        banner.shown = true;
+        banner
     };
-    let (mut rt, sent) = surface(make, popups::banner_view, popups::banner_size());
+    let (mut rt, sent) = surface(make, banner::view, banner::size());
+    assert!(
+        rt.accessibility_json()
+            .to_string()
+            .contains("Mail, New message, Hello")
+    );
     focus(&mut rt, "banner");
     assert_eq!(rt.presented_focus_key(), Some("banner"));
     press(&mut rt, Key::Text(" ".into()));
-    assert_eq!(sent.try_recv(), Ok(Cmd::Dismiss(7)));
+    assert_eq!(sent.try_recv(), Ok(Cmd::HideBanner(7)));
     for (key, cmd) in [
         (Key::Escape, Cmd::LeaveBanner),
         (Key::Delete, Cmd::Dismiss(7)),
@@ -190,7 +201,7 @@ fn banners_answer_to_keys() {
             key,
             mods: Default::default(),
         };
-        rt.update(move |p, tx| assert!(popups::banner_key(p, &event, tx)));
+        rt.update(move |p, tx| assert!(banner::key(p, &event, tx)));
         assert_eq!(sent.try_recv(), Ok(cmd));
     }
 }

@@ -5,7 +5,8 @@ network, a keyring's password, and whether an app may use the location or the sh
 
 Built as part of the proof of concept. **Nobody has reviewed it for security; it needs that before
 it is used on `main` or in a session that matters**
-([#2568](https://github.com/tuna-os/tuna-desktop/issues/2568)).
+([#2568](https://github.com/tuna-os/tuna-desktop/issues/2568)). Until then, typing passwords into
+Rune is allowed in nested and headless sessions only, as an experiment.
 
 ## Who does what
 
@@ -27,11 +28,37 @@ Runa's part:
 |---|---|
 | `runa/src/prompts.rs` | The open questions, on the session thread; takes each answer to the service that asked |
 | `runa/src/prompt.rs` | The dialog with fields. What is typed is only here until it is sent |
+| `runa/src/secret.rs` | `Typed`, the type of every typed answer, and the field it comes from |
 | `runa/src/dialogs.rs` | Permission uses the dialog that logging out uses |
 
 `main` has since changed `polkit.rs`: while the session is locked, a parent's approval of more
 screen time shows on the lock screen, and other requests wait. This branch still has the version
 before that, so the split has to be done again on the new one before any of this goes further.
+
+## How an answer travels
+
+1. A masked field is Rune's `SecretInput`. Only a field that anybody may read, such as a user name,
+   is a `TextEdit`.
+2. Submitting moves the text out into a `Typed`, and the masked field is empty. After two different
+   new keyring passwords both have to be typed again.
+3. The `Typed` moves to the session thread in an `Answer`, over a channel of its own. The commands
+   that wait are handled first, so an answer can't overtake them. It carries the question's number,
+   and is dropped when that question is over.
+4. `Prompts::reply` takes it to the service that asked.
+
+`Typed` is wiped when it goes and prints as redacted, without its length. It can't be cloned,
+compared, displayed or serialised; the build fails if somebody adds that. `Session` and `Cmd` can
+be cloned and compared, so neither can hold one. What describes a field to the dialog has no room
+for a secret either: a masked one only says whether an answer is known already.
+
+These copies remain, each made at one place and as late as possible:
+
+| Copy | Where |
+|---|---|
+| Network: a `String` that nothing wipes, from there to NetworkManager and `secret-tool`. The stored passwords too | `network_values` in `prompts.rs`, `network_agent.rs`, `network_secrets.rs` |
+| Keyring: a `String` that is wiped, for the code that encrypts it | `answer_keyring` in `prompts.rs` |
+| polkit: only lent to the agent, which writes it to polkit's helper | `reply` in `prompts.rs`, `polkit.rs` |
+| Rune's own while it draws a field. It wipes the field's text, but doesn't promise that for text it has shaped while it is revealed | Rune |
 
 ## What must hold
 
@@ -39,17 +66,25 @@ before that, so the split has to be done again on the new one before any of this
 |---|---|
 | 1. An answer reaches only the question it was typed for. Every question has a number of its own | `prompts.rs`'s tests |
 | 2. A new question never takes the keys from one that is being answered: the oldest shows first | `prompts.rs`'s tests |
-| 3. Nothing typed or stored is in `Session`, the log or the accessibility tree | `runa/prompts`, `tests.rs` |
-| 4. No question shows while the session is locked, and what was typed before is gone after | `runa/prompts` for the first, `tests.rs` for the second. Locking over an open question was not tried in a session |
+| 3. Nothing typed or stored is in `Session`, `Cmd`, the log or the accessibility tree | `runa/prompts` searches the whole log and the tree after accepted, refused, cancelled and lock-interrupted requests, and while polkit's password is revealed; `tests.rs`; `session.rs`'s tests search all that `Session` and `Cmd` print |
+| 4. No question shows while the session is locked, and what was typed before is gone after | `runa/prompts`, also with the idle lock over an open polkit question: the same question is back afterwards, and its field is empty; `tests.rs` for the second |
 | 5. A keyring's password can't be read on the bus, nor asked for in another program's name | `runa/prompts`, with the GTK shell's stand-in |
 | 6. Permission is never the default: Enter and Escape deny | `runa/prompts` |
 | 7. `disable-show-password` hides the button that shows what is typed, here and on the lock screen | `tests.rs` |
+
+`runa/prompts` types a different random password into each dialog, and the stand-ins confirm what they
+received, and that they got no cancelled one. It searches the tree as `tuna-agent snapshot` prints
+it: names, descriptions and the text of plain fields, not what a password field gives as its text.
 
 `runa/prompts` has stand-ins for polkit, NetworkManager, GeoClue and a keyring ask, on buses of
 their own. The real ones were not tried, and neither were Orca, VPN
 plugins, smart cards, and picking a new network with a password in quick settings.
 
-Rune wipes the fields' text when it goes. Copies on the way to a service are only partly wiped.
+Still open ([#2643](https://github.com/tuna-os/tuna-desktop/issues/2643)):
+
+- The network agent's plain `String`s, for typed and for stored passwords
+- No pull request runs `cargo test` in `runa/`
+  ([#2566](https://github.com/tuna-os/tuna-desktop/issues/2566)): only the session scripts run
 
 The shell's shortcuts, and so Super+L, do nothing while a question is open. That is the
 compositor's rule for windows that take all keys, in both shells.

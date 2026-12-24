@@ -73,7 +73,7 @@ pub(crate) fn image_hint(
                         picture: Vec::new(),
                     });
                 }
-                read_picture(&local_path(path)?)?
+                read_local(path)?
             }
             _ => return None,
         };
@@ -97,6 +97,13 @@ fn local_path(text: &str) -> Option<PathBuf> {
     let (path, host) = glib::filename_from_uri(text).ok()?;
     host.is_none_or(|host| host.is_empty() || host.eq_ignore_ascii_case("localhost"))
         .then_some(path)
+}
+
+/// The bytes of a picture that a sender names by its absolute path or `file://`
+/// URI: a regular file on this host of at most [`MAX_ICON_BYTES`]. Never blocks
+/// on what isn't a file.
+pub fn read_local(name: &str) -> Option<Vec<u8>> {
+    read_picture(&local_path(name)?)
 }
 
 /// The bytes of a regular file of at most [`MAX_ICON_BYTES`].

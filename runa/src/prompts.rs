@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use gio::prelude::*;
-use tuna_shell_control::{Secret, gsettings};
+use tuna_shell_control::gsettings;
 use zeroize::Zeroizing;
 
 use crate::consent::{self, Choice};
@@ -21,7 +21,8 @@ use crate::location::{LocationAgent, LocationPrompt};
 use crate::network_agent::{self as network, NetworkAgent};
 use crate::network_secrets::Field;
 use crate::polkit::{self, PolkitAgent};
-use crate::session::{Cmd, Dialog, Needs, Prompt, PromptField};
+use crate::secret::Typed;
+use crate::session::{Cmd, Dialog, FieldKind, Needs, Prompt, PromptField};
 use crate::shortcut_consent;
 
 /// Who asks for something to be typed. Each has one question at a time.
@@ -104,7 +105,6 @@ impl polkit::Dialog for PolkitView {
                 user: Some((user.into(), administrator)),
                 fields: vec![PromptField {
                     label: "Password".into(),
-                    secret: true,
                     needs: Needs::Something,
                     ..Default::default()
                 }],
@@ -170,17 +170,19 @@ impl network::Dialog for NetworkView {
         *self.known.borrow_mut() = fields.iter().map(|f| Zeroizing::new(known(f))).collect();
         let field = |f: &Field| PromptField {
             label: f.label.clone(),
-            secret: f.password,
             fixed: f.key.is_none(),
-            text: match f.password {
-                true => String::new(),
-                false => f.value.clone(),
+            kind: match f.password {
+                true => FieldKind::Secret {
+                    known: f.valid(&f.value),
+                },
+                false => FieldKind::Plain {
+                    text: f.value.clone(),
+                },
             },
-            needs: Needs::Network(Field {
-                value: String::new(),
-                ..f.clone()
-            }),
-            known: f.password && f.valid(&f.value),
+            needs: Needs::Network {
+                pin: f.key.as_deref() == Some("pin"),
+                validator: f.validator.clone(),
+            },
         };
         self.board.put(
             Source::Network,
@@ -215,7 +217,6 @@ impl keyring::Surface for KeyringView {
         self.asked.set(Some((view.kind, props.password_new)));
         let field = |label: &str| PromptField {
             label: label.into(),
-            secret: true,
             ..Default::default()
         };
         let fields = match (view.kind, props.password_new) {
@@ -273,6 +274,17 @@ impl consent::View for PermissionView {
         self.board.permissions.borrow_mut().remove(&self.topic);
         (self.board.changed)();
     }
+}
+
+/// What goes to NetworkManager's agent, which takes `String`s: what was typed, and for a field left
+/// empty what was known before.
+fn network_values(values: Vec<Typed>, known: &[Zeroizing<String>]) -> Vec<String> {
+    let known = known.iter().map(Some).chain(std::iter::repeat(None));
+    let value = |(value, known): (Typed, Option<&Zeroizing<String>>)| match known {
+        Some(known) if value.is_empty() => known.to_string(),
+        _ => value.into_string(),
+    };
+    values.into_iter().zip(known).map(value).collect()
 }
 
 type OnEvent = Rc<dyn Fn(keyring::Event)>;
@@ -452,42 +464,42 @@ impl Prompts {
     }
 
     /// The user's answer to a question: a value for each field, and the check mark.
-    pub fn reply(&self, id: u64, values: Vec<Secret>, check: bool) {
-        let mut values: Vec<_> = values.into_iter().map(|v| Zeroizing::new(v.0)).collect();
+    pub fn reply(&self, id: u64, values: Vec<Typed>, check: bool) {
         match self.source(id) {
             Some(Source::Polkit) => {
-                let password = values.first().map_or("", |v| v.as_str());
-                self.polkit.submit(password);
+                if let Some(password) = values.first() {
+                    password.expose(|p| self.polkit.submit(p));
+                }
             }
             Some(Source::Network) => {
-                let known = self.known.borrow().clone();
-                for (value, known) in values.iter_mut().zip(known) {
-                    if value.is_empty() {
-                        *value = known;
-                    }
-                }
+                let values = network_values(values, &self.known.borrow());
                 // The agent refuses what isn't valid.
-                self.network
-                    .submit(values.iter().map(|v| v.to_string()).collect());
+                self.network.submit(values);
             }
-            Some(Source::Keyring) => self.answer_keyring(&mut values, check),
+            Some(Source::Keyring) => self.answer_keyring(values, check),
             None => {}
         }
     }
 
-    fn answer_keyring(&self, values: &mut Vec<Zeroizing<String>>, choice: bool) {
+    fn answer_keyring(&self, values: Vec<Typed>, choice: bool) {
         let Some((kind, new)) = self.asked.get() else {
             return;
         };
-        let mut values = std::mem::take(values).into_iter();
-        let secret = values.next().unwrap_or_default();
         let event = match kind {
             Kind::Confirm => keyring::Event::Confirm { choice },
             Kind::Password => {
-                let again = values.next().unwrap_or_default();
-                let checked = match new {
-                    true => keyring::check_new_password(&secret, &again, keyring::paranoid()),
-                    false => Ok(()),
+                let mut values = values.into_iter();
+                let Some(secret) = values.next() else {
+                    return;
+                };
+                let checked = match (new, values.next()) {
+                    (true, Some(again)) => secret.expose(|secret| {
+                        again.expose(|again| {
+                            keyring::check_new_password(secret, again, keyring::paranoid())
+                        })
+                    }),
+                    (true, None) => Err(keyring::MISMATCH),
+                    (false, _) => Ok(()),
                 };
                 if let Err(why) = checked {
                     self.board.edit(Source::Keyring, |p| {
@@ -496,6 +508,8 @@ impl Prompts {
                     });
                     return self.tell_keyring(keyring::Event::Warning(why.into()));
                 }
+                // What encrypts it for the keyring takes a `String`, and wipes it.
+                let secret = Zeroizing::new(secret.into_string());
                 keyring::Event::Password { secret, choice }
             }
         };
@@ -530,7 +544,7 @@ impl Prompts {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use consent::View as _;
     use keyring::Surface as _;
     use network::Dialog as _;
@@ -538,15 +552,38 @@ mod tests {
 
     use super::*;
 
-    type Answers = Rc<RefCell<Vec<(u64, bool)>>>;
+    pub(crate) type Answers = Rc<RefCell<Vec<(u64, bool)>>>;
 
-    fn prompts() -> (Rc<Prompts>, Answers) {
+    pub(crate) fn prompts() -> (Rc<Prompts>, Answers) {
         let answers = Answers::default();
         let shortcuts = {
             let answers = answers.clone();
             Rc::new(move |request, allow| answers.borrow_mut().push((request, allow)))
         };
         (Prompts::new(|| (), shortcuts, |_| ()), answers)
+    }
+
+    /// The password a network has already.
+    pub(crate) const STORED: &str = "stored-secret";
+
+    pub(crate) fn ask_polkit(p: &Prompts) {
+        polkit(p);
+    }
+
+    pub(crate) fn ask_network(p: &Prompts) {
+        network(p).show("Authentication required", "Home", &[wifi()]);
+    }
+
+    /// Asks for a keyring's password, and returns what the keyring is told.
+    pub(crate) fn ask_keyring(p: &Prompts, new: bool) -> Rc<RefCell<Vec<String>>> {
+        keyring_asks(p, new).1
+    }
+
+    fn network(p: &Prompts) -> NetworkView {
+        NetworkView {
+            board: p.board.clone(),
+            known: p.known.clone(),
+        }
     }
 
     fn polkit(p: &Prompts) -> PolkitView {
@@ -560,7 +597,7 @@ mod tests {
         Field {
             key: Some("psk".into()),
             label: "Password".into(),
-            value: "stored-secret".into(),
+            value: STORED.into(),
             password: true,
             validator: Some(network::WifiSecret::Psk),
         }
@@ -595,18 +632,58 @@ mod tests {
         (view, heard)
     }
 
-    fn secrets(values: &[&str]) -> Vec<Secret> {
-        values.iter().map(|v| Secret((*v).into())).collect()
+    fn secrets(values: &[&str]) -> Vec<Typed> {
+        let typed = |v: &&str| Typed::from(rune::SecretString::from(*v));
+        values.iter().map(typed).collect()
+    }
+
+    #[test]
+    fn a_network_gets_what_was_typed_or_else_what_was_known() {
+        let known = [STORED, STORED, ""].map(|k| Zeroizing::new(k.to_owned()));
+        let values = network_values(secrets(&["typed", "", ""]), &known);
+        assert_eq!(values, ["typed", STORED, ""]);
+    }
+
+    #[test]
+    fn a_network_field_takes_what_the_agent_takes() {
+        let (p, _) = prompts();
+        let pin = Field {
+            key: Some("pin".into()),
+            validator: None,
+            ..wifi()
+        };
+        let name = Field {
+            key: None,
+            value: "ada".into(),
+            password: false,
+            ..pin.clone()
+        };
+        let new = Field {
+            value: String::new(),
+            ..wifi()
+        };
+        let fields = [wifi(), new, pin, name];
+        network(&p).show("Authentication required", "Home", &fields);
+        let shown = p.first().unwrap().fields;
+        for text in ["12345678", "1234", "abc", "abcdefgh", &"f".repeat(64)] {
+            for (field, shown) in fields.iter().zip(&shown) {
+                assert_eq!(shown.takes(text), field.valid(text), "{shown:?}: {text}");
+            }
+        }
+        // Empty stands for what is known, if that is any good.
+        assert_eq!(
+            shown.iter().map(|f| f.takes("")).collect::<Vec<_>>(),
+            [true, false, false, true]
+        );
+        let ada = FieldKind::Plain { text: "ada".into() };
+        assert!(shown[3].kind == ada && shown[3].fixed);
     }
 
     #[test]
     fn the_oldest_question_shows_until_it_is_over() {
         let (p, _) = prompts();
         let first = polkit(&p);
-        let network = NetworkView {
-            board: p.board.clone(),
-            known: p.known.clone(),
-        };
+        let network = network(&p);
         network.show("Authentication required", "Home", &[wifi()]);
         let shown = p.first().unwrap();
         assert_eq!(shown.title, "Authentication Required");
@@ -614,7 +691,8 @@ mod tests {
         let next = p.first().unwrap();
         assert!(next.body == "Home" && next.id != shown.id);
         // The stored password is known here and shown to nobody.
-        assert!(next.fields[0].known && !format!("{next:?}").contains("stored-secret"));
+        assert_eq!(next.fields[0].kind, FieldKind::Secret { known: true });
+        assert!(!format!("{next:?}").contains(STORED));
         network.close();
         assert!(p.first().is_none() && p.known.borrow().is_empty());
     }

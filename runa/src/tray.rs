@@ -45,7 +45,7 @@ const SETTLE: Duration = Duration::from_millis(50);
 type Picture = Same<Option<Pixels>>;
 
 /// An icon in the top bar.
-#[derive(Clone, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct TrayItem {
     /// Stands for the program in what the surfaces ask.
     pub id: u64,
@@ -67,7 +67,7 @@ pub enum Mark {
     Radio(bool),
 }
 
-#[derive(Clone, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct TrayRow {
     pub id: i32,
     pub label: String,

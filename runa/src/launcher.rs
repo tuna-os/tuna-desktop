@@ -54,7 +54,7 @@ impl Item {
 }
 
 /// What the surfaces draw of all this.
-#[derive(Clone, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct View {
     pub pages: Same<Vec<Vec<Item>>>,
     pub columns: usize,

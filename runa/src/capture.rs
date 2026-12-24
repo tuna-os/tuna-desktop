@@ -65,7 +65,7 @@ impl Frozen {
 }
 
 /// What the tool was opened with, until it is closed.
-#[derive(Clone, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Tool {
     pub open: Option<Same<Frozen>>,
     /// The surface keeps the keyboard, which the clipboard needs, but shows nothing.

@@ -761,6 +761,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "gweather-sys"
+version = "4.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5bd48d8a64d00703dc2a77efb2284c07192a1345d0162e0bc15488b55d577f0e"
+dependencies = [
+ "gio-sys 0.22.11",
+ "glib-sys 0.22.11",
+ "gobject-sys 0.22.9",
+ "libc",
+ "system-deps 7.0.8",
+]
+
+[[package]]
 name = "hash32"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1104,6 +1117,18 @@ name = "libc"
 version = "0.2.192"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308"
+
+[[package]]
+name = "libgweather"
+version = "4.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "18dd39da07edc7e068f1b02da95d5813030343cfd94ae1f132d25695ba8e6c9f"
+dependencies = [
+ "gio 0.22.11",
+ "glib 0.22.11",
+ "gweather-sys",
+ "libc",
+]
 
 [[package]]
 name = "linux-raw-sys"
@@ -1484,10 +1509,12 @@ dependencies = [
  "hkdf",
  "jiff",
  "libc",
+ "libgweather",
  "num-bigint",
  "rune",
  "rune-adwaita",
  "rustix",
+ "serde",
  "serde_json",
  "sha2 0.11.3",
  "tempfile",

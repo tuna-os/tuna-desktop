@@ -1,7 +1,7 @@
 //! The top bar and the two menus that open from it.
 
-use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::collections::{BTreeMap, HashSet};
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use adw::shell::{self, Day, panel_height};
@@ -10,16 +10,21 @@ use jiff::civil::Date;
 use rune::edit::Key;
 use rune::*;
 
+use crate::a11y;
 use crate::core::{GNOME_SETTINGS, TUNA_SETTINGS};
+use crate::displays;
 use crate::input_menu;
+use crate::logic;
+use crate::notices;
 use crate::remote_access_rules::STOP_SHARING;
 use crate::services::Ask;
 use crate::session::{
-    Cmd, Cmds, Level, Notice, OpenMenu, PowerAction, Quick, QuickMenu, QuickRow, QuickSlide,
-    Session, Slides,
+    Cmd, Cmds, Level, OpenMenu, PowerAction, Quick, QuickMenu, QuickRow, QuickSlide, Session,
+    Slides,
 };
 use crate::tray::TrayAsk;
-use crate::{a11y, clock, extras, kbd_backlight, tray_view};
+use crate::words::tr;
+use crate::{extras, kbd_backlight, tray_view};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Menu {
@@ -40,6 +45,8 @@ pub struct Panel {
     open: Option<(Menu, PopupId)>,
     /// The menu open in quick settings, by the key of its button.
     unfolded: Option<String>,
+    /// The day whose events the date menu shows, instead of today.
+    day: Option<Date>,
     size: (f32, f32),
     /// Where the clock and the system button are, `[x, y, w, h]`.
     clock_at: [f32; 4],
@@ -63,6 +70,7 @@ impl Panel {
             bar: None,
             open: None,
             unfolded: None,
+            day: None,
             size: (0.0, 0.0),
             clock_at: [0.0; 4],
             input_at: [0.0; 4],
@@ -112,7 +120,7 @@ impl Panel {
         }
         if let Some((_, id)) = self.open {
             self.host
-                .update_popup_state(id, |m: &mut MenuState| m.session = session);
+                .update_popup_state(id, |m: &mut MenuState| m.set(session));
             self.fit();
         }
     }
@@ -153,7 +161,7 @@ impl Panel {
     /// Where the menu's button is, and how big the menu is.
     fn room(&self, menu: Menu) -> ([f32; 4], (f32, f32)) {
         match menu {
-            Menu::Date => (self.clock_at, date_size(&self.session)),
+            Menu::Date => (self.clock_at, date_size(&self.session, self.day)),
             Menu::System => (
                 self.system_at,
                 system_size(&self.session, self.unfolded.as_deref()),
@@ -188,6 +196,7 @@ impl Panel {
 
     fn close(&mut self) -> Option<Menu> {
         let (menu, id) = self.open.take()?;
+        self.cmds.send(Cmd::ListOpen(false));
         self.host.dismiss(id, PopupDismissReason::Programmatic);
         self.release_keys();
         self.closed(menu);
@@ -295,18 +304,22 @@ impl Panel {
         }
         type View = fn(&MenuState, &mut Cx<MenuState>) -> El;
         let (label, view): (_, View) = match menu {
-            Menu::Date => ("Date and Time", date_menu),
-            Menu::System => ("Quick Settings", system_menu),
-            Menu::Access => ("Accessibility", a11y::menu),
-            Menu::Input => ("Keyboard", input_menu::view),
+            Menu::Date => (*DATE, date_menu),
+            Menu::System => (*QUICK, system_menu),
+            Menu::Access => (*ACCESS, a11y::menu),
+            Menu::Input => (*KEYBOARD, input_menu::view),
             Menu::Tray(_) => ("Tray Icon Menu", tray_view::view),
         };
-        self.unfolded = None;
+        (self.unfolded, self.day) = (None, None);
         let keyboard = keyboard || self.held;
         let (at, size) = self.room(menu);
         self.size = size;
         if menu == Menu::System {
             self.cmds.send(Cmd::QuickOpened);
+        }
+        self.cmds.send(Cmd::ListOpen(menu == Menu::Date));
+        if menu == Menu::Date {
+            self.cmds.send(events_needed(&self.session, 0));
         }
         let mut tray = None;
         if let Menu::Tray(id) = menu {
@@ -321,7 +334,8 @@ impl Panel {
             session,
             cmds,
             month: 0,
-            picked: None,
+            day: None,
+            open_groups: HashSet::new(),
             unfolded: None,
             tray,
             shown: false,
@@ -360,6 +374,10 @@ pub fn poll(panel: &mut Panel, _: f64, tx: &mut Tx) -> bool {
         match action.id() {
             OPEN_APP => panel.cmds.send(Cmd::OpenApp(payload.into())),
             UNFOLD => panel.unfold(payload),
+            DAY => {
+                panel.day = payload.parse().ok();
+                panel.fit();
+            }
             _ => {}
         }
     }
@@ -374,6 +392,7 @@ pub fn poll(panel: &mut Panel, _: f64, tx: &mut Tx) -> bool {
             let menu = panel.open.take().map(|(menu, _)| menu);
             menu.into_iter().for_each(|menu| panel.closed(menu));
             panel.held = false;
+            panel.cmds.send(Cmd::ListOpen(false));
             panel.release_keys();
             tx.blur();
             changed = true;
@@ -402,7 +421,7 @@ pub fn view(p: &Panel, cx: &mut Cx<Panel>) -> El {
         .child(shell::workspace_dots(s.workspaces.len(), active));
 
     let open = p.is_open(Menu::Date);
-    let clock = shell::panel_button("clock", "Date and Time", 12.0, open)
+    let clock = shell::panel_button("clock", *DATE, 12.0, open)
         .role("menu")
         .description(s.clock.clone())
         .expanded(open)
@@ -495,8 +514,10 @@ pub struct MenuState {
     pub cmds: Cmds,
     /// The month shown, counted from this one.
     pub month: i32,
-    /// The day the user picked in the calendar, unless that is today.
-    pub picked: Option<Date>,
+    /// The day of the calendar that was picked, instead of today.
+    pub day: Option<Date>,
+    /// The groups of notifications that are open.
+    pub open_groups: HashSet<String>,
     /// The part of quick settings that is open.
     pub unfolded: Option<String>,
     /// The program in the tray whose menu this is.
@@ -509,7 +530,25 @@ pub struct MenuState {
     pub sender: Option<PopupActionSender>,
 }
 
+/// The names of the menus. Rune wants them to live as long as the program.
+static DATE: LazyLock<&str> = LazyLock::new(|| tr("Date and Time").leak());
+static QUICK: LazyLock<&str> = LazyLock::new(|| tr("Quick Settings").leak());
+static ACCESS: LazyLock<&str> = LazyLock::new(|| tr("Accessibility").leak());
+static KEYBOARD: LazyLock<&str> = LazyLock::new(|| tr("Keyboard").leak());
+
+/// Asks for the events of the calendar's page `months` after this one.
+fn events_needed(s: &Session, months: i32) -> Cmd {
+    let month = jiff::ZonedDateTime::now().date().first_of_month() + months.months();
+    let days = s.dates.month_page(month);
+    Cmd::ShowDays(days[0], days[days.len() - 1])
+}
+
 impl MenuState {
+    fn set(&mut self, session: Arc<Session>) {
+        self.session = session;
+        notices::still_open(&self.session, &mut self.open_groups);
+    }
+
     /// The menu, which moves in once its surface is there.
     pub fn unfolding(&self, menu: El) -> El {
         let surface = col().w_full().h_full();
@@ -524,8 +563,32 @@ impl MenuState {
         if self.keyboard { e.autofocus() } else { e }
     }
 
+    pub fn close(&self, tx: &mut Tx) {
+        if let Some(sender) = &self.sender {
+            sender.emit_and_dismiss("done", tx);
+        }
+    }
+
+    /// Shows the month `months` after this one, and a day other than today.
+    fn show_day(&mut self, months: i32, day: Option<Date>) {
+        (self.month, self.day) = (months, day);
+        self.cmds.send(events_needed(&self.session, months));
+        // Another day may have more events, and need more room.
+        if let Some(sender) = &self.sender {
+            sender.emit_with(DAY, day.map(|day| day.to_string()).unwrap_or_default());
+        }
+    }
+
+    /// Turns the calendar's pages. As in GNOME, the same day of the other month is picked.
+    fn turn(&mut self, by: i32) {
+        let today = jiff::ZonedDateTime::now().date();
+        let day = self.day.unwrap_or(today);
+        let day = day.checked_add(by.months()).unwrap_or(day);
+        self.show_day(self.month + by, Some(day));
+    }
+
     /// Makes `e` open an app and close the menu.
-    fn opens(&self, e: El, app: &str) -> El {
+    pub fn opens(&self, e: El, app: &str) -> El {
         match &self.sender {
             Some(sender) => e.on_press(sender.on_press_with_dismiss(OPEN_APP, app)),
             None => e,
@@ -551,14 +614,16 @@ impl MenuState {
         let closes = self.sender.is_some();
         e.on_press(move |m: &mut MenuState, tx: &mut Tx| {
             m.cmds.send(cmd.clone());
-            if closes && let Some(sender) = &m.sender {
-                sender.emit_and_dismiss("done", tx);
+            if closes {
+                m.close(tx);
             }
         })
     }
 }
 
 const OPEN_APP: &str = "open-app";
+/// A day of the calendar was picked.
+const DAY: &str = "day";
 const UNFOLD: &str = "unfold";
 /// The buttons of quick settings that open a menu and aren't toggles.
 pub const POWER_MENU: &str = "power";
@@ -904,22 +969,27 @@ fn slide_view(key: &str, slide: &QuickSlide, accent: Option<Color>) -> El {
     el().h(SLIDE).px(12.0).child(track)
 }
 
-/// GNOME's, with the calendar and, if Clocks is installed, its card below it.
-pub fn date_size(s: &Session) -> (f32, f32) {
-    // What bigger text adds to what is above the month, and to the card.
-    let line = shell::body().line_height - 19.0;
-    let text = line + shell::large(800.0).line_height - 25.0;
-    let card = s.app(CLOCKS).map_or(0.0, |_| 64.0 + line);
-    let (width, height) = (shell::calendar_width(), shell::calendar_height());
-    let height = 425.0 + height - 307.0 + text + card;
-    (
-        766.0 + width - 280.0,
-        height.min(s.screen.1 - panel_height()),
-    )
-}
+/// The date menu without the cards below its calendar.
+const DATE_SIZE: (f32, f32) = (766.0, 424.0);
+/// How far what is left to scroll to fades away.
+const FADE: f32 = 68.0;
+/// From the calendar to the first card.
+const DISPLAYS_GAP: f32 = 15.0;
 
-/// The app behind Add World Clocks.
-const CLOCKS: &str = "org.gnome.clocks";
+/// Room for the cards, which scroll where the screen is too low.
+pub fn date_size(s: &Session, day: Option<Date>) -> (f32, f32) {
+    let day = day.unwrap_or_else(|| jiff::ZonedDateTime::now().date());
+    let (mut width, mut height) = DATE_SIZE;
+    // What bigger text adds to the month, and to the two lines above it.
+    width += shell::calendar_width() - 280.0;
+    height += shell::calendar_height() - 307.0;
+    height += shell::body().line_height + shell::large(800.0).line_height - 44.0;
+    match displays::height(s, day) {
+        0.0 => {}
+        cards => height += DISPLAYS_GAP + cards,
+    }
+    (width, height.min(s.screen.1 - panel_height()))
+}
 
 /// The notifications that came in, and a calendar.
 pub fn date_menu(m: &MenuState, cx: &mut Cx<MenuState>) -> El {
@@ -929,150 +999,102 @@ pub fn date_menu(m: &MenuState, cx: &mut Cx<MenuState>) -> El {
         .grow(1.0)
         .min_h(0.0)
         .padding(4.0)
-        .child(notices(m))
+        .on_key(|m: &mut MenuState, key, _| {
+            // It closes the groups first, and then the menu.
+            let closes = key.key == Key::Escape && !m.open_groups.is_empty();
+            if closes {
+                m.open_groups.clear();
+            }
+            closes
+        })
+        .child(notices::list(m))
         .child(line)
         .child(calendar(m));
     m.unfolding(shell::menu(30.0, 6.0, content))
 }
 
-fn notices(m: &MenuState) -> El {
-    let s = &*m.session;
-    let some = !s.notices.is_empty();
-    let clear = shell::text_button("clear", "Clear", some)
-        .on_press(|m: &mut MenuState| m.cmds.send(Cmd::ClearNotices));
-    let controls = row().px(12.0).pt(12.0).pb(9.0).child(clear);
-    let list = if some {
-        let now = jiff::Timestamp::now().as_second() as u64;
-        let cards = s.notices.iter().map(|n| card(n, now));
-        col()
-            .grow(1.0)
-            .min_h(0.0)
-            .pr(12.0)
-            .scroll(ScrollSpec::default())
-            .children(cards)
-    } else {
-        // In the middle of the whole column, as if Clear weren't there.
-        shell::placeholder("no-notifications-symbolic", "No Notifications").pt(49.0)
-    };
-    col().w(425.0).h_full().child(list).child(controls)
-}
-
-fn card(n: &Notice, now: u64) -> El {
-    let id = n.id;
-    let close = shell::message_button(&format!("close-{id}"), "Close", "window-close-symbolic")
-        .on_press(move |m: &mut MenuState| m.cmds.send(Cmd::Dismiss(id)));
-    let card = shell::message(message(n, &clock::ago(now, n.received)), None, close)
-        .key(format!("notice-{id}"))
-        .mb(12.0);
-    if !n.has_default {
-        return card;
-    }
-    card.role("button")
-        .label(n.title.clone())
-        .on_press(move |m: &mut MenuState| m.cmds.send(Cmd::Invoke(id, "default".into())))
-}
-
-/// What a notification says, for its card in the menu and its banner.
-pub fn message<'a>(n: &'a Notice, time: &'a str) -> shell::Message<'a> {
-    let icon = if n.icon.is_empty() {
-        "application-x-executable-symbolic"
-    } else {
-        &n.icon
-    };
-    shell::Message {
-        source: &n.app,
-        icon,
-        time,
-        title: &n.title,
-        body: &n.body,
-    }
-}
-
-/// From the month one day is in to the other's.
-fn months_between(from: Date, to: Date) -> i32 {
-    let count = |d: Date| i32::from(d.year()) * 12 + i32::from(d.month());
-    count(to) - count(from)
-}
-
 fn calendar(m: &MenuState) -> El {
+    let dates = &m.session.dates;
     let today = jiff::ZonedDateTime::now().date();
+    let shown = m.day.unwrap_or(today);
     let month = today.first_of_month() + m.month.months();
-    let picked = m.picked.unwrap_or(today);
-    // Today can be pressed when another month or day shows.
-    let away = m.month != 0 || picked != today;
+    // Today can be pressed when another day or month shows.
+    let away = m.month != 0 || shown != today;
     let shade = shell::tint(if away || shell::look().high_contrast {
         1.0
     } else {
         0.5
     });
-    let weekday = today.strftime("%A").to_string();
-    let date = today.strftime("%B %-d %Y").to_string();
+    let date = dates.day(today);
     let head = col()
         .key("today")
         .mx(4.0)
         .mt(4.0)
         .padding(10.0)
+        .pt(11.0)
+        .pb(9.0)
         .radius(12.0)
-        .child(shell::line(weekday, shell::bold()).color(shade))
+        .child(shell::line(dates.weekday(today), shell::bold()).color(shade))
         .child(shell::line(date.clone(), shell::large(800.0)).color(shade));
     let head = match away {
         true => head
             .role("button")
             .label(date)
             .hover_fill(shell::tint(0.07))
-            .on_press(|m: &mut MenuState| {
-                m.month = 0;
-                m.picked = None;
-            }),
+            .on_press(|m: &mut MenuState| m.show_day(0, None)),
         false => head,
     };
 
-    let page: Vec<Date> = clock::month_page(month).collect();
+    let page = dates.month_page(month);
     let days: Vec<Day> = page
         .iter()
-        .map(|&day| Day {
+        .map(|day| Day {
             number: day.day() as u8,
-            today: day == today,
-            selected: day == picked,
-            weekend: clock::is_weekend(day),
+            label: format!("{}, {}", dates.weekday(*day), dates.day(*day)),
+            today: *day == today,
+            weekend: logic::is_weekend(*day),
             other_month: day.month() != month.month(),
+            selected: *day == shown,
+            events: !displays::events_of(&m.session, *day).is_empty(),
         })
         .collect();
-    let same_year = month.year() == today.year();
-    let title = month
-        .strftime(if same_year { "%B" } else { "%B %Y" })
-        .to_string();
     let pagers = [
         m.first(shell::calendar_pager(
             "previous-month",
-            "Previous month",
+            &tr("Previous month"),
             "pan-start-symbolic",
         ))
-        .on_press(|m: &mut MenuState| m.month -= 1),
-        shell::calendar_pager("next-month", "Next month", "pan-end-symbolic")
-            .on_press(|m: &mut MenuState| m.month += 1),
+        .on_press(|m: &mut MenuState| m.turn(-1)),
+        shell::calendar_pager("next-month", &tr("Next month"), "pan-end-symbolic")
+            .on_press(|m: &mut MenuState| m.turn(1)),
     ];
-    let weekdays = ["S", "M", "T", "W", "T", "F", "S"];
-    let weekdays = std::array::from_fn(|i| (weekdays[i], page[i].strftime("%A").to_string()));
-    let press = |i: usize, cell: El| {
-        let day = page[i];
-        cell.on_press(move |m: &mut MenuState| {
-            m.picked = Some(day);
-            m.month = months_between(today, day);
-        })
+    let press = |at: usize, e: El| {
+        let day = page[at];
+        let months = (day.year() - today.year()) as i32 * 12 + (day.month() - today.month()) as i32;
+        e.on_press(move |m: &mut MenuState| m.show_day(months, Some(day)))
     };
     let accent = hex(m.session.accent);
-    let page = shell::calendar(&title, weekdays, &days, accent, pagers, press);
+    let title = dates.month(month, today);
+    let page = shell::calendar(&title, dates.weekdays(), &days, accent, pagers, press);
 
-    let column = col()
+    let cards = displays::cards(m, shown, today);
+    let cards = col()
+        .key("displays")
+        .role("group")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .gap(displays::GAP)
+        .px(4.0)
+        .pt(DISPLAYS_GAP)
+        .scroll(ScrollSpec::default())
+        .scroll_edge_fade(FADE)
+        .children(cards);
+    col()
         .w(shell::calendar_width() + 10.0)
+        .h_full()
+        .min_h(0.0)
         .child(head)
-        .child(page.mt(11.0).mx(5.0));
-    if m.session.app(CLOCKS).is_none() {
-        return column;
-    }
-    let clocks = shell::section("world-clocks", "Add World Clocks…")
-        .mx(4.0)
-        .mt(15.0);
-    column.child(m.opens(clocks, CLOCKS))
+        .child(page.mt(11.0).mx(5.0))
+        .child(cards)
 }

@@ -1,6 +1,7 @@
 //! The session: one thread with a GLib main loop owns the control socket, the
 //! settings, the notification service and the timers. It hands the surfaces a
-//! new [`Session`] after every change and carries out their [`Cmd`]s.
+//! new [`Session`] after every change, carries out their [`Cmd`]s and takes their
+//! [`Answer`]s to whoever asked.
 
 use std::cell::{Cell, RefCell};
 use std::os::fd::AsRawFd;
@@ -15,32 +16,35 @@ use tuna_shell_host::apps::{self, AppEntry};
 use tuna_shell_host::control::{
     CloseDialogRequest, ControlClient, ControlError, Handled, WindowMenuRequest,
 };
-use tuna_shell_host::intake::NotificationBus;
+use tuna_shell_host::intake::{Invoked, NotificationBus};
 use tuna_shell_host::notification_policy::GioPolicyStore;
-use tuna_shell_host::notifications::{
-    Notification, NotificationAction, NotificationCenter, Urgency,
-};
+use tuna_shell_host::notifications::{NotificationAction, NotificationCenter, Urgency};
 
 use crate::auth::{Auth, Timers};
 use crate::battery;
 use crate::capture::{self, Shot, Taken};
 use crate::clock::{self, ClockSettings};
 use crate::commands;
+use crate::dates::Dates;
 use crate::device_dialog::Devices;
+use crate::displays::{self, Sources};
 use crate::extras::Extras;
 use crate::indicators::{self, Place, Status};
 use crate::input::Input;
 use crate::launcher::{self, Launcher, Undo};
 use crate::light::Light;
 use crate::logic::{self, ClockFormat};
+use crate::messages;
 use crate::monitors::Monitors;
+use crate::mpris::Mpris;
+use crate::pictures::Pictures;
 use crate::power::{self, EndSession, Wanted};
 use crate::programs::{self, Asked, Programs};
 use crate::prompts::Prompts;
 use crate::run_completion::{command_completion, completion_dirs, completion_prefix};
 use crate::services::{Ask, Services, brightness_level};
 use crate::session::{
-    App, Battery, Cmd, Dialog, Level, LockView, Notice, Osd, PowerAction, Redraw, RunCommand, Same,
+    Answer, App, Battery, Cmd, Dialog, Level, LockView, Osd, PowerAction, Redraw, RunCommand, Same,
     Session, Stuck, Toggles, Window, WindowMenu, WindowRow,
 };
 use crate::sharing::Sharing;
@@ -50,9 +54,7 @@ use crate::shortcuts_overlay;
 use crate::tray::Tray;
 use crate::{bus_names, keybindings, tray_switch};
 
-/// `MessageTray.NOTIFICATION_TIMEOUT` and `osdWindow.HIDE_TIMEOUT` of GNOME
-/// Shell 51, and the workspace popup's `DISPLAY_TIMEOUT`.
-const BANNER_TIMEOUT: Duration = Duration::from_millis(4000);
+/// `osdWindow.HIDE_TIMEOUT` of GNOME Shell 51, and the workspace popup's `DISPLAY_TIMEOUT`.
 const OSD_TIMEOUT: Duration = Duration::from_millis(1500);
 const WORKSPACE_TIMEOUT: Duration = Duration::from_millis(600);
 
@@ -69,11 +71,12 @@ type Sink = Box<dyn Fn(Arc<Session>, Redraw)>;
 /// Starts the session thread. `sink` runs on it, once per change.
 pub fn spawn(
     commands: async_channel::Receiver<Cmd>,
+    answers: async_channel::Receiver<Answer>,
     sink: impl Fn(Arc<Session>, Redraw) + Send + 'static,
 ) {
     std::thread::Builder::new()
         .name("session".into())
-        .spawn(move || run(commands, Box::new(sink)))
+        .spawn(move || run(commands, answers, Box::new(sink)))
         .expect("the session thread starts");
 }
 
@@ -132,6 +135,23 @@ struct Core {
     osd_timer: Option<glib::SourceId>,
     workspace_timer: Option<glib::SourceId>,
     banner_timer: Option<glib::SourceId>,
+    /// The banner is being read or answered.
+    banner_kept: bool,
+    /// Counts banners, so that waiting for somebody to read one ends with it.
+    banners: u64,
+    /// The date menu is open, and shows the notifications in place of a banner.
+    list_open: bool,
+    /// That, or the session is locked.
+    banner_blocked: bool,
+    /// The notifications or players have changed since they were last read.
+    messages_changed: bool,
+    pictures: Rc<Pictures>,
+    mpris: Option<Rc<Mpris>>,
+    date_displays: Option<Sources>,
+    /// What the displays show has changed since it was last read.
+    displays_changed: bool,
+    /// The settings of each app that has sent something.
+    policies: Vec<(String, gio::Settings)>,
     services: Option<Rc<Services>>,
     extras: Option<Rc<Extras>>,
     /// The pictures for the screenshot tool are being taken.
@@ -167,7 +187,11 @@ struct Core {
 
 type Shared = Rc<RefCell<Core>>;
 
-fn run(commands: async_channel::Receiver<Cmd>, sink: Sink) {
+fn run(
+    commands: async_channel::Receiver<Cmd>,
+    answers: async_channel::Receiver<Answer>,
+    sink: Sink,
+) {
     // Rune never touches GLib, so this thread takes the default context: GIO
     // and the notification policy deliver there.
     let context = glib::MainContext::default();
@@ -182,6 +206,8 @@ fn run(commands: async_channel::Receiver<Cmd>, sink: Sink) {
 
     let mut center = NotificationCenter::load_system();
     center.set_policy(Arc::new(GioPolicyStore::new()));
+    // An app may have been switched off since.
+    center.apply_policy();
     let center = Arc::new(Mutex::new(center));
     let mut bus = NotificationBus::new(center.clone());
     let (changed, changes) = async_channel::unbounded::<()>();
@@ -189,9 +215,14 @@ fn run(commands: async_channel::Receiver<Cmd>, sink: Sink) {
         let _ = changed.try_send(());
     });
     bus.deliver_in(context.clone());
+    let (open, to_open) = async_channel::unbounded::<String>();
+    bus.on_open_app(move |id| {
+        let _ = open.try_send(id.to_owned());
+    });
     bus.ensure();
 
     let interface = settings("org.gnome.desktop.interface");
+    let calendar = settings("org.gnome.desktop.calendar");
     // The core doesn't exist yet, and some changes come from inside `execute`.
     let (soon, changes_soon) = async_channel::unbounded::<()>();
     let undo = Undo::default();
@@ -212,6 +243,7 @@ fn run(commands: async_channel::Receiver<Cmd>, sink: Sink) {
     let core = Rc::new(RefCell::new(Core {
         session: Session {
             connected: control.is_some(),
+            dates: Same::new(read_dates(calendar.as_ref())),
             ..Default::default()
         },
         control,
@@ -230,6 +262,16 @@ fn run(commands: async_channel::Receiver<Cmd>, sink: Sink) {
         osd_timer: None,
         workspace_timer: None,
         banner_timer: None,
+        banner_kept: false,
+        banners: 0,
+        list_open: false,
+        banner_blocked: false,
+        messages_changed: true,
+        pictures: Rc::default(),
+        mpris: None,
+        date_displays: None,
+        displays_changed: false,
+        policies: Vec::new(),
         services: None,
         extras: None,
         freezing: false,
@@ -275,6 +317,16 @@ fn run(commands: async_channel::Receiver<Cmd>, sink: Sink) {
         })
     };
     core.borrow_mut().input = Some(input);
+    start_messages(&core, to_open);
+    if let Some(calendar) = calendar {
+        let core = core.clone();
+        calendar.connect_changed(None, move |calendar, _| {
+            core.borrow_mut().session.dates = Same::new(read_dates(Some(calendar)));
+            refresh(&core);
+        });
+        // It signals for as long as it lives.
+        std::mem::forget(calendar);
+    }
 
     watch_settings(&core);
     crate::a11y::watch({
@@ -299,7 +351,7 @@ fn run(commands: async_channel::Receiver<Cmd>, sink: Sink) {
         let core = core.clone();
         async move {
             while changes.recv().await.is_ok() {
-                refresh(&core);
+                refresh_messages(&core);
             }
         }
     });
@@ -307,36 +359,84 @@ fn run(commands: async_channel::Receiver<Cmd>, sink: Sink) {
         let core = core.clone();
         async move {
             while changes_soon.recv().await.is_ok() {
-                refresh(&core);
+                // It may have told something.
+                refresh_messages(&core);
             }
         }
     });
-    glib::spawn_future_local({
-        let core = core.clone();
-        async move {
-            while let Ok(cmd) = commands.recv().await {
-                if cmd == Cmd::Displays {
-                    show_again(&core);
-                    continue;
-                }
-                if cmd == Cmd::Alive {
-                    crate::guard::alive(crate::guard::Thread::Session);
-                    continue;
-                }
-                if cmd == Cmd::LockAgain {
-                    let core = core.clone();
-                    glib::timeout_add_local_once(LOCK_AGAIN, move || refresh(&core));
-                    continue;
-                }
-                execute(&core, cmd);
-                // Commands can leave frames in the client's buffer, which the
-                // socket's watch would not see.
-                drain(&core);
-                refresh(&core);
-            }
-        }
-    });
+    let answered = core.clone();
+    listen(
+        commands,
+        answers,
+        move |cmd| command(&core, cmd),
+        move |answer| take(&answered, answer),
+    );
     glib::MainLoop::new(Some(&context), false).run();
+}
+
+/// Has this thread's main loop handle what the surfaces send. Answers have a channel of their own;
+/// the commands that wait go before one, so that it can't overtake what was done before it.
+fn listen(
+    commands: async_channel::Receiver<Cmd>,
+    answers: async_channel::Receiver<Answer>,
+    command: impl Fn(Cmd) + Clone + 'static,
+    take: impl Fn(Answer) + 'static,
+) {
+    glib::spawn_future_local({
+        let (commands, command) = (commands.clone(), command.clone());
+        async move {
+            while let Ok(answer) = answers.recv().await {
+                while let Ok(cmd) = commands.try_recv() {
+                    command(cmd);
+                }
+                take(answer);
+            }
+        }
+    });
+    glib::spawn_future_local(async move {
+        while let Ok(cmd) = commands.recv().await {
+            command(cmd);
+        }
+    });
+}
+
+fn command(core: &Shared, cmd: Cmd) {
+    match cmd {
+        Cmd::Displays => show_again(core),
+        Cmd::Alive => crate::guard::alive(crate::guard::Thread::Session),
+        Cmd::LockAgain => {
+            let core = core.clone();
+            glib::timeout_add_local_once(LOCK_AGAIN, move || refresh(&core));
+        }
+        cmd => {
+            execute(core, cmd);
+            follow(core);
+        }
+    }
+}
+
+/// Takes what was typed to whoever asked. Nothing of it may be printed.
+fn take(core: &Shared, answer: Answer) {
+    match answer {
+        Answer::Unlock(typed) => {
+            authenticate(core, |auth, control| auth.answer(control, typed));
+        }
+        Answer::Prompt { id, values, check } => {
+            // Their answers come back to the core.
+            let prompts = core.borrow().prompts.clone();
+            if let Some(prompts) = prompts {
+                prompts.reply(id, values, check);
+            }
+        }
+    }
+    follow(core);
+}
+
+/// Shows what came of a command or an answer. They can leave frames in the client's buffer, which
+/// the socket's watch would not see.
+fn follow(core: &Shared) {
+    drain(core);
+    refresh(core);
 }
 
 /// Puts back the surfaces that went with a monitor. That they went can be heard of a little after
@@ -469,10 +569,10 @@ fn refresh(core: &Shared) {
         }
     }
     let c = &mut *core.borrow_mut();
-    c.session.clock = clock::text(
-        &jiff::ZonedDateTime::now().datetime(),
-        c.clock.as_ref().map(clock_settings).unwrap_or_default(),
-    );
+    let settings = c.clock.as_ref().map(clock_settings).unwrap_or_default();
+    c.session.twelve_hour = settings.twelve_hour;
+    let now = jiff::ZonedDateTime::now().datetime();
+    c.session.clock = c.session.dates.clock(&now, settings);
     c.launcher.write(&mut c.session);
     let accent = c.interface.as_ref().filter(|s| has(s, "accent-color"));
     c.session.accent = crate::background::accent(
@@ -524,28 +624,11 @@ fn refresh(core: &Shared) {
     if let Some(b) = &mut c.session.battery {
         b.in_bar = in_bar;
     }
-    let mut expiring = None;
+    read_messages(core, c);
+    if std::mem::take(&mut c.displays_changed)
+        && let Some(displays) = &c.date_displays
     {
-        let center = c.center.lock().unwrap_or_else(|e| e.into_inner());
-        let banner = center
-            .banners()
-            .first()
-            .map(|n| (notice(n), n.urgency == Urgency::Critical));
-        c.session.notices = center.history().iter().rev().map(notice).collect();
-        let (banner, critical) = banner.map_or((None, false), |(b, c)| (Some(b), c));
-        if banner.as_ref().map(|b| b.id) != c.session.banner.as_ref().map(|b| b.id) {
-            if let Some(timer) = c.banner_timer.take() {
-                timer.remove();
-            }
-            // GNOME leaves critical banners up until they are dealt with.
-            if let Some(id) = banner.as_ref().filter(|_| !critical).map(|b| b.id) {
-                expiring = Some(id);
-            }
-        }
-        c.session.banner = banner;
-    }
-    if let Some(id) = expiring {
-        expire_banner(core, c, id);
+        c.session.displays = displays.read();
     }
     c.session.on_banner &= c.session.banner.is_some();
     crate::a11y::read(&mut c.session);
@@ -564,16 +647,6 @@ fn refresh(core: &Shared) {
     if redraw != Redraw::Nothing {
         (c.sink)(Arc::new(c.session.clone()), redraw);
     }
-}
-
-/// Takes the banner away after a while.
-fn expire_banner(core: &Shared, c: &mut Core, id: u64) {
-    let core = core.clone();
-    c.banner_timer = Some(glib::timeout_add_local_once(BANNER_TIMEOUT, move || {
-        core.borrow_mut().banner_timer = None;
-        let _ = core.borrow().bus.dismiss_banner(id as u32, EXPIRED);
-        refresh(&core);
-    }));
 }
 
 fn read_control(control: &ControlClient, launcher: &Launcher, session: &mut Session) {
@@ -621,22 +694,181 @@ fn tell_undoable(center: &Mutex<NotificationCenter>, text: &str) -> u64 {
     id
 }
 
-fn notice(n: &Notification) -> Notice {
-    let actions = n.actions();
-    Notice {
-        id: n.id,
-        app: n.app().to_owned(),
-        icon: n.icon().to_owned(),
-        title: n.summary().to_owned(),
-        body: n.body_text(),
-        received: n.received(),
-        actions: actions
-            .iter()
-            .filter(|a| a.id != "default")
-            .map(|a| (a.id.clone(), a.label.clone()))
-            .collect(),
-        has_default: actions.iter().any(|a| a.id == "default"),
+/// Loads what the message list shows: pictures, media players and the settings of apps.
+fn start_messages(core: &Shared, to_open: async_channel::Receiver<String>) {
+    let changed = {
+        let core = core.clone();
+        // Some of these come while the core is being changed.
+        move || {
+            let core = core.clone();
+            glib::idle_add_local_once(move || refresh_messages(&core));
+        }
+    };
+    let mpris = Mpris::start();
+    mpris.connect_changed(changed.clone());
+    let live = core.borrow().launcher.apps.clone();
+    let displays = Sources::new(&live, {
+        let core = core.clone();
+        // Some of these come while the core is being changed.
+        move || {
+            let core = core.clone();
+            glib::idle_add_local_once(move || {
+                core.borrow_mut().displays_changed = true;
+                refresh(&core);
+            });
+        }
+    });
+    {
+        let c = &mut *core.borrow_mut();
+        c.pictures = Pictures::new(changed);
+        c.mpris = Some(mpris);
+        c.date_displays = Some(displays);
     }
+    // Another program may have had the notifications' name when this one started.
+    {
+        let core = core.clone();
+        glib::timeout_add_seconds_local(2, move || {
+            let bus = &mut core.borrow_mut().bus;
+            match bus.connected() || bus.ensure() {
+                true => glib::ControlFlow::Break,
+                false => glib::ControlFlow::Continue,
+            }
+        });
+    }
+    let core = core.clone();
+    glib::spawn_future_local(async move {
+        while let Ok(id) = to_open.recv().await {
+            open_app(&mut core.borrow_mut(), &id, true);
+            refresh(&core);
+        }
+    });
+}
+
+fn refresh_messages(core: &Shared) {
+    core.borrow_mut().messages_changed = true;
+    refresh(core);
+}
+
+/// Reads the notifications and the media players again, and shows and times the banner.
+fn read_messages(core: &Shared, c: &mut Core) {
+    let locked = c.session.locked;
+    let shown = c.session.banner.as_ref().map(|b| b.id);
+    let blocked = locked || c.list_open;
+    c.messages_changed |= std::mem::replace(&mut c.banner_blocked, blocked) != blocked;
+    if !std::mem::take(&mut c.messages_changed) {
+        return;
+    }
+    let policy = {
+        let core = core.clone();
+        move || {
+            // The shell's own writes signal while the notifications are being changed.
+            let core = core.clone();
+            glib::idle_add_local_once(move || {
+                let center = core.borrow().center.clone();
+                center
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .apply_policy();
+                refresh_messages(&core);
+            });
+        }
+    };
+    messages::watch_policy(&c.center, &mut c.policies, policy);
+
+    let center = c.center.clone();
+    let mut center = center.lock().unwrap_or_else(|e| e.into_inner());
+    if locked && let Some(id) = shown {
+        // It was seen. What comes from now on waits until the session is unlocked.
+        let _ = center.dismiss(id);
+    }
+    if c.list_open {
+        // Everything is seen in the list, so no banner has to tell of it any more.
+        let queued: Vec<u64> = center.banners().iter().map(|n| n.id).collect();
+        queued.iter().for_each(|id| _ = center.dismiss(*id));
+        let all: Vec<u64> = center.history().iter().map(|n| n.id).collect();
+        center.acknowledge(&all);
+    }
+    let read = |n| messages::notice(n, &center, &c.pictures);
+    let next = messages::next_banner(&center, shown).filter(|_| !blocked);
+    let again = next.is_some_and(|n| Some(n.id) != shown || !n.acknowledged());
+    let stays = next.is_some_and(|n| n.urgency == Urgency::Critical);
+    c.session.banner = next.map(read);
+    c.session.notices = center.history().iter().rev().map(read).collect();
+    if let Some(mpris) = &c.mpris {
+        c.session.players = messages::players(mpris, &c.pictures);
+    }
+    c.pictures.sweep();
+
+    let banner = c.session.banner.as_ref().map(|b| b.id);
+    if banner.is_none() || again {
+        c.banners += 1;
+        c.banner_kept &= banner == shown && banner.is_some();
+        if let Some(timer) = c.banner_timer.take() {
+            timer.remove();
+        }
+    }
+    if let Some(id) = banner.filter(|_| again) {
+        if let Some(sound) = center.banner_sound(id) {
+            crate::sound_feedback::notification(&sound);
+        }
+        center.acknowledge(&[id]);
+        // GNOME leaves critical banners up until they are dealt with.
+        if !stays {
+            time_banner(core, c.banners);
+        }
+    }
+}
+
+/// Lets the banner go after a while, once somebody is there to see it.
+fn time_banner(core: &Shared, banner: u64) {
+    let core = core.clone();
+    glib::spawn_future_local(async move {
+        let bus = core.borrow().session_bus.clone();
+        let time = match bus {
+            Some(bus) => messages::someone_there(&bus).await,
+            None => messages::BANNER_TIME,
+        };
+        let c = &mut *core.borrow_mut();
+        if c.banners == banner && !c.banner_kept && c.banner_timer.is_none() {
+            c.banner_timer = Some(end_banner(&core, time));
+        }
+    });
+}
+
+fn end_banner(core: &Shared, after: Duration) -> glib::SourceId {
+    let core = core.clone();
+    glib::timeout_add_local_once(after, move || {
+        let c = &mut *core.borrow_mut();
+        c.banner_timer = None;
+        if let Some(banner) = &c.session.banner {
+            let _ = c.bus.dismiss_banner(banner.id as u32, EXPIRED);
+        }
+        let core = core.clone();
+        glib::idle_add_local_once(move || refresh_messages(&core));
+    })
+}
+
+/// Keeps the banner, or lets it go after a while.
+fn keep_banner(core: &Shared, c: &mut Core, then: Option<Duration>) {
+    if let Some(timer) = c.banner_timer.take() {
+        timer.remove();
+    }
+    c.banner_kept = then.is_none();
+    let id = c.session.banner.as_ref().map(|b| b.id);
+    let center = c.center.lock().unwrap_or_else(|e| e.into_inner());
+    let all = center.banners();
+    let critical = all
+        .iter()
+        .any(|n| Some(n.id) == id && n.urgency == Urgency::Critical);
+    if let Some(time) = then.filter(|_| !critical) {
+        c.banner_timer = Some(end_banner(core, time));
+    }
+}
+
+fn read_dates(calendar: Option<&gio::Settings>) -> Dates {
+    const KEY: &str = "week-start-day";
+    let start = calendar.filter(|s| has(s, KEY)).map(|s| s.string(KEY));
+    Dates::of_locale(&start.unwrap_or_default())
 }
 
 fn clock_settings(s: &gio::Settings) -> ClockSettings {
@@ -742,6 +974,10 @@ fn tick_clock(core: &Shared) {
     let wait = clock::until_next(&jiff::ZonedDateTime::now().datetime(), seconds);
     let core = core.clone();
     glib::timeout_add_local_once(wait, move || {
+        {
+            let c = &mut *core.borrow_mut();
+            c.displays_changed |= c.list_open;
+        }
         refresh(&core);
         tick_clock(&core);
     });
@@ -981,7 +1217,6 @@ fn execute(core: &Shared, cmd: Cmd) {
     // Their answers come back to the core.
     let prompts = core.borrow().prompts.clone();
     let cmd = match (cmd, prompts) {
-        (Cmd::Reply(id, values, check), Some(p)) => return p.reply(id, values, check),
         (Cmd::Refuse(id), Some(p)) => return p.refuse(id),
         (Cmd::Permit(id, choice), Some(p)) => return p.permit(id, choice),
         (cmd, _) => cmd,
@@ -1051,11 +1286,8 @@ fn execute(core: &Shared, cmd: Cmd) {
             Ok(())
         }
         (Cmd::LeaveBanner, _) => {
-            if std::mem::take(&mut c.session.on_banner)
-                && let Some(id) = c.session.banner.as_ref().map(|b| b.id)
-            {
-                expire_banner(core, c, id);
-            }
+            // The banner lets go of itself, unless the pointer is on it.
+            c.session.on_banner = false;
             Ok(())
         }
         (Cmd::OpenApp(id), _) => {
@@ -1199,13 +1431,31 @@ fn execute(core: &Shared, cmd: Cmd) {
         }
         (Cmd::Invoke(id, action), _) => {
             c.undo.run(id, &action);
-            if let Err(e) = c.bus.invoke_action(id as u32, &action) {
+            c.messages_changed = true;
+            let invoked = c.bus.invoke_action(id as u32, &action);
+            let _ = c.bus.dismiss_banner(id as u32, DISMISSED);
+            match invoked {
+                Ok(Invoked::Freedesktop) => {}
+                Ok(Invoked::Gtk {
+                    app_id,
+                    open_app: true,
+                }) => open_app(c, &app_id, true),
+                Ok(Invoked::Gtk { .. }) => leave_overview(c),
+                Err(e) => eprintln!("runa-tuna: notification {id}: {e:?}"),
+            }
+            Ok(())
+        }
+        (Cmd::ReplyTo(id, text), _) => {
+            c.messages_changed = true;
+            if !c.session.locked
+                && let Err(e) = c.bus.reply(id as u32, &text.0)
+            {
                 eprintln!("runa-tuna: notification {id}: {e:?}");
             }
-            let _ = c.bus.dismiss_banner(id as u32, DISMISSED);
             Ok(())
         }
         (Cmd::Dismiss(id), _) => {
+            c.messages_changed = true;
             let _ = c.bus.dismiss_banner(id as u32, DISMISSED);
             c.center
                 .lock()
@@ -1213,7 +1463,37 @@ fn execute(core: &Shared, cmd: Cmd) {
                 .remove(id);
             Ok(())
         }
+        (Cmd::HideBanner(id), _) => {
+            c.messages_changed = true;
+            let _ = c.bus.dismiss_banner(id as u32, DISMISSED);
+            Ok(())
+        }
+        (Cmd::KeepBanner(then), _) => {
+            keep_banner(core, c, then);
+            Ok(())
+        }
+        (Cmd::ListOpen(open), _) => {
+            c.list_open = open;
+            if open && let Some(displays) = &c.date_displays {
+                displays.open();
+                c.displays_changed = true;
+            }
+            Ok(())
+        }
+        (Cmd::ShowDays(first, last), _) => {
+            c.date_displays
+                .iter()
+                .for_each(|d| d.show_days(first, last));
+            c.displays_changed = true;
+            Ok(())
+        }
+        (Cmd::OpenCalendar(day), _) => {
+            displays::open_calendar(day);
+            leave_overview(c);
+            Ok(())
+        }
         (Cmd::ClearNotices, _) => {
+            c.messages_changed = true;
             for n in &c.session.notices {
                 let _ = c.bus.dismiss_banner(n.id as u32, DISMISSED);
             }
@@ -1221,6 +1501,38 @@ fn execute(core: &Shared, cmd: Cmd) {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .clear_history();
+            Ok(())
+        }
+        (Cmd::OpenLink(address), _) => {
+            if !c.session.locked {
+                leave_overview(c);
+                glib::spawn_future_local(async move {
+                    let context = gio::AppLaunchContext::new();
+                    let opened =
+                        gio::AppInfo::launch_default_for_uri_future(&address, Some(&context));
+                    // The address is part of what a notification says.
+                    if opened.await.is_err() {
+                        eprintln!("runa-tuna: a notification's link did not open");
+                    }
+                });
+            }
+            Ok(())
+        }
+        (Cmd::Media(player, action), _) => {
+            c.mpris.iter().for_each(|m| m.act(&player, action));
+            Ok(())
+        }
+        (Cmd::RaisePlayer(player), _) => {
+            let app = RefCell::new(None);
+            if let Some(mpris) = &c.mpris {
+                mpris.raise(&player, &|entry| {
+                    *app.borrow_mut() = Some(entry.app_id.clone())
+                });
+            }
+            match app.into_inner() {
+                Some(app) => open_app(c, &app, true),
+                None => leave_overview(c),
+            }
             Ok(())
         }
         // No compositor, or an overview that is closed already.
@@ -1458,7 +1770,7 @@ fn try_press(core: &Shared, does: Does) -> Result<(), ControlError> {
         Does::Banner if c.session.banner.is_some() => {
             c.session.on_banner = true;
             // It stays for as long as the user is on it.
-            c.banner_timer.take().into_iter().for_each(|t| t.remove());
+            keep_banner(core, c, None);
         }
         Does::Volume(change, quiet) => {
             let services = c.services.as_ref();
@@ -1946,6 +2258,10 @@ fn open_app(c: &mut Core, id: &str, focus: bool) {
     } else {
         eprintln!("runa-tuna: {id} is not installed");
     }
+    leave_overview(c);
+}
+
+fn leave_overview(c: &mut Core) {
     if c.session.overview
         && let Some(control) = c.control.as_mut()
     {
@@ -2078,4 +2394,54 @@ fn watch_battery(core: &Shared) {
         // The proxy lives as long as the shell does.
         std::mem::forget(device);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use rune::SecretString;
+
+    use super::*;
+
+    #[test]
+    fn an_answer_does_not_overtake_commands() {
+        let context = glib::MainContext::new();
+        let heard = Rc::<RefCell<Vec<String>>>::default();
+        let (commands, answers) = (async_channel::unbounded(), async_channel::unbounded());
+        let settle = || while context.iteration(false) {};
+        context
+            .with_thread_default(|| {
+                let (cmd, answer) = (heard.clone(), heard.clone());
+                listen(
+                    commands.1,
+                    answers.1,
+                    move |c| cmd.borrow_mut().push(format!("{c:?}")),
+                    move |a| answer.borrow_mut().push(format!("{a:?}")),
+                );
+                // Both wait now.
+                settle();
+                let unlock = || Answer::Unlock(SecretString::from("hunter2").into());
+                for cmd in [Cmd::ShowPrompt(true), Cmd::Displays, Cmd::LockAgain] {
+                    commands.0.try_send(cmd).unwrap();
+                }
+                answers.0.try_send(unlock()).unwrap();
+                settle();
+                commands.0.try_send(Cmd::Refuse(3)).unwrap();
+                settle();
+                answers.0.try_send(unlock()).unwrap();
+                settle();
+            })
+            .unwrap();
+        let unlock = "Unlock(Typed(<redacted>))";
+        assert_eq!(
+            *heard.borrow(),
+            [
+                "ShowPrompt(true)",
+                "Displays",
+                "LockAgain",
+                unlock,
+                "Refuse(3)",
+                unlock
+            ]
+        );
+    }
 }

@@ -791,6 +791,18 @@ impl State {
         Some(keynav.unwrap_or(search))
     }
 
+    /// Whether an open app folder has the keyboard, or the app menu that
+    /// Runa shows on the same surface. Escape is theirs then, as in
+    /// GNOME: it closes them and the overview stays.
+    pub fn app_folder_has_keyboard(&self) -> bool {
+        self.keyboard_focus_root().is_some_and(|focus| {
+            self.panel_surfaces.iter().any(|record| {
+                record.surface == focus
+                    && record.namespace == tuna_shell_control::FOLDER_DIALOG_NAMESPACE
+            })
+        })
+    }
+
     /// What the layer surfaces on the primary output (and the unbound
     /// ones, which arrange against it) reserve along its edges:
     /// [`reserved`]'s `(top, right, bottom, left)`. A fixed Dash to
