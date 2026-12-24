@@ -1489,6 +1489,31 @@ fn window_menu_actions_follow_gnome() {
     );
 }
 
+/// `toggle-on-all-workspaces` twice: the window reports being on every
+/// workspace and follows the view, then stays where it was unstuck.
+#[test]
+fn toggle_sticky_twice_ends_on_the_workspace_in_view() {
+    use tuna_shell_control::WindowAction;
+    let mut f = two_windows();
+    let toggle = |f: &mut Fixture| {
+        assert!(f
+            .manager
+            .window_action(&mut f.comp.state, f.id_b, WindowAction::ToggleSticky));
+        f.manager.model().window(f.id_b).unwrap().on_all_workspaces
+    };
+    let shown_on = |f: &Fixture| {
+        let windows = f.manager.overview_windows();
+        windows.iter().find(|w| w.id == f.id_b).unwrap().workspace
+    };
+    assert!(toggle(&mut f));
+    assert!(f.manager.switch_relative(&mut f.comp.state, 1));
+    assert_eq!(shown_on(&f), 1);
+    assert!(f.manager.switch_relative(&mut f.comp.state, -1));
+    assert!(!toggle(&mut f));
+    assert!(f.manager.switch_relative(&mut f.comp.state, 1));
+    assert_eq!(shown_on(&f), 0);
+}
+
 #[test]
 fn switch_relative_creates_next_and_clamps_at_first() {
     let mut f = two_windows();
@@ -5157,6 +5182,86 @@ fn navigating() -> ThreeFixture {
     f
 }
 
+/// The minimap (#2010): there from the first step with Super held, and
+/// following every further one; gone on commit, cancel, lock and overview.
+#[test]
+fn strip_minimap_shows_only_during_a_strip_navigation() {
+    let mut f = navigating();
+    let (a, b, c) = (f.id_a, f.id_b, f.id_c);
+    let shown = |f: &ThreeFixture| f.manager.strip_minimap(&f.comp.state);
+    // Super alone shows nothing.
+    assert_eq!(shown(&f), None);
+    for (selected, view) in [(1, (0, 669)), (2, (331, 1000))] {
+        tap3(&mut f, ARROW_RIGHT_KEYCODE);
+        let map = shown(&f).unwrap();
+        assert!(map.is_valid(), "{map:?}");
+        assert_eq!(Some(map.view), f.manager.strip_view_position(&f.comp.state));
+        assert_eq!(map.view.focused, Some(selected));
+        assert_eq!((map.view.start, map.view.end), view);
+        let columns: Vec<_> = map
+            .columns
+            .iter()
+            .map(|column| (column.start, column.end, column.windows.clone()))
+            .collect();
+        assert_eq!(
+            columns,
+            [(8, 331, vec![a]), (339, 661, vec![b]), (669, 992, vec![c])]
+        );
+    }
+    // Back on the first column it stays, until Super's release.
+    tap3(&mut f, ARROW_LEFT_KEYCODE);
+    tap3(&mut f, ARROW_LEFT_KEYCODE);
+    assert_eq!(shown(&f).unwrap().view.focused, Some(0));
+    release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    assert_eq!(shown(&f), None);
+
+    let mut f = navigating();
+    tap3(&mut f, ARROW_RIGHT_KEYCODE);
+    assert!(shown(&f).is_some());
+    tap3(&mut f, ESCAPE_KEYCODE);
+    assert_eq!(shown(&f), None);
+
+    for hide in [
+        WindowManager::set_session_locked as fn(&mut WindowManager),
+        |manager| manager.set_overview_open(true),
+    ] {
+        let mut f = navigating();
+        tap3(&mut f, ARROW_RIGHT_KEYCODE);
+        assert!(shown(&f).is_some());
+        hide(&mut f.manager);
+        assert_eq!(shown(&f), None);
+    }
+
+    // The panel wheel commits at once.
+    let mut f = navigating();
+    assert!(f.manager.focus_strip_column(&mut f.comp.state, 1));
+    assert_eq!(shown(&f), None);
+}
+
+/// Columns shared by several windows list them, and a lone column has no
+/// minimap.
+#[test]
+fn strip_minimap_lists_a_shared_columns_windows_from_two_columns_on() {
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(false);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    f.manager.focus(&mut f.comp.state, Some(f.id_a));
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, I_KEYCODE]);
+    let navigate = |f: &mut ThreeFixture| {
+        press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+        tap3(f, ARROW_DOWN_KEYCODE);
+        assert_eq!(f.manager.strip_selected(), Some(f.id_b));
+        let map = f.manager.strip_minimap(&f.comp.state);
+        tap3(f, ESCAPE_KEYCODE);
+        release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+        map.map(|map| map.columns.into_iter().map(|c| c.windows).collect())
+    };
+    let shared = vec![f.id_a, f.id_b];
+    assert_eq!(navigate(&mut f), Some(vec![shared, vec![f.id_c]]));
+    assert!(f.manager.move_to_workspace(&mut f.comp.state, f.id_c, 1));
+    assert_eq!(navigate(&mut f), None);
+}
+
 /// Super+Ctrl+wheel moves the selected column, sideways or to another
 /// workspace, not the one the navigation began on.
 #[test]
@@ -8367,6 +8472,98 @@ fn strip_columns_resize_on_primary_output_failover_without_losing_focus() {
     }
     assert_eq!(f.manager.model().focused(), focused);
     assert_eq!(f.manager.model().active_workspace(), workspace);
+}
+
+/// Direct scanout keeps a window's dmabuf hint for as long as this holds
+/// (#1045), whether or not the window shows.
+#[test]
+fn a_window_is_fullscreen_on_its_own_output_until_it_leaves() {
+    let mut f = layout_windows();
+    f.comp.state.add_output("secondary", None, 1024, 768);
+    let surface = f.manager.surface_of(f.id_b).unwrap();
+    let on = |f: &Fixture, name: &str| {
+        f.manager
+            .is_fullscreen_on(&surface, name, &f.comp.state.output_slices())
+    };
+    assert!(!on(&f, "tuna-0") && !on(&f, "secondary"));
+    assert!(f.manager.set_fullscreen(&mut f.comp.state, f.id_b, true));
+    assert!(on(&f, "tuna-0") && !on(&f, "secondary"));
+    assert!(f.manager.minimize(&mut f.comp.state, f.id_b));
+    assert!(on(&f, "tuna-0"), "hidden, but still fullscreen");
+    assert!(f.manager.set_fullscreen(&mut f.comp.state, f.id_b, false));
+    assert!(!on(&f, "tuna-0") && !on(&f, "secondary"));
+}
+
+#[test]
+fn a_fullscreen_window_moved_to_another_output_is_fullscreen_only_there() {
+    use tuna_shell_control::{Direction, WindowAction};
+    let mut f = layout_windows();
+    f.comp.state.add_output("secondary", None, 1024, 768);
+    let surface = f.manager.surface_of(f.id_b).unwrap();
+    assert!(f.manager.set_fullscreen(&mut f.comp.state, f.id_b, true));
+    for (direction, here, left) in [
+        (Direction::Right, "secondary", "tuna-0"),
+        (Direction::Left, "tuna-0", "secondary"),
+    ] {
+        let action = WindowAction::MoveToMonitor { direction };
+        assert!(f.manager.window_action(&mut f.comp.state, f.id_b, action));
+        assert!(f.manager.is_fullscreen(f.id_b));
+        let outputs = f.comp.state.output_slices();
+        assert!(f.manager.is_fullscreen_on(&surface, here, &outputs));
+        assert!(!f.manager.is_fullscreen_on(&surface, left, &outputs));
+    }
+}
+
+/// Such a window can be scanned out too, so its client must not reallocate
+/// for every notification over it.
+#[test]
+fn a_floating_window_that_covers_its_output_counts_as_fullscreen_there() {
+    let mut f = layout_windows();
+    f.comp.state.add_output("secondary", None, 1024, 768);
+    let surface = f.manager.surface_of(f.id_b).unwrap();
+    let outputs = f.comp.state.output_slices();
+    let loc = f.manager.geometry(f.id_b).unwrap().loc;
+    assert!(f.manager.move_window(f.id_b, -loc.x, -loc.y));
+    // One pixel short, exact, and spilling onto the other output.
+    for (width, covers) in [(1279, false), (1280, true), (1300, true)] {
+        assert!(f.manager.resize_window(f.id_b, width, 800));
+        assert!(!f.manager.is_fullscreen(f.id_b));
+        let on = |name| f.manager.is_fullscreen_on(&surface, name, &outputs);
+        assert_eq!(on("tuna-0"), covers, "{width}");
+        assert!(!on("secondary"), "{width}");
+    }
+    assert!(f.manager.resize_window(f.id_b, 1280, 799));
+    assert!(!f.manager.is_fullscreen_on(&surface, "tuna-0", &outputs));
+}
+
+#[test]
+fn a_fullscreen_column_stays_fullscreen_on_its_output_wherever_the_strip_scrolls() {
+    let mut f = three_windows();
+    f.comp.state.add_output("secondary", None, 1024, 768);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    let first = [f.id_a, f.id_b, f.id_c]
+        .into_iter()
+        .min_by_key(|id| f.manager.geometry(*id).unwrap().loc.x)
+        .unwrap();
+    let surface = f.manager.surface_of(first).unwrap();
+    assert!(f.manager.set_fullscreen(&mut f.comp.state, first, true));
+    assert_eq!(
+        f.manager.window_layout(first),
+        Some(WindowLayout::StripFullscreen)
+    );
+    let outputs = f.comp.state.output_slices();
+    // To either end: at the far one, the other two columns fill the output.
+    let mut offsets = Vec::new();
+    for amount in [-10_000.0, 10_000.0] {
+        assert!(f.manager.scroll_strip_view(&mut f.comp.state, amount));
+        offsets.push(f.manager.strip_offset());
+        assert!(f.manager.is_fullscreen_on(&surface, "tuna-0", &outputs));
+        assert!(!f.manager.is_fullscreen_on(&surface, "secondary", &outputs));
+    }
+    assert!(
+        offsets[1] - offsets[0] > 600.0,
+        "it did scroll: {offsets:?}"
+    );
 }
 
 #[test]
@@ -14981,6 +15178,23 @@ mod unresponsive_windows {
             sync_client(&mut f.comp, &self.conn, &mut self.queue, &mut self.client);
         }
 
+        /// What the shell commits as the dialog starts to fade out.
+        fn leave(&mut self, f: &mut Fixture) {
+            let qh = self.queue.handle();
+            let nowhere = self
+                .client
+                .compositor
+                .as_ref()
+                .unwrap()
+                .create_region(&qh, ());
+            self.surface.set_input_region(Some(&nowhere));
+            self.layer
+                .set_keyboard_interactivity(KeyboardInteractivity::None);
+            self.surface.commit();
+            self.sync(f);
+            f.manager.reconcile(&mut f.comp.state);
+        }
+
         fn unmap(mut self, f: &mut Fixture) {
             self.layer.destroy();
             self.surface.destroy();
@@ -15093,6 +15307,42 @@ mod unresponsive_windows {
         release(&mut f.manager, &mut f.comp, KEY_A);
         sync_windows(&mut f);
         assert_eq!((f.client_a.keys.len(), f.client_b.keys.len()), (2, 2));
+    }
+
+    /// closeDialog.js `vfunc_hide` fades the dialog out: the shell's
+    /// surface stays for that, asking for no input, and the keyboard and
+    /// the pointer go back to the window beneath at once.
+    #[test]
+    fn a_close_dialog_on_its_way_out_takes_no_input() {
+        let mut f = two_windows();
+        assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+        sync_windows(&mut f);
+        let (hung, frame) = (f.id_a, f.manager.geometry(f.id_a).unwrap());
+        let mut dialog = ShellDialog::map(&mut f, hung, frame);
+        let input = |f: &mut Fixture, dialog: &mut ShellDialog| {
+            press(&mut f.manager, &mut f.comp, KEY_A);
+            release(&mut f.manager, &mut f.comp, KEY_A);
+            click(f, alpha_only());
+            sync_windows(f);
+            dialog.sync(f);
+            [&f.client_a, &dialog.client]
+                .map(|client| (client.keys.len(), client.pointer_buttons.len()))
+        };
+        assert_eq!(input(&mut f, &mut dialog), [(0, 0), (2, 2)]);
+
+        dialog.leave(&mut f);
+        assert_eq!(input(&mut f, &mut dialog), [(2, 2), (2, 2)]);
+        // Nor does focus coming back to its window give it the keyboard.
+        assert!(f.manager.focus(&mut f.comp.state, Some(f.id_b)));
+        f.manager.reconcile(&mut f.comp.state);
+        assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+        f.manager.reconcile(&mut f.comp.state);
+        assert_eq!(input(&mut f, &mut dialog), [(4, 4), (2, 2)]);
+
+        // Shown again, the new dialog has both.
+        dialog.unmap(&mut f);
+        let mut dialog = ShellDialog::map(&mut f, hung, frame);
+        assert_eq!(input(&mut f, &mut dialog), [(4, 4), (2, 2)]);
     }
 
     /// A workspace switch slides the dialog along with its window: the
@@ -16374,6 +16624,530 @@ mod client_resize {
             assert_eq!(workspace_of(&f, id), 1, "late {late}");
             assert_eq!(super::active_strip(&f), before, "late {late}");
             assert!(f.manager.demands_attention(id), "late {late}");
+        }
+    }
+
+    /// Whether `id` is in the floating layer.
+    fn floats(f: &Fixture, id: u64) -> bool {
+        f.manager.strip_floated(id) == Some(true)
+    }
+
+    /// Draw the window of `window` at `size`, as its client chose, and let
+    /// the compositor place it.
+    fn draw_chosen(
+        f: &mut Fixture,
+        (conn, queue, client): (&Connection, &mut EventQueue<Client>, &mut Client),
+        chosen: (i32, i32),
+    ) {
+        assert_eq!(client.configure_sizes.last(), Some(&(0, 0)), "its choice");
+        draw(&mut f.comp, conn, queue, client, chosen);
+        f.manager.reconcile(&mut f.comp.state);
+        sync_client(&mut f.comp, conn, queue, client);
+    }
+
+    #[test]
+    fn strip_window_rule_opens_floating_at_the_size_the_client_chooses() {
+        for position in [OpenWindowPosition::Right, OpenWindowPosition::Below] {
+            let mut f = layout_windows();
+            assert!(f.manager.set_scroll(&mut f.comp.state, true));
+            f.manager.set_open_window_position(position);
+            set_rules(
+                &mut f,
+                "[{'app-id': <'org.tuna.Calc'>, 'open-floating': <true>,
+                   'default-column-width': <0.75>},
+                  {'title': <'delta'>, 'open-floating': <false>}]",
+            );
+            let columns = |f: &Fixture| [f.id_a, f.id_b].map(|id| f.manager.geometry(id));
+            let before = (columns(&f), f.manager.strip_offset());
+            let (conn, mut queue, mut client, calc) = open_app(&mut f, "gamma", "org.tuna.Calc");
+            assert!(floats(&f, calc), "{position:?}");
+            draw_chosen(&mut f, (&conn, &mut queue, &mut client), (420, 310));
+            assert_eq!(f.manager.window_layout(calc), Some(WindowLayout::Floating));
+            assert_eq!(size(&f, calc), (420, 310), "{position:?}");
+            assert_eq!(f.manager.model().focused(), Some(calc));
+            assert_eq!(f.manager.render_entries().last().unwrap().0, calc);
+            assert_eq!((columns(&f), f.manager.strip_offset()), before);
+
+            // The last rule that matches wins; others open as columns.
+            for (title, app_id) in [("delta", "org.tuna.Calc"), ("eps", "org.tuna.Other")] {
+                let (_conn, _queue, _client, id) = open_app(&mut f, title, app_id);
+                assert_eq!(f.manager.window_layout(id), Some(WindowLayout::Strip));
+                assert!(!floats(&f, id), "{title}");
+            }
+            assert!(floats(&f, calc));
+            assert_eq!(size(&f, calc), (420, 310));
+
+            // Into the strip by the user, with the width its rule sets.
+            assert!(f.manager.toggle_strip_float(&mut f.comp.state, calc));
+            assert_eq!(f.manager.window_layout(calc), Some(WindowLayout::Strip));
+            assert_eq!(size(&f, calc).0, 932);
+        }
+    }
+
+    /// What the window is called at its first commit decides, once. If it
+    /// was a column until then, the others are as if it had not been.
+    #[test]
+    fn strip_window_rule_opens_floating_by_a_late_title_once() {
+        for position in [
+            OpenWindowPosition::Right,
+            OpenWindowPosition::Left,
+            OpenWindowPosition::Below,
+            OpenWindowPosition::Above,
+        ] {
+            for by_title in [true, false] {
+                let case = format!("{position:?} by title {by_title}");
+                let mut f = layout_windows();
+                f.manager.set_motion_allowed(true);
+                assert!(f.manager.set_scroll(&mut f.comp.state, true));
+                f.manager.set_open_window_position(position);
+                set_rules(
+                    &mut f,
+                    "[{'title': <'gamma'>, 'open-floating': <true>},
+                      {'app-id': <'org.tuna.Calc'>, 'open-floating': <true>}]",
+                );
+                // A height the user chose for a window alone in its column.
+                for key in super::SHORTER_CHORD {
+                    press(&mut f.manager, &mut f.comp, key);
+                }
+                for key in super::SHORTER_CHORD.into_iter().rev() {
+                    release(&mut f.manager, &mut f.comp, key);
+                }
+                assert!(size(&f, f.id_b).1 < 736, "{case}");
+                f.manager.step_strip_view(1.0);
+                let columns = |f: &Fixture| {
+                    (
+                        [f.id_a, f.id_b].map(|id| f.manager.geometry(id)),
+                        [f.id_a, f.id_b].map(|id| f.manager.render_geometry(id)),
+                        f.manager.strip_offset(),
+                    )
+                };
+                let before = columns(&f);
+                let mut window = map_uncommitted(&mut f, |_| {});
+                let id = id_of(&f, "untitled");
+                assert!(!floats(&f, id), "{case}");
+                assert_ne!(columns(&f), before, "{case}: a column until now");
+                f.manager.step_strip_view(0.05);
+                first_commit(&mut f, &mut window, |toplevel| {
+                    if by_title {
+                        toplevel.set_title("gamma".to_owned());
+                    } else {
+                        toplevel.set_app_id("org.tuna.Calc".to_owned());
+                    }
+                });
+                assert!(floats(&f, id), "{case}");
+                assert_eq!(columns(&f), before, "{case}");
+                assert!(!f.manager.step_strip_view(0.01), "{case}: no animation");
+                assert_eq!(columns(&f), before, "{case}");
+                assert_eq!(f.manager.model().focused(), Some(id), "{case}");
+                let (conn, queue, client) = &mut window;
+                draw_chosen(&mut f, (conn, queue, client), (420, 310));
+                assert_eq!(size(&f, id), (420, 310), "{case}");
+                assert_eq!(columns(&f), before, "{case}");
+
+                // Neither a rename nor new rules touch an open window.
+                first_commit(&mut f, &mut window, |toplevel| {
+                    toplevel.set_title("other".to_owned());
+                    toplevel.set_app_id("org.tuna.Other".to_owned());
+                });
+                assert!(floats(&f, id), "{case}");
+                let mut plain =
+                    open_late(&mut f, |toplevel| toplevel.set_title("plain".to_owned()));
+                let id = id_of(&f, "plain");
+                first_commit(&mut f, &mut plain, |toplevel| {
+                    toplevel.set_title("gamma".to_owned());
+                });
+                assert!(!floats(&f, id), "{case}");
+            }
+        }
+    }
+
+    /// Windows that open together, each named only at its first commit: one
+    /// that floats then leaves no trace in the strip, whatever opened after
+    /// it and whichever commits first. Named before they map, the floating
+    /// ones never were columns, so both must come out the same.
+    #[test]
+    fn strip_window_rule_opens_floating_beside_other_opening_windows() {
+        /// Its title, and whether its client asks to be maximized.
+        type Opens = (&'static str, bool);
+        /// Windows in the order they map, and orders they commit in.
+        type Case = (&'static [Opens], &'static [&'static [usize]]);
+        const FLOAT: Opens = ("float", false);
+        const FLOAT_MAX: Opens = ("float", true);
+        const PLAIN: Opens = ("plain", false);
+        const PLAIN_MAX: Opens = ("plain", true);
+        let cases: [Case; 9] = [
+            (&[FLOAT, FLOAT], &[&[0, 1], &[1, 0]]),
+            (&[FLOAT, PLAIN], &[&[0, 1], &[1, 0]]),
+            (&[PLAIN, FLOAT], &[&[0, 1], &[1, 0]]),
+            (&[FLOAT_MAX, FLOAT], &[&[0, 1], &[1, 0]]),
+            (&[FLOAT_MAX, FLOAT_MAX], &[&[0, 1], &[1, 0]]),
+            (&[FLOAT_MAX, PLAIN], &[&[0, 1], &[1, 0]]),
+            (&[FLOAT_MAX, PLAIN_MAX], &[&[0, 1], &[1, 0]]),
+            (&[FLOAT, FLOAT, FLOAT], &[&[0, 2, 1], &[1, 0, 2]]),
+            (&[FLOAT, PLAIN, FLOAT], &[&[0, 1, 2], &[2, 0, 1]]),
+        ];
+        let run = |position, filled: bool, windows: &[Opens], order: &[usize], late: bool| {
+            let mut f = layout_windows();
+            assert!(f.manager.set_scroll(&mut f.comp.state, true));
+            let _c = open_column(&mut f, "c");
+            let _d = open_column(&mut f, "d");
+            let others = ["alpha", "beta", "c", "d"].map(|title| id_of(&f, title));
+            if filled {
+                f.manager.focus(&mut f.comp.state, Some(others[0]));
+                f.manager.focus(&mut f.comp.state, Some(others[1]));
+                // A height the user chose for a window alone in its column.
+                for key in super::SHORTER_CHORD {
+                    press(&mut f.manager, &mut f.comp, key);
+                }
+                for key in super::SHORTER_CHORD.into_iter().rev() {
+                    release(&mut f.manager, &mut f.comp, key);
+                }
+                assert_eq!(size(&f, others[1]), (616, 660));
+                assert_eq!(f.manager.strip_offset(), 0.0);
+            } else {
+                for id in others {
+                    assert!(f.manager.toggle_strip_float(&mut f.comp.state, id));
+                }
+            }
+            f.manager.set_open_window_position(position);
+            set_rules(&mut f, "[{'title': <'float'>, 'open-floating': <true>}]");
+            let mut ids = others.to_vec();
+            let mut clients: Vec<(Connection, EventQueue<Client>, Client)> = Vec::new();
+            for (title, maximized) in windows {
+                clients.push(map_uncommitted(&mut f, |toplevel| {
+                    if !late {
+                        toplevel.set_title((*title).to_owned());
+                    }
+                    if *maximized {
+                        toplevel.set_maximized();
+                    }
+                }));
+                let newest = f.manager.model().windows().map(|window| window.id).max();
+                ids.push(newest.unwrap());
+            }
+            for index in order {
+                first_commit(&mut f, &mut clients[*index], |toplevel| {
+                    toplevel.set_title(windows[*index].0.to_owned());
+                });
+            }
+            for (conn, queue, client) in &mut clients {
+                sync_client(&mut f.comp, conn, queue, client);
+            }
+            let shown: Vec<_> = ids
+                .iter()
+                .map(|id| {
+                    // Where a floating window is placed is not the strip's.
+                    let rect = (!floats(&f, *id)).then(|| f.manager.geometry(*id));
+                    (rect, f.manager.window_layout(*id))
+                })
+                .collect();
+            let told: Vec<_> = clients.iter().map(|window| told(&window.2)).collect();
+            (shown, told, f.manager.strip_offset())
+        };
+        for position in [
+            OpenWindowPosition::Right,
+            OpenWindowPosition::Left,
+            OpenWindowPosition::Below,
+            OpenWindowPosition::Above,
+        ] {
+            for (windows, orders) in cases {
+                for order in orders {
+                    for filled in [true, false] {
+                        assert_eq!(
+                            run(position, filled, windows, order, true),
+                            run(position, filled, windows, order, false),
+                            "{position:?} filled {filled} {windows:?} in order {order:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// A choice made for the shared column meanwhile is not undone with the
+    /// window that floats.
+    #[test]
+    fn strip_window_rule_floating_keeps_what_others_chose_meanwhile() {
+        for (asks, full) in [(false, true), (true, true), (true, false)] {
+            let mut f = layout_windows();
+            assert!(f.manager.set_scroll(&mut f.comp.state, true));
+            f.manager
+                .set_open_window_position(OpenWindowPosition::Below);
+            set_rules(&mut f, "[{'title': <'gamma'>, 'open-floating': <true>}]");
+            let mut window = map_uncommitted(&mut f, |toplevel| {
+                if asks {
+                    toplevel.set_maximized();
+                }
+            });
+            let id = id_of(&f, "untitled");
+            let width = |f: &Fixture| size(f, f.id_b).0;
+            assert_eq!(width(&f), if asks { 1248 } else { 616 });
+            // Beta, open before, takes the full width or gives it up.
+            assert!(f.manager.set_maximized(&mut f.comp.state, f.id_b, full));
+            first_commit(&mut f, &mut window, |toplevel| {
+                toplevel.set_title("gamma".to_owned());
+            });
+            assert!(floats(&f, id));
+            assert_eq!(width(&f), if full { 1248 } else { 616 }, "asks {asks}");
+            let layout = if asks && full {
+                WindowLayout::Maximized
+            } else {
+                WindowLayout::Floating
+            };
+            assert_eq!(f.manager.window_layout(id), Some(layout), "asks {asks}");
+        }
+    }
+
+    /// A rule that only matched what the window was called before its first
+    /// commit does not keep it floating: it opens as any column does.
+    #[test]
+    fn strip_window_rule_floating_ends_with_the_name_it_matched() {
+        for position in [
+            OpenWindowPosition::Right,
+            OpenWindowPosition::Left,
+            OpenWindowPosition::Start,
+            OpenWindowPosition::End,
+            OpenWindowPosition::Below,
+            OpenWindowPosition::Above,
+        ] {
+            for fullscreen in [false, true] {
+                let open = |rules: &str| {
+                    let mut f = layout_windows();
+                    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+                    f.manager.focus(&mut f.comp.state, Some(f.id_a));
+                    f.manager.set_open_window_position(position);
+                    set_rules(&mut f, rules);
+                    let mut window = map_uncommitted(&mut f, |toplevel| {
+                        if fullscreen {
+                            toplevel.set_fullscreen(None);
+                        }
+                    });
+                    let id = id_of(&f, "untitled");
+                    let floated = floats(&f, id);
+                    first_commit(&mut f, &mut window, |toplevel| {
+                        toplevel.set_title("gamma".to_owned());
+                    });
+                    let layouts = [f.id_a, f.id_b, id].map(|id| {
+                        let manager = &f.manager;
+                        (manager.geometry(id), manager.window_layout(id))
+                    });
+                    assert_eq!(f.manager.model().focused(), Some(id));
+                    (floated, layouts, window.2.configure_sizes.last().copied())
+                };
+                let floated = open("[{'title': <'untitled'>, 'open-floating': <true>}]");
+                let usual = open("[]");
+                assert!(floated.0 && !usual.0);
+                assert_eq!(
+                    (floated.1, floated.2),
+                    (usual.1, usual.2),
+                    "{position:?} fullscreen {fullscreen}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn strip_window_rule_opens_floating_on_a_named_workspace() {
+        for position in [OpenWindowPosition::Right, OpenWindowPosition::Below] {
+            for late in [false, true] {
+                let case = format!("{position:?} late {late}");
+                let mut f = named_workspaces();
+                f.manager.set_open_window_position(position);
+                set_rules(
+                    &mut f,
+                    "[{'title': <'/Inbox/'>, 'open-on-workspace': <'Mail'>,
+                       'open-floating': <true>}]",
+                );
+                let before = (super::active_strip(&f), f.manager.strip_offset());
+                let (conn, mut queue, mut client) = if late {
+                    open_late(&mut f, |toplevel| toplevel.set_title("Inbox".to_owned()))
+                } else {
+                    let (conn, queue, client, _) = open_app(&mut f, "Inbox", "app.any");
+                    (conn, queue, client)
+                };
+                let id = id_of(&f, "Inbox");
+                assert_eq!(workspace_of(&f, id), 1, "{case}");
+                draw_chosen(&mut f, (&conn, &mut queue, &mut client), (420, 310));
+                assert!(floats(&f, id), "{case}");
+                assert_eq!(size(&f, id), (420, 310), "{case}");
+                let after = (super::active_strip(&f), f.manager.strip_offset());
+                assert_eq!(after, before, "{case}");
+            }
+        }
+    }
+
+    /// Fullscreen by the rule or the client's own request, before or with
+    /// its name, goes back to the floating layer at the client's own size.
+    #[test]
+    fn strip_window_rule_floating_combines_with_fullscreen() {
+        #[derive(Debug, Clone, Copy, PartialEq)]
+        enum Asks {
+            Rule,
+            BeforeName,
+            WithName,
+        }
+        for asks in [Asks::Rule, Asks::BeforeName, Asks::WithName] {
+            for late in [false, true] {
+                let case = format!("{asks:?} late {late}");
+                let mut f = layout_windows();
+                assert!(f.manager.set_scroll(&mut f.comp.state, true));
+                let rule = if asks == Asks::Rule {
+                    ", 'open-fullscreen': <true>"
+                } else {
+                    ""
+                };
+                set_rules(
+                    &mut f,
+                    &format!("[{{'title': <'gamma'>, 'open-floating': <true>{rule}}}]"),
+                );
+                let columns = |f: &Fixture| [f.id_a, f.id_b].map(|id| f.manager.geometry(id));
+                let before = columns(&f);
+                let mut window = map_uncommitted(&mut f, |toplevel| {
+                    if !late {
+                        toplevel.set_title("gamma".to_owned());
+                    }
+                    if asks == Asks::BeforeName {
+                        toplevel.set_fullscreen(None);
+                    }
+                });
+                first_commit(&mut f, &mut window, |toplevel| {
+                    toplevel.set_title("gamma".to_owned());
+                    if asks == Asks::WithName {
+                        toplevel.set_fullscreen(None);
+                    }
+                });
+                let id = id_of(&f, "gamma");
+                let layout = f.manager.window_layout(id);
+                assert_eq!(layout, Some(WindowLayout::Fullscreen), "{case}");
+                assert_eq!(size(&f, id), (1280, 800), "{case}");
+                let (conn, queue, client) = &mut window;
+                assert_eq!(client.configure_sizes.last(), Some(&(1280, 800)));
+                assert!(told(client).1, "{case}");
+                draw(&mut f.comp, conn, queue, client, (1280, 800));
+                f.manager.reconcile(&mut f.comp.state);
+
+                client.toplevel.as_ref().unwrap().unset_fullscreen();
+                sync_client(&mut f.comp, conn, queue, client);
+                f.manager.reconcile(&mut f.comp.state);
+                sync_client(&mut f.comp, conn, queue, client);
+                draw_chosen(&mut f, (conn, queue, client), (420, 310));
+                assert!(floats(&f, id), "{case}");
+                let layout = f.manager.window_layout(id);
+                assert_eq!(layout, Some(WindowLayout::Floating), "{case}");
+                assert_eq!(size(&f, id), (420, 310), "{case}");
+                assert_eq!(columns(&f), before, "{case}");
+            }
+        }
+    }
+
+    /// `open-maximized` makes full-width columns, so floating wins; only the
+    /// client's own request maximizes the window, over the strip.
+    #[test]
+    fn strip_window_rule_floating_wins_over_open_maximized() {
+        for late in [false, true] {
+            for asks in [false, true] {
+                let case = format!("late {late} asks {asks}");
+                let mut f = layout_windows();
+                assert!(f.manager.set_scroll(&mut f.comp.state, true));
+                f.manager
+                    .set_open_window_position(OpenWindowPosition::Below);
+                set_rules(
+                    &mut f,
+                    "[{'title': <'gamma'>, 'open-floating': <true>, 'open-maximized': <true>}]",
+                );
+                let columns = |f: &Fixture| [f.id_a, f.id_b].map(|id| f.manager.geometry(id));
+                let before = columns(&f);
+                let mut window = map_uncommitted(&mut f, |toplevel| {
+                    if !late {
+                        toplevel.set_title("gamma".to_owned());
+                    }
+                    if asks {
+                        toplevel.set_maximized();
+                    }
+                });
+                first_commit(&mut f, &mut window, |toplevel| {
+                    toplevel.set_title("gamma".to_owned());
+                });
+                let id = id_of(&f, "gamma");
+                assert!(floats(&f, id), "{case}");
+                assert_eq!(told(&window.2), (asks, false), "{case}");
+                if asks {
+                    let layout = f.manager.window_layout(id);
+                    assert_eq!(layout, Some(WindowLayout::Maximized), "{case}");
+                    assert!(f.manager.set_maximized(&mut f.comp.state, id, false));
+                    let (conn, queue, client) = &mut window;
+                    sync_client(&mut f.comp, conn, queue, client);
+                }
+                let (conn, queue, client) = &mut window;
+                draw_chosen(&mut f, (conn, queue, client), (420, 310));
+                assert_eq!(size(&f, id), (420, 310), "{case}");
+                assert_eq!(columns(&f), before, "{case}");
+            }
+        }
+    }
+
+    #[test]
+    fn strip_window_rule_floating_leaves_dialogs_and_other_modes_alone() {
+        const ALL: &str = "[{'title': <'/dialog|untitled|gnome/'>, 'open-floating': <true>}]";
+        let mut f = layout_windows();
+        set_rules(&mut f, ALL);
+        let (_conn_g, _queue_g, _client_g, gnome) = open_app(&mut f, "gnome", "a");
+        assert!(f.manager.set_scroll(&mut f.comp.state, true));
+        assert_eq!(f.manager.window_layout(gnome), Some(WindowLayout::Strip));
+
+        // It floats by the rule until its parent is known, over it then,
+        // and is a column once the parent lets go.
+        let (conn, mut queue, mut client, _) = open_app(&mut f, "parent", "a");
+        let qh = queue.handle();
+        let surface = client.compositor.as_ref().unwrap().create_surface(&qh, ());
+        let base = client.xdg_base.as_ref().unwrap();
+        let xdg_surface = base.get_xdg_surface(&surface, &qh, ());
+        let dialog = xdg_surface.get_toplevel(&qh, ());
+        sync_client(&mut f.comp, &conn, &mut queue, &mut client);
+        f.manager.reconcile(&mut f.comp.state);
+        let id = id_of(&f, "untitled");
+        assert!(floats(&f, id));
+        dialog.set_title("dialog".to_owned());
+        dialog.set_parent(client.toplevel.as_ref());
+        surface.commit();
+        sync_client(&mut f.comp, &conn, &mut queue, &mut client);
+        f.manager.reconcile(&mut f.comp.state);
+        assert_eq!(f.manager.strip_floated(id), None, "a dialog");
+        assert_eq!(f.manager.window_layout(id), Some(WindowLayout::Floating));
+        assert!(!f.manager.floats_over_strip(id), "its parent is a column");
+        dialog.set_parent(None);
+        sync_client(&mut f.comp, &conn, &mut queue, &mut client);
+        f.manager.reconcile(&mut f.comp.state);
+        assert_eq!(f.manager.window_layout(id), Some(WindowLayout::Strip));
+    }
+
+    /// What the user toggled before the rule was settled stays.
+    #[test]
+    fn strip_window_rule_floating_leaves_a_window_the_user_toggled() {
+        let mut f = layout_windows();
+        assert!(f.manager.set_scroll(&mut f.comp.state, true));
+        for (before, after) in [("early", "early"), ("late", "gamma"), ("early", "late")] {
+            for toggles in [1, 2] {
+                set_rules(
+                    &mut f,
+                    "[{'title': <'/early|gamma/'>, 'open-floating': <true>}]",
+                );
+                let mut window =
+                    map_uncommitted(&mut f, |toplevel| toplevel.set_title(before.to_owned()));
+                let id = id_of(&f, before);
+                assert_eq!(floats(&f, id), before == "early");
+                for _ in 0..toggles {
+                    assert!(f.manager.toggle_strip_float(&mut f.comp.state, id));
+                }
+                let chosen = floats(&f, id);
+                first_commit(&mut f, &mut window, |toplevel| {
+                    toplevel.set_title(after.to_owned());
+                });
+                assert_eq!(floats(&f, id), chosen, "{before} {after} {toggles}");
+                drop(window);
+                sync_client(&mut f.comp, &f.conn_a, &mut f.queue_a, &mut f.client_a);
+                f.manager.reconcile(&mut f.comp.state);
+            }
         }
     }
 
@@ -22824,6 +23598,414 @@ fn strip_swap_window_trades_slots_with_a_shared_column() {
     let still = rects3(&f);
     super_tap(&mut f, STRIP_J_KEYCODE);
     assert_eq!(rects3(&f), still);
+}
+
+/// gnome-shell 51 `backgroundMenu.js`: a right click, or a primary press
+/// held 500 ms, on the bare wallpaper opens the background menu; presses
+/// that land on a window, the overview or the lock screen do not.
+mod background_menu {
+    use super::*;
+    use std::time::Instant;
+    use tuna_compositor::background_menu::{CANCEL_THRESHOLD, LONG_PRESS};
+    use tuna_shell_control::{Message, WindowAction};
+
+    const BTN_RIGHT: u32 = 0x111;
+
+    fn output(f: &mut Fixture) {
+        f.comp.state.set_output_size(1280, 800);
+    }
+
+    fn click(f: &mut Fixture, button: u32, at: Point<f64, Logical>) {
+        f.manager.pointer_motion(&mut f.comp.state, at, 1);
+        f.manager.pointer_button(&mut f.comp.state, button, true, 2);
+    }
+
+    fn menus(f: &mut Fixture, now: Instant, locked: bool) -> Vec<Message> {
+        f.manager.take_background_menus(&f.comp.state, now, locked)
+    }
+
+    #[test]
+    fn a_right_click_on_the_bare_wallpaper_opens_the_menu_at_the_pointer() {
+        let mut f = two_windows();
+        output(&mut f);
+        click(&mut f, BTN_RIGHT, desktop());
+        assert_eq!(
+            menus(&mut f, Instant::now(), false),
+            vec![Message::BackgroundMenu {
+                connector: Some("tuna-0".into()),
+                x: 1000,
+                y: 700,
+            }]
+        );
+        assert!(menus(&mut f, Instant::now(), false).is_empty(), "once");
+    }
+
+    #[test]
+    fn a_right_click_on_a_window_leaves_the_menu_to_the_app() {
+        let mut f = two_windows();
+        output(&mut f);
+        click(&mut f, BTN_RIGHT, alpha_only());
+        click(&mut f, BTN_RIGHT, beta_only());
+        assert!(menus(&mut f, Instant::now() + LONG_PRESS, false).is_empty());
+    }
+
+    #[test]
+    fn a_held_primary_press_on_the_wallpaper_opens_it_after_500_ms() {
+        let mut f = two_windows();
+        output(&mut f);
+        let pressed = Instant::now();
+        click(&mut f, BTN_LEFT, desktop());
+        assert!(f.manager.background_menu_deadline().is_some());
+        assert!(menus(&mut f, pressed, false).is_empty(), "not yet");
+        // A wobble inside the threshold keeps the long press.
+        f.manager.pointer_motion(
+            &mut f.comp.state,
+            desktop() + Point::from((CANCEL_THRESHOLD - 1.0, 0.0)),
+            3,
+        );
+        let due = f.manager.background_menu_deadline().unwrap();
+        assert!(due >= pressed + LONG_PRESS);
+        let opened = menus(&mut f, due, false);
+        assert_eq!(opened.len(), 1, "{opened:?}");
+        assert!(f.manager.background_menu_deadline().is_none());
+    }
+
+    #[test]
+    fn a_released_or_dragged_press_is_no_long_press() {
+        let mut f = two_windows();
+        output(&mut f);
+        let pressed = Instant::now();
+        click(&mut f, BTN_LEFT, desktop());
+        f.manager
+            .pointer_button(&mut f.comp.state, BTN_LEFT, false, 3);
+        assert!(f.manager.background_menu_deadline().is_none());
+        assert!(menus(&mut f, pressed + LONG_PRESS * 20, false).is_empty());
+        click(&mut f, BTN_LEFT, desktop());
+        f.manager.pointer_motion(
+            &mut f.comp.state,
+            desktop() + Point::from((CANCEL_THRESHOLD + 1.0, 0.0)),
+            4,
+        );
+        assert!(menus(&mut f, pressed + LONG_PRESS * 20, false).is_empty());
+    }
+
+    #[test]
+    fn a_press_on_a_window_is_no_long_press() {
+        let mut f = two_windows();
+        output(&mut f);
+        click(&mut f, BTN_LEFT, alpha_only());
+        assert!(f.manager.background_menu_deadline().is_none());
+    }
+
+    #[test]
+    fn the_overview_and_the_lock_screen_open_no_menu() {
+        let mut f = two_windows();
+        output(&mut f);
+        f.manager.set_overview_open(true);
+        click(&mut f, BTN_RIGHT, desktop());
+        assert!(menus(&mut f, Instant::now(), false).is_empty());
+        f.manager.set_overview_open(false);
+        click(&mut f, BTN_RIGHT, desktop());
+        // The session locks before the runtime hands the click on.
+        assert!(menus(&mut f, Instant::now(), true).is_empty());
+        assert!(
+            menus(&mut f, Instant::now(), false).is_empty(),
+            "a click made before the lock is dropped, not delivered after"
+        );
+        // The overview opens (Super) while the press is still held.
+        let pressed = Instant::now();
+        click(&mut f, BTN_LEFT, desktop());
+        f.manager.set_overview_open(true);
+        assert!(menus(&mut f, pressed + LONG_PRESS * 20, false).is_empty());
+    }
+
+    #[test]
+    fn a_finger_held_on_the_wallpaper_opens_it_after_500_ms() {
+        let mut f = two_windows();
+        output(&mut f);
+        f.manager.set_touch_capability(&mut f.comp.state, true);
+        let touched = Instant::now();
+        f.manager.touch_down(&mut f.comp.state, 0, desktop(), 1000);
+        f.manager.touch_motion(
+            &mut f.comp.state,
+            0,
+            desktop() + Point::from((CANCEL_THRESHOLD - 1.0, 0.0)),
+            1010,
+        );
+        assert!(menus(&mut f, touched, false).is_empty(), "not yet");
+        let due = f.manager.background_menu_deadline().unwrap();
+        assert!(due >= touched + LONG_PRESS);
+        assert_eq!(
+            menus(&mut f, due, false),
+            vec![Message::BackgroundMenu {
+                connector: Some("tuna-0".into()),
+                x: 1000,
+                y: 700,
+            }]
+        );
+    }
+
+    #[test]
+    fn a_tap_a_drag_a_second_finger_or_a_claimed_touch_is_no_long_press() {
+        type End = fn(&mut Fixture);
+        let ends: [(&str, End); 5] = [
+            ("tap", |f| f.manager.touch_up(&mut f.comp.state, 0, 1010)),
+            ("drag", |f| {
+                let to = desktop() + Point::from((0.0, -CANCEL_THRESHOLD - 1.0));
+                f.manager.touch_motion(&mut f.comp.state, 0, to, 1010);
+            }),
+            ("second finger", |f| {
+                let at = desktop() + Point::from((20.0, 0.0));
+                f.manager.touch_down(&mut f.comp.state, 1, at, 1010);
+            }),
+            ("shell gesture", |f| {
+                f.manager.claim_touches(&mut f.comp.state)
+            }),
+            ("device cancel", |f| {
+                f.manager.cancel_touch(&mut f.comp.state)
+            }),
+        ];
+        for (name, end) in ends {
+            let mut f = two_windows();
+            output(&mut f);
+            f.manager.set_touch_capability(&mut f.comp.state, true);
+            f.manager.touch_down(&mut f.comp.state, 0, desktop(), 1000);
+            assert!(f.manager.background_menu_deadline().is_some(), "{name}");
+            end(&mut f);
+            assert!(f.manager.background_menu_deadline().is_none(), "{name}");
+        }
+        // A finger on a window is the app's.
+        let mut f = two_windows();
+        output(&mut f);
+        f.manager.set_touch_capability(&mut f.comp.state, true);
+        f.manager
+            .touch_down(&mut f.comp.state, 0, alpha_only(), 1000);
+        assert!(f.manager.background_menu_deadline().is_none());
+    }
+
+    /// A finger held on a window and the mouse on the wallpaper are two
+    /// points: neither one's motion or release ends the other's press.
+    #[test]
+    fn a_finger_and_the_mouse_do_not_end_each_others_long_press() {
+        let far = Point::from((0.0, -CANCEL_THRESHOLD - 1.0));
+        let mut f = two_windows();
+        output(&mut f);
+        f.manager.set_touch_capability(&mut f.comp.state, true);
+        f.manager
+            .touch_down(&mut f.comp.state, 0, alpha_only(), 1000);
+        click(&mut f, BTN_LEFT, desktop());
+        assert!(f.manager.background_menu_deadline().is_some());
+        f.manager
+            .touch_motion(&mut f.comp.state, 0, alpha_only() + far, 1010);
+        assert!(
+            f.manager.background_menu_deadline().is_some(),
+            "finger moved"
+        );
+        f.manager.touch_up(&mut f.comp.state, 0, 1020);
+        assert!(
+            f.manager.background_menu_deadline().is_some(),
+            "finger lifted"
+        );
+        f.manager
+            .pointer_button(&mut f.comp.state, BTN_LEFT, false, 1030);
+        assert!(f.manager.background_menu_deadline().is_none());
+
+        // The finger's own press outlives the mouse moving elsewhere.
+        f.manager.touch_down(&mut f.comp.state, 0, desktop(), 1040);
+        f.manager
+            .pointer_motion(&mut f.comp.state, alpha_only(), 1050);
+        assert!(
+            f.manager.background_menu_deadline().is_some(),
+            "mouse moved"
+        );
+        f.manager.touch_up(&mut f.comp.state, 0, 1060);
+        assert!(f.manager.background_menu_deadline().is_none());
+    }
+
+    /// A right press, then a held primary press, at `at`: the menus opened.
+    fn menus_of_presses(
+        comp: &mut TestCompositor,
+        manager: &mut WindowManager,
+        at: Point<f64, Logical>,
+    ) -> usize {
+        manager.pointer_motion(&mut comp.state, at, 10);
+        manager.pointer_button(&mut comp.state, BTN_RIGHT, true, 11);
+        let now = Instant::now();
+        let mut opened = manager.take_background_menus(&comp.state, now, false).len();
+        manager.pointer_button(&mut comp.state, BTN_LEFT, true, 12);
+        let due = Instant::now() + LONG_PRESS;
+        opened += manager.take_background_menus(&comp.state, due, false).len();
+        opened
+    }
+
+    #[test]
+    fn a_window_move_or_resize_keeps_its_presses_and_touches() {
+        for action in [WindowAction::Move, WindowAction::Resize] {
+            let grabbed = || {
+                let mut f = two_windows();
+                output(&mut f);
+                f.manager.set_touch_capability(&mut f.comp.state, true);
+                f.manager.pointer_motion(&mut f.comp.state, desktop(), 1);
+                let id = f.id_a;
+                assert!(f.manager.window_action(&mut f.comp.state, id, action));
+                assert!(f.manager.grab_active());
+                f
+            };
+            let mut f = grabbed();
+            f.manager
+                .pointer_button(&mut f.comp.state, BTN_RIGHT, true, 2);
+            assert!(
+                menus(&mut f, Instant::now(), false).is_empty(),
+                "{action:?}"
+            );
+
+            let mut f = grabbed();
+            f.manager
+                .pointer_button(&mut f.comp.state, BTN_LEFT, true, 2);
+            assert!(f.manager.background_menu_deadline().is_none(), "{action:?}");
+            assert!(menus(&mut f, Instant::now() + LONG_PRESS, false).is_empty());
+
+            let mut f = grabbed();
+            f.manager.touch_down(&mut f.comp.state, 0, desktop(), 2);
+            assert!(f.manager.background_menu_deadline().is_none(), "{action:?}");
+            assert!(menus(&mut f, Instant::now() + LONG_PRESS, false).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_move_or_resize_begun_during_the_press_cancels_the_long_press() {
+        for action in [WindowAction::Move, WindowAction::Resize] {
+            for touch in [false, true] {
+                let mut f = two_windows();
+                output(&mut f);
+                f.manager.set_touch_capability(&mut f.comp.state, true);
+                if touch {
+                    f.manager.touch_down(&mut f.comp.state, 0, desktop(), 1);
+                } else {
+                    click(&mut f, BTN_LEFT, desktop());
+                }
+                assert!(f.manager.background_menu_deadline().is_some());
+                let id = f.id_a;
+                assert!(f.manager.window_action(&mut f.comp.state, id, action));
+                let opened = menus(&mut f, Instant::now() + LONG_PRESS, false);
+                assert!(opened.is_empty(), "{action:?}, touch {touch}: {opened:?}");
+                assert!(f.manager.background_menu_deadline().is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn a_button_held_from_a_window_keeps_the_pointer() {
+        let mut f = two_windows();
+        output(&mut f);
+        f.manager.set_touch_capability(&mut f.comp.state, true);
+        click(&mut f, BTN_LEFT, alpha_only());
+        click(&mut f, BTN_RIGHT, desktop());
+        assert!(menus(&mut f, Instant::now(), false).is_empty());
+        f.manager.touch_down(&mut f.comp.state, 0, desktop(), 3);
+        assert!(f.manager.background_menu_deadline().is_none(), "finger");
+        f.manager.touch_up(&mut f.comp.state, 0, 4);
+        // Both buttons up: the wallpaper hears the next press.
+        for button in [BTN_LEFT, BTN_RIGHT] {
+            f.manager
+                .pointer_button(&mut f.comp.state, button, false, 5);
+        }
+        click(&mut f, BTN_RIGHT, desktop());
+        assert_eq!(menus(&mut f, Instant::now(), false).len(), 1);
+    }
+
+    /// Super+right on a window is the window menu's press: the client never
+    /// hears it, so no seat grab shows that the button is held.
+    #[test]
+    fn a_button_the_compositor_took_on_a_window_keeps_the_pointer() {
+        let mut f = two_windows();
+        output(&mut f);
+        press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+        click(&mut f, BTN_RIGHT, alpha_only());
+        assert_eq!(f.manager.take_menu_requests().len(), 1);
+        click(&mut f, BTN_LEFT, desktop());
+        assert!(f.manager.background_menu_deadline().is_none());
+    }
+
+    #[test]
+    fn a_right_press_while_the_primary_is_held_on_the_wallpaper_opens_one_menu() {
+        let mut f = two_windows();
+        output(&mut f);
+        click(&mut f, BTN_LEFT, desktop());
+        click(&mut f, BTN_RIGHT, desktop());
+        assert_eq!(menus(&mut f, Instant::now(), false).len(), 1);
+        assert!(menus(&mut f, Instant::now() + LONG_PRESS, false).is_empty());
+    }
+
+    /// GNOME's Alt+Tab popup is modal: the wallpaper hears no press.
+    #[test]
+    fn an_open_window_switcher_opens_no_menu() {
+        const LEFT_ALT_KEYCODE: u32 = 56;
+        let mut f = two_windows();
+        output(&mut f);
+        click(&mut f, BTN_LEFT, desktop());
+        press(&mut f.manager, &mut f.comp, LEFT_ALT_KEYCODE);
+        press(&mut f.manager, &mut f.comp, TAB_KEYCODE);
+        assert!(menus(&mut f, Instant::now() + LONG_PRESS, false).is_empty());
+        assert!(f.manager.background_menu_deadline().is_none());
+        assert_eq!(menus_of_presses(&mut f.comp, &mut f.manager, desktop()), 0);
+    }
+
+    /// Scroll mode's own surfaces lie over the wallpaper, and a finger that
+    /// holds a column owns the strip before its move begins.
+    #[test]
+    fn the_strips_tabs_previews_and_held_column_are_not_the_wallpaper() {
+        let bare = Point::from((400.0, 798.0));
+        let mut f = edge_preview_strip();
+        assert_eq!(menus_of_presses(&mut f.comp, &mut f.manager, bare), 2);
+
+        let mut f = three_tabs();
+        let tab = f.manager.tab_indicators()[0].rect;
+        let at = Point::from((
+            f64::from(tab.loc.x) + f64::from(tab.size.w) / 2.0,
+            f64::from(tab.loc.y) + f64::from(tab.size.h) / 2.0,
+        ));
+        assert_eq!(menus_of_presses(&mut f.comp, &mut f.manager, at), 0, "tab");
+
+        let mut f = edge_preview_strip();
+        // The preview's part below the windows and their resize borders.
+        assert!(edge_preview_at(&mut f, (1279.0, 798.0)).is_some());
+        let at = Point::from((1220.0, 798.0));
+        assert_eq!(
+            menus_of_presses(&mut f.comp, &mut f.manager, at),
+            0,
+            "edge preview"
+        );
+
+        let mut f = edge_preview_strip();
+        f.manager.set_touch_capability(&mut f.comp.state, true);
+        press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+        f.manager
+            .touch_down(&mut f.comp.state, 0, (200.0, 400.0).into(), 1);
+        assert!(!f.manager.grab_active(), "it has not travelled yet");
+        assert_eq!(
+            menus_of_presses(&mut f.comp, &mut f.manager, bare),
+            0,
+            "held column"
+        );
+    }
+
+    #[test]
+    fn the_menu_position_is_local_to_the_output_it_is_on() {
+        let mut f = two_windows();
+        f.comp.state.add_output("DP-1", None, 1280, 800);
+        f.comp.state.add_output("DP-2", None, 1920, 1080);
+        // DP-2 tiles to the right of DP-1.
+        click(&mut f, BTN_RIGHT, (1280.0 + 400.0, 900.0).into());
+        assert_eq!(
+            menus(&mut f, Instant::now(), false),
+            vec![Message::BackgroundMenu {
+                connector: Some("DP-2".into()),
+                x: 400,
+                y: 900,
+            }]
+        );
+    }
 }
 
 /// Super+Ctrl+V, niri's `toggle-window-floating` (#1668).

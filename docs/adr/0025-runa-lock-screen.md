@@ -113,7 +113,7 @@ Acceptance does not:
 
 - approve the code on the branch;
 - allow Rune or Runa's lock screen on `main`;
-- decide ADR 0010, ADR 0011 or ADR 0024, which are still proposed;
+- decide ADR 0010 or ADR 0011, which are still proposed, or change ADR 0024;
 - change ADR 0018, which is accepted and stands as it is, its ruling on #2569
   included: Runa stays an experiment on its branch until that record's bar is
   met;

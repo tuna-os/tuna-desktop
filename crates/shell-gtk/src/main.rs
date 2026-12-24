@@ -106,6 +106,7 @@ mod audio_devices;
 mod audio_selection;
 mod audio_state;
 mod auto_brightness;
+mod background_menu;
 mod background_settings;
 mod battery;
 mod battery_gauge;
@@ -163,6 +164,7 @@ mod location;
 mod lock;
 mod lock_curtain;
 mod lock_notifications;
+mod lock_shield;
 mod lock_wiggle;
 mod lockdown;
 mod logic;
@@ -219,6 +221,7 @@ mod shortcuts_overlay;
 mod sound_feedback;
 mod startup_animation;
 mod strip_focus_mode;
+mod strip_minimap;
 mod strip_position;
 mod strip_view;
 mod switcher;
@@ -311,6 +314,9 @@ struct Drained {
     /// Grabbed accelerator presses and releases `(action, time, mode, released)`.
     accelerators: Vec<(u32, u32, u32, bool)>,
     menus: Vec<tuna_shell_host::control::WindowMenuRequest>,
+    /// Right clicks and long presses on the wallpaper (GNOME's background
+    /// menu), in order.
+    background_menus: Vec<tuna_shell_host::control::BackgroundMenuRequest>,
     consent: Option<Option<(u64, String)>>,
     clipboard_consent: Option<Option<(u64, String)>>,
     /// Layouts XKB group toggles made active, in order (wire 0.96, #346).
@@ -345,6 +351,8 @@ struct Drained {
     /// Where scroll mode's view is in the strip, when it changed (wire
     /// 0.93): the top bar's position bar.
     strip_view: Option<Option<tuna_shell_control::StripView>>,
+    /// The strip in small, when it changed (wire 0.103).
+    strip_minimap: Option<Option<tuna_shell_control::StripMinimap>>,
     /// An overview window drag started or ended (wire 0.67).
     overview_window_drag: Option<bool>,
     /// Windows' attention flags `(window, demands_attention, urgent)`, in
@@ -469,6 +477,7 @@ fn drain(
                 let _ = control.request_snapshot();
             }
             Handled::WindowMenu(request) => out.menus.push(request),
+            Handled::BackgroundMenu(request) => out.background_menus.push(request),
             Handled::ShortcutConsent(request) => out.consent = Some(request),
             Handled::ClipboardConsent(request) => out.clipboard_consent = Some(request),
             Handled::InputSourceChanged(index) => out.input_sources.push(index),
@@ -541,6 +550,7 @@ fn drain(
             Handled::SeatTouchMode(touch_mode) => out.touch_mode = Some(touch_mode),
             Handled::WindowNearPanel(near) => out.window_near_panel = Some(near),
             Handled::StripView(view) => out.strip_view = Some(view),
+            Handled::StripMinimap(map) => out.strip_minimap = Some(map),
             Handled::DockPressure { output } => out.dock_pressures.push(output),
             Handled::ClipboardHistory { current, items } => out.clipboard = Some((current, items)),
             Handled::ClipboardRevealed { id, text } => out.clipboard_reveals.push((id, text)),
@@ -2632,9 +2642,12 @@ fn quick_settings_popover(
     );
     let cloud_drives = {
         let popover = popover.clone();
-        cloud_drives::CloudDrives::new(cloud_tile.clone(), &cloud_menu_ui.section, move || {
-            popover.popdown()
-        })
+        cloud_drives::CloudDrives::new(
+            cloud_tile.clone(),
+            &cloud_menu_ui.section,
+            notify.clone(),
+            move || popover.popdown(),
+        )
     };
     {
         let cloud_drives = cloud_drives.clone();
@@ -4550,6 +4563,7 @@ fn build(app: &adw::Application) {
         let lock_shell = shell.clone();
         let effect_shell = shell.clone();
         let parental_shell = shell.clone();
+        let shield_ui = Rc::downgrade(&lock_ui);
         let action_notices = notify.clone();
         let register_notices = notify.clone();
         let drop_notices = notify.clone();
@@ -4566,7 +4580,7 @@ fn build(app: &adw::Application) {
         let break_queue: Rc<RefCell<Vec<wellbeing::BreakActionKind>>> =
             Rc::new(RefCell::new(Vec::new()));
         let break_push = break_queue.clone();
-        wellbeing::start(
+        let request_extension = wellbeing::start(
             app.upcast_ref(),
             wellbeing::ShellHooks {
                 post_notice: Rc::new(
@@ -4640,6 +4654,13 @@ fn build(app: &adw::Application) {
                         }
                     }
                 }),
+                // Not from `parental_lock`: the lock screen sends commands of
+                // its own through the shell that hook borrows.
+                parental_shield: Rc::new(move |reached: bool| {
+                    if let Some(lock_ui) = shield_ui.upgrade() {
+                        lock_ui.set_parental_limit(reached);
+                    }
+                }),
                 show_countdown,
                 hide_countdown,
                 lock: Rc::new(move || {
@@ -4652,6 +4673,7 @@ fn build(app: &adw::Application) {
             },
             break_queue,
         );
+        lock_ui.set_extension_request(request_extension);
     }
     let gnome_shell = shell_dbus::start(
         Rc::new(GnomeShellDbus {
@@ -4713,6 +4735,8 @@ fn build(app: &adw::Application) {
 
     // GNOME's workspace switcher popup.
     let workspace_popup = ws_popup::WorkspacePopup::new(app.upcast_ref(), layout_mode::settings());
+    // Scroll mode's minimap while Super is held (#2010).
+    let strip_minimap_ui = strip_minimap::Minimap::new(app.upcast_ref(), apps.clone());
     // GNOME's Run a Command dialog (Alt+F2, #357 lockdown gate inside).
     let run_dialog = run_dialog::RunDialog::new(app.upcast_ref());
     // Tuna's Super+? keyboard shortcuts overlay.
@@ -5393,7 +5417,8 @@ fn build(app: &adw::Application) {
 
     // GNOME's background settings: the picture (the dark variant under
     // the dark style, as GNOME picks it) and primary-color, published to
-    // the compositor's wallpaper drop file now and on every change.
+    // the compositor's wallpaper drop file now and on every change. Scroll
+    // mode's active workspace can replace the picture (#2006).
     {
         let background = settings("org.gnome.desktop.background");
         let interface = settings(INTERFACE_SCHEMA);
@@ -5401,13 +5426,18 @@ fn build(app: &adw::Application) {
         let publish: Rc<dyn Fn()> = {
             let (background, interface, screensaver) =
                 (background.clone(), interface.clone(), screensaver.clone());
+            let workspace_names = workspace_names.clone();
+            // A workspace switch runs this with `shell` borrowed.
             Rc::new(move || {
                 let Some(bg) = background.as_ref() else {
                     return;
                 };
-                let Some(text) =
-                    background_settings::drop_text(bg, interface.as_ref(), screensaver.as_ref())
-                else {
+                let Some(text) = background_settings::drop_text(
+                    bg,
+                    interface.as_ref(),
+                    screensaver.as_ref(),
+                    workspace_names.background().as_deref(),
+                ) else {
                     return;
                 };
                 let dir = std::env::var_os("XDG_RUNTIME_DIR")
@@ -5417,6 +5447,10 @@ fn build(app: &adw::Application) {
             })
         };
         publish();
+        {
+            let publish = publish.clone();
+            workspace_names.connect_background_changed(move || publish());
+        }
         for s in [background, interface, screensaver].into_iter().flatten() {
             let publish = publish.clone();
             // `publish` holds both settings objects, so they live as long
@@ -5851,6 +5885,7 @@ fn build(app: &adw::Application) {
                     auth_events,
                     accelerators,
                     menus,
+                    background_menus,
                     consent,
                     clipboard_consent: clipboard_consent_update,
                     input_sources: input_source_changes,
@@ -5867,6 +5902,7 @@ fn build(app: &adw::Application) {
                     touch_mode,
                     window_near_panel,
                     strip_view,
+                    strip_minimap,
                     overview_window_drag,
                     window_attention: attention_updates,
                     dock_overlaps,
@@ -5900,6 +5936,11 @@ fn build(app: &adw::Application) {
                 if let Some(view) = strip_view {
                     strip_view_bar.set(view);
                 }
+                strip_minimap_ui.sync(
+                    strip_minimap,
+                    auth_generation,
+                    shell.control.as_ref().map(|c| c.model()),
+                );
                 // After the model: a swipe's release retimes the switch
                 // the model just reported.
                 if let Some((position, duration_us)) = workspace_progress {
@@ -6143,6 +6184,16 @@ fn build(app: &adw::Application) {
                 }
                 for request in menus {
                     window_menu.open(&request);
+                }
+                // The wallpaper's menu is no business of the lock screen.
+                if !locked {
+                    for request in &background_menus {
+                        background_menu::show(
+                            &window_menu,
+                            request,
+                            Rc::new(background_menu::open_panel),
+                        );
+                    }
                 }
                 for (index, count) in popups {
                     workspace_popup.display(index, count);

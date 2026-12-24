@@ -506,6 +506,23 @@ impl Host {
     /// extension's [`Session::search`] decides whether it is told and
     /// what. The extensions asked: (id, name), by name.
     pub fn search(self: &Rc<Self>, query: &str) -> Vec<(String, String)> {
+        let ids = match self.remote.as_ref() {
+            Some(remote) => remote.borrow_mut().search(query, &self.registry.borrow()),
+            None => self.search_own(query),
+        };
+        let mut asked: Vec<(String, String)> = ids
+            .into_iter()
+            .map(|id| {
+                let name = self.display_name(&id);
+                (id, name)
+            })
+            .collect();
+        asked.sort_by(|a, b| (&a.1, &a.0).cmp(&(&b.1, &b.0)));
+        asked
+    }
+
+    /// [`Self::search`] among the extensions the shell runs itself.
+    fn search_own(self: &Rc<Self>, query: &str) -> Vec<String> {
         let events: Vec<(String, Event)> = self
             .conns
             .borrow_mut()
@@ -517,21 +534,20 @@ impl Host {
         }
         // Sending can end a connection whose queue is full.
         let conns = self.conns.borrow();
-        let mut asked: Vec<(String, String)> = events
+        events
             .into_iter()
-            .filter(|(id, _)| conns.contains_key(id))
-            .map(|(id, _)| {
-                let name = self.display_name(&id);
-                (id, name)
-            })
-            .collect();
-        asked.sort_by(|a, b| (&a.1, &a.0).cmp(&(&b.1, &b.0)));
-        asked
+            .map(|(id, _)| id)
+            .filter(|id| conns.contains_key(id))
+            .collect()
     }
 
     /// The user chose the search result `result` of `id`.
     pub fn activate_search_result(self: &Rc<Self>, id: &str, result: &str) {
         self.mark(id);
+        if let Some(remote) = self.remote.as_ref() {
+            remote.borrow_mut().activate_result(id, result);
+            return;
+        }
         let event = self
             .conns
             .borrow()
@@ -629,14 +645,16 @@ impl Host {
         let Some(remote) = self.remote.as_ref() else {
             return;
         };
-        let mut notification = None;
+        let mut transient = None;
         match event {
             LinkEvent::Connected(out) => {
                 eprintln!("tuna-shell-gtk: connected to the extension broker");
                 remote.borrow_mut().connected(out, &self.registry.borrow());
             }
             LinkEvent::Frame(frame) => match serde_json::from_slice::<ToShell>(&frame) {
-                Ok(frame @ ToShell::Notification { .. }) => notification = Some(frame),
+                Ok(frame @ (ToShell::Notification { .. } | ToShell::SearchResults { .. })) => {
+                    transient = Some(frame)
+                }
                 Ok(frame) => remote.borrow_mut().apply(frame),
                 Err(error) => {
                     eprintln!("tuna-shell-gtk: extension broker: invalid frame: {error}");
@@ -661,21 +679,36 @@ impl Host {
                 ),
             },
         }
-        if let Some(ToShell::Notification {
-            extension,
-            title,
-            body,
-            icon,
-            id,
-            actions,
-        }) = notification
-        {
-            if remote.borrow().allows(&extension) {
-                self.show_notification(&extension, &title, &body, &icon, &id, &actions);
+        match transient {
+            Some(ToShell::Notification {
+                extension,
+                title,
+                body,
+                icon,
+                id,
+                actions,
+            }) => {
+                let allowed = remote.borrow().allows(&extension);
+                if allowed {
+                    self.show_notification(&extension, &title, &body, &icon, &id, &actions);
+                }
             }
-            return;
+            Some(ToShell::SearchResults {
+                extension,
+                serial,
+                results,
+            }) => {
+                let awaited = remote.borrow().awaits_answer(&extension, serial);
+                if awaited {
+                    self.mark(&extension);
+                    self.search_update(SearchUpdate::Results {
+                        extension: &extension,
+                        results: &results,
+                    });
+                }
+            }
+            _ => self.follow_broker(),
         }
-        self.follow_broker();
     }
 
     /// Take the extensions' states and contributions from the broker's link.
@@ -690,15 +723,19 @@ impl Host {
                 .map(|e| e.state.clone())
                 .collect()
         };
-        let (actions, changed) = {
+        let (gone, actions, changed) = {
             let mut registry = self.registry.borrow_mut();
             let mut remote = remote.borrow_mut();
+            let gone = remote.take_gone(&registry);
             remote.note_running(registry.entries().keys());
             let before = states(&registry);
             let announced = remote.take_announced();
             let actions = registry.follow_broker(|id| remote.reported(id), &announced);
-            (actions, before != states(&registry))
+            (gone, actions, before != states(&registry))
         };
+        for extension in &gone {
+            self.search_update(SearchUpdate::Gone { extension });
+        }
         self.run(actions);
         if changed {
             self.changed();
@@ -2941,6 +2978,7 @@ mod tests {
         a_search_reaches_only_the_addressed_extension_and_its_rows_go_with_it();
         broker_mode_draws_presses_dims_and_gives_up();
         broker_mode_restarts_a_quarantined_extension();
+        broker_mode_searches_only_the_addressed_extension();
     }
 
     /// The extension broker's link end to end in the host, bar the socket.
@@ -3138,6 +3176,143 @@ mod tests {
         assert_eq!(state(), State::Running);
     }
 
+    /// The overview's search over the broker's link, as
+    /// [`a_search_reaches_only_the_addressed_extension_and_its_rows_go_with_it`]
+    /// has it without one.
+    fn broker_mode_searches_only_the_addressed_extension() {
+        let _dispatch = crate::test_dispatch_guard();
+        let host = Host::headless_with(Some(Remote::new("/nonexistent/shell.sock")));
+        let (id, other) = ("org.example.Devices", "org.example.Other");
+        let installed = [
+            (id, Capability::AddSearchProvider),
+            (other, Capability::AddIndicator),
+        ]
+        .map(|(id, capability)| {
+            let installed = Installed {
+                manifest: test_manifest(id, &[capability]),
+                path: PathBuf::from(format!("/x/{id}.toml")),
+                origin: Origin::User,
+            };
+            (id.to_owned(), installed)
+        });
+        let set_enabled = |enabled: &[&str]| {
+            host.registry.borrow_mut().reconcile(
+                Found {
+                    extensions: installed.clone().into(),
+                    problems: Vec::new(),
+                },
+                Settings {
+                    enabled: enabled.iter().map(|id| id.to_string()).collect(),
+                    ..Settings::default()
+                },
+            );
+        };
+        set_enabled(&[id, other]);
+        let (out, sent) = std::sync::mpsc::sync_channel::<Vec<u8>>(32);
+        let next = || {
+            let frame = sent.try_recv().ok()?;
+            Some(serde_json::from_slice::<FromShell>(&frame[4..]).unwrap())
+        };
+        let frame = |frame: ToShell| {
+            host.link_event(LinkEvent::Frame(serde_json::to_vec(&frame).unwrap()));
+        };
+        let available = |id: &str| ToShell::Available {
+            extension: id.into(),
+            sandbox: None,
+        };
+        host.link_event(LinkEvent::Connected(out));
+        assert!(matches!(next(), Some(FromShell::SetRevoked { .. })));
+        assert!(matches!(next(), Some(FromShell::SetExtensions { .. })));
+        frame(ToShell::SnapshotBegin);
+        frame(available(id));
+        frame(available(other));
+        frame(ToShell::SnapshotEnd);
+
+        let parent = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        let selection = Rc::new(crate::search_nav::Selection::new(
+            vec![parent.clone().upcast()],
+            parent.clone().upcast(),
+            gtk::SearchEntry::new(),
+        ));
+        let search = crate::extension_search::ExtensionSearch::new(
+            host.clone(),
+            parent.clone(),
+            selection.clone(),
+            Rc::new(|| {}),
+        );
+        let asked = |serial, query: &str| {
+            Some(FromShell::Search {
+                extension: id.into(),
+                serial,
+                query: query.into(),
+            })
+        };
+        let answer = |serial| ToShell::SearchResults {
+            extension: id.into(),
+            serial,
+            results: vec![SearchResult {
+                id: "ssh:laptop".into(),
+                label: "SSH".into(),
+                subtitle: "laptop".into(),
+                icon: String::new(),
+            }],
+        };
+        for typed in ["t", "ts", "ts ", "secret", "my ts lap"] {
+            search.query(typed);
+            assert_eq!(next(), None, "{typed:?} crossed the link");
+            assert_eq!(children(&parent), 0);
+        }
+        search.query("ts l");
+        assert_eq!(next(), asked(6, "ts l"));
+        search.query("ts lap");
+        assert_eq!(next(), asked(7, "ts lap"));
+        assert_eq!(next(), None, "only the addressed one is asked");
+        frame(answer(6));
+        assert_eq!(selection.default_result(), None, "a stale answer");
+        frame(answer(7));
+        assert_eq!(shown_text(&parent), [id, "SSH", "laptop"]);
+        let row = selection.default_result().expect("a default result");
+        row.downcast::<gtk::Button>().unwrap().emit_clicked();
+        let chosen = FromShell::ActivateResult {
+            extension: id.into(),
+            serial: 7,
+            result: "ssh:laptop".into(),
+        };
+        assert_eq!(next(), Some(chosen));
+        // No longer addressed, it is told once, and only that.
+        search.query("secret");
+        assert_eq!(next(), asked(8, ""));
+        search.query("secrets");
+        assert_eq!(next(), None);
+
+        // Its rows go at once with its process, its grant and the link, and
+        // it is asked again only when the text changes.
+        let mut serial = 9;
+        let mut draw = || {
+            serial += 1;
+            search.query("ts lap");
+            assert_eq!(next(), asked(serial, "ts lap"));
+            frame(answer(serial));
+            assert_eq!(shown_text(&parent), [id, "SSH", "laptop"]);
+        };
+        draw();
+        frame(ToShell::Unavailable {
+            extension: id.into(),
+        });
+        assert_eq!(children(&parent), 0);
+        frame(available(id));
+        assert_eq!(next(), None);
+        draw();
+        set_enabled(&[other]);
+        host.follow_broker();
+        assert_eq!(children(&parent), 0);
+        set_enabled(&[id, other]);
+        draw();
+        host.link_event(LinkEvent::Lost("gone".into()));
+        assert_eq!(children(&parent), 0, "no dimmed rows");
+        assert_eq!(selection.default_result(), None);
+    }
+
     /// Whether `widget`'s accessible description is `text`, or unset for
     /// `None`.
     fn described(widget: &gtk::Widget, text: Option<&str>) -> bool {
@@ -3295,6 +3470,7 @@ mod tests {
         let selection = Rc::new(crate::search_nav::Selection::new(
             vec![parent.clone().upcast()],
             parent.clone().upcast(),
+            gtk::SearchEntry::new(),
         ));
         let closed = Rc::new(Cell::new(0));
         let count = closed.clone();

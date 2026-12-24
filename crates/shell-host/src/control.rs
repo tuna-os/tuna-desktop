@@ -159,6 +159,9 @@ pub enum Handled {
     /// Hide this window's close dialog (it answered, went away or left
     /// the screen, or the session locked).
     HideCloseDialog(u64),
+    /// A right click or long press on the bare wallpaper: show GNOME's
+    /// background menu there (0.105).
+    BackgroundMenu(BackgroundMenuRequest),
     /// Whether the lock screen is shown: the curtain has landed on the
     /// locked session (0.51). Read it back through
     /// [`ControlClient::lock_screen_shown`].
@@ -211,6 +214,9 @@ pub enum Handled {
     /// Which windows come from a Flatpak or Snap changed (0.102); read back
     /// through [`ShellModel::window_app`].
     WindowSandboxes,
+    /// The strip in small while Super is held in a strip navigation (0.106);
+    /// `None` hides the minimap.
+    StripMinimap(Option<tuna_shell_control::StripMinimap>),
     /// An overview window drag started or ended (0.67): the dash fades.
     OverviewWindowDrag(bool),
     /// A window's attention flags changed (0.64): mutter's
@@ -1775,6 +1781,13 @@ impl ControlClient {
                 height,
             })),
             Message::HideCloseDialog { window } => Ok(Handled::HideCloseDialog(window)),
+            Message::BackgroundMenu { connector, x, y } => {
+                Ok(Handled::BackgroundMenu(BackgroundMenuRequest {
+                    connector,
+                    x,
+                    y,
+                }))
+            }
             Message::LockScreenShown { shown } => {
                 self.lock_shown = shown;
                 Ok(Handled::LockScreenShown(shown))
@@ -1811,6 +1824,7 @@ impl ControlClient {
                 self.model.set_sandboxes(windows.into_iter().collect());
                 Ok(Handled::WindowSandboxes)
             }
+            Message::StripMinimap { map } => Ok(Handled::StripMinimap(map)),
             Message::OverviewWindowDrag { dragging } => Ok(Handled::OverviewWindowDrag(dragging)),
             Message::DockPressure { output } => Ok(Handled::DockPressure { output }),
             Message::ClipboardHistory { current, items } => {
@@ -2137,6 +2151,16 @@ pub struct CloseDialogRequest {
     pub height: i32,
 }
 
+/// Where to show gnome-shell's background menu: the pointer's place on the
+/// bare wallpaper, in logical pixels local to the output `connector`
+/// (`None`: the primary output).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BackgroundMenuRequest {
+    pub connector: Option<String>,
+    pub x: i32,
+    pub y: i32,
+}
+
 /// Short label for unexpected-message diagnostics.
 fn message_label(msg: &Message) -> &'static str {
     match msg {
@@ -2178,6 +2202,7 @@ fn message_label(msg: &Message) -> &'static str {
         Message::ClipboardConsent { .. } => "ClipboardConsent",
         Message::StripView { .. } => "StripView",
         Message::WindowSandboxes { .. } => "WindowSandboxes",
+        Message::StripMinimap { .. } => "StripMinimap",
         Message::InputSourceChanged { .. } => "InputSourceChanged",
         Message::PointerTimeout { .. } => "PointerTimeout",
         Message::ShowOsd { .. } => "ShowOsd",
@@ -2190,6 +2215,7 @@ fn message_label(msg: &Message) -> &'static str {
         Message::OverviewSwipe { .. } => "OverviewSwipe",
         Message::ShowCloseDialog { .. } => "ShowCloseDialog",
         Message::HideCloseDialog { .. } => "HideCloseDialog",
+        Message::BackgroundMenu { .. } => "BackgroundMenu",
         Message::LockScreenShown { .. } => "LockScreenShown",
         Message::RemoteAccess { .. } => "RemoteAccess",
         Message::MonitorSwitch { .. } => "MonitorSwitch",
@@ -2858,6 +2884,31 @@ mod tests {
     }
 
     #[test]
+    fn strip_minimap_reaches_the_shell_without_moving_the_revision() {
+        let (mut client, mut peer) = handshook();
+        server_write(&mut peer, &snapshot_rev7());
+        client.poll().expect("snapshot");
+        let shown = tuna_shell_control::StripMinimap {
+            view: tuna_shell_control::StripView {
+                columns: 1,
+                focused: Some(0),
+                start: 0,
+                end: 1000,
+            },
+            columns: vec![tuna_shell_control::StripMinimapColumn {
+                start: 13,
+                end: 494,
+                windows: vec![7, 9],
+            }],
+        };
+        for map in [Some(shown), None] {
+            server_write(&mut peer, &Message::StripMinimap { map: map.clone() });
+            assert_eq!(client.poll().expect("map"), Handled::StripMinimap(map));
+        }
+        assert_eq!(client.revision(), Some(7), "UI messages keep the revision");
+    }
+
+    #[test]
     fn window_attention_reaches_the_shell_without_moving_the_revision() {
         let (mut client, mut peer) = handshook();
         server_write(&mut peer, &snapshot_rev7());
@@ -3019,6 +3070,27 @@ mod tests {
                 id,
                 kind: CommandKind::WakeUpScreen,
             }
+        );
+    }
+
+    #[test]
+    fn background_menu_messages_decode() {
+        let (mut client, mut peer) = handshook();
+        server_write(
+            &mut peer,
+            &Message::BackgroundMenu {
+                connector: Some("DP-1".into()),
+                x: 300,
+                y: 200,
+            },
+        );
+        assert_eq!(
+            client.poll().expect("menu"),
+            Handled::BackgroundMenu(BackgroundMenuRequest {
+                connector: Some("DP-1".into()),
+                x: 300,
+                y: 200,
+            })
         );
     }
 

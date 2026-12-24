@@ -779,6 +779,32 @@ pub const MINORS: &[u16] = &[
     // resize ends. Decoding bounds the rectangle as `ShowCloseDialog`'s and
     // refuses a negative count (#1946).
     104,
+    // `0.105` appends the compositor-to-shell `BackgroundMenu` message: a
+    // right click or long press on the bare wallpaper opens gnome-shell's
+    // background menu (#1184).
+    //
+    // Background menu (0.105): `Message::BackgroundMenu { connector, x, y }`
+    // (appended, peers >=105) asks for gnome-shell's background menu
+    // ("Change Background…", "Display Settings", "Settings") after a right
+    // click, or a press or touch held 500 ms, on the bare wallpaper.
+    // `x`/`y` are logical pixels local to the output `connector` (`None`:
+    // the primary output). Never sent while locked (#1184).
+    105,
+    // `0.106` appends the compositor-to-shell `StripMinimap` message: the
+    // columns and windows of the active workspace's strip while Super is
+    // held in a strip navigation (#2010).
+    //
+    // Strip minimap (0.106): `Message::StripMinimap { map:
+    // Option<StripMinimap> }` (appended, peers >=106) carries, while a strip
+    // navigation is under way with Super held, the `StripView` with the
+    // selected column as the focused one, and each column's range in
+    // `STRIP_VIEW_SCALE` parts of the strip with its window ids.
+    // `StripMinimap::is_valid` bounds it (`MAX_STRIP_MINIMAP_COLUMNS`,
+    // `MAX_STRIP_MINIMAP_WINDOWS` in a column); decoding refuses anything
+    // else, and the compositor sends `None` for a strip over the bounds.
+    // `None` also with fewer than two columns, in the overview and while
+    // locked (#2010).
+    106,
 ];
 
 /// The newest minor. Does not compile unless [`MINORS`] ascends without a

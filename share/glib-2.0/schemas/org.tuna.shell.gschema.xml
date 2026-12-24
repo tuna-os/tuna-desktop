@@ -507,6 +507,18 @@
         Applies only to the scrolling layout.
       </description>
     </key>
+    <key name="workspace-backgrounds" type="a{ss}">
+      <default>{}</default>
+      <summary>Background pictures of named workspaces in the scrolling layout</summary>
+      <description>
+        Maps a workspace name from org.gnome.desktop.wm.preferences
+        workspace-names to the file:// URI of a local picture, for example
+        {'Mail': 'file:///home/me/mail.jpg'}. The desktop shows that picture
+        instead of GNOME's while the workspace is active, placed as GNOME's
+        picture-options says. Any other value shows GNOME's picture, and so
+        does the lock screen. Applies only to the scrolling layout.
+      </description>
+    </key>
     <key name="workspaces-without-top-bar" type="as">
       <default>[]</default>
       <summary>Named workspaces without the top bar in the scrolling layout</summary>
@@ -536,12 +548,13 @@
         rule names the windows it is for with "app-id", "title" or both,
         and sets at least one of: "default-column-width" for their new
         columns, written as in the key of that name; "open-maximized" and
-        "open-fullscreen", true or false; "open-on-workspace", the name of
-        the workspace they open on, which wins over the key of that name.
-        An app id or title is matched exactly, or
-        as a regular expression when put between slashes. Each setting
-        comes from the last matching rule that sets it; a rule that is
-        not valid is skipped. Windows already open stay as they are when
+        "open-fullscreen", true or false; "open-floating", true or false,
+        to open them above the columns at the size they choose;
+        "open-on-workspace", the name of the workspace they open on, which
+        wins over the key of that name. An app id or title is matched
+        exactly, or as a regular expression when put between slashes. Each
+        setting comes from the last matching rule that sets it; a rule that
+        is not valid is skipped. Windows already open stay as they are when
         this changes. For example:
         [{'app-id': &lt;'org.gnome.Nautilus'&gt;, 'default-column-width': &lt;0.33&gt;}]
       </description>

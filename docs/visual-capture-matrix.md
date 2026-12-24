@@ -122,7 +122,7 @@ state records its state observation next to its stills and clips.
 | P-IN-04 | Mouse/touchpad/stick settings | `nonvisual` | No adequate capture | libinput policy has no pixels; behavior in CI proofs |
 | P-IN-05 | Graphics tablets and Wacom settings | `missing-product` | No adequate capture | tablet protocol and routing absent |
 | P-IN-06 | Input-source policy, Num Lock, custom shortcuts | `nonvisual` | No adequate capture | live sources/repeat in CI proofs; per-window/NumLock/custom keys have no consumer |
-| P-NT-03 | Per-app notification prefs, lock privacy | `missing-product` | No adequate capture | global banners/DND captured under P-NT-02; per-app and lock-screen keys have no consumer |
+| P-NT-03 | Per-app notification prefs, lock privacy | `unproven` | No adequate capture | global banners/DND captured under P-NT-02; the per-app and lock-screen keys are live (nested G-NOTIFY proofs), their capture is missing |
 | P-A11Y-03 | Magnifier and on-screen keyboard | `missing-product` | No adequate capture | magnifier applies to captures only (no live on-screen zoom); OSK keys ignored |
 | P-A11Y-04 | Sticky/slow/bounce keys, Mouse Keys, dwell | `missing-product` | No adequate capture | seat-level input policy absent |
 | P-A11Y-05 | Reduced motion, focus visibility, a11y menu | stage:settings-a11y `partial` | No adequate capture | a11y indicator/menu still; motion-preference transition variants unproven |
@@ -223,14 +223,15 @@ state records its state observation next to its stills and clips.
 | P-WM-22 | Scroll-mode insert hint and touchscreen Mod+drag | `unproven` | No adequate capture | the hint areas and turning them off (G-SCROLL-INSERT-HINT) and the touchscreen Mod+drag (G-SCROLL-TOUCH-VIEW) are proof-gated; no visual-capture stage collects them yet |
 | P-WM-23 | Float a window above the Mosaic tiling and tile it again (opt-in experiment) | `unproven` | No adequate capture | the toggle is proof-gated (G-MOSAIC-FLOAT); no visual-capture stage collects it yet |
 | P-WM-24 | Scroll-mode edge previews | `unproven` | No adequate capture | the preview's place and its click (G-SCROLL-EDGE-PREVIEW), and the dwell and the settings (G-SCROLL-EDGE-DWELL), are proof-gated; no visual-capture stage collects them yet |
-| P-WM-25 | Scroll-mode per-app window rules | `unproven` | No adequate capture | the width a rule gives a new column, and opening maximized, fullscreen or on a named workspace, are proof-gated (G-SCROLL-WINDOW-RULES, G-SCROLL-WINDOW-RULES-OPEN, G-SCROLL-WINDOW-RULES-WORKSPACE); no visual-capture stage collects it yet |
+| P-WM-25 | Scroll-mode per-app window rules | `unproven` | No adequate capture | the width a rule gives a new column, and opening maximized, fullscreen, floating or on a named workspace, are proof-gated (G-SCROLL-WINDOW-RULES, G-SCROLL-WINDOW-RULES-OPEN, G-SCROLL-WINDOW-RULES-WORKSPACE, G-SCROLL-WINDOW-RULES-FLOATING); no visual-capture stage collects it yet |
 | P-WM-26 | Mosaic layout animation (opt-in experiment) | `unproven` | No adequate capture | the springs and the snap without motion are proof-gated (G-MOSAIC-ANIMATE, G-MOSAIC-MOTION-OFF); no visual-capture stage collects them yet |
 | P-EX-13 | Extension OS sandbox | `unproven` | No adequate capture | Landlock enforcement is cargo-tested and has nothing to show; no visual-capture stage collects the settings rows that list an extension's declared needs yet |
 | P-EX-14 | Bump at the first and last workspace (opt-in) | `unproven` | No adequate capture | the bump and stretch are proof-gated in the nested session (G-WS-EDGE-OFF, G-WS-EDGE-BUMP, G-WS-EDGE-MOTION, G-WS-EDGE-STRETCH); no visual-capture stage collects them yet |
 | P-EX-BROKER | Extension broker process | `nonvisual` | No adequate capture | processes, contributions and notifications kept across a shell reconnect are proof-gated (G-EXTENSION-BROKER, G-EXTENSION-BROKER-SHELL) |
 | P-ST-15 | Parental-controls session limits | `unproven` | No adequate capture | the warning, the lock at the limit and the refused password are proof-gated in the nested session (G-WELLBEING-PARENTAL); no visual-capture stage collects them yet |
 | P-SY-18 | GPU reset recovery | `unsupported-in-nested` | No adequate capture | needs the DRM backend; D-GPU-RESET injects the reset under vkms and checks the recovery |
-| P-SY-19 | Keyring system prompter | `unproven` | No adequate capture | the dialog, its dimmed backdrop and its answers are proof-gated in the nested session (G-KEYRING-PROMPTER, G-KEYRING-ISOLATION, G-KEYRING-GNOME-KEYRING, G-KEYRING-SSH-AGENT, G-KEYRING-PINENTRY); no visual-capture stage collects it yet |
+| P-SY-19 | Keyring system prompter | `partial` | No adequate capture | paired with GNOME 51.2 at 1280x800 outside the stages (`scripts/tuna-parity-capture --keyring-prompt-only`; [the frames](gnome-parity.md#keyring-dialog-p-sy-19)): locked login keyring, wrong password and new keyring, with 1.0%, 1.5% and 2.4% of the card's pixels off by more than 24 levels ([#2673](https://github.com/tuna-os/tuna-desktop/issues/2673)); confirm prompts have no pair. The dialog, its dimmed backdrop and its answers are proof-gated in the nested session (G-KEYRING-PROMPTER, G-KEYRING-ISOLATION, G-KEYRING-GNOME-KEYRING, G-KEYRING-SSH-AGENT, G-KEYRING-PINENTRY); no visual-capture stage collects it yet |
+| P-PN-08 | Background menu | `unproven` | No adequate capture | the menu, its rows and its gestures are proof-gated in the nested session (G-BACKGROUND-MENU); no visual-capture stage collects it yet |
 | P-EX-15 | Editable Quick Settings (opt-in) | `unproven` | No adequate capture | the editor and its restart persistence are proof-gated in the nested session (G-QS-EDIT, G-QS-EDIT-RESTART); no visual-capture stage collects it yet |
 | P-EX-16 | Key to turn off the displays (opt-in) | `nonvisual` | No adequate capture | a blank display has nothing to capture; the key, the release and the wake are proof-gated in the nested session (G-POWER-OFF-KEY) |
 | P-EX-17 | Extension API `read-system-status`: restart pending and uptime | `nonvisual` | No adequate capture | the topics are protocol events with no pixels of their own; G-SYSTEM-STATUS shows them through a sample extension in the nested GTK proof |
@@ -302,7 +303,7 @@ their ledger rows above:
   P-ST-11 (`nonvisual`).
 - a11y: P-A11Y-01/P-A11Y-06 (`nonvisual`), P-A11Y-05 (`partial`),
   P-A11Y-03/P-A11Y-04 (`missing-product`).
-- privacy: P-ST-04 (`missing-product`), P-NT-03 (`missing-product`).
+- privacy: P-ST-04 (`missing-product`), P-NT-03 (`unproven`).
 - nightlight: P-DS-01 (tile `nested`, transform `missing-product`).
 - session restore: P-SY-08 (`unproven`).
 - rotation: P-DS-02 (rejected, `partial` for scale/position),

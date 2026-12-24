@@ -28,7 +28,9 @@
 //!
 //! With `TUNA_DIRECT_SCANOUT=1` an output that shows nothing but one opaque
 //! fullscreen client buffer scans that buffer out instead of compositing it
-//! ([`direct_scanout`], #1045).
+//! ([`direct_scanout`], #1045). With `TUNA_VRR=1` an output that shows
+//! nothing but one fullscreen window uses variable refresh rate ([`vrr`],
+//! #2659).
 
 use smithay::backend::allocator::gbm::{GbmAllocator, GbmBufferFlags, GbmDevice};
 use smithay::backend::allocator::Fourcc;
@@ -47,6 +49,7 @@ use smithay::reexports::drm::control::{
 };
 use smithay::reexports::input::Libinput;
 use smithay::reexports::rustix::fs::OFlags;
+use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{DeviceFd, Logical, Physical, Point, Rectangle, Size};
 use std::time::Duration;
 
@@ -69,6 +72,7 @@ pub mod main_loop_stall;
 pub mod privacy;
 pub mod tablet;
 pub mod touch;
+pub mod vrr;
 
 /// Scanout surface type: GBM buffers on the DRM device, each queued
 /// frame carrying the presentation feedback and frame callbacks of what
@@ -87,8 +91,12 @@ pub struct PageFlip {
     pub time: Option<std::time::Duration>,
     /// Kernel vblank sequence.
     pub sequence: u64,
-    /// The output's refresh interval.
+    /// The output's refresh interval, the shortest one if it `varies`.
     pub refresh: std::time::Duration,
+    /// The frame was committed with variable refresh rate (#2659).
+    pub varies: bool,
+    /// The surface trees it shows, if it `varies`.
+    pub shows: Vec<WlSurface>,
 }
 
 /// One connector with a CRTC.
@@ -172,6 +180,10 @@ pub struct DrmOutput {
     /// Scans out fullscreen client buffers, with `TUNA_DIRECT_SCANOUT=1`
     /// (#1045).
     pub(crate) direct_scanout: Option<direct_scanout::DirectScanout>,
+    /// Variable refresh rate, with `TUNA_VRR=1` (#2659).
+    pub(crate) vrr: Option<vrr::Vrr>,
+    /// The surface trees of the last frame queued with it on.
+    vrr_shows: Vec<WlSurface>,
 }
 
 /// Mutter's mode spec of a kernel mode: resolution, refresh rate as
@@ -319,11 +331,78 @@ impl DrmOutput {
             .frame(surface, gbm, renderer, conditions, scene)
     }
 
+    /// Decide variable refresh rate ([`vrr`]) for the frame about to be
+    /// queued, whose pass `scene` shows only `window`.
+    pub(crate) fn vrr_frame(
+        &mut self,
+        magnifier: bool,
+        signature: &crate::native_repaint::FrameSignature,
+        scene: usize,
+        window: Option<u64>,
+    ) {
+        let (Some(vrr), Some(surface)) = (&mut self.vrr, &self.surface) else {
+            return;
+        };
+        let conditions = vrr::Conditions {
+            crtc_lit: self.last_frame.is_some() && !surface.surface().commit_pending(),
+            magnifier,
+        };
+        vrr.frame(surface, vrr::plan(conditions, signature, scene, window));
+    }
+
+    /// A frame that shows the surface trees `roots` was queued.
+    pub(crate) fn vrr_queued(&mut self, roots: &[WlSurface]) {
+        if let Some(vrr) = &mut self.vrr {
+            vrr.queued();
+            self.vrr_shows.clear();
+            if vrr.varies() {
+                self.vrr_shows.extend_from_slice(roots);
+            }
+        }
+    }
+
+    /// What the output shows with variable refresh rate, nothing without.
+    fn varying_roots(&self) -> &[WlSurface] {
+        if self.refresh_varies() {
+            &self.vrr_shows
+        } else {
+            &[]
+        }
+    }
+
+    /// The frame's commit failed.
+    pub(crate) fn vrr_commit_failed(&mut self, error: &str) {
+        if let (Some(vrr), Some(surface)) = (&mut self.vrr, &self.surface) {
+            vrr.commit_failed(surface, error);
+        }
+    }
+
+    /// Turn variable refresh rate off outside a frame.
+    fn reset_vrr(&mut self, off: vrr::Off) {
+        if let Some(vrr) = &mut self.vrr {
+            vrr.reset(self.surface.as_ref(), off);
+        }
+    }
+
+    /// Whether the last queued frame was committed with variable refresh rate.
+    pub(crate) fn refresh_varies(&self) -> bool {
+        self.vrr.as_ref().is_some_and(|vrr| vrr.varies())
+    }
+
     /// Take the pointer off the cursor plane: the CRTC goes off, changes
     /// mode or leaves the session. The render loop shows it again.
     fn reset_cursor_plane(&mut self) {
         if let Some(plane) = &mut self.cursor_plane {
             plane.reset();
+        }
+    }
+
+    /// Nothing this output drew is known to be on screen any more: another
+    /// VT owns it, scanout was reset or the CRTC turned off.
+    fn reset_scanout(&mut self) {
+        self.scanout_lock.reset();
+        if let Some(direct) = &mut self.direct_scanout {
+            direct.stopped();
         }
     }
 
@@ -336,6 +415,7 @@ impl DrmOutput {
         // Before the CRTC: the kernel refuses to disable one whose cursor
         // plane still has a framebuffer.
         self.reset_cursor_plane();
+        self.reset_vrr(vrr::Off::OutputOff);
         for flip in self.surface_mut().discard_pending_frames() {
             flip.discarded();
         }
@@ -350,7 +430,7 @@ impl DrmOutput {
         self.awaiting_configuration_commit = false;
         self.pending = false;
         self.reset_pacing();
-        self.scanout_lock.reset();
+        self.reset_scanout();
         self.last_frame = None;
         self.damage_tracker = None;
     }
@@ -372,6 +452,7 @@ impl DrmOutput {
             return false;
         }
         self.mode_reverted = true;
+        self.reset_vrr(vrr::Off::ModeChange);
         let old = old_mode.unwrap_or_else(|| self.surface().pending_mode());
         if let Some(mode) = old_color {
             if let Err(error) = self.stage_color_mode(mode) {
@@ -634,7 +715,14 @@ fn discover_output(
         white_point.invalidate();
     }
     let cursor_plane = cursor_plane::CursorPlane::from_env(&name, drm, gbm, crtc);
-    let direct_scanout = direct_scanout::DirectScanout::from_env(&name);
+    let direct_scanout = direct_scanout::DirectScanout::from_env(&name, || {
+        use smithay::backend::renderer::ImportDma;
+        direct_scanout::tranche_formats(
+            renderer.dmabuf_formats(),
+            &surface.surface().plane_info().formats,
+        )
+    });
+    let vrr = vrr::Vrr::from_env(&name, &surface, handle);
     let privacy = privacy::discover(drm, handle);
     let (mm_w, mm_h) = info.size().unwrap_or((0, 0));
     let output = Output::new(
@@ -704,6 +792,8 @@ fn discover_output(
         tint_fallback: false,
         cursor_plane,
         direct_scanout,
+        vrr,
+        vrr_shows: Vec::new(),
     }))
 }
 
@@ -1063,7 +1153,7 @@ impl DrmBackend {
                     output.recovery_hdr = false;
                     output.pending = false;
                     output.reset_pacing();
-                    output.scanout_lock.reset();
+                    output.reset_scanout();
                     output.last_frame = None;
                     output.damage_tracker = None;
                 }
@@ -1095,6 +1185,7 @@ impl DrmBackend {
             // Before the CRTC, as in `switch_off`: the reset must not find
             // the cursor plane still holding a framebuffer.
             output.reset_cursor_plane();
+            output.reset_vrr(vrr::Off::OutputOff);
             if let Some(mut surface) = output.surface.take() {
                 if output.recovery_mode.is_none() {
                     output.recovery_mode = Some(surface.pending_mode());
@@ -1110,7 +1201,7 @@ impl DrmBackend {
             output.recovery_hdr |= output.hdr_buffer.take().is_some();
             output.pending = false;
             output.reset_pacing();
-            output.scanout_lock.reset();
+            output.reset_scanout();
             output.last_frame = None;
             output.damage_tracker = None;
         }
@@ -1617,6 +1708,9 @@ impl DrmBackend {
             let out = &mut self.outputs[*index];
             let old = out.surface().pending_mode();
             let old_color = out.color_mode;
+            // Before the tests, which then see what the next frame commits.
+            // The frame after it decides again, also if a test refuses.
+            out.reset_vrr(vrr::Off::ModeChange);
             tested.push((*index, old, old_color));
             let result = out
                 .stage_color_mode(enabled.color_mode)
@@ -1669,7 +1763,7 @@ impl DrmBackend {
             if !out.enabled {
                 out.surface_mut().reset_buffers();
                 out.pending = false;
-                out.scanout_lock.reset();
+                out.reset_scanout();
             }
             out.reset_pacing();
             out.color_mode = layout.color_mode;
@@ -2129,11 +2223,15 @@ impl DrmBackend {
                 // Ctrl and Alt go up on the other VT, out of our sight.
                 self.vt_chord.session_paused();
                 self.input.suspend();
+                // While the device may still take it.
+                for out in &mut self.outputs {
+                    out.reset_vrr(vrr::Off::VtSwitch);
+                }
                 self.drm.pause();
                 // Another VT owns the screen now.
                 for out in &mut self.outputs {
                     out.reset_cursor_plane();
-                    out.scanout_lock.reset();
+                    out.reset_scanout();
                 }
             }
             SessionEvent::ActivateSession => {
@@ -2163,12 +2261,19 @@ impl DrmBackend {
                     out.surface_mut().reset_buffers();
                     out.pending = false;
                     out.reset_pacing();
-                    out.scanout_lock.reset();
+                    out.reset_scanout();
                     out.last_frame = None;
                     out.damage_tracker = None;
                     // Another VT owner may have changed the ramp
                     // (meta_onscreen_native_invalidate).
                     out.white_point.invalidate();
+                    if let Some(vrr) = &mut out.vrr {
+                        vrr.resumed(if out.enabled && !self.powered_off {
+                            vrr::Off::CrtcUnlit
+                        } else {
+                            vrr::Off::OutputOff
+                        });
+                    }
                 }
                 self.active = true;
                 self.privacy_resume();
@@ -2227,11 +2332,12 @@ impl DrmBackend {
             out.surface_mut().reset_buffers();
             out.pending = false;
             out.reset_pacing();
-            out.scanout_lock.reset();
+            out.reset_scanout();
             out.last_frame = None;
             out.damage_tracker = None;
             out.wake_trace = trace;
             out.reset_cursor_plane();
+            out.reset_vrr(vrr::Off::OutputOff);
         }
         // Reset actual connector/plane state too: an active VT does not imply
         // that the kernel restored its framebuffer.
@@ -2264,6 +2370,7 @@ impl DrmBackend {
         if self.active {
             for out in &mut self.outputs {
                 out.reset_cursor_plane();
+                out.reset_vrr(vrr::Off::OutputOff);
             }
         }
         if !disable_outputs || self.outputs_disabled {
@@ -2349,6 +2456,7 @@ impl DrmBackend {
                     }
                 };
                 out.pending = false;
+                let varies = out.refresh_varies();
                 if let Some(plane) = &mut out.cursor_plane {
                     plane.scanned_out();
                 }
@@ -2368,7 +2476,9 @@ impl DrmBackend {
                 let interval = out.last_flip.completed(flipped, time, tearing);
                 (out.flips_at_once, out.paced_until) =
                     crate::frame_timing::pace_early_flip_interval(
-                        interval,
+                        // With variable refresh rate the interval says
+                        // nothing about waiting for a vblank.
+                        interval.filter(|_| !varies),
                         flipped,
                         out.render_started,
                         refresh,
@@ -2388,6 +2498,8 @@ impl DrmBackend {
                     time,
                     sequence,
                     refresh,
+                    varies,
+                    shows: out.varying_roots().to_vec(),
                 })
             }
             DrmEvent::Error(e) => {
@@ -2505,8 +2617,24 @@ impl DrmBackend {
                 match self.vt_chord.key(keycode, pressed) {
                     VtKey::Switch(vt) => {
                         eprintln!("tuna-compositor: drm: switching to VT {vt}");
-                        if let Err(e) = self.session.change_vt(vt) {
-                            eprintln!("tuna-compositor: drm: change_vt({vt}): {e}");
+                        // The next owner may not know the property. Pausing
+                        // can be too late: the session may have lost the
+                        // device by then.
+                        for out in &mut self.outputs {
+                            out.reset_vrr(vrr::Off::VtSwitch);
+                        }
+                        match self.session.change_vt(vt) {
+                            // The pause is another event: frames until then
+                            // must not turn it on again.
+                            Ok(()) => {
+                                let now = std::time::Instant::now();
+                                for vrr in self.outputs.iter_mut().filter_map(|o| o.vrr.as_mut()) {
+                                    vrr.vt_switch_requested(now);
+                                }
+                            }
+                            Err(e) => {
+                                eprintln!("tuna-compositor: drm: change_vt({vt}): {e}");
+                            }
                         }
                         return Vec::new();
                     }
@@ -2793,15 +2921,40 @@ impl DrmBackend {
     }
 
     /// Each output's direct scanout for the state file, `None` without
-    /// `TUNA_DIRECT_SCANOUT=1`.
-    pub fn direct_scanout(&self) -> Option<Vec<serde_json::Value>> {
+    /// `TUNA_DIRECT_SCANOUT=1`. `feedback`: clients can hear of its tranche.
+    pub fn direct_scanout(&self, feedback: bool) -> Option<Vec<serde_json::Value>> {
         let outputs: Vec<_> = self
             .outputs
             .iter()
             .filter_map(|out| out.direct_scanout.as_ref())
-            .map(|direct| direct.snapshot())
+            .map(|direct| direct.snapshot(feedback))
             .collect();
         (!outputs.is_empty()).then_some(outputs)
+    }
+
+    /// Each output's variable refresh rate for the state file, `None`
+    /// without `TUNA_VRR=1`.
+    pub fn vrr(&self) -> Option<Vec<serde_json::Value>> {
+        let outputs: Vec<_> = self
+            .outputs
+            .iter()
+            .filter_map(|out| out.vrr.as_ref())
+            .map(|vrr| vrr.snapshot())
+            .collect();
+        (!outputs.is_empty()).then_some(outputs)
+    }
+
+    /// The outputs whose refresh interval varies now (#2659).
+    pub fn varying(&self) -> crate::frame_timing::Varying {
+        crate::frame_timing::Varying {
+            primary: self.outputs.first().is_some_and(|o| o.refresh_varies()),
+            shown: self
+                .outputs
+                .iter()
+                .flat_map(|out| out.varying_roots())
+                .cloned()
+                .collect(),
+        }
     }
 
     /// Handle the cursor thread reads the pointer position through (#1931).

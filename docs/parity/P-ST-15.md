@@ -4,7 +4,7 @@
 
 **Status:** partial
 
-**Owner:** Deliberate: GNOME reports a period of use when it ends; Tuna also reports the open one every 5 min, so a crash or a killed shell loses at most that much. The lock screen can host the parent's approval dialog; sending `RequestExtension`, the shield that replaces the password entry (which still shows, and answers the right password with the reason) and a live logind `Unlock` proof are pending ([#1637](https://github.com/tuna-os/tuna-desktop/issues/1637))
+**Owner:** Deliberate: GNOME reports a period of use when it ends; Tuna also reports the open one every 5 min, so a crash or a killed shell loses at most that much. A live logind `Unlock` proof and disabling the run dialog's internal commands under parental controls are pending ([#1637](https://github.com/tuna-os/tuna-desktop/issues/1637))
 
 **Tests:**
 
@@ -39,6 +39,7 @@
 - cargo:parental_limit_verdict_holds_from_the_limit_until_its_release
 - cargo:parental_limit_reaches_the_compositor_before_the_lock
 - cargo:parental_limit_unconfirmed_verdict_is_retried_soon
+- cargo:parental_limit_shield_follows_the_verdict_even_if_it_cannot_be_sent
 - cargo:parental_lock_has_one_correlated_request_and_retries_a_lost_reply
 - cargo:parental_lock_is_sent_again_after_a_reconnect
 - cargo:parental_lock_is_not_sent_to_a_compositor_without_it
@@ -64,6 +65,10 @@
 - cargo:malcontent_feed_retries_a_failed_read_at_the_next_session_start
 - cargo:malcontent_feed_retry_delays_grow_to_a_bound
 - cargo:malcontent_feed_refetches_once_at_each_next_session_start
+- cargo:malcontent_extension_is_requested_for_the_login_session
+- cargo:malcontent_extension_response_carries_the_answer_and_the_cookie
+- cargo:malcontent_extension_has_one_request_under_way
+- cargo:malcontent_extension_can_be_asked_for_again_after_a_failure
 - cargo:malcontent_usage_spans_follow_the_active_edges
 - cargo:malcontent_usage_ends_at_the_last_poll_before_a_suspend
 - cargo:malcontent_usage_clock_step_shifts_unsent_spans
@@ -89,8 +94,10 @@ Reaching the limit also locks the screen once, through the compositor's `Lock` c
 While the limit is reached the compositor refuses to unlock, both after a successful authentication and on logind's `Unlock` (`unlock_decision` in `crates/compositor/src/lock.rs`):
 the shell sends its verdict as `SetParentalLock` (control protocol 0.95) before the `Lock`, and only an explicit release clears it, so a shell that crashes or restarts does not.
 A restarted shell sends nothing until AccountsService or timerd has answered.
-A right password is answered with "Screen time limit reached. Ask a parent for more time.", not as a wrong one;
-the single-password fallback has no message of its own to say so.
+From the same verdict the lock screen shows GNOME's shield (`crates/shell-gtk/src/lock_shield.rs`) on every monitor in place of the password entry, also while the compositor has not been told yet.
+The shield takes no text and no Return, and Login Options is hidden, while the power menu and the switch-user button stay usable by keyboard; a verification already under way goes on underneath, for the compositor to refuse.
+Its Ignore, which is never focused automatically, asks timerd for an extension of the parent's choosing (`RequestExtension`), one request at a time;
+a refusal, a failed call, timerd leaving or the release makes it work again, and a grant releases nothing by itself: only the new estimate does.
 Nothing unlocks it automatically: after an extension the session stays locked until the user authenticates.
 `unlock_allowed()` stays false until timerd reports an extended deadline, no limit, or limits disabled;
 losing timerd keeps the limit, also when the deadline passed before the loss was noticed.
@@ -99,11 +106,12 @@ A call timerd fails to answer keeps the last estimate;
 failed calls are retried after 5 s, doubling up to 5 min.
 While limits are on, `crates/shell-gtk/src/malcontent_usage.rs` reports active time with `RecordUsage` when a period ends, before each estimate read that timerd did not announce, every 5 min of continuous use and at shutdown;
 it does not depend on `history-enabled`.
-`G-WELLBEING-PARENTAL` drives that path with AccountsService and timerd stubs and asserts that timerd is neither asked nor sent usage while limits are off, that usage is recorded once they are on, also with the history off, without a feedback loop or a refused record, the warning, the reached state, the screen lock it causes and the refusal of the right password there, that losing timerd or a failed call keeps the limit, its release by an extension, a policy edit with limits still on and the retry after a failed call, and that the session stays locked after each release until the password is typed.
+`G-WELLBEING-PARENTAL` drives that path with AccountsService and timerd stubs and asserts that timerd is neither asked nor sent usage while limits are off, that usage is recorded once they are on, also with the history off, without a feedback loop or a refused record, the warning, the reached state, the screen lock it causes and the shield there with its Ignore and without a password entry, that typing the right password into it neither unlocks nor asks for more time, that Ignore sends one request until the parent answers, that a refusal keeps the limit and the shield, that a granted extension gives the password entry back, that losing timerd or a failed call keeps the limit, its release by an extension, a policy edit with limits still on and the retry after a failed call, and that the session stays locked after each release until the password is typed.
+Its timerd stub asks polkit nothing: the approval dialog itself is proven by `G-POLKIT-LOCKED`, and over the shield by `LOCK-POLKIT`.
 The nested session has no logind, so the `Unlock` guard is unit-tested only;
 `crates/compositor/tests/auth_owner_runtime.rs` has the actual runtime refuse a conversation PAM accepted and unlock after the release.
 The polkit agent (`crates/shell-gtk/src/polkit.rs`) follows the lock: while the session is locked, only `org.freedesktop.Malcontent.SessionLimits.Extend`, the parent's approval, is asked for, in a modal dialog inside the lock window;
 answering it unlocks nothing, and every other request waits unanswered for the unlock.
-`G-POLKIT-LOCKED` drives that in the nested session with a stand-in helper; nothing in the shell sends the extension request yet.
+`G-POLKIT-LOCKED` drives that in the nested session with a stand-in helper.
 The on-screen keyboard still types only into the unlock prompt, so that dialog needs a hardware keyboard.
-Tuna's run dialog has none of GNOME's internal commands (`run_dialog.rs`), so there is nothing to disable there.
+Pending: Tuna's run dialog handles `r` and `restart` as an internal command (`run_dialog.rs`); GNOME disables its internal commands under parental controls, and Tuna does not yet.

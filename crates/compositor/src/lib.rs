@@ -12,7 +12,7 @@
 
 // The compositor state snapshot is one large `serde_json::json!` object,
 // which outgrows the default macro recursion limit.
-#![recursion_limit = "256"]
+#![recursion_limit = "512"]
 
 use std::os::unix::net::UnixStream;
 use std::sync::Arc;
@@ -90,6 +90,7 @@ pub mod app_restore;
 mod auth_owner;
 mod background_blur;
 pub mod background_effect;
+pub mod background_menu;
 mod bell;
 pub mod buffer_upload;
 pub mod capture_security;

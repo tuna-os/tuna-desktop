@@ -8,11 +8,13 @@ use std::collections::HashMap;
 use std::os::unix::net::UnixStream;
 
 use smithay::output::{Mode, Output, PhysicalProperties, Subpixel};
+use smithay::utils::{Logical, Rectangle};
 use tuna_compositor::control::ControlHub;
 use tuna_compositor::osk::InputPanel;
 use tuna_compositor::state::{StateModel, TokenStore};
 use tuna_compositor::windows::{
-    ManagerInput, WindowManager, ESCAPE_KEYCODE, PAGE_DOWN_KEYCODE, SUPER_LEFT_KEYCODE,
+    ManagerInput, TileSide, WindowLayout, WindowManager, ESCAPE_KEYCODE, PAGE_DOWN_KEYCODE,
+    SUPER_LEFT_KEYCODE,
 };
 use tuna_compositor::{TestCompositor, SEAT_NAME};
 use tuna_shell_control::{
@@ -491,6 +493,12 @@ fn chord(manager: &mut WindowManager, comp: &mut TestCompositor, keycode: u32) {
     key(manager, comp, SUPER_LEFT_KEYCODE, false);
 }
 
+/// No output has variable refresh rate.
+static FIXED: Varying = Varying {
+    primary: false,
+    shown: Vec::new(),
+};
+
 /// What the outputs' next refreshes owe the clients among `roots`.
 fn refresh_work<'a>(
     roots: &'a [smithay::reexports::wayland_server::protocol::wl_surface::WlSurface],
@@ -501,6 +509,7 @@ fn refresh_work<'a>(
         roots,
         drawn,
         throttled,
+        varying: &FIXED,
     }
 }
 
@@ -1781,7 +1790,9 @@ fn set_available_actions_raises_mutters_invalid_action_errors() {
 
 use smithay::utils::{Monotonic, Time};
 use std::time::Duration;
-use tuna_compositor::frame_timing::{frame_roots, pending_frame_work, present_nested_frame};
+use tuna_compositor::frame_timing::{
+    frame_roots, next_commit_timer, pending_frame_work, present_nested_frame, RefreshWork, Varying,
+};
 
 const REFRESH_60HZ: Duration = Duration::from_nanos(16_666_666);
 
@@ -1871,6 +1882,129 @@ fn a_timed_update_waits_for_the_refresh_whose_presentation_reaches_it() {
         })
     );
     assert!(!pending_frame_work(&frame_roots(&comp.state, &manager)));
+}
+
+/// #2659: with variable refresh rate a commit timer costs no repeated frame.
+/// It names the time to wake at, and applies then, not before.
+#[test]
+fn a_timed_update_waits_for_its_deadline_while_the_refresh_varies() {
+    let (mut comp, mut manager) = compositor();
+    let mut peer = connect(&mut comp, &mut manager);
+    let timing: WpCommitTimingManagerV1 = peer.bind(1);
+    let (surface, _toplevel) = window(&mut peer, "game");
+    pump(&mut comp, &mut manager, &mut [&mut peer]);
+    present_nested_frame(&mut comp.state, &manager, false, 1);
+    pump(&mut comp, &mut manager, &mut [&mut peer]);
+    let timer = timing.get_timer(&surface, &peer.qh(), ());
+    let ns = Duration::from_nanos(1);
+    let roots = frame_roots(&comp.state, &manager);
+    let secondary = || Varying {
+        primary: false,
+        shown: roots.clone(),
+    };
+    let primary = || Varying {
+        primary: true,
+        shown: Vec::new(),
+    };
+    for (scale, varying) in [(2, primary()), (3, secondary())] {
+        let target = now(&comp) + Duration::from_secs(30);
+        set_timestamp(&timer, target);
+        surface.set_buffer_scale(scale);
+        surface.commit();
+        pump(&mut comp, &mut manager, &mut [&mut peer]);
+
+        let owed = |varying| {
+            RefreshWork {
+                roots: &roots,
+                drawn: &roots,
+                throttled: &[],
+                varying,
+            }
+            .owed_by(&roots, true)
+        };
+        assert!(owed(&FIXED), "a fixed rate repeats the frame until then");
+        assert_eq!(next_commit_timer(&roots, &FIXED), None);
+        assert!(!owed(&varying), "no repeated frame");
+        assert_eq!(next_commit_timer(&roots, &varying), Some(target));
+
+        // The primary's refresh does not show it: no reason to apply it a
+        // refresh early. Nor is it due before its deadline.
+        let at = |time| Time::<Monotonic>::from(time);
+        comp.state
+            .output_refreshed(&roots, &varying, true, &[], at(target), REFRESH_60HZ);
+        assert!(!comp
+            .state
+            .release_due_timers(&roots, &varying, at(target - ns)));
+        assert!(!comp.state.release_due_timers(&roots, &FIXED, at(target)));
+        assert_eq!(applied_scale(&comp, &manager), scale - 1);
+
+        assert!(comp.state.release_due_timers(&roots, &varying, at(target)));
+        assert_eq!(applied_scale(&comp, &manager), scale);
+        assert_eq!(next_commit_timer(&roots, &varying), None);
+
+        // The refresh of the output showing it releases what is due by the
+        // earliest next one.
+        let next = target + Duration::from_secs(1);
+        set_timestamp(&timer, next);
+        surface.commit();
+        pump(&mut comp, &mut manager, &mut [&mut peer]);
+        for (time, waits) in [
+            (next - REFRESH_60HZ - ns, Some(next)),
+            (next - REFRESH_60HZ, None),
+        ] {
+            comp.state
+                .output_refreshed(&roots, &varying, false, &roots, at(time), REFRESH_60HZ);
+            assert_eq!(next_commit_timer(&roots, &varying), waits);
+        }
+    }
+}
+
+/// #2659: only the timers of what an output with variable refresh rate shows
+/// leave the primary's fixed refresh, and FIFO barriers stay on it.
+#[test]
+fn a_varying_refresh_elsewhere_leaves_the_primary_pacing_alone() {
+    let (mut comp, mut manager) = compositor();
+    let mut peer = connect(&mut comp, &mut manager);
+    let timing: WpCommitTimingManagerV1 = peer.bind(1);
+    let fifo_manager: WpFifoManagerV1 = peer.bind(1);
+    let (surface, _toplevel) = window(&mut peer, "player");
+    pump(&mut comp, &mut manager, &mut [&mut peer]);
+    present_nested_frame(&mut comp.state, &manager, false, 1);
+    pump(&mut comp, &mut manager, &mut [&mut peer]);
+    let roots = frame_roots(&comp.state, &manager);
+    let timer = timing.get_timer(&surface, &peer.qh(), ());
+    let target = now(&comp) + Duration::from_secs(30);
+    set_timestamp(&timer, target);
+    surface.set_buffer_scale(2);
+    surface.commit();
+    pump(&mut comp, &mut manager, &mut [&mut peer]);
+    // Another output varies, and shows none of these.
+    let elsewhere = Varying::default();
+    assert_eq!(next_commit_timer(&roots, &elsewhere), None);
+    let last = Time::<Monotonic>::from(target - REFRESH_60HZ);
+    comp.state
+        .output_refreshed(&roots, &elsewhere, false, &[], last, REFRESH_60HZ);
+    assert_eq!(applied_scale(&comp, &manager), 1, "not its output");
+    comp.state
+        .output_refreshed(&roots, &elsewhere, true, &[], last, REFRESH_60HZ);
+    assert_eq!(applied_scale(&comp, &manager), 2);
+
+    let varying = Varying {
+        primary: true,
+        shown: roots.clone(),
+    };
+    let work = RefreshWork {
+        roots: &roots,
+        drawn: &roots,
+        throttled: &[],
+        varying: &varying,
+    };
+    assert!(!work.owed_by(&roots, true));
+    let fifo = fifo_manager.get_fifo(&surface, &peer.qh(), ());
+    fifo.set_barrier();
+    surface.commit();
+    pump(&mut comp, &mut manager, &mut [&mut peer]);
+    assert!(work.owed_by(&roots, true), "a barrier needs a real refresh");
 }
 
 #[test]
@@ -2924,6 +3058,454 @@ fn toplevel_drag_ends_cleanly_when_its_toplevel_drag_or_source_goes() {
     pump(&mut comp, &mut manager, &mut [&mut d.peer]);
     assert!(!comp.client_dnd_active());
     assert!(d.peer._conn.protocol_error().is_none());
+}
+
+/// A window put in `layout` from its floating rectangle, then attached to
+/// a drag pressed at `press` inside it, with the matching offset.
+struct ManagedDrag {
+    comp: TestCompositor,
+    manager: WindowManager,
+    d: Dragger,
+    drag: XdgToplevelDragV1,
+    source: WlDataSource,
+    surface: WlSurface,
+    role: XdgToplevel,
+    id: u64,
+    layout: WindowLayout,
+    /// Its rectangles while floating and in `layout`.
+    floating: Rectangle<i32, Logical>,
+    managed: Rectangle<i32, Logical>,
+    /// The press, in the desktop.
+    press: (i32, i32),
+}
+
+impl ManagedDrag {
+    fn start(layout: WindowLayout, press: (i32, i32)) -> Self {
+        let (mut comp, mut manager) = compositor();
+        let mut d = dragger(&mut comp, &mut manager);
+        let (tabs, role, id) = shown_window(&mut comp, &mut manager, &mut d, "tabs");
+        let floating = manager.geometry(id).unwrap();
+        assert!(match layout {
+            WindowLayout::Maximized => manager.set_maximized(&mut comp.state, id, true),
+            WindowLayout::Tiled(side) => manager.set_tiled(&mut comp.state, id, side),
+            _ => unreachable!("maximized or tiled"),
+        });
+        // The client draws the size it was told, so a press anywhere in
+        // the window lands on it.
+        let managed = manager.geometry(id).unwrap();
+        assert_ne!(managed.size, floating.size);
+        pump(&mut comp, &mut manager, &mut [&mut d.peer]);
+        show(&mut d, &tabs, managed.size.w, managed.size.h);
+        pump(&mut comp, &mut manager, &mut [&mut d.peer]);
+        assert_eq!(manager.geometry(id), Some(managed));
+        let at = (managed.loc.x + press.0, managed.loc.y + press.1);
+        let (source, drag) = start_drag(
+            &mut comp,
+            &mut manager,
+            &mut d,
+            &tabs,
+            f64::from(at.0),
+            f64::from(at.1),
+        );
+        // The drag takes the focus back.
+        manager.focus(&mut comp.state, None);
+        assert_eq!(manager.model().focused(), None);
+        drag.attach(&role, press.0, press.1);
+        pump(&mut comp, &mut manager, &mut [&mut d.peer]);
+        let case = Self {
+            comp,
+            manager,
+            d,
+            drag,
+            source,
+            surface: tabs,
+            role,
+            id,
+            layout,
+            floating,
+            managed,
+            press: at,
+        };
+        case.assert_held("attached");
+        assert_eq!(
+            case.manager.model().focused(),
+            Some(id),
+            "the window drag focuses it before it is freed"
+        );
+        assert_eq!(
+            case.manager
+                .window_at((f64::from(at.0), f64::from(at.1)).into()),
+            None,
+            "it takes no part in the hit test before it is freed"
+        );
+        case
+    }
+
+    /// Move the pointer to `dx`, `dy` from the press.
+    fn travel(&mut self, dx: i32, dy: i32) {
+        let (x, y) = (self.press.0 + dx, self.press.1 + dy);
+        motion(&mut self.manager, &mut self.comp, x.into(), y.into());
+        self.pump();
+    }
+
+    fn pump(&mut self) {
+        pump(&mut self.comp, &mut self.manager, &mut [&mut self.d.peer]);
+    }
+
+    /// The client maximizes or restores the window; a shortcut tiles it.
+    fn relayout(&mut self, layout: WindowLayout) {
+        match layout {
+            WindowLayout::Maximized => self.role.set_maximized(),
+            WindowLayout::Floating => self.role.unset_maximized(),
+            WindowLayout::Tiled(side) => {
+                assert!(self.manager.set_tiled(&mut self.comp.state, self.id, side));
+            }
+            _ => unreachable!("maximized, tiled or floating"),
+        }
+        self.pump();
+        assert_eq!(self.manager.window_layout(self.id), Some(layout));
+    }
+
+    fn escape(&mut self) {
+        assert!(self.comp.cancel_client_dnd(30));
+        self.pump();
+        assert_eq!(self.d.peer.client.drag.source, ["cancelled"]);
+    }
+
+    fn release(&mut self) {
+        button(&mut self.manager, &mut self.comp, false);
+        self.pump();
+        assert!(!self.comp.client_dnd_active());
+    }
+
+    /// Still in its layout, where the layout put it.
+    fn assert_held(&self, when: &str) {
+        assert_eq!(
+            self.manager.window_layout(self.id),
+            Some(self.layout),
+            "{when}"
+        );
+        assert_eq!(self.manager.geometry(self.id), Some(self.managed), "{when}");
+    }
+
+    /// Floating at its old size, the pointer (`dx`, `dy` from the press)
+    /// at the same proportion of the frame as the press.
+    fn assert_freed(&self, dx: i32, dy: i32) {
+        assert_eq!(
+            self.manager.window_layout(self.id),
+            Some(WindowLayout::Floating)
+        );
+        let rect = self.manager.geometry(self.id).unwrap();
+        assert_eq!(rect.size, self.floating.size);
+        let scaled = |press: i32, old: i32, new: i32| {
+            (f64::from(press) * f64::from(new) / f64::from(old)).round() as i32
+        };
+        let hotspot = (
+            scaled(
+                self.press.0 - self.managed.loc.x,
+                self.managed.size.w,
+                rect.size.w,
+            ),
+            scaled(
+                self.press.1 - self.managed.loc.y,
+                self.managed.size.h,
+                rect.size.h,
+            ),
+        );
+        assert_eq!(
+            (rect.loc.x + hotspot.0, rect.loc.y + hotspot.1),
+            (self.press.0 + dx, self.press.1 + dy),
+            "the pointer keeps its proportion of the frame"
+        );
+    }
+
+    /// The floating rectangle it had before its layout survives the drag.
+    fn assert_restores(&mut self) {
+        assert!(self.manager.restore_window(self.id));
+        assert_eq!(self.manager.geometry(self.id), Some(self.floating));
+        assert!(self.d.peer._conn.protocol_error().is_none());
+    }
+}
+
+/// Mutter's update_move shakes a maximized window loose only at 48 px of
+/// vertical travel (six drag thresholds) from the attach point.
+#[test]
+fn toplevel_drag_frees_a_maximized_window_at_48_px_of_vertical_travel() {
+    let mut case = ManagedDrag::start(WindowLayout::Maximized, (300, 200));
+    case.travel(600, 47);
+    case.assert_held("47 px down, 600 px across");
+    case.travel(-250, -47);
+    case.assert_held("47 px up, 250 px across");
+    case.travel(20, 48);
+    case.assert_freed(20, 48);
+    // It follows the pointer from then on, back over the press too.
+    case.travel(60, 90);
+    case.assert_freed(60, 90);
+    case.travel(0, 0);
+    case.assert_freed(0, 0);
+    case.release();
+    case.assert_freed(0, 0);
+    assert!(case.d.peer._conn.protocol_error().is_none());
+}
+
+/// A tiled window comes loose on either axis, half or quarter.
+#[test]
+fn toplevel_drag_frees_a_tiled_window_at_48_px_on_either_axis() {
+    for side in [TileSide::Left, TileSide::BottomRight] {
+        let mut case = ManagedDrag::start(WindowLayout::Tiled(side), (200, 100));
+        case.travel(47, -47);
+        case.assert_held("47 px on both axes");
+        case.travel(48, 0);
+        case.assert_freed(48, 0);
+
+        let mut case = ManagedDrag::start(WindowLayout::Tiled(side), (200, 100));
+        case.travel(0, -48);
+        case.assert_freed(0, -48);
+    }
+}
+
+/// The travel counts from where the attach offset is on screen, not from
+/// the pointer, and an offset outside the frame lands on its edge.
+#[test]
+fn toplevel_drag_measures_the_travel_from_the_attach_offset() {
+    let mut case = ManagedDrag::start(WindowLayout::Maximized, (300, 200));
+    case.drag.destroy();
+    case.source.destroy();
+    case.pump();
+    case.release();
+    let surface = case.surface.clone();
+    let (_source, drag) = start_drag(
+        &mut case.comp,
+        &mut case.manager,
+        &mut case.d,
+        &surface,
+        f64::from(case.press.0),
+        f64::from(case.press.1),
+    );
+    // 40 px above the press and left of the frame.
+    drag.attach(&case.role, -30, 160);
+    case.pump();
+    case.travel(0, 7);
+    case.assert_held("47 px below the attach offset");
+    case.travel(0, 8);
+    let rect = case.manager.geometry(case.id).unwrap();
+    assert_eq!(rect.size, case.floating.size);
+    assert_eq!(rect.loc.x, case.press.0, "the proportion is clamped to 0");
+}
+
+/// Escape leaves a window that never came loose alone, and returns one
+/// that did to its layout with its floating rectangle kept.
+#[test]
+fn toplevel_drag_escape_keeps_or_returns_the_layout() {
+    for layout in [
+        WindowLayout::Maximized,
+        WindowLayout::Tiled(TileSide::Right),
+    ] {
+        for freed in [false, true] {
+            let mut case = ManagedDrag::start(layout, (300, 200));
+            if freed {
+                case.travel(30, 120);
+                case.assert_freed(30, 120);
+            } else {
+                case.travel(30, 40);
+            }
+            case.escape();
+            case.assert_held("after Escape");
+            case.travel(0, 200);
+            case.assert_held("no longer attached");
+            case.release();
+            case.assert_restores();
+        }
+    }
+}
+
+/// A layout the client or a shortcut changes while the window is held:
+/// it still comes loose with the pointer at the proportion of the frame it
+/// was attached at, and Escape returns it to the layout it had then.
+#[test]
+fn toplevel_drag_keeps_the_attach_point_when_a_held_window_changes_layout() {
+    for change in [
+        WindowLayout::Floating,
+        WindowLayout::Tiled(TileSide::Left),
+        WindowLayout::Tiled(TileSide::BottomRight),
+    ] {
+        for moved in [false, true] {
+            let mut case = ManagedDrag::start(WindowLayout::Maximized, (900, 200));
+            case.travel(0, 10);
+            case.relayout(change);
+            if moved {
+                case.travel(0, 60);
+                case.assert_freed(0, 60);
+                case.travel(-40, 90);
+                case.assert_freed(-40, 90);
+            }
+            case.escape();
+            case.assert_held("after Escape");
+            case.assert_restores();
+        }
+    }
+
+    // From one tile side to the other, and from a tile to maximized.
+    for change in [
+        WindowLayout::Tiled(TileSide::Right),
+        WindowLayout::Maximized,
+    ] {
+        let mut case = ManagedDrag::start(WindowLayout::Tiled(TileSide::Left), (600, 200));
+        case.relayout(change);
+        case.travel(30, 60);
+        case.assert_freed(30, 60);
+        case.escape();
+        case.assert_held("after Escape");
+        case.assert_restores();
+    }
+}
+
+/// A window its client restored while it was held is not tiled by a drop
+/// on an edge before the pointer moved it.
+#[test]
+fn toplevel_drag_drop_after_a_held_window_changes_layout_keeps_the_change() {
+    for change in [WindowLayout::Floating, WindowLayout::Tiled(TileSide::Right)] {
+        let mut case = ManagedDrag::start(WindowLayout::Maximized, (300, 200));
+        let edge = -case.press.0;
+        case.travel(edge, 0);
+        case.relayout(change);
+        let rect = case.manager.geometry(case.id);
+        case.release();
+        assert_eq!(case.manager.window_layout(case.id), Some(change));
+        assert_eq!(case.manager.geometry(case.id), rect);
+    }
+}
+
+/// A window that is loose, or floated all along, and is maximized during
+/// the drag is held again, as update_move goes by the present layout.
+#[test]
+fn toplevel_drag_holds_a_window_maximized_while_it_follows() {
+    let loose = || {
+        let mut case = ManagedDrag::start(WindowLayout::Maximized, (300, 200));
+        case.travel(0, 60);
+        case.assert_freed(0, 60);
+        case.relayout(WindowLayout::Maximized);
+        case.travel(80, 47);
+        case.assert_held("maximized again, 47 px down");
+        case
+    };
+    let mut case = loose();
+    case.travel(80, 48);
+    case.assert_freed(80, 48);
+
+    let mut case = loose();
+    case.escape();
+    case.assert_held("after Escape");
+    case.assert_restores();
+
+    let mut case = loose();
+    let edge = -case.press.0;
+    case.travel(edge, 0);
+    case.release();
+    case.assert_held("dropped on the left edge");
+
+    // Floating when its drag began.
+    let (mut comp, mut manager) = compositor();
+    let mut d = dragger(&mut comp, &mut manager);
+    let (tabs, role, id) = shown_window(&mut comp, &mut manager, &mut d, "tabs");
+    let start = manager.geometry(id).unwrap();
+    let press = (start.loc.x + 100, start.loc.y + 20);
+    let (_source, drag) = start_drag(
+        &mut comp,
+        &mut manager,
+        &mut d,
+        &tabs,
+        f64::from(press.0),
+        f64::from(press.1),
+    );
+    drag.attach(&role, 100, 20);
+    pump(&mut comp, &mut manager, &mut [&mut d.peer]);
+    let at = |dx: i32, dy: i32| (f64::from(press.0 + dx), f64::from(press.1 + dy));
+    let (x, y) = at(30, 30);
+    motion(&mut manager, &mut comp, x, y);
+    assert_eq!(loc_of(&manager, id), (start.loc.x + 30, start.loc.y + 30));
+    role.set_maximized();
+    pump(&mut comp, &mut manager, &mut [&mut d.peer]);
+    let maximized = manager.geometry(id);
+    let (x, y) = at(200, 47);
+    motion(&mut manager, &mut comp, x, y);
+    assert_eq!(manager.window_layout(id), Some(WindowLayout::Maximized));
+    assert_eq!(manager.geometry(id), maximized);
+    assert!(comp.cancel_client_dnd(30));
+    pump(&mut comp, &mut manager, &mut [&mut d.peer]);
+    assert_eq!(manager.window_layout(id), Some(WindowLayout::Maximized));
+    assert_eq!(manager.geometry(id), maximized);
+    assert!(manager.restore_window(id));
+    assert_eq!(manager.geometry(id), Some(start), "where its drag began");
+}
+
+/// A held window its client makes fullscreen stays so, whatever the drag
+/// does next.
+#[test]
+fn toplevel_drag_leaves_a_window_made_fullscreen_while_held() {
+    for escape in [true, false] {
+        let mut case = ManagedDrag::start(WindowLayout::Maximized, (300, 200));
+        case.role.set_fullscreen(None);
+        case.pump();
+        let covering = case.manager.geometry(case.id);
+        let edge = -case.press.0;
+        case.travel(edge, 200);
+        if escape {
+            case.escape();
+        } else {
+            case.release();
+        }
+        assert_eq!(
+            case.manager.window_layout(case.id),
+            Some(WindowLayout::Fullscreen)
+        );
+        assert_eq!(case.manager.geometry(case.id), covering);
+        case.assert_restores();
+    }
+}
+
+/// A drop before the window came loose keeps its layout, even with the
+/// pointer on an edge that would tile it.
+#[test]
+fn toplevel_drag_drop_before_the_threshold_keeps_the_layout() {
+    let mut case = ManagedDrag::start(WindowLayout::Maximized, (300, 200));
+    let edge = -case.press.0;
+    case.travel(edge, 20);
+    case.release();
+    assert_eq!(
+        case.d.peer.client.drag.source,
+        ["dnd_drop_performed", "cancelled"]
+    );
+    case.assert_held("dropped on the left edge");
+    case.assert_restores();
+
+    // Tiled left, held near the top edge, which would maximize it.
+    let mut case = ManagedDrag::start(WindowLayout::Tiled(TileSide::Left), (200, 5));
+    let top = -case.press.1;
+    case.travel(0, top);
+    case.release();
+    case.assert_held("dropped on the top edge");
+    case.assert_restores();
+}
+
+/// Destroying the toplevel drag, or its source, before the window came
+/// loose leaves the layout alone.
+#[test]
+fn toplevel_drag_ending_before_the_threshold_keeps_the_layout() {
+    for by_source in [false, true] {
+        let mut case = ManagedDrag::start(WindowLayout::Maximized, (300, 200));
+        case.travel(100, 30);
+        if by_source {
+            case.source.destroy();
+        } else {
+            case.drag.destroy();
+        }
+        case.pump();
+        case.travel(100, 200);
+        case.assert_held("no longer attached");
+        case.release();
+        case.assert_restores();
+    }
 }
 
 /// Mutter's two errors: a source takes one toplevel drag, and a toplevel

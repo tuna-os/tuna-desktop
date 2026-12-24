@@ -71,6 +71,7 @@ scripts/lib/tuna-parity-compare.py target/gnome-reference target/tuna-parity tar
 | 19-app-popover | a fourth test window opening its header-bar menu by itself (an xdg popup; headless input is not reliable in GNOME's reference), placed by the cascade's first free slot |
 | 11b-unlock-prompt | the unlock prompt, set to what a real session shows: the user's name and GDM's Password question (the stubbed display manager has no PAM conversation or AccountsService) |
 | 24-close-dialog | the "not responding" dialog over a window whose client is held with SIGSTOP; captured on its own (below) |
+| 25-keyring-unlock, 25b-keyring-wrong, 25c-keyring-new | the keyring dialog for a locked login keyring, after a wrong password and for a new keyring; captured on their own ([below](#keyring-dialog-p-sy-19)) |
 
 `24-close-dialog` (P-WM-11) is not part of the default run on either side. Each
 side starts from the empty desktop, opens the same `Hung` window, stops its
@@ -139,9 +140,61 @@ changed:
 
 Unit tests in `crates/shell-gtk/src/close_dialog.rs` hold the layout to the
 reference, and `G-CLOSE-DIALOG` compares the running dialog's sizes with it.
-What still differs, the hide without GNOME's 150 ms fade and scale-out and the
-way the dialog follows a moving window, is followed up in
+The dialog fades and scales out over GNOME's 150 ms since
+[#2555](https://github.com/tuna-os/tuna-desktop/issues/2555). What still
+differs, the way the dialog follows a moving window, is followed up in
 [#2498](https://github.com/tuna-os/tuna-desktop/issues/2498).
+
+### Keyring dialog (P-SY-19)
+
+`25-keyring-unlock`, `25b-keyring-wrong` and `25c-keyring-new` are captured on
+their own too. On each side the real gnome-keyring asks
+(`scripts/lib/tuna-keyring-prompt-client.sh`): `secret-tool` looks a secret up
+in a locked login keyring, a wrong password is typed, and a new keyring is
+created.
+
+```sh
+scripts/tuna-gnome-reference --keyring-prompt
+scripts/tuna-parity-capture --keyring-prompt-only
+scripts/lib/tuna-keyring-prompt-compare target/gnome-reference target/tuna-parity target/parity-compare
+```
+
+The `gnome-reference-capture` workflow runs all three with mode
+`keyring-prompt` and uploads the pair as `gnome51-keyring-prompt`. It has not
+been dispatched yet.
+
+The recorded pair is from 2026-12-24, both sides at 1280x800 and scale 1:
+
+- GNOME Shell 51.2 (`gnome-shell-51.2-1.fc45`, `mutter-51.2-1.fc45`,
+  `gnome-keyring-51.1-1.fc45`), headless on llvmpipe. The host had no podman:
+  the image's Fedora 45 packages that these frames need were unpacked and run
+  under bubblewrap with the same `run.sh`. Orca, speech-dispatcher and IBus were
+  absent, and glycin's image sandbox shared that session's `/dev`.
+- Tuna Desktop at 9261adcb6 with the fix below (a debug build), nested on Xvfb
+  in the same packages, with GNOME's fonts, icons and wallpaper.
+
+GNOME's rectangles, fonts and colours are committed as
+`tests/gnome-reference/keyring-prompt-reference.json`. The first capture showed
+a card 48 px too narrow (411 px was GNOME's content width, not its card's), which
+wrapped the new keyring's description onto a third line; entries 18 px too
+narrow, 6 px instead of 8 px apart and darker than GNOME's; placeholders GNOME
+does not have; a dimmed peek icon; and 9 px instead of 12 px button corners.
+All of these are fixed. Pixels off by more than 24 levels, and the mean
+difference:
+
+| State | Card before | Card after | Whole frame after |
+| --- | --- | --- | --- |
+| 25-keyring-unlock | 16.3% (11.24) | 1.0% (1.23) | 0.1% (1.03) |
+| 25b-keyring-wrong | 16.9% (11.83) | 1.5% (1.59) | 0.2% (1.08) |
+| 25c-keyring-new | 19.2% (17.57) | 2.4% (2.70) | 0.4% (1.28) |
+
+Every rectangle of the card now matches. What is left: some centred text is
+drawn up to 1 px to the left, the caret is 2 px further left and taller, and the
+focused entry's ring is slightly darker. Each image below has GNOME on top, Tuna
+Desktop in the middle and their difference, four times amplified, at the bottom:
+[locked keyring](gnome-parity/keyring-prompt/25-keyring-unlock.png),
+[wrong password](gnome-parity/keyring-prompt/25b-keyring-wrong.png),
+[new keyring](gnome-parity/keyring-prompt/25c-keyring-new.png).
 
 ### Hover-click pie timer and click-type chooser (P-A11Y-07)
 
@@ -208,8 +261,33 @@ included) and the capture script's hash. The `gnome-reference-capture` workflow
 runs both with mode `ibus-candidates`, prints the reference in the job log and
 the step summary, and uploads it with the frame as `gnome51-ibus-candidates`.
 
-The capture has not run yet: no reference is committed and Tuna Desktop's popup
-is not compared with GNOME's.
+Run 51494957184 captured GNOME Shell 51.2 with IBus 1.5.35 at 1280x800, scale 1.
+Its frame shows the three candidates. In pixels, sides as top, right, bottom,
+left:
+
+| | GNOME 51.2, measured | Tuna Desktop |
+|---|---|---|
+| Popup under the caret | gap 6, left edges aligned | same (`ARROW_RISE`, `place()`) |
+| Content padding, spacing | 6 on each side, 6 | same |
+| Content border width, radius | 1, 12 | same |
+| Background | `#36363a` | same |
+| Row padding, radius | 6 12 6 12, 8 | same |
+| Row height, pitch | 35, 35 (a 23 px label and 12 of padding) | the label's height and 12; the CJK fallback font sets the label's height |
+| Index label padding, colour | 0 6 0 0, `#9b9b9d` | same |
+| Index label's text | at the top of the row (seen in the frame) | same; it was centred before this comparison |
+| Fonts | Adwaita Sans 14.666 px | same (11pt), where Adwaita Sans is installed |
+| Selected row | `#3584e4`, white text | the session accent; the same with GNOME's default blue |
+| Page buttons | hidden for one page | same |
+
+The unit tests in `crates/shell-gtk/src/ibus_panel.rs` hold the placement and
+style to these figures. One of them,
+`actual_gtk_candidate_rows_are_laid_out_like_gnome_51s`, lays the real popup
+out under Xvfb in the `gtk-shell` job and checks its rows, labels and the index
+text at the top. G-IME-CANDIDATES checks the live rows' height and pitch. The distilled `ibus-candidates-reference.json` is not committed yet, so
+the tests carry the figures themselves. The capture has one vertical page: the
+horizontal layout, page buttons, hover, the preedit and auxiliary texts and the
+shadow were not measured. Row width depends on the font and is not compared,
+and nothing here claims a pixel match.
 
 ### Shared capture conditions
 

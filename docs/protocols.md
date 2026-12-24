@@ -98,7 +98,7 @@ inside a security context (`crates/compositor/src/osk_ime_tests.rs`).
 | xdg_wm_base | 7 | popups with positioner constraints and grabs; edge states from Mutter's edge constraints: maximized is tiled and constrained on every edge, a half tile on its top, bottom and outer edge (Tuna Desktop pairs no tiles, so the inner edge stays free); constrained states only to version 7 binds; toplevels are told `suspended` as in Mutter ([below](#suspended-windows)) |
 | zxdg_output_manager_v1 | 3 | |
 | zwlr_layer_shell_v1 | 4 | Tuna Desktop's own shell draws through it. Only the supervised shell's connection may bind it: the native connection whose peer pid is the shell child the compositor spawned and still holds (`tuna-shell-gtk`), the same identity the session lock and control socket check. Every other client's registry omits it and a blind bind by name is a protocol error (#1048; `ClientState::admit_supervised_shell`, `layer::is_shell_peer`) |
-| zwp_linux_dmabuf_v1 | 5 | only when the renderer reports formats; as Mutter, version 5 when the renderer's EGL device names a render node (else its DRM node), with default feedback naming that device and one tranche of the renderer's formats, and version 3 without one; no scanout tranche, since every surface is composited |
+| zwp_linux_dmabuf_v1 | 5 | only when the renderer reports formats; as Mutter, version 5 when the renderer's EGL device names a render node (else its DRM node), with default feedback naming that device and one tranche of the renderer's formats, and version 3 without one; a scanout tranche only for direct scanout's candidates, with `TUNA_DIRECT_SCANOUT=1` (see the gaps below) |
 | wp_linux_drm_syncobj_manager_v1 | 1 | explicit sync, offered only where Mutter offers it; see below. Not in the golden headless list: the test compositor has no renderer |
 | xdg_activation_v1 | 1 | focus policy below |
 | wp_viewporter | 1 | |
@@ -123,7 +123,7 @@ inside a security context (`crates/compositor/src/osk_ime_tests.rs`).
 | zxdg_exporter_v1, zxdg_importer_v1 | 1 | GTK 3's xdg-foreign: one handle table with v2, as Mutter, so the portal's v2 import parents its dialogs to a GTK 3 window; revoking an export destroys its imports and clears their parents (`third-party/smithay/XDG-FOREIGN-V1-PATCH.diff`) |
 | xdg_system_bell_v1 | 1 | Mutter 51's bell (`src/core/bell.c`): with `audible-bell` and `event-sounds` it plays GNOME's `bell-window-system` through `canberra-gtk-play` when installed (a burst of rings is one sound); with `visual-bell` it flashes the ringing window's frame or the whole output per `visual-bell-type`, at most once per 500 ms. X11 clients' XKB bells take the same path through the window manager (`XkbBellNotify`, as Mutter's `src/x11/events.c`). Proofs G-VISUAL-BELL, G-X11-BELL |
 | xdg_toplevel_tag_manager_v1 | 1 | each window keeps its tag and description |
-| xdg_toplevel_drag_manager_v1 | 1 | as Mutter's meta-wayland-toplevel-drag.c: a toplevel attached during its source's drag-and-drop follows the pointer at the attach offset (relative to its window geometry); one attached before it is shown appears under the pointer at that offset; it takes no part in choosing the drop target, is raised and focused like a window drag, stays where it is dropped (tiled or maximized on a screen edge) and returns to its start on Escape. Release reports `dnd_drop_performed` before the drop resolves, then `cancelled` if nothing accepted (`third-party/smithay/XDG-TOPLEVEL-DRAG-PATCH.diff`). Errors as Mutter: `invalid_source` for a source that already has a toplevel drag, `toplevel_attached` while a live toplevel is attached; no `ongoing_drag`. As in Mutter, a shown window attached before `start_drag` does not move; scroll-mode columns stay put; a maximized or tiled window floats as its drag starts (Mutter waits for the shake-loose threshold) |
+| xdg_toplevel_drag_manager_v1 | 1 | as Mutter's meta-wayland-toplevel-drag.c: a toplevel attached during its source's drag-and-drop follows the pointer at the attach offset (relative to its window geometry); one attached before it is shown appears under the pointer at that offset; it takes no part in choosing the drop target, is raised and focused like a window drag, stays where it is dropped (tiled or maximized on a screen edge) and returns to its start on Escape. Release reports `dnd_drop_performed` before the drop resolves, then `cancelled` if nothing accepted (`third-party/smithay/XDG-TOPLEVEL-DRAG-PATCH.diff`). Errors as Mutter: `invalid_source` for a source that already has a toplevel drag, `toplevel_attached` while a live toplevel is attached; no `ongoing_drag`. As in Mutter, a shown window attached before `start_drag` does not move; scroll-mode columns stay put; a shown maximized window stays put until the pointer is 48 px (six drag thresholds) above or below the attach point, a tiled one 48 px away on either axis, then floats at its old size with the pointer at the proportion of its frame it was attached at, whatever its client or a shortcut did to its layout meanwhile; a drag that ends before that leaves the layout alone, and Escape returns the window to the layout it had when the drag began. Unlike Mutter, a still-maximized window does not move to another monitor during the drag |
 | xdg_session_manager_v1 | 1 | window session save and restore as in Mutter 51 (P-SY-08): a client that opens a session gets its windows back after logout or reboot (workspace, position and size, maximized, tiled, fullscreen, output; minimized is not restored, as in Mutter); store `$XDG_DATA_HOME/tuna/window-sessions.json`, written 3 s after a change and at exit (`crates/compositor/src/xdg_session.rs`). Unlike Mutter 51 (deliberately, #1633), a session created inside a `wp_security_context_v1` context reopens only for a client of the same sandbox engine and app id, and an unsandboxed one only outside any sandbox; any other id is treated as unknown (a new session, no error) |
 | zwp_keyboard_shortcuts_inhibit_manager_v1 | 1 | after Allow, the focused window gets every key, the shell's grabs, Super and Alt+Tab included; Super+Escape (Mutter's restore-shortcuts) takes them back until the window is focused again |
 | zwp_xwayland_keyboard_grab_manager_v1 | 1 | Xwayland only, as Mutter (hidden from every other client, so `wayland-info` and the golden list never see it). Rootless Xwayland asks for a grab when an X11 client grabs the keyboard. Grants follow Mutter's `meta_xwayland_grab_is_granted`: see below |
@@ -590,7 +590,7 @@ GNOME's version.
 
 | Protocol | GNOME 51 | Tuna Desktop | Why, and where tracked |
 |---|---|---|---|
-| zwp_linux_dmabuf_feedback_v1 scanout tranches | per-surface feedback adds a scanout tranche for a direct-scanout candidate (`meta_wayland_dma_buf_surface_feedback`) | default feedback only | Tuna Desktop has no direct scanout of client buffers: every surface is composited, so a scanout tranche would point clients at planes nothing uses; it comes with direct scanout (perf lane) |
+| zwp_linux_dmabuf_feedback_v1 scanout tranches | per-surface feedback adds a scanout tranche for a direct-scanout candidate (`meta_wayland_dma_buf_surface_feedback`) | only with `TUNA_DIRECT_SCANOUT=1` on the DRM backend: a surface that is all its output shows gets a tranche of the layouts both the renderer and the primary plane read, and keeps it until it leaves fullscreen or that output; else default feedback only | direct scanout is off by default and unmeasured on a GPU ([#1045](https://github.com/tuna-os/tuna-desktop/issues/1045)): while every surface is composited, the tranche would point clients at planes nothing uses. A version 3 global (no renderer device) carries none |
 | gtk_shell1 | 7 | missing | not planned: GTK4 needs none of it on a GNOME session |
 
 ### Real clients
@@ -611,8 +611,21 @@ it. Being listed (G-WAYLAND-INFO) does not count as use.
 | xdg-foreign | G-XDG-FOREIGN-V1 | handles exported through v1 and v2 parent another client's window until revoked |
 | xdg-dialog | G-XDG-DIALOG | a modal dialog dims its parent and keeps its focus until no longer modal |
 
-These qualify the nested session (V-SYNCOBJ: a virtual GPU). Direct scanout
-and physical GPUs are not measured by them.
+The G- and S- gates qualify the nested session, V-SYNCOBJ a second compositor
+on a virtual GPU.
+
+Some of these protocols also have a client run in the installed Marlin image's
+login session, in the `marlin-vm` job's integration leg:
+
+- V-PROTOCOL-CLIENTS runs the same probe client
+  (`crates/compositor/examples/protocol-probe.rs`) there for xdg-foreign,
+  presentation-time and fifo, idle-inhibit, xdg-dialog and xdg-activation.
+- V-SCALE-MIXED moves a GTK 4 window between outputs at 150% and 200% and
+  checks the fractional scale it is told and the pixels shown.
+
+Viewporter's pixel check, cursor-shape and the keyboard-shortcuts-inhibit
+consent dialog are proven in the nested session only. The VM has a virtual
+GPU: direct scanout and physical GPUs are not measured by any of these gates.
 
 ## Deliberate differences
 

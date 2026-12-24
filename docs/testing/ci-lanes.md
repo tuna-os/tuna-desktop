@@ -38,8 +38,10 @@ To measure only the installed-VM sound gates (V-SOUND-FEEDBACK,
 V-SOUND-PROFILE, V-SOUND-BALANCE and V-SOUND-PROFILE-RESTART), dispatch
 `gh workflow run ci.yml --ref main -f sound_gates_only=true`. That runs the
 `marlin-vm` lifecycle leg alone, plus `check` and the packages it needs
-(`scripts/ci-select-lanes --sound-gates-only`), and the two report jobs of the
-report-only gates, `sound-profile-report` and `sound-profile-restart-report`.
+(`scripts/ci-select-lanes --sound-gates-only`), and the report jobs of the
+report-only gates, `sound-profile-report`, `settings-network-report` and
+`sound-profile-restart-report`. So the same dispatch also measures
+V-SETTINGS-NETWORK, which switches the wired connection in GNOME Settings.
 V-SOUND-FEEDBACK and V-SOUND-BALANCE are blocking gates: their results show in
 the `marlin-vm` job itself. In this dispatch only, a report whose gate did not
 pass fails, and its log ends with the evidence and the verdict line. It is a
@@ -375,6 +377,13 @@ G-KEYRING-PINENTRY: pinentry-gnome3 returns the typed passphrase. They need
 `gnome-keyring`, `secret-tool`, gcr 4's `/usr/libexec/gcr-ssh-agent` (`gcr4` on
 Ubuntu) and `pinentry-gnome3`; `keyring-real-*.png` in DIR show their prompts.
 
+`scripts/tuna-gtk-shell-proof --background-menu-only --artifacts DIR` runs
+G-BACKGROUND-MENU (#1184): a right click, then a primary press held past
+500 ms, on the wallpaper must open "Change Background…", "Display Settings"
+and "Settings". Each row must run a stand-in `gnome-control-center` with its
+panel, Escape must close the menu, and a short click must open nothing.
+`background-menu.png` in DIR shows the menu.
+
 `scripts/tuna-gtk-shell-proof --clipboard-only --artifacts DIR` runs the
 clipboard history gates (#1556, `docs/design/clipboard-history.md`) with a
 GTK client (`scripts/lib/tuna-clipboard-client.py`) that copies and pastes
@@ -483,6 +492,12 @@ attached through `xdg_toplevel_drag_v1` at offset (30, 15); as xdotool
 moves the pointer the window's origin is the pointer less that offset,
 and releasing over nothing sends `dnd_drop_performed` then `cancelled`
 and leaves the window where it fell.
+G-TOPLEVEL-DRAG-SHAKE: the probe's window, shown and maximized, is attached
+to a drag from a real press in it (`toplevel-drag --maximized`); 40 px down
+and 250 px across the state file still reports it `Maximized` with the same
+rectangle, past 48 px down it is `Floating` at its old size with the pointer
+at the same proportion of its frame, and it follows the pointer and stays
+where it is dropped.
 G-VIEWPORTER: the green right half of a red and green buffer fills a window
 of the viewport's size, and `viewport_exists`, `bad_value` and
 `out_of_buffer` are raised. G-FRAME-PACING: five updates committed at once
@@ -657,8 +672,9 @@ runs a session with `TUNA_EXTENSION_BROKER=1`
 (`scripts/lib/tuna-extension-broker-proof.sh`) and kills its shell:
 G-EXTENSION-BROKER-SHELL (the broker and the sample extension keep their
 PIDs, the restarted shell shows and drives the extension again and, like
-the first one, lists its sandbox status, and Restart then replaces only
-the extension).
+the first one, lists its sandbox status, Restart then replaces only the
+extension, and the Search sample is sent nothing without its prefix, lists
+its row in the overview with it and hears the row chosen).
 `scripts/tuna-gtk-shell-proof --airplane-kbd-only --artifacts DIR` proves
 GNOME 51's Airplane Mode and Keyboard tiles (P-PN-05) against emulated
 daemons: `scripts/lib/tuna-gsd-rfkill-kbd-stub.py` stands in for gsd-rfkill
@@ -676,12 +692,16 @@ off and on again restores 50, GNOME's saved brightness) and
 G-QS-AIRPLANE-KBD-ABSENT (both tiles hide when the daemons leave). No
 radio or keyboard backlight is touched; hardware qualification is #1049.
 `scripts/tuna-gtk-shell-proof --cloud-drives-only --artifacts DIR` proves
-Tuna's Cloud Drives tile (P-EX-CLOUDDRIVE) with the same real clicks
+Tuna's Cloud Drives tile and notifications (P-EX-CLOUDDRIVE) with real clicks
 (`scripts/lib/tuna-cloud-drives-proof.sh`) against an emulated service,
 `scripts/lib/tuna-clouddrive-stub.py`: G-QS-CLOUD-DRIVES (the tile tells the
 service's state, two clicks send SetPaused true and false, and the menu
-opens the folder in a recording handler) and G-QS-CLOUD-DRIVES-ABSENT (no
-tile without the service, without a folder, or after the service leaves).
+opens the folder in a recording handler), G-QS-CLOUD-DRIVES-ABSENT (no
+tile without the service, without a folder, or after the service leaves) and
+G-CLOUD-DRIVES-NOTIFY (a conflict's banner, whose Show Conflict calls the
+stand-in file manager with both escaped URIs; none for a conflict outside the
+drive's folder; two conflicts in one notification; error, syncing, error told
+once and taken back at up to date).
 
 `scripts/tuna-dock-monitors-proof --out DIR` (hotplug lane; Linux 6.19+
 vkms configfs, sudo) runs the dock on real DRM outputs with the hotplug
@@ -768,11 +788,11 @@ Wayland app. A libadwaita window must answer its pings for 8 s of pointer
 motion with no dialog. Held with SIGSTOP, it must get the dialog with Force
 Quit and Wait, its card and buttons the sizes measured on GNOME 51
 (`tests/gnome-reference/close-dialog-reference.json`). Escape with no click
-first, then a pointer click on Wait, must hide the dialog and leave the app
-running, and the dialog must come back while the app is still hung. A window
-maximized over the hung one must cover the dialog and get the click on its
-Wait button. A click on Force Quit must end the app with SIGKILL and close its
-window, and so must Enter, with no click, for a second hung app.
+first, then a pointer click on Wait, must fade the dialog out over 150 ms and
+leave the app running, and the dialog must come back while the app is still
+hung. A window maximized over the hung one must cover the dialog and get the
+click on its Wait button. A click on Force Quit must end the app with SIGKILL
+and close its window, and so must Enter, with no click, for a second hung app.
 `close-dialog-{wait,covered,force-quit}.png` in DIR show the dialog each time.
 The slice takes about a minute; CI runs the gate in the full proof (part 1),
 from the source build and from the installed `.deb`. G-X11-PING, also in

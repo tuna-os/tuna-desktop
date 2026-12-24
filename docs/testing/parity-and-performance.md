@@ -9,7 +9,7 @@ Part of [running tests locally](../testing.md).
 `scripts/tuna-gnome-reference` captures GNOME 51 in, for comparison with
 `scripts/lib/tuna-parity-compare.py`. CI does not run it on a pull request;
 the dispatched `gnome-reference-capture` workflow runs its
-`--close-dialog-only` pair. The workflow and the states are in
+`--close-dialog-only` and `--keyring-prompt-only` pairs. The workflow and the states are in
 [pixel parity with GNOME 51](../gnome-parity.md).
 
 `scripts/tuna-gnome-reference --orca` records a real GNOME 51 Orca session on
@@ -26,7 +26,7 @@ that come before the days. Down then moves to the first day under that heading
 (`calendar-day`), and Down again to the day a week later (`calendar-arrow`).
 The script then opens the speech proof's two windows and walks the top bar,
 overview search, window previews, app grid tiles, quick settings, Alt+Tab and a
-notification with that proof's keys, for a later comparison with its gates; the
+notification with that proof's keys, for comparison with its gates; the
 lock screen is left out, because the container's GDM is a stub. The job log says
 whether the overview was open and which window had the focus as each step started.
 `target/gnome-reference-orca/spoken.log` holds what it
@@ -35,8 +35,13 @@ script prints both, keeps the speech as `spoken-report.txt`, and fails when a
 step is missing or Orca said nothing; it asserts no utterance. The
 `gnome-orca-reference` workflow runs it on demand and on pull requests that
 touch the recorder. The recording is the reference for `G-ORCA-SPEECH-DASH` and
-`G-ORCA-SPEECH-CALENDAR` in `scripts/tuna-orca-speech-proof`; where the
-calendar differs from it, the gate's comment says so.
+`G-ORCA-SPEECH-CALENDAR` in `scripts/tuna-orca-speech-proof`. The top bar,
+search, window previews, app grid tiles, quick settings, Alt+Tab and
+notification gates there are compared with run 51472733960. Where a gate
+differs from the recording its comment says so, and
+[P-A11Y-06](../parity/P-A11Y-06.md) lists the differences. App names differ
+because the two sessions have different apps installed. The lock screen is not
+compared.
 
 `scripts/tuna-gnome-reference --swipe-motion` records GNOME 51's three-finger
 touchpad swipes on a host with podman (`tests/gnome-reference/swipe-motion.js`).
@@ -83,8 +88,9 @@ transition if it is too long. No reference is committed yet
 candidate popup under a GTK 4 entry, and `scripts/tuna-ibus-candidates-reference`
 validates and distils it
 ([details](../gnome-parity.md#ibus-candidate-popup-p-in-01)). The dispatched
-`gnome-reference-capture` workflow runs both with mode `ibus-candidates`. It has
-not run yet, so there is no recorded reference and nothing is compared with it.
+`gnome-reference-capture` workflow runs both with mode `ibus-candidates`. Tuna
+Desktop's popup is compared with run 51494957184's figures; the distilled
+reference is not committed yet.
 
 `scripts/tuna-gnome-reference --overview-transitions` samples two more pairs of
 GNOME 51 overview transitions on a host with podman
