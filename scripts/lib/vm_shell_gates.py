@@ -48,7 +48,9 @@ checking the same user-visible claim on the real Marlin session:
                                  shell's output list shows it. The lane's own
                                  HDA card has one output profile, for which
                                  Settings hides that row. A profile that did
-                                 not change is diagnosed: what the row showed,
+                                 not change is diagnosed: the keys sent and
+                                 the item focused after each, what the row
+                                 showed,
                                  Settings' and the audio services' logs, and
                                  the same profile set directly
   V-SOUND-BALANCE     P-SN-01    on the lane's own HDA card, before
@@ -802,10 +804,15 @@ def configuration_state(nodes, descriptions):
 
 def profile_conclusion(shown, control, target):
     """One sentence that tells whether Settings never sent the choice or
-    PipeWire did not take it, from the row after Return and the direct control."""
-    row = (f"after Return the Configuration row showed {shown['row']!r}"
-           + ("" if shown["closed"] else " with its list still open")) if "row" in shown \
-        else "the Configuration row could not be read after Return"
+    PipeWire did not take it, from the row after Return (None if it was not
+    pressed) and the direct control."""
+    if shown is None:
+        row = "Return was not pressed"
+    elif "row" in shown:
+        row = f"after Return the Configuration row showed {shown['row']!r}" \
+            + ("" if shown["closed"] else " with its list still open")
+    else:
+        row = "the Configuration row could not be read after Return"
     if "active" not in control:
         return f"{row}, and the direct control gave no answer"
     result = f"(active {control['active']}, stored {control.get('stored')}"
@@ -1372,17 +1379,58 @@ class ShellGates(Gates):
         choice = evidence["choice"] = {"offered": items, "focused": focused}
         profile = choice["target"] = configuration_target(card, items)
         target = profile["description"]
-        steps = items.index(target) - items.index(focused)
-        for _ in range(abs(steps)):
-            self.qmp.keys("down" if steps > 0 else "up")
-            time.sleep(0.2)
-        _, focused = configuration_items(self.settings_tree(), descriptions)
-        if focused != target:
-            raise GateError(f"the arrow keys reached {focused!r}, not {target!r}")
+        reached, visited = self.walk_configuration(target, choice, descriptions)
+        if not reached:
+            self.attempt(lambda: self.frame("sound-profile-list"))
+            # The control comes before the long list: annotations cut a detail at its end.
+            raise GateError(f"the arrow keys never focused {target!r}: the last focused item is {visited[-1]!r}; "
+                            f"{self.diagnose_profile(evidence, profile)}; visited {visited}")
         self.frame("sound-profile-list")
         self.qmp.keys("ret")
         choice["after_return"] = self.attempt(lambda: self.after_return(target, descriptions))
         return profile
+
+    def walk_configuration(self, target, choice, descriptions):
+        """Move the open list's focus to `target` one arrow key at a time, Down
+        and then Up. Only the focus read after each key steers, never the
+        tree's order. Returns whether the last reading has `target` focused,
+        and the names focused, in order. choice["walk"] records each key and
+        the focus after it."""
+        visited, walk = [choice["focused"]], choice.setdefault("walk", [])
+        sent, unanswered = 0, False
+        limit = 2 * len(choice["offered"]) + 4
+
+        def read_focus(step):
+            """The focused name, or None; a new one is added to `visited`."""
+            focused = self.next_focus(visited[-1], descriptions)
+            walk.append(f"{step}: {focused or '(no focused item)'}")
+            if focused not in (None, visited[-1]):
+                visited.append(focused)
+            return focused
+        if visited[-1] == target:
+            return True, visited
+        for key in ("down", "up"):
+            still = 0
+            while still < 2 and sent < limit:  # a second key tells a lost one from the list's end
+                self.qmp.keys(key)
+                sent, before = sent + 1, visited[-1]
+                focused = read_focus(key)
+                still = still + 1 if focused in (None, before) else 0
+                unanswered = unanswered or still > 0
+                # A key that seemed lost may still move the focus on from the target.
+                if focused == target and (not unanswered or read_focus("wait") == target):
+                    return True, visited
+        return False, visited
+
+    def next_focus(self, before, descriptions):
+        """The list's focused item once it is no longer `before`, or as it is
+        after 2 s. A reading without a focused item is not a move."""
+        deadline = time.monotonic() + 2
+        while True:
+            time.sleep(0.2)
+            _, focused = configuration_items(self.settings_tree(), descriptions)
+            if focused not in (None, before) or time.monotonic() > deadline:
+                return focused
 
     @staticmethod
     def attempt(step):
@@ -1405,13 +1453,14 @@ class ShellGates(Gates):
         return state
 
     def diagnose_profile(self, evidence, target):
-        """Why the profile did not change, in one sentence. The control comes
+        """Why the profile did not change, in one sentence, also when Return
+        was never pressed (no "after_return"). The control comes
         last, after the logs, and never sets evidence["chosen"]."""
         diagnosis = evidence["diagnosis"] = {}
         for name, args in (("settings_log", ("settings-log", self.key)), ("journal", ("journal", self.key)),
                            ("control", ("control", self.key, target["name"]))):
             diagnosis[name] = self.attempt(lambda args=args: self.guest("gates-profile", *args, timeout=60))
-        return profile_conclusion(evidence["choice"]["after_return"], diagnosis["control"], target)
+        return profile_conclusion(evidence["choice"].get("after_return"), diagnosis["control"], target)
 
     def shell_outputs_follow(self, before, now):
         """The quick-settings output menu, opened by keys, against PipeWire."""

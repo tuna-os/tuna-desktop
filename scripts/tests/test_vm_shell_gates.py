@@ -518,6 +518,9 @@ class SoundFeedback(unittest.TestCase):
 STEREO = {"name": "output:analog-stereo", "description": "Analog Stereo Output"}
 SURROUND_50 = {"name": "output:analog-surround-50", "description": "Analog Surround 5.0 Output"}
 SURROUND = {"name": "output:analog-surround-51", "description": "Analog Surround 5.1 Output"}
+SURROUND_40, SURROUND_41, SURROUND_71 = (
+    {"name": f"output:analog-surround-{n}", "description": f"Analog Surround {n[0]}.{n[1]} Output"}
+    for n in ("40", "41", "71"))
 CARD = "alsa_card.usb-QEMU_QEMU_USB_Audio_1-00"
 HDA_OUTPUT = "Line Out \u2013 Built-in Audio Analog Stereo"
 
@@ -632,6 +635,14 @@ class World:
         self.card = self.stored = self.settings_focus = self.profile_item = self.row_shows = None
         # The Configuration list: surround 5.1 is not the first choice beside the active one.
         self.profiles = (STEREO, SURROUND_50) if "profile-no-51" in self.quirks else (STEREO, SURROUND_50, SURROUND)
+        if "profile-many" in self.quirks:
+            self.profiles = (STEREO, SURROUND_40, SURROUND_41, SURROUND_50, SURROUND, SURROUND_71)
+        elif "profile-above" in self.quirks:
+            self.profiles = (SURROUND, SURROUND_50, STEREO)
+        # The accessibility tree may list the profiles in another order than the arrow keys visit them.
+        self.profile_tree = sorted(self.profiles, key=lambda p: p["name"], reverse=True) \
+            if "profile-tree-order" in self.quirks else self.profiles
+        self.arrows, self.arrows_due, self.focus_blink, self.profile_picks = [], [], False, []
         self.sound_menu = False
         self.apps, self.page, self.launch_name = [f"Base App {i:02d}" for i in range(10)], 0, None
         self.connectivity, self.portal_requests, self.portal_win = 4, [], None
@@ -668,6 +679,7 @@ class World:
 
     def settings_nodes(self):
         """Stock Settings' Sound panel: Tab reaches Configuration, whose list opens on the active profile."""
+        self.land_arrows()
         nodes = [{"role": "list item", "name": "", "depth": 4, "focused": False},
                  {"role": "label", "name": "Sound", "depth": 5, "focused": False},
                  {"role": "combo box", "name": "Output Device", "depth": 4, "focused": self.settings_focus == 1},
@@ -678,12 +690,27 @@ class World:
                       {"role": "label", "name": (self.row_shows or self.card or STEREO)["description"], "depth": 5, "focused": False}]
         nodes.append({"role": "slider", "name": "Balance", "depth": 4, "focused": self.settings_focus == 3})
         if self.profile_item is not None:
-            for index, profile in enumerate(self.profiles):
-                nodes += [{"role": "list item", "name": "", "depth": 6, "focused": index == self.profile_item},
+            focused, self.focus_blink = None if self.focus_blink else self.profiles[self.profile_item], False
+            for profile in self.profile_tree:
+                nodes += [{"role": "list item", "name": "", "depth": 6, "focused": profile is focused},
                           {"role": "label", "name": profile["description"], "depth": 7, "focused": False}]
         return nodes
 
+    def land_arrows(self):
+        """Move the list's focus by the arrow keys that have taken effect by now."""
+        while self.arrows_due and self.arrows_due[0][0] <= time.monotonic():
+            step = self.arrows_due.pop(0)[1]
+            if self.profile_item is None:
+                continue
+            item = self.profile_item + step
+            if "profile-unfocusable" in self.quirks and 0 <= item < len(self.profiles) \
+                    and self.profiles[item] is SURROUND:
+                item += step
+            if 0 <= item < len(self.profiles):
+                self.profile_item, self.focus_blink = item, "profile-focus-blinks" in self.quirks
+
     def settings_key(self, names):
+        self.land_arrows()
         if names == ("tab",):
             self.settings_focus = (self.settings_focus + 1) % 4
         elif names in (("left",), ("right",)) and self.settings_focus == 3:
@@ -692,6 +719,7 @@ class World:
                 self.volumes[0] = max(0.0, min(quiet, self.volumes[1] ** (1 / 3))) ** 3
         elif names == ("ret",) and self.profile_item is not None:
             picked, self.profile_item = self.profiles[self.profile_item], None
+            self.profile_picks.append(picked["name"])
             if "profile-ignored" in self.quirks:  # Settings shows the choice and sends nothing
                 self.row_shows = picked
             elif "profile-refused" not in self.quirks:
@@ -699,7 +727,11 @@ class World:
         elif names == ("ret",) and self.settings_focus == 2:
             self.profile_item = self.profiles.index(self.card)
         elif names in (("down",), ("up",)) and self.profile_item is not None:
-            self.profile_item = max(0, min(len(self.profiles) - 1, self.profile_item + (1 if names == ("down",) else -1)))
+            self.arrows.append(names[0])
+            if "profile-key-lost" in self.quirks and len(self.arrows) == 1:
+                return
+            delay = 2.5 if "profile-focus-very-late" in self.quirks else 1 if "profile-focus-late" in self.quirks else 0
+            self.arrows_due.append((time.monotonic() + delay, 1 if names == ("down",) else -1))
 
     def close_settings(self):
         if self.windows.pop(90, None):
@@ -1659,6 +1691,7 @@ class EndToEnd(unittest.TestCase):
     def profile_outcome(self, *quirks):
         """The profile and restart results and the profile evidence; the blocking gates all pass."""
         world, clock, records = World(quirks), Clock(), {}
+        self.world = world
         with tempfile.TemporaryDirectory() as out, mock.patch("time.sleep", clock.sleep), \
                 mock.patch("time.monotonic", clock.monotonic):
             qmp, agent = FakeQmp(world), FakeAgent(world)
@@ -1703,6 +1736,81 @@ class EndToEnd(unittest.TestCase):
                 self.assertEqual((choice["after_return"]["closed"], choice["after_return"]["row"]),
                                  (True, target["description"]))
 
+    def test_the_configuration_walk_reaches_its_target_by_the_focus_alone(self):
+        for quirks, arrows in ((("profile-many", "profile-tree-order"), ["down"] * 4),
+                               (("profile-key-lost",), ["down"] * 3),
+                               (("profile-many", "profile-focus-late"), ["down"] * 4),
+                               (("profile-many", "profile-focus-blinks"), ["down"] * 4),
+                               # Two keys without an answer at the end of the list, then the other way.
+                               (("profile-above",), ["down"] * 2 + ["up"] * 2),
+                               (("profile-above", "profile-tree-order"), ["down"] * 2 + ["up"] * 2)):
+            with self.subTest(quirks):
+                profile, restart, evidence = self.profile_outcome(*quirks)
+                self.assertEqual((profile["passed"], restart["passed"]), (True, True), (profile, restart))
+                self.assertEqual(self.world.arrows, arrows)
+                self.assertEqual(self.world.profile_picks, [SURROUND["name"]])
+                self.assertEqual(evidence["chosen"], SURROUND["name"])
+                walk = evidence["choice"]["walk"]
+                # After a key that seemed lost, the target is looked at once more.
+                keys = arrows + (["wait"] if len(arrows) != self.world.profiles.index(SURROUND) else [])
+                self.assertEqual([step.split(": ")[0] for step in walk], keys)
+                self.assertEqual(walk[-1], f"{keys[-1]}: {SURROUND['description']}")
+
+    def test_no_return_while_a_late_key_still_moves_the_focus_off_the_target(self):
+        # Every key takes longer than the walk waits, so one is always still under way.
+        profile, _, evidence = self.profile_outcome("profile-many", "profile-focus-very-late")
+        self.assertIs(profile["passed"], False)
+        self.assertEqual(self.world.profile_picks, [])
+        walk = evidence["choice"]["walk"]
+        self.assertIn(f"down: {SURROUND['description']}", walk)
+        self.assertIn(f"wait: {SURROUND_71['description']}", walk)
+        self.assertLessEqual(len(self.world.arrows), 2 * len(self.world.profiles) + 4)
+
+    def test_a_focused_target_needs_no_arrow_key(self):
+        gates = shell.ShellGates.__new__(shell.ShellGates)
+        gates.qmp = mock.Mock()
+        target = SURROUND["description"]
+        self.assertEqual(gates.walk_configuration(target, {"offered": [target], "focused": target}, set()),
+                         (True, [target]))
+        gates.qmp.keys.assert_not_called()
+
+    def test_a_target_whose_focus_is_gone_again_is_not_reached(self):
+        gates = shell.ShellGates.__new__(shell.ShellGates)
+        gates.qmp, target = mock.Mock(), SURROUND["description"]
+        choice = {"offered": [STEREO["description"], target], "focused": STEREO["description"]}
+        # The first key moves nothing, the second reaches the target, then the list has no focus any more.
+        readings = [STEREO["description"], target] + [None] * 20
+        with mock.patch.object(gates, "next_focus", side_effect=readings):
+            reached, visited = gates.walk_configuration(target, choice, set())
+        self.assertIs(reached, False)
+        self.assertEqual(visited, [STEREO["description"], target])
+        self.assertEqual(choice["walk"][2], "wait: (no focused item)")
+        self.assertLessEqual(gates.qmp.keys.call_count, 8)
+
+    def test_an_unreachable_target_fails_within_its_bound_and_is_diagnosed(self):
+        for quirks, verdict in (((), "PipeWire accepted the same profile set directly"),
+                                (("profile-refused",), "PipeWire did not take the same profile set directly"),
+                                (("diagnosis-fails",), "the direct control gave no answer")):
+            with self.subTest(quirks):
+                profile, restart, evidence = self.profile_outcome("profile-many", "profile-unfocusable", *quirks)
+                self.assertEqual((profile["passed"], restart["passed"]), (False, False))
+                self.assertIn("not run", restart["detail"])
+                self.assertEqual(self.world.profile_picks, [], "Return is pressed on no other item")
+                choice, detail = evidence["choice"], profile["detail"]
+                self.assertLessEqual(len(self.world.arrows), 2 * len(choice["offered"]) + 4)
+                self.assertEqual([step.split(": ")[0] for step in choice["walk"]], self.world.arrows)
+                self.assertNotIn("after_return", choice)
+                self.assertNotIn("chosen", evidence)
+                down = [p["description"] for p in (STEREO, SURROUND_40, SURROUND_41, SURROUND_50, SURROUND_71)]
+                self.assertIn(f"never focused '{SURROUND['description']}'", detail)
+                self.assertIn(f"last focused item is '{STEREO['description']}'", detail)
+                self.assertIn(f"visited {down + down[-2::-1]}", detail)
+                self.assertIn("Return was not pressed", detail[:400])
+                self.assertIn(verdict, detail[:400])
+                self.assertEqual(set(evidence["diagnosis"]), {"settings_log", "journal", "control"})
+                if not quirks:
+                    self.assertEqual(evidence["diagnosis"]["control"]["active"], SURROUND["name"])
+
     def test_an_unchanged_profile_is_diagnosed_and_stays_failed(self):
         for quirk, row, active, verdict in (
                 ("profile-ignored", SURROUND, SURROUND, "PipeWire accepted the same profile set directly"),
@@ -1730,6 +1838,7 @@ class EndToEnd(unittest.TestCase):
 
     def test_a_half_formed_diagnosis_still_gives_a_sentence(self):
         for shown, control, message in (
+                (None, {"error": "x"}, "Return was not pressed"),
                 ({"error": "x"}, {"active": STEREO["name"]}, "could not be read after Return"),
                 ({"closed": False, "row": None}, {"error": "x"}, "with its list still open"),
                 ({"closed": True, "row": "x"}, {"active": SURROUND["name"], "before": SURROUND["name"]}, "changed late")):
