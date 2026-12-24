@@ -1553,6 +1553,8 @@ jobs:
           node --input-type=module --check < tests/gnome-reference/pointer-a11y.js
           node --input-type=module --check < tests/gnome-reference/ibus-candidates.js
           python3 -m py_compile tests/gnome-reference/ibus-client.py
+          node --input-type=module --check < tests/gnome-reference/settings-scenes.js
+          python3 -m py_compile tests/gnome-reference/settings-fixtures.py
       - run: rustup toolchain install --no-self-update
       - name: Identify native cache platform
         id: cache-platform
