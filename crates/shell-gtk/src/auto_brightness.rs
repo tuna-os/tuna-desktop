@@ -104,6 +104,7 @@ pub fn install(row: &gtk::Box, menu: &crate::QsMenu) {
     let switch = gtk::Switch::new();
     switch.set_valign(gtk::Align::Center);
     switch.update_property(&[gtk::accessible::Property::Label(SWITCH_LABEL)]);
+    crate::status_shapes::mark(&switch);
     item.append(&switch);
     menu.section.append(&item);
 
