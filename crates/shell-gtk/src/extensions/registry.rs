@@ -434,11 +434,12 @@ impl Registry {
 
     /// The extensions the extension broker has: enabled, and not held back
     /// after a shell crash. A failed one stays listed, because the broker
-    /// keeps it off and would start one that is added again.
+    /// keeps it off and would start one that is added again. One under
+    /// development is never the broker's: the shell runs it.
     pub fn brokered_entries(&self) -> impl Iterator<Item = (&String, &Entry)> {
-        self.entries
-            .iter()
-            .filter(|(_, e)| self.selected(e) && !matches!(e.state, State::Quarantined(_)))
+        self.entries.iter().filter(|(_, e)| {
+            self.selected(e) && !e.developing && !matches!(e.state, State::Quarantined(_))
+        })
     }
 
     /// Take each extension's state from the extension broker, which
@@ -596,6 +597,38 @@ mod tests {
         r.reconcile(ts(), enabled(&[]));
         r.follow_broker(running, &none);
         assert_eq!(r.entry(id).unwrap().state, State::Off);
+    }
+
+    /// ADR 0014: the shell runs a development extension itself, also beside
+    /// the extension broker.
+    #[test]
+    fn a_development_extension_is_not_the_brokers() {
+        let (id, dev) = ("org.t.Tailscale", "org.t.Other");
+        let settings = Settings {
+            developing: [dev.to_owned()].into(),
+            ..enabled(&[id])
+        };
+        let mut r = Registry::default();
+        let actions = r.reconcile(two(), settings);
+        let brokered: Vec<_> = r.brokered_entries().map(|(id, _)| id.as_str()).collect();
+        assert_eq!(brokered, [id]);
+        let generation = actions
+            .iter()
+            .find_map(|a| match a {
+                Action::Launch { id, generation } if id == dev => Some(*generation),
+                _ => None,
+            })
+            .unwrap();
+        r.welcomed(dev, generation);
+        let announced = [id.to_owned(), dev.to_owned()].into();
+        for reported in [None, Some(State::Failed("is unavailable".into()))] {
+            let actions = r.follow_broker(|_| reported.clone(), &announced);
+            assert_eq!(r.entry(dev).unwrap().state, State::Running);
+            assert!(!actions
+                .iter()
+                .any(|a| matches!(a, Action::Notice { id, .. } if id == dev)));
+        }
+        assert_eq!(r.entry(id).unwrap().state.held(), Some("is unavailable"));
     }
 
     fn launched(actions: &[Action]) -> Option<u64> {

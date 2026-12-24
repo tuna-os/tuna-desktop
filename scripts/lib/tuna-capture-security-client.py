@@ -49,8 +49,10 @@ def checks():
     denied("org.gnome.Mutter.ScreenCast", "/org/gnome/Mutter/ScreenCast", "org.gnome.Mutter.ScreenCast", "CreateSession", GLib.Variant("(a{sv})", ({},)))
     denied("org.gnome.Shell.Screenshot", "/org/gnome/Shell/Screenshot", "org.gnome.Shell.Screenshot", "Screenshot", GLib.Variant("(bbs)", (False, False, "/tmp/untrusted-capture.png")))
     denied("org.gnome.Shell.Screenshot", "/org/gnome/Shell/Screenshot", "org.gnome.Shell.Screenshot", "InteractiveScreenshot", None)
-    # The shell's private object behind it answers the compositor alone.
+    denied("org.gnome.Shell.Screenshot", "/org/gnome/Shell/Screenshot", "org.gnome.Shell.Screenshot", "PickColor", None)
+    # The shell's private object behind both answers the compositor alone.
     denied("org.gnome.Shell", "/org/tuna/Shell/ScreenshotUi", "org.tuna.Shell.ScreenshotUi", "InteractiveScreenshot", None)
+    denied("org.gnome.Shell", "/org/tuna/Shell/ScreenshotUi", "org.tuna.Shell.ScreenshotUi", "PickColor", None)
     denied("org.gnome.Shell.Screencast", "/org/gnome/Shell/Screencast", "org.gnome.Shell.Screencast", "Screencast", GLib.Variant("(sa{sv})", ("untrusted", {})))
 checks()
 reply = bus.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "RequestName", GLib.Variant("(su)", ("org.freedesktop.impl.portal.desktop.gnome", 4)), None, Gio.DBusCallFlags.NONE, 10000, None).unpack()[0]

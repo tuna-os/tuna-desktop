@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Unit tests for tuna-shell-blur.py: G-SHELL-BLUR-PART-STYLES' colours, and
 the judges of G-SHELL-BLUR-OSK, G-SHELL-BLUR-DIALOG, G-SHELL-BLUR-SCREENSHOT,
-G-SHELL-BLUR-RESIZE, G-SHELL-BLUR-POWER-SAVER and G-SHELL-BLUR-LOCK on
-synthetic captures, one-pixel stripes behind the bar, behind a keyboard of
+G-SHELL-BLUR-RESIZE, G-SHELL-BLUR-STATIC, G-SHELL-BLUR-POWER-SAVER and
+G-SHELL-BLUR-LOCK on synthetic captures, one-pixel stripes behind the bar, behind a keyboard of
 opaque keys, behind a modal dialog's vignette and card, behind the screenshot
 UI's panel, behind the resize popup, and blurred on the lock screen."""
 import importlib.util
@@ -479,6 +479,78 @@ class PowerSaver(unittest.TestCase):
     def test_a_missing_bar_fails(self):
         self.assertFalse(self.verdict(saver_meta={"layers": []}))
         self.assertFalse(self.verdict(over_meta={"layers": []}))
+
+
+def static_frame(window, bleeds, sharp=False):
+    """The bar over the blurred stripes, or sharp ones, and 48 rows below
+    it: a white window or the stripes. Where the window bleeds into the
+    blur the bar's rows lighten towards it."""
+    image = Image.new("L", (W, BAR[3] + 48), 255)
+    for y in range(image.height):
+        for x in range(W):
+            stripe = 255 * (x % 2)
+            if y >= BAR[3]:
+                value = 255 if window else stripe
+            elif 304 <= x < 336 and 8 <= y < 24:
+                value = 255
+            else:
+                backdrop = stripe if sharp else 127
+                value = through_the_bar(
+                    backdrop + ((255 - backdrop) * y / (2 * BAR[3]) if bleeds else 0))
+            image.putpixel((x, y), round(value))
+    return image
+
+
+def static_meta(source, region=True):
+    meta = bar_meta(region=region)
+    meta["layers"][0]["blur_source"] = source
+    return meta
+
+
+STATIC, LIVE = static_meta("static"), static_meta("live")
+BAR_ALONE = static_frame(window=False, bleeds=False)
+BAR_BLED = static_frame(window=True, bleeds=True)
+BAR_KEPT = static_frame(window=True, bleeds=False)
+
+
+class StaticBlur(unittest.TestCase):
+    def verdict(self, metas=(STATIC, LIVE, LIVE, STATIC),
+                images=(BAR_ALONE, BAR_ALONE, BAR_BLED, BAR_KEPT)):
+        return shell_blur.judge_static(metas, images, BAR_COLUMNS)[0]
+
+    def test_a_bar_only_the_live_blur_lightens_passes(self):
+        self.assertTrue(self.verdict())
+
+    def test_the_same_static_and_live_capture_fails(self):
+        self.assertFalse(self.verdict(images=(BAR_ALONE, BAR_ALONE, BAR_KEPT, BAR_KEPT)))
+        self.assertFalse(self.verdict(images=(BAR_ALONE, BAR_ALONE, BAR_BLED, BAR_BLED)))
+        self.assertFalse(self.verdict(images=(BAR_BLED,) * 4))
+
+    def test_a_source_other_than_the_keys_fails(self):
+        self.assertFalse(self.verdict(metas=(STATIC, LIVE, LIVE, LIVE)))
+        self.assertFalse(self.verdict(metas=(LIVE, LIVE, LIVE, STATIC)))
+        self.assertFalse(self.verdict(metas=(STATIC, STATIC, STATIC, STATIC)))
+        self.assertFalse(self.verdict(metas=(STATIC, LIVE, LIVE, static_meta(None))))
+
+    def test_sharp_stripes_behind_the_static_bar_fail(self):
+        sharp = static_frame(window=True, bleeds=False, sharp=True)
+        self.assertFalse(self.verdict(images=(BAR_ALONE, BAR_ALONE, BAR_BLED, sharp)))
+        plain = static_frame(window=False, bleeds=False, sharp=True)
+        self.assertFalse(self.verdict(images=(plain, BAR_ALONE, BAR_BLED, BAR_KEPT)))
+
+    def test_a_missing_window_or_one_that_stayed_fails(self):
+        self.assertFalse(self.verdict(images=(BAR_ALONE, BAR_ALONE, BAR_BLED, BAR_ALONE)))
+        self.assertFalse(self.verdict(images=(BAR_KEPT, BAR_ALONE, BAR_BLED, BAR_KEPT)))
+
+    def test_a_bar_without_its_region_or_missing_fails(self):
+        gone = static_meta("static", region=False)
+        self.assertFalse(self.verdict(metas=(STATIC, LIVE, LIVE, gone)))
+        self.assertFalse(self.verdict(metas=(STATIC, LIVE, LIVE, {"layers": []})))
+
+    def test_an_opaque_bar_fails(self):
+        black = BAR_KEPT.copy()
+        black.paste(0, (0, 0, W, BAR[3]))
+        self.assertFalse(self.verdict(images=(BAR_ALONE, BAR_ALONE, BAR_BLED, black)))
 
 
 if __name__ == "__main__":

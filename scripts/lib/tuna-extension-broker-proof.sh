@@ -16,7 +16,11 @@
 #                             then the Search sample, as in
 #                             G-EXTENSION-SEARCH: text without its prefix
 #                             never reaches it, its row is listed, and
-#                             choosing the row reports back
+#                             choosing the row reports back;
+#                             last `tuna-extensions dev`: the shell itself
+#                             runs that extension, streams its stderr to the
+#                             command, runs a rebuild and removes it when the
+#                             command ends, all beside the same broker
 
 extension_broker_shell_setup() {
     TUNA_EXTENSION_BROKER=1
@@ -60,6 +64,101 @@ ebs_expect_sandbox() {
     _status="$(ebs_sandbox_status "$EBS_ID" || true)"
     [ "$_status" = "not sandboxed" ] ||
         ebs_fail "$1 the listed sandbox status is '$_status', not 'not sandboxed'"
+}
+
+# ebs_retry COMMAND...: until it succeeds, for 20 s.
+ebs_retry() {
+    for _ in $(seq 1 40); do
+        "$@" && return 0
+        sleep 0.5
+    done
+    return 1
+}
+ebs_hidden() {
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$EBS_DUMP" 20 >/dev/null 2>&1 &&
+        hidden "$EBS_DUMP" "$1"
+}
+# The shell answers List, and EXT_DEV_ID is not in it.
+ebs_dev_absent() {
+    gdbus call --session --dest org.tuna.Shell.Extensions --object-path /org/tuna/Shell/Extensions \
+        --method org.tuna.Shell.Extensions.List 2>/dev/null |
+        "$PY" -c 'import ast, json, sys
+items = json.loads(ast.literal_eval(sys.stdin.read().strip())[0])
+sys.exit(any(i.get("id") == sys.argv[1] for i in items))' "$EXT_DEV_ID" 2>/dev/null
+}
+ebs_broker_idle() {
+    ! pgrep -P "$ebs_broker" -f '(^|/)tuna-extension-hello$' >/dev/null
+}
+# ebs_dev_build VERSION: put the wrapper's build VERSION in place in one step.
+# It says so on stderr, then becomes the sample.
+ebs_dev_build() {
+    printf '#!/bin/sh\necho "%s %s" >&2\nexec "%s"\n' "$EBS_DEV_LINE" "$1" "$EBS_COPY" >"$EBS_DEV_WRAP.new"
+    chmod +x "$EBS_DEV_WRAP.new"
+    mv -f "$EBS_DEV_WRAP.new" "$EBS_DEV_WRAP"
+}
+# ebs_dev_expect WHEN: the shell, not the broker, runs the extension. Sets
+# ebs_dev to its pid.
+ebs_dev_expect() {
+    ext_guard_wait "$EXT_DEV_ID" running ||
+        ebs_fail "$1 the development extension is not running (state $(ext_guard_state "$EXT_DEV_ID"))"
+    ebs_wait "Hello" || ebs_fail "$1 the development extension's indicator never showed"
+    ebs_dev="$(ebs_child "$ebs_new_shell" tuna-extension-hello)" ||
+        ebs_fail "$1 the development extension is not the shell's child"
+    ebs_child "$ebs_broker" tuna-extension-hello >/dev/null &&
+        ebs_fail "$1 the broker runs the development extension as well"
+    [ "$(ebs_child "$COMPOSITOR_PID" tuna-extension-broker || true)" = "$ebs_broker" ] ||
+        ebs_fail "$1 the broker (pid $ebs_broker) was replaced"
+}
+# `tuna-extensions dev` with the switch on, with nothing else enabled.
+ebs_dev_gate() {
+    EBS_CLI="${TUNA_PROOF_BIN_DIR:-$ROOT/target/debug}/tuna-extensions"
+    [ -x "$EBS_CLI" ] || ebs_fail "no developer CLI at $EBS_CLI"
+    EXT_DEV_ID=org.tuna.extensions.BrokerDevelopment
+    # Outside the directories the shell discovers.
+    EBS_DEV_MANIFEST="$ARTIFACTS/$EXT_DEV_ID.toml"
+    EBS_DEV_WRAP="$OWNED_RUNTIME/extension-broker-proof/dev-wrapper"
+    EBS_DEV_STDERR="$ARTIFACTS/extension-broker-dev.stderr"
+    EBS_DEV_LINE="broker development build"
+    ebs_dev_build v1
+    cat >"$EBS_DEV_MANIFEST" <<EXT
+id = "$EXT_DEV_ID"
+name = "Broker development"
+exec = "$EBS_DEV_WRAP"
+api = 1
+capabilities = ["add-indicator", "add-quick-settings-toggle", "send-notification"]
+EXT
+    ebs_retry ebs_dev_absent || ebs_fail "the development ID was already listed"
+    ebs_retry ebs_hidden "Hello" || ebs_fail "an indicator of the sample was left before dev"
+    ebs_retry ebs_broker_idle || ebs_fail "the broker still runs a sample before dev"
+    "$EBS_CLI" dev "$EBS_DEV_MANIFEST" >"$ARTIFACTS/extension-broker-dev.stdout" 2>"$EBS_DEV_STDERR" &
+    EXT_DEV_PID=$!
+    ebs_retry grep -Fxq "$EBS_DEV_LINE v1" "$EBS_DEV_STDERR" ||
+        ebs_fail "dev did not stream the extension's raw stderr"
+    ebs_retry grep -Fxq "tuna-shell-gtk: $EXT_DEV_ID started with extension API 1" "$EBS_DEV_STDERR" ||
+        ebs_fail "dev did not print what the shell answered hello with"
+    ebs_dev_expect "after dev started"
+    ebs_dev_first="$ebs_dev"
+
+    ebs_dev_build v2
+    ebs_retry grep -Fxq "$EBS_DEV_LINE v2" "$EBS_DEV_STDERR" || ebs_fail "dev did not run the rebuilt executable"
+    # The old process has up to 2 s to leave.
+    end=$(($(date +%s) + 20))
+    while :; do
+        ebs_dev="$(ebs_child "$ebs_new_shell" tuna-extension-hello || true)"
+        [ -n "$ebs_dev" ] && [ "$ebs_dev" != "$ebs_dev_first" ] && break
+        [ "$(date +%s)" -le "$end" ] || ebs_fail "the rebuild did not replace the process (pid $ebs_dev_first)"
+        sleep 0.2
+    done
+    ebs_dev_expect "after the rebuild"
+
+    kill -TERM "$EXT_DEV_PID" || ebs_fail "dev exited before it was ended"
+    ebs_retry ebs_dev_absent || ebs_fail "the shell still lists the extension after dev ended"
+    ebs_retry ebs_hidden "Hello" || ebs_fail "the extension's indicator stayed after dev ended"
+    wait "$EXT_DEV_PID" 2>/dev/null || true
+    EXT_DEV_PID=
+    [ "$(ebs_child "$COMPOSITOR_PID" tuna-extension-broker || true)" = "$ebs_broker" ] ||
+        ebs_fail "ending dev replaced the broker (pid $ebs_broker)"
+    rm -f "$EBS_DEV_MANIFEST"
 }
 
 extension_broker_shell_gate() {
@@ -169,5 +268,7 @@ EXT
     xs_expect_chosen
     tuna_gsettings_set org.tuna.shell.extensions enabled-extensions "[]"
     rm -f "$XS_MANIFEST"
-    pass G-EXTENSION-BROKER-SHELL "with TUNA_EXTENSION_BROKER=1 a killed shell left the broker (pid $ebs_broker) and the extension (pid $ebs_extension) running; the restarted shell (pid $ebs_shell to $ebs_new_shell) shows the contribution as it was, lists its sandbox status as before (not sandboxed), and a press reaches the same process; Restart then replaced only the extension (pid $ebs_extension to $ebs_restarted), as did replacing its executable (to pid $ebs_replaced); a search extension is sent nothing without its prefix, lists its row in the overview with it, and hears the row chosen"
+
+    ebs_dev_gate
+    pass G-EXTENSION-BROKER-SHELL "with TUNA_EXTENSION_BROKER=1 a killed shell left the broker (pid $ebs_broker) and the extension (pid $ebs_extension) running; the restarted shell (pid $ebs_shell to $ebs_new_shell) shows the contribution as it was, lists its sandbox status as before (not sandboxed), and a press reaches the same process; Restart then replaced only the extension (pid $ebs_extension to $ebs_restarted), as did replacing its executable (to pid $ebs_replaced); a search extension is sent nothing without its prefix, lists its row in the overview with it, and hears the row chosen; tuna-extensions dev ran its extension under the shell (pid $ebs_dev_first, rebuilt as $ebs_dev), not the broker, streamed its stderr and removed it on exit"
 }

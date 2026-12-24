@@ -396,6 +396,10 @@ pub struct ScreenshotUi {
     opening: Cell<Option<UiMode>>,
     /// Bumped by every close, so a freeze still under way is dropped.
     epoch: Cell<u64>,
+    /// Freezes whose pictures are not read yet, those of closed UIs too.
+    freezes: Cell<u32>,
+    /// A colour pick holds the frozen pictures ([`crate::color_picker`]).
+    picking: Rc<Cell<bool>>,
 }
 
 fn icon_label_button(icon: &str, label: &str) -> gtk::ToggleButton {
@@ -533,6 +537,8 @@ impl ScreenshotUi {
             requests: Requests::default(),
             opening: Cell::new(None),
             epoch: Cell::new(0),
+            freezes: Cell::new(0),
+            picking: Rc::default(),
         });
 
         {
@@ -929,7 +935,23 @@ impl ScreenshotUi {
             .set_sensitive(mode.offers_cast(crate::screencast::supported()));
     }
 
+    /// Set by the colour picker while it runs: this UI then stays closed.
+    pub fn picking(&self) -> Rc<Cell<bool>> {
+        self.picking.clone()
+    }
+
+    /// Whether the UI is open or opening, or its pictures are still being
+    /// written: the colour picker, which has them written to the same
+    /// files, must wait.
+    pub fn is_active(&self) -> bool {
+        self.opening.get().is_some() || self.window.borrow().is_some() || self.freezes.get() > 0
+    }
+
     fn open_in(self: &Rc<Self>, mode: UiMode) {
+        if self.picking.get() {
+            self.requests.take().finish(None);
+            return;
+        }
         if let Some(opening) = self.opening.get() {
             self.opening.set(Some(opening.asked_again(mode)));
             return;
@@ -950,6 +972,7 @@ impl ScreenshotUi {
         self.opening.set(Some(mode));
         self.epoch.set(self.epoch.get() + 1);
         let epoch = self.epoch.get();
+        self.freezes.set(self.freezes.get() + 1);
         let dir = glib::user_runtime_dir();
         let outputs_dir = dir.join("tuna-screenshot-outputs");
         let windows_dir = dir.join("tuna-screenshot-windows");
@@ -957,6 +980,7 @@ impl ScreenshotUi {
         gio::bus_get(gio::BusType::Session, gio::Cancellable::NONE, move |conn| {
             let Some(ui) = weak.upgrade() else { return };
             let Ok(conn) = conn else {
+                ui.freezes.set(ui.freezes.get() - 1);
                 ui.abandon(epoch);
                 return;
             };
@@ -975,6 +999,7 @@ impl ScreenshotUi {
                 gio::Cancellable::NONE,
                 move |reply| {
                     let Some(ui) = weak.upgrade() else { return };
+                    ui.freezes.set(ui.freezes.get() - 1);
                     let outputs = match reply {
                         Ok(reply) => parse_outputs(&reply),
                         Err(e) => {
@@ -1947,6 +1972,23 @@ mod tests {
         ui.sync_lock(Some(true));
         assert_eq!(answers.take(), [None]);
         assert_eq!(ui.opening.get(), None);
+
+        // A colour pick is running: nothing opens, and an app's request is
+        // told so at once.
+        assert!(!ui.is_active());
+        ui.picking().set(true);
+        ui.open();
+        ask();
+        assert_eq!(answers.take(), [None]);
+        assert!(!ui.is_active(), "opened over the colour picker");
+        ui.picking().set(false);
+        // The UI holds the pictures from its opening until it closes.
+        ui.opening.set(Some(UiMode::Screenshot));
+        assert!(ui.is_active());
+        ui.show_opening();
+        assert!(ui.is_active());
+        ui.close();
+        assert!(!ui.is_active());
         println!("SCREENSHOT-REQUEST pass an app's request that arrives while the screenshot UI is opening or recording takes recording away; the focused-window fallback answers it with the saved file, or without one when it fails; a lock while opening answers it with none");
     }
 
