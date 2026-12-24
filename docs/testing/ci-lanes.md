@@ -125,6 +125,13 @@ only for `select-lanes`, `check` and `ratchet`. A pull request therefore merges 
 the proof lanes in GitHub's hosted queue. A red `proof-lanes` still shows on
 the pull request. See [ci-runners.md](../ci-runners.md#the-required-ci-gate).
 
+A dispatch on a pull request's head commit therefore reports its all-lanes
+verdict as a check named `ci-gate`, the same name as the pull request's
+required check from `pr-gate`. A red lane in that run can make the required
+check look red on the commit although `pr-gate` passed. To tell the two apart,
+open the check's log: `pr-gate` lists five jobs, the all-lanes job lists every
+lane. A new push gives the pull request a new head with its own `ci-gate`.
+
 ### Merge queue
 
 `ci` also runs on `merge_group`, the event GitHub raises for each merge

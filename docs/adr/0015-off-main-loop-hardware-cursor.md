@@ -231,7 +231,8 @@ As built in the first part of (b2):
 - `D-CURSOR-CONSTRAINED`, last in that session: in the same stall the
   kernel's plane holds its exact position under a client's pointer lock,
   follows the motion once the lock is gone, and has no framebuffer on the
-  lock screen.
+  lock screen. The `drm-smoke` lane, which runs this gate and `D-CURSOR-STALL`
+  on vkms, passed in CI run 51576077466 on commit 99349b464.
 - Unit tests in `crates/compositor/src/drm/cursor_plane.rs` and
   `cursor_thread.rs`, on a kernel double: the plane follows while the main
   side does nothing, a main loop that is behind does not pull it back, edges,
