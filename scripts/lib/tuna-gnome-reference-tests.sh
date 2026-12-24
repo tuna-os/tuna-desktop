@@ -139,6 +139,18 @@ case "$1" in
                     done
                     exit 1
                 fi
+                if [ "$TUNA_GREF_TEST_MODE" = shield-motion ]; then
+                    printf 'script %s\nGREF shield motion done\n' "$(printf '%s\n' "$@" | grep '^GREF_SCRIPT=')"
+                    exit 0
+                fi
+                if [ "$TUNA_GREF_TEST_MODE" = shield-motion-error ]; then
+                    for arg in "$@"; do
+                        case "$arg" in
+                            *:/out:Z) printf '{"stage":"curtain-lift","error":"fake shield boom"}\n' >"${arg%:/out:Z}/shield-motion.json" ;;
+                        esac
+                    done
+                    exit 1
+                fi
                 if [ "$TUNA_GREF_TEST_MODE" = overview-transitions ]; then
                     printf 'script %s\nGREF overview transitions done\n' "$(printf '%s\n' "$@" | grep '^GREF_SCRIPT=')"
                     exit 0
@@ -526,11 +538,29 @@ printf 'image synthetic\n' >"$TMP/fake-transient-motion/image.txt"
 python3 "$ROOT/scripts/tuna-transient-motion-reference" --capture "$TMP/fake-transient-motion" \
     --out "$TMP/fake-transient-motion-reference.json" >/dev/null
 
+# --shield-motion likewise.
+mkdir -p "$TMP/shield-motion"
+TUNA_GREF_TEST_MODE=shield-motion TUNA_GREF_TEST_DIR="$TMP/shield-motion" \
+    PODMAN="$TMP/podman" "$ROOT/scripts/tuna-gnome-reference" \
+        --shield-motion --out "$TMP/out-shield-motion" >"$TMP/shield-motion.stdout" 2>"$TMP/shield-motion.stderr"
+grep -Fxq 'script GREF_SCRIPT=shield-motion.js' "$TMP/out-shield-motion/gnome-shell.log"
+check_failure_log transient-motion 'GREF transient motion done' --shield-motion
+grep -Fq "capture incomplete (no 'GREF shield motion done')" "$TMP/transient-motion.stderr"
+check_failure_log shield-motion-error 'shield-motion.json: stage=curtain-lift error=fake shield boom' --shield-motion
+check_annotation shield-motion-error 'shield-motion.js stage=curtain-lift: fake shield boom'
+# Two lists of motion scripts, and the step that removes the portal backend.
+[ "$(grep -c 'shield-motion\.js' "$ROOT/tests/gnome-reference/run.sh")" = 3 ]
+node "$ROOT/scripts/lib/tuna-shield-motion-tests.mjs" "$TMP/fake-shield-motion"
+printf 'image synthetic\n' >"$TMP/fake-shield-motion/image.txt"
+python3 "$ROOT/scripts/tuna-shield-motion-reference" --capture "$TMP/fake-shield-motion" \
+    --out "$TMP/fake-shield-motion-reference.json" >/dev/null
+
 # --help prints the whole header and none of the code below it.
 "$ROOT/scripts/tuna-gnome-reference" --help >"$TMP/help"
 grep -Fq -- '# --swipe-motion runs swipe-motion.js' "$TMP/help"
 grep -Fq -- '# --desktop-motion runs desktop-motion.js' "$TMP/help"
 grep -Fq -- '# --transient-motion runs transient-motion.js' "$TMP/help"
+grep -Fq -- '# --shield-motion runs shield-motion.js' "$TMP/help"
 [ "$(tail -n 1 "$TMP/help")" = '# PODMAN overrides the podman command (e.g. PODMAN="sudo -n podman").' ]
 TUNA_PARITY_PRIVATE_BUS=1 "$ROOT/scripts/tuna-parity-capture" --help >"$TMP/capture-help"
 grep -Fq -- '# --keyring-prompt-only writes just 25-keyring-unlock' "$TMP/capture-help"
@@ -1657,6 +1687,7 @@ python3 "$ROOT/scripts/lib/tuna-workspace-motion-reference-tests.py"
 python3 "$ROOT/scripts/lib/tuna-swipe-motion-reference-tests.py"
 python3 "$ROOT/scripts/lib/tuna-desktop-motion-reference-tests.py"
 python3 "$ROOT/scripts/lib/tuna-transient-motion-reference-tests.py"
+python3 "$ROOT/scripts/lib/tuna-shield-motion-reference-tests.py"
 python3 "$ROOT/scripts/lib/tuna-overview-transitions-reference-tests.py"
 python3 "$ROOT/scripts/lib/tuna-pointer-a11y-reference-tests.py"
 python3 "$ROOT/scripts/lib/tuna-ibus-candidates-reference-tests.py"

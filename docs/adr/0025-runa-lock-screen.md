@@ -2,8 +2,10 @@
 
 - Status: Accepted for the Runa proof of concept only (#2567); revisable. The
   ruling was made by hive-lite, the delegated decision agent, on the
-  maintainer's behalf. The code on the Runa branch has had no security review,
-  and needs one before any use on `main` or in a real session.
+  maintainer's behalf. The owner reviewed the lock screen with a security
+  agent and reports that it passed (2026-12-24). The reviewed commit and the
+  result for each item under [Security review](#security-review) are still to
+  be recorded in #2671.
 - Date: 2026-12-23
 - Owner: project
 - Related: [#2567](https://github.com/tuna-os/tuna-desktop/issues/2567),
@@ -24,9 +26,8 @@ locks after five idle minutes, so a Runa session needs a lock screen.
 
 This record answers the three questions of #2567. It covers Runa only. The GTK
 shell stays the production shell, and nothing here adds Rune to `main`.
-[ADR 0018](0018-rune-ui-framework-evaluation.md#the-runa-tuna-branch) has settled
-what happens to Runa (#2569): it stays an experiment on its own branch, and the
-project decides again when that record's bar is met.
+[ADR 0027](0027-rune-shell.md) has settled what happens to Runa (#2569): it
+will replace the GTK shell when the conditions there hold.
 
 At the owner's request the branch already has a lock screen. This record was
 checked against the branch at
@@ -112,7 +113,7 @@ Acceptance does not:
 
 - approve the code on the branch;
 - allow Rune or Runa's lock screen on `main`;
-- decide ADR 0010, ADR 0011 or ADR 0024, which are still proposed;
+- decide ADR 0010 or ADR 0011, which are still proposed, or change ADR 0024;
 - change ADR 0018, which is accepted and stands as it is, its ruling on #2569
   included: Runa stays an experiment on its branch until that record's bar is
   met;
