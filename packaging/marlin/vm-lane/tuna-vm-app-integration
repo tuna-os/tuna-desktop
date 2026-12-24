@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CI-only root probes for V-PICKER, V-INTROSPECT (-PICK and -X11 included), V-XWAYLAND, V-X11-*, V-GLOBAL-SHORTCUTS, V-SWITCH-MONITOR, V-PICKER-FLATPAK, V-IME and V-PROTOCOL-CLIENTS (reached through tuna-vm-lifecycle).
+"""CI-only root probes for V-PICKER, V-INTROSPECT (-PICK and -X11 included), V-XWAYLAND, V-X11-*, V-GLOBAL-SHORTCUTS, V-SWITCH-MONITOR, V-PICKER-FLATPAK, V-PICKER-TEARDOWN, V-IME and V-PROTOCOL-CLIENTS (reached through tuna-vm-lifecycle).
 
 Every action prints one JSON object. Clients run as the fixture session's
 own user with the session's real Wayland/X11 displays and session bus; this
@@ -15,6 +15,7 @@ import pathlib
 import pwd
 import re
 import secrets
+import select
 import signal
 import subprocess
 import sys
@@ -47,6 +48,9 @@ SHORTCUTS_APPS = {"native": "org.tuna.VmShortcutsNative", "flatpak": "org.tuna.V
 SHORTCUTS_SERVICES = {"frontend": "org.freedesktop.portal.Desktop",
                       "backend": "org.freedesktop.impl.portal.desktop.gnome",
                       "provider": "org.gnome.Settings.GlobalShortcutsProvider"}
+# V-PICKER-TEARDOWN: the name xdg-desktop-portal-gnome 51 passes FileChooser
+# requests to (src/filechooser.c); the installed portal preference is `gnome`.
+PICKER_SERVICES = {"provider": "org.gnome.Nautilus"}
 # V-PICKER-FLATPAK: the Flatpak FileChooser caller and its binary's name.
 DOCUMENTS_APP = "org.tuna.VmDocuments"
 DOCUMENTS_CLIENT = "tuna-vm-documents-client"
@@ -237,7 +241,51 @@ def picker(action, role, key):
         wait_for(lambda: not pathlib.Path(f"/proc/{client['pid']}").exists(), 10, "picker client did not exit")
         path.unlink()
         return {"stopped": client["pid"]}
+    if action == "kill":
+        # V-PICKER-TEARDOWN's crashed caller. Its state goes with it, so a
+        # later stop of a caller that was not killed here still fails.
+        if role == "bystander":
+            raise ValueError("the bystander is never killed")
+        os.kill(client["pid"], signal.SIGKILL)
+        wait_for(lambda: not pathlib.Path(f"/proc/{client['pid']}").exists(), 10, "the killed caller is still there")
+        path.unlink()
+        path.with_suffix(".cmd").unlink(missing_ok=True)
+        return {"killed": client["pid"]}
     raise ValueError("unknown picker action")
+
+
+def picker_provider():
+    """The process that owns the file chooser provider's bus name now (None:
+    not running; asking starts none) and the session's one compositor."""
+    pid = json.loads(as_user(sys.executable, __file__, "user-picker-owner").stdout)["provider"]
+    provider = None if pid is None else process_identity(pid)
+    if provider is not None and provider["uid"] != OWNER.pw_uid:
+        raise RuntimeError("the file chooser provider is not the session user's process")
+    compositors = ime_pids(lambda proc: pathlib.Path(os.readlink(proc / "exe")).name == "tuna-compositor")
+    return {"provider": provider,
+            "compositor": process_identity(compositors[0]) if len(compositors) == 1 else None}
+
+
+def picker_provider_kill(pid, start_ticks):
+    """SIGKILL the provider `app-picker-provider` reported, and nothing else."""
+    if not (re.fullmatch(r"[0-9]{1,10}", pid) and re.fullmatch(r"[0-9]{1,20}", start_ticks)):
+        raise ValueError("invalid provider process")
+    wanted = (int(pid), int(start_ticks))
+    # The descriptor pins the process before its identity is checked.
+    try:
+        process = os.pidfd_open(wanted[0])
+    except ProcessLookupError as error:
+        raise RuntimeError("the file chooser provider changed: it exited") from error
+    try:
+        provider = picker_provider()["provider"]
+        if provider is None or (provider["pid"], provider["start_ticks"]) != wanted:
+            raise RuntimeError(f"the file chooser provider changed: {provider}")
+        signal.pidfd_send_signal(process, signal.SIGKILL)
+        if not select.select([process], [], [], 10)[0]:
+            raise RuntimeError("the killed file chooser provider did not exit")
+    finally:
+        os.close(process)
+    return {"killed": wanted[0]}
 
 
 def introspect(action, key):
@@ -1034,7 +1082,7 @@ def shortcuts_signal(role, key, number):
     return {"signalled": int(proc.name)}
 
 
-def user_shortcut_owners():
+def user_owners(services):
     """Session user: the PID owning each service's name now; starts none."""
     from gi.repository import Gio, GLib
     bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
@@ -1043,7 +1091,7 @@ def user_shortcut_owners():
         return bus.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", method,
                              GLib.Variant("(s)", (name,)), None, Gio.DBusCallFlags.NONE, 5000, None).unpack()[0]
     return {key: ask("GetConnectionUnixProcessID", name) if ask("NameHasOwner", name) else None
-            for key, name in SHORTCUTS_SERVICES.items()}
+            for key, name in services.items()}
 
 
 def process_identity(pid):
@@ -1455,7 +1503,10 @@ def main():
         screencast_worker(sys.argv[2])
         return
     if len(sys.argv) == 2 and sys.argv[1] == "user-shortcut-owners":
-        print(json.dumps(user_shortcut_owners()))
+        print(json.dumps(user_owners(SHORTCUTS_SERVICES)))
+        return
+    if len(sys.argv) == 2 and sys.argv[1] == "user-picker-owner":
+        print(json.dumps(user_owners(PICKER_SERVICES)))
         return
     if len(sys.argv) == 2 and sys.argv[1] in ("user-documents", "user-documents-clear"):
         print(json.dumps(user_documents(clear=sys.argv[1].endswith("-clear"))))
@@ -1485,6 +1536,10 @@ def main():
         result = {"env": user_env(), "scene": scene()}
     elif action == "app-x11-state":
         result = x11_state()
+    elif action == "app-picker-provider":
+        result = picker_provider()
+    elif action == "app-picker-provider-kill":
+        result = picker_provider_kill(sys.argv[2], sys.argv[3])
     elif action.startswith("app-picker-"):
         result = picker(action.removeprefix("app-picker-"), sys.argv[2], sys.argv[3])
     elif action == "app-introspect-refusals":

@@ -13,7 +13,7 @@ import unicodedata
 import time
 
 import core_apps_legs
-from vm_native_desktop import LegBudgetExhausted, NativeDesktop
+from vm_native_desktop import LegBudgetExhausted, NativeDesktop, PointerTargetGone
 
 # A leg job is killed at 60 minutes, without a receipt, after about 12 minutes
 # to a logged-in session. Run 51399409689's data leg ended that way and named
@@ -724,7 +724,7 @@ class Desktop(NativeDesktop):
         tree = self.tree(actor)
         found = [node for node in tree['nodes'] if node['path'] == list(path)]
         if len(found) != 1 or not found[0]['showing'] or not found[0]['sensitive']:
-            raise RuntimeError('actual pointer target no longer showing/sensitive')
+            raise PointerTargetGone('actual pointer target no longer showing/sensitive')
         return self._point(actor, tree, found[0], x_fraction, y_fraction, button)
 
     def _move_to(self, actor, tree, node, fx, fy):
@@ -790,6 +790,28 @@ class Desktop(NativeDesktop):
         origin = self._extents_origin(actor, tree, node)
         left, top = origin[0] + bounds[0], origin[1] + bounds[1]
         return left <= position[0] < left + bounds[2] and top <= position[1] < top + bounds[3]
+
+    def _clear_web_field(self, actor, tree, path):
+        """Move a pointer resting on a web page's entry off it, unpressed.
+
+        The compositor draws the pointer into the frame. GTK hides it from a
+        field being typed into, WebKit does not: with the I-beam left on
+        Epiphany's entry by the #1288 click, its lower serif can share the
+        composition underline's row, which then no longer reads as an
+        underline, and the whole entry goes to OCR (#2626).
+        """
+        node = next(node for node in tree['nodes'] if node['path'] == path)
+        if self._web_document(tree, node) is None or not self._pointer_rests_on(actor, tree, node):
+            return
+        left, top = self._extents_origin(actor, tree, node)
+        x, y, width, _ = node['bounds']
+        # Above, as the candidate popup opens below; 48 px, twice the default
+        # cursor size, keeps the whole pointer image off the field.
+        self._pointer_to(left + x + width / 2, top + y - 48)
+        self.await_state('pointer-off-ime-field', lambda: self.tree(actor),
+                         lambda value: any(row['path'] == path and row['focused']
+                                           and not self._pointer_rests_on(actor, value, row)
+                                           for row in value['nodes']))
 
     def _field_pixels(self, actor, tree, node):
         if node['bounds'] is None:
@@ -1405,9 +1427,10 @@ class Desktop(NativeDesktop):
             # preedit rows, and the engine idles while the await burns the
             # budget (run 41865506509 attempts 1-2). Settle the
             # exact field first; selection and typing follow only then.
-            self.await_state('real-ime-field-focused', lambda: self.tree(actor),
-                             lambda value: any(node['path'] == field['path'] and node['focused']
-                                               and node['editable'] for node in value['nodes']))
+            settled = self.await_state('real-ime-field-focused', lambda: self.tree(actor),
+                                       lambda value: any(node['path'] == field['path'] and node['focused']
+                                                         and node['editable'] for node in value['nodes']))
+            self._clear_web_field(actor, settled, field['path'])
             self.keys('ctrl', 'a')
             self.guest('desktop', 'ime-monitor-start', actor=actor)
             monitor_started = True

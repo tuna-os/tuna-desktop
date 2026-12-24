@@ -1213,5 +1213,178 @@ class RemoveConfirmationRetry(unittest.TestCase):
         self.assertEqual(state["clicks"], 2)
 
 
+class SettledRemoveClick(unittest.TestCase):
+    """Run 51460800990: 00501-software-installed-uninstall-control.json shows
+    a sensitive Uninstall and the next read, 00502-guest-desktop-tree.json,
+    only "Loading App Details"; that single look aborted the system leg."""
+
+    ACTOR = {"id": "org.gnome.Software"}
+
+    @staticmethod
+    def button(name, *path):
+        return {"name": name, "role": "button", "path": list(path), "showing": True, "sensitive": True}
+
+    def setUp(self):
+        self.now = 0.0
+        clock = mock.patch.object(core_apps_system.time, "monotonic", lambda: self.now)
+        clock.start()
+        self.addCleanup(clock.stop)
+        self.back = self.button("Go back", 0, 9)
+        self.page = [self.back, self.button("Uninstall", 0, 1)]
+        self.loading = [self.back, {"name": "Loading App Details", "role": "label", "path": [0, 1],
+                                    "showing": True, "sensitive": True}]
+        dialog = {"name": "Uninstall gitg?", "role": "dialog", "path": [0, 5], "showing": True}
+        self.dialog = [*self.page, dialog, dict(self.button("Cancel", 0, 5, 0), focused=True),
+                       self.button("Uninstall", 0, 5, 1)]
+
+    def desktop(self, pages, on_click=None):
+        """A desktop reading `pages` in turn, the last one for good. Its
+        await_state keeps the real one's deadline, one second a read."""
+        pages, clicks, budgets = list(pages), [], []
+
+        class Desktop:
+            def tree(desktop, actor):
+                return {"nodes": pages.pop(0) if len(pages) > 1 else pages[0]}
+
+            def click_path(desktop, actor, path):
+                if on_click is not None:
+                    on_click(pages)
+                clicks.append(path)
+
+            def await_state(desktop, label, read, predicate, timeout=10):
+                budgets.append((label, timeout))
+                deadline, observed = self.now + timeout, None
+                while self.now < deadline:
+                    observed = read()
+                    if predicate(observed):
+                        return observed
+                    self.now += 1
+                expired = TimeoutError("actual readiness absolute deadline expired: " + label)
+                expired.last_observation = observed
+                raise expired
+        return Desktop(), clicks, budgets
+
+    def confirm(self, desktop):
+        core_apps_system._remove_confirmation(desktop, self.ACTOR, "software-remove-confirmation")
+
+    def press_final(self, desktop):
+        return core_apps_system._click_settled(desktop, self.ACTOR, "software-remove-confirmed",
+                                               "Uninstall", "Remove", roles=("push button", "button"))
+
+    def test_control_absent_for_one_read_is_clicked_once(self):
+        desktop, clicks, _ = self.desktop([self.page, self.loading, self.page],
+                                          on_click=lambda pages: pages.__setitem__(slice(None), [self.dialog]))
+        desktop.await_state("software-installed-uninstall-control", lambda: desktop.tree(self.ACTOR),
+                            lambda tree: any(n["name"] == "Uninstall" for n in tree["nodes"]), timeout=30)
+        self.confirm(desktop)
+        self.assertEqual(clicks, [[0, 1]])
+
+    def test_control_that_never_returns_fails_in_bound_naming_step_and_buttons(self):
+        desktop, clicks, _ = self.desktop([self.loading])
+        with self.assertRaises(TimeoutError) as caught:
+            self.confirm(desktop)
+        self.assertEqual((clicks, self.now), ([], 30))
+        self.assertRegex(str(caught.exception),
+                         "software-remove-confirmation-control.*found 0; buttons on screen: button 'Go back'$")
+        self.assertEqual(caught.exception.last_observation, {"nodes": self.loading})
+
+    def test_two_ambiguous_controls_still_fail(self):
+        desktop, clicks, _ = self.desktop([[*self.page, self.button("Remove", 0, 2)]])
+        with self.assertRaisesRegex(TimeoutError, "found 2; .*button 'Uninstall', button 'Remove'"):
+            self.confirm(desktop)
+        self.assertEqual(clicks, [])
+
+    def test_insensitive_control_is_not_clicked(self):
+        desktop, clicks, _ = self.desktop([[dict(self.page[1], sensitive=False)]])
+        with self.assertRaisesRegex(TimeoutError, r"button 'Uninstall' \(insensitive\)"):
+            self.confirm(desktop)
+        self.assertEqual(clicks, [])
+
+    def test_refused_click_is_read_again_within_the_same_bound(self):
+        refusals = [1, 1]
+
+        def on_click(pages):
+            if refusals:
+                refusals.pop()
+                self.now += 4
+                raise core_apps_system.PointerTargetGone("gone")
+        desktop, clicks, _ = self.desktop([self.dialog], on_click)
+        self.press_final(desktop)
+        self.assertEqual(clicks, [[0, 5, 1]])
+
+        def always(pages):
+            self.now += 4
+            raise core_apps_system.PointerTargetGone("gone")
+        desktop, clicks, _ = self.desktop([self.dialog], always)
+        began = self.now
+        with self.assertRaisesRegex(TimeoutError, "software-remove-confirmed.*gone.*buttons on screen: "):
+            self.press_final(desktop)
+        self.assertEqual(clicks, [])
+        self.assertLess(self.now - began, 30 + 4 + 1)
+
+    def test_final_confirmation_is_scoped_to_the_dialog_and_pressed_once(self):
+        desktop, clicks, _ = self.desktop([self.dialog])
+        self.press_final(desktop)
+        self.assertEqual(clicks, [[0, 5, 1]])
+
+    def test_failure_after_a_possible_press_is_never_pressed_again(self):
+        presses = []
+
+        def on_click(pages):
+            presses.append(1)
+            raise RuntimeError("QMP lost after button down")
+        desktop, _, _ = self.desktop([self.dialog], on_click)
+        with self.assertRaisesRegex(RuntimeError, "QMP lost"):
+            self.press_final(desktop)
+        self.assertEqual(len(presses), 1)
+
+    def test_late_dialog_is_not_confirmed_by_the_second_press(self):
+        # The dialog shows only after its own wait expired: the retry must
+        # not press the dialog's Uninstall, which removes the app.
+        desktop, clicks, _ = self.desktop([self.page] * 11 + [self.dialog])
+        self.confirm(desktop)
+        self.assertEqual(clicks, [[0, 1]])
+
+    def test_spent_leg_budget_keeps_its_own_failure(self):
+        spent = core_apps_system.LegBudgetExhausted("native Core leg budget of 2400 s exhausted")
+        desktop = SimpleNamespace(tree=lambda actor: {"nodes": self.loading},
+                                  await_state=mock.Mock(side_effect=spent))
+        with self.assertRaises(core_apps_system.LegBudgetExhausted) as caught:
+            self.press_final(desktop)
+        self.assertIs(caught.exception, spent)
+
+    def test_removal_after_restart_presses_the_final_confirmation_once(self):
+        # The journey itself, from its restart phase: details page control,
+        # then the dialog's own button, each once.
+        args = {"installed": True, "commit": "c", "permissions_sha256": "p", "verified_signatures": True,
+                "runtime_commit": "r", "current_commit": "c", "previous_commit": "c", "allow_updates": False,
+                "flatpakref": "f", "default_handler": "d", "xdg_mime_default": "d",
+                "configured_default": {"desktop_id": "d"}}
+        row = [{"name": "", "role": "list item", "path": [1], "showing": True},
+               {"name": "Flathub", "role": "label", "path": [1, 0], "showing": True},
+               {"name": "User", "role": "label", "path": [1, 1], "showing": True}]
+        desktop = mock.MagicMock()
+        reads = iter([args | {"installed": False}])
+        desktop.guest.side_effect = lambda domain, operation, **_: (
+            next(reads, args) if operation == "flatpak-read" else args)
+        desktop.tree.return_value = {"nodes": row}
+        desktop.await_state.return_value = {"nodes": [
+            {"name": name, "role": "page tab", "path": [2], "showing": True} for name in ("Explore", "Installed")]
+            } | args
+        with mock.patch.multiple(core_apps_system, _shown=mock.DEFAULT, _ime_search=mock.DEFAULT,
+                                 _copy_entry=mock.DEFAULT, _await_text=mock.DEFAULT, _click=mock.DEFAULT,
+                                 _search=mock.DEFAULT, _record=mock.DEFAULT, _remove_confirmation=mock.DEFAULT,
+                                 _click_settled=mock.DEFAULT) as calls:
+            core_apps_system._software(desktop)
+            restart_probe = desktop.crosscut.call_args.kwargs["restart_probe"]
+            for call in calls.values():
+                call.reset_mock()
+            restart_probe(self.ACTOR, "restart")
+        self.assertEqual(calls["_remove_confirmation"].call_count, 1)
+        calls["_click_settled"].assert_called_once_with(
+            desktop, self.ACTOR, "software-remove-confirmed", "Uninstall", "Remove", roles=("push button", "button"))
+        self.assertEqual([call.args[2:] for call in calls["_click"].call_args_list], [("gitg",)])
+
+
 if __name__ == "__main__":
     unittest.main()

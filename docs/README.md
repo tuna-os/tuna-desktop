@@ -167,6 +167,9 @@ and plans under `.spektacular/` are historical records, not current state
   account added in Settings in an Ohio VM, checked on D-Bus and on the
   server (#1546); run of 2026-12-09 in
   [accounts/2026-12-09-matrix-journey](accounts/2026-12-09-matrix-journey/README.md).
+- [identity-vm-journey.md](identity-vm-journey.md) — `tuna-identityd`
+  between two people on three Ohio VMs, with SAS done by hand in a Matrix
+  client (#1547); no run recorded yet.
 - [marlin-tuna-nightly.md](marlin-tuna-nightly.md) — the nightly run
   against the published Marlin Tuna image.
 - [upgrade-recovery.md](upgrade-recovery.md) — the upgrade, rollback and
@@ -332,15 +335,18 @@ format. Architecture decisions are recorded there, not in other documents.
   portal. Accepted for the invitation slice.
 - [0023](adr/0023-remote-assistance-pairing-handshake.md) — pairing handshake
   for remote help: a password-authenticated key exchange over the code, then
-  identity signatures. Proposed; needs a security review before any code.
+  identity signatures. Accepted after a security review; not implemented.
 - [0024](adr/0024-runa-polkit-keyring-consent.md) — polkit, keyring, network
   password and consent dialogs in Runa, the proof of concept on Rune: shared
   service code, refusal where a dialog is missing, and where passwords may go.
-  Proposed; the first version on the Runa branch needs a security review.
+  Accepted as the design; the first version is on the Runa branch only and has
+  had no security review, and nothing is on `main`.
 - [0025](adr/0025-runa-lock-screen.md) — the Runa proof of concept draws its
   own lock screen; the compositor keeps the lock and PAM, and the session
   stays locked if Rune cannot draw. Accepted for the proof of concept only;
   needs a security review before any use on `main` or in a real session.
+- [0026](adr/0026-shell-control-named-features.md) — new shell-control
+  messages are named features in their own files, not protocol minors.
 
 Design proposals, not yet decisions:
 

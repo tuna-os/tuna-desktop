@@ -127,6 +127,18 @@ case "$1" in
                     done
                     exit 1
                 fi
+                if [ "$TUNA_GREF_TEST_MODE" = transient-motion ]; then
+                    printf 'script %s\nGREF transient motion done\n' "$(printf '%s\n' "$@" | grep '^GREF_SCRIPT=')"
+                    exit 0
+                fi
+                if [ "$TUNA_GREF_TEST_MODE" = transient-motion-error ]; then
+                    for arg in "$@"; do
+                        case "$arg" in
+                            *:/out:Z) printf '{"stage":"osd-show","error":"fake osd boom"}\n' >"${arg%:/out:Z}/transient-motion.json" ;;
+                        esac
+                    done
+                    exit 1
+                fi
                 if [ "$TUNA_GREF_TEST_MODE" = overview-transitions ]; then
                     printf 'script %s\nGREF overview transitions done\n' "$(printf '%s\n' "$@" | grep '^GREF_SCRIPT=')"
                     exit 0
@@ -489,7 +501,8 @@ check_failure_log swipe-motion 'GREF swipe motion done' --desktop-motion
 grep -Fq "capture incomplete (no 'GREF desktop motion done')" "$TMP/swipe-motion.stderr"
 check_failure_log desktop-motion-error 'desktop-motion.json: stage=ripples error=fake corner boom' --desktop-motion
 check_annotation desktop-motion-error 'desktop-motion.js stage=ripples: fake corner boom'
-[ "$(grep -c 'desktop-motion\.js' "$ROOT/tests/gnome-reference/run.sh")" = 2 ]
+# Two lists of motion scripts, and the step that removes the portal backend.
+[ "$(grep -c 'desktop-motion\.js' "$ROOT/tests/gnome-reference/run.sh")" = 3 ]
 # desktop-motion.js itself against a fake GNOME, and what it records through
 # the distiller: the two agree on the families, times and fields.
 node "$ROOT/scripts/lib/tuna-desktop-motion-tests.mjs" "$TMP/fake-desktop-motion"
@@ -497,10 +510,27 @@ printf 'image synthetic\n' >"$TMP/fake-desktop-motion/image.txt"
 python3 "$ROOT/scripts/tuna-desktop-motion-reference" --capture "$TMP/fake-desktop-motion" \
     --out "$TMP/fake-desktop-motion-reference.json" >/dev/null
 
+# --transient-motion likewise.
+mkdir -p "$TMP/transient-motion"
+TUNA_GREF_TEST_MODE=transient-motion TUNA_GREF_TEST_DIR="$TMP/transient-motion" \
+    PODMAN="$TMP/podman" "$ROOT/scripts/tuna-gnome-reference" \
+        --transient-motion --out "$TMP/out-transient-motion" >"$TMP/transient-motion.stdout" 2>"$TMP/transient-motion.stderr"
+grep -Fxq 'script GREF_SCRIPT=transient-motion.js' "$TMP/out-transient-motion/gnome-shell.log"
+check_failure_log desktop-motion 'GREF desktop motion done' --transient-motion
+grep -Fq "capture incomplete (no 'GREF transient motion done')" "$TMP/desktop-motion.stderr"
+check_failure_log transient-motion-error 'transient-motion.json: stage=osd-show error=fake osd boom' --transient-motion
+check_annotation transient-motion-error 'transient-motion.js stage=osd-show: fake osd boom'
+[ "$(grep -c 'transient-motion\.js' "$ROOT/tests/gnome-reference/run.sh")" = 2 ]
+node "$ROOT/scripts/lib/tuna-transient-motion-tests.mjs" "$TMP/fake-transient-motion"
+printf 'image synthetic\n' >"$TMP/fake-transient-motion/image.txt"
+python3 "$ROOT/scripts/tuna-transient-motion-reference" --capture "$TMP/fake-transient-motion" \
+    --out "$TMP/fake-transient-motion-reference.json" >/dev/null
+
 # --help prints the whole header and none of the code below it.
 "$ROOT/scripts/tuna-gnome-reference" --help >"$TMP/help"
 grep -Fq -- '# --swipe-motion runs swipe-motion.js' "$TMP/help"
 grep -Fq -- '# --desktop-motion runs desktop-motion.js' "$TMP/help"
+grep -Fq -- '# --transient-motion runs transient-motion.js' "$TMP/help"
 [ "$(tail -n 1 "$TMP/help")" = '# PODMAN overrides the podman command (e.g. PODMAN="sudo -n podman").' ]
 TUNA_PARITY_PRIVATE_BUS=1 "$ROOT/scripts/tuna-parity-capture" --help >"$TMP/capture-help"
 grep -Fq -- '# --keyring-prompt-only writes just 25-keyring-unlock' "$TMP/capture-help"
@@ -1241,7 +1271,9 @@ grep -Fq 'recording is incomplete' "$TMP/orca-missing.stderr"
 grep -Fxq '  | fake group-switcher' "$TMP/orca-missing.stdout"
 grep -Fxq '  | fake group-switcher' "$TMP/orca-missing.summary"
 
-# run.sh gives orca.js alone the search's two apps and the longer time limit.
+# run.sh gives orca.js alone the search's two apps and the longer time limit,
+# and takes GNOME's portal backend from desktop-motion.js alone, before the
+# session's bus starts.
 # Runs its per-script part and its gnome-shell command with the container's
 # paths moved under $TMP and the commands stubbed.
 run_sh="$ROOT/tests/gnome-reference/run.sh"
@@ -1249,17 +1281,25 @@ mkdir -p "$TMP/run-sh-bin"
 for command in gsettings gnome-shell; do
     printf '#!/bin/sh\n' >"$TMP/run-sh-bin/$command"
 done
-printf '#!/bin/sh\nshift\nexec "$@"\n' >"$TMP/run-sh-bin/dbus-run-session"
+cat >"$TMP/run-sh-bin/dbus-run-session" <<'SH'
+#!/bin/sh
+ls "$RUN_SH_ROOT/services" >"$RUN_SH_ROOT/services-at-start"
+shift
+exec "$@"
+SH
 cat >"$TMP/run-sh-bin/timeout" <<'SH'
 #!/bin/sh
 echo "$1" >"$RUN_SH_ROOT/timeout"
 SH
 chmod +x "$TMP/run-sh-bin"/*
-for script in capture.js motion.js close-dialog.js pointer-a11y.js orca.js; do
+portal_service=org.freedesktop.impl.portal.desktop.gnome.service
+for script in capture.js motion.js close-dialog.js pointer-a11y.js orca.js desktop-motion.js; do
     fake="$TMP/run-sh-$script"
-    mkdir -p "$fake/root" "$fake/out" "$fake/tmp"
+    mkdir -p "$fake/root" "$fake/out" "$fake/tmp" "$fake/services"
+    touch "$fake/services/$portal_service" "$fake/services/other.service"
     { echo 'set -eu'; sed -n '/^export GREF_SCRIPT=/,$p' "$run_sh"; } |
         sed -E "s#/(root|out|tmp)/#@FAKE@/\\1/#g; s#@FAKE@#$fake#g
+            s#/usr/share/dbus-1/services/#$fake/services/#g
             s#/usr/libexec/at-spi-bus-launcher#true#" >"$fake/run.sh"
     RUN_SH_ROOT="$fake" GREF_SCRIPT="$script" PATH="$TMP/run-sh-bin:$PATH" sh "$fake/run.sh" >"$fake/log"
     apps="$(find "$fake/root" -name '*.desktop' -exec grep -h '^Name=' {} + | sort | tr '\n' ' ')"
@@ -1269,6 +1309,14 @@ for script in capture.js motion.js close-dialog.js pointer-a11y.js orca.js; do
     esac
     if [ "$(cat "$fake/timeout") $apps" != "$want" ]; then
         echo "run.sh $script: got [$(cat "$fake/timeout") $apps], want [$want]" >&2
+        exit 1
+    fi
+    case "$script" in
+        desktop-motion.js) want='other.service ' ;;
+        *) want="$portal_service other.service " ;;
+    esac
+    if [ "$(tr '\n' ' ' <"$fake/services-at-start")" != "$want" ]; then
+        echo "run.sh $script: D-Bus services [$(tr '\n' ' ' <"$fake/services-at-start")], want [$want]" >&2
         exit 1
     fi
 done
@@ -1608,6 +1656,7 @@ hung_line="$(capture_line 'tuna-test-window.py" Hung ')"
 python3 "$ROOT/scripts/lib/tuna-workspace-motion-reference-tests.py"
 python3 "$ROOT/scripts/lib/tuna-swipe-motion-reference-tests.py"
 python3 "$ROOT/scripts/lib/tuna-desktop-motion-reference-tests.py"
+python3 "$ROOT/scripts/lib/tuna-transient-motion-reference-tests.py"
 python3 "$ROOT/scripts/lib/tuna-overview-transitions-reference-tests.py"
 python3 "$ROOT/scripts/lib/tuna-pointer-a11y-reference-tests.py"
 python3 "$ROOT/scripts/lib/tuna-ibus-candidates-reference-tests.py"

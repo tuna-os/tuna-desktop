@@ -5541,7 +5541,9 @@ impl Runtime {
     /// output so the shell can lay one `UIMonitorBin` and screen
     /// selector over each: every output in layout order, rendered at its
     /// own scale and saved into `directory`, with its global logical
-    /// rectangle and whether it is the primary. Never while locked.
+    /// rectangle and whether it is the primary. The output the pointer is
+    /// on is also saved with the pointer drawn, for the UI's Show Pointer:
+    /// the pointer as it was when the screen froze. Never while locked.
     pub fn capture_outputs(
         &mut self,
         directory: &std::path::Path,
@@ -5557,6 +5559,17 @@ impl Runtime {
             .map(|e| (e.name.clone(), e.loc, e.size))
             .collect();
         let excluded = self.manager.capture_excluded();
+        let pointer_on = self
+            .pointer_in_session_frames()
+            .then(|| {
+                let bounds: Vec<_> = entries
+                    .iter()
+                    .map(|(_, loc, size)| [loc.0, loc.1, size.w, size.h])
+                    .collect();
+                let at = self.manager.pointer_pos();
+                crate::screenshot::pointer_output(&bounds, (at.x, at.y))
+            })
+            .flatten();
         let mut shots = Vec::new();
         for (index, (name, loc, size)) in entries.into_iter().enumerate() {
             let (connector, scale): (Option<String>, f64) = match &self.backend {
@@ -5571,21 +5584,30 @@ impl Runtime {
                     (Some(name.clone()), out.scale)
                 }
             };
-            let Some((w, h, rgba)) = self.render_pixels(
-                connector.as_deref(),
-                smithay::backend::allocator::Fourcc::Abgr8888,
-                // The UI shows the frozen screen without the pointer,
-                // as GNOME's stage screenshot leaves it out.
-                false,
-                Ghosts::Omitted,
-                &excluded,
-            ) else {
+            let mut picture = |with_pointer: bool, file: String| {
+                let (w, h, rgba) = self.render_pixels(
+                    connector.as_deref(),
+                    smithay::backend::allocator::Fourcc::Abgr8888,
+                    with_pointer,
+                    Ghosts::Omitted,
+                    &excluded,
+                )?;
+                let path = directory.join(file);
+                if crate::screenshot::save_png(&path, w as u32, h as u32, &rgba).is_err() {
+                    // Nobody is told of a half-written picture.
+                    let _ = std::fs::remove_file(&path);
+                    return None;
+                }
+                Some(path)
+            };
+            // The pointer apart, as GNOME's stage screenshot keeps it: the
+            // UI's Show Pointer picks between the two.
+            let Some(path) = picture(false, format!("output-{index}.png")) else {
                 continue;
             };
-            let path = directory.join(format!("output-{index}.png"));
-            if crate::screenshot::save_png(&path, w as u32, h as u32, &rgba).is_err() {
-                continue;
-            }
+            let pointer_path = (pointer_on == Some(index))
+                .then(|| picture(true, format!("output-{index}-pointer.png")))
+                .flatten();
             shots.push(crate::screenshot::OutputShot {
                 primary: primary.as_deref() == Some(name.as_str()),
                 name,
@@ -5595,9 +5617,34 @@ impl Runtime {
                 height: size.h,
                 scale,
                 path,
+                pointer_path,
             });
         }
         shots
+    }
+
+    /// What the pointer looks like over the unlocked session.
+    fn session_pointer(&self) -> crate::cursor::Pointer {
+        crate::cursor::Pointer::resolve(
+            &self.state.cursor_image,
+            self.manager.grab_cursor(),
+            self.state.pointer_focused(),
+        )
+        .busy(self.state.startup.pending(Instant::now()))
+        .gesture(self.input_aids.gesture_active())
+    }
+
+    /// Whether the screen shows the pointer now, unlocked: not while it is
+    /// blanked or an InputCapture session holds the input, not while a
+    /// tablet tool's cursor stands in for it, and not hidden by a client.
+    fn pointer_in_session_frames(&mut self) -> bool {
+        pointer_drawn(
+            false,
+            false,
+            self.blank_alpha(),
+            self.input_capture.is_capturing(),
+        ) && self.state.tablet_cursor.is_none()
+            && !matches!(self.session_pointer(), crate::cursor::Pointer::Hidden)
     }
 
     /// Physical size of window `id` at its output's scale, and the scale.
@@ -5782,8 +5829,9 @@ impl Runtime {
     ///
     /// `with_pointer` draws the pointer image into the frame, as a
     /// screen cast asking for `cursor-mode` embedded gets it (mutter's
-    /// `META_SCREEN_CAST_CURSOR_MODE_EMBEDDED`); screenshots and the
-    /// default hidden mode leave it out. The magnifier's own frame keeps
+    /// `META_SCREEN_CAST_CURSOR_MODE_EMBEDDED`) and the screenshot UI's
+    /// Show Pointer; other screenshots and the default hidden mode leave
+    /// it out. The magnifier's own frame keeps
     /// its pointer handling.
     fn render_pixels(
         &mut self,
@@ -5833,17 +5881,7 @@ impl Runtime {
         let wellbeing = self.wellbeing_effects.sample(self.animation_clock.now());
         let zoom_inputs = self.magnifier_inputs();
         let zoom_now = self.animation_clock.now();
-        let pointer = with_pointer.then(|| {
-            let busy = self.state.startup.pending(Instant::now());
-            let what = crate::cursor::Pointer::resolve(
-                &self.state.cursor_image,
-                self.manager.grab_cursor(),
-                self.state.pointer_focused(),
-            )
-            .busy(busy)
-            .gesture(self.input_aids.gesture_active());
-            (what, self.manager.pointer_pos())
-        });
+        let pointer = with_pointer.then(|| (self.session_pointer(), self.manager.pointer_pos()));
         let (renderer, size, view, output_name) = match &mut self.backend {
             Backend::Winit(backend) => {
                 let size = backend.window_size();
