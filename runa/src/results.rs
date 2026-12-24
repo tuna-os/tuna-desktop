@@ -16,7 +16,7 @@ use crate::providers::{self, Coalesce, ProviderSettings, Remote, ResultMeta};
 use crate::session::{Cmd, Same, Session};
 
 /// Something a program found.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct Hit {
     pub id: String,
     pub name: String,
@@ -25,7 +25,7 @@ pub struct Hit {
 }
 
 /// What one program found.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct Section {
     /// Which program, for [`Do::Result`] and [`Do::More`].
     pub program: usize,

@@ -1,12 +1,12 @@
 //! What the surfaces draw: a plain copy of the session's state, and the
-//! commands they send back. No Rune, GLib or socket in here.
+//! commands and answers they send back. No GLib or socket in here.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use rune::Pixels;
 use tuna_auth_prompt::{Ask as Pick, DEFAULT_QUESTION};
-use tuna_shell_control::{PreviewInfo, Secret, WindowAction};
+use tuna_shell_control::{PreviewInfo, WindowAction};
 
 use crate::audio_selection_service::Device;
 use crate::capture::Shot;
@@ -15,13 +15,15 @@ use crate::indicators::Status;
 use crate::input::{InputState, Request};
 use crate::launcher::{Do, View};
 use crate::monitors;
+use crate::network_agent::WifiSecret;
 use crate::network_secrets::Field;
+use crate::secret::{Typed, never};
 use crate::services::Ask;
 use crate::shortcuts_overlay::Entry;
 use crate::tray::{TrayAsk, TrayItem};
 
 /// An installed application.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct App {
     pub id: String,
     pub name: String,
@@ -275,7 +277,7 @@ impl Access {
 }
 
 /// One consistent view of the session.
-#[derive(Clone, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Session {
     pub connected: bool,
     pub locked: bool,
@@ -544,15 +546,25 @@ pub struct Prompt {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PromptField {
     pub label: String,
-    /// Isn't to be seen.
-    pub secret: bool,
     /// Only for reading.
     pub fixed: bool,
-    /// What it starts with, which is never something secret.
-    pub text: String,
-    /// There is an answer from before, which goes when the field stays empty.
-    pub known: bool,
+    pub kind: FieldKind,
     pub needs: Needs,
+}
+
+/// Whether what is typed may be seen. There is no room for a text that may not.
+#[derive(Clone, Debug, PartialEq)]
+pub enum FieldKind {
+    /// `known`: there is an answer from before, which goes when the field stays empty.
+    Secret { known: bool },
+    /// `text`: what it starts with.
+    Plain { text: String },
+}
+
+impl Default for FieldKind {
+    fn default() -> Self {
+        Self::Secret { known: false }
+    }
 }
 
 /// What a field takes.
@@ -561,17 +573,29 @@ pub enum Needs {
     #[default]
     Nothing,
     Something,
-    /// What this network takes. Its value is empty.
-    Network(Field),
+    /// What this network takes: a SIM card's PIN, or what is right for its kind of password.
+    Network {
+        pin: bool,
+        validator: Option<WifiSecret>,
+    },
 }
 
 impl PromptField {
     pub fn takes(&self, text: &str) -> bool {
         match &self.needs {
-            _ if self.known && text.is_empty() => true,
+            _ if self.kind == (FieldKind::Secret { known: true }) && text.is_empty() => true,
             Needs::Nothing => true,
             Needs::Something => !text.is_empty(),
-            Needs::Network(field) => field.valid(text),
+            // The rules are the agent's, which knows a field that is only for reading by its
+            // missing key.
+            Needs::Network { pin, validator } => Field {
+                key: (!self.fixed).then(|| if *pin { "pin" } else { "" }.into()),
+                label: String::new(),
+                value: String::new(),
+                password: true,
+                validator: validator.clone(),
+            }
+            .valid(text),
         }
     }
 }
@@ -621,7 +645,7 @@ pub enum OpenMenu {
     System,
 }
 
-/// What a surface asks for.
+/// What a surface asks for. What is typed as an answer is never in it: see [`Answer`].
 #[derive(Clone, Debug, PartialEq)]
 pub enum Cmd {
     /// Asks for the password, or what else unlocks the session. True when something was typed to
@@ -629,15 +653,10 @@ pub enum Cmd {
     ShowPrompt(bool),
     /// Whether there is anything in the field of the lock screen.
     PromptTyped(bool),
-    /// Prints as redacted.
-    Answer(Secret),
     /// Picks something the lock screen offers.
     Choose(String),
     ClosePrompt,
-    /// Answers a [`Prompt`]: its number, a value for each field, and the check mark. Prints as
-    /// redacted.
-    Reply(u64, Vec<Secret>, bool),
-    /// Cancels it.
+    /// Cancels a [`Prompt`].
     Refuse(u64),
     /// Answers a question for permission.
     Permit(u64, Choice),
@@ -709,20 +728,149 @@ pub enum Cmd {
     Input(Request),
 }
 
-/// Where surfaces send commands.
+/// What was typed, for whoever asked. It only moves, over a channel of its own.
+#[derive(Debug)]
+pub enum Answer {
+    /// For the question of the lock screen.
+    Unlock(Typed),
+    /// For a [`Prompt`]: its number, a value for each field, and the check mark.
+    Prompt {
+        id: u64,
+        values: Vec<Typed>,
+        check: bool,
+    },
+}
+
+never!(Answer: Clone);
+never!(Answer: PartialEq);
+
+/// Where surfaces send commands, and answers.
 #[derive(Clone)]
-pub struct Cmds(pub async_channel::Sender<Cmd>);
+pub struct Cmds(
+    pub async_channel::Sender<Cmd>,
+    pub async_channel::Sender<Answer>,
+);
 
 impl Cmds {
     pub fn send(&self, cmd: Cmd) {
         // The channel is unbounded: this only fails while the shell is quitting.
         let _ = self.0.try_send(cmd);
     }
+
+    pub fn answer(&self, answer: Answer) {
+        // As above.
+        let _ = self.1.try_send(answer);
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::prompts::{Prompts, tests as asking};
+    use crate::tests::{asks, lock_screen, locked, prompt_dialog};
+
+    /// Types into the dialog what a service asked for, and takes it to the service. Returns what
+    /// was in the answer, and all that a log could say of the sessions and commands on the way.
+    fn answer(p: &Prompts, typed: &[&str]) -> (Vec<String>, String) {
+        let mut said = String::new();
+        let say = |s: &Session, cmds: Vec<Cmd>| format!("{s:?} {cmds:?}\n");
+        let asked = || asks(p.first().expect("something is asked"));
+        let mut ui = prompt_dialog(asked());
+        said += &say(&asked(), ui.commands());
+        for (i, text) in typed.iter().enumerate() {
+            // The button that shows the text has taken the keys.
+            ui.runtime
+                .update(move |_, tx| tx.focus(format!("field-{i}"), true));
+            ui.write(text);
+            said += &say(&asked(), ui.click(&format!("eye-{i}")));
+        }
+        said += &say(&asked(), ui.click("ok"));
+        let sent = ui.answers.try_recv().expect("it is answered");
+        said += &format!("{sent:?}\n");
+        let Answer::Prompt { id, values, check } = sent else {
+            panic!("{sent:?} is for the lock screen");
+        };
+        let got = values.iter().map(|v| v.expose(str::to_owned)).collect();
+        p.reply(id, values, check);
+        let after = Session {
+            prompt: p.first(),
+            ..Default::default()
+        };
+        ui.follow(after.clone());
+        said += &say(&after, ui.commands());
+        (got, said)
+    }
+
+    #[test]
+    fn nothing_typed_is_in_what_a_session_or_a_command_prints() {
+        let clean = |said: &str, secrets: &[&str]| {
+            assert!(said.contains("prompt: Some"), "{said}");
+            for secret in secrets {
+                assert!(!said.contains(secret), "{secret} is in {said}");
+            }
+        };
+
+        let (p, _) = asking::prompts();
+        asking::ask_polkit(&p);
+        let (got, said) = answer(&p, &["polkit-word"]);
+        assert_eq!(got, ["polkit-word"]);
+        clean(&said, &["polkit-word"]);
+
+        let (p, _) = asking::prompts();
+        asking::ask_network(&p);
+        let (got, said) = answer(&p, &["network-word"]);
+        assert_eq!(got, ["network-word"]);
+        clean(&said, &["network-word", asking::STORED]);
+        // Left empty, for the stored one, which the surface never had.
+        let (got, said) = answer(&p, &[]);
+        assert_eq!(got, [""]);
+        clean(&said, &[asking::STORED]);
+
+        let (p, _) = asking::prompts();
+        let heard = asking::ask_keyring(&p, false);
+        let (got, said) = answer(&p, &["keyring-word"]);
+        assert_eq!(got, ["keyring-word"]);
+        assert_eq!(*heard.borrow(), ["password keyring-word false"]);
+        clean(&said, &["keyring-word"]);
+
+        let (p, _) = asking::prompts();
+        let heard = asking::ask_keyring(&p, true);
+        let (got, mut said) = answer(&p, &["first-word", "other-word"]);
+        assert_eq!(got, ["first-word", "other-word"]);
+        said += &answer(&p, &["new-word", "new-word"]).1;
+        assert_eq!(heard.borrow()[1..], ["password new-word false"]);
+        clean(&said, &["first-word", "other-word", "new-word"]);
+    }
+
+    #[test]
+    fn nothing_typed_on_the_lock_screen_is_in_what_a_session_or_a_command_prints() {
+        let mut compositor = crate::auth::tests::Compositor::new();
+        let mut said = String::new();
+        let mut screen = lock_screen(compositor.auth.view().clone());
+        screen.early("hun-");
+        for cmd in screen.commands() {
+            said += &format!("{cmd:?}\n");
+            compositor.execute(cmd);
+        }
+        compositor.asks(1, "Password: ", true);
+        screen.follow(compositor.auth.view().clone());
+        screen.early("ter2");
+        let cmds = screen.click("submit");
+        assert!(cmds.contains(&Cmd::PromptTyped(true)));
+        said += &format!("{cmds:?} {:?}\n", locked(compositor.auth.view().clone()));
+        let sent = screen.answers.try_recv().expect("it is answered");
+        said += &format!("{sent:?}\n");
+        let Answer::Unlock(typed) = sent else {
+            panic!("{sent:?} is for a prompt");
+        };
+        compositor.answer(typed);
+        said += &format!("{:?}\n", locked(compositor.auth.view().clone()));
+        assert_eq!(compositor.answers(), [(1, "hun-ter2".to_owned())]);
+        assert!(said.contains("prompt: true") && said.contains("Unlock("));
+        for part in ["hun-", "ter2"] {
+            assert!(!said.contains(part), "{said}");
+        }
+    }
 
     fn app(id: &str, name: &str) -> App {
         App {

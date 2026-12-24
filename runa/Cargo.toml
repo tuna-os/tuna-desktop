@@ -47,6 +47,8 @@ xkbcommon = "0.9"
 zeroize = "1"
 
 [dev-dependencies]
+# Only to check that what is typed can't be serialised.
+serde = "1"
 tempfile = "3"
 
 [patch."https://github.com/anomalyco/rune"]

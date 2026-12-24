@@ -1,6 +1,7 @@
 //! The session: one thread with a GLib main loop owns the control socket, the
 //! settings, the notification service and the timers. It hands the surfaces a
-//! new [`Session`] after every change and carries out their [`Cmd`]s.
+//! new [`Session`] after every change, carries out their [`Cmd`]s and takes their
+//! [`Answer`]s to whoever asked.
 
 use std::cell::{Cell, RefCell};
 use std::os::fd::AsRawFd;
@@ -40,8 +41,8 @@ use crate::prompts::Prompts;
 use crate::run_completion::{command_completion, completion_dirs, completion_prefix};
 use crate::services::{Ask, Services, brightness_level};
 use crate::session::{
-    App, Battery, Cmd, Dialog, Level, LockView, Notice, Osd, PowerAction, Redraw, RunCommand, Same,
-    Session, Stuck, Toggles, Window, WindowMenu, WindowRow,
+    Answer, App, Battery, Cmd, Dialog, Level, LockView, Notice, Osd, PowerAction, Redraw,
+    RunCommand, Same, Session, Stuck, Toggles, Window, WindowMenu, WindowRow,
 };
 use crate::sharing::Sharing;
 use crate::shell_dbus::{AcceleratorRequest, Service};
@@ -69,11 +70,12 @@ type Sink = Box<dyn Fn(Arc<Session>, Redraw)>;
 /// Starts the session thread. `sink` runs on it, once per change.
 pub fn spawn(
     commands: async_channel::Receiver<Cmd>,
+    answers: async_channel::Receiver<Answer>,
     sink: impl Fn(Arc<Session>, Redraw) + Send + 'static,
 ) {
     std::thread::Builder::new()
         .name("session".into())
-        .spawn(move || run(commands, Box::new(sink)))
+        .spawn(move || run(commands, answers, Box::new(sink)))
         .expect("the session thread starts");
 }
 
@@ -167,7 +169,11 @@ struct Core {
 
 type Shared = Rc<RefCell<Core>>;
 
-fn run(commands: async_channel::Receiver<Cmd>, sink: Sink) {
+fn run(
+    commands: async_channel::Receiver<Cmd>,
+    answers: async_channel::Receiver<Answer>,
+    sink: Sink,
+) {
     // Rune never touches GLib, so this thread takes the default context: GIO
     // and the notification policy deliver there.
     let context = glib::MainContext::default();
@@ -311,32 +317,79 @@ fn run(commands: async_channel::Receiver<Cmd>, sink: Sink) {
             }
         }
     });
+    let answered = core.clone();
+    listen(
+        commands,
+        answers,
+        move |cmd| command(&core, cmd),
+        move |answer| take(&answered, answer),
+    );
+    glib::MainLoop::new(Some(&context), false).run();
+}
+
+/// Has this thread's main loop handle what the surfaces send. Answers have a channel of their own;
+/// the commands that wait go before one, so that it can't overtake what was done before it.
+fn listen(
+    commands: async_channel::Receiver<Cmd>,
+    answers: async_channel::Receiver<Answer>,
+    command: impl Fn(Cmd) + Clone + 'static,
+    take: impl Fn(Answer) + 'static,
+) {
     glib::spawn_future_local({
-        let core = core.clone();
+        let (commands, command) = (commands.clone(), command.clone());
         async move {
-            while let Ok(cmd) = commands.recv().await {
-                if cmd == Cmd::Displays {
-                    show_again(&core);
-                    continue;
+            while let Ok(answer) = answers.recv().await {
+                while let Ok(cmd) = commands.try_recv() {
+                    command(cmd);
                 }
-                if cmd == Cmd::Alive {
-                    crate::guard::alive(crate::guard::Thread::Session);
-                    continue;
-                }
-                if cmd == Cmd::LockAgain {
-                    let core = core.clone();
-                    glib::timeout_add_local_once(LOCK_AGAIN, move || refresh(&core));
-                    continue;
-                }
-                execute(&core, cmd);
-                // Commands can leave frames in the client's buffer, which the
-                // socket's watch would not see.
-                drain(&core);
-                refresh(&core);
+                take(answer);
             }
         }
     });
-    glib::MainLoop::new(Some(&context), false).run();
+    glib::spawn_future_local(async move {
+        while let Ok(cmd) = commands.recv().await {
+            command(cmd);
+        }
+    });
+}
+
+fn command(core: &Shared, cmd: Cmd) {
+    match cmd {
+        Cmd::Displays => show_again(core),
+        Cmd::Alive => crate::guard::alive(crate::guard::Thread::Session),
+        Cmd::LockAgain => {
+            let core = core.clone();
+            glib::timeout_add_local_once(LOCK_AGAIN, move || refresh(&core));
+        }
+        cmd => {
+            execute(core, cmd);
+            follow(core);
+        }
+    }
+}
+
+/// Takes what was typed to whoever asked. Nothing of it may be printed.
+fn take(core: &Shared, answer: Answer) {
+    match answer {
+        Answer::Unlock(typed) => {
+            authenticate(core, |auth, control| auth.answer(control, typed));
+        }
+        Answer::Prompt { id, values, check } => {
+            // Their answers come back to the core.
+            let prompts = core.borrow().prompts.clone();
+            if let Some(prompts) = prompts {
+                prompts.reply(id, values, check);
+            }
+        }
+    }
+    follow(core);
+}
+
+/// Shows what came of a command or an answer. They can leave frames in the client's buffer, which
+/// the socket's watch would not see.
+fn follow(core: &Shared) {
+    drain(core);
+    refresh(core);
 }
 
 /// Puts back the surfaces that went with a monitor. That they went can be heard of a little after
@@ -981,7 +1034,6 @@ fn execute(core: &Shared, cmd: Cmd) {
     // Their answers come back to the core.
     let prompts = core.borrow().prompts.clone();
     let cmd = match (cmd, prompts) {
-        (Cmd::Reply(id, values, check), Some(p)) => return p.reply(id, values, check),
         (Cmd::Refuse(id), Some(p)) => return p.refuse(id),
         (Cmd::Permit(id, choice), Some(p)) => return p.permit(id, choice),
         (cmd, _) => cmd,
@@ -2078,4 +2130,54 @@ fn watch_battery(core: &Shared) {
         // The proxy lives as long as the shell does.
         std::mem::forget(device);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use rune::SecretString;
+
+    use super::*;
+
+    #[test]
+    fn an_answer_does_not_overtake_commands() {
+        let context = glib::MainContext::new();
+        let heard = Rc::<RefCell<Vec<String>>>::default();
+        let (commands, answers) = (async_channel::unbounded(), async_channel::unbounded());
+        let settle = || while context.iteration(false) {};
+        context
+            .with_thread_default(|| {
+                let (cmd, answer) = (heard.clone(), heard.clone());
+                listen(
+                    commands.1,
+                    answers.1,
+                    move |c| cmd.borrow_mut().push(format!("{c:?}")),
+                    move |a| answer.borrow_mut().push(format!("{a:?}")),
+                );
+                // Both wait now.
+                settle();
+                let unlock = || Answer::Unlock(SecretString::from("hunter2").into());
+                for cmd in [Cmd::ShowPrompt(true), Cmd::Displays, Cmd::LockAgain] {
+                    commands.0.try_send(cmd).unwrap();
+                }
+                answers.0.try_send(unlock()).unwrap();
+                settle();
+                commands.0.try_send(Cmd::Refuse(3)).unwrap();
+                settle();
+                answers.0.try_send(unlock()).unwrap();
+                settle();
+            })
+            .unwrap();
+        let unlock = "Unlock(Typed(<redacted>))";
+        assert_eq!(
+            *heard.borrow(),
+            [
+                "ShowPrompt(true)",
+                "Displays",
+                "LockAgain",
+                unlock,
+                "Refuse(3)",
+                unlock
+            ]
+        );
+    }
 }

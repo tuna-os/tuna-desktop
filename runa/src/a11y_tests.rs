@@ -22,7 +22,12 @@ fn surface<T: 'static>(
     size: (f32, f32),
 ) -> (Runtime<T>, Sent) {
     let (send, sent) = async_channel::unbounded();
-    let mut rt = Runtime::new(make(Cmds(send)), view, size, Env::new(true, 1.0));
+    let mut rt = Runtime::new(
+        make(Cmds(send, async_channel::unbounded().0)),
+        view,
+        size,
+        Env::new(true, 1.0),
+    );
     settle(&mut rt);
     (rt, sent)
 }

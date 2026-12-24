@@ -1,7 +1,7 @@
 //! The questions of the lock screen: GNOME's rules for them, which the GTK shell and the login
 //! screen share, over the compositor's socket. The compositor owns the lock, checks the answers and
 //! alone decides that the session is unlocked; nothing here can. What is typed passes through here
-//! once and isn't kept: it is in no [`LockView`], and commands that carry it print as redacted.
+//! once, in [`Auth::answer`], and isn't kept: it is in no [`LockView`] and no [`Cmd`].
 
 use std::cell::RefCell;
 
@@ -10,6 +10,7 @@ use tuna_shell_control::{AuthEvent, AuthService};
 use tuna_shell_host::control::ControlClient;
 
 use crate::core::has;
+use crate::secret::Typed;
 use crate::session::{Cmd, LockView};
 
 /// Three wiggles there and back, of 65 ms each.
@@ -118,7 +119,7 @@ impl Auth {
         use Cmd::*;
         matches!(
             cmd,
-            ShowPrompt(_) | PromptTyped(_) | Answer(_) | Choose(_) | ClosePrompt
+            ShowPrompt(_) | PromptTyped(_) | Choose(_) | ClosePrompt
         )
     }
 
@@ -131,11 +132,22 @@ impl Auth {
             match cmd {
                 Cmd::ShowPrompt(typing) => m.show_prompt(host, typing),
                 Cmd::PromptTyped(some) => m.text_changed(some),
-                Cmd::Answer(answer) => m.submit(host, answer.0),
                 Cmd::Choose(key) => m.choose(host, key),
                 Cmd::ClosePrompt => return m.cancel(host),
                 _ => {}
             }
+            false
+        })
+    }
+
+    /// Passes on what was typed, if a question is open.
+    pub fn answer(&mut self, control: &mut ControlClient, typed: Typed) -> Timers {
+        if !self.view.prompt || !self.view.open {
+            return Vec::new();
+        }
+        self.drive(control, |m, host| {
+            // The questions' rules and the socket take a `String`.
+            m.submit(host, typed.into_string());
             false
         })
     }
@@ -192,5 +204,115 @@ impl Auth {
         self.machine.forget();
         let _ = self.machine.take_effects();
         self.view = LockView::default();
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use std::io::{Read, Write};
+    use std::os::unix::net::UnixStream;
+
+    use rune::SecretString;
+    use tuna_shell_control::{CommandKind, Message, decode_frame, encode_frame, framing};
+
+    use super::*;
+
+    /// The lock screen's questions, with the test at the other end of the socket.
+    pub(crate) struct Compositor {
+        pub(crate) auth: Auth,
+        control: ControlClient,
+        socket: UnixStream,
+        heard: Vec<(u64, CommandKind)>,
+    }
+
+    impl Compositor {
+        pub(crate) fn new() -> Self {
+            let (ours, theirs) = UnixStream::pair().unwrap();
+            let mut control = ControlClient::new(ours).unwrap();
+            let mut socket = theirs;
+            // Nothing is asked before the first one.
+            let snapshot = Message::Snapshot {
+                revision: 1,
+                windows: vec![],
+                workspaces: vec![],
+                locked: true,
+            };
+            socket.write_all(&encode_frame(&snapshot)).unwrap();
+            socket.set_nonblocking(true).unwrap();
+            control.poll().unwrap();
+            Self {
+                auth: Auth::default(),
+                control,
+                socket,
+                heard: Vec::new(),
+            }
+        }
+
+        fn listen(&mut self) {
+            let mut bytes = Vec::new();
+            // It ends with "would block", after everything there is.
+            let _ = self.socket.read_to_end(&mut bytes);
+            let mut rest = &bytes[..];
+            while let Some(len) = framing::complete_frame_len(rest).unwrap() {
+                if let Message::Command { id, kind } = decode_frame(&rest[..len]).unwrap() {
+                    self.heard.push((id, kind));
+                }
+                rest = &rest[len..];
+            }
+        }
+
+        pub(crate) fn execute(&mut self, cmd: Cmd) {
+            assert!(Auth::takes(&cmd), "{cmd:?}");
+            self.auth.execute(&mut self.control, cmd);
+        }
+
+        pub(crate) fn answer(&mut self, typed: Typed) {
+            self.auth.answer(&mut self.control, typed);
+        }
+
+        /// Has PAM ask something.
+        pub(crate) fn asks(&mut self, sequence: u32, question: &str, secret: bool) {
+            self.listen();
+            let service = AuthService::Password;
+            let begun = |(id, kind): &(u64, CommandKind)| {
+                (*kind == CommandKind::BeginVerification { service }).then_some(*id)
+            };
+            let request = self.heard.iter().rev().find_map(begun).unwrap();
+            let event = AuthEvent::Query {
+                sequence,
+                question: question.into(),
+                secret,
+            };
+            self.auth.event(&mut self.control, request, service, &event);
+        }
+
+        /// The answers that have arrived, each with the number of its question.
+        pub(crate) fn answers(&mut self) -> Vec<(u32, String)> {
+            self.listen();
+            let answer = |(_, kind): &(u64, CommandKind)| match kind {
+                CommandKind::AnswerQuery {
+                    sequence, answer, ..
+                } => Some((*sequence, answer.0.clone())),
+                _ => None,
+            };
+            self.heard.iter().filter_map(answer).collect()
+        }
+    }
+
+    #[test]
+    fn an_answer_without_an_open_question_goes_nowhere() {
+        let typed = || Typed::from(SecretString::from("hunter2"));
+        let mut c = Compositor::new();
+        // Nothing is asked yet.
+        c.answer(typed());
+        assert!(!c.auth.view().prompt && c.auth.view().open);
+        c.execute(Cmd::ShowPrompt(false));
+        c.asks(1, "Password: ", true);
+        c.answer(typed());
+        // While it is checked, and once the question is closed.
+        c.answer(typed());
+        c.execute(Cmd::ClosePrompt);
+        c.answer(typed());
+        assert_eq!(c.answers(), [(1, "hunter2".to_owned())]);
     }
 }
