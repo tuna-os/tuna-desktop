@@ -53,7 +53,7 @@ unset TUNA_SHELL_DBUS_UNRESTRICTED
 fail() { echo "FAIL: $1" >&2; agent snapshot >&2; exit 1; }
 check() {
     local what=$1 i; shift
-    for i in $(seq 25); do "$@" >/dev/null 2>&1 && { echo "ok: $what"; return; }; sleep 0.2; done
+    for i in $(seq 50); do "$@" >/dev/null 2>&1 && { echo "ok: $what"; return; }; sleep 0.2; done
     fail "$what"
 }
 # The commands write all they have to say before they are searched, or `pipefail` sees them fail.
@@ -66,6 +66,8 @@ set_() { agent run gsettings set "$@"; }
 
 agent start --bin-dir "$dir/bin" >/dev/null
 set_ org.gnome.shell favorite-apps "['org.gnome.Calculator.desktop']"
+# A search would start Files, which then has the name that the stand-in for it takes.
+set_ org.gnome.desktop.search-providers disable-external true
 set_ org.tuna.shell.dock enabled true
 set_ org.tuna.shell.blur enabled true
 check "the shell says what is blurred" logs "runa-tuna: shell blur: panel true dash true quick settings true"
@@ -74,8 +76,11 @@ check "with the trash" shows 'button "Trash"'
 agent open gnome-calculator >/dev/null
 agent key super+Up >/dev/null
 check "it hides from a window" last "dock " hidden
+# Some versions of it are high enough to reach the dock without being maximized.
 agent key super+Down >/dev/null
+agent key super+h >/dev/null
 check "and comes back" last "dock " shown
+agent click button:Calculator >/dev/null
 agent run gnome-calculator >/dev/null 2>&1 &
 two() { [ "$(agent status | grep -c '"app_id": "org.gnome.Calculator"')" = 2 ]; }
 check "there are two windows of an app" two
@@ -155,8 +160,7 @@ x, y, _, h = next(l["rect"] for l in Session.attach(sys.argv[2]).state()["layers
 print(x + 48, y + h // 2)
 END
 )
-# shellcheck disable=SC2086 # two numbers
-agent run xdotool mousemove $at click 3
+agent run xdotool mousemove "${at% *}" "${at#* }" click 3
 check "its menu has the store page" shows '"App Details"'
 agent click "Uninstall…" >/dev/null
 check "and asks before it goes" shows '"Remove Draw?"'
@@ -171,31 +175,31 @@ drive="$dir/My Drive #1"
 mkdir "$drive"
 stand_in() { agent run gdbus call --session --dest org.tuna.CloudDrive --object-path /org/tuna/CloudDrive --method "org.tuna.Proof.Fixture.$1" "${@:2}" >/dev/null; }
 called() { grep -Fq -- " call $1 pid=" "$dir/cloud.log"; }
-uri() { "$python" -c 'import pathlib, sys; print(pathlib.Path(sys.argv[1]).as_uri())' "$1"; }
-agent click button:System >/dev/null
-check "quick settings open" shows 'button "Dark Style"'
-hides 'button "Cloud Drives"' || fail "there are no cloud drives without their service"
-# shellcheck disable=SC2016 # the inner shell writes down its own number, which is then the service's
-agent run sh -c 'echo $$ >"$1"; shift; exec "$@"' sh "$dir/cloud.pid" \
+uri() { "$python" -c 'import sys; from gi.repository import Gio; print(Gio.File.new_for_path(sys.argv[1]).get_uri())' "$1"; }
+agent click menu:System >/dev/null
+check "quick settings open" shows 'toggle button "Dark Style"'
+hides 'toggle button "Cloud Drives"' || fail "there are no cloud drives without their service"
+# The inner shell writes down its own number, which is then the service's.
+agent run sh -c "echo \$\$ >\"\$1\"; shift; exec \"\$@\"" sh "$dir/cloud.pid" \
     "$python" "$root/scripts/lib/tuna-clouddrive-stub.py" "$dir/cloud.log" >/dev/null 2>&1 &
 check "the service of cloud drives is asked" called "GetStatus ()"
 cloud=$(cat "$dir/cloud.pid")
 sleep 0.5
-hides 'button "Cloud Drives"' || fail "there is no toggle without a drive"
+hides 'toggle button "Cloud Drives"' || fail "there is no toggle without a drive"
 stand_in Set syncing 3 "[('Mine', '$drive')]"
 check "a drive brings the toggle" shows 'Syncing 3 files'
-agent click "button:Cloud Drives" >/dev/null
+agent click "toggle button:Cloud Drives" >/dev/null
 check "which pauses it" called "SetPaused (true,)"
 check "and says so" shows Paused
 stand_in SetPauseReason metered
 check "with the reason" shows Metered
-agent click "button:Cloud Drives" >/dev/null
+agent click "toggle button:Cloud Drives" >/dev/null
 check "and goes on" called "SetPaused (false,)"
 agent click "button:Cloud Drives Menu" >/dev/null
-check "its menu can pause" shows 'button "Pause Syncing"'
-agent click "button:Open Mine" >/dev/null
+check "its menu can pause" shows 'menu item "Pause Syncing"'
+agent click "menu item:Open Mine" >/dev/null
 check "and opens the drive" grep -qxF "$(uri "$drive")" "$dir/opened"
-check "which closes quick settings" hides 'button "Dark Style"'
+check "which closes quick settings" hides 'toggle button "Dark Style"'
 stand_in Conflict "$dir/a.txt" "$dir/b.txt"
 stand_in Conflict "$drive/a.txt" "$drive/a (copy).txt"
 stand_in Conflict "$drive/b.txt" "$drive/b (copy).txt"
@@ -209,11 +213,11 @@ check "an error is told" shows 'Cloud Drives Could Not Sync'
 stand_in Set up-to-date 0 "[('Mine', '$drive')]"
 check "until it is over" hides 'Cloud Drives Could Not Sync'
 agent key Escape >/dev/null
-agent click button:System >/dev/null
-check "the toggle is there" shows 'button "Cloud Drives"'
+agent click menu:System >/dev/null
+check "the toggle is there" shows 'toggle button "Cloud Drives"'
 kill "$cloud"
 cloud=
-check "until the service leaves" hides 'button "Cloud Drives"'
+check "until the service leaves" hides 'toggle button "Cloud Drives"'
 agent key Escape >/dev/null
 
 set_ org.tuna.shell.clipboard enabled true

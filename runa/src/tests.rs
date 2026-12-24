@@ -1130,6 +1130,10 @@ fn only_what_changed_is_drawn_again() {
     assert_eq!(redraw(&|_| {}), Redraw::Nothing);
     assert_eq!(redraw(&|s| s.previews = vec![preview]), Redraw::Previews);
     assert_eq!(redraw(&|s| s.hovered = Some(1)), Redraw::Previews);
+    assert_eq!(
+        redraw(&|s| s.swipe.workspace = Some((0.5, 0.0))),
+        Redraw::Previews
+    );
     assert_eq!(redraw(&|s| s.clock = "Wed 13:38".into()), Redraw::All);
     assert_eq!(redraw(&|s| s.apps = Same::new(Vec::new())), Redraw::All);
     // Always, as the lock screen follows more than this.

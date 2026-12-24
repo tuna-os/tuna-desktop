@@ -702,8 +702,7 @@ time.sleep(60)
         self.shot("35-app-grid-page")
         self.run("xdotool", "mousemove", "640", "400", "click", "5")
         time.sleep(1)
-        # After the last of the apps by name: the first one in the third row.
-        self.click((202, 560))
+        self.click(self.folder())
         self.shot("37-folder")
         self.escape_inside("a folder")
         self.key("Escape")
@@ -725,6 +724,22 @@ time.sleep(60)
         for file in apps.glob("proof-*.desktop"):
             file.unlink()
         time.sleep(1)
+
+    def folder(self):
+        """Where the folder is. It is after the apps, whose number differs between computers, and the
+        only one with a background."""
+        self.park()
+        self.shot("grid", 0.5)
+        file = self.out / "grid.png"
+        with Image.open(file) as picture:
+            picture = picture.convert("L")
+            for x, y in ((202 + 125 * column, 310 + 125 * row) for row in range(3) for column in range(8)):
+                if abs(picture.getpixel((x - 48, y)) - picture.getpixel((60, y))) > 8:
+                    break
+            else:
+                raise SystemExit(f"parity: {self.name}: there is no folder in the grid")
+        file.unlink()
+        return x, y
 
     def questions(self):
         """What other programs ask."""

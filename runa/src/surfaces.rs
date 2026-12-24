@@ -17,7 +17,8 @@ use tuna_shell_control::{
 use crate::a11y;
 use crate::banner::{self, Banner};
 use crate::core;
-use crate::dash::{self, Named, Names};
+use crate::dash::{self, Names};
+use crate::dash_name;
 use crate::dialogs::{self, Run, Warning};
 use crate::drag::{self, Carried, Links, Tell};
 use crate::grid::{self, Grid};
@@ -33,11 +34,11 @@ use crate::panel::{self, Panel};
 use crate::parts;
 use crate::popups::{self, Popup};
 use crate::prompt::{self, PromptUi};
-use crate::session::{Cmd, Cmds, Redraw, Session, Stuck};
+use crate::session::{Cmd, Cmds, Redraw, Session, Stuck, Swipe};
 use crate::sheet::{self, Sheet};
 use crate::switcher;
 use crate::words::{trs, trs_or};
-use crate::{device_dialog, monitors, screenshot, welcome};
+use crate::{device_dialog, monitors, motion, screenshot, welcome, zoom};
 
 /// Over how many windows that don't answer it can say so at once.
 const WARNINGS: usize = 8;
@@ -74,7 +75,7 @@ pub struct Shown<T: 'static> {
 /// A surface whose content comes and goes with a motion.
 pub struct Moving<T: 'static> {
     pub handle: OverlayHandle<T>,
-    /// How long going away takes.
+    /// How long going away takes, however much slower motions are.
     time: Cell<Duration>,
     on: Cell<bool>,
     /// Hides the surface once its content is gone.
@@ -93,6 +94,12 @@ impl Content for Popup {
 }
 
 impl Content for Dash {
+    fn shown(&mut self) -> &mut bool {
+        &mut self.shown
+    }
+}
+
+impl Content for Grid {
     fn shown(&mut self) -> &mut bool {
         &mut self.shown
     }
@@ -138,7 +145,7 @@ impl<T: Content> Moving<T> {
     pub fn new(handle: OverlayHandle<T>, seconds: f32) -> Self {
         Self {
             handle,
-            time: Cell::new(Duration::from_secs_f32(seconds)),
+            time: Cell::new(Duration::from_secs_f32(shell::time(seconds))),
             on: Cell::new(false),
             leaving: Arc::default(),
         }
@@ -357,7 +364,7 @@ pub fn run() {
             Search::new(cmds.clone(), nav.clone()),
         ),
     );
-    let grid = Shown::new(
+    let grid = Moving::new(
         app.overlay(
             layer(
                 APP_GRID_NAMESPACE,
@@ -372,6 +379,7 @@ pub fn run() {
             .on_key(grid::key),
             Grid::new(cmds.clone(), nav.clone(), links.clone()),
         ),
+        shell::GRID_FADE,
     );
     let dash = Moving::new(
         app.overlay(
@@ -599,6 +607,20 @@ pub fn run() {
         shell::FADE,
     );
 
+    if motion::starts_in_overview() {
+        // The first frame has neither, and each is on its way after it.
+        search.handle.update(|s: &mut Search, _| s.here = false);
+        dash.handle.update(|d: &mut Dash, _| d.here = false);
+        search.handle.after_presented(|s: &mut Search, _, tx| {
+            s.here = true;
+            tx.animated();
+        });
+        dash.handle.after_presented(|d: &mut Dash, _, tx| {
+            d.here = true;
+            tx.animated();
+        });
+    }
+
     a11y::name(&bar, trs("Top Bar"));
     a11y::name(&search.handle, trs("Search"));
     a11y::name(&grid.handle, trs_or("App grid", "App Grid"));
@@ -639,9 +661,15 @@ pub fn run() {
     a11y::name(&sheet.handle, "App Folder");
     let carried = app.overlay(untouched("tuna-shell-drag", drag::carried), None::<Carried>);
     let label = app.overlay(
-        untouched("tuna-shell-dash-label", dash::name),
-        None::<Named>,
+        untouched("tuna-shell-dash-label", dash_name::view).poll(dash_name::poll),
+        dash_name::Card::default(),
     );
+    dash_name::start(&label);
+    let zoom = app.overlay(
+        untouched("tuna-shell-launch-zoom", zoom::view).poll(zoom::poll),
+        zoom::Zoom::default(),
+    );
+    zoom::start(&zoom);
     navigate(
         &nav,
         &search.handle,
@@ -651,21 +679,7 @@ pub fn run() {
     );
     names.connect({
         let label = label.clone();
-        move |named| {
-            let Some(named) = named else {
-                return label.hide();
-            };
-            let [x, y, width, height] = dash::name_rect(&named);
-            label.resize((width, height));
-            label.set_placement(Some(OverlayPlacement::Rect {
-                x,
-                y,
-                width,
-                height,
-            }));
-            label.update(move |shown, _| *shown = Some(named));
-            label.show();
-        }
+        move |named| dash_name::show(&label, named)
     });
     links.connect({
         let dash = dash.handle.clone();
@@ -700,6 +714,8 @@ pub fn run() {
     let going = Cell::new(None::<Place>);
     let on_banner = Cell::new(false);
     let focused = Cell::new(0);
+    let swiped = Cell::new(Swipe::default());
+    let pulling = Cell::new(None::<(f32, Option<f32>)>);
     let show = move |s: Arc<Session>, redraw: Redraw| {
         if looked.replace(s.look) != s.look {
             // Sizes are asked for on this thread, and everything is drawn on the other.
@@ -732,6 +748,40 @@ pub fn run() {
             v.session = next;
         });
         previews.handle.resize(s.screen);
+        if swiped.replace(s.swipe) != s.swipe && redraw == Redraw::Previews {
+            let next = s.clone();
+            bar.update(move |p: &mut Panel, tx| p.swipe(&next, tx));
+        }
+        let here = open && !s.searching;
+        let pull = s.swipe.overview.filter(|_| here);
+        let pulled = pull.map(|(state, _)| (state - 1.0).clamp(0.0, 1.0));
+        // Fingers bring it in before Show Apps is set.
+        let held = pull.is_some_and(|(_, settle)| settle.is_none());
+        let grid_on = here && (s.app_grid || (held && pulled > Some(0.0)));
+        if pulling.replace(s.swipe.overview) != s.swipe.overview
+            && let (Some(to), Some((_, settle))) = (pulled, pull)
+        {
+            grid.time
+                .set(Duration::from_secs_f32(settle.unwrap_or(0.0)));
+            if grid_on {
+                grid.put(true);
+            }
+            grid.handle.update(move |g: &mut Grid, tx| {
+                g.pull = Some((to, settle.unwrap_or(0.0)));
+                match settle {
+                    Some(_) => tx.animated(),
+                    None => tx.instant(),
+                }
+            });
+        } else if grid.on.get() != grid_on {
+            grid.time
+                .set(Duration::from_secs_f32(shell::time(shell::GRID_FADE)));
+            grid.handle.update(|g: &mut Grid, _| g.pull = None);
+        }
+        if !here {
+            grid.drop_now();
+        }
+        grid.set(grid_on);
         let pickable = open && !s.searching && !s.previews.is_empty();
         previews.set(pickable);
         if asked_for.replace(s.go_to.0) != s.go_to.0 {
@@ -777,7 +827,6 @@ pub fn run() {
             }
         });
         grid.handle.resize((s.screen.0, grid::height(s.screen)));
-        grid.set(open && s.app_grid && !s.searching);
 
         locker.set(&s);
         labels.set(&s);
@@ -810,7 +859,8 @@ pub fn run() {
             });
         match dock {
             Some(dock) if fades => {
-                dash.time.set(dock.prefs.animation);
+                dash.time
+                    .set(dock.prefs.animation.mul_f32(shell::time(1.0)));
                 dash.set(dock.shown);
             }
             _ => dash.put(open),
@@ -834,7 +884,7 @@ pub fn run() {
             nav.go(place, At::First);
         }
         if !(open || dock.is_some_and(|d| d.shown)) || s.launcher.menu.is_some() {
-            label.hide();
+            dash_name::show(&label, None);
         }
 
         let (folder, menu) = (&s.launcher.folder, &s.launcher.menu);
@@ -848,6 +898,13 @@ pub fn run() {
                 }
                 tx.set_title(v.title());
             });
+        }
+        // It keeps what it showed last while that goes.
+        if sheets {
+            sheet.time.set(Duration::from_secs_f32(match folder {
+                Some(_) => shell::time(shell::FOLDER),
+                None => shell::time(shell::UNFOLD),
+            }));
         }
         sheet.handle.resize(s.screen);
         if s.locked {

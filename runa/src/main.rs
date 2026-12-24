@@ -139,12 +139,14 @@ mod commands;
 mod compass;
 mod core;
 mod dash;
+mod dash_name;
 mod dates;
 mod device_dialog;
 mod dialogs;
 mod direction;
 mod displays;
 mod dock;
+mod dots;
 mod drag;
 mod extras;
 mod font;
@@ -241,6 +243,7 @@ mod lock_notifications {
 mod messages;
 mod mobile;
 mod monitors;
+mod motion;
 /// What `removable_media` mounts a drive with. The GTK shell's asks for the password of an encrypted
 /// one; this answers no question, so that such a drive stays locked.
 mod mount_operation {
@@ -301,6 +304,7 @@ mod tray_view;
 mod turning;
 mod welcome;
 mod words;
+mod zoom;
 /// The one function `compass_windows` needs from the GTK shell's `workspace_names.rs`.
 mod workspace_names {
     pub fn name_at(names: &[String], position: usize) -> Option<&str> {
@@ -333,6 +337,7 @@ fn test_dispatch_guard() -> impl Drop {
 fn main() {
     words::start();
     guard::start();
+    motion::start();
     adw::icon::add(include!(concat!(env!("OUT_DIR"), "/icons.rs")));
     surfaces::run();
 }
