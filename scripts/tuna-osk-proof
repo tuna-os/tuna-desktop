@@ -110,6 +110,16 @@ HOME="$HOME_PRIV"
 GSETTINGS_BACKEND=keyfile
 XDG_CONFIG_HOME="$CONF_PRIV"
 export TUNA_COMPOSITOR_STATE TUNA_TRANSIENT_TRACE TUNA_ANIMATION_CLOCK TUNA_PROOF_SWIPE_INPUT XDG_RUNTIME_DIR HOME GSETTINGS_BACKEND XDG_CONFIG_HOME
+# GNOME 51's reduced-motion key (G-OSK-POPUP-CLOSE), where the system's
+# schemas predate it, as on CI. The shell reads the same schemas, so before
+# it starts.
+if ! gsettings range org.gnome.desktop.a11y.interface reduced-motion >/dev/null 2>&1; then
+    mkdir -p "$ARTIFACTS/schemas"
+    cp "$ROOT/tests/settings/gnome51-a11y-interface.gschema.xml" "$ARTIFACTS/schemas/"
+    glib-compile-schemas --strict "$ARTIFACTS/schemas"
+    GSETTINGS_SCHEMA_DIR="$ARTIFACTS/schemas${GSETTINGS_SCHEMA_DIR:+:$GSETTINGS_SCHEMA_DIR}"
+    export GSETTINGS_SCHEMA_DIR
+fi
 PY=/usr/bin/python3
 [ -x "$PY" ] || PY=python3
 BIN_DIR="${CARGO_TARGET_DIR:-$ROOT/target}/debug"
@@ -306,7 +316,8 @@ RUSTUP_HOME="${RUSTUP_HOME:-$ORIG_HOME/.rustup}" CARGO_HOME="${CARGO_HOME:-$ORIG
     echo "source $(git -C "$ROOT" rev-parse HEAD) $(git -C "$ROOT" status --short | head -c 200)"
     sha256sum "$BIN_DIR/tuna-compositor" "$BIN_DIR/tuna-shell-gtk" "$BIN_DIR/tuna-ibus-bridge"
 } >"$ARTIFACTS/manifest.txt" 2>&1 || fail G-OSK-SHOW "build identity failed"
-tuna_gsettings_set org.gnome.desktop.a11y.applications screen-keyboard-enabled false
+tuna_gsettings_set org.gnome.desktop.a11y.applications screen-keyboard-enabled false ||
+    fail G-OSK-SHOW "could not turn screen-keyboard-enabled off"
 TUNA_IBUS_DEBUG=1 RUST_BACKTRACE=1 LD_PRELOAD="$PAM_WRAPPER_LIB" PAM_WRAPPER=1 \
     PAM_WRAPPER_SERVICE_DIR="$ARTIFACTS/pam/services" \
     "$BIN_DIR/tuna-compositor" --backend winit --socket "tuna-osk-proof-$$" \
@@ -368,7 +379,8 @@ cstate '.focused_app_id == "tuna-osk-probe" and .text_input != null' "entry focu
 sleep 1.5
 "$PY" "$LIB" never "$WATCH" "$off_t" "$(now)" >"$ARTIFACTS/show-off.txt" ||
     fail G-OSK-SHOW "the keyboard showed with screen-keyboard-enabled off: $(cat "$ARTIFACTS/show-off.txt")"
-tuna_gsettings_set org.gnome.desktop.a11y.applications screen-keyboard-enabled true
+tuna_gsettings_set org.gnome.desktop.a11y.applications screen-keyboard-enabled true ||
+    fail G-OSK-SHOW "could not turn screen-keyboard-enabled on"
 # GSettings' keyfile backend reaches the shell through file monitoring.
 sleep 3
 cstate "$OSK_GONE" 1 || fail G-OSK-SHOW "enabling alone opened the keyboard"
@@ -847,13 +859,16 @@ cstate '(.menu_close.closing | length) == 0' 10 || osk_close_fail "the language 
 osk_thaw
 # Reduced Motion keeps the fade alone.
 osk_motion_changed=1
-tuna_gsettings_set org.gnome.desktop.a11y.interface reduced-motion reduce
+tuna_gsettings_set org.gnome.desktop.a11y.interface reduced-motion reduce ||
+    osk_close_fail "could not set reduced-motion"
 cstate '.motion_policy == "fade-only"' 10 || osk_close_fail "Reduced Motion did not reach the compositor"
 osk_close_extended reduced false 0 0
-tuna_gsettings_reset org.gnome.desktop.a11y.interface reduced-motion
+tuna_gsettings_reset org.gnome.desktop.a11y.interface reduced-motion ||
+    osk_close_fail "could not reset reduced-motion"
 # Animations off: nothing is held, so nothing is drawn. On the frozen clock
 # a close would stay.
-tuna_gsettings_set org.gnome.desktop.interface enable-animations false
+tuna_gsettings_set org.gnome.desktop.interface enable-animations false ||
+    osk_close_fail "could not turn animations off"
 cstate '.motion_policy == "off"' 10 || osk_close_fail "enable-animations=false did not reach the compositor"
 osk_hold_e a11y-osk-close-off-open 'instant'
 osk_text="$(text_of a)"
@@ -865,7 +880,8 @@ osk_a11y a11y-osk-close-off
 ! osk_showing a11y-osk-close-off "è" || osk_close_fail "the popup did not close with animations off"
 cstate "(.menu_close.closing | length) == 0 and .menu_close.history == $osk_history" 5 ||
     osk_close_fail "a close was drawn with animations off"
-tuna_gsettings_reset org.gnome.desktop.interface enable-animations
+tuna_gsettings_reset org.gnome.desktop.interface enable-animations ||
+    osk_close_fail "could not turn animations back on"
 osk_motion_restore
 cstate "(.animation_clock_manual | not) and .motion_policy == \"full\" and $OSK_MAPPED" 10 ||
     osk_close_fail "the clock, the animations or the keyboard did not come back"
