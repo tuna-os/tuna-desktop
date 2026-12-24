@@ -5,8 +5,8 @@ shortcuts. "Missing" is against `tuna-shell-gtk`.
 
 | Surface | Done | Missing |
 |---|---|---|
-| Top bar | Activities with workspace dots, clock in GNOME's formats, input source with its menu, accessibility and system buttons | An IBus engine's own settings in the input source menu, tray, extensions, privacy and battery indicators, fading over maximised windows |
-| Quick settings | Sound with its outputs, microphone, brightness, networks, Bluetooth, power mode, Dark Style, Night Light, Do Not Disturb, Caffeine, screenshot, Tuna Settings, lock, power menu | Mobile networks, privacy switches, printers, window layouts, the sound when the volume changes; brightness of one screen only |
+| Top bar | Activities with workspace dots, clock in GNOME's formats, input source with its menu, accessibility and system buttons, other programs' [tray icons](#tray-icons) with their menus, what uses the microphone, the camera, the screen or the location, Stop Screen Sharing, the battery with its percentage, and the smaller indicators | An IBus engine's own settings in the input source menu, extensions, the Thunderbolt indicator, a submenu of the tray with the Right and Left keys |
+| Quick settings | Sound with its inputs and outputs and the sound when the volume changes, microphone, brightness, keyboard backlight, networks, mobile networks, Bluetooth, airplane mode, power mode, printers, window layouts, updates, Dark Style, Night Light, Do Not Disturb, Caffeine, screenshot, Tuna Settings, lock, power menu | The user's own order of the tiles |
 | Calendar | Month in the user's language and week order, pick a day, its events, world clocks, weather; notifications grouped per app, with pictures, markup and links, Clear; media players with cover art | Week numbers |
 | Banners | Text with markup and links, picture, actions, inline reply, expand, close, sound, per-app settings; critical ones stay, and one waits for a user who is away; Super+N opens it and goes to it | |
 | Search | Installed apps, ranked as the GTK shell does; search providers in GNOME's order and with its settings, which include the calculator and Settings | Results of extensions |
@@ -16,9 +16,9 @@ shortcuts. "Missing" is against `tuna-shell-gtk`.
 | Alt+Tab | Windows with icon and title | Previews, several windows of an app as one |
 | Workspace popup, on-screen display | Both; levels over 100 %, labels; numbers on the monitors for Settings | The display on one given monitor |
 | Window menu | All of its rows | |
-| Dialogs | Log out, restart and power off, Run a Command, a window that doesn't answer, keep display changes | Tab completion in Run a Command; only the newest window that doesn't answer |
-| Shortcuts | GNOME's for windows, workspaces, the overview, volume, brightness and screenshots; those of other programs; the list of all of them (Super+?) | Switching monitors (Super+P), a choice of parts with Ctrl+Alt+Tab, magnifier zoom, the coding agent |
-| Screenshots | The whole screen, by key or button | Choosing a part, recording |
+| Dialogs | Log out, restart and power off, Run a Command with Tab completion, each window that doesn't answer, keep display changes, which audio device was plugged in | |
+| Shortcuts | GNOME's for windows, workspaces, the overview, volume, brightness (of all monitors or the one with the pointer), switching monitors (Super+P) and screenshots; those of other programs; the list of all of them (Super+?) | A choice of parts with Ctrl+Alt+Tab, magnifier zoom, the coding agent |
+| Screenshots | An area, a monitor or a window, with GNOME's keys; the whole screen or the focused window at once; only to the clipboard where saving is forbidden | [Recording](#screenshots), Open in Gradia; the pointer in a picture, as in the GTK shell |
 | Input source switcher | Super+Space and Shift+Super+Space, with each source's short name | |
 | Input methods | IBus engines as sources, candidates with paging, at the text cursor | Engine settings |
 | On-screen keyboard | GNOME's layouts, shift and its lock, more characters, emoji, input sources, the edge swipe | On the lock screen, the arrow of its popups, word suggestions |
@@ -34,6 +34,30 @@ key first unless a search or an `xdg_popup` is open, and Runa draws both on a la
 
 The bar, menus and dialogs follow when a monitor is unplugged. Banners, menus, dialogs, the
 on-screen display and the lock screen move as GNOME's do when they come; menus go without.
+
+The bar doesn't change over a maximised window: neither GNOME 51's nor the GTK shell's does.
+
+## Tray icons
+
+`org.tuna.shell.tray enabled` turns the tray on. Only then, and once it can draw, does Runa own
+`org.kde.StatusNotifierWatcher`, as apps hide in a tray that says it is there. What is in it comes
+from other programs: `runa/src/tray.rs` asks them on a thread of its own, with a time limit, so one
+that hangs delays nothing but itself, and limits the number of icons and rows, the length of texts
+and the size of pictures, which it decodes there too.
+
+## Screenshots
+
+The compositor takes all pictures. The tool uses its `ScreenshotOutputs` and `ScreenshotWindows`,
+which answer the supervised shell only and not while the screen is locked; Runa takes their files
+away as it reads them. `disable-save-to-disk` is read for each picture.
+
+Recording is left out: the tool shows it as unavailable. It needs, all at once, the GTK shell's
+`screencast.rs` without GTK, its gate on `disable-save-to-disk`, the red indicator with the time
+that stops it, for recordings of other programs through `org.gnome.Shell.Screencast` too, and the
+end of a recording when the screen locks.
+
+The microphone and camera switches of Settings are not Runa's yet either: the GTK shell enforces
+them through PipeWire (`privacy.rs`).
 
 ## Accessibility
 
@@ -69,10 +93,10 @@ Who may call `org.gnome.Shell` is the GTK shell's own list, in the same file
 | `org.freedesktop.Notifications`, `org.gtk.Notifications` | The same code as the GTK shell |
 | End-session dialog, keyring prompter, polkit, network and location agents | See [prompts](prompts.md) |
 | Screenshots, idle time, displays, keyboard monitoring | The compositor's, with either shell |
-| `org.gnome.Shell.AudioDeviceSelection` | Missing |
-| `org.gnome.Shell.Brightness` (dimming when idle) | Missing |
+| `org.gnome.Shell.AudioDeviceSelection` | The same code as the GTK shell, under a dialog of Runa's |
+| `org.gnome.Shell.Brightness` (dimming when idle) | The same code as the GTK shell |
 | `org.gnome.Shell.Wacom.PadOsd` | Missing |
-| `org.kde.StatusNotifierWatcher` | Missing until there is a tray: apps hide in one that says it is there |
+| `org.kde.StatusNotifierWatcher` | The same code as the GTK shell, while the tray is on |
 | `com.canonical.Unity.LauncherEntry`, IBus panel, extensions, Compass's windows | Missing |
 | `org.gtk.MountOperationHandler` | Missing. It asks for passwords |
 | `org.gnome.ScreenSaver` | Missing. It locks the session |

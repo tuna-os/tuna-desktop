@@ -1,0 +1,727 @@
+//! The screenshot tool, as GNOME 51 has it: the frozen screen, dimmed around the chosen area, a
+//! window selector, and the panel. Pictures come from and go to `capture.rs`.
+//!
+//! The primary monitor has the panel, the area and the windows. The others show their own picture
+//! and are chosen by a press.
+
+use std::sync::Arc;
+
+use adw::icon::symbolic;
+use adw::shell;
+use rune::edit::{Key, KeyEvent};
+use rune::*;
+
+use crate::capture::{Frozen, Shot};
+use crate::screenshot_rules::{Grab, HANDLE, drag, hit, initially_selected};
+use crate::screenshot_screens::{layout, neighbour, selected_on_open};
+use crate::screenshot_selection::{Direction, Rect, SelectionKeys, initial_selection};
+use crate::session::{Cmd, Cmds, Same, Session};
+
+const PANEL: (f32, f32) = (329.0, 168.0);
+/// Under the panel.
+const PANEL_BOTTOM: f32 = 59.0;
+/// The big buttons for what to take.
+const TYPE: (f32, f32) = (89.0, 76.0);
+const CLOSE: f32 = 48.0;
+/// How many monitors can show the tool.
+pub const MONITORS: usize = 8;
+/// Around a window in the selector.
+const WINDOW_BORDER: f32 = 6.0;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Mode {
+    #[default]
+    Area,
+    Screen,
+    Window,
+}
+
+impl Mode {
+    fn all() -> [(Self, &'static str, &'static str, &'static str); 3] {
+        [
+            (
+                Self::Area,
+                "area",
+                "Selection",
+                "screenshot-ui-area-symbolic",
+            ),
+            (
+                Self::Screen,
+                "screen",
+                "Screen",
+                "screenshot-ui-display-symbolic",
+            ),
+            (
+                Self::Window,
+                "window",
+                "Window",
+                "screenshot-ui-window-symbolic",
+            ),
+        ]
+    }
+}
+
+/// What a key does. All that is held has to fit, so that Ctrl+C captures and C takes the screen.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Binding {
+    Close,
+    Capture,
+    Mode(Mode),
+    Pointer,
+    Reset,
+    Arrow(Direction, Mods),
+    /// It is the tool's key, but does nothing.
+    Nothing,
+}
+
+fn binding(key: &KeyEvent) -> Option<Binding> {
+    let m = key.mods;
+    let plain = !(m.shift || m.ctrl || m.alt || m.logo);
+    let arrow = |d| match m.logo || (m.ctrl && m.shift) {
+        true => Binding::Nothing,
+        false => Binding::Arrow(d, m),
+    };
+    Some(match &key.key {
+        Key::Escape => Binding::Close,
+        Key::Left => arrow(Direction::Left),
+        Key::Right => arrow(Direction::Right),
+        Key::Up => arrow(Direction::Up),
+        Key::Down => arrow(Direction::Down),
+        Key::Command('c') if !(m.shift || m.alt || m.logo) => Binding::Capture,
+        Key::Enter if plain => Binding::Capture,
+        Key::Text(text) if plain => match text.as_str() {
+            " " => Binding::Capture,
+            "s" => Binding::Mode(Mode::Area),
+            "c" => Binding::Mode(Mode::Screen),
+            "w" => Binding::Mode(Mode::Window),
+            "p" => Binding::Pointer,
+            "r" => Binding::Reset,
+            // There is no recording to switch to.
+            "v" => Binding::Nothing,
+            _ => return None,
+        },
+        _ => return None,
+    })
+}
+
+/// What the surfaces over the other monitors show.
+#[derive(Clone, Default, PartialEq)]
+struct Look {
+    open: Option<Same<Frozen>>,
+    mode: Mode,
+    chosen: usize,
+    hovered: Option<usize>,
+}
+
+/// The tool on the primary monitor, which has the keyboard.
+pub struct Tool {
+    session: Arc<Session>,
+    pub cmds: Cmds,
+    look: Look,
+    /// Stays from one time to the next, as in GNOME.
+    area: Option<Rect>,
+    keys: Option<SelectionKeys>,
+    pointer: bool,
+    window: Option<usize>,
+    /// The monitors when one was chosen, and which.
+    built: Vec<(String, Rect)>,
+    name: Option<String>,
+    grab: Option<(Grab, Rect)>,
+    others: Vec<OverlayHandle<Other>>,
+    /// The number of the picture that was copied last, and one that waits for the keyboard.
+    copied: u32,
+    waiting: Option<Same<ClipboardImage>>,
+    focused: bool,
+}
+
+impl Tool {
+    pub fn new(cmds: Cmds) -> Self {
+        Self {
+            session: Arc::default(),
+            cmds,
+            look: Look::default(),
+            area: None,
+            keys: None,
+            pointer: false,
+            window: None,
+            built: Vec::new(),
+            name: None,
+            grab: None,
+            others: Vec::new(),
+            copied: 0,
+            waiting: None,
+            focused: false,
+        }
+    }
+
+    fn size(&self) -> (f64, f64) {
+        let open = self.look.open.as_ref();
+        open.and_then(|f| f.screens.get(f.primary()))
+            .map_or((1.0, 1.0), |(o, _)| (o.rect.w, o.rect.h))
+    }
+
+    /// Takes what the session says. True when the tool has just been opened.
+    pub fn set(&mut self, session: Arc<Session>, tx: &mut Tx) -> bool {
+        let tool = &session.shot;
+        if tool.copy.0 != self.copied {
+            self.copied = tool.copy.0;
+            self.waiting = tool.copy.1.clone();
+            self.copy(tx);
+        }
+        let before = std::mem::replace(&mut self.look.open, tool.open.clone());
+        let opened = tool.open.is_some() && tool.open != before;
+        if let Some(frozen) = tool.open.as_ref().filter(|_| opened) {
+            self.opened(frozen);
+        }
+        self.session = session;
+        if opened || self.look.open != before {
+            self.tell();
+        }
+        opened
+    }
+
+    /// The surface got the keyboard, or lost it.
+    pub fn focus(&mut self, on: bool, tx: &mut Tx) {
+        self.focused = on;
+        self.copy(tx);
+    }
+
+    /// The compositor takes the clipboard only from who has the keyboard.
+    fn copy(&mut self, tx: &mut Tx) {
+        if !self.focused {
+            return;
+        }
+        if let Some(image) = self.waiting.take() {
+            let content = ClipboardContent::default().with_image((*image).clone());
+            tx.copy_rich_then(content, |t: &mut Self, done, _| {
+                if let Err(e) = done {
+                    eprintln!("runa-tuna: the screenshot was not copied: {e}");
+                }
+                t.ask(Shot::Copied);
+            });
+        }
+    }
+
+    fn opened(&mut self, frozen: &Frozen) {
+        let outputs: Vec<_> = frozen.screens.iter().map(|(o, _)| o.clone()).collect();
+        let chosen = selected_on_open(&self.built, self.name.as_deref(), &outputs).unwrap_or(0);
+        self.built = layout(&outputs);
+        self.look.chosen = chosen;
+        self.look.hovered = None;
+        self.name = outputs.get(chosen).map(|o| o.name.clone());
+        let windows: Vec<_> = frozen.windows.iter().map(|(w, _)| w.clone()).collect();
+        self.window = initially_selected(&windows);
+        let (w, h) = self.size();
+        let fits = |r: &Rect| r.x >= 0.0 && r.y >= 0.0 && r.x + r.w <= w && r.y + r.h <= h;
+        self.area = self.area.filter(fits).or(Some(initial_selection(w, h)));
+        self.keys = None;
+        self.grab = None;
+    }
+
+    /// Lets the other monitors follow.
+    fn tell(&self) {
+        for other in &self.others {
+            let look = self.look.clone();
+            other.update(move |o: &mut Other, _| o.look = look);
+        }
+    }
+
+    fn ask(&self, shot: Shot) {
+        self.cmds.send(Cmd::Shot(shot));
+    }
+
+    fn mode(&mut self, mode: Mode) {
+        self.look.mode = mode;
+        self.tell();
+    }
+
+    fn choose(&mut self, screen: usize) {
+        let Some(open) = &self.look.open else {
+            return;
+        };
+        if let Some((output, _)) = open.screens.get(screen) {
+            self.name = Some(output.name.clone());
+            self.look.chosen = screen;
+            self.tell();
+        }
+    }
+
+    fn hover(&mut self, screen: usize, on: bool) {
+        let gone = !on && self.look.hovered == Some(screen);
+        if on || gone {
+            self.look.hovered = on.then_some(screen);
+            self.tell();
+        }
+    }
+
+    fn capture(&mut self) {
+        let Some(open) = &self.look.open else {
+            return;
+        };
+        let shot = match self.look.mode {
+            Mode::Area => match self.area {
+                Some(a) if a.w >= 1.0 && a.h >= 1.0 => Shot::Area(open.primary(), a, self.size()),
+                _ => return,
+            },
+            Mode::Screen => Shot::Screen(self.look.chosen),
+            Mode::Window => match self.window {
+                Some(window) => Shot::Window(window),
+                None => return,
+            },
+        };
+        self.ask(shot);
+    }
+
+    fn dragged(&mut self, d: &Drag) {
+        let press = (f64::from(d.start_x), f64::from(d.start_y));
+        match (self.look.mode, d.phase) {
+            (Mode::Screen, Phase::Down) => {
+                let primary = self.look.open.as_ref().map(|f| f.primary());
+                return self.choose(primary.unwrap_or(0));
+            }
+            (Mode::Area, Phase::Down) => {
+                let (x, y) = press;
+                let new = Rect {
+                    x,
+                    y,
+                    w: 0.0,
+                    h: 0.0,
+                };
+                let area = self.area.unwrap_or(new);
+                self.grab = Some((hit(&area, x, y), area));
+            }
+            _ => {}
+        }
+        if let Some((grab, start)) = self.grab {
+            let by = (f64::from(d.dx), f64::from(d.dy));
+            if by != (0.0, 0.0) {
+                self.area = Some(drag(grab, start, press, by, self.size()));
+                self.keys = None;
+            }
+        }
+        if d.phase == Phase::Up {
+            self.grab = None;
+        }
+    }
+
+    fn arrow(&mut self, to: Direction, mods: Mods) {
+        let plain = !(mods.shift || mods.ctrl || mods.alt);
+        match self.look.mode {
+            Mode::Area => {
+                let Some(area) = self.area else {
+                    return;
+                };
+                let mut keys = self.keys.unwrap_or_else(|| SelectionKeys::new(area));
+                let size = self.size();
+                self.area = Some(keys.adjust(to, mods.alt, mods.ctrl, mods.shift, size));
+                self.keys = Some(keys);
+                let (x, y) = keys.cursor(mods.alt);
+                self.ask(Shot::Pointer(x, y));
+            }
+            Mode::Screen if plain => {
+                let rects: Vec<Rect> = self.built.iter().map(|(_, r)| *r).collect();
+                if let Some(next) = neighbour(&rects, self.look.chosen, to) {
+                    self.choose(next);
+                }
+            }
+            Mode::Window if plain => {
+                let (Some(open), Some(from)) = (&self.look.open, self.window) else {
+                    return;
+                };
+                let slots: Vec<Rect> = open.windows.iter().map(|(w, _)| w.slot).collect();
+                self.window = neighbour(&slots, from, to).or(self.window);
+            }
+            _ => {}
+        }
+    }
+
+    fn key(&mut self, key: &KeyEvent) -> bool {
+        let Some(binding) = binding(key) else {
+            return false;
+        };
+        match binding {
+            Binding::Close => self.ask(Shot::Close),
+            Binding::Capture => self.capture(),
+            Binding::Mode(mode) => self.mode(mode),
+            Binding::Pointer => self.pointer = !self.pointer,
+            Binding::Reset => {
+                let (w, h) = self.size();
+                let area = initial_selection(w, h);
+                self.area = Some(area);
+                self.keys = self.keys.map(|k| k.reset_area(area));
+            }
+            Binding::Arrow(to, mods) => self.arrow(to, mods),
+            Binding::Nothing => {}
+        }
+        true
+    }
+
+    /// What a screen reader hears of the choice.
+    fn choice(&self) -> String {
+        let at = |what: &str, r: &Rect| {
+            let Rect { x, y, w, h } = r;
+            format!("{what} at x {x:.0}, y {y:.0}, width {w:.0}, height {h:.0}")
+        };
+        match (self.look.mode, &self.look.open, &self.area) {
+            (Mode::Area, _, Some(area)) => at("Selected area", area),
+            (Mode::Screen, Some(open), _) => match open.screens.get(self.look.chosen) {
+                Some((o, _)) => at(&format!("Selected screen {}", o.name), &o.rect),
+                None => String::new(),
+            },
+            _ => String::new(),
+        }
+    }
+}
+
+/// The tool on a monitor that isn't the primary one.
+pub struct Other {
+    look: Look,
+    screen: usize,
+    tool: Option<OverlayHandle<Tool>>,
+}
+
+impl Other {
+    pub fn new() -> Self {
+        Self {
+            look: Look::default(),
+            screen: usize::MAX,
+            tool: None,
+        }
+    }
+
+    /// Which of the monitors it is on.
+    pub fn put(&mut self, screen: usize) {
+        self.screen = screen;
+    }
+
+    fn tell(&self, f: impl FnOnce(&mut Tool) + Send + 'static) {
+        if let Some(tool) = &self.tool {
+            tool.update(move |t: &mut Tool, _| f(t));
+        }
+    }
+}
+
+/// Lets the surfaces know each other.
+pub fn join(tool: &OverlayHandle<Tool>, others: &[OverlayHandle<Other>]) {
+    let list = others.to_vec();
+    tool.update(move |t: &mut Tool, _| t.others = list);
+    for other in others {
+        let tool = tool.clone();
+        other.update(move |o: &mut Other, _| o.tool = Some(tool));
+    }
+}
+
+fn black(amount: f32) -> Color {
+    Color::BLACK.alpha(amount)
+}
+
+/// The monitor as it was when the tool was opened.
+fn frozen(open: &Frozen, screen: usize, (w, h): (f32, f32)) -> El {
+    match open.screens.get(screen) {
+        Some((_, picture)) => el().absolute(0.0, 0.0).size(w, h).pixels(&picture.pixels),
+        None => el(),
+    }
+}
+
+/// Behind the windows to choose from.
+fn backdrop((w, h): (f32, f32)) -> El {
+    el().absolute(0.0, 0.0)
+        .size(w, h)
+        .fill(Color::srgb(0x222226))
+}
+
+/// The frame of the chosen monitor, or the shade over one that isn't.
+fn screen_choice(look: &Look, screen: usize, (w, h): (f32, f32)) -> El {
+    let cover = el().absolute(0.0, 0.0).size(w, h);
+    match look.chosen == screen {
+        true => cover.border(2.0, Color::WHITE),
+        false if look.hovered == Some(screen) => cover.fill(black(0.3)),
+        false => cover.fill(black(0.5)),
+    }
+}
+
+fn px(value: f64) -> f32 {
+    value as f32
+}
+
+/// The shade around the area, its frame and its handles.
+fn area(a: &Rect, (w, h): (f32, f32)) -> Vec<El> {
+    let (x, y, aw, ah) = (px(a.x), px(a.y), px(a.w), px(a.h));
+    let shade = |x: f32, y: f32, w: f32, h: f32| {
+        el().absolute(x, y)
+            .size(w.max(0.0), h.max(0.0))
+            .fill(black(0.5))
+    };
+    let mut parts = vec![
+        shade(0.0, 0.0, w, y),
+        shade(0.0, y + ah, w, h - y - ah),
+        shade(0.0, y, x, ah),
+        shade(x + aw, y, w - x - aw, ah),
+        el().absolute(x, y).size(aw, ah).border(2.0, Color::WHITE),
+    ];
+    let size = HANDLE as f32;
+    for (cx, cy) in [(x, y), (x + aw, y), (x, y + ah), (x + aw, y + ah)] {
+        let handle = el()
+            .absolute(cx - size / 2.0, cy - size / 2.0)
+            .size(size, size)
+            .radius(size / 2.0)
+            .fill(Color::WHITE)
+            .box_shadow(Shadow {
+                y: 1.0,
+                blur: 4.0,
+                color: black(0.2),
+                ..Shadow::default()
+            });
+        parts.push(handle);
+    }
+    parts
+}
+
+fn button(key: &str, label: &str) -> El {
+    col()
+        .key(key.to_owned())
+        .role("button")
+        .label(label.to_owned())
+        .focusable(true)
+        .items_center()
+        .justify_center()
+}
+
+/// One of the buttons for what to take.
+fn type_button(t: &Tool, (mode, key, label, icon): (Mode, &str, &str, &str)) -> El {
+    let on = t.look.mode == mode;
+    let fill = if on { 0x414148 } else { 0x2e2e33 };
+    let hover = if on { 0x414148 } else { 0x38383d };
+    button(&format!("take-{key}"), label)
+        .a11y_selected(on)
+        .size(TYPE.0, TYPE.1)
+        .gap(6.0)
+        .radius(14.0)
+        .fill(Color::srgb(fill))
+        .hover_fill(Color::srgb(hover))
+        .child(symbolic(icon, 32.0, Color::WHITE))
+        .child(shell::line(label, shell::small(400.0)).a11y_hidden())
+        .on_press(move |t: &mut Tool| t.mode(mode))
+}
+
+fn panel(t: &Tool) -> El {
+    let types = Mode::all().map(|mode| type_button(t, mode));
+    let small = |key: &str, label: &str, icon: &str, on: bool, color: Color| {
+        button(key, label)
+            .a11y_selected(on)
+            .size(40.0, 28.0)
+            .radius(14.0)
+            .fill(Color::WHITE.alpha(if on { 1.0 } else { 0.0 }))
+            .child(symbolic(icon, 16.0, color))
+    };
+    let dark = Color::srgb(0x2e2e33);
+    let faint = Color::WHITE.alpha(0.5);
+    let kinds = row()
+        .padding(3.0)
+        .gap(3.0)
+        .radius(17.0)
+        .fill(shell::tint(0.1))
+        .child(small(
+            "photo",
+            "Screenshot",
+            "camera-photo-symbolic",
+            true,
+            dark,
+        ))
+        .child(
+            small(
+                "record",
+                "Record Screen",
+                "camera-web-symbolic",
+                false,
+                faint,
+            )
+            .disabled(true)
+            .preserve_focus_on_press(true),
+        );
+    let capture = button("capture", "Capture")
+        .size(48.0, 48.0)
+        .radius(24.0)
+        .border(4.0, Color::WHITE)
+        .child(el().size(32.0, 32.0).radius(16.0).fill(Color::WHITE))
+        .on_press(|t: &mut Tool| t.capture());
+    let pointer = button("show-pointer", "Show Pointer")
+        .a11y_selected(t.pointer)
+        .size(40.0, 40.0)
+        .radius(20.0)
+        .fill(Color::srgb(if t.pointer { 0x414148 } else { 0x2e2e33 }))
+        .child(symbolic(
+            "screenshot-ui-show-pointer-symbolic",
+            16.0,
+            Color::WHITE,
+        ))
+        .on_press(|t: &mut Tool| t.pointer = !t.pointer);
+    let side = |part: El| row().grow(1.0).w(0.0).items_center().child(part);
+    let end = row()
+        .grow(1.0)
+        .w(0.0)
+        .items_center()
+        .justify_end()
+        .child(pointer);
+    let bottom = row()
+        .w_full()
+        .grow(1.0)
+        .items_center()
+        .child(side(kinds))
+        .child(capture)
+        .child(end);
+    col()
+        .key("screenshot-panel")
+        .role("toolbar")
+        .label("Screenshot")
+        .hit()
+        .size(PANEL.0, PANEL.1)
+        .px(18.0)
+        .pt(18.0)
+        .pb(12.0)
+        .gap(12.0)
+        .radius(32.0)
+        .fill(dark)
+        .border(1.0, shell::tint(0.02))
+        .child(row().gap(12.0).children(types))
+        .child(bottom)
+}
+
+/// A window to choose, where the compositor laid it out.
+fn window(t: &Tool, open: &Frozen, i: usize, accent: Color) -> El {
+    let (shot, picture) = &open.windows[i];
+    let on = t.window == Some(i);
+    let (w, h) = (px(shot.slot.w).max(1.0), px(shot.slot.h).max(1.0));
+    let title = match shot.title.as_str() {
+        "" => "Window",
+        title => title,
+    };
+    let border = if on { accent } else { accent.alpha(0.0) };
+    let mut frame = button(&format!("shot-window-{i}"), title)
+        .a11y_selected(on)
+        .absolute(
+            px(shot.slot.x) - WINDOW_BORDER,
+            px(shot.slot.y) - WINDOW_BORDER,
+        )
+        .size(w + 2.0 * WINDOW_BORDER, h + 2.0 * WINDOW_BORDER)
+        .radius(12.0)
+        .border(WINDOW_BORDER, border)
+        .child(el().size(w, h).pixels(&picture.pixels))
+        .on_press(move |t: &mut Tool| t.window = Some(i));
+    if on {
+        let check = col()
+            .size(48.0, 48.0)
+            .items_center()
+            .justify_center()
+            .radius(24.0)
+            .fill(accent)
+            .child(symbolic("object-select-symbolic", 24.0, Color::WHITE));
+        let middle = |all: f32, part: f32| WINDOW_BORDER + (all - part) / 2.0;
+        frame = frame.child(check.absolute(middle(w, 48.0), middle(h, 48.0)));
+    }
+    frame
+}
+
+/// The keys where nothing has them.
+pub fn key(t: &mut Tool, key: &KeyEvent, _: &mut Tx) -> bool {
+    t.look.open.is_some() && t.key(key)
+}
+
+pub fn view(t: &Tool, cx: &mut Cx<Tool>) -> El {
+    shell::focus_ring(cx);
+    let Some(open) = &t.look.open else {
+        return el();
+    };
+    let primary = open.primary();
+    let (w, h) = t.size();
+    let size = (px(w), px(h));
+    let mut canvas = el()
+        .key("canvas")
+        .role("img")
+        .label(t.choice())
+        .absolute(0.0, 0.0)
+        .size(size.0, size.1)
+        .on_drag(|t: &mut Tool, d, _| t.dragged(d))
+        .on_hover_change(move |t: &mut Tool, on, _| t.hover(primary, on));
+    canvas = match t.look.mode {
+        Mode::Window => canvas.child(backdrop(size)),
+        Mode::Screen => {
+            let choice = screen_choice(&t.look, primary, size);
+            canvas.child(frozen(open, primary, size)).child(choice)
+        }
+        Mode::Area => {
+            let parts = t.area.iter().flat_map(|a| area(a, size));
+            canvas.child(frozen(open, primary, size)).children(parts)
+        }
+    };
+    let accent = hex(t.session.accent).unwrap_or(Color::srgb(0x3584e4));
+    let windows = match t.look.mode {
+        Mode::Window => open.windows.len(),
+        _ => 0,
+    };
+    let at = (
+        ((size.0 - PANEL.0) / 2.0).floor(),
+        size.1 - PANEL_BOTTOM - PANEL.1,
+    );
+    let close = button("close-screenshot", "Close")
+        .absolute(at.0 + PANEL.0 - 30.0, at.1 - 18.0)
+        .size(CLOSE, CLOSE)
+        .radius(CLOSE / 2.0)
+        .fill(Color::srgb(0x3f3f46).alpha(0.98))
+        .box_shadow(Shadow {
+            y: 2.0,
+            blur: 4.0,
+            color: black(0.2),
+            ..Shadow::default()
+        })
+        .child(symbolic(
+            "window-close-symbolic",
+            24.0,
+            Color::srgb(0xfafafb),
+        ))
+        .on_press(|t: &mut Tool| t.ask(Shot::Close));
+    el().key("screenshot")
+        .role("dialog")
+        .label("Screenshot")
+        .size(size.0, size.1)
+        .focusable(true)
+        .on_key_preview(|t: &mut Tool, key, _| t.key(key))
+        .child(canvas)
+        .children((0..windows).map(|i| window(t, open, i, accent)))
+        .child(panel(t).absolute(at.0, at.1))
+        .child(close)
+}
+
+pub fn other(o: &Other, _: &mut Cx<Other>) -> El {
+    let shown = o.look.open.as_ref();
+    let Some((open, (output, _))) = shown.and_then(|f| Some((f, f.screens.get(o.screen)?))) else {
+        return el();
+    };
+    let size = (px(output.rect.w), px(output.rect.h));
+    let page = el()
+        .key("canvas")
+        .role("img")
+        .label(format!("Screen {}", output.name))
+        .size(size.0, size.1)
+        .on_hover_change(|o: &mut Other, on, _| {
+            let screen = o.screen;
+            o.tell(move |t| t.hover(screen, on));
+        })
+        .on_press(|o: &mut Other| {
+            let screen = o.screen;
+            if o.look.mode == Mode::Screen {
+                o.tell(move |t| t.choose(screen));
+            }
+        });
+    match o.look.mode {
+        Mode::Window => page.child(backdrop(size)),
+        Mode::Area => page.child(frozen(open, o.screen, size)).child(
+            el().absolute(0.0, 0.0)
+                .size(size.0, size.1)
+                .fill(black(0.5)),
+        ),
+        Mode::Screen => page
+            .child(frozen(open, o.screen, size))
+            .child(screen_choice(&o.look, o.screen, size)),
+    }
+}

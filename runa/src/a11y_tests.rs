@@ -68,6 +68,7 @@ fn menu(
         day: None,
         open_groups: Default::default(),
         unfolded: None,
+        tray: None,
         shown: true,
         keyboard: true,
         sender: None,

@@ -39,6 +39,8 @@ SYSTEM = (SIZE[0] - 30, 16)
 INPUT = (SIZE[0] - 65, 16)
 # Apps for the grid, and how many of them are in a folder.
 MANY, FOLDER = 60, 5
+# The icon of a program in the tray, in the same place without the input source.
+TRAY = INPUT
 WINDOWS = (("Alpha", "#3584e4"), ("Beta", "#2ec27e"), ("Gamma", "#e66100"))
 TOKYO = "<(uint32 2, <('Tokyo', 'RJTI', true, [(0.6219, 2.4408)], [(0.6228, 2.4391)])>)>"
 NEW_YORK = "<(uint32 2, <('New York', 'KNYC', true, [(0.7118, -1.2910)], [(0.7107, -1.2916)])>)>"
@@ -256,6 +258,7 @@ class Capture:
         self.messages()
         self.osds()
         self.input_sources()
+        self.tools()
         self.questions()
         self.key("super+l")
         self.until("locked", lambda s: s["locked"])
@@ -286,7 +289,7 @@ class Capture:
         time.sleep(0.5)
         self.notify("Chat", "Ada", "A picture, <b>bold</b> words and buttons",
                     "['yes', 'Accept', 'no', 'Decline']", f"{{'image-path': <'{picture}'>, 'urgency': <byte 2>}}")
-        self.shot("30-banner-open", 1.5)
+        self.shot("43-banner-open", 1.5)
         # The first button takes the banner away.
         self.click((430, 155))
         time.sleep(0.5)
@@ -297,7 +300,7 @@ class Capture:
              str(self.session.dir / "player.marker"), "120"], env=self.session.env)
         time.sleep(1.5)
         self.click(CLOCK)
-        self.shot("31-message-list")
+        self.shot("44-message-list")
         player.kill()
         player.wait()
         self.key("Escape")
@@ -316,12 +319,12 @@ class Capture:
             env=self.session.env, stdout=subprocess.DEVNULL)
         time.sleep(1.5)
         self.click(CLOCK)
-        self.shot("32-displays")
+        self.shot("45-displays")
         server.kill()
         server.wait()
         # The three of the app System.
         self.click((450, 105))
-        self.shot("33-message-group")
+        self.shot("46-message-group")
         # The GTK shell closes the group first.
         self.key("Escape")
         time.sleep(0.5)
@@ -393,6 +396,37 @@ time.sleep(60)
         field.terminate()
         field.wait()
         self.until("no text field", lambda s: not self.field(s))
+        time.sleep(0.5)
+
+    def tools(self):
+        """A program in the tray, the screenshot tool, and what was plugged in."""
+        self.run("gsettings", "set", "org.tuna.shell.tray", "enabled", "true")
+        log = open(self.session.dir / "tray.log", "wb")
+        tray = subprocess.Popen(
+            [self.python, "-u", str(ROOT / "scripts/lib/tuna-tray-item-stub.py"),
+             str(self.session.dir / "tray.marker")],
+            env=self.session.env, stdout=log, stderr=log)
+        self.park()
+        self.shot("38-tray", 3)
+        self.click(TRAY)
+        self.shot("39-tray-menu")
+        self.key("Escape")
+        time.sleep(0.5)
+        tray.terminate()
+        tray.wait()
+        self.run("gsettings", "reset", "org.tuna.shell.tray", "enabled")
+        time.sleep(1)
+        self.key("Print")
+        self.shot("40-screenshot-area", 3)
+        self.key("w")
+        self.shot("41-screenshot-window")
+        self.key("s", "Escape")
+        time.sleep(0.8)
+        self.run("gdbus", "call", "--session", "--dest", "org.gnome.Shell.AudioDeviceSelection",
+                 "--object-path", "/org/gnome/Shell/AudioDeviceSelection", "--method",
+                 "org.gnome.Shell.AudioDeviceSelection.Open", "['headphones', 'headset', 'microphone']")
+        self.shot("42-audio-device", 1.5)
+        self.key("Escape")
         time.sleep(0.5)
 
     @staticmethod
