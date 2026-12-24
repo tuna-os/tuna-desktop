@@ -30,6 +30,8 @@ session-user GTK fixtures it launches from this same file:
                              an external client of that GTK outside the shell:
                              prints the toolkit's gtk-enable-animations now and
                              on every change, one JSON line each
+  --gtk-focus-property       the image's GTK 4 version, and whether Gtk.Settings
+                             has gtk-keyboard-focus-visible-timeout
   --notify-monitor NONCE     the session bus's NotificationClosed and
                              ActionInvoked signals, one JSON line each
   --portal-server NONCE      local HTTP server for V-CAPTIVE-PORTAL: redirects
@@ -145,6 +147,9 @@ APPEARANCE = {
     "accent-color": ("org.gnome.desktop.interface",
                      ("blue", "teal", "green", "yellow", "orange", "red", "pink", "purple", "slate")),
 }
+# V-A11Y-FOCUS: the original keyboard-focus-visible-timeout, and its new values.
+FOCUS_SAVED = pathlib.Path("/run/tuna-vm-a11y-focus-timeout")
+FOCUS_TIMEOUTS = ("-1", "2", "5", "0")
 # V-SOUND-FEEDBACK: what the evidence names, and one bounded capture, 8 s of
 # the sink's monitor in signed 16-bit mono.
 SOUND_PACKAGES = ("libcanberra", "gtk3", "tuna-desktop")
@@ -635,6 +640,16 @@ def a11y_client(version):
     loop = GLib.MainLoop()
     GLib.timeout_add_seconds(60, loop.quit)  # never outlives a lost probe
     loop.run()
+
+
+def gtk_focus_property():
+    import gi
+    gi.require_version("Gtk", "4.0")
+    from gi.repository import GObject, Gtk
+    version = (Gtk.get_major_version(), Gtk.get_minor_version(), Gtk.get_micro_version())
+    return {"gtk": ".".join(map(str, version)),
+            "property": any(p.name == "gtk-keyboard-focus-visible-timeout"
+                            for p in GObject.list_properties(Gtk.Settings))}
 
 
 def notify_monitor(key):
@@ -1236,6 +1251,28 @@ def a11y_menu(action, name=None, value=None):
     elif action != "get" or name is not None:
         raise ValueError("unknown accessibility menu action")
     return {name: call_user("gsettings", "get", *key) for name, key in keys.items()}
+
+
+def a11y_focus(action, value=None):
+    """V-A11Y-FOCUS's one key. `get` keeps the original, `set` takes only the
+    gate's own values, and `restore` puts the original back."""
+    key = ("org.gnome.desktop.a11y.interface", "keyboard-focus-visible-timeout")
+
+    def read():
+        return {"timeout": int(call_user("gsettings", "get", *key))}
+    if action == "get" and value is None:
+        current = read()
+        if not FOCUS_SAVED.exists():
+            FOCUS_SAVED.write_text(str(current["timeout"]))
+        return {**current, **json.loads(call_user(sys.executable, SELF, "--gtk-focus-property"))}
+    if action == "set" and value in FOCUS_TIMEOUTS and FOCUS_SAVED.exists():
+        call_user("gsettings", "set", *key, value)
+        return read()
+    if action == "restore" and value is None:
+        call_user("gsettings", "set", *key, str(int(FOCUS_SAVED.read_text())))
+        FOCUS_SAVED.unlink()
+        return read()
+    raise ValueError("invalid focus timeout request")
 
 
 def shell_identity():
@@ -2865,6 +2902,9 @@ def main():
         nonce(sys.argv[2])  # names this process, as every fixture's does
         a11y_client(sys.argv[3])
         return
+    if sys.argv[1:] == ["--gtk-focus-property"]:
+        print(json.dumps(gtk_focus_property()))
+        return
     if len(sys.argv) == 3 and sys.argv[1] == "--notify-monitor":
         notify_monitor(nonce(sys.argv[2]))
         return
@@ -2912,6 +2952,8 @@ def main():
         result = a11y_client_gate(nonce(args[0]), *args[1:])
     elif action == "gates-a11y-menu":
         result = a11y_menu(*args)
+    elif action == "gates-a11y-focus":
+        result = a11y_focus(*args)
     elif action == "gates-shell":
         result = shell_identity()
     elif action == "gates-watch-layer":
