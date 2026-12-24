@@ -847,8 +847,10 @@ OWNED = [
     ("scripts/lib/drm_main_loop_stall.sh", ["drm-smoke"]),
     ("scripts/lib/drm_primary_plane.py", ["drm-smoke"]),
     ("scripts/lib/drm_async_flip.py", ["drm-smoke"]),
-    # D-SCANOUT-COST's sampler (#1045).
+    # D-SCANOUT-COST's and D-CURSOR-COST's sampler (#1045), and the GPU
+    # measurement run on it, whose unit tests are the sampler's.
     ("scripts/lib/drm_frame_cost.py", ["drm-smoke"]),
+    ("scripts/tuna-drm-cost", ["drm-smoke"]),
     ("scripts/lib/drm_input_startup.py", ["drm-smoke"]),
     # D-TOUCHPAD-PINCH-HOLD's comparison of a fling with a held one.
     ("scripts/lib/drm_touchpad_fling.py", ["drm-smoke"]),
