@@ -795,6 +795,12 @@ class Selection(unittest.TestCase):
                 with self.subTest(path=path, run=run):
                     self.assertIn("orca-speech", pr(path, run=run, size=0))
 
+    def test_the_panel_clocks_text_always_runs_the_speech_proof(self):
+        # G-ORCA-SPEECH-CLOCK is the only proof that the time is spoken.
+        for run in range(len(m.ROTATION)):
+            with self.subTest(run=run):
+                self.assertIn("orca-speech", pr("crates/shell-gtk/src/panel_clock.rs", run=run, size=0))
+
     def test_gdm_reauthentication_always_runs_the_vm_lifecycle(self):
         # V-LOCK-FAILLOCK is the only gate that runs it against GDM itself;
         # a change never waits for the round-robin to pick marlin-vm.
