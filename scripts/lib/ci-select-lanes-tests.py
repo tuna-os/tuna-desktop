@@ -464,10 +464,12 @@ class Selection(unittest.TestCase):
         self.assertEqual(pr("scripts/lib/vm_usb_protection.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_removable_media.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_mount_handler.py"), ["arch-package", "marlin-vm"])
+        self.assertEqual(pr("scripts/lib/vm_encrypted_media.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_lock_fprint.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_lock_smartcard.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_lock_keyring.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_lock_user_switch.py"), ["arch-package", "marlin-vm"])
+        self.assertEqual(pr("scripts/lib/vm_lock_second_user.py"), ["arch-package", "marlin-vm"])
         # The fprintd mock serves the nested lock proof and V-LOCK-FPRINT,
         # whichever lanes the rotation would pick.
         for run in range(len(m.ROTATION)):
@@ -475,6 +477,7 @@ class Selection(unittest.TestCase):
                              ["desktop-proofs", "gtk-shell", "arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_retention.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_datetime_persist.py"), ["arch-package", "marlin-vm"])
+        self.assertEqual(pr("scripts/lib/vm_multitasking.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_focus_persist.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_background_persist.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_custom_shortcuts.py"), ["arch-package", "marlin-vm"])
@@ -979,7 +982,9 @@ class Selection(unittest.TestCase):
         for path in ("crates/clouddrive/src/drive.rs",
                      "crates/clouddrive/src/main.rs",
                      "crates/clouddrive/tests/contract.rs",
-                     "share/systemd/user/tuna-clouddrive.service"):
+                     "share/systemd/user/tuna-clouddrive.service",
+                     "share/gnome-shell/search-providers/org.tuna.CloudDrive.search-provider.ini",
+                     "share/applications/org.tuna.CloudDrive.desktop"):
             for run in range(len(m.ROTATION)):
                 with self.subTest(path=path, run=run):
                     lanes = pr(path, run=run)
@@ -997,14 +1002,17 @@ class Selection(unittest.TestCase):
             with self.subTest(run=run):
                 self.assertCountEqual(pr(plugins + "tuna-clouddrive.py", run=run),
                                       [*others, 'desktop-proofs'])
-        # Only the check job runs its unit tests.
-        self.assertEqual(pr("scripts/tests/test_nautilus_clouddrive.py"), [])
+        # Beside check, journey runs its unit tests on the .deb's copy.
+        self.assertEqual(pr("scripts/tests/test_nautilus_clouddrive.py"), ['journey'])
 
     def test_assist_runs_the_lane_that_proves_its_contract(self):
         # #1825: G-ASSIST-* run in desktop-proofs; nothing installs the
         # library, so no other lane sees it.
+        # G-ASSIST-LAN-* (ADR 0023 step 3a) run there too.
         for path in ("crates/assist/src/invitation.rs",
-                     "crates/assist/tests/contract.rs"):
+                     "crates/assist/tests/contract.rs",
+                     "crates/assisted/src/host.rs",
+                     "crates/assisted/tests/contract.rs"):
             for run in range(len(m.ROTATION)):
                 with self.subTest(path=path, run=run):
                     self.assertIn('desktop-proofs', pr(path, run=run))
@@ -1162,6 +1170,14 @@ class Selection(unittest.TestCase):
             for path in ("scripts/lib/drm_frame_cost.py", "scripts/tests/test_drm_frame_cost.py",
                          "scripts/tuna-drm-cost"):
                 self.assertEqual(pr(path, run=run), ["drm-smoke", "arch-package", "marlin-vm"], (path, run))
+
+    def test_small_damage_gate_inputs_run_drm_smoke(self):
+        # D-SMALL-DAMAGE's client, judge and unit tests run nowhere else.
+        for run in range(len(m.ROTATION)):
+            for path in ("crates/compositor/examples/tuna-small-damage-client.rs",
+                         "scripts/lib/drm_small_damage.py",
+                         "scripts/tests/test_drm_small_damage.py"):
+                self.assertIn("drm-smoke", pr(path, run=run), (path, run))
 
     def test_vrr_always_runs_drm_smoke(self):
         # #2659: D-VRR is the only session with it.
@@ -1657,6 +1673,41 @@ class WorkflowSync(unittest.TestCase):
                       ' '.join(step.get('run', '') for step in ledger))
         self.assertIn('proof:G-IDENTITY-DEB', (ROOT / 'docs/parity/P-EX-IDENTITY.md').read_text())
         self.assertIn('proof:G-CLOUDDRIVE-DEB', (ROOT / 'docs/parity/P-EX-CLOUDDRIVE.md').read_text())
+
+    def test_the_packaged_cloud_drive_files_plugin_reaches_the_ledger(self):
+        # #1979: G-CLOUDDRIVE-FILES-DEB is written only after the plugin's
+        # suite passed on the copy extracted from the built .deb.
+        steps = self.jobs['journey-package']['steps']
+        clean = next(i for i, step in enumerate(steps)
+                     if 'scripts/check-deb-clean-install package-artifacts' in step.get('run', ''))
+        index = next(i for i, step in enumerate(steps)
+                     if 'TUNA_NAUTILUS_CLOUDDRIVE_PLUGIN=' in step.get('run', ''))
+        # After the step that starts the assertions file, before its upload.
+        self.assertEqual(index, clean + 1)
+        self.assertNotIn('if', steps[index])
+        script = steps[index]['run'].replace('/usr/bin/python3', 'fake-python3')
+        for status in (0, 1):
+            with self.subTest(status=status), tempfile.TemporaryDirectory() as temp:
+                for name, body in (
+                        ('dpkg-deb', 'exit 0'),
+                        ('fake-python3', 'printf "%s" "$TUNA_NAUTILUS_CLOUDDRIVE_PLUGIN" '
+                                         f'>"$RUNNER_TEMP/tested"; exit {status}')):
+                    tool = Path(temp) / name
+                    tool.write_text(f'#!/bin/sh\n{body}\n')
+                    tool.chmod(0o755)
+                assertions = Path(temp) / 'identity-deb/assertions.txt'
+                assertions.parent.mkdir()
+                assertions.write_text('earlier\n')
+                result = subprocess.run(
+                    ['bash', '-e', '-c', script], cwd=temp, capture_output=True, timeout=30,
+                    env=dict(os.environ, RUNNER_TEMP=temp, PATH=temp + os.pathsep + os.environ['PATH']))
+                self.assertEqual(result.returncode, status)
+                self.assertTrue((Path(temp) / 'tested').read_text().endswith(
+                    '/usr/share/nautilus-python/extensions/tuna-clouddrive.py'))
+                self.assertEqual([row.split(' pass ')[0] for row in assertions.read_text().splitlines()],
+                                 ['earlier'] + (['G-CLOUDDRIVE-FILES-DEB'] if status == 0 else []))
+        self.assertIn('proof:G-CLOUDDRIVE-FILES-DEB',
+                      (ROOT / 'docs/parity/P-EX-CLOUDDRIVE.md').read_text())
 
     def test_journey_proves_the_installed_greeter(self):
         # The login screen from the installed .deb's own binaries, after

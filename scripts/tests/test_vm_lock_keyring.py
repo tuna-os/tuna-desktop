@@ -272,19 +272,29 @@ class Problems(unittest.TestCase):
 
 
 class Lane(unittest.TestCase):
-    def test_the_gate_follows_the_smart_card_on_the_source_built_image_only(self):
+    def test_the_gate_follows_the_smart_card_on_both_images(self):
         body = next(node for node in ast.parse(LANE.read_text()).body
                     if isinstance(node, ast.FunctionDef) and node.name == "run_lifecycle").body
         smartcard = next(i for i, node in enumerate(body) if "vm_lock_smartcard" in ast.unparse(node))
+        statements = body[smartcard + 1:smartcard + 3]
         for published in (True, False):
             ran = []
             scope = dict.fromkeys(("qmp", "agent", "evidence", "record"))
             scope |= {"published": published, "serial_path": "serial", "complete_serial": lambda _path: "12345",
                       "lock_password": "types", "password_unlock": "clock"}
             with self.subTest(published=published), \
-                    patch("vm_lock_keyring.run", lambda *args: ran.append((args[4](), *args[5:]))):
-                exec(compile(ast.Module(body=[body[smartcard + 1]], type_ignores=[]), str(LANE), "exec"), scope)
-                self.assertEqual(ran, [] if published else [(5, "types", "clock")])
+                    patch("vm_lock_keyring.run", lambda *args, ran=ran: ran.append((args[4](), *args[5:]))):
+                exec(compile(ast.Module(body=statements, type_ignores=[]), str(LANE), "exec"), scope)
+                self.assertEqual(ran, [(5, "types", "clock")])
+
+    def test_the_published_test_layer_ships_what_the_gate_calls(self):
+        layer = (LANE.parents[1] / "packaging/marlin/vm-lane/Containerfile.published").read_text()
+        # The guest operations, their D-Bus client's binding and the lock's
+        # trace and compositor snapshot, which the drive reads.
+        self.assertIn("COPY packaging/marlin/vm-lane/tuna-vm-lifecycle /usr/libexec/tuna-vm-lifecycle", layer)
+        self.assertRegex(layer, r"tuna-vm-published-pacman qemu-guest-agent [^&]*python-gobject ")
+        self.assertIn("TUNA_COMPOSITOR_STATE=", layer)
+        self.assertIn("TUNA_LOCK_TRACE=1", layer)
 
 
 class Guest(unittest.TestCase):

@@ -17,6 +17,8 @@
 - proof:G-SWIPE-PROGRESS
 - proof:G-SWIPE-GNOME51
 - cargo:opening_and_closing_match_the_gnome_51_capture
+- cargo:the_app_grid_swap_matches_the_gnome_51_capture
+- cargo:search_fades_match_the_gnome_51_capture
 - cargo:neighbouring_cards_carry_their_windows_through_the_transition
 - cargo:a_swipe_matches_the_gnome_51_capture
 - cargo:swipe_release_projects_velocity_like_gnome
@@ -65,5 +67,21 @@ The open and close of the overview are measured on GNOME 51.2 at fixed delays: t
 A neighbouring card starts one workspace pitch from the active one at 0.94 of the whole work area and shrinks with it, opaque, its windows in place on it (workspacesView.js `_updateWorkspacesState`, `vfunc_allocate`); G-SWIPE-PROGRESS checks it at a held half swipe.
 [#1111](https://github.com/tuna-os/tuna-desktop/issues/1111) matches the card's corner radius and shadow to it, which that test does not compare.
 The gesture release is paired with GNOME 51's own swipe trackers (`tests/gnome-reference/swipe-motion-reference.json`): G-SWIPE-GNOME51 and `a_swipe_matches_the_gnome_51_capture` compare held progress, release target and duration on synthetic events, not pixels or a physical touchpad.
-The capture of GNOME 51's picker/app-grid swap and search fade is scripted (`scripts/tuna-gnome-reference --overview-transitions`; `.github/workflows/gnome-reference-capture.yml`, mode `overview-transitions`) and recorded in `tests/gnome-reference/overview-transitions-reference.json` (run 51590356307, GNOME 51.2), but no test compares Tuna with it yet.
-Paired GNOME 51 captures of the picker and app grid, hover, thumbnails, drag, search, dash and panel transitions remain missing for the capture lane ([#499](https://github.com/tuna-os/tuna-desktop/issues/499))
+GNOME 51's picker/app-grid swap and search fade are captured (`scripts/tuna-gnome-reference --overview-transitions`; `.github/workflows/gnome-reference-capture.yml`, mode `overview-transitions`) in `tests/gnome-reference/overview-transitions-reference.json` (run 51590356307, GNOME 51.2), and the compositor's share is compared with it at every sampled time, both ways:
+`the_app_grid_swap_matches_the_gnome_51_capture` holds duration, delay, easing, controls state and the active workspace card (within 2 px, two whole-pixel roundings).
+Between the picker and the grid GNOME's card is up to 6 px taller and 10 px wider than a straight blend of its rests, because GNOME blends the workspace boxes while the card's 12 px margin shrinks as `(1 - p)^2` (`shell-workspace-background.c`, workspacesView.js);
+Tuna draws the same, for the morph and for a held swipe.
+`search_fades_match_the_gnome_51_capture` holds duration, delay, easing, the card's rectangle and its paint opacity (within one byte level): GNOME paints the workspaces with the search fade twice over, and Tuna now does too, while the thumbnails strip fades once.
+Neither test compares pixels.
+
+Open differences from that capture, all in the GTK shell (`crates/shell-gtk`):
+
+| What | GNOME 51.2 | Tuna |
+| --- | --- | --- |
+| App display on Show Apps | slides from y=800 to y=232 over 250 ms ease-out-sine (624, 466, 340, 260 px at 50-200 ms), and back on hide; the sampled actor's opacity stays 255 | does not slide; its content fades over 400 ms ease-out-quad, 100 ms late in, `fade_grid` |
+| Search results, show and clear | fade over 250 ms ease-out-quad (0, 91, 163, 214, 244, 255 in; 255, 163, 91, 40, 10, 0 out) | appear and disappear at once |
+| App display under search | fades out over 250 ms ease-out-quad (255, 163, 91, 40, 10, 0) | is hidden at once (`suspend_grid_for_search`) |
+
+Window previews inside the card during the picker/app-grid swap are not sampled by the capture;
+Tuna blends them straight between their two rests.
+Paired GNOME 51 captures of hover, thumbnails, drag, dash and panel transitions remain missing for the capture lane ([#499](https://github.com/tuna-os/tuna-desktop/issues/499))

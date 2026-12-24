@@ -38,12 +38,15 @@ INITIAL_SETUP_DROP_IN = 'usr/share/tuna-desktop/initial-setup/gnome-initial-setu
 IDENTITY_UNIT = 'usr/lib/systemd/user/tuna-identityd.service'
 IDENTITY_ACTIVATION = 'usr/share/dbus-1/services/org.tunaos.Identity1.service'
 CLOUDDRIVE_UNIT = 'usr/lib/systemd/user/tuna-clouddrive.service'
+CLOUDDRIVE_ENTRY = 'usr/share/applications/org.tuna.CloudDrive.desktop'
+CLOUDDRIVE_PROVIDER = 'usr/share/gnome-shell/search-providers/org.tuna.CloudDrive.search-provider.ini'
 SHELL_SCHEMA = 'usr/share/glib-2.0/schemas/org.tuna.shell.gschema.xml'
 SHELL_KEYS = 'usr/share/gnome-control-center/keybindings/50-tuna-shell.xml'
 DICTATION_SCHEMA = 'usr/share/glib-2.0/schemas/org.tuna.dictation.gschema.xml'
 DICTATION_COMPONENT = 'usr/share/ibus/component/tuna-dictation.xml'
 DICTATION_ENGINE = 'usr/libexec/tuna-dictation-engine'
 NAUTILUS_TAILSCALE = 'usr/share/nautilus-python/extensions/tuna-tailscale.py'
+NAUTILUS_CLOUDDRIVE = 'usr/share/nautilus-python/extensions/tuna-clouddrive.py'
 SESSION = 'usr/share/wayland-sessions/tuna.desktop'
 OLD_SESSION = 'usr/share/wayland-sessions/roost.desktop'
 PAM = 'etc/pam.d/tuna-lock'
@@ -147,11 +150,14 @@ int main(int argc, char **argv) {
                            (IDENTITY_UNIT, (ROOT / 'share/systemd/user/tuna-identityd.service').read_text()),
                            (IDENTITY_ACTIVATION, (ROOT / 'share/dbus-1/services/org.tunaos.Identity1.service').read_text()),
                            (CLOUDDRIVE_UNIT, (ROOT / 'share/systemd/user/tuna-clouddrive.service').read_text()),
+                           (CLOUDDRIVE_ENTRY, (ROOT / 'share/applications/org.tuna.CloudDrive.desktop').read_text()),
+                           (CLOUDDRIVE_PROVIDER, (ROOT / 'share/gnome-shell/search-providers/org.tuna.CloudDrive.search-provider.ini').read_text()),
                            (SHELL_SCHEMA, (ROOT / 'share/glib-2.0/schemas/org.tuna.shell.gschema.xml').read_text()),
                            (SHELL_KEYS, (ROOT / 'share/gnome-control-center/keybindings/50-tuna-shell.xml').read_text()),
                            (DICTATION_SCHEMA, (ROOT / 'share/glib-2.0/schemas/org.tuna.dictation.gschema.xml').read_text()),
                            (DICTATION_COMPONENT, (ROOT / 'share/ibus/component/tuna-dictation.xml').read_text()),
                            (NAUTILUS_TAILSCALE, (ROOT / 'share/nautilus-python/extensions/tuna-tailscale.py').read_text()),
+                           (NAUTILUS_CLOUDDRIVE, (ROOT / 'share/nautilus-python/extensions/tuna-clouddrive.py').read_text()),
                            ('DEBIAN/conffiles', CONFFILES), ('DEBIAN/control', '''Package: tuna-desktop
 Version: 0.1.0~beta.1
 Architecture: amd64
@@ -289,6 +295,8 @@ printf '%s\\n' 'shlibs:Depends=libc6 (>= 2.34)'
                              (IDENTITY_UNIT, 'share/systemd/user/tuna-identityd.service'),
                              (IDENTITY_ACTIVATION, 'share/dbus-1/services/org.tunaos.Identity1.service'),
                              (CLOUDDRIVE_UNIT, 'share/systemd/user/tuna-clouddrive.service'),
+                             (CLOUDDRIVE_ENTRY, 'share/applications/org.tuna.CloudDrive.desktop'),
+                             (CLOUDDRIVE_PROVIDER, 'share/gnome-shell/search-providers/org.tuna.CloudDrive.search-provider.ini'),
                              (SHELL_SCHEMA, 'share/glib-2.0/schemas/org.tuna.shell.gschema.xml'),
                              (SHELL_KEYS, 'share/gnome-control-center/keybindings/50-tuna-shell.xml'),
                              (DICTATION_SCHEMA, 'share/glib-2.0/schemas/org.tuna.dictation.gschema.xml'),

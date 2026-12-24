@@ -191,6 +191,7 @@ pub mod privacy_screen;
 #[cfg(feature = "drm")]
 pub(crate) mod privacy_screen_settings;
 pub mod protocols;
+mod redraw_stats;
 pub mod runtime;
 mod runtime_signal;
 mod sandbox_identity;
@@ -1061,6 +1062,7 @@ impl CompositorHandler for State {
 
     fn commit(&mut self, surface: &wl_surface::WlSurface) {
         crate::grid_trace::commit(self, surface, false);
+        crate::redraw_stats::commit(&self.panel_surfaces, surface);
         self.pointer_scene_dirty = true;
         self.commit_count = self.commit_count.wrapping_add(1);
         on_commit_buffer_handler::<State>(surface);

@@ -1687,6 +1687,24 @@ impl WindowManager {
         }
     }
 
+    /// Each sliding output's logical rectangle, with where its workspaces'
+    /// wallpapers start on it this frame
+    /// ([`crate::workspace_slide::WorkspaceSlide::pages_on`]).
+    pub fn slide_pages(&self) -> Vec<(Rectangle<i32, Logical>, Vec<i32>)> {
+        self.workspace_outputs
+            .iter()
+            .filter(|output| output.primary || !self.workspace_policy.only_on_primary)
+            .filter_map(|output| {
+                let pages = self.workspace_slide.frame_pages_on(output.width)?;
+                let rect = Rectangle::new(
+                    (output.x, output.y).into(),
+                    (output.width, output.height).into(),
+                );
+                Some((rect, pages))
+            })
+            .collect()
+    }
+
     /// Logical output rectangle to clip `id` to while a per-monitor slide is
     /// active (`workspaces-only-on-primary` false; `workspaceAnimation.js:17-24,201-212`).
     pub fn slide_output_rect(&self, id: u64) -> Option<Rectangle<i32, Logical>> {

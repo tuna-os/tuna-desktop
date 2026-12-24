@@ -1,0 +1,112 @@
+#!/usr/bin/env python3
+"""Show what is drawing on the running session, and so costing battery.
+
+Reads each process's GPU time from /proc/<pid>/fdinfo (the kernel's DRM usage
+stats), so it needs no restart and works with any compositor or shell. Run it
+as yourself: it sees your own processes. It also prints the compositor's
+latest TUNA_REDRAW_STATS lines, which name the surfaces that committed.
+"""
+
+import argparse
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+
+def parse_fdinfo(text):
+    """(client key, busy nanoseconds) for a DRM file, else None."""
+    fields = dict(line.split(":", 1) for line in text.splitlines() if ":" in line)
+    client = fields.get("drm-client-id")
+    if client is None:
+        return None
+    busy = sum(
+        int(value.split()[0])
+        for key, value in fields.items()
+        if key.startswith("drm-engine-") and value.strip().endswith(" ns")
+    )
+    return (fields.get("drm-pdev", "").strip(), client.strip()), busy
+
+
+def snapshot(proc):
+    """{DRM client: (pid, busy ns)}. A client shared by several files or
+    processes is counted once."""
+    clients = {}
+    for process in sorted(proc.glob("[0-9]*"), key=lambda path: int(path.name)):
+        try:
+            entries = list((process / "fdinfo").iterdir())
+        except OSError:
+            continue
+        for entry in entries:
+            try:
+                parsed = parse_fdinfo(entry.read_text())
+            except OSError:
+                continue
+            if parsed:
+                clients.setdefault(parsed[0], (int(process.name), parsed[1]))
+    return clients
+
+
+def usage(before, after, seconds):
+    """[(percent of one engine, pid)], busiest first. A client that appeared
+    during the sample has no start to count from and is left out."""
+    busy = {}
+    for client, (pid, end) in after.items():
+        if client in before:
+            busy[pid] = busy.get(pid, 0) + max(0, end - before[client][1])
+    return sorted(((ns / (seconds * 1e9) * 100, pid) for pid, ns in busy.items()), reverse=True)
+
+
+def command(proc, pid):
+    try:
+        raw = (proc / str(pid) / "cmdline").read_bytes()
+    except OSError:
+        return "(exited)"
+    return raw.replace(b"\0", b" ").decode(errors="replace").strip()[:90]
+
+
+def compositor_lines():
+    try:
+        journal = subprocess.run(
+            ["journalctl", "--user", "-b", "-q", "-o", "cat", "--grep", "^tuna-redraw-stats:", "-n", "3"],
+            capture_output=True, text=True, timeout=20, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    return [line for line in journal.stdout.splitlines() if line.startswith("tuna-redraw-stats:")]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--seconds", type=float, default=15, help="length of the sample")
+    parser.add_argument("--delay", type=float, default=0,
+                        help="wait first, to leave the screen alone before sampling")
+    args = parser.parse_args()
+    if args.seconds <= 0 or args.delay < 0:
+        parser.error("--seconds must be positive and --delay not negative")
+    time.sleep(args.delay)
+    proc = Path(os.environ.get("TUNA_REDRAWS_PROC", "/proc"))
+    before, start = snapshot(proc), time.monotonic()
+    if not before:
+        print("No process here reports GPU use (no DRM fdinfo).", file=sys.stderr)
+        return 1
+    time.sleep(args.seconds)
+    rows = usage(before, snapshot(proc), time.monotonic() - start)
+    print(f"GPU time over {args.seconds:g} s (percent of one engine):")
+    for percent, pid in rows:
+        if percent >= 0.05:
+            print(f"{percent:6.1f}%  {pid:>7}  {command(proc, pid)}")
+    if not any(percent >= 0.05 for percent, _ in rows):
+        print("  nothing drew")
+    lines = compositor_lines()
+    if lines:
+        print("\nLatest compositor reports (they may be older than this sample):")
+        print("\n".join(lines))
+    else:
+        print("\nFor the surfaces that commit, restart the session with TUNA_REDRAW_STATS=1.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

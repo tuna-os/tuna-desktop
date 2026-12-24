@@ -235,6 +235,8 @@ CODE_OWNED = [
     ("crates/compositor/src/drm/async_flip.rs", ["drm-smoke"]),
     ("crates/compositor/src/tearing_control.rs", ["drm-smoke"]),
     ("crates/compositor/examples/tuna-scanout-client.rs", ["drm-smoke"]),
+    # D-SMALL-DAMAGE's client: frames per commit of a small animation.
+    ("crates/compositor/examples/tuna-small-damage-client.rs", ["drm-smoke"]),
     # D-CURSOR-CONSTRAINED's pointer lock (#1931).
     ("crates/compositor/examples/tuna-pointer-lock-client.rs", ["drm-smoke"]),
     # Variable refresh rate (#2659): only D-VRR runs a session with it.
@@ -707,7 +709,9 @@ OWNED = [
     ("scripts/tests/test_colord_startup.py", ["drm-smoke"]),
     ("scripts/tests/test_drm_dual.py", ["drm-smoke"]),
     ("scripts/tests/test_drm_frame_cost.py", ["drm-smoke"]),
+    ("scripts/tests/test_drm_hw_cursor.py", ["drm-smoke"]),
     ("scripts/tests/test_drm_input_startup.py", ["drm-smoke"]),
+    ("scripts/tests/test_drm_small_damage.py", ["drm-smoke"]),
     ("scripts/tests/test_display_state_watch.py", ["hotplug"]),
     ("scripts/tests/test_tablet_cycle.py", ["hotplug"]),
     ("scripts/tests/test_native_product.py", ["marlin-vm"]),
@@ -772,12 +776,13 @@ OWNED = [
     # source, journey on the copy in the built .deb, and the
     # Arch package ships it too.
     # The cloud drive's plugin beside it also runs in desktop-proofs, against
-    # the real service (G-CLOUDDRIVE-FILES-MENU, #1979). No package installs
-    # the plugin yet.
+    # the real service (G-CLOUDDRIVE-FILES-MENU, #1979). The packages install
+    # it, and journey tests the copy in the .deb (G-CLOUDDRIVE-FILES-DEB).
     ("share/nautilus-python/extensions/tuna-clouddrive.py",
      ["journey", "arch-package", "desktop-proofs"]),
     ("share/nautilus-python/*", ["journey", "arch-package"]),
     ("scripts/tests/test_nautilus_tailscale.py", ["journey"]),
+    ("scripts/tests/test_nautilus_clouddrive.py", ["journey"]),
     ("scripts/lib/tuna_localapi_fake.py", ["journey"]),
     ("share/compat/*", ["journey", *PACKAGE_CONSUMERS]),
     # The lock screen's PAM service is a dpkg conffile and an Arch backup
@@ -794,9 +799,18 @@ OWNED = [
     # journey's clean install checks (G-CLOUDDRIVE-DEB) and arch-package builds.
     ("crates/clouddrive/*", ["journey", "arch-package", "desktop-proofs"]),
     ("share/systemd/user/tuna-clouddrive.service", ["journey", "arch-package", "desktop-proofs"]),
+    # Its search provider and desktop file (#1978): packaged the same way, and
+    # desktop-proofs checks them against the shell and the service
+    # (G-CLOUDDRIVE-SEARCH).
+    ("share/gnome-shell/search-providers/org.tuna.CloudDrive.search-provider.ini",
+     ["journey", "arch-package", "desktop-proofs"]),
+    ("share/applications/org.tuna.CloudDrive.desktop", ["journey", "arch-package", "desktop-proofs"]),
     # The attended-help invitation library (#1825): its contract test records
     # G-ASSIST-* there, and nothing installs it.
     ("crates/assist/*", ["desktop-proofs"]),
+    # Its LAN transport (#1825, ADR 0023 step 3a): G-ASSIST-LAN-* there, and
+    # nothing installs it either.
+    ("crates/assisted/*", ["desktop-proofs"]),
     # The identity service (#1547): the packages build and install it,
     # desktop-proofs runs the built daemon (G-IDENTITY-*), and journey starts
     # it from the .deb's own activation file (G-IDENTITY-DEB).
@@ -859,12 +873,15 @@ OWNED = [
     ("scripts/lib/drm_dual.py", ["drm-smoke"]),
     ("scripts/lib/drm_kms_readback.py", ["drm-smoke"]),
     ("scripts/lib/drm_cursor_plane.py", ["drm-smoke"]),
+    # The flag-on passes of the DRM pointer proofs (#1931): both lanes'.
+    ("scripts/lib/drm_hw_cursor.py", ["drm-smoke", "hotplug"]),
     ("scripts/lib/drm_main_loop_stall.sh", ["drm-smoke"]),
     ("scripts/lib/drm_primary_plane.py", ["drm-smoke"]),
     ("scripts/lib/drm_async_flip.py", ["drm-smoke"]),
     # D-SCANOUT-COST's and D-CURSOR-COST's sampler (#1045), and the GPU
     # measurement run on it, whose unit tests are the sampler's.
     ("scripts/lib/drm_frame_cost.py", ["drm-smoke"]),
+    ("scripts/lib/drm_small_damage.py", ["drm-smoke"]),
     ("scripts/tuna-drm-cost", ["drm-smoke"]),
     ("scripts/lib/drm_input_startup.py", ["drm-smoke"]),
     # D-TOUCHPAD-PINCH-HOLD's comparison of a fling with a held one.
@@ -967,11 +984,13 @@ OWNED = [
     ("scripts/lib/vm_lock_smartcard.py", ["marlin-vm"]),
     ("scripts/lib/vm_lock_keyring.py", ["marlin-vm"]),
     ("scripts/lib/vm_lock_user_switch.py", ["marlin-vm"]),
+    ("scripts/lib/vm_lock_second_user.py", ["marlin-vm"]),
     # The nested lock proof's fprintd (gtk-shell), also V-LOCK-FPRINT's in
     # the VM image.
     ("scripts/lib/tuna-fprintd-mock.py", [*CORE, "marlin-vm"]),
     ("scripts/lib/vm_retention.py", ["marlin-vm"]),
     ("scripts/lib/vm_datetime_persist.py", ["marlin-vm"]),
+    ("scripts/lib/vm_multitasking.py", ["marlin-vm"]),
     ("scripts/lib/vm_focus_persist.py", ["marlin-vm"]),
     ("scripts/lib/vm_background_persist.py", ["marlin-vm"]),
     ("scripts/lib/vm_custom_shortcuts.py", ["marlin-vm"]),
@@ -991,6 +1010,7 @@ OWNED = [
     ("scripts/lib/vm_app_integration.py", ["marlin-vm"]),
     ("scripts/lib/vm_removable_media.py", ["marlin-vm"]),
     ("scripts/lib/vm_mount_handler.py", ["marlin-vm"]),
+    ("scripts/lib/vm_encrypted_media.py", ["marlin-vm"]),
     ("scripts/lib/vm_desktop_gates.py", ["marlin-vm"]),
     ("scripts/lib/vm_wm_gates.py", ["marlin-vm"]),
     ("scripts/lib/vm_shell_gates.py", ["marlin-vm"]),

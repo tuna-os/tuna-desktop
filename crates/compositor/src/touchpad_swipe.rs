@@ -624,6 +624,13 @@ mod tests {
                             number(&hold["container_x"]),
                             1.0,
                         );
+                        // GNOME's dark gap between the two workspaces.
+                        let pages = replay.slide.pages_on(WIDTH, t0).unwrap();
+                        let gaps = crate::workspace_slide::gaps(WIDTH, &pages);
+                        let gnome = f64::from(WIDTH) + number(&hold["container_x"]);
+                        assert_eq!(gaps.len(), 1, "{what}: {gaps:?}");
+                        near(&what, f64::from(gaps[0].0), gnome, 1.0);
+                        assert_eq!(gaps[0].1, WORKSPACE_SPACING, "{what}");
                         replay.slide.value(t0).unwrap()
                     };
                     near(&what, progress, number(&hold["progress"]), 0.001);
