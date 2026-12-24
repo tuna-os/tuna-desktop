@@ -2,7 +2,7 @@
 
 **Behavior:** Keyboard input-source policy (per-window sources, MRU), remembered Num Lock and custom shortcuts
 
-**Status:** partial
+**Status:** pass
 
 **Owner:** —
 
@@ -66,6 +66,8 @@
 - proof:G-GSD-CUSTOM-RESTART
 - proof:V-STOCK-CUSTOM-SHORTCUTS
 - cargo:settings_alone_inhibits_without_a_prompt
+- proof:V-CUSTOM-SHORTCUTS
+- proof:V-NUMLOCK-PERSIST
 
 **Evidence:**
 
@@ -75,7 +77,7 @@ Super+Space opens GNOME's switcher popup (a quick tap flips to the second most r
 with `per-window` each window and the overview restore their own source and new windows start on the first (G-INPUT-SOURCE-MRU, G-INPUT-PER-WINDOW).
 The shell sets the compositor's layout by index (`SetInputSource`, wire 0.96) on every activation, so a restarted shell puts it on the source it shows;
 a layout an XKB group toggle such as `grp:caps_toggle` locks is reported back (`InputSourceChanged`) and becomes the shell's current source, in the MRU order, the window's memory and the panel (G-INPUT-SOURCE-SYNC).
-The compositor keeps Num Lock, Caps Lock and the active layout across keymap reloads as mutter does (additive Smithay patch), restores `numlock-state` at startup while `remember-numlock-state` is set and saves every change (`crates/compositor/src/numlock.rs`; G-NUMLOCK covers saving and reloads, startup restore is unit-tested).
+The compositor keeps Num Lock, Caps Lock and the active layout across keymap reloads as mutter does (additive Smithay patch), restores `numlock-state` at startup while `remember-numlock-state` is set and saves every change (`crates/compositor/src/numlock.rs`; G-NUMLOCK covers saving and reloads, startup restore is unit-tested, and V-NUMLOCK-PERSIST covers it on the installed image).
 Settings' custom shortcuts (`org.gnome.settings-daemon.plugins.media-keys custom-keybindings`) are run by gnome-settings-daemon 51's media-keys plugin, which the installed session starts and which grabs them through the shell's `org.gnome.Shell` `GrabAccelerators` as in GNOME;
 the GTK proof's G-GSD-LAUNCHER covers a gsd launcher key and G-GSD-CUSTOM presses Bluefin's Ctrl+Alt+T through gsd's grab.
 With real keys against the real gsd-media-keys, the GTK proof also makes GNOME Settings 51.0's own writes for Add, Edit, Reset and Remove Custom Shortcut (G-GSD-CUSTOM-SETTINGS), two shortcuts or a shell keybinding on one chord and Settings' Replace (G-GSD-CUSTOM-CONFLICT), the lock screen (G-GSD-CUSTOM-LOCK), and an absent then restarted gsd-media-keys reading the saved shortcuts (G-GSD-CUSTOM-RESTART).
@@ -88,4 +90,4 @@ The G-GSD-CUSTOM gates make GNOME Settings' writes; V-STOCK-CUSTOM-SHORTCUTS dri
 As in GNOME Shell, Settings inhibits the shell's shortcuts without a prompt while it reads a chord (`crates/shell-gtk/src/shortcut_consent.rs`).
 As GNOME does (keyboard.js `_ibusSetContentType`), the shell drops the IBus sources while a password field has the focus: the most recent XKB source is current, IBus's engine is `xkb:us::eng`, the panel and the switcher list the XKB sources only and `mru-sources` is not saved;
 the next field, or none, brings the sources, their order and the window's own source back, and with IBus sources only nothing changes (G-INPUT-SOURCE-IBUS-PASSWORD).
-Open: the custom-shortcut journey through the Settings window on the installed image, across a real login, is not yet exercised ([#346](https://github.com/tuna-os/tuna-desktop/issues/346))
+On the installed image, V-CUSTOM-SHORTCUTS adds a shortcut in the image's GNOME Settings with real keys, presses it before and after a real reboot and login with the image's gsd-media-keys, and removes it in Settings; V-NUMLOCK-PERSIST turns a remembered Num Lock on with a real key before the same reboot and reads it on in the next session's compositor (`scripts/lib/vm_custom_shortcuts.py`, [#346](https://github.com/tuna-os/tuna-desktop/issues/346)).

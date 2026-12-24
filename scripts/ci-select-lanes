@@ -929,6 +929,7 @@ OWNED = [
     ("scripts/lib/vm_retention.py", ["marlin-vm"]),
     ("scripts/lib/vm_datetime_persist.py", ["marlin-vm"]),
     ("scripts/lib/vm_focus_persist.py", ["marlin-vm"]),
+    ("scripts/lib/vm_custom_shortcuts.py", ["marlin-vm"]),
     ("scripts/lib/vm_guest_agent.py", ["marlin-vm"]),
     # The fresh-accounts journey (tuna-vm-lane --fresh-accounts).
     ("scripts/lib/fresh_accounts.py", ["marlin-vm"]),

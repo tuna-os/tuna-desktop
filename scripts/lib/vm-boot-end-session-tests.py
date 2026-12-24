@@ -22,6 +22,7 @@ loader = importlib.machinery.SourceFileLoader("vm_boot_lane", str(Path(__file__)
 spec = importlib.util.spec_from_loader(loader.name, loader)
 lane = importlib.util.module_from_spec(spec)
 loader.exec_module(lane)
+import vm_custom_shortcuts  # noqa: E402
 import vm_focus_persist  # noqa: E402
 
 
@@ -1503,6 +1504,24 @@ class ConfirmedPowerGates(unittest.TestCase):
     """#1210: V-RESTART and V-POWER-OFF, from the state V-LOCKDOWN leaves."""
 
     def drive(self, fault=None, receipt=None, published=False):
+        def stand_in(gate):
+            """test_vm_custom_shortcuts.py drives the real gates; here only
+            where in V-RESTART's two sessions the lane calls them."""
+            class StandIn:
+                def __init__(self, evidence, record, qmp):
+                    self.record, self.steps = record, []
+
+                def before(self, agent):
+                    self.steps.append(("before", guest.boot, dict(guest.focus_keys)))
+
+                def after(self, agent):
+                    self.steps.append(("after", guest.boot, dict(guest.focus_keys)))
+
+                def finish(self):
+                    self.record(gate, True, "stand-in")
+                    guest.shortcut_steps[gate] = self.steps
+            return StandIn
+
         def connect(_path):
             guest.poisoned = False
             return guest
@@ -1512,18 +1531,21 @@ class ConfirmedPowerGates(unittest.TestCase):
             Path(serial).write_text("")
             guest, recorded = FakePowerGuest(serial, fault, receipt), {}
             guest.frame = lambda path: None
+            guest.shortcut_steps = {}
             def record(gate, ok, detail):
                 self.assertNotIn(gate, recorded, "one verdict per gate")
                 recorded[gate] = (ok, detail)
             with patch.object(lane, "time", guest), patch.object(vm_focus_persist, "time", guest), \
                     patch.object(lane.guest_agent, "GuestAgent", connect), \
+                    patch.object(vm_custom_shortcuts, "CustomShortcuts", stand_in("V-CUSTOM-SHORTCUTS")), \
+                    patch.object(vm_custom_shortcuts, "NumlockPersist", stand_in("V-NUMLOCK-PERSIST")), \
                     patch.object(lane, "await_login", lambda agent, _deadline: (agent.logged_in, None)):
                 lane.run_confirmed_power_gates(guest, "unused.sock", out, serial, guest, record, published=published)
             evidence = json.loads(Path(out, "lifecycle", "confirmed-power.json").read_text())
             focus = json.loads(Path(out, "lifecycle", "focus-persist.json").read_text())
         guest.focus_report = focus
         self.assertEqual(set(recorded), {*lane.CONFIRMED_POWER_GATES, "V-PRIVACY-PERSIST", "V-DATETIME-PERSIST",
-                                         "V-FOCUS-PERSIST"})
+                                         "V-FOCUS-PERSIST", "V-CUSTOM-SHORTCUTS", "V-NUMLOCK-PERSIST"})
         return guest, recorded, evidence
 
     def test_both_gates_pass_from_the_session_lockdown_left_logged_in(self):
@@ -1562,6 +1584,14 @@ class ConfirmedPowerGates(unittest.TestCase):
                 self.assertIn("boot-2 -> boot-3", recorded["V-FOCUS-PERSIST"][1])
                 self.assertEqual(guest.focus_report["restarted"]["settings"], vm_focus_persist.VALUES)
                 self.assertEqual(guest.focus_keys, FOCUS_ORIGINAL)
+
+    def test_settings_gates_run_in_both_sessions_with_the_users_own_focus_policy(self):
+        """#346: Settings takes keys before the focus gate sets its policy,
+        and after it put the user's back."""
+        guest, _, _ = self.drive()
+        for gate in ("V-CUSTOM-SHORTCUTS", "V-NUMLOCK-PERSIST"):
+            self.assertEqual(guest.shortcut_steps[gate],
+                             [("before", 2, FOCUS_ORIGINAL), ("after", 3, FOCUS_ORIGINAL)])
 
     def test_each_focus_persistence_fault_fails_that_gate_alone(self):
         """The user's values come back, whatever failed and whichever

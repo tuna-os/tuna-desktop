@@ -4621,12 +4621,18 @@ def run_confirmed_power_gates(qmp, agent_path, out, serial_path, vm, record, *, 
     V-PRIVACY-PERSIST (#356) sets privacy keys in the session that Restart…
     ends and reads them back in the next one; V-DATETIME-PERSIST (#359) does
     the same with a time zone, and V-FOCUS-PERSIST (#347) with the focus
-    policy, set last."""
+    policy, set last. V-CUSTOM-SHORTCUTS and V-NUMLOCK-PERSIST (#346) add a
+    shortcut in Settings and turn Num Lock on there, and need both after the
+    next login. The next session is checked in reverse order, so the focus
+    policy is the user's own again before Settings takes keys."""
+    from vm_custom_shortcuts import CustomShortcuts, NumlockPersist
     from vm_datetime_persist import DatetimePersist
     from vm_focus_persist import FocusPersist
     from vm_retention import PrivacyPersist
-    persists = [kind(os.path.join(out, "lifecycle"), record)
-                for kind in (PrivacyPersist, DatetimePersist, FocusPersist)]
+    evidence = os.path.join(out, "lifecycle")
+    persists = [PrivacyPersist(evidence, record), DatetimePersist(evidence, record),
+                CustomShortcuts(evidence, record, qmp), NumlockPersist(evidence, record, qmp),
+                FocusPersist(evidence, record)]
     scratch_ppm = os.path.join(out, "confirmed-power-greeter.ppm")
     result, agent = {}, None
     gate = "V-RESTART"
@@ -4641,7 +4647,7 @@ def run_confirmed_power_gates(qmp, agent_path, out, serial_path, vm, record, *, 
         return True
 
     def persistence(step):
-        for persist in persists:
+        for persist in persists if step == "before" else reversed(persists):
             getattr(persist, step)(agent)
             # A probe that timed out leaves its connection unusable; the next
             # probe and the power gates go on with a fresh one, on which the
@@ -6451,6 +6457,7 @@ def main():
                      *CONFIRMED_POWER_GATES):
             results.setdefault(gate, (False, NotReached("the lifecycle never reached the end-session gates")))
 
+        from vm_custom_shortcuts import CustomShortcuts, NumlockPersist
         from vm_datetime_persist import GATE as DATETIME_PERSIST_GATE
         from vm_focus_persist import GATE as FOCUS_PERSIST_GATE
         from vm_retention import GATE as RETENTION_GATE, PERSIST_GATE
@@ -6458,6 +6465,8 @@ def main():
             results.setdefault(gate, (False, NotReached("the lifecycle never reached the privacy retention gates")))
         results.setdefault(DATETIME_PERSIST_GATE, (False, NotReached("the lifecycle never reached the time zone restart gate")))
         results.setdefault(FOCUS_PERSIST_GATE, (False, NotReached("the lifecycle never reached the focus policy restart gate")))
+        results.setdefault(CustomShortcuts.GATE, (False, NotReached("the lifecycle never reached the custom shortcut restart gate")))
+        results.setdefault(NumlockPersist.GATE, (False, NotReached("the lifecycle never reached the Num Lock restart gate")))
 
         results.setdefault(PANEL_LAYOUT_GATE, (False, NotReached("the tour never reached the installed panel layout gate")))
         results.setdefault(STATUS_CLICK_GATE, (False, NotReached("the tour never reached the status area click gate")))
