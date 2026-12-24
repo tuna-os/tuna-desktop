@@ -375,6 +375,13 @@ G-KEYRING-PINENTRY: pinentry-gnome3 returns the typed passphrase. They need
 `gnome-keyring`, `secret-tool`, gcr 4's `/usr/libexec/gcr-ssh-agent` (`gcr4` on
 Ubuntu) and `pinentry-gnome3`; `keyring-real-*.png` in DIR show their prompts.
 
+`scripts/tuna-gtk-shell-proof --background-menu-only --artifacts DIR` runs
+G-BACKGROUND-MENU (#1184): a right click, then a primary press held past
+500 ms, on the wallpaper must open "Change Background…", "Display Settings"
+and "Settings". Each row must run a stand-in `gnome-control-center` with its
+panel, Escape must close the menu, and a short click must open nothing.
+`background-menu.png` in DIR shows the menu.
+
 `scripts/tuna-gtk-shell-proof --clipboard-only --artifacts DIR` runs the
 clipboard history gates (#1556, `docs/design/clipboard-history.md`) with a
 GTK client (`scripts/lib/tuna-clipboard-client.py`) that copies and pastes
@@ -676,12 +683,16 @@ off and on again restores 50, GNOME's saved brightness) and
 G-QS-AIRPLANE-KBD-ABSENT (both tiles hide when the daemons leave). No
 radio or keyboard backlight is touched; hardware qualification is #1049.
 `scripts/tuna-gtk-shell-proof --cloud-drives-only --artifacts DIR` proves
-Tuna's Cloud Drives tile (P-EX-CLOUDDRIVE) with the same real clicks
+Tuna's Cloud Drives tile and notifications (P-EX-CLOUDDRIVE) with real clicks
 (`scripts/lib/tuna-cloud-drives-proof.sh`) against an emulated service,
 `scripts/lib/tuna-clouddrive-stub.py`: G-QS-CLOUD-DRIVES (the tile tells the
 service's state, two clicks send SetPaused true and false, and the menu
-opens the folder in a recording handler) and G-QS-CLOUD-DRIVES-ABSENT (no
-tile without the service, without a folder, or after the service leaves).
+opens the folder in a recording handler), G-QS-CLOUD-DRIVES-ABSENT (no
+tile without the service, without a folder, or after the service leaves) and
+G-CLOUD-DRIVES-NOTIFY (a conflict's banner, whose Show Conflict calls the
+stand-in file manager with both escaped URIs; none for a conflict outside the
+drive's folder; two conflicts in one notification; error, syncing, error told
+once and taken back at up to date).
 
 `scripts/tuna-dock-monitors-proof --out DIR` (hotplug lane; Linux 6.19+
 vkms configfs, sudo) runs the dock on real DRM outputs with the hotplug

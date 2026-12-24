@@ -134,7 +134,7 @@ Accepted differences from GNOME 51: touch points are mapped back through the zoo
 
 `scripts/tuna-gtk-accessibility-proof GTK_TEST_EXECUTABLE SOURCE_COMMIT ARTIFACT_DIRECTORY` runs the ignored `accessibility::tests::live_menu_and_focus_settings` test using actual GTK widgets, settings callbacks, and timers. Each run owns a mode 0700 runtime directory, private session and accessibility buses, a free Xvfb display, and memory settings, and records binary/source identity plus GTK version. A persistent guard queries the private bus for its daemon and registry processes, retains pidfds before the test starts, and verifies their exit before the runtime directory is removed. Query failure refuses proof. The dedicated focus schema fixture allows older hosts to exercise the new key without changing installed schemas or the user's settings.
 
-Scope: source GTK widget behavior on the recorded host. Nested shell pixels from real keys and the restart case are covered by the journey gates in the next section. On the installed image, V-A11Y-CLIENT and V-A11Y-RESTART ([vm-lifecycle.md](vm-lifecycle.md)) cover GTK4 and GTK3 clients of the animation preference and the accessibility menu across a shell restart. Qt clients, the focus timeout on the installed image and paired GNOME behavior still need qualification. Pure policy tests and this focused source proof alone do not close P-A11Y-05.
+Scope: source GTK widget behavior on the recorded host. Nested shell pixels from real keys and the restart case are covered by the journey gates in the next section. On the installed image, V-A11Y-CLIENT and V-A11Y-RESTART ([vm-lifecycle.md](vm-lifecycle.md)) cover GTK4 and GTK3 clients of the animation preference and the accessibility menu across a shell restart, and V-A11Y-FOCUS covers the focus timeout through GTK's native property. Paired GNOME behavior still needs qualification. Qt clients are untested; the GTK3 client meets the requirement for a second toolkit. Pure policy tests and this focused source proof alone do not close P-A11Y-05.
 
 The wrapper emits `G-A11Y-PREFS pass` in `assertions.txt` only after the actual widget receipt, retained pidfds, verified registry/bus/launcher/Xvfb exits, and removed runtime directory all succeed. It clears previous receipts and assertions before starting. CI runs this proof explicitly; listing an ignored Cargo test is insufficient evidence that it ran.
 
@@ -147,7 +147,7 @@ Exact implementation source `88aa154950603ca5d60efc0d678b5a349c557fcc` was compi
 - Strict GTK lint: `cargo clippy -p tuna-shell-gtk --all-targets -- -D warnings` passed. Log: `/tmp/tuna-v1-a11y-clippy.log`.
 - Shellcheck, shell syntax, Rust formatting, and the 428-key settings inventory check passed.
 
-The manifest records host GTK **4.14.5**, private display/session/accessibility bus identities and mode 0700 runtime. `owned-accessibility.json` confirms retained pidfds and verified exit for the private registry and bus daemon; the runtime directory was removed. The newer native GTK property branch is source-reviewed and compiled but was not exercised on this host. The remaining qualification scope above applies; this is a partial P-A11Y-05 receipt.
+The manifest records host GTK **4.14.5**, private display/session/accessibility bus identities and mode 0700 runtime. `owned-accessibility.json` confirms retained pidfds and verified exit for the private registry and bus daemon; the runtime directory was removed. The newer native GTK property branch is source-reviewed and compiled but was not exercised on this host (V-A11Y-FOCUS now covers it on the installed image). The remaining qualification scope above applies; this is a partial P-A11Y-05 receipt.
 
 ## Focus indication and the accessibility menu in the running shell (#351)
 
@@ -163,7 +163,7 @@ Onset and expiration are separate assertions: the indication must first appear w
 
 Scope and remaining differences from GNOME 51:
 
-- These gates run in the nested GTK session on the CI host's GTK 4.14, so the older-toolkit timer path is exercised. The native `gtk-keyboard-focus-visible-timeout` property path (GTK 4.23.3 and later) is not exercised in a running shell.
+- These gates run in the nested GTK session on the CI host's GTK 4.14, so the older-toolkit timer path is exercised. The native `gtk-keyboard-focus-visible-timeout` property path (GTK 4.23.3 and later) is exercised in the running shell on the installed Marlin image by V-A11Y-FOCUS ([vm-lifecycle.md](vm-lifecycle.md)), which fails if the image's GTK lacks the property.
 - The installed-package run proves only the focus gates. It keeps its original shell for G-INSTALLED-STABLE, so it skips the restart gate.
 - Paired GNOME 51 captures and hardware sessions are still missing.
 - GNOME Shell's own St chrome does not read `keyboard-focus-visible-timeout`: a focused GNOME panel button stays lit for as long as it has key focus. Tuna's shell is GTK and applies the key, so with the default its panel indication clears after three seconds while focus stays. This is a known difference, not a GNOME behaviour.

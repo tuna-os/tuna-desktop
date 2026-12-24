@@ -780,13 +780,24 @@ pub const MINORS: &[u16] = &[
     // resize ends. Decoding bounds the rectangle as `ShowCloseDialog`'s and
     // refuses a negative count (#1946).
     104,
-    // `0.105` appends the envelope of the named features (#2662, ADR 0026):
+    // `0.105` appends the compositor-to-shell `BackgroundMenu` message: a
+    // right click or long press on the bare wallpaper opens gnome-shell's
+    // background menu (#1184).
+    //
+    // Background menu (0.105): `Message::BackgroundMenu { connector, x, y }`
+    // (appended, peers >=105) asks for gnome-shell's background menu
+    // ("Change Background…", "Display Settings", "Settings") after a right
+    // click, or a press or touch held 500 ms, on the bare wallpaper.
+    // `x`/`y` are logical pixels local to the output `connector` (`None`:
+    // the primary output). Never sent while locked (#1184).
+    105,
+    // `0.106` appends the envelope of the named features (#2662, ADR 0026):
     // `Message::Features { names }`, sent once per connection by each side
-    // to a peer >=105, and `Message::Feature` and `CommandKind::Feature`
+    // to a peer >=106, and `Message::Feature` and `CommandKind::Feature`
     // `{ name, body }`, sent only to a peer that listed the name. A new
     // message, command or field is now a file in `src/features/` and claims
     // no minor: append one here only to change the envelope itself.
-    105,
+    106,
 ];
 
 /// The newest minor. Does not compile unless [`MINORS`] ascends without a

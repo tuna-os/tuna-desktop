@@ -768,7 +768,8 @@ impl<'a> Session<'a> {
     /// older than 0.45 the tablet OSD messages, nor older than 0.48
     /// `WorkspaceProgress`, nor older than 0.49 `OverviewSwipe`, nor older
     /// than 0.50 the close-dialog messages, nor older than 0.61
-    /// `OskGesture`, and receive nothing.
+    /// `OskGesture`, nor older than 0.105 `BackgroundMenu`, and receive
+    /// nothing.
     pub fn send_window_menu(&mut self, menu: &Message) -> Result<(), ControlError> {
         if matches!(menu, Message::ConfirmDisplayChange { .. }) && self.peer_minor < 42 {
             return Ok(());
@@ -784,6 +785,9 @@ impl<'a> Session<'a> {
             Message::ShowCloseDialog { .. } | Message::HideCloseDialog { .. }
         ) && self.peer_minor < 50
         {
+            return Ok(());
+        }
+        if matches!(menu, Message::BackgroundMenu { .. }) && self.peer_minor < 105 {
             return Ok(());
         }
         let tablet = matches!(
@@ -2315,6 +2319,7 @@ impl<'a> Session<'a> {
             | Message::MonitorSwitch { .. }
             | Message::InputSourceChanged { .. }
             | Message::ResizePopup { .. }
+            | Message::BackgroundMenu { .. }
             | Message::Features { .. }
             | Message::Feature { .. }
             | Message::Error { .. } => {
@@ -2385,6 +2390,7 @@ fn message_kind(msg: &Message) -> &'static str {
         Message::StripView { .. } => "StripView",
         Message::WindowSandboxes { .. } => "WindowSandboxes",
         Message::InputSourceChanged { .. } => "InputSourceChanged",
+        Message::BackgroundMenu { .. } => "BackgroundMenu",
         Message::ShowOsd { .. } => "ShowOsd",
         Message::ShowPadOsd(_) => "ShowPadOsd",
         Message::PadOsdLabels { .. } => "PadOsdLabels",

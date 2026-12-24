@@ -28,7 +28,7 @@ its validation. The file name is the name on the wire. The crate's `build.rs`
 finds the files and generates the module list and `FEATURES`, so there is no
 shared list to edit.
 
-Minor 0.105 is the last one a new message needs. It appends an envelope:
+Minor 0.106 is the last one a new message needs. It appends an envelope:
 
 | Variant | Direction | Carries |
 |---|---|---|
@@ -41,7 +41,7 @@ number of names, their length and characters, and the body's length. `Debug`
 shows a body's length and never its bytes.
 
 **Handshake.** Each side sends `Features` once per connection, to a peer of
-minor 105 or later, even when its list is empty: the first real feature then
+minor 106 or later, even when its list is empty: the first real feature then
 changes no frame sequence.
 
 1. The shell sends `Hello`.
@@ -70,10 +70,10 @@ two branches that pick the same name conflict on the file, which is right.
 
 | Shell | Compositor | Result |
 |---|---|---|
-| before 105 | 105 or later | Negotiates. The shell is sent none of the three variants. |
-| 105 or later | before 105 | Negotiates. The shell sends no list, and `send_feature` returns `None`. |
+| before 106 | 106 or later | Negotiates. The shell is sent none of the three variants. |
+| 106 or later | before 106 | Negotiates. The shell sends no list, and `send_feature` returns `None`. |
 | any | newer minor than the shell's | The shell refuses the compositor, as before (`is_compatible_with`). |
-| 105 or later | same minor, other features | Negotiates. Each side sends only what the other listed. |
+| 106 or later | same minor, other features | Negotiates. Each side sends only what the other listed. |
 
 A shell ignores a feature it has no use for. The compositor answers a feature
 command it has no handler for with the typed `UnknownCommand` error. Both keep
