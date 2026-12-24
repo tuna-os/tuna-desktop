@@ -4,12 +4,18 @@
 
 **Status:** partial
 
-**Owner:** The user starts the tour from the Window Layout menu, on their own windows. The automatic offer, the practice windows, the shortcuts overlay entry and Mosaic's steps are tracked in #2015.
+**Owner:** The user takes the tour from the offer made when they first turn Scrolling on, or starts it from the Window Layout menu, on their own windows. The practice windows, the shortcuts overlay entry, Mosaic's steps and offer, and a proof that drives the tour to its end are tracked in #2015.
 
 **Tests:**
 
 - proof:G-SCROLL-TOUR
 - proof:G-SCROLL-TOUR-EVENTS
+- proof:G-SCROLL-TOUR-OFFER
+- cargo:turning_scrolling_on_offers_the_tour_once
+- cargo:both_answers_to_the_offer_are_remembered
+- cargo:a_suppressed_offer_is_kept_for_later
+- cargo:only_a_user_session_without_the_welcome_dialog_may_offer
+- cargo:a_lock_or_leaving_scrolling_closes_the_offer_without_an_answer
 - cargo:layout_events_report_opening_but_not_closing_a_window
 - cargo:layout_events_report_focusing_and_moving_a_column
 - cargo:layout_events_report_cycling_and_adjusting_a_width
@@ -49,4 +55,5 @@
 Compositor tests with real Wayland clients prove it in the desktop-proofs lane.
 The shell has the steps (`crates/shell-gtk/src/layout_tour.rs`) and shows them on a card (`crates/shell-gtk/src/layout_tour_window.rs`) that the Window Layout menu opens.
 G-SCROLL-TOUR in the gtk-shell lane starts it, takes its first two steps, and leaves it with Skip and with Super+Shift+T.
-Nothing offers the tour automatically yet.
+The same card offers the tour once, on the first switch to Scrolling; G-SCROLL-TOUR-OFFER turns Scrolling on, finds both buttons, presses Skip and sees no second offer.
+The offer's buttons cannot be reached by keyboard alone, since the card takes the keyboard only when pressed; the menu item is the keyboard route to the tour.
