@@ -194,7 +194,9 @@ Who may call `org.gnome.Shell` is the GTK shell's own list, in the same file
 | `org.gnome.Shell.Brightness` (dimming when idle) | The same code as the GTK shell |
 | `org.gnome.Shell.Wacom.PadOsd` | Missing |
 | `org.kde.StatusNotifierWatcher` | The same code as the GTK shell, while the tray is on |
-| `com.canonical.Unity.LauncherEntry`, IBus panel, extensions, Compass's windows | Missing |
+| `org.tunaos.compass.Shell.Windows` (Compass's windows) | The same code as the GTK shell: the apps of `org.tuna.shell.launcher list-windows-allowed-clients` get the list, others are asked about once |
+| `org.tuna.Shell.ClipboardHistory1` | The compositor's, with either shell. Runa asks the user once for each app |
+| `com.canonical.Unity.LauncherEntry`, IBus panel, extensions | Missing |
 | `org.gtk.MountOperationHandler` | Missing. It asks for passwords |
 | `org.gnome.ScreenSaver` | Missing. It locks the session |
 | `org.gnome.Shell.Screencast`, the portal for the camera and microphone switches | Missing. They are about consent to capture |

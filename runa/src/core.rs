@@ -30,6 +30,7 @@ use crate::capture::{self, Shot, Taken};
 use crate::clipboard::{self, Clipboard};
 use crate::clock::{self, ClockSettings};
 use crate::commands;
+use crate::compass::{self, Windows};
 use crate::dates::Dates;
 use crate::device_dialog::Devices;
 use crate::displays::{self, Sources};
@@ -1336,7 +1337,10 @@ fn watch_control(core: &Shared) {
                 .as_ref()
                 .map(|c| c.connection_generation());
             let programs = source.borrow().programs.clone();
-            programs.iter().for_each(|p| p.control_changed(now));
+            for p in programs.iter() {
+                p.control_changed(now);
+                p.sync_compass_windows();
+            }
             if now != Some(generation) {
                 share(&source, |s, at| s.connected(now.unwrap_or(0), at));
                 authenticate(&source, Auth::reconnected);
@@ -2382,12 +2386,29 @@ fn start_programs(core: &Shared) {
             Some(request)
         }
     };
-    let programs = programs::start(Programs {
+    let programs = Programs {
         ask: Box::new(ask),
         overview: Box::new(overview),
         grab: Box::new(grab),
         token: Box::new(|| crate::tokens::mint(None)),
-    });
+    };
+    let lent = core.clone();
+    let asked = core.clone();
+    let windows = Windows {
+        control: Box::new(move |f| match lent.try_borrow_mut() {
+            Ok(mut c) => c.control.as_mut().map(f).is_some(),
+            Err(_) => false,
+        }),
+        ask: Box::new(move |app| {
+            let (core, app) = (asked.clone(), app.to_owned());
+            glib::idle_add_local_once(move || {
+                core.borrow_mut().permits.windows(app);
+                refresh(&core);
+            });
+        }),
+        names: compass::names(),
+    };
+    let programs = programs::start(programs, Some(Rc::new(windows)));
     core.borrow_mut().programs = Some(programs);
 }
 

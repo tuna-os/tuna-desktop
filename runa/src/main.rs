@@ -136,6 +136,7 @@ mod clipboard;
 mod clipboard_menu;
 mod clock;
 mod commands;
+mod compass;
 mod core;
 mod dash;
 mod dates;
