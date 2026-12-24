@@ -5,7 +5,8 @@
 //! the main thread then sleeps that long, as a page-in or a blocking read
 //! would hold it. Meanwhile the input thread must go on moving the KMS cursor
 //! plane ([`super::cursor_thread`]), which `D-CURSOR-STALL` in
-//! `scripts/tuna-drm-smoke` reads back from the kernel. Unset or empty, nothing is registered.
+//! `scripts/tuna-drm-smoke` reads back from the kernel. Unset or empty,
+//! nothing is registered.
 
 use std::ffi::OsString;
 use std::io;

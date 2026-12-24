@@ -187,17 +187,45 @@ pub trait Kms {
     fn mover(&self) -> Box<dyn MovePlane>;
 }
 
-/// The legacy cursor ioctls. The kernel maps them to the CRTC's cursor
-/// plane and holds its own reference on the framebuffer it shows.
-pub struct LegacyCursor {
+/// The legacy cursor ioctls on one CRTC. They hold nothing of GBM, so a
+/// clone may cross threads.
+#[derive(Clone)]
+struct LegacyIoctls {
     fd: DrmDeviceFd,
-    gbm: GbmDevice<DrmDeviceFd>,
     crtc: crtc::Handle,
-    size: (u32, u32),
 }
 
 // The drm crate deprecates the legacy cursor calls; ADR 0015 chooses them.
 #[allow(deprecated)]
+impl LegacyIoctls {
+    fn set(&self, buffer: Option<&BufferObject<()>>, hotspot: (i32, i32)) -> io::Result<()> {
+        // Virtual GPUs place the host's pointer by the hotspot; a driver
+        // without cursor_set2 still takes the plain call.
+        match self.fd.set_cursor2(self.crtc, buffer, hotspot) {
+            Ok(()) => Ok(()),
+            Err(_) => self.fd.set_cursor(self.crtc, buffer),
+        }
+    }
+
+    fn place(&self, position: (i32, i32)) -> io::Result<()> {
+        self.fd.move_cursor(self.crtc, position)
+    }
+}
+
+impl MovePlane for LegacyIoctls {
+    fn move_to(&self, position: (i32, i32)) -> io::Result<()> {
+        self.place(position)
+    }
+}
+
+/// The cursor through [`LegacyIoctls`]. The kernel maps them to the CRTC's
+/// cursor plane and holds its own reference on the framebuffer it shows.
+pub struct LegacyCursor {
+    ioctls: LegacyIoctls,
+    gbm: GbmDevice<DrmDeviceFd>,
+    size: (u32, u32),
+}
+
 impl Kms for LegacyCursor {
     type Buffer = BufferObject<()>;
 
@@ -219,32 +247,11 @@ impl Kms for LegacyCursor {
     }
 
     fn set(&self, buffer: Option<&Self::Buffer>, hotspot: (i32, i32)) -> io::Result<()> {
-        // Virtual GPUs place the host's pointer by the hotspot; a driver
-        // without cursor_set2 still takes the plain call.
-        match self.fd.set_cursor2(self.crtc, buffer, hotspot) {
-            Ok(()) => Ok(()),
-            Err(_) => self.fd.set_cursor(self.crtc, buffer),
-        }
+        self.ioctls.set(buffer, hotspot)
     }
 
     fn mover(&self) -> Box<dyn MovePlane> {
-        Box::new(LegacyMover {
-            fd: self.fd.clone(),
-            crtc: self.crtc,
-        })
-    }
-}
-
-/// [`LegacyCursor`]'s move, which holds nothing of GBM and may cross threads.
-struct LegacyMover {
-    fd: DrmDeviceFd,
-    crtc: crtc::Handle,
-}
-
-#[allow(deprecated)]
-impl MovePlane for LegacyMover {
-    fn move_to(&self, position: (i32, i32)) -> io::Result<()> {
-        self.fd.move_cursor(self.crtc, position)
+        Box::new(self.ioctls.clone())
     }
 }
 
@@ -283,9 +290,11 @@ impl CursorPlane {
         Some(Self::new(
             name,
             LegacyCursor {
-                fd: drm.device_fd().clone(),
+                ioctls: LegacyIoctls {
+                    fd: drm.device_fd().clone(),
+                    crtc,
+                },
                 gbm: gbm.clone(),
-                crtc,
                 size: (size.w, size.h),
             },
             pointer,
