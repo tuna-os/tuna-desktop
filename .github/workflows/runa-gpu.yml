@@ -1,0 +1,80 @@
+name: Runa on a GPU
+# Measures Runa Tuna and the GTK shell with a real graphics driver (#2564): how fast they start and
+# what they cost. The script, runa/gpu, is on the proof of concept's branch and not on main. This
+# file is on main because GitHub starts by hand only workflows that are there:
+#
+#   gh workflow run runa-gpu.yml --ref claude/upbeat-dirac-m6jn8d
+#
+# The machine is an AWS one from RunsOn, sized in tuna-os/ci. Its decision 0004 keeps those to
+# trusted events, so no pull request starts this.
+on:
+  workflow_dispatch:
+    inputs:
+      scales:
+        description: Display scales to measure at
+        required: false
+        type: string
+        default: '1,2'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: runa-gpu-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # On an ordinary runner, so that the GPU doesn't wait for the compiler.
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - run: test -x runa/gpu || { echo "::error::This branch has no runa/gpu. Start this with --ref claude/upbeat-dirac-m6jn8d"; exit 1; }
+      - run: scripts/ci-apt-get update && scripts/ci-apt-get install -y libseat-dev libinput-dev libudev-dev libgbm-dev libdrm-dev libxkbcommon-dev libxkbcommon-x11-dev pkg-config libgtk-4-dev libfontconfig1-dev libpipewire-0.3-dev libadwaita-1-dev libgweather-4-dev libpam0g-dev libglib2.0-dev meson ninja-build libwayland-dev wayland-protocols
+      - uses: $/.github/actions/ci-tool
+        with:
+          tool: gtk4-layer-shell
+          version: 948622589fbfc8cb6bf1f436ba06592d5802e255
+      - run: cargo build --release --locked -p tuna-compositor -p tuna-shell-gtk
+      - run: ./setup && cargo build --release --locked
+        working-directory: runa
+      - run: mkdir bin && cp target/release/tuna-compositor target/release/tuna-shell-gtk runa/target/release/runa-tuna /usr/local/lib/x86_64-linux-gnu/libgtk4-layer-shell.so* bin/
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: runa-gpu-bin
+          path: bin
+          retention-days: 3
+
+  gpu:
+    needs: build
+    # The pool is in tuna-os/ci's .github/runs-on.yml.
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && format('runs-on={0}/runner=gpu-amd64', github.run_id) || 'ubuntu-24.04' }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: runa-gpu-bin
+          path: bin
+      - run: scripts/ci-apt-get update && scripts/ci-apt-get install -y --no-install-recommends sway xwayland vulkan-tools xvfb xdotool scrot dbus dbus-x11 libglib2.0-bin at-spi2-core python3-gi gir1.2-atspi-2.0 python3-pil adwaita-icon-theme gsettings-desktop-schemas gnome-settings-daemon-common fonts-inter libadwaita-1-0 libgtk-4-1 libgweather-4-0t64 libpipewire-0.3-0t64 libseat1 libinput10 libgbm1 libegl1 libpam0g
+      - name: Measure
+        env:
+          SCALES: ${{ inputs.scales }}
+          LD_LIBRARY_PATH: ${{ github.workspace }}/bin
+        run: |
+          chmod +x bin/tuna-compositor bin/tuna-shell-gtk bin/runa-tuna
+          vulkaninfo --summary
+          /usr/bin/python3 runa/gpu bin bin/runa-tuna --scales "$SCALES" --out gpu-report
+      - if: always()
+        run: if [ -f gpu-report/report.md ]; then cat gpu-report/report.md >>"$GITHUB_STEP_SUMMARY"; fi
+      - if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: runa-gpu-report
+          path: gpu-report
+          if-no-files-found: ignore

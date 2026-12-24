@@ -443,6 +443,9 @@ class Selection(unittest.TestCase):
         self.assertEqual(pr("scripts/lib/vm_input_aids.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("packaging/marlin/vm-lane/tuna-vm-input-aids"),
                          ["arch-package", "marlin-image", "marlin-vm"])
+        # G-IME's engine is also V-IME's, copied into the VM image.
+        self.assertEqual(pr("scripts/lib/tuna-ibus-test-engine.py"),
+                         ["journey", "gtk-shell", "arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_settings_probe.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("packaging/marlin/vm-lane/tuna-vm-settings-probe"),
                          ["arch-package", "marlin-image", "marlin-vm"])
@@ -515,7 +518,8 @@ class Selection(unittest.TestCase):
                 with self.subTest(path=path, run=run):
                     self.assertTrue({"portal-security", "arch-package", *m.CORE, *m.rotation(run, 2)}
                                     <= set(pr(path, run=run)))
-        self.assertIn("portal-security", pr("tests/portal-reference/sound-run.sh"))
+        for path in ("tests/portal-reference/sound-run.sh", "tests/portal-reference/journey-report.sh"):
+            self.assertIn("portal-security", pr(path))
         # V-STOCK-SCREEN-READER (#352): only portal-security turns Orca on in
         # stock Settings; the reader's source keeps the lanes it had.
         for path in ("crates/compositor/src/orca.rs", "scripts/lib/tuna-stock-screen-reader-proof.py"):
@@ -951,6 +955,23 @@ class Selection(unittest.TestCase):
             self.assertIn("hotplug", lanes, run)
             self.assertEqual(pr("scripts/lib/drm_cursor_plane.py", run=run),
                              ["drm-smoke", "arch-package", "marlin-vm"], run)
+
+    def test_direct_scanout_always_runs_drm_smoke(self):
+        # #1045: D-DIRECT-SCANOUT is the only proof against a kernel.
+        for run in range(len(m.ROTATION)):
+            lanes = pr("crates/compositor/src/drm/direct_scanout.rs", run=run)
+            self.assertIn("drm-smoke", lanes, run)
+            self.assertIn("hotplug", lanes, run)
+            for path in ("scripts/lib/drm_primary_plane.py",
+                         "crates/compositor/examples/tuna-scanout-client.rs"):
+                self.assertIn("drm-smoke", pr(path, run=run), (path, run))
+
+    def test_the_input_thread_always_runs_drm_smoke(self):
+        # #1931: D-INPUT-THREAD is its only proof on real libinput.
+        for run in range(len(m.ROTATION)):
+            lanes = pr("crates/compositor/src/drm/input_thread.rs", run=run)
+            self.assertIn("drm-smoke", lanes, run)
+            self.assertIn("hotplug", lanes, run)
 
     def test_the_main_loop_stall_always_runs_drm_smoke(self):
         # #1931: only D-CURSOR-STALL-CONTROL stalls the main loop.

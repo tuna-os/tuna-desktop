@@ -910,6 +910,14 @@
       <default>['&lt;Super&gt;&lt;Control&gt;&lt;Shift&gt;f']</default>
       <summary>Toggle windowed fullscreen</summary>
     </key>
+    <key name="toggle-window-floating" type="as">
+      <default>['&lt;Super&gt;&lt;Control&gt;v']</default>
+      <summary>Float the window above the strip, or tile it again</summary>
+    </key>
+    <key name="switch-focus-between-floating-and-tiling" type="as">
+      <default>['&lt;Super&gt;&lt;Control&gt;&lt;Shift&gt;v']</default>
+      <summary>Switch focus between floating windows and the strip</summary>
+    </key>
     <key name="center-column" type="as">
       <default>['&lt;Super&gt;c']</default>
       <summary>Center the column</summary>
@@ -2193,6 +2201,19 @@
         org.gnome.settings-daemon.plugins.power ambient-enabled, the
         setting GNOME Settings shows under Power. False is GNOME 51: no
         menu on the brightness slider.
+      </description>
+    </key>
+  </schema>
+  <schema id="org.tuna.shell.privacy" path="/org/tuna/shell/privacy/">
+    <key name="capture-exclusion" type="b">
+      <default>false</default>
+      <summary>Offer Hide from Screen Sharing in the window menu</summary>
+      <description>
+        The window menu offers Hide from Screen Sharing: the window and its
+        dialogs stay on screen but are left out of screen sharing, screen
+        recordings and screenshots, until the item is chosen again or the
+        window closes. Turning this key off shows every window in captures
+        again. Off by default to match GNOME Shell 51.
       </description>
     </key>
   </schema>

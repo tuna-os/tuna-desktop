@@ -426,9 +426,20 @@ impl ProtocolVersion {
     /// `StripLayout`: focus, move and resize scroll-mode columns, and read
     /// the column layout (#2014). Positional postcard peers must ship
     /// together.
+    /// `0.100` appends `WorkspacePolicy::capture_exclusion`,
+    /// `ToggleCaptureExclusion` to `WindowAction` and `capture_excluded` to
+    /// `WindowMenu`: Hide from Screen Sharing (#1725). Positional postcard
+    /// peers must ship together.
+    /// `0.101` appends `ToggleStripFloat` to `WindowAction` and
+    /// `strip_floated` to `WindowMenu` (scroll mode's floating layer,
+    /// #1668). Positional postcard peers must ship together.
+    /// `0.102` appends compositor-to-shell `WindowSandboxes`: the Flatpak or
+    /// Snap each sandboxed window comes from, so the shell can tell which
+    /// app a window belongs to. Positional postcard peers must ship
+    /// together.
     pub const CURRENT: Self = Self {
         major: 0,
-        minor: 99,
+        minor: 102,
     };
 
     /// Build a version explicitly (handy for `Hello` probes in tests).
@@ -1899,6 +1910,14 @@ pub enum WindowAction {
     /// it back (Tuna's `toggle-mosaic-float`). Does nothing while Mosaic is
     /// not arranging windows.
     ToggleMosaicFloat,
+    /// Leave the window and its dialogs out of screen casts and screenshots,
+    /// or put them back; on a dialog, the window it belongs to. Does nothing while
+    /// `org.tuna.shell.privacy capture-exclusion` is off. Since 0.100.
+    ToggleCaptureExclusion,
+    /// Move the window from scroll mode's strip to the floating layer above
+    /// it, or back. Does nothing outside scroll mode and for a dialog.
+    /// Since 0.101.
+    ToggleStripFloat,
 }
 
 /// A direction on screen.
@@ -2157,6 +2176,13 @@ pub enum Message {
         /// Whether `ToggleMosaicFloat` would act on it now: not while it is
         /// maximized, fullscreen or tiled to an edge. Since 0.89.
         mosaic_can_toggle: bool,
+        /// Whether it is left out of screen casts and screenshots; `None`
+        /// while `org.tuna.shell.privacy capture-exclusion` is off.
+        /// Since 0.100.
+        capture_excluded: Option<bool>,
+        /// Whether the user floated it above scroll mode's strip; `None`
+        /// when it has no choice (another mode, a dialog). Since 0.101.
+        strip_floated: Option<bool>,
     },
     /// Compositor-to-shell: a workspace key switched workspaces outside
     /// the overview; the shell shows GNOME's switcher popup. Sits last.
@@ -2437,7 +2463,16 @@ pub enum Message {
     /// scroll mode, while locked, and past [`MAX_STRIP_WINDOWS`]. Sent only
     /// to peers advertising minor >= 99.
     StripLayout { layout: Option<StripLayout> },
+    /// Since 0.102: every window whose client runs in a Flatpak or Snap, with
+    /// the sandbox's app id: the start of its desktop files' names, whatever
+    /// app id the client claims. Replaces the previous list. Sent on change
+    /// and in each handshake while not empty, only to peers advertising
+    /// minor >= 102.
+    WindowSandboxes { windows: Vec<(WindowId, String)> },
 }
+
+/// Windows one [`Message::WindowSandboxes`] names at most.
+pub const MAX_SANDBOXED_WINDOWS: usize = 1024;
 
 /// [`StripView`] positions are fractions of the strip times this.
 pub const STRIP_VIEW_SCALE: u32 = 1000;
@@ -2607,6 +2642,9 @@ pub struct WorkspacePolicy {
     pub edge_tiling: bool,
     /// Tuna's opt-in quarter tiling (`org.tuna.shell.wm corner-tiling`).
     pub corner_tiling: bool,
+    /// Tuna's opt-in Hide from Screen Sharing window-menu item
+    /// (`org.tuna.shell.privacy capture-exclusion`). Since 0.100.
+    pub capture_exclusion: bool,
 }
 
 impl Default for WorkspacePolicy {
@@ -2617,6 +2655,7 @@ impl Default for WorkspacePolicy {
             only_on_primary: true,
             edge_tiling: true,
             corner_tiling: false,
+            capture_exclusion: false,
         }
     }
 }
@@ -4048,6 +4087,17 @@ fn validate_titles(msg: &Message) -> Result<(), DecodeError> {
             }
         }
         Message::InputSourceChanged { .. } => {}
+        Message::WindowSandboxes { windows } => {
+            if windows.len() > MAX_SANDBOXED_WINDOWS {
+                return Err(DecodeError::CollectionTooLong {
+                    len: windows.len(),
+                    max: MAX_SANDBOXED_WINDOWS,
+                });
+            }
+            for (_, app_id) in windows {
+                check_title(app_id)?;
+            }
+        }
     }
     Ok(())
 }
@@ -4205,6 +4255,7 @@ mod tests {
                             only_on_primary: !enabled,
                             edge_tiling: enabled,
                             corner_tiling: !enabled,
+                            capture_exclusion: enabled,
                         },
                         ..Default::default()
                     })),
@@ -4212,6 +4263,7 @@ mod tests {
             }
         }
         assert!(!WorkspacePolicy::default().corner_tiling);
+        assert!(!WorkspacePolicy::default().capture_exclusion);
     }
 
     #[test]
@@ -4350,11 +4402,11 @@ mod tests {
     }
 
     #[test]
-    fn current_version_is_0_99() {
-        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 99));
-        // A 0.98 shell still negotiates; a newer minor does not.
-        assert!(ProtocolVersion::new(0, 98).is_compatible_with(&CURRENT_VERSION));
-        assert!(!ProtocolVersion::new(0, 100).is_compatible_with(&CURRENT_VERSION));
+    fn current_version_is_0_102() {
+        assert_eq!(CURRENT_VERSION, ProtocolVersion::new(0, 102));
+        // A 0.101 shell still negotiates; a newer minor does not.
+        assert!(ProtocolVersion::new(0, 101).is_compatible_with(&CURRENT_VERSION));
+        assert!(!ProtocolVersion::new(0, 103).is_compatible_with(&CURRENT_VERSION));
     }
 
     #[test]
@@ -7307,11 +7359,13 @@ mod mosaic_float_wire_tests {
     use super::*;
 
     #[test]
-    fn window_menu_ends_with_the_0_89_mosaic_fields_and_round_trips() {
-        for (mosaic_floated, mosaic_can_toggle, tail) in [
-            (None, false, &[0, 0][..]),
-            (Some(false), true, &[1, 0, 1]),
-            (Some(true), false, &[1, 1, 0]),
+    fn window_menu_ends_with_the_mosaic_capture_and_strip_fields_and_round_trips() {
+        for (mosaic_floated, mosaic_can_toggle, capture_excluded, strip_floated, tail) in [
+            (None, false, None, None, &[0, 0, 0, 0][..]),
+            (Some(false), true, Some(false), None, &[1, 0, 1, 1, 0, 0]),
+            (Some(true), false, Some(true), None, &[1, 1, 0, 1, 1, 0]),
+            (None, false, None, Some(false), &[0, 0, 0, 1, 0]),
+            (None, false, Some(false), Some(true), &[0, 0, 1, 0, 1, 1]),
         ] {
             let message = Message::WindowMenu {
                 window: 300,
@@ -7324,10 +7378,12 @@ mod mosaic_float_wire_tests {
                 workspace_right: true,
                 mosaic_floated,
                 mosaic_can_toggle,
+                capture_excluded,
+                strip_floated,
             };
             let frame = encode_frame(&message);
             // After the variant tag: the varint window id, the zigzag
-            // position and the older flags, then what 0.89 appended.
+            // position and the older flags, then what 0.89, 0.100 and 0.101 appended.
             assert_eq!(&frame[5..15], &[0xac, 0x02, 2, 1, 1, 0, 1, 0, 1, tail[0]]);
             assert_eq!(&frame[14..], tail);
             assert_eq!(decode_frame(&frame).unwrap(), message);
@@ -7342,6 +7398,10 @@ mod mosaic_float_wire_tests {
         };
         let quarter = tag(WindowAction::ToggleTiledBottomRight)[0];
         assert_eq!(tag(WindowAction::ToggleMosaicFloat), [quarter + 1]);
+        // 0.100 follows it (#1725).
+        assert_eq!(tag(WindowAction::ToggleCaptureExclusion), [quarter + 2]);
+        // 0.101 follows that (#1668).
+        assert_eq!(tag(WindowAction::ToggleStripFloat), [quarter + 3]);
         let command = Message::Command {
             id: 1,
             kind: CommandKind::WindowAction {
@@ -7482,6 +7542,33 @@ mod strip_view_wire_tests {
         ] {
             let frame = encode_frame(&Message::StripView { view: Some(view) });
             assert!(decode_frame(&frame).is_err(), "{view:?}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod window_sandboxes_wire_tests {
+    use super::*;
+
+    #[test]
+    fn window_sandboxes_follow_strip_layout_and_round_trip() {
+        let previous = encode_frame(&Message::StripLayout { layout: None })[4];
+        for windows in [Vec::new(), vec![(7, "com.rioterm.Rio".to_owned())]] {
+            let message = Message::WindowSandboxes { windows };
+            let frame = encode_frame(&message);
+            assert_eq!(frame[4], previous + 1);
+            assert_eq!(decode_frame(&frame).unwrap(), message);
+        }
+    }
+
+    #[test]
+    fn oversized_window_sandboxes_are_rejected() {
+        for windows in [
+            vec![(1, "a".to_owned()); MAX_SANDBOXED_WINDOWS + 1],
+            vec![(1, "a".repeat(MAX_TITLE_LEN + 1))],
+        ] {
+            let frame = encode_frame(&Message::WindowSandboxes { windows });
+            assert!(decode_frame(&frame).is_err());
         }
     }
 }

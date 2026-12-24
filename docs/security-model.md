@@ -226,7 +226,10 @@ owner disconnects, the trusted portal name changes hands, the shell no
 longer declares the owner's name or the session locks (`mutter.rs`,
 `Authority::owner_alive`); a delivered libei client is then disconnected
 (R-EIS-REVOKE, remote-security lane). Capture paths also
-refuse locked frames. Full detail and the qualification evidence:
+refuse locked frames, and leave out the windows the user marked Hide from
+Screen Sharing (`org.tuna.shell.privacy capture-exclusion`, off by default;
+[P-EX-21](parity/P-EX-21.md)). That mark hides pixels only: window titles
+stay visible to capture callers and in the shell's own chrome. Full detail and the qualification evidence:
 [capture admission and revocation](capture-security.md),
 [remote desktop](remote-desktop.md),
 [input capture](input-capture.md),

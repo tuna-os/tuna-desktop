@@ -993,6 +993,113 @@ fn a_changed_manifest_relaunches_only_that_extension() {
     press_cell(&mut shell_end, &mut reader, &mut view, other, 1);
 }
 
+/// Ask the broker to restart `id`, as Restart in the Extensions window does.
+fn restart(stream: &mut UnixStream, id: &str) {
+    write(
+        stream,
+        &serde_json::json!({"type": "restart", "extension": id}),
+    );
+}
+
+#[test]
+fn a_manual_restart_replaces_only_that_extension() {
+    let dir = tempdir().unwrap();
+    let other = "org.tuna.extensions.Other";
+    let restarted_dir = subdirectory(dir.path(), "restarted");
+    let other_dir = subdirectory(dir.path(), "other");
+    let restarted = manifest(&restarted_dir);
+    let untouched = manifest_for(&other_dir, other, HELLO);
+    let (_broker, mut shell_end) = empty_broker(&dir.path().join("broker.sock"));
+    let mut reader = link_reader();
+    let mut view = ShellView::new();
+    revoke_nothing(&mut shell_end);
+    set_extensions(&mut shell_end, &[&restarted, &untouched]);
+    read_until(&mut shell_end, &mut reader, &mut view, |_, view| {
+        [ID, other]
+            .iter()
+            .all(|id| keys(view, id) == ["cell", "toggle"])
+    });
+    let mut pid = wait_for_pid(&restarted_dir.join("extension.pid"));
+    let other_pid = wait_for_pid(&other_dir.join("extension.pid"));
+
+    // More restarts than the budget would allow, and an unknown id.
+    for round in 0..=MAX_RESTARTS {
+        restart(&mut shell_end, "org.tuna.extensions.Unknown");
+        restart(&mut shell_end, ID);
+        read_until(
+            &mut shell_end,
+            &mut reader,
+            &mut view,
+            |message, _| matches!(message, ToShell::Unavailable { extension } if extension == ID),
+        );
+        press_after_launch(&mut shell_end, &mut reader, &mut view);
+        let relaunched = wait_for_pid(&restarted_dir.join("extension.pid"));
+        assert_ne!(relaunched, pid, "round {round}: not restarted");
+        wait_for_end(pid);
+        pid = relaunched;
+        assert_eq!(wait_for_pid(&other_dir.join("extension.pid")), other_pid);
+    }
+    // The count shows the process that answers is still the first one.
+    press_cell(&mut shell_end, &mut reader, &mut view, other, 1);
+}
+
+#[test]
+fn a_spent_budget_is_reported_with_its_reason_until_a_manual_restart() {
+    const REASON: &str = "sent a malformed message";
+    let dir = tempdir().unwrap();
+    let pid_file = dir.path().join("extension.pid");
+    let wrapper = dir.path().join("malformed");
+    // One frame of one byte that is no JSON, on the broker's socket.
+    std::fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\necho $$ >> '{}'\nprintf '\\000\\000\\000\\001x' >&0\nexec sleep 60\n",
+            pid_file.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let manifest = manifest_with_exec(dir.path(), ID, wrapper.to_str().unwrap());
+    let socket_path = dir.path().join("broker.sock");
+    let (_broker, mut shell_end) = empty_broker(&socket_path);
+    let mut reader = link_reader();
+    revoke_nothing(&mut shell_end);
+    set_extensions(&mut shell_end, &[&manifest]);
+
+    // Longer than any backoff leaves the link quiet.
+    let reported = |stream: &mut UnixStream, reader: &mut FrameReader| loop {
+        stream
+            .set_read_timeout(Some(Duration::from_secs(15)))
+            .unwrap();
+        let frame = reader.read_frame(stream).unwrap();
+        let frame = frame.expect("the failure was never reported");
+        let frame: serde_json::Value = serde_json::from_slice(&frame).unwrap();
+        if frame["type"] == "failed" {
+            assert_eq!(frame["extension"], ID);
+            break frame["reason"].as_str().unwrap().to_owned();
+        }
+    };
+    assert_eq!(reported(&mut shell_end, &mut reader), REASON);
+    let launches = 1 + MAX_RESTARTS;
+    let count = || std::fs::read_to_string(&pid_file).unwrap().lines().count();
+    assert_eq!(count(), launches, "reported before the budget was spent");
+
+    // A new shell learns it from the snapshot, and listing the extension
+    // again does not start it.
+    drop(shell_end);
+    let mut shell_end = UnixStream::connect(&socket_path).unwrap();
+    let mut reader = link_reader();
+    set_extensions(&mut shell_end, &[&manifest]);
+    assert_eq!(reported(&mut shell_end, &mut reader), REASON);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(count(), launches);
+
+    // Restart gives it a whole new budget.
+    restart(&mut shell_end, ID);
+    assert_eq!(reported(&mut shell_end, &mut reader), REASON);
+    assert_eq!(count(), 2 * launches);
+}
+
 #[test]
 fn an_unreadable_manifest_leaves_its_extension_running() {
     let dir = tempdir().unwrap();

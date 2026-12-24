@@ -170,15 +170,19 @@ class Run(unittest.TestCase):
                 mock.patch.object(app.Lane, 'run_sandbox', lambda lane: []), \
                 mock.patch.object(app.Lane, 'run_transient', lambda lane: []), \
                 mock.patch.object(app.Lane, 'run_service_boundary', lambda lane: (['unmeasured'], {})), \
+                mock.patch.object(app.Lane, 'run_picker_flatpak', lambda lane: ['OpenFile accept: no grant']), \
                 mock.patch.object(app.Lane, 'run_shortcuts', lambda lane: []), \
                 mock.patch.object(app.Lane, 'run_switch_monitor', lambda lane: ['Mirror never applied']), \
                 mock.patch.object(app.Lane, 'run_scale_mixed', lambda lane: []), \
-                mock.patch.object(app.Lane, 'run_picker_outputs', lambda lane: ['x11: dialog off its output']):
+                mock.patch.object(app.Lane, 'run_picker_outputs', lambda lane: ['x11: dialog off its output']), \
+                mock.patch.object(app.Lane, 'run_ime', lambda lane: ['compose: no preedit']):
             app.run(guest, lambda: guest, out, lambda gate, ok, desc: recorded.append((gate, ok, desc)), 'unused')
         self.assertEqual([gate for gate, _, _ in recorded], list(app.GATES))
-        self.assertEqual(recorded[-3], ('V-SWITCH-MONITOR', False, 'Mirror never applied'))
-        self.assertEqual(recorded[-2][0:2], ('V-SCALE-MIXED', True))
-        self.assertEqual(recorded[-1], ('V-PICKER-OUTPUTS', False, 'x11: dialog off its output'))
+        self.assertEqual(recorded[-6], ('V-PICKER-FLATPAK', False, 'OpenFile accept: no grant'))
+        self.assertEqual(recorded[-4], ('V-SWITCH-MONITOR', False, 'Mirror never applied'))
+        self.assertEqual(recorded[-3][0:2], ('V-SCALE-MIXED', True))
+        self.assertEqual(recorded[-2], ('V-PICKER-OUTPUTS', False, 'x11: dialog off its output'))
+        self.assertEqual(recorded[-1], ('V-IME', False, 'compose: no preedit'))
 
 
 class Choices(unittest.TestCase):
@@ -785,6 +789,173 @@ class Picker(unittest.TestCase):
                 self.assertIn(message, '; '.join(self.locked(broken)[0]))
 
 
+class ImeGuest:
+    """One GTK text field behind the installed IBus and the proof engine,
+    typed at through QMP. `broken` names one missing behaviour."""
+    LAYER = {'namespace': app.CANDIDATES_LAYER}
+
+    def __init__(self, broken=None):
+        self.broken, self.started, self.engine_on, self.held = broken, False, False, set()
+        self.rect, self.pointer, self.drag = [400, 300, 480, 160], [0, 0], None
+        self.text, self.buffer, self.leaked, self.clicked = '', '', '', []
+        self.caret, self.frames = None, []
+
+    # the engine and the field
+    def cursor(self):
+        if self.caret is None or self.broken != 'stale caret':
+            self.caret = [self.rect[0] + 20 + 8 * len(self.text + self.buffer), self.rect[1] + 60, 0, 18]
+        if self.broken == 'window-relative caret':
+            return [20, 60, 0, 18]
+        return self.caret
+
+    def popup(self):
+        if self.buffer != 'ni' or self.broken == 'no candidates':
+            return None
+        x, y, _, h = self.cursor()
+        off = 80 if self.broken == 'misplaced candidates' else 0
+        return {**self.LAYER, 'rect': [x - 6 + off, y + h, 120, 110]}
+
+    def commit(self, text):
+        self.text, self.buffer = self.text + text, ''
+
+    def keys(self, *names, hold_ms=80):
+        (name,) = names
+        if self.broken == 'bypassed':
+            self.text += name if len(name) == 1 else ''
+        elif len(name) == 1:
+            self.buffer += name
+        elif name == 'spc':
+            self.commit({'nihao': '你好'}[self.buffer])
+        elif name == 'f2':
+            seen = '|' + self.text + '|' + str(len(self.text))
+            self.text = (self.text if self.broken == 'no deletion' else self.text[:-1]) + seen
+
+    def cmd(self, command, **args):
+        event = args['events'][0]
+        if event['type'] == 'abs':
+            ax, ay = (e['data']['value'] for e in args['events'])
+            self.pointer = [ax * 1280 / 32767, ay * 800 / 32767]
+        elif event['type'] == 'key':
+            name, down = event['data']['key']['data'], event['data']['down']
+            (self.held.add if down else self.held.discard)(name)
+        elif event['data']['down']:
+            self.drag = list(self.pointer) if 'meta_l' in self.held else None
+            self.click()
+        elif self.drag is not None:
+            if self.broken != 'unmovable':
+                self.rect[0] += round(self.pointer[0] - self.drag[0])
+                self.rect[1] += round(self.pointer[1] - self.drag[1])
+            self.drag = None
+
+    def click(self):
+        popup = self.popup()
+        if popup is None or not app.inside(self.pointer, popup['rect']) or self.broken == 'dead candidates':
+            return
+        row = int((self.pointer[1] - popup['rect'][1] - 10) // 30)
+        self.clicked.append([row, 1, 0])
+        self.commit('你尼泥'[row])
+
+    def frame(self, path):
+        self.frames.append(Path(path).name)
+
+    def state(self):
+        window = {'id': 7, 'rect': list(self.rect), 'x11_window_id': None}
+        popup = self.popup()
+        preedit = '' if self.broken == 'no preedit' else self.buffer
+        bytes_seen = self.broken == 'byte offsets'
+        at = len(self.text.encode() if bytes_seen else self.text)
+        return {'client': {'text': self.text, 'preedit': preedit}, 'window': window,
+                'scene': {'windows': [window], 'focused': 7, 'layers': [popup] if popup else [],
+                          'outputs': [{'name': 'Virtual-1', 'primary': True, 'rect': [0, 0, 1280, 800]}],
+                          'interactive_move_window': None},
+                'engine': {'surrounding': [self.text, at, at], 'cursor': list(self.cursor()),
+                           'clicked': list(self.clicked)}}
+
+    def run(self, action, *args, timeout=60):
+        if action == 'app-ime-start':
+            self.engine_on = True
+            if self.broken == 'no engine':
+                return {'app_error': 'RuntimeError: the proof engine did not become the global engine'}
+            self.started = True
+            identity = {name: {'uid': 1000, 'exe': exe, 'exe_uid': 0, 'exe_mode': 0o755, 'package': f'{package} 1-1'}
+                        for name, (exe, package) in app.IME_BINARIES.items()}
+            if self.broken == 'foreign daemon':
+                identity['daemon']['exe'] = '/usr/local/bin/ibus-daemon'
+            return {**self.state(), 'identity': identity, 'previous_engine': None}
+        if action == 'app-ime-state':
+            return self.state()
+        if action == 'app-ime-stop':
+            self.engine_on = self.started = False
+            return {'stopped': True, 'engine': 'xkb:us::eng'}
+        if action == 'app-scene':
+            return self.state()['scene']
+        if action == 'gates-a11y':
+            if self.popup() is None:
+                return {'nodes': []}
+            return {'nodes': [{'name': c, 'toplevel': app.CANDIDATES_TITLE, 'extents': [30, 10 + 30 * i, 60, 30]}
+                              for i, c in enumerate('你尼泥')]}
+        raise AssertionError(action)
+
+    def close(self):
+        pass
+
+
+class Ime(unittest.TestCase):
+    def drive(self, broken=None):
+        guest = ImeGuest(broken)
+        with tempfile.TemporaryDirectory() as out, mock.patch.object(app, 'time', Clock()):
+            lane = app.Lane(guest, lambda: guest, out, None, 'unix:path=/unused')
+            failures = lane.run_ime()
+            lane.close()
+            evidence = json.loads((Path(out) / 'app-integration/ime.json').read_text())
+        # The engine never outlives the gate, whatever failed.
+        self.assertFalse(guest.started or guest.engine_on)
+        return failures, evidence, guest
+
+    def test_the_installed_input_method_composes_in_a_gtk_field(self):
+        failures, evidence, guest = self.drive()
+        self.assertEqual(failures, [])
+        self.assertEqual(guest.text, '你|你好|2尼')
+        self.assertEqual(guest.clicked, [[1, 1, 0]])
+        self.assertEqual(guest.frames, ['ime-preedit.png', 'ime-candidates.png'])
+        self.assertEqual(guest.rect[:2], [400 + app.IME_MOVE[0], 300 + app.IME_MOVE[1]])
+        self.assertEqual(evidence['preedit']['client'], {'text': '', 'preedit': 'nihao'})
+
+    def test_each_missing_behaviour_fails(self):
+        for broken, message in (('no engine', 'global engine'), ('foreign daemon', 'not the installed'),
+                                ('bypassed', 'preedit'), ('no preedit', 'preedit'),
+                                ('byte offsets', 'surrounding'), ('no deletion', 'F2'),
+                                ('window-relative caret', 'outside the window'),
+                                ('unmovable', 'did not move'), ('stale caret', 'did not follow'),
+                                ('no candidates', 'candidate popup'),
+                                ('misplaced candidates', 'not under the text cursor'),
+                                ('dead candidates', 'clicking')):
+            with self.subTest(broken):
+                self.assertIn(message, '; '.join(self.drive(broken)[0]))
+
+    def test_the_guest_reads_the_engine_log_by_its_last_values(self):
+        probe = {'__name__': 'probe', '__file__': 'probe'}
+        source = Path(__file__).resolve().parents[2] / 'packaging/marlin/vm-lane/tuna-vm-app-integration'
+        with mock.patch('pwd.getpwnam', return_value=mock.Mock(pw_uid=1000)):
+            exec(compile(source.read_text(), str(source), 'exec'), probe)
+        prefix = 'tuna-ibus-test-engine: '
+        log = ''.join(prefix + line + '\n' for line in (
+            'properties registered', 'ready', 'surrounding  0 0', 'cursor 1 2 0 18', 'surrounding 你 好 3 2',
+            'cursor -5 7 0 18', 'candidate clicked 1 1 0')) + prefix + 'cursor 9 9'
+        self.assertEqual(probe['ime_engine_events'](log), {
+            'ready': True, 'surrounding': ['你 好', 3, 2], 'cursor': [-5, 7, 0, 18], 'clicked': [[1, 1, 0]]})
+        self.assertEqual(probe['ime_engine_events'](''), {
+            'ready': False, 'surrounding': None, 'cursor': None, 'clicked': []})
+
+    def test_the_vm_image_ships_the_engine_and_not_an_ibus_of_its_own(self):
+        root = Path(__file__).resolve().parents[2]
+        layer = (root / 'packaging/marlin/vm-lane/Containerfile').read_text()
+        self.assertIn('COPY scripts/lib/tuna-ibus-test-engine.py /usr/libexec/tuna-ibus-test-engine\n', layer)
+        installs = [line for line in layer.splitlines() if 'pacman -S' in line]
+        self.assertTrue(installs)
+        self.assertFalse(any('ibus' in line for line in installs))
+
+
 class X11Guest:
     """One X11 and one Wayland app under a GNOME-like window manager, driven
     by the same QMP events as the VM. `broken` names one missing behaviour."""
@@ -1097,6 +1268,185 @@ class ShortcutGuest:
 
     def close(self):
         pass
+
+
+MOUNT = '/run/user/1000/doc'
+
+
+class DocumentVerdicts(unittest.TestCase):
+    """V-PICKER-FLATPAK's pure checks, each with inputs that must fail."""
+    def test_a_grant_is_one_file_in_its_own_document_directory(self):
+        self.assertEqual(app.document_id(f'file://{MOUNT}/3fa9/a%2Db.txt', MOUNT, 'a-b.txt'), '3fa9')
+        for uri in ('file:///home/tuna-test/a-b.txt', f'file://{MOUNT}/a-b.txt', f'file://{MOUNT}/3fa9/other.txt',
+                    f'file://{MOUNT}/3fa9/x/a-b.txt', f'file://{MOUNT}/../a-b.txt', f'file://{MOUNT}2/3fa9/a-b.txt',
+                    f'https://{MOUNT}/3fa9/a-b.txt', f'file://host{MOUNT}/3fa9/a-b.txt', ''):
+            self.assertIsNone(app.document_id(uri, MOUNT, 'a-b.txt'), uri)
+
+    def test_a_response_matches_the_users_decision(self):
+        good = f'file://{MOUNT}/3fa9/a.txt'
+
+        def problem(outcome, code, *uris):
+            return app.response_problem(outcome, {'response': code, 'uris': list(uris)}, MOUNT, 'a.txt')
+        self.assertIsNone(problem('cancel', 1))
+        self.assertIsNone(problem('accept', 0, good))
+        for bad in (('cancel', 0), ('cancel', 2), ('cancel', 1, good), ('accept', 1), ('accept', 0),
+                    ('accept', 0, good, good), ('accept', 2, good), ('accept', 0, 'file:///home/tuna-test/a.txt')):
+            self.assertIsNotNone(problem(*bad), bad)
+
+    def test_only_the_app_is_granted_the_chosen_file(self):
+        def problems(method='OpenFile', path='/home/t/a.txt', apps=None, listed=('3fa9',)):
+            apps = {app.DOCUMENTS_APP: ['read', 'write']} if apps is None else apps
+            return app.grant_problems(method, '3fa9', '/home/t/a.txt',
+                                      {doc: {'path': path, 'apps': apps} for doc in listed}, {})
+        self.assertEqual(problems(), [])
+        self.assertEqual(problems(apps={app.DOCUMENTS_APP: ['read']}), [])
+        for bad in ({'listed': ()}, {'listed': ('3fa9', '4')}, {'path': '/home/t/b.txt'}, {'apps': {}},
+                    {'apps': {app.DOCUMENTS_APP: ['write']}},
+                    {'method': 'SaveFile', 'apps': {app.DOCUMENTS_APP: ['read']}},
+                    {'apps': {app.DOCUMENTS_APP: ['read'], 'org.tuna.VmShortcuts': ['read']}}):
+            self.assertTrue(problems(**bad), bad)
+
+    def test_a_denied_read_ran_and_returned_nothing(self):
+        denied = {'event': 'probe', 'what': 'sibling', 'stage': 'after', 'error': 'No such file or directory',
+                  'content': ''}
+        self.assertIsNone(app.unread_problem([denied], 'after', 'sibling'))
+        for events in ([], [dict(denied, stage='before')], [dict(denied, error='')], [dict(denied, content='x')]):
+            self.assertIsNotNone(app.unread_problem(events, 'after', 'sibling'), events)
+
+
+class DocumentsGuest:
+    """The Flatpak caller, the portal and Nautilus as V-PICKER-FLATPAK meets
+    them. Each fault breaks one contract."""
+    TARGET, SIBLING = '/home/tuna-test/tuna-vm-documents-{}.txt', '/home/tuna-test/tuna-vm-ungranted-{}.txt'
+
+    def __init__(self, *faults):
+        self.faults, self.client, self.dialog, self.typed = faults, None, False, ''
+        self.documents, self.files, self.stops, self.count = {}, {}, 0, 0
+
+    def frame(self, path):
+        pass
+
+    def close(self):
+        pass
+
+    def emit(self, event, **fields):
+        self.client['events'].append(dict(fields, event=event))
+
+    def probe(self, stage, what, content=None):
+        self.emit('probe', stage=stage, what=what, error='' if content else 'No such file or directory',
+                  content=content or '')
+
+    def keys(self, *codes):
+        if codes not in (('esc',), ('ret',)):
+            self.typed += {'minus': '-', 'dot': '.'}.get(codes[0], codes[0])
+        elif self.dialog:
+            self.dialog = 'stuck' in self.faults
+            self.answer(codes == ('ret',))
+
+    def answer(self, accepted):
+        method, target, content = (self.client[k] for k in ('method', 'target', 'content'))
+        name = target.rsplit('/', 1)[1]
+        if accepted and method == 'OpenFile' and self.typed != name:
+            raise AssertionError(f'typed {self.typed}')
+        if not accepted:
+            if 'cancel grants' in self.faults:
+                self.grant(target)
+            if 'cancel writes' in self.faults:
+                self.files[target] = ''
+            self.emit('response', response=1, uris=[])
+        else:
+            doc = self.grant(target)
+            uri = f'file://{MOUNT}/{doc}/{name}' if 'host uri' not in self.faults else f'file://{target}'
+            self.emit('response', response=0, uris=[uri])
+            if method == 'OpenFile':
+                self.probe('after', 'granted', content if 'wrong bytes' not in self.faults else 'other')
+                self.probe('after', 'sibling', 'secret' if 'sibling readable' in self.faults else None)
+                self.probe('after', 'sibling-mount', 'secret' if 'folder granted' in self.faults else None)
+            else:
+                self.emit('written', error='')
+                self.files[target] = content if 'write lost' not in self.faults else ''
+        self.emit('done')
+
+    def grant(self, path):
+        self.count += 1
+        apps = {app.DOCUMENTS_APP: ['read', 'write']}
+        if 'shared grant' in self.faults:
+            apps['org.tuna.VmShortcuts'] = ['read']
+        self.documents[f'{self.count:x}'] = {'path': path, 'apps': apps}
+        return f'{self.count:x}'
+
+    def run(self, action, *args, timeout=60):
+        action = action.removeprefix('app-documents-')
+        if action == 'install':
+            return {'installed': app.DOCUMENTS_APP}
+        key = args[0]
+        if action == 'start':
+            method = args[1]
+            self.typed = ''
+            self.client = {'method': method, 'target': self.TARGET.format(key), 'content': 'c' + key, 'events': []}
+            if method == 'OpenFile':
+                self.files[self.client['target']] = self.client['content']
+            self.probe('before', 'target', 'c' if 'host readable' in self.faults else None)
+            self.probe('before', 'sibling')
+            self.emit('ready', handle='wayland:abc')
+            return {'target': self.client['target'], 'sibling': self.SIBLING.format(key),
+                    'content': self.client['content']}
+        if action == 'request':
+            if 'refused' in self.faults:
+                self.emit('refused', error='NotAllowed')
+            else:
+                self.dialog = True
+            return {}
+        if action == 'state':
+            caller = {'id': 5, 'app_id': app.DOCUMENTS_APP, 'rect': [90, 66, 1100, 700]}
+            windows = [caller]
+            if self.dialog:
+                windows.append({'id': 6, 'rect': [240 + 30 * ('off centre' in self.faults), 116, 800, 600],
+                                'parent_window_id': None if 'no parent' in self.faults else 5})
+            focused = 6 if self.dialog else None if 'focus lost' in self.faults and self.client['events'][-1][
+                'event'] == 'done' else 5
+            return {'events': copy.deepcopy(self.client['events']), 'alive': True, 'window': caller,
+                    'sandboxed': 'unsandboxed' not in self.faults, 'scene': {'windows': windows, 'focused': focused}}
+        if action == 'result':
+            target = self.client['target']
+            return {'mount': MOUNT, 'documents': copy.deepcopy(self.documents),
+                    'file': {'path': target, 'exists': target in self.files, 'content': self.files.get(target)}}
+        assert action == 'stop', action
+        self.stops += 1
+        self.client, self.dialog = None, False
+        self.documents, self.files = {}, {}
+        if 'stop fails' in self.faults:
+            return {'app_error': 'RuntimeError: the caller did not exit'}
+        return {}
+
+
+class PickerFlatpak(unittest.TestCase):
+    def play(self, *faults):
+        guest = DocumentsGuest(*faults)
+        with tempfile.TemporaryDirectory() as out, mock.patch.object(app, 'time', Clock()):
+            lane = app.Lane(guest, lambda: guest, out, None, 'unix:path=/unused')
+            failures = lane.run_picker_flatpak()
+            lane.close()
+            evidence = json.loads((Path(out) / 'app-integration/picker-flatpak.json').read_text())
+        # Every started caller is stopped, whatever failed.
+        self.assertEqual(guest.stops, len(app.PICKER_CASES))
+        return failures, evidence
+
+    def test_only_the_chosen_document_is_granted(self):
+        failures, evidence = self.play()
+        self.assertEqual(failures, [])
+        self.assertEqual([(c['method'], c['outcome']) for c in evidence['cases']], list(app.PICKER_CASES))
+
+    def test_each_broken_contract_fails(self):
+        for fault, message in (('unsandboxed', 'sandbox'), ('host readable', 'before'), ('refused', 'NotAllowed'),
+                               ('no parent', 'focused child'), ('off centre', 'centred'), ('stuck', 'focus'),
+                               ('cancel grants', 'granted'), ('cancel writes', 'created'),
+                               ('host uri', 'accept answered'), ('wrong bytes', 'exact content'),
+                               ('sibling readable', 'sibling'), ('folder granted', 'sibling-mount'),
+                               ('write lost', 'chosen host path'), ('shared grant', 'VmShortcuts'),
+                               ('focus lost', 'focus'), ('stop fails', 'did not exit')):
+            with self.subTest(fault=fault):
+                self.assertIn(message, '; '.join(self.play(fault)[0]))
 
 
 class GlobalShortcuts(unittest.TestCase):

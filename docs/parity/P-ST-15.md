@@ -4,11 +4,19 @@
 
 **Status:** partial
 
-**Owner:** Deliberate: GNOME reports a period of use when it ends; Tuna also reports the open one every 5 min, so a crash or a killed shell loses at most that much. The parent-extension flow, the lock-screen presentation for it (the password entry still shows, and the right password is answered with the reason) and a live logind `Unlock` proof are pending ([#1637](https://github.com/tuna-os/tuna-desktop/issues/1637))
+**Owner:** Deliberate: GNOME reports a period of use when it ends; Tuna also reports the open one every 5 min, so a crash or a killed shell loses at most that much. The lock screen can host the parent's approval dialog; sending `RequestExtension`, the shield that replaces the password entry (which still shows, and answers the right password with the reason) and a live logind `Unlock` proof are pending ([#1637](https://github.com/tuna-os/tuna-desktop/issues/1637))
 
 **Tests:**
 
 - proof:G-WELLBEING-PARENTAL
+- proof:G-POLKIT-LOCKED
+- proof:LOCK-POLKIT
+- cargo:polkit_lock_screen_shows_only_the_extend_action
+- cargo:polkit_deferred_requests_are_shown_oldest_first_after_the_unlock
+- cargo:polkit_cancelling_a_deferred_cookie_drops_only_that_request
+- cargo:polkit_deferred_request_does_not_block_extend
+- cargo:polkit_open_dialog_waits_first_in_line_when_the_session_locks
+- cargo:polkit_extend_dialog_follows_the_lock_and_ends_with_it
 - cargo:parental_limit_warns_at_exactly_sixty_seconds
 - cargo:parental_limit_warns_when_poll_crosses_sixty_second_threshold
 - cargo:parental_limit_reaches_deadline_and_refuses_unlock
@@ -94,4 +102,8 @@ it does not depend on `history-enabled`.
 `G-WELLBEING-PARENTAL` drives that path with AccountsService and timerd stubs and asserts that timerd is neither asked nor sent usage while limits are off, that usage is recorded once they are on, also with the history off, without a feedback loop or a refused record, the warning, the reached state, the screen lock it causes and the refusal of the right password there, that losing timerd or a failed call keeps the limit, its release by an extension, a policy edit with limits still on and the retry after a failed call, and that the session stays locked after each release until the password is typed.
 The nested session has no logind, so the `Unlock` guard is unit-tested only;
 `crates/compositor/tests/auth_owner_runtime.rs` has the actual runtime refuse a conversation PAM accepted and unlock after the release.
+The polkit agent (`crates/shell-gtk/src/polkit.rs`) follows the lock: while the session is locked, only `org.freedesktop.Malcontent.SessionLimits.Extend`, the parent's approval, is asked for, in a modal dialog inside the lock window;
+answering it unlocks nothing, and every other request waits unanswered for the unlock.
+`G-POLKIT-LOCKED` drives that in the nested session with a stand-in helper; nothing in the shell sends the extension request yet.
+The on-screen keyboard still types only into the unlock prompt, so that dialog needs a hardware keyboard.
 Tuna's run dialog has none of GNOME's internal commands (`run_dialog.rs`), so there is nothing to disable there.
