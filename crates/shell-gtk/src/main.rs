@@ -113,6 +113,7 @@ mod battery;
 mod battery_gauge;
 mod blur;
 mod blur_my_shell;
+mod blur_state;
 mod brightness;
 mod brightness_service;
 mod bt_menu;
@@ -122,10 +123,13 @@ mod caffeine_tile;
 mod calendar;
 mod captive_portal;
 mod cli;
+mod client_grants;
 mod clipboard;
 mod clipboard_consent;
+mod clipboard_rules;
 mod close_dialog;
 mod cloud_drives;
+mod cloud_state;
 mod color_picker;
 mod compass_windows;
 mod consent;
@@ -254,6 +258,7 @@ mod thunderbolt;
 mod transient;
 mod tray;
 mod tray_switch;
+mod uninstall;
 mod updates;
 mod updates_tile;
 mod user_switch;
@@ -294,6 +299,9 @@ use consent_window::ConsentWindow;
 use logic::ClockFormat;
 
 pub(crate) const SHELL_SCHEMA: &str = "org.gnome.shell";
+/// Who logs, in the files Runa shares.
+const NAME: &str = "tuna-shell-gtk";
+const TOOLKIT: &str = "GTK";
 const INTERFACE_SCHEMA: &str = "org.gnome.desktop.interface";
 /// Tuna Desktop's scroll-mode keys (`share/glib-2.0/schemas`).
 const STRIP_SCHEMA: &str = "org.tuna.shell.strip";
@@ -3200,6 +3208,7 @@ fn take_screenshot(window: bool, notify: Rc<notify::NotifyUi>, done: screenshot_
                             // Gradia's hand-off when it is installed.
                             gradia::post_saved(
                                 &notify,
+                                "Screenshot",
                                 "Screenshot captured",
                                 &name,
                                 Some(&file),
@@ -4377,7 +4386,7 @@ fn build(app: &adw::Application) {
         .borrow()
         .attach_extension_search(extension_host.clone());
     // Tuna's opt-in Blur my Shell (org.tuna.shell.blur, off by default).
-    let shell_blur = blur::ShellBlur::new(&window, &overview_ui.borrow().dash_background(), &qs);
+    let shell_blur = blur::new(&window, &overview_ui.borrow().dash_background(), &qs);
     {
         // Blur my Shell's `power-saver`: no blur in the Power Saver profile.
         let blur = Rc::downgrade(&shell_blur);
@@ -4693,7 +4702,10 @@ fn build(app: &adw::Application) {
         }),
         Some(Rc::new(CompassWindows {
             shell: shell.clone(),
-            consent: windows_consent::Consent::new(app.upcast_ref(), windows_consent::settings()),
+            consent: windows_consent::Consent::new(
+                app.upcast_ref(),
+                client_grants::settings(client_grants::WINDOWS),
+            ),
             workspace_names: workspace_names.clone(),
         })),
     );
@@ -4708,7 +4720,7 @@ fn build(app: &adw::Application) {
             Rc::new(move |done| take_screenshot(true, notify_shot.clone(), done)),
             Rc::new(
                 move |summary: &str, body: &str, file: Option<&std::path::Path>| {
-                    gradia::post_saved(&notify_post, summary, body, file);
+                    gradia::post_saved(&notify_post, "Screenshot", summary, body, file);
                 },
             ),
             recorder.clone(),
@@ -5663,7 +5675,7 @@ fn build(app: &adw::Application) {
         let shell = shell.clone();
         clipboard_consent::Consent::new(
             app.upcast_ref(),
-            clipboard_consent::settings(),
+            client_grants::settings(client_grants::CLIPBOARD),
             Rc::new(move |request, allow| {
                 if let Some(control) = shell.borrow_mut().control.as_mut() {
                     let _ = control.clipboard_consent(request, allow);
@@ -5781,7 +5793,7 @@ fn build(app: &adw::Application) {
         };
         let chrome_apps = apps.clone();
         let shell_rc = shell.clone();
-        let blur_windows_sent: Rc<RefCell<Option<(u64, blur::WindowBlur)>>> = Rc::default();
+        let blur_windows_sent: Rc<RefCell<Option<(u64, blur_state::WindowBlur)>>> = Rc::default();
         let blur_style_sent: Rc<Cell<Option<SentBlurStyle>>> = Rc::default();
         let blur_parts_sent: Rc<RefCell<Option<SentBlurParts>>> = Rc::default();
         let static_blur_sent: Rc<Cell<Option<SentStaticBlur>>> = Rc::default();

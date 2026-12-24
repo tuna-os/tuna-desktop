@@ -75,6 +75,7 @@ fn menu(
         unfolded: None,
         editing: false,
         tray: None,
+        clip: Default::default(),
         shown: true,
         keyboard: true,
         sender: None,

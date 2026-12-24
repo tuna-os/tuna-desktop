@@ -36,7 +36,7 @@ Share of visibly different pixels, at 1280×800 and scale 1, drawn with Mesa's s
 | calendar-menu | 2.2 | 1.2 | 2.2 |
 | month | 4.0 | 1.1 | 2.7 |
 | no-notifications | 0.9 | 0.6 | 1.1 |
-| quick-settings-off | 12.7 | 3.8 | 4.0 |
+| quick-settings-off | 12.7 | 3.8 | 5.0 |
 | system-button | 0.2 | 0.2 | 0.8 |
 | overview | 0.1 | 0.1 | 0.6 |
 | search-entry | 2.2 | 2.1 | 3.4 |
@@ -73,14 +73,19 @@ Share of visibly different pixels, at 1280×800 and scale 1, drawn with Mesa's s
 | days-beside-week-numbers | – | 1.1 | 1.9 |
 | own-quick-settings | – | 2.7 | 4.0 |
 | quick-settings-editor | – | 6.3 | 8.7 |
+| clipboard | – | 4.2 | 6.0 |
+| store-pages | – | 2.7 | 4.0 |
+| uninstall | – | 5.2 | 7.3 |
 
 "First" for quick settings, search, the app grid and the switcher also includes a wrong crop,
 broken search and a different choice of apps, not only looks.
 
 What is left:
 
-- **Letters.** Rune and Pango place and smooth them differently, by up to half a pixel. This is
-  most of the difference in the bar, messages and labels.
+- **Letters.** GNOME Shell, and the GTK shell from GTK 4.16 on, give every letter whole pixels. Rune
+  places letters between pixels, so a line of its text is up to 2 % shorter. This is most of the
+  difference in the bar, messages, dialogs and labels, and more of it on Ubuntu 26.04, where CI runs,
+  than with an older GTK. It takes a setting in Rune to end it.
 - **Labels** in the app grid are cut off a letter or two later.
 - **XTerm's icon** is made of text, which Rune leaves out of icons.
 - **Menus of apps:** the GTK shell marks the rows of a menu opened with the pointer.
@@ -90,7 +95,7 @@ What is left:
 - **Quick settings** have Dark Style before Night Light, which the GTK shell has after it, so Do Not
   Disturb is compared.
 
-Not compared: scale 2, light style, high contrast, hovering and pressing (other than previews),
+Not compared: blur, which needs a newer GTK than the comparison was made with, scale 2, light style, high contrast, hovering and pressing (other than previews),
 and anything in motion.
 
 ## Improving an element

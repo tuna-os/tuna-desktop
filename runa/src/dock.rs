@@ -141,9 +141,9 @@ impl Default for Prefs {
     }
 }
 
-/// The user has turned on one of the extensions. An image that does so for its GNOME session
+/// The user has turned on one of these extensions. An image that does so for its GNOME session
 /// doesn't count.
-fn extension(shell: Option<&gio::Settings>) -> bool {
+pub fn shell_extension_enabled(shell: Option<&gio::Settings>, uuids: &[&str]) -> bool {
     let Some(s) = shell.filter(|s| has(s, "enabled-extensions")) else {
         return false;
     };
@@ -157,7 +157,7 @@ fn extension(shell: Option<&gio::Settings>) -> bool {
         false => Vec::new(),
     };
     let off = |id: &str| off.iter().any(|o| o == id);
-    EXTENSIONS
+    uuids
         .iter()
         .any(|id| on.iter().any(|o| o == id) && !off(id))
 }
@@ -169,7 +169,7 @@ impl Prefs {
             let own = own.filter(|s| has(s, key));
             own.map_or(default, |s| s.boolean(key))
         };
-        if !flag("enabled", false) && !extension(shell) {
+        if !flag("enabled", false) && !shell_extension_enabled(shell, &EXTENSIONS) {
             return None;
         }
         let d = Self::default();
@@ -537,7 +537,12 @@ impl Dock {
     }
 
     fn put(&mut self, shown: bool) {
-        (self.shown, self.waits) = (Some(shown), None);
+        let known = self.shown.replace(shown);
+        self.waits = None;
+        if known != Some(shown) {
+            let now = if shown { "shown" } else { "hidden" };
+            eprintln!("{}: dock {now}", crate::NAME);
+        }
         if shown {
             self.at_edge = false;
         } else {
@@ -565,7 +570,13 @@ impl Dock {
         };
         let now = self.now(&p, overview, held);
         let want = wants_shown(&p, now);
-        let shown = *self.shown.get_or_insert(true);
+        if self.shown.is_none() {
+            // The compositor has to learn where it is.
+            let waits = self.waits;
+            self.put(true);
+            self.waits = waits;
+        }
+        let shown = self.shown == Some(true);
         if shown == want {
             self.waits = None;
             return None;
