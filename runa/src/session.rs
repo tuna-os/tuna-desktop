@@ -18,6 +18,7 @@ use crate::displays::Displays;
 use crate::indicators::Status;
 use crate::input::{InputState, Request};
 use crate::launcher::{Do, View};
+use crate::launcher_entries::{Entry as Marks, app_key};
 use crate::lock_notifications::MediaAction;
 use crate::monitors;
 use crate::network_agent::WifiSecret;
@@ -317,6 +318,8 @@ pub struct Session {
     pub shared: bool,
     /// For how many seconds this shell has been recording the screen.
     pub recording: Option<u64>,
+    /// What apps say on their icons, by their ids without `.desktop`.
+    pub marks: BTreeMap<String, Marks>,
     /// What other programs put in the top bar.
     pub tray: Vec<TrayItem>,
     pub volume: Option<Level>,
@@ -404,6 +407,12 @@ impl Session {
 
     pub fn window(&self, id: u64) -> Option<&Window> {
         self.windows.iter().find(|w| w.id == id)
+    }
+
+    /// What an app says on its icon.
+    pub fn marks(&self, app: &str) -> Marks {
+        let marks = self.marks.get(app_key(app));
+        marks.copied().unwrap_or_default()
     }
 
     /// Pinned apps, then running ones, as GNOME's dash orders them.

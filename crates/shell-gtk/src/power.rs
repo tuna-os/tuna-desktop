@@ -2349,7 +2349,7 @@ mod tests {
     /// with AccountsService's `Changed`, until the dialog stops following.
     #[test]
     fn account_changes_are_followed_live_until_dropped() {
-        use crate::launcher_entry::tests::{connect, private_bus, spin_until};
+        use crate::launcher_entries::tests::{connect, private_bus, spin_until};
         const USER: &str = "/org/freedesktop/Accounts/User1002";
         let Some(bus) = private_bus() else {
             eprintln!("skipped: no dbus-daemon");
@@ -2466,7 +2466,7 @@ mod tests {
 
     impl HeldAccounts {
         fn new(address: &str) -> Self {
-            use crate::launcher_entry::tests::{connect, spin_until};
+            use crate::launcher_entries::tests::{connect, spin_until};
             let service = connect(address);
             let node = gio::DBusNodeInfo::for_xml(ACCOUNTS_XML).unwrap();
             let manager = service
@@ -2534,7 +2534,7 @@ mod tests {
     /// Let everything already on its way arrive.
     fn quiet_period() {
         let started = std::time::Instant::now();
-        crate::launcher_entry::tests::spin_until("the quiet period", || {
+        crate::launcher_entries::tests::spin_until("the quiet period", || {
             started.elapsed() > Duration::from_millis(300)
         });
     }
@@ -2543,7 +2543,7 @@ mod tests {
     /// in any order, leave the newest record shown.
     #[test]
     fn quick_account_changes_end_at_the_newest_record() {
-        use crate::launcher_entry::tests::{connect, private_bus, spin_until};
+        use crate::launcher_entries::tests::{connect, private_bus, spin_until};
         let Some(bus) = private_bus() else {
             eprintln!("skipped: no dbus-daemon");
             return;
@@ -2587,7 +2587,7 @@ mod tests {
     #[test]
     #[ignore = "requires owned Xvfb/private D-Bus and explicit end-session admission"]
     fn actual_gtk_other_users_show_before_accountsservice_answers() {
-        use crate::launcher_entry::tests::{connect, private_bus, spin_until};
+        use crate::launcher_entries::tests::{connect, private_bus, spin_until};
         const LOGIND_XML: &str = r#"<node>
           <interface name="org.freedesktop.login1.Manager">
             <method name="GetSessionByPID"><arg type="u" direction="in"/><arg type="o" direction="out"/></method>

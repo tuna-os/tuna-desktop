@@ -55,7 +55,7 @@ use crate::shortcuts_overlay;
 use crate::thunderbolt::{self, Notice, Show, Thunderbolt};
 use crate::tray::Tray;
 use crate::words::tr;
-use crate::{bus_names, keybindings, screencast_recorder, tray_switch};
+use crate::{bus_names, keybindings, launcher_entries, screencast_recorder, tray_switch};
 
 /// `osdWindow.HIDE_TIMEOUT` of GNOME Shell 51, and the workspace popup's `DISPLAY_TIMEOUT`.
 const OSD_TIMEOUT: Duration = Duration::from_millis(1500);
@@ -318,6 +318,8 @@ fn run(
     start_extras(&core);
     start_recording(&core);
     start_thunderbolt(&core);
+    let marked = core.clone();
+    launcher_entries::attach(move |app| mark(&marked, app));
     follow_tray(&core);
 
     start_prompts(&core);
@@ -1045,6 +1047,19 @@ fn start_thunderbolt(core: &Shared) {
         notice: Box::new(notice),
     });
     core.borrow_mut().thunderbolt = Some(thunderbolt);
+}
+
+/// An app says something else on its icon.
+fn mark(core: &Shared, app: &str) {
+    let marks = launcher_entries::current(app);
+    {
+        let all = &mut core.borrow_mut().session.marks;
+        match marks == Default::default() {
+            true => all.remove(app),
+            false => all.insert(app.to_owned(), marks),
+        };
+    }
+    refresh(core);
 }
 
 /// Has a tray for as long as the user wants one. Its name on the bus goes with it, so that no

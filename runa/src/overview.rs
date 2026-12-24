@@ -12,6 +12,7 @@ use crate::dash::{self, Names};
 use crate::drag::{Dragging, Links, Target};
 use crate::keynav::{self, At, Keys, Place, Step};
 use crate::launcher::Do;
+use crate::launcher_entries::accessible_name;
 use crate::session::{App, Cmd, Cmds, DashItem, Session};
 use crate::{grid, results};
 
@@ -451,9 +452,23 @@ pub fn dash_view(d: &Dash, cx: &mut Cx<Dash>) -> El {
         let app = s.app(&item.app);
         let picture = shell::app_icon(s.icon(app), shell::DASH_ICON);
         let name = app.map_or(item.app.as_str(), |a| &a.name);
+        let marks = s.marks(&item.app);
+        let badge = marks.badge();
+        let picture = match marks == Default::default() {
+            true => picture,
+            false => shell::dash_marked(
+                picture,
+                shell::DashMarks {
+                    badge: badge.as_deref(),
+                    progress: marks.bar().map(|done| done as f32),
+                    urgent: marks.urgent,
+                },
+            ),
+        };
+        let spoken = accessible_name(name, badge.map_or(0, |_| marks.count));
         let running = !item.windows.is_empty();
         let (id, new) = (item.app.clone(), item.app.clone());
-        let icon = shell::dash_item(&format!("dash-{id}"), name, picture, running, false)
+        let icon = shell::dash_item(&format!("dash-{id}"), &spoken, picture, running, false)
             .on_press(move |d: &mut Dash| d.cmds.send(Cmd::OpenApp(id.clone())))
             .on_middle_press(move |d: &mut Dash| d.cmds.send(Cmd::LaunchApp(new.clone())));
         bar = bar.child(dash::item(icon, &item.app, name, middle(i), d));

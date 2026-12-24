@@ -162,6 +162,7 @@ mod keyring_dialog;
 mod keyring_exchange;
 mod keyring_prompter;
 mod keysyms;
+mod launcher_entries;
 mod launcher_entry;
 mod layout_mode;
 mod layout_widgets;
