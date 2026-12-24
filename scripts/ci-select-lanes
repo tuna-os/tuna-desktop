@@ -322,6 +322,11 @@ CODE_OWNED = [
     # The Ctrl+Alt+Tab popup's speech (G-ORCA-SPEECH-CTRL-ALT-TAB) is
     # proven only in orca-speech.
     ("crates/shell-gtk/src/ctrl_alt_tab.rs", ["orca-speech"]),
+    # So is the default search result's announcement (G-ORCA-SPEECH-SEARCH):
+    # search_nav.rs decides when it speaks, overview.rs starts and ends the
+    # search it speaks for.
+    ("crates/shell-gtk/src/search_nav.rs", ["orca-speech"]),
+    ("crates/shell-gtk/src/overview.rs", ["orca-speech"]),
     # A closed panel menu leaves no shell frame active on AT-SPI:
     # G-ORCA-SPEECH-PANEL-INACTIVE runs only in orca-speech.
     ("crates/compositor/src/popup_focus.rs", ["orca-speech"]),

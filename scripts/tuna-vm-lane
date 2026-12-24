@@ -2470,6 +2470,10 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
                     public_capture("orca-overview-search", "search", open_search)
                     qmp.type_text("disks")
                     public_focus("Search", controlled=True)
+                    # The shell announces the default result half a second
+                    # after the typing (#352). Let that pass before the
+                    # capture, which is for the speech the focus causes.
+                    time.sleep(2)
                     def focus_result():
                         # GNOME 51's search (search.js navigateFocus, #1516):
                         # Tab moves on from the default result, which Enter
