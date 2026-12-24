@@ -328,6 +328,10 @@ try:
     subprocess.run(["gsettings", "set", "org.gnome.desktop.interface", "enable-animations", "true"],
                    env=env, check=True)
 
+    # Scrolling's tour offer (#2015) counts as answered: no card in the way.
+    subprocess.run(["gsettings", "set", "org.tuna.shell.wm", "scrolling-tour-offer", "skip"],
+                   env=env, check=True)
+
     def setting(schema, key):
         return subprocess.check_output(["gsettings", "get", schema, key], env=env, text=True).strip().strip("'")
 

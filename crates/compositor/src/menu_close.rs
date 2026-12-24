@@ -535,6 +535,73 @@ mod tests {
         assert_eq!(frame(2.0, true, Side::Below), end);
     }
 
+    /// The date menu gnome-shell 51.2 closed
+    /// (`tests/gnome-reference/transient-motion.js`), at each sampled time.
+    #[test]
+    fn a_panel_menu_closes_as_in_the_gnome_51_capture() {
+        let reference: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../tests/gnome-reference/transient-motion-reference.json"
+        ))
+        .unwrap();
+        let gnome = &reference["families"]["panel-menu-close"];
+        let eased: Vec<_> = gnome["transitions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| {
+                assert_eq!(t["duration_ms"], MENU_MS, "{t}");
+                assert_eq!(t["delay_ms"], 0, "{t}");
+                assert_eq!(t["mode"], "EASE_OUT_QUAD", "{t}");
+                t["property"].as_str().unwrap()
+            })
+            .collect();
+        assert_eq!(
+            eased,
+            [
+                "opacity",
+                "translation-x",
+                "translation-y",
+                "scale-x",
+                "scale-y"
+            ]
+        );
+
+        let samples = gnome["samples"].as_array().unwrap();
+        let times: Vec<_> = samples
+            .iter()
+            .map(|s| s["t_ms"].as_f64().unwrap())
+            .collect();
+        assert_eq!(times, [0.0, 38.0, 75.0, 113.0, 150.0]);
+        let pair = |v: &serde_json::Value| (v[0].as_f64().unwrap(), v[1].as_f64().unwrap());
+        let rest = pair(&samples[0]["menu"]["position"]);
+        for (sample, ms) in samples.iter().zip(times) {
+            let menu = &sample["menu"];
+            let near = |what: &str, tuna: f64, gnome: f64, tolerance: f64| {
+                assert!(
+                    (tuna - gnome).abs() <= tolerance,
+                    "{ms} ms: {what} {tuna}, GNOME {gnome}"
+                );
+            };
+            let f = frame(ms / MENU_MS, true, Side::Below);
+            // GNOME keeps opacity as a whole number up to 255.
+            let opacity = menu["opacity"].as_f64().unwrap() / 255.0;
+            near("alpha", f.alpha, opacity, 0.005);
+            let (scale_x, scale_y) = pair(&menu["scale"]);
+            near("scale x", f.scale, scale_x, 0.001);
+            near("scale y", f.scale, scale_y, 0.001);
+            let (x, y) = pair(&menu["position"]);
+            near("dx", 0.0, x - rest.0, 0.5);
+            near("dy", f.dy, y - rest.1, 0.5);
+            // GNOME's pivot is a share of the menu's size: the top centre.
+            let (width, height) = pair(&menu["size"]);
+            let geometry: RectF = Rectangle::new(rest.into(), (width, height).into());
+            let pivot = Side::Below.pivot(geometry.to_i32_round());
+            let share = pair(&menu["pivot"]);
+            near("pivot x", pivot.0, rest.0 + share.0 * width, 0.5);
+            near("pivot y", pivot.1, rest.1 + share.1 * height, 0.5);
+        }
+    }
+
     #[test]
     fn fade_only_and_reduced_motion_drop_the_rise() {
         // PopupMenuManager switching closes the old menu fade-only.

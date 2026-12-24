@@ -165,6 +165,8 @@ use wayland_protocols::xdg::toplevel_drag::v1::client::{
 };
 
 const DEADLINE: Duration = Duration::from_secs(10);
+/// How long `hold` keeps its windows for a gate to look at and then kill.
+const HOLD: Duration = Duration::from_secs(120);
 const MAXIMIZED: u32 = 1;
 
 fn fail(why: impl std::fmt::Display) -> ! {
@@ -293,8 +295,12 @@ impl Client {
     }
 
     /// Dispatch until `done` holds or the deadline passes.
-    fn until(&mut self, what: &str, mut done: impl FnMut(&Probe) -> bool) {
-        let end = Instant::now() + DEADLINE;
+    fn until(&mut self, what: &str, done: impl FnMut(&Probe) -> bool) {
+        self.until_within(DEADLINE, what, done);
+    }
+
+    fn until_within(&mut self, limit: Duration, what: &str, mut done: impl FnMut(&Probe) -> bool) {
+        let end = Instant::now() + limit;
         loop {
             self.queue
                 .dispatch_pending(&mut self.probe)
@@ -804,11 +810,7 @@ fn background_blur(state: &Path) {
         "the frost window to map",
         |_| true,
     );
-    println!("ready");
-    let _ = std::io::stdout().flush();
-    loop {
-        client.until("nothing (held until killed)", |_| false);
-    }
+    hold(&mut client)
 }
 
 fn syncobj_unoffered() {
@@ -1299,13 +1301,12 @@ fn expect_error(mut client: Client, interface: &str, code: u32, what: &str) {
     }
 }
 
-/// Print `ready` and keep the windows open until killed.
+/// Print `ready` and keep the windows open until killed, `HOLD` at most.
 fn hold(client: &mut Client) -> ! {
     println!("ready");
     let _ = std::io::stdout().flush();
-    loop {
-        client.until("nothing (held until killed)", |_| false);
-    }
+    client.until_within(HOLD, "the gate to kill this client", |_| false);
+    unreachable!("until_within fails at its limit")
 }
 
 /// Wait until `app_id`'s window is `size` in the session.
