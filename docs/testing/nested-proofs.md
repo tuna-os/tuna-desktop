@@ -507,7 +507,7 @@ requires a thread named `tuna-input` in the compositor
 again must bring it back with the current keys. The key is then reset, so the
 exact motion of the next gates is unchanged. The hot-corner sessions, which
 run without the flag, must have no such thread. The gate says nothing about
-the cursor during a stall.
+the cursor during a stall; `D-CURSOR-STALL` does.
 
 `D-CURSOR-PLANE` (P-IN-03, #1931, [ADR 0015](../adr/0015-off-main-loop-hardware-cursor.md))
 runs its own session with `TUNA_HW_CURSOR=1` at scale 1 and moves the
@@ -518,21 +518,21 @@ is missing). The gate requires a framebuffer on that plane, the same
 position there as in the compositor state's `cursor_planes`, and 140,100 px
 of motion to move it by exactly that much. Twenty moves may draw at most ten
 frames, where the composited cursor repaints for each. A card without a
-cursor plane fails the gate. The plane is still moved from the main loop, so
-this does not prove that the cursor survives a stall.
+cursor plane fails the gate. The main loop runs throughout, so this does not
+prove that the cursor survives a stall.
 
-`D-CURSOR-STALL-CONTROL` measures that in the same session. It is a control:
-it passes because the cursor still freezes. The script writes `3000` to the
-session's `TUNA_PROOF_STALL_FILE`, and the compositor's main thread sleeps
-that long, between a `main loop stall begin` and a `main loop stall end` log
-line. The gate injects 40,30 px of motion during the sleep and requires the
-kernel's plane not to move. It fails if the stall ended before the plane was
-read. After the stall the pointer and the plane must reach the exact final
-position, so no motion was lost. The kernel's state during and after the
-stall is kept as `cursor-stall-kernel-during.txt` and
-`cursor-stall-kernel-after.txt`. Once the input thread also moves the plane
-(the rest of ADR 0015 slice (b2)), `D-CURSOR-STALL` replaces this gate and
-requires the plane to follow during the stall.
+`D-CURSOR-STALL` (P-IN-03, #1931) proves that in the same session. The script
+writes `3000` to the session's `TUNA_PROOF_STALL_FILE`, and the compositor's
+main thread sleeps that long, between a `main loop stall begin` and a `main
+loop stall end` log line. The gate injects 40,30 px of motion during the sleep
+and requires the kernel's plane to have a framebuffer and to have moved by
+exactly that much: the input thread moves it
+(`crates/compositor/src/drm/cursor_thread.rs`). It fails if the stall ended
+before the plane was read. After the stall the pointer and the plane must be
+at that same position, so no motion was lost or counted twice. The kernel's
+state during and after the stall is kept as `cursor-stall-kernel-during.txt`
+and `cursor-stall-kernel-after.txt`. vkms is not a physical device under
+memory pressure; that check is still open (ADR 0015 slice (d)).
 
 `D-DIRECT-SCANOUT` (P-SY-09, #1045) runs in the same session, which also sets
 `TUNA_DIRECT_SCANOUT=1`. A fullscreen client

@@ -1097,8 +1097,15 @@ class Selection(unittest.TestCase):
             self.assertIn("drm-smoke", lanes, run)
             self.assertIn("hotplug", lanes, run)
 
+    def test_the_cursor_thread_always_runs_drm_smoke(self):
+        # #1931: D-CURSOR-STALL is its only proof against a kernel.
+        for run in range(len(m.ROTATION)):
+            lanes = pr("crates/compositor/src/drm/cursor_thread.rs", run=run)
+            self.assertIn("drm-smoke", lanes, run)
+            self.assertIn("hotplug", lanes, run)
+
     def test_the_main_loop_stall_always_runs_drm_smoke(self):
-        # #1931: only D-CURSOR-STALL-CONTROL stalls the main loop.
+        # #1931: only D-CURSOR-STALL stalls the main loop.
         for run in range(len(m.ROTATION)):
             lanes = pr("crates/compositor/src/drm/main_loop_stall.rs", run=run)
             self.assertIn("drm-smoke", lanes, run)
