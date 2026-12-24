@@ -246,6 +246,7 @@ class Controls(unittest.TestCase):
         self.assertIn('menu.activate(&token)', gtk)
         self.assertIn('token.epoch != self.epoch', host)
         self.assertIn('trusted_sender(self.peer.borrow().as_ref(), sender)', gtk)
+        self.assertIn('Peer::bind(conn)', gtk)
         self.assertRegex(gtk, r'conn\s*\.stream\(\)')
         self.assertIn('credentials.unix_user()', gtk)
         self.assertIn('same_file(&self.expected, &actual)', gtk)

@@ -327,6 +327,17 @@ fn nothing_to_clear_without_notifications() {
     assert_eq!(menu.click("clear"), []);
 }
 
+/// As tall as the GTK shell's, which has no gap where the clocks' card would be.
+#[test]
+fn the_date_menu_is_shorter_without_clocks() {
+    let without = session();
+    let mut with = session();
+    with.displays.clocks = Some(Vec::new());
+    let day = Some(jiff::civil::date(2026, 12, 24));
+    assert_eq!(panel::date_size(&without, day), (766.0, 424.0));
+    assert!(panel::date_size(&with, day).1 > 424.0);
+}
+
 #[test]
 fn the_calendar_turns_pages_and_comes_back() {
     let mut menu = menu(panel::date_menu, session());
