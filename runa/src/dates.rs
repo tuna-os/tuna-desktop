@@ -7,7 +7,7 @@
 use std::fmt::Write;
 
 use jiff::ToSpan;
-use jiff::civil::{Date, DateTime};
+use jiff::civil::{Date, DateTime, Weekday};
 
 use crate::clock::ClockSettings;
 use crate::words::{HEADING, dated, ntr, ptr, tr};
@@ -38,6 +38,9 @@ pub struct Dates {
     day_this_year: String,
     month: String,
     month_and_year: String,
+    /// `Week %V`, and whether the user wants to see the numbers of weeks.
+    week: String,
+    pub numbered: bool,
 }
 
 /// GNOME's formats for the panel's clock, for 24 and 12 hours, without and with seconds.
@@ -96,13 +99,16 @@ impl Default for Dates {
             day_this_year: "%B %-d".into(),
             month: "%OB".into(),
             month_and_year: "%OB %Y".into(),
+            week: "Week %V".into(),
+            numbered: false,
         }
     }
 }
 
 impl Dates {
-    /// The locale's. `week_start` is GNOME's setting for it, if there is one.
-    pub fn of_locale(week_start: &str) -> Self {
+    /// The locale's. `week_start` is GNOME's setting for it, if there is one, and `numbered` the one
+    /// for the numbers of weeks.
+    pub fn of_locale(week_start: &str, numbered: bool) -> Self {
         let english = Self::default();
         let name = |year, month, day, hour, format: &str| {
             let time = glib::DateTime::from_utc(year, month, day, hour, 0, 0.0).ok()?;
@@ -144,6 +150,8 @@ impl Dates {
             day_this_year: dated("gnome-shell", HEADING[0]),
             month: dated("gnome-shell", "%OB"),
             month_and_year: dated("gnome-shell", "%OB %Y"),
+            week: dated("gnome-shell", "Week %V"),
+            numbered,
         }
     }
 
@@ -192,6 +200,7 @@ impl Dates {
             'e' => return number(t.day().into(), FIGURE_SPACE, 2),
             'm' => return number(t.month().into(), '0', 2),
             'Y' => return number(t.year().into(), '0', 1),
+            'V' => return number(t.iso_week_date().week().into(), '0', 2),
             'y' => return number(i32::from(t.year()).rem_euclid(100), '0', 2),
             'H' => return number(t.hour().into(), '0', 2),
             'k' => return number(t.hour().into(), FIGURE_SPACE, 2),
@@ -263,6 +272,18 @@ impl Dates {
     /// The six weeks on the page of `month`.
     pub fn month_page(&self, month: Date) -> Vec<Date> {
         crate::logic::month_grid(month.year(), month.month(), self.week_start)
+    }
+
+    /// The number of each week on a page and what it is called, if the user wants to see them. As
+    /// in GNOME it is that of the week's Thursday.
+    pub fn weeks(&self, page: &[Date]) -> Vec<(String, String)> {
+        let thursdays = page.iter().filter(|day| day.weekday() == Weekday::Thursday);
+        let thursdays = thursdays.filter(|_| self.numbered);
+        let week = |day: &Date| {
+            let day = day.at(0, 0, 0, 0);
+            (self.format("%V", &day), self.format(&self.week, &day))
+        };
+        thursdays.map(week).collect()
     }
 
     /// What is said over the events of `day`.
@@ -440,6 +461,26 @@ pub mod tests {
         assert_eq!(german.month(page[41], page[0]), "Januar 2027");
         let page = Dates::default().month_page(date(2026, 12, 23));
         assert_eq!(page[0], date(2026, 11, 29));
+    }
+
+    #[test]
+    fn weeks_have_the_number_of_their_thursday() {
+        let page = |dates: &Dates| dates.month_page(date(2026, 12, 23));
+        let mut german = german();
+        assert!(german.weeks(&page(&german)).is_empty());
+        german.numbered = true;
+        german.week = "Woche %V".into();
+        let weeks = german.weeks(&page(&german));
+        let numbers: Vec<_> = weeks.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(numbers, ["49", "50", "51", "52", "53", "01"]);
+        assert_eq!(weeks[0].1, "Woche 49");
+        // Weeks from Sunday on have the same numbers.
+        let sunday = Dates {
+            numbered: true,
+            ..Dates::default()
+        };
+        let weeks = sunday.weeks(&page(&sunday));
+        assert_eq!((&*weeks[5].0, &*weeks[5].1), ("01", "Week 01"));
     }
 
     #[test]

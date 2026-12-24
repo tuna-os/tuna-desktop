@@ -869,7 +869,10 @@ fn keep_banner(core: &Shared, c: &mut Core, then: Option<Duration>) {
 fn read_dates(calendar: Option<&gio::Settings>) -> Dates {
     const KEY: &str = "week-start-day";
     let start = calendar.filter(|s| has(s, KEY)).map(|s| s.string(KEY));
-    Dates::of_locale(&start.unwrap_or_default())
+    let numbered = calendar
+        .filter(|s| has(s, "show-weekdate"))
+        .is_some_and(|s| s.boolean("show-weekdate"));
+    Dates::of_locale(&start.unwrap_or_default(), numbered)
 }
 
 fn clock_settings(s: &gio::Settings) -> ClockSettings {

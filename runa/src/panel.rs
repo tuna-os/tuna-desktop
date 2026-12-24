@@ -1021,7 +1021,7 @@ pub fn date_size(s: &Session, day: Option<Date>) -> (f32, f32) {
     let day = day.unwrap_or_else(|| jiff::ZonedDateTime::now().date());
     let (mut width, mut height) = DATE_SIZE;
     // What bigger text adds to the month, and to the two lines above it.
-    width += shell::calendar_width() - 280.0;
+    width += month_width(s) - 280.0;
     height += shell::calendar_height() - 307.0;
     height += shell::body().line_height + shell::large(800.0).line_height - 44.0;
     match displays::height(s, day) {
@@ -1029,6 +1029,14 @@ pub fn date_size(s: &Session, day: Option<Date>) -> (f32, f32) {
         cards => height += DISPLAYS_GAP + cards,
     }
     (width, height.min(s.screen.1 - panel_height()))
+}
+
+/// The month, with the numbers of its weeks if there are any.
+fn month_width(s: &Session) -> f32 {
+    match s.dates.numbered {
+        true => shell::calendar_width() + shell::week_number_width(),
+        false => shell::calendar_width(),
+    }
 }
 
 /// The notifications that came in, and a calendar.
@@ -1115,7 +1123,8 @@ fn calendar(m: &MenuState) -> El {
     };
     let accent = hex(m.session.accent);
     let title = dates.month(month, today);
-    let page = shell::calendar(&title, dates.weekdays(), &days, accent, pagers, press);
+    let (names, weeks) = (dates.weekdays(), dates.weeks(&page));
+    let page = shell::calendar(&title, names, &days, &weeks, accent, pagers, press);
 
     let cards = displays::cards(m, shown, today);
     let cards = col()
@@ -1131,7 +1140,7 @@ fn calendar(m: &MenuState) -> El {
         .scroll_edge_fade(FADE)
         .children(cards);
     col()
-        .w(shell::calendar_width() + 10.0)
+        .w(month_width(&m.session) + 10.0)
         .h_full()
         .min_h(0.0)
         .child(head)
