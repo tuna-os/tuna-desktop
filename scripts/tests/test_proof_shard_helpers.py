@@ -46,7 +46,7 @@ def function(name, path=MAIN):
 
 
 class CastPointer(unittest.TestCase):
-    """G-SCREENCAST-POINTER's frame comparison (#590)."""
+    """G-SCREENCAST-POINTER's and G-SCREENSHOT-POINTER's comparison (#590)."""
 
     def differing(self, one, other):
         with tempfile.TemporaryDirectory() as td:

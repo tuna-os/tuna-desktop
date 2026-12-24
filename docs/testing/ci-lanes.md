@@ -676,8 +676,8 @@ runs a session with `TUNA_EXTENSION_BROKER=1`
 (`scripts/lib/tuna-extension-broker-proof.sh`) and kills its shell:
 G-EXTENSION-BROKER-SHELL (the broker and the sample extension keep their
 PIDs, the restarted shell shows and drives the extension again and, like
-the first one, lists its sandbox status, Restart then replaces only the
-extension, and the Search sample is sent nothing without its prefix, lists
+the first one, lists its sandbox status, Restart and then a replaced
+executable each restart only the extension, and the Search sample is sent nothing without its prefix, lists
 its row in the overview with it and hears the row chosen).
 `scripts/tuna-gtk-shell-proof --airplane-kbd-only --artifacts DIR` proves
 GNOME 51's Airplane Mode and Keyboard tiles (P-PN-05) against emulated
@@ -712,7 +712,12 @@ vkms configfs, sudo) runs the dock on real DRM outputs with the hotplug
 lane's hardware: D-DOCK-PRIMARY, D-DOCK-PREFERRED, D-DOCK-MULTI and
 D-DOCK-PRESSURE (a uinput relative mouse pushes 16 px, which leaves the
 dock hidden, then past the 100 px threshold, which reveals it through the
-compositor's barrier).
+compositor's barrier). Then, with the dock off, D-TOPLEVEL-DRAG-MONITOR:
+`protocol-probe toplevel-drag --maximized` (build it with `cargo build -p
+tuna-compositor --example protocol-probe`) attaches its maximized window to a
+drag by the uinput mouse. Moved to the other output near the top, the window is
+maximized there; 100 px further down it floats at 480x320, and it stays there
+when dropped.
 
 `scripts/tuna-gtk-shell-proof --dock-only --artifacts DIR` runs Tuna's
 built-in Dash to Dock gates (`scripts/lib/tuna-dock-proof.sh`,

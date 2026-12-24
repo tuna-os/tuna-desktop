@@ -1,6 +1,8 @@
 """Harness logic of the installed lockdown gates (scripts/lib/vm_lockdown_gates.py):
-V-LOCKDOWN-SHOW-PASSWORD, V-LOCKDOWN-USER-SWITCH and V-LOCKDOWN.
+V-LOCKDOWN-SHOW-PASSWORD, V-LOCKDOWN-USER-SWITCH, V-LOCK-BACKGROUND-COLORS,
+V-LOCK-POWER-MENU and V-LOCKDOWN.
 """
+import ast
 import json
 import re
 import sys
@@ -248,8 +250,31 @@ class Observations(unittest.TestCase):
         )
 
 
+class Pixels:
+    """A framebuffer's bytes, computed only where they are read."""
+
+    def __init__(self, color_at):
+        self.color_at = color_at
+
+    def __getitem__(self, span):
+        y, x = divmod(span.start // 3, lockdown.WIDTH)
+        return bytes(self.color_at(x, y))
+
+
 class SimulatedWorld:
-    def __init__(self, serial_path):
+    DESKTOP = {"picture-uri": "file:///day.jxl", "picture-uri-dark": "", "picture-options": "zoom",
+               "primary-color": "#023c88", "secondary-color": "#5789ca", "color-shading-type": "solid",
+               "accent-color": "blue"}
+    SCREENSAVER = {"picture-options": "zoom", "primary-color": "#023c88", "secondary-color": "#5789ca",
+                   "color-shading-type": "solid", "restart-enabled": "false"}
+    POWER, ROWS, CANCEL = [1230, 4, 32, 24], [1100, 48, 160, 40], [500, 460, 120, 40]
+
+    def __init__(self, serial_path, quirk=None):
+        self.quirk = quirk
+        self.desktop, self.screensaver = dict(self.DESKTOP), dict(self.SCREENSAVER)
+        self.faded = self.rows_open = self.card = False
+        self.reboot_asked = False
+        self.pointer = (0, 0)
         self.serial_path = Path(serial_path)
         self.serial_path.write_text("")
         self.locked = False
@@ -277,7 +302,8 @@ class SimulatedWorld:
             if self.dconf_locked:
                 self.log("tuna-shell-gtk: lock refused by administrator policy")
             else:
-                self.locked = True
+                self.locked = self.faded = True
+                self.rows_open = False
                 self.curtain_up = False
                 self.revealed = False
                 self.typed = ""
@@ -309,10 +335,16 @@ class SimulatedWorld:
                 self.locked = False
                 self.curtain_up = False
                 self.typed = ""
+                # The confirmation comes only now, over the desktop.
+                self.card = self.quirk == "late-card"
             elif not self.qs_open and not self.locked:
                 # GDM login
                 self.log("tuna-compositor: drm: output Virtual-1 1280x800")
                 self.log("tuna-shell-gtk: keybindings: ready")
+        elif names == ("esc",) and self.card:
+            self.card = False
+        elif names == ("esc",) and self.rows_open:
+            self.rows_open = self.quirk == "rows-stay"
         elif names == ("esc",):
             if self.locked:
                 self.curtain_up = False
@@ -326,7 +358,76 @@ class SimulatedWorld:
     def type_text(self, text):
         self.typed = text
 
+    def cmd(self, name, **args):
+        if name == "screendump":
+            Path(args["filename"]).write_bytes(b"")
+            return
+        assert name == "input-send-event", name
+        at = tuple(event["data"]["value"] for event in args["events"])
+        if at != self.pointer:
+            self.pointer, self.faded = at, False
+
+    def frame(self, path):
+        Path(path).write_bytes(b"")
+
+    def read_ppm(self, _path):
+        return lockdown.WIDTH, lockdown.HEIGHT, Pixels(self.color_at)
+
+    def color_at(self, x, y):
+        if self.faded:
+            return (0, 0, 0)
+        shown = self.locked or self.quirk == "unlocks"  # its last frame stays up
+        keys = self.desktop if not shown or self.quirk == "desktop-colours" else self.screensaver
+        if keys["picture-options"] != "none":
+            return (90, 120, 60)
+        first, second = (tuple(int(keys[key][i:i + 2], 16) for i in (1, 3, 5))
+                         for key in ("primary-color", "secondary-color"))
+        shading = keys["color-shading-type"]
+        if self.quirk == "secondary-in-solid" and second == (0, 255, 0) and shading == "solid":
+            first = second
+        at = {"solid": 0, "horizontal": x / lockdown.WIDTH, "vertical": y / lockdown.HEIGHT}[shading]
+        dim = 0.65 if shown and self.quirk != "undimmed" else 1
+        return tuple(round((a + (b - a) * at) * dim) for a, b in zip(first, second))
+
+    def power_shown(self):
+        return self.locked and (self.screensaver["restart-enabled"] == "true" or self.quirk == "power-at-default")
+
+    def lock_nodes(self):
+        def node(name, role, extents):
+            return {"name": name, "toplevel": "Lock Screen" if self.locked else "End Session", "role": role, "focused": False, "extents": extents}
+        nodes = [node("Lock Screen", "frame", [0, 0, lockdown.WIDTH, lockdown.HEIGHT])] if self.locked else []
+        if self.power_shown():
+            nodes.append(node("Power", "toggle button", self.POWER))
+            if self.rows_open:
+                x, y, w, h = self.ROWS
+                nodes += [node("Restart…", "button", self.ROWS), node("Power Off…", "button", [x, y + h, w, h])]
+        if self.card:
+            nodes += [node("The system will restart automatically in 59 seconds", "label", [400, 400, 480, 20]),
+                      node("Cancel", "button", self.CANCEL)]
+        return nodes
+
+    def power_click(self, x, y):
+        """Whether the lock screen's power controls took this click."""
+        def on(rect):
+            return lockdown.inside((x, y), rect)
+        if self.card:
+            if on(self.CANCEL) and self.quirk != "cancel-ignored":
+                self.card = False
+            return True
+        if self.power_shown() and on(self.POWER):
+            self.rows_open = not self.rows_open
+            return True
+        if self.rows_open:
+            if on(self.ROWS):
+                self.reboot_asked = True
+                self.card = self.quirk != "late-card"
+            self.rows_open = False
+            return True
+        return False
+
     def click(self, x, y):
+        if self.locked and self.power_click(x, y):
+            return
         if self.locked and not self.curtain_up and y > 400:
             self.curtain_up = True
         elif self.locked and self.curtain_up and 700 <= x <= 740 and 440 <= y <= 480:
@@ -335,7 +436,23 @@ class SimulatedWorld:
 
     def run(self, action, *args, timeout=None):
         if action == "gates-state":
-            return {"fixtures": {}, "scene": {"locked": self.locked, "lock_screen_allowed": not self.dconf_locked}}
+            return {"fixtures": {}, "scene": {"locked": self.locked, "lock_screen_allowed": not self.dconf_locked,
+                                              "manual_fade": {"phase": "lit" if self.faded else "off"}}}
+        if action == "gates-appearance":
+            if args[0] == "set":
+                self.desktop[args[1]] = args[2]
+            return dict(self.desktop)
+        if action == "gates-screensaver":
+            if args[0] == "set":
+                if self.quirk == "set-fails" and args[2] == "vertical":
+                    return {"gates_error": "RuntimeError: no gsettings"}
+                self.screensaver[args[1]] = args[2]
+            elif args[0] == "restore":
+                self.screensaver[args[1]] = self.SCREENSAVER[args[1]]
+                self.rows_open = self.rows_open and self.power_shown()  # lock.rs sync_power_menu
+            if self.quirk == "unlocks" and self.screensaver["color-shading-type"] == "horizontal":
+                self.locked = False
+            return dict(self.screensaver)
         if action == "gates-password-entry":
             return {
                 "found": self.locked and self.curtain_up,
@@ -363,7 +480,7 @@ class SimulatedWorld:
             self.has_multiple_users = (args[0] == "start")
             return {"exists": self.has_multiple_users, "has_multiple_users": self.has_multiple_users}
         if action == "gates-a11y":
-            nodes = []
+            nodes = self.lock_nodes()
             if self.qs_open:
                 if not self.dconf_locked:
                     nodes.append({"name": "Lock Screen", "toplevel": "Top Bar", "role": "button", "focused": self.focused == "Lock Screen"})
@@ -402,6 +519,139 @@ class SimulatedWorld:
         self.closed = True
 
 
+class LockScreenKeys(unittest.TestCase):
+    """V-LOCK-BACKGROUND-COLORS and V-LOCK-POWER-MENU, each alone. Whatever
+    happens the settings are back, no confirmation is left counting down and
+    the session is unlocked for the gates after it."""
+
+    def run_gate(self, name, body, quirk=None):
+        records, now = {}, [0.0]
+
+        def sleep(seconds):
+            now[0] += seconds
+
+        def monotonic():
+            now[0] += 0.01
+            return now[0]
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(lockdown.time, "sleep", sleep), \
+                mock.patch.object(lockdown.time, "monotonic", monotonic):
+            world = SimulatedWorld(Path(tmp) / "serial.log", quirk)
+            gates = lockdown.Gates(world, world, tmp, lambda gate, ok, text: records.__setitem__(gate, (ok, text)),
+                                   world.read_ppm, name="lockdown-gates")
+            gates.gate(name, lambda: body(gates))
+        self.assertEqual(world.desktop, world.DESKTOP)
+        self.assertEqual(world.screensaver, world.SCREENSAVER)
+        self.assertFalse(world.card, "a countdown was left running")
+        self.assertFalse(world.locked)
+        return records[name], world
+
+    def colors(self, quirk=None):
+        return self.run_gate("V-LOCK-BACKGROUND-COLORS", lockdown._run_lock_background_colors, quirk)[0]
+
+    def power(self, quirk=None):
+        return self.run_gate("V-LOCK-POWER-MENU", lockdown._run_lock_power_menu, quirk)
+
+    def test_the_lock_screens_own_dimmed_colours_pass(self):
+        ok, text = self.colors()
+        self.assertTrue(ok, text)
+
+    def test_wrong_lock_colours_fail(self):
+        for quirk, message in (("desktop-colours", "did not paint the lock's primary-color red"),
+                               ("undimmed", "did not paint the lock's primary-color red"),
+                               ("secondary-in-solid", "secondary-color changed a solid lock background"),
+                               ("set-fails", "no gsettings"),
+                               ("unlocks", "did not stay locked")):
+            with self.subTest(quirk=quirk):
+                ok, text = self.colors(quirk)
+                self.assertFalse(ok)
+                self.assertIn(message, text)
+
+    def test_the_power_menu_passes_and_only_ever_cancels(self):
+        (ok, text), world = self.power()
+        self.assertTrue(ok, text)
+        self.assertTrue(world.reboot_asked)
+
+    def test_wrong_power_menus_fail(self):
+        for quirk, message in (("power-at-default", "restart-enabled at its default"),
+                               ("rows-stay", "Escape left"),
+                               ("cancel-ignored", "Cancel left"),
+                               ("late-card", "no confirmation")):
+            with self.subTest(quirk=quirk):
+                (ok, text), _world = self.power(quirk)
+                self.assertFalse(ok)
+                self.assertIn(message, text)
+
+
+class GuestScreensaver(unittest.TestCase):
+    """gates-screensaver: five keys of one schema, checked before any write."""
+
+    def setUp(self):
+        self.guest = load_guest_gates()
+        self.defaults = dict(SimulatedWorld.SCREENSAVER)
+        # What the user has set; the other keys are at their defaults.
+        self.user = {"primary-color": "rgb(2,60,136)"}
+        self.writes = []
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.guest.SCREENSAVER_SAVED = Path(directory.name, "screensaver.json")
+
+        def call_user(*command, timeout=15):
+            if command[-1] == "--screensaver-user-keys":
+                return json.dumps(sorted(self.user))
+            program, verb, schema, key, *value = command
+            self.assertEqual((program, schema), ("gsettings", "org.gnome.desktop.screensaver"))
+            if verb == "get":
+                current = {**self.defaults, **self.user}[key]
+                return current if key == "restart-enabled" else repr(current)
+            self.writes.append((verb, key))
+            if verb == "reset":
+                self.user.pop(key, None)
+            else:
+                self.user[key] = value[0] if key == "restart-enabled" else ast.literal_eval(value[0])
+            return ""
+        self.guest.call_user = call_user
+
+    def test_restore_puts_back_the_users_value_or_resets(self):
+        before = dict(self.user)
+        original = self.guest.screensaver("get")
+        self.assertEqual(original, {**self.defaults, **before})
+        for key, value in (("picture-options", "none"), ("primary-color", "#ff0000"),
+                           ("secondary-color", "#0000ff"), ("color-shading-type", "vertical"),
+                           ("restart-enabled", "true")):
+            self.assertEqual(self.guest.screensaver("set", key, value), {key: value})
+        self.guest.screensaver("get")  # a later get keeps the first originals
+        for key in original:
+            self.assertEqual(self.guest.screensaver("restore", key), {key: original[key]})
+        self.assertEqual(self.user, before)
+        self.assertIn(("reset", "restart-enabled"), self.writes)
+
+    def test_other_keys_and_values_are_refused_before_any_write(self):
+        with self.assertRaises(ValueError):
+            self.guest.screensaver("set", "restart-enabled", "true")  # nothing kept to restore yet
+        self.guest.screensaver("get")
+        for args in (("set", "lock-enabled", "false"), ("set", "picture-uri", "file:///etc/passwd"),
+                     ("set", "restart-enabled", "yes"), ("set", "restart-enabled"), ("set",),
+                     ("set", "primary-color", "red"), ("set", "primary-color", "#ff0000\n"),
+                     ("set", "color-shading-type", "diagonal"), ("set", "picture-options", "tiled"),
+                     ("restore", "lock-delay"), ("restore", "restart-enabled", "true"), ("restore",),
+                     ("get", "restart-enabled"), ("reset", "restart-enabled")):
+            with self.subTest(args=args), self.assertRaises(ValueError):
+                self.guest.screensaver(*args)
+        self.assertEqual(self.writes, [])
+
+    def test_the_desktops_keys_stay_apart(self):
+        self.assertEqual(self.guest.APPEARANCE["primary-color"][0], "org.gnome.desktop.background")
+        self.assertNotIn("restart-enabled", self.guest.APPEARANCE)
+
+    def test_the_scene_carries_the_manual_locks_fade(self):
+        with tempfile.TemporaryDirectory() as directory:
+            self.guest.SCENE = Path(directory, "state.json")
+            self.guest.SCENE.write_text(json.dumps({"locked": True, "transitions": {"manual_fade": {"phase": "lit"}}}))
+            self.assertEqual(self.guest.scene()["manual_fade"], {"phase": "lit"})
+            self.guest.SCENE.write_text("{}")
+            self.assertIsNone(self.guest.scene()["manual_fade"])
+
+
 class EndToEnd(unittest.TestCase):
     def test_live_and_locked_dconf_pass(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -413,7 +663,9 @@ class EndToEnd(unittest.TestCase):
                 records[name] = (ok, desc)
 
             with mock.patch.object(lockdown.time, "sleep", return_value=None):
-                lockdown.run_live(world, world, tmp, record, lambda *_: None)
+                lockdown.run_live(world, world, tmp, record, world.read_ppm)
+                for name in ("V-LOCK-BACKGROUND-COLORS", "V-LOCK-POWER-MENU"):
+                    self.assertTrue(records[name][0], records[name])
                 self.assertTrue(records["V-LOCKDOWN-SHOW-PASSWORD"][0], records["V-LOCKDOWN-SHOW-PASSWORD"])
                 self.assertTrue(records["V-LOCKDOWN-USER-SWITCH"][0], records["V-LOCKDOWN-USER-SWITCH"])
                 self.assertFalse(world.has_multiple_users)
@@ -437,6 +689,10 @@ class EndToEnd(unittest.TestCase):
             self.assertFalse(world.has_multiple_users)
             self.assertTrue(world.closed)
 
+    def test_every_live_gate_is_listed_and_so_recorded_when_never_reached(self):
+        self.assertEqual(lockdown.GATES, ("V-LOCKDOWN-SHOW-PASSWORD", "V-LOCKDOWN-USER-SWITCH",
+                                          "V-LOCK-BACKGROUND-COLORS", "V-LOCK-POWER-MENU", "V-LOCKDOWN"))
+
     def test_desktop_gates_helper_structure(self):
         source = (ROOT / "packaging" / "marlin" / "vm-lane" / "tuna-vm-desktop-gates").read_text()
         for action in (
@@ -446,6 +702,7 @@ class EndToEnd(unittest.TestCase):
             "gates-dconf-lockdown",
             "gates-media-state",
             "gates-lockdown-probes",
+            "gates-screensaver",
         ):
             self.assertIn(f'action == "{action}"', source)
         self.assertIn("call_user_dconf", source)

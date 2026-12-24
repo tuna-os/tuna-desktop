@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Print the job summary of one `--session-restore` run from its manifest.json.
 
-The shutdown order has its own section: an image from before the compositor
-logged its exit cannot show the order, and that is not a lost layout."""
+The shutdown order has its own section, with the evidence it rests on: when
+neither the journal nor the store shows the order, that is not a lost layout."""
 import json
 from pathlib import Path
 import sys
@@ -44,11 +44,16 @@ def render(manifest):
         lines.append('Not reached.')
     else:
         lines += [f"- Result: {'pass' if ordering['ok'] else 'fail'}", f"- Order: {cell(order.get('order'))}",
+                  f"- Basis: {cell(order.get('basis') or 'none')}",
                   f"- Windows recorded at exit: {cell(order.get('recorded_at_exit'))}",
                   f"- Windows left unrecorded: {cell(order.get('left_unrecorded'))}"]
+        if order.get('basis') == 'store':
+            lines.append('- The journal does not show who went first, as on an image from before the compositor '
+                         'logged its exit. The stores before and after the reboot show that the compositor recorded '
+                         'the open windows.')
         if order.get('order') == 'unknown':
-            lines.append('- `unknown` means the journal does not show who went first, as on an image from before '
-                         'the compositor logged its exit. It does not mean the layout was lost: see the restore steps.')
+            lines.append('- `unknown` means neither the journal nor the stores around the reboot show who went '
+                         'first. It does not mean the layout was lost: see the restore steps.')
     cleanup = manifest.get('cleanup') or {}
     lines += ['', f"Cleanup: {'complete' if cleanup.get('deleted') else 'INCOMPLETE'}"]
     return '\n'.join(lines) + '\n'
