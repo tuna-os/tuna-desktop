@@ -23,6 +23,7 @@ mod test_settings;
 use gtk4 as gtk;
 use gtk4::prelude::*;
 use libadwaita as adw;
+use std::io::Write;
 
 type Rgb = [u8; 3];
 
@@ -115,6 +116,25 @@ fn drawn(widget: &gtk::Widget) -> [Rgb; 2] {
     [row(5), (1..5).map(row).max().unwrap()]
 }
 
+/// In GitHub Actions, also report a panic as an annotation, which can be
+/// read without the job log. A direct write to stdout skips libtest's
+/// capture.
+fn annotate_panics() {
+    if std::env::var_os("GITHUB_ACTIONS").is_none() {
+        return;
+    }
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let message = info
+            .to_string()
+            .replace('%', "%25")
+            .replace('\r', "%0D")
+            .replace('\n', "%0A");
+        let _ = writeln!(std::io::stdout(), "\n::error::{message}");
+        previous(info);
+    }));
+}
+
 /// The first rows of `widget`'s top edge.
 fn top(widget: &gtk::Widget) -> [Rgb; 5] {
     middle_column(widget)[..5].try_into().unwrap()
@@ -122,6 +142,7 @@ fn top(widget: &gtk::Widget) -> [Rgb; 5] {
 
 #[test]
 fn high_contrast_restyles_shell_surfaces_and_back() {
+    annotate_panics();
     // Needs a display. Without one it skips, unless the CI step that runs
     // it under Xvfb sets TUNA_REQUIRE_DISPLAY=1, where skipping is a failure.
     if adw::init().is_err() {
