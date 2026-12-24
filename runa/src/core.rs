@@ -632,13 +632,14 @@ fn refresh(core: &Shared) {
     }
     c.session.on_banner &= c.session.banner.is_some();
     crate::a11y::read(&mut c.session);
+    show_dialogs(c);
+    // After the dialogs, for it has to know when one asks for a password.
     if let Some(input) = c.input.clone() {
         c.session.input = input.follow(&c.session, c.control.as_mut());
     }
     if let Some(control) = c.control.as_mut() {
         crate::a11y::publish_reader(control);
     }
-    show_dialogs(c);
     let redraw = match &mut c.drawn {
         Some(drawn) => c.session.redraw(drawn),
         None => Redraw::All,

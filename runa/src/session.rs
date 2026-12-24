@@ -558,6 +558,12 @@ pub enum FieldKind {
     Plain { text: String },
 }
 
+impl FieldKind {
+    pub fn is_secret(&self) -> bool {
+        matches!(self, Self::Secret { .. })
+    }
+}
+
 impl Default for FieldKind {
     fn default() -> Self {
         Self::Secret { known: false }

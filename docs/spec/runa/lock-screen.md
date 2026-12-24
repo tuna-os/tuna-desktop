@@ -31,7 +31,7 @@ about its type.
 | 2. Only the process the compositor started can lock or unlock | The compositor; unchanged, and not tried with Runa |
 | 3. The password is never logged, never in `Session`, never in the accessibility tree | `runa/locks`, `tests.rs` |
 | 4. Every monitor is covered, also one that is plugged in while locked | `runa/lock-monitors`, under sway, and `lock.rs`'s tests. Not tried with Tuna's own compositor, which has one monitor when it is a window. Past eight, one stays blank |
-| 5. It works with a screen reader, the on-screen keyboard and other keyboard layouts | Names and roles are there. Orca and layouts were not tried, and Runa has no on-screen keyboard |
+| 5. It works with a screen reader, the on-screen keyboard and other keyboard layouts | Names and roles are there. `runa/methods` types a password with another layout, and with an [input method](prompts.md#input-methods) that is not to get it. Orca was not tried, and the on-screen keyboard does not come here |
 
 `runa/locks` runs a session with a password of its own (libpam-wrapper) and tries a wrong
 password, none, shortcuts, a shell that is stopped or killed, and the right one, with an app behind
