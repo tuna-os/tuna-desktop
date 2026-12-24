@@ -867,6 +867,65 @@ SMARTCARD_KEY = "/org/gnome/login-screen/enable-smartcard-authentication"
 SMARTCARD_STATE = pathlib.Path("/run/tuna-vm-smartcard.json")
 PAM_MODULE_DIR = pathlib.Path("/usr/lib/security")
 SMARTCARD_WORKER = "/usr/lib/gdm-session-worker"
+# V-LOCK-KEYRING (#366): the login keyring as the installed gdm-password
+# service, pam_gnome_keyring.so and gnome-keyring-daemon leave it. The gate
+# adds one test item, which keyring-stop deletes; no PAM file or package
+# changes.
+KEYRING_MODULE = "pam_gnome_keyring.so"
+KEYRING_BUS = "org.freedesktop.secrets"
+KEYRING_SERVICE = "/org/freedesktop/secrets"
+KEYRING_LOGIN = "/org/freedesktop/secrets/collection/login"
+KEYRING_PROMPT_LAYER = "tuna-keyring-prompt"
+KEYRING_STATE = pathlib.Path("/run/tuna-vm-keyring.json")
+# The fixture account's public password, which the lane types. keyring-stop
+# gives it to the daemon only when no unlock opened the keyring again.
+KEYRING_FIXTURE_PASSWORD = "tuna"
+# One bus connection per operation: gnome-keyring drops a caller's session
+# with its connection, so busctl cannot store or read an item. A secret goes
+# in on stdin and never comes back out, only its sha256 does.
+KEYRING_CLIENT = r"""
+import hashlib, json, sys
+from gi.repository import Gio, GLib
+operation, secret = sys.argv[1], sys.stdin.read()
+SERVICE, LOGIN = "/org/freedesktop/secrets", "/org/freedesktop/secrets/collection/login"
+ATTRIBUTES = {"tuna-vm-lane": "V-LOCK-KEYRING"}
+bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+def ask(path, interface, method, arguments, reply):
+    return bus.call_sync("org.freedesktop.secrets", path, interface, method, arguments, GLib.VariantType.new(reply),
+                         Gio.DBusCallFlags.NO_AUTO_START, 10000, None).unpack()
+def dismissed(prompt):
+    if prompt != "/":
+        ask(prompt, "org.freedesktop.Secret.Prompt", "Dismiss", None, "()")
+    return prompt != "/"
+def plain():
+    return ask(SERVICE, "org.freedesktop.Secret.Service", "OpenSession",
+               GLib.Variant("(sv)", ("plain", GLib.Variant("s", ""))), "(vo)")[1]
+def items():
+    return ask(LOGIN, "org.freedesktop.Secret.Collection", "SearchItems",
+               GLib.Variant("(a{ss})", (ATTRIBUTES,)), "(ao)")[0]
+if operation == "store":
+    item, prompt = ask(LOGIN, "org.freedesktop.Secret.Collection", "CreateItem", GLib.Variant(
+        "(a{sv}(oayays)b)", ({"org.freedesktop.Secret.Item.Label": GLib.Variant("s", "Tuna VM lane test item"),
+                              "org.freedesktop.Secret.Item.Attributes": GLib.Variant("a{ss}", ATTRIBUTES)},
+                             (plain(), b"", secret.encode(), "text/plain"), True)), "(oo)")
+    result = {"stored": item != "/", "prompt": dismissed(prompt)}
+elif operation == "lock":
+    locked, prompt = ask(SERVICE, "org.freedesktop.Secret.Service", "Lock", GLib.Variant("(ao)", ([LOGIN],)), "(aoo)")
+    result = {"locked": locked, "prompt": dismissed(prompt)}
+elif operation == "read":
+    found, session = items(), plain()
+    result = {"sha256": [hashlib.sha256(bytes(ask(item, "org.freedesktop.Secret.Item", "GetSecret",
+                                                  GLib.Variant("(o)", (session,)), "((oayays))")[0][2])).hexdigest()
+                         for item in found]}
+elif operation == "delete":
+    prompts = [dismissed(ask(item, "org.freedesktop.Secret.Item", "Delete", None, "(o)")[0]) for item in items()]
+    result = {"left": len(items()), "prompt": any(prompts)}
+elif operation == "unlock":
+    ask(SERVICE, "org.gnome.keyring.InternalUnsupportedGuiltRiddenInterface", "UnlockWithMasterPassword",
+        GLib.Variant("(o(oayays))", (LOGIN, (plain(), b"", secret.encode(), "text/plain"))), "()")
+    result = {}
+print(json.dumps(result))
+"""
 PRIVACY_SCHEMA = "org.gnome.desktop.privacy"
 # V-RETENTION (#356): retention-start and retention-stop bracket the only use
 # of the timer shim (tuna-vm-retention-tick.c), which a runtime drop-in loads
@@ -1629,6 +1688,153 @@ def smartcard_stop():
     return {"restored": not errors, "errors": errors}
 
 
+def pam_module_lines(service, module, kind=None, seen=()):
+    """The lines of a PAM service, its includes and substacks resolved, that
+    run `module`, with their arguments."""
+    path = pam_service_file(service)
+    if path is None or service in seen:
+        return []
+    rows = []
+    for raw in path.read_text().splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if line.startswith("@include"):
+            rows += pam_module_lines(line.split()[1], module, kind, (*seen, service))
+            continue
+        found = re.fullmatch(r"-?(\w+)\s+(\[[^]]*\]|\S+)\s+(\S+)\s*(.*)", line)
+        if found is None or kind not in (None, found[1]):
+            continue
+        if found[2] in ("include", "substack"):
+            rows += pam_module_lines(found[3], module, found[1], (*seen, service))
+        elif pathlib.Path(found[3]).name == module:
+            rows.append({"type": found[1], "control": found[2], "arguments": found[4].split(),
+                         "file": str(path), "line": line})
+    return rows
+
+
+def keyring_client(operation, secret=""):
+    """One KEYRING_CLIENT operation as the session user."""
+    run = subprocess.run(["runuser", "-u", OWNER.pw_name, "--", "env", f"XDG_RUNTIME_DIR={RUNTIME}",
+                          f"DBUS_SESSION_BUS_ADDRESS=unix:path={RUNTIME}/bus", sys.executable, "-I", "-c",
+                          KEYRING_CLIENT, operation], input=secret, capture_output=True, text=True, timeout=25,
+                         check=False)
+    if run.returncode != 0:
+        # The last line is the exception; it names the D-Bus error alone.
+        raise RuntimeError(f"keyring {operation} failed: {(run.stderr.strip().splitlines() or [''])[-1][-300:]}")
+    return json.loads(run.stdout)
+
+
+def keyring_state():
+    """The process that owns the secrets service, the login collection's own
+    Locked property, and whether the shell shows a keyring prompt. It never
+    starts the service: an activated daemon would prove nothing of the login."""
+    layers = json.loads(STATE.read_text()).get("layers") or []
+    row = {"daemon": None, "exists": False, "locked": None,
+           "prompt": any(layer.get("namespace") == KEYRING_PROMPT_LAYER for layer in layers)}
+    owner = bus_owner(KEYRING_BUS)
+    if owner is None:
+        return row
+    proc = pathlib.Path(f"/proc/{owner[1]}")
+    row["daemon"] = {"name": owner[0], "pid": owner[1], "uid": proc.stat().st_uid,
+                     "executable": os.readlink(proc / "exe"),
+                     "start_ticks": int((proc / "stat").read_text().rsplit(")", 1)[1].split()[19])}
+    get = ("busctl", "--user", "--auto-start=no", "get-property", KEYRING_BUS)
+    collections = shlex.split(call(*get, KEYRING_SERVICE, "org.freedesktop.Secret.Service", "Collections", user=True))
+    row["exists"] = KEYRING_LOGIN in collections[2:]
+    if row["exists"]:
+        row["locked"] = {"b true": True, "b false": False}.get(
+            call(*get, KEYRING_LOGIN, "org.freedesktop.Secret.Collection", "Locked", user=True))
+    return row
+
+
+def keyring_pam_records(*matches):
+    """pam_gnome_keyring.so's own journal records from root processes; _UID,
+    _PID and _EXE are journald's trusted fields. The module logs no password."""
+    lines = call("journalctl", "--boot", "--quiet", "--no-pager", "--output=json",
+                 "--output-fields=MESSAGE,_EXE,_PID", *matches, "_UID=0", "SYSLOG_FACILITY=10").splitlines()
+    return [{"message": row["MESSAGE"], "pid": int(row["_PID"]), "exe": row.get("_EXE")}
+            for row in map(json.loads, lines)
+            if type(row.get("MESSAGE")) is str and row["MESSAGE"].startswith("gkr-pam: ")][-40:]
+
+
+def keyring_start():
+    """What the login left, read before anything else, and the installed PAM
+    facts. It changes nothing."""
+    state = keyring_state()
+    if KEYRING_STATE.exists():
+        raise RuntimeError("the keyring gate has already begun")
+    service = pam_service_file(LOGIN_SERVICE)
+    if service is None:
+        raise RuntimeError(f"GDM's {LOGIN_SERVICE} PAM service is not installed")
+    leader = int(call("loginctl", "show-session", owner_login_session()["Id"], "--property=Leader", "--value"))
+    result = {"state": state, "session_uid": OWNER.pw_uid, "leader": leader,
+              "login_records": keyring_pam_records(f"_PID={leader}"),
+              "daemon_unit": user_unit("gnome-keyring-daemon.service"),
+              "pam_service": str(service),
+              "pam_service_owner": call("pacman", "-Q", call("pacman", "-Qqo", str(service))),
+              "pam_service_sha256": hashlib.sha256(service.read_bytes()).hexdigest(),
+              "pam_lines": pam_module_lines(LOGIN_SERVICE, KEYRING_MODULE),
+              "module_installed": (PAM_MODULE_DIR / KEYRING_MODULE).is_file(),
+              "package": call("pacman", "-Q", "gnome-keyring", check=False),
+              "failures": faillock_status()["count"]}
+    KEYRING_STATE.write_text(json.dumps({"since": time.time(), "failures": result["failures"], "sha256": None}))
+    return result
+
+
+def keyring_store():
+    """Add the test item to the login keyring. Its value is random, protects
+    nothing, and only its sha256 is kept."""
+    value, saved = uuid.uuid4().hex, json.loads(KEYRING_STATE.read_text())
+    KEYRING_STATE.write_text(json.dumps(saved | {"sha256": hashlib.sha256(value.encode()).hexdigest()}))
+    return keyring_client("store", value)
+
+
+def keyring_read():
+    return {"matches": keyring_client("read")["sha256"] == [json.loads(KEYRING_STATE.read_text())["sha256"]]}
+
+
+def keyring_records():
+    """The module's records since keyring-start."""
+    return {"records": keyring_pam_records(f"--since=@{json.loads(KEYRING_STATE.read_text())['since']:.6f}")}
+
+
+def keyring_stop():
+    """Delete the test item and leave the login keyring unlocked and no failed
+    password counted, whatever point the gate reached; safe to repeat."""
+    result = {"restored": True, "errors": [], "forced_unlock": False, "failures": None}
+    if not KEYRING_STATE.exists():
+        return result
+    errors = result["errors"]
+    try:
+        saved = json.loads(KEYRING_STATE.read_text())
+        result["failures"] = faillock_status()["count"]
+        if result["failures"] > saved["failures"]:
+            # The tally alone: V-LOCK-FAILLOCK already put faillock.conf back.
+            call("faillock", "--user", OWNER.pw_name, "--reset")
+    except (OSError, RuntimeError, ValueError, KeyError, subprocess.SubprocessError) as error:
+        errors.append(f"faillock: {type(error).__name__}: {error}"[:300])
+    try:
+        # Nothing in the keyring changed before keyring-store.
+        if json.loads(KEYRING_STATE.read_text())["sha256"] is not None:
+            state = keyring_state()
+            if state["locked"] is None:
+                raise RuntimeError(f"the login keyring is gone: {state}")
+            if state["locked"]:
+                result["forced_unlock"] = True
+                keyring_client("unlock", KEYRING_FIXTURE_PASSWORD)
+            left = keyring_client("delete")["left"]
+            if left:
+                errors.append(f"{left} test items are left in the login keyring")
+            if keyring_state()["locked"] is not False:
+                errors.append("the login keyring is still locked")
+    except (OSError, RuntimeError, ValueError, KeyError, subprocess.SubprocessError) as error:
+        errors.append(f"{type(error).__name__}: {error}"[:300])
+    if errors:
+        result["restored"] = False
+    else:
+        KEYRING_STATE.unlink()
+    return result
+
+
 def privacy_get(key):
     return call("gsettings", "get", PRIVACY_SCHEMA, key, user=True)
 
@@ -1956,7 +2162,8 @@ def await_fixture(predicate, timeout, what):
 
 def fixture_action(action, *arguments):
     """One V-USB-PROTECTION, V-LOCK-FPRINT, V-LOCK-SMARTCARD-MISSING,
-    V-RETENTION, V-PRIVACY-PERSIST or V-DATETIME-PERSIST operation. A failed command reports itself and its
+    V-LOCK-KEYRING, V-RETENTION, V-PRIVACY-PERSIST or V-DATETIME-PERSIST
+    operation. A failed command reports itself and its
     stderr, which the guest agent's exit status alone would lose; none of
     these commands sees a credential."""
     try:
@@ -1974,6 +2181,9 @@ FIXTURE_ACTIONS = {"usbguard-start": usbguard_start, "usbguard-observe": usbguar
                    "fprint-enrolled": fprint_enrolled, "fprint-stop": fprint_stop,
                    "smartcard-start": smartcard_start, "smartcard-loads": smartcard_loads,
                    "smartcard-stop": smartcard_stop,
+                   "keyring-start": keyring_start, "keyring-state": keyring_state, "keyring-store": keyring_store,
+                   "keyring-lock": lambda: keyring_client("lock"), "keyring-read": keyring_read,
+                   "keyring-records": keyring_records, "keyring-stop": keyring_stop,
                    "retention-start": retention_start, "retention-plugin": retention_plugin,
                    "retention-observe": retention_observe, "retention-empty": retention_empty,
                    "retention-stop": retention_stop,
