@@ -28,6 +28,8 @@ pub(super) enum StripAction {
     MoveColumnToPreviousWorkspace,
     /// The workspace at this index, from 0; past the end, the last one.
     MoveColumnToNthWorkspace(usize),
+    /// A new workspace right above or below the active one.
+    MoveColumnToNewWorkspace(i32),
     FocusPreviousWorkspace,
     MoveWorkspace(i32),
     MoveWindow(i32),
@@ -84,7 +86,7 @@ impl StripAction {
 
 /// Every key of `org.tuna.shell.strip.keybindings`, with the schema's
 /// default for a session without it.
-const KEYS: [(&str, StripAction, &[&str]); 76] = {
+const KEYS: [(&str, StripAction, &[&str]); 78] = {
     use StripAction as A;
     [
         (
@@ -388,6 +390,16 @@ const KEYS: [(&str, StripAction, &[&str]); 76] = {
         (
             "move-column-to-workspace-9",
             A::MoveColumnToNthWorkspace(8),
+            &[],
+        ),
+        (
+            "move-column-to-new-workspace-below",
+            A::MoveColumnToNewWorkspace(1),
+            &[],
+        ),
+        (
+            "move-column-to-new-workspace-above",
+            A::MoveColumnToNewWorkspace(-1),
             &[],
         ),
     ]

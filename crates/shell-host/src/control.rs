@@ -208,7 +208,7 @@ pub enum Handled {
     /// Which windows come from a Flatpak or Snap changed (0.102); read back
     /// through [`ShellModel::window_app`].
     WindowSandboxes,
-    /// The user did something in scroll mode (0.103), for its tour (#2015).
+    /// The user did something in scroll mode (0.104), for its tour (#2015).
     LayoutEvent(tuna_shell_control::LayoutEvent),
     /// An overview window drag started or ended (0.67): the dash fades.
     OverviewWindowDrag(bool),

@@ -34,7 +34,7 @@ names, and add `git rev-parse HEAD`.
 | `gtk4-layer-shell-0` is missing on Ubuntu 24.04 | Ubuntu 24.04 does not package it. Build it with `scripts/ci-install-gtk4-layer-shell`, as CI does. The shell needs version 1.1 or later. |
 | The `pipewire` or `libspa` crate's build script fails to find `libclang` | Install `libclang-dev` (Ubuntu) or `clang` (Arch); bindgen needs it at build time. |
 | A dependency says it needs a newer `rustc` | No MSRV is declared and CI uses the current stable toolchain. Run `rustup update stable`. |
-| The machine runs out of memory or disk while building several worktrees | Use the `just` recipes: builds share two machine-wide slots (one per 8 GiB of RAM) at half the CPUs each, and run `just gc` when less than 20 GiB is free. See [local iteration with `just`](testing.md#local-iteration-with-just). |
+| The machine runs out of memory or disk while building several worktrees | Use the `just` recipes: builds share two machine-wide slots (one per 8 GiB of RAM) at half the CPUs each, and run `just gc` when less than 20 GiB is free. See [local iteration with `just`](testing/ci-lanes.md#local-iteration-with-just). |
 | `just build` or `just proof` waits on `tuna-semaphore: all N slots ... are busy` | Other worktrees hold every build or proof slot; it starts when one frees. A proof holds its slot for at most `TUNA_PROOF_TIMEOUT` (45) minutes. |
 | `cargo fmt --check` or clippy fails in CI but not locally | CI runs `cargo clippy --workspace --all-targets -- -D warnings`, so any warning fails. Run `just check` before pushing. |
 
@@ -81,7 +81,7 @@ followed by the step that failed (`crates/compositor/src/drm.rs:390-433`):
 
 With several GPUs, `TUNA_DRM_DEVICE=/dev/dri/cardN` chooses one. CI proves
 the backend on the kernel's virtual KMS driver (`scripts/tuna-drm-smoke`,
-[running tests locally](testing.md#nested-proofs)); physical GPUs are not
+[running tests locally](testing/nested-proofs.md#nested-proofs)); physical GPUs are not
 qualified yet.
 
 ## Installing and upgrading
@@ -207,13 +207,13 @@ just check
 
 - The PAM tests print `pam_unlock: pam_wrapper not installed, skipped` and
   pass without `pam_wrapper`. Set `TUNA_REQUIRE_PAM_WRAPPER=1` to make that a
-  failure, as CI does ([before opening a PR](testing.md#before-opening-a-pr)).
+  failure, as CI does ([before opening a PR](testing/ci-lanes.md#before-opening-a-pr)).
 - A failing proof script keeps its artifacts directory and prints its path.
   Read `nested.log` and `assertions.txt` there first. `just proof <name>` runs
   one with a fresh `HOME` so your own settings cannot affect it.
 - Start `tuna-gtk-shell-proof` from an empty artifacts directory; a reused one
   carries the previous run's notifications over
-  ([nested proofs](testing.md#nested-proofs)).
+  ([nested proofs](testing/nested-proofs.md#nested-proofs)).
 
 ### In CI
 
@@ -229,10 +229,10 @@ just ci-artifacts <run-id>
 
 - A PR runs only the proof lanes its change can affect. The `select-lanes`
   job's summary says which and why ([which lanes a pull request
-  runs](testing.md#which-lanes-a-pull-request-runs)).
+  runs](testing/ci-lanes.md#which-lanes-a-pull-request-runs)).
 - The `parity-ledger` job fails when a test that a row of
   the parity ledger (`docs/parity/<ID>.md`) cites is renamed or removed. Update
-  the row in the same PR ([parity ledger check](testing.md#parity-ledger-check)).
+  the row in the same PR ([parity ledger check](testing/ci-lanes.md#parity-ledger-check)).
 - A `gtk-shell` job uploads its evidence (logs, frames, receipts) as the
   `gtk-shell` artifact and its executables as `gtk-shell-binaries`, at the
   same relative paths, with their SHA-256 sums in the evidence's

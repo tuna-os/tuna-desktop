@@ -63,7 +63,7 @@ bridge yet.
 | Super+I / Super+O | Strip mode: take the next column's top window into the focused column / send its bottom window out to a new column on the right (niri `consume-window-into-column` / `expel-window-from-column`); Super+Shift+O sends the focused window out |
 | Super+F / Super+C | Strip mode: give the focused column the full work-area width and back / center it (niri `maximize-column` / `center-column`) |
 | Super+Shift+C | Strip mode: switch how the focused column is positioned: scroll only as needed, centered, at the nearest edge, centered when too wide (PaperWM's focus-mode switch). Saved in `org.tuna.shell.strip center-focused-column`; a top-panel icon shows the mode |
-| Super+Ctrl+B | Strip mode: hide the top bar on every monitor, or show it again (PaperWM). Its strip of the work area stays, so no window moves; the bar still shows in the overview, while one of its menus is open and while it has the keyboard. The choice lasts for the session |
+| Super+Ctrl+B | Strip mode: hide the top bar on every monitor, or show it again (PaperWM). Its strip of the work area stays, so no window moves; the bar still shows in the overview, while one of its menus is open and while it has the keyboard. The choice lasts for the session. On a workspace in `workspaces-without-top-bar` it is for that workspace name only |
 | Super+Ctrl+F / Super+Ctrl+C | Strip mode: widen the focused column by what the other whole columns in view leave free / center those columns as a group (niri `expand-column-to-available-width` / `center-visible-columns`) |
 | Super+Ctrl+Shift+R / Super+Ctrl+R | Strip mode: step the window through the height presets / give it its automatic height back (full height when alone in its column) (niri `switch-preset-window-height` / `reset-window-height`) |
 | Super+Ctrl+Left / Right / Up / Down | Mosaic only (`org.tuna.shell.wm layout-mode` = `mosaic`, not the default): focus the neighbouring window that way (plus Shift: swap the focused window with it). GNOME 51 binds none of these; one the user binds in the shell wins, and with Mosaic off the keys reach the app ([experimental-modes.md](experimental-modes.md)) |
@@ -111,6 +111,7 @@ equivalents):
 | `focus-workspace-previous` | Go to the workspace used before this one; pressed twice, back again |
 | `move-column-to-workspace-previous` | Move the focused column, with every window in it, to that workspace and follow it |
 | `move-column-to-workspace-1` to `-9` | Move the focused column to that workspace and follow it; past the last workspace, to the last |
+| `move-column-to-new-workspace-below` / `-above` | Move the focused column to a new workspace right after / before this one and follow it; nothing when no other window is on this workspace, or with a fixed number of workspaces |
 
 Super+digit (the dash's apps) and Super+Above_Tab (`switch-group`) stay
 GNOME's. For example, to send a column to the second workspace with
