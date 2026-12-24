@@ -137,8 +137,9 @@ def visit(name, compositor, shell, card, out):
             shots["overview"] = shot("overview")
             seat("tap KEY_LEFTMETA")
             time.sleep(1)
-            # To the corner, and from there onto the System menu.
-            seat("move 4000 0", "move 0 -4000", "move -30 14", "button BTN_LEFT 1", "button BTN_LEFT 0")
+            # To the corner, and from there onto the System menu, slowly: libinput speeds up jumps.
+            seat("move 4000 0", "move 0 -4000", *["move -1 0"] * 25, *["move 0 1"] * 8,
+                 "button BTN_LEFT 1", "button BTN_LEFT 0")
             shots["quick-settings"] = shot("quick-settings")
             return shots, redraws
         except Exception:
