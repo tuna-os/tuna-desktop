@@ -549,7 +549,8 @@ fn a_folder_starts_over_each_time_it_opens() {
     let mut s = with_folder(12);
     s.launcher.folder = Some("tools".into());
     let s = std::sync::Arc::new(s);
-    let mut sheet = Sheet::new(Cmds(async_channel::unbounded().0), Links::default());
+    let cmds = Cmds(async_channel::unbounded().0, async_channel::unbounded().0);
+    let mut sheet = Sheet::new(cmds, Links::default());
     assert_eq!(sheet.set(s.clone()).as_deref(), Some("rename"));
     sheet.shown = true;
     assert_eq!(sheet.set(s.clone()), None, "it is open already");
