@@ -151,9 +151,11 @@ Two differences remain, both recorded in the ledger row,
   been broken down, and it keeps the row `partial`.
 - After Force Quit the dialog goes at once with its killed window instead of
   fading out, and a leaving dialog goes at once when the dialog shows again for
-  the same window. This is accepted, with no follow-up planned: the compositor
-  draws the dialog only as part of its window, at most the 150 ms exit animation
-  is lost, and neither the answer nor input is affected.
+  the same window. The compositor draws the dialog only as part of its window,
+  so it goes when the window does; and it takes one dialog per window, so the
+  shell removes the leaving one when it shows the new one. This is accepted,
+  with no follow-up planned: at most the 150 ms exit animation is lost, and
+  neither the answer nor input is affected.
 
 ### Keyring dialog (P-SY-19)
 
