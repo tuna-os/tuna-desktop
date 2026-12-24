@@ -34,7 +34,9 @@ budget = 116
 description = "#[allow(...)] / #![allow(...)] in non-test Rust"
 pattern = '#!?\[allow\('
 include = ["**/*.rs"]
-budget = 45
+# 46: tuna-identityd's SignAssistPairing (#1825): its D-Bus signature is six
+# arguments, and the caller check needs the message header and connection.
+budget = 46
 
 [metrics.ignored-tests]
 description = "#[ignore] tests, anywhere outside vendored trees"

@@ -12,8 +12,9 @@
   [ADR 0010](0010-same-uid-trusted-identity.md) (same-user trust limits),
   [design](../design/remote-assist.md)
 
-Delivery step 1, the handshake library in `crates/assist`, is built. Steps 2 and 3, the signing
-method and the LAN service, are not: nothing is networked, installed or visible to a user. The
+Delivery step 1, the handshake library in `crates/assist`, and step 2, the signing method in
+`tuna-identityd`, are built. Step 3, the LAN service, is not: nothing is networked or visible to a
+user, and with no `tuna-assisted` installed the signing method refuses every caller. The
 review was done by Claude at the maintainer's request; it is [not an independent audit by a
 person](#security-review). Facts about crates and specifications were read on 2026-12-23 from
 crates.io, the published crate source, the RFC Editor, the IETF datatracker and the Arch, Fedora and
@@ -233,7 +234,8 @@ fn fail(&mut self, attempt: Attempt, now: Instant);
 
 ### `org.tunaos.Identity1` signs nothing
 
-[The interface](../../crates/identityd/src/service.rs) has no signing method. Two ways to add one:
+This was the gap before step 2. [The interface](../../crates/identityd/src/service.rs) had no
+signing method. There were two ways to add one:
 
 | | Sign each transcript (chosen) | Vouch for a session key |
 |---|---|---|
@@ -306,7 +308,8 @@ configuration.
    expiry during the handshake, a weak identity key, a confirmation tag sent back to its sender, and
    the CPace draft's ristretto255 vectors (B.3), the refused points of B.3.11 included. It has no
    network code.
-2. **The signing method** in `tuna-identityd`. Its code needs a security review before it merges.
+2. **The signing method** in `tuna-identityd`. Built; it refuses every caller until step 3
+   installs `tuna-assisted`. Its code needs a security review before it merges.
    Tests: the exact signed bytes, bad lengths and
    roles, a refused caller, and no overlap with binding signatures.
 3. **The `tuna-assisted` service** with LAN discovery. Its code needs a security review before it
