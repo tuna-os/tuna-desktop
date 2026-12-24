@@ -512,6 +512,9 @@ class Selection(unittest.TestCase):
                          ["arch-package", "marlin-image", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/tuna-tray-item-stub.py"),
                          ["journey", "gtk-shell", "arch-package", "marlin-vm"])
+        # G-FOCUS-*'s targeting is also V-FOCUS-MODES' and V-FOCUS-CLICK's.
+        self.assertEqual(pr("scripts/lib/tuna-focus-points.py"),
+                         ["journey", "gtk-shell", "arch-package", "marlin-vm"])
         # The goldens the nested gtk-shell proof checks are the installed V-A11Y-TREE's
         # baseline, so editing one runs both (and the core proofs a code change runs).
         for golden in ("panel", "overview", "quick-settings", "calendar"):
