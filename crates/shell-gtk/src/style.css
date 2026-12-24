@@ -1352,6 +1352,23 @@ window.tuna-audio-device-selection {
   background-color: rgba(121, 160, 208, 0.12);
 }
 
+/* The mount dialogs keep the card's spacing in margins: GTK's AT-SPI
+   extents leave out every ancestor's padding, which put the buttons of
+   V-ENCRYPTED-MEDIA and V-MOUNT-HANDLER, and of a screen reader, about
+   40px above where they are drawn (#361). */
+.tuna-mount-operation .modal-dialog {
+  padding: 0;
+}
+
+.tuna-mount-operation .modal-dialog-content-box {
+  margin: 24px 24px 0;
+}
+
+.tuna-mount-operation .modal-dialog-button-box {
+  padding-top: 0;
+  margin: 6px 24px 24px;
+}
+
 /* gnome-shell 51's close dialog (closeDialog.js) over a window that
    stopped answering pings: the window dimmed as by its -0.3 brightness
    effect, GNOME's modal-dialog card centered over it. */

@@ -71,7 +71,7 @@ class NotificationCardPoint(Scratch):
     """nl_card_point against a card drawn as GTK 4.22 drew it, 24px and 18px
     further right and down than its accessible tree put the expand button."""
 
-    def point(self, button):
+    def card(self):
         image = Image.new("RGB", (1280, 800), (0x36, 0x36, 0x3A))
         draw = ImageDraw.Draw(image)
         draw.rounded_rectangle((274, 49, 686, 154), 18, fill=(0x54, 0x54, 0x5A))
@@ -83,6 +83,9 @@ class NotificationCardPoint(Scratch):
                  ("button", "Close", [625, 41, 28, 28]), ("label", "Default Card", [263, 72, 387, 21])]
         (self.dir / "tree.json").write_text(json.dumps(
             [{"role": r, "name": n, "bounds": b, "showing": True} for r, n, b in nodes]))
+
+    def point(self, button):
+        self.card()
         code = re.search(r"<<'PY'\n(.*?)\nPY\n", function(NOTIFY, "nl_card_point"), re.S).group(1)
         out = subprocess.run([sys.executable, "-c", code, "shot.png", "tree.json", "Default Card", button],
                              cwd=self.dir, capture_output=True, text=True, check=True)
@@ -96,6 +99,23 @@ class NotificationCardPoint(Scratch):
     def test_the_body_is_clicked_inside_the_card(self):
         x, y = self.point("")
         self.assertTrue(274 < x < 686 and 90 < y < 154, (x, y))
+
+    def test_the_point_is_all_the_function_prints(self):
+        # The caller takes it with $(...). CI's was "tuna-a11y-dump: 163
+        # nodes from tuna-shell-gtk\n628 72", which clicked at 0,163.
+        self.card()
+        (self.dir / "tree.json").rename(self.dir / "a11y-notify-expand.json")
+        (self.dir / "shot.png").rename(self.dir / "drawn.png")
+        (self.dir / "python").write_text(f'''#!/bin/sh
+[ "$1" = - ] && exec "{sys.executable}" "$@"
+echo "tuna-a11y-dump: 163 nodes from tuna-shell-gtk"
+''')
+        (self.dir / "python").chmod(0o755)
+        script = ('PY=./python ROOT=. ARTIFACTS=.\nscrot() { for a; do f=$a; done; cp drawn.png "$f"; }\n'
+                  + function(NOTIFY, "nl_card_point")
+                  + '\nprintf %s "$(nl_card_point expand "Default Card" Expand)"')
+        out = sh(script, self.dir)
+        self.assertRegex(out.stdout, r"\A\d+ \d+\Z", out.stderr)
 
 
 @unittest.skipUnless(shutil.which("jq"), "needs jq")

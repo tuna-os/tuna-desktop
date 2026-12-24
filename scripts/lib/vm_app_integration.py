@@ -28,7 +28,7 @@ import xml.etree.ElementTree as ET
 from vm_desktop_gates import (BACKGROUND_KEYS, COLOR_TOLERANCE, MAGENTA, PICTURE_SIZE, REPAINT_SECONDS,
                               SAME_TOLERANCE, near_color, picture_color)
 from vm_multitasking import (ALL_DISPLAYS, COUNT, DYNAMIC, FIXED, PAGE, PRIMARY_ONLY, SETTINGS_GATE, applied_values,
-                             page_focus, value_problems)
+                             in_silent_control, page_focus, value_problems)
 from vm_shell_gates import SETTINGS_APP_ID
 from vm_wm_gates import MODAL_PARENT_COLOR, fixed_workspace_problems
 
@@ -3478,9 +3478,11 @@ class Lane:
 
     def focus_row(self, title, control=False):
         """Tab, or Shift+Tab from below it, to the page's row `title`; with
-        `control`, on to the control inside the row."""
+        `control`, on to the control inside the row. The keys and what each was
+        pressed on stay in `focus_trail`, the last dump in `focus_tree`."""
         self.focus_settings()
-        at = role = None
+        at = role = key = None
+        self.focus_trail, self.focus_tree = [], None
         for _ in range(80):
             try:
                 nodes = self.app("wm-settings", "tree", self.settings_key)["nodes"]
@@ -3488,11 +3490,17 @@ class Lane:
                 at, role = None, str(error)
                 time.sleep(0.5)
                 continue
+            previous, self.focus_tree = at, nodes
             at, role = page_focus(nodes)
             if at == title and not (control and role == "list item"):
                 return
-            back = at is not None and PAGE.index(at) > PAGE.index(title)
-            self.qmp.keys(*(("shift", "tab") if back else ("tab",)))
+            if at is None and control and in_silent_control(title, previous, key):
+                return  # step_count checks every arrow key against the compositor
+            if at is not None:
+                key = ("shift", "tab") if PAGE.index(at) > PAGE.index(title) else ("tab",)
+            key = key or ("tab",)  # unmarked focus: keep going the same way
+            self.focus_trail.append({"key": "+".join(key), "title": at, "role": role})
+            self.qmp.keys(*key)
             time.sleep(0.2)
         raise AppError(f"the keyboard never reached {title!r} in GNOME Settings (last on {at!r}, {role!r})")
 
@@ -3609,6 +3617,7 @@ class Lane:
         window on each of two outputs. The restart half is V-WORKSPACES-PERSIST."""
         failures, evidence, original = [], {}, None
         self.settings_key = secrets.token_hex(8)
+        self.focus_trail, self.focus_tree = [], None
         # A QMP error reply and a failed reconnect are plain RuntimeErrors.
         errors = (RuntimeError, KeyError, TypeError, ValueError, IndexError, OSError, StopIteration,
                   subprocess.SubprocessError)
@@ -3618,6 +3627,7 @@ class Lane:
             self.workspaces_settings(second, stage_extents(scene), evidence)
         except errors as error:
             failures.append(f"{type(error).__name__}: {error}")
+            evidence["focus_trail"], evidence["focus_tree"] = self.focus_trail, self.focus_tree
             try:
                 evidence["failure_scene"] = self.multitasking()
                 self.frame("workspaces-settings-failure.png")
