@@ -434,7 +434,7 @@ fn the_files_menu_opens_and_copies_the_web_address_over_the_bus() {
     assert_eq!(seen["outside"], serde_json::json!([]));
     for (name, url) in urls {
         let expected = serde_json::json!({
-            "labels": ["Open in Browser", "Copy Link", "Version History…"],
+            "labels": ["Open in Browser", "Copy Link", "Version History…", "Sharing…"],
             "used": [["launch", url], ["copy", url]],
         });
         assert_eq!(seen["items"][session.path(name)], expected, "{name}");
@@ -482,6 +482,61 @@ fn the_files_menu_lists_and_restores_versions_over_the_bus() {
     assert_eq!(session.remote.read("a.txt").unwrap(), "one");
     assert_eq!(std::fs::read_to_string(&unsynced).unwrap(), "edited");
     assert_eq!(session.remote.read("b.txt").unwrap(), "two");
+}
+
+#[test]
+fn the_files_menu_lists_shares_over_the_bus() {
+    let session = Session::start(&[("a.txt", "one"), ("b.txt", "two"), ("c.txt", "three")]);
+    session.remote.set_shares(
+        "a.txt",
+        &[
+            (ShareKind::Person, Access::Edit, Some("<b>Bob</b>")),
+            (ShareKind::PublicLink, Access::View, None),
+        ],
+    );
+    session.remote.set_shares("b.txt", &[]);
+    let (shared, empty, unshareable) = (
+        session.path("a.txt"),
+        session.path("b.txt"),
+        session.path("c.txt"),
+    );
+
+    let manifest = env!("CARGO_MANIFEST_DIR");
+    let output = Command::new("/usr/bin/python3")
+        .arg(format!("{manifest}/tests/sharing.py"))
+        .arg(format!(
+            "{manifest}/../../share/nautilus-python/extensions/tuna-clouddrive.py"
+        ))
+        .args([&shared, &empty, &unshareable])
+        .env("DBUS_SESSION_BUS_ADDRESS", &session.bus.address)
+        .env("PYTHONDONTWRITEBYTECODE", "1")
+        .output()
+        .unwrap();
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "needs PyGObject: {errors}");
+    let seen: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+
+    assert_eq!(
+        seen[&shared]["rows"],
+        serde_json::json!([
+            ["Person — can edit", "<b>Bob</b>"],
+            ["Anyone with the link — can view", ""],
+        ])
+    );
+    assert_eq!(seen[&empty]["rows"], serde_json::json!([]));
+    for path in [&shared, &empty] {
+        let summary = seen[path]["summary"].as_str().unwrap();
+        assert!(summary.contains("Others may still have access"), "{seen}");
+    }
+    assert_eq!(
+        seen[&unshareable],
+        serde_json::json!({"failed": "Sharing is not available for this file."})
+    );
+    assert_eq!(errors, "");
+
+    // Nothing was downloaded.
+    assert_eq!(session.state("a.txt"), "online-only");
+    assert_eq!(std::fs::read_dir(&session.root).unwrap().count(), 0);
 }
 
 #[test]

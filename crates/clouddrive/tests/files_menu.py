@@ -49,8 +49,9 @@ def main():
     for path in paths:
         entries = plugin.items_for([path])
         used.clear()
-        # Version History is version_history.py's.
-        addresses = [e for e in entries if not e.name.endswith("::VersionHistory")]
+        # The dialogs are version_history.py's and sharing.py's.
+        addresses = [e for e in entries
+                     if e.name.endswith(("::OpenInBrowser", "::CopyLink"))]
         for count, entry in enumerate(addresses, 1):
             entry.action()
             wait_until(lambda: len(used) == count)

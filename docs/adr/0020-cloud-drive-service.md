@@ -382,10 +382,11 @@ The engine says which items are like that; the core knows no provider's types.
 - The store does not hold the kind: the next listing tells it again.
 
 **Files menu (#1979).** `share/nautilus-python/extensions/tuna-clouddrive.py`, a
-nautilus-python plugin, adds Open in Browser, Copy Link and Version History to
-Files. The first two use `GetWebUrl`, so neither creates a sharing link.
+nautilus-python plugin, adds Open in Browser, Copy Link, Version History and
+Sharing to Files. The first two use `GetWebUrl`, so neither creates a sharing
+link.
 
-- All three show for exactly one local file strictly below a root from `ListFolders`,
+- All four show for exactly one local file strictly below a root from `ListFolders`,
   compared by whole path components. Several items, a folder, an address that
   is not `file:` and a path that is not UTF-8 have none.
 - Building the menu makes no call, as it would hold up Files. The plugin watches
@@ -403,6 +404,16 @@ Files. The first two use `GetWebUrl`, so neither creates a sharing link.
   meanwhile. The outcome is told in the dialog, or in a notification if it has
   been closed. As a restore can fail after the server has done it, the texts for
   such failures do not say that nothing was restored.
+- Sharing calls `ListShares` without blocking, for at most 30 seconds, and shows
+  a small GTK 4 dialog that changes nothing: it has only a Close button, and
+  Escape closes it. Each row gives the kind (person, group, anyone with the
+  link, or other), the access (view or edit) and, below, the recipient's name if
+  there is one, as plain text. The dialog always says that only shares of the
+  file itself are listed, so others may still have access, for example through a
+  shared folder; an empty list is worded as none found, never as private or not
+  shared. A failure is one notification with a fixed text for `NoSharing`,
+  `NotFound`, `Offline` or anything else. `ListShares` has no `WebOnly`: it works
+  for a web-only item. Names are never logged.
 - A failure of the first two, or to list or show the versions, is one
   notification with a fixed text, chosen by the name of the D-Bus error. An address, a version id and the error's own text are never shown
   or logged.
@@ -415,8 +426,8 @@ Files. The first two use `GetWebUrl`, so neither creates a sharing link.
   covered. The roots have symlinks resolved, so a folder opened through one, such
   as `/home` where it links to `/var/home`, gets no items. The folders are read
   once each time the service appears. The dialog does not list the versions
-  again after a restore, and is not tied to the Files window. The plugin and its
-  dialog have not been tested inside a running Nautilus.
+  again after a restore. Neither dialog is tied to the Files window. The plugin
+  and its dialogs have not been tested inside a running Nautilus.
 
 **Version history (#1979).** `ListVersions` lists the earlier versions of a file,
 and `RestoreVersion` restores one.
@@ -516,7 +527,7 @@ engine. Every request there has the header `OCS-APIRequest: true`.
 
 | What a person does | OCS request | State |
 | --- | --- | --- |
-| See who has a file | `GET shares?path=<path>&reshares=true` | `ListShares` |
+| See who has a file | `GET shares?path=<path>&reshares=true` | `ListShares`, and Sharing in the Files menu |
 | Share with a person or a group | `POST shares` with `path`, `shareType` 0 (person) or 1 (group), `shareWith`, `permissions` | Not implemented |
 | Make a public link | `POST shares` with `path`, `shareType` 3, `permissions` | Not implemented |
 | Change view or edit access | `PUT shares/<share id>` with `permissions` | Not implemented |
@@ -760,8 +771,9 @@ that syncs the drives, the automatic pause, the WebDAV engine, and the drives fo
 Nextcloud accounts, which follow GOA while the service runs, and the service binary
 with its user unit, tested against an
 in-memory remote, a WebDAV test server and a stand-in for GOA.
-The Files menu plugin has Open in Browser, Copy Link and Version History. Shares
-can be listed over D-Bus, but not created, changed or removed.
+The Files menu plugin has Open in Browser, Copy Link, Version History and a
+read-only Sharing view. Shares can be listed, but not created, changed or
+removed.
 The packages ship the service binary and its user unit, but nothing enables or
 starts it. The packages install the plugin too, so its items appear only while
 someone runs the service, and it has not been tested inside a running Nautilus.
@@ -861,15 +873,16 @@ For the service itself:
   `G-CLOUDDRIVE-CONFLICT`, `G-CLOUDDRIVE-RESTART`, `G-CLOUDDRIVE-NEWFILE`,
   `G-CLOUDDRIVE-WEB-URL`, `G-CLOUDDRIVE-VERSIONS`, `G-CLOUDDRIVE-SHARES`,
   `G-CLOUDDRIVE-WEB-ONLY`,
-  `G-CLOUDDRIVE-FILES-MENU`, `G-CLOUDDRIVE-FILES-VERSIONS`, `G-CLOUDDRIVE-WEBDAV`,
+  `G-CLOUDDRIVE-FILES-MENU`, `G-CLOUDDRIVE-FILES-VERSIONS`,
+  `G-CLOUDDRIVE-FILES-SHARES`, `G-CLOUDDRIVE-WEBDAV`,
   `G-CLOUDDRIVE-WEBDAV-VERSIONS`, `G-CLOUDDRIVE-RESTORE`,
   `G-CLOUDDRIVE-WEBDAV-RESTORE`, `G-CLOUDDRIVE-STATUS`,
   `G-CLOUDDRIVE-SCHEDULE`, `G-CLOUDDRIVE-AUTO-PAUSE`, `G-CLOUDDRIVE-ACCOUNT`,
   `G-CLOUDDRIVE-ACCOUNT-LIVE`, `G-CLOUDDRIVE-SERVICE` and `G-CLOUDDRIVE-HELD`
   (listing and accepting held files) for ledger row
   [P-EX-CLOUDDRIVE](../parity/P-EX-CLOUDDRIVE.md). The Files menu tests run the
-  plugin's own functions with PyGObject; only the launcher, the clipboard and the
-  version dialog are stand-ins.
+  plugin's own functions with PyGObject; only the launcher, the clipboard, the two
+  dialogs and, for Sharing, the notification are stand-ins.
 - `crates/clouddrive/src/process.rs`: which folders the process uses, and the checks of
   its state folder.
 - `crates/clouddrive/tests/process.rs`: the arguments, failed starts, and that the unit
@@ -879,7 +892,8 @@ For the service itself:
   `G-QS-CLOUD-DRIVES-REASON`, `G-QS-CLOUD-DRIVES-ABSENT` and
   `G-CLOUD-DRIVES-NOTIFY`.
 - `scripts/tests/test_nautilus_clouddrive.py`: when the menu items show, that
-  building the menu calls nothing, refused addresses, and each failure message.
+  building the menu calls nothing, refused addresses, each failure message, the
+  rows and caveat of Sharing, and its dialog's widgets with a stand-in for GTK.
 - `crates/clouddrive/tests/accounts.rs`: which accounts are used, their folders
   across restarts, refusals and failures, and that nothing private is told,
   against the stand-in for GOA in
