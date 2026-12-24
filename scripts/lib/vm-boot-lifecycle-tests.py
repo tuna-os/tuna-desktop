@@ -909,9 +909,8 @@ class FixtureLoginSession(unittest.TestCase):
         # The GDM trace serves only the current build's --fresh-accounts boot;
         # the bounded soak runs only on the published image; the native-session
         # modules (#1003) serve only the current build's `autotz` profile; the
-        # app-integration helper serves only the current build's
-        # --app-integration boot (the lane refuses it with --published); the
-        # colour consumer serves only the `colour` profile, whose
+        # app-integration helper serves both images' --app-integration boot
+        # (#404), so neither fixture may skip it; the colour consumer serves only the `colour` profile, whose
         # Containerfile.colour layer installs it from the native colour overlay.
         # The Core app modules serve only the native-core-apps row, whose
         # separate layer (Containerfile.core-apps, #1004) installs them over
@@ -929,7 +928,6 @@ class FixtureLoginSession(unittest.TestCase):
         unused = {"Containerfile": {"/usr/libexec/tuna-soak/tuna-vm-soak", colour, explicit_sync} | core,
                   "Containerfile.published": {"/usr/libexec/tuna-vm-gdm-trace",
                                               "/usr/libexec/tuna-native-session",
-                                              "/usr/libexec/tuna-vm-app-integration",
                                               "/usr/libexec/tuna-fprintd-mock",
                                               colour, explicit_sync} | core}
         # Orca's token-gated test presenter (orca-speech-trigger) reads the
@@ -948,6 +946,41 @@ class FixtureLoginSession(unittest.TestCase):
                 for path in ("/usr/libexec/tuna-vm-lifecycle", "/usr/libexec/tuna-vm-input",
                              "/usr/libexec/tuna-vm-shell-focus", generator):
                     self.assertIn(path, executable)
+
+    def test_both_fixtures_install_everything_the_app_integration_boot_names(self):
+        # #404: the picker, sandbox, shortcuts and IME gates run on the
+        # published image too, from CI fixtures alone.
+        named = set(re.findall(r'^[A-Z_]+ = "(/usr/(?:libexec|share)/[^"]+)"$',
+                               self.fixture("tuna-vm-app-integration"), re.M))
+        self.assertLessEqual({"/usr/libexec/tuna-vm-picker", "/usr/libexec/tuna-vm-sandbox-client",
+                              "/usr/libexec/tuna-ibus-test-engine", "/usr/share/tuna-vm/flatpak-repo"}, named)
+        named |= {"/usr/libexec/tuna-vm-app-integration", "/usr/share/tuna-vm-sandbox"}
+        sources = set(re.findall(r"/build/tuna-vm-[a-z-]+\.c", self.fixture("tuna-vm-flatpak-build")))
+        self.assertEqual(len(sources), 3)
+        for name in ("Containerfile", "Containerfile.published"):
+            with self.subTest(fixture=name):
+                builder, final = re.split(r"(?m)^FROM \$\{BASE_IMAGE\}$", self.fixture(name))
+                copied = dict(re.findall(r"^COPY (?:--\S+ )*(\S+) (\S+)$", builder, re.M))
+                self.assertLessEqual(sources | {"/build/tuna-vm-flatpak-build"}, set(copied.values()))
+                self.assertIn("TUNA_CI_ONLY=1 /build/tuna-vm-flatpak-build", builder)
+                packages = re.search(r"(?:published-pacman|--noconfirm) (gcc [^&\\]+)", builder).group(1).split()
+                self.assertLessEqual({"glib2", "flatpak", "ostree"}, set(packages))
+                installed = {target: source for source, target in
+                             re.findall(r"^COPY (?:--\S+ )*(\S+) (\S+)$", final, re.M)}
+                self.assertLessEqual(named, set(installed))
+                executable = final.split("chmod 0755", 1)[1].split("&&", 1)[0].split()
+                root = Path(__file__).resolve().parents[2]
+                for path in sorted(named):
+                    source = root / installed[path]
+                    # Built clients arrive 0755 and data keeps its mode; a repository
+                    # script needs the bit in git or from the chmod.
+                    if source.is_file() and not os.access(source, os.X_OK):
+                        self.assertIn(path, executable)
+                self.assertLessEqual({path for path in named if path.startswith("/usr/libexec/tuna-vm-")
+                                      and (root / installed[path]).is_file()}, set(executable))
+                # Its GTK windows paint in cairo draw functions.
+                self.assertIn("set_draw_func", self.fixture("tuna-vm-app-integration"))
+                self.assertIn("python-cairo", final.split("qemu-guest-agent", 1)[1].split("&&", 1)[0].split())
 
     def test_current_build_runs_tunaos_tuna_flavor_gdm_steps_in_manifest_order(self):
         containerfile = self.fixture("Containerfile")

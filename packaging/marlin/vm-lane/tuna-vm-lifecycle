@@ -318,14 +318,14 @@ def gdm_fallback_session(config=pathlib.Path("/etc/gdm/custom.conf"), dirs=GDM_L
     return next((session_id for session_id in sorted(candidates) if launchable(session_id)), None)
 
 
-def call(*args, user=False, check=True):
+def call(*args, user=False, check=True, timeout=15):
     command = list(args)
     if user:
         command = ["runuser", "-u", OWNER.pw_name, "--", "env",
                    f"XDG_RUNTIME_DIR={RUNTIME}",
                    f"DBUS_SESSION_BUS_ADDRESS=unix:path={RUNTIME}/bus", *command]
     return subprocess.run(command, capture_output=True, text=True,
-                          timeout=15, check=check).stdout.strip()
+                          timeout=timeout, check=check).stdout.strip()
 
 
 
@@ -1708,6 +1708,20 @@ def privacy_persist_set(*pairs):
     return {"stored": values}
 
 
+def datetime_persist_observe():
+    """V-DATETIME-PERSIST (#359): the installed Date & Time proof's read-only
+    look at the boot, the zone and the session's panel clock."""
+    return json.loads(call(sys.executable, "/usr/libexec/tuna-datetime-proof", "observe",
+                           "--desktop-user", OWNER.pw_name, timeout=75))
+
+
+def datetime_persist_set(zone):
+    """SetTimezone as root, which timedated admits without polkit."""
+    call("busctl", "call", "org.freedesktop.timedate1", "/org/freedesktop/timedate1",
+         "org.freedesktop.timedate1", "SetTimezone", "sb", zone, "false")
+    return {"set": zone}
+
+
 def power_button_chassis(mode):
     saved = json.loads(POWER_BUTTON_STATE.read_text())
     machine_info = pathlib.Path("/etc/machine-info")
@@ -1861,9 +1875,10 @@ def await_fixture(predicate, timeout, what):
 
 
 def fixture_action(action, *arguments):
-    """One V-USB-PROTECTION, V-LOCK-FPRINT, V-RETENTION or V-PRIVACY-PERSIST operation. A
-    failed command reports itself and its stderr, which the guest agent's exit
-    status alone would lose; none of these commands sees a credential."""
+    """One V-USB-PROTECTION, V-LOCK-FPRINT, V-RETENTION, V-PRIVACY-PERSIST or
+    V-DATETIME-PERSIST operation. A failed command reports itself and its
+    stderr, which the guest agent's exit status alone would lose; none of
+    these commands sees a credential."""
     try:
         return FIXTURE_ACTIONS[action](*arguments)
     except subprocess.CalledProcessError as error:
@@ -1880,7 +1895,9 @@ FIXTURE_ACTIONS = {"usbguard-start": usbguard_start, "usbguard-observe": usbguar
                    "retention-start": retention_start, "retention-plugin": retention_plugin,
                    "retention-observe": retention_observe, "retention-empty": retention_empty,
                    "retention-stop": retention_stop,
-                   "privacy-persist-observe": privacy_persist_observe, "privacy-persist-set": privacy_persist_set}
+                   "privacy-persist-observe": privacy_persist_observe, "privacy-persist-set": privacy_persist_set,
+                   "datetime-persist-observe": datetime_persist_observe,
+                   "datetime-persist-set": datetime_persist_set}
 
 
 def solid_png(size, rgb):

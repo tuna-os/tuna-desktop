@@ -464,6 +464,9 @@ gtk-shell	assertions.txt	G-XSETTINGS-SOUNDS
 gtk-shell	auto-brightness/assertions.txt	G-AUTOBRIGHT-OFF
 gtk-shell	auto-brightness/assertions.txt	G-AUTOBRIGHT-SENSOR
 gtk-shell	auto-brightness/assertions.txt	G-AUTOBRIGHT-SWITCH
+gtk-shell	background-menu/assertions.txt	G-BACKGROUND-MENU
+gtk-shell	background-menu/assertions.txt	G-SHELL-CAIRO
+gtk-shell	background-menu/assertions.txt	G-SHELL-STABLE
 gtk-shell	battery-gauge/assertions.txt	G-BATGAUGE-A11Y
 gtk-shell	battery-gauge/assertions.txt	G-BATGAUGE-OFF
 gtk-shell	battery-gauge/assertions.txt	G-BATGAUGE-PILL
@@ -497,6 +500,7 @@ gtk-shell	clipboard/assertions.txt	G-CLIPBOARD-SENSITIVE
 gtk-shell	clipboard/assertions.txt	G-SHELL-CAIRO
 gtk-shell	clipboard/assertions.txt	G-SHELL-STABLE
 gtk-shell	close-dialog-scale-in/assertions.txt	CLOSE-DIALOG-SCALE-IN
+gtk-shell	cloud-drives/assertions.txt	G-CLOUD-DRIVES-NOTIFY
 gtk-shell	cloud-drives/assertions.txt	G-QS-CLOUD-DRIVES
 gtk-shell	cloud-drives/assertions.txt	G-QS-CLOUD-DRIVES-ABSENT
 gtk-shell	cloud-drives/assertions.txt	G-SHELL-CAIRO
@@ -620,6 +624,7 @@ gtk-shell	initial-setup/assertions.txt	G-INITIAL-SETUP-A11Y
 gtk-shell	initial-setup/assertions.txt	G-INITIAL-SETUP-NO-LAUNCH
 gtk-shell	initial-setup/assertions.txt	G-INITIAL-SETUP-OSK
 gtk-shell	initial-setup/assertions.txt	G-INITIAL-SETUP-PANEL
+gtk-shell	keyring-dialog-entries/assertions.txt	KEYRING-DIALOG-ENTRIES
 gtk-shell	keyring-prompter/assertions.txt	G-KEYRING-GNOME-KEYRING
 gtk-shell	keyring-prompter/assertions.txt	G-KEYRING-ISOLATION
 gtk-shell	keyring-prompter/assertions.txt	G-KEYRING-PINENTRY

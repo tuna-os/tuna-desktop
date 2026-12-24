@@ -317,7 +317,7 @@ impl CloseDialogs {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -482,7 +482,7 @@ mod tests {
     }
 
     /// `property` of the style.css rule whose last selector is `selector`.
-    fn css(selector: &str, property: &str) -> &'static str {
+    pub(crate) fn css(selector: &str, property: &str) -> &'static str {
         let body = include_str!("style.css")
             .split_once(&format!("\n{selector} {{"))
             .unwrap_or_else(|| panic!("no rule for {selector}"))
@@ -494,7 +494,7 @@ mod tests {
     }
 
     /// A one- or two-value CSS length, in px.
-    fn px(selector: &str, property: &str) -> Vec<i64> {
+    pub(crate) fn px(selector: &str, property: &str) -> Vec<i64> {
         css(selector, property)
             .split(' ')
             .map(|v| v.trim_end_matches("px").parse().unwrap())
