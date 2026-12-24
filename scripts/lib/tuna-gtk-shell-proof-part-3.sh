@@ -972,9 +972,123 @@ fkey_tap Super_L ffc6 || fail G-WM-REBIND "Super+F9 tap failed"
 cstate ".focused_rect[2] == $WIDTH" "rebound" || fail G-WM-REBIND "Super+F9 did not maximize"
 xdotool key super+Down
 cstate ".focused_rect[2] != $WIDTH" "restored" || fail G-WM-REBIND "Super+Down did not restore"
+# Disabled (GNOME Settings' Backspace writes the empty list): no chord
+# maximizes, neither GNOME's default nor the one just unbound.
+rebind_mark="$(log_mark)"
+tuna_gsettings_set org.gnome.desktop.wm.keybindings maximize "[]"
+log_wait "$rebind_mark" 'tuna-shell-gtk: keybindings: .* maximize on \[\]' 10 ||
+    fail G-WM-REBIND "the shell did not drop maximize's grab when it was disabled"
+sleep 0.5
+xdotool key super+Up
+sleep 1.5
+cstate ".focused_rect[2] != $WIDTH" "Super+Up disabled" 3 ||
+    fail G-WM-REBIND "Super+Up still maximized with maximize disabled"
+fkey_tap Super_L ffc6 || fail G-WM-REBIND "Super+F9 tap failed"
+sleep 1.5
+cstate ".focused_rect[2] != $WIDTH" "Super+F9 disabled" 3 ||
+    fail G-WM-REBIND "Super+F9 still maximized with maximize disabled"
+# Reset: GNOME's default works again.
+rebind_mark="$(log_mark)"
 tuna_gsettings_reset org.gnome.desktop.wm.keybindings maximize
+log_wait "$rebind_mark" 'tuna-shell-gtk: keybindings: .* maximize on \["<Super>Up"\]' 10 ||
+    fail G-WM-REBIND "the shell did not grab Super+Up again after maximize was reset"
+sleep 0.5
+xdotool key super+Up
+cstate ".focused_rect[2] == $WIDTH" "maximized after reset" ||
+    fail G-WM-REBIND "Super+Up did not maximize after maximize was reset"
+xdotool key super+Down
+cstate ".focused_rect[2] != $WIDTH" "restored after reset" ||
+    fail G-WM-REBIND "Super+Down did not restore after maximize was reset"
 sleep 1
-pass G-WM-REBIND "GNOME's maximize key rebinds: the old chord stops and the new one maximizes"
+pass G-WM-REBIND "GNOME's maximize key rebinds (the old chord stops, the new one maximizes), disabled no chord maximizes, and reset Super+Up does again"
+
+# G-WM-KEYS-NUMBERED: keys GNOME ships unbound, on chords nothing grabs:
+# Super+F3 switch-to-workspace-2, Super+F4 move-to-workspace-2, Super+F5
+# toggle-above, Super+F6 toggle-on-all-workspaces.
+numbered_tap() { fkey_tap Super_L "$1" || fail G-WM-KEYS-NUMBERED "the $2 tap failed"; }
+# What the four keys change; the gate ends with it as it began.
+numbered_state() {
+    jq -c '[.active_workspace, .workspaces, .focused, .above, .stacking,
+        [.windows[] | [.id, .workspace, .on_all_workspaces, .rect]]]' "$CSTATE"
+}
+# Workspace 2 is there to go to: dynamic workspaces keep an empty one last.
+numbered_second() {
+    cstate ".active_workspace == $numbered_home and .workspaces[0] == $numbered_home and (.workspaces | length) >= 2" "workspace 2 exists" ||
+        fail G-WM-KEYS-NUMBERED "not on the first of at least two workspaces $1"
+    numbered_two="$(jq -r '.workspaces[1]' "$CSTATE")"
+}
+numbered_home="$(jq -r '.active_workspace' "$CSTATE")"
+numbered_window="$(jq -r '.focused' "$CSTATE")"
+numbered_second "before the test"
+# Another window keeps the first workspace occupied while this one is away.
+cstate "any(.windows[]; .id != $numbered_window and .workspace == $numbered_home) and any(.windows[]; .id == $numbered_window and .on_all_workspaces == false) and (any(.above[]; . == $numbered_window) | not)" "ordinary focused window" ||
+    fail G-WM-KEYS-NUMBERED "the focused window is alone, above or on all workspaces before the test"
+numbered_before="$(numbered_state)"
+for numbered_key in ffc0 ffc1 ffc2 ffc3; do numbered_tap "$numbered_key" "unbound chord $numbered_key"; done
+sleep 1.5
+[ "$(numbered_state)" = "$numbered_before" ] ||
+    fail G-WM-KEYS-NUMBERED "Super+F3..F6 acted before they were bound: $numbered_before became $(numbered_state)"
+# Four more grabs: the shell has all of the keys, not just the first.
+numbered_grabs="$(grep -o 'tuna-shell-gtk: keybindings: [0-9]* grabs' "$LOG" | tail -1 | tr -dc '0-9')"
+numbered_mark="$(log_mark)"
+tuna_gsettings_set org.gnome.desktop.wm.keybindings switch-to-workspace-2 "['<Super>F3']"
+tuna_gsettings_set org.gnome.desktop.wm.keybindings move-to-workspace-2 "['<Super>F4']"
+tuna_gsettings_set org.gnome.desktop.wm.keybindings toggle-above "['<Super>F5']"
+tuna_gsettings_set org.gnome.desktop.wm.keybindings toggle-on-all-workspaces "['<Super>F6']"
+log_wait "$numbered_mark" "tuna-shell-gtk: keybindings: $((numbered_grabs + 4)) grabs" 10 ||
+    fail G-WM-KEYS-NUMBERED "the shell did not grab the four keys once they were bound"
+sleep 1
+numbered_tap ffc0 "switch-to-workspace-2"
+cstate ".active_workspace == $numbered_two and .workspaces[1] == $numbered_two and any(.windows[]; .id == $numbered_window and .workspace == $numbered_home)" "workspace 2" ||
+    fail G-WM-KEYS-NUMBERED "Super+F3 (switch-to-workspace-2) did not switch to workspace 2 alone"
+xdotool key super+Home
+cstate ".active_workspace == $numbered_home and .focused == $numbered_window" "back from workspace 2" ||
+    fail G-WM-KEYS-NUMBERED "Super+Home did not return from workspace 2"
+numbered_second "before move-to-workspace-2"
+numbered_tap ffc1 "move-to-workspace-2"
+cstate ".active_workspace == $numbered_two and .workspaces[1] == $numbered_two and .focused == $numbered_window and [.windows[] | select(.workspace == $numbered_two) | .id] == [$numbered_window]" "window on workspace 2" ||
+    fail G-WM-KEYS-NUMBERED "Super+F4 (move-to-workspace-2) did not move the focused window to workspace 2 and follow it"
+xdotool key super+shift+Home
+cstate ".active_workspace == $numbered_home and .focused == $numbered_window and any(.windows[]; .id == $numbered_window and .workspace == $numbered_home)" "window back" ||
+    fail G-WM-KEYS-NUMBERED "Super+Shift+Home did not bring the window back"
+numbered_tap ffc2 "toggle-above"
+cstate "any(.above[]; . == $numbered_window)" "above" ||
+    fail G-WM-KEYS-NUMBERED "Super+F5 (toggle-above) did not keep the window above"
+numbered_tap ffc2 "toggle-above"
+cstate "any(.above[]; . == $numbered_window) | not" "no longer above" ||
+    fail G-WM-KEYS-NUMBERED "Super+F5 again left the window above"
+numbered_second "before toggle-on-all-workspaces"
+numbered_tap ffc3 "toggle-on-all-workspaces"
+cstate "any(.windows[]; .id == $numbered_window and .on_all_workspaces)" "on all workspaces" ||
+    fail G-WM-KEYS-NUMBERED "Super+F6 (toggle-on-all-workspaces) did not put the window on all workspaces"
+numbered_tap ffc0 "switch-to-workspace-2"
+cstate ".active_workspace == $numbered_two and [.windows[] | select(.workspace == $numbered_two) | .id] == [$numbered_window]" "window on both workspaces" ||
+    fail G-WM-KEYS-NUMBERED "the window on all workspaces, and it alone, is not on workspace 2"
+xdotool key super+Home
+cstate ".active_workspace == $numbered_home and .focused == $numbered_window" "back with the window" ||
+    fail G-WM-KEYS-NUMBERED "Super+Home did not return with the window on all workspaces"
+numbered_tap ffc3 "toggle-on-all-workspaces"
+cstate "any(.windows[]; .id == $numbered_window and .on_all_workspaces == false)" "on one workspace" ||
+    fail G-WM-KEYS-NUMBERED "Super+F6 again left the window on all workspaces"
+numbered_second "after toggle-on-all-workspaces"
+numbered_tap ffc0 "switch-to-workspace-2"
+cstate ".active_workspace == $numbered_two and any(.windows[]; .id == $numbered_window and .workspace == $numbered_home) and (any(.windows[]; .workspace == $numbered_two) | not)" "window left behind" ||
+    fail G-WM-KEYS-NUMBERED "the window still follows to workspace 2 after the second Super+F6"
+xdotool key super+Home
+cstate ".active_workspace == $numbered_home and .focused == $numbered_window" "home" ||
+    fail G-WM-KEYS-NUMBERED "Super+Home did not return at the end"
+numbered_mark="$(log_mark)"
+for numbered_key in switch-to-workspace-2 move-to-workspace-2 toggle-above toggle-on-all-workspaces; do
+    tuna_gsettings_reset org.gnome.desktop.wm.keybindings "$numbered_key"
+done
+log_wait "$numbered_mark" "tuna-shell-gtk: keybindings: $numbered_grabs grabs" 10 ||
+    fail G-WM-KEYS-NUMBERED "the shell did not drop the four keys once they were reset"
+sleep 1
+for numbered_key in ffc0 ffc1 ffc2 ffc3; do numbered_tap "$numbered_key" "reset chord $numbered_key"; done
+sleep 1.5
+[ "$(numbered_state)" = "$numbered_before" ] ||
+    fail G-WM-KEYS-NUMBERED "after the reset Super+F3..F6 still act, or the windows are not as they were: $numbered_before became $(numbered_state)"
+pass G-WM-KEYS-NUMBERED "bound by the user, switch-to-workspace-2, move-to-workspace-2, toggle-above and toggle-on-all-workspaces act on real keys and undo on a second press; unbound and reset, their chords do nothing"
 
 # GNOME's size-change transition (#496, windowManager.js
 # _sizeChangeWindow): the window stays on its old frame until the client
@@ -2289,6 +2403,78 @@ for _ in 1 2 3 4 5; do xdotool key super+Right; sleep 0.2; done
 full_column_from_end ||
     fail G-SCROLL-PANEL-WHEEL "focus did not return to column $full_column"
 pass G-SCROLL-PANEL-WHEEL "a wheel over the top bar focuses a column to the right (down, $swipe_first to $panel_wheel_right) and one to the left (up), and the view follows"
+# PaperWM's minimap (#2010): while Super is held in a strip navigation a pill
+# under the top bar shows the strip's columns. A failure lets Super go first.
+minimap_fail() {
+    snapshot_state "$CSTATE" "$ARTIFACTS/scroll-minimap-fail.json" || true
+    scrot -o "$ARTIFACTS/24l-scroll-minimap-fail.png" >/dev/null || true
+    xdotool keyup super || true
+    fail G-SCROLL-MINIMAP "$1"
+}
+# From the first column, one step right with Super still down.
+minimap_open() {
+    for _ in 1 2 3 4 5; do xdotool key super+Left; sleep 0.2; done
+    cstate ".focused == $swipe_first and .strip_offset == 0 and .strip_minimap == null and (.layers | any(.namespace == \"tuna-strip-minimap\") | not)" "strip at its start without a minimap" ||
+        minimap_fail "the strip is not at its start, or a minimap shows, before Super is held"
+    xdotool keydown super key Right
+    cstate ".strip_minimap != null and .strip_minimap.view.focused == 1 and (.strip_minimap.columns | length) == .strip_minimap.view.columns and .focused == $swipe_first" "minimap with the second column selected" ||
+        minimap_fail "the compositor reports no minimap with the second column selected while Super is held: $(jq -c '[.focused, .strip_minimap]' "$CSTATE")"
+}
+minimap_gone='.strip_minimap == null and (.overview_open | not) and (.layers | any(.namespace == "tuna-strip-minimap") | not)'
+# Whether screenshot $1 shows the pill of snapshot $2: its background in the
+# padding, and the selected column brighter than it and unlike the first one.
+minimap_drawn() {
+    read -r minimap_pad_x minimap_first_x minimap_selected_x minimap_y <<EOF
+$(jq -r '.strip_minimap as $map | (.layers[] | select(.namespace == "tuna-strip-minimap") | .rect) as $rect |
+    def middle: $rect[0] + 13 + (.start + .end) / 2 * ($rect[2] - 26) / 1000 | floor;
+    "\($rect[0] + 7) \($map.columns[0] | middle) \($map.columns[1] | middle) \($rect[1] + $rect[3] / 2 | floor)"' "$2")
+EOF
+    # The columns are read near their top, over the icons in their middle.
+    minimap_top="$(jq '[.layers[] | select(.namespace == "tuna-strip-minimap")][0].rect[1] + 13 + 6 + 3' "$2")"
+    minimap_pad="$(px "$1" "$minimap_pad_x" "$minimap_y")"
+    minimap_first="$(px "$1" "$minimap_first_x" "$minimap_top")"
+    minimap_selected="$(px "$1" "$minimap_selected_x" "$minimap_top")"
+    echo "$minimap_pad $minimap_first $minimap_selected" | awk '
+        function abs(v) { return v < 0 ? -v : v }
+        function apart(a, b) { return abs($a - $b) + abs($(a + 1) - $(b + 1)) + abs($(a + 2) - $(b + 2)) }
+        { exit !(NF == 9 && abs($1 - 46) <= 6 && abs($2 - 46) <= 6 && abs($3 - 51) <= 6 &&
+                 apart(1, 4) >= 40 && apart(4, 7) >= 60) }'
+}
+minimap_open
+a11y_until "$ARTIFACTS/a11y-scroll-minimap.json" \
+    'any(.[]; .showing and (.name | startswith("Strip minimap: Column 2 of ")) and .bounds[2] > 0 and .bounds[3] > 0)' ||
+    minimap_fail "the accessibility tree has no strip minimap on the second column"
+cstate '.layers | any(.namespace == "tuna-strip-minimap" and .rect[2] > 26 and .rect[3] > 26)' "minimap layer" ||
+    minimap_fail "the minimap has no layer on screen"
+minimap_seen=
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+    snapshot_state "$CSTATE" "$ARTIFACTS/scroll-minimap.json"
+    scrot -o "$ARTIFACTS/24l-scroll-minimap.png" >/dev/null
+    if minimap_drawn "$ARTIFACTS/24l-scroll-minimap.png" "$ARTIFACTS/scroll-minimap.json"; then
+        minimap_seen=1
+        break
+    fi
+    sleep 0.3
+done
+[ -n "$minimap_seen" ] ||
+    minimap_fail "the minimap is not drawn (padding $minimap_pad, first column $minimap_first, selected column $minimap_selected)"
+minimap_windows="$(jq -c '.strip_minimap.columns[1].windows' "$ARTIFACTS/scroll-minimap.json")"
+xdotool keyup super
+cstate "$minimap_gone and (.focused as \$focused | $minimap_windows | index(\$focused) != null)" "minimap gone and the selected column focused" ||
+    minimap_fail "Super's release did not hide the minimap and focus the selected column ($minimap_windows)"
+minimap_open
+cstate '.layers | any(.namespace == "tuna-strip-minimap")' "minimap layer before Escape" ||
+    minimap_fail "the minimap has no layer on screen the second time"
+xdotool key Escape
+cstate "$minimap_gone and .focused == $swipe_first and .strip_offset == 0" "minimap gone after Escape" ||
+    minimap_fail "Escape did not hide the minimap and keep the first column"
+xdotool keyup super
+cstate "$minimap_gone and .focused == $swipe_first" "first column focused after Escape" ||
+    minimap_fail "focus is not on the first column after Escape and Super's release"
+for _ in 1 2 3 4 5; do xdotool key super+Right; sleep 0.2; done
+full_column_from_end ||
+    minimap_fail "focus did not return to column $full_column"
+pass G-SCROLL-MINIMAP "while Super is held after a step along the strip, a minimap under the top bar shows the columns with the selected one highlighted; Super's release hides it and focuses that column, Escape hides it and keeps the first"
 strip_swipe begin 0 0 41000
 strip_swipe update 0 -240 41010
 strip_swipe end 0 0 41600

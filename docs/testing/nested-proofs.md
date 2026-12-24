@@ -545,6 +545,15 @@ least 60 frames, and the compositor's before and after. The client draws only
 into released buffers, so it also proves that it gets them back. vkms shows
 no GPU saving; that needs a measurement on hardware.
 
+`D-VRR` (P-DS-02, #2659) runs in the same session, which also sets
+`TUNA_VRR=1`, while that client is fullscreen. vkms reports no variable
+refresh rate, so the gate proves only that the flag is harmless there: the
+state file's `vrr` says `unsupported` and off, and 60 more client frames
+reach the plane. Sessions without the flag must report no `vrr`. If a later
+vkms does report support, the gate requires VRR on while the window is
+fullscreen and off afterwards. When VRR goes on and off is unit-tested
+(`crates/compositor/src/drm/vrr.rs`); VRR itself needs a physical monitor.
+
 `D-SCANOUT-TRANCHE` (P-SY-09, #1045) checks the linux-dmabuf hint in that
 same run. The state file's `direct_scanout[].tranche` lists the layouts that
 both the renderer and the output's primary plane read. It must contain

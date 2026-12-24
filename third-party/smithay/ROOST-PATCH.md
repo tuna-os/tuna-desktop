@@ -1074,20 +1074,31 @@ API behave as before; internally the surfaces' page_flip now shares a body
 that takes extra flags. The isolated diff applies on top of
 DIRECT-SCANOUT-API-PATCH.diff and is retained in ASYNC-FLIP-API-PATCH.diff.
 
+Issue #2659 changes AtomicDrmSurface::use_vrr in
+src/backend/drm/surface/atomic.rs. Its atomic tests ran on the state before
+the change, so a kernel that refuses VRR_ENABLED was noticed only when the
+page flip failed, and a change that needs a modeset was committed without
+one. The tests now carry the requested value. The decision is in the helper
+stage_vrr, whose unit test needs no device; CI runs it with the backend_drm
+feature, for which Cargo.lock moved drm-sys to 0.8.1, the version of the
+workspace (drm-ffi 0.9.1 does not build with 0.8.0). The public API is
+unchanged. The isolated diff is retained in VRR-TEST-STATE-PATCH.diff.
+
 ## Patch count
 
-There are 53 `*-PATCH.diff` files in this directory: the 47 re-applied at the
+There are 55 `*-PATCH.diff` files in this directory: the 47 re-applied at the
 0.7.1 re-vendor (none was merged into another or dropped; the "48" in notes
-from before it does not match the files then on disk), plus six made
+from before it does not match the files then on disk), plus eight made
 against 0.7.1: X11-SELECTION-API-PATCH.diff (#587),
 X11-MODAL-STATE-PATCH.diff (#498), WL-SEAT-10-PATCH.diff (#364),
 EGL-ROBUSTNESS-API-PATCH.diff, for GPU reset recovery (#1639),
-DIRECT-SCANOUT-API-PATCH.diff (#1045) and ASYNC-FLIP-API-PATCH.diff (#2660).
+DIRECT-SCANOUT-API-PATCH.diff (#1045), ASYNC-FLIP-API-PATCH.diff (#2660),
+VIEWPORT-EXISTS-ERROR-PATCH.diff and VRR-TEST-STATE-PATCH.diff (#2659).
 
-In addition to those 53 diffs, several in-tree changes in
+In addition to those 55 diffs, several in-tree changes in
 `third-party/smithay/` have no `*-PATCH.diff` file (and `MIPMAP-MINIFY-PATCH.diff`
 only holds a follow-up delta on top of an earlier un-diffed commit). A future
-re-vendor must re-apply the 53 diffs **and** preserve or re-apply every
+re-vendor must re-apply the 55 diffs **and** preserve or re-apply every
 un-diffed change below (or extract isolated diffs against upstream first):
 
 - `src/wayland/compositor/tree.rs` (commit `586e3a310`, issue #203):
@@ -1181,6 +1192,7 @@ Roost's shell; "tuna-specific" means keep it local.
 | UNSCALED-NEAREST-PATCH | tuna-specific | Sampling choice for Roost's scaling policy. |
 | VIEWPORT-EXISTS-ERROR-PATCH | upstream candidate | Raises `viewport_exists` on the object that defines it. |
 | WINDOW-TYPE-API-PATCH | upstream candidate | Completes EWMH window-type atoms; no match in tree is exhaustive. |
+| VRR-TEST-STATE-PATCH | upstream candidate | `use_vrr` tests the state it is about to commit. |
 | WL-SEAT-10-PATCH | upstream candidate | Seat-driven key repeat for wl_seat version 10; the compositor's loop calls it. |
 | X11-ACTIVE-WINDOW-API-PATCH | upstream candidate | `_NET_ACTIVE_WINDOW` support in the XWM. |
 | X11-DEMANDS-ATTENTION-API-PATCH | upstream candidate | Demands-attention state in the XWM. |

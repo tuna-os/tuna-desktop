@@ -34,6 +34,8 @@
 - cargo:modifier_parses_like_meta_parse_modifier
 - cargo:actual_gio_watch_delivers_live_focus_mode_changes_on_the_owned_context
 - proof:G-WM-KEYS-PARITY
+- proof:G-WM-KEYS-NUMBERED
+- cargo:toggle_sticky_twice_ends_on_the_workspace_in_view
 - proof:G-EXT-RESTORE
 - cargo:every_gnome_51_keybinding_is_grabbed_with_gnome_51s_defaults
 - cargo:every_unregistered_wm_key_has_a_recorded_compatibility_decision
@@ -51,7 +53,9 @@
 **Evidence:**
 
 Listed accelerators and the six switch/cycle bindings work (Alt+Space, Alt+F10, Super+End/Home, window cycling, switch-panels and live rebinding are proven in the nested GTK shell);
-`switch-to-workspace-2`–`12`, `move-to-workspace-2`–`12`, `toggle-above` and `toggle-on-all-workspaces` are registered (GNOME's empty defaults, bound once the user sets them; cargo:numbered_workspaces_2_to_12_register_unbound_and_resolve_by_index, unit-tested only);
+G-WM-REBIND also disables `maximize` (the empty list: neither chord maximizes) and resets it (Super+Up maximizes again);
+`switch-to-workspace-2`–`12`, `move-to-workspace-2`–`12`, `toggle-above` and `toggle-on-all-workspaces` are registered (GNOME's empty defaults, bound once the user sets them; cargo:numbered_workspaces_2_to_12_register_unbound_and_resolve_by_index);
+of these `switch-to-workspace-2`, `move-to-workspace-2`, `toggle-above` and `toggle-on-all-workspaces` are bound, driven by real keys and reset in G-WM-KEYS-NUMBERED, their chords doing nothing before and after; `switch-to-workspace-3`–`12` and `move-to-workspace-3`–`12` are unit-tested only;
 `panel-main-menu` (legacy) and `set-spew-mark` (debug) are deliberately unsupported, with the reasons in [docs/keybinding-parity.md](../keybinding-parity.md#legacy-and-debug-keys) (cargo:every_unregistered_wm_key_has_a_recorded_compatibility_decision);
 every other key of GNOME 51's `org.gnome.desktop.wm.keybindings` and `org.gnome.mutter.keybindings` is now grabbed with GNOME 51.1's defaults (cargo:every_gnome_51_keybinding_is_grabbed_with_gnome_51s_defaults compares against a dump of GNOME 51.1's session): `show-desktop` (Dakota binds Super+D) and a bound `toggle-fullscreen` are driven by real keys in G-WM-KEYS-PARITY;
 `move-to-monitor-*` (Super+Shift+arrows), `raise`, `lower`, `raise-or-lower`, `maximize-vertically`/`-horizontally`, `move-to-corner-*`/`-side-*`/`-center` and `always-on-top` are unit-tested on the compositor;

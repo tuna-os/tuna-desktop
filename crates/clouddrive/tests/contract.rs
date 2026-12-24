@@ -1,37 +1,28 @@
-//! `org.tuna.CloudDrive1` on a private bus, over the mock remote and, in one
-//! test, over the WebDAV engine and a test server (G-CLOUDDRIVE-WEBDAV,
+//! `org.tuna.CloudDrive1` on a private bus, over the mock remote and, in two
+//! tests, over the WebDAV engine and a test server (G-CLOUDDRIVE-WEBDAV,
 //! G-CLOUDDRIVE-PLACEHOLDER, G-CLOUDDRIVE-PIN, G-CLOUDDRIVE-CONFLICT,
 //! G-CLOUDDRIVE-RESTART, G-CLOUDDRIVE-NEWFILE, G-CLOUDDRIVE-WEB-URL,
 //! G-CLOUDDRIVE-VERSIONS, G-CLOUDDRIVE-WEB-ONLY, G-CLOUDDRIVE-FILES-MENU,
-//! G-CLOUDDRIVE-STATUS, G-CLOUDDRIVE-SCHEDULE). The Files menu test needs
+//! G-CLOUDDRIVE-STATUS, G-CLOUDDRIVE-SCHEDULE, G-CLOUDDRIVE-ACCOUNT). The Files menu test needs
 //! `/usr/bin/python3` with PyGObject, and fails without.
 
 mod support;
 
-use std::io::BufRead;
-use std::process::{Child, Command, Stdio};
+use std::process::Command;
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
 use futures_lite::{future, StreamExt};
+use support::bus::{connect, Bus};
+use support::goa::{Account, Goa};
 use support::webdav::DavServer;
 use support::MockRemote;
+use tuna_clouddrive::accounts;
 use tuna_clouddrive::drive::Drive;
 use tuna_clouddrive::engine::Engine;
 use tuna_clouddrive::schedule::Schedule;
 use tuna_clouddrive::service::{self, Folder, Syncing};
-use zbus::connection::Builder;
 use zbus::Connection;
-
-/// A `dbus-daemon` of this test's own.
-struct Bus(Child);
-
-impl Drop for Bus {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
 
 struct Session<E = MockRemote> {
     root: String,
@@ -39,13 +30,8 @@ struct Session<E = MockRemote> {
     client: Connection,
     /// `None` while the service is stopped.
     server: Option<Connection>,
-    address: String,
-    _bus: Bus,
+    bus: Bus,
     dir: tempfile::TempDir,
-}
-
-fn connect(address: &str) -> Builder<'_> {
-    Builder::address(address).method_timeout(Duration::from_secs(10))
 }
 
 fn call<B, R>(client: &Connection, method: &str, body: &B) -> Result<R, String>
@@ -77,27 +63,16 @@ impl Session {
 
 impl<E: Engine + 'static> Session<E> {
     fn over(remote: Arc<E>) -> Self {
-        let mut bus = Bus(Command::new("dbus-daemon")
-            .args(["--session", "--nofork", "--print-address=1"])
-            .stdout(Stdio::piped())
-            .spawn()
-            .expect("private test bus starts"));
-        let mut address = String::new();
-        std::io::BufReader::new(bus.0.stdout.take().unwrap())
-            .read_line(&mut address)
-            .unwrap();
-        let address = address.trim().to_owned();
-
+        let bus = Bus::start();
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(dir.path().join("root")).unwrap();
-        let client = zbus::block_on(connect(&address).build()).unwrap();
+        let client = zbus::block_on(connect(&bus.address).build()).unwrap();
         let mut session = Self {
             root: String::new(),
             remote,
             client,
             server: None,
-            address,
-            _bus: bus,
+            bus,
             dir,
         };
         let drive = session.open_drive();
@@ -122,7 +97,7 @@ impl<E: Engine + 'static> Session<E> {
         // Served before the connection is built: an object added afterwards
         // could miss the first call.
         let folder = Folder::new("Mock Drive", drive);
-        let builder = service::serve(connect(&self.address), vec![folder]);
+        let builder = service::serve(connect(&self.bus.address), vec![folder]);
         self.server = Some(zbus::block_on(builder.build()).unwrap());
     }
 
@@ -447,7 +422,7 @@ fn the_files_menu_opens_and_copies_the_web_address_over_the_bus() {
         ))
         .args([session.path("c.txt"), outside])
         .args(urls.map(|(name, _)| session.path(name)))
-        .env("DBUS_SESSION_BUS_ADDRESS", &session.address)
+        .env("DBUS_SESSION_BUS_ADDRESS", &session.bus.address)
         .env("PYTHONDONTWRITEBYTECODE", "1")
         .output()
         .unwrap();
@@ -830,7 +805,7 @@ fn a_slow_drive_does_not_delay_another() {
         Folder::new("Slow", session.open_drive()),
         Folder::new("Other", other_drive),
     ];
-    let builder = service::serve(connect(&session.address), folders);
+    let builder = service::serve(connect(&session.bus.address), folders);
     session.server = Some(zbus::block_on(builder.build()).unwrap());
 
     let _syncing = session.start_syncing(FAST);
@@ -839,4 +814,71 @@ fn a_slow_drive_does_not_delay_another() {
     assert_eq!(session.remote.read("a.txt"), None);
     finish.send(()).unwrap();
     session.wait_for_upload("a.txt", "one");
+}
+
+/// One of `ListFolders`: name and path.
+type Listed = (String, String);
+
+#[test]
+fn a_nextcloud_account_gets_a_synced_folder_over_the_bus() {
+    let bus = Bus::start();
+    let server = DavServer::with(&[]);
+    let enabled = Account::nextcloud("account_1", &server);
+    let switched_off = Account {
+        files: false,
+        files_disabled: true,
+        ..enabled.clone()
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let (home, state) = (dir.path().join("home"), dir.path().join("state"));
+    std::fs::create_dir(&home).unwrap();
+    std::fs::create_dir(&state).unwrap();
+    let client = zbus::block_on(connect(&bus.address).build()).unwrap();
+
+    // One run of the service with the accounts there are then.
+    let run = |account: &Account, during: &dyn Fn(&[Listed])| {
+        let _goa = Goa::start(&bus.address, std::slice::from_ref(account));
+        let opened = zbus::block_on(accounts::open(&client, &home, &state)).unwrap();
+        assert_eq!(opened.skipped, []);
+        let builder = service::serve(connect(&bus.address), opened.folders);
+        let service = zbus::block_on(builder.build()).unwrap();
+        let syncing = zbus::block_on(service::start_syncing(&service, FAST)).unwrap();
+        let folders: Vec<Listed> = call(&client, "ListFolders", &()).unwrap();
+        during(&folders);
+        drop(syncing);
+        zbus::block_on(service.graceful_shutdown());
+    };
+
+    let root = home.canonicalize().unwrap().join("Nextcloud");
+    let listed = [("Nextcloud".to_owned(), root.to_str().unwrap().to_owned())];
+    let file = root.join("a.txt");
+    let uploaded = |content: &str| {
+        wait_until(content, || server.read("a.txt").as_deref() == Some(content));
+    };
+    run(&enabled, &|folders| {
+        assert_eq!(folders, listed);
+        std::fs::write(&file, "one").unwrap();
+        uploaded("one");
+        let path = file.to_str().unwrap();
+        wait_until("synced", || {
+            call::<_, String>(&client, "GetState", &(path,)).unwrap() == "synced"
+        });
+    });
+
+    std::fs::write(&file, "edited").unwrap();
+    run(&switched_off, &|folders| {
+        assert_eq!(folders, []);
+        give_it_time();
+    });
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "edited");
+    assert_eq!(server.read("a.txt").unwrap(), "one");
+
+    run(&enabled, &|folders| {
+        assert_eq!(folders, listed);
+        uploaded("edited");
+    });
+    // No second folder and no conflict copy.
+    assert_eq!(std::fs::read_dir(&home).unwrap().count(), 1);
+    assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1);
+    assert_eq!(server.paths(), ["a.txt"]);
 }
