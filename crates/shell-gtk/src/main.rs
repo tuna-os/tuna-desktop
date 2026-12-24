@@ -129,6 +129,7 @@ mod clipboard_consent;
 mod clipboard_rules;
 mod close_dialog;
 mod cloud_drives;
+mod cloud_state;
 mod color_picker;
 mod compass_windows;
 mod consent;

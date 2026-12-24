@@ -19,7 +19,7 @@ use crate::live_apps::LiveApps;
 use crate::logic;
 use crate::removal::Removal;
 use crate::results::{Finder, Section};
-use crate::session::{App, Same, Session, match_app};
+use crate::session::{Same, Session, match_app};
 use crate::store::{is_flatpak, open_store_page, store_app, store_pages_enabled};
 use crate::switcheroo::Switcheroo;
 

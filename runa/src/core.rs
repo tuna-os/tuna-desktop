@@ -1151,7 +1151,7 @@ fn start_extras(core: &Shared) {
         let core = core.clone();
         Parts::new(move |part| go_to(&core, part), changed.clone())
     };
-    let extras = Extras::start(changed, notify);
+    let extras = Extras::start(changed, notify, core.borrow().own.clone());
     let c = &mut *core.borrow_mut();
     c.extras = Some(extras);
     c.light = Some(light);

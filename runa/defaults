@@ -4,8 +4,8 @@
 # Usage: runa/defaults GTK_BIN_DIR RUNA_BINARY
 #
 # Blur, the dock that hides and goes through an app's windows, the clipboard history and what it
-# keeps of secrets, search by some letters, the store's rows in app menus, Gradia, and who may see
-# the windows and the clipboard. Takes a minute.
+# keeps of secrets, search by some letters, the store's rows in app menus, Gradia, cloud drives, and
+# who may see the windows and the clipboard. Takes a minute.
 set -euo pipefail
 [ $# = 2 ] || { sed -n '4p' "$0" | cut -c3-; exit 2; }
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -29,13 +29,21 @@ entry() { printf '[Desktop Entry]\nType=Application\nName=%s\nExec=%s\n' "$2" "$
 entry org.tuna.Draw Draw /bin/true
 entry org.tuna.Store Store /bin/true
 entry be.alexandervanhee.gradia Gradia /bin/true
+# It writes down which folder it is to open. With NoFuse it gets the address as the shell gave it.
+printf '#!/bin/sh\necho "$1" >"%s"\n' "$dir/opened" >"$dir/path/tuna-folder-probe"
+chmod +x "$dir/path/tuna-folder-probe"
+entry tuna-folder-probe Folders "$dir/path/tuna-folder-probe %u"
+printf 'MimeType=inode/directory;\nX-GIO-NoFuse=true\n' >>"$dir/flatpak/exports/share/applications/tuna-folder-probe.desktop"
+printf '[Default Applications]\ninode/directory=tuna-folder-probe.desktop;\n' >"$dir/flatpak/exports/share/applications/mimeapps.list"
 export PATH="$dir/path:$PATH"
 export XDG_DATA_DIRS="$dir/flatpak/exports/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
 
 agent() { local cmd=$1; shift; "$python" "$root/scripts/tuna-agent" "$cmd" --name "$name" "$@"; }
 client=
+cloud=
 stop() {
-    [ -z "$client" ] || kill "$client" 2>/dev/null || true
+    local program
+    for program in $client $cloud; do kill "$program" 2>/dev/null || true; done
     agent stop >/dev/null 2>&1 || true
     rm -r "$dir"
 }
@@ -157,6 +165,56 @@ agent click "radio button:Delete Data" >/dev/null
 agent click button:Uninstall >/dev/null
 check "or not" grep -qx "uninstall --user -y org.tuna.Draw --delete-data" "$dir/flatpak.log"
 check "and says that it is gone" shows 'Draw was successfully removed.'
+
+agent key Escape >/dev/null
+drive="$dir/My Drive #1"
+mkdir "$drive"
+stand_in() { agent run gdbus call --session --dest org.tuna.CloudDrive --object-path /org/tuna/CloudDrive --method "org.tuna.Proof.Fixture.$1" "${@:2}" >/dev/null; }
+called() { grep -Fq -- " call $1 pid=" "$dir/cloud.log"; }
+uri() { "$python" -c 'import pathlib, sys; print(pathlib.Path(sys.argv[1]).as_uri())' "$1"; }
+agent click button:System >/dev/null
+check "quick settings open" shows 'button "Dark Style"'
+hides 'button "Cloud Drives"' || fail "there are no cloud drives without their service"
+# shellcheck disable=SC2016 # the inner shell writes down its own number, which is then the service's
+agent run sh -c 'echo $$ >"$1"; shift; exec "$@"' sh "$dir/cloud.pid" \
+    "$python" "$root/scripts/lib/tuna-clouddrive-stub.py" "$dir/cloud.log" >/dev/null 2>&1 &
+check "the service of cloud drives is asked" called "GetStatus ()"
+cloud=$(cat "$dir/cloud.pid")
+sleep 0.5
+hides 'button "Cloud Drives"' || fail "there is no toggle without a drive"
+stand_in Set syncing 3 "[('Mine', '$drive')]"
+check "a drive brings the toggle" shows 'Syncing 3 files'
+agent click "button:Cloud Drives" >/dev/null
+check "which pauses it" called "SetPaused (true,)"
+check "and says so" shows Paused
+stand_in SetPauseReason metered
+check "with the reason" shows Metered
+agent click "button:Cloud Drives" >/dev/null
+check "and goes on" called "SetPaused (false,)"
+agent click "button:Cloud Drives Menu" >/dev/null
+check "its menu can pause" shows 'button "Pause Syncing"'
+agent click "button:Open Mine" >/dev/null
+check "and opens the drive" grep -qxF "$(uri "$drive")" "$dir/opened"
+check "which closes quick settings" hides 'button "Dark Style"'
+stand_in Conflict "$dir/a.txt" "$dir/b.txt"
+stand_in Conflict "$drive/a.txt" "$drive/a (copy).txt"
+stand_in Conflict "$drive/b.txt" "$drive/b (copy).txt"
+check "conflicts are told together" shows 'Two Versions of 2 Files Were Kept'
+agent key super+n >/dev/null
+check "and can be shown" shows 'button "Show Conflict"'
+agent click "button:Show Conflict" >/dev/null
+check "the newest of them" called "ShowItems (['$(uri "$drive/b.txt")', '$(uri "$drive/b (copy).txt")'], '')"
+stand_in Set error 1 "[('Mine', '$drive')]"
+check "an error is told" shows 'Cloud Drives Could Not Sync'
+stand_in Set up-to-date 0 "[('Mine', '$drive')]"
+check "until it is over" hides 'Cloud Drives Could Not Sync'
+agent key Escape >/dev/null
+agent click button:System >/dev/null
+check "the toggle is there" shows 'button "Cloud Drives"'
+kill "$cloud"
+cloud=
+check "until the service leaves" hides 'button "Cloud Drives"'
+agent key Escape >/dev/null
 
 set_ org.tuna.shell.clipboard enabled true
 agent key Escape Escape Escape >/dev/null 2>&1 || true

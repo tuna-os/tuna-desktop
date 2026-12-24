@@ -100,6 +100,11 @@ impl NotifyUi {
         Some(id)
     }
 
+    /// Whether it is still listed, and nothing of it was chosen.
+    pub fn is_live(&self, id: u64) -> bool {
+        self.center().history().iter().any(|n| n.id == id)
+    }
+
     /// Changes what one says, without a new banner.
     pub fn retext(&self, id: u64, title: &str, body: &str) {
         self.center().retext(id, title, body);
@@ -120,7 +125,9 @@ impl NotifyUi {
             let there = || center.history().iter().chain(center.hidden());
             all.retain(|id, _| there().any(|n| n.id == *id));
         }
-        all.entry(id).or_default().push((action.to_owned(), does));
+        let of = all.entry(id).or_default();
+        of.retain(|(key, _)| key != action);
+        of.push((action.to_owned(), does));
     }
 
     pub fn drop_notification_actions(&self, id: u64) {
@@ -182,6 +189,15 @@ mod tests {
         ui.chosen(first, "default");
         settle();
         assert_eq!((open.get(), eject.get(), listed()), (0, 1, 0));
+
+        // One that is posted again in its place does what was said last.
+        let replaced = post();
+        ui.on_notification_action(replaced, "default", count(&eject));
+        assert!(ui.is_live(replaced));
+        ui.chosen(replaced, "default");
+        settle();
+        assert_eq!((open.get(), eject.get(), listed()), (0, 2, 0));
+        assert!(!ui.is_live(replaced));
 
         // One that the user closed isn't kept for good.
         let closed = post();
