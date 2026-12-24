@@ -352,6 +352,10 @@ CODE_OWNED = [
     # search it speaks for.
     ("crates/shell-gtk/src/search_nav.rs", ["orca-speech"]),
     ("crates/shell-gtk/src/overview.rs", ["orca-speech"]),
+    # The dialogs G-ORCA-SPEECH-DIALOG and -DIALOG-SECRET read.
+    ("crates/shell-gtk/src/run_dialog.rs", ["orca-speech"]),
+    ("crates/shell-gtk/src/power.rs", ["orca-speech"]),
+    ("crates/shell-gtk/src/keyring_dialog.rs", ["orca-speech"]),
     # And the time on the top bar's clock (G-ORCA-SPEECH-CLOCK).
     ("crates/shell-gtk/src/panel_clock.rs", ["orca-speech"]),
     # A closed panel menu leaves no shell frame active on AT-SPI:
@@ -506,7 +510,7 @@ OWNED = [
     # keyring_dialog.rs's tests (check) and G-KEYRING-PROMPTER.
     ("tests/gnome-reference/keyring-prompt.js", ["desktop-proofs"]),
     ("tests/gnome-reference/keyring-prompt-reference.json", ["gtk-shell"]),
-    ("scripts/lib/tuna-keyring-prompt-client.sh", ["desktop-proofs"]),
+    ("scripts/lib/tuna-keyring-prompt-client.sh", ["desktop-proofs", "orca-speech"]),
     ("scripts/lib/tuna-keyring-prompt-compare", ["desktop-proofs"]),
     # Tuna Desktop's side of the pair: no lane runs the capture itself; the
     # same tests run its close-dialog helpers.
