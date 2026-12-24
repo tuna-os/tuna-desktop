@@ -5,9 +5,10 @@
 app and a gnome-shell search-provider .ini for each provider, the app the icon
 scene draws, and an icon theme whose one icon is solid magenta. It runs before
 GNOME Shell starts. `serve` answers for the providers on the session bus,
-appending each query it is asked to CALLS, and for gnome-session's CanShutdown
-and CanReboot, each (u) AVAILABLE, without which GNOME offers no Power Off or
-Restart.
+appending each query it is asked to CALLS, and for gnome-session's CanShutdown,
+CanReboot and CanSuspend (all "available"), without which GNOME offers no Power
+Off, Restart or Suspend. It offers Suspend on the lock screen whatever
+restart-enabled says.
 """
 import json
 import sys
@@ -26,14 +27,14 @@ APPS = {"burst": "Vmdedup Burst", "optin": "Vmoptin Optin", "tail": "Vmsource Ta
         "zlate": "Vmsource Zlate", "ordertile": "Vmorder Tile", "icontile": "Vmicon Tile"}
 ICON, THEME = "applications-system", "TunaReferenceIcons"
 CALLS = Path("/out/search-calls.jsonl")
-# gnome-shell 51 js/misc/gnomeSession.js ActionAvailability. CHALLENGE (2) would
-# hide both rows on the lock screen.
-AVAILABLE = 3
-SESSION_MANAGER = (
+# GNOME Shell 51's view of gnome-session; each answers ActionAvailability 3, available.
+SESSION_XML = (
     "<node><interface name='org.gnome.SessionManager'>"
     "<method name='CanShutdown'><arg type='u' direction='out'/></method>"
     "<method name='CanReboot'><arg type='u' direction='out'/></method>"
+    "<method name='CanSuspend'><arg type='u' direction='out'/></method>"
     "</interface></node>")
+SESSION_REPLY = ("(u)", (3,))
 
 
 def bus_name(role):
@@ -80,7 +81,7 @@ def serve():
         + method("ActivateResult", ["s", "as", "u"], [])
         + method("LaunchSearch", ["as", "u"], [])
         + "</interface></node>").interfaces[0]
-    session = Gio.DBusNodeInfo.new_for_xml(SESSION_MANAGER).interfaces[0]
+    session = Gio.DBusNodeInfo.new_for_xml(SESSION_XML).interfaces[0]
     bus = Gio.bus_get_sync(Gio.BusType.SESSION)
 
     def answer(invocation, role, query, count):
@@ -111,7 +112,7 @@ def serve():
         bus.register_object(f"/org/tuna/RefSearch/{role}", provider, called, None, None)
         Gio.bus_own_name_on_connection(bus, bus_name(role), Gio.BusNameOwnerFlags.NONE, None, None)
     bus.register_object("/org/gnome/SessionManager", session,
-                        lambda *call: call[-1].return_value(GLib.Variant("(u)", (AVAILABLE,))), None, None)
+                        lambda *call: call[-1].return_value(GLib.Variant(*SESSION_REPLY)), None, None)
     Gio.bus_own_name_on_connection(bus, "org.gnome.SessionManager", Gio.BusNameOwnerFlags.NONE, None, None)
     GLib.MainLoop().run()
 

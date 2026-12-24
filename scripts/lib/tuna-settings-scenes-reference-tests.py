@@ -9,8 +9,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 from pathlib import Path
-from xml.etree import ElementTree
 
 ROOT = Path(__file__).resolve().parents[2]
 TOOL = ROOT / "scripts/tuna-settings-scenes-reference"
@@ -250,15 +250,12 @@ console.log(JSON.stringify(litPixels(image)));
 
 
 class Fixtures(unittest.TestCase):
-    def test_session_manager_offers_restart_and_power_off(self):
-        # systemActions.js 51.0 asks both, as (u) ActionAvailability: 3 is AVAILABLE,
-        # and 2 (CHALLENGE) would hide both rows on the lock screen.
-        session = ElementTree.fromstring(FIXTURES["SESSION_MANAGER"]).find("interface")
-        self.assertEqual(session.get("name"), "org.gnome.SessionManager")
-        outs = {m.get("name"): [(a.get("type"), a.get("direction")) for a in m.findall("arg")]
-                for m in session.findall("method")}
-        self.assertEqual(outs, {"CanShutdown": [("u", "out")], "CanReboot": [("u", "out")]})
-        self.assertEqual(FIXTURES["AVAILABLE"], 3)
+    def test_session_manager_answers_that_suspend_restart_and_power_off_are_available(self):
+        # GNOME Shell 51 reads ActionAvailability (u) from all three; 3 is available.
+        methods = {method.get("name"): [(arg.get("direction"), arg.get("type")) for arg in method]
+                   for method in ET.fromstring(FIXTURES["SESSION_XML"]).iter("method")}
+        self.assertEqual(methods, {name: [("out", "u")] for name in ("CanShutdown", "CanReboot", "CanSuspend")})
+        self.assertEqual(FIXTURES["SESSION_REPLY"], ("(u)", (3,)))
 
     def test_install_writes_providers_apps_and_the_theme(self):
         with tempfile.TemporaryDirectory() as tmp:

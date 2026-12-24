@@ -707,6 +707,7 @@ OWNED = [
     ("scripts/tests/test_colord_startup.py", ["drm-smoke"]),
     ("scripts/tests/test_drm_dual.py", ["drm-smoke"]),
     ("scripts/tests/test_drm_frame_cost.py", ["drm-smoke"]),
+    ("scripts/tests/test_drm_hw_cursor.py", ["drm-smoke"]),
     ("scripts/tests/test_drm_input_startup.py", ["drm-smoke"]),
     ("scripts/tests/test_display_state_watch.py", ["hotplug"]),
     ("scripts/tests/test_tablet_cycle.py", ["hotplug"]),
@@ -798,6 +799,9 @@ OWNED = [
     # The attended-help invitation library (#1825): its contract test records
     # G-ASSIST-* there, and nothing installs it.
     ("crates/assist/*", ["desktop-proofs"]),
+    # Its LAN transport (#1825, ADR 0023 step 3a): G-ASSIST-LAN-* there, and
+    # nothing installs it either.
+    ("crates/assisted/*", ["desktop-proofs"]),
     # The identity service (#1547): the packages build and install it,
     # desktop-proofs runs the built daemon (G-IDENTITY-*), and journey starts
     # it from the .deb's own activation file (G-IDENTITY-DEB).
@@ -860,6 +864,8 @@ OWNED = [
     ("scripts/lib/drm_dual.py", ["drm-smoke"]),
     ("scripts/lib/drm_kms_readback.py", ["drm-smoke"]),
     ("scripts/lib/drm_cursor_plane.py", ["drm-smoke"]),
+    # The flag-on passes of the DRM pointer proofs (#1931): both lanes'.
+    ("scripts/lib/drm_hw_cursor.py", ["drm-smoke", "hotplug"]),
     ("scripts/lib/drm_main_loop_stall.sh", ["drm-smoke"]),
     ("scripts/lib/drm_primary_plane.py", ["drm-smoke"]),
     ("scripts/lib/drm_async_flip.py", ["drm-smoke"]),
