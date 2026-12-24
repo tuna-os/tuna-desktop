@@ -188,7 +188,9 @@ its own issue. In order; those marked † handle passwords or authorisation.
    `main`, after the review and #2569, as are 4 to 6.
 4. **† Move the polkit agent,** with its rules for the lock screen.
 5. **† Move the network agent,** with stored passwords out of the view.
-   Today `Field` in `network_secrets.rs` holds one in a plain `String` and can be cloned and printed.
+   The secret type is done in place on `main` under
+   [#2646](https://github.com/tuna-os/tuna-desktop/issues/2646). The move into the shared crate still
+   waits, and is to be filed again if the project decides under ADR 0018's bar that Runa goes on.
 6. **† Move location and the three consent prompts,** which share one view: a question, Deny and Allow.
 7. **Runa: use the crate** in place of the files included by path. On the branch, after each move.
 

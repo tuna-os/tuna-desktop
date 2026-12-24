@@ -110,6 +110,10 @@ class Selection(unittest.TestCase):
                      "scripts/lib/tuna-desktop-motion-reference-tests.py",
                      "scripts/lib/tuna-desktop-motion-tests.mjs",
                      "tests/gnome-reference/desktop-motion.js",
+                     "scripts/tuna-transient-motion-reference",
+                     "scripts/lib/tuna-transient-motion-reference-tests.py",
+                     "scripts/lib/tuna-transient-motion-tests.mjs",
+                     "tests/gnome-reference/transient-motion.js",
                      "scripts/tuna-overview-transitions-reference",
                      "scripts/lib/tuna-overview-transitions-reference-tests.py",
                      "tests/gnome-reference/overview-transitions.js",
@@ -459,6 +463,9 @@ class Selection(unittest.TestCase):
         for path in ("crates/compositor/src/toplevel_drag.rs", "crates/compositor/src/windows/toplevel_drag.rs"):
             self.assertIn("blur-parity", pr(path), path)
             self.assertIn("gtk-shell", pr(path), path)
+        # D-TOPLEVEL-DRAG-MONITOR needs two outputs, whatever the rotation.
+        for run in range(len(m.ROTATION)):
+            self.assertIn("hotplug", pr("crates/compositor/src/windows/toplevel_drag.rs", run=run), run)
         self.assertIn("blur-parity", pr("crates/shell-gtk/src/blur_my_shell.rs"))
         self.assertIn("blur-parity", pr("crates/shell-gtk/src/resize_popup.rs"))
         self.assertIn("blur-parity", pr("crates/compositor/src/windows/resize_popup.rs"))
@@ -1979,13 +1986,14 @@ sys.exit(subprocess.run(["jq", "-r", query], input=json.dumps(page), text=True).
 
     def test_the_protocol_probe_selects_its_installed_session_lane(self):
         # V-PROTOCOL-CLIENTS runs protocol-probe in the marlin-vm integration
-        # leg; its nested gates keep every lane a compositor example selects.
+        # leg and D-TOPLEVEL-DRAG-MONITOR in hotplug; its nested gates keep
+        # every lane a compositor example selects.
         probe = "crates/compositor/examples/protocol-probe.rs"
         for run in range(len(m.ROTATION)):
             with self.subTest(run=run):
                 selected = pr(probe, run=run, size=0)
                 self.assertLessEqual(set(pr("crates/compositor/examples/unlisted.rs", run=run, size=0)), set(selected))
-                self.assertLessEqual({"gtk-shell", "arch-package", "marlin-vm"}, set(selected))
+                self.assertLessEqual({"gtk-shell", "arch-package", "marlin-vm", "hotplug"}, set(selected))
                 self.assertIn("marlin-vm", pr("packaging/marlin/vm-lane/Containerfile.protocol-clients",
                                               run=run, size=0))
 

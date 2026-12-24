@@ -15,8 +15,12 @@
 //!   pointer at the proportion of the frame it was attached at
 //!   (`calculate_window_position`), also when its client or a shortcut
 //!   restores or re-tiles it first. A drop before that leaves its layout
-//!   alone. Mutter also moves a still maximized window to the monitor the
-//!   pointer enters; that is missing.
+//!   alone.
+//! - A window still maximized moves to the output whose work area has the
+//!   pointer in its top [`SHAKE_THRESHOLD`] pixels, maximized there, and
+//!   the drag goes on as if it had been attached at that point. Mutter also
+//!   maximizes one it has shaken loose again that way when edge tiling is
+//!   off (`shaken_loose`); that is missing.
 //! - The dragged window takes no part in the hit test (its actor is made
 //!   non-reactive), so the drag finds the targets beneath it.
 //! - The window drag raises and focuses the window as it begins
@@ -132,6 +136,7 @@ impl WindowManager {
             ..
         } = *drag;
         if !self.shake_loose(id, anchor) {
+            self.move_held_to_pointer_output(state, id);
             return;
         }
         let pointer = self.pointer_hotspot((0, 0).into());
@@ -162,6 +167,56 @@ impl WindowManager {
             _ => return false,
         };
         travel >= SHAKE_THRESHOLD && self.restore_window(id)
+    }
+
+    /// Take the dragged window `id`, if maximized, to the output whose work
+    /// area has the pointer near its top (the end of `update_move`): it
+    /// fills that work area, restores to its origin, and the travel and the
+    /// attach point count from here on.
+    fn move_held_to_pointer_output(&mut self, state: &State, id: u64) {
+        let Some(window) = self
+            .windows
+            .get(&id)
+            .filter(|window| window.layout == WindowLayout::Maximized)
+        else {
+            return;
+        };
+        let old = window.geometry;
+        let restore = floating_rect(window);
+        let pointer = self.pointer_hotspot((0, 0).into());
+        let outputs = state.output_slices();
+        let Some((name, output, work)) = outputs.iter().find_map(|(name, output)| {
+            let work = Self::placement_work_area(state, Some(*output));
+            let top = Size::from((work.size.w, work.size.h.min(SHAKE_THRESHOLD as i32)));
+            Rectangle::new(work.loc, top)
+                .contains(pointer)
+                .then_some((name, output, work))
+        }) else {
+            return;
+        };
+        if Self::output_of(old, &outputs).is_some_and(|(_, current)| current == output) {
+            return;
+        }
+        let restore = Rectangle::new(work.loc, restore.size);
+        self.settle(id);
+        if let Some(window) = self.windows.get_mut(&id) {
+            window.preferred_output = Some(name.clone());
+            window.restore = Some(restore);
+            // Not through `apply_layout`, which goes by the output most of
+            // the restore rectangle is on: one wider than this output may
+            // reach further into the next.
+            window.geometry = work;
+        }
+        if let Some(drag) = self.toplevel_drag.as_mut() {
+            drag.anchor = pointer;
+            drag.offset = pointer - work.loc;
+            drag.frame = Some(work.size);
+            // Escape maximizes it here from now on.
+            drag.start = restore;
+        }
+        self.configure(id, self.model.focused() == Some(id));
+        self.note_size_change(id, old);
+        eprintln!("tuna-compositor: window {id} Maximized on {name}");
     }
 
     /// Stop the window drag whose toplevel drag ended, or whose window
