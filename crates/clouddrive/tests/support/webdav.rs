@@ -361,6 +361,9 @@ fn handle(request: &Received, body: Vec<u8>, state: &mut State) -> Vec<u8> {
     if let Some(id) = decoded.strip_prefix(VERSIONS) {
         return versions(request, &body, id.trim_matches('/'), state);
     }
+    if decoded == DAV_ROOT && request.method == "SEARCH" {
+        return search(&body, state);
+    }
     if decoded == DAV_ROOT {
         return principal(request, &body);
     }
@@ -428,6 +431,63 @@ fn handle(request: &Received, body: Vec<u8>, state: &mut State) -> Vec<u8> {
         }
         "DELETE" | "PROPFIND" => status("404 Not Found"),
         _ => status("501 Not Implemented"),
+    }
+}
+
+/// Nextcloud's `SEARCH`, as far as the engine uses it: files below the scope
+/// whose name is `like` the literal, without regard to case.
+fn search(body: &[u8], state: &State) -> Vec<u8> {
+    let body = std::str::from_utf8(body).unwrap();
+    let Ok(document) = roxmltree::Document::parse(body) else {
+        return status("400 Bad Request");
+    };
+    let text = |name: &str| {
+        let mut nodes = document.descendants();
+        let node = nodes.find(|node| node.has_tag_name(("DAV:", name)))?;
+        Some(node.text().unwrap_or_default().to_owned())
+    };
+    // The scope is a path as it is, not an address.
+    let below = text("href").and_then(|scope| {
+        let below = scope.strip_prefix("/files/alice-id")?;
+        (below.is_empty() || below.starts_with('/')).then(|| below.trim_matches('/').to_owned())
+    });
+    let patterns: Vec<Vec<char>> = document
+        .descendants()
+        .filter(|node| node.has_tag_name(("DAV:", "literal")))
+        .map(|node| {
+            node.text()
+                .unwrap_or_default()
+                .to_lowercase()
+                .chars()
+                .collect()
+        })
+        .collect();
+    let (Some(below), false) = (below, patterns.is_empty()) else {
+        return status("400 Bad Request");
+    };
+    let limit = text("nresults").map_or(usize::MAX, |limit| limit.parse().unwrap());
+    let matches = |path: &&String| {
+        let inside = below.is_empty() || path.starts_with(&format!("{below}/"));
+        let name = path.rsplit('/').next().unwrap().to_lowercase();
+        let name: Vec<char> = name.chars().collect();
+        inside && patterns.iter().all(|pattern| like(pattern, &name))
+    };
+    let found = state.files.keys().filter(matches).take(limit);
+    let entries: String = found
+        .map(|path| entry(&href(COLLECTION, path), "<d:resourcetype/>"))
+        .collect();
+    multistatus(&entries)
+}
+
+/// SQL's `LIKE`, with a backslash as the escape.
+fn like(pattern: &[char], name: &[char]) -> bool {
+    match pattern {
+        [] => name.is_empty(),
+        ['%', rest @ ..] => (0..=name.len()).any(|skip| like(rest, &name[skip..])),
+        ['_', rest @ ..] => !name.is_empty() && like(rest, &name[1..]),
+        ['\\', wanted, rest @ ..] | [wanted, rest @ ..] => {
+            name.first() == Some(wanted) && like(rest, &name[1..])
+        }
     }
 }
 

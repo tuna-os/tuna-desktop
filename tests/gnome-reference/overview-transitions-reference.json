@@ -1,0 +1,1429 @@
+{
+ "gnome": {
+  "gnome_shell": "51.2",
+  "monitor": "1280x800",
+  "image": [
+   "image",
+   "430f45bd512155e5b2f92b1b4e4edd37a5eb8ff2b671aa464685a3fab37babd9",
+   "gnome-shell-51.2-1.fc45.x86_64",
+   "mutter-51.2-1.fc45.x86_64",
+   "gtk4-4.24.2-2.fc45.x86_64",
+   "mesa-dri-drivers-26.3.3-1.fc45.x86_64",
+   "orca-51.2-1.fc45.noarch",
+   "speech-dispatcher-0.12.1-9.fc45.x86_64",
+   "at-spi2-core-2.62.2-1.fc45.x86_64",
+   "ibus-1.5.35-2.fc45.x86_64",
+   "gnome-keyring-51.1-1.fc45.x86_64"
+  ],
+  "overview_transitions_js_sha256": "536bd067e3635657c06711520569ccd5c320ca93ccab0e2415bee97cf2d7ac4f",
+  "source": "https://gitlab.gnome.org/GNOME/gnome-shell/-/blob/51.0/js/ui/overviewControls.js"
+ },
+ "search_query": "calc",
+ "directions": [
+  {
+   "name": "app-grid-show",
+   "transitions": [
+    {
+     "target": "Gjs_ui_overviewControls_OverviewAdjustment",
+     "property": "value",
+     "mode": "EASE_OUT_SINE",
+     "duration_ms": 250,
+     "delay_ms": 0,
+     "since_ms": 0
+    }
+   ],
+   "t_ms": [
+    0,
+    50,
+    100,
+    150,
+    200,
+    250,
+    300,
+    400,
+    500
+   ],
+   "state": [
+    1,
+    1.309,
+    1.5878,
+    1.809,
+    1.9511,
+    2,
+    2,
+    2,
+    2
+   ],
+   "card": {
+    "visible": [
+     true,
+     true,
+     true,
+     true,
+     true,
+     true,
+     true,
+     true,
+     true
+    ],
+    "opacity": [
+     255,
+     255,
+     255,
+     255,
+     255,
+     255,
+     255,
+     255,
+     255
+    ],
+    "paint_opacity": [
+     255,
+     255,
+     255,
+     255,
+     255,
+     255,
+     255,
+     255,
+     255
+    ],
+    "rect": [
+     [
+      179.0078,
+      108,
+      921.9844,
+      553
+     ],
+     [
+      253.5352,
+      102.582,
+      704.9297,
+      423.543
+     ],
+     [
+      325.3984,
+      101.5664,
+      503.2031,
+      301.9219
+     ],
+     [
+      383.7266,
+      100.293,
+      337.5469,
+      203.125
+     ],
+     [
+      422.0469,
+      101.7344,
+      229.9062,
+      137.9414
+     ],
+     [
+      436,
+      102,
+      192,
+      115
+     ],
+     [
+      436,
+      102,
+      192,
+      115
+     ],
+     [
+      436,
+      102,
+      192,
+      115
+     ],
+     [
+      436,
+      102,
+      192,
+      115
+     ]
+    ]
+   },
+   "app_display": {
+    "visible": [
+     false,
+     true,
+     true,
+     true,
+     true,
+     true,
+     true,
+     true,
+     true
+    ],
+    "opacity": [
+     255,
+     255,
+     255,
+     255,
+     255,
+     255,
+     255,
+     255,
+     255
+    ],
+    "paint_opacity": [
+     255,
+     255,
+     255,
+     255,
+     255,
+     255,
+     255,
+     255,
+     255
+    ],
+    "rect": [
+     null,
+     [
+      0,
+      624.4766,
+      1280,
+      441
+     ],
+     [
+      0,
+      466.1367,
+      1280,
+      441
+     ],
+     [
+      0,
+      340.4766,
+      1280,
+      441
+     ],
+     [
+      0,
+      259.8008,
+      1280,
+      441
+     ],
+     [
+      0,
+      232,
+      1280,
+      441
+     ],
+     [
+      0,
+      232,
+      1280,
+      441
+     ],
+     [
+      0,
+      232,
+      1280,
+      441
+     ],
+     [
+      0,
+      232,
+      1280,
+      441
+     ]
+    ]
+   },
+   "thumbnails": {
+    "visible": [
+     false,
+     false,
+     false,
+     false,
+     false,
+     false,
+     false,
+     false,
+     false
+    ],
+    "opacity": [
+     255,
+     176,
+     105,
+     48,
+     12,
+     0,
+     0,
+     0,
+     0
+    ],
+    "paint_opacity": [
+     255,
+     176,
+     105,
+     48,
+     12,
+     0,
+     0,
+     0,
+     0
+    ],
+    "rect": [
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null
+    ]
+   },
+   "search_results": {
+    "visible": [
+     false,
+     false,
+     false,
+     false,
+     false,
+     false,
+     false,
+     false,
+     false
+    ],
+    "opacity": [
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0
+    ],
+    "paint_opacity": [
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0
+    ],
+    "rect": [
+     [
+      0,
+      102,
+      140,
+      121
+     ],
+     [
+      0,
+      102,
+      140,
+      121
+     ],
+     [
+      0,
+      102,
+      140,
+      121
+     ],
+     [
+      0,
+      102,
+      140,
+      121
+     ],
+     [
+      0,
+      102,
+      140,
+      121
+     ],
+     [
+      0,
+      102,
+      140,
+      121
+     ],
+     [
+      0,
+      102,
+      140,
+      121
+     ],
+     [
+      0,
+      102,
+      140,
+      121
+     ],
+     [
+      0,
+      102,
+      140,
+      121
+     ]
+    ]
+   },
+   "settled": {
+    "state": 2,
+    "card": {
+     "visible": true,
+     "opacity": 255,
+     "paint_opacity": 255,
+     "rect": [
+      436,
+      102,
+      192,
+      115
+     ]
+    },
+    "app_display": {
+     "visible": true,
+     "opacity": 255,
+     "paint_opacity": 255,
+     "rect": [
+      0,
+      232,
+      1280,
+      441
+     ]
+    },
+    "thumbnails": {
+     "visible": false,
+     "opacity": 0,
+     "paint_opacity": 0,
+     "rect": null
+    },
+    "search_results": {
+     "visible": false,
+     "opacity": 0,
+     "paint_opacity": 0,
+     "rect": [
+      0,
+      102,
+      140,
+      121
+     ]
+    }
+   }
+  },
+  {
+   "name": "app-grid-hide",
+   "transitions": [
+    {
+     "target": "Gjs_ui_overviewControls_OverviewAdjustment",
+     "property": "value",
+     "mode": "EASE_OUT_SINE",
+     "duration_ms": 250,
+     "delay_ms": 0,
+     "since_ms": 0
+    }
+   ],
+   "t_ms": [
+    0,
+    50,
+    100,
+    150,
+    200,
+    250,
+    300,
+    400,
+    500
+   ],
+   "state": [
+    2,
+    1.691,
+    1.4122,
+    1.191,
+    1.0489,
+    1,
+    1,
+    1,
+    1
+   ],
+   "card": {
+    "visible": [
+     true,
+     true,
+     true,
+     true,
+     true,
+     true,
+     true,
+     true,
+     true
+    ],
+    "opacity": [
+     255,
+     255,
+     255,
+     255,
+     255,
+     255,
+     255,
+     255,
+     255
+    ],
+    "paint_opacity": [
+     255,
+     255,
+     255,
+     255,
+     255,
+     255,
+     255,
+     255,
+     255
+    ],
+    "rect": [
+     [
+      436,
+      102,
+      192,
+      115
+     ],
+     [
+      351.9102,
+      101.293,
+      426.1797,
+      255.707
+     ],
+     [
+      279.9102,
+      101.6211,
+      631.1797,
+      378.707
+     ],
+     [
+      225.0898,
+      105,
+      788.8203,
+      473.293
+     ],
+     [
+      190.0703,
+      106.1484,
+      887.8594,
+      533.293
+     ],
+     [
+      179.0078,
+      108,
+      921.9844,
+      553
+     ],
+     [
+      179.0078,
+      108,
+      921.9844,
+      553
+     ],
+     [
+      179.0078,
+      108,
+      921.9844,
+      553
+     ],
+     [
+      179.0078,
+      108,
+      921.9844,
+      553
+     ]
+    ]
+   },
+   "app_display": {
+    "visible": [
+     true,
+     true,
+     true,
+     true,
+     true,
+     true,
+     true,
+     true,
+     true
+    ],
+    "opacity": [
+     255,
+     255,
+     255,
+     255,
+     255,
+     255,
+     255,
+     255,
+     255
+    ],
+    "paint_opacity": [
+     255,
+     255,
+     255,
+     255,
+     255,
+     255,
+     255,
+     255,
+     255
+    ],
+    "rect": [
+     [
+      0,
+      232,
+      1280,
+      441
+     ],
+     [
+      0,
+      407.5234,
+      1280,
+      441
+     ],
+     [
+      0,
+      565.8633,
+      1280,
+      441
+     ],
+     [
+      0,
+      691.5234,
+      1280,
+      441
+     ],
+     [
+      0,
+      772.1992,
+      1280,
+      441
+     ],
+     [
+      0,
+      800,
+      1280,
+      441
+     ],
+     [
+      0,
+      800,
+      1280,
+      441
+     ],
+     [
+      0,
+      800,
+      1280,
+      441
+     ],
+     [
+      0,
+      800,
+      1280,
+      441
+     ]
+    ]
+   },
+   "thumbnails": {
+    "visible": [
+     false,
+     false,
+     false,
+     false,
+     false,
+     false,
+     false,
+     false,
+     false
+    ],
+    "opacity": [
+     0,
+     78,
+     149,
+     206,
+     242,
+     255,
+     255,
+     255,
+     255
+    ],
+    "paint_opacity": [
+     0,
+     78,
+     149,
+     206,
+     242,
+     255,
+     255,
+     255,
+     255
+    ],
+    "rect": [
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null,
+     null
+    ]
+   },
+   "search_results": {
+    "visible": [
+     false,
+     false,
+     false,
+     false,
+     false,
+     false,
+     false,
+     false,
+     false
+    ],
+    "opacity": [
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0
+    ],
+    "paint_opacity": [
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0,
+     0
+    ],
+    "rect": [
+     [
+      0,
+      102,
+      140,
+      121
+     ],
+     [
+      0,
+      102,
+      140,
+      121
+     ],
+     [
+      0,
+      102,
+      140,
+      121
+     ],
+     [
+      0,
+      102,
+      140,
+      121
+     ],
+     [
+      0,
+      102,
+      140,
+      121
+     ],
+     [
+      0,
+      102,
+      140,
+      121
+     ],
+     [
+      0,
+      102,
+      140,
+      121
+     ],
+     [
+      0,
+      102,
+      140,
+      121
+     ],
+     [
+      0,
+      102,
+      140,
+      121
+     ]
+    ]
+   },
+   "settled": {
+    "state": 1,
+    "card": {
+     "visible": true,
+     "opacity": 255,
+     "paint_opacity": 255,
+     "rect": [
+      179.0078,
+      108,
+      921.9844,
+      553
+     ]
+    },
+    "app_display": {
+     "visible": true,
+     "opacity": 255,
+     "paint_opacity": 255,
+     "rect": [
+      0,
+      800,
+      1280,
+      441
+     ]
+    },
+    "thumbnails": {
+     "visible": false,
+     "opacity": 255,
+     "paint_opacity": 255,
+     "rect": null
+    },
+    "search_results": {
+     "visible": false,
+     "opacity": 0,
+     "paint_opacity": 0,
+     "rect": [
+      0,
+      102,
+      140,
+      121
+     ]
+    }
+   }
+  },
+  {
+   "name": "search-show",
+   "transitions": [
+    {
+     "target": "Gjs_ui_appDisplay_AppDisplay",
+     "property": "opacity",
+     "mode": "EASE_OUT_QUAD",
+     "duration_ms": 250,
+     "delay_ms": 0,
+     "since_ms": 0
+    },
+    {
+     "target": "Gjs_ui_workspacesView_WorkspacesDisplay",
+     "property": "opacity",
+     "mode": "EASE_OUT_QUAD",
+     "duration_ms": 250,
+     "delay_ms": 0,
+     "since_ms": 0
+    },
+    {
+     "target": "Gjs_ui_searchController_SearchController",
+     "property": "opacity",
+     "mode": "EASE_OUT_QUAD",
+     "duration_ms": 250,
+     "delay_ms": 0,
+     "since_ms": 0
+    }
+   ],
+   "t_ms": [
+    0,
+    50,
+    100,
+    150,
+    200,
+    250
+   ],
+   "state": [
+    1,
+    1,
+    1,
+    1,
+    1,
+    1
+   ],
+   "card": {
+    "visible": [
+     true,
+     true,
+     true,
+     true,
+     true,
+     true
+    ],
+    "opacity": [
+     255,
+     255,
+     255,
+     255,
+     255,
+     255
+    ],
+    "paint_opacity": [
+     255,
+     104,
+     32,
+     6,
+     0,
+     0
+    ],
+    "rect": [
+     [
+      179.0078,
+      108,
+      921.9844,
+      553
+     ],
+     [
+      179.0078,
+      108,
+      921.9844,
+      553
+     ],
+     [
+      179.0078,
+      108,
+      921.9844,
+      553
+     ],
+     [
+      179.0078,
+      108,
+      921.9844,
+      553
+     ],
+     [
+      179.0078,
+      108,
+      921.9844,
+      553
+     ],
+     [
+      179.0078,
+      108,
+      921.9844,
+      553
+     ]
+    ]
+   },
+   "app_display": {
+    "visible": [
+     true,
+     true,
+     true,
+     true,
+     true,
+     true
+    ],
+    "opacity": [
+     255,
+     163,
+     91,
+     40,
+     10,
+     0
+    ],
+    "paint_opacity": [
+     255,
+     163,
+     91,
+     40,
+     10,
+     0
+    ],
+    "rect": [
+     [
+      0,
+      800,
+      1280,
+      441
+     ],
+     [
+      0,
+      800,
+      1280,
+      441
+     ],
+     [
+      0,
+      800,
+      1280,
+      441
+     ],
+     [
+      0,
+      800,
+      1280,
+      441
+     ],
+     [
+      0,
+      800,
+      1280,
+      441
+     ],
+     [
+      0,
+      800,
+      1280,
+      441
+     ]
+    ]
+   },
+   "thumbnails": {
+    "visible": [
+     false,
+     false,
+     false,
+     false,
+     false,
+     false
+    ],
+    "opacity": [
+     0,
+     0,
+     0,
+     0,
+     0,
+     0
+    ],
+    "paint_opacity": [
+     0,
+     0,
+     0,
+     0,
+     0,
+     0
+    ],
+    "rect": [
+     null,
+     null,
+     null,
+     null,
+     null,
+     null
+    ]
+   },
+   "search_results": {
+    "visible": [
+     true,
+     true,
+     true,
+     true,
+     true,
+     true
+    ],
+    "opacity": [
+     0,
+     91,
+     163,
+     214,
+     244,
+     255
+    ],
+    "paint_opacity": [
+     0,
+     91,
+     163,
+     214,
+     244,
+     255
+    ],
+    "rect": [
+     [
+      0,
+      102,
+      1280,
+      571
+     ],
+     [
+      0,
+      102,
+      1280,
+      571
+     ],
+     [
+      0,
+      102,
+      1280,
+      571
+     ],
+     [
+      0,
+      102,
+      1280,
+      571
+     ],
+     [
+      0,
+      102,
+      1280,
+      571
+     ],
+     [
+      0,
+      102,
+      1280,
+      571
+     ]
+    ]
+   },
+   "settled": {
+    "state": 1,
+    "card": {
+     "visible": true,
+     "opacity": 255,
+     "paint_opacity": 0,
+     "rect": [
+      179.0078,
+      108,
+      0,
+      0
+     ]
+    },
+    "app_display": {
+     "visible": false,
+     "opacity": 0,
+     "paint_opacity": 0,
+     "rect": [
+      0,
+      800,
+      1280,
+      441
+     ]
+    },
+    "thumbnails": {
+     "visible": false,
+     "opacity": 0,
+     "paint_opacity": 0,
+     "rect": null
+    },
+    "search_results": {
+     "visible": true,
+     "opacity": 255,
+     "paint_opacity": 255,
+     "rect": [
+      0,
+      102,
+      1280,
+      571
+     ]
+    }
+   }
+  },
+  {
+   "name": "search-clear",
+   "transitions": [
+    {
+     "target": "Gjs_ui_workspacesView_WorkspacesDisplay",
+     "property": "opacity",
+     "mode": "EASE_OUT_QUAD",
+     "duration_ms": 250,
+     "delay_ms": 0,
+     "since_ms": 0
+    },
+    {
+     "target": "Gjs_ui_searchController_SearchController",
+     "property": "opacity",
+     "mode": "EASE_OUT_QUAD",
+     "duration_ms": 250,
+     "delay_ms": 0,
+     "since_ms": 0
+    }
+   ],
+   "t_ms": [
+    0,
+    50,
+    100,
+    150,
+    200,
+    250
+   ],
+   "state": [
+    1,
+    1,
+    1,
+    1,
+    1,
+    1
+   ],
+   "card": {
+    "visible": [
+     true,
+     true,
+     true,
+     true,
+     true,
+     true
+    ],
+    "opacity": [
+     255,
+     255,
+     255,
+     255,
+     255,
+     255
+    ],
+    "paint_opacity": [
+     0,
+     32,
+     104,
+     179,
+     233,
+     255
+    ],
+    "rect": [
+     [
+      179.0078,
+      108,
+      921.9844,
+      553
+     ],
+     [
+      179.0078,
+      108,
+      921.9844,
+      553
+     ],
+     [
+      179.0078,
+      108,
+      921.9844,
+      553
+     ],
+     [
+      179.0078,
+      108,
+      921.9844,
+      553
+     ],
+     [
+      179.0078,
+      108,
+      921.9844,
+      553
+     ],
+     [
+      179.0078,
+      108,
+      921.9844,
+      553
+     ]
+    ]
+   },
+   "app_display": {
+    "visible": [
+     false,
+     false,
+     false,
+     false,
+     false,
+     false
+    ],
+    "opacity": [
+     255,
+     255,
+     255,
+     255,
+     255,
+     255
+    ],
+    "paint_opacity": [
+     255,
+     255,
+     255,
+     255,
+     255,
+     255
+    ],
+    "rect": [
+     [
+      0,
+      800,
+      1280,
+      441
+     ],
+     [
+      0,
+      800,
+      1280,
+      441
+     ],
+     [
+      0,
+      800,
+      1280,
+      441
+     ],
+     [
+      0,
+      800,
+      1280,
+      441
+     ],
+     [
+      0,
+      800,
+      1280,
+      441
+     ],
+     [
+      0,
+      800,
+      1280,
+      441
+     ]
+    ]
+   },
+   "thumbnails": {
+    "visible": [
+     false,
+     false,
+     false,
+     false,
+     false,
+     false
+    ],
+    "opacity": [
+     255,
+     255,
+     255,
+     255,
+     255,
+     255
+    ],
+    "paint_opacity": [
+     255,
+     255,
+     255,
+     255,
+     255,
+     255
+    ],
+    "rect": [
+     null,
+     null,
+     null,
+     null,
+     null,
+     null
+    ]
+   },
+   "search_results": {
+    "visible": [
+     true,
+     true,
+     true,
+     true,
+     true,
+     true
+    ],
+    "opacity": [
+     255,
+     163,
+     91,
+     40,
+     10,
+     0
+    ],
+    "paint_opacity": [
+     255,
+     163,
+     91,
+     40,
+     10,
+     0
+    ],
+    "rect": [
+     [
+      0,
+      102,
+      1280,
+      571
+     ],
+     [
+      0,
+      102,
+      1280,
+      571
+     ],
+     [
+      0,
+      102,
+      1280,
+      571
+     ],
+     [
+      0,
+      102,
+      1280,
+      571
+     ],
+     [
+      0,
+      102,
+      1280,
+      571
+     ],
+     [
+      0,
+      102,
+      1280,
+      571
+     ]
+    ]
+   },
+   "settled": {
+    "state": 1,
+    "card": {
+     "visible": true,
+     "opacity": 255,
+     "paint_opacity": 255,
+     "rect": [
+      179.0078,
+      108,
+      921.9844,
+      553
+     ]
+    },
+    "app_display": {
+     "visible": false,
+     "opacity": 255,
+     "paint_opacity": 255,
+     "rect": [
+      0,
+      800,
+      1280,
+      441
+     ]
+    },
+    "thumbnails": {
+     "visible": false,
+     "opacity": 255,
+     "paint_opacity": 255,
+     "rect": null
+    },
+    "search_results": {
+     "visible": false,
+     "opacity": 0,
+     "paint_opacity": 0,
+     "rect": [
+      0,
+      102,
+      140,
+      121
+     ]
+    }
+   }
+  }
+ ]
+}
