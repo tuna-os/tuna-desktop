@@ -338,6 +338,8 @@ fn incoming(
         }),
         // Its conversation is the prefix of the id kept above.
         thread: None,
+        // The protocol has no such thing.
+        resident: false,
     }
 }
 

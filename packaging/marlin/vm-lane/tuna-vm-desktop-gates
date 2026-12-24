@@ -2666,18 +2666,60 @@ def settings_pid():
     return pids[0]
 
 
-def profile(action, key):
+def settings_log(key):
+    return pathlib.Path(f"/run/tuna-vm-settings-{key}.log")
+
+
+def tail_lines(text, count=15, width=200):
+    return [line[:width] for line in text.splitlines()[-count:]]
+
+
+def audio_journal(since):
+    """The end of the session user's audio services' journal from `since` on."""
+    units = [f"_SYSTEMD_USER_UNIT={name}.service" for name in ("wireplumber", "pipewire", "pipewire-pulse")]
+    return tail_lines(subprocess.run(
+        ["journalctl", "--quiet", "--no-pager", "--output=short-precise", f"--since=@{since}", "--lines=15",
+         f"_UID={OWNER.pw_uid}", *units], capture_output=True, text=True, timeout=20, check=True).stdout)
+
+
+def profile_control(name):
+    """Set a profile of the USB card without Settings, and read what stayed.
+    wpctl's own failure is part of the answer."""
+    card, error = usb_card(pw_objects()), None
+    if card is None:
+        raise RuntimeError("the USB sound card is gone")
+    index = next(entry["index"] for entry in card["info"]["params"]["EnumProfile"] if entry["name"] == name)
+    before = profile_read()["card"]["active"]["name"]
+    try:
+        call_user("wpctl", "set-profile", str(card["id"]), str(index), timeout=5)
+    except subprocess.CalledProcessError as failed:
+        error = " ".join(tail_lines(failed.stderr or str(failed), 2))
+    time.sleep(4)  # long enough for WirePlumber to put another profile back
+    now = profile_read()
+    return {"device": card["id"], "index": index, "before": before, "error": error,
+            "active": ((now["card"] or {}).get("active") or {}).get("name"), "stored": now["stored"]}
+
+
+def profile(action, key, *args):
     """V-SOUND-PROFILE: the hotplugged USB card, stock Settings beside it, and
-    the default output put back afterwards. Waits stay below the lane's own
-    guest-agent timeouts."""
+    the default output put back afterwards. `settings-log`, `journal` and
+    `control` only explain a profile that did not change. Waits stay below the
+    lane's own guest-agent timeouts."""
     saved = pathlib.Path(f"/run/tuna-vm-profile-{key}.json")
+    if action == "settings-log":
+        return {"lines": tail_lines(settings_log(key).read_text(errors="replace"))}
+    if action == "journal":
+        return {"lines": audio_journal(json.loads(saved.read_text())["since"])}
+    if action == "control":
+        return profile_control(*args)
     if action == "read":
         return profile_read()
     if action == "await":
         return wait_for(profile_ready, 30, "the USB sound card never came up in PipeWire")
     if action == "attach":
+        since = int(time.time()) - 5  # the lane plugged the card in just before this call
         reading = wait_for(profile_ready, 30, "the USB sound card never came up in PipeWire")
-        saved.write_text(json.dumps(reading["configured"]))
+        saved.write_text(json.dumps({"configured": reading["configured"], "since": since}))
 
         def card_sinks():
             return [obj["id"] for obj in pw_objects() for props in [(obj.get("info") or {}).get("props") or {}]
@@ -2695,7 +2737,7 @@ def profile(action, key):
         if owned_processes("gnome-control-center"):
             raise RuntimeError("Settings is already running")
         # Settings refuses to start unless the desktop is GNOME.
-        spawn_user("XDG_CURRENT_DESKTOP=Tuna:GNOME", "gnome-control-center", "sound")
+        spawn_user("XDG_CURRENT_DESKTOP=Tuna:GNOME", "gnome-control-center", "sound", log=str(settings_log(key)))
         wait_for(lambda: owned_processes("gnome-control-center"), 20, "Settings did not start")
         return {"pid": settings_pid()}
     if action == "tree":
@@ -2705,7 +2747,7 @@ def profile(action, key):
     stopped = terminate(owned_processes("gnome-control-center"), "Settings") if saved.exists() else []
     wait_for(lambda: usb_card(pw_objects()) is None, 15, "the USB sound card is still present")
     if saved.exists():
-        configured, name = json.loads(saved.read_text()), "default.configured.audio.sink"
+        configured, name = json.loads(saved.read_text())["configured"], "default.configured.audio.sink"
         if configured is None:
             call_user("pw-metadata", "-d", "0", name, timeout=5)
         else:
@@ -2791,6 +2833,7 @@ def stop(key):
     search_stopped = search("stop", key)
     apps_removed = apps("stop", key)["removed"]
     wallpaper("stop", key)
+    settings_log(key).unlink(missing_ok=True)
 
     def remaining():
         return [w["id"] for w in scene()["windows"] or []
@@ -2886,7 +2929,7 @@ def main():
     elif action == "gates-sound":
         result = sound(args[0], nonce(args[1]), *args[2:])
     elif action == "gates-profile":
-        result = profile(args[0], nonce(args[1]))
+        result = profile(args[0], nonce(args[1]), *args[2:])
     elif action == "gates-balance":
         result = balance(args[0], nonce(args[1]))
     elif action == "gates-password-entry":

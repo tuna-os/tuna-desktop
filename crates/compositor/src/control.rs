@@ -39,8 +39,8 @@ use std::os::unix::net::{UnixListener, UnixStream};
 
 use tuna_shell_control::{
     decode_frame, encode_frame, framing, ActivationToken, CommandKind, CommandStatus, DecodeError,
-    ErrorKind, Message, OutputInfo, ProtocolVersion, StateOp, SwitcherAction, WorkspaceInfo,
-    CURRENT_VERSION,
+    ErrorKind, Message, OutputInfo, ProtocolVersion, ResizePopup, StateOp, SwitcherAction,
+    WorkspaceInfo, CURRENT_VERSION,
 };
 
 use crate::lockdown::{LockdownPolicy, RestrictedAction};
@@ -908,13 +908,13 @@ impl<'a> Session<'a> {
         })
     }
 
-    /// Send what the user just did in scroll mode. Peers older than 0.104
+    /// Send what the user just did in scroll mode. Peers older than 0.105
     /// cannot decode it and receive nothing.
     pub fn send_layout_event(
         &mut self,
         event: tuna_shell_control::LayoutEvent,
     ) -> Result<(), ControlError> {
-        if self.peer_minor < 104 {
+        if self.peer_minor < 105 {
             return Ok(());
         }
         self.conn.write_frame(&Message::LayoutEvent { event })
@@ -1027,6 +1027,17 @@ impl<'a> Session<'a> {
         }
         self.conn
             .write_frame(&Message::InputSourceChanged { index })
+    }
+
+    /// Send what the resize popup shows (#1946). Peers older than 0.104
+    /// cannot decode it and receive nothing.
+    pub fn send_resize_popup(&mut self, popup: &Option<ResizePopup>) -> Result<(), ControlError> {
+        if self.peer_minor < 104 {
+            return Ok(());
+        }
+        self.conn.write_frame(&Message::ResizePopup {
+            popup: popup.clone(),
+        })
     }
 
     /// Send where the overview's window previews sit.
@@ -2237,6 +2248,7 @@ impl<'a> Session<'a> {
             | Message::OskGesture { .. }
             | Message::MonitorSwitch { .. }
             | Message::InputSourceChanged { .. }
+            | Message::ResizePopup { .. }
             | Message::Error { .. } => {
                 let _ = self.conn.write_frame(&Message::Error {
                     kind: ErrorKind::UnknownCommand,
@@ -2319,6 +2331,7 @@ fn message_kind(msg: &Message) -> &'static str {
         Message::RemoteAccess { .. } => "RemoteAccess",
         Message::OskGesture { .. } => "OskGesture",
         Message::MonitorSwitch { .. } => "MonitorSwitch",
+        Message::ResizePopup { .. } => "ResizePopup",
     }
 }
 
@@ -2859,7 +2872,7 @@ pub struct ControlHub {
     switcher_queue: Vec<SwitcherAction>,
     /// Outputs whose hidden dock a push revealed, not yet sent.
     dock_pressure_queue: Vec<String>,
-    /// What the user did in scroll mode (0.104) since the last poll.
+    /// What the user did in scroll mode (0.105) since the last poll.
     layout_event_queue: Vec<tuna_shell_control::LayoutEvent>,
     /// The connection whose switcher thumbnails are drawn. The shell
     /// clears them when its popup's fade ends; a shell that goes away
@@ -2897,6 +2910,10 @@ pub struct ControlHub {
     /// and the list every live session holds.
     sandboxes: std::collections::BTreeMap<u64, String>,
     sandboxes_sent: std::collections::BTreeMap<u64, String>,
+    /// What the resize popup shows, as last set by the runtime, and the
+    /// value every live session holds (#1946).
+    resize_popup: Option<ResizePopup>,
+    resize_popup_sent: Option<ResizePopup>,
     /// A window preview is being dragged in the overview (0.67).
     window_drag: bool,
     window_drag_sent: bool,
@@ -3046,6 +3063,8 @@ impl ControlHub {
             strip_view_sent: None,
             sandboxes: Default::default(),
             sandboxes_sent: Default::default(),
+            resize_popup: None,
+            resize_popup_sent: None,
             window_drag: false,
             window_drag_sent: false,
             attention: Default::default(),
@@ -3246,6 +3265,7 @@ impl ControlHub {
             || self.panel_near_sent != Some(self.panel_near)
             || self.strip_view_sent != self.strip_view
             || self.sandboxes_sent != *self.visible_sandboxes()
+            || self.resize_popup_sent != self.resize_popup
             || self.window_drag_sent != self.window_drag
             || self.attention != self.attention_sent
             || self.docks != self.docks_sent
@@ -3377,6 +3397,17 @@ impl ControlHub {
         events: impl IntoIterator<Item = tuna_shell_control::LayoutEvent>,
     ) {
         self.layout_event_queue.extend(events);
+    }
+
+    /// What the resize popup shows, for the state snapshot.
+    pub fn resize_popup(&self) -> Option<&ResizePopup> {
+        self.resize_popup.as_ref()
+    }
+
+    /// Refresh what the resize popup shows (#1946); the next
+    /// [`poll`](Self::poll) broadcasts a change.
+    pub fn set_resize_popup(&mut self, popup: Option<ResizePopup>) {
+        self.resize_popup = popup;
     }
 
     /// Refresh whether an overview window drag is running; the next
@@ -4150,6 +4181,17 @@ impl ControlHub {
                 self.sandboxes_sent = sandboxes;
             }
         }
+        if self.resize_popup_sent != self.resize_popup {
+            let mut all_sent = true;
+            for session in &mut self.sessions {
+                if session.send_resize_popup(&self.resize_popup).is_err() {
+                    all_sent = false;
+                }
+            }
+            if all_sent {
+                self.resize_popup_sent = self.resize_popup.clone();
+            }
+        }
         if self.window_drag_sent != self.window_drag {
             let mut all_sent = true;
             for session in &mut self.sessions {
@@ -4412,6 +4454,9 @@ impl ControlHub {
                 let sandboxes = self.visible_sandboxes();
                 if !sandboxes.is_empty() {
                     let _ = session.send_window_sandboxes(&sandboxes);
+                }
+                if self.resize_popup.is_some() {
+                    let _ = session.send_resize_popup(&self.resize_popup);
                 }
                 if self.window_drag {
                     let _ = session.send_overview_window_drag(true);

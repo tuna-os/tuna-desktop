@@ -2345,6 +2345,30 @@ fn open_on_workspace_places_a_late_app_id_once() {
     assert_eq!(workspace_of(&f, window.id), 2);
 }
 
+/// `open-on-workspace` moving a window whose app id came late is not the
+/// user moving it, also when it brings the window to the active workspace.
+#[test]
+fn layout_events_leave_out_the_workspace_a_late_app_id_opens_on() {
+    for active in [0, 1, 2] {
+        let mut f = opening_on_mail();
+        let window = open_app(&mut f, None, false);
+        assert!(f.manager.switch_workspace(&mut f.comp.state, active) || active == 0);
+        f.manager.reconcile(&mut f.comp.state);
+        tick_compaction(&mut f.manager);
+        let mut events = tuna_compositor::layout_events::LayoutEvents::default();
+        assert_eq!(events.observe(f.manager.layout_snapshot()), []);
+        name_app(&mut f, &window, "app.mail");
+        assert_eq!(workspace_of(&f, window.id), 1);
+        assert_eq!(f.manager.model().active_workspace(), active);
+        let named = events.observe(f.manager.layout_snapshot());
+        assert_eq!(named, [], "workspace {active} active");
+
+        assert!(f.manager.move_to_workspace(&mut f.comp.state, window.id, 2));
+        let moved = events.observe(f.manager.layout_snapshot());
+        assert_eq!(moved, [LayoutEvent::WindowMovedToWorkspace]);
+    }
+}
+
 /// A window placed by a late app id is the last column of its named
 /// workspace, after one opened there since it mapped, with the width of a
 /// new column, whichever place or column it had on the active workspace.
@@ -4927,36 +4951,60 @@ fn strip_protocol_actions_focus_move_and_resize_columns() {
     let lone = |ids: [u64; 3]| ids.map(|id| (vec![id], 616)).to_vec();
     assert_eq!(reported_strip(&f), (lone([a, b, c]), Some(0)));
 
-    // Focus moves at once, without Super's release, and stops at the ends.
-    for (action, column, focused) in [
-        (FocusColumnRight, 1, b),
-        (FocusColumnRight, 2, c),
-        (FocusColumnRight, 2, c),
-        (FocusColumnLeft, 1, b),
-        (FocusColumnLeft, 0, a),
-        (FocusColumnLeft, 0, a),
+    // Focus moves at once, without Super's release, and stops at the ends,
+    // where the action answers that nothing changed.
+    for (action, changed, column, focused) in [
+        (FocusColumnRight, true, 1, b),
+        (FocusColumnRight, true, 2, c),
+        (FocusColumnRight, false, 2, c),
+        (FocusColumnLeft, true, 1, b),
+        (FocusColumnLeft, true, 0, a),
+        (FocusColumnLeft, false, 0, a),
     ] {
-        assert!(f.manager.strip_action(&mut f.comp.state, action));
+        assert_eq!(
+            f.manager.strip_action(&mut f.comp.state, action),
+            changed,
+            "{action:?} to column {column}"
+        );
         assert_eq!(reported_strip(&f), (lone([a, b, c]), Some(column)));
         assert_eq!(f.manager.model().focused(), Some(focused));
     }
 
     // The focused column moves and keeps the focus.
-    for (action, order, column) in [
-        (MoveColumnRight, [b, a, c], 1),
-        (MoveColumnRight, [b, c, a], 2),
-        (MoveColumnRight, [b, c, a], 2),
-        (MoveColumnLeft, [b, a, c], 1),
+    for (action, changed, order, column) in [
+        (MoveColumnLeft, false, [a, b, c], 0),
+        (MoveColumnRight, true, [b, a, c], 1),
+        (MoveColumnRight, true, [b, c, a], 2),
+        (MoveColumnRight, false, [b, c, a], 2),
+        (MoveColumnLeft, true, [b, a, c], 1),
     ] {
-        assert!(f.manager.strip_action(&mut f.comp.state, action));
+        assert_eq!(
+            f.manager.strip_action(&mut f.comp.state, action),
+            changed,
+            "{action:?} to column {column}"
+        );
         assert_eq!(reported_strip(&f), (lone(order), Some(column)));
         assert_eq!(f.manager.model().focused(), Some(a));
     }
 
     // Widths clamp to 120px and to the work area less a gap on each side.
-    for (asked, width) in [(700, 700), (1, 120), (u32::MAX, 1248), (640, 640)] {
+    // Asking for the width a column has, or for more than it can take twice,
+    // changes nothing.
+    for (asked, changed, width) in [
+        (616, false, 616),
+        (700, true, 700),
+        (700, false, 700),
+        (1, true, 120),
+        (u32::MAX, true, 1248),
+        (2000, false, 1248),
+        (640, true, 640),
+    ] {
         let action = SetColumnWidth { width: asked };
-        assert!(f.manager.strip_action(&mut f.comp.state, action));
+        assert_eq!(
+            f.manager.strip_action(&mut f.comp.state, action),
+            changed,
+            "{action:?}"
+        );
         let columns = vec![(vec![b], 616), (vec![a], width), (vec![c], 616)];
         assert_eq!(reported_strip(&f), (columns, Some(1)));
         assert_eq!(f.manager.geometry(a).unwrap().size.w, width as i32);
@@ -8515,6 +8563,53 @@ fn panel_dynamic_exclusive_hold_suppresses_normal_accelerators() {
     assert_eq!(
         f.manager.take_accelerators_fired(),
         [(7, 5000, MODE_NORMAL)]
+    );
+}
+
+/// A focused notification banner holds the keyboard without being modal:
+/// GNOME's tray only moves the stage's key focus (messageTray.js
+/// FocusGrabber), so the session's shortcuts still work.
+#[test]
+fn a_focused_banner_keeps_normal_accelerators() {
+    use tuna_shell_control::{Accelerator, GTK_BANNERS_NAMESPACE, MODE_NORMAL, MOD_LOGO};
+    // Evdev `v` (KEY_V): the Super+V message-tray chord.
+    const V_KEYCODE: u32 = 47;
+    let mut f = two_windows();
+    let (conn, mut queue, mut client) = connect_shell(&mut f.comp);
+    let qh = queue.handle();
+    let surface = client.compositor.as_ref().unwrap().create_surface(&qh, ());
+    let layer = client.layer_shell.as_ref().unwrap().get_layer_surface(
+        &surface,
+        None,
+        Layer::Overlay,
+        GTK_BANNERS_NAMESPACE.into(),
+        &qh,
+        (),
+    );
+    layer.set_size(400, 80);
+    layer.set_anchor(Anchor::Top);
+    layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
+    for _ in 0..2 {
+        surface.commit();
+        client.synced = false;
+        conn.display().sync(&qh, ());
+        pump(&mut f.comp, &mut queue, &mut client, |c| c.synced);
+    }
+    f.manager.reconcile(&mut f.comp.state);
+    assert!(tuna_compositor::layer::exclusive_keyboard_layer(&f.comp.state).is_some());
+    f.manager.set_accelerators(vec![Accelerator {
+        action: 9,
+        keysym: u32::from(b'v'),
+        mods: MOD_LOGO,
+        modes: MODE_NORMAL,
+    }]);
+    press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    press(&mut f.manager, &mut f.comp, V_KEYCODE);
+    release(&mut f.manager, &mut f.comp, V_KEYCODE);
+    release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    assert_eq!(
+        f.manager.take_accelerators_fired(),
+        [(9, 5000, MODE_NORMAL)]
     );
 }
 
@@ -16232,6 +16327,63 @@ mod client_resize {
         set_rules(&mut f, INBOX_ON_MAIL);
         let _code = open_app(&mut f, "main.rs", "app.code");
         assert_eq!(workspace_of(&f, id_of(&f, "main.rs")), 2);
+    }
+
+    /// A rule moving a window that `open-on-workspace` sent away, on to a
+    /// workspace or back home, is not the user moving it.
+    #[test]
+    fn layout_events_leave_out_the_workspace_a_window_rule_opens_on() {
+        for position in [OpenWindowPosition::Right, OpenWindowPosition::Below] {
+            for (named, expected) in [("Mail", 1), ("Code", 2), ("Home", 0), ("Far", 0)] {
+                for key_first in [false, true] {
+                    let case = format!("{position:?} {named} key first {key_first}");
+                    let mut f = named_workspaces();
+                    f.manager.set_open_window_position(position);
+                    set_rules(
+                        &mut f,
+                        &format!("[{{'title': <'Inbox'>, 'open-on-workspace': <'{named}'>}}]"),
+                    );
+                    let mut events = tuna_compositor::layout_events::LayoutEvents::default();
+                    assert_eq!(events.observe(f.manager.layout_snapshot()), []);
+                    let mut window = map_uncommitted(&mut f, |toplevel| {
+                        if key_first {
+                            toplevel.set_app_id("app.code".to_owned());
+                        }
+                    });
+                    let id = id_of(&f, "untitled");
+                    assert_eq!(workspace_of(&f, id), if key_first { 2 } else { 0 });
+                    let opened = events.observe(f.manager.layout_snapshot());
+                    assert_eq!(opened, [LayoutEvent::WindowOpened], "{case}");
+
+                    first_commit(&mut f, &mut window, |toplevel| {
+                        toplevel.set_title("Inbox".to_owned());
+                        toplevel.set_app_id("app.code".to_owned());
+                    });
+                    assert_eq!(workspace_of(&f, id), expected, "{case}");
+                    assert_eq!(events.observe(f.manager.layout_snapshot()), [], "{case}");
+
+                    // The user can still move it on.
+                    assert!(f.manager.move_to_workspace(&mut f.comp.state, id, 3));
+                    let moved = events.observe(f.manager.layout_snapshot());
+                    assert_eq!(moved, [LayoutEvent::WindowMovedToWorkspace], "{case}");
+                }
+            }
+        }
+        // Also before its first commit, which then leaves it there.
+        let mut f = named_workspaces();
+        set_rules(&mut f, INBOX_ON_MAIL);
+        let mut window = map_uncommitted(&mut f, |_| {});
+        let id = id_of(&f, "untitled");
+        let mut events = tuna_compositor::layout_events::LayoutEvents::default();
+        assert_eq!(events.observe(f.manager.layout_snapshot()), []);
+        assert!(f.manager.move_to_workspace(&mut f.comp.state, id, 2));
+        let moved = events.observe(f.manager.layout_snapshot());
+        assert_eq!(moved, [LayoutEvent::WindowMovedToWorkspace]);
+        first_commit(&mut f, &mut window, |toplevel| {
+            toplevel.set_title("Inbox".to_owned());
+        });
+        assert_eq!(events.observe(f.manager.layout_snapshot()), []);
+        assert_eq!(workspace_of(&f, id), 2);
     }
 
     #[test]

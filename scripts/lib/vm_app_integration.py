@@ -675,9 +675,14 @@ class Lane:
             def settled():
                 evidence["caller"] = value = self.picker_state(role, key)
                 evidence["problems"] = problems = []
-                rect = (value["window"] or {}).get("rect")
+                window, client = value["window"] or {}, value["client"]
+                rect = window.get("rect")
                 if rect is None or not contains(second, rect):
-                    problems.append(f"caller is at {rect}, not on the second output {second}")
+                    detail = f"allocation {client.get('allocation')}, scale {client.get('scale')}"
+                    if role == "x11":
+                        detail += (f", x11_framed {window.get('x11_framed')}, "
+                                   f"x11_frame_extents {window.get('x11_frame_extents')}")
+                    problems.append(f"caller is at {rect}, not on the second output {second} ({detail})")
                 if role == "wayland":
                     problems.extend(scale_problems(value["client"], PICKER_SCALE))
                 return not problems

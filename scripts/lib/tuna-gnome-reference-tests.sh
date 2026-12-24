@@ -87,6 +87,18 @@ case "$1" in
                     done
                     exit 1
                 fi
+                if [ "$TUNA_GREF_TEST_MODE" = overview-transitions ]; then
+                    printf 'script %s\nGREF overview transitions done\n' "$(printf '%s\n' "$@" | grep '^GREF_SCRIPT=')"
+                    exit 0
+                fi
+                if [ "$TUNA_GREF_TEST_MODE" = overview-transitions-error ]; then
+                    for arg in "$@"; do
+                        case "$arg" in
+                            *:/out:Z) printf '{"stage":"search-show","error":"fake search boom"}\n' >"${arg%:/out:Z}/overview-transitions.json" ;;
+                        esac
+                    done
+                    exit 1
+                fi
                 if [ "$TUNA_GREF_TEST_MODE" = close-dialog-missing ]; then
                     printf 'GREF close dialog error: fake no dialog\n'
                     exit 0
@@ -430,6 +442,221 @@ check_annotation swipe-motion-error 'swipe-motion.js stage=overview-flick: fake 
 "$ROOT/scripts/tuna-gnome-reference" --help >"$TMP/help"
 grep -Fq -- '# --swipe-motion runs swipe-motion.js' "$TMP/help"
 [ "$(tail -n 1 "$TMP/help")" = '# PODMAN overrides the podman command (e.g. PODMAN="sudo -n podman").' ]
+
+# --overview-transitions likewise.
+mkdir -p "$TMP/overview-transitions"
+TUNA_GREF_TEST_MODE=overview-transitions TUNA_GREF_TEST_DIR="$TMP/overview-transitions" \
+    PODMAN="$TMP/podman" "$ROOT/scripts/tuna-gnome-reference" \
+        --overview-transitions --out "$TMP/out-overview-transitions" >"$TMP/overview-transitions.stdout"
+grep -Fxq 'script GREF_SCRIPT=overview-transitions.js' "$TMP/out-overview-transitions/gnome-shell.log"
+check_failure_log swipe-motion 'GREF swipe motion done' --overview-transitions
+grep -Fq "capture incomplete (no 'GREF overview transitions done')" "$TMP/swipe-motion.stderr"
+check_failure_log overview-transitions-error \
+    'overview-transitions.json: stage=search-show error=fake search boom' --overview-transitions
+check_annotation overview-transitions-error 'overview-transitions.js stage=search-show: fake search boom'
+[ "$(grep -c 'overview-transitions\.js' "$ROOT/tests/gnome-reference/run.sh")" = 2 ]
+grep -Fq -- '# --overview-transitions runs overview-transitions.js' "$TMP/help"
+
+# overview-transitions.js itself, run against a fake GNOME whose transitions
+# move only when seeked, or when the script sleeps without holding them. Its
+# durations are made up. The record it saves must satisfy the distiller.
+cat >"$TMP/overview-transitions-tests.mjs" <<'NODE'
+import assert from 'node:assert/strict';
+import {readFileSync, writeFileSync} from 'node:fs';
+
+const source = readFileSync(process.argv[2], 'utf8')
+    .replace(/^import .*;$/gm, '').replace(/^export /gm, '');
+const out = process.argv[3];
+
+// `searches` is how many searches find something before they stop doing so.
+function load({searches = Infinity} = {}) {
+    const stdout = [];
+    const focused = [];
+    let saved = null;
+    class Transition {
+        constructor(target, name, to, {duration, delay = 0, mode, onComplete}) {
+            Object.assign(this, {target, name, to, duration, delay, mode, onComplete,
+                from: target[name], elapsed: 0, paused: false});
+        }
+        pause() { this.paused = true; }
+        get_duration() { return this.duration; }
+        get_delay() { return this.delay; }
+        get_progress_mode() { return this.mode; }
+        advance(ms) {
+            assert(this.paused && ms >= 0 && ms <= this.duration, `seeked to ${ms}`);
+            this.elapsed = ms;
+        }
+        emit(signal, ms) {
+            assert.deepEqual([signal, ms], ['new-frame', this.elapsed]);
+            this.target[this.name] = this.from + (this.to - this.from) * ms / this.duration;
+        }
+        start() {
+            assert.equal(this.elapsed, this.duration, `${this.name} released before its end`);
+            this.finish();
+        }
+        finish() {
+            this.target[this.name] = this.to;
+            this.target.transitions.delete(this.name);
+            this.onComplete?.();
+        }
+    }
+    class Animatable {
+        transitions = new Map();
+        get_transition(name) { return this.transitions.get(name) ?? null; }
+        animate(name, to, params) { this.transitions.set(name, new Transition(this, name, to, params)); }
+    }
+    class Actor extends Animatable {
+        static $gtype = {name: 'FakeActor'};
+        constructor(props = {}) {
+            super();
+            Object.assign(this, {visible: true, opacity: 255, children: [], ...props});
+        }
+        get_children() { return this.children; }
+        has_style_class_name(name) { return this.style === name; }
+        get_paint_opacity() { return this.opacity; }
+        get_transformed_position() { return [1, 2]; }
+        get_transformed_size() { return [3, 4]; }
+        ease({opacity, ...params}) { this.animate('opacity', opacity, params); }
+        ease_property() {}
+    }
+    class Adjustment extends Animatable {
+        static $gtype = {name: 'FakeAdjustment'};
+        value = 1;
+        ease(value, params) { this.animate('value', value, params); }
+    }
+    const card = new Actor({style: 'workspace-background'});
+    // As GNOME creates it: hidden, but opaque until a first search is cleared.
+    const search = new Actor({visible: false, _searchResults: {_scrollView: {visible: true}}});
+    const grid = new Actor();
+    const controls = {
+        _stateAdjustment: new Adjustment(),
+        _workspacesDisplay: {_workspacesViews: [{_workspaces: [new Actor(), new Actor({children: [card]})]}]},
+        _appDisplay: new Actor(),
+        _thumbnailsBox: null,
+        _searchController: search,
+        grab_key_focus() { focused.push('controls'); },
+    };
+    const fakes = {
+        Clutter: {Actor, AnimationMode: {EASE_OUT_QUAD: 3, EASE_OUT_SINE: 7}},
+        St: {Adjustment, Widget: Actor},
+        Gio: {
+            _promisify() {},
+            FileCreateFlags: {NONE: 0},
+            File: {new_for_path: path => ({replace: () => ({path, close() {}})})},
+        },
+        GLib: {
+            getenv: name => name === 'GREF_OUT' ? out : null,
+            file_set_contents: (path, text) => {
+                assert.equal(path, `${out}/overview-transitions.json`);
+                writeFileSync(path, text);
+                saved = JSON.parse(text);
+            },
+        },
+        Shell: {Screenshot: class {
+            async screenshot(_cursor, stream) { writeFileSync(stream.path, 'fake frame'); }
+        }},
+        Config: {PACKAGE_VERSION: 'fake, not GNOME output'},
+        Main: {
+            layoutManager: {primaryIndex: 0},
+            overview: {
+                visible: true, animationInProgress: false, _overview: {controls},
+                hide() { this.visible = false; },
+                show() { this.visible = true; },
+                dash: {showAppsButton: {set checked(on) {
+                    controls._stateAdjustment.ease(on ? 2 : 1, {duration: 200, mode: 7});
+                    // Longer than its delay leaves before the next sample.
+                    grid.ease({opacity: on ? 200 : 100, duration: 300, delay: 120, mode: 3});
+                    // Replaced at once: GNOME does not run the first one.
+                    controls._appDisplay.ease({opacity: 1, duration: 200, mode: 3});
+                    controls._appDisplay.ease({opacity: on ? 254 : 255, duration: 200, mode: 3});
+                }}},
+                searchEntry: {
+                    grab_key_focus() { focused.push('entry'); },
+                    set_text(text) {
+                        const on = text !== '';
+                        search._searchResults._scrollView.visible = on && searches-- > 0;
+                        search.visible = true;
+                        search.ease({opacity: on ? 255 : 0, duration: 200, mode: 3,
+                            onComplete: () => (search.visible = on)});
+                    },
+                },
+            },
+        },
+        Scripting: {sleep: async () => {
+            for (const target of [search, grid, controls._appDisplay, controls._stateAdjustment]) {
+                for (const transition of [...target.transitions.values()].filter(t => !t.paused))
+                    transition.finish();
+            }
+        }, disableHelperAutoExit: async () => {}},
+        global: {
+            workspace_manager: {get_active_workspace_index: () => 1},
+            stage: {
+                connect: (_name, callback) => setImmediate(callback),
+                disconnect() {},
+                queue_redraw() {},
+            },
+        },
+        print: line => stdout.push(line),
+        printerr() {},
+    };
+    const script = new Function(...Object.keys(fakes),
+        `"use strict";\n${source}\nreturn {run};`)(...Object.values(fakes));
+    return {script, stdout, focused, grid, saved: () => saved};
+}
+
+// A query without results fails, and the record says where: in the unsampled
+// first search, or in the sampled one.
+for (const [searches, stage, directions] of [
+    [0, 'fixture', []],
+    [1, 'search-show', ['app-grid-show', 'app-grid-hide', 'search-show']],
+]) {
+    const broken = load({searches});
+    await assert.rejects(broken.script.run(), /timed out waiting for results for calc/);
+    assert.equal(broken.saved().stage, stage);
+    assert.match(broken.saved().error, /results for calc/);
+    assert.deepEqual(broken.saved().directions.map(d => d.name), directions);
+    assert(!broken.stdout.includes('GREF overview transitions done'));
+}
+
+const fake = load();
+// The delayed fade as drawn at each sample.
+const fade = [];
+const emit = fake.grid.constructor.prototype.ease;
+fake.grid.ease = function (props) {
+    emit.call(this, props);
+    const transition = this.get_transition('opacity');
+    const advance = transition.advance;
+    transition.advance = function (ms) {
+        fade.push(ms);
+        advance.call(this, ms);
+    };
+};
+await fake.script.run();
+assert.equal(fake.stdout.at(-1), 'GREF overview transitions done');
+const [show, , search, clear] = fake.saved().directions;
+assert.deepEqual(fade.slice(0, 9), [0, 0, 0, 30, 80, 130, 180, 280, 300]);
+assert.deepEqual(show.transitions, [
+    {target: 'FakeAdjustment', property: 'value', duration_ms: 200, mode: 'EASE_OUT_SINE', delay_ms: 0, since_ms: 0},
+    {target: 'FakeActor', property: 'opacity', duration_ms: 300, mode: 'EASE_OUT_QUAD', delay_ms: 120, since_ms: 0},
+    {target: 'FakeActor', property: 'opacity', duration_ms: 200, mode: 'EASE_OUT_QUAD', delay_ms: 0, since_ms: 0},
+]);
+assert.deepEqual(show.samples.map(s => s.state), [1, 1.25, 1.5, 1.75, 2, 2, 2, 2, 2]);
+assert.deepEqual(show.samples[0].card, {visible: true, opacity: 255, paint_opacity: 255, rect: [1, 2, 3, 4]});
+assert.equal(show.samples[0].thumbnails, null);
+assert.deepEqual(search.samples.map(s => s.t_ms), [0, 50, 100, 150, 200, 250]);
+// The sampled search fades in from 0, as every search but a session's first does.
+assert.deepEqual(search.samples.map(s => s.search_results.paint_opacity), [0, 63.75, 127.5, 191.25, 255, 255]);
+assert.equal(search.settled.search_results.opacity, 255);
+assert.deepEqual(clear.samples.map(s => s.search_results.paint_opacity), [255, 191.25, 127.5, 63.75, 0, 0]);
+// The app grid is sampled with the search hidden and the entry unfocused.
+assert.deepEqual([...new Set(show.samples.map(s => s.search_results.visible))], [false]);
+assert.deepEqual(fake.focused, ['entry', 'controls', 'entry']);
+NODE
+mkdir "$TMP/fake-transitions"
+node "$TMP/overview-transitions-tests.mjs" "$ROOT/tests/gnome-reference/overview-transitions.js" "$TMP/fake-transitions"
+echo 'image fake' >"$TMP/fake-transitions/image.txt"
+"$ROOT/scripts/tuna-overview-transitions-reference" --capture "$TMP/fake-transitions" \
+    --out "$TMP/fake-transitions/reference.json" >/dev/null
 
 # --pointer-a11y runs its own script, with motion, and needs its own marker.
 mkdir -p "$TMP/pointer-a11y"
@@ -1024,6 +1251,7 @@ hung_line="$(capture_line 'tuna-test-window.py" Hung ')"
 
 python3 "$ROOT/scripts/lib/tuna-workspace-motion-reference-tests.py"
 python3 "$ROOT/scripts/lib/tuna-swipe-motion-reference-tests.py"
+python3 "$ROOT/scripts/lib/tuna-overview-transitions-reference-tests.py"
 python3 "$ROOT/scripts/lib/tuna-pointer-a11y-reference-tests.py"
 
 echo 'tuna-gnome-reference tests: passed'

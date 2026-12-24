@@ -286,8 +286,13 @@ before decoding.
   card. One answer uses up every offer of the request. `sssd_smartcard_valid`
   bounds the list (`MAX_AUTH_CHOICES`) and its texts. SSSD's token, module,
   key id, label and mechanism id stay in the compositor (#366).
-- Layout event (0.104): `Message::LayoutEvent { event }` (compositor to shell,
-  peers >=104) says what the user just did in scroll mode, such as
+- Resize popup (0.104): `Message::ResizePopup { popup: Option<ResizePopup> }`
+  (appended, peers >=104) carries the client area of an X11 window with resize
+  increments while it is resized, and its size in them (a terminal's columns
+  and rows); `None` once the resize ends. Decoding bounds the rectangle as
+  `ShowCloseDialog`'s and refuses a negative count (#1946).
+- Layout event (0.105): `Message::LayoutEvent { event }` (compositor to shell,
+  peers >=105) says what the user just did in scroll mode, such as
   `ColumnMoved` or `ViewMoved`, once per action, for the layout's tour. It
   names no window, and what happens while locked is not reported (#2015).
 - Messages: `Message`, `StateOp`, `CommandKind`, `CommandStatus`,

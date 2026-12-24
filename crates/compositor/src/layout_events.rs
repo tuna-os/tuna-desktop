@@ -43,8 +43,9 @@ pub struct Snapshot {
     /// Every window, with the ones no column shows: dialogs, minimized
     /// windows and those on all workspaces.
     pub windows: BTreeSet<u64>,
-    /// The windows an `open-on-workspace` rule moved, not the user.
-    pub sent: BTreeSet<u64>,
+    /// How often a rule or a restored session, not the user, moved each
+    /// window to another workspace.
+    pub sent_moves: BTreeMap<u64, u64>,
     /// The windows still opening, whose `window-rules` may yet set their
     /// column's width.
     pub opening: BTreeSet<u64>,
@@ -113,7 +114,7 @@ pub fn between(before: &Snapshot, after: Option<&Snapshot>) -> Vec<LayoutEvent> 
         .partition(|window| was[window].0 == is[window].0);
     let moved: Vec<u64> = moved
         .into_iter()
-        .filter(|window| before.sent.contains(window) || !after.sent.contains(window))
+        .filter(|window| before.sent_moves.get(window) == after.sent_moves.get(window))
         .collect();
     if !moved.is_empty() {
         events.push(LayoutEvent::WindowMovedToWorkspace);
@@ -583,14 +584,19 @@ mod tests {
     fn windows_moved_by_a_rule_or_a_setting_are_no_event() {
         let before = layout(&[&[&[1], &[2]], &[&[3]]], 1);
         let after = layout(&[&[&[1]], &[&[3], &[2]]], 1);
-        let sent = |snapshot: &Snapshot| {
+        let sent = |snapshot: &Snapshot, moves| {
             with(snapshot.clone(), |s| {
-                s.sent.insert(2);
+                s.sent_moves.insert(2, moves);
             })
         };
-        check(&before, &sent(&after), &[]);
-        // The user can move it on.
-        check(&sent(&before), &sent(&after), &[E::WindowMovedToWorkspace]);
+        check(&sent(&before, 0), &sent(&after, 1), &[]);
+        // Another rule can move it on, and so can the user.
+        check(&sent(&before, 1), &sent(&after, 2), &[]);
+        let moved = &[E::WindowMovedToWorkspace];
+        check(&sent(&before, 1), &sent(&after, 1), moved);
+        // Going to the workspace the user went to at once is still a switch.
+        let there = with(sent(&after, 1), |s| s.active = 2);
+        check(&sent(&before, 0), &there, &[E::WorkspaceSwitched]);
         let fewer = with(after, |s| {
             s.active = 2;
             s.fixed_workspaces = Some(2);

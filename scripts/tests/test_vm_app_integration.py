@@ -714,6 +714,8 @@ class PickerGuest:
                 'id': self.next_id, 'rect': [x + (w - size[0]) // 2, y + (h - size[1]) // 2, *size]}, 'client': {
                 'role': role, 'clicks': 0, 'keys': 0, 'responses': [], 'errors': [], 'allocation': size,
                 'scale': scale}}
+            if role == 'x11':
+                self.callers[(role, key)]['window'].update(x11_framed=True, x11_frame_extents=[0, 0, 37, 0])
             self.focused = self.next_id
             return self.state(role, key)
         if action == 'app-picker-state':
@@ -773,6 +775,13 @@ class Picker(unittest.TestCase):
             with self.subTest(broken):
                 failures, _ = self.outputs(broken)
                 self.assertIn(message, '; '.join(failures))
+
+    def test_a_misplaced_caller_reports_its_size_scale_and_x11_frame(self):
+        failures, _ = self.outputs('caller placement')
+        placed = 'caller is at [90, 50, 1100, 700], not on the second output [1280, 0, 1536, 864] '
+        client = '(allocation [1100, 700], scale 1.0'
+        self.assertIn(f'x11: {placed}{client}, x11_framed True, x11_frame_extents [0, 0, 37, 0])', failures)
+        self.assertIn(f'wayland: {placed}{client})', failures)
 
     def test_a_locked_open_or_save_dialog_leaks_nothing(self):
         for method in ('OpenFile', 'SaveFile'):

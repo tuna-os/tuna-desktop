@@ -5679,6 +5679,7 @@ def settings_probe_lane(args):
     for kv in args.meta:
         key, _, value = kv.partition("=")
         manifest[key] = value
+    probing = False
     vm, qmp_path, serial_path, manifest["kvm"], agent_path = boot(
         os.path.abspath(args.disk), out, scratch, args.timeout, args.require_kvm, guest_agent=True)
     try:
@@ -5693,9 +5694,12 @@ def settings_probe_lane(args):
         time.sleep(30)  # as the ordinary lane lets the shell settle
         qmp.keys("esc")  # the login overview
         time.sleep(3)
+        probing = True  # from here the probe reports each panel itself
         manifest["panels"] = vm_settings_probe.run(qmp, lambda: guest_agent.GuestAgent(agent_path), out)
     except (OSError, RuntimeError, ValueError, KeyError) as error:
         manifest["error"] = f"{type(error).__name__}: {error}"
+        for panel in () if probing else vm_settings_probe.PANELS:
+            vm_settings_probe.report_unrecorded(panel, manifest["error"])
     finally:
         vm.terminate()
         try:
@@ -5707,7 +5711,8 @@ def settings_probe_lane(args):
         shutil.rmtree(scratch, ignore_errors=True)
     missing = [f"{panel} ({row['error']})" for panel, row in manifest["panels"].items() if not row["recorded"]]
     if manifest["error"] or missing:
-        sys.exit(f"tuna-vm-lane: settings probe incomplete: {manifest['error'] or '; '.join(missing)}")
+        sys.exit(vm_settings_probe.log_line(
+            f"tuna-vm-lane: settings probe incomplete: {manifest['error'] or '; '.join(missing)}"))
     log(f"settings probe: every panel recorded in {out}")
 
 

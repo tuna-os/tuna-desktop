@@ -174,6 +174,9 @@ pub enum Handled {
         has_builtin: bool,
         current: Option<tuna_shell_control::MonitorSwitchConfig>,
     },
+    /// What the resize popup shows (0.104): the size of the X11 window being
+    /// resized, `None` once the resize ends.
+    ResizePopup(Option<tuna_shell_control::ResizePopup>),
     /// The keyboard switched Sticky or Slow Keys: save and confirm.
     KeyboardAidToggled {
         aid: tuna_shell_control::KeyboardAid,
@@ -208,7 +211,7 @@ pub enum Handled {
     /// Which windows come from a Flatpak or Snap changed (0.102); read back
     /// through [`ShellModel::window_app`].
     WindowSandboxes,
-    /// The user did something in scroll mode (0.104), for its tour (#2015).
+    /// The user did something in scroll mode (0.105), for its tour (#2015).
     LayoutEvent(tuna_shell_control::LayoutEvent),
     /// An overview window drag started or ended (0.67): the dash fades.
     OverviewWindowDrag(bool),
@@ -1788,6 +1791,7 @@ impl ControlClient {
                 has_builtin,
                 current,
             }),
+            Message::ResizePopup { popup } => Ok(Handled::ResizePopup(popup)),
             Message::KeyboardAidToggled { aid, enabled } => {
                 Ok(Handled::KeyboardAidToggled { aid, enabled })
             }
@@ -2193,6 +2197,7 @@ fn message_label(msg: &Message) -> &'static str {
         Message::LockScreenShown { .. } => "LockScreenShown",
         Message::RemoteAccess { .. } => "RemoteAccess",
         Message::MonitorSwitch { .. } => "MonitorSwitch",
+        Message::ResizePopup { .. } => "ResizePopup",
     }
 }
 

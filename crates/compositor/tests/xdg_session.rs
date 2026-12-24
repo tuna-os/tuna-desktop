@@ -691,11 +691,20 @@ fn restored_workspace_wins(rule: bool) {
             let mapped_on = if late_app_id || rule { 0 } else { 2 };
             assert_eq!(run.workspace(run.id("main")), mapped_on);
         }
+        let mut events = tuna_compositor::layout_events::LayoutEvents::default();
+        events.observe(run.manager.layout_snapshot());
         let handle = session.restore_toplevel(&toplevel, "main".into(), &peer.qh(), "main".into());
         surface.commit();
         run.pump(&mut [&mut peer]);
+        let mut seen = events.observe(run.manager.layout_snapshot());
         toplevel.set_app_id("app.main".into());
         run.pump(&mut [&mut peer]);
+        seen.extend(events.observe(run.manager.layout_snapshot()));
+        // The session moved it there, not the user.
+        assert!(
+            !seen.contains(&tuna_shell_control::LayoutEvent::WindowMovedToWorkspace),
+            "mapped first {mapped_first}, late app id {late_app_id}: {seen:?}"
+        );
         assert!(peer.position("restored main").is_some());
         assert_eq!(
             run.workspace(run.id("main")),
