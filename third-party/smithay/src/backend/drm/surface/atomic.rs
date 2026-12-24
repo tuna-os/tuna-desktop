@@ -165,6 +165,34 @@ impl State {
     }
 }
 
+/// Stage `value` as the VRR state if `test`, given whether a modeset is
+/// allowed, the current state and the requested one, takes it. A change that
+/// needs no modeset leaves nothing pending. A refused one changes nothing.
+fn stage_vrr(
+    current: &mut State,
+    pending: &mut State,
+    value: bool,
+    test: impl Fn(bool, &State, &State) -> Result<(), Error>,
+) -> Result<(), Error> {
+    // Test the requested value, not the one it replaces.
+    let requested = State {
+        vrr: value,
+        ..pending.clone()
+    };
+
+    // Try a non modesetting commit
+    if *current == *pending && test(false, current, &requested).is_ok() {
+        current.vrr = value;
+        pending.vrr = value;
+        return Ok(());
+    }
+
+    // Try a modeset commit
+    test(true, current, &requested)?;
+    pending.vrr = value;
+    Ok(())
+}
+
 #[derive(Debug)]
 pub struct AtomicDrmSurface {
     pub(in crate::backend::drm) fd: Arc<DrmDeviceInternal>,
@@ -669,22 +697,14 @@ impl AtomicDrmSurface {
             }),
         };
 
-        if *current == *pending {
-            // Try a non modesetting commit
-            if self
-                .test_state_internal([plane_config.clone()], false, &current, &pending)
-                .is_ok()
-            {
-                current.vrr = value;
-                pending.vrr = value;
-                return Ok(());
-            }
-        }
-
-        // Try a modeset commit
-        self.test_state_internal([plane_config], true, &current, &pending)?;
-        pending.vrr = value;
-        Ok(())
+        stage_vrr(
+            &mut current,
+            &mut pending,
+            value,
+            |allow_modeset, current, requested| {
+                self.test_state_internal([plane_config.clone()], allow_modeset, current, requested)
+            },
+        )
     }
 
     pub fn set_connector_color(&self, colors: Vec<ConnectorColorState>) -> Result<(), Error> {
@@ -1167,6 +1187,57 @@ mod test {
         let fixed = to_fixed(geometry.size.w) as u64;
         assert_eq!(125835674, fixed);
     }
+
+    #[test]
+    fn stage_vrr_tests_the_requested_value_and_keeps_a_refused_one_out() {
+        use super::{stage_vrr, Error, State};
+        use drm::control::{crtc, property};
+        use std::{cell::RefCell, collections::HashSet, num::NonZeroU32};
+        let crtc: crtc::Handle = NonZeroU32::new(3).unwrap().into();
+        let state = |vrr| State {
+            active: true,
+            // As above: only compared, never sent to a kernel.
+            mode: unsafe { std::mem::zeroed() },
+            blob: property::Value::Unknown(0),
+            vrr,
+            connectors: HashSet::new(),
+            connector_colors: Vec::new(),
+        };
+        for value in [true, false] {
+            // What the kernel takes: any change, one with a modeset, none.
+            for (plain, modeset) in [(true, true), (false, true), (false, false)] {
+                let (mut current, mut pending) = (state(!value), state(!value));
+                let tested = RefCell::new(Vec::new());
+                let result = stage_vrr(&mut current, &mut pending, value, |allow_modeset, from, to| {
+                    tested.borrow_mut().push((allow_modeset, from.vrr, to.vrr));
+                    let taken = if allow_modeset { modeset } else { plain };
+                    taken.then_some(()).ok_or(Error::TestFailed(crtc))
+                });
+                let mut expected = vec![(false, !value, value)];
+                if !plain {
+                    expected.push((true, !value, value));
+                }
+                assert_eq!(*tested.borrow(), expected);
+                assert_eq!(result.is_ok(), modeset);
+                assert_eq!(current.vrr, if plain { value } else { !value });
+                assert_eq!(pending.vrr, if modeset { value } else { !value });
+                // commit_pending(): the next frame has to be a modeset.
+                assert_eq!(current != pending, modeset && !plain);
+            }
+        }
+        // With another change pending only a modeset can carry it.
+        let (mut current, mut pending) = (state(false), state(false));
+        current.active = false;
+        let tested = RefCell::new(Vec::new());
+        stage_vrr(&mut current, &mut pending, true, |allow_modeset, _, to| {
+            tested.borrow_mut().push((allow_modeset, to.vrr));
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(*tested.borrow(), [(true, true)]);
+        assert!(!current.vrr && pending.vrr);
+    }
+
     #[test]
     fn unknown_connector_encoding_requires_commit_even_when_mode_is_unchanged() {
         use super::{ConnectorColorState, State};
