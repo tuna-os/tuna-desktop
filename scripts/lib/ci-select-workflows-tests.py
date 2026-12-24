@@ -3,7 +3,9 @@
 import importlib.machinery
 import importlib.util
 import json
+import os
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -208,6 +210,43 @@ class WorkflowSync(unittest.TestCase):
                 for entry in entries:
                     self.assertIn(entry, deps)
         self.assertEqual(set(locked_workflows), expected_keys)
+
+
+class RunaSettings(unittest.TestCase):
+    """runa/parity ignores a failed `gsettings set`, and each shell then falls
+    back to its own dash. runa.yml must install and check what it sets."""
+
+    def setUp(self):
+        self.steps = load("runa.yml")["jobs"]["runa"]["steps"]
+
+    def check(self, missing):
+        """The settings step's result where `gsettings` does not know MISSING."""
+        step = next(step for step in self.steps if step.get("id") == "settings")
+        with tempfile.TemporaryDirectory() as directory:
+            stub = Path(directory) / "gsettings"
+            stub.write_text('#!/bin/sh\ncase "$2 $3" in "$MISSING"*) exit 1;; esac\n')
+            stub.chmod(0o755)
+            env = dict(os.environ, PATH=f"{directory}:{os.environ['PATH']}", MISSING=missing)
+            return subprocess.run(["bash", "-e", "-c", step["run"]], env=env, capture_output=True, text=True)
+
+    def test_the_package_with_gnome_shells_schema_is_installed(self):
+        install = next(step["run"] for step in self.steps if "ci-apt-get install" in step.get("run", ""))
+        self.assertIn("gnome-shell-common", install.split())
+
+    def test_a_missing_schema_or_key_fails_by_name(self):
+        self.assertEqual(self.check("none").returncode, 0)
+        for missing in ("org.gnome.shell ", "org.gnome.shell favorite-apps",
+                        "org.gnome.desktop.search-providers disable-external"):
+            with self.subTest(missing=missing):
+                result = self.check(missing)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(f"::error::{missing}", result.stdout)
+
+    def test_the_comparison_waits_for_the_settings_check(self):
+        ids = [step.get("id") for step in self.steps]
+        self.assertIn("settings", ids)
+        self.assertLess(ids.index("settings"), ids.index("parity"))
+        self.assertIn("steps.settings.outcome == 'success'", self.steps[ids.index("parity")]["if"])
 
 
 if __name__ == "__main__":
