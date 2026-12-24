@@ -631,6 +631,7 @@ gtk-shell	initial-setup/assertions.txt	G-INITIAL-SETUP-NO-LAUNCH
 gtk-shell	initial-setup/assertions.txt	G-INITIAL-SETUP-OSK
 gtk-shell	initial-setup/assertions.txt	G-INITIAL-SETUP-PANEL
 gtk-shell	keyring-dialog-entries/assertions.txt	KEYRING-DIALOG-ENTRIES
+gtk-shell	keyring-prompter/assertions.txt	G-KEYRING-CAPS-LOCK
 gtk-shell	keyring-prompter/assertions.txt	G-KEYRING-GNOME-KEYRING
 gtk-shell	keyring-prompter/assertions.txt	G-KEYRING-ISOLATION
 gtk-shell	keyring-prompter/assertions.txt	G-KEYRING-PINENTRY

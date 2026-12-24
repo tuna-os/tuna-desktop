@@ -370,6 +370,9 @@ in the real dialog and checks what the client receives and that the screen is
 dimmed. G-KEYRING-ISOLATION has a second client try to perform, stop and take
 over the first one's prompt while `dbus-monitor` watches the bus.
 `keyring-password.png` and `keyring-new.png` in DIR show the dialog.
+G-KEYRING-CAPS-LOCK (#2736) presses Caps Lock on a new-password, a confirm and
+an unlock prompt: the password prompts must warn under their entries only while
+the lock is on, and the confirm prompts never (`keyring-caps-lock.png`).
 Then the real clients use the same dialog (#2572). G-KEYRING-GNOME-KEYRING:
 gnome-keyring-daemon unlocks a locked login keyring for `secret-tool`, after a
 wrong password, and creates a new keyring and opens it again.

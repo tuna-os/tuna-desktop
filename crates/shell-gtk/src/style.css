@@ -2550,6 +2550,11 @@ window.tuna-folder-dialog button.folder-tile:hover {
 .tuna-keyring-prompt .modal-dialog-button {
   border-radius: 12px;
 }
+.tuna-keyring-prompt .caps-lock-warning-label {
+  font-size: 0.818em;
+  color: #cd9309;
+  padding-bottom: 8px;
+}
 .tuna-polkit .modal-dialog-button:disabled {
   color: rgba(255, 255, 255, 0.5);
   filter: none;
