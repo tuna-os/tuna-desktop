@@ -95,13 +95,12 @@ pub fn max_accuracy(enabled: bool, setting: &str) -> u32 {
     }
 }
 
-/// Clamp a grant to the ceiling; `NONE` stays denied.
+/// Clamp a grant to the ceiling; `NONE`, the lowest level, stays denied.
+///
+/// Don't ask for `NONE` apart here or in [`live_grant`]: with that, Rust 1.97 to 1.99.1 (LLVM before
+/// 23.1.8) compiles a release build in which [`auth_reply`] grants what the user denied.
 pub fn clamp_accuracy(level: u32, max: u32) -> u32 {
-    if level == ACC_NONE {
-        ACC_NONE
-    } else {
-        level.min(max)
-    }
+    level.min(max)
 }
 
 /// `AuthorizeApp`'s reply: granted exactly when some accuracy remains.
@@ -241,11 +240,7 @@ pub fn authorize_lookup(
 /// Location mid-flight denies, lowering the ceiling clamps. The
 /// captured ceiling is intentionally not consulted.
 pub fn live_grant(proposed: u32, live_max: u32) -> u32 {
-    if live_max == ACC_NONE {
-        ACC_NONE
-    } else {
-        clamp_accuracy(proposed, live_max)
-    }
+    clamp_accuracy(proposed, live_max)
 }
 
 /// A store row (`[level, date]`) to its level; a present but garbled

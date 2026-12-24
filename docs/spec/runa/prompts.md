@@ -60,3 +60,11 @@ compositor's rule for windows that take all keys, in both shells.
 - Clipboard history and the list of windows ask for permission too, in the GTK shell. Runa has
   neither, so nothing asks
 - What the portals ask, such as sharing the screen, is not the shell's to draw
+
+## Check release builds
+
+The checks in `runa/prompts` have to run on a release build as well. On 2026-12-24 one granted an app
+the location (with accuracy 0) after "Deny": Rust 1.97 to 1.99.1 (LLVM 22 to 23.1.1) loses the
+comparison with 0 after `if level == 0 { 0 } else { level.min(max) }`. `clamp_accuracy` in
+`crates/shell-gtk/src/location.rs` no longer has that shape, and `runa-gpu.yml` runs the checks on
+the release build.

@@ -4,8 +4,8 @@ name: Runa on a GPU
 #
 # Every pull request with Runa in it: runa/card, on vkms, the kernel's virtual card with a display, on
 # an ordinary runner. Mesa draws with the CPU, so this finds faults and says nothing about speed.
-# Then, in a session without a display, Runa with Tuna Settings, with a screen reader's eyes, and on
-# a computer without Vulkan.
+# Then, in a session without a display, Runa with Tuna Settings, with a screen reader's eyes, on
+# a computer without Vulkan, and its password dialogs, permissions and lock screen.
 #
 # By hand: speed, on the GPU of karnataka in tuna-os/cluster. Its runner refuses everything but a
 # dispatch of this file, so a pull request's code never gets there. GitHub needs this file on main
@@ -38,7 +38,7 @@ jobs:
   build:
     strategy:
       matrix:
-        shell: [gtk, runa, settings]
+        shell: [gtk, runa]
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
@@ -55,7 +55,9 @@ jobs:
       - if: matrix.shell == 'gtk'
         run: |
           cargo build --release --locked -p tuna-compositor -p tuna-shell-gtk
-          mkdir bin
+          cargo build --release --locked -p tuna-compositor --example shortcut-inhibit-client
+          mkdir -p bin/examples
+          cp target/release/examples/shortcut-inhibit-client bin/examples/
           cp target/release/tuna-compositor target/release/tuna-shell-gtk /usr/local/lib/x86_64-linux-gnu/libgtk4-layer-shell.so* bin/
       - if: matrix.shell == 'runa'
         run: |
@@ -63,15 +65,8 @@ jobs:
           cd runa
           ./setup
           cargo build --release --locked
-          cp target/release/runa-tuna ../bin/
-      # Tuna Settings, from the same rune-adwaita as Runa.
-      - if: matrix.shell == 'settings'
-        run: |
-          mkdir bin
-          runa/setup
-          cd runa/.deps/rune-adwaita
-          cargo build --release --locked -p tuna-settings
-          cp target/release/tuna-settings apps/tuna-settings/data/org.tunaos.Settings.desktop ../../../bin/
+          cp target/release/runa-tuna target/release/tuna-settings ../bin/
+          cp .deps/rune-adwaita/apps/tuna-settings/data/org.tunaos.Settings.desktop ../bin/
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: runa-gpu-bin-${{ matrix.shell }}
@@ -124,8 +119,8 @@ jobs:
           pattern: runa-gpu-bin-*
           merge-multiple: true
           path: bin
-      - run: scripts/ci-apt-get update && scripts/ci-apt-get install -y --no-install-recommends xwayland mesa-vulkan-drivers libgl1-mesa-dri xvfb xdotool scrot dbus dbus-x11 dconf-gsettings-backend dconf-service libglib2.0-bin at-spi2-core python3-gi gir1.2-atspi-2.0 python3-pil adwaita-icon-theme gsettings-desktop-schemas gnome-settings-daemon-common gnome-calculator fonts-inter libadwaita-1-0 libgtk-4-1 libgweather-4-0t64 libpipewire-0.3-0t64 libseat1 libinput10 libgbm1 libegl1 libpam0g libxkbcommon-x11-0
-      - run: chmod +x bin/tuna-compositor bin/tuna-shell-gtk bin/runa-tuna bin/tuna-settings
+      - run: scripts/ci-apt-get update && scripts/ci-apt-get install -y --no-install-recommends xwayland mesa-vulkan-drivers libgl1-mesa-dri xvfb xdotool scrot dbus dbus-x11 dconf-gsettings-backend dconf-service libglib2.0-bin at-spi2-core python3-gi gir1.2-atspi-2.0 python3-pil adwaita-icon-theme gsettings-desktop-schemas gnome-settings-daemon-common gnome-calculator gir1.2-gtk-4.0 gir1.2-adw-1 libpam-wrapper fonts-inter libadwaita-1-0 libgtk-4-1 libgweather-4-0t64 libpipewire-0.3-0t64 libseat1 libinput10 libgbm1 libegl1 libpam0g libxkbcommon-x11-0
+      - run: chmod +x bin/tuna-compositor bin/tuna-shell-gtk bin/runa-tuna bin/tuna-settings bin/examples/*
       - name: Without Vulkan
         env: &programs
           LD_LIBRARY_PATH: ${{ github.workspace }}/bin
@@ -133,11 +128,20 @@ jobs:
       - name: With Tuna Settings
         if: '!cancelled()'
         env: *programs
-        run: runa/settings bin bin/runa-tuna bin/tuna-settings bin/org.tunaos.Settings.desktop
+        run: runa/settings bin bin/runa-tuna
       - name: By role, name and keyboard
         if: '!cancelled()'
         env: *programs
         run: runa/accessible bin bin/runa-tuna
+      # On release builds too: Rust 1.97 to 1.99 compiled one that granted what the user denied.
+      - name: Passwords and permission
+        if: '!cancelled()'
+        env: *programs
+        run: runa/prompts bin bin/runa-tuna
+      - name: Lock screen
+        if: '!cancelled()'
+        env: *programs
+        run: runa/locks bin bin/runa-tuna
 
   gpu:
     needs: build

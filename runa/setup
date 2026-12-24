@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Puts Rune in .deps/rune, at the revision Cargo.toml names, with the patch that
-# lets a panel open popup menus. The patch lives in hanthor/rune-adwaita.
+# Puts Rune in .deps/rune and rune-adwaita, with Tuna Settings, in .deps/rune-adwaita, at the
+# revisions Cargo.toml names. Rune gets the patch that lets a panel open popup menus, which lives
+# in rune-adwaita.
 set -euo pipefail
 cd "$(dirname "$0")"
 

@@ -1,18 +1,21 @@
 #!/usr/bin/env bash
 # Checks that Runa and Tuna Settings, which is drawn with Rune too, work as one desktop.
 #
-# Usage: runa/settings GTK_BIN_DIR RUNA_BINARY SETTINGS_BINARY SETTINGS_DESKTOP_FILE
+# Usage: runa/settings GTK_BIN_DIR RUNA_BINARY
 #
-# SETTINGS_BINARY and its desktop file are apps/tuna-settings of hanthor/rune-adwaita
-# (`runa/setup` puts it in runa/.deps/rune-adwaita). Takes about 20 seconds.
+# tuna-settings has to be beside RUNA_BINARY, as Cargo puts it. Its desktop file is taken from
+# there too, or from where runa/setup puts it. Takes about 20 seconds.
 set -euo pipefail
-[ $# = 4 ] || { sed -n '4p' "$0" | cut -c3-; exit 2; }
+[ $# = 2 ] || { sed -n '4p' "$0" | cut -c3-; exit 2; }
 root=$(cd "$(dirname "$0")/.." && pwd)
+beside=$(dirname "$(realpath "$2")")
+entry=org.tunaos.Settings.desktop
+[ -e "$beside/$entry" ] && entry=$beside/$entry || entry=$root/runa/.deps/rune-adwaita/apps/tuna-settings/data/$entry
 bins=$(mktemp -d)
 mkdir -p "$bins/path" "$bins/share/applications"
 ln -s "$(realpath "$1")/tuna-compositor" "$bins/tuna-compositor"
-ln -s "$(realpath "$3")" "$bins/path/tuna-settings"
-cp "$4" "$bins/share/applications/org.tunaos.Settings.desktop"
+ln -s "$beside/tuna-settings" "$bins/path/tuna-settings"
+cp "$entry" "$bins/share/applications/org.tunaos.Settings.desktop"
 cat >"$bins/tuna-shell-gtk" <<END
 #!/bin/sh
 # As on a real desktop; the test session's own kind can't tell one program of another's changes.

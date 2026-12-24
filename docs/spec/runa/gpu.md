@@ -63,7 +63,7 @@ It can't test how Runa hands frames over on a GPU. Mesa's Vulkan driver for the 
 windows to the compositor in ordinary memory (`sw_device` in its `lvp_wsi.c`), on vgem as well: that
 was tried first. Only a run on a real GPU covers it.
 
-Next to it, `runa/fallback`, `runa/settings` and `runa/accessible` run in sessions without a
+Next to it, `runa/fallback`, `settings`, `accessible`, `prompts` and `locks` run in sessions without a
 display.
 
 **By hand: speed on a real GPU,** the one in karnataka, through `tuna-os/cluster`'s runner

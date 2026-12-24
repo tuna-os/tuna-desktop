@@ -16,7 +16,7 @@ listed surface by surface.
 
 [Tuna Settings](https://github.com/hanthor/rune-adwaita/tree/main/apps/tuna-settings), also drawn
 with Rune, is its settings app: quick settings open it at the panel they are about, and GNOME
-Settings leaves the app grid. Without `tuna-settings` installed, GNOME Settings opens as before.
+Settings leaves the app grid. `cargo build` makes both programs, with one copy of Rune. Without `tuna-settings` installed, GNOME Settings opens as before.
 
 ## Run it
 
@@ -56,7 +56,7 @@ runa/parity target/debug runa/target/debug/runa-tuna --out target/runa-parity --
 runa/accessible target/debug runa/target/debug/runa-tuna  # by role, name and keyboard
 runa/locks target/debug runa/target/debug/runa-tuna       # tries to get past the lock screen
 runa/prompts target/debug runa/target/debug/runa-tuna     # passwords and permission
-runa/settings target/debug runa/target/debug/runa-tuna TUNA_SETTINGS ITS_DESKTOP_FILE
+runa/settings target/debug runa/target/debug/runa-tuna    # with Tuna Settings
 runa/fallback target/debug runa/target/debug/runa-tuna    # a computer without Vulkan
 runa/monitors runa/target/debug/runa-tuna                 # unplugs a monitor, under sway
 runa/gpu target/release runa/target/release/runa-tuna     # costs on a real GPU
@@ -76,6 +76,7 @@ takes about a minute and needs `tuna-shell-gtk` built too. See
 | `src/core.rs` | The session thread: compositor socket, settings, notifications, apps |
 | `src/session.rs` | The state it publishes and the commands it takes |
 | `src/surfaces.rs` | The layer-shell surfaces, and when each is shown |
+| `src/bin/tuna-settings.rs` | Tuna Settings; the app itself is in rune-adwaita |
 | `src/guard.rs` | Starts the GTK shell where Runa can't draw |
 | `src/panel.rs`, `overview.rs`, `popups.rs`, `dialogs.rs`, `prompt.rs`, `lock.rs` | What is in them |
 | `src/services.rs`, `shortcuts.rs`, `auth.rs`, `prompts.rs` | Sound, networks and the like; keys; the lock's questions; those of other programs |
@@ -87,6 +88,7 @@ To work on both repositories at once, put this in a `config.toml` in a new folde
 ```toml
 [patch."https://github.com/hanthor/rune-adwaita"]
 rune-adwaita = { path = "/path/to/rune-adwaita/crates/rune-adwaita" }
+tuna-settings = { path = "/path/to/rune-adwaita/apps/tuna-settings" }
 ```
 
 More: [RFC 0001](../docs/rfc/0001-runa-tuna.md),
