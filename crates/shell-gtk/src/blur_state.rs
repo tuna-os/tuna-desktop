@@ -526,7 +526,7 @@ impl Prefs {
 
 /// Whether the Power Saver profile (`power_saver`: it is active) turns
 /// every blur off: Blur my Shell's root `power-saver` key, on by default.
-fn power_saver_stops_blur(style: Option<&gio::Settings>, power_saver: bool) -> bool {
+pub fn power_saver_stops_blur(style: Option<&gio::Settings>, power_saver: bool) -> bool {
     power_saver && crate::blur_my_shell::switch(style, "power-saver")
 }
 
@@ -953,7 +953,7 @@ impl ShellBlur {
 
     /// The keys now, not `enabled` while the Power Saver profile stops
     /// the blur: every blur, the compositor's too, needs `enabled`.
-    fn prefs(&self) -> Prefs {
+    pub fn prefs(&self) -> Prefs {
         let mut prefs = Prefs::read(self.settings.as_ref()).with_blur_my_shell(&self.bms);
         prefs.enabled |=
             crate::dock::shell_extension_enabled(self.shell.as_ref(), &[EXTENSION_UUID]);
@@ -962,7 +962,7 @@ impl ShellBlur {
         prefs
     }
 
-    fn apply(&self) {
+    pub fn apply(&self) {
         let prefs = self.prefs();
         let mut now = self.now.get();
         now.high_contrast = self.a11y.as_ref().is_some_and(|a11y| {
