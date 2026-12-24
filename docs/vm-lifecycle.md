@@ -1432,6 +1432,46 @@ on main recorded the first explained PASS.
 Mouse Keys distances are recorded, not compared. Toggle Keys' bell is not
 visible on GNOME, so the pair compares only that Caps Lock still works.
 
+Both members then run the accessibility preferences' sequence
+(`scripts/lib/vm_a11y_prefs.py`, P-A11Y-05, #351) and keep
+`a11y-prefs/member.json` with its PNG frames. All input is QMP input. The guest
+probe `tuna-vm-a11y-prefs` only reads, sets and restores a fixed list of keys and
+reads the shell's AT-SPI tree. The parts are:
+
+- **Menu:** with every menu feature off, `always-show-universal-access-status`
+  shows and hides the indicator live; the open menu's rows are kept in order
+  with their checked states.
+- **Focus:** Ctrl+Alt+Tab, then Tab, with `keyboard-focus-visible-timeout` at 2
+  and at 0; which control has AT-SPI focus, and which show the focus fill at
+  onset and at least 6 s after the key.
+- **Motion:** Super opens and closes the overview with `reduced-motion` at its
+  default and at `reduce`; whether rapid framebuffer grabs caught a frame
+  between the two settled screens, and whether the shell itself has animations
+  on (`org.gnome.Shell.Introspect AnimationsEnabled`).
+
+An incomplete member, including one whose settings were not confirmed restored,
+is recorded and does not fail its boot. `native-reference-context` runs
+`vm_a11y_prefs.py compare`, which writes `a11y-prefs-pair.json`:
+
+- **PASS** accepts three differences
+  ([accessibility-shell.md](accessibility-shell.md)): Tuna Desktop's extra Color
+  Filter row; the focus fill at a timeout of 2, if GNOME keeps it lit at both
+  values while Tuna Desktop clears it at 2 and keeps it at 0; and the overview at
+  `reduce`, if GNOME still animates it while Tuna Desktop snaps.
+- **INCONCLUSIVE** means that only motion is undecided. Either captures were too
+  slow to show the default animation or to rule one out, or GNOME reported
+  `AnimationsEnabled` false with `enable-animations` on. GNOME Shell 51.0
+  inhibits its animations without hardware rendering (`main.js`
+  `_shouldEnableAnimations`), and these legs boot plain `virtio-vga` without GL.
+  So expect INCONCLUSIVE, not PASS, until the GNOME leg renders in hardware or
+  forces animations. The menu and focus parts are still judged.
+- **FAIL** is any other difference, a control that did not behave, a missing or
+  incomplete member, or members of different commits or base images.
+
+The step is report-only: its `P-A11Y-05 accessibility preferences pair`
+annotation carries the verdict and each difference, and the job does not fail on
+it. No main run has recorded a result yet.
+
 The fixed route
 `GuestAgent.run("gnome-reference", OP, JSON)` executes only
 `/usr/libexec/tuna-vm-gnome-reference OP JSON`; `OP` is one of `admit`,

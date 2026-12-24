@@ -16,7 +16,10 @@
 //! main loop hands it over in one dispatch: the runtime relies on a button's
 //! release and the removal of its device arriving together.
 //!
-//! The pointer and the cursor plane still move on the main loop.
+//! The thread also moves the KMS cursor plane ([`SharedPointer::follow`]):
+//! after each dispatch it records the motion, moves the plane, then sends the
+//! batch, so the cursor does not wait for the main loop. The pointer itself
+//! still moves on the main loop.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -33,6 +36,7 @@ use smithay::backend::session::{AsErrno, Session};
 use smithay::reexports::input::{Device, Libinput, LibinputInterface};
 use smithay::reexports::rustix::fs::OFlags;
 
+use super::cursor_thread::SharedPointer;
 use super::devices::{DeviceCommand, SharedDeviceTable};
 use super::input_drain::{Drain, Draining, LibinputSource};
 use super::input_event::{DeviceId, SourceEvent};
@@ -166,6 +170,11 @@ impl ThreadControl {
 }
 
 impl InputControl {
+    /// Whether libinput runs on the input thread.
+    pub fn on_thread(&self) -> bool {
+        matches!(self, Self::Thread(_))
+    }
+
     pub fn on_loop(context: Libinput, devices: SharedDeviceTable, drain: Ping) -> Self {
         Self::OnLoop {
             seat: LibinputSeat { context, devices },
@@ -269,6 +278,7 @@ fn serve_request<S: Session>(session: &mut S, request: DeviceRequest) {
 /// The thread's loop state.
 struct Worker<S> {
     seat: S,
+    pointer: SharedPointer,
     drain: Ping,
     batch: Vec<SourceEvent>,
     readback_due: bool,
@@ -299,9 +309,10 @@ impl<S: Seat> Worker<S> {
         }
     }
 
-    /// Send what the dispatch left.
+    /// Move the cursor by what the dispatch left, then send it.
     fn flush(&mut self, main: &Sender<ToMain>) -> Result<(), mpsc::SendError<ToMain>> {
         if !self.batch.is_empty() {
+            self.pointer.follow(&self.batch);
             main.send(ToMain::Events(std::mem::take(&mut self.batch)))?;
         }
         if std::mem::take(&mut self.readback_due) {
@@ -315,6 +326,7 @@ impl<S: Seat> Worker<S> {
 fn serve<I, S>(
     source: I,
     seat: S,
+    pointer: SharedPointer,
     commands: Channel<ToThread>,
     main: &Sender<ToMain>,
 ) -> Result<(), String>
@@ -341,6 +353,7 @@ where
         .map_err(|e| failed("command source", &e))?;
     let mut worker = Worker {
         seat,
+        pointer,
         drain,
         batch: Vec::new(),
         readback_due: false,
@@ -361,6 +374,7 @@ where
 /// it ever leaves.
 fn run_libinput(
     seat: &str,
+    pointer: SharedPointer,
     commands: Channel<ToThread>,
     main: &Sender<ToMain>,
 ) -> Result<(), String> {
@@ -370,7 +384,8 @@ fn run_libinput(
         .map_err(|()| format!("libinput: cannot assign seat {seat}"))?;
     let source = LibinputSource::new(context.clone());
     let devices = source.devices();
-    serve(source, LibinputSeat { context, devices }, commands, main)
+    let seat = LibinputSeat { context, devices };
+    serve(source, seat, pointer, commands, main)
 }
 
 /// The input thread's messages on the main loop, as the [`SourceEvent`]s
@@ -459,14 +474,16 @@ impl<S: Session> EventSource for ThreadSource<S> {
     }
 }
 
-/// Start the input thread for `seat`, whose devices `session` opens. This is
-/// the one place that waits for the thread, answering it meanwhile.
+/// Start the input thread for `seat`, whose devices `session` opens and whose
+/// motion moves `pointer`'s cursor planes. This is the one place that waits
+/// for the thread, answering it meanwhile.
 pub fn start<S: Session>(
     seat: String,
     session: S,
+    pointer: SharedPointer,
 ) -> Result<(ThreadControl, ThreadSource<S>), String> {
     start_with(session, move |commands, main| {
-        run_libinput(&seat, commands, main)
+        run_libinput(&seat, pointer, commands, main)
     })
 }
 
@@ -554,8 +571,9 @@ impl<S: Session> EventSource for InputSource<S> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::drm::cursor_thread::{MovePlane, Show};
     use crate::drm::devices::DeviceInfo;
-    use crate::drm::input_event::InputRecord;
+    use crate::drm::input_event::{InputRecord, RecordDevice};
     use crate::keyboard_leds::LedMask;
     use calloop::ping::{make_ping, PingSource};
     use std::os::fd::AsRawFd;
@@ -820,14 +838,22 @@ mod tests {
         std::thread::JoinHandle<Result<(), String>>,
     );
 
+    fn no_outputs() -> SharedPointer {
+        SharedPointer::new((0.0, 0.0).into(), Vec::new())
+    }
+
     /// `serve` on a thread, with `present` queued before its loop starts.
     fn served(present: Vec<SourceEvent>) -> Served {
+        served_with(present, no_outputs())
+    }
+
+    fn served_with(present: Vec<SourceEvent>, pointer: SharedPointer) -> Served {
         let (hardware, source) = Hardware::new();
         hardware.queue.lock().unwrap().extend(present);
         let (commands, from_main) = channel();
         let (main, messages) = channel();
         let seat = FakeSeat(hardware.clone());
-        let thread = std::thread::spawn(move || serve(source, seat, from_main, &main));
+        let thread = std::thread::spawn(move || serve(source, seat, pointer, from_main, &main));
         assert!(matches!(next(&messages), ToMain::Ready));
         (hardware, commands, messages, thread)
     }
@@ -948,6 +974,46 @@ mod tests {
     }
 
     #[test]
+    fn input_thread_moves_the_cursor_plane_before_it_sends_the_motion() {
+        #[derive(Clone, Default)]
+        struct Moves(Arc<Mutex<Vec<(i32, i32)>>>);
+        impl MovePlane for Moves {
+            fn move_to(&self, position: (i32, i32)) -> std::io::Result<()> {
+                self.0.lock().unwrap().push(position);
+                Ok(())
+            }
+        }
+        let motion = |x: f64, y: f64| {
+            SourceEvent::Input(InputRecord::RelativeMotion {
+                device: RecordDevice {
+                    id: DeviceId(0),
+                    touch: false,
+                },
+                delta: (x, y).into(),
+                delta_unaccel: (x, y).into(),
+                time: 0,
+            })
+        };
+        let output = smithay::utils::Rectangle::from_size((800, 600).into());
+        let pointer = SharedPointer::new((100.0, 100.0).into(), vec![output]);
+        let moves = Moves::default();
+        let plane = pointer.attach(Box::new(moves.clone()));
+        let show = Show {
+            pointer: (100.0, 100.0).into(),
+            output,
+            hotspot: (0.0, 0.0),
+            anew: true,
+        };
+        plane.show(show, || Ok(())).unwrap();
+        // The main loop takes nothing: a message is there only to tell that
+        // the thread is done with the dispatch.
+        let (hardware, _commands, messages, _thread) = served_with(Vec::new(), pointer);
+        hardware.emit([motion(5.0, 0.0), key(1), motion(5.0, 5.0)]);
+        assert_eq!(next_events(&messages).len(), 3);
+        assert_eq!(*moves.0.lock().unwrap(), [(100, 100), (110, 105)]);
+    }
+
+    #[test]
     fn input_thread_batch_reaches_the_callback_in_one_main_loop_dispatch() {
         // The runtime holds a strip-owning release until the dispatch ends
         // and drops it when its device's removal comes first.
@@ -1011,7 +1077,7 @@ mod tests {
         };
         let seat = FakeSeat(hardware.clone());
         let (control, source) = start_with(FakeSession::default(), move |commands, main| {
-            serve(source, seat, commands, main)
+            serve(source, seat, no_outputs(), commands, main)
         })
         .unwrap();
         let mut control = InputControl::Thread(control);
