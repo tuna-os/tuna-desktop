@@ -59,19 +59,18 @@
 #              libinput (#1931, ADR 0015): a live mouse key reaches the
 #              emulated mouse's libinput state, and the mouse leaves and
 #              comes back with the current keys. Without the flag (the
-#              hot-corner sessions) there is no such thread. The plane still
-#              moves on the main loop
+#              hot-corner sessions) there is no such thread
 #   D-CURSOR-PLANE with TUNA_HW_CURSOR=1 at scale 1 the kernel's own state
 #              (debugfs, read as root) shows a framebuffer on the CRTC's
 #              cursor plane; injected mouse motion moves that plane by the
 #              same pixels, to the position the compositor state reports,
 #              without a frame per move (#1931, ADR 0015). A card without a
 #              cursor plane fails
-#   D-CURSOR-STALL-CONTROL the control for the stall proof #1931 still
-#              needs: with the main loop held for 3 s
-#              (TUNA_PROOF_STALL_FILE) the same kernel plane stays put
-#              under injected motion, so the cursor still freezes and the
-#              measurement sees it; after the stall no motion is lost
+#   D-CURSOR-STALL with the main loop held for 3 s (TUNA_PROOF_STALL_FILE)
+#              the same kernel plane follows injected motion by exactly the
+#              same pixels, moved by the input thread; after the stall the
+#              pointer and the plane are at that position, so no motion is
+#              lost or counted twice (#1931, ADR 0015)
 #   D-DIRECT-SCANOUT with TUNA_DIRECT_SCANOUT=1 the kernel's primary plane
 #              (debugfs) reads a fullscreen client's own dmabuf, told from
 #              the compositor's buffers by its pitch, for 60 frames and
@@ -1665,12 +1664,11 @@ sudo cat "$PLANE_STATE" | tee "$ARTIFACTS/cursor-plane-kernel-moved.txt" >/dev/n
     fail D-CURSOR-PLANE "20 pointer moves on the plane still drew $plane_frames frames"
 pass D-CURSOR-PLANE "the kernel's cursor plane has a framebuffer and followed 140,100 px of injected motion from $first_x,$first_y to $plane_x,$plane_y, as the compositor reports; 20 moves drew $plane_frames frames"
 
-# The control for a stalled main loop (#1931, ADR 0015 slice (c)). The plane
-# is still moved from the main loop, so it must NOT follow motion injected
-# while that loop sleeps: this proves the measurement sees a frozen cursor,
-# not that the cursor survives. The rest of slice (b2) replaces this gate with
-# D-CURSOR-STALL, which asserts that the plane follows during the stall.
-plane_gate=D-CURSOR-STALL-CONTROL
+# The stall proof (#1931, ADR 0015): while the main loop sleeps, the input
+# thread must move the kernel's plane by exactly the injected motion. After
+# it, the main loop must arrive at that same position: nothing is lost,
+# counted twice or pulled back.
+plane_gate=D-CURSOR-STALL
 STALL_BEGIN='tuna-compositor: proof: main loop stall begin 3000'
 STALL_END='tuna-compositor: proof: main loop stall end'
 # stall_logged LINE SECONDS: the compositor logs LINE within SECONDS.
@@ -1685,24 +1683,25 @@ stall_logged() {
 stall_x=$plane_x stall_y=$plane_y
 echo 3000 >"$STALL_FILE.new"
 mv "$STALL_FILE.new" "$STALL_FILE"
-stall_logged "$STALL_BEGIN" 5 || fail D-CURSOR-STALL-CONTROL "the main loop never took the stall request"
+stall_logged "$STALL_BEGIN" 5 || fail D-CURSOR-STALL "the main loop never took the stall request"
 pemu move mouse -4 -3 10 20
-# Long enough for anything that still moves the plane to have done so.
+# Ten moves 20 ms apart; the rest is slack for the input thread, well inside
+# the stall.
 sleep 0.5
 sudo cat "$PLANE_STATE" | tee "$ARTIFACTS/cursor-stall-kernel-during.txt" >/dev/null
 if grep -qxF "$STALL_END" "$PLANE_LOG"; then
-    fail D-CURSOR-STALL-CONTROL "the measurement missed the stall window: the main loop was running again before the kernel's plane was read"
+    fail D-CURSOR-STALL "the measurement missed the stall window: the main loop was running again before the kernel's plane was read"
 fi
 kernel_planes="$(sudo python3 "$ROOT/scripts/lib/drm_cursor_plane.py" "$CARD" "$ARTIFACTS/cursor-stall-kernel-during.txt" 2>&1)" ||
-    fail D-CURSOR-STALL-CONTROL "$kernel_planes"
-printf '%s' "$kernel_planes" | jq -e "any(.[]; .fb != 0 and .crtc != null and .position == [$stall_x, $stall_y])" >/dev/null ||
-    fail D-CURSOR-STALL-CONTROL "the plane left $stall_x,$stall_y while the main loop stalled: $kernel_planes. If the cursor now moves off the main loop, replace this control with D-CURSOR-STALL"
-stall_logged "$STALL_END" 10 || fail D-CURSOR-STALL-CONTROL "the main loop never came back from the stall"
+    fail D-CURSOR-STALL "$kernel_planes"
+printf '%s' "$kernel_planes" | jq -e "any(.[]; .fb != 0 and .crtc != null and .position == [$((stall_x - 40)), $((stall_y - 30))])" >/dev/null ||
+    fail D-CURSOR-STALL "40,30 px of motion while the main loop stalled did not move the kernel's plane from $stall_x,$stall_y to $((stall_x - 40)),$((stall_y - 30)): $kernel_planes"
+stall_logged "$STALL_END" 10 || fail D-CURSOR-STALL "the main loop never came back from the stall"
 plane_at $((MODE_W - 481)) $((MODE_H - 431))
 sudo cat "$PLANE_STATE" | tee "$ARTIFACTS/cursor-stall-kernel-after.txt" >/dev/null
 [ $((stall_x - plane_x)) = 40 ] && [ $((stall_y - plane_y)) = 30 ] ||
-    fail D-CURSOR-STALL-CONTROL "40,30 px of motion during the stall moved the kernel's plane from $stall_x,$stall_y to $plane_x,$plane_y"
-pass D-CURSOR-STALL-CONTROL "control only, the cursor still freezes while the main loop stalls: the kernel's plane stayed at $stall_x,$stall_y through 40,30 px of motion injected during a 3000 ms stall, and reached $plane_x,$plane_y after it with no motion lost"
+    fail D-CURSOR-STALL "after the stall the kernel's plane is at $plane_x,$plane_y, not 40,30 px from $stall_x,$stall_y"
+pass D-CURSOR-STALL "during a 3000 ms main-loop stall the kernel's cursor plane followed 40,30 px of injected motion from $stall_x,$stall_y to $plane_x,$plane_y, and the pointer and the plane were exactly there after it"
 
 # Direct scanout (#1045 step 2), off by default, in the same session: its
 # mouse gives the client a pointer to hide, as a composited pointer rules

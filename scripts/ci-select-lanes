@@ -222,7 +222,10 @@ CODE_OWNED = [
     # libinput on its own thread, behind the same flag: only D-INPUT-THREAD
     # runs it on real devices.
     ("crates/compositor/src/drm/input_thread.rs", ["drm-smoke"]),
-    # Its proof-only main-loop stall: only D-CURSOR-STALL-CONTROL asks for one.
+    # What it moves the cursor plane through: D-CURSOR-STALL is the only proof
+    # against a kernel.
+    ("crates/compositor/src/drm/cursor_thread.rs", ["drm-smoke"]),
+    # The proof-only main-loop stall: only D-CURSOR-STALL asks for one.
     ("crates/compositor/src/drm/main_loop_stall.rs", ["drm-smoke"]),
     # Direct scanout (#1045): only D-DIRECT-SCANOUT and
     # D-SCANOUT-TRANCHE on vkms read it back.
@@ -454,6 +457,8 @@ OWNED = [
     ("scripts/lib/tuna-desktop-motion-reference-tests.py", ["desktop-proofs"]),
     ("scripts/lib/tuna-desktop-motion-tests.mjs", ["desktop-proofs"]),
     ("tests/gnome-reference/desktop-motion.js", ["desktop-proofs"]),
+    # What it measured: G-SCREENSHOT-FLASH-CLOCK expects its opacities (P-AN-10).
+    ("tests/gnome-reference/desktop-motion-reference.json", ["desktop-proofs", "gtk-shell"]),
     ("scripts/tuna-transient-motion-reference", ["desktop-proofs"]),
     ("scripts/lib/tuna-transient-motion-reference-tests.py", ["desktop-proofs"]),
     ("scripts/lib/tuna-transient-motion-tests.mjs", ["desktop-proofs"]),
@@ -897,11 +902,13 @@ OWNED = [
     ("scripts/lib/vm_unlock_wake.py", ["marlin-vm"]),
     ("scripts/lib/vm_usb_protection.py", ["marlin-vm"]),
     ("scripts/lib/vm_lock_fprint.py", ["marlin-vm"]),
+    ("scripts/lib/vm_lock_smartcard.py", ["marlin-vm"]),
     # The nested lock proof's fprintd (gtk-shell), also V-LOCK-FPRINT's in
     # the VM image.
     ("scripts/lib/tuna-fprintd-mock.py", [*CORE, "marlin-vm"]),
     ("scripts/lib/vm_retention.py", ["marlin-vm"]),
     ("scripts/lib/vm_datetime_persist.py", ["marlin-vm"]),
+    ("scripts/lib/vm_focus_persist.py", ["marlin-vm"]),
     ("scripts/lib/vm_guest_agent.py", ["marlin-vm"]),
     # The fresh-accounts journey (tuna-vm-lane --fresh-accounts).
     ("scripts/lib/fresh_accounts.py", ["marlin-vm"]),
@@ -916,6 +923,7 @@ OWNED = [
     ("scripts/lib/tuna-explicit-sync-*", ["marlin-vm"]),
     ("scripts/lib/explicit_sync_vm.py", ["marlin-vm"]),
     ("scripts/lib/vm_app_integration.py", ["marlin-vm"]),
+    ("scripts/lib/vm_removable_media.py", ["marlin-vm"]),
     ("scripts/lib/vm_desktop_gates.py", ["marlin-vm"]),
     ("scripts/lib/vm_wm_gates.py", ["marlin-vm"]),
     ("scripts/lib/vm_shell_gates.py", ["marlin-vm"]),
@@ -923,13 +931,14 @@ OWNED = [
     ("scripts/lib/vm_suite_search.py", ["marlin-vm"]),
     ("scripts/lib/vm_lockdown_gates.py", ["marlin-vm"]),
     ("scripts/lib/vm_input_aids.py", ["marlin-vm"]),
+    ("scripts/lib/vm_a11y_prefs.py", ["marlin-vm"]),
     # The GNOME Settings panel probe (tuna-vm-lane --settings-probe).
     ("scripts/lib/vm_settings_probe.py", ["marlin-vm"]),
     # The nested AT-SPI goldens are also V-A11Y-TREE's baseline on the installed image.
     ("tests/a11y/*.txt", [*CORE, "marlin-vm"]),
     # The nested tray proof's stub, also V-TRAY's fixture in the VM images.
     ("scripts/lib/tuna-tray-item-stub.py", ["gtk-shell", "journey", "marlin-vm"]),
-    # The nested focus-policy proof's targeting, also V-FOCUS-MODES' and V-FOCUS-CLICK's.
+    # The nested focus-policy proof's targeting, also that of the V-FOCUS-* gates.
     ("scripts/lib/tuna-focus-points.py", ["gtk-shell", "journey", "marlin-vm"]),
     # The nested G-IME proof's IBus engine, also V-IME's in the VM image.
     ("scripts/lib/tuna-ibus-test-engine.py", ["gtk-shell", "journey", "marlin-vm"]),

@@ -272,6 +272,53 @@ class FailureReport(unittest.TestCase):
                 self.assertEqual(lane.failure_annotations({"V-X": (False, detail)}), [f"::error title=V-X::{detail}"])
 
 
+class FailureOrder(unittest.TestCase):
+    """What stopped the lane is read before the stages it kept from running."""
+
+    def stopped(self):
+        """marlin-vm run 51526831390's shape: the strip gate stopped the lifecycle."""
+        return {"V-STRIP-INSTALLED": (False, "receipt retained"),
+                "V-STRIP-COLUMN-CHORDS": (False, "failed before the chords completed"),
+                "V-LIFECYCLE": (False, "tour/lifecycle failed: no strip endpoint"),
+                "V-PANEL": (True, "drawn"),
+                "V-CURSOR": (False, lane.NotReached("the lifecycle never reached the installed desktop gates")),
+                "J-SEARCH-COMPOSE-CAPS": (False, lane.NotReached("the lifecycle never reached the search gates"))}
+
+    def test_annotations_start_with_the_cause_and_keep_every_failure(self):
+        titles = [line.split("title=")[1].split("::")[0] for line in lane.failure_annotations(self.stopped())]
+        self.assertEqual(titles, ["V-LIFECYCLE", "V-STRIP-COLUMN-CHORDS", "V-STRIP-INSTALLED",
+                                  "Assertions not reached"])
+        self.assertIn("2 not reached: J-SEARCH-COMPOSE-CAPS, V-CURSOR.", lane.failure_annotations(self.stopped())[-1])
+
+    def test_the_text_report_ends_with_the_causes_and_keeps_every_failure(self):
+        ids = [line.split()[1] for line in lane.failure_report(self.stopped())]
+        self.assertEqual(ids, ["J-SEARCH-COMPOSE-CAPS", "V-CURSOR",
+                               "V-LIFECYCLE", "V-STRIP-COLUMN-CHORDS", "V-STRIP-INSTALLED"])
+
+    def test_a_marked_fallback_is_unreached_whatever_its_wording(self):
+        results = {"V-B": (False, "the pointer never reached the window"),
+                   "V-A": (False, lane.NotReached("the session's socket was never read"))}
+        causes, unreached = lane.failed_reasons(results)
+        self.assertEqual([name for name, _ in causes], ["V-B"])
+        self.assertEqual([name for name, _ in unreached], ["V-A"])
+
+    def test_the_mark_leaves_the_recorded_text_unchanged(self):
+        text = "the lifecycle never reached its Log Out"
+        self.assertEqual(f"{lane.NotReached(text)}", text)
+        self.assertEqual(json.dumps({"detail": lane.NotReached(text)}), json.dumps({"detail": text}))
+
+    def test_every_fallback_of_a_stage_that_never_ran_is_marked(self):
+        main = next(node for node in ast.parse(Path(lane.__file__).read_text()).body
+                    if isinstance(node, ast.FunctionDef) and node.name == "main")
+        details = [node.args[1].elts[1] for node in ast.walk(main)
+                   if isinstance(node, ast.Call) and ast.unparse(node.func) == "results.setdefault"]
+        self.assertGreater(len(details), 20)
+        unmarked = [ast.unparse(detail) for detail in details
+                    if not (isinstance(detail, ast.Call) and ast.unparse(detail.func) == "NotReached")]
+        # This one carries the exception that stopped the stage: a cause.
+        self.assertEqual(unmarked, ["f'app-integration failed: {error}'"])
+
+
 class ReportOnlyVerdicts(unittest.TestCase):
     """The lane's last lines: report-only verdicts beside, never in, its result."""
 
