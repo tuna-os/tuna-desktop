@@ -21,6 +21,7 @@
 - proof:D-COLOR-HDR-RESTART
 - proof:D-COLOR-HDR-HOTPLUG
 - proof:D-COLOR-HDR-REJECT
+- proof:D-SDR-SCANOUT
 - proof:D-COLOR-YUV
 - proof:D-COLOR-YUV-CAPTURE
 - proof:D-COLOR-CAPTURE
@@ -79,6 +80,7 @@ Preserves #854's colord/EDID/ICC-store assignment and actual VCGT × white-point
 Recovered production paths add per-output SDR/BT.2100 admission, checked EDID/connector/ten-bit/FP16 capabilities, extended-sRGB FP16 scene blending and final BT.2020/PQ encoding (with Night Light applied in linear light ahead of BT.2020/PQ on BT.2100 outputs instead of CRTC GAMMA_LUT/CTM or gamma-2.2 blending, proven by D-COLOR-HDR-NIGHT-LIGHT against 2700 K GEM scanout while screenshots and HDR/SDR captures stay untinted; the CRTC keeps the profile VCGT, unit-tested, and a calibration session's raw ramp with Night Light suspended, read back by the same gate), atomic connector signaling and failed-commit/persistence rollback, resume/hotplug requalification, immutable output-description/change feedback, synchronized-child validation, and generation-fenced colord calibration revocation.
 HDR Night Light now applies the blackbody gains to the composed FP16 scene in linear light before BT.2020/PQ encoding;
 `D-COLOR-HDR-NIGHTLIGHT` compares tinted and untinted ten-bit pixels against that reference.
+`TUNA_SDR_SCANOUT=1` gives up HDR: D-SDR-SCANOUT requires the same emulated HDR-capable connector to scan out eight bits with no HDR metadata, and DisplayConfig to offer and accept no HDR mode.
 HDR CRTC white-point programming leaves temperature neutral to avoid an encoded-space gamma ramp or double tint.
 This does not yet replace colord/EDID ICC assignment with the upstream-gated GNOME 52 DisplayConfig property.
 Identity YCbCr uses synchronized raw component views rather than an unspecified EGL driver default;

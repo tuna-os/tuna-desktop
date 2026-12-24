@@ -60,16 +60,18 @@ No passing Marlin run is recorded here for V-ICON-THEME, V-SEARCH-DISABLE-EXTERN
 The GNOME 51 side of the eight pairs (V-BACKGROUND-COLORS, V-ACCENT-COLOR, V-LOCK-BACKGROUND-COLORS, V-LOCK-POWER-MENU, V-ICON-THEME, V-SEARCH-DISABLE-EXTERNAL, V-SEARCH-ENABLED and `sort-order`) has a capture: the `settings-scenes` mode of `.github/workflows/gnome-reference-capture.yml` (`scripts/tuna-gnome-reference --settings-scenes`), judged by `scripts/tuna-settings-scenes-reference` against what each gate expects of Tuna Desktop.
 It ran in [run 51665468205](https://github.com/tuna-os/tuna-desktop/actions/runs/51665468205) on image `7d76afe8f1a5fedede6f224843decf91772604b3eb0fe67cb6775913319879d1` (`gnome-shell-51.2-1.fc45`, `mutter-51.2-1.fc45`, `gtk4-4.24.2-2.fc45`, `mesa-dri-drivers-26.3.3-1.fc45`).
 The verdicts below are the judge's on that run's artifact.
+Another capture, [run 51663535308](https://github.com/tuna-os/tuna-desktop/actions/runs/51663535308), ran on image `87728d7ffca23b1ee9fc1a2f53be8d759d2dfaccb1d140f61f02bd6845d07a7f` (`gnome-shell-51.2-1.fc45`, `mutter-51.2-1.fc45`, `gtk4-4.24.2-2.fc45`, `mesa-dri-drivers-26.3.3-1.fc45`).
+Every scene was conclusive, and its `settings-scenes-reference.json` (artifact `gnome51-settings-scenes`) gives the same eight verdicts as the table below.
 
 An earlier capture, [run 51652681713](https://github.com/tuna-os/tuna-desktop/actions/runs/51652681713), ran before a fix to the fixture's session manager, on GNOME Shell 51.2 (`gnome-shell-51.2-1.fc45`, `mutter-51.2-1.fc45`, `gtk4-4.24.2-2.fc45`; `image.txt` image `8fccfcb9308d133564fb625511cc2c13c2539487a4ac8c3900dd611d5cfd1c9d`), headless at 1280x800.
-It gave the same verdicts for the other seven gates; V-LOCK-POWER-MENU was inconclusive there.
+It gave the same verdicts for the other seven pairs; V-LOCK-POWER-MENU was inconclusive there.
 
 | Gate | GNOME 51 | What GNOME did |
 |---|---|---|
 | V-BACKGROUND-COLORS | same | |
 | V-ACCENT-COLOR | same | |
 | V-LOCK-BACKGROUND-COLORS | differs | In all five states the lock screen showed `(166, 0, 166)`, the magenta desktop dimmed, and none of the `org.gnome.desktop.screensaver` colours or shadings |
-| V-LOCK-POWER-MENU | differs | The Power button was shown on the lock screen with `restart-enabled` at its default and again after reset; its menu then held `Suspend`, with no `Restart…` or `Power Off…` |
+| V-LOCK-POWER-MENU | differs | The Power button was shown on the lock screen with `restart-enabled` at its default and again after reset; its menu then held `Suspend`, with no `Restart…` or `Power Off…`. In run 51663535308 that menu's `Suspend` row sat under its `Power Off` header, and with `restart-enabled` true the rows were `Suspend`, `Restart…` and `Power Off…` |
 | V-ICON-THEME | same | |
 | V-SEARCH-DISABLE-EXTERNAL | same | |
 | V-SEARCH-ENABLED | same | |
@@ -91,6 +93,7 @@ Tuna Desktop keeps drawing its lock-screen background from `org.gnome.desktop.sc
 It preserves working, tested behaviour; the inventory marks these keys as exposed by GNOME Settings' background panel; and the choice can be reversed later.
 This is not GNOME parity.
 
+The likely cause of the V-LOCK-POWER-MENU difference, from GNOME Shell 51.2's source rather than from the capture, is that it offers Suspend on the lock screen whatever `restart-enabled` says (`js/misc/systemActions.js`).
 The capture's accent scene opens GNOME's tile preview directly, not by a held drag.
-The capture judges V-LOCK-POWER-MENU on the Power button and its rows only, not on the gate's Escape, confirmation and Cancel steps.
+The capture's V-LOCK-POWER-MENU verdict covers the Power button and its rows only, not the gate's Escape, confirmation and Cancel steps.
 Key-count coverage is not behaviour coverage: 11 GNOME-Settings-exposed implemented keys still have only consumer tests (listed as `observable proof pending`), and 2 keys are unimplemented ([#356](https://github.com/tuna-os/tuna-desktop/issues/356) and [#347](https://github.com/tuna-os/tuna-desktop/issues/347))

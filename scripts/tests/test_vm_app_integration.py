@@ -1159,8 +1159,13 @@ class MultitaskingGuest(PickerGuest):
             ('Workspaces on primary display only', 'list item'), ('Workspaces on all displays', 'list item'),
             ('Include apps from all workspaces', 'list item'))
 
-    def __init__(self, broken=None, only_on_primary=True):
+    def __init__(self, broken=None, only_on_primary=True, silent_spin=False, row_stop=True):
         super().__init__(broken)
+        # `silent_spin`: the dump marks nothing focused while the number row's
+        # text has the keyboard. Without `row_stop` that row is one Tab stop.
+        self.silent_spin = silent_spin
+        if not row_stop:
+            self.PAGE = tuple(row for row in self.PAGE if row != ('Number of Workspaces', 'list item'))
         self.values = {'num-workspaces': 4, 'dynamic-workspaces': True, 'workspaces-only-on-primary': only_on_primary}
         self.windows, self.workspaces, self.active, self.at_row = {}, [0, 1], 0, 0
 
@@ -1212,7 +1217,8 @@ class MultitaskingGuest(PickerGuest):
     def step(self, by):
         while True:
             self.at_row = (self.at_row + by) % len(self.PAGE)
-            if self.PAGE[self.at_row][0] != 'Number of Workspaces' or not self.values['dynamic-workspaces']:
+            unreachable = self.values['dynamic-workspaces'] or self.broken == 'count unreachable'
+            if self.PAGE[self.at_row][0] != 'Number of Workspaces' or not unreachable:
                 return
 
     def keys(self, *names, hold_ms=80):
@@ -1259,8 +1265,11 @@ class MultitaskingGuest(PickerGuest):
         found = [{'role': 'frame', 'name': 'Settings', 'depth': 1, 'focused': False}]
         for index, (name, role) in enumerate(self.PAGE):
             # The label keeps the mnemonic's underscore on some GTK versions.
-            row = {'role': role, 'name': '', 'depth': 4 if role == 'spin button' else 3, 'focused': index == self.at_row}
+            focused = index == self.at_row and not (role == 'spin button' and self.silent_spin)
+            row = {'role': role, 'name': '', 'depth': 4 if role == 'spin button' else 3, 'focused': focused}
             found.append(row)
+            if role == 'spin button' and ('Number of Workspaces', 'list item') not in self.PAGE:
+                row.update(name=name, depth=3)
             if role == 'list item':
                 found.append({'role': 'label', 'name': '_' + name, 'depth': 4, 'focused': False})
         return found
@@ -1323,6 +1332,23 @@ class WorkspacesSettings(unittest.TestCase):
                 self.assertEqual(failures, [])
                 self.assertEqual([row['count'] for row in evidence['counts']], [5, 4, 3, 2])
                 self.assertEqual([len(row['scene']['workspaces']) for row in evidence['counts']], [5, 4, 3, 2])
+
+    def test_the_count_is_driven_when_the_tree_marks_no_focus_in_its_field(self):
+        """Main run 51658806339: Tab and Shift+Tab went round the number row."""
+        for row_stop in (True, False):
+            with self.subTest(row_stop=row_stop):
+                failures, evidence = self.drive(silent_spin=True, row_stop=row_stop)
+                self.assertEqual(failures, [])
+                self.assertEqual([row['count'] for row in evidence['counts']], [5, 4, 3, 2])
+                self.assertNotIn('focus_trail', evidence)
+
+    def test_a_focus_failure_records_the_keys_and_the_last_tree(self):
+        failures, evidence = self.drive('count unreachable')
+        self.assertIn("never reached 'Number of Workspaces'", '; '.join(failures))
+        self.assertEqual(len(evidence['focus_trail']), 80)
+        self.assertIn({'key': 'shift+tab', 'title': 'Workspaces on primary display only', 'role': 'list item'},
+                      evidence['focus_trail'])
+        self.assertEqual(evidence['focus_tree'][0]['name'], 'Settings')
 
     def test_each_missing_behaviour_fails(self):
         for broken, message in (

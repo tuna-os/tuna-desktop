@@ -15,6 +15,7 @@
 - proof:G-CLOUDDRIVE-NEWFILE
 - proof:G-CLOUDDRIVE-WEB-URL
 - proof:G-CLOUDDRIVE-VERSIONS
+- proof:G-CLOUDDRIVE-SHARES
 - proof:G-CLOUDDRIVE-WEB-ONLY
 - proof:G-CLOUDDRIVE-FILES-MENU
 - proof:G-CLOUDDRIVE-FILES-VERSIONS
@@ -128,6 +129,18 @@
 - cargo:an_http_date_is_read_as_unix_time
 - cargo:a_malformed_http_date_is_refused
 - cargo:the_versions_of_a_webdav_file_are_listed_over_the_bus
+- cargo:the_shares_of_a_webdav_file_are_listed_over_the_bus
+- cargo:a_refused_listing_of_shares_is_named_over_the_bus
+- cargo:shares_are_listed_without_a_download_and_a_link_has_no_name
+- cargo:a_share_with_an_unusable_name_is_refused_and_not_repeated
+- cargo:listing_shares_does_not_wait_for_a_transfer
+- cargo:webdav_shares_are_listed_without_their_links_and_tokens
+- cargo:listing_webdav_shares_only_sends_get
+- cargo:webdav_shares_of_a_folder_below_the_user_files_use_the_path_from_there
+- cargo:a_webdav_server_without_the_sharing_api_has_no_sharing
+- cargo:a_webdav_server_that_is_not_nextcloud_is_not_asked_for_shares
+- cargo:webdav_shares_of_a_missing_file_or_a_folder_are_not_found
+- cargo:malformed_webdav_shares_fail_the_whole_list
 - cargo:the_versions_of_a_file_are_listed_without_a_download_over_the_bus
 - cargo:the_files_menu_opens_and_copies_the_web_address_over_the_bus
 - cargo:the_files_menu_lists_and_restores_versions_over_the_bus
@@ -296,6 +309,8 @@ The contract can also restore an earlier version (`RestoreVersion`), which refus
 The contract lists the files held because they may belong to another account (`ListHeld`) and lifts the hold for exactly that list (`AcceptLocalFiles`), tested only against the mock remote. Nothing in the UI asks yet.
 Items without bytes, such as native Google Docs, are web-only: the core never downloads them as an empty file. Opening them in the browser by default still needs placeholders on disk.
 The service also serves the shell's search interface (`org.gnome.Shell.SearchProvider2`, [#1978](https://github.com/tuna-os/tuna-desktop/issues/1978)): a search by name, for all the words typed, on the Nextcloud drives that are open, whose results open in the browser. A request that has not been sent when a drive is removed is not sent. It is tested only against the WebDAV test server and stand-ins for GOA and the desktop portal, **not against a real Nextcloud**. The packages install the provider `.ini` and a "Cloud Drives" desktop file, which is visible in the app grid (a provider with a hidden app is ignored, as in GNOME) and opens the Online Accounts settings. Results appear only when a person has started the service by hand. There is no cloud content in Recent.
+The contract can list the shares of a file (`ListShares`), which the WebDAV engine reads from Nextcloud's OCS Share API. It is read-only: nothing creates, changes or removes a share, and no UI shows them yet. It is tested only against stand-ins, **not against a real Nextcloud**.
+
 The contract also gives the overall status and can pause syncing. The shell's Cloud Drives tile (`crates/shell-gtk/src/cloud_drives.rs`, [#1978](https://github.com/tuna-os/tuna-desktop/issues/1978)) shows it, pauses and resumes, and opens a drive's folder. The shell also shows a notification for conflicts, whose Show Conflict selects both versions in the file manager, and one when syncing fails. All of it is proved in the nested shell against a stand-in for the service (`scripts/tuna-gtk-shell-proof --cloud-drives-only`), and users see none of it yet, because nothing starts the service yet.
 Apart from the "Cloud Drives" app entry, nothing is user-visible by default: the packages ship the service and the Files plugin, but nothing starts the service, and there is no question about unsynced changes when an account is switched off, no OneDrive or Google Drive engine, FUSE placeholders, emblems, Sign in again or Flatpak portal journey.
 Contract, data-safety rules and open questions: [ADR 0020](../adr/0020-cloud-drive-service.md).

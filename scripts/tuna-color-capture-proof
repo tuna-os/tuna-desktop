@@ -40,7 +40,10 @@ requires the real TUNA_HDR_PROBE endpoint helper. It selects supported HDR throu
 checks real connector metadata/ten-bit scanout, compares active primary GEM
 pixels, and consumes actual negotiated ten-bit PipeWire frames. No forced
 HDR capability or 8-bit HDR proxy is accepted. --expect-unsupported-hdr checks that
-an unsupported device rejects the same HDR request. --source-receipt accepts
+an unsupported device rejects the same HDR request. --expect-sdr-scanout, on the
+HDR-capable device with TUNA_SDR_SCANOUT=1, checks that the kernel scans out an
+eight-bit framebuffer with no HDR metadata and that the same request is
+rejected. --source-receipt accepts
 builder-observed revision/worktree_status/files SHA256 evidence for payloads
 without .git, validating every listed file against this payload tree.
 The native HDR phase also uses the owned emulator's real connected sysfs
@@ -79,6 +82,7 @@ parser.add_argument('--client-arg', action='append', default=[])
 parser.add_argument('--backend', choices=('winit', 'drm'), default='winit')
 parser.add_argument('--hdr', action='store_true')
 parser.add_argument('--expect-unsupported-hdr', action='store_true')
+parser.add_argument('--expect-sdr-scanout', action='store_true')
 parser.add_argument('--cast-consumer', type=Path)
 parser.add_argument('--source-receipt', type=Path)
 parser.add_argument('--host-wayland-socket', type=Path,
@@ -88,6 +92,8 @@ compositor, color_client = args.compositor.resolve(), args.color_client.resolve(
 consumer = Path(__file__).resolve().parent / 'lib' / 'tuna-color-capture-shell.py'
 assert not (args.hdr and args.expect_unsupported_hdr), 'choose HDR or unsupported-SDR qualification'
 assert not (args.hdr or args.expect_unsupported_hdr) or args.backend == 'drm', 'HDR requires a real native backend'
+assert not args.expect_sdr_scanout or (args.backend == 'drm' and not (args.hdr or args.expect_unsupported_hdr)), \
+    'SDR scanout is its own native qualification'
 assert not args.hdr or args.mode == 'all', 'HDR qualification requires highlight, SDR-white and unmanaged controls'
 assert args.mode != 'icc' or not args.expect_unsupported_hdr, 'the ICC case is an ordinary SDR qualification'
 cast_consumer = (args.cast_consumer or compositor.parent / 'examples' / 'tuna-color-cast-client').resolve()
@@ -148,6 +154,11 @@ env['TUNA_COLOR_CAST_CONSUMER'] = str(cast_consumer)
 if args.hdr:
     assert env.get('TUNA_HDR_PROBE'), 'native HDR requires the actual endpoint snapshot helper'
     assert env.get('TUNA_HDR_CONNECTED_CONTROL'), 'native HDR requires the owned emulator hotplug control'
+if args.expect_sdr_scanout:
+    assert env.get('TUNA_SDR_SCANOUT') == '1', 'run the SDR scanout proof with TUNA_SDR_SCANOUT=1'
+    assert env.get('TUNA_HDR_PROBE'), 'SDR scanout needs the kernel readback helper'
+# The connector must refuse HDR: it cannot do it, or the session gave it up.
+rejects_hdr = args.expect_unsupported_hdr or args.expect_sdr_scanout
 for directory in ('home', 'config', 'data', 'state', 'cache'):
     (art / directory).mkdir(mode=0o700)
 children, identities, logs = [], [], []
@@ -353,6 +364,18 @@ def kernel_mode(connector, mode, unsupported=False):
             return output
         return None
     return wait(active, 'actual native colour mode ' + str(mode))
+
+
+def eight_bit_scanout():
+    """The kernel's own view: an eight-bit primary framebuffer, no HDR signalled."""
+    path = art / 'sdr-scanout.json'
+    subprocess.run([env['TUNA_HDR_PROBE'], 'scanout', env['TUNA_DRM_DEVICE'], str(path)],
+                   env=env, capture_output=True, text=True, timeout=5, check=True)
+    value = read_json(path)
+    # XR24 and AR24.
+    assert value['fourcc'] in (0x34325258, 0x34325241), value
+    assert value['hdr_metadata_blob'] == 0 and value['default_colorspace'], value
+    return value
 
 
 def _hdr_srgb_to_bt2020_matrix():
@@ -892,7 +915,7 @@ try:
         finally:
             os.close(read_fd)
     start_core('initial')
-    if args.hdr or args.expect_unsupported_hdr:
+    if args.hdr or rejects_hdr:
         action = 'enable-hdr' if args.hdr else 'reject-hdr'
         report['native_mode'] = request_capture({
             'id': 'native-mode', 'action': action, 'persistent': args.hdr})
@@ -901,6 +924,8 @@ try:
             report['native_kernel_state'] = kernel_mode(connector, 1)
         else:
             report['unsupported_kernel_state'] = kernel_mode(connector, 0, unsupported=True)
+        if args.expect_sdr_scanout:
+            report['sdr_scanout'] = eight_bit_scanout()
     report['untrusted'] = {
         'screenshot': assert_untrusted_denied(
             'org.gnome.Shell.Screenshot', '/org/gnome/Shell/Screenshot',
@@ -914,6 +939,9 @@ try:
         cursor_cases()
     else:
         report['initial_cases'] = run_cases('', args.hdr)
+    if args.expect_sdr_scanout:
+        # Still eight-bit after the frames the captures drew.
+        report['sdr_scanout_after_capture'] = eight_bit_scanout()
     if args.hdr:
         report['hdr_highlights_exceed_sdr_reference_white'] = True
         night_light_state = set_night_light_temperature(connector, 2700)
@@ -1012,6 +1040,12 @@ if report['passed'] and args.mode == 'cursor':
         'G-SCREENCAST-CURSOR-WINDOW pass a real PipeWire consumer records a floating window: metadata mode '
         'reports the pointer in window-geometry pixels with no pointer in the frames, embedded mode draws it, '
         'and it is id 0 and undrawn outside the window, in its shadow margin and under another window\n')
+    print(json.dumps(report))
+elif report['passed'] and args.expect_sdr_scanout:
+    (art / 'assertions.txt').write_text(
+        'D-SDR-SCANOUT pass TUNA_SDR_SCANOUT=1 on the emulated HDR-capable connector: the kernel scans out '
+        'eight bits with no HDR metadata, DisplayConfig offers no color mode 1 and rejects a request for it, '
+        'real SDR capture pixels\n')
     print(json.dumps(report))
 elif report['passed'] and args.mode == 'icc':
     (art / 'assertions.txt').write_text(

@@ -1427,7 +1427,7 @@ jobs:
         id: hdr-guest
         run: |
           mkdir -p "$RUNNER_TEMP/colour-apt-cache"
-          python3 scripts/ci-hdr-vkms-guest --work-dir "$RUNNER_TEMP/colour-hdr-vm" --artifacts "$(pwd)/colour-native-artifacts/hdr" --payload-tar "$RUNNER_TEMP/colour-payload.tar" --accel kvm --apt-cache "$RUNNER_TEMP/colour-apt-cache" --prepare-command "$COLOUR_GUEST_PREPARE" --guest-command 'python3 scripts/tuna-color-capture-proof --backend drm --hdr --cast-consumer target/debug/examples/tuna-color-cast-client --compositor target/debug/tuna-compositor --color-client target/debug/examples/tuna-color-pixel-client --source-receipt source.json --artifacts "$ARTIFACTS/colour-hdr"' --negative-command 'python3 scripts/tuna-color-capture-proof --backend drm --expect-unsupported-hdr --compositor target/debug/tuna-compositor --color-client target/debug/examples/tuna-color-pixel-client --source-receipt source.json --artifacts "$ARTIFACTS/colour-unsupported"'
+          python3 scripts/ci-hdr-vkms-guest --work-dir "$RUNNER_TEMP/colour-hdr-vm" --artifacts "$(pwd)/colour-native-artifacts/hdr" --payload-tar "$RUNNER_TEMP/colour-payload.tar" --accel kvm --apt-cache "$RUNNER_TEMP/colour-apt-cache" --prepare-command "$COLOUR_GUEST_PREPARE" --guest-command 'python3 scripts/tuna-color-capture-proof --backend drm --hdr --cast-consumer target/debug/examples/tuna-color-cast-client --compositor target/debug/tuna-compositor --color-client target/debug/examples/tuna-color-pixel-client --source-receipt source.json --artifacts "$ARTIFACTS/colour-hdr" && TUNA_SDR_SCANOUT=1 python3 scripts/tuna-color-capture-proof --backend drm --expect-sdr-scanout --cast-consumer target/debug/examples/tuna-color-cast-client --compositor target/debug/tuna-compositor --color-client target/debug/examples/tuna-color-pixel-client --source-receipt source.json --artifacts "$ARTIFACTS/colour-sdr-scanout"' --negative-command 'python3 scripts/tuna-color-capture-proof --backend drm --expect-unsupported-hdr --compositor target/debug/tuna-compositor --color-client target/debug/examples/tuna-color-pixel-client --source-receipt source.json --artifacts "$ARTIFACTS/colour-unsupported"'
       # Save whatever this run newly fetched, even when a later guest phase
       # failed: files are written only complete and size/by-hash checked,
       # so a slow-snapshot miss still makes the next run's progress stick.
@@ -1455,7 +1455,7 @@ jobs:
           import pathlib, tarfile
           root = pathlib.Path("colour-native-artifacts/hdr")
           with tarfile.open(root / "guest-artifacts.tar.gz") as archive:
-              for name, target in [("artifacts/colour-hdr/assertions.txt", "capture-assertions.txt"), ("artifacts/colour-unsupported/assertions.txt", "unsupported-assertions.txt")]:
+              for name, target in [("artifacts/colour-hdr/assertions.txt", "capture-assertions.txt"), ("artifacts/colour-unsupported/assertions.txt", "unsupported-assertions.txt"), ("artifacts/colour-sdr-scanout/assertions.txt", "sdr-scanout-assertions.txt")]:
                   member = archive.getmember(name)
                   assert member.isfile() and member.size <= 1048576, name
                   (root / target).write_bytes(archive.extractfile(member).read())
@@ -1971,6 +1971,8 @@ jobs:
             the_files_menu_lists_and_restores_versions_over_the_bus \
             a_webdav_drive_syncs_over_the_bus \
             the_versions_of_a_webdav_file_are_listed_over_the_bus \
+            the_shares_of_a_webdav_file_are_listed_over_the_bus \
+            a_refused_listing_of_shares_is_named_over_the_bus \
             the_overall_status_and_pause_are_served_over_the_bus \
             a_scheduled_sync_runs_without_a_call_over_the_bus \
             syncing_pauses_by_itself_on_a_metered_connection_and_in_power_saver_mode_over_the_bus \
@@ -1985,7 +1987,7 @@ jobs:
             a_webdav_version_is_restored_over_the_bus \
             held_files_are_listed_and_upload_once_accepted_over_the_bus \
             a_refused_acceptance_of_held_files_uploads_nothing_over_the_bus > "$RUNNER_TEMP/clouddrive/test.log" 2>&1 \
-            && grep -q '^test result: ok. 26 passed' "$RUNNER_TEMP/clouddrive/test.log"; then
+            && grep -q '^test result: ok. 28 passed' "$RUNNER_TEMP/clouddrive/test.log"; then
             cat "$RUNNER_TEMP/clouddrive/test.log"
             printf '%s\n' 'G-CLOUDDRIVE-PLACEHOLDER pass A listed cloud item is online-only over D-Bus and has no local content' > "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-PIN pass Pin keeps content readable offline; free up space drops it, but never unsynced changes' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
@@ -1994,6 +1996,7 @@ jobs:
             printf '%s\n' 'G-CLOUDDRIVE-NEWFILE pass A new file saved in the drive folder is uploaded by a sync and is synced over D-Bus' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-WEB-URL pass GetWebUrl returns the web address of an online-only item without downloading it, and names each refusal' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-VERSIONS pass ListVersions returns the earlier versions of an online-only item, newest first, without downloading it, and names each refusal' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+            printf '%s\n' 'G-CLOUDDRIVE-SHARES pass ListShares returns the shares of a file on a WebDAV test server shaped like Nextcloud with one GET and without a link or token, downloads nothing, and names each refusal' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-WEB-ONLY pass An item without bytes is web-only, has a web address, and Pin refuses it without creating a file' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-FILES-MENU pass The Files plugin offers Open in Browser and Copy Link only below a cloud folder, and both get the web address without a download' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-FILES-VERSIONS pass The Files plugin lists the versions of a file and, once confirmed, restores one, and a file with unsynced changes is refused and left as it was' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
@@ -3368,6 +3371,7 @@ jobs:
               ('lock-power-card', 'TUNA_REQUIRE_LOCK_POWER_CARD=1', 'lock::auth_transport_ui_tests::actual_gtk_power_card_is_modal_and_follows_the_lock', 'LOCK-POWER-CARD pass ', 'actual GTK lock window and end-session dialog with their production controllers and timers under private X11 (#365); the session-lock surface, real input and the PAM unlock are proven by G-LOCK-POWER-MENU and G-LOCK-POWER-UNLOCK'),
               ('lock-polkit', 'TUNA_REQUIRE_LOCK_POLKIT=1', 'lock::auth_transport_ui_tests::actual_gtk_polkit_dialog_on_the_lock_screen', 'LOCK-POLKIT pass ', 'actual GTK lock windows and polkit agent under private X11, asked over a private D-Bus connection with a stand-in helper (#1637); the session-lock surface, real input and the PAM unlock are proven by G-POLKIT-LOCKED'),
               ('mount-processes', 'TUNA_REQUIRE_MOUNT_DIALOG=1', 'mount_operation::tests::actual_gtk_processes_card_updates_in_place', 'MOUNT-PROCESSES pass ', 'actual GTK busy-volume card under private X11 (#361); the dialog of the running shell, its keys and its D-Bus answers are proven by G-MOUNT-HANDLER'),
+              ('mount-buttons', 'TUNA_REQUIRE_MOUNT_DIALOG=1', 'mount_operation::tests::actual_gtk_mount_dialog_buttons_are_hit_by_their_accessible_extents', 'MOUNT-BUTTON-EXTENTS pass ', 'actual GTK mount dialog card and style sheet under private X11 (#361): where AT-SPI bounds put a click on each button; the real clicks are V-ENCRYPTED-MEDIA and V-MOUNT-HANDLER'),
               ('qs-dim', 'TUNA_REQUIRE_QS_DIM=1', 'qs_grid_tests::actual_gtk_every_grid_toggle_dims_under_any_open_menu', 'QS-DIM pass ', 'actual GTK quick-settings grid, toggles and menus under private X11 (#1615); the drawn dimming of the real panel is proven by G-QS-DIM-ALL'),
               ('end-session-users', 'TUNA_REQUIRE_END_SESSION_UI=1', 'power::tests::actual_gtk_other_users_show_before_accountsservice_answers', 'END-SESSION-USERS-PROMPT pass ', 'actual GTK end-session dialog widgets under private X11 with logind and AccountsService stand-ins on a private bus (#1210); the dialog of the running shell is proven by G-END-SESSION-USERS and G-END-SESSION-ACCOUNT-LIVE'),
               ('end-session-dialog-name', 'TUNA_REQUIRE_END_SESSION_UI=1', 'power::tests::actual_gtk_other_users_show_before_accountsservice_answers', 'END-SESSION-DIALOG-NAME pass ', 'actual GTK end-session card role and relations under private X11 (#352); what Orca says of the running shell is proven by G-ORCA-SPEECH-DIALOG'),
@@ -5670,6 +5674,7 @@ jobs:
             --assertions ledger-in/gtk-shell/lock-idle-frames/assertions.txt \
             --assertions ledger-in/gtk-shell/lock-polkit/assertions.txt \
             --assertions ledger-in/gtk-shell/mount-processes/assertions.txt \
+            --assertions ledger-in/gtk-shell/mount-buttons/assertions.txt \
             --assertions ledger-in/gtk-shell/lock-power-card/assertions.txt \
             --assertions ledger-in/gtk-shell/close-dialog-scale-in/assertions.txt \
             --assertions ledger-in/gtk-shell/close-dialog-scale-out/assertions.txt \
@@ -5690,6 +5695,7 @@ jobs:
             --assertions ledger-in/colour-native/hdr/assertions.txt \
             --assertions ledger-in/colour-native/hdr/capture-assertions.txt \
             --assertions ledger-in/colour-native/hdr/unsupported-assertions.txt \
+            --assertions ledger-in/colour-native/hdr/sdr-scanout-assertions.txt \
             --assertions ledger-in/colour-native/gnome/assertions.txt \
             --assertions ledger-in/native-colour/colour/native-colour-capture/assertions.txt \
             --assertions ledger-in/marlin-vm-integration/app-integration/assertions.txt \

@@ -15,7 +15,8 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use tuna_clouddrive::engine::{
-    Engine, EngineError, ItemKind, RemoteItem, Revision, SearchHit, Version,
+    Access, Engine, EngineError, ItemKind, RemoteItem, Revision, SearchHit, Share, ShareKind,
+    Version,
 };
 use tuna_clouddrive::schedule::Schedule;
 
@@ -51,6 +52,7 @@ struct Remote {
     files: BTreeMap<String, (Vec<u8>, u64)>,
     web_urls: BTreeMap<String, String>,
     versions: BTreeMap<String, Vec<Version>>,
+    shares: BTreeMap<String, Vec<Share>>,
     /// What the versions that can be restored hold, by file and id.
     contents: BTreeMap<(String, String), Vec<u8>>,
     /// Those of `files` that have no bytes to transfer.
@@ -137,6 +139,18 @@ impl MockRemote {
     /// The address the remote gives for a file's page, whatever it contains.
     pub fn set_web_url(&self, path: &str, url: &str) {
         self.lock().web_urls.insert(path.to_owned(), url.to_owned());
+    }
+
+    /// The shares the remote gives for a file. Without a call the file has no
+    /// sharing.
+    pub fn set_shares(&self, path: &str, shares: &[(ShareKind, Access, Option<&str>)]) {
+        let share = |&(kind, access, name): &(ShareKind, Access, Option<&str>)| Share {
+            kind,
+            access,
+            name: name.map(str::to_owned),
+        };
+        let shares = shares.iter().map(share).collect();
+        self.lock().shares.insert(path.to_owned(), shares);
     }
 
     /// The earlier versions the remote gives for a file, in this order and
@@ -322,6 +336,14 @@ impl Engine for MockRemote {
             return Err(EngineError::NotFound);
         }
         Ok(remote.web_urls.get(path).cloned())
+    }
+
+    fn shares(&self, path: &str) -> Result<Option<Vec<Share>>, EngineError> {
+        let remote = self.up()?;
+        if !remote.files.contains_key(path) {
+            return Err(EngineError::NotFound);
+        }
+        Ok(remote.shares.get(path).cloned())
     }
 
     fn versions(&self, path: &str) -> Result<Option<Vec<Version>>, EngineError> {

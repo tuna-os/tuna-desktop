@@ -7,7 +7,10 @@
 //! Prints `READY` once its window is mapped. After SIGUSR1 it commits
 //! [`COMMITS`] frames, one every [`PERIOD`], each damaging only a
 //! [`SQUARE`]-pixel square, prints `FRAMES <n>` every 10 and `DONE <n>` at
-//! the end, then commits nothing more.
+//! the end, then commits nothing more on its own.
+//!
+//! Each SIGUSR2, before SIGUSR1 or after `DONE`, makes one commit with no
+//! damage, which lets the compositor report its redraw stats.
 use std::collections::HashMap;
 use std::io::Write;
 use std::os::fd::{AsFd, FromRawFd, OwnedFd};
@@ -23,7 +26,7 @@ use wayland_client::protocol::{
     wl_shm_pool::WlShmPool,
     wl_surface::WlSurface,
 };
-use wayland_client::{delegate_noop, Connection, Dispatch, Proxy, QueueHandle};
+use wayland_client::{delegate_noop, Connection, Dispatch, EventQueue, Proxy, QueueHandle};
 use wayland_protocols::xdg::shell::client::{
     xdg_surface::{self, XdgSurface},
     xdg_toplevel::{self, XdgToplevel},
@@ -37,9 +40,23 @@ const COMMITS: u32 = 80;
 const PERIOD: Duration = Duration::from_millis(100);
 
 static START: AtomicBool = AtomicBool::new(false);
+static POKE: AtomicBool = AtomicBool::new(false);
 
 extern "C" fn start(_: libc::c_int) {
     START.store(true, Ordering::Relaxed);
+}
+
+extern "C" fn poke(_: libc::c_int) {
+    POKE.store(true, Ordering::Relaxed);
+}
+
+/// Waits a moment, answering the compositor and a pending SIGUSR2.
+fn tick(queue: &mut EventQueue<Client>, client: &mut Client, surface: &WlSurface) {
+    std::thread::sleep(Duration::from_millis(50));
+    if POKE.swap(false, Ordering::Relaxed) {
+        surface.commit();
+    }
+    queue.roundtrip(client).expect("wait for a signal");
 }
 
 #[derive(Default)]
@@ -168,6 +185,9 @@ fn main() {
     let handler: extern "C" fn(libc::c_int) = start;
     // SAFETY: the handler only stores to an atomic.
     unsafe { libc::signal(libc::SIGUSR1, handler as libc::sighandler_t) };
+    let handler: extern "C" fn(libc::c_int) = poke;
+    // SAFETY: as above.
+    unsafe { libc::signal(libc::SIGUSR2, handler as libc::sighandler_t) };
 
     let connection = Connection::connect_to_env().expect("WAYLAND_DISPLAY");
     let mut queue = connection.new_event_queue();
@@ -207,8 +227,7 @@ fn main() {
     queue.roundtrip(&mut client).expect("map");
     say("READY");
     while !START.load(Ordering::Relaxed) {
-        std::thread::sleep(Duration::from_millis(50));
-        queue.roundtrip(&mut client).expect("wait for SIGUSR1");
+        tick(&mut queue, &mut client, &surface);
     }
 
     let mut next = Instant::now();
@@ -243,6 +262,6 @@ fn main() {
     }
     say(&format!("DONE {COMMITS}"));
     loop {
-        queue.blocking_dispatch(&mut client).expect("idle");
+        tick(&mut queue, &mut client, &surface);
     }
 }
