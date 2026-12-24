@@ -5676,6 +5676,11 @@ def native_reference_lane(args):
         from vm_input_aids import collect_reference
         aids = collect_reference(qmp, agent, out, profile=profile, provenance=provenance)
         log(f"input aids member {'complete' if aids['complete'] else 'INCOMPLETE'}: {aids['error'] or 'input-aids/member.json'}")
+        # P-A11Y-05's, on the same terms.
+        from vm_a11y_prefs import collect_reference as collect_a11y_prefs
+        prefs = collect_a11y_prefs(qmp, agent, out, read_ppm=read_ppm, profile=profile, provenance=provenance)
+        log(f"accessibility preferences member {'complete' if prefs['complete'] else 'INCOMPLETE'}: "
+            f"{prefs['error'] or 'a11y-prefs/member.json'}")
         qmp.cmd("quit")
     except (OSError, RuntimeError, ValueError, KeyError, subprocess.SubprocessError) as error:
         record("V-NATIVE-REFERENCE", False, str(error))

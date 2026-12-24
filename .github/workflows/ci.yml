@@ -615,6 +615,7 @@ jobs:
       - run: python3 scripts/tests/test_vm_suite_search.py
       - run: python3 scripts/tests/test_vm_lockdown_gates.py
       - run: python3 scripts/tests/test_vm_input_aids.py
+      - run: python3 scripts/tests/test_vm_a11y_prefs.py
       - run: python3 scripts/tests/test_vm_settings_probe.py
       # The service-identity probe must compile under the strict -std=c11
       # -Werror flags the image build uses (#1793 merge groups).
@@ -5190,6 +5191,16 @@ jobs:
           python3 scripts/lib/vm_input_aids.py compare
           --gnome native-reference-in/gnome/input-aids/member.json
           --tuna native-reference-in/tuna/input-aids/member.json
+          --out native-reference-context
+      # P-A11Y-05: the accessibility menu, top bar focus and reduced motion.
+      # Report-only until a main run has recorded its first result: the verdict
+      # and each difference are the annotation and a11y-prefs-pair.json.
+      - name: Compare the accessibility preferences with stock GNOME 51 (report only)
+        if: ${{ !cancelled() }}
+        run: >-
+          python3 scripts/lib/vm_a11y_prefs.py compare --report-only
+          --gnome native-reference-in/gnome/a11y-prefs/member.json
+          --tuna native-reference-in/tuna/a11y-prefs/member.json
           --out native-reference-context
       - uses: actions/upload-artifact@v7.0.2
         if: always()
