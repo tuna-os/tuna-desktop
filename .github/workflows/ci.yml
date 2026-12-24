@@ -588,6 +588,7 @@ jobs:
       - run: python3 scripts/tests/test_vm_notify_lock.py
       - run: python3 scripts/tests/test_vm_notify_app.py
       - run: python3 scripts/tests/test_vm_notify_persist.py
+      - run: python3 scripts/tests/test_vm_notify_sound.py
       - run: python3 scripts/tests/test_vm_usb_protection.py
       - run: python3 scripts/tests/test_vm_lock_fprint.py
       - run: python3 scripts/tests/test_vm_lock_smartcard.py

@@ -208,6 +208,10 @@ SOUND_PACKAGES = ("libcanberra", "gtk3", "tuna-desktop")
 SHIPPED_PACKAGES = pathlib.Path("/usr/share/tuna-vm/shipped-packages.txt")
 SOUND_RATE, SOUND_SECONDS = 24000, 8
 SOUND_CASE_SECONDS = 60
+# V-NOTIFY-SOUND: one capture per notification, started before its Notify call,
+# and the freedesktop theme sound the calls name.
+NOTIFY_SOUND_SECONDS, NOTIFY_SOUND_NAME = 15, "complete"
+SOUND_SCHEMA = "org.gnome.desktop.sound"
 # V-NOTIFY-LOCK: the fixture apps and the one policy key each differs by.
 NOTIFY_SCHEMA = "org.gnome.desktop.notifications"
 NOTIFY_LOCK_ROLES = {"private": None, "detailed": ("details-in-lock-screen", "true"),
@@ -2048,7 +2052,8 @@ def notify_lock(action, key, *args, kind="lock"):
         for name in NOTIFY_LOCK_GLOBALS:
             setting("set", NOTIFY_SCHEMA, name, "true")
         return {"names": names}
-    if action == "send" and len(args) in (4, 5):
+    chime = action == "chime" and kind == "app" and len(args) == 4
+    if chime or (action == "send" and len(args) in (4, 5)):
         role, title, body, urgency, replaces = (*args, "0")[:5]
         if not (role in ids and TEXT.fullmatch(title) and body_text.fullmatch(body)
                 and urgency in ("normal", "critical")):
@@ -2059,13 +2064,33 @@ def notify_lock(action, key, *args, kind="lock"):
         if replaces not in ("0", *map(str, state["sent"])):
             raise ValueError("only this fixture's own notifications may be replaced")
         # The sender's name is the app's, so a leak is one name to look for.
+        sound = f", 'sound-name': <'{NOTIFY_SOUND_NAME}'>" if chime else ""
         reply = bus("Notify", names[role], replaces, "", title, body, actions,
-                    f"{{'desktop-entry': <'{ids[role]}'>, 'urgency': <byte {2 if urgency == 'critical' else 1}>}}",
-                    "-1")
+                    f"{{'desktop-entry': <'{ids[role]}'>, "
+                    f"'urgency': <byte {2 if urgency == 'critical' else 1}>{sound}}}", "-1")
         ident = int(re.fullmatch(r"\(uint32 ([0-9]+),\)", reply)[1])
         state["sent"] = sorted({*state["sent"], ident})
         saved.write_text(json.dumps(state))
-        return {"id": ident}
+        if not chime:
+            return {"id": ident}
+        # How far into the running capture the call had returned (V-NOTIFY-SOUND).
+        listening = sound_dir(key) / "listening.json"
+        since = json.loads(listening.read_text())["since"] if listening.exists() else None
+        return {"id": ident, "into_capture": None if since is None else round(time.monotonic() - since, 2)}
+    if action == "sound-alerts" and kind == "app" and len(args) == 1 and args[0] in ("true", "false"):
+        if not saved.exists():
+            raise RuntimeError("the lock notification fixtures were not started")
+        setting("set", paths["plain"], "enable-sound-alerts", args[0])
+        return {"enable-sound-alerts": args[0]}
+    if action == "event-sounds" and kind == "app" and len(args) == 1 and args[0] in ("true", "false"):
+        if not saved.exists():
+            raise RuntimeError("the lock notification fixtures were not started")
+        state = json.loads(saved.read_text())
+        if "event-sounds" not in state:
+            state["event-sounds"] = setting("get", SOUND_SCHEMA, "event-sounds")
+            saved.write_text(json.dumps(state))
+        setting("set", SOUND_SCHEMA, "event-sounds", args[0])
+        return {"event-sounds": args[0]}
     if action == "observe" and kind == "persist" and not args:
         if not saved.exists():
             raise RuntimeError("the lock notification fixtures were not started")
@@ -2103,6 +2128,8 @@ def notify_lock(action, key, *args, kind="lock"):
             if now != state["globals"] or set(children()) & set(ids.values()) \
                     or any(path.exists() for path in entries.values()):
                 raise RuntimeError(f"left behind: {now}, {children()}")
+            if "event-sounds" in state and setting("get", SOUND_SCHEMA, "event-sounds") != state["event-sounds"]:
+                raise RuntimeError("event-sounds was not restored")
         # Closed before any policy changes: an app switched on again gets
         # back what it filed.
         for ident in state["sent"]:
@@ -2113,6 +2140,9 @@ def notify_lock(action, key, *args, kind="lock"):
         step("application-children", forget)
         for name, value in state["globals"].items():
             step(name, lambda name=name, value=value: setting("set", NOTIFY_SCHEMA, name, value))
+        if "event-sounds" in state:
+            step("event-sounds",
+                 lambda: setting("set", SOUND_SCHEMA, "event-sounds", state["event-sounds"]))
         step("confirm", confirm)
         if not errors:
             saved.unlink()
@@ -3059,10 +3089,10 @@ def sound_windows(key):
     return [w for w in scene()["windows"] or [] if w.get("app_id") == app_id("sound", key)]
 
 
-def sound_capture(key, module_case, backend, processes):
-    module = sound_module()
-    state, pcm, directory = state_path("sound", key), sound_pcm(key), sound_dir(key)
-    if state.exists() or pcm.exists() or directory.exists():
+def sound_prepare(key):
+    """The default sink at full level, its volume saved for sound_release."""
+    pcm, directory = sound_pcm(key), sound_dir(key)
+    if state_path("sound", key).exists() or pcm.exists() or directory.exists():
         raise RuntimeError("a sound case already exists")
     sink = one_sink(pw_objects())
     volume = sink["info"]["params"]["Props"][0]
@@ -3070,10 +3100,47 @@ def sound_capture(key, module_case, backend, processes):
     if max(levels) - min(levels) > 1e-4:
         raise RuntimeError("the sink's channels are unbalanced; wpctl could not restore them")
     directory.mkdir(mode=0o700)
-    (directory / "empty").mkdir(mode=0o755)
     (directory / "volume.json").write_text(json.dumps(
         {"level": levels[0] ** (1 / 3), "muted": bool(volume.get("mute", False))}))  # wpctl's cubic scale
     set_sink_volume(1.0, False)
+    return sink
+
+
+def sound_record(key, sink, seconds, spawn):
+    """A recorder of `seconds` of the sink's monitor, linked and running."""
+    pcm, name, samples = sound_pcm(key), f"tuna-vm-sound-{key}", SOUND_RATE * seconds
+    os.close(os.open(pcm, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600))
+    os.chown(pcm, OWNER.pw_uid, OWNER.pw_gid)
+    recorder = spawn(["runuser", "-u", OWNER.pw_name, "--", "env", *session_env(), "pw-record",
+                      f"--target={sink['info']['props']['node.name']}",
+                      "--properties=" + json.dumps({"stream.capture.sink": True, "node.name": name}),
+                      "--raw", "--format=s16", f"--rate={SOUND_RATE}", "--channels=1",
+                      f"--sample-count={samples}", str(pcm)])
+    wait_for(lambda: recorder_linked(pw_objects(), name, sink["id"]), 6, "the recorder never linked to the sink")
+    return recorder
+
+
+def stop_recorder(key):
+    """A recorder still at work flushes its file when asked to stop."""
+    for pid in user_pids(str(sound_pcm(key))):
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+
+
+def sound_levels(key, seconds):
+    samples = SOUND_RATE * seconds
+    with os.fdopen(os.open(sound_pcm(key), os.O_RDONLY | os.O_NOFOLLOW), "rb") as stream:
+        data = stream.read(samples * 4)
+    return {**pcm_levels(data), "expected_bytes": samples * 2}
+
+
+def sound_capture(key, module_case, backend, processes):
+    module = sound_module()
+    state, pcm = state_path("sound", key), sound_pcm(key)
+    sink = sound_prepare(key)
+    (sound_dir(key) / "empty").mkdir(mode=0o755)
 
     def spawn(argv):
         processes.append(subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -3090,15 +3157,8 @@ def sound_capture(key, module_case, backend, processes):
         raise RuntimeError("the sound client's pid is not its own process")
     wait_for(lambda: not playing_streams(pw_objects()), 5, "another output stream is already playing")
 
-    os.close(os.open(pcm, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600))
-    os.chown(pcm, OWNER.pw_uid, OWNER.pw_gid)
-    name, samples = f"tuna-vm-sound-{key}", SOUND_RATE * SOUND_SECONDS
-    recorder = spawn(["runuser", "-u", OWNER.pw_name, "--", "env", *session_env(), "pw-record",
-                      f"--target={sink['info']['props']['node.name']}",
-                      "--properties=" + json.dumps({"stream.capture.sink": True, "node.name": name}),
-                      "--raw", "--format=s16", f"--rate={SOUND_RATE}", "--channels=1",
-                      f"--sample-count={samples}", str(pcm)])
-    wait_for(lambda: recorder_linked(pw_objects(), name, sink["id"]), 6, "the recorder never linked to the sink")
+    samples = SOUND_RATE * SOUND_SECONDS
+    recorder = sound_record(key, sink, SOUND_SECONDS, spawn)
     os.kill(client["pid"], signal.SIGUSR1)
     windows, shown, streams = [], False, {}
     deadline = time.monotonic() + SOUND_SECONDS + 4
@@ -3110,19 +3170,62 @@ def sound_capture(key, module_case, backend, processes):
             shown = len(windows) == 1 and owned_json(state)["mapped"]
         time.sleep(0.1)
     maps = module_maps(pathlib.Path(f"/proc/{client['pid']}/maps").read_text(), module)
-    # A recorder still at work flushes its file when asked to stop.
-    for pid in user_pids(str(pcm)):
-        try:
-            os.kill(pid, signal.SIGTERM)
-        except ProcessLookupError:
-            pass
+    stop_recorder(key)
     recorder.wait(timeout=5)
-    with os.fdopen(os.open(pcm, os.O_RDONLY | os.O_NOFOLLOW), "rb") as stream:
-        data = stream.read(samples * 4)
     return {"module": module_case, "backend": backend, "display": client["display"], "client_pid": client["pid"],
             "settings": client["settings"], "module_maps": maps, "shown": shown, "windows": windows,
             "sink": sink["info"]["props"]["node.name"],
-            "streams": list(streams.values()), "pcm": {**pcm_levels(data), "expected_bytes": samples * 2}}
+            "streams": list(streams.values()), "pcm": sound_levels(key, SOUND_SECONDS)}
+
+
+def sound_output():
+    """What V-NOTIFY-SOUND requires of the output before it listens: the default
+    sink, its device's active profile and channel levels, and any USB card."""
+    objects = pw_objects()
+    node = one_sink(objects)
+    props = node["info"]["props"]
+    profiles = [entry.get("name") for obj in objects if str(obj["id"]) == str(props.get("device.id"))
+                for entry in ((obj.get("info") or {}).get("params") or {}).get("Profile") or []]
+    card = usb_card(objects)
+    return {"sink": {"defaults": [props["node.name"]], "sinks": [sink_receipt(node)]},
+            "profile": profiles[0] if len(profiles) == 1 else None,
+            "channels": node["info"]["params"]["Props"][0]["channelVolumes"],
+            "usb_card": card["info"]["props"].get("device.description", card["id"]) if card else None}
+
+
+def sound_listen(key):
+    """Start one capture of the default sink and return while it runs: the
+    lane's next calls send the notification and watch its banner."""
+    try:
+        sink = sound_prepare(key)
+        wait_for(lambda: not playing_streams(pw_objects()), 10, "another output stream is already playing")
+        sound_record(key, sink, NOTIFY_SOUND_SECONDS, lambda argv: subprocess.Popen(
+            argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            start_new_session=True))
+        (sound_dir(key) / "listening.json").write_text(json.dumps(
+            {"sink": sink["info"]["props"]["node.name"], "since": time.monotonic()}))
+    except Exception:
+        sound_release(key)
+        raise
+    return {"sink": sink["info"]["props"]["node.name"], "seconds": NOTIFY_SOUND_SECONDS}
+
+
+def sound_heard(key):
+    """What the monitor heard over sound_listen's capture, which this ends and
+    cleans up after."""
+    try:
+        listening = json.loads((sound_dir(key) / "listening.json").read_text())
+        deadline = time.monotonic() + NOTIFY_SOUND_SECONDS + 4
+        while user_pids(str(sound_pcm(key))) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        stop_recorder(key)
+        wait_for(lambda: not user_pids(str(sound_pcm(key))), 5, "the recorder did not exit")
+        result = {"sink": listening["sink"], "pcm": sound_levels(key, NOTIFY_SOUND_SECONDS)}
+    finally:
+        released = sound_release(key)
+    if released["errors"]:
+        raise RuntimeError("; ".join(released["errors"]))
+    return result
 
 
 def sound(action, key, *args):
@@ -3130,6 +3233,12 @@ def sound(action, key, *args):
     default sink's monitor hears of one dialog with and without it."""
     if action == "identity":
         return sound_identity()
+    if action == "output":
+        return sound_output()
+    if action == "listen":
+        return sound_listen(key)
+    if action == "heard":
+        return sound_heard(key)
     if action == "stop":
         return sound_release(key)
     if action != "play":
