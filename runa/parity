@@ -37,6 +37,8 @@ CORNER = (SIZE[0] - 4, SIZE[1] - 4)
 CLOCK = (SIZE[0] // 2, 16)
 SYSTEM = (SIZE[0] - 30, 16)
 INPUT = (SIZE[0] - 65, 16)
+# Apps for the grid, and how many of them are in a folder.
+MANY, FOLDER = 60, 5
 WINDOWS = (("Alpha", "#3584e4"), ("Beta", "#2ec27e"), ("Gamma", "#e66100"))
 SETTINGS = (
     ("org.gnome.desktop.interface", "icon-theme", "Adwaita"),
@@ -188,6 +190,7 @@ class Capture:
         time.sleep(0.6)
         self.key("Escape")
         self.overview(False)
+        self.launcher()
 
         env = dict(self.session.env, WAYLAND_DISPLAY=f"tuna-agent-parity-{self.name}")
         for count, (title, color) in enumerate(WINDOWS, 1):
@@ -329,6 +332,77 @@ time.sleep(60)
         """Where the window with a text field is."""
         return next((w["rect"] for w in state["windows"] if w["app_id"] == "tuna-ime"), None)
 
+    def launcher(self):
+        """Menus, more apps than a page has, a folder and what programs find."""
+        self.key("super")
+        self.overview(True)
+        time.sleep(1)
+        x, y, _, h = self.layer("tuna-shell-dash")
+        self.run("xdotool", "mousemove", str(x + 48), str(y + h // 2), "click", "3")
+        self.shot("34-dash-menu")
+        self.key("Escape")
+        time.sleep(0.4)
+        self.key("Escape")
+        self.overview(False)
+
+        data = self.session.dir / "home/.local/share"
+        apps, providers = data / "applications", data / "gnome-shell/search-providers"
+        for directory in (apps, providers):
+            directory.mkdir(parents=True, exist_ok=True)
+        for n in range(MANY):
+            (apps / f"proof-{n:02}.desktop").write_text(
+                f"[Desktop Entry]\nName=Proof {n:02}\nType=Application\nExec=/bin/true\n"
+                "Icon=application-x-executable\n")
+        (providers / "probe.ini").write_text(
+            "[Shell Search Provider]\nDesktopId=proof-00.desktop\nBusName=org.tuna.ProbeSearch\n"
+            "ObjectPath=/org/tuna/ProbeSearch\nVersion=2\n")
+        log = open(self.session.dir / "search.log", "wb")
+        provider = subprocess.Popen(
+            [self.python, str(ROOT / "scripts/lib/tuna-search-provider-stub.py"),
+             str(self.session.dir / "search.marker")], env=self.session.env, stdout=log, stderr=log)
+        folder = "org.gnome.desktop.app-folders.folder:/org/gnome/desktop/app-folders/folders/proof/"
+        self.run("gsettings", "set", folder, "name", "Proofs")
+        self.run("gsettings", "set", folder, "apps",
+                 str([f"proof-{n:02}.desktop" for n in range(FOLDER)]))
+        self.run("gsettings", "set", "org.gnome.desktop.app-folders", "folder-children", "['proof']")
+        self.run("gsettings", "set", "org.gnome.desktop.search-providers", "disable-external", "false")
+        time.sleep(3)
+        self.key("super")
+        self.overview(True)
+        time.sleep(1)
+        self.click(self.layer_right_end("tuna-shell-dash"))
+        time.sleep(1.5)
+        self.run("xdotool", "mousemove", "640", "400", "click", "5")
+        self.park()
+        self.shot("35-app-grid-page")
+        self.run("xdotool", "mousemove", "640", "400", "click", "5")
+        time.sleep(1)
+        # After the last of the apps by name: the first one in the third row.
+        self.click((202, 560))
+        self.shot("37-folder")
+        # Beside it.
+        self.click((40, 700))
+        time.sleep(0.6)
+        self.key("Escape")
+        time.sleep(0.6)
+        self.key("Escape")
+        self.overview(False)
+        time.sleep(0.6)
+        self.key("super")
+        self.overview(True)
+        self.run("xdotool", "type", "--delay", "80", "report")
+        self.shot("36-search-provider", 2)
+        self.key("Escape")
+        time.sleep(0.5)
+        self.key("Escape")
+        self.overview(False)
+        provider.kill()
+        provider.wait()
+        self.run("gsettings", "set", "org.gnome.desktop.search-providers", "disable-external", "true")
+        for file in apps.glob("proof-*.desktop"):
+            file.unlink()
+        time.sleep(1)
+
     def questions(self):
         """What other programs ask."""
         self.bus.call(
@@ -361,13 +435,17 @@ time.sleep(60)
         self.key("Escape")
         time.sleep(0.5)
 
+    def layer(self, namespace):
+        layer = next((l for l in self.session.state()["layers"] if l["namespace"] == namespace), None)
+        return layer and layer["rect"]
+
     def layer_right_end(self, namespace):
         """The middle of a dash's last item, Show Apps."""
-        layer = next((l for l in self.session.state()["layers"] if l["namespace"] == namespace), None)
+        layer = self.layer(namespace)
         if not layer:
             self.failures.append(f"{self.name}: no {namespace} layer")
             return CORNER
-        x, y, w, h = layer["rect"]
+        x, y, w, h = layer
         return (x + w - 50, y + h // 2)
 
 

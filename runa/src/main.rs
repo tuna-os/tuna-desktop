@@ -11,6 +11,11 @@
 #[allow(dead_code, clippy::collapsible_if)]
 mod audio_state;
 mod a11y;
+#[rustfmt::skip]
+#[path = "../../crates/shell-gtk/src/app_favorites.rs"]
+#[allow(dead_code, clippy::collapsible_if)] // An older edition.
+mod app_favorites;
+mod app_menu;
 mod auth;
 mod background;
 #[rustfmt::skip]
@@ -38,7 +43,14 @@ mod compass_windows;
 #[allow(dead_code)]
 mod consent;
 mod core;
+mod dash;
 mod dialogs;
+mod drag;
+#[rustfmt::skip]
+#[path = "../../crates/shell-gtk/src/folders.rs"]
+#[allow(dead_code, clippy::collapsible_if)] // An older edition.
+mod folders;
+mod grid;
 mod guard;
 mod ibus;
 #[rustfmt::skip]
@@ -65,6 +77,7 @@ mod introspect_forward;
 #[allow(dead_code)]
 mod keybindings;
 mod keyboard_shortcuts;
+mod keynav;
 #[rustfmt::skip]
 #[path = "../../crates/shell-gtk/src/keyring_exchange.rs"]
 #[allow(dead_code)]
@@ -75,6 +88,8 @@ mod keyring_exchange;
 mod keyring_prompter;
 mod keysyms;
 mod labels;
+mod launcher;
+mod live_apps;
 #[rustfmt::skip]
 #[path = "../../crates/shell-gtk/src/location.rs"]
 #[allow(dead_code)]
@@ -127,18 +142,14 @@ mod privacy {
         pub muted_now: BTreeSet<u64>,
     }
 }
-/// The one function `keybindings` needs from the GTK shell's `providers.rs`.
-mod providers {
-    use tuna_shell_host::apps::{AppEntry, AppProvider};
-
-    pub fn provider_app<'a>(apps: &'a AppProvider, id: &str) -> Option<&'a AppEntry> {
-        apps.entry(id.trim_end_matches(".desktop"))
-            .or_else(|| apps.entry(id))
-    }
-}
 mod programs;
+#[rustfmt::skip]
+#[path = "../../crates/shell-gtk/src/providers.rs"]
+#[allow(dead_code)]
+mod providers;
 mod prompt;
 mod prompts;
+mod results;
 mod services;
 mod session;
 /// `org.gnome.Shell`. What it asks of this shell is in `programs.rs`.
@@ -153,12 +164,17 @@ mod shell_dbus;
 #[path = "../../crates/shell-gtk/src/shortcut_consent.rs"]
 #[allow(dead_code)]
 mod shortcut_consent;
+mod sheet;
 mod shortcuts;
 #[rustfmt::skip]
 #[path = "../../crates/shell-gtk/src/shortcuts_overlay.rs"]
 #[allow(dead_code, clippy::collapsible_if)] // An older edition.
 mod shortcuts_overlay;
 mod surfaces;
+#[rustfmt::skip]
+#[path = "../../crates/shell-gtk/src/switcheroo.rs"]
+#[allow(dead_code)]
+mod switcheroo;
 /// For the shared files' own tests.
 #[cfg(test)]
 #[rustfmt::skip]

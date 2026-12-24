@@ -8,6 +8,7 @@ use rune::edit::{Key, KeyEvent};
 use rune::{Cx, El, Env, Runtime};
 
 use crate::a11y;
+use crate::keynav::Keys;
 use crate::overview::{self, Search};
 use crate::panel::{self, MenuState, Panel};
 use crate::popups::{self, Popup};
@@ -221,15 +222,17 @@ fn a_search_says_which_result_is_chosen() {
     };
     let session = Session {
         overview: true,
+        searching: true,
         apps: Same::new(vec![app("Calculator"), app("Calendar")]),
         ..session()
     };
+    let size = overview::search_size(&session);
     let make = |cmds| {
-        let mut search = Search::new(cmds);
+        let mut search = Search::new(cmds, Keys::default());
         search.set(Arc::new(session));
         search
     };
-    let (mut rt, _sent) = surface(make, overview::search, overview::search_size(true));
+    let (mut rt, _sent) = surface(make, overview::search, size);
     focus(&mut rt, "search");
     press(&mut rt, Key::Text("cal".into()));
     rt.take_announcements();

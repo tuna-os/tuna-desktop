@@ -33,5 +33,9 @@ on-screen-keyboard	33-on-screen-keyboard	0,534,1280,266	=	1.5
 polkit	25-polkit	380,190,520,420	=	5.0
 polkit-wrong	26-polkit-wrong	380,190,520,420	=	5.0
 keyring	27-keyring	380,190,520,420	=	5.0
+app-menu	34-dash-menu	0,560,1280,240	=	7.1
+app-grid-page	35-app-grid-page	0,240,1280,440	=	1.7
+search-provider	36-search-provider	300,34,680,220	=	4.7
+folder	37-folder	0,32,1280,768	=	0.8
 # 28-location isn't scored: GNOME centres a question and shares the row between its buttons, as Runa does and the GTK shell doesn't.
 # 31-input-menu isn't scored: the GTK shell's rows are lower than GNOME's and its last two are bold buttons.
