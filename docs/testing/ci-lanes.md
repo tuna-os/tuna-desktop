@@ -700,7 +700,9 @@ Tuna's Cloud Drives tile and notifications (P-EX-CLOUDDRIVE) with real clicks
 (`scripts/lib/tuna-cloud-drives-proof.sh`) against an emulated service,
 `scripts/lib/tuna-clouddrive-stub.py`: G-QS-CLOUD-DRIVES (the tile tells the
 service's state, two clicks send SetPaused true and false, and the menu
-opens the folder in a recording handler), G-QS-CLOUD-DRIVES-ABSENT (no
+opens the folder in a recording handler), G-QS-CLOUD-DRIVES-REASON (the tile
+names a metered connection or power saver as the reason for a pause, and a click
+overrides it with one SetPaused false), G-QS-CLOUD-DRIVES-ABSENT (no
 tile without the service, without a folder, or after the service leaves) and
 G-CLOUD-DRIVES-NOTIFY (a conflict's banner, whose Show Conflict calls the
 stand-in file manager with both escaped URIs; none for a conflict outside the

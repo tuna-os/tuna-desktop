@@ -6,17 +6,20 @@ Usage: tuna-clouddrive-stub.py LOG
 
 Owns org.tuna.CloudDrive on the session bus and serves, from
 org.tuna.CloudDrive1 (docs/adr/0020-cloud-drive-service.md), the members
-the shell uses: ListFolders, GetStatus, SetPaused, StatusChanged and
-ConflictCreated. It starts up to date and without a folder. SetPaused
-changes the state and, as the real service does, StatusChanged is sent
-only for a change. Also owns org.freedesktop.FileManager1, whose ShowItems
+the shell uses: ListFolders, GetStatus, GetPauseReason, SetPaused,
+PauseReasonChanged, StatusChanged and ConflictCreated. It starts up to
+date and without a folder. SetPaused changes the state and the reason:
+"user" for true, none for false. As the real service does,
+PauseReasonChanged and StatusChanged are sent only for a change, in that
+order. Also owns org.freedesktop.FileManager1, whose ShowItems
 only records the call.
 
 Every call is appended to LOG as "TIME call METHOD ARGS pid=PID
 comm=COMM" (the caller's process, from the bus).
 org.tuna.Proof.Fixture.Set(STATE, FILES, FOLDERS) sets all of it the way
-the service would on its own, and Conflict(FILE, COPY) sends
-ConflictCreated; both are logged as "fixture".
+the service would on its own, but not the pause reason, which
+SetPauseReason(REASON) sets alone. Conflict(FILE, COPY) sends
+ConflictCreated. All are logged as "fixture".
 """
 import sys
 import time
@@ -38,7 +41,9 @@ XML = """
     <method name="GetStatus">
       <arg type="s" direction="out"/><arg type="u" direction="out"/>
     </method>
+    <method name="GetPauseReason"><arg type="s" direction="out"/></method>
     <method name="SetPaused"><arg type="b" direction="in"/></method>
+    <signal name="PauseReasonChanged"><arg type="s"/></signal>
     <signal name="StatusChanged"><arg type="s"/><arg type="u"/></signal>
     <signal name="ConflictCreated"><arg type="s"/><arg type="s"/></signal>
   </interface>
@@ -47,6 +52,7 @@ XML = """
       <arg type="s" direction="in"/><arg type="u" direction="in"/>
       <arg type="a(ss)" direction="in"/>
     </method>
+    <method name="SetPauseReason"><arg type="s" direction="in"/></method>
     <method name="Conflict">
       <arg type="s" direction="in"/><arg type="s" direction="in"/>
     </method>
@@ -60,7 +66,7 @@ XML = """
 """
 NODE = Gio.DBusNodeInfo.new_for_xml(XML)
 
-service = {"status": ("up-to-date", 0), "folders": []}
+service = {"status": ("up-to-date", 0), "reason": "", "folders": []}
 session = Gio.bus_get_sync(Gio.BusType.SESSION, None)
 
 
@@ -90,15 +96,26 @@ def set_status(state, files):
                         GLib.Variant("(su)", service["status"]))
 
 
+def set_reason(reason):
+    if service["reason"] == reason:
+        return
+    service["reason"] = reason
+    session.emit_signal(None, PATH, CLOUD, "PauseReasonChanged",
+                        GLib.Variant("(s)", (reason,)))
+
+
 def cloud_call(c, sender, path, iface, method, params, invocation):
     log(f"call {method} {params.print_(False)} {caller(sender)}")
     if method == "ListFolders":
         invocation.return_value(GLib.Variant("(a(ss))", (service["folders"],)))
     elif method == "GetStatus":
         invocation.return_value(GLib.Variant("(su)", service["status"]))
+    elif method == "GetPauseReason":
+        invocation.return_value(GLib.Variant("(s)", (service["reason"],)))
     else:
         paused = params.unpack()[0]
         files = service["status"][1]
+        set_reason("user" if paused else "")
         set_status("paused" if paused else "syncing" if files else "up-to-date", files)
         invocation.return_value(None)
 
@@ -107,6 +124,8 @@ def fixture_call(c, sender, path, iface, method, params, invocation):
     log(f"fixture {params.print_(False)}")
     if method == "Conflict":
         session.emit_signal(None, PATH, CLOUD, "ConflictCreated", params)
+    elif method == "SetPauseReason":
+        set_reason(params.unpack()[0])
     else:
         state, files, service["folders"] = params.unpack()
         set_status(state, files)

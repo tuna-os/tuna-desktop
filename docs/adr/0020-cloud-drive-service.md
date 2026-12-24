@@ -432,8 +432,8 @@ watch because a watch cannot see remote changes, so a timer is needed anyway.
   - A file that an app saves in parts may be uploaded half-written, and again by
     a later sync.
 
-**Shell integration (#1978).** The Quick Settings tile uses this. The
-rest of item 3, and item 4, are later slices, in order:
+**Shell integration (#1978).** The Quick Settings tile uses this. Item 4 is a
+later slice:
 
 1. Done: a "Cloud Drives" tile in Quick Settings, with Pause/Resume and Open
    folder (`crates/shell-gtk/src/cloud_drives.rs`). It is hidden while no service
@@ -449,12 +449,12 @@ rest of item 3, and item 4, are later slices, in order:
    them. An error is told once, until everything is up to date or the service
    leaves. Limits: a conflict signalled while the shell is not running is not
    shown, and an error names no file or drive. Proved like the tile.
-3. Automatic pause on metered connections and in power-saver mode:
-   - Done in the service, with an override and the reason over D-Bus (Overall status
-     and pause, above). The tile already shows such a pause as paused, and its click
-     overrides it.
-   - Next: the tile shows the reason ("Paused on metered connection", "Paused in
-     power saver"), proved in the nested shell.
+3. Done: automatic pause on metered connections and in power-saver mode. The
+   service has it, with an override and the reason over D-Bus (Overall status and
+   pause, above). The tile shows the reason ("Paused on metered connection",
+   "Paused in power saver"), and its click overrides the pause. A pause by the
+   user, or for a reason the shell does not know, is only "Paused". Limit: the
+   tile is proved in the nested shell only against a stub service.
 4. Remote search and Recent, once a real engine and GOA accounts exist. Search
    is served as `org.gnome.Shell.SearchProvider2`, which the shell already
    queries asynchronously with a deadline (`crates/shell-gtk/src/providers.rs`),
@@ -570,7 +570,8 @@ For the service itself:
   stand-ins.
 - `scripts/tuna-gtk-shell-proof --cloud-drives-only`: the Quick Settings tile
   and the notifications against a stub service, as `G-QS-CLOUD-DRIVES`,
-  `G-QS-CLOUD-DRIVES-ABSENT` and `G-CLOUD-DRIVES-NOTIFY`.
+  `G-QS-CLOUD-DRIVES-REASON`, `G-QS-CLOUD-DRIVES-ABSENT` and
+  `G-CLOUD-DRIVES-NOTIFY`.
 - `scripts/tests/test_nautilus_clouddrive.py`: when the menu items show, that
   building the menu calls nothing, refused addresses, and each failure message.
 - `crates/clouddrive/tests/accounts.rs`: which accounts are used, their folders
