@@ -1482,8 +1482,8 @@ mod tests {
         ),
         // GNOME's own toggle-overview is unbound in 51; the overlay key
         // (Super) opens the overview in the compositor.
-        ("set-spew-mark", "debug only: no reader in GNOME Shell 51"),
-        ("panel-main-menu", "deprecated: no reader in GNOME Shell 51"),
+        ("set-spew-mark", "debug only: Mutter 51 just logs a marker"),
+        ("panel-main-menu", "deprecated: GNOME 51 ignores it"),
     ];
 
     #[test]
@@ -1525,6 +1525,42 @@ mod tests {
             }
         }
         assert!(checked > 100, "{checked}");
+    }
+
+    /// docs/keybinding-parity.md "Legacy and debug keys" decides every
+    /// window-manager key of GNOME 51 the shell does not register, and
+    /// nothing else (#347).
+    #[test]
+    fn every_unregistered_wm_key_has_a_recorded_compatibility_decision() {
+        let registered = registered();
+        let expected: Vec<&str> = GNOME_51
+            .lines()
+            .filter_map(|line| line.strip_prefix(WM_SCHEMA)?.split_whitespace().next())
+            .filter(|key| {
+                !registered
+                    .iter()
+                    .any(|(schema, name, _)| *schema == WM_SCHEMA && name == key)
+            })
+            .collect();
+        let doc = include_str!("../../../docs/keybinding-parity.md");
+        let section = doc
+            .split("\n## ")
+            .find_map(|section| section.strip_prefix("Legacy and debug keys\n"))
+            .expect("docs/keybinding-parity.md has a \"Legacy and debug keys\" section");
+        let mut decided = Vec::new();
+        for row in section.lines().filter(|line| line.starts_with("| `")) {
+            let cells: Vec<&str> = row.trim_matches('|').split('|').map(str::trim).collect();
+            let [key, decision, reason] = cells[..] else {
+                panic!("three cells needed: {row}");
+            };
+            assert!(
+                ["Honored", "Swallowed", "Deliberately unsupported"].contains(&decision),
+                "{row}"
+            );
+            assert!(!reason.is_empty(), "{row}");
+            decided.push(key.trim_matches('`'));
+        }
+        assert_eq!(decided, expected);
     }
 
     #[test]

@@ -4,7 +4,7 @@
 
 **Status:** partial
 
-**Owner:** Rules that open a window floating (#1668), or on a given output (#1669), are tracked in #2007.
+**Owner:** Rules that open a window in the floating layer, or on a given output (#1669), are tracked in #2007.
 
 **Tests:**
 

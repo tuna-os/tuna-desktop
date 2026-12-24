@@ -82,6 +82,15 @@
 - cargo:scroll_floating_layer_stays_above_and_takes_focus_by_chord
 - cargo:scroll_floating_window_keeps_gnomes_layouts_and_a_mode_round_trip
 - cargo:scroll_floating_window_carries_its_dialog
+- cargo:strip_move_right_click_drops_a_column_in_the_floating_layer
+- cargo:strip_move_right_click_drops_a_floating_window_at_the_hint
+- cargo:strip_move_two_right_clicks_keep_the_original_drop
+- cargo:strip_move_escape_after_right_clicks_restores_everything
+- cargo:strip_move_right_click_leaves_client_buttons_balanced
+- cargo:strip_move_right_click_keeps_edge_tiling
+- cargo:strip_move_right_click_drops_a_window_without_a_floating_size_in_place
+- cargo:gnome_move_right_click_reaches_the_client_and_ends_the_move
+- cargo:scroll_floating_window_is_in_the_overview_and_the_window_list
 - cargo:scroll_mode_windows_offer_float_or_tile
 - proof:G-SCROLL-SWIPE
 - proof:G-SCROLL-SWIPE-FINGERS
@@ -287,7 +296,7 @@ Super+Shift+Page_Down/Up swaps the active workspace with its neighbour (niri `mo
 niri's `focus-window-or-workspace-*`, `swap-window-*` and looping focus actions and PaperWM's `switch-second` to `switch-eleventh` are keys there too, unbound by default (#2002);
 so are `focus-workspace-previous`, `move-column-to-workspace-previous` and `move-column-to-workspace-1` to `-9`, a number past the end meaning the last workspace, while Super+digit and Super+Above_Tab stay GNOME's (#2003; G-SCROLL-WORKSPACES binds the first and a numbered one, which no cited run has passed yet);
 `move-column-to-new-workspace-below` and `-above`, unbound too, take the whole focused column to a workspace inserted next to the active one, and do nothing for a column alone on its workspace or with a fixed workspace count (#2003; G-SCROLL-WORKSPACES binds the first, which no cited run has passed yet);
-Super+Ctrl+V, or Float and Tile in the window menu, moves the focused window between the strip and a floating layer above it, where GNOME's move, resize, maximize and edge tiling apply, and Super+Ctrl+Shift+V moves focus between the two (niri `toggle-window-floating`, `switch-focus-between-floating-and-tiling`; #1668, G-SCROLL-FLOAT);
+Super+Ctrl+V, or Float and Tile in the window menu, moves the focused window between the strip and a floating layer above it, where GNOME's move, resize, maximize and edge tiling apply, Super+Ctrl+Shift+V moves focus between the two, and a right click while a window is dragged with the left button switches which of them it drops in (niri `toggle-window-floating`, `switch-focus-between-floating-and-tiling`; #1668, G-SCROLL-FLOAT);
 Super+Ctrl+B hides the top bar and shows it again without moving the strip (PaperWM; #2030);
 Super+Return opens one more window of the focused app (PaperWM `new-window`; `crates/shell-gtk/src/keybindings.rs`), is grabbed only in scroll mode, and does nothing for an app with a single main window or no desktop file (#2019; G-SCROLL-NEW-WINDOW passed in the app-menu proof of CI run 51247709041, gtk-shell shard 2, at `6e5f0517c`);
 Super+Ctrl+F expands it to the width the other whole columns leave, keeping them whole (`expand-column-to-available-width`), Super+Ctrl+C centers the whole columns in view as a group (`center-visible-columns`), Super+Ctrl+Shift+R steps the focused window, alone in its column or not, through the height presets and Super+Ctrl+R gives it its automatic height back, all consumed only in scroll mode;

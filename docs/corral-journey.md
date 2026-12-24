@@ -116,8 +116,9 @@ For the installed session-restore proof (P-SY-08,
 it stages the test-payload Wayland client (`scripts/lib/corral_session_restore_client.py`,
 not shipped in `tuna-desktop`) inside systemd user scopes, moves and resizes
 windows via real noVNC input, logs out and reboots from the power menu,
-verifies window geometry restoration, checks a `--no-session` negative control
-and records reboot shutdown ordering under `session_restore` with
+verifies window geometry restoration, checks a `--no-session` negative control,
+kills the compositor with SIGKILL and checks the last recorded layout comes back
+at the next login, and records reboot shutdown ordering under `session_restore` with
 `scope: session-restore`. The order comes from the compositor's own journal lines
 after `logind Reboot sent`: `window sessions saved at exit: N open windows` means
 it went first and recorded them; `a client left its window session: N open windows
