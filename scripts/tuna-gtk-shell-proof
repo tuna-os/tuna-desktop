@@ -3508,15 +3508,15 @@ background_blur_clone_gate() {
         fail G-BACKGROUND-BLUR-CLONE "the overview showed no preview of the probe's window"
     sleep 1
     scrot "$ARTIFACTS/background-blur-clone.png" >/dev/null
-    clone_rect="$(jq -r '.previews[] | select(.app_id == "tuna-probe-blur-clone") | .rect | map(tostring) | join(" ")' "$CSTATE")"
+    local clone_rect clone_contrast inside outside
+    read -r -a clone_rect <<<"$(jq -r '.previews[] | select(.app_id == "tuna-probe-blur-clone") | .rect | map(tostring) | join(" ")' "$CSTATE")"
     xdotool key Super_L
     cstate '(.overview_open | not) and .overview_progress == 0' "overview closed" ||
         fail G-BACKGROUND-BLUR-CLONE "the overview stayed open"
     kill "$CLONE_PID" 2>/dev/null || true
     # The contrast (brightest less darkest pixel) along a row of each half
     # of the preview, away from its edges and the region's.
-    # shellcheck disable=SC2086
-    clone_contrast="$("$PY" - "$ARTIFACTS/background-blur-clone.png" $clone_rect <<'CLONE'
+    clone_contrast="$("$PY" - "$ARTIFACTS/background-blur-clone.png" "${clone_rect[@]}" <<'CLONE'
 import subprocess, sys
 png = sys.argv[1]
 x, y, w, h = map(int, sys.argv[2:6])
@@ -3530,13 +3530,14 @@ quarter = w // 4
 print(contrast(x + quarter * 3 // 4, quarter // 2), contrast(x + quarter * 11 // 4, quarter // 2))
 CLONE
 )" || fail G-BACKGROUND-BLUR-CLONE "could not sample the screenshot: $clone_contrast"
-    # shellcheck disable=SC2086
-    set -- $clone_contrast
-    [ "$1" -lt 40 ] && [ "$2" -gt 150 ] ||
-        fail G-BACKGROUND-BLUR-CLONE "contrast $1 inside the preview's blur region (want < 40), $2 outside it (want > 150)"
+    read -r inside outside <<<"$clone_contrast"
+    [ "$inside" -lt 40 ] ||
+        fail G-BACKGROUND-BLUR-CLONE "contrast $inside inside the preview's blur region (want < 40)"
+    [ "$outside" -gt 150 ] ||
+        fail G-BACKGROUND-BLUR-CLONE "contrast $outside outside the preview's blur region (want > 150)"
     cstate '(.windows | any(.app_id == "tuna-probe-blur-clone")) | not' "clone probe window gone" ||
         fail G-BACKGROUND-BLUR-CLONE "the probe's window outlived it"
-    pass G-BACKGROUND-BLUR-CLONE "the overview preview of a window with a blur region smooths the bars behind the region (contrast $1) and leaves them sharp outside it ($2)"
+    pass G-BACKGROUND-BLUR-CLONE "the overview preview of a window with a blur region smooths the bars behind the region (contrast $inside) and leaves them sharp outside it ($outside)"
 }
 # Explicit sync (P-SY-09): Mutter 51 creates wp_linux_drm_syncobj_manager_v1
 # only after its device checks pass (meta-wayland-linux-drm-syncobj.c). The
