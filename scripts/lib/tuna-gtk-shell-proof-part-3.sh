@@ -3175,6 +3175,39 @@ cstate ".session_mode == \"gnome\" and .active_workspace == $ws_name_home" "floa
 pass G-SCROLL-WS-COLOR "workspace-colors draws the active workspace's colour just left of its name, live, and a reset removes it"
 sleep 1
 
+# Named workspaces without the top bar (#2006): workspaces-without-top-bar
+# hides the bar on the listed workspace only, live, and Super+Ctrl+B brings
+# it back there.
+ws_bar_up='(.layers | any(.namespace == "tuna-panel"))'
+tuna_gsettings_set org.gnome.desktop.wm.preferences workspace-names "$ws_name_list"
+tuna_gsettings_set org.tuna.shell.wm layout-mode scrolling
+cstate ".session_mode == \"scroll\" and .active_workspace == $ws_name_home and $ws_bar_up" "scroll with the top bar up" ||
+    fail G-SCROLL-WS-TOP-BAR "the top bar is not up on the first workspace in scroll mode"
+tuna_gsettings_set org.tuna.shell.strip workspaces-without-top-bar "['Gate Mail']"
+cstate "$ws_bar_up | not" "no top bar on the listed workspace" ||
+    fail G-SCROLL-WS-TOP-BAR "workspaces-without-top-bar did not hide the top bar on its workspace"
+scrot -o "$ARTIFACTS/24o-scroll-workspace-top-bar.png" >/dev/null
+xdotool key ctrl+alt+Right
+cstate ".active_workspace != $ws_name_home and $ws_bar_up" "top bar on the unlisted workspace" ||
+    fail G-SCROLL-WS-TOP-BAR "the top bar does not show on a workspace that is not listed"
+xdotool key ctrl+alt+Left
+cstate ".active_workspace == $ws_name_home and ($ws_bar_up | not)" "no top bar back on the listed workspace" ||
+    fail G-SCROLL-WS-TOP-BAR "the top bar did not hide again on the listed workspace"
+xdotool key super+ctrl+b
+cstate ".active_workspace == $ws_name_home and $ws_bar_up" "Super+Ctrl+B shows the listed workspace's top bar" ||
+    fail G-SCROLL-WS-TOP-BAR "Super+Ctrl+B did not bring the top bar back on the listed workspace"
+tuna_gsettings_reset org.tuna.shell.strip workspaces-without-top-bar
+# Time for the reset to arrive: the bar is up before and after it.
+sleep 1
+cstate "$ws_bar_up" "top bar up after the reset" ||
+    fail G-SCROLL-WS-TOP-BAR "the top bar is hidden after workspaces-without-top-bar was reset"
+tuna_gsettings_reset org.gnome.desktop.wm.preferences workspace-names
+tuna_gsettings_set org.tuna.shell.wm layout-mode windowed
+cstate ".session_mode == \"gnome\" and .active_workspace == $ws_name_home" "floating after the workspace top bar" ||
+    fail G-SCROLL-WS-TOP-BAR "layout-mode windowed did not leave scroll mode on the first workspace"
+pass G-SCROLL-WS-TOP-BAR "workspaces-without-top-bar hides the top bar on the listed workspace only, live, and Super+Ctrl+B brings it back there"
+sleep 1
+
 # Named workspaces that always exist (#2006): keep-named-workspaces keeps
 # every position up to the last name, plus one empty workspace, in scroll
 # mode. The one name goes past every workspace there is now.

@@ -408,11 +408,15 @@ class Selection(unittest.TestCase):
         # The rounded-blur parity harness and the blur code it alone covers.
         for path in ("scripts/tuna-blur-parity", "scripts/lib/tuna-blur-parity.py",
                      "tests/blur-reference/blur.js", "scripts/lib/background_effect_oracle.py",
-                     "scripts/tuna-background-effect-proof",
+                     "scripts/tuna-background-effect-proof", "scripts/tuna-toplevel-drag-proof",
                      "scripts/lib/tuna-background-effect-client.c"):
             self.assertEqual(pr(path), ["blur-parity", "arch-package"], path)
         self.assertIn("blur-parity", pr("crates/compositor/src/background_blur.rs"))
         self.assertIn("blur-parity", pr("crates/compositor/src/runtime.rs"))
+        # G-TOPLEVEL-DRAG-BROWSER, beside gtk-shell's G-TOPLEVEL-DRAG.
+        for path in ("crates/compositor/src/toplevel_drag.rs", "crates/compositor/src/windows/toplevel_drag.rs"):
+            self.assertIn("blur-parity", pr(path), path)
+            self.assertIn("gtk-shell", pr(path), path)
         self.assertIn("blur-parity", pr("crates/shell-gtk/src/blur_my_shell.rs"))
         self.assertNotIn("blur-parity", pr("crates/compositor/src/occlusion.rs", run=0))
         # The real-GTK session restore gate (#1631): its harness and pinned
