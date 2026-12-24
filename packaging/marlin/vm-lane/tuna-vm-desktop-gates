@@ -26,6 +26,8 @@ session-user GTK fixtures it launches from this same file:
   --tray-observe             the shell's own AT-SPI tree, fixed tray labels only
   --a11y-dump PID [FRAMES]   the shell's showing, named AT-SPI nodes in tree
                              order, with role, state and window extents
+  --a11y-dump-whole PID      every node of that tree with a name, description
+                             or text of its own, showing or not
   --a11y-client NONCE 4.0|3.0
                              an external client of that GTK outside the shell:
                              prints the toolkit's gtk-enable-animations now and
@@ -196,6 +198,12 @@ SOUND_PACKAGES = ("libcanberra", "gtk3", "tuna-desktop")
 SHIPPED_PACKAGES = pathlib.Path("/usr/share/tuna-vm/shipped-packages.txt")
 SOUND_RATE, SOUND_SECONDS = 24000, 8
 SOUND_CASE_SECONDS = 60
+# V-NOTIFY-LOCK: the fixture apps and the one policy key each differs by.
+NOTIFY_SCHEMA = "org.gnome.desktop.notifications"
+NOTIFY_LOCK_ROLES = {"private": None, "detailed": ("details-in-lock-screen", "true"),
+                     "hidden": ("show-in-lock-screen", "false"), "off": ("enable", "false")}
+NOTIFY_LOCK_GLOBALS = ("show-banners", "show-in-lock-screen")
+NOTIFY_LOCK_RUN = pathlib.Path("/run")
 # J-SEARCH-COMPOSE-*: the providers, by desktop id in alphabetical order.
 # `zlate` heads sort-order; `shadow` is a second .ini for burst's desktop id;
 # `optin` alone is DefaultDisabled, so off until `enabled` names it.
@@ -623,32 +631,36 @@ def password_entry_observe():
             "text_chars": text_chars, "text_masked": text_masked, "text_revealed": text_revealed}
 
 
-def a11y_dump(everything=False):
+def a11y_dump(everything=False, whole=False):
     """The shell's showing, named AT-SPI nodes in tree order: the vocabulary of
     tests/a11y/*.txt (scripts/tuna-a11y-golden), plus the state flags and
     window-relative extents the lane clicks by. A node that is not showing
     hides its subtree, which keeps the walk to what is on screen. FRAMES
     (comma separated) limits it to those top-level windows. `everything`
-    keeps unnamed nodes too, for rows known only by the labels in them."""
+    keeps unnamed nodes too, for rows known only by the labels in them.
+    `whole` walks what is not showing as well, with untruncated descriptions
+    and any text a node exposes beyond its name, and lists in `lost` what it
+    could not read, so that a caller can prove a text absent."""
     import gi
     gi.require_version("Atspi", "2.0")
     from gi.repository import Atspi, GLib
     shell = int(sys.argv[2])
     only = set(sys.argv[3].split(",")) if len(sys.argv) > 3 else None
     Atspi.set_timeout(1000, 1000)
-    deadline = time.monotonic() + 25
+    deadline = time.monotonic() + (60 if whole else 25)
     desktop = Atspi.get_desktop(0)
     apps = [desktop.get_child_at_index(i) for i in range(min(desktop.get_child_count(), 64))]
     apps = [a for a in apps if a is not None and a.get_process_id() == shell]
     if len(apps) != 1:
         raise RuntimeError("the application's accessibility root is not unique")
-    nodes, visited = [], 0
-    pending = [(apps[0], None, 0)]
+    nodes, lost, visited = [], [], 0
+    pending = [(apps[0], None, 0, True)]
     while pending:
-        node, toplevel, depth = pending.pop()
+        node, toplevel, depth, inside = pending.pop()
         visited += 1
-        if visited > 6000 or time.monotonic() > deadline:
+        if visited > (20000 if whole else 6000) or time.monotonic() > deadline:
             raise RuntimeError("shell accessibility walk exceeded its bound")
+        name = ""
         try:
             name = node.get_name() or ""
             if depth == 1:
@@ -656,9 +668,23 @@ def a11y_dump(everything=False):
                 if only is not None and name not in only:
                     continue
             states = node.get_state_set()
-            if depth >= 1 and not states.contains(Atspi.StateType.SHOWING):
+            showing = depth == 0 or (inside and states.contains(Atspi.StateType.SHOWING))
+            if whole and depth >= 1:
+                row = {"role": node.get_role_name(), "name": name, "toplevel": toplevel, "depth": depth,
+                       "showing": showing, "description": node.get_description() or "", "extents": None}
+                exposed = node.get_text_iface()
+                if exposed is not None:
+                    text = Atspi.Text.get_text(exposed, 0, Atspi.Text.get_character_count(exposed))
+                    if text and text != name:
+                        row["text"] = text
+                if showing:
+                    extents = node.get_extents(Atspi.CoordType.WINDOW)
+                    row["extents"] = [extents.x, extents.y, extents.width, extents.height]
+                if name or row["description"] or "text" in row:
+                    nodes.append(row)
+            elif depth >= 1 and not showing:
                 continue
-            if depth >= 1 and (name or everything):
+            elif depth >= 1 and (name or everything):
                 extents = node.get_extents(Atspi.CoordType.WINDOW)
                 nodes.append({"role": node.get_role_name(), "name": name, "toplevel": toplevel, "depth": depth,
                               "description": (node.get_description() or "")[:80],
@@ -666,11 +692,15 @@ def a11y_dump(everything=False):
                               or states.contains(Atspi.StateType.PRESSED),
                               "focused": states.contains(Atspi.StateType.FOCUSED),
                               "extents": [extents.x, extents.y, extents.width, extents.height]})
-            children = [node.get_child_at_index(i) for i in range(min(node.get_child_count(), 256))]
-        except GLib.Error:
+            count = node.get_child_count()
+            children = [node.get_child_at_index(i) for i in range(count if whole else min(count, 256))]
+        except GLib.Error as error:
+            lost.append({"name": name, "toplevel": toplevel, "depth": depth, "error": str(error)[:120]})
             continue  # a node that went away mid-walk (a closing banner or menu row)
-        pending.extend((child, toplevel, depth + 1) for child in reversed(children) if child is not None)
-    return {"nodes": nodes, "visited": visited, "time": time.monotonic()}
+        lost += [{"name": name, "toplevel": toplevel, "depth": depth, "error": "a child it counts is missing"}
+                 for child in children if child is None]
+        pending.extend((child, toplevel, depth + 1, showing) for child in reversed(children) if child is not None)
+    return {"nodes": nodes, "visited": visited, "time": time.monotonic(), **({"lost": lost} if whole else {})}
 
 
 def a11y_client(version):
@@ -1601,6 +1631,12 @@ def a11y(frames):
     return {**json.loads(call_user(*argv, timeout=40)), "scene": scene()}
 
 
+def a11y_whole():
+    """The shell's whole tree, showing or not (V-NOTIFY-LOCK's absences)."""
+    argv = [sys.executable, SELF, "--a11y-dump-whole", str(session_shell())]
+    return {**json.loads(call_user(*argv, timeout=70)), "scene": scene()}
+
+
 def ensure_user_dir(path):
     missing = []
     while not path.exists():
@@ -1862,6 +1898,108 @@ def notify(action, key, *args):
         log.unlink(missing_ok=True)
         return {"stopped": stopped}
     raise ValueError("unknown notify action")
+
+
+def notify_lock(action, key, *args):
+    """V-NOTIFY-LOCK's four apps, each with its own lock-screen policy, and
+    their notifications through the real Notify call. `stop` undoes it all."""
+    saved = NOTIFY_LOCK_RUN / f"tuna-vm-notify-lock-{key}.json"
+    ids = {role: f"tuna-vm-gates-{key}-lock-{role}" for role in NOTIFY_LOCK_ROLES}
+    names = {role: f"Tuna VM Lock {role.title()} {key[:8]}" for role in NOTIFY_LOCK_ROLES}
+    entries = {role: APPS_DIR / f"{ident}.desktop" for role, ident in ids.items()}
+    # The ids are canonical already (notification_policy.rs canonical_app_id).
+    paths = {role: f"{NOTIFY_SCHEMA}.application:/org/gnome/desktop/notifications/application/{ident}/"
+             for role, ident in ids.items()}
+
+    def setting(operation, *arguments):
+        return call_user("gsettings", operation, *arguments)
+
+    def bus(method, *arguments):
+        return call_user("gdbus", "call", "--session", "--dest", "org.freedesktop.Notifications", "--object-path",
+                         "/org/freedesktop/Notifications", "--method", f"org.freedesktop.Notifications.{method}",
+                         "--", *arguments)
+
+    def children():
+        return ast.literal_eval(setting("get", NOTIFY_SCHEMA, "application-children").removeprefix("@as "))
+
+    if action == "start" and not args:
+        if saved.exists():
+            raise RuntimeError("the lock notification fixtures already exist")
+        original = {name: setting("get", NOTIFY_SCHEMA, name) for name in NOTIFY_LOCK_GLOBALS}
+        saved.write_text(json.dumps({"globals": original, "sent": []}))
+        ensure_user_dir(APPS_DIR)
+        for role, path in entries.items():
+            # Listed, the two names that must be nowhere would label the app
+            # grid. The shell reads a NoDisplay app's policy all the same.
+            unlisted = "NoDisplay=true\n" if role in ("hidden", "off") else ""
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+            with os.fdopen(fd, "w") as stream:
+                stream.write(f"[Desktop Entry]\nType=Application\nName={names[role]}\nExec=true\n{unlisted}")
+            os.chown(path, OWNER.pw_uid, OWNER.pw_gid)
+        for role, policy in NOTIFY_LOCK_ROLES.items():
+            if policy is not None:
+                setting("set", paths[role], *policy)
+        for name in NOTIFY_LOCK_GLOBALS:
+            setting("set", NOTIFY_SCHEMA, name, "true")
+        return {"names": names}
+    if action == "send" and len(args) in (4, 5):
+        role, title, body, urgency, replaces = (*args, "0")[:5]
+        if not (role in ids and TEXT.fullmatch(title) and TEXT.fullmatch(body) and urgency in ("normal", "critical")):
+            raise ValueError("invalid lock notification")
+        state = json.loads(saved.read_text()) if saved.exists() else None
+        if state is None:
+            raise RuntimeError("the lock notification fixtures were not started")
+        if replaces not in ("0", *map(str, state["sent"])):
+            raise ValueError("only this fixture's own notifications may be replaced")
+        # The sender's name is the app's, so a leak is one name to look for.
+        reply = bus("Notify", names[role], replaces, "", title, body, "[]",
+                    f"{{'desktop-entry': <'{ids[role]}'>, 'urgency': <byte {2 if urgency == 'critical' else 1}>}}",
+                    "-1")
+        ident = int(re.fullmatch(r"\(uint32 ([0-9]+),\)", reply)[1])
+        state["sent"] = sorted({*state["sent"], ident})
+        saved.write_text(json.dumps(state))
+        return {"id": ident}
+    if action == "details" and len(args) == 1 and args[0] in ("true", "false"):
+        if not saved.exists():
+            raise RuntimeError("the lock notification fixtures were not started")
+        setting("set", paths["private"], "details-in-lock-screen", args[0])
+        return {"details-in-lock-screen": args[0]}
+    if action == "stop" and not args:
+        if not saved.exists():
+            return {"restored": True, "errors": []}
+        state, errors = json.loads(saved.read_text()), []
+
+        def step(what, act):
+            try:
+                act()
+            except Exception as error:  # noqa: BLE001 - reported; the other steps still run
+                errors.append(f"{what}: {type(error).__name__}: {error}"[:200])
+
+        def forget():
+            # Only our own registrations go: another app's may be new.
+            kept = [child for child in children() if child not in ids.values()]
+            setting("set", NOTIFY_SCHEMA, "application-children", repr(kept))
+
+        def confirm():
+            now = {name: setting("get", NOTIFY_SCHEMA, name) for name in NOTIFY_LOCK_GLOBALS}
+            if now != state["globals"] or set(children()) & set(ids.values()) \
+                    or any(path.exists() for path in entries.values()):
+                raise RuntimeError(f"left behind: {now}, {children()}")
+        # Closed before any policy changes: an app switched on again gets
+        # back what it filed.
+        for ident in state["sent"]:
+            step(f"close {ident}", lambda ident=ident: bus("CloseNotification", str(ident)))
+        for role in ids:
+            step(f"entry {role}", lambda role=role: entries[role].unlink(missing_ok=True))
+            step(f"policy {role}", lambda role=role: setting("reset-recursively", paths[role]))
+        step("application-children", forget)
+        for name, value in state["globals"].items():
+            step(name, lambda name=name, value=value: setting("set", NOTIFY_SCHEMA, name, value))
+        step("confirm", confirm)
+        if not errors:
+            saved.unlink()
+        return {"restored": not errors, "errors": errors}
+    raise ValueError("invalid lock notification request")
 
 
 def banners(action, value=None):
@@ -3397,6 +3535,9 @@ def main():
     if len(sys.argv) in (3, 4) and sys.argv[1] == "--a11y-dump":
         print(json.dumps(a11y_dump()))
         return
+    if len(sys.argv) == 3 and sys.argv[1] == "--a11y-dump-whole":
+        print(json.dumps(a11y_dump(whole=True)))
+        return
     if len(sys.argv) == 3 and sys.argv[1] == "--a11y-dump-all":
         print(json.dumps(a11y_dump(everything=True)))
         return
@@ -3466,6 +3607,8 @@ def main():
         result = tray(action.removeprefix("gates-tray-"), nonce(args[0]))
     elif action == "gates-a11y":
         result = a11y(args)
+    elif action == "gates-a11y-whole":
+        result = a11y_whole()
     elif action == "gates-a11y-client":
         result = a11y_client_gate(nonce(args[0]), *args[1:])
     elif action == "gates-a11y-menu":
@@ -3480,6 +3623,8 @@ def main():
         result = apps(args[0], nonce(args[1]))
     elif action == "gates-notify":
         result = notify(args[0], nonce(args[1]), *args[2:])
+    elif action == "gates-notify-lock":
+        result = notify_lock(args[0], nonce(args[1]), *args[2:])
     elif action == "gates-banners":
         result = banners(*args)
     elif action == "gates-portal":
