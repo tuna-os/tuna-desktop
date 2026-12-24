@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! drm-smoke's D-DIRECT-SCANOUT client (#1045): a fullscreen window whose
-//! buffers the display hardware can read directly.
+//! drm-smoke's D-DIRECT-SCANOUT and D-SCANOUT-TRANCHE client (#1045): a
+//! fullscreen window whose buffers the display hardware can read directly.
 //!
 //! Usage: tuna-scanout-client /dev/dri/cardN
 //!
@@ -12,11 +12,17 @@
 //! window out of fullscreen. Where wp_tearing_control_v1 is offered (#2660)
 //! it asks for async page flips. Prints `TEARING offered` or `TEARING absent`, `PITCH <bytes>` once its first frame is
 //! committed and `FRAMES <n>` every 30 frames.
+//!
+//! Prints `DMABUF <version>`, the version the compositor offers. From version
+//! 4 it asks for its surface's feedback and prints `SCANOUT_TRANCHE on` for
+//! every one with a scanout tranche that lists its own buffers' layout, and
+//! `SCANOUT_TRANCHE off` for every other.
 use std::collections::{HashMap, HashSet};
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::fs::FileExt;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use smithay::backend::allocator::{Fourcc, Modifier};
+use smithay::backend::allocator::Fourcc;
 use wayland_client::protocol::{
     wl_buffer::{self, WlBuffer},
     wl_callback::{self, WlCallback},
@@ -29,6 +35,9 @@ use wayland_client::protocol::{
 use wayland_client::{delegate_noop, Connection, Dispatch, Proxy, QueueHandle, WEnum};
 use wayland_protocols::wp::linux_dmabuf::zv1::client::{
     zwp_linux_buffer_params_v1::{Flags, ZwpLinuxBufferParamsV1},
+    zwp_linux_dmabuf_feedback_v1::{
+        self as dmabuf_feedback, TrancheFlags, ZwpLinuxDmabufFeedbackV1,
+    },
     zwp_linux_dmabuf_v1::{self as linux_dmabuf, ZwpLinuxDmabufV1},
 };
 use wayland_protocols::wp::tearing_control::v1::client::{
@@ -43,6 +52,9 @@ use wayland_protocols::xdg::shell::client::{
 
 /// Pixels at the end of each row that are not shown.
 const PADDING: u32 = 64;
+
+/// The buffers' format and modifier.
+const LAYOUT: (u32, u64) = (Fourcc::Xrgb8888 as u32, 0);
 
 static WINDOWED: AtomicBool = AtomicBool::new(false);
 
@@ -61,6 +73,13 @@ struct Client {
     /// By buffer index: the compositor holds it.
     busy: [bool; 3],
     pointer: Option<WlPointer>,
+    /// The feedback's format table: 16-byte (format, padding, modifier)
+    /// entries.
+    format_table: Vec<u8>,
+    /// The tranche arriving now is for scanout.
+    scanout: bool,
+    /// The feedback arriving now has a scanout tranche with [`LAYOUT`].
+    scans_out: bool,
 }
 
 impl Client {
@@ -117,6 +136,48 @@ impl Dispatch<ZwpLinuxDmabufV1, ()> for Client {
         {
             let modifier = (u64::from(modifier_hi) << 32) | u64::from(modifier_lo);
             state.formats.insert((format, modifier));
+        }
+    }
+}
+
+impl Dispatch<ZwpLinuxDmabufFeedbackV1, ()> for Client {
+    fn event(
+        state: &mut Self,
+        _: &ZwpLinuxDmabufFeedbackV1,
+        event: dmabuf_feedback::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            dmabuf_feedback::Event::FormatTable { fd, size } => {
+                state.format_table = vec![0; size as usize];
+                std::fs::File::from(fd)
+                    .read_exact_at(&mut state.format_table, 0)
+                    .expect("read the format table");
+            }
+            dmabuf_feedback::Event::TrancheFlags { flags } => {
+                state.scanout = matches!(
+                    flags,
+                    WEnum::Value(flags) if flags.contains(TrancheFlags::Scanout)
+                );
+            }
+            dmabuf_feedback::Event::TrancheFormats { indices } if state.scanout => {
+                let (entries, _) = state.format_table.as_chunks::<16>();
+                state.scans_out |= indices.as_chunks::<2>().0.iter().any(|index| {
+                    let [a, b, c, d, _, _, _, _, modifier @ ..] =
+                        entries[usize::from(u16::from_ne_bytes(*index))];
+                    (
+                        u32::from_ne_bytes([a, b, c, d]),
+                        u64::from_ne_bytes(modifier),
+                    ) == LAYOUT
+                });
+            }
+            dmabuf_feedback::Event::Done => {
+                let on = std::mem::take(&mut state.scans_out);
+                println!("SCANOUT_TRANCHE {}", if on { "on" } else { "off" });
+            }
+            _ => {}
         }
     }
 }
@@ -352,6 +413,13 @@ fn main() {
     let dmabuf: ZwpLinuxDmabufV1 = client.bind(&registry, &qh, 3);
     let _seat: WlSeat = client.bind(&registry, &qh, 1);
     let surface = compositor.create_surface(&qh, ());
+    // The buffers stay on the version 3 object: later ones list no formats.
+    let (_, offered) = client.globals[ZwpLinuxDmabufV1::interface().name];
+    println!("DMABUF {offered}");
+    if offered >= 4 {
+        let feedback: ZwpLinuxDmabufV1 = client.bind(&registry, &qh, 4);
+        feedback.get_surface_feedback(&surface, &qh, ());
+    }
     let tearing = WpTearingControlManagerV1::interface().name;
     let _tearing = if client.globals.contains_key(tearing) {
         let manager: WpTearingControlManagerV1 = client.bind(&registry, &qh, 1);
@@ -372,8 +440,7 @@ fn main() {
     while !client.configured || client.size.is_none() {
         queue.blocking_dispatch(&mut client).expect("configure");
     }
-    let format = Fourcc::Xrgb8888 as u32;
-    let modifier = u64::from(Modifier::Linear);
+    let (format, modifier) = LAYOUT;
     assert!(
         client.formats.contains(&(format, modifier)),
         "XRGB8888 LINEAR is not advertised: {:x?}",

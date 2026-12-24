@@ -213,7 +213,10 @@ def verify_restored_report(report, expected_main_size):
 
 
 def verify_negative_control(report, plain_windows, forbidden_main_rect):
-    """Check `--no-session` run never opens/restores a session and places windows as usual."""
+    """Check `--no-session` run never opens/restores a session and places windows as usual.
+
+    `forbidden_main_rect` is None when no restored rectangle is known; the caller
+    must then report that this comparison was not made."""
     events = (report or {}).get("events") or []
     problems = []
     session_events = [ev for ev in events if ev.startswith(("restored", "session"))]
@@ -226,7 +229,7 @@ def verify_negative_control(report, plain_windows, forbidden_main_rect):
         rect = win.get("rect")
         if not rect or rect[2:] != START_SIZE:
             problems.append(f"negative-control window {win.get('id')} has size {rect[2:] if rect else None}, expected {START_SIZE}")
-        if rect == list(forbidden_main_rect):
+        if forbidden_main_rect is not None and rect == list(forbidden_main_rect):
             problems.append(f"negative-control window {win.get('id')} matched restored rect {list(forbidden_main_rect)}")
     return problems
 

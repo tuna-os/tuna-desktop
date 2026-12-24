@@ -1064,6 +1064,14 @@ class SearchResultFocus(unittest.TestCase):
     """GNOME 51's search keynav (#1516): Shift+Tab from the entry reaches
     the last result and walks back to Disks; other failures still raise."""
 
+    def test_the_typed_default_is_announced_before_the_result_capture(self):
+        # The shell also speaks the default result half a second after the
+        # typing (#352): inside the capture it could pass for focus speech.
+        source = (Path(__file__).resolve().parents[1] / "tuna-vm-lane").read_text(encoding="utf-8")
+        typed = source.index('qmp.type_text("disks")')
+        capture = source.index('public_capture("orca-overview-result"')
+        self.assertRegex(source[typed:capture], r"(?m)^ +time\.sleep\(2\)$")
+
     def focus_result(self, outcomes):
         file = Path(__file__).resolve().parents[1] / "tuna-vm-lane"
         tree = ast.parse(file.read_text())
