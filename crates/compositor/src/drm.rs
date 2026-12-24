@@ -329,6 +329,15 @@ impl DrmOutput {
         }
     }
 
+    /// Nothing this output drew is known to be on screen any more: another
+    /// VT owns it, scanout was reset or the CRTC turned off.
+    fn reset_scanout(&mut self) {
+        self.scanout_lock.reset();
+        if let Some(direct) = &mut self.direct_scanout {
+            direct.stopped();
+        }
+    }
+
     /// Turn the CRTC off (GNOME Settings disabled the monitor): queued
     /// frames are dropped, never presented.
     fn switch_off(&mut self) {
@@ -352,7 +361,7 @@ impl DrmOutput {
         self.awaiting_configuration_commit = false;
         self.pending = false;
         self.reset_pacing();
-        self.scanout_lock.reset();
+        self.reset_scanout();
         self.last_frame = None;
         self.damage_tracker = None;
     }
@@ -1072,7 +1081,7 @@ impl DrmBackend {
                     output.recovery_hdr = false;
                     output.pending = false;
                     output.reset_pacing();
-                    output.scanout_lock.reset();
+                    output.reset_scanout();
                     output.last_frame = None;
                     output.damage_tracker = None;
                 }
@@ -1119,7 +1128,7 @@ impl DrmBackend {
             output.recovery_hdr |= output.hdr_buffer.take().is_some();
             output.pending = false;
             output.reset_pacing();
-            output.scanout_lock.reset();
+            output.reset_scanout();
             output.last_frame = None;
             output.damage_tracker = None;
         }
@@ -1678,7 +1687,7 @@ impl DrmBackend {
             if !out.enabled {
                 out.surface_mut().reset_buffers();
                 out.pending = false;
-                out.scanout_lock.reset();
+                out.reset_scanout();
             }
             out.reset_pacing();
             out.color_mode = layout.color_mode;
@@ -2142,7 +2151,7 @@ impl DrmBackend {
                 // Another VT owns the screen now.
                 for out in &mut self.outputs {
                     out.reset_cursor_plane();
-                    out.scanout_lock.reset();
+                    out.reset_scanout();
                 }
             }
             SessionEvent::ActivateSession => {
@@ -2172,7 +2181,7 @@ impl DrmBackend {
                     out.surface_mut().reset_buffers();
                     out.pending = false;
                     out.reset_pacing();
-                    out.scanout_lock.reset();
+                    out.reset_scanout();
                     out.last_frame = None;
                     out.damage_tracker = None;
                     // Another VT owner may have changed the ramp
@@ -2236,7 +2245,7 @@ impl DrmBackend {
             out.surface_mut().reset_buffers();
             out.pending = false;
             out.reset_pacing();
-            out.scanout_lock.reset();
+            out.reset_scanout();
             out.last_frame = None;
             out.damage_tracker = None;
             out.wake_trace = trace;

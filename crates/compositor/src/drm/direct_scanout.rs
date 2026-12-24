@@ -18,13 +18,18 @@
 //! so a candidate's dmabuf feedback lists those ahead of the renderer's
 //! ([`tranche_formats`], [`crate::State::set_scanout_feedback`]).
 
+use std::error::Error;
 use std::ffi::OsStr;
+use std::io;
 
 use smithay::backend::allocator::{
     format::{get_opaque, FormatSet},
     Buffer as _, Format, Modifier,
 };
-use smithay::backend::drm::gbm::{framebuffer_from_dmabuf, GbmFramebuffer};
+use smithay::backend::drm::gbm::{
+    framebuffer_from_dmabuf, Error as FramebufferError, GbmFramebuffer,
+};
+use smithay::backend::drm::{DrmAccessError, GbmBufferedSurfaceError};
 use smithay::backend::renderer::{
     element::{Element, Id, RenderElement, UnderlyingStorage},
     gles::GlesRenderer,
@@ -67,6 +72,40 @@ pub enum Fallback {
     Buffer,
     /// The kernel does not scan out this kind of buffer here.
     Refused,
+    /// The attempt failed for a reason that says nothing of the buffer.
+    Failed,
+}
+
+/// The error of the output's [`super::ScanoutSurface`].
+type SurfaceError = GbmBufferedSurfaceError<io::Error>;
+
+/// Whether the kernel turned a commit down because of what it would show, so
+/// that this kind of buffer would fail again. A device that is paused, busy,
+/// owned by another VT or gone says nothing of the buffer.
+fn commit_rejects_buffer(error: &SurfaceError) -> bool {
+    // What a legacy surface, which has no atomic test, always answers.
+    matches!(error, SurfaceError::NoSupportedPlaneFormat)
+        || matches!(
+            os_error(error),
+            Some(libc::EINVAL | libc::ERANGE | libc::ENOSPC | libc::EOPNOTSUPP)
+        )
+}
+
+/// The errno behind `error`.
+fn os_error(error: &(dyn Error + 'static)) -> Option<i32> {
+    std::iter::successors(Some(error), |error| (*error).source())
+        .find_map(|error| error.downcast_ref::<io::Error>())
+        .and_then(io::Error::raw_os_error)
+}
+
+/// Whether a dmabuf that could not become a framebuffer never will. Drivers
+/// name no common errno for a layout they do not know, but this step commits
+/// nothing: only a shortage or an interruption has another cause.
+fn import_rejects_buffer(error: &io::Error) -> bool {
+    !matches!(
+        error.raw_os_error(),
+        Some(libc::ENOMEM | libc::EMFILE | libc::ENFILE | libc::EINTR | libc::EAGAIN)
+    )
 }
 
 /// What rules direct scanout out besides the frame's own elements.
@@ -302,10 +341,10 @@ impl DirectScanout {
     fn decided(&mut self, fallback: Option<Fallback>) {
         self.fallback = fallback;
         // Another window, or the same one later, gets a new attempt. An
-        // unlit CRTC says nothing of the scene: a refused commit leaves one.
+        // unlit CRTC says nothing of the scene: a failed commit leaves one.
         if !matches!(
             fallback,
-            None | Some(Fallback::Refused | Fallback::CrtcUnlit)
+            None | Some(Fallback::Refused | Fallback::Failed | Fallback::CrtcUnlit)
         ) {
             self.refused.clear();
         }
@@ -342,43 +381,60 @@ impl DirectScanout {
             return Err(Fallback::Refused);
         }
         // The surface is opaque, so an alpha channel is ignored.
-        let tested =
-            framebuffer_from_dmabuf(surface.surface().device_fd(), gbm, dmabuf, true, false)
-                .map_err(|error| error.to_string())
-                .and_then(|fb| {
-                    surface
-                        .test_framebuffer(&fb)
-                        .map_err(|error| error.to_string())?;
-                    Ok(fb)
-                });
-        match tested {
-            Ok(fb) => Ok(ClientFrame {
-                fb,
-                buffer: buffer.clone(),
-                format,
-                index,
-            }),
-            Err(error) => {
-                self.refuse(format, &error);
-                Err(Fallback::Refused)
-            }
-        }
+        let fb = framebuffer_from_dmabuf(surface.surface().device_fd(), gbm, dmabuf, true, false)
+            .map_err(|error| {
+            let (FramebufferError::Import(source)
+            | FramebufferError::Drm(DrmAccessError { source, .. })) = &error;
+            let error_text = format!("{error}: {source}");
+            self.failed(format, &error_text, import_rejects_buffer(source))
+        })?;
+        surface
+            .test_framebuffer(&fb)
+            .map_err(|error| self.commit_failed(format, &error))?;
+        Ok(ClientFrame {
+            fb,
+            buffer: buffer.clone(),
+            format,
+            index,
+        })
     }
 
-    /// The kernel turned a buffer of `format` down.
-    pub(crate) fn refuse(&mut self, format: Format, error: &str) {
-        eprintln!(
-            "tuna-compositor: drm: {}: direct scanout of {format:?}: {error}; compositing",
-            self.name
-        );
-        self.refused.push(format);
-        self.fallback = Some(Fallback::Refused);
+    /// The kernel did not take a commit, or its test, that shows a buffer of
+    /// `format`.
+    pub(crate) fn commit_failed(&mut self, format: Format, error: &SurfaceError) -> Fallback {
+        self.failed(format, &error.to_string(), commit_rejects_buffer(error))
+    }
+
+    /// A buffer of `format` cannot be shown now or, if it was `rejected`, for
+    /// as long as this scene lasts.
+    fn failed(&mut self, format: Format, error: &str, rejected: bool) -> Fallback {
+        let fallback = if rejected {
+            self.refused.push(format);
+            Fallback::Refused
+        } else {
+            Fallback::Failed
+        };
+        // One that is tried again may fail the same way every frame.
+        if rejected || self.fallback != Some(fallback) {
+            eprintln!(
+                "tuna-compositor: drm: {}: direct scanout of {format:?}: {error}; compositing",
+                self.name
+            );
+        }
+        self.fallback = Some(fallback);
+        fallback
     }
 
     /// A frame was queued: a client's buffer, or a composited one.
     pub(crate) fn queued(&mut self, direct: bool) {
         self.active = direct;
         self.frames += u64::from(direct);
+    }
+
+    /// What was queued is no longer on screen: the CRTC went off, its buffers
+    /// were dropped or another VT owns it.
+    pub(crate) fn stopped(&mut self) {
+        self.active = false;
     }
 
     /// The plane shows a client's buffer, so the swapchain's buffers and
@@ -396,6 +452,7 @@ impl DirectScanout {
     /// The output shows nothing: withdraw the tranche from every surface.
     pub(crate) fn withdraw(&mut self) {
         self.hinted = Hinted::NONE;
+        self.stopped();
     }
 
     /// The surfaces to tell of the tranche, for
@@ -440,8 +497,11 @@ fn enabled(value: Option<&OsStr>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::fd::OwnedFd;
+
     use crate::native_repaint::Tracked;
     use smithay::backend::allocator::Fourcc;
+    use smithay::backend::drm::{DrmDevice, DrmDeviceFd, DrmError};
     use smithay::backend::renderer::element::{solid::SolidColorRenderElement, Id, Kind};
     use smithay::backend::renderer::Color32F;
 
@@ -665,14 +725,96 @@ mod tests {
             modifier: Modifier::Linear,
         };
         let mut direct = DirectScanout::new("Virtual-1", Vec::new());
-        direct.refuse(format, "EINVAL");
-        // A refused commit leaves the CRTC unlit for a frame.
-        for reason in [Some(Fallback::Refused), Some(Fallback::CrtcUnlit), None] {
+        direct.commit_failed(format, &os(libc::EINVAL));
+        // A failed commit leaves the CRTC unlit for a frame.
+        for reason in [
+            Some(Fallback::Refused),
+            Some(Fallback::CrtcUnlit),
+            Some(Fallback::Failed),
+            None,
+        ] {
             direct.decided(reason);
             assert_eq!(direct.refused, [format], "{reason:?}");
         }
         direct.decided(Some(Fallback::NotFullscreen));
         assert!(direct.refused.is_empty());
+    }
+
+    /// A surface error with `errno` at the end of its chain of causes.
+    fn os(errno: i32) -> SurfaceError {
+        SurfaceError::GbmError(io::Error::from_raw_os_error(errno))
+    }
+
+    #[test]
+    fn direct_scanout_refuses_a_layout_only_for_errors_that_reject_the_buffer() {
+        let format = Format {
+            code: Fourcc::Xrgb8888,
+            modifier: Modifier::Linear,
+        };
+        for error in [
+            os(libc::EINVAL),
+            os(libc::ERANGE),
+            os(libc::ENOSPC),
+            os(libc::EOPNOTSUPP),
+            SurfaceError::NoSupportedPlaneFormat,
+        ] {
+            let mut direct = DirectScanout::new("Virtual-1", Vec::new());
+            assert_eq!(direct.commit_failed(format, &error), Fallback::Refused);
+            assert_eq!(direct.refused, [format], "{error}");
+            assert_eq!(direct.snapshot(true)["fallback"], "Refused");
+        }
+        for error in [
+            SurfaceError::DrmError(DrmError::DeviceInactive),
+            os(libc::EACCES),
+            os(libc::EPERM),
+            os(libc::EBUSY),
+            os(libc::EAGAIN),
+            os(libc::EINTR),
+            os(libc::ENOMEM),
+            os(libc::ENODEV),
+        ] {
+            let mut direct = DirectScanout::new("Virtual-1", Vec::new());
+            assert_eq!(direct.commit_failed(format, &error), Fallback::Failed);
+            assert!(direct.refused.is_empty(), "{error}");
+            assert_eq!(direct.snapshot(true)["fallback"], "Failed");
+        }
+    }
+
+    /// The kernel's errno, as the commit that failed wraps it.
+    #[test]
+    fn a_failed_drm_commit_names_its_errno() {
+        let null = std::fs::File::open("/dev/null").unwrap();
+        let fd = DrmDeviceFd::new(OwnedFd::from(null).into());
+        let Err(error) = DrmDevice::new(fd, false) else {
+            panic!("/dev/null is no DRM device");
+        };
+        assert_eq!(os_error(&SurfaceError::DrmError(error)), Some(libc::ENOTTY));
+    }
+
+    #[test]
+    fn direct_scanout_retries_an_import_that_failed_for_want_of_resources() {
+        for errno in [libc::ENOMEM, libc::EMFILE, libc::ENFILE, libc::EINTR] {
+            let error = io::Error::from_raw_os_error(errno);
+            assert!(!import_rejects_buffer(&error), "{error}");
+        }
+        for errno in [libc::EINVAL, libc::ENOSYS, libc::ENOENT] {
+            let error = io::Error::from_raw_os_error(errno);
+            assert!(import_rejects_buffer(&error), "{error}");
+        }
+        assert!(import_rejects_buffer(&io::Error::other("no errno")));
+    }
+
+    #[test]
+    fn direct_scanout_is_not_in_use_once_the_output_stops_showing_it() {
+        for stop in [DirectScanout::stopped, DirectScanout::withdraw] {
+            let mut direct = DirectScanout::new("Virtual-1", Vec::new());
+            direct.queued(true);
+            assert_eq!(direct.snapshot(true)["in_use"], true);
+            stop(&mut direct);
+            assert_eq!(direct.snapshot(true)["in_use"], false);
+            assert!(!direct.active());
+            assert_eq!(direct.snapshot(true)["frames"], 1, "still counted");
+        }
     }
 
     #[test]

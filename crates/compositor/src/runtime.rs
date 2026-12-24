@@ -10625,13 +10625,24 @@ impl Runtime {
                             Box::new(client.buffer),
                             flip,
                         ) {
-                            // Composite from here on.
+                            // Composite the frame instead.
                             if let Some(direct) = &mut out.direct_scanout {
-                                direct.refuse(format, &e.to_string());
+                                direct.commit_failed(format, &e);
                             }
                             out.last_frame = None;
                             out.damage_tracker = None;
                             owed = true;
+                            let mut probe = crate::gpu_reset::RendererResetProbe::new(
+                                renderer,
+                                reset_injection,
+                            );
+                            if let Some(status) = reset_monitor.after_error(
+                                crate::gpu_reset::error_is_context_lost(&e),
+                                &mut probe,
+                            ) {
+                                *pending_gpu_reset = Some(status);
+                                break;
+                            }
                             continue;
                         }
                         if let Some(direct) = &mut out.direct_scanout {

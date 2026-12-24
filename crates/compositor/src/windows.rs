@@ -2843,7 +2843,8 @@ impl WindowManager {
 
     /// Whether `surface` is part of a window that is fullscreen on, or
     /// covers, the output called `name` of `outputs`. Hidden windows count:
-    /// they are still fullscreen there.
+    /// they are still fullscreen there. So does a scroll-mode column that is
+    /// scrolled away: its geometry stays its output's.
     pub fn is_fullscreen_on(
         &self,
         surface: &WlSurface,
@@ -2858,12 +2859,10 @@ impl WindowManager {
             .iter()
             .filter(|(_, window)| window.surface.wl_surface().is_some_and(|s| *s == root))
             .any(|(id, window)| {
-                let on = Self::output_of(window.geometry, outputs);
-                // Scroll mode can move a fullscreen column off every output.
-                on.is_none_or(|(output, _)| output == name) && self.is_fullscreen(*id)
-                    || on.is_some_and(|(output, rect)| {
-                        output == name && window.geometry.contains_rect(*rect)
-                    })
+                Self::output_of(window.geometry, outputs).is_some_and(|(output, rect)| {
+                    output == name
+                        && (self.is_fullscreen(*id) || window.geometry.contains_rect(*rect))
+                })
             })
     }
 
