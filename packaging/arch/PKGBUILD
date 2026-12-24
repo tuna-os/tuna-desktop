@@ -108,7 +108,7 @@ build() {
     cargo build --frozen --release \
         -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-host -p tuna-shell-gtk \
         -p tuna-x11-frames -p tuna-greeter -p tuna-extension-ports -p tuna-identityd -p tuna-mcp \
-        -p tuna-dictation -p tuna-crash-agent -p tuna-portal-accounts
+        -p tuna-dictation -p tuna-crash-agent -p tuna-portal-accounts -p tuna-clouddrive
     # DEV only: retain the original native package's compiler, flags,
     # version and target directory while staging same-source proof ELFs.
     # No hook runs or payload is installed when the destination is unset.
@@ -119,7 +119,7 @@ build() {
 
 check() {
     local bin
-    for bin in tuna-compositor tuna-session tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter tuna-identityd tuna-mcp tuna-dictation-engine tuna-crash-agent tuna-portal-accounts; do
+    for bin in tuna-compositor tuna-session tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter tuna-identityd tuna-mcp tuna-dictation-engine tuna-crash-agent tuna-portal-accounts tuna-clouddrive; do
         local reported
         reported="$("${CARGO_TARGET_DIR:-$srcdir/target}/release/$bin" --version | awk '{print $NF}')"
         if [[ "$reported" != "$_semver" ]]; then
@@ -145,6 +145,11 @@ package() {
         "$pkgdir/usr/lib/systemd/user/tuna-identityd.service"
     install -Dm0644 "$root/share/dbus-1/services/org.tunaos.Identity1.service" \
         "$pkgdir/usr/share/dbus-1/services/org.tunaos.Identity1.service"
+    # The cloud drive service (#1977, ADR 0020): shipped, but nothing
+    # enables or starts it.
+    install -Dm0755 "$target/tuna-clouddrive" "$pkgdir/usr/bin/tuna-clouddrive"
+    install -Dm0644 "$root/share/systemd/user/tuna-clouddrive.service" \
+        "$pkgdir/usr/lib/systemd/user/tuna-clouddrive.service"
     # The Accounts portal for Flatpak apps (#1548), D-Bus activated likewise.
     install -Dm0755 "$target/tuna-portal-accounts" "$pkgdir/usr/bin/tuna-portal-accounts"
     install -Dm0644 "$root/share/systemd/user/tuna-portal-accounts.service" \

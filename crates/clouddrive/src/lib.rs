@@ -16,8 +16,9 @@
 //! - [`process`] finds and checks the folders of the `tuna-clouddrive` binary
 //!   (`main.rs`), which runs all of this on the session bus.
 //!
-//! No package has the binary or its user unit, and nothing starts it. It has
-//! been tested only against stand-ins, not a real Online Accounts or Nextcloud.
+//! The packages ship the binary and its user unit, but nothing enables or
+//! starts it. It has been tested only against stand-ins, not a real Online
+//! Accounts or Nextcloud.
 
 // The mock remote in `tests/support` names this crate as the integration
 // tests do.

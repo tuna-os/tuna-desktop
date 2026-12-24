@@ -759,7 +759,8 @@ OWNED = [
     # source, journey on the copy in the built .deb, and the
     # Arch package ships it too.
     # The cloud drive's plugin beside it also runs in desktop-proofs, against
-    # the real service (G-CLOUDDRIVE-FILES-MENU, #1979). No package has it yet.
+    # the real service (G-CLOUDDRIVE-FILES-MENU, #1979). No package installs
+    # the plugin yet.
     ("share/nautilus-python/extensions/tuna-clouddrive.py",
      ["journey", "arch-package", "desktop-proofs"]),
     ("share/nautilus-python/*", ["journey", "arch-package"]),
@@ -776,9 +777,10 @@ OWNED = [
     ("share/greeter/*", ["journey", *CORE, *PACKAGE_CONSUMERS]),
     # The cloud drive service (#1977): its contract test records
     # G-CLOUDDRIVE-* there, the Files plugin's and the built binary's
-    # included. No package has the binary or its user unit yet.
-    ("crates/clouddrive/*", ["desktop-proofs"]),
-    ("share/systemd/user/tuna-clouddrive.service", ["desktop-proofs"]),
+    # included. The packages ship the binary and its user unit, which
+    # journey's clean install checks (G-CLOUDDRIVE-DEB) and arch-package builds.
+    ("crates/clouddrive/*", ["journey", "arch-package", "desktop-proofs"]),
+    ("share/systemd/user/tuna-clouddrive.service", ["journey", "arch-package", "desktop-proofs"]),
     # The attended-help invitation library (#1825): its contract test records
     # G-ASSIST-* there, and nothing installs it.
     ("crates/assist/*", ["desktop-proofs"]),
@@ -950,6 +952,7 @@ OWNED = [
     ("scripts/lib/vm_lock_fprint.py", ["marlin-vm"]),
     ("scripts/lib/vm_lock_smartcard.py", ["marlin-vm"]),
     ("scripts/lib/vm_lock_keyring.py", ["marlin-vm"]),
+    ("scripts/lib/vm_lock_user_switch.py", ["marlin-vm"]),
     # The nested lock proof's fprintd (gtk-shell), also V-LOCK-FPRINT's in
     # the VM image.
     ("scripts/lib/tuna-fprintd-mock.py", [*CORE, "marlin-vm"]),
