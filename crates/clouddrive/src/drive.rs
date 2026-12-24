@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use url::Url;
 
-use crate::engine::{Engine, EngineError, ItemKind, Revision, Version};
+use crate::engine::{Engine, EngineError, ItemKind, Revision, Share, ShareKind, Version};
 use crate::store::{Base, Entries, Entry, Store};
 use crate::tree::{Digest, Exactly, Hashing, RelPath, Removal, Tree, MAX_DEPTH};
 
@@ -23,6 +23,8 @@ use crate::tree::{Digest, Exactly, Hashing, RelPath, Removal, Tree, MAX_DEPTH};
 const ATTEMPTS: usize = 4;
 /// The longest id of a version, in bytes.
 const MAX_VERSION_ID: usize = 1024;
+/// The longest name of a share's recipient, in bytes.
+const MAX_SHARE_NAME: usize = 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ItemState {
@@ -97,6 +99,8 @@ pub enum DriveError {
     NoWebUrl,
     /// The storage service offers no version history for the file.
     NoVersions,
+    /// The storage service offers no sharing for the file.
+    NoSharing,
     /// The item has no bytes and opens only in the browser.
     WebOnly,
     Local(io::Error),
@@ -113,6 +117,7 @@ impl fmt::Display for DriveError {
             Self::HeldChanged => f.write_str("these are not the held files"),
             Self::NoWebUrl => f.write_str("the file has no web address"),
             Self::NoVersions => f.write_str("the file has no version history"),
+            Self::NoSharing => f.write_str("the file cannot be shared"),
             Self::WebOnly => EngineError::WebOnly.fmt(f),
             Self::Local(error) => write!(f, "local file: {error}"),
             Self::Engine(error) => error.fmt(f),
@@ -504,6 +509,34 @@ impl Drive {
         }
         versions.sort_by(|a, b| b.modified.cmp(&a.modified).then_with(|| a.id.cmp(&b.id)));
         Ok(versions)
+    }
+
+    /// The shares of a file, as the storage service orders them. Transfers and
+    /// records nothing, and does not wait for a running operation. A folder
+    /// that the drive knows to hold files is [`DriveError::NotFound`].
+    pub fn shares(&self, path: &str) -> Result<Vec<Share>, DriveError> {
+        let path = parse(path)?;
+        let folder = lock(&self.records)
+            .keys()
+            .any(|file| file.parents().any(|parent| parent == path));
+        if folder {
+            return Err(DriveError::NotFound);
+        }
+        let mut shares = self
+            .contact(self.engine.shares(path.as_str()))?
+            .ok_or(DriveError::NoSharing)?;
+        for share in &mut shares {
+            // A link has no recipient, and what stands there may be a secret.
+            if share.kind == ShareKind::PublicLink {
+                share.name = None;
+            }
+            let name = share.name.as_deref().unwrap_or_default();
+            if name.len() > MAX_SHARE_NAME || name.contains(char::is_control) {
+                // The error does not repeat the name.
+                return Err(EngineError::Other("a share has an unusable name".into()).into());
+            }
+        }
+        Ok(shares)
     }
 
     /// Makes an earlier version of a file, named by an id from

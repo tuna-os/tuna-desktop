@@ -23,6 +23,9 @@ pub const DAV_ROOT: &str = "/cloud/remote.php/dav/";
 /// Where the server has a collection of versions for each file id.
 pub const VERSIONS: &str = "/cloud/remote.php/dav/versions/alice-id/versions";
 
+/// Where Nextcloud has its sharing API.
+pub const SHARES: &str = "/cloud/ocs/v2.php/apps/files_sharing/api/v1/shares";
+
 /// One request, before its body is read.
 pub struct Received {
     pub method: String,
@@ -63,6 +66,8 @@ struct State {
     contents: BTreeMap<String, Vec<u8>>,
     /// Files whose time is not that of their last write: a restored one.
     times: BTreeMap<String, String>,
+    /// The shares of each path, as XML elements. `None` without the sharing app.
+    shares: Option<BTreeMap<String, String>>,
     log: Vec<Received>,
     rule: Option<Rule>,
 }
@@ -236,6 +241,30 @@ impl DavServer {
         self.lock().versions = Some((path.to_owned(), versions.iter().map(own).collect()));
     }
 
+    /// Turns the sharing app on and gives a file or folder these shares: the
+    /// share type, permissions and recipient's display name of each. Each also
+    /// has a token, an address and a recipient id, which are secrets.
+    pub fn set_shares(&self, path: &str, shares: &[(u32, u32, &str)]) {
+        let mut state = self.lock();
+        let item = match state.files.contains_key(path) {
+            true => "file",
+            false => "folder",
+        };
+        let elements = shares.iter().map(|(kind, permissions, name)| {
+            format!(
+                "<element><id>7</id><share_type>{kind}</share_type>\
+                 <permissions>{permissions}</permissions><item_type>{item}</item_type>\
+                 <share_with>s3cret-id</share_with>\
+                 <share_with_displayname>{name}</share_with_displayname>\
+                 <token>s3cret-token</token>\
+                 <url>https://cloud.example/s/s3cret-token</url></element>"
+            )
+        });
+        let elements = elements.collect();
+        let all = state.shares.get_or_insert_with(BTreeMap::new);
+        all.insert(path.to_owned(), elements);
+    }
+
     /// What the version with this id holds, so that it can be restored.
     pub fn set_version_content(&self, id: &str, content: &str) {
         self.lock().contents.insert(id.to_owned(), content.into());
@@ -356,7 +385,41 @@ fn serve(stream: TcpStream, state: &Mutex<State>) -> std::io::Result<()> {
     (&stream).write_all(&answer)
 }
 
+/// An answer of Nextcloud's OCS API, version 2.
+pub fn ocs(line: &str, code: u32, data: &str) -> Vec<u8> {
+    let body = format!(
+        "<?xml version=\"1.0\"?><ocs><meta><status>x</status><statuscode>{code}</statuscode>\
+         </meta><data>{data}</data></ocs>"
+    );
+    respond(line, "", &body)
+}
+
+/// The shares of one path, as far as the engine asks for them.
+fn shares(request: &Received, query: &str, state: &State) -> Vec<u8> {
+    if request.method != "GET" || request.header("ocs-apirequest") != Some("true") {
+        return status("403 Forbidden");
+    }
+    let Some(shares) = &state.shares else {
+        return ocs("404 Not Found", 998, "");
+    };
+    let path = query
+        .strip_prefix("?path=")
+        .and_then(|query| query.strip_suffix("&reshares=true"));
+    let Some(path) = path else {
+        return ocs("400 Bad Request", 400, "");
+    };
+    let path = percent_decode_str(path).decode_utf8().unwrap();
+    let path = path.trim_matches('/');
+    if state.etag(path).is_none() && !state.is_folder(path) {
+        return ocs("404 Not Found", 404, "");
+    }
+    ocs("200 OK", 200, shares.get(path).map_or("", String::as_str))
+}
+
 fn handle(request: &Received, body: Vec<u8>, state: &mut State) -> Vec<u8> {
+    if let Some(query) = request.target.strip_prefix(SHARES) {
+        return shares(request, query, state);
+    }
     let decoded = percent_decode_str(&request.target).decode_utf8().unwrap();
     if let Some(id) = decoded.strip_prefix(VERSIONS) {
         return versions(request, &body, id.trim_matches('/'), state);
