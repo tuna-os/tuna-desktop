@@ -3860,8 +3860,8 @@ fn toplevel_drag_holds_a_shaken_window_in_the_band_of_its_own_output() {
     case.assert_floating_at(carried.loc.x, carried.loc.y, "moved there maximized");
 }
 
-/// Edge tiling on, a window floating from the start, and one shaken loose
-/// from a tile are not maximized on the other output.
+/// Edge tiling on or a window floating from the start: neither is
+/// maximized on the other output.
 #[test]
 fn toplevel_drag_remaximizes_no_other_window() {
     let top = work_area_of(second_output()).loc.y;
@@ -3881,12 +3881,7 @@ fn toplevel_drag_remaximizes_no_other_window() {
     case.point(1700, top + 10);
     floats(&case.manager, case.id);
 
-    let mut case = ManagedDrag::start_beside(
-        WindowLayout::Tiled(TileSide::Left),
-        (300, 20),
-        &[second_output()],
-    );
-    case.set_edge_tiling(false);
+    let mut case = tiled_beside_second(TileSide::Left);
     case.travel(0, 60);
     case.point(1700, top + 10);
     floats(&case.manager, case.id);
@@ -3918,6 +3913,143 @@ fn toplevel_drag_remaximizes_no_other_window() {
     motion(&mut manager, &mut comp, 1700.0, f64::from(top + 10));
     floats(&manager, id);
     assert_eq!(loc_of(&manager, id), (1600, top - 10));
+}
+
+/// A window tiled on the first output and pressed 20 px below its top,
+/// with the second output beside it.
+fn tiled_beside_second(side: TileSide) -> ManagedDrag {
+    ManagedDrag::start_beside(WindowLayout::Tiled(side), (300, 20), &[second_output()])
+}
+
+/// [`tiled_beside_second`] with edge tiling off, then shaken loose.
+fn shaken_from_tile(side: TileSide) -> ManagedDrag {
+    let mut case = tiled_beside_second(side);
+    case.set_edge_tiling(false);
+    case.travel(0, 60);
+    case.assert_freed(0, 60);
+    case
+}
+
+/// update_move's `shaken_loose` covers a tile freed on either axis too:
+/// the top of another output maximizes the window, and a drop keeps it.
+#[test]
+fn toplevel_drag_remaximizes_a_window_shaken_from_a_tile() {
+    for (side, travel) in [
+        (TileSide::Left, (48, 0)),
+        (TileSide::Left, (0, 60)),
+        (TileSide::BottomRight, (-48, 0)),
+    ] {
+        let mut case = tiled_beside_second(side);
+        case.set_edge_tiling(false);
+        case.travel(travel.0, travel.1);
+        case.assert_freed(travel.0, travel.1);
+        case.layout = WindowLayout::Maximized;
+        case.cross(second_output(), 1700);
+        assert_eq!(case.manager.preferred_output(case.id), Some("other-0"));
+        case.release();
+        case.assert_held("dropped");
+        case.assert_restores();
+    }
+}
+
+/// The motion that frees the tile only restores it: landing in the other
+/// output's band, it floats there, already on that output, until the band
+/// of another one takes it.
+#[test]
+fn toplevel_drag_only_restores_a_tile_on_the_motion_that_frees_it() {
+    let top = work_area_of(second_output()).loc.y;
+    let mut case = tiled_beside_second(TileSide::Right);
+    case.set_edge_tiling(false);
+    for x in [1700, 1701] {
+        case.point(x, top + 10);
+        assert_eq!(
+            case.manager.window_layout(case.id),
+            Some(WindowLayout::Floating),
+            "{x}"
+        );
+    }
+    case.point(600, top + 10);
+    assert_eq!(
+        case.manager.window_layout(case.id),
+        Some(WindowLayout::Maximized)
+    );
+    assert_eq!(
+        case.manager.geometry(case.id),
+        Some(work_area_of(first_output()))
+    );
+}
+
+/// Neither its own output's band nor a pointer below the band maximizes a
+/// window shaken from a tile, and a drop leaves it floating.
+#[test]
+fn toplevel_drag_keeps_a_window_shaken_from_a_tile_floating_outside_the_band() {
+    let work = work_area_of(second_output());
+    for (x, y) in [(600, work.loc.y + 10), (1700, work.loc.y + 48)] {
+        let mut case = shaken_from_tile(TileSide::Left);
+        case.point(x, y);
+        assert_eq!(
+            case.manager.window_layout(case.id),
+            Some(WindowLayout::Floating)
+        );
+        let rect = case.manager.geometry(case.id);
+        case.release();
+        assert_eq!(case.manager.geometry(case.id), rect);
+        assert_eq!(
+            case.manager.window_layout(case.id),
+            Some(WindowLayout::Floating)
+        );
+    }
+}
+
+/// Mutter's Escape restores the initial tile on its own monitor, though
+/// the drag maximized the window on another one meanwhile.
+#[test]
+fn toplevel_drag_escape_after_remaximizing_a_tile_tiles_it_where_it_was() {
+    let mut case = shaken_from_tile(TileSide::Left);
+    let (layout, managed, floating) = (case.layout, case.managed, case.floating);
+    case.layout = WindowLayout::Maximized;
+    case.cross(second_output(), 1700);
+    case.escape();
+    (case.layout, case.managed, case.floating) = (layout, managed, floating);
+    case.assert_held("after Escape");
+    case.assert_restores();
+}
+
+/// Mutter's Escape maximizes a window still shaken loose, whatever tile it
+/// started in, on the monitor it is on.
+#[test]
+fn toplevel_drag_escape_maximizes_a_window_still_shaken_from_a_tile() {
+    for (remaximized, x, output) in [
+        (false, 600, first_output()),
+        (false, 1700, second_output()),
+        (true, 1700, second_output()),
+    ] {
+        let mut case = shaken_from_tile(TileSide::Left);
+        if remaximized {
+            case.layout = WindowLayout::Maximized;
+            case.cross(second_output(), x);
+            case.travel(0, 60);
+            case.assert_freed(0, 60);
+        } else {
+            case.point(x, 300);
+        }
+        case.escape();
+        assert_eq!(
+            case.manager.window_layout(case.id),
+            Some(WindowLayout::Maximized),
+            "{remaximized} {x}"
+        );
+        assert_eq!(case.manager.geometry(case.id), Some(work_area_of(output)));
+    }
+
+    // Its client maximized it again meanwhile.
+    let mut case = shaken_from_tile(TileSide::Left);
+    case.relayout(WindowLayout::Maximized);
+    case.escape();
+    assert_eq!(
+        case.manager.window_layout(case.id),
+        Some(WindowLayout::Maximized)
+    );
 }
 
 /// Mutter's two errors: a source takes one toplevel drag, and a toplevel
