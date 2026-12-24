@@ -3605,6 +3605,36 @@ fn the_welcome_dialog_holds_the_keyboard_over_the_startup_overview() {
     }
 }
 
+/// GNOME's app folder dialog takes Escape and the overview stays: the folder
+/// has the keyboard while it is open, and only then.
+#[test]
+fn an_open_app_folder_has_the_keyboard_until_it_closes() {
+    let mut f = two_windows();
+    f.manager.set_overview_open(true);
+    let mut map = |namespace| {
+        let layer = shell_layer(&mut f.comp, namespace, KeyboardInteractivity::Exclusive);
+        f.manager.reconcile(&mut f.comp.state);
+        layer
+    };
+    let mut search = map(OVERVIEW_NAMESPACE);
+    let mut folder = map(tuna_shell_control::FOLDER_DIALOG_NAMESPACE);
+    let escape = vec![(ESCAPE_KEYCODE, true), (ESCAPE_KEYCODE, false)];
+    assert!(f.comp.state.app_folder_has_keyboard());
+    tap_escape(&mut f, &mut folder, &mut search);
+    assert_eq!(folder.2.keys, escape);
+    assert!(search.2.keys.is_empty(), "Escape leaked to the overview");
+
+    folder.4.destroy();
+    folder.3.destroy();
+    folder.2.synced = false;
+    folder.0.display().sync(&folder.1.handle(), ());
+    pump(&mut f.comp, &mut folder.1, &mut folder.2, |c| c.synced);
+    f.manager.reconcile(&mut f.comp.state);
+    assert!(!f.comp.state.app_folder_has_keyboard());
+    tap_escape(&mut f, &mut folder, &mut search);
+    assert_eq!(search.2.keys, escape);
+}
+
 /// An exclusive surface mapped before the overview opened has the keyboard
 /// again once it closes, not the window behind it (#2530).
 #[test]
