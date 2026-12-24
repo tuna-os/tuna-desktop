@@ -952,6 +952,13 @@ class FixtureLoginSession(unittest.TestCase):
                                self.fixture("tuna-vm-app-integration"), re.M))
         self.assertLessEqual({"/usr/libexec/tuna-vm-picker", "/usr/libexec/tuna-vm-sandbox-client",
                               "/usr/libexec/tuna-ibus-test-engine", "/usr/share/tuna-vm/flatpak-repo"}, named)
+        # V-PROTOCOL-CLIENTS' probe comes from the integration leg's own overlay;
+        # on an image without it that gate fails, it is never skipped.
+        probe = "/usr/libexec/tuna-vm-protocol-probe"
+        self.assertRegex(self.fixture("Containerfile.protocol-clients"),
+                         r"(?m)^COPY (?:--\S+ )*\S+ " + re.escape(probe) + "$")
+        self.assertIn(probe, named)
+        named.remove(probe)
         named |= {"/usr/libexec/tuna-vm-app-integration", "/usr/share/tuna-vm-sandbox"}
         sources = set(re.findall(r"/build/tuna-vm-[a-z-]+\.c", self.fixture("tuna-vm-flatpak-build")))
         self.assertEqual(len(sources), 3)
