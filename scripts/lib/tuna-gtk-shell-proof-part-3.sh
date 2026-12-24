@@ -4457,6 +4457,36 @@ grep -q '^error org.freedesktop.DBus.Error.AccessDenied ' "$ARTIFACTS/portal-pro
     fail G-SCREENSHOT-WINDOWS-DENY "a refused ScreenshotWindows wrote window pictures"
 pass G-SCREENSHOT-WINDOWS-DENY "the installed portal's identity takes a Screenshot but is refused ScreenshotWindows ($(cut -d' ' -f3- "$ARTIFACTS/portal-probe-windows.txt"))"
 
+# G-SCREENSHOT-INTERACTIVE-OFF (#590): with org.tuna.shell.screenshot
+# interactive-portal off, the portal's InteractiveScreenshot is answered
+# (false, '') at once; a UI waiting for the user would outlast the probe's
+# ten seconds. The control, the key back on, shows the UI to the same
+# caller and answers when Escape closes it.
+tuna_gsettings_set org.tuna.shell.screenshot interactive-portal false
+portal_probe interactive-off org.gnome.Shell.Screenshot.InteractiveScreenshot "()"
+grep -qF "accepted (false, '')" "$ARTIFACTS/portal-probe-interactive-off.txt" ||
+    fail G-SCREENSHOT-INTERACTIVE-OFF "switched off, the request was not refused at once: $(cat "$ARTIFACTS/portal-probe-interactive-off.txt")"
+jq -e 'all(.layers[]; .namespace != "tuna-screenshot-ui")' "$CSTATE" >/dev/null ||
+    fail G-SCREENSHOT-INTERACTIVE-OFF "switched off, the request opened the screenshot UI"
+tuna_gsettings_set org.tuna.shell.screenshot interactive-portal true
+rm -f "$ARTIFACTS/interactive-on-shown"
+(
+    cstate 'any(.layers[]; .namespace == "tuna-screenshot-ui")' "the screenshot UI for the portal" 8 || exit 0
+    : >"$ARTIFACTS/interactive-on-shown"
+    sleep 0.5
+    xdotool key Escape
+) &
+interactive_escape=$!
+portal_probe interactive-on org.gnome.Shell.Screenshot.InteractiveScreenshot "()"
+wait "$interactive_escape" || true
+[ -f "$ARTIFACTS/interactive-on-shown" ] ||
+    fail G-SCREENSHOT-INTERACTIVE-OFF "switched on, the same request showed no screenshot UI: $(cat "$ARTIFACTS/portal-probe-interactive-on.txt")"
+grep -qF "accepted (false, '')" "$ARTIFACTS/portal-probe-interactive-on.txt" ||
+    fail G-SCREENSHOT-INTERACTIVE-OFF "Escape did not answer the request: $(cat "$ARTIFACTS/portal-probe-interactive-on.txt")"
+cstate 'all(.layers[]; .namespace != "tuna-screenshot-ui")' "the screenshot UI closed" 5 ||
+    fail G-SCREENSHOT-INTERACTIVE-OFF "Escape left the screenshot UI open"
+pass G-SCREENSHOT-INTERACTIVE-OFF "interactive-portal off refuses the portal's interactive screenshot without showing the UI; back on, the same request shows it and Escape answers without a picture"
+
 open_qs
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-shot.json" 20 \
     --press "Take Screenshot" || fail G-SCREENSHOT-BUTTON "could not press Take Screenshot"

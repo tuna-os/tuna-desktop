@@ -21,6 +21,7 @@ pub mod gl;
 pub mod gsettings;
 pub mod introspect;
 pub mod motion;
+pub mod screenshot_ui;
 pub mod scroll_chords;
 pub use motion::{MotionLevel, MotionPolicy};
 

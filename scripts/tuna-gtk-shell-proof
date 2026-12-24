@@ -540,6 +540,8 @@
 #                  the right way up (#61)
 #   G-SCREENSHOT-BUTTON the quick-settings button saves one under
 #                  Pictures/Screenshots and lists "Screenshot captured"
+#   G-SCREENSHOT-INTERACTIVE-OFF interactive-portal off refuses the
+#                  portal's interactive screenshot without showing the UI (#590)
 #   G-SCREENCAST   a client doing what xdg-desktop-portal-gnome does lists
 #                  the monitor (Mutter DisplayConfig), records it (Mutter
 #                  ScreenCast) and pulls a frame over PipeWire (#61)

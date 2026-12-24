@@ -1816,6 +1816,16 @@
         no such actions.
       </description>
     </key>
+    <key name="interactive-portal" type="b">
+      <default>true</default>
+      <summary>Let apps ask for an interactive screenshot</summary>
+      <description>
+        An app that asks the Screenshot portal for an interactive
+        screenshot opens the screenshot UI, and gets the picture only if
+        the user captures one, as in GNOME Shell 51. Off: such requests
+        fail without showing anything.
+      </description>
+    </key>
   </schema>
   <schema id="org.tuna.shell.clipboard" path="/org/tuna/shell/clipboard/">
     <!-- docs/design/clipboard-history.md (#1556), after GNOME's

@@ -716,7 +716,11 @@ OWNED = [
     ("crates/compositor/src/drm/color.rs", ["drm-smoke", "gtk-shell", "marlin-vm", "hotplug"]),
     ("crates/compositor/src/screencast.rs",
      ["drm-smoke", "gtk-shell", "marlin-vm", "hotplug", "portal-security"]),
-    ("crates/compositor/src/screenshot.rs", ["drm-smoke", "gtk-shell", "marlin-vm"]),
+    # V-PORTAL-INTERACTIVE: an app's interactive screenshot through the
+    # installed portal, which only portal-security runs (#590).
+    ("crates/compositor/src/screenshot.rs",
+     ["drm-smoke", "gtk-shell", "marlin-vm", "portal-security"]),
+    ("crates/shell-gtk/src/screenshot_request.rs", [*CORE, "portal-security"]),
     ("crates/compositor/examples/tuna-color-*", ["drm-smoke", "gtk-shell", "marlin-vm"]),
     ("crates/compositor/tests/color_management.rs", ["drm-smoke", "gtk-shell", "marlin-vm"]),
     # The two-output leg the drm-smoke job runs after tuna-drm-smoke.
@@ -732,7 +736,7 @@ OWNED = [
     ("scripts/lib/drm_touchpad_fling.py", ["drm-smoke"]),
     # The screenshot UI's per-monitor screen selectors: the two-output leg's
     # D-SCREENSHOT-KEYS-MULTI proves them, the GTK shell proof its keys.
-    ("crates/shell-gtk/src/screenshot_ui.rs", [*CORE, "drm-smoke"]),
+    ("crates/shell-gtk/src/screenshot_ui.rs", [*CORE, "drm-smoke", "portal-security"]),
     ("crates/shell-gtk/src/screenshot_screens.rs", [*CORE, "drm-smoke"]),
     ("scripts/lib/colord-startup.sh", ["drm-smoke"]),
     # D-TOUCH, D-ORIENT and G-AUTOROTATE's emulated touchscreen, GTK touch
@@ -766,6 +770,8 @@ OWNED = [
     ("scripts/lib/tuna_gtk3_portal_evidence.py", ["portal-security"]),
     ("scripts/lib/tuna_picker_gtk3.py", ["portal-security"]),
     ("scripts/lib/tuna-portal-filechooser-*", ["portal-security"]),
+    ("scripts/lib/tuna-portal-interactive-ui.py", ["portal-security"]),
+    ("scripts/lib/tuna_portal_area.py", ["portal-security"]),
     ("tests/portal-reference/*", ["portal-security"]),
     ("scripts/tuna-remote-security", ["remote-security"]),
     ("tests/remote-desktop-reference/*", ["remote-security"]),
