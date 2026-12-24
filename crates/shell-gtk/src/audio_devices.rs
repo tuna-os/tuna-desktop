@@ -314,11 +314,12 @@ mod tests {
 
     #[test]
     fn migration_and_prefs_round_trip_through_the_shipped_schema() {
-        let xml = std::fs::read_to_string(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml"
-        ))
-        .expect("shipped schema");
+        // Runa builds this file too, from another folder of the repository.
+        let schema = "share/glib-2.0/schemas/org.tuna.shell.gschema.xml";
+        let xml = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .find_map(|root| std::fs::read_to_string(root.join(schema)).ok())
+            .expect("shipped schema");
         let fixture = crate::test_settings::SettingsFixture::new(&xml);
         let settings = fixture.settings(SCHEMA);
         assert!(!settings.boolean("migrated"));

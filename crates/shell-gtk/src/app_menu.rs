@@ -42,6 +42,7 @@ use tuna_shell_host::apps::AppEntry;
 
 use crate::app_favorites::{desktop_id, AppFavorites};
 use crate::overview::OverviewActions;
+use crate::store::store_app;
 use crate::switcheroo::Switcheroo;
 use gtk4_layer_shell::{KeyboardMode, LayerShell};
 
@@ -554,30 +555,6 @@ fn open_store_page(id: &str) {
     let context = tuna_shell_host::apps::application_launch_context();
     if let Err(e) = store.launch_uris(&[&appstream_uri(id)], Some(&context)) {
         eprintln!("tuna-shell-gtk: App Details: {e}");
-    }
-}
-
-/// The installed app among `apps` whose desktop id is `store_app_id`
-/// (with or without `.desktop`).
-pub fn find_store<'a>(store_app_id: &str, apps: &'a [gio::AppInfo]) -> Option<&'a gio::AppInfo> {
-    let wanted = desktop_id(store_app_id);
-    apps.iter()
-        .find(|info| info.id().is_some_and(|id| id == wanted))
-}
-
-/// The store: `org.tuna.shell.app-menu store-app-id` if that app is
-/// installed; with the key empty, whatever handles `appstream:` URIs.
-pub(crate) fn store_app() -> Option<gio::AppInfo> {
-    thread_local! {
-        static SETTINGS: Option<gio::Settings> = crate::settings("org.tuna.shell.app-menu");
-    }
-    let id = SETTINGS
-        .with(|s| s.as_ref().map(|s| s.string("store-app-id").to_string()))
-        .unwrap_or_default();
-    if id.is_empty() {
-        gio::AppInfo::default_for_uri_scheme("appstream")
-    } else {
-        find_store(&id, &gio::AppInfo::all()).cloned()
     }
 }
 

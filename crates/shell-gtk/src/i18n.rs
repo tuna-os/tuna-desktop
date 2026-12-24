@@ -3,8 +3,6 @@
 //! the image installs with GNOME) translate them. GTK sets the locale at
 //! startup; the system catalog directory is gettext's default.
 
-use gtk4::glib;
-
 /// gnome-shell's gettext domain.
 const DOMAIN: &str = "gnome-shell";
 
