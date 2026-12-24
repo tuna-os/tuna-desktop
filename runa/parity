@@ -294,6 +294,7 @@ class Capture:
         self.own_notices()
         self.clipboard()
         self.store_pages()
+        self.aids()
         self.questions()
         self.key("super+l")
         self.until("locked", lambda s: s["locked"])
@@ -488,6 +489,46 @@ time.sleep(60)
         self.shot("42-audio-device", 1.5)
         self.key("Escape")
         time.sleep(0.5)
+
+    def aids(self):
+        """Hover click's menu, the question about Sticky Keys, and the battery's gauge."""
+        mouse, keyboard = "org.gnome.desktop.a11y.mouse", "org.gnome.desktop.a11y.keyboard"
+        # So long that the pointer clicks nothing by itself here.
+        self.run("gsettings", "set", mouse, "dwell-time", "60.0")
+        self.run("gsettings", "set", mouse, "dwell-click-enabled", "true")
+        self.until("hover click", lambda s: s["input_aids"]["pointer"]["dwell_click"])
+        self.park()
+        self.shot("85-click-type", 1.5)
+        self.click(INPUT)
+        self.shot("86-click-type-menu")
+        self.key("Escape")
+        self.run("gsettings", "set", mouse, "dwell-click-enabled", "false")
+        self.run("gsettings", "set", keyboard, "enable", "true")
+        self.until("keyboard shortcuts", lambda s: s["input_aids"]["shortcuts"])
+        self.run("xdotool", "key", "--delay", "60", *["Shift_L"] * 5)
+        self.until("Sticky Keys", lambda s: s["input_aids"]["sticky"])
+        self.shot("87-sticky-keys", 1.5)
+        self.key("Escape")
+        self.until("no Sticky Keys", lambda s: not s["input_aids"]["sticky"])
+        self.run("gsettings", "set", keyboard, "enable", "false")
+
+        self.run("gsettings", "set", "org.tuna.shell.panel", "battery-gauge", "true")
+        power = subprocess.Popen(
+            [self.python, str(ROOT / "scripts/lib/tuna-service-stubs.py"), str(self.bus.dir)],
+            env={**os.environ, **self.bus.env, "TUNA_STUB_SERVICES": "upower"},
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        time.sleep(1.5)
+        self.bus.call("org.freedesktop.UPower", "/org/freedesktop/UPower/devices/DisplayDevice",
+                      "org.freedesktop.DBus.Properties.Set", "org.freedesktop.UPower.Device",
+                      "IsPresent", "<true>").wait()
+        self.shot("88-battery-gauge", 2)
+        self.click(SYSTEM)
+        self.shot("89-battery-pill")
+        self.key("Escape")
+        power.kill()
+        power.wait()
+        self.run("gsettings", "reset", "org.tuna.shell.panel", "battery-gauge")
+        time.sleep(1)
 
     def hold(self, modifiers, key, *shots):
         """Pictures of what is there while the modifiers are held; Escape closes it."""

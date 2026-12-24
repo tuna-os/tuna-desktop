@@ -8,7 +8,7 @@ use std::time::Duration;
 use jiff::civil::Date;
 use rune::Pixels;
 use tuna_auth_prompt::{Ask as Pick, DEFAULT_QUESTION};
-use tuna_shell_control::{PreviewInfo, Secret, WindowAction};
+use tuna_shell_control::{DwellClick, PreviewInfo, Secret, WindowAction};
 use tuna_shell_host::fuzzy;
 
 use crate::audio_selection_service::Device;
@@ -29,8 +29,10 @@ use crate::network_secrets::Field;
 use crate::notices::{Icon, Notice, Player};
 use crate::pad_osd::{Pad, PadAsk};
 use crate::parts;
+use crate::pie::Wait;
 use crate::quick_layout::QsMove;
 use crate::secret::{Typed, never};
+use crate::sensors::Follow;
 use crate::services::Ask;
 use crate::shortcuts_overlay::Entry;
 use crate::switcher::Switcher;
@@ -79,6 +81,9 @@ pub struct Battery {
     pub title: String,
     /// The level and what it is doing, in words.
     pub summary: String,
+    /// What a gauge shows of it, and whether there is to be one in place of the icon.
+    pub look: crate::battery_gauge_rules::Look,
+    pub gauge: bool,
     /// The level is shown in the top bar too.
     pub in_bar: bool,
 }
@@ -149,6 +154,8 @@ pub struct QuickRow {
     /// What pressing it does, at its end.
     pub hint: Option<&'static str>,
     pub checked: bool,
+    /// It is a switch, on or off, and leaves the menu open.
+    pub switch: Option<bool>,
     /// A line goes above it.
     pub apart: bool,
     pub cmd: Option<Cmd>,
@@ -354,6 +361,8 @@ pub struct Session {
     /// What can be recorded from, when there is a choice.
     pub inputs: Option<QuickMenu>,
     pub brightness: Option<Level>,
+    /// The switch for what the light sensor does.
+    pub brightness_menu: Option<QuickMenu>,
     /// What the power menu offers.
     pub power: Vec<PowerAction>,
     /// It also offers to go to the login screen, for another user.
@@ -364,6 +373,8 @@ pub struct Session {
     pub dialog: Option<Dialog>,
     /// More of it, when it is the one that ends the session.
     pub ending: Option<Ending>,
+    /// Asks about a keyboard aid that the keyboard switched.
+    pub aid: Option<Dialog>,
     /// The question over everything.
     pub prompt: Option<Prompt>,
     /// What is typed in secret may be shown when the user wants to see it.
@@ -411,6 +422,10 @@ pub struct Session {
     /// The switches of the accessibility menu, and whether the top bar has its button.
     pub access: Vec<Access>,
     pub access_shown: bool,
+    /// The click that resting the pointer makes next, while the top bar has its menu.
+    pub click: Option<DwellClick>,
+    /// The last wait for such a click.
+    pub wait: Option<Wait>,
     /// Counts up each time the search entry has to be empty again, and to have the keyboard.
     pub search_clears: u32,
     pub search_focus: u32,
@@ -753,6 +768,9 @@ pub enum Cmd {
     /// Asks the session thread for a sign of life: see `guard::watch`.
     Alive,
     ToggleOverview,
+    /// Where Activities is, for the compositor: from the side the user starts to read at, and how
+    /// wide.
+    ActivitiesAt((u32, u32)),
     CloseOverview,
     CloseShortcuts,
     /// Shows the app grid (opening the overview) or goes back to the windows.
@@ -814,6 +832,12 @@ pub enum Cmd {
     Tray(TrayAsk),
     /// Flips a switch of the accessibility menu.
     FlipAccess(usize),
+    /// Answers the dialog about a keyboard aid: whether that is on.
+    SwitchAid(bool),
+    /// Has the screen follow a sensor, or no longer.
+    Follow(Follow),
+    /// Resting the pointer makes this click next.
+    ClickType(DwellClick),
     /// Takes the keyboard off the banner.
     LeaveBanner,
     /// Something for a system service.

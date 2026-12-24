@@ -6,7 +6,7 @@ use std::cell::{Cell, OnceCell};
 use adw::shell::{self, Look};
 use gio::prelude::*;
 use rune::*;
-use tuna_shell_control::gsettings::{COLOR_FILTER_SCHEMA, settings};
+use tuna_shell_control::gsettings::{COLOR_FILTER_SCHEMA, motion_policy, settings};
 use tuna_shell_host::control::ControlClient;
 
 use crate::core::has;
@@ -55,6 +55,7 @@ const SWITCHES: [(&str, &str, &str); 11] = [
 struct Settings {
     interface: Option<gio::Settings>,
     a11y: Option<gio::Settings>,
+    a11y_interface: Option<gio::Settings>,
     /// One per [`SWITCHES`]; `None` where it isn't installed.
     switches: Vec<Option<gio::Settings>>,
 }
@@ -69,6 +70,7 @@ fn with<T>(f: impl FnOnce(&Settings) -> T) -> T {
     let open = || Settings {
         interface: settings(INTERFACE),
         a11y: settings(A11Y),
+        a11y_interface: settings(A11Y_INTERFACE),
         switches: SWITCHES
             .iter()
             .map(|(_, schema, key)| settings(schema).filter(|s| has(s, key)))
@@ -80,7 +82,9 @@ fn with<T>(f: impl FnOnce(&Settings) -> T) -> T {
 /// Calls `changed` whenever one of the settings does, as long as this thread runs.
 pub fn watch(changed: impl Fn() + Clone + 'static) {
     with(|s| {
-        let all = [&s.interface, &s.a11y].into_iter().chain(&s.switches);
+        let all = [&s.interface, &s.a11y, &s.a11y_interface]
+            .into_iter()
+            .chain(&s.switches);
         for settings in all.flatten() {
             let changed = changed.clone();
             settings.connect_changed(None, move |_, _| changed());
@@ -104,14 +108,15 @@ pub fn read(session: &mut Session) {
             at.is_some_and(|(settings, key)| is_on(settings, key))
         };
         let interface = s.interface.as_ref();
-        let animated = interface.filter(|s| has(s, "enable-animations"));
+        let motion = motion_policy(interface, s.a11y_interface.as_ref());
         let font = interface.map_or_else(String::new, |s| s.string("font-name").into());
         let font = Font::read(&font);
         session.fonts = font.families();
         session.look = Look {
             high_contrast: on("High Contrast"),
             text_scale: font.scale(interface.map_or(1.0, |s| s.double(SCALE)) as f32),
-            still: animated.is_some_and(|s| !s.boolean("enable-animations")),
+            still: !motion.allows_fades(),
+            fades_only: motion.allows_fades() && !motion.allows_motion(),
         };
         session.access = SWITCHES
             .iter()

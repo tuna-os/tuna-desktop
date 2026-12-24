@@ -12,6 +12,7 @@ use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 
 use gio::prelude::*;
+use tuna_ibus::ibus_properties::Token;
 use tuna_osk::model::Presence;
 use tuna_osk::rules::{A11Y_APPLICATIONS_SCHEMA, SHOW_KEYBOARD, gesture_allowed, keyboard_enabled};
 use tuna_osk::xkb::XkbNames;
@@ -20,6 +21,7 @@ use tuna_shell_control::{MODE_LOCK_SCREEN, MODE_POPUP, OskGesturePhase, OskInput
 use tuna_shell_host::control::{ControlClient, Handled};
 
 use crate::core::has;
+use crate::engine_menu::EngineRows;
 use crate::ibus::{Candidates, Ibus};
 use crate::input_source_policy::{
     self as policy, Activation, Holder, Manager, NO_MODS_TIMEOUT, POPUP_DELAY, PanelEntry, Source,
@@ -40,16 +42,21 @@ pub struct InputState {
     pub sources: Vec<PanelEntry>,
     pub switcher: Option<Switcher>,
     pub candidates: Option<Candidates>,
+    /// What the input method in use offers.
+    pub engine: EngineRows,
     pub keyboard: Board,
 }
 
 impl InputState {
-    /// The short name of the source in use, where there is more than one.
+    /// The short name of the source in use, or how it writes now, where there is something to
+    /// choose.
     pub fn current(&self) -> Option<&str> {
+        if self.sources.len() < 2 && self.engine.is_empty() {
+            return None;
+        }
         let current = self.sources.iter().find(|s| s.current);
-        current
-            .filter(|_| self.sources.len() > 1)
-            .map(|s| s.short.as_str())
+        let short = current.map(|s| s.short.as_str());
+        self.engine.mode().or(short)
     }
 }
 
@@ -96,6 +103,8 @@ pub enum Request {
     HideKeyboard,
     /// Picks a candidate, by its place on the page, with a button of the mouse and the modifiers.
     Candidate(u32, u32, u32),
+    /// Picks a row of the input method.
+    Property(Token),
     /// To the page before, or after.
     Page(bool),
     /// To the candidate before, or after.
@@ -631,6 +640,7 @@ impl Input {
             Request::Candidate(index, button, mods) => {
                 self.emit("CandidateClicked", Some((index, button, mods).to_variant()));
             }
+            Request::Property(token) => self.ibus.iter().for_each(|i| i.pick(&token)),
             Request::Page(back) => self.emit(if back { "PageUp" } else { "PageDown" }, None),
             Request::Cursor(back) => self.emit(if back { "CursorUp" } else { "CursorDown" }, None),
         }
@@ -702,6 +712,7 @@ impl Input {
         InputState {
             sources,
             switcher,
+            engine: candidates.map(|i| i.rows()).unwrap_or_default(),
             candidates: candidates.and_then(|i| i.candidates()),
             keyboard: Board {
                 visible: self.presence.borrow().visible(),

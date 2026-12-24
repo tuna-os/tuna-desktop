@@ -17,6 +17,7 @@ mod shared {
     pub mod audio_selection_service;
     pub mod audio_state;
     pub mod battery;
+    pub mod battery_gauge_rules;
     pub mod blur_my_shell;
     pub mod blur_state;
     #[allow(unused_imports)]
@@ -38,6 +39,7 @@ mod shared {
     pub mod i18n;
     pub mod ibus_lookup;
     pub mod idle_lock;
+    pub mod input_aid_rules;
     pub mod introspect_forward;
     pub mod kbd_backlight;
     pub mod keybindings;
@@ -117,16 +119,17 @@ mod shared {
 use shared::test_settings;
 use shared::{
     app_favorites, app_integration, audio_devices, audio_selection_service, audio_state, battery,
-    blur_my_shell, blur_state, brightness, brightness_service, bus_names, caffeine, captive_portal,
-    client_grants, clipboard_rules, cloud_state, compass_windows, consent, end_session, events,
-    folders, gradia, hotplug_sniffer, i18n, ibus_lookup, idle_lock, introspect_forward,
-    kbd_backlight, keybindings, keyring_exchange, launcher_entries, layout_mode, location, logic,
-    magnifier_sync, monitor_switch_rules, mpris, network_secrets, pad_diagram, pad_osd_dbus,
-    printers, privacy, providers, quick_layout, remote_access_rules, removable_media, rfkill,
-    run_completion, screencast_recorder, screensaver, screenshot_rules, screenshot_screens,
-    screenshot_selection, shell_callers, shell_dbus, shortcut_consent, shortcuts_overlay,
-    sound_feedback, store, strip_focus_mode, strip_position, switcheroo, thunderbolt, tray_switch,
-    uninstall, updates, user_switch, weather, welcome_rules, window_attention, wwan,
+    battery_gauge_rules, blur_my_shell, blur_state, brightness, brightness_service, bus_names,
+    caffeine, captive_portal, client_grants, clipboard_rules, cloud_state, compass_windows,
+    consent, end_session, events, folders, gradia, hotplug_sniffer, i18n, ibus_lookup, idle_lock,
+    input_aid_rules, introspect_forward, kbd_backlight, keybindings, keyring_exchange,
+    launcher_entries, layout_mode, location, logic, magnifier_sync, monitor_switch_rules, mpris,
+    network_secrets, pad_diagram, pad_osd_dbus, printers, privacy, providers, quick_layout,
+    remote_access_rules, removable_media, rfkill, run_completion, screencast_recorder, screensaver,
+    screenshot_rules, screenshot_screens, screenshot_selection, shell_callers, shell_dbus,
+    shortcut_consent, shortcuts_overlay, sound_feedback, store, strip_focus_mode, strip_position,
+    switcheroo, thunderbolt, tray_switch, uninstall, updates, user_switch, weather, welcome_rules,
+    window_attention, wwan,
 };
 mod a11y;
 #[cfg(test)]
@@ -138,6 +141,7 @@ mod background;
 mod banner;
 mod blur;
 mod capture;
+mod click_type;
 mod clipboard;
 mod clipboard_menu;
 mod clock;
@@ -154,8 +158,10 @@ mod displays;
 mod dock;
 mod dots;
 mod drag;
+mod engine_menu;
 mod extras;
 mod font;
+mod gauge;
 mod grid;
 /// The agents that ask for passwords. They began as the GTK shell's, which has gone on with its own.
 #[path = "agents/keyring_prompter.rs"]
@@ -184,6 +190,7 @@ mod image_types {
             .collect()
     }
 }
+mod ibus_properties;
 mod indicators;
 mod input;
 mod input_menu;
@@ -194,6 +201,7 @@ mod input_source_policy;
 mod input_tests;
 mod input_views;
 mod keyboard;
+mod keyboard_aids;
 mod keyboard_shortcuts;
 mod keynav;
 mod keysyms;
@@ -306,6 +314,7 @@ mod parts;
 mod permits;
 mod picking;
 mod pictures;
+mod pie;
 mod popups;
 mod power;
 mod programs;
@@ -317,6 +326,7 @@ mod restart;
 mod results;
 mod screenshot;
 mod secret;
+mod sensors;
 mod services;
 mod session;
 mod sharing;

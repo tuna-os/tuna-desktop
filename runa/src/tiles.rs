@@ -13,7 +13,7 @@ use crate::quick_layout::{self as rules, QS_CATEGORIES, QsMove};
 use crate::services::{mobile_name, power_mode_name, wifi_name, wired_name};
 use crate::session::{Cmd, Quick, Session};
 use crate::words::{tr, trs};
-use crate::{caffeine, cloud_state, kbd_backlight, layout_mode, rfkill, updates};
+use crate::{caffeine, cloud_state, kbd_backlight, layout_mode, rfkill, sensors, updates};
 
 pub const SCHEMA: &str = "org.tuna.shell.quick-settings";
 /// The button that opens the editor and closes it.
@@ -102,7 +102,7 @@ const PERSONALIZATION: usize = 2;
 const PRIVACY: usize = 3;
 
 /// In the order they have until the user changes it.
-const ALL: [Tile; 15] = [
+const ALL: [Tile; 16] = [
     tile("wifi", "wifi", CONNECTIVITY),
     tile("wired", "wired", CONNECTIVITY),
     tile("bluetooth", "bluetooth", CONNECTIVITY),
@@ -114,6 +114,7 @@ const ALL: [Tile; 15] = [
     tile("do-not-disturb", "dnd", PRIVACY),
     tile("keyboard-backlight", "keyboard-backlight", DEVICE),
     tile("airplane-mode", "airplane", CONNECTIVITY),
+    tile("auto-rotate", "auto-rotate", DEVICE),
     tile("scrolling", "layout", DEVICE),
     tile("caffeine", "caffeine", DEVICE),
     tile("cloud-drives", "cloud-drives", CONNECTIVITY),
@@ -134,6 +135,7 @@ fn title(id: &str) -> &'static str {
         "do-not-disturb" => trs("Do Not Disturb"),
         "keyboard-backlight" => trs(kbd_backlight::TITLE),
         "airplane-mode" => trs(rfkill::TITLE),
+        "auto-rotate" => sensors::rotation_name(),
         "scrolling" => layout_mode::TITLE,
         "caffeine" => caffeine::TITLE,
         "cloud-drives" => cloud_state::TITLE,

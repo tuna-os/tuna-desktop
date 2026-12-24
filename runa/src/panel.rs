@@ -11,18 +11,21 @@ use rune::edit::Key;
 use rune::*;
 
 use crate::a11y;
+use crate::click_type;
 use crate::clipboard::Request;
 use crate::clipboard_menu::{self, COPIED_WORDS};
 use crate::core::{GNOME_SETTINGS, TUNA_SETTINGS};
 use crate::direction;
 use crate::displays;
 use crate::dots::Dots;
+use crate::gauge;
 use crate::input_menu;
 use crate::logic;
 use crate::motion::Leaving;
 use crate::notices;
 use crate::remote_access_rules::STOP_SHARING;
 use crate::screencast_recorder::elapsed;
+use crate::sensors::BRIGHTNESS_MENU;
 use crate::services::Ask;
 use crate::session::{
     Cmd, Cmds, Level, OpenMenu, PowerAction, Quick, QuickMenu, QuickRow, QuickSlide, Session,
@@ -30,7 +33,7 @@ use crate::session::{
 };
 use crate::tray::TrayAsk;
 use crate::words::{later, ptr, tr, tr_or, trs};
-use crate::{extras, kbd_backlight, tiles, tray_view};
+use crate::{extras, input_aid_rules, kbd_backlight, tiles, tray_view};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Menu {
@@ -38,6 +41,7 @@ pub enum Menu {
     Input,
     System,
     Access,
+    Click,
     Clipboard,
     /// Of this program in the tray.
     Tray(u64),
@@ -65,6 +69,7 @@ pub struct Panel {
     input_at: [f32; 4],
     system_at: [f32; 4],
     access_at: [f32; 4],
+    click_at: [f32; 4],
     clipboard_at: Option<[f32; 4]>,
     clipboard_shape: clipboard_menu::Shape,
     tray_at: BTreeMap<u64, [f32; 4]>,
@@ -93,6 +98,7 @@ impl Panel {
             input_at: [0.0; 4],
             system_at: [0.0; 4],
             access_at: [0.0; 4],
+            click_at: [0.0; 4],
             clipboard_at: None,
             clipboard_shape: Default::default(),
             tray_at: BTreeMap::new(),
@@ -154,6 +160,9 @@ impl Panel {
             self.session.clipboard.shown.take();
         }
         if !self.session.access_shown && self.is_open(Menu::Access) {
+            self.close();
+        }
+        if self.session.click.is_none() && self.is_open(Menu::Click) {
             self.close();
         }
         let tray = &self.session.tray;
@@ -233,6 +242,7 @@ impl Panel {
                 system_size(&self.session, self.unfolded.as_deref(), self.editing),
             ),
             Menu::Access => (self.access_at, a11y::menu_size(&self.session)),
+            Menu::Click => (self.click_at, click_type::size()),
             Menu::Clipboard => {
                 // The button may only come with the menu, to the left of quick settings.
                 let [x, y, _, h] = self.system_at;
@@ -242,7 +252,10 @@ impl Panel {
                     clipboard_menu::size(&self.session, &self.clipboard_shape),
                 )
             }
-            Menu::Input => (self.input_at, input_menu::size(&self.session)),
+            Menu::Input => (
+                self.input_at,
+                input_menu::size(&self.session, self.unfolded.as_deref()),
+            ),
             Menu::Tray(id) => (
                 self.tray_at.get(&id).copied().unwrap_or_default(),
                 tray_view::size(&self.session, id, self.unfolded.as_deref()),
@@ -393,6 +406,7 @@ impl Panel {
             Menu::Date => (DATE, date_menu),
             Menu::System => (QUICK, system_menu),
             Menu::Access => (*ACCESS, a11y::menu),
+            Menu::Click => (*CLICK, click_type::view),
             Menu::Clipboard => ("Clipboard", clipboard_menu::view),
             Menu::Input => (*KEYBOARD, input_menu::view),
             Menu::Tray(_) => ("Tray Icon Menu", tray_view::view),
@@ -499,6 +513,14 @@ pub fn poll(panel: &mut Panel, _: f64, tx: &mut Tx) -> bool {
     changed
 }
 
+/// Where the compositor takes a press for one on Activities: how far that is from the side the user
+/// starts to read at, and how wide. It goes on to the edge of the screen, as GNOME's does.
+fn activities_span([x, _, width, _]: [f32; 4], screen: f32, right_to_left: bool) -> (u32, u32) {
+    const MARGIN: f32 = 3.0;
+    let before = if right_to_left { screen - x - width } else { x };
+    (0, (before + width + MARGIN).round().max(0.0) as u32)
+}
+
 pub fn view(p: &Panel, cx: &mut Cx<Panel>) -> El {
     shell::focus_ring(cx);
     let s = &*p.session;
@@ -507,11 +529,27 @@ pub fn view(p: &Panel, cx: &mut Cx<Panel>) -> El {
     }
     let activities = shell::panel_button("activities", &tr("Activities"), 12.0, s.overview)
         .checked(s.overview)
+        .on_layout(|p: &mut Panel, at| {
+            let at = activities_span(at, p.session.screen.0, direction::right_to_left());
+            p.cmds.send(Cmd::ActivitiesAt(at));
+        })
+        // From the keyboard or a screen reader.
         .on_press(|p: &mut Panel, tx: &mut Tx| {
             p.leave(tx);
             p.cmds.send(Cmd::ToggleOverview);
         })
-        .child(p.dots.view(s.workspaces.len()));
+        .child(p.dots.view(s.workspaces.len()))
+        .child(
+            // The compositor opens and closes the overview itself when a pointer or finger comes
+            // down here, so what such a press does as it ends mustn't do it again.
+            el().key("activities-pointer")
+                .absolute(0.0, 0.0)
+                .w_full()
+                .h_full()
+                .focusable(false)
+                .a11y_hidden()
+                .on_press(|p: &mut Panel, tx: &mut Tx| _ = p.leave(tx)),
+        );
 
     let open = p.is_open(Menu::Date);
     let clock = shell::panel_button("clock", DATE, 12.0, open)
@@ -557,8 +595,10 @@ pub fn view(p: &Panel, cx: &mut Cx<Panel>) -> El {
         icon.mr(8.0)
     }));
     let battery = s.battery.as_ref();
-    let power = battery.map_or("system-shutdown-symbolic", |b| &b.icon);
-    system = system.child(shell::panel_icon(power));
+    system = system.child(match battery {
+        Some(b) => gauge::in_bar(b),
+        None => shell::panel_icon("system-shutdown-symbolic"),
+    });
     if let Some(b) = battery.filter(|b| b.in_bar) {
         system = system.child(shell::panel_text(b.title.clone()));
     }
@@ -588,6 +628,18 @@ pub fn view(p: &Panel, cx: &mut Cx<Panel>) -> El {
             .child(shell::panel_icon("accessibility-menu-symbolic"))
     });
 
+    let click = s.click.map(|click| {
+        let open = p.is_open(Menu::Click);
+        // GNOME gives this one more room.
+        shell::panel_button("click", *CLICK, 15.0, open)
+            .role("menu")
+            .mr(7.0)
+            .expanded(open)
+            .on_layout(|p: &mut Panel, at| p.click_at = at)
+            .on_press(|p: &mut Panel, tx: &mut Tx| p.toggle(Menu::Click, false, tx))
+            .child(shell::panel_icon(input_aid_rules::icon_of(click)))
+    });
+
     let bar = shell::panel()
         .key("bar")
         .focusable(true)
@@ -608,6 +660,7 @@ pub fn view(p: &Panel, cx: &mut Cx<Panel>) -> El {
                 .children(record)
                 .children(tray_view::buttons(p))
                 .children(stop)
+                .children(click)
                 .children(access)
                 .children(input)
                 .children(clipboard_menu::button(p))
@@ -645,6 +698,7 @@ pub struct MenuState {
 const DATE: &str = "Date and Time";
 const QUICK: &str = "Quick Settings";
 static ACCESS: LazyLock<&str> = LazyLock::new(|| trs("Accessibility"));
+static CLICK: LazyLock<&str> = LazyLock::new(|| trs("Dwell Click"));
 static KEYBOARD: LazyLock<&str> = LazyLock::new(|| trs("Keyboard"));
 
 /// Asks for the events of the calendar's page `months` after this one.
@@ -812,6 +866,7 @@ fn menu_of(s: &Session, key: &str) -> Option<QuickMenu> {
         POWER_MENU => has_power_menu(s).then(|| power_menu(s)),
         SOUND_MENU => s.outputs.clone(),
         INPUT_MENU => s.inputs.clone(),
+        BRIGHTNESS_MENU => s.brightness_menu.clone(),
         key => {
             let mut all = toggles(s).into_iter();
             all.find(|q| q.key == key)?.menu
@@ -945,14 +1000,23 @@ pub fn system_menu(m: &MenuState, cx: &mut Cx<MenuState>) -> El {
         content = menu_under(content.child(dim(line)), &[INPUT_MENU]);
     }
     if let Some(level) = &s.brightness {
-        content = content.child(dim(slider(
+        let line = slider(
             level,
             "brightness",
             &tr("Brightness"),
             accent,
             Ask::Brightness,
             |_| None,
-        )));
+        );
+        let label = tr("Open brightness menu");
+        let line = beside(
+            line,
+            m,
+            BRIGHTNESS_MENU,
+            &label,
+            s.brightness_menu.is_some(),
+        );
+        content = menu_under(content.child(dim(line)), &[BRIGHTNESS_MENU]);
     }
     let shown = match m.editing {
         true => Vec::new(),
@@ -995,7 +1059,7 @@ fn first_row(m: &MenuState) -> El {
     let mut first = row().w_full().h(shell::ROUND_BUTTON).gap(shell::QUICK_GAP);
     if let Some(b) = &s.battery {
         let label = format!("Battery {}", b.title);
-        first = first.child(shell::quick_pill("battery", &label, &b.icon, &b.title));
+        first = first.child(gauge::pill(b, &label));
         first = first.child(el().grow(1.0));
     }
     let take = shell::round_button(
@@ -1132,9 +1196,17 @@ fn unfolded(m: &MenuState, key: &str, menu: &QuickMenu, accent: Option<Color>) -
         if r.checked {
             line = line.child(shell::quick_check()).a11y_selected(true);
         }
-        if let Some(cmd) = r.cmd.clone() {
-            line = m.does(line, cmd);
+        if let Some(on) = r.switch {
+            line = line.role("menuitemcheckbox").checked(on);
+            line = line.child(shell::quick_switch(on, accent));
         }
+        line = match r.cmd.clone() {
+            Some(cmd) if r.switch.is_some() => {
+                line.on_press(move |m: &mut MenuState| m.cmds.send(cmd.clone()))
+            }
+            Some(cmd) => m.does(line, cmd),
+            None => line,
+        };
         rows = rows.child(line);
     }
     if let Some((name, panel)) = menu.settings {
@@ -1308,4 +1380,19 @@ fn calendar(m: &MenuState) -> El {
         .child(head)
         .child(page.mt(11.0).mx(5.0))
         .child(cards)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn activities_goes_on_to_the_edge_of_the_screen() {
+        assert_eq!(
+            activities_span([3.0, 3.0, 58.4, 26.0], 1280.0, false),
+            (0, 64)
+        );
+        let mirrored = [1280.0 - 61.4, 3.0, 58.4, 26.0];
+        assert_eq!(activities_span(mirrored, 1280.0, true), (0, 64));
+    }
 }

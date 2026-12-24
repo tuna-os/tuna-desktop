@@ -4,8 +4,8 @@
 #
 # Usage: runa/effects GTK_BIN_DIR RUNA_BINARY
 #
-# The magnifier and its keys, the colour filter, shake to find, the overview's own key and
-# auto-maximize; the shell started again from Run a Command; the busy pointer while an app starts;
+# The magnifier and its keys, the colour filter, shake to find, the overview's own key, Activities
+# and auto-maximize; the shell started again from Run a Command; the busy pointer while an app starts;
 # and apps that come to the front with a key or a notification. Takes about a minute.
 #
 # scripts/tuna-magnifier-scroll-proof and tuna-launcher-proof take Runa too: `--bin-dir` is a folder
@@ -108,6 +108,33 @@ agent key Super_L >/dev/null
 never "then no key opens it" "$open"
 agent run gsettings reset org.gnome.mutter overlay-key >/dev/null
 check "and the usual one again" has '125 in s["multitasking"]["overlay_keycodes"]'
+
+# The compositor opens the overview as the button goes down; the shell must not close it again as it
+# comes up.
+press() { DISPLAY=$display xdotool mousemove "$1" 16 mousedown 1 sleep 0.15 mouseup 1; }
+wide_as() { agent logs | sed -n 's/.*Activities at 0+\([0-9]*\)$/\1/p' | tail -1; }
+told() { [ -n "$(wide_as)" ]; }
+check "the compositor knows where Activities is" told
+wide=$(wide_as)
+press $((wide / 2))
+check "a click on Activities opens the overview" has "$open"
+never "and leaves it open" "not $open"
+press $((wide / 2))
+check "a second one closes it" has "not $open"
+never "and leaves it closed" "$open"
+press $((wide + 8))
+never "beside it there is nothing to click" "$open"
+agent click "toggle button:Activities" >/dev/null
+check "a screen reader opens it too" has "$open"
+never "and leaves it open" "not $open"
+agent click "toggle button:Activities" >/dev/null
+check "and closes it" has "not $open"
+agent key ctrl+alt+Tab >/dev/null
+agent key Return >/dev/null
+check "so does the keyboard open it" has "$open"
+never "and leaves it open" "not $open"
+agent key Escape >/dev/null
+check "Escape closes it" has "not $open"
 
 big() {
     agent run env TUNA_TEST_SIZE=1200x720 "$python" "$root/scripts/lib/tuna-test-window.py" "$1" \

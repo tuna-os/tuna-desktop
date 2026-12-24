@@ -107,6 +107,9 @@ fn arrows_walk_the_top_bar() {
     press(&mut bar, Key::Left);
     assert_eq!(bar.presented_focus_key(), Some("access"));
     focus(&mut bar, "activities");
+    while let Ok(sent) = sent.try_recv() {
+        assert!(matches!(sent, Cmd::ActivitiesAt(_)), "{sent:?}");
+    }
     press(&mut bar, Key::Text(" ".into()));
     assert_eq!(sent.try_recv(), Ok(Cmd::ToggleOverview));
     // Escape gives the keyboard back, and the focus ring goes with it.

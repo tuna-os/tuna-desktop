@@ -133,9 +133,10 @@ mod tests {
     use crate::audio_selection_service::Device;
     use crate::kbd_backlight::LEVELS;
     use crate::{
-        end_session, kbd_backlight, logic, monitor_switch_rules, remote_access_rules, rfkill,
-        user_switch,
+        end_session, input_aid_rules, kbd_backlight, logic, monitor_switch_rules,
+        remote_access_rules, rfkill, user_switch,
     };
+    use tuna_shell_control::KeyboardAid;
 
     /// What GNOME Shell 51 has translations of: a text, its plural and its context.
     const MSGIDS: &str = include_str!("../data/gnome-shell-msgids.tsv");
@@ -301,6 +302,15 @@ mod tests {
             "%s Unpinned From Dash",
         ];
         own.into_iter().for_each(says);
+        for (_, label, _) in input_aid_rules::CLICK_MODES {
+            says(label);
+        }
+        for aid in [KeyboardAid::StickyKeys, KeyboardAid::SlowKeys] {
+            for on in [true, false] {
+                let (title, body, keep, drop) = input_aid_rules::dialog_text(aid, on);
+                [title, body, keep, drop].into_iter().for_each(says);
+            }
+        }
         let monitors = monitor_switch_rules::items(true);
         monitors.iter().for_each(|item| says(item.label));
         for profile in ["performance", "balanced", "power-saver", "mine"] {

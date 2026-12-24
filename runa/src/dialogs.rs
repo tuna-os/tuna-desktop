@@ -193,12 +193,19 @@ pub fn over(size: (f32, f32), shade: El, card: El) -> El {
 }
 
 pub fn dialog(p: &Popup, cx: &mut Cx<Popup>) -> El {
+    asking(p, p.session.dialog.as_ref(), true, cx)
+}
+
+/// This dialog over all of the screen. What the session tells beside its `own` dialog, such as the
+/// choice to delete data or who else is signed in, belongs to no other.
+pub fn asking(p: &Popup, dialog: Option<&Dialog>, own: bool, cx: &mut Cx<Popup>) -> El {
     shell::focus_ring(cx);
-    let Some(dialog) = p.session.dialog.as_ref().filter(|_| p.shown) else {
+    let Some(dialog) = dialog.filter(|_| p.shown) else {
         return el();
     };
     let (w, h) = p.session.screen;
     let (more, width) = match (p.session.delete_data, &p.session.ending) {
+        _ if !own => (Default::default(), WIDTH),
         (Some(delete), _) => ((Vec::new(), vec![data_choice(delete)]), REMOVE_WIDTH),
         (None, Some(more)) => (ending(more), WIDTH),
         (None, None) => (Default::default(), WIDTH),

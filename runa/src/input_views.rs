@@ -327,16 +327,12 @@ impl Picker {
         let (Some(surface), Some(c)) = (&self.surface, &self.session.input.candidates) else {
             return;
         };
-        let all: Vec<_> = displays().into_iter().map(|d| (bounds(&d), d.id)).collect();
         let (x, y, ..) = c.cursor;
-        let inside = |(m, _): &&((i32, i32, i32, i32), _)| {
-            (m.0..m.0 + m.2).contains(&x) && (m.1..m.1 + m.3).contains(&y)
-        };
-        let Some((monitor, id)) = all.iter().find(inside).or(all.first()) else {
+        let Some((monitor, id)) = monitor_of((x, y)) else {
             return;
         };
         let size = (self.size.0.ceil() as i32, self.size.1.ceil() as i32);
-        let (x, y) = place(c.cursor, *monitor, size);
+        let (x, y) = place(c.cursor, monitor, size);
         let at = Some((id.clone(), x, y));
         if self.at == at {
             return;
@@ -371,9 +367,31 @@ impl Picker {
 }
 
 /// Where a monitor is among all of them, as the compositor counts.
-fn bounds(d: &Display) -> (i32, i32, i32, i32) {
+fn bounds(d: &Display) -> Bounds {
     let [x, y, width, height] = d.native_bounds().map(|n| n.round() as i32);
     (x, y, width, height)
+}
+
+/// Where a monitor is among all: x, y, width and height.
+type Bounds = (i32, i32, i32, i32);
+
+/// The monitor with this point on it, or the first one.
+fn monitor_of((x, y): (i32, i32)) -> Option<(Bounds, Option<DisplayId>)> {
+    let mut all: Vec<_> = displays().into_iter().map(|d| (bounds(&d), d.id)).collect();
+    let inside =
+        |(m, _): &(Bounds, _)| (m.0..m.0 + m.2).contains(&x) && (m.1..m.1 + m.3).contains(&y);
+    let found = all.iter().position(inside).unwrap_or(0);
+    (found < all.len()).then(|| all.swap_remove(found))
+}
+
+/// The monitor with this point on it, and where the point is there. On the thread that knows the
+/// displays.
+pub fn on_monitor(at: (i32, i32)) -> (DisplayTarget, i32, i32) {
+    let Some((monitor, id)) = monitor_of(at) else {
+        return (DisplayTarget::Primary, at.0, at.1);
+    };
+    let target = id.map_or(DisplayTarget::Primary, DisplayTarget::Id);
+    (target, at.0 - monitor.0, at.1 - monitor.1)
 }
 
 pub fn candidates(p: &Picker, _: &mut Cx<Picker>) -> El {

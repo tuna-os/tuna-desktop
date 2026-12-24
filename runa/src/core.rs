@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 use gio::prelude::*;
 use tuna_shell_control::gsettings::settings;
 use tuna_shell_control::{
-    CloseDialogResponse, CommandStatus, MAX_WINDOW_ICON_GEOMETRIES, OVERVIEW_STATE_SCALE,
-    PadOsdTarget, WORKSPACE_PROGRESS_SCALE, WindowAction, WindowIconGeometry,
+    CloseDialogResponse, CommandStatus, DwellClick, MAX_WINDOW_ICON_GEOMETRIES,
+    OVERVIEW_STATE_SCALE, PadOsdTarget, WORKSPACE_PROGRESS_SCALE, WindowAction, WindowIconGeometry,
 };
 use tuna_shell_host::apps::{self, AppEntry};
 use tuna_shell_host::control::{
@@ -25,6 +25,7 @@ use tuna_shell_host::notifications::{NotificationAction, NotificationCenter, Urg
 
 use crate::auth::{Auth, Timers};
 use crate::battery;
+use crate::battery_gauge_rules::Look;
 use crate::blur::Blur;
 use crate::capture::{self, Shot, Taken};
 use crate::clipboard::{self, Clipboard};
@@ -59,6 +60,7 @@ use crate::recording::{Area, Recording};
 use crate::removable_media::RemovableMedia;
 use crate::run_completion::{command_completion, completion_dirs, completion_prefix};
 use crate::screensaver;
+use crate::sensors::Sensors;
 use crate::services::{Ask, Services, brightness_level};
 use crate::session::{
     Answer, App, Battery, Cmd, Dialog, Ending, Level, LockView, Osd, PowerAction, Redraw,
@@ -190,6 +192,7 @@ struct Core {
     /// The pictures for the screenshot tool are being taken.
     freezing: bool,
     light: Option<Rc<Light>>,
+    sensors: Option<Rc<Sensors>>,
     monitors: Option<Rc<Monitors>>,
     parts: Option<Rc<Parts>>,
     devices: Option<Rc<Devices>>,
@@ -232,6 +235,10 @@ struct Core {
     /// The icon that says that something knows where the user is.
     located: Option<String>,
     input: Option<Rc<Input>>,
+    /// What resting the pointer does next.
+    next_click: DwellClick,
+    /// The keyboard aid the user is asked about.
+    aid: Option<crate::keyboard_aids::Switched>,
     clipboard: Clipboard,
     permits: Permits,
     /// What is blurred behind the shell.
@@ -242,6 +249,8 @@ struct Core {
     trash: Option<gio::FileMonitor>,
     /// Where the compositor was told that the icons of the windows are, and in which connection.
     icons: (u64, Vec<WindowIconGeometry>),
+    /// Where Activities is, and what the compositor was told of that, in which connection.
+    activities: (Option<Span>, Option<(u64, Span)>),
     switching: Follow,
     /// For when the windows of the chosen app show, and for their motion.
     switch_timer: Option<glib::SourceId>,
@@ -249,6 +258,8 @@ struct Core {
 }
 
 type Shared = Rc<RefCell<Core>>;
+/// Where something begins in the top bar, and how wide it is.
+type Span = (u32, u32);
 
 fn run(
     commands: async_channel::Receiver<Cmd>,
@@ -351,6 +362,7 @@ fn run(
         extras: None,
         freezing: false,
         light: None,
+        sensors: None,
         monitors: None,
         parts: None,
         devices: None,
@@ -381,6 +393,8 @@ fn run(
         prompts: None,
         located: None,
         input: None,
+        next_click: DwellClick::Primary,
+        aid: None,
         clipboard: Clipboard::default(),
         permits: Permits::default(),
         blur: None,
@@ -388,6 +402,7 @@ fn run(
         dock_timer: None,
         trash: None,
         icons: Default::default(),
+        activities: Default::default(),
         switching: Follow::default(),
         switch_timer: None,
         switch_moves: false,
@@ -451,13 +466,16 @@ fn run(
         })
     };
     core.borrow_mut().clipboard = clipboard;
-    crate::a11y::watch({
+    let looks = {
         let core = core.clone();
         move || {
             let core = core.clone();
             glib::idle_add_local_once(move || refresh(&core));
         }
-    });
+    };
+    crate::a11y::watch(looks.clone());
+    crate::click_type::watch(looks.clone());
+    crate::gauge::watch(looks);
     watch_input_settings(&core);
     {
         let core = core.clone();
@@ -765,7 +783,10 @@ fn refresh(core: &Shared) {
     if let Some(services) = &c.services {
         let extras = c.extras.as_ref();
         c.session.quick = services.quick(extras.map(|e| e.printers()));
-        c.session.more = extras.map_or_else(Vec::new, |e| e.quick());
+        let turns = c.sensors.as_ref().and_then(|s| s.rotation());
+        let more = extras.map_or_else(Vec::new, |e| e.quick());
+        c.session.more = turns.into_iter().chain(more).collect();
+        c.session.brightness_menu = c.sensors.as_ref().and_then(|s| s.brightness());
         let located = c.located.iter();
         let located = located.map(|icon| Status::private(Place::Location, icon, "Location in use"));
         let night = c.session.toggles.night_light == Some(true);
@@ -814,6 +835,7 @@ fn refresh(core: &Shared) {
     let in_bar = boolean(&c.interface, "show-battery-percentage") == Some(true);
     if let Some(b) = &mut c.session.battery {
         b.in_bar = in_bar;
+        b.gauge = crate::gauge::wanted();
     }
     read_messages(core, c);
     if std::mem::take(&mut c.displays_changed)
@@ -823,6 +845,7 @@ fn refresh(core: &Shared) {
     }
     c.session.on_banner &= c.session.banner.is_some();
     crate::a11y::read(&mut c.session);
+    c.session.click = crate::click_type::chosen_in_the_bar().then_some(c.next_click);
     show_dialogs(c);
     // After the dialogs, for it has to know when one asks for a password.
     if let Some(input) = c.input.clone() {
@@ -846,6 +869,7 @@ fn refresh(core: &Shared) {
     c.session.clipboard = c.clipboard.view.clone();
     follow_switcher(core, c);
     tell_icons(c);
+    tell_activities(c);
     show_dialogs(c);
     let redraw = match &mut c.drawn {
         Some(drawn) => c.session.redraw(drawn),
@@ -958,6 +982,22 @@ fn follow_dock(core: &Shared, c: &mut Core) {
         && let Some(pressure) = c.dock.pressure(control.connection_generation())
     {
         let _ = control.set_dock_pressure(pressure);
+    }
+}
+
+/// Says where Activities is: the compositor acts on what is pressed there.
+fn tell_activities(c: &mut Core) {
+    let Some(control) = c.control.as_mut() else {
+        return;
+    };
+    let at = c
+        .activities
+        .0
+        .map(|at| (control.connection_generation(), at));
+    if let Some((_, (start, width))) = at.filter(|_| at != c.activities.1)
+        && control.set_activities_bounds(start, width).is_ok()
+    {
+        c.activities.1 = at;
     }
 }
 
@@ -1310,6 +1350,7 @@ fn start_extras(core: &Shared) {
         }
     };
     let light = Light::start(changed.clone());
+    let sensors = Sensors::start(changed.clone());
     let devices = Devices::start(changed.clone());
     let choose = {
         let core = core.clone();
@@ -1328,6 +1369,7 @@ fn start_extras(core: &Shared) {
     let c = &mut *core.borrow_mut();
     c.extras = Some(extras);
     c.light = Some(light);
+    c.sensors = Some(sensors);
     c.devices = Some(devices);
     c.monitors = Some(monitors);
     c.parts = Some(parts);
@@ -1872,6 +1914,22 @@ fn handle(core: &Shared, message: Handled) {
                 .iter()
                 .for_each(|p| p.accelerator_deactivated(action, time, mode));
         }
+        Handled::KeyboardAidToggled { aid, enabled } => {
+            let switched = (aid, enabled);
+            crate::keyboard_aids::save(switched, enabled);
+            core.borrow_mut().aid = Some(switched);
+        }
+        Handled::DwellClickType(click) => core.borrow_mut().next_click = click,
+        Handled::PointerTimeout {
+            duration_ms,
+            clicked,
+            x,
+            y,
+            ..
+        } => {
+            let wait = &mut core.borrow_mut().session.wait;
+            crate::pie::follow(wait, duration_ms, clicked, (x, y));
+        }
         Handled::WindowAttention {
             window,
             demands_attention,
@@ -2025,6 +2083,10 @@ fn execute(core: &Shared, cmd: Cmd) {
     }
     let open = c.session.overview;
     let result = match (cmd, c.control.as_mut()) {
+        (Cmd::ActivitiesAt(at), _) => {
+            c.activities.0 = Some(at);
+            Ok(())
+        }
         (Cmd::ToggleOverview, Some(control)) => control.toggle_overview().map(drop),
         (Cmd::CloseOverview, Some(control)) if open => control.toggle_overview().map(drop),
         (Cmd::AppGrid(show), Some(control)) => {
@@ -2057,6 +2119,20 @@ fn execute(core: &Shared, cmd: Cmd) {
         (Cmd::FlipAccess(index), _) => {
             crate::a11y::flip(index);
             Ok(())
+        }
+        (Cmd::Follow(what), _) => {
+            c.sensors.iter().for_each(|s| s.follow(what));
+            Ok(())
+        }
+        (Cmd::SwitchAid(on), _) => {
+            if let Some(aid) = c.aid.take() {
+                crate::keyboard_aids::save(aid, on);
+            }
+            Ok(())
+        }
+        (Cmd::ClickType(click), Some(control)) => {
+            c.next_click = click;
+            control.set_dwell_click_type(click).map(drop)
         }
         (Cmd::LeaveBanner, _) => {
             // The banner lets go of itself, unless the pointer is on it.
@@ -2446,6 +2522,9 @@ fn show_dialogs(c: &mut Core) {
     {
         (c.session.dialog, c.session.delete_data) = (Some(dialog), delete);
     }
+    // On the lock screen it is only saved.
+    c.aid = c.aid.take().filter(|_| !c.session.locked);
+    c.session.aid = c.aid.map(crate::keyboard_aids::dialog);
     let stuck = c.stuck.iter().map(|r| {
         let name = r.app_id.as_deref().map(|id| {
             let ids: Vec<&str> = c.session.apps.iter().map(|a| a.id.as_str()).collect();
@@ -3396,6 +3475,8 @@ fn read_battery(get: impl Fn(&str) -> Option<glib::Variant>) -> Option<Battery> 
         icon: known.icon(),
         title: known.title(),
         summary: known.summary(),
+        look: Look::of(&known, false),
+        gauge: false,
         in_bar: false,
     })
 }
