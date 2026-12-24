@@ -473,6 +473,8 @@ OWNED = [
     ("scripts/lib/tuna-keyring-prompter-proof.sh", ["gtk-shell", "journey"]),
     ("scripts/lib/tuna-keyring-prompter-probe.py", ["gtk-shell"]),
     ("scripts/lib/keyring_sx_aes.py", ["gtk-shell"]),
+    # Sourced by it: G-BACKGROUND-MENU (#1184).
+    ("scripts/lib/tuna-background-menu-proof.sh", ["gtk-shell", "journey"]),
     # Sourced by it: the clipboard history gates (#1556) and their client.
     ("scripts/lib/tuna-clipboard-history-proof.sh", ["gtk-shell", "journey"]),
     ("scripts/lib/tuna-clipboard-client.py", ["gtk-shell"]),

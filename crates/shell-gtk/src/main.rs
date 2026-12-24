@@ -106,6 +106,7 @@ mod audio_devices;
 mod audio_selection;
 mod audio_state;
 mod auto_brightness;
+mod background_menu;
 mod background_settings;
 mod battery;
 mod battery_gauge;
@@ -311,6 +312,9 @@ struct Drained {
     /// Grabbed accelerator presses and releases `(action, time, mode, released)`.
     accelerators: Vec<(u32, u32, u32, bool)>,
     menus: Vec<tuna_shell_host::control::WindowMenuRequest>,
+    /// Right clicks and long presses on the wallpaper (GNOME's background
+    /// menu), in order.
+    background_menus: Vec<tuna_shell_host::control::BackgroundMenuRequest>,
     consent: Option<Option<(u64, String)>>,
     clipboard_consent: Option<Option<(u64, String)>>,
     /// Layouts XKB group toggles made active, in order (wire 0.96, #346).
@@ -469,6 +473,7 @@ fn drain(
                 let _ = control.request_snapshot();
             }
             Handled::WindowMenu(request) => out.menus.push(request),
+            Handled::BackgroundMenu(request) => out.background_menus.push(request),
             Handled::ShortcutConsent(request) => out.consent = Some(request),
             Handled::ClipboardConsent(request) => out.clipboard_consent = Some(request),
             Handled::InputSourceChanged(index) => out.input_sources.push(index),
@@ -5854,6 +5859,7 @@ fn build(app: &adw::Application) {
                     auth_events,
                     accelerators,
                     menus,
+                    background_menus,
                     consent,
                     clipboard_consent: clipboard_consent_update,
                     input_sources: input_source_changes,
@@ -6146,6 +6152,16 @@ fn build(app: &adw::Application) {
                 }
                 for request in menus {
                     window_menu.open(&request);
+                }
+                // The wallpaper's menu is no business of the lock screen.
+                if !locked {
+                    for request in &background_menus {
+                        background_menu::show(
+                            &window_menu,
+                            request,
+                            Rc::new(background_menu::open_panel),
+                        );
+                    }
                 }
                 for (index, count) in popups {
                     workspace_popup.display(index, count);

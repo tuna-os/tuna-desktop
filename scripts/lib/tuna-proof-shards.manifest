@@ -464,6 +464,9 @@ gtk-shell	assertions.txt	G-XSETTINGS-SOUNDS
 gtk-shell	auto-brightness/assertions.txt	G-AUTOBRIGHT-OFF
 gtk-shell	auto-brightness/assertions.txt	G-AUTOBRIGHT-SENSOR
 gtk-shell	auto-brightness/assertions.txt	G-AUTOBRIGHT-SWITCH
+gtk-shell	background-menu/assertions.txt	G-BACKGROUND-MENU
+gtk-shell	background-menu/assertions.txt	G-SHELL-CAIRO
+gtk-shell	background-menu/assertions.txt	G-SHELL-STABLE
 gtk-shell	battery-gauge/assertions.txt	G-BATGAUGE-A11Y
 gtk-shell	battery-gauge/assertions.txt	G-BATGAUGE-OFF
 gtk-shell	battery-gauge/assertions.txt	G-BATGAUGE-PILL

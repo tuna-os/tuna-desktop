@@ -375,6 +375,13 @@ G-KEYRING-PINENTRY: pinentry-gnome3 returns the typed passphrase. They need
 `gnome-keyring`, `secret-tool`, gcr 4's `/usr/libexec/gcr-ssh-agent` (`gcr4` on
 Ubuntu) and `pinentry-gnome3`; `keyring-real-*.png` in DIR show their prompts.
 
+`scripts/tuna-gtk-shell-proof --background-menu-only --artifacts DIR` runs
+G-BACKGROUND-MENU (#1184): a right click, then a primary press held past
+500 ms, on the wallpaper must open "Change Background…", "Display Settings"
+and "Settings". Each row must run a stand-in `gnome-control-center` with its
+panel, Escape must close the menu, and a short click must open nothing.
+`background-menu.png` in DIR shows the menu.
+
 `scripts/tuna-gtk-shell-proof --clipboard-only --artifacts DIR` runs the
 clipboard history gates (#1556, `docs/design/clipboard-history.md`) with a
 GTK client (`scripts/lib/tuna-clipboard-client.py`) that copies and pastes
