@@ -73,6 +73,8 @@ drive	82-drive	370,32,540,115	=	3.5
 # Without the logo: GTK 4.22 enlarges it from 32 pixels.
 welcome	83-welcome	380,385,520,325	=	4.7
 font	84-font	0,0,1280,600	=	7.0
-clipboard	90-clipboard	881,38,394,400	=	6.0
-store-pages	91-store-pages	350,490,250,210	=	4.0
+# GTK 4.22 gives every line of text whole pixels in height too: an entry is 2 pixels higher.
+clipboard	90-clipboard	881,38,394,400	=	7.4
+# Without the first entry: GTK 4.22 lights it up as well as the one under the pointer.
+store-pages	91-store-pages	350,602,250,98	=	4.0
 uninstall	92-uninstall	460,230,360,340	=	7.3

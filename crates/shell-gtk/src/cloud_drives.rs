@@ -19,8 +19,8 @@ use std::rc::{Rc, Weak};
 use gtk::prelude::*;
 use gtk4 as gtk;
 
-pub use crate::cloud_state::{ICON, TITLE};
 use crate::cloud_state::{open_folder, open_label, CloudState, Folder, Service};
+pub use crate::cloud_state::{ICON, TITLE};
 use crate::notify::NotifyUi;
 use crate::services::Tile;
 
