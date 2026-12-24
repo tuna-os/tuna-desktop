@@ -14,7 +14,9 @@ use std::io::{Read, Write};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use tuna_clouddrive::engine::{Engine, EngineError, ItemKind, RemoteItem, Revision, Version};
+use tuna_clouddrive::engine::{
+    Engine, EngineError, ItemKind, RemoteItem, Revision, SearchHit, Version,
+};
 use tuna_clouddrive::schedule::Schedule;
 
 /// Many syncs a second.
@@ -381,5 +383,64 @@ impl Engine for MockRemote {
         }
         remote.files.remove(path);
         Ok(())
+    }
+}
+
+/// The engine of the WebDAV test server, which is `http`, with its web
+/// addresses as `https`: the drive refuses any other.
+pub struct Https(pub tuna_clouddrive::webdav::WebDav);
+
+impl Engine for Https {
+    fn list(&self, folder: &str) -> Result<Vec<RemoteItem>, EngineError> {
+        self.0.list(folder)
+    }
+
+    fn revision(&self, path: &str) -> Result<Revision, EngineError> {
+        self.0.revision(path)
+    }
+
+    fn fetch(&self, path: &str, into: &mut dyn Write) -> Result<Revision, EngineError> {
+        self.0.fetch(path, into)
+    }
+
+    fn upload(
+        &self,
+        path: &str,
+        content: &mut dyn Read,
+        size: u64,
+        replaces: Option<&Revision>,
+    ) -> Result<Revision, EngineError> {
+        self.0.upload(path, content, size, replaces)
+    }
+
+    fn search(
+        &self,
+        query: &str,
+        limit: usize,
+        wanted: &dyn Fn() -> bool,
+    ) -> Result<Vec<SearchHit>, EngineError> {
+        self.0.search(query, limit, wanted)
+    }
+
+    fn web_url(&self, path: &str) -> Result<Option<String>, EngineError> {
+        let url = self.0.web_url(path)?;
+        Ok(url.map(|url| url.replacen("http:", "https:", 1)))
+    }
+
+    fn versions(&self, path: &str) -> Result<Option<Vec<Version>>, EngineError> {
+        self.0.versions(path)
+    }
+
+    fn restore(
+        &self,
+        path: &str,
+        id: &str,
+        expected: &Revision,
+    ) -> Result<Option<()>, EngineError> {
+        self.0.restore(path, id, expected)
+    }
+
+    fn delete(&self, path: &str, replaces: &Revision) -> Result<(), EngineError> {
+        self.0.delete(path, replaces)
     }
 }

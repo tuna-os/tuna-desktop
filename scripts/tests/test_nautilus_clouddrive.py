@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Unit tests for the Nautilus cloud drive plugin on a stand-in bus.
 
-share/nautilus-python/extensions/tuna-clouddrive.py adds Open in Browser and
-Copy Link to files below a cloud folder. A fake connection stands in for
+share/nautilus-python/extensions/tuna-clouddrive.py adds Open in Browser,
+Copy Link and Version History to files below a cloud folder. A fake connection stands in for
 org.tuna.CloudDrive here, so this needs neither PyGObject nor Nautilus. The
 real service, over a mock remote, is in crates/clouddrive/tests/contract.rs.
 """
@@ -11,7 +11,9 @@ import contextlib
 import importlib.machinery
 import importlib.util
 import io
+import os
 from pathlib import Path
+import time
 import types
 import unittest
 from unittest import mock
@@ -21,6 +23,9 @@ PLUGIN = ROOT / "share/nautilus-python/extensions/tuna-clouddrive.py"
 URL = "https://drive.example/file/d/s3cret/view"
 FILE = "/home/ada/Drive/docs/a.txt"
 LABELS = ["Open in Browser", "Copy Link"]
+HISTORY = "Version History…"
+MENU = [*LABELS, HISTORY]
+ERROR = "org.tuna.CloudDrive.Error."
 
 
 def load_plugin():
@@ -109,10 +114,10 @@ class PluginTest(unittest.TestCase):
 
 
 class MenuTest(PluginTest):
-    def test_one_file_below_a_cloud_folder_has_both_items(self):
+    def test_one_file_below_a_cloud_folder_has_all_items(self):
         self.start("/home/ada/Other", "/home/ada/Drive")
-        self.assertEqual(self.labels(Info(FILE)), LABELS)
-        self.assertEqual(self.labels(Info("/home/ada/Drive/Ünï <b>.gdoc")), LABELS)
+        self.assertEqual(self.labels(Info(FILE)), MENU)
+        self.assertEqual(self.labels(Info("/home/ada/Drive/Ünï <b>.gdoc")), MENU)
 
     def test_a_file_outside_the_cloud_folders_has_none(self):
         self.start("/home/ada/Drive")
@@ -161,7 +166,7 @@ class MenuTest(PluginTest):
         self.start("/home/ada/Drive")
         self.bus.calls.clear()
         self.gio.reset_mock()
-        self.assertEqual(self.labels(Info(FILE)), LABELS)
+        self.assertEqual(self.labels(Info(FILE)), MENU)
         self.assertEqual(self.labels(Info("/home/ada/a.txt")), [])
         self.assertEqual(self.bus.calls, [])
         self.assertEqual(self.gio.mock_calls, [])
@@ -271,6 +276,195 @@ class ActionTest(PluginTest):
         self.assertIn("Could not copy the link", log.getvalue())
 
 
+class View:
+    """The dialog, without widgets."""
+
+    def __init__(self):
+        self.asked, self.busy, self.said, self.open = [], [], [], True
+
+    def confirm(self, question, answer):
+        self.asked.append(question)
+        self.answer = answer
+
+    def set_busy(self, busy):
+        self.busy.append(busy)
+
+    def say(self, text):
+        self.said.append(text)
+
+    def is_open(self):
+        return self.open
+
+
+class HistoryTest(PluginTest):
+    VERSIONS = [("s3cret-new", 1_800_000_000, 5_000_000_000), ("s3cret-old", 1_700_000_000, 1)]
+
+    def setUp(self):
+        super().setUp()
+        self.start("/home/ada/Drive")
+        self.shown = []
+        patcher = mock.patch.object(P, "show_history", self.shown.append)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.log = io.StringIO()
+        for redirect in (contextlib.redirect_stderr, contextlib.redirect_stdout):
+            context = redirect(self.log)
+            context.__enter__()
+            self.addCleanup(context.__exit__, None, None, None)
+        self.view = View()
+
+    def tearDown(self):
+        self.assertNotIn("s3cret", self.log.getvalue())
+        self.assertNotIn("raw text", self.log.getvalue())
+
+    def history(self, versions=VERSIONS):
+        self.click(HISTORY)
+        self.bus.answer("ListVersions", (versions,))
+        return self.shown[-1]
+
+    def restore(self, result):
+        """What the dialog says when RestoreVersion gives result."""
+        history = self.history()
+        history.restore(0, self.view)
+        self.view.answer(True)
+        self.bus.answer("RestoreVersion", result)
+        return self.view.said[-1]
+
+    def test_the_versions_are_asked_for_without_blocking_or_starting_the_service(self):
+        self.bus.calls.clear()
+        self.click(HISTORY)
+        [call] = self.bus.calls
+        self.assertEqual((call.method, call.params), ("ListVersions", (FILE,)))
+        self.assertEqual(call.flags, self.gio.DBusCallFlags.NO_AUTO_START)
+        self.assertGreater(call.timeout, 0)
+        self.assertEqual(self.shown, [])
+
+    def test_the_versions_are_listed_in_order_with_local_time_and_size(self):
+        self.addCleanup(time.tzset)  # after the environment is restored
+        with mock.patch.dict(os.environ, {"TZ": "UTC-2"}):
+            time.tzset()
+            history = self.history()
+        texts = [entry.text for entry in history.entries]
+        self.assertEqual(len(texts), 2)
+        self.assertIn(time.strftime("%x", (2027, 1, 15, 10, 0, 0, 4, 15, 0)), texts[0])
+        self.assertIn("10:00", texts[0])
+        self.assertIn("5.0 GB", texts[0])
+        self.assertIn("00:13", texts[1])
+        self.assertTrue(texts[1].endswith("1 byte"), texts[1])
+        for text in texts:
+            self.assertNotIn("s3cret", text)
+
+    def test_sizes_and_impossible_times_have_a_text(self):
+        for size, text in ((0, "0 bytes"), (999, "999 bytes"), (1000, "1.0 kB"),
+                           (999_999, "1.0 MB"), (2**64 - 1, "18.4 EB")):
+            self.assertEqual(P.size_text(size), text)
+        for modified in (2**63 - 1, -(2**63)):
+            self.assertIn("Unknown date", P.version_text(modified, 3))
+
+    def test_an_empty_list_says_there_are_no_earlier_versions(self):
+        history = self.history([])
+        self.assertEqual(history.entries, [])
+        self.assertIn("no earlier versions", history.summary)
+        self.assertNotIn("no earlier versions", self.history().summary)
+
+    def test_a_listing_failure_is_one_notification(self):
+        def body(result):
+            self.bus.calls.clear()
+            self.click(HISTORY)
+            self.bus.answer("ListVersions", result)
+            [sent] = self.bus.named("Notify")
+            self.assertEqual(sent.params[3], "Could not show the version history")
+            return sent.params[4]
+
+        known = [body(RemoteError(ERROR + name)) for name in
+                 ("UnsyncedChanges", "NoVersions", "WebOnly", "Offline", "NotFound")]
+        other = body(RemoteError(ERROR + "Failed"))
+        self.assertEqual(len({*known, other}), 6)
+        self.assertEqual(body(RemoteError("org.freedesktop.DBus.Error.NoReply")), other)
+        for text in (*known, other):
+            self.assertNotRegex(text, "s3cret|raw text|[<>&]")
+        self.assertEqual(self.shown, [])
+
+    def test_a_dialog_that_cannot_be_shown_does_not_break_files(self):
+        with mock.patch.object(P, "show_history", side_effect=RuntimeError("s3cret")):
+            self.click(HISTORY)
+            self.bus.answer("ListVersions", (self.VERSIONS,))
+        self.assertEqual(len(self.bus.named("Notify")), 1)
+        with mock.patch.object(self.bus, "call", side_effect=RuntimeError("s3cret")):
+            self.click(HISTORY)
+
+    def test_cancel_restores_nothing(self):
+        history = self.history()
+        history.restore(0, self.view)
+        [question] = self.view.asked
+        self.assertIn(history.entries[0].text, question)
+        self.assertEqual(self.bus.named("RestoreVersion"), [])
+        self.view.answer(False)
+        self.assertEqual(self.bus.named("RestoreVersion"), [])
+        self.assertEqual((self.view.busy, self.view.said), ([], []))
+
+    def test_confirm_restores_the_chosen_version_once(self):
+        history = self.history()
+        history.restore(1, self.view)
+        self.view.answer(True)
+        [call] = self.bus.named("RestoreVersion")
+        self.assertEqual(call.params, (FILE, "s3cret-old"))
+        self.assertEqual(call.flags, self.gio.DBusCallFlags.NO_AUTO_START)
+        # G_MAXINT: no timeout, as the service may download the file.
+        self.assertEqual(call.timeout, 2**31 - 1)
+        self.bus.answer("RestoreVersion", ())
+        self.assertIn("was restored", self.view.said[-1])
+        self.assertEqual(self.bus.named("Notify"), [])
+
+    def test_restore_is_disabled_while_one_is_running(self):
+        history = self.history()
+        history.restore(0, self.view)
+        first = self.view.answer
+        history.restore(1, self.view)
+        second = self.view.answer
+        first(True)
+        self.assertEqual(self.view.busy, [True])
+        second(True)
+        history.restore(1, self.view)
+        self.assertEqual(len(self.view.asked), 2)
+        self.assertEqual(len(self.bus.named("RestoreVersion")), 1)
+        self.bus.answer("RestoreVersion", ())
+        self.assertEqual(self.view.busy, [True, False])
+        history.restore(1, self.view)
+        self.view.answer(True)
+        self.assertEqual(len(self.bus.named("RestoreVersion")), 2)
+
+    def test_each_restore_error_has_its_own_fixed_text(self):
+        names = ("UnsyncedChanges", "NoVersions", "WebOnly", "Offline", "NotFound", "Failed")
+        texts = [self.restore(RemoteError(ERROR + name)) for name in names]
+        self.assertEqual(len(set(texts)), len(names))
+        for text in texts:
+            self.assertNotRegex(text, "s3cret|raw text|[<>&]")
+        self.assertEqual(self.restore(RemoteError("org.freedesktop.DBus.Error.NoReply")), texts[-1])
+        self.assertEqual(self.view.busy[-2:], [True, False])
+        # The restore may have happened before the download or the reply was lost.
+        for name in ("Offline", "NotFound", "Failed"):
+            self.assertIn("may have been restored", texts[names.index(name)], name)
+
+    def test_the_outcome_after_the_dialog_is_closed_is_a_notification(self):
+        history = self.history()
+        history.restore(0, self.view)
+        self.view.answer(True)
+        self.view.open = False
+        self.bus.answer("RestoreVersion", RemoteError(ERROR + "Offline"))
+        [sent] = self.bus.named("Notify")
+        self.assertIn("offline", sent.params[4])
+        self.assertEqual(self.view.said.count(sent.params[4]), 0)
+
+    def test_a_restore_that_cannot_be_sent_never_raises(self):
+        history = self.history()
+        history.restore(0, self.view)
+        with mock.patch.object(self.bus, "call", side_effect=RuntimeError("s3cret")):
+            self.view.answer(True)
+        self.assertEqual(self.view.busy, [True, False])
+        self.assertIn("may have been restored", self.view.said[-1])
+
+
 class ProviderTest(unittest.TestCase):
     @unittest.skipIf(P.Nautilus is None, "Nautilus typelib not installed")
     def test_provider_builds_nautilus_menu_items(self):
@@ -280,7 +474,7 @@ class ProviderTest(unittest.TestCase):
             watch.assert_called_once_with()
             items = provider.get_file_items([Info(FILE)])
             self.assertEqual(provider.get_file_items([None]), [])  # never raises
-        self.assertEqual([item.props.label for item in items], LABELS)
+        self.assertEqual([item.props.label for item in items], MENU)
 
 
 if __name__ == "__main__":
