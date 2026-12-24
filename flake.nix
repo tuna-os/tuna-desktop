@@ -42,6 +42,7 @@
             cargoBuildFlags = [
               "-p" "tuna-compositor" "-p" "tuna-shell-host" "-p" "tuna-shell-gtk"
               "-p" "tuna-wallpaper-svg" "-p" "tuna-x11-frames" "-p" "tuna-greeter"
+              "-p" "tuna-clouddrive"
             ];
             # The workspace suite needs a seat, GPU and session buses.
             doCheck = false;

@@ -1231,6 +1231,40 @@ fn render_pills(shell: &mut Shell) {
     shell.pill_state = wanted;
 }
 
+/// The compositor's workspaces and windows, for scroll mode's tour.
+fn tour_desktop(model: &tuna_shell_host::model::ShellModel) -> layout_tour::Desktop {
+    layout_tour::Desktop {
+        active: model.active_workspace(),
+        workspaces: model.workspaces().to_vec(),
+        windows: model
+            .windows()
+            .iter()
+            .map(|window| layout_tour::DesktopWindow {
+                id: window.id,
+                workspace: window.workspace,
+                focused: window.active,
+                everywhere: window.on_all_workspaces,
+                title: window.title.clone(),
+            })
+            .collect(),
+    }
+}
+
+/// Send scroll mode's tour's workspace and window commands.
+fn connect_tour(tour: &Rc<layout_tour_window::LayoutTourWindow>, shell: &Rc<RefCell<Shell>>) {
+    let (focus, activate) = (shell.clone(), shell.clone());
+    tour.connect_compositor(
+        move |workspace| {
+            let mut shell = focus.try_borrow_mut().ok()?;
+            shell.control.as_mut()?.focus_workspace(workspace).ok()
+        },
+        move |window| {
+            let mut shell = activate.try_borrow_mut().ok()?;
+            shell.control.as_mut()?.activate_window(window).ok()
+        },
+    );
+}
+
 /// The active workspace's position among the compositor's, which the
 /// `workspace-names` entries go by.
 fn active_workspace_position(shell: &Shell) -> Option<usize> {
@@ -3831,6 +3865,7 @@ fn build(app: &adw::Application) {
         },
         &extension_host,
     );
+    connect_tour(&layout_tour, &shell);
     let system = panel_menu_button(&indicators, "System", &qs);
 
     // GNOME's screen recorder (org.gnome.Shell.Screencast) and its
@@ -6192,8 +6227,17 @@ fn build(app: &adw::Application) {
                     resize_popup_ui.set(popup.as_ref());
                 }
                 // Scroll mode's tour goes on with what the user did.
+                let tour_desktop = shell_rc
+                    .borrow()
+                    .control
+                    .as_ref()
+                    .map(|c| tour_desktop(c.model()));
+                if let Some(desktop) = tour_desktop {
+                    layout_tour.observe(desktop);
+                }
                 layout_tour.set_locked(locked);
                 layout_tour.handle(layout_events);
+                layout_tour.command_results(&results);
                 // GNOME's remote access indicators: a new connection
                 // replays the grants still active.
                 remote_access.sync_connection(auth_generation);

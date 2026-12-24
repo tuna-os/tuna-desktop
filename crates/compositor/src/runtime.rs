@@ -1334,6 +1334,8 @@ pub struct Runtime {
     >,
     /// Monitor list the Mutter D-Bus side serves.
     cast_outputs: crate::mutter::Outputs,
+    /// The keymap EIS connections read (`publish_keymap`).
+    remote_keymap: crate::mutter::Keymap,
     /// Orientation lock plus the latest accelerometer sample (#345).
     orientation: crate::orientation::OrientationPolicy,
     /// Flags shared with the Mutter D-Bus thread (managed property,
@@ -2438,6 +2440,7 @@ impl Runtime {
             #[cfg(feature = "drm")]
             capture_hdr: Default::default(),
             cast_outputs,
+            remote_keymap: Default::default(),
             orientation: Default::default(),
             orientation_share,
             power_save: Default::default(),
@@ -7101,19 +7104,8 @@ impl Runtime {
                 self.state.remote_clipboard_request(request, locked);
             }
             crate::mutter::ToLoop::RemoteKeymap { reply } => {
-                let keymap = self
-                    .state
-                    .seat
-                    .get_keyboard()
-                    .map(|keyboard| {
-                        keyboard.with_xkb_state(&mut self.state, |context| {
-                            let xkb = context.xkb().lock().unwrap();
-                            // SAFETY: stringify under the Xkb mutex; no keymap reference or clone escapes.
-                            unsafe { xkb.keymap() }.get_as_string(1)
-                        })
-                    })
-                    .unwrap_or_default();
-                let _ = reply.send(keymap);
+                self.publish_keymap();
+                let _ = reply.send(self.remote_keymap.clone());
             }
             crate::mutter::ToLoop::StartCast {
                 session_id,
@@ -7343,6 +7335,7 @@ impl Runtime {
             self.reset_input_aid_ownership();
             self.manager
                 .apply_keyboard_settings(&mut self.state, &settings);
+            self.publish_keymap();
         } else {
             self.manager.apply_keyboard_repeat(&settings);
         }
@@ -7655,6 +7648,28 @@ impl Runtime {
     /// gnome-shell's "“%s” is ready" notification.
     fn publish_window_attention(&mut self) {
         self.control.set_window_attention(self.manager.attention());
+    }
+
+    /// Keep the keymap live EIS connections read current (cheap when
+    /// unchanged).
+    fn publish_keymap(&mut self) {
+        let keymap = self
+            .state
+            .seat
+            .get_keyboard()
+            .map(|keyboard| {
+                keyboard.with_xkb_state(&mut self.state, |context| {
+                    let xkb = context.xkb().lock().unwrap();
+                    // SAFETY: stringify under the Xkb mutex; no keymap reference or clone escapes.
+                    unsafe { xkb.keymap() }.get_as_string(1)
+                })
+            })
+            .unwrap_or_default();
+        if let Ok(mut current) = self.remote_keymap.lock() {
+            if **current != *keymap {
+                *current = keymap.into();
+            }
+        }
     }
 
     fn publish_cast_outputs(&mut self) {

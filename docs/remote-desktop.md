@@ -70,10 +70,24 @@ release and seat rebind (a lock first sends clients `wl_touch.cancel`). EIS
 touch is proven only in the remote-security lane's container (R-EIS-TOUCH: the
 genuine GNOME 51 portal, libei and a GTK client), not on a booted Marlin image
 or with gnome-remote-desktop.
-EIS output regions and keymap are snapshots at connection time;
-clients need a new consent session after output/keymap changes. Rebinding is
-limited to 32 device generations per connection to bound unacknowledged object
-and outgoing keymap-FD churn. The vendored reis 0.7.1 transport additionally fails
+A live EIS connection follows output and keymap changes without a new consent
+session, as mutter 51 does (`meta-eis-client.c` `on_keymap_changed` and
+`update_viewports`): it removes the device and adds a resumed one on the same
+seat, which the client must start emulating on again. Tuna Desktop has one
+device for all capabilities, so either change replaces it, but only if the
+device has the affected capability: a keymap for a keyboard, or a region's
+position, logical size (with rotation), scale or connector for absolute pointer
+and touch. Held keys, buttons and contacts are released first. Changes within
+100 ms of the last replacement are coalesced, and nothing is sent before the
+client binds. While the outputs are empty or invalid, the replacement has no
+absolute pointer or touch capability and no regions; the grant stays, and a
+valid snapshot brings them back. A device the client released stays gone until
+it rebinds. Client rebinding is limited to 32 device generations per connection
+to bound unacknowledged object and outgoing keymap-FD churn; these
+compositor-driven replacements do not count. The keymap change is proven
+through a genuine portal only in the remote-security lane's container
+(R-EIS-REFRESH), and output changes only by unit tests; neither on a booted
+Marlin image or with gnome-remote-desktop. The vendored reis 0.7.1 transport additionally fails
 when undecoded incoming or unread outgoing bytes exceed 2 MiB or FD
 storage exceeds 64; FD-clone failure closes the connection; its upstream
 1 MiB message limit remains. See third-party/reis/ROOST-PATCH.md and regression tests. EIS receiver contexts are
