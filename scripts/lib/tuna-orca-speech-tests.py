@@ -114,20 +114,32 @@ class OneOf(unittest.TestCase):
 
 
 class Clock(unittest.TestCase):
-    """`clock` accepts only the top bar's text for a time since the key press."""
+    """`clock` accepts only the top bar's text for the minute of the key press."""
 
-    # Thursday, a single-digit hour, 58 seconds into the minute.
-    PRESS = time.mktime((2026, 12, 24, 9, 7, 58, 0, 0, -1))
+    # Thursday, a single-digit hour, 25 seconds into the minute.
+    PRESS = time.mktime((2026, 12, 24, 9, 7, 25, 0, 0, -1))
 
-    def clock(self, *lines, after=1, settings=("'24h'", "false", "true", "false"), mark="panel-next"):
-        """The check `after` seconds past the key press: (status, stdout, stderr)."""
+    def clock(self, *lines, after=1, late=(), settings=("'24h'", "false", "true"), mark="panel-next"):
+        """The check from `after` seconds past the key press, at most 60 s on a
+        clock only its waits move: (status, stdout, stderr). Orca says `lines`
+        on focus and each (seconds past the press, line) of `late` then."""
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "spoken.log"
             path.write_text("\n".join(["=== panel", "Dec 24 09:07.", "=== panel-next", *lines, ""]), encoding="utf-8")
+            now, waiting = [self.PRESS + after], list(late)
+
+            def wait(seconds):
+                now[0] += seconds
+                while waiting and now[0] >= self.PRESS + waiting[0][0]:
+                    with path.open("a", encoding="utf-8") as fh:
+                        fh.write(waiting.pop(0)[1] + "\n")
+
             out, err = io.StringIO(), io.StringIO()
             with (redirect_stdout(out), redirect_stderr(err),
-                  mock.patch.object(m.time, "time", return_value=self.PRESS + after)):
-                status = m.main(["tuna-orca-speech.py", "clock", str(path), mark, "0",
+                  mock.patch.object(m.time, "time", lambda: now[0]),
+                  mock.patch.object(m.time, "monotonic", lambda: now[0]),
+                  mock.patch.object(m.time, "sleep", wait)):
+                status = m.main(["tuna-orca-speech.py", "clock", str(path), mark, "60",
                                  str(int(self.PRESS)), *settings])
         return status, out.getvalue(), err.getvalue()
 
@@ -140,24 +152,37 @@ class Clock(unittest.TestCase):
 
     def test_the_clock_settings_decide_the_text(self):
         for settings, text in (
-                (("'24h'", "true", "true", "false"), "Thu Dec 24\u200209:07"),
-                (("'12h'", "false", "true", "false"), "Dec 24\u2002\u20079:07 AM"),
-                (("'24h'", "true", "false", "false"), "Thu 09:07"),
-                (("'24h'", "false", "false", "true"), "09:07:59")):
+                (("'24h'", "true", "true"), "Thu Dec 24\u200209:07"),
+                (("'12h'", "false", "true"), "Dec 24\u2002\u20079:07 AM"),
+                (("'24h'", "true", "false"), "Thu 09:07"),
+                (("'24h'", "false", "false"), "09:07")):
             with self.subTest(settings):
                 self.assertEqual(self.clock(text, settings=settings)[0], 0)
                 self.assertEqual(self.clock("Dec 24 09:07", settings=settings)[0], 1)
 
-    def test_a_minute_that_rolls_over_after_the_key_press_passes_either_way(self):
+    def test_speech_later_in_the_minute_of_the_key_press_passes(self):
+        self.assertEqual(self.clock("Date and Time", "menu.", late=[(30, "Dec 24 09:07")])[0], 0)
+
+    def test_the_next_minutes_announcement_does_not_stand_in_for_the_focus_speech(self):
+        # The keyboard rests on the clock, so Orca speaks each new minute.
+        status, out, err = self.clock("Date and Time", "menu.", late=[(35.1, "Dec 24 09:08")])
+        self.assertEqual((status, out), (1, ""))
+        self.assertIn("'Dec 24 09:07'", err)
+        self.assertIn("\n  Date and Time\n  menu.\n", err)
+
+    def test_a_check_after_the_minute_of_the_key_press_fails(self):
+        # When a line was spoken is then unknown, whatever it says.
         for text in ("Dec 24 09:07", "Dec 24 09:08"):
-            self.assertEqual(self.clock(text, after=4)[0], 0, text)
-        self.assertEqual(self.clock("Dec 24 09:08", after=1)[0], 1)
+            with self.subTest(text):
+                status, _, err = self.clock("Date and Time", "menu.", text, after=35)
+                self.assertEqual(status, 1)
+                self.assertIn("minute is over", err)
 
     def test_any_other_time_or_line_fails_with_what_was_said(self):
         for text in ("Dec 24 09:06", "Dec 24 09:09", "Dec 23 09:07", "Dec 24 21:07", "09:07", "Dec 24",
                      "Dec 24 09:07 menu", "Dec 24 09:07.."):
             with self.subTest(text):
-                status, out, err = self.clock("Date and Time", text, after=4)
+                status, out, err = self.clock("Date and Time", text)
                 self.assertEqual((status, out), (1, ""))
                 self.assertIn("'Dec 24 09:07'", err)
                 self.assertIn(f"\n  Date and Time\n  {text}\n", err)
@@ -308,6 +333,10 @@ class Failures(unittest.TestCase):
             python.write_text(
                 '#!/bin/sh\nlib="$1"; command="$2"; shift 2\n'
                 'case "$command" in expect|one-of|clock) log="$1"; mark="$2"; shift 3; set -- "$log" "$mark" 0 "$@" ;; esac\n'
+                # With NOW set, the helper's wall clock stands at that time.
+                f'[ -z "${{NOW:-}}" ] || exec "{sys.executable}" -c "import os, runpy, sys, time; '
+                "time.time = lambda: float(os.environ['NOW']); del sys.argv[0]; "
+                "runpy.run_path(sys.argv[0], run_name='__main__')\" \"$lib\" \"$command\" \"$@\"\n"
                 f'exec "{sys.executable}" "$lib" "$command" "$@"\n', encoding="utf-8")
             python.chmod(0o755)
             setup = (
@@ -320,6 +349,7 @@ class Failures(unittest.TestCase):
                  str(ROOT / "scripts/lib/tuna-orca-speech.py")],
                 capture_output=True, encoding="utf-8",
                 env={**os.environ, "GITHUB_ACTIONS": actions, "LC_ALL": "C.UTF-8"})
+            self.spoken = (Path(tmp) / "spoken.log").read_text(encoding="utf-8")
             return done.returncode, done.stderr, (Path(tmp) / "assertions.txt").read_text(encoding="utf-8")
 
     def calendar(self, focus=0, **heard):
@@ -422,8 +452,10 @@ class Failures(unittest.TestCase):
                 self.assertTrue(assertions.startswith("G-ORCA-SPEECH-SEARCH fail "), assertions)
                 self.assertIn(reason, assertions)
 
-    def panel(self, *clock):
-        """The top bar and clock gates; Orca says `clock`, shell words, after the clock's role."""
+    def panel(self, *clock, second=10):
+        """The top bar and clock gates on a clock only sleep moves; Orca says `clock`,
+        shell words, after the clock's role. It is `second` seconds past 09:07 when the
+        clock's turn comes, after the one second said() sleeps."""
         spoken = {
             "panel": "'Top Bar' 'Activities' 'toggle button not pressed.'",
             "panel-next": " ".join(["'Date and Time' 'menu.'", *clock]),
@@ -433,10 +465,13 @@ class Failures(unittest.TestCase):
         start = self.PROOF.index("# ---- G-ORCA-SPEECH-PANEL\n")
         block = self.PROOF[start:self.PROOF.index("# ---- ", start + 1)]
         step = f'step() {{ {{ echo "=== $1"; case "$1" in {cases}esac; }} >>"$SPOKEN"; }}\n'
-        # GNOME's defaults: 24 hours, the date, no weekday and no seconds.
+        now = int(time.mktime((2026, 12, 24, 9, 7, second - 1, 0, 0, -1)))
+        clocks = (f'NOW={now}; export NOW\ndate() {{ command date -d "@$NOW" "$@"; }}\n'
+                  'sleep() { NOW=$((NOW + 1)); }\n')
+        # GNOME's defaults: 24 hours, the date and no weekday.
         settings = ('gsettings() { case "$3" in clock-format) echo "\'24h\'" ;; '
                     'clock-show-date) echo true ;; *) echo false ;; esac; }\n')
-        return self.shell(f"{self.function('said')}{step}{settings}{block}")
+        return self.shell(f"{self.function('said')}{clocks}{step}{settings}{block}")
 
     def test_the_clock_gate_needs_the_time_spoken_with_the_clock(self):
         status, err, assertions = self.panel('"$(date \'+%b %-d %H:%M.\')"')
@@ -450,6 +485,21 @@ class Failures(unittest.TestCase):
                 self.assertEqual(status, 1)
                 self.assertEqual(len(assertions.splitlines()), 1)
                 self.assertTrue(assertions.startswith("G-ORCA-SPEECH-CLOCK fail after 'panel-next'"), assertions)
+
+    def test_the_clock_is_reached_with_the_minute_settled_and_time_left_in_it(self):
+        # Just after a turn the shell may still show, and then change, the last minute.
+        for second, spoken in ((0, "09:07:02"), (2, "09:07:02"), (25, "09:07:25"), (26, "09:08:02"), (59, "09:08:02")):
+            with self.subTest(second):
+                status, err, assertions = self.panel(
+                    '"$(date \'+%b %-d %H:%M\')"', '"pressed $(date +%T)"', second=second)
+                self.assertEqual(status, 0, err)
+                self.assertIn(f"'Dec 24 {spoken[:5]}'", assertions)
+                self.assertIn(f"pressed {spoken}\n", self.spoken)
+
+    def test_the_clock_shows_no_seconds(self):
+        # Its text would change, and be spoken again, every second.
+        setting = "\ntuna_gsettings_set org.gnome.desktop.interface clock-show-seconds false\n"
+        self.assertIn(setting, self.PROOF[:self.PROOF.index("\nstart_session ")])
 
     def function(self, name):
         """The proof's shell function `name`."""
