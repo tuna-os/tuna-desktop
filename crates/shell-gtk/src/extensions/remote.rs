@@ -1,12 +1,13 @@
 //! The shell's side of the stand-alone extension broker (ADR 0014).
 //!
 //! When the session hands the shell [`RECONNECT_SOCKET_ENV`], the broker
-//! owns every extension's process and session, and the shell only draws
-//! what the broker reports. [`Remote`] is that view, free of GTK and I/O:
+//! owns every installed extension's process and session, and the shell only
+//! draws what the broker reports. [`Remote`] is that view, free of GTK and I/O:
 //! [`Remote::changes`] says what to draw, dim or take away. [`connect`]
 //! does the socket's reading and writing on threads of its own, never on
 //! the main loop.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
 use std::os::unix::net::UnixStream;
@@ -76,7 +77,6 @@ pub struct Remote {
     /// When each running extension came up: the later owns a contested
     /// decoration.
     started: BTreeMap<String, u64>,
-    next_start: u64,
     /// Failures the broker asked to announce that the user has not been
     /// told of. The broker asks once, so they outlive a link lost before
     /// the snapshot that carried them was complete.
@@ -105,7 +105,6 @@ impl Remote {
             allowed: BTreeSet::new(),
             drawn: BTreeMap::new(),
             started: BTreeMap::new(),
-            next_start: 0,
             unannounced: BTreeSet::new(),
             search_serial: 0,
             asked: BTreeSet::new(),
@@ -377,7 +376,13 @@ impl Remote {
     }
 
     /// Note which of `ids` run now, for [`Self::contributions`]' order.
-    pub fn note_running<'a>(&mut self, ids: impl Iterator<Item = &'a String>) {
+    /// `last_start` also counts the starts of the shell's own extensions, so
+    /// that the two compare.
+    pub fn note_running<'a>(
+        &mut self,
+        ids: impl Iterator<Item = &'a String>,
+        last_start: &Cell<u64>,
+    ) {
         if self.view.state() != LinkState::Connected || self.in_snapshot {
             return;
         }
@@ -385,8 +390,8 @@ impl Remote {
             if !self.view.available(id) {
                 self.started.remove(id);
             } else if !self.started.contains_key(id) {
-                self.next_start += 1;
-                self.started.insert(id.clone(), self.next_start);
+                last_start.set(last_start.get() + 1);
+                self.started.insert(id.clone(), last_start.get());
             }
         }
     }
@@ -683,6 +688,21 @@ mod tests {
         assert!(held.contributions().is_empty());
         assert!(held.contribution(A, "k").is_none());
         assert!(!held.allows(A) && held.allows(B));
+    }
+
+    /// The shell's own extensions, under development, share the count: the
+    /// later start wins a contested decoration.
+    #[test]
+    fn remote_starts_are_counted_with_the_shells_own() {
+        let registry = registry(&Recovery::default());
+        let mut remote = remote(&registry);
+        let last_start = Cell::new(7);
+        snapshot(&mut remote, "one");
+        for _ in 0..2 {
+            remote.note_running(registry.entries().keys(), &last_start);
+            assert_eq!(remote.contributions(), [(A, 8, &cell("one"))]);
+            assert_eq!(last_start.get(), 8);
+        }
     }
 
     fn failed(announce: bool) -> ToShell {

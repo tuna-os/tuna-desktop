@@ -18,9 +18,10 @@
 //! extensions whose data the shell is handling, so a shell restarted
 //! after a crash holds those back, and safe mode holds back all (#1900).
 //!
-//! With the opt-in extension broker (ADR 0014) none of these processes is
-//! the shell's: [`remote`] draws what the broker reports instead, and
-//! [`Host::conns`] stays empty.
+//! With the opt-in extension broker (ADR 0014) the installed extensions'
+//! processes are not the shell's: [`remote`] draws what the broker reports
+//! instead. The shell still runs those under development, and
+//! [`Host::conns`] holds only them.
 //!
 //! Settings: `org.tuna.shell.extensions` (`enabled-extensions`,
 //! `disable-user-extensions`, `revoked-capabilities`). The Extensions
@@ -230,7 +231,8 @@ struct Development {
 pub struct Host {
     registry: RefCell<Registry>,
     conns: RefCell<HashMap<String, Conn>>,
-    /// The session's extension broker, which then runs every extension.
+    /// The session's extension broker, which then runs every extension but
+    /// those under development ([`Host::remote_for`]).
     remote: Option<RefCell<Remote>>,
     surfaces: RefCell<HashMap<String, Surface>>,
     discovery_watches: RefCell<Vec<watch::Watch>>,
@@ -502,14 +504,27 @@ impl Host {
         }
     }
 
+    /// The extension broker's link, if the broker runs `id`: not without a
+    /// broker, nor for an extension under development, which the shell runs
+    /// itself.
+    fn remote_for(&self, id: &str) -> Option<&RefCell<Remote>> {
+        let developing = |id| {
+            self.registry
+                .borrow()
+                .entry(id)
+                .is_some_and(|e| e.developing)
+        };
+        self.remote.as_ref().filter(|_| !developing(id))
+    }
+
     /// The overview's search text is now `query` (`""` when it ends). Each
     /// extension's [`Session::search`] decides whether it is told and
     /// what. The extensions asked: (id, name), by name.
     pub fn search(self: &Rc<Self>, query: &str) -> Vec<(String, String)> {
-        let ids = match self.remote.as_ref() {
-            Some(remote) => remote.borrow_mut().search(query, &self.registry.borrow()),
-            None => self.search_own(query),
-        };
+        let mut ids = self.search_own(query);
+        if let Some(remote) = self.remote.as_ref() {
+            ids.extend(remote.borrow_mut().search(query, &self.registry.borrow()));
+        }
         let mut asked: Vec<(String, String)> = ids
             .into_iter()
             .map(|id| {
@@ -544,7 +559,7 @@ impl Host {
     /// The user chose the search result `result` of `id`.
     pub fn activate_search_result(self: &Rc<Self>, id: &str, result: &str) {
         self.mark(id);
-        if let Some(remote) = self.remote.as_ref() {
+        if let Some(remote) = self.remote_for(id) {
             remote.borrow_mut().activate_result(id, result);
             return;
         }
@@ -727,7 +742,7 @@ impl Host {
             let mut registry = self.registry.borrow_mut();
             let mut remote = remote.borrow_mut();
             let gone = remote.take_gone(&registry);
-            remote.note_running(registry.entries().keys());
+            remote.note_running(registry.entries().keys(), &self.next_seq);
             let before = states(&registry);
             let announced = remote.take_announced();
             let actions = registry.follow_broker(|id| remote.reported(id), &announced);
@@ -855,17 +870,15 @@ impl Host {
                         .iter_mut()
                         .filter_map(|(id, watch)| watch.refresh().then(|| id.clone()))
                         .collect::<Vec<_>>();
-                    if let Some(remote) = host.remote.as_ref() {
-                        let mut remote = remote.borrow_mut();
-                        replaced.iter().for_each(|id| remote.check_executable(id));
-                        return;
+                    let mut actions = Vec::new();
+                    for id in &replaced {
+                        match host.remote_for(id) {
+                            Some(remote) => remote.borrow_mut().check_executable(id),
+                            None => {
+                                actions.extend(host.registry.borrow_mut().binary_updated(id));
+                            }
+                        }
                     }
-                    let mut registry = host.registry.borrow_mut();
-                    let actions = replaced
-                        .iter()
-                        .flat_map(|id| registry.binary_updated(id))
-                        .collect::<Vec<_>>();
-                    drop(registry);
                     if !actions.is_empty() {
                         host.run(actions);
                         host.changed();
@@ -889,7 +902,8 @@ impl Host {
     }
 
     /// Tell the extension broker, if there is one, what to run, and watch
-    /// the executables of just those extensions.
+    /// the executables of just those extensions and, as [`Self::launch`] left
+    /// them, of those under development.
     fn send_settings(self: &Rc<Self>) {
         let Some(remote) = self.remote.as_ref() else {
             return;
@@ -902,7 +916,10 @@ impl Host {
         let mut watches = self.binary_watches.borrow_mut();
         // A watch that stays is not refreshed: that would swallow a change
         // the broker has not been asked about yet.
-        watches.retain(|id, watch| brokered.get(id).is_some_and(|exec| *exec == watch.path()));
+        watches.retain(|id, watch| {
+            registry.entry(id).is_some_and(|entry| entry.developing)
+                || brokered.get(id).is_some_and(|exec| *exec == watch.path())
+        });
         for (id, exec) in brokered {
             watches
                 .entry(id.clone())
@@ -947,15 +964,7 @@ impl Host {
                     }
                 };
                 let id = &installed.manifest.id;
-                if self.remote.is_some() {
-                    eprintln!(
-                        "tuna-shell-gtk: extension {id}: development extensions are not \
-                         supported with the extension broker"
-                    );
-                    lease.reject(
-                        "Development extensions are not supported with TUNA_EXTENSION_BROKER",
-                    );
-                } else if settings.disable_user_extensions {
+                if settings.disable_user_extensions {
                     lease.reject("User extensions are disabled");
                 } else if found.extensions.contains_key(id) || sessions.contains_key(id) {
                     lease.reject(
@@ -1054,8 +1063,9 @@ impl Host {
     fn run(self: &Rc<Self>, actions: Vec<Action>) {
         for action in actions {
             match action {
-                // The broker launches and stops what `send_settings` lists.
-                Action::Launch { .. } | Action::Stop { .. } if self.remote.is_some() => {}
+                // The broker launches and stops what `send_settings` lists,
+                // and `stop` finds no connection of the shell's to those.
+                Action::Launch { id, .. } if self.remote_for(&id).is_some() => {}
                 Action::Launch { id, generation } => self.launch(&id, generation),
                 Action::Stop { id, generation } => self.stop(&id, generation),
                 Action::RestartAfter {
@@ -1077,7 +1087,8 @@ impl Host {
             }
         }
         if self.remote.is_some() {
-            // `send_settings` keeps the broker's, also while one restarts.
+            // `send_settings` sees to them: the broker's stay while one
+            // restarts.
             return;
         }
         let registry = self.registry.borrow();
@@ -1254,13 +1265,11 @@ impl Host {
 
     /// Restart in the Extensions window or a notice: a fresh budget.
     fn manual_restart(self: &Rc<Self>, id: &str) {
-        // The broker has every extension but those held back, which it
-        // starts once they are listed.
-        let listed = self.remote.as_ref().is_some_and(|remote| {
-            let remote = remote.borrow();
-            remote.allows(id)
-        });
-        if let Some(remote) = self.remote.as_ref().filter(|_| listed) {
+        // The broker has every extension it runs but those held back, which
+        // it starts once they are listed.
+        let remote = self.remote_for(id);
+        let listed = remote.is_some_and(|remote| remote.borrow().allows(id));
+        if let Some(remote) = remote.filter(|_| listed) {
             let request = FromShell::Restart {
                 extension: id.to_owned(),
             };
@@ -1274,7 +1283,7 @@ impl Host {
         }
         let actions = self.registry.borrow_mut().manual_restart(id);
         self.run(actions);
-        if self.remote.is_some() && !listed {
+        if remote.is_some() && !listed {
             self.send_settings();
             self.follow_broker();
         }
@@ -1852,7 +1861,7 @@ impl Host {
 
     fn press(self: &Rc<Self>, id: &str, key: &str, active: bool) {
         self.mark(id);
-        if let Some(remote) = self.remote.as_ref() {
+        if let Some(remote) = self.remote_for(id) {
             remote.borrow_mut().send(&FromShell::Press {
                 extension: id.to_owned(),
                 key: key.to_owned(),
@@ -1871,7 +1880,7 @@ impl Host {
     }
 
     fn notification_action(self: &Rc<Self>, id: &str, notification: &str, action: &str) {
-        if let Some(remote) = self.remote.as_ref() {
+        if let Some(remote) = self.remote_for(id) {
             remote.borrow_mut().send(&FromShell::NotificationAction {
                 extension: id.to_owned(),
                 id: notification.to_owned(),
@@ -1899,7 +1908,7 @@ impl Host {
                 row.is_some_and(|r| r.show_applications),
             )
         };
-        let (event, (copy, apps)) = if let Some(remote) = self.remote.as_ref() {
+        let (event, (copy, apps)) = if let Some(remote) = self.remote_for(id) {
             let mut remote = remote.borrow_mut();
             let row = remote.contribution(id, key).and_then(|c| c.item(item));
             let asks = row_asks(row);
@@ -1941,14 +1950,14 @@ impl Host {
         let registry = self.registry.borrow();
         let conns = self.conns.borrow();
         let owners = self.decoration_owners();
-        let brokered = self.remote.is_some();
         let mut list: Vec<serde_json::Value> = registry
             .entries()
             .values()
             .map(|e| {
                 let m = &e.installed.manifest;
                 let revoked = registry.revoked(&m.id);
-                let running = brokered && e.state == State::Running;
+                let remote = self.remote_for(&m.id);
+                let running = remote.is_some() && e.state == State::Running;
                 let granted: Vec<&str> = if running {
                     let granted = m.capabilities.difference(&revoked);
                     granted.map(|c| c.as_str()).collect()
@@ -1961,7 +1970,7 @@ impl Host {
                 let sandbox_status = conns
                     .get(&m.id)
                     .map(|c| c.sandbox)
-                    .or_else(|| self.remote.as_ref()?.borrow().sandbox(&m.id))
+                    .or_else(|| remote?.borrow().sandbox(&m.id))
                     .map(|status| status.describe())
                     .unwrap_or_else(|| {
                         if running {
@@ -3016,6 +3025,7 @@ mod tests {
         broker_mode_restarts_a_quarantined_extension();
         broker_mode_searches_only_the_addressed_extension();
         broker_mode_asks_once_about_a_replaced_executable();
+        broker_mode_runs_a_development_extension_in_the_shell();
     }
 
     /// The extension broker's link end to end in the host, bar the socket.
@@ -3327,6 +3337,223 @@ mod tests {
         assert_eq!(watched(), [off]);
         set_enabled(&[]);
         assert!(watched().is_empty());
+    }
+
+    /// `tuna-extensions dev` beside the extension broker: the shell runs
+    /// that one extension, of which the broker never hears.
+    fn broker_mode_runs_a_development_extension_in_the_shell() {
+        use std::io::Read;
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        use tuna_extension::dev_dir as transport;
+
+        const ID: &str = "org.example.Installed";
+        const DEV: &str = "org.example.Developed";
+        let _dispatch = crate::test_dispatch_guard();
+        let host = Host::headless_with(Some(Remote::new("/nonexistent/shell.sock")));
+        let runtime = tempfile::tempdir().unwrap();
+        let private = std::fs::Permissions::from_mode(0o700);
+        std::fs::set_permissions(runtime.path(), private.clone()).unwrap();
+
+        // It writes down what the shell sends it.
+        let exec = runtime.path().join("developed");
+        let build = || {
+            let staging = runtime.path().join("staging");
+            std::fs::write(&staging, "#!/bin/sh\nexec cat >>\"$0.heard\"\n").unwrap();
+            std::fs::set_permissions(&staging, private.clone()).unwrap();
+            std::fs::rename(&staging, &exec).unwrap();
+        };
+        build();
+        let heard = || {
+            let heard = std::fs::read(runtime.path().join("developed.heard"));
+            String::from_utf8_lossy(&heard.unwrap_or_default()).into_owned()
+        };
+        let manifest = runtime.path().join(format!("{DEV}.toml"));
+        std::fs::write(
+            &manifest,
+            format!(
+                "id = \"{DEV}\"\nname = \"{DEV}\"\nexec = \"{}\"\napi = 1\n\
+                 capabilities = [\"add-indicator\", \"add-search-provider\"]\n\
+                 search-prefix = \"ts \"\n",
+                exec.display()
+            ),
+        )
+        .unwrap();
+        // The request `tuna-extensions dev` leaves for the shell.
+        let requests = transport::open_directory(runtime.path(), true).unwrap();
+        let request = |token: &str| {
+            let path = transport::pinned_path(&requests).join(token);
+            let listener =
+                std::os::unix::net::UnixListener::bind(path.with_extension(transport::SOCKET_EXT))
+                    .unwrap();
+            listener.set_nonblocking(true).unwrap();
+            symlink(&manifest, path.with_extension(transport::REQUEST_EXT)).unwrap();
+            listener
+        };
+        *host.dev_dir.borrow_mut() = Some(runtime.path().join(transport::SUBDIR));
+
+        let installed = Installed {
+            manifest: test_manifest(
+                ID,
+                &[Capability::AddIndicator, Capability::AddSearchProvider],
+            ),
+            path: PathBuf::from(format!("/x/{ID}.toml")),
+            origin: Origin::User,
+        };
+        // What a reload does, bar finding the installed extensions.
+        let reload = || {
+            let mut found = Found {
+                extensions: [(ID.to_owned(), installed.clone())].into(),
+                problems: Vec::new(),
+            };
+            let mut settings = Settings {
+                enabled: [ID.to_owned()].into(),
+                ..Settings::default()
+            };
+            host.load_development(&mut found, &mut settings);
+            let actions = host.registry.borrow_mut().reconcile(found, settings);
+            host.run(actions);
+            host.send_settings();
+            host.follow_broker();
+        };
+        let (out, sent) = std::sync::mpsc::sync_channel::<Vec<u8>>(64);
+        let told = || -> Vec<FromShell> {
+            sent.try_iter()
+                .map(|frame| serde_json::from_slice(&frame[4..]).unwrap())
+                .collect()
+        };
+        let from_broker = |frame: ToShell| {
+            host.link_event(LinkEvent::Frame(serde_json::to_vec(&frame).unwrap()));
+        };
+        let generation = || host.registry.borrow().entry(DEV).unwrap().generation;
+        let from_dev = |request: &Request| {
+            host.frame(DEV, generation(), &serde_json::to_vec(request).unwrap());
+        };
+        let hello = Request::Hello {
+            api: tuna_extension::API_VERSION,
+            id: DEV.into(),
+        };
+        let state = |id: &str| host.registry.borrow().entry(id).unwrap().state.clone();
+        let context = glib::MainContext::default();
+        let wait = |what: &str, done: &dyn Fn() -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !done() {
+                assert!(Instant::now() < deadline, "{what}");
+                while context.iteration(false) {}
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+
+        host.link_event(LinkEvent::Connected(out));
+        let listener = request("0123456789abcdef");
+        told();
+        reload();
+        let (mut cli, _) = listener.accept().unwrap();
+        cli.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        let mut answer = [0];
+        cli.read_exact(&mut answer).unwrap();
+        assert_eq!(answer, [transport::ACCEPTED]);
+        let only_installed = FromShell::SetExtensions {
+            manifests: vec![installed.path.clone()],
+        };
+        assert_eq!(told().get(1), Some(&only_installed));
+        let conns = || -> Vec<String> { host.conns.borrow().keys().cloned().collect() };
+        assert_eq!(conns(), [DEV]);
+        let watched = || -> Vec<String> { host.binary_watches.borrow().keys().cloned().collect() };
+        assert_eq!(watched(), [DEV, ID]);
+
+        from_broker(ToShell::SnapshotBegin);
+        from_broker(ToShell::Upsert {
+            extension: ID.into(),
+            key: "cell".into(),
+            contribution: Contribution::Indicator {
+                icon: "x".into(),
+                label: "Brokered".into(),
+                tooltip: String::new(),
+                area: IndicatorArea::Panel,
+                tone: Default::default(),
+            },
+        });
+        from_broker(ToShell::SnapshotEnd);
+        from_dev(&hello);
+        from_dev(&indicator("cell"));
+        assert_eq!((state(ID), state(DEV)), (State::Running, State::Running));
+        let list: serde_json::Value = serde_json::from_str(&host.list_json()).unwrap();
+        assert_eq!(list[0]["origin"], "development");
+        assert_eq!(list[0]["sandbox_status"], "not sandboxed");
+        assert_eq!(
+            list[1]["sandbox_status"],
+            "not reported by the extension broker"
+        );
+
+        // A press on each goes to whoever runs it.
+        host.press(DEV, "cell", false);
+        wait("the press never reached the extension", &|| {
+            heard().contains("activate")
+        });
+        assert_eq!(told(), []);
+        host.press(ID, "cell", false);
+        assert!(matches!(&told()[..], [FromShell::Press { extension, .. }] if extension == ID));
+
+        // Both declare the prefix, so both are asked.
+        let asked: Vec<String> = host
+            .search("ts lap")
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        assert_eq!(asked, [DEV, ID]);
+        assert!(matches!(&told()[..], [FromShell::Search { extension, .. }] if extension == ID));
+        wait("the search never reached the extension", &|| {
+            heard().contains("lap")
+        });
+
+        // A rebuild is the shell's to notice and to run.
+        let before = generation();
+        build();
+        wait("the rebuilt executable did not run", &|| {
+            generation() > before && conns() == [DEV]
+        });
+        assert_eq!(told(), []);
+        from_dev(&hello);
+        from_dev(&indicator("cell"));
+
+        // The broker gone for good takes only its own extension along.
+        for _ in 0..4 {
+            host.link_event(LinkEvent::Lost("gone".into()));
+            assert_eq!(state(DEV), State::Running);
+        }
+        assert_eq!(state(ID), State::Failed(remote::UNAVAILABLE.into()));
+        assert_eq!(drawn_keys(&host, ID), [] as [&str; 0]);
+        assert_eq!(drawn_keys(&host, DEV), ["cell"]);
+        // Restart needs no link either.
+        let before = generation();
+        host.manual_restart(DEV);
+        assert!(generation() > before);
+        assert_eq!(conns(), [DEV]);
+        from_dev(&hello);
+        from_dev(&indicator("cell"));
+
+        // A failed one keeps its watch, for the rebuild that mends it.
+        host.fault(DEV, generation(), Fault::HelloTimeout);
+        assert!(matches!(state(DEV), State::Failed(_)));
+        assert!(conns().is_empty());
+        reload();
+        assert_eq!(watched(), [DEV, ID]);
+        let before = generation();
+        build();
+        wait("a rebuild did not restart the failed extension", &|| {
+            generation() > before && conns() == [DEV]
+        });
+        from_dev(&hello);
+        from_dev(&indicator("cell"));
+        assert_eq!(drawn_keys(&host, DEV), ["cell"]);
+
+        // The command ends: so do its process, its items and its watch.
+        host.development.borrow_mut().remove(DEV);
+        reload();
+        assert!(conns().is_empty());
+        assert_eq!(drawn_keys(&host, DEV), [] as [&str; 0]);
+        assert_eq!(watched(), [ID]);
+        assert!(host.registry.borrow().entry(DEV).is_none());
     }
 
     /// The overview's search over the broker's link, as

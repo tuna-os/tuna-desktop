@@ -14,6 +14,8 @@ pub const SETTINGS_SCHEMAS: &[&str] = &[
     "org.tuna.shell.blur",
     "org.tuna.shell.blur-my-shell",
     "org.tuna.shell.blur-my-shell.applications",
+    "org.tuna.shell.blur-my-shell.dash-to-dock",
+    "org.tuna.shell.blur-my-shell.panel",
     "org.tuna.shell.brightness",
     "org.tuna.shell.caffeine",
     "org.tuna.shell.clipboard",

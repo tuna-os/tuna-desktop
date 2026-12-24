@@ -272,6 +272,34 @@ class Layout(unittest.TestCase):
         self.assertTrue(dual.check_kept(self.MIRROR_XML, disabled="Virtual-3", connectors=both))
         self.assertTrue(dual.check_kept(self.DISABLED_XML, disabled="Virtual-3", connectors=["Virtual-2"]))
 
+    def test_kept_for_lease(self):
+        both = ["Virtual-2", "Virtual-3"]
+        leased = self.DISABLED_XML.replace(
+            "</configuration>", "<forlease><monitorspec><connector>Virtual-3</connector></monitorspec></forlease>"
+            "</configuration>")
+        kept = {"disabled": "Virtual-3", "connectors": both}
+        self.assertEqual(dual.check_kept(leased, for_lease=["Virtual-3"], **kept), [])
+        # Old behaviour: the flag was not saved; and a stray one is noticed.
+        self.assertTrue(dual.check_kept(self.DISABLED_XML, for_lease=["Virtual-3"], **kept))
+        self.assertTrue(dual.check_kept(leased, **kept))
+
+    def test_lease_flags_and_offers(self):
+        reply = (1, [(("Virtual-2", "", "", ""), [], {"is-for-lease": False}),
+                     (("Virtual-3", "", "", ""), [], {"is-for-lease": True})], [], {})
+        self.assertEqual(dual.lease_flags(reply), {"Virtual-2": False, "Virtual-3": True})
+
+        def event(*names, **changes):
+            device = {"version": 1, "drm_fd": True, "released": False,
+                      "connectors": [{"name": name} for name in names]}
+            return {"event": "devices", "devices": [device | changes]}
+        self.assertEqual(dual.check_offered(event("Virtual-3"), ["Virtual-3"]), [])
+        self.assertEqual(dual.check_offered(event(), []), [])
+        # Old behaviour: a configured monitor was never offered.
+        self.assertTrue(dual.check_offered(event(), ["Virtual-3"]))
+        self.assertTrue(dual.check_offered(event("Virtual-2", "Virtual-3"), ["Virtual-3"]))
+        self.assertTrue(dual.check_offered(event(drm_fd=False), []))
+        self.assertTrue(dual.check_offered({"event": "devices", "devices": []}, []))
+
 
 class Windows(unittest.TestCase):
     def test_overlap_picks_the_output_and_the_primary_on_ties(self):

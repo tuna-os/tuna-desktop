@@ -1,0 +1,37 @@
+#!/bin/bash
+# V-AUTOTZ reverse-geocode stub (core-apps/autotz.py STUB_*), for both CI
+# fixture layers (Containerfile, Containerfile.published). NOT shipped.
+#
+# GNOME 51.1's gsd-datetime keeps only the country code of geocode-glib's
+# reverse lookup at https://nominatim.gnome.org, which answers from the
+# requester's IP and ignores lat/lon; neither library offers a base-URL
+# override. During the stage only, the guest points that host at an owned
+# loopback stub that answers for the fixture's point. This trusts a CA limited
+# by name constraints to that one host; its key is discarded after signing the
+# leaf.
+set -euo pipefail
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+stub=/usr/share/tuna-vm/geocode-stub
+anchor=/etc/ca-certificates/trust-source/anchors/tuna-vm-geocode-stub-ca.crt
+
+mkdir -p "$stub"
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 3650 \
+	-subj '/CN=Tuna VM geocode stub CA' -keyout "$work/ca.key" -out "$work/ca.pem" \
+	-addext 'basicConstraints=critical,CA:TRUE,pathlen:0' \
+	-addext 'keyUsage=critical,keyCertSign,cRLSign' \
+	-addext 'nameConstraints=critical,permitted;DNS:nominatim.gnome.org'
+openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
+	-subj '/CN=nominatim.gnome.org' -keyout "$stub/key.pem" -out "$work/leaf.csr"
+printf '%s\n' 'basicConstraints=critical,CA:FALSE' 'keyUsage=critical,digitalSignature' \
+	'extendedKeyUsage=serverAuth' 'subjectAltName=DNS:nominatim.gnome.org' \
+	'subjectKeyIdentifier=hash' 'authorityKeyIdentifier=keyid:always' >"$work/leaf.ext"
+openssl x509 -req -in "$work/leaf.csr" -CA "$work/ca.pem" -CAkey "$work/ca.key" -CAcreateserial \
+	-days 3650 -extfile "$work/leaf.ext" -out "$stub/cert.pem"
+openssl verify -CAfile "$work/ca.pem" "$stub/cert.pem"
+chmod 0600 "$stub/key.pem"
+chmod 0644 "$stub/cert.pem"
+install -D -m 0644 "$work/ca.pem" "$anchor"
+update-ca-trust extract
+trust list --filter=ca-anchors | grep -x '    label: Tuna VM geocode stub CA'

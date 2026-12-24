@@ -876,8 +876,9 @@ pub fn settings() -> Option<gio::Settings> {
     schema(SCHEMA)
 }
 
-/// The GSettings the overlay reads, held for change notification.
-struct Watched {
+/// The GSettings the overlay reads, held for change notification. The
+/// layout tour's prompts read them too.
+pub struct Watched {
     shell: Option<gio::Settings>,
     wm: Option<gio::Settings>,
     mutter_keys: Option<gio::Settings>,
@@ -889,7 +890,7 @@ struct Watched {
 }
 
 impl Watched {
-    fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             shell: keybindings::settings(),
             wm: keybindings::wm_settings(),
@@ -902,7 +903,7 @@ impl Watched {
         }
     }
 
-    fn all(&self) -> impl Iterator<Item = &gio::Settings> {
+    pub fn all(&self) -> impl Iterator<Item = &gio::Settings> {
         [
             &self.shell,
             &self.wm,
@@ -918,7 +919,7 @@ impl Watched {
     }
 
     /// Read every source now.
-    fn read(&self) -> Sources {
+    pub fn read(&self) -> Sources {
         // gsd's keys too: the overlay lists them whoever grabs them.
         let mut bindings = keybindings::bindings(
             self.shell.as_ref(),
