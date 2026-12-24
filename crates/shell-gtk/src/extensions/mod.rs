@@ -3274,6 +3274,7 @@ mod tests {
         let selection = Rc::new(crate::search_nav::Selection::new(
             vec![parent.clone().upcast()],
             parent.clone().upcast(),
+            gtk::SearchEntry::new(),
         ));
         let closed = Rc::new(Cell::new(0));
         let count = closed.clone();
