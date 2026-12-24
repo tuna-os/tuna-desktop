@@ -192,6 +192,7 @@ gtk-shell	assertions.txt	G-MEDIA-LOCK
 gtk-shell	assertions.txt	G-MEDIA-VOLUME
 gtk-shell	assertions.txt	G-MONITOR-BRIGHTNESS-KEYS
 gtk-shell	assertions.txt	G-MONITOR-TRANSITION
+gtk-shell	assertions.txt	G-MOUNT-HANDLER
 gtk-shell	assertions.txt	G-NIGHT-LIGHT-PIXELS
 gtk-shell	assertions.txt	G-NM-AGENT
 gtk-shell	assertions.txt	G-NM-ENTERPRISE
@@ -711,6 +712,7 @@ gtk-shell	motion-pairing/assertions.txt	MP-INSTANT
 gtk-shell	motion-pairing/assertions.txt	MP-MINIMIZE
 gtk-shell	motion-pairing/assertions.txt	MP-OPEN-CLOSE
 gtk-shell	motion-pairing/assertions.txt	MP-SIZE-CHANGE
+gtk-shell	mount-processes/assertions.txt	MOUNT-PROCESSES
 gtk-shell	notify-link/assertions.txt	NOTIFY-LINK-A11Y
 gtk-shell	notify-stack/assertions.txt	NOTIFY-STACK
 gtk-shell	osd-fade/assertions.txt	OSD-FADE-OUT
@@ -1112,6 +1114,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-MEDIA-LOCK
 tuna-deb-installed-proof	controls/assertions.txt	G-MEDIA-VOLUME
 tuna-deb-installed-proof	controls/assertions.txt	G-MONITOR-BRIGHTNESS-KEYS
 tuna-deb-installed-proof	controls/assertions.txt	G-MONITOR-TRANSITION
+tuna-deb-installed-proof	controls/assertions.txt	G-MOUNT-HANDLER
 tuna-deb-installed-proof	controls/assertions.txt	G-NIGHT-LIGHT-PIXELS
 tuna-deb-installed-proof	controls/assertions.txt	G-NM-AGENT
 tuna-deb-installed-proof	controls/assertions.txt	G-NM-ENTERPRISE
