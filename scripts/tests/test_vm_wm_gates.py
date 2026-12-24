@@ -1,6 +1,7 @@
 """Harness logic of the installed window-manager gates (V-WINDOW-MENU,
 V-X11-INPUT-FOCUS, V-X11-ICONIC, V-X11-RESTART, V-WORKSPACES-FIXED,
-V-MODAL-DIM, V-A11Y-DWELL, V-FOCUS-MODES, V-FOCUS-CLICK, V-X11-CLEANUP;
+V-MODAL-DIM, V-A11Y-DWELL, V-FOCUS-MODES, V-FOCUS-CLICK, V-FOCUS-X11,
+V-X11-CLEANUP;
 scripts/lib/vm_wm_gates.py).
 
 The checkers are tested against observations of the behaviour each gate
@@ -48,7 +49,8 @@ DWELL_ORIGINAL = {"dwell-click-enabled": "false", "dwell-mode": "gesture", "dwel
 # The user's own focus policy, not GNOME's defaults: click focus ignores the
 # auto-raise pair, and no gate before the focus gates needs a raise or a drag.
 FOCUS_ORIGINAL = {"focus-mode": "click", "auto-raise": "true", "auto-raise-delay": "700",
-                  "raise-on-click": "false", "mouse-button-modifier": "<Control><Super>"}
+                  "raise-on-click": "false", "mouse-button-modifier": "<Control><Super>",
+                  "resize-with-right-button": "true"}
 FOCUS_MODIFIERS = {"<Super>": 64, "<Alt>": 8, "<Control><Super>": 68}
 MODIFIER_KEYS = {64: {"meta_l"}, 8: {"alt"}, 68: {"ctrl", "meta_l"}}
 DWELL_BUTTON, DWELL_POPUP = [1000, 0, 40, 32], [930, 36, 180, 164]
@@ -257,7 +259,7 @@ class Session:
         self.auto_raise = None  # (window id, due)
         self.under = None  # the window the pointer last crossed into
         self.held = set()
-        self.grab = None  # (window id, pointer at the press, window origin)
+        self.grab = None  # (window id, pointer at the press, window rectangle, resizing)
         self.fixture_rects = {"modal-parent": [320, 206, 640, 420], "launched": [320, 206, 640, 420]}
 
     # focus policy (crates/compositor/src/focus_policy.rs)
@@ -266,7 +268,8 @@ class Session:
         return {"focus_mode": read["focus-mode"], "auto_raise": read["auto-raise"] == "true",
                 "auto_raise_delay_ms": int(read["auto-raise-delay"]),
                 "raise_on_click": read["raise-on-click"] == "true",
-                "modifier": FOCUS_MODIFIERS[read["mouse-button-modifier"]], "resize_with_right_button": False}
+                "modifier": FOCUS_MODIFIERS[read["mouse-button-modifier"]],
+                "resize_with_right_button": read["resize-with-right-button"] == "true"}
 
     def window_at(self, x, y):
         for ident in reversed(self.stacking):
@@ -310,12 +313,24 @@ class Session:
         self.held.add(name)
         if ident is None:
             return
-        modifier = 64 if self.old == "ignores the modifier" else wanted
+        x11 = self.window(ident)["x11_window_id"] is not None
+        modifier = 64 if self.old == "ignores the modifier" or (x11 and self.old == "X11 ignores the modifier") else wanted
         self.focus(ident)
         if keys == MODIFIER_KEYS[modifier] or (self.old == "keeps Super" and keys == {"meta_l"}):
             self.raise_window(ident)
-            self.grab = (ident, self.pointer, self.window(ident)["rect"][:2])
-        elif self.focus_policy()["raise_on_click"] or self.old == "ignores raise-on-click":
+            rect = list(self.window(ident)["rect"])
+            if name == "left":
+                self.grab = (ident, self.pointer, rect, False)
+                return
+            resizes = {"ignores resize-with-right-button": False, "always resizes with the right button": True}.get(
+                self.old, self.focus_policy()["resize_with_right_button"])
+            if not resizes or self.old == "resizes under the menu":
+                self.open_menu(ident, *self.pointer)
+            if resizes:
+                assert all(self.pointer[axis] > rect[axis] + 2 * rect[axis + 2] / 3 for axis in (0, 1)), "corner"
+                self.grab = (ident, self.pointer, rect, True)
+        elif (self.focus_policy()["raise_on_click"] or self.old == "ignores raise-on-click"
+              or (x11 and self.old == "X11 ignores raise-on-click")):
             self.raise_window(ident)
 
     def key(self, name, down):
@@ -331,8 +346,9 @@ class Session:
             return  # the kernel drops an unchanged absolute position
         self.pointer = (x, y)
         if self.grab:
-            ident, start, origin = self.grab
-            self.window(ident)["rect"][:2] = [origin[0] + x - start[0], origin[1] + y - start[1]]
+            ident, start, rect, resizing = self.grab
+            first = 2 if resizing and self.old != "resizes by moving" else 0
+            self.window(ident)["rect"][first:first + 2] = [rect[first] + x - start[0], rect[first + 1] + y - start[1]]
         else:
             self.crossing()
         self.dwell = None
@@ -539,6 +555,8 @@ class Session:
         self.keys_sent.append(names)
         if names == ("meta_l",):
             self.overview = not self.overview
+        elif names == ("esc",):
+            self.menu = None
         elif names == ("meta_l", "h"):
             self.minimize(self.focused)
         elif names == ("alt", "tab"):
@@ -670,6 +688,13 @@ class Agent:
                 s.retired.append(s.launched)
                 s.launched = {"presses": 0, "releases": 0, "last_button": 0}
             s.started, s.dialog_open, s.gtk_alive = set(), False, False
+        if action == "wm-stop":
+            gone = {f["ident"] for f in s.x11.values()}
+            s.windows = [w for w in s.windows if w["id"] not in gone]
+            s.mru, s.x11 = [i for i in s.mru if i not in gone], {}
+            s.minimized -= gone
+            if s.focused in gone:
+                s.focused = s.mru[0]
         if action in ("gates-stop", "wm-stop"):
             return {"confirmed": True}
         if action == "wm-state":
@@ -689,13 +714,16 @@ class Agent:
         if action == "wm-x11-start":
             if not s.ready:
                 return {"gates_error": "RuntimeError: the X server is gone"}
+            if args[0] in s.x11:
+                return {"gates_error": "RuntimeError: fixture already exists"}
             if not s.xwayland:
                 s.xwayland = [s.next_pid]
                 s.next_pid += 1
             ident, xid = s.next_id, 0x200001 + s.next_id
             s.next_id += 1
             s.x11[args[0]] = {"xid": xid, "ident": ident, "keys": 0, "alive": True, "display": ":0"}
-            s.map(ident, app_id="TunaVmWm", x11_window_id=xid, rect=[500, 300, 480, 300])
+            listed = xid + 1 if s.old == "another X11 window" and args[0] == "again" and "first" in s.x11 else xid
+            s.map(ident, app_id="TunaVmWm", x11_window_id=listed, rect=[500, 300, 480, 300])
             return {"fixture": dict(s.x11[args[0]]), "window": dict(s.window(ident)), "scene": s.scene()}
         if action == "wm-x11-iconify":
             s.minimize(s.x11[args[0]]["ident"])
@@ -798,11 +826,13 @@ class Run(unittest.TestCase):
     def test_each_old_behaviour_fails_its_own_gate(self):
         expected = {
             # X input focus left at PointerRoot (before G-X11-INPUT-FOCUS).
-            "pointer root": {"V-X11-INPUT-FOCUS"},
+            # V-FOCUS-X11 checks the clicked window's X input focus too.
+            "pointer root": {"V-X11-INPUT-FOCUS", "V-FOCUS-X11"},
             # WM_STATE never set (before #1078, G-X11-ICONIC).
             "never iconic": {"V-X11-ICONIC"},
-            # Xwayland's loss is final (before G-X11-RESTART).
-            "no restart": {"V-X11-RESTART"},
+            # Xwayland's loss is final (before G-X11-RESTART): no X11 window can
+            # start afterwards.
+            "no restart": {"V-X11-RESTART", "V-FOCUS-X11"},
             # Multitasking keys never reach the compositor (before #654).
             "ignores settings": {"V-WORKSPACES-FIXED"},
             # attach-modal-dialogs never reaches the compositor.
@@ -835,12 +865,24 @@ class Run(unittest.TestCase):
             # Mouse focus behaves as sloppy.
             "mouse keeps focus": {"V-FOCUS-MODES"},
             # Every click raises.
-            "ignores raise-on-click": {"V-FOCUS-CLICK"},
+            "ignores raise-on-click": {"V-FOCUS-CLICK", "V-FOCUS-X11"},
             # The drag stays on Super, or answers to Super beside the new key.
-            "ignores the modifier": {"V-FOCUS-CLICK"},
-            "keeps Super": {"V-FOCUS-CLICK"},
-            # No window menu: V-X11-ICONIC's Hide step uses it too.
-            "no window menu": {"V-WINDOW-MENU", "V-X11-ICONIC"},
+            "ignores the modifier": {"V-FOCUS-CLICK", "V-FOCUS-X11"},
+            "keeps Super": {"V-FOCUS-CLICK", "V-FOCUS-X11"},
+            # The same on XWayland windows alone.
+            "X11 ignores raise-on-click": {"V-FOCUS-X11"},
+            "X11 ignores the modifier": {"V-FOCUS-X11"},
+            # The right button keeps the menu, always resizes, does both, or
+            # moves the window instead of its corner.
+            "ignores resize-with-right-button": {"V-FOCUS-X11"},
+            "always resizes with the right button": {"V-FOCUS-X11"},
+            "resizes under the menu": {"V-FOCUS-X11"},
+            "resizes by moving": {"V-FOCUS-X11"},
+            # The window judged is not the fixture's.
+            "another X11 window": {"V-FOCUS-X11"},
+            # No window menu: V-X11-ICONIC's Hide step and V-FOCUS-X11's
+            # right button use it too.
+            "no window menu": {"V-WINDOW-MENU", "V-X11-ICONIC", "V-FOCUS-X11"},
         }
         for old, failing in expected.items():
             with self.subTest(old):
@@ -849,7 +891,7 @@ class Run(unittest.TestCase):
                 self.assertEqual(session.attach_modal, "false")
                 self.assertEqual(session.dwell_settings, DWELL_ORIGINAL)
                 self.assertEqual(session.focus_settings, FOCUS_ORIGINAL)
-                self.assertEqual((session.held, session.active), (set(), 0))
+                self.assertEqual((session.held, session.active, session.menu), (set(), 0, None))
                 self.assertEqual({name for name, (ok, _) in records.items() if not ok}, failing, records)
 
     def run_with_start(self, start):
@@ -943,7 +985,7 @@ class Run(unittest.TestCase):
         with tempfile.TemporaryDirectory() as out, simulated_time():
             wm.run(Qmp(session), agent, out, lambda n, ok, d: records.__setitem__(n, (ok, d)),
                    read_ppm=session.read_ppm)
-            for name in ("focus-modes.json", "focus-click.json"):
+            for name in ("focus-modes.json", "focus-click.json", "focus-x11.json"):
                 saved[name] = json.loads(Path(out, "wm-gates", name).read_text())
         return records, saved
 
@@ -976,24 +1018,50 @@ class Run(unittest.TestCase):
         self.assertEqual(saved["focus-modes.json"]["arranged"]["rect"], [160, 112, 640, 420])
 
     def test_a_failed_drag_leaves_nothing_held(self):
-        session = Session()
-        qmp = Qmp(session)
-        original = qmp.cmd
+        for button, failing in (("left", {"V-FOCUS-CLICK", "V-FOCUS-X11"}), ("right", {"V-FOCUS-X11"})):
+            with self.subTest(button):
+                session = Session()
+                qmp = Qmp(session)
+                original = qmp.cmd
 
-        def cmd(command, **arguments):
-            if "alt" in session.held and "left" in session.held and any(
-                    e["type"] == "abs" for e in arguments.get("events", ())):
-                raise RuntimeError("the QMP socket stalled")
-            return original(command, **arguments)
-        qmp.cmd = cmd
-        records = {}
-        with tempfile.TemporaryDirectory() as out, simulated_time():
-            wm.run(qmp, Agent(session), out, lambda n, ok, d: records.__setitem__(n, (ok, d)),
-                   read_ppm=session.read_ppm)
-        self.assertEqual({n for n, (ok, _) in records.items() if not ok}, {"V-FOCUS-CLICK"})
-        self.assertIn("stalled", records["V-FOCUS-CLICK"][1])
-        self.assertEqual(session.held, set())
-        self.assertEqual(session.focus_settings, FOCUS_ORIGINAL)
+                def cmd(command, session=session, original=original, button=button, **arguments):
+                    if {"alt", button} <= session.held and any(
+                            e["type"] == "abs" for e in arguments.get("events", ())):
+                        raise RuntimeError("the QMP socket stalled")
+                    return original(command, **arguments)
+                qmp.cmd = cmd
+                records = {}
+                with tempfile.TemporaryDirectory() as out, simulated_time():
+                    wm.run(qmp, Agent(session), out, lambda n, ok, d, records=records: records.__setitem__(n, (ok, d)),
+                           read_ppm=session.read_ppm)
+                self.assertEqual({n for n, (ok, _) in records.items() if not ok}, failing)
+                for name in failing:
+                    self.assertIn("stalled", records[name][1])
+                self.assertEqual(session.held, set())
+                self.assertEqual(session.focus_settings, FOCUS_ORIGINAL)
+
+    def test_the_x11_focus_gate_starts_its_own_windows(self):
+        """V-X11-RESTART failing with both roles' clients left behind costs
+        V-FOCUS-X11 nothing; clients that will not go fail it alone."""
+        def lost_kill(action, _args):
+            return {"gates_error": "RuntimeError: no Xwayland"} if action == "wm-x11-kill-server" else None
+        records, saved = self.run_with(Session(), lost_kill)
+        self.assertEqual({n for n, (ok, _) in records.items() if not ok}, {"V-X11-RESTART"}, records)
+        evidence = saved["focus-x11.json"]
+        self.assertEqual(sorted(f["role"] for f in evidence["fixtures"].values()), ["again", "first"])
+        self.assertEqual(evidence["original"], FOCUS_ORIGINAL)
+        grown = evidence["steps"]["resized"]
+        self.assertEqual(grown["after"][:2], grown["before"][:2])
+        self.assertTrue(grown["after"][2] > grown["before"][2] and grown["after"][3] > grown["before"][3])
+
+        stops = []
+
+        def first_stop_unconfirmed(action, _args):
+            stops.extend([action] if action == "wm-stop" else [])
+            return {"confirmed": False} if action == "wm-stop" and len(stops) == 1 else None
+        records, _ = self.run_with(Session(), first_stop_unconfirmed)
+        self.assertEqual({n for n, (ok, _) in records.items() if not ok}, {"V-FOCUS-X11"}, records)
+        self.assertIn("not retired", records["V-FOCUS-X11"][1])
 
     def test_unconfirmed_cleanup_raises_after_recording(self):
         session = Session()
@@ -1145,17 +1213,21 @@ class FocusProbe(unittest.TestCase):
         self.guest = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
         loader.exec_module(self.guest)
 
-    def test_only_the_five_focus_policy_keys_are_written(self):
+    def test_only_the_six_focus_policy_keys_are_written(self):
         base = mock.Mock()
         base.call_user.side_effect = lambda *command: {"focus-mode": "'mouse'"}.get(command[3], "true")
         self.assertEqual(self.guest.focus_policy(base, "set", "focus-mode", "mouse"), {"focus-mode": "mouse"})
         base.call_user.assert_any_call("gsettings", "set", self.SCHEMA, "focus-mode", "mouse")
-        self.assertEqual(self.guest.focus_policy(base, "set", "auto-raise", "true"), {"auto-raise": "true"})
+        for name in ("auto-raise", "resize-with-right-button"):
+            self.assertEqual(self.guest.focus_policy(base, "set", name, "true"), {name: "true"})
+            base.call_user.assert_any_call("gsettings", "set", self.SCHEMA, name, "true")
         base.reset_mock()
         for args in (("set",), ("set", "focus-mode"), ("reset",), ("get", "focus-mode"), ("get", "num-workspaces"),
                      ("set", "focus-mode", "click", "mouse"),
                      ("set", "focus-new-windows", "strict"), ("set", "num-workspaces", "4"),
-                     ("set", "resize-with-right-button", "true"), ("set", "button-layout", ":close"),
+                     ("set", "resize-with-right-button", "1"), ("set", "resize-with-right-button", "True"),
+                     ("set", "resize-with-right-button", "true\n"), ("set", "resize-with-right-button", ""),
+                     ("set", "button-layout", ":close"),
                      ("set", "focus-mode", "'click'"), ("set", "focus-mode", "Click"), ("set", "focus-mode", "click\n"),
                      ("set", "focus-mode", ""), ("set", "auto-raise", "1"), ("set", "raise-on-click", "True"),
                      ("set", "auto-raise-delay", "-1"), ("set", "auto-raise-delay", "10001"),
@@ -1169,7 +1241,8 @@ class FocusProbe(unittest.TestCase):
 
     def test_what_get_returns_can_be_set_again(self):
         printed = {"focus-mode": "'sloppy'", "auto-raise": "false", "auto-raise-delay": "500",
-                   "raise-on-click": "true", "mouse-button-modifier": "'<Super>'"}
+                   "raise-on-click": "true", "mouse-button-modifier": "'<Super>'",
+                   "resize-with-right-button": "false"}
         base = mock.Mock()
         base.call_user.side_effect = lambda *command: printed[command[3]]
         for stored, value in (("'<Super>'", "<Super>"), ("''", ""), ("'disabled'", "disabled"),
@@ -1177,7 +1250,8 @@ class FocusProbe(unittest.TestCase):
             printed["mouse-button-modifier"] = stored
             values = self.guest.focus_policy(base, "get")
             self.assertEqual(values, {"focus-mode": "sloppy", "auto-raise": "false", "auto-raise-delay": "500",
-                                      "raise-on-click": "true", "mouse-button-modifier": value})
+                                      "raise-on-click": "true", "mouse-button-modifier": value,
+                                      "resize-with-right-button": "false"})
             for name, wanted in values.items():
                 self.assertEqual(self.guest.focus_policy(base, "set", name, wanted), {name: wanted})
         # A value `set` would refuse is refused before the gate changes any.
@@ -1190,6 +1264,21 @@ class FocusProbe(unittest.TestCase):
         for key in ("focus_policy", "stacking", "layers", "minimized", "active_workspace"):
             self.assertIn(key, self.guest.SCENE_KEYS)
         self.assertEqual(set(self.guest.FOCUS_POLICY), set(wm.FOCUS_BASELINE))
+        self.assertEqual(set(wm.FOCUS_FIELDS), set(wm.FOCUS_BASELINE))
+
+    def test_the_persistence_observation_is_the_boot_the_settings_and_the_policy(self):
+        base = mock.Mock()
+        base.call_user.side_effect = lambda *command: {"focus-mode": "'sloppy'", "auto-raise-delay": "700",
+                                                       "mouse-button-modifier": "'<Alt>'"}.get(command[3], "true")
+        base.SCENE.read_text.return_value = json.dumps({"focus_policy": {"focus_mode": "sloppy"}, "windows": []})
+        with mock.patch.object(self.guest.pathlib, "Path") as path:
+            path.return_value.read_text.return_value = "boot-1\n"
+            seen = self.guest.focus_observe(base)
+            path.assert_called_once_with("/proc/sys/kernel/random/boot_id")
+        self.assertEqual(seen, {"boot_id": "boot-1", "focus_policy": {"focus_mode": "sloppy"}, "settings": {
+            "focus-mode": "sloppy", "auto-raise": "true", "auto-raise-delay": "700", "raise-on-click": "true",
+            "mouse-button-modifier": "<Alt>", "resize-with-right-button": "true"}})
+        self.assertEqual({call.args[1] for call in base.call_user.call_args_list}, {"get"}, "read-only")
 
     def scene(self, top):
         return {"windows": [{"id": 1, "workspace": 1, "rect": [320, 206, 640, 420]},
@@ -1219,6 +1308,16 @@ class FocusProbe(unittest.TestCase):
         self.assertTrue(wm.moved([398, 257, 640, 420], [320, 206, 640, 420], (80, 50)))
         self.assertFalse(wm.moved([397, 256, 640, 420], [320, 206, 640, 420], (80, 50)))
         self.assertFalse(wm.moved([400, 256, 641, 420], [320, 206, 640, 420], (80, 50)))
+
+    def test_a_corner_drag_grows_the_window_and_leaves_the_other_corner(self):
+        before = [320, 206, 480, 300]
+        self.assertTrue(wm.grown([320, 206, 560, 350], before, (80, 50)))
+        self.assertTrue(wm.grown([321, 205, 558, 352], before, (80, 50)))
+        for rect in (before, [400, 256, 480, 300], [317, 206, 560, 350], [320, 206, 557, 350], [320, 206, 400, 250]):
+            self.assertFalse(wm.grown(rect, before, (80, 50)), rect)
+        scene = self.scene([480, 286, 640, 420])
+        x, y = wm.own_point(scene, 2, "br")
+        self.assertTrue(480 + 2 * 640 / 3 < x < 480 + 640 and 286 + 2 * 420 / 3 < y < 286 + 420)
 
 
 class Wiring(unittest.TestCase):

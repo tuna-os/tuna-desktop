@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CI-only root probes for V-PICKER, V-INTROSPECT (-PICK included), V-XWAYLAND, V-X11-*, V-GLOBAL-SHORTCUTS, V-SWITCH-MONITOR, V-PICKER-FLATPAK, V-PICKER-TEARDOWN, V-REMOVABLE-MEDIA, V-MOUNT-HANDLER, V-IME and V-PROTOCOL-CLIENTS (reached through tuna-vm-lifecycle).
+"""CI-only root probes for V-PICKER, V-INTROSPECT (-PICK included), V-XWAYLAND, V-X11-*, V-GLOBAL-SHORTCUTS, V-SWITCH-MONITOR, V-PICKER-FLATPAK, V-PICKER-TEARDOWN, V-CAPTURE-LOCK, V-REMOVABLE-MEDIA, V-MOUNT-HANDLER, V-IME and V-PROTOCOL-CLIENTS (reached through tuna-vm-lifecycle).
 
 Every action prints one JSON object. Clients run as the fixture session's
 own user with the session's real Wayland/X11 displays and session bus; this
@@ -69,6 +69,8 @@ HOLDER_APP, HOLDER_NAME = "org.tuna.VmStickHolder", "Tuna VM stick holder"
 PROTOCOL_PROBE = "/usr/libexec/tuna-vm-protocol-probe"
 PROTOCOL_PROBES = ("xdg-foreign-v1", "frame-pacing", "idle-inhibit", "xdg-dialog", "activation")
 PROTOCOL_TIMEOUT, PROTOCOL_KILL_AFTER, PROTOCOL_OUTPUT = 60, 5, 4000
+# V-CAPTURE-LOCK: what the consuming ScreenCast caller builds its pipeline from.
+CAPTURE_ELEMENTS = ("pipewiresrc", "videoconvert", "capsfilter", "fakesink")
 NONCE = re.compile(r"[0-9a-f]{16}")
 
 
@@ -450,6 +452,7 @@ def scale_client_worker(role, key):
         def on_pressed(_gesture, _n, x, y):
             state["click_at"] = [float(x), float(y)]
             state["clicks"] += 1
+            area.queue_draw()  # V-CAPTURE-LOCK: real input gives a new frame
             publish()
 
         clicks.connect("pressed", on_pressed)
@@ -876,21 +879,62 @@ def introspect_refusals():
                        for method in ("GetRunningApplications", "GetWindows")}}
 
 
-# ---- V-INTROSPECT-PICK -----------------------------------------------------
+# ---- V-INTROSPECT-PICK, V-CAPTURE-LOCK -------------------------------------
 def screencast_path(key):
     return RUNTIME / f"tuna-vm-screencast-{key}.json"
 
 
-def screencast_worker(key):
+def node_serials(text, node):
+    """Every object.serial this pw-dump output shows for the node with id
+    `node`. Objects that change while pw-dump runs follow its snapshot as
+    further documents; without a complete snapshot nothing is known."""
+    decoder, objects, text = json.JSONDecoder(), [], text.strip()
+    while text:
+        document, end = decoder.raw_decode(text)
+        objects.extend(document)
+        text = text[end:].lstrip()
+    if not any(item.get("type") == "PipeWire:Interface:Core" for item in objects):
+        raise RuntimeError("pw-dump gave no complete snapshot")
+    return {((item.get("info") or {}).get("props") or {}).get("object.serial") for item in objects
+            if item.get("id") == node and item.get("type") == "PipeWire:Interface:Node"}
+
+
+def load_gstreamer():
+    """GStreamer with every element the capture needs, else an error naming
+    what the image lacks."""
+    import gi
+    try:
+        gi.require_version("Gst", "1.0")
+        from gi.repository import Gst
+    except (ImportError, ValueError) as error:
+        raise RuntimeError(f"missing GStreamer typelib Gst-1.0: {error}") from error
+    Gst.init(None)
+    missing = [name for name in CAPTURE_ELEMENTS if Gst.ElementFactory.find(name) is None]
+    if missing:
+        raise RuntimeError(f"missing GStreamer elements: {', '.join(missing)}")
+    return Gst
+
+
+def screencast_worker(key, consume=False):
     """Session user: an app asking org.freedesktop.portal.ScreenCast for one
     window. It publishes Start's answer, keeps the session open until SIGTERM,
-    then closes it, with the dialog if that is still unanswered."""
+    then closes it, with the dialog if that is still unanswered.
+
+    With `consume` (V-CAPTURE-LOCK) it also reads the granted stream and
+    publishes, ten times a second, the frames it got and whether its session
+    was Closed or its pipeline ended; both are observations, not failures. On
+    SIGUSR1 it tries OpenPipeWireRemote on the same session handle again."""
     from gi.repository import Gio, GLib
     signal.alarm(300)
     path = screencast_path(nonce(key))
     state = {"pid": os.getpid(), "stage": None, "session": None, "response": None, "streams": None, "error": None}
     stopping, responses = [], {}
     signal.signal(signal.SIGTERM, lambda *_: stopping.append(True))
+    closed, reopening = [], []
+    if consume:
+        state.update(consume=True, now=None, node=None, serial=None, frames=0, last_frame_at=None, closed_at=None,
+                     ended=[], reopen=None)
+        signal.signal(signal.SIGUSR1, lambda *_: reopening.append(True))
 
     def publish(**changes):
         state.update(changes)
@@ -902,6 +946,61 @@ def screencast_worker(key):
 
     publish()
     bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+
+    def open_remote():
+        reply, fds = bus.call_with_unix_fd_list_sync(
+            "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop", "org.freedesktop.portal.ScreenCast",
+            "OpenPipeWireRemote", GLib.Variant("(oa{sv})", (state["session"], {})), None,
+            Gio.DBusCallFlags.NONE, 30000, None, None)
+        return fds.get(reply.unpack()[0])
+
+    def try_reopen():
+        try:
+            os.close(open_remote())
+        except GLib.Error as error:
+            return {"opened": False, "error": Gio.DBusError.get_remote_error(error), "message": str(error)[:200]}
+        return {"opened": True, "error": None, "message": None}
+
+    def capture(Gst, node):
+        """Read the granted node until told to stop."""
+        publish(stage="pw-dump", node=node)
+        dump = subprocess.run(["pw-dump", "--no-colors"], capture_output=True, text=True, timeout=10, check=True)
+        serials = node_serials(dump.stdout, node)
+        if len(serials) != 1 or None in serials:
+            raise RuntimeError(f"the granted node {node} has the serials {sorted(map(str, serials))}, not one")
+        publish(serial=serials.pop(), stage="OpenPipeWireRemote")
+        fd, pipeline, seen, ended = open_remote(), None, {"frames": 0, "last_frame_at": None}, []
+
+        def on_frame(_sink, buffer, _pad):
+            if buffer.get_size():
+                seen.update(frames=seen["frames"] + 1, last_frame_at=time.monotonic())
+        try:
+            publish(stage="capture")
+            pipeline = Gst.parse_launch(f"pipewiresrc fd={fd} path={node} ! videoconvert ! video/x-raw,format=RGB "
+                                        "! fakesink name=sink sync=false signal-handoffs=true")
+            pipeline.get_by_name("sink").connect("handoff", on_frame)
+            messages = pipeline.get_bus()
+            pipeline.set_state(Gst.State.PLAYING)
+            published = 0
+            while not stopping:
+                GLib.MainContext.default().iteration(False)
+                message = messages.pop_filtered(Gst.MessageType.ERROR | Gst.MessageType.EOS)
+                if message is not None and len(ended) < 5:
+                    error = message.type == Gst.MessageType.ERROR
+                    ended.append({"type": "error" if error else "eos", "at": time.monotonic(),
+                                  "message": str(message.parse_error()[0])[:200] if error else None})
+                if reopening:
+                    reopening.clear()
+                    publish(reopen=try_reopen())
+                now = time.monotonic()
+                if now - published >= 0.1:
+                    published = now
+                    publish(now=now, closed_at=closed[0] if closed else None, ended=ended, **seen)
+                time.sleep(0.02)
+        finally:
+            if pipeline is not None:
+                pipeline.set_state(Gst.State.NULL)
+            os.close(fd)
 
     def on_response(_bus, _sender, request, _interface, _signal, parameters, _data):
         responses[request] = parameters.unpack()
@@ -940,11 +1039,17 @@ def screencast_worker(key):
     bus.signal_subscribe("org.freedesktop.portal.Desktop", "org.freedesktop.portal.Request", "Response", None, None,
                          Gio.DBusSignalFlags.NONE, on_response, None)
     try:
+        if consume:
+            publish(stage="GStreamer")
+            gstreamer = load_gstreamer()
         created = granted(ask("CreateSession", "(a{sv})", session_handle_token=GLib.Variant("s", f"tuna{key}")))
         if created is None:
             return
         session = created[1]["session_handle"]
         publish(session=session)
+        if consume:  # before Start, so that no Closed is missed
+            bus.signal_subscribe("org.freedesktop.portal.Desktop", "org.freedesktop.portal.Session", "Closed", session,
+                                 None, Gio.DBusSignalFlags.NONE, lambda *_: closed.append(time.monotonic()), None)
         # types 2: windows only, so the dialog shows the window list alone.
         if granted(ask("SelectSources", "(oa{sv})", session, types=GLib.Variant("u", 2),
                        multiple=GLib.Variant("b", False), cursor_mode=GLib.Variant("u", 1))) is None:
@@ -952,8 +1057,10 @@ def screencast_worker(key):
         answer = ask("Start", "(osa{sv})", session, "", timeout=240)
         if answer is not None:
             publish(response=answer[0], streams=answer[1].get("streams", []))
+            if consume and answer[0] == 0 and state["streams"]:
+                capture(gstreamer, state["streams"][0][0])
             until(lambda: False, 300)
-    except (GLib.Error, RuntimeError, KeyError) as error:
+    except (GLib.Error, RuntimeError, KeyError, ValueError, OSError, subprocess.SubprocessError) as error:
         publish(error=f"{type(error).__name__}: {error}"[:400])
         until(lambda: False, 300)
     finally:
@@ -973,15 +1080,27 @@ def screencast(action, *args):
         return json.loads(as_user(sys.executable, DESKTOP_GATES, "--a11y-dump-all", str(backend), timeout=40).stdout)
     key = nonce(args[0])
     path = screencast_path(key)
-    if action == "start":
+    if action in ("start", "consume"):
         if path.exists():
             raise RuntimeError("screencast caller already exists")
-        spawn_user(sys.executable, __file__, "--screencast-app", key)
+        spawn_user(sys.executable, __file__, "--screencast-app", key, *(["consume"] if action == "consume" else []))
         return wait_for(lambda: path.exists() and owned_json(path), 20, "the screencast caller did not start")
     client = owned_json(path)
     if action == "state":
         client_pid(client["pid"], "tuna-vm-app-integration")
         return client
+    if action == "node":
+        # Whether the granted node still exists; PipeWire reuses ids, never serials.
+        node, serial = client["node"], client["serial"]
+        if node is None or serial is None:
+            raise RuntimeError("the caller has no granted node")
+        found = node_serials(as_user("pw-dump", "--no-colors").stdout, node)
+        return {"node": node, "serial": serial, "present": serial in found, "now": time.monotonic()}
+    if action == "reopen":
+        if not client.get("consume") or client["reopen"] is not None:
+            raise RuntimeError("only a consuming caller tries its old session again, and once")
+        os.kill(client_pid(client["pid"], "tuna-vm-app-integration"), signal.SIGUSR1)
+        return wait_for(lambda: owned_json(path)["reopen"], 40, "the caller never tried its old session again")
     if action == "stop":
         if pathlib.Path(f"/proc/{client['pid']}").exists():
             os.kill(client_pid(client["pid"], "tuna-vm-app-integration"), signal.SIGTERM)
@@ -1804,6 +1923,9 @@ def main():
         return
     if len(sys.argv) == 3 and sys.argv[1] == "--screencast-app":
         screencast_worker(sys.argv[2])
+        return
+    if len(sys.argv) == 4 and sys.argv[1] == "--screencast-app" and sys.argv[3] == "consume":
+        screencast_worker(sys.argv[2], consume=True)
         return
     if len(sys.argv) == 2 and sys.argv[1] == "user-shortcut-owners":
         print(json.dumps(user_owners(SHORTCUTS_SERVICES)))

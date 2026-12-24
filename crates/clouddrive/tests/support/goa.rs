@@ -1,9 +1,11 @@
 //! A stand-in for GNOME Online Accounts, with the interfaces and properties of
-//! GOA 3.58.1 that the service reads.
+//! GOA 3.58.1 that the service reads. Its accounts can change while it runs.
 
-use std::sync::{Arc, Mutex};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
-use zbus::Connection;
+use zbus::{Connection, Variant};
 
 use super::bus::connect;
 use super::webdav::{DavServer, PASSWORD, USER};
@@ -50,84 +52,217 @@ impl Account {
     }
 }
 
-struct AccountInterface(Account);
+/// An account as it is now.
+#[derive(Clone)]
+struct Shared(Arc<Mutex<Account>>);
+
+impl Shared {
+    fn new(account: &Account) -> Self {
+        Self(Arc::new(Mutex::new(account.clone())))
+    }
+
+    fn now(&self) -> MutexGuard<'_, Account> {
+        self.0.lock().unwrap()
+    }
+}
+
+struct AccountInterface(Shared);
 
 #[zbus::interface(name = "org.gnome.OnlineAccounts.Account")]
 impl AccountInterface {
     #[zbus(property)]
     fn id(&self) -> String {
-        self.0.id.clone()
+        self.0.now().id.clone()
     }
     #[zbus(property)]
     fn provider_type(&self) -> String {
-        self.0.provider.clone()
+        self.0.now().provider.clone()
     }
     #[zbus(property)]
     fn identity(&self) -> String {
-        self.0.identity.clone()
+        self.0.now().identity.clone()
     }
     #[zbus(property)]
     fn files_disabled(&self) -> bool {
-        self.0.files_disabled
+        self.0.now().files_disabled
     }
     #[zbus(property)]
     fn attention_needed(&self) -> bool {
-        self.0.attention_needed
+        self.0.now().attention_needed
     }
 }
 
-struct Files(Account);
+struct Files(Shared);
 
 #[zbus::interface(name = "org.gnome.OnlineAccounts.Files")]
 impl Files {
     #[zbus(property)]
     fn uri(&self) -> String {
-        self.0.uri.clone()
+        self.0.now().uri.clone()
     }
     #[zbus(property)]
     fn accept_ssl_errors(&self) -> bool {
-        self.0.accept_ssl_errors
+        self.0.now().accept_ssl_errors
     }
 }
 
 type Asked = Arc<Mutex<Vec<(String, String)>>>;
 
-struct PasswordBased(Account, Asked);
+struct PasswordBased {
+    account: Shared,
+    asked: Asked,
+    stuck: Arc<Mutex<BTreeSet<String>>>,
+}
 
 #[zbus::interface(name = "org.gnome.OnlineAccounts.PasswordBased")]
 impl PasswordBased {
-    fn get_password(&self, id: String) -> zbus::fdo::Result<String> {
-        self.1.lock().unwrap().push((self.0.id.clone(), id));
+    async fn get_password(&self, argument: String) -> zbus::fdo::Result<String> {
+        let id = self.account.now().id.clone();
+        self.asked.lock().unwrap().push((id.clone(), argument));
+        while self.stuck.lock().unwrap().contains(&id) {
+            blocking::unblock(|| std::thread::sleep(Duration::from_millis(5))).await;
+        }
         let failed = || zbus::fdo::Error::Failed(FAILURE.to_owned());
-        self.0.password.clone().ok_or_else(failed)
+        self.account.now().password.clone().ok_or_else(failed)
     }
 }
 
 pub struct Goa {
     connection: Connection,
     asked: Asked,
+    stuck: Arc<Mutex<BTreeSet<String>>>,
+    /// By the end of the object path.
+    accounts: Mutex<BTreeMap<String, Shared>>,
+}
+
+fn path(object: &str) -> String {
+    format!("{MANAGER}/Accounts/{object}")
 }
 
 impl Goa {
     pub fn start(address: &str, accounts: &[Account]) -> Self {
-        let asked = Asked::default();
+        let (asked, stuck) = (Asked::default(), Arc::default());
         let mut builder = connect(address).serve_at(MANAGER, zbus::fdo::ObjectManager);
+        let mut all = BTreeMap::new();
         for account in accounts {
-            let path = format!("{MANAGER}/Accounts/{}", account.object);
+            let path = path(&account.object);
+            let shared = Shared::new(account);
+            let password = PasswordBased {
+                account: shared.clone(),
+                asked: asked.clone(),
+                stuck: Arc::clone(&stuck),
+            };
             builder = builder
-                .serve_at(path.clone(), AccountInterface(account.clone()))
-                .serve_at(path.clone(), PasswordBased(account.clone(), asked.clone()));
+                .serve_at(path.clone(), AccountInterface(shared.clone()))
+                .serve_at(path.clone(), password);
             if account.files {
-                builder = builder.serve_at(path, Files(account.clone()));
+                builder = builder.serve_at(path, Files(shared.clone()));
             }
+            all.insert(account.object.clone(), shared);
         }
         let connection = zbus::block_on(builder.name(NAME).build()).unwrap();
-        Self { connection, asked }
+        Self {
+            connection,
+            asked,
+            stuck,
+            accounts: Mutex::new(all),
+        }
     }
 
     /// The `GetPassword` calls: account ID and argument.
     pub fn asked(&self) -> Vec<(String, String)> {
         self.asked.lock().unwrap().clone()
+    }
+
+    /// While stuck, `GetPassword` of this account ID does not answer, as if the
+    /// user did not unlock the keyring.
+    pub fn set_stuck(&self, id: &str, stuck: bool) {
+        let mut all = self.stuck.lock().unwrap();
+        if stuck {
+            all.insert(id.to_owned());
+        } else {
+            all.remove(id);
+        }
+    }
+
+    /// The user adds an account.
+    pub fn add(&self, account: &Account) {
+        let (path, shared) = (path(&account.object), Shared::new(account));
+        let password = PasswordBased {
+            account: shared.clone(),
+            asked: self.asked.clone(),
+            stuck: self.stuck.clone(),
+        };
+        let server = self.connection.object_server();
+        zbus::block_on(async {
+            server.at(&*path, password).await.unwrap();
+            let interface = AccountInterface(shared.clone());
+            server.at(&*path, interface).await.unwrap();
+            if account.files {
+                server.at(&*path, Files(shared.clone())).await.unwrap();
+            }
+        });
+        let mut accounts = self.accounts.lock().unwrap();
+        accounts.insert(account.object.clone(), shared);
+    }
+
+    /// The user removes an account.
+    pub fn remove(&self, object: &str) {
+        let account = self.accounts.lock().unwrap().remove(object).unwrap();
+        let path = path(object);
+        let server = self.connection.object_server();
+        zbus::block_on(async {
+            if account.now().files {
+                server.remove::<Files, _>(&*path).await.unwrap();
+            }
+            server.remove::<PasswordBased, _>(&*path).await.unwrap();
+            server.remove::<AccountInterface, _>(&*path).await.unwrap();
+        });
+    }
+
+    /// The user turns the Files switch: GOA has the interface only while it is
+    /// on.
+    pub fn switch_files(&self, object: &str, on: bool) {
+        self.change(object, |account| account.files_disabled = !on);
+        let shared = self.accounts.lock().unwrap()[object].clone();
+        shared.now().files = on;
+        let path = path(object);
+        let server = self.connection.object_server();
+        zbus::block_on(async {
+            if on {
+                server.at(&*path, Files(shared)).await.unwrap();
+            } else {
+                server.remove::<Files, _>(&*path).await.unwrap();
+            }
+        });
+    }
+
+    /// Changes properties of an account and signals it.
+    pub fn change(&self, object: &str, change: impl FnOnce(&mut Account)) {
+        self.change_silently(object, change);
+        self.signal_change(&self.connection, None, object);
+    }
+
+    pub fn change_silently(&self, object: &str, change: impl FnOnce(&mut Account)) {
+        change(&mut self.accounts.lock().unwrap()[object].now());
+    }
+
+    /// `PropertiesChanged` of an account, as `sender` would send it. Names no
+    /// property, as the service must not rely on that.
+    pub fn signal_change(&self, sender: &Connection, to: Option<&str>, object: &str) {
+        let body = (
+            "org.gnome.OnlineAccounts.Account",
+            HashMap::<&str, Variant>::new(),
+            Vec::<&str>::new(),
+        );
+        let signal = sender.emit_signal(
+            to,
+            path(object),
+            "org.freedesktop.DBus.Properties",
+            "PropertiesChanged",
+            &body,
+        );
+        zbus::block_on(signal).unwrap();
     }
 }
 
