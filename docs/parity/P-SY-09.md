@@ -4,7 +4,7 @@
 
 **Status:** partial
 
-**Owner:** Remaining: explicit sync on a physical GPU (emulated virgl timeline syncobjs and feedback are proven by V-SYNCOBJ without virtio QMP surface capture; physical GPU drivers remain hardware-only), dmabuf scanout tranches (no direct scanout), blur behind overview/Alt+Tab clones; Mutter's `xwayland-allow-grabs` focus lock for override-redirect windows (Tuna Desktop shows none); the colour protocols are tracked under P-DS-03. DRM lease: leasing a real VR headset (`non-desktop`) is hardware-only and unqualified; Mutter's monitors.xml for-lease option and per-GPU lease devices on multi-GPU systems are not implemented (Tuna Desktop drives one DRM device). Text-input v2 never sends action, language or preedit_hint (Mutter sends no language and no reachable action; preedit hints need IBus attributes input-method-v2 lacks). Toplevel drag: no shake-loose threshold for maximized/tiled windows and no move in scroll mode, no Firefox tab-detach proof, and Chromium proven nested only, not on native hardware
+**Owner:** Remaining: explicit sync on a physical GPU (emulated virgl timeline syncobjs and feedback are proven by V-SYNCOBJ without virtio QMP surface capture; physical GPU drivers remain hardware-only), dmabuf scanout tranches (direct scanout of a fullscreen client is off by default, `TUNA_DIRECT_SCANOUT=1`, and unmeasured on a GPU; #1045), blur behind overview/Alt+Tab clones; Mutter's `xwayland-allow-grabs` focus lock for override-redirect windows (Tuna Desktop shows none); the colour protocols are tracked under P-DS-03. DRM lease: leasing a real VR headset (`non-desktop`) is hardware-only and unqualified; Mutter's monitors.xml for-lease option and per-GPU lease devices on multi-GPU systems are not implemented (Tuna Desktop drives one DRM device). Text-input v2 never sends action, language or preedit_hint (Mutter sends no language and no reachable action; preedit hints need IBus attributes input-method-v2 lacks). Toplevel drag: no shake-loose threshold for maximized/tiled windows and no move in scroll mode, no Firefox tab-detach proof, and Chromium proven nested only, not on native hardware
 
 **Tests:**
 
@@ -85,6 +85,13 @@
 - cargo:presence_input_panel_off_hides_at_once
 - cargo:hide_input_panel_follows_the_0_61_osk_gesture_and_round_trips
 - cargo:input_panel_off_follows_its_keyboard_update
+- proof:D-DIRECT-SCANOUT
+- cargo:direct_scanout_is_off_unless_the_flag_is_exactly_one
+- cargo:direct_scanout_takes_one_opaque_element_covering_the_output
+- cargo:direct_scanout_leaves_what_only_the_renderer_can_do_to_it
+- cargo:direct_scanout_takes_only_a_whole_unscaled_buffer_of_a_known_layout
+- cargo:direct_scanout_asks_a_refusing_kernel_again_only_for_a_new_scene
+- cargo:direct_scanout_counts_client_frames_and_reports_the_last_queued
 
 **Evidence:**
 
@@ -116,4 +123,5 @@ A real Xwayland and X11 client exercise it in the check job;
 in the nested session G-XWAYLAND-GRAB has an X11 remote-viewer's `XGrabKeyboard` take a real Super tap with the overview shut until Super+Escape, while XTerm's grab is refused and Super opens the overview.
 Toplevel drag is proven by headless real-client tests and in the nested session by G-TOPLEVEL-DRAG (a real pointer drag: a toplevel attached unmapped shows at the pointer less its offset and follows it; a release over nothing sends `dnd_drop_performed` then `cancelled` and leaves it where it fell);
 G-TOPLEVEL-DRAG-BROWSER (blur-parity lane, `scripts/tuna-toplevel-drag-proof`) is a nested Chromium proof on the packaged compositor: Fedora's Chromium, driven by pointer and keyboard input alone, detaches a tab through `get_xdg_toplevel_drag` and `attach`, the window follows the pointer and stays where dropped, the tab reattaches over the original strip, Escape cancels, and the browser exiting mid-drag releases the grab;
-Firefox tab detach and native hardware remain unproven
+Firefox tab detach and native hardware remain unproven;
+D-DIRECT-SCANOUT (drm-smoke, vkms) has the kernel's primary plane read a fullscreen client's own dmabuf with `TUNA_DIRECT_SCANOUT=1` (`crates/compositor/src/drm/direct_scanout.rs`), and the compositor's buffer once the window leaves fullscreen

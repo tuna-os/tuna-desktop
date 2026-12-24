@@ -21,7 +21,7 @@ use tuna_extension::link::{link_reader, FromShell, LinkState, ShellView, Shown, 
 use tuna_extension::protocol::{write_frame, FrameError};
 use tuna_extension::supervisor::Decision;
 
-use super::registry::Registry;
+use super::registry::{Registry, State};
 
 /// How long one attempt waits for the broker's socket before it counts
 /// as a lost link, so a broker that is just starting costs no budget.
@@ -107,6 +107,18 @@ impl Remote {
         self.view.available(id)
     }
 
+    /// What the broker says of `id`, or that the broker itself is gone.
+    /// `None` while the extension is starting or restarting.
+    pub fn reported(&self, id: &str) -> Option<State> {
+        if self.unavailable() {
+            Some(State::Failed(UNAVAILABLE.to_owned()))
+        } else if let Some(reason) = self.view.failed(id) {
+            Some(State::Failed(reason.to_owned()))
+        } else {
+            self.running(id).then_some(State::Running)
+        }
+    }
+
     pub fn allows(&self, id: &str) -> bool {
         self.allowed.contains(id)
     }
@@ -141,7 +153,7 @@ impl Remote {
     /// in that order: it launches nothing before it knows the first.
     pub fn send_settings(&mut self, registry: &Registry) {
         self.allowed = registry
-            .wanted_entries()
+            .brokered_entries()
             .map(|(id, _)| id.clone())
             .collect();
         for message in settings_messages(registry) {
@@ -255,7 +267,7 @@ fn settings_messages(registry: &Registry) -> [FromShell; 2] {
         },
         FromShell::SetExtensions {
             manifests: registry
-                .wanted_entries()
+                .brokered_entries()
                 .map(|(_, e)| e.installed.path.clone())
                 .collect(),
         },

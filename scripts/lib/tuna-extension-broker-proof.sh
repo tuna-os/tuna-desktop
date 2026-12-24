@@ -4,7 +4,10 @@
 #   G-EXTENSION-BROKER-SHELL  killing the real shell restarts neither the
 #                             broker nor the extension; the new shell draws
 #                             the extension's contribution again, as it
-#                             was, and a press still reaches the extension
+#                             was, and a press still reaches the extension;
+#                             then Restart, over the shell's D-Bus service,
+#                             replaces the extension's process but not the
+#                             broker (#2552)
 
 extension_broker_shell_setup() {
     TUNA_EXTENSION_BROKER=1
@@ -88,7 +91,23 @@ EXT
     [ "$(ebs_child "$ebs_broker" tuna-extension-hello || true)" = "$ebs_extension" ] ||
         ebs_fail "the extension (pid $ebs_extension) did not survive the shell"
     scrot "$ARTIFACTS/extension-broker.png" >/dev/null 2>&1 || true
+    gdbus call --session --dest org.tuna.Shell.Extensions --object-path /org/tuna/Shell/Extensions \
+        --method org.tuna.Shell.Extensions.Restart "$EBS_ID" >/dev/null ||
+        ebs_fail "the Restart call failed"
+    end=$(($(date +%s) + 20))
+    while :; do
+        ebs_restarted="$(ebs_child "$ebs_broker" tuna-extension-hello || true)"
+        [ -n "$ebs_restarted" ] && [ "$ebs_restarted" != "$ebs_extension" ] && break
+        [ "$(date +%s)" -le "$end" ] || ebs_fail "Restart did not replace the extension (pid $ebs_extension)"
+        sleep 0.2
+    done
+    # A new process counts from 0 again.
+    ebs_wait "Hello" || ebs_fail "the restarted extension's indicator never showed"
+    ext_guard_wait "$EBS_ID" running ||
+        ebs_fail "the shell does not report the restarted extension running (state $(ext_guard_state "$EBS_ID"))"
+    [ "$(ebs_child "$COMPOSITOR_PID" tuna-extension-broker || true)" = "$ebs_broker" ] ||
+        ebs_fail "Restart replaced the broker (pid $ebs_broker)"
     tuna_gsettings_set org.tuna.shell.extensions enabled-extensions "[]"
     rm -f "$EBS_MANIFEST"
-    pass G-EXTENSION-BROKER-SHELL "with TUNA_EXTENSION_BROKER=1 a killed shell left the broker (pid $ebs_broker) and the extension (pid $ebs_extension) running; the restarted shell (pid $ebs_shell to $ebs_new_shell) shows the contribution as it was and a press reaches the same process"
+    pass G-EXTENSION-BROKER-SHELL "with TUNA_EXTENSION_BROKER=1 a killed shell left the broker (pid $ebs_broker) and the extension (pid $ebs_extension) running; the restarted shell (pid $ebs_shell to $ebs_new_shell) shows the contribution as it was and a press reaches the same process; Restart then replaced only the extension (pid $ebs_extension to $ebs_restarted)"
 }
