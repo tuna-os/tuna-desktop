@@ -32,5 +32,6 @@ The register distinguishes decided choices from remaining release gates. Record 
 | Package/session upgrade rollback per distro | 006 release | Open; blocks daily-driver release |
 | Performance regression thresholds | 006 release; #315 | Decided: GNOME-relative budgets that only ratchet tighter ([0009](0009-performance-regression-budgets.md)) |
 | Hardware cursor off the compositor main loop: KMS cursor plane, then an input thread | #1931; #1045 step 1 | Accepted; mechanism revisable ([0015](0015-off-main-loop-hardware-cursor.md)); the plane is behind `TUNA_HW_CURSOR=1`; so is libinput on its own thread; a control gate measures the freeze; moving the plane from the thread and the stall proof are open |
+| New shell-control messages without a hand-claimed protocol number | #2662 | Accepted; mechanism revisable ([0026](0026-shell-control-named-features.md)): each new message, command or field is a named feature in its own file, sent only to a peer that lists it; existing minors stay as they are |
 | Monorepo vs split-off repos | All | Decided: monorepo, preserve seams ([004](0004-no-split-preserve-seams.md)) |
 | v1 beta track, all-TunaOS v1 scope, waived GPU/power comparison, emulated proof for device-only rows | 006 release; v1 definition | Decided ([0008](0008-v1-beta-track-and-release-scope.md)) |

@@ -771,6 +771,9 @@ jobs:
       # `cargo metadata`, builds nothing, takes about a second.
       - run: scripts/tuna-crate-boundaries
       - run: cargo fmt --all -- --check
+      # The shell-control features are declared by generated code, which
+      # cargo fmt does not follow.
+      - run: find crates/shell-control-schema/src/features -name '*.rs' -exec rustfmt --edition 2021 --check {} +
       - name: Check bounded EIS transport regression tests
         run: |
           cargo fmt --manifest-path third-party/reis/Cargo.toml --all -- --check

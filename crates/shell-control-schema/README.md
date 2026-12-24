@@ -25,6 +25,11 @@ before decoding.
   `src/minors.rs` is the only list of the minors and what each one added; the
   current version is its last entry. The wire-change rules are in the
   [API stability policy](../../docs/api-stability.md#shell-control-protocol-tuna-shell-control).
+- Named features (`src/features.rs`): how a new message, command or field is
+  added. Each file in `src/features/` is one, and the build finds it.
+  `Feature`, `FeatureBody`, `PeerFeatures`, `FEATURES`, `features::encode` and
+  `features::decode`; on the wire `Message::Features`, `Message::Feature` and
+  `CommandKind::Feature`.
 - Dash targets: `WindowIconGeometry`, `MAX_WINDOW_ICON_GEOMETRIES`, and
   appended `CommandKind::SetWindowIconGeometries` full replacements. Unknown
   windows are ignored by the compositor; an empty list selects monitor fallback.
@@ -44,9 +49,10 @@ before decoding.
   `SwitcherThumbnail`, `WindowAction`, `Accelerator`, and the `MOD_*` and
   `MODE_*` constants.
 
-Its dependencies are `postcard`, `serde` and `tuna-output`. Schema tests
-are inline in `src/lib.rs` and in
-`crates/shell-control-schema/tests/protocol_schema_tests.rs`; the
+Its dependencies are `postcard`, `serde` and `tuna-output`. `build.rs` uses
+only the standard library. Schema tests are inline in `src/lib.rs` and in
+`crates/shell-control-schema/tests/protocol_schema_tests.rs`; the features'
+are in `feature_wire_tests.rs` and `feature_merge_tests.rs` there; the
 envelope's tests, including the check that `src/framing.rs` stays
 message-agnostic, are in
 `crates/shell-control-schema/tests/framing_tests.rs`.
@@ -62,6 +68,8 @@ with `tuna-shell-gtk` and `tuna-ibus-bridge`), and `tuna-shell-gtk`.
 activation tokens),
 [ADR 0005](../../docs/adr/0005-control-socket-peer-authentication.md)
 (control-socket peer authentication),
+[ADR 0026](../../docs/adr/0026-shell-control-named-features.md) (named
+features),
 [architecture](../../docs/architecture.md),
 [API stability and wire versioning](../../docs/api-stability.md) (this crate
 is internal; its wire format is the cross-process contract).
