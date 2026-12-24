@@ -25,6 +25,9 @@
 #   resize        an X11 window with resize increments being resized, its
 #                 size popup blurring the window under it
 #   resize-off    still being resized, blur-resize-popups false
+#   power-saver   the Power Saver profile active, the blur still enabled
+#   power-saver-key-off still in Power Saver, the power-saver key false
+#   power-saver-over the key reset, the profile balanced again
 #   osk           the on-screen keyboard showing
 #   osk-off       the keyboard still showing, blur-keyboard false
 #   osk-disabled  the keyboard still showing, the whole blur disabled live
@@ -62,6 +65,25 @@ export GSETTINGS_SCHEMA_DIR="$HOME/schemas"
 # database the shell reads.
 dbus-update-activation-environment HOME XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME \
     XDG_RUNTIME_DIR GSETTINGS_SCHEMA_DIR
+# A system bus of its own with a stand-in power-profiles-daemon, which
+# starts balanced, for the shell the compositor starts.
+sysbus="$(dbus-daemon --session --fork --print-address=1 --print-pid=1)"
+DBUS_SYSTEM_BUS_ADDRESS="$(printf '%s\n' "$sysbus" | sed -n 1p)"
+export DBUS_SYSTEM_BUS_ADDRESS
+pids="$pids $(printf '%s\n' "$sysbus" | sed -n 2p)"
+mkdir -p "$HOME/backlight"
+TUNA_STUB_SERVICES=ppd python3 "${PROOF_LIB:-/proof-lib}/tuna-service-stubs.py" "$HOME/backlight" \
+    >"$OUT/shell-stubs.log" 2>&1 &
+pids="$pids $!"
+for _ in $(seq 1 50); do
+    grep -q 'tuna-service-stubs: ready' "$OUT/shell-stubs.log" && break
+    sleep 0.2
+done
+grep -q 'tuna-service-stubs: ready' "$OUT/shell-stubs.log" || {
+    echo "shell blur: the power-profiles-daemon stub never got ready (step: system bus)" >&2
+    cat "$OUT/shell-stubs.log" >&2
+    exit 1
+}
 # One-pixel black and white columns: unblurred, the bar shows them.
 python3 - "$OUT/shell-stripes.png" <<'EOF'
 import sys
@@ -78,7 +100,7 @@ gsettings set org.gnome.desktop.background picture-options zoom
 gsettings set org.gnome.desktop.screensaver picture-uri "file://$OUT/shell-stripes.png"
 gsettings set org.gnome.desktop.screensaver picture-options zoom
 Xvfb "$DISPLAY" -screen 0 1920x1200x24 >"$OUT/shell-xvfb.log" 2>&1 &
-pids="$!"
+pids="$pids $!"
 for _ in $(seq 1 50); do xdotool getdisplaygeometry >/dev/null 2>&1 && break; sleep 0.2; done
 export TUNA_COMPOSITOR_STATE="$OUT/shell-state.json"
 rm -f "$TUNA_COMPOSITOR_STATE"
@@ -287,6 +309,34 @@ xdotool click 1
 wait_for ".resize_popup == null and ([$RESIZE] | length == 0)" "resize: a click ends the resize and hides the popup"
 kill "$client"
 wait_for ".windows | length == 0" "resize: the X11 window is gone"
+# Blur my Shell's power-saver key, on by default: the Power Saver profile
+# turns every blur off, and it comes back live with the key false or with
+# another profile.
+PPD=org.freedesktop.UPower.PowerProfiles
+power_profile() {
+    gdbus call --system --dest "$PPD" --object-path /org/freedesktop/UPower/PowerProfiles \
+        --method org.freedesktop.DBus.Properties.Set "$PPD" ActiveProfile "<'$1'>" >/dev/null || {
+        echo "shell blur: could not set the power profile $1 (step: power-saver)" >&2
+        return 1
+    }
+}
+wait_for "$PANEL | .blur_region != null" "power-saver: the bar is blurred in the balanced profile"
+power_profile power-saver
+wait_for "$PANEL | .blur_region == null" "power-saver: the profile removes the bar's region"
+capture power-saver
+gsettings set org.tuna.shell.blur-my-shell power-saver false
+wait_for "$PANEL | .blur_region != null" "power-saver-key-off: the key brings the bar's region back"
+gdbus call --system --dest "$PPD" --object-path /org/freedesktop/UPower/PowerProfiles \
+    --method org.freedesktop.DBus.Properties.Get "$PPD" ActiveProfile | grep -q "'power-saver'" || {
+    echo "shell blur: the profile is not power-saver any more (step: power-saver-key-off)" >&2
+    exit 1
+}
+capture power-saver-key-off
+gsettings reset org.tuna.shell.blur-my-shell power-saver
+wait_for "$PANEL | .blur_region == null" "power-saver: resetting the key removes the region again"
+power_profile balanced
+wait_for "$PANEL | .blur_region != null" "power-saver-over: the balanced profile brings the region back"
+capture power-saver-over
 # The on-screen keyboard: as in GNOME, the setting only lets it open; a
 # tap into a focused text field asks for it. GTK 4.24 asks only for touch
 # (gtktext.c gtk_text_click_gesture_released), never for a mouse click, so
