@@ -64,6 +64,8 @@ pub struct Search {
     pub keys: Keys,
     /// The result that Enter opens: an app, or behind the apps what programs found.
     selected: usize,
+    /// False before it comes in when the session starts.
+    pub here: bool,
 }
 
 impl Search {
@@ -74,6 +76,7 @@ impl Search {
             keys,
             edit: TextEdit::default(),
             selected: 0,
+            here: true,
         }
     }
 
@@ -224,6 +227,13 @@ pub fn search(s: &Search, cx: &mut Cx<Search>) -> El {
                 .on_submit(|s: &mut Search, tx: &mut Tx| s.open_selected(tx))
                 .on_key_preview(|s: &mut Search, key, tx| search_key(s, key, tx)),
         );
+    // GNOME's falls from above the screen.
+    let entry = shell::starting(
+        entry,
+        s.here,
+        -entry_height() - shell::panel_height(),
+        false,
+    );
     let page = col().w_full().h_full().items_center();
     if !typed {
         return page.child(entry);
@@ -410,6 +420,8 @@ pub struct Dash {
     pub fades: bool,
     /// How far fingers have gone on a touchpad.
     pub scrolled: f32,
+    /// False before it comes in when the session starts.
+    pub here: bool,
 }
 
 impl Dash {
@@ -424,6 +436,7 @@ impl Dash {
             shown: true,
             fades: false,
             scrolled: 0.0,
+            here: true,
         }
     }
 }
@@ -513,6 +526,14 @@ pub fn dash_view(d: &Dash, cx: &mut Cx<Dash>) -> El {
     } else {
         bar = bar.size(width, height);
     }
+    // GNOME's rises from below the screen.
+    let away = if dock.is_some() {
+        0.0
+    } else {
+        l.at[3] + dash::MARGIN
+    };
+    let bar = el().size(width, height).child(bar);
+    let bar = shell::starting(bar, d.here, away, dock.is_none());
     let Some(dock) = dock else {
         return bar;
     };

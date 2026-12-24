@@ -293,8 +293,11 @@ fn group(m: &MenuState, g: &Group) -> El {
         false => newest.app.clone(),
     };
     let number = g.conversation.then(|| shell::message_count(count));
+    let place = col().key(format!("place-{}", g.key)).w_full();
     if !m.open_groups.contains(&g.key) {
-        return stack(g, &name, number);
+        return place
+            .child(stack(g, &name, number))
+            .child(shell::group_place(false, None));
     }
     let key = g.key.clone();
     let collapse = shell::message_button(
@@ -304,8 +307,7 @@ fn group(m: &MenuState, g: &Group) -> El {
     )
     .on_press(move |m: &mut MenuState| _ = m.open_groups.remove(&key));
     let cards = g.notices.iter().map(|n| card(m, n));
-    col()
-        .key(format!("group-{}", g.key))
+    place
         .role("group")
         .label(name)
         .w_full()
@@ -313,7 +315,7 @@ fn group(m: &MenuState, g: &Group) -> El {
             &newest.app,
             number.into_iter().chain([collapse]),
         ))
-        .child(col().w_full().gap(12.0).children(cards))
+        .child(shell::group_place(true, cards))
 }
 
 /// A closed group: one button that opens it.
@@ -390,6 +392,7 @@ fn card(m: &MenuState, n: &Notice) -> El {
         .description(n.body.text.clone())
         .focusable(true)
         .on_key(move |m: &mut MenuState, key, _| closes(m, key, &[id]));
+    let card = shell::message_coming(card);
     match n.has_default {
         true => m.does(card.role("button"), Cmd::Invoke(id, "default".into())),
         false => card.role("article"),

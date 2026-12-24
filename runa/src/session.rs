@@ -244,8 +244,8 @@ impl<T> std::ops::Deref for Same<T> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Redraw {
     Nothing,
-    /// The compositor says where the previews are on every frame of the overview's motion. Only
-    /// what lies over them follows it.
+    /// The compositor says where the previews are on every frame of the overview's motion, and
+    /// where fingers are on every move. Only what follows those is drawn.
     Previews,
     All,
 }

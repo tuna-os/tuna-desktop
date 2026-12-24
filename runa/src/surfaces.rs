@@ -602,6 +602,20 @@ pub fn run() {
         shell::FADE,
     );
 
+    if motion::starts_in_overview() {
+        // The first frame has neither, and each is on its way after it.
+        search.handle.update(|s: &mut Search, _| s.here = false);
+        dash.handle.update(|d: &mut Dash, _| d.here = false);
+        search.handle.after_presented(|s: &mut Search, _, tx| {
+            s.here = true;
+            tx.animated();
+        });
+        dash.handle.after_presented(|d: &mut Dash, _, tx| {
+            d.here = true;
+            tx.animated();
+        });
+    }
+
     a11y::name(&bar, "Top Bar");
     a11y::name(&search.handle, "Search");
     a11y::name(&grid.handle, "App Grid");

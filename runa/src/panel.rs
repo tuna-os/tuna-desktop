@@ -17,6 +17,7 @@ use crate::displays;
 use crate::dots::Dots;
 use crate::input_menu;
 use crate::logic;
+use crate::motion::Leaving;
 use crate::notices;
 use crate::remote_access_rules::STOP_SHARING;
 use crate::services::Ask;
@@ -141,12 +142,12 @@ impl Panel {
         if let Some((_, id)) = self.open {
             self.host
                 .update_popup_state(id, |m: &mut MenuState| m.set(session));
-            self.fit();
+            self.resize(tx);
         }
     }
 
     /// Opens a part of quick settings, or closes it when it is open.
-    fn unfold(&mut self, key: &str) {
+    fn unfold(&mut self, key: &str, tx: &mut Tx) {
         if let Some((Menu::Tray(id), popup)) = self.open {
             let next = tray_view::pressed(self.unfolded.as_deref(), key);
             self.unfold_tray(id, next.clone());
@@ -163,7 +164,22 @@ impl Panel {
             let unfolded = self.unfolded.clone();
             self.host
                 .update_popup_state(id, |m: &mut MenuState| m.unfolded = unfolded);
+            self.resize(tx);
+        }
+    }
+
+    /// Gives the menu's surface room at once, but takes that away only when what was in it is gone.
+    fn resize(&mut self, tx: &mut Tx) {
+        let Some((menu, _)) = self.open else { return };
+        let height = self.room(menu).1.1;
+        let moves = menu == Menu::System && !shell::look().still;
+        if height == self.size.1 {
+            self.shrinking.stop();
+        } else if height > self.size.1 || !moves {
+            self.shrinking.stop();
             self.fit();
+        } else if !self.shrinking.under_way() {
+            self.shrinking.start(shell::time(shell::SUBMENU), tx);
         }
     }
 
@@ -214,8 +230,10 @@ impl Panel {
         PopupPlacement::below(anchor, size, 0.0)
     }
 
+    /// The compositor draws how a menu goes away (`menu_close.rs`), whoever closes it.
     fn close(&mut self) -> Option<Menu> {
         let (menu, id) = self.open.take()?;
+        self.shrinking.stop();
         self.cmds.send(Cmd::ListOpen(false));
         self.host.dismiss(id, PopupDismissReason::Programmatic);
         self.release_keys();
@@ -393,13 +411,16 @@ pub fn poll(panel: &mut Panel, _: f64, tx: &mut Tx) -> bool {
         let payload = action.payload().unwrap_or_default();
         match action.id() {
             OPEN_APP => panel.cmds.send(Cmd::OpenApp(payload.into())),
-            UNFOLD => panel.unfold(payload),
+            UNFOLD => panel.unfold(payload, tx),
             DAY => {
                 panel.day = payload.parse().ok();
                 panel.fit();
             }
             _ => {}
         }
+    }
+    if panel.shrinking.done(tx) {
+        panel.fit();
     }
     for note in notes {
         if let PopupNotification::Placed { id, .. } = note {
@@ -784,11 +805,13 @@ pub fn system_menu(m: &MenuState, cx: &mut Cx<MenuState>) -> El {
     };
     let mut content = col().gap(shell::QUICK_GAP).child(dim(first_row(m)));
     // A menu goes under the row its button is in.
-    let menu_under = |content: El, keys: &[&str]| match (&menu, open) {
-        (Some(menu), Some(key)) if keys.contains(&key) => {
-            content.child(unfolded(m, key, menu, accent))
-        }
-        _ => content,
+    let menu_under = |content: El, keys: &[&str]| {
+        let menu = match (&menu, open) {
+            (Some(menu), Some(key)) if keys.contains(&key) => Some(unfolded(m, key, menu, accent)),
+            _ => None,
+        };
+        let place = format!("under-{}", keys.first().unwrap_or(&""));
+        content.child(shell::submenu_place(&place, menu, shell::QUICK_GAP))
     };
     content = menu_under(content, &[POWER_MENU]);
 
@@ -830,10 +853,14 @@ pub fn system_menu(m: &MenuState, cx: &mut Cx<MenuState>) -> El {
     }
     let content = content.grow(1.0).min_h(0.0).scroll(ScrollSpec::default());
     let content = content.directional_focus();
-    m.unfolding(match menu {
+    let card = match menu {
         Some(_) => shell::dimmed_menu(36.0, shell::QUICK_PADDING, content),
         None => shell::menu(36.0, shell::QUICK_PADDING, content),
-    })
+    };
+    // Its surface has room for all of it already, or still.
+    let height = system_size(s, open).1;
+    let motion = shell::submenu_height(menu.is_some());
+    m.unfolding(el().w_full().animated_height(height, motion).child(card))
 }
 
 /// Adds the button of a slider's menu, when it has one.
