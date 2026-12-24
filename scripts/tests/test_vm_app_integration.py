@@ -180,15 +180,17 @@ class Run(unittest.TestCase):
                 mock.patch.object(app.Lane, 'run_scale_mixed', lambda lane: []), \
                 mock.patch.object(app.Lane, 'run_background_outputs', lambda lane: ['spanned: repeated']), \
                 mock.patch.object(app.Lane, 'run_picker_outputs', lambda lane: ['x11: dialog off its output']), \
+                mock.patch.object(app.Lane, 'run_workspaces_settings', lambda lane: ['window not migrated']), \
                 mock.patch.object(app.Lane, 'run_ime', lambda lane: ['compose: no preedit']), \
                 mock.patch.object(app.Lane, 'run_protocol_clients', lambda lane: ['xdg-dialog: FAIL no dim']):
             app.run(guest, lambda: guest, out, lambda gate, ok, desc: recorded.append((gate, ok, desc)), 'unused')
         self.assertEqual([gate for gate, _, _ in recorded], list(app.GATES))
-        self.assertEqual(recorded[-8], ('V-PICKER-FLATPAK', False, 'OpenFile accept: no grant'))
-        self.assertEqual(recorded[-6], ('V-SWITCH-MONITOR', False, 'Mirror never applied'))
-        self.assertEqual(recorded[-5][0:2], ('V-SCALE-MIXED', True))
-        self.assertEqual(recorded[-4], ('V-BACKGROUND-OUTPUTS', False, 'spanned: repeated'))
-        self.assertEqual(recorded[-3], ('V-PICKER-OUTPUTS', False, 'x11: dialog off its output'))
+        self.assertEqual(recorded[-9], ('V-PICKER-FLATPAK', False, 'OpenFile accept: no grant'))
+        self.assertEqual(recorded[-7], ('V-SWITCH-MONITOR', False, 'Mirror never applied'))
+        self.assertEqual(recorded[-6][0:2], ('V-SCALE-MIXED', True))
+        self.assertEqual(recorded[-5], ('V-BACKGROUND-OUTPUTS', False, 'spanned: repeated'))
+        self.assertEqual(recorded[-4], ('V-PICKER-OUTPUTS', False, 'x11: dialog off its output'))
+        self.assertEqual(recorded[-3], ('V-WORKSPACES-SETTINGS', False, 'window not migrated'))
         self.assertEqual(recorded[-2], ('V-IME', False, 'compose: no preedit'))
         self.assertEqual(recorded[-1], ('V-PROTOCOL-CLIENTS', False, 'xdg-dialog: FAIL no dim'))
 
@@ -972,6 +974,192 @@ class Picker(unittest.TestCase):
                                 ('capture', 'Alt+Print saved'), ('masking', 'shows the caller')):
             with self.subTest(broken):
                 self.assertIn(message, '; '.join(self.locked(broken)[0]))
+
+
+class MultitaskingGuest(PickerGuest):
+    """Two outputs, GNOME Settings' Multitasking page driven by keys, and a
+    compositor that follows its keys. `broken` names one fault."""
+    SETTINGS, OTHER = 71, 72
+    PAGE = (('Displays', 'list item'), ('Hot Corner', 'list item'), ('Window Resize', 'list item'),
+            ('Dynamic Workspaces', 'list item'), ('Fixed Number of Workspaces', 'list item'),
+            ('Number of Workspaces', 'list item'), ('Number of Workspaces', 'spin button'),
+            ('Workspaces on primary display only', 'list item'), ('Workspaces on all displays', 'list item'),
+            ('Include apps from all workspaces', 'list item'))
+
+    def __init__(self, broken=None, only_on_primary=True):
+        super().__init__(broken)
+        self.values = {'num-workspaces': 4, 'dynamic-workspaces': True, 'workspaces-only-on-primary': only_on_primary}
+        self.windows, self.workspaces, self.active, self.at_row = {}, [0, 1], 0, 0
+
+    def sticky(self, ident):
+        on_primary = self.windows[ident]['rect'][0] < 1280
+        return self.values['workspaces-only-on-primary'] and not on_primary and self.broken != 'secondary not sticky'
+
+    def layout(self):
+        """What the compositor does once a key or a window changed."""
+        sticky = {i for i in self.windows if self.sticky(i)}
+        for ident in sticky:
+            self.windows[ident]['workspace'] = self.active
+        if not self.values['dynamic-workspaces']:
+            self.workspaces = list(range(self.values['num-workspaces']))
+            last = self.workspaces[-1]
+            if self.broken != 'window not migrated':
+                for window in self.windows.values():
+                    window['workspace'] = min(window['workspace'], last)
+            self.active = min(self.active, last)
+        elif self.broken != 'no compaction':
+            used = sorted({w['workspace'] for i, w in self.windows.items() if i not in sticky} | {self.active})
+            for ident in self.windows:
+                self.windows[ident]['workspace'] = used.index(self.windows[ident]['workspace'])
+            self.active = used.index(self.active)
+            self.workspaces = list(range(max(2, len(used) + 1)))
+
+    def shown(self, ident):
+        return self.windows[ident]['workspace'] == self.active or self.sticky(ident)
+
+    def scene(self):
+        return copy.deepcopy({
+            'outputs': self.outputs(), 'workspaces': self.workspaces, 'active_workspace': self.active,
+            'focused': self.focused, 'workspace_slide': {'in_flight': None},
+            'multitasking': {'dynamic_workspaces': self.values['dynamic-workspaces'],
+                             'num_workspaces': self.values['num-workspaces'],
+                             'workspaces_only_on_primary': self.values['workspaces-only-on-primary']},
+            'windows': [{**w, 'on_all_workspaces': self.sticky(i)} for i, w in self.windows.items()]})
+
+    def press(self):
+        for ident, window in self.windows.items():
+            if app.inside(self.pointer, window['rect']) and self.shown(ident):
+                self.focused = ident
+
+    def write(self, name, value):
+        if self.broken != 'settings dead':
+            self.values[name] = value
+        self.layout()
+
+    def step(self, by):
+        while True:
+            self.at_row = (self.at_row + by) % len(self.PAGE)
+            if self.PAGE[self.at_row][0] != 'Number of Workspaces' or not self.values['dynamic-workspaces']:
+                return
+
+    def keys(self, *names, hold_ms=80):
+        if names[0] == 'meta_l':
+            before = self.active
+            target = {'pgdn': min(self.active + 1, self.workspaces[-1]), 'pgup': max(self.active - 1, 0),
+                      'end': self.workspaces[-1]}[names[-1]]
+            if 'shift' in names and self.focused:
+                self.windows[self.focused]['workspace'] = target
+            self.active = target
+            if before != target:
+                self.focused = next((i for i in self.windows if self.shown(i)), None)
+            self.layout()
+            return
+        if self.focused != self.SETTINGS:
+            return
+        name, role = self.PAGE[self.at_row]
+        if names in (('tab',), ('shift', 'tab')):
+            self.step(1 if len(names) == 1 else -1)
+        elif names == ('ret',):
+            choice = {'Dynamic Workspaces': ('dynamic-workspaces', True),
+                      'Fixed Number of Workspaces': ('dynamic-workspaces', False),
+                      'Workspaces on primary display only': ('workspaces-only-on-primary', True),
+                      'Workspaces on all displays': ('workspaces-only-on-primary', False)}.get(name)
+            assert choice, f'Return pressed on {name}'
+            self.write(*choice)
+        elif names in (('up',), ('down',)):
+            assert role == 'spin button', f'{names[0]} pressed on the {name} {role}'
+            self.write('num-workspaces', self.values['num-workspaces'] + (1 if names == ('up',) else -1))
+        else:
+            raise AssertionError(names)
+
+    def screendump(self, filename, format, device, head):
+        rects = []
+        if head == 1 and self.OTHER in self.windows and (
+                self.shown(self.OTHER) and self.broken != 'secondary not drawn' or self.broken == 'secondary left drawn'):
+            x, y, w, h = self.windows[self.OTHER]['rect']
+            rects = [(round((x - 1280) * self.scale), round(y * self.scale), round(w * self.scale),
+                      round(h * self.scale), (200, 160, 120))]
+        write_ppm(filename, 1920, 1080, rects=rects) if format == 'ppm' else Path(filename).write_bytes(b'png')
+        return {}
+
+    def nodes(self):
+        found = [{'role': 'frame', 'name': 'Settings', 'depth': 1, 'focused': False}]
+        for index, (name, role) in enumerate(self.PAGE):
+            # The label keeps the mnemonic's underscore on some GTK versions.
+            row = {'role': role, 'name': '', 'depth': 4 if role == 'spin button' else 3, 'focused': index == self.at_row}
+            found.append(row)
+            if role == 'list item':
+                found.append({'role': 'label', 'name': '_' + name, 'depth': 4, 'focused': False})
+        return found
+
+    def place(self, ident, app_id, size):
+        x, y, w, h = self.at(self.pointer)['rect']
+        self.windows[ident] = {'id': ident, 'app_id': app_id, 'workspace': self.active,
+                               'rect': [x + (w - size[0]) // 2, y + (h - size[1]) // 2, *size]}
+        self.focused = ident
+        self.layout()
+
+    def run(self, action, *args, timeout=60):
+        if action == 'wm-multitasking':
+            if args[0] == 'observe':
+                return {'boot_id': 'boot-1', 'scene': self.scene()}
+            assert args[0] == 'set', args
+            self.values[args[1]] = int(args[2]) if args[2].isdigit() else args[2] == 'true'
+            self.layout()
+            return {args[1]: args[2]}
+        if action == 'wm-settings':
+            if args[0] == 'open':
+                self.place(self.SETTINGS, 'org.gnome.Settings', [980, 640])
+            elif args[0] == 'close':
+                self.windows.pop(self.SETTINGS, None)
+                self.layout()
+            return {'nodes': self.nodes()} if args[0] == 'tree' else {}
+        if action == 'gates-start':
+            assert args[0] == 'modal-parent', args
+            self.place(self.OTHER, 'org.tuna.VmGates', [640, 420])
+            return {'window': {'id': self.OTHER}}
+        if action == 'gates-stop':
+            self.windows.pop(self.OTHER, None)
+            self.layout()
+            return {'confirmed': True}
+        return super().run(action, *args, timeout=timeout)
+
+
+class WorkspacesSettings(unittest.TestCase):
+    """V-WORKSPACES-SETTINGS (#337)."""
+    def drive(self, broken=None, **options):
+        guest = MultitaskingGuest(broken, **options)
+        before = dict(guest.values)
+        with tempfile.TemporaryDirectory() as out, \
+                mock.patch.object(app, 'time', Clock()), \
+                mock.patch.object(app.Lane, 'set_head',
+                                  lambda lane, head, width, height, x=0, y=0: guest.plug(bool(width))):
+            lane = app.Lane(guest, lambda: guest, out, None, 'unix:path=/unused')
+            failures = lane.run_workspaces_settings()
+            lane.close()
+            evidence = json.loads((Path(out) / 'app-integration/workspaces-settings.json').read_text())
+        self.assertEqual((guest.windows, guest.plugged, guest.values), ({}, False, before), 'everything is put back')
+        return failures, evidence
+
+    def test_the_settings_page_drives_count_migration_and_per_output_workspaces(self):
+        for only_on_primary in (True, False):
+            with self.subTest(only_on_primary=only_on_primary):
+                failures, evidence = self.drive(only_on_primary=only_on_primary)
+                self.assertEqual(failures, [])
+                self.assertEqual([row['count'] for row in evidence['counts']], [5, 4, 3, 2])
+                self.assertEqual([len(row['scene']['workspaces']) for row in evidence['counts']], [5, 4, 3, 2])
+
+    def test_each_missing_behaviour_fails(self):
+        for broken, message in (
+                ('settings dead', 'did not reach the compositor'),
+                ('window not migrated', 'not the last'),
+                ('no compaction', 'did not compact'),
+                ('secondary not sticky', 'did not reach the second output'),
+                ('secondary not drawn', 'does not show its window'),
+                ('secondary left drawn', 'still shows its window')):
+            with self.subTest(broken):
+                failures, _ = self.drive(broken)
+                self.assertIn(message, '; '.join(failures))
 
 
 class ImeGuest:

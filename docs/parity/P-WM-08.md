@@ -33,6 +33,9 @@
 - proof:G-WS-FIXED
 - proof:G-CENTER-NEW-WINDOWS
 - proof:D-WORKSPACES-PRIMARY
+- proof:V-WORKSPACES-FIXED
+- proof:V-WORKSPACES-SETTINGS
+- proof:V-WORKSPACES-PERSIST
 
 **Evidence:**
 
@@ -41,5 +44,7 @@ the compositor keeps fixed slots, moves windows from removed workspaces to the n
 the app and window switchers apply their independent `current-workspace-only` keys live (`crates/shell-host/src/model.rs`).
 Nested gates G-WS-FIXED, G-EDGE-TILING-OFF, G-SWITCHER-WORKSPACE and G-CENTER-NEW-WINDOWS prove each toggle's visible effect.
 D-WORKSPACES-PRIMARY (drm-smoke, two vkms configfs connectors, `scripts/tuna-drm-dual`) runs `workspaces-only-on-primary` on real DRM with GTK clients: Super+Page_Down hides the primary's window while the secondary's stays shown and drawing, with the key false both hide, and a window dragged from the secondary onto the primary stays on the workspace it was carried on.
-Still missing: physical multiple-output qualification (two virtual KMS connectors only), installed-session and GNOME 51 comparison (V-WORKSPACES-FIXED in the marlin-vm lane sets `num-workspaces` and `dynamic-workspaces` as the session user on the installed image; the row cites no run until that leg has passed on this gate; the Settings panel itself, `workspaces-only-on-primary` on a second output and restart persistence stay with the second-output gate, [#1072](https://github.com/tuna-os/tuna-desktop/issues/1072) item 5).
+On the source-built Marlin image, V-WORKSPACES-SETTINGS works stock GNOME Settings' Multitasking page by real keys beside a second virtual output: fixed and dynamic counts with the window on a removed workspace moving to the new last one, and workspaces on the primary display only or on all displays, read from the second output's pixels ([vm-proofs.md](../testing/vm-proofs.md)).
+V-WORKSPACES-FIXED sets the count keys as the session user there, and V-WORKSPACES-PERSIST reads all three workspace keys back from the next session's compositor after a real restart ([vm-lifecycle.md](../vm-lifecycle.md)).
+Still missing: physical multiple-output qualification ([#1049](https://github.com/tuna-os/tuna-desktop/issues/1049)), a run on the published image, and a side-by-side GNOME 51 comparison.
 Startup-sequence workspace leases are not applicable: GNOME produces them only for launches onto a named workspace, a path Tuna's overview lacks ([#337](https://github.com/tuna-os/tuna-desktop/issues/337); [scope](../testing/multitasking-preferences.md))

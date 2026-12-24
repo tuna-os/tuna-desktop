@@ -910,6 +910,33 @@ class DwellProbe(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.guest.multitasking(mock.Mock(), "set", "dwell-mode", "window")
 
+    def test_the_multitasking_observation_is_the_boot_and_what_the_compositor_applies(self):
+        with tempfile.TemporaryDirectory() as temp:
+            state = Path(temp, "state.json")
+            state.write_text(json.dumps({"workspaces": [0, 1], "multitasking": {"num_workspaces": 4},
+                                         "workspace_slide": {"in_flight": None}, "clipboard": "private"}))
+            observed = self.guest.multitasking(mock.Mock(SCENE=state), "observe")
+        self.assertRegex(observed["boot_id"], r"[0-9a-f-]{36}")
+        self.assertEqual(observed["scene"]["multitasking"], {"num_workspaces": 4})
+        self.assertEqual(observed["scene"]["workspace_slide"], {"in_flight": None})
+        self.assertNotIn("clipboard", observed["scene"])
+
+    def test_settings_opens_on_its_multitasking_panel_only(self):
+        key = "ab" * 8
+        base = mock.Mock(SELF="/probe")
+        base.start_settings.return_value = {"pid": 9}
+        base.settings_pid.return_value = 9
+        base.call_user.return_value = '{"nodes": []}'
+        base.owned_processes.return_value = [9]
+        base.terminate.return_value = [9]
+        self.assertEqual(self.guest.settings(base, "open", key), {"pid": 9})
+        base.start_settings.assert_called_once_with(key, "multitasking")
+        self.assertEqual(self.guest.settings(base, "tree", key), {"nodes": []})
+        base.call_user.assert_called_once_with(sys.executable, "/probe", "--a11y-dump-all", "9", timeout=40)
+        self.assertEqual(self.guest.settings(base, "close", key), {"closed": [9]})
+        with self.assertRaises(ValueError):
+            self.guest.settings(base, "sound", key)
+
     def test_the_scene_and_the_fixture_carry_what_the_gate_reads(self):
         for key in ("input_aids", "cursor", "pointer_position"):
             self.assertIn(key, self.guest.SCENE_KEYS)

@@ -1,0 +1,187 @@
+"""GNOME Settings' Multitasking page on the installed image (#337, P-WM-08).
+
+Shared by its two marlin-vm gates:
+
+  V-WORKSPACES-SETTINGS  the page itself, worked by real keys beside a second
+                         virtual output (vm_app_integration.py runs it, on the
+                         boot that has one); this module reads the page
+  V-WORKSPACES-PERSIST   the same keys keep their values over V-RESTART's real
+                         reboot, and the next session's compositor applies them
+
+What a session applies is read from the compositor's own snapshot, never from
+gsettings: GNOME's defaults for these keys are per-desktop overrides, which a
+probe outside the session need not see.
+"""
+import json
+import os
+import time
+
+SETTINGS_GATE = "V-WORKSPACES-SETTINGS"
+PERSIST_GATE = "V-WORKSPACES-PERSIST"
+
+# Rows of GNOME Settings 51's page (cc-multitasking-panel.blp), top to bottom.
+DYNAMIC, FIXED, COUNT = "Dynamic Workspaces", "Fixed Number of Workspaces", "Number of Workspaces"
+PRIMARY_ONLY, ALL_DISPLAYS = "Workspaces on primary display only", "Workspaces on all displays"
+PAGE = ("Hot Corner", "Window Resize", DYNAMIC, FIXED, COUNT, PRIMARY_ONLY, ALL_DISPLAYS,
+        "Include apps from all workspaces", "Include apps from the current workspace only")
+
+# The login to a compositor that has the shell's settings, and a key to it.
+APPLY_TIMEOUT = 30
+POLL = 0.5
+
+
+def page_focus(nodes):
+    """(title, role) of the keyboard focus in a preorder dump with depths: the
+    page's row holding it, and the focused control's role. The title is None
+    off the page's rows. A row is the nearest ancestor carrying exactly one of
+    the page's titles, whichever node carries it; GTK may keep the mnemonic's
+    underscore in one."""
+    at = next((index for index, node in enumerate(nodes) if node.get("focused")), None)
+    if at is None:
+        return None, None
+    role, start = nodes[at]["role"], at
+    while True:
+        titles = set()
+        for index in range(start, len(nodes)):
+            if index > start and nodes[index]["depth"] <= nodes[start]["depth"]:
+                break
+            titles.add(nodes[index]["name"].replace("_", ""))
+        titles &= set(PAGE)
+        if titles:
+            return (titles.pop() if len(titles) == 1 else None), role
+        start = next((index for index in range(start - 1, -1, -1)
+                      if nodes[index]["depth"] < nodes[start]["depth"]), None)
+        if start is None:
+            return None, role
+
+
+def applied_values(scene):
+    """The compositor's Multitasking state as the values gsettings takes."""
+    state = scene["multitasking"]
+    return {"num-workspaces": str(state["num_workspaces"]),
+            "dynamic-workspaces": str(state["dynamic_workspaces"]).lower(),
+            "workspaces-only-on-primary": str(state["workspaces_only_on_primary"]).lower()}
+
+
+def value_problems(observed, values):
+    """How an observation differs from `values`, fixed workspaces included."""
+    scene = observed["scene"]
+    problems = [f"the compositor applies {name} {value}, not {values[name]}"
+                for name, value in applied_values(scene).items() if value != values[name]]
+    count = len(scene["workspaces"] or [])
+    if values["dynamic-workspaces"] == "false" and str(count) != values["num-workspaces"]:
+        problems.append(f"{count} workspaces, not the fixed {values['num-workspaces']}")
+    return problems
+
+
+def persist_target(original):
+    """Fixed workspaces, with a count and a per-output choice the session does
+    not have. When its workspaces are fixed already, those two still differ."""
+    return {"num-workspaces": "5" if original["num-workspaces"] == "3" else "3", "dynamic-workspaces": "false",
+            "workspaces-only-on-primary": "false" if original["workspaces-only-on-primary"] == "true" else "true"}
+
+
+def persist_problems(report):
+    """What the recorded run fails of V-WORKSPACES-PERSIST; [] when it holds."""
+    found = []
+    if report["stored"] is None:
+        found.append("the settings were never set before the restart")
+    else:
+        found += [f"before the restart: {problem}" for problem in value_problems(report["stored"], report["target"])]
+    if report["restarted"] is None:
+        found.append("the session after the restart was never observed")
+    else:
+        boots = [(value or {}).get("boot_id") for value in (report["stored"], report["restarted"])]
+        if not all(boots) or boots[0] == boots[1]:
+            found.append(f"the boot ID did not change: {boots}")
+        found += [f"after the restart: {problem}" for problem in value_problems(report["restarted"], report["target"])]
+    if report["original"] is None or report["restored"] is None or value_problems(report["restored"], report["original"]):
+        found.append("the original settings were not restored")
+    return found
+
+
+class MultitaskingPersist:
+    """V-WORKSPACES-PERSIST around V-RESTART, with PrivacyPersist's contract:
+    `before` in the session that is restarted, `after` in the next one,
+    `finish` whatever happened; none of them raises."""
+
+    def __init__(self, evidence, record):
+        self.evidence, self.record, self.recorded = evidence, record, False
+        self.report = {"original": None, "target": None, "stored": None, "restarted": None, "restored": None,
+                       "errors": []}
+
+    @staticmethod
+    def _ask(agent, *arguments):
+        result = agent.run("wm-multitasking", *arguments)
+        if "gates_error" in result:
+            raise RuntimeError(f"wm-multitasking {arguments[0]}: {result['gates_error']}")
+        return result
+
+    def _observe(self, agent, values):
+        """The session once its compositor applies `values`, or at the deadline.
+        Just after a login its state file may not be there yet."""
+        deadline = time.monotonic() + APPLY_TIMEOUT
+        while True:
+            try:
+                observed = self._ask(agent, "observe")
+            except RuntimeError:
+                if time.monotonic() >= deadline:
+                    raise
+            else:
+                if not value_problems(observed, values) or time.monotonic() >= deadline:
+                    return observed
+            time.sleep(POLL)
+
+    def _attempt(self, step, agent):
+        try:
+            step(agent)
+            return True
+        except (OSError, RuntimeError, ValueError, KeyError, TypeError) as caught:
+            self.report["errors"].append(f"{type(caught).__name__}: {caught}")
+            return False
+
+    def _set(self, agent, values):
+        for name, value in values.items():
+            self._ask(agent, "set", name, value)
+        return self._observe(agent, values)
+
+    def _store(self, agent):
+        self.report["original"] = applied_values(self._ask(agent, "observe")["scene"])
+        self.report["target"] = persist_target(self.report["original"])
+        self.report["stored"] = self._set(agent, self.report["target"])
+
+    def _check(self, agent):
+        self.report["restarted"] = self._observe(agent, self.report["target"])
+
+    def _restore(self, agent):
+        self.report["restored"] = self._set(agent, self.report["original"])
+
+    def before(self, agent):
+        if not self._attempt(self._store, agent) and self.report["original"] is not None:
+            self._attempt(self._restore, agent)
+
+    def after(self, agent):
+        if self.report["stored"] is not None:
+            self._attempt(self._check, agent)
+        # Also when `before` lost its connection before it could restore.
+        if self.report["original"] is not None and self.report["restored"] is None:
+            self._attempt(self._restore, agent)
+        self.finish()
+
+    def finish(self):
+        if self.recorded:
+            return
+        self.recorded = True
+        with open(os.path.join(self.evidence, "workspaces-persist.json"), "w") as stream:
+            json.dump(self.report, stream, indent=2)
+        found = self.report["errors"] + persist_problems(self.report)
+        if found:
+            self.record(PERSIST_GATE, False, "; ".join(found)[:900])
+        else:
+            target = self.report["target"]
+            self.record(PERSIST_GATE, True,
+                        f"after V-RESTART's reboot ({self.report['stored']['boot_id']} -> "
+                        f"{self.report['restarted']['boot_id']}) the next session's compositor again has "
+                        f"{target['num-workspaces']} fixed workspaces and workspaces-only-on-primary "
+                        f"{target['workspaces-only-on-primary']}, set in place of {self.report['original']}, which are "
+                        "restored (lifecycle/workspaces-persist.json)")

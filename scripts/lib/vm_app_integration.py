@@ -1,6 +1,6 @@
 """Host side of the marlin-vm app-integration boot (V-PICKER, V-INTROSPECT,
 V-XWAYLAND, V-X11-RESIZE/DIALOG/CLIPBOARD/CAPTURE, V-MULTI-OUTPUT, V-GLOBAL-SHORTCUTS, V-SWITCH-MONITOR,
-V-SCALE-MIXED, V-BACKGROUND-OUTPUTS, V-PICKER-OUTPUTS, V-PICKER-FLATPAK, V-IME,
+V-SCALE-MIXED, V-BACKGROUND-OUTPUTS, V-PICKER-OUTPUTS, V-PICKER-FLATPAK, V-WORKSPACES-SETTINGS, V-IME,
 V-PROTOCOL-CLIENTS).
 
 Drives real QEMU input and display changes against the guest fixtures in
@@ -8,7 +8,8 @@ packaging/marlin/vm-lane (tuna-vm-picker, tuna-vm-introspect-watch,
 tuna-vm-sandbox-client, tuna-vm-shortcuts-client, tuna-vm-documents-client and the root probe
 tuna-vm-app-integration, reached
 through tuna-vm-lifecycle's app-* actions; the placed GTK window of
-tuna-vm-desktop-gates and its background fixture through its gates-* actions). The guest never synthesizes
+tuna-vm-desktop-gates and its background fixture through its gates-* actions, GNOME Settings' Multitasking
+page through tuna-vm-wm-gates' wm-* actions). The guest never synthesizes
 input; every click and key below is a QMP input event on the VM's own
 USB tablet and keyboard, and every output change is QEMU's own virtio-gpu
 scanout hotplug through its D-Bus display (org.qemu.Display1).
@@ -24,7 +25,11 @@ import urllib.parse
 import xml.etree.ElementTree as ET
 
 from vm_desktop_gates import (BACKGROUND_KEYS, COLOR_TOLERANCE, MAGENTA, PICTURE_SIZE, REPAINT_SECONDS,
-                              near_color, picture_color)
+                              SAME_TOLERANCE, near_color, picture_color)
+from vm_multitasking import (ALL_DISPLAYS, COUNT, DYNAMIC, FIXED, PAGE, PRIMARY_ONLY, SETTINGS_GATE, applied_values,
+                             page_focus, value_problems)
+from vm_shell_gates import SETTINGS_APP_ID
+from vm_wm_gates import MODAL_PARENT_COLOR, fixed_workspace_problems
 
 # Nautilus file chooser typed-location keys: QEMU qcodes for path characters.
 QCODES = {"/": "slash", "-": "minus", ".": "dot", "_": ("shift", "minus")}
@@ -36,6 +41,8 @@ PICKER_CASES = (("OpenFile", "cancel"), ("OpenFile", "accept"), ("SaveFile", "ca
 # V-PICKER-OUTPUTS: the second head's mode and scale (1536x864 logical, room
 # for the 1100x700 caller under Mutter's 80% auto-maximize threshold).
 PICKER_SECOND, PICKER_SCALE = (1920, 1080), 1.25
+# V-WORKSPACES-SETTINGS, on the same layout: the fixed counts it steps between.
+WORKSPACES_MOST, WORKSPACES_LEAST = 5, 2
 # V-BACKGROUND-OUTPUTS: the second head's plugged mode and both scales; the
 # grid of points compared on each head; how far, in physical pixels, a point
 # keeps from a colour's edge; how many points a head must compare, and how many
@@ -434,7 +441,7 @@ def share_problems(answer, rects, picked):
 
 
 class Lane:
-    ime_key = ""
+    ime_key = settings_key = ""
 
     def __init__(self, qmp, connect, out, record, display_bus):
         self.qmp, self.connect, self.out, self.record = qmp, connect, out, record
@@ -680,29 +687,35 @@ class Lane:
         return case
 
     # ---- V-PICKER-OUTPUTS ----------------------------------------------
+    def plug_second(self, evidence):
+        """A hotplugged second output at 125% beside the 100% primary one, for
+        the session only: (scene, the second output's logical rectangle)."""
+        self.set_head(1, *PICKER_SECOND, x=TOPLEVEL[0], y=0)
+        display = evidence["display"] = wait_for(
+            lambda: (d := self.app("app-display")) and len(d["monitors"]) == 2 and d,
+            45, "the second virtio-gpu output did not plug", interval=1)
+        # Virtual-1 is the console's scanout 0, never the hotplugged one.
+        first, other = sorted(display["monitors"], key=lambda m: m["preferred"] != list(TOPLEVEL))
+        modes = [pick_exact_mode(first, *TOPLEVEL), pick_exact_mode(other, *PICKER_SECOND)]
+        if None in modes:
+            raise AppError(f"no {TOPLEVEL} and {PICKER_SECOND} modes: {display['monitors']}")
+        applied = self.app("app-apply-monitors", str(display["serial"]), "1", json.dumps([
+            [0, 0, 1.0, 0, True, [[first["connector"], modes[0]["id"]]]],
+            [TOPLEVEL[0], 0, PICKER_SCALE, 0, False, [[other["connector"], modes[1]["id"]]]]]))
+        if not applied.get("ok"):
+            raise AppError(f"100% beside {PICKER_SCALE:.0%} was refused: {applied}")
+        second = [TOPLEVEL[0], 0, *(round(v / PICKER_SCALE) for v in PICKER_SECOND)]
+        expected = {first["connector"]: [0, 0, *TOPLEVEL], other["connector"]: second}
+        scene = wait_for(lambda: (v := self.app("app-scene")) and output_rects(v) == expected and v,
+                         10, f"the outputs did not settle to {expected}")
+        return scene, second
+
     def run_picker_outputs(self):
         """V-PICKER's cases with the caller on a hotplugged second output at
         125% beside the 100% primary one."""
         failures, evidence = [], {}
         try:
-            self.set_head(1, *PICKER_SECOND, x=TOPLEVEL[0], y=0)
-            display = evidence["display"] = wait_for(
-                lambda: (d := self.app("app-display")) and len(d["monitors"]) == 2 and d,
-                45, "the second virtio-gpu output did not plug", interval=1)
-            # Virtual-1 is the console's scanout 0, never the hotplugged one.
-            first, other = sorted(display["monitors"], key=lambda m: m["preferred"] != list(TOPLEVEL))
-            modes = [pick_exact_mode(first, *TOPLEVEL), pick_exact_mode(other, *PICKER_SECOND)]
-            if None in modes:
-                raise AppError(f"no {TOPLEVEL} and {PICKER_SECOND} modes: {display['monitors']}")
-            applied = self.app("app-apply-monitors", str(display["serial"]), "1", json.dumps([
-                [0, 0, 1.0, 0, True, [[first["connector"], modes[0]["id"]]]],
-                [TOPLEVEL[0], 0, PICKER_SCALE, 0, False, [[other["connector"], modes[1]["id"]]]]]))
-            if not applied.get("ok"):
-                raise AppError(f"100% beside {PICKER_SCALE:.0%} was refused: {applied}")
-            second = [TOPLEVEL[0], 0, *(round(v / PICKER_SCALE) for v in PICKER_SECOND)]
-            expected = {first["connector"]: [0, 0, *TOPLEVEL], other["connector"]: second}
-            scene = wait_for(lambda: (v := self.app("app-scene")) and output_rects(v) == expected and v,
-                             10, f"the outputs did not settle to {expected}")
+            scene, second = self.plug_second(evidence)
             evidence["outputs"] = output_rects(scene)
             for role in ("x11", "wayland"):
                 evidence[role] = {"cases": []}
@@ -2285,6 +2298,197 @@ class Lane:
             raise AppError(f"the first mode was refused: {applied}")
         wait_for(lambda: restored(self.app("app-display")), 10, "the first mode did not return")
 
+    # ---- V-WORKSPACES-SETTINGS -------------------------------------------
+    def multitasking(self):
+        return self.app("wm-multitasking", "observe")["scene"]
+
+    def multitasking_wait(self, problems_of, what, timeout=15):
+        """The first scene without problems, or a failure naming the last ones."""
+        deadline = time.monotonic() + timeout
+        while True:
+            scene = self.multitasking()
+            problems = problems_of(scene)
+            if not problems:
+                return scene
+            if time.monotonic() >= deadline:
+                raise AppError(f"{what}: {'; '.join(problems)}")
+            time.sleep(0.3)
+
+    def settings_window(self, scene):
+        found = [w for w in scene["windows"] or [] if w.get("app_id") == SETTINGS_APP_ID]
+        return found[0] if len(found) == 1 else None
+
+    def focus_settings(self):
+        """Settings has the keyboard: a click on its title when it does not."""
+        def focused(scene):
+            window = self.settings_window(scene)
+            return [] if window and scene["focused"] == window["id"] else ["Settings is not the focused window"]
+        scene = wait_for(lambda: (s := self.multitasking()) and self.settings_window(s) and s, 40,
+                         "GNOME Settings never mapped")
+        if focused(scene):
+            x, y, width, _ = self.settings_window(scene)["rect"]
+            self.tablet_click(x + width / 2, y + 24, stage_extents(scene))
+        return self.multitasking_wait(focused, "a click on its title")
+
+    def focus_row(self, title, control=False):
+        """Tab, or Shift+Tab from below it, to the page's row `title`; with
+        `control`, on to the control inside the row."""
+        self.focus_settings()
+        at = role = None
+        for _ in range(80):
+            try:
+                nodes = self.app("wm-settings", "tree", self.settings_key)["nodes"]
+            except AppError as error:  # not on the accessibility bus yet
+                at, role = None, str(error)
+                time.sleep(0.5)
+                continue
+            at, role = page_focus(nodes)
+            if at == title and not (control and role == "list item"):
+                return
+            back = at is not None and PAGE.index(at) > PAGE.index(title)
+            self.qmp.keys(*(("shift", "tab") if back else ("tab",)))
+            time.sleep(0.2)
+        raise AppError(f"the keyboard never reached {title!r} in GNOME Settings (last on {at!r}, {role!r})")
+
+    def choose_row(self, title, **expected):
+        """Press the row; the compositor must then apply `expected`."""
+        self.focus_row(title)
+        self.qmp.keys("ret")
+        return self.multitasking_wait(
+            lambda scene: [f"{name} is {scene['multitasking'][name]}, not {value}" for name, value in expected.items()
+                           if scene["multitasking"][name] != value],
+            f"choosing {title!r} did not reach the compositor")
+
+    def step_count(self, want, evidence, window=None):
+        """The number row by arrow keys, one workspace a key, to `want`. Each
+        step must reach the compositor and, with `window`, leave that window on
+        the last workspace there is."""
+        self.focus_row(COUNT, control=True)
+        count = len(self.multitasking()["workspaces"])
+        while count != want:
+            key = "up" if count < want else "down"
+            count += 1 if key == "up" else -1
+            self.qmp.keys(key)
+            scene = self.multitasking_wait(
+                lambda s, n=count: (fixed_workspace_problems(s, window, n) if window is not None else
+                                    [f"{len(s['workspaces'])} workspaces, not {n}"] if len(s["workspaces"]) != n else []),
+                f"{key.capitalize()} on {COUNT!r}")
+            evidence.append({"key": key, "count": count, "scene": scene})
+
+    def switch_workspace(self, key, index):
+        """Super+`key` until the workspace at `index` is active and settled."""
+        self.qmp.keys("meta_l", key)
+        return self.multitasking_wait(
+            lambda s: [] if s["active_workspace"] == s["workspaces"][index]
+            and (s.get("workspace_slide") or {}).get("in_flight") is None
+            else [f"workspace {s['active_workspace']} is active, not {s['workspaces'][index]}, or still sliding"],
+            f"Super+{key}")
+
+    def second_shows(self, rect, second, shown, name):
+        """The second head's own pixels show the window's colour, or none of
+        it, at five points well inside its rectangle."""
+        points = [(int((rect[0] - second[0] + rect[2] * fx) * PICKER_SCALE),
+                   int((rect[1] - second[1] + rect[3] * fy) * PICKER_SCALE))
+                  for fx, fy in ((0.5, 0.5), (0.3, 0.4), (0.7, 0.4), (0.3, 0.8), (0.7, 0.8))]
+        deadline = time.monotonic() + 10
+        while True:
+            image = read_ppm(self.head_frame(1, name))
+            seen = [ppm_pixel(*image, *point) for point in points]
+            if all(near_color(pixel, MODAL_PARENT_COLOR, SAME_TOLERANCE) is shown for pixel in seen):
+                return seen
+            if time.monotonic() >= deadline:
+                raise AppError(f"the second output {'does not show' if shown else 'still shows'} its window: {seen}")
+            time.sleep(0.5)
+
+    def per_output(self, title, only_on_primary, other, second, evidence):
+        """After choosing `title`: whether Super+Page Down takes the second
+        output's window away with the primary's."""
+        def split(scene):
+            windows = {w["id"]: w for w in scene["windows"]}
+            wrong = windows[other]["on_all_workspaces"] is not only_on_primary
+            if self.settings_window(scene)["on_all_workspaces"]:
+                return ["the primary output's window is on every workspace"]
+            return [f"on_all_workspaces is not {only_on_primary}"] if wrong else []
+        name = "primary-only" if only_on_primary else "all-displays"
+        step = evidence[name] = {}
+        self.choose_row(title, workspaces_only_on_primary=only_on_primary)
+        scene = self.multitasking_wait(split, f"{title!r} did not reach the second output's window")
+        rect = next(w["rect"] for w in scene["windows"] if w["id"] == other)
+        step["before"] = self.second_shows(rect, second, True, f"workspaces-{name}-before.ppm")
+        step["switched"] = self.switch_workspace("pgdn", 1)
+        if self.settings_window(step["switched"])["workspace"] == step["switched"]["active_workspace"]:
+            raise AppError("Super+Page Down took the primary output's window along")
+        step["after"] = self.second_shows(rect, second, only_on_primary, f"workspaces-{name}-after.ppm")
+        self.switch_workspace("pgup", 0)
+
+    def workspaces_settings(self, second, stage, evidence):
+        """The page's Workspaces and Multi-Monitor groups, worked by keys."""
+        # A new window opens on the pointer's output.
+        self.tablet_move(*center(second), stage)
+        other = self.app("gates-start", "modal-parent", self.settings_key, timeout=60)["window"]["id"]
+        self.tablet_move(*center((0, 0, *TOPLEVEL)), stage)
+        self.app("wm-settings", "open", self.settings_key)
+        scene = self.focus_settings()
+        window = self.settings_window(scene)
+        placed = {w["id"]: w["rect"] for w in scene["windows"]}
+        if not contains(second, placed[other]) or not contains((0, 0, *TOPLEVEL), window["rect"]):
+            raise AppError(f"the windows are not one on each output: {placed}")
+        # Both ways, whichever the session started with.
+        self.per_output(ALL_DISPLAYS, False, other, second, evidence)
+        self.per_output(PRIMARY_ONLY, True, other, second, evidence)
+
+        fixed = evidence["fixed"] = self.choose_row(FIXED, dynamic_workspaces=False)
+        if len(fixed["workspaces"]) != fixed["multitasking"]["num_workspaces"]:
+            raise AppError(f"{FIXED!r} gave {len(fixed['workspaces'])} workspaces, not "
+                           f"{fixed['multitasking']['num_workspaces']}")
+        counts = evidence["counts"] = []
+        self.step_count(WORKSPACES_MOST, counts)
+        self.focus_settings()
+        self.qmp.keys("meta_l", "shift", "end")
+        evidence["moved"] = self.multitasking_wait(
+            lambda s: fixed_workspace_problems(s, window["id"], WORKSPACES_MOST), "Super+Shift+End")
+        self.step_count(WORKSPACES_LEAST, counts, window["id"])
+        self.frame("workspaces-settings.png")
+
+        def compacted(current):
+            row = self.settings_window(current)
+            return [] if len(current["workspaces"]) == 2 and row["workspace"] == current["workspaces"][0] else [
+                f"workspaces {current['workspaces']} with the window on {row['workspace']}"]
+        self.choose_row(DYNAMIC, dynamic_workspaces=True)
+        evidence["dynamic"] = self.multitasking_wait(
+            compacted, "dynamic workspaces did not compact to the window's and one empty")
+
+    def run_workspaces_settings(self):
+        """GNOME Settings' Multitasking page on the installed image, with a
+        window on each of two outputs. The restart half is V-WORKSPACES-PERSIST."""
+        failures, evidence, original = [], {}, None
+        self.settings_key = secrets.token_hex(8)
+        try:
+            original = evidence["original"] = applied_values(self.multitasking())
+            scene, second = self.plug_second(evidence)
+            self.workspaces_settings(second, stage_extents(scene), evidence)
+        except (AppError, KeyError, TypeError, ValueError, OSError, StopIteration) as error:
+            failures.append(f"{type(error).__name__}: {error}")
+            try:
+                evidence["failure_scene"] = self.multitasking()
+                self.frame("workspaces-settings-failure.png")
+            except (AppError, RuntimeError, OSError) as diagnostic:
+                evidence["failure_scene"] = str(diagnostic)
+
+        def restore():
+            for name, value in (original or {}).items():
+                self.app("wm-multitasking", "set", name, value)
+            if original:
+                self.multitasking_wait(lambda s: value_problems({"scene": s}, original), "the original settings")
+        for step in (lambda: self.app("wm-settings", "close", self.settings_key),
+                     lambda: self.app("gates-stop", self.settings_key), restore, lambda: self.restore_display(None)):
+            try:
+                step()
+            except (AppError, KeyError, TypeError, OSError, subprocess.SubprocessError) as error:
+                failures.append(f"cleanup: {type(error).__name__}: {error}")
+        self.save("workspaces-settings.json", evidence)
+        return failures
+
     # ---- V-SCALE-MIXED ---------------------------------------------------
     def head_frame(self, head, name):
         """Capture one virtio-gpu head's scanout via QMP screendump (PPM)."""
@@ -2892,7 +3096,7 @@ X11_APP_GATES = {
 GATES = ("V-XWAYLAND", *X11_APP_GATES, "V-PICKER", "V-PICKER-LOCKED", "V-INTROSPECT-SCREEN", "V-MULTI-OUTPUT",
          "V-INTROSPECT-SANDBOX", "V-INTROSPECT-TRANSIENT", "V-INTROSPECT-PICK", "V-SERVICE-BOUNDARY",
          "V-PICKER-FLATPAK", "V-GLOBAL-SHORTCUTS", "V-SWITCH-MONITOR", "V-SCALE-MIXED", "V-BACKGROUND-OUTPUTS",
-         "V-PICKER-OUTPUTS", "V-IME", "V-PROTOCOL-CLIENTS")
+         "V-PICKER-OUTPUTS", SETTINGS_GATE, "V-IME", "V-PROTOCOL-CLIENTS")
 
 
 DBUS_ERROR = "org.freedesktop.DBus.Error."
@@ -3122,6 +3326,15 @@ def run(qmp, connect, out, record, display_bus):
                "X11 and native Wayland callers on a hotplugged 125% output beside the 100% primary one: Nautilus "
                "OpenFile/SaveFile cancel/accept dialogs open on the caller's output, centred and stacked above it; "
                "exposed-parent clicks blocked, focus and input returned (app-integration/picker-outputs.json)")
+        workspaces = lane.run_workspaces_settings()
+        record(SETTINGS_GATE, not workspaces,
+               "; ".join(workspaces)[:900] if workspaces else
+               "keys in stock GNOME Settings' Multitasking page, with a window on each of two outputs: with workspaces "
+               "on all displays Super+Page Down clears both outputs, with workspaces on the primary display only the "
+               "second output keeps its window, in its own pixels; Fixed Number of Workspaces steps to "
+               f"{WORKSPACES_MOST} and down to {WORKSPACES_LEAST}, each step moving the window on the removed workspace "
+               "to the new last one; Dynamic Workspaces compacts to its workspace and one empty; the settings are "
+               "restored (app-integration/workspaces-settings.json)")
         # After every other input gate: it changes the session's global IBus
         # engine for its duration.
         ime = lane.run_ime()

@@ -1321,6 +1321,7 @@ class FakePowerGuest(FakeEndSessionGuest):
         self.privacy = {"disable-camera": "false", "disable-microphone": "false",
                         "old-files-age": "uint32 30", "remove-old-trash-files": "false"}
         self.zone = "Etc/UTC"
+        self.multitasking = {"num-workspaces": "4", "dynamic-workspaces": "true", "workspaces-only-on-primary": "true"}
 
     @classmethod
     def whole_receipt(cls, method):
@@ -1445,6 +1446,20 @@ class FakePowerGuest(FakeEndSessionGuest):
             return {"boot_id": f"boot-{self.boot}", "timezone": self.zone, "local_rtc": "no",
                     "localtime_link": f"../usr/share/zoneinfo/{self.zone}", "epoch": epoch, "panel_error": None,
                     "labels": ["Oct 11  20:40" if self.zone == "Pacific/Auckland" else "Oct 11  07:40"]}
+        if action == "wm-multitasking":
+            assert self.logged_in, "the Multitasking keys belong to a session"
+            if self.fault == "multitasking-probe-hangs":
+                self.poisoned = True
+                raise TimeoutError("multitasking probe")
+            if arguments[0] == "set":
+                self.multitasking[arguments[1]] = arguments[2]
+                return {}
+            dynamic = self.multitasking["dynamic-workspaces"] == "true"
+            count = int(self.multitasking["num-workspaces"])
+            return {"boot_id": f"boot-{self.boot}", "scene": {
+                "workspaces": list(range(2 if dynamic else count)), "active_workspace": 0,
+                "multitasking": {"dynamic_workspaces": dynamic, "num_workspaces": count,
+                                 "workspaces_only_on_primary": self.multitasking["workspaces-only-on-primary"] == "true"}}}
         return super().run(action, *arguments)
 
 
@@ -1469,7 +1484,8 @@ class ConfirmedPowerGates(unittest.TestCase):
                     patch.object(lane, "await_login", lambda agent, _deadline: (agent.logged_in, None)):
                 lane.run_confirmed_power_gates(guest, "unused.sock", out, serial, guest, record, published=published)
             evidence = json.loads(Path(out, "lifecycle", "confirmed-power.json").read_text())
-        self.assertEqual(set(recorded), {*lane.CONFIRMED_POWER_GATES, "V-PRIVACY-PERSIST", "V-DATETIME-PERSIST"})
+        self.assertEqual(set(recorded), {*lane.CONFIRMED_POWER_GATES, "V-PRIVACY-PERSIST", "V-DATETIME-PERSIST",
+                                         "V-WORKSPACES-PERSIST"})
         return guest, recorded, evidence
 
     def test_both_gates_pass_from_the_session_lockdown_left_logged_in(self):
@@ -1498,10 +1514,20 @@ class ConfirmedPowerGates(unittest.TestCase):
                 self.assertIn("boot-2 -> boot-3", recorded["V-DATETIME-PERSIST"][1])
                 self.assertEqual(guest.zone, "Etc/UTC")
 
+    def test_multitasking_settings_are_read_back_after_the_restart_and_restored(self):
+        """#337: on the source-built and the published image."""
+        for published in (False, True):
+            with self.subTest(published=published):
+                guest, recorded, _ = self.drive(published=published)
+                self.assertTrue(recorded["V-WORKSPACES-PERSIST"][0], recorded)
+                self.assertIn("boot-2 -> boot-3", recorded["V-WORKSPACES-PERSIST"][1])
+                self.assertEqual(guest.multitasking, FakePowerGuest(None).multitasking)
+
     def test_a_hanging_persistence_probe_costs_no_other_gate_its_verdict(self):
         """Its poisoned connection is replaced before the next probe."""
         for fault, failed in (("privacy-probe-hangs", "V-PRIVACY-PERSIST"),
-                              ("datetime-probe-hangs", "V-DATETIME-PERSIST")):
+                              ("datetime-probe-hangs", "V-DATETIME-PERSIST"),
+                              ("multitasking-probe-hangs", "V-WORKSPACES-PERSIST")):
             with self.subTest(fault=fault):
                 _, recorded, _ = self.drive(fault)
                 self.assertIn("TimeoutError", recorded[failed][1])

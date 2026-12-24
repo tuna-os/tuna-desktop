@@ -582,6 +582,7 @@ jobs:
       - run: python3 scripts/tests/test_vm_usb_protection.py
       - run: python3 scripts/tests/test_vm_lock_fprint.py
       - run: python3 scripts/tests/test_vm_retention.py
+      - run: python3 scripts/tests/test_vm_multitasking.py
       - run: python3 scripts/tests/test_vm_app_integration.py
       - run: python3 scripts/tests/test_gnome_reference_guest.py
       - run: python3 scripts/tests/test_colour_registry_retry.py
@@ -4718,6 +4719,7 @@ jobs:
       # sandbox identity through xdg-desktop-portal-gnome, a Flatpak caller's
       # file chooser and its document grants (V-PICKER-FLATPAK), and
       # V-SWITCH-MONITOR: the Super+P popup mirroring and joining the two heads;
+      # V-WORKSPACES-SETTINGS works GNOME Settings' Multitasking page by keys;
       # V-PROTOCOL-CLIENTS runs protocol-probe as a client of that session.
       - name: App-integration boot (file chooser, Introspect display size and sandbox identity)
         if: ${{ !cancelled() && matrix.profile == 'integration' }}
