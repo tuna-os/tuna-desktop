@@ -90,9 +90,25 @@ The recorded reference is `tests/gnome-reference/desktop-motion-reference.json`.
 `cargo:ripples_match_the_gnome_51_capture` compare Tuna Desktop's timing,
 opacity and scale with it, and `G-SCREENSHOT-FLASH-CLOCK` takes the opacities it
 expects in the output pixels from it. The wallpaper's and the ripples' pixels
-are not compared with GNOME's. Captures of the lock curtain, startup and monitor
-change are not scripted yet
+are not compared with GNOME's.
+
+`scripts/tuna-gnome-reference --shield-motion` records the lock curtain and the
+screen transition (the monitor-change fade) in the same way
+(`tests/gnome-reference/shield-motion.js`), full motion only: the
+`org.gnome.Shell.ScreenTransition` method, called as the portal
+(0/250/375/500/625/750 ms), the curtain coming down after `ScreenShield.lock`
+(0/62/125/187/250 ms), and lifting after `ScreenShield.deactivate`
+(0/62/125/187/250/300 ms). GNOME eases the lifting curtain twice in a row with
+different durations; the script records the transition left on the actor. It
+turns off the lightboxes that would black out the frames, and records opacity,
+translation, position, size and scale. `scripts/tuna-shield-motion-reference`
+distils `shield-motion.json` under the same rules, and the
+`gnome-motion-reference` workflow runs both and publishes the result. No
+reference is committed yet, and the startup capture is not scripted
 ([#1455](https://github.com/tuna-os/tuna-desktop/issues/1455)).
+gnome-shell calls an automation script's exported `init()` before the startup
+animation, while `run()` starts only after it, so that capture has to hold its
+transitions from `init()`.
 
 `scripts/tuna-gnome-reference --transient-motion` records GNOME 51's transient
 surfaces in the same way (`tests/gnome-reference/transient-motion.js`), full
