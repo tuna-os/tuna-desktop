@@ -332,8 +332,8 @@ watch because a watch cannot see remote changes, so a timer is needed anyway.
   - A file that an app saves in parts may be uploaded half-written, and again by
     a later sync.
 
-**Shell integration (#1978).** The Quick Settings tile uses this; items 2 to 4
-are later slices, in order:
+**Shell integration (#1978).** The Quick Settings tile uses this; items 3
+and 4 are later slices, in order:
 
 1. Done: a "Cloud Drives" tile in Quick Settings, with Pause/Resume and Open
    folder (`crates/shell-gtk/src/cloud_drives.rs`). It is hidden while no service
@@ -342,8 +342,13 @@ are later slices, in order:
    folders changed: the tile reads them when the service appears, when its menu
    opens and, while it knows of none, at each `StatusChanged`. Proved in the
    nested shell against a stub service.
-2. Notifications for conflicts, with Show conflict, and for errors. Sign in
-   again waits for the GOA slice.
+2. Done, except Sign in again, which waits for the GOA slice: notifications for
+   conflicts, with Show Conflict, and for errors. Conflicts share one
+   notification that counts the files until the user closes or uses it. The shell
+   reads the folders again first and ignores a conflict that is not below one of
+   them. An error is told once, until everything is up to date or the service
+   leaves. Limits: a conflict signalled while the shell is not running is not
+   shown, and an error names no file or drive. Proved like the tile.
 3. Automatic pause on metered connections and in power-saver mode, with an
    override, and the reason shown in the row.
 4. Remote search and Recent, once a real engine and GOA accounts exist. Search
@@ -455,10 +460,11 @@ For the service itself:
   plugin's own functions with PyGObject; only the launcher and the clipboard are
   stand-ins.
 - `scripts/tuna-gtk-shell-proof --cloud-drives-only`: the Quick Settings tile
-  against a stub service, as `G-QS-CLOUD-DRIVES` and `G-QS-CLOUD-DRIVES-ABSENT`.
+  and the notifications against a stub service, as `G-QS-CLOUD-DRIVES`,
+  `G-QS-CLOUD-DRIVES-ABSENT` and `G-CLOUD-DRIVES-NOTIFY`.
 - `scripts/tests/test_nautilus_clouddrive.py`: when the menu items show, that
   building the menu calls nothing, refused addresses, and each failure message.
 - `crates/clouddrive/tests/webdav.rs`: the WebDAV engine under a drive, against
   the test server.
 - Open: a real Nextcloud, OneDrive and Google Drive, accounts, the menu in a
-  running Files, conflict notifications and the Flatpak portal journey.
+  running Files and the Flatpak portal journey.
