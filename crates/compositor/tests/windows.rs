@@ -1489,6 +1489,31 @@ fn window_menu_actions_follow_gnome() {
     );
 }
 
+/// `toggle-on-all-workspaces` twice: the window reports being on every
+/// workspace and follows the view, then stays where it was unstuck.
+#[test]
+fn toggle_sticky_twice_ends_on_the_workspace_in_view() {
+    use tuna_shell_control::WindowAction;
+    let mut f = two_windows();
+    let toggle = |f: &mut Fixture| {
+        assert!(f
+            .manager
+            .window_action(&mut f.comp.state, f.id_b, WindowAction::ToggleSticky));
+        f.manager.model().window(f.id_b).unwrap().on_all_workspaces
+    };
+    let shown_on = |f: &Fixture| {
+        let windows = f.manager.overview_windows();
+        windows.iter().find(|w| w.id == f.id_b).unwrap().workspace
+    };
+    assert!(toggle(&mut f));
+    assert!(f.manager.switch_relative(&mut f.comp.state, 1));
+    assert_eq!(shown_on(&f), 1);
+    assert!(f.manager.switch_relative(&mut f.comp.state, -1));
+    assert!(!toggle(&mut f));
+    assert!(f.manager.switch_relative(&mut f.comp.state, 1));
+    assert_eq!(shown_on(&f), 0);
+}
+
 #[test]
 fn switch_relative_creates_next_and_clamps_at_first() {
     let mut f = two_windows();
@@ -5155,6 +5180,86 @@ fn navigating() -> ThreeFixture {
     assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
     press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
     f
+}
+
+/// The minimap (#2010): there from the first step with Super held, and
+/// following every further one; gone on commit, cancel, lock and overview.
+#[test]
+fn strip_minimap_shows_only_during_a_strip_navigation() {
+    let mut f = navigating();
+    let (a, b, c) = (f.id_a, f.id_b, f.id_c);
+    let shown = |f: &ThreeFixture| f.manager.strip_minimap(&f.comp.state);
+    // Super alone shows nothing.
+    assert_eq!(shown(&f), None);
+    for (selected, view) in [(1, (0, 669)), (2, (331, 1000))] {
+        tap3(&mut f, ARROW_RIGHT_KEYCODE);
+        let map = shown(&f).unwrap();
+        assert!(map.is_valid(), "{map:?}");
+        assert_eq!(Some(map.view), f.manager.strip_view_position(&f.comp.state));
+        assert_eq!(map.view.focused, Some(selected));
+        assert_eq!((map.view.start, map.view.end), view);
+        let columns: Vec<_> = map
+            .columns
+            .iter()
+            .map(|column| (column.start, column.end, column.windows.clone()))
+            .collect();
+        assert_eq!(
+            columns,
+            [(8, 331, vec![a]), (339, 661, vec![b]), (669, 992, vec![c])]
+        );
+    }
+    // Back on the first column it stays, until Super's release.
+    tap3(&mut f, ARROW_LEFT_KEYCODE);
+    tap3(&mut f, ARROW_LEFT_KEYCODE);
+    assert_eq!(shown(&f).unwrap().view.focused, Some(0));
+    release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    assert_eq!(shown(&f), None);
+
+    let mut f = navigating();
+    tap3(&mut f, ARROW_RIGHT_KEYCODE);
+    assert!(shown(&f).is_some());
+    tap3(&mut f, ESCAPE_KEYCODE);
+    assert_eq!(shown(&f), None);
+
+    for hide in [
+        WindowManager::set_session_locked as fn(&mut WindowManager),
+        |manager| manager.set_overview_open(true),
+    ] {
+        let mut f = navigating();
+        tap3(&mut f, ARROW_RIGHT_KEYCODE);
+        assert!(shown(&f).is_some());
+        hide(&mut f.manager);
+        assert_eq!(shown(&f), None);
+    }
+
+    // The panel wheel commits at once.
+    let mut f = navigating();
+    assert!(f.manager.focus_strip_column(&mut f.comp.state, 1));
+    assert_eq!(shown(&f), None);
+}
+
+/// Columns shared by several windows list them, and a lone column has no
+/// minimap.
+#[test]
+fn strip_minimap_lists_a_shared_columns_windows_from_two_columns_on() {
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(false);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    f.manager.focus(&mut f.comp.state, Some(f.id_a));
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, I_KEYCODE]);
+    let navigate = |f: &mut ThreeFixture| {
+        press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+        tap3(f, ARROW_DOWN_KEYCODE);
+        assert_eq!(f.manager.strip_selected(), Some(f.id_b));
+        let map = f.manager.strip_minimap(&f.comp.state);
+        tap3(f, ESCAPE_KEYCODE);
+        release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+        map.map(|map| map.columns.into_iter().map(|c| c.windows).collect())
+    };
+    let shared = vec![f.id_a, f.id_b];
+    assert_eq!(navigate(&mut f), Some(vec![shared, vec![f.id_c]]));
+    assert!(f.manager.move_to_workspace(&mut f.comp.state, f.id_c, 1));
+    assert_eq!(navigate(&mut f), None);
 }
 
 /// Super+Ctrl+wheel moves the selected column, sideways or to another
@@ -15073,6 +15178,23 @@ mod unresponsive_windows {
             sync_client(&mut f.comp, &self.conn, &mut self.queue, &mut self.client);
         }
 
+        /// What the shell commits as the dialog starts to fade out.
+        fn leave(&mut self, f: &mut Fixture) {
+            let qh = self.queue.handle();
+            let nowhere = self
+                .client
+                .compositor
+                .as_ref()
+                .unwrap()
+                .create_region(&qh, ());
+            self.surface.set_input_region(Some(&nowhere));
+            self.layer
+                .set_keyboard_interactivity(KeyboardInteractivity::None);
+            self.surface.commit();
+            self.sync(f);
+            f.manager.reconcile(&mut f.comp.state);
+        }
+
         fn unmap(mut self, f: &mut Fixture) {
             self.layer.destroy();
             self.surface.destroy();
@@ -15185,6 +15307,42 @@ mod unresponsive_windows {
         release(&mut f.manager, &mut f.comp, KEY_A);
         sync_windows(&mut f);
         assert_eq!((f.client_a.keys.len(), f.client_b.keys.len()), (2, 2));
+    }
+
+    /// closeDialog.js `vfunc_hide` fades the dialog out: the shell's
+    /// surface stays for that, asking for no input, and the keyboard and
+    /// the pointer go back to the window beneath at once.
+    #[test]
+    fn a_close_dialog_on_its_way_out_takes_no_input() {
+        let mut f = two_windows();
+        assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+        sync_windows(&mut f);
+        let (hung, frame) = (f.id_a, f.manager.geometry(f.id_a).unwrap());
+        let mut dialog = ShellDialog::map(&mut f, hung, frame);
+        let input = |f: &mut Fixture, dialog: &mut ShellDialog| {
+            press(&mut f.manager, &mut f.comp, KEY_A);
+            release(&mut f.manager, &mut f.comp, KEY_A);
+            click(f, alpha_only());
+            sync_windows(f);
+            dialog.sync(f);
+            [&f.client_a, &dialog.client]
+                .map(|client| (client.keys.len(), client.pointer_buttons.len()))
+        };
+        assert_eq!(input(&mut f, &mut dialog), [(0, 0), (2, 2)]);
+
+        dialog.leave(&mut f);
+        assert_eq!(input(&mut f, &mut dialog), [(2, 2), (2, 2)]);
+        // Nor does focus coming back to its window give it the keyboard.
+        assert!(f.manager.focus(&mut f.comp.state, Some(f.id_b)));
+        f.manager.reconcile(&mut f.comp.state);
+        assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+        f.manager.reconcile(&mut f.comp.state);
+        assert_eq!(input(&mut f, &mut dialog), [(4, 4), (2, 2)]);
+
+        // Shown again, the new dialog has both.
+        dialog.unmap(&mut f);
+        let mut dialog = ShellDialog::map(&mut f, hung, frame);
+        assert_eq!(input(&mut f, &mut dialog), [(4, 4), (2, 2)]);
     }
 
     /// A workspace switch slides the dialog along with its window: the

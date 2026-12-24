@@ -611,8 +611,21 @@ it. Being listed (G-WAYLAND-INFO) does not count as use.
 | xdg-foreign | G-XDG-FOREIGN-V1 | handles exported through v1 and v2 parent another client's window until revoked |
 | xdg-dialog | G-XDG-DIALOG | a modal dialog dims its parent and keeps its focus until no longer modal |
 
-These qualify the nested session (V-SYNCOBJ: a virtual GPU). Direct scanout
-and physical GPUs are not measured by them.
+The G- and S- gates qualify the nested session, V-SYNCOBJ a second compositor
+on a virtual GPU.
+
+Some of these protocols also have a client run in the installed Marlin image's
+login session, in the `marlin-vm` job's integration leg:
+
+- V-PROTOCOL-CLIENTS runs the same probe client
+  (`crates/compositor/examples/protocol-probe.rs`) there for xdg-foreign,
+  presentation-time and fifo, idle-inhibit, xdg-dialog and xdg-activation.
+- V-SCALE-MIXED moves a GTK 4 window between outputs at 150% and 200% and
+  checks the fractional scale it is told and the pixels shown.
+
+Viewporter's pixel check, cursor-shape and the keyboard-shortcuts-inhibit
+consent dialog are proven in the nested session only. The VM has a virtual
+GPU: direct scanout and physical GPUs are not measured by any of these gates.
 
 ## Deliberate differences
 

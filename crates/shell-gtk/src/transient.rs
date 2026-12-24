@@ -381,6 +381,9 @@ mod imp {
         /// Clip to the bin while it moves (off for a BoxPointer, whose
         /// rise and shrink stay inside its surface).
         pub clip: Cell<bool>,
+        /// Ask for sizes in the child's request mode, so that wrapped text
+        /// is measured at the width it gets, and not at any width.
+        pub child_mode: Cell<bool>,
     }
 
     impl Default for MotionBin {
@@ -392,6 +395,7 @@ mod imp {
                 rotation: Cell::new(0.0),
                 pivot: Cell::new((0.5, 0.5)),
                 clip: Cell::new(true),
+                child_mode: Cell::new(false),
             }
         }
     }
@@ -412,6 +416,13 @@ mod imp {
     }
 
     impl WidgetImpl for MotionBin {
+        fn request_mode(&self) -> gtk::SizeRequestMode {
+            self.obj()
+                .first_child()
+                .filter(|_| self.child_mode.get())
+                .map_or(gtk::SizeRequestMode::ConstantSize, |c| c.request_mode())
+        }
+
         fn measure(&self, orientation: gtk::Orientation, for_size: i32) -> (i32, i32, i32, i32) {
             let Some(child) = self.obj().first_child() else {
                 return (0, 0, -1, -1);
@@ -472,6 +483,15 @@ impl MotionBin {
         let bin = Self::new(child);
         bin.imp().pivot.set((0.5, 0.0));
         bin.imp().clip.set(false);
+        bin
+    }
+
+    /// A dialog card's bin: it scales about its centre, never clips the
+    /// card's shadow, and is as high as the card's wrapped text needs.
+    pub fn dialog_card(child: &impl IsA<gtk::Widget>) -> Self {
+        let bin = Self::new(child);
+        bin.imp().clip.set(false);
+        bin.imp().child_mode.set(true);
         bin
     }
 

@@ -259,7 +259,15 @@ fn serve(stream: TcpStream, state: &Mutex<State>) -> std::io::Result<()> {
         })
     };
     let answer = match answer {
-        Some(answer) => answer,
+        Some(answer) => {
+            // Closing with the body unread resets the connection and can cut the answer short.
+            if request.header("expect") != Some("100-continue") {
+                let length = request.header("content-length");
+                let length = length.map_or(0, |length| length.parse().unwrap());
+                std::io::copy(&mut reader.by_ref().take(length), &mut std::io::sink())?;
+            }
+            answer
+        }
         None => {
             if request.header("expect") == Some("100-continue") {
                 (&stream).write_all(b"HTTP/1.1 100 Continue\r\n\r\n")?;

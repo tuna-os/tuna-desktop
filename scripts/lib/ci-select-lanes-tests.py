@@ -135,6 +135,12 @@ class Selection(unittest.TestCase):
         self.assertEqual(pr("tests/gnome-reference/pointer-a11y-reference.json"),
                          ["desktop-proofs", "gtk-shell"])
 
+    def test_the_measured_candidate_popup_reference_runs_what_uses_it(self):
+        # The distiller's lane, and G-IME-CANDIDATES' candidate rows.
+        for run in (0, 4):
+            self.assertEqual(pr("tests/gnome-reference/ibus-candidates-reference.json", run=run),
+                             ["desktop-proofs", "gtk-shell"])
+
     def test_the_measured_close_dialog_reference_runs_what_reads_it(self):
         # The capture tooling's lane, and G-CLOSE-DIALOG's measured sizes.
         for run in (0, 4):
@@ -406,6 +412,12 @@ class Selection(unittest.TestCase):
             self.assertEqual(pr(path), ["gtk-shell"], path)
         self.assertEqual(pr("scripts/lib/vm_unlock_wake.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_usb_protection.py"), ["arch-package", "marlin-vm"])
+        self.assertEqual(pr("scripts/lib/vm_lock_fprint.py"), ["arch-package", "marlin-vm"])
+        # The fprintd mock serves the nested lock proof and V-LOCK-FPRINT,
+        # whichever lanes the rotation would pick.
+        for run in range(len(m.ROTATION)):
+            self.assertEqual(pr("scripts/lib/tuna-fprintd-mock.py", run=run),
+                             ["desktop-proofs", "gtk-shell", "arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_retention.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_datetime_persist.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("packaging/marlin/vm-lane/tuna-vm-retention-tick.c"),
@@ -1043,6 +1055,13 @@ class Selection(unittest.TestCase):
             for path in ("scripts/lib/drm_primary_plane.py",
                          "crates/compositor/examples/tuna-scanout-client.rs"):
                 self.assertIn("drm-smoke", pr(path, run=run), (path, run))
+
+    def test_vrr_always_runs_drm_smoke(self):
+        # #2659: D-VRR is the only session with it.
+        for run in range(len(m.ROTATION)):
+            lanes = pr("crates/compositor/src/drm/vrr.rs", run=run)
+            self.assertIn("drm-smoke", lanes, run)
+            self.assertIn("hotplug", lanes, run)
 
     def test_tearing_control_always_runs_drm_smoke(self):
         # #2660: D-TEARING-CONTROL is the only proof against a kernel.
@@ -1952,6 +1971,18 @@ sys.exit(subprocess.run(["jq", "-r", query], input=json.dumps(page), text=True).
                     selected = pr(path, run=run, size=0)
                     self.assertIn("marlin-vm", selected)
                     self.assertIn("arch-package", selected)
+
+    def test_the_protocol_probe_selects_its_installed_session_lane(self):
+        # V-PROTOCOL-CLIENTS runs protocol-probe in the marlin-vm integration
+        # leg; its nested gates keep every lane a compositor example selects.
+        probe = "crates/compositor/examples/protocol-probe.rs"
+        for run in range(len(m.ROTATION)):
+            with self.subTest(run=run):
+                selected = pr(probe, run=run, size=0)
+                self.assertLessEqual(set(pr("crates/compositor/examples/unlisted.rs", run=run, size=0)), set(selected))
+                self.assertLessEqual({"gtk-shell", "arch-package", "marlin-vm"}, set(selected))
+                self.assertIn("marlin-vm", pr("packaging/marlin/vm-lane/Containerfile.protocol-clients",
+                                              run=run, size=0))
 
     def test_night_light_geoclue_feed_selects_its_live_daemon_lane(self):
         # V-NIGHT-LIGHT-GEOCLUE (marlin-vm-autotz) alone runs a real GeoClue (#1204).
