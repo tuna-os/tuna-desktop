@@ -28,7 +28,7 @@ fn main() {
                 "    ({name:?}, include_str!({:?})),",
                 file.display().to_string()
             )
-            .unwrap();
+            .expect("a String takes any text");
         }
     }
     list.push_str("]\n");

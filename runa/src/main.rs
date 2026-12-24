@@ -5,90 +5,72 @@
 //! send [`Cmd`]s, so everything here can be tested without a compositor.
 
 /// The GTK shell's own rules, which have no GTK in them: what networks, sound and power modes
-/// look like and what a click on them does. One file for both, so they can't drift apart.
+/// look like and what a click on them does. One file for both, so they can't drift apart. Runa
+/// doesn't use all of each, and their style is for the GTK shell's own checks.
 #[rustfmt::skip]
-#[path = "../../crates/shell-gtk/src/audio_state.rs"]
+#[path = "../../crates/shell-gtk/src"]
 #[allow(dead_code, clippy::collapsible_if)]
-mod audio_state;
+mod shared {
+    pub mod audio_state;
+    pub mod bus_names;
+    pub mod consent;
+    pub mod keybindings;
+    pub mod keyring_exchange;
+    pub mod keyring_prompter;
+    pub mod location;
+    pub mod logic;
+    pub mod network_agent;
+    pub mod network_secrets;
+    pub mod polkit;
+    pub mod shortcut_consent;
+    /// For the shared files' own tests.
+    #[cfg(test)]
+    pub mod test_settings;
+    /// The one type `audio_state` names from the GTK shell's `privacy.rs`, whose rest needs the
+    /// PipeWire library. Runa doesn't enforce the privacy switches (docs/spec/runa).
+    pub mod privacy {
+        use std::collections::{BTreeMap, BTreeSet};
+
+        #[derive(Default)]
+        pub struct PrivacyScan {
+            /// A complete initial dump has established this monitor's graph baseline.
+            /// False during disconnect/restart and while that dump is partially read.
+            pub authoritative: bool,
+            /// Server instance identity: serials are unique only within this Core.
+            pub cookie: Option<u32>,
+            /// PipeWire object.serial identifies the lifetime behind a reusable id.
+            pub serials: BTreeMap<u64, u64>,
+            /// Audio nodes still present, even when their mute snapshot is stale.
+            pub audio_present: BTreeSet<u64>,
+            /// Nodes that must read muted right now.
+            pub mute_required: BTreeSet<u64>,
+            /// Camera nodes/streams that must not exist right now.
+            pub destroy: Vec<u64>,
+            /// Camera policy cannot classify these sources; leave them intact.
+            pub unclassified_video_sources: Vec<u64>,
+            /// Nodes currently muted.
+            pub muted_now: BTreeSet<u64>,
+        }
+    }
+}
+#[cfg(test)]
+use shared::test_settings;
+use shared::{
+    audio_state, bus_names, consent, keybindings, keyring_exchange, keyring_prompter, location,
+    logic, network_agent, network_secrets, polkit, privacy, shortcut_consent,
+};
 mod auth;
 mod background;
-#[rustfmt::skip]
-#[path = "../../crates/shell-gtk/src/bus_names.rs"]
-#[allow(dead_code)]
-mod bus_names;
 mod clock;
 mod commands;
-#[rustfmt::skip]
-#[path = "../../crates/shell-gtk/src/consent.rs"]
-#[allow(dead_code)]
-mod consent;
 mod core;
 mod dialogs;
 mod guard;
-#[rustfmt::skip]
-#[path = "../../crates/shell-gtk/src/keybindings.rs"]
-#[allow(dead_code)]
-mod keybindings;
-#[rustfmt::skip]
-#[path = "../../crates/shell-gtk/src/keyring_exchange.rs"]
-#[allow(dead_code)]
-mod keyring_exchange;
-#[rustfmt::skip]
-#[path = "../../crates/shell-gtk/src/keyring_prompter.rs"]
-#[allow(dead_code)]
-mod keyring_prompter;
-#[rustfmt::skip]
-#[path = "../../crates/shell-gtk/src/location.rs"]
-#[allow(dead_code)]
-mod location;
-#[rustfmt::skip]
-#[path = "../../crates/shell-gtk/src/logic.rs"]
-#[allow(dead_code)]
-mod logic;
 mod lock;
-#[rustfmt::skip]
-#[path = "../../crates/shell-gtk/src/network_agent.rs"]
-#[allow(dead_code, clippy::collapsible_if)] // An older edition.
-mod network_agent;
-#[rustfmt::skip]
-#[path = "../../crates/shell-gtk/src/network_secrets.rs"]
-#[allow(dead_code, clippy::collapsible_if)] // An older edition.
-mod network_secrets;
 mod overview;
 mod panel;
-#[rustfmt::skip]
-#[path = "../../crates/shell-gtk/src/polkit.rs"]
-#[allow(dead_code, clippy::collapsible_if)]
-mod polkit;
 mod popups;
 mod power;
-/// The one type `audio_state` names from the GTK shell's `privacy.rs`, whose rest needs the
-/// PipeWire library. Runa doesn't enforce the privacy switches (docs/spec/runa).
-#[allow(dead_code)]
-mod privacy {
-    use std::collections::{BTreeMap, BTreeSet};
-
-    #[derive(Default)]
-    pub struct PrivacyScan {
-        /// A complete initial dump has established this monitor's graph baseline.
-        /// False during disconnect/restart and while that dump is partially read.
-        pub authoritative: bool,
-        /// Server instance identity: serials are unique only within this Core.
-        pub cookie: Option<u32>,
-        /// PipeWire object.serial identifies the lifetime behind a reusable id.
-        pub serials: BTreeMap<u64, u64>,
-        /// Audio nodes still present, even when their mute snapshot is stale.
-        pub audio_present: BTreeSet<u64>,
-        /// Nodes that must read muted right now.
-        pub mute_required: BTreeSet<u64>,
-        /// Camera nodes/streams that must not exist right now.
-        pub destroy: Vec<u64>,
-        /// Camera policy cannot classify these sources; leave them intact.
-        pub unclassified_video_sources: Vec<u64>,
-        /// Nodes currently muted.
-        pub muted_now: BTreeSet<u64>,
-    }
-}
 /// The one function `keybindings` needs from the GTK shell's `providers.rs`.
 mod providers {
     use tuna_shell_host::apps::{AppEntry, AppProvider};
@@ -131,18 +113,8 @@ mod shell_dbus {
         (key.raw() != 0).then_some((key.raw(), mods))
     }
 }
-#[rustfmt::skip]
-#[path = "../../crates/shell-gtk/src/shortcut_consent.rs"]
-#[allow(dead_code)]
-mod shortcut_consent;
 mod shortcuts;
 mod surfaces;
-/// For the shared files' own tests.
-#[cfg(test)]
-#[rustfmt::skip]
-#[path = "../../crates/shell-gtk/src/test_settings.rs"]
-#[allow(dead_code)]
-mod test_settings;
 #[cfg(test)]
 mod tests;
 
