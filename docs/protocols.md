@@ -47,6 +47,17 @@ retaining `wayland-info-marlin-compare.txt`. Every native captured global
 is represented by a match, a version floor or a recorded deviation; a
 source-only floor is never described as a measured native version.
 
+V-WAYLAND-INFO makes that native comparison on the installed image. In the
+`marlin-vm` job's lifecycle boots, `scripts/tuna-vm-lane` runs `wayland-info`
+as the logged-in user on the login compositor's own socket and keeps
+`wayland-info.txt` and `wayland-info-marlin-compare.txt`. The comparer gets
+`--require wp_drm_lease_device_v1`, which turns that `cond:` global's absence
+into a failure: the native backend advertises it even with nothing to lease.
+The syncobj manager may be absent, as this VM's GPU has no timeline syncobj.
+A capture that errors, times out or is incomplete fails the gate. It covers
+the source-built image on a virtual GPU, and a listed global does not prove
+that a client used it.
+
 **Golden test.** `crates/compositor/tests/protocols.rs` asserts the exact
 list and versions an ordinary client sees (`EXPECTED`), that the
 supervised shell's connection sees exactly that plus `SHELL_ONLY`
@@ -123,6 +134,7 @@ inside a security context (`crates/compositor/src/osk_ime_tests.rs`).
 | wp_security_context_manager_v1 | 1 | a sandbox engine (Flatpak) creates a listener; every client accepted on it joins the display tagged with the context (sandbox engine, app id, instance id: `ClientState::security_context`) until the engine closes the context's close fd. Such a client is refused every privileged global whatever else it is (layer-shell, the foreign toplevel list, input-method, virtual keyboard, `tuna_osk_input_v1`, `mutter_x11_interop`: `ClientState::privileged`), does not see the session lock, and does not see this manager, so it cannot nest. The published `sandboxed-app-id` stays the one read from the live peer, not the engine's claim (#1046) |
 | ext_idle_notifier_v1 | 2 | idle and resumed from the clock org.gnome.Mutter.IdleMonitor keeps: every timestamped input event restarts it, and the notifications are checked on the same loop tick and deadline. `get_idle_notification` honours the idle inhibitors the idle lock honours (zwp_idle_inhibitor_v1 and org.gnome.SessionManager's idle flag): it never idles while one is held, an idle one resumes when one appears, and its timeout restarts when the last goes. `get_input_idle_notification` counts input alone (`crates/compositor/src/idle_notify.rs`, #1046) |
 | wp_content_type_manager_v1 | 1 | the hint is kept per surface and applied on commit (`protocols::surface_content_type`); recorded for future VRR and frame scheduling, nothing acts on it yet (#1046) |
+| wp_tearing_control_manager_v1 | 1 | beyond GNOME 51, opt-in: offered only with `TUNA_TEARING_CONTROL=1` on the native DRM backend, on a device that reports async page flips (`DRM_CAP_ATOMIC_ASYNC_PAGE_FLIP`, or `DRM_CAP_ASYNC_PAGE_FLIP` on legacy KMS), so the golden list does not include it. One object per surface (`tearing_control_exists`), hint double-buffered on commit, destroying the object reverts to `vsync` on the next commit. Only a buffer scanned out directly (`TUNA_DIRECT_SCANOUT=1`) is flipped async; composited frames never are, and a flip the kernel refuses is made a normal one. Presentation feedback of an async flip has no `vsync` flag. vkms has no async page flips (D-TEARING-CONTROL proves the global absent there); the tearing path is unmeasured until run on a physical GPU (#2660) |
 | ext_foreign_toplevel_list_v1 | 1 | the supervised shell's alone, like layer-shell: window titles and app ids are published only to the shell and the portal picker (`docs/security-model.md`), so every other registry omits it and a blind bind is a protocol error. A handle per window in the window model, native and X11 alike, with its title and app id (empty when unknown), updated when either changes and `closed` when the window unmaps (#1046) |
 | wp_alpha_modifier_v1 | 1 | the multiplier applies wherever a surface is drawn: Smithay's `WaylandSurfaceRenderElement`, which every surface draw goes through, multiplies it into the element's alpha (#1046) |
 

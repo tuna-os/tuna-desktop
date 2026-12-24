@@ -2,13 +2,15 @@
 """Unit tests of scripts/tuna-drm-dual's checks (scripts/lib/drm_dual.py)
 and of the KMS readbacks (scripts/lib/drm_kms_readback.py's kernel ABI,
 scripts/lib/drm_cursor_plane.py for tuna-drm-smoke's D-CURSOR-PLANE,
-scripts/lib/drm_primary_plane.py for its D-DIRECT-SCANOUT).
+scripts/lib/drm_primary_plane.py for its D-DIRECT-SCANOUT,
+scripts/lib/drm_async_flip.py for its D-TEARING-CONTROL).
 
 Each gate check runs on the passing shape and on what the old behaviour
 (or a regression of it) produces, which must fail. They do not
 substitute for the real two-output vkms run in the drm-smoke lane.
 """
 import ctypes
+import errno
 from pathlib import Path
 import subprocess
 import sys
@@ -16,6 +18,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts/lib"))
+import drm_async_flip as async_flip  # noqa: E402
 import drm_cursor_plane as cursor  # noqa: E402
 import drm_primary_plane as primary  # noqa: E402
 import drm_dual as dual  # noqa: E402
@@ -792,6 +795,30 @@ class Sampler(unittest.TestCase):
         result = subprocess.run([sys.executable, str(ROOT / "scripts/lib/drm_kms_readback.py"),
                                  "--sample", "0.1", "4", "/nonexistent/card"], capture_output=True, text=True)
         self.assertNotEqual(result.returncode, 0)
+
+
+class AsyncFlip(unittest.TestCase):
+    def test_a_capability_is_what_the_kernel_answers(self):
+        self.assertEqual(async_flip.GET_CAP, 0xC010640C)
+
+        def kernel(answers):
+            def ioctl(_fd, request, cap):
+                self.assertEqual(request, async_flip.GET_CAP)
+                if cap.capability not in answers:
+                    raise OSError(errno.EINVAL, "unknown capability")
+                cap.value = answers[cap.capability]
+            return ioctl
+
+        legacy, atomic = async_flip.DRM_CAP_ASYNC_PAGE_FLIP, async_flip.DRM_CAP_ATOMIC_ASYNC_PAGE_FLIP
+        old = kernel({legacy: 1})
+        self.assertTrue(async_flip.capable(3, legacy, old))
+        self.assertFalse(async_flip.capable(3, atomic, old))
+        self.assertFalse(async_flip.capable(3, atomic, kernel({atomic: 0})))
+
+        def denied(*_):
+            raise OSError(errno.EACCES, "denied")
+        with self.assertRaises(OSError):
+            async_flip.capable(3, atomic, denied)
 
 
 if __name__ == "__main__":

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """ci-select-lanes picks real coverage and stays in step with ci.yml."""
+import fnmatch
 import importlib.machinery
 import importlib.util
 import json
@@ -105,6 +106,10 @@ class Selection(unittest.TestCase):
                      "tests/gnome-reference/workspace-motion.js",
                      "tests/gnome-reference/swipe-motion.js",
                      "tests/gnome-reference/workspace-swipe.js",
+                     "scripts/tuna-desktop-motion-reference",
+                     "scripts/lib/tuna-desktop-motion-reference-tests.py",
+                     "scripts/lib/tuna-desktop-motion-tests.mjs",
+                     "tests/gnome-reference/desktop-motion.js",
                      "scripts/tuna-overview-transitions-reference",
                      "scripts/lib/tuna-overview-transitions-reference-tests.py",
                      "tests/gnome-reference/overview-transitions.js",
@@ -591,7 +596,14 @@ class Selection(unittest.TestCase):
                          "tests/protocols/gnome51-globals.tsv",
                          "tests/protocols/marlin-gnome51-globals.tsv"):
                 self.assertIn("gtk-shell", pr(path, run=run), (path, run))
-        self.assertEqual(pr("scripts/tuna-wayland-info-compare"), ["gtk-shell"])
+
+    def test_the_native_protocol_gate_inputs_run_the_vm_lane_too(self):
+        # V-WAYLAND-INFO compares the installed session with the native list.
+        for run in range(len(m.ROTATION)):
+            for path in ("scripts/tuna-wayland-info-compare", "tests/protocols/marlin-gnome51-globals.tsv"):
+                lanes = pr(path, run=run)
+                self.assertIn("gtk-shell", lanes, (path, run))
+                self.assertIn("marlin-vm", lanes, (path, run))
 
     def test_input_panel_gate_inputs_run_the_gtk_shell_proof(self):
         # G-OSK-INPUT-PANEL (--protocols-only) drives text-input v3 version
@@ -972,6 +984,10 @@ class Selection(unittest.TestCase):
             for run in range(len(m.ROTATION)):
                 self.assertEqual(pr(f"scripts/lib/tuna-uinput-{name}.py", run=run),
                                  ["drm-smoke", "arch-package", "marlin-vm"], name)
+        # The clickpad is also V-TOUCHPAD-SWIPE's, copied into the VM image:
+        # marlin-vm by its own rule, not only as drm-smoke's companion.
+        lanes = next(lanes for pattern, lanes in m.OWNED if fnmatch.fnmatchcase("scripts/lib/tuna-uinput-touchpad.py", pattern))
+        self.assertEqual(lanes, ["drm-smoke", "marlin-vm"])
         # The hotplug storm drives the tablet too (H-TABLET-CYCLE, #1262).
         for path in ("scripts/lib/tuna-uinput-tablet.py",
                      "tests/settings/gnome51-peripherals-tablet.gschema.xml"):
@@ -997,6 +1013,14 @@ class Selection(unittest.TestCase):
             self.assertIn("hotplug", lanes, run)
             for path in ("scripts/lib/drm_primary_plane.py",
                          "crates/compositor/examples/tuna-scanout-client.rs"):
+                self.assertIn("drm-smoke", pr(path, run=run), (path, run))
+
+    def test_tearing_control_always_runs_drm_smoke(self):
+        # #2660: D-TEARING-CONTROL is the only proof against a kernel.
+        for run in range(len(m.ROTATION)):
+            for path in ("crates/compositor/src/drm/async_flip.rs",
+                         "crates/compositor/src/tearing_control.rs",
+                         "scripts/lib/drm_async_flip.py"):
                 self.assertIn("drm-smoke", pr(path, run=run), (path, run))
 
     def test_the_input_thread_always_runs_drm_smoke(self):
@@ -2604,7 +2628,7 @@ class RustCaches(unittest.TestCase):
     def test_the_debug_builds_share_one_key(self):
         sharing = {name for name, (_, _, with_) in self.caches.items() if with_["shared-key"] == self.STABLE}
         self.assertEqual(sharing, {"ci/check", "ci/drm-smoke", "ci/hotplug", "ci/orca-speech",
-                                   "stress/churn", "stress/hotplug", "visual-capture/build"})
+                                   "runa/runa", "stress/churn", "stress/hotplug", "visual-capture/build"})
 
     def test_one_job_saves_each_entry(self):
         # Jobs sharing an entry build different crates, and the first to save

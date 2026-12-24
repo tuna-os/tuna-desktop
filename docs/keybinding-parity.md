@@ -25,7 +25,7 @@ Mutter and Shell schemas must be grabbed by the shell with exactly GNOME
 | Grabbed and consumed, doing nothing, as GNOME 51 does (`switch-`/`move-to-workspace-up`/`down` in a one-row layout, that is, outside scroll mode; `cycle-panels` without X11 docks) | 6 |
 | gnome-settings-daemon's media keys, grabbed through Tuna's `org.gnome.Shell.GrabAccelerators` | 94 |
 | The compositor's own, below every grab, fixed to GNOME's default (`restore-shortcuts`, `cancel-input-capture`, `switch-to-session-1`..`12`) | 14 |
-| Not read by GNOME 51 either (`set-spew-mark`, `panel-main-menu`) | 2 |
+| Deliberately unsupported (`panel-main-menu`, `set-spew-mark`; see [Legacy and debug keys](#legacy-and-debug-keys)) | 2 |
 
 Every key reads its value live from GSettings when the schema is
 installed and falls back to GNOME 51's default when it is not. On Ohio
@@ -170,11 +170,11 @@ runs, without writing GNOME's keys, so it needs no restore.
 | `move-to-workspace-left` | `<Super><Shift>Page_Up`, `<Super><Shift>KP_Prior`, `<Super><Shift><Alt>Left`, `<Control><Shift><Alt>Left` |  | Grabbed, GNOME behaviour; in scroll mode `<Super><Shift>Page_Up` moves the workspace instead (niri), the others still move the window | cargo:gnome_51_defaults_without_the_schema, cargo:workspace_targets_resolve_like_mutter, cargo:scroll_mode_leaves_alt_arrows_to_the_shell_and_keeps_shift_page_keys |
 | `move-to-workspace-right` | `<Super><Shift>Page_Down`, `<Super><Shift>KP_Next`, `<Super><Shift><Alt>Right`, `<Control><Shift><Alt>Right` |  | Grabbed, GNOME behaviour; in scroll mode `<Super><Shift>Page_Down` moves the workspace instead (niri), the others still move the window | cargo:gnome_51_defaults_without_the_schema, cargo:workspace_targets_resolve_like_mutter, cargo:scroll_mode_leaves_alt_arrows_to_the_shell_and_keeps_shift_page_keys |
 | `move-to-workspace-up` | `<Control><Shift><Alt>Up` |  | Scroll mode: the workspace above; other layouts: grabbed, no-op as in GNOME | cargo:every_gnome_51_keybinding_is_grabbed_with_gnome_51s_defaults, cargo:up_and_down_workspace_keys_act_in_scroll_mode_only |
-| `panel-main-menu` | — |  | Not used by GNOME 51 either |  |
+| `panel-main-menu` | — |  | Deliberately unsupported: [legacy](#legacy-and-debug-keys) | cargo:every_unregistered_wm_key_has_a_recorded_compatibility_decision |
 | `panel-run-dialog` | `<Alt>F2` |  | Grabbed, GNOME behaviour | cargo:gnome_51_defaults_without_the_schema |
 | `raise` | — |  | Grabbed, GNOME behaviour | cargo:fullscreen_raise_and_lower_keys_follow_mutter |
 | `raise-or-lower` | — |  | Grabbed, GNOME behaviour | cargo:fullscreen_raise_and_lower_keys_follow_mutter |
-| `set-spew-mark` | — |  | Not used by GNOME 51 either |  |
+| `set-spew-mark` | — |  | Deliberately unsupported: [debug](#legacy-and-debug-keys) | cargo:every_unregistered_wm_key_has_a_recorded_compatibility_decision |
 | `show-desktop` | — | `<Super>d` | Grabbed, GNOME behaviour | proof:G-WM-KEYS-PARITY, cargo:show_desktop_hides_the_workspace_and_brings_it_back_in_order |
 | `switch-applications` | `<Super>Tab`, `<Alt>Tab` | `<Super>Tab` | Grabbed, GNOME behaviour | proof:G-SWITCHER-REBIND |
 | `switch-applications-backward` | `<Shift><Super>Tab`, `<Shift><Alt>Tab` | `<Shift><Super>Tab` | Grabbed, GNOME behaviour | cargo:switcher_keys_default_and_parse_like_mutter |
@@ -208,6 +208,21 @@ runs, without writing GNOME's keys, so it needs no restore.
 | `toggle-maximized` | `<Alt>F10` |  | Grabbed, GNOME behaviour | proof:G-WM-KEYS |
 | `toggle-on-all-workspaces` | — |  | Grabbed when bound, GNOME behaviour | cargo:numbered_workspaces_2_to_12_register_unbound_and_resolve_by_index, proof:G-WINDOW-MENU |
 | `unmaximize` | `<Super>Down`, `<Alt>F5` | `<Super>Down` | Grabbed, GNOME behaviour | cargo:gnome_51_defaults_without_the_schema |
+
+## Legacy and debug keys
+
+The keys of `org.gnome.desktop.wm.keybindings` that the shell does not
+register, each with its compatibility decision (#347). GNOME ships both
+unbound. Binding one by hand has no effect in Tuna Desktop: the chord is
+not grabbed, so it reaches the focused app.
+`cargo:every_unregistered_wm_key_has_a_recorded_compatibility_decision`
+fails when an unregistered key is missing here or a listed one gets
+registered.
+
+| Key | Decision | Reason |
+|---|---|---|
+| `panel-main-menu` | Deliberately unsupported | Legacy: its [schema summary](https://github.com/GNOME/gsettings-desktop-schemas/blob/51.0/schemas/org.gnome.desktop.wm.keybindings.gschema.xml.in) says "This key is deprecated and ignored", and neither Mutter 51.1's keybinding table nor GNOME Shell 51.1's `windowManager.js` binds it. There is no behaviour to match. |
+| `set-spew-mark` | Deliberately unsupported | Debug: its [schema summary](https://github.com/GNOME/gsettings-desktop-schemas/blob/51.0/schemas/org.gnome.desktop.wm.keybindings.gschema.xml.in) says "Don’t use". Mutter 51.1 does bind it, but [the handler](https://github.com/GNOME/mutter/blob/51.1/src/core/keybindings.c#L2422-L2430) only logs `-- MARK MARK MARK MARK --`, a marker for Mutter's developers. The one difference is that GNOME consumes a chord bound to it, and Tuna passes the chord to the app. |
 
 ## Mutter (`org.gnome.mutter.keybindings`)
 
