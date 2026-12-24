@@ -4,6 +4,8 @@
 // Each test binary uses its own part of this module.
 #![allow(dead_code)]
 
+pub mod bus;
+pub mod goa;
 pub mod webdav;
 
 use std::collections::{BTreeMap, BTreeSet};
