@@ -1,4 +1,5 @@
-//! Drives for the Nextcloud accounts in GNOME Online Accounts (GOA), read once.
+//! Drives for the Nextcloud accounts in GNOME Online Accounts (GOA): read once
+//! ([`open`]), or followed while the service runs ([`follow`]).
 //!
 //! What GOA says is untrusted. The password, address and user name of an
 //! account, and GOA's error texts, are in no error, reason or `Debug` output.
@@ -23,6 +24,9 @@ use crate::service::Folder;
 use crate::store;
 use crate::tree::RelPath;
 use crate::webdav::{checked_address, WebDav};
+
+mod follow;
+pub use follow::{follow, Following, SETTLE};
 
 const BUS_NAME: &str = "org.gnome.OnlineAccounts";
 const MANAGER_PATH: &str = "/org/gnome/OnlineAccounts";
@@ -135,25 +139,24 @@ impl From<io::Error> for Error {
 ///
 /// Contacts no server. Online Accounts may wait for the user to unlock the
 /// keyring, so `connection` should have a method timeout. Also works with
-/// files directly, so this is for the start of the service.
+/// files directly, so this is for the start of the service, and only for one
+/// that does not [`follow`] the accounts.
 pub async fn open(connection: &Connection, home: &Path, state: &Path) -> Result<Accounts, Error> {
     let mut opened = Accounts::default();
-    let accounts = list(connection).await?;
+    let accounts = list(connection).await?.unwrap_or_default();
     if accounts.is_empty() {
         return Ok(opened);
     }
-    let mut names = Names::read(home.canonicalize()?, state.to_owned())?;
-    let mut seen = BTreeSet::new();
-    for account in accounts {
-        let result = if account.id.is_some() && !seen.insert(account.id.clone()) {
-            Err(Reason::InvalidId)
-        } else {
-            open_account(connection, &account, &mut names).await
+    let mut names = Names::read(home, state)?;
+    for (path, account) in usable(accounts) {
+        let result = match account {
+            Ok(account) => open_account(connection, &account, &mut names).await,
+            Err(reason) => Err(reason),
         };
         match result {
             Ok(folder) => opened.folders.push(folder),
             Err(reason) => opened.skipped.push(Skipped {
-                account: account.path,
+                account: path,
                 reason,
             }),
         }
@@ -173,7 +176,8 @@ struct Account {
     accepts_any_certificate: bool,
 }
 
-async fn list(connection: &Connection) -> Result<Vec<Account>, Error> {
+/// `None` if there is no Online Accounts.
+async fn list(connection: &Connection) -> Result<Option<Vec<Account>>, Error> {
     let manager = ObjectManagerProxy::builder(connection)
         .destination(BUS_NAME)
         .path(MANAGER_PATH)
@@ -182,10 +186,8 @@ async fn list(connection: &Connection) -> Result<Vec<Account>, Error> {
         .await
         .map_err(|_| Error::OnlineAccounts)?;
     match manager.get_managed_objects().await {
-        Ok(objects) => Ok(nextcloud_accounts(&objects)),
-        Err(zbus::fdo::Error::ServiceUnknown(_) | zbus::fdo::Error::NameHasNoOwner(_)) => {
-            Ok(Vec::new())
-        }
+        Ok(objects) => Ok(Some(nextcloud_accounts(&objects))),
+        Err(zbus::fdo::Error::ServiceUnknown(_) | zbus::fdo::Error::NameHasNoOwner(_)) => Ok(None),
         Err(_) => Err(Error::OnlineAccounts),
     }
 }
@@ -224,39 +226,86 @@ fn nextcloud_accounts(objects: &ManagedObjects) -> Vec<Account> {
     accounts
 }
 
+/// What a drive needs of an account that passed all checks but that of its
+/// folder. Has no `Debug`, as most of it is private.
+struct Usable {
+    path: OwnedObjectPath,
+    id: String,
+    address: Url,
+    user: String,
+}
+
+impl Usable {
+    fn new(account: Account) -> Result<Self, Reason> {
+        let id = account.id.filter(|id| is_valid_id(id));
+        let id = id.ok_or(Reason::InvalidId)?;
+        if account.needs_attention {
+            return Err(Reason::NeedsAttention);
+        }
+        if account.accepts_any_certificate {
+            return Err(Reason::AcceptsAnyCertificate);
+        }
+        let user = account.identity.ok_or(Reason::InvalidAddress)?;
+        let address = account.uri.as_deref().and_then(web_address);
+        let address = address.ok_or(Reason::InvalidAddress)?;
+        checked_address(address.as_str(), &user).map_err(|_| Reason::InvalidAddress)?;
+        Ok(Self {
+            path: account.path,
+            id,
+            address,
+            user,
+        })
+    }
+
+    /// That of its store. Neither an ID nor an address has a space, so no two
+    /// accounts share it.
+    fn identity(&self) -> String {
+        format!("{} {} {}", self.id, self.address, self.user)
+    }
+}
+
+/// Checks the accounts. Only the first with an ID can be used.
+fn usable(accounts: Vec<Account>) -> Vec<(OwnedObjectPath, Result<Usable, Reason>)> {
+    let mut seen = BTreeSet::new();
+    let checked = accounts.into_iter().map(|account| {
+        let path = account.path.clone();
+        if account.id.is_some() && !seen.insert(account.id.clone()) {
+            return (path, Err(Reason::InvalidId));
+        }
+        (path, Usable::new(account))
+    });
+    checked.collect()
+}
+
 async fn open_account(
     connection: &Connection,
-    account: &Account,
+    account: &Usable,
     names: &mut Names,
 ) -> Result<Folder, Reason> {
-    let id = account.id.as_deref().filter(|id| is_valid_id(id));
-    let id = id.ok_or(Reason::InvalidId)?;
-    if account.needs_attention {
-        return Err(Reason::NeedsAttention);
-    }
-    if account.accepts_any_certificate {
-        return Err(Reason::AcceptsAnyCertificate);
-    }
-    let user = account.identity.as_deref().ok_or(Reason::InvalidAddress)?;
-    let address = account.uri.as_deref().and_then(web_address);
-    let address = address.ok_or(Reason::InvalidAddress)?;
-    checked_address(address.as_str(), user).map_err(|_| Reason::InvalidAddress)?;
-    names.existing(id)?;
+    names.existing(&account.id)?;
+    let password = password(connection, &account.path).await;
+    open_drive(account, password, names)
+}
 
-    let password = password(connection, account).await;
+/// The last step, with the answer of GOA.
+fn open_drive(
+    account: &Usable,
+    password: Option<Zeroizing<String>>,
+    names: &mut Names,
+) -> Result<Folder, Reason> {
     let password = password.ok_or(Reason::NoPassword)?;
-    let engine = WebDav::new(address.as_str(), user, &password);
+    let engine = WebDav::new(account.address.as_str(), &account.user, &password);
     let engine = engine.map_err(|_| Reason::InvalidAddress)?;
     drop(password);
     // Looked up again: the user may have taken long to unlock the keyring.
+    let id = &account.id;
     let name = match names.existing(id)? {
         Some(name) => name,
         None => names.make_folder(id).map_err(|_| Reason::Local)?,
     };
+    let (root, identity) = (names.home.join(&name), account.identity());
     let store = names.state.join(format!("drive-{id}.json"));
-    // Neither an ID nor an address has a space, so no two accounts share it.
-    let identity = format!("{id} {address} {user}");
-    let drive = Drive::with_store(&names.home.join(&name), Arc::new(engine), &store, &identity);
+    let drive = Drive::with_store(&root, Arc::new(engine), &store, &identity);
     Ok(Folder::new(name, drive.map_err(|_| Reason::Local)?))
 }
 
@@ -284,11 +333,11 @@ fn web_address(uri: &str) -> Option<Url> {
     Some(url)
 }
 
-async fn password(connection: &Connection, account: &Account) -> Option<Zeroizing<String>> {
+async fn password(connection: &Connection, account: &OwnedObjectPath) -> Option<Zeroizing<String>> {
     let reply = connection
         .call_method(
             Some(BUS_NAME),
-            account.path.as_str(),
+            account.as_str(),
             Some(PASSWORD_BASED),
             "GetPassword",
             // GOA ignores it for this provider.
@@ -316,14 +365,15 @@ struct Names {
 }
 
 impl Names {
-    fn read(home: PathBuf, state: PathBuf) -> Result<Self, Error> {
+    fn read(home: &Path, state: &Path) -> Result<Self, Error> {
+        let home = home.canonicalize()?;
         let folders = match store::read(&state.join(NAMES_FILE))? {
             Some(bytes) => parse(&bytes).ok_or(Error::DamagedNames)?,
             None => BTreeMap::new(),
         };
         Ok(Self {
             home,
-            state,
+            state: state.to_owned(),
             folders,
         })
     }
