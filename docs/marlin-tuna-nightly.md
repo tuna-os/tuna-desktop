@@ -147,8 +147,9 @@ and Flatpak document-grant gates (`V-PICKER`, `V-PICKER-LOCKED`,
 `V-PICKER-OUTPUTS`, `V-PICKER-FLATPAK`, #404) and the rest of that boot's
 [gates](testing/vm-proofs.md). The fixture layer adds only the CI clients;
 Nautilus, the portals, Flatpak, Xwayland and IBus must be the image's own.
-`V-PROTOCOL-CLIENTS` always fails here: its client is built from the tested
-commit for the `marlin-vm` job only, and a missing client is never a pass.
+`V-SHORTCUT-INHIBIT`, `V-VIEWPORTER` and `V-PROTOCOL-CLIENTS` always fail here:
+their clients are built from the tested commit for the `marlin-vm` job only,
+and a missing client is never a pass.
 
 It runs from the first release that contains this wiring. The harness of
 `v1.0.0-beta.4` and earlier cannot run it: the workflow finds that its

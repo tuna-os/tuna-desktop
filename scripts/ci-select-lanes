@@ -363,10 +363,12 @@ CODE_OWNED = [
     # Night Light's GeoClue client (#1204): only marlin-vm's autotz leg
     # (V-NIGHT-LIGHT-GEOCLUE) runs it against a real GeoClue daemon.
     ("crates/compositor/src/night_light_geoclue.rs", ["marlin-vm"]),
-    # The nested protocol gates' client, also V-PROTOCOL-CLIENTS' in the
-    # installed session (marlin-vm's integration leg, #588) and
+    # The nested protocol gates' clients, also V-PROTOCOL-CLIENTS',
+    # V-VIEWPORTER's and V-SHORTCUT-INHIBIT's in the installed session
+    # (marlin-vm's integration leg, #588). protocol-probe is also
     # D-TOPLEVEL-DRAG-MONITOR's on vkms (hotplug).
     ("crates/compositor/examples/protocol-probe.rs", ["marlin-vm", "hotplug"]),
+    ("crates/compositor/examples/shortcut-inhibit-client.rs", ["marlin-vm"]),
 ]
 
 # fnmatch patterns: `*` also matches `/`. First matching rule wins.
