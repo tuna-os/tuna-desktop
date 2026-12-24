@@ -159,7 +159,8 @@
       <description>
         The tour of the Scrolling layout is offered once. "offered" is an
         offer without an answer; "tour" and "skip" are the answers. The
-        shell writes it. Nothing offers the tour yet (#2015).
+        shell writes it, and offers the tour when the user first turns
+        Scrolling on.
       </description>
     </key>
     <key name="mosaic-tour-offer" enum="org.tuna.shell.TourOffer">

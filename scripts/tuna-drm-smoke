@@ -2941,6 +2941,8 @@ CLIENT_PID=""
 # strip follows the finger, over three half-width columns.
 emu_gate=D-TOUCH-STRIP
 state "$MONITOR | .transform == 0" || fail D-TOUCH-STRIP "the panel is not upright: $(jq -c "$MONITOR" "$CSTATE")"
+# No card offering the Scrolling tour in the strip's way (#2015).
+tuna_gsettings_set org.tuna.shell.wm scrolling-tour-offer skip
 tuna_gsettings_set org.tuna.shell.wm layout-mode scrolling
 state '.session_mode == "scroll"' || fail D-TOUCH-STRIP "layout-mode scrolling did not enter scroll mode"
 env -u DISPLAY XDG_RUNTIME_DIR="$RUNTIME" WAYLAND_DISPLAY=tuna-drm-touch GDK_BACKEND=wayland \

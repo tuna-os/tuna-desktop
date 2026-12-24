@@ -173,6 +173,16 @@ pub fn handle_startup(
     }
 }
 
+/// The dialog's widget name, by which [`is_up`] finds it.
+const WINDOW_NAME: &str = "tuna-welcome-dialog";
+
+/// Whether the dialog is on screen.
+pub fn is_up(app: &gtk::Application) -> bool {
+    app.windows()
+        .iter()
+        .any(|window| window.widget_name() == WINDOW_NAME)
+}
+
 /// The dialog: GNOME's ModalDialog with the OS logo, a title and
 /// description, and Skip (Escape) and Take Tour buttons.
 struct WelcomeDialog;
@@ -182,6 +192,7 @@ impl WelcomeDialog {
         let window = gtk::Window::new();
         window.set_application(Some(app));
         window.set_title(Some("Welcome"));
+        window.set_widget_name(WINDOW_NAME);
         window.add_css_class("tuna-end-session");
         window.init_layer_shell();
         window.set_layer(Layer::Overlay);
