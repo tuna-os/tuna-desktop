@@ -48,11 +48,18 @@ const PROPFIND: &str = r#"<?xml version="1.0" encoding="utf-8"?>
 const PROPFIND_PRINCIPAL: &str = r#"<?xml version="1.0" encoding="utf-8"?>
 <d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/><d:current-user-principal/></d:prop></d:propfind>"#;
 
-/// Nextcloud's search for files by name. `scope` and `pattern` are XML text.
-fn search_request(scope: &str, pattern: &str, limit: usize) -> String {
+/// Nextcloud's search for files whose name is like all of the patterns.
+/// `scope` and `patterns` are XML text.
+fn search_request(scope: &str, patterns: &[String], limit: usize) -> String {
+    let names: String = patterns
+        .iter()
+        .map(|pattern| {
+            format!("<d:like><d:prop><d:displayname/></d:prop><d:literal>{pattern}</d:literal></d:like>")
+        })
+        .collect();
     format!(
         r#"<?xml version="1.0" encoding="utf-8"?>
-<d:searchrequest xmlns:d="DAV:"><d:basicsearch><d:select><d:prop><d:resourcetype/></d:prop></d:select><d:from><d:scope><d:href>{scope}</d:href><d:depth>infinity</d:depth></d:scope></d:from><d:where><d:and><d:like><d:prop><d:displayname/></d:prop><d:literal>{pattern}</d:literal></d:like><d:not><d:is-collection/></d:not></d:and></d:where><d:orderby/><d:limit><d:nresults>{limit}</d:nresults></d:limit></d:basicsearch></d:searchrequest>"#
+<d:searchrequest xmlns:d="DAV:"><d:basicsearch><d:select><d:prop><d:resourcetype/></d:prop></d:select><d:from><d:scope><d:href>{scope}</d:href><d:depth>infinity</d:depth></d:scope></d:from><d:where><d:and>{names}<d:not><d:is-collection/></d:not></d:and></d:where><d:orderby/><d:limit><d:nresults>{limit}</d:nresults></d:limit></d:basicsearch></d:searchrequest>"#
     )
 }
 
@@ -909,10 +916,18 @@ impl Engine for WebDav {
     }
 
     /// Nextcloud's WebDAV `SEARCH`. Other servers are not searched.
-    fn search(&self, query: &str, limit: usize) -> Result<Vec<SearchHit>, EngineError> {
+    fn search(
+        &self,
+        query: &str,
+        limit: usize,
+        wanted: &dyn Fn() -> bool,
+    ) -> Result<Vec<SearchHit>, EngineError> {
         let deadline = Instant::now() + SEARCH_TIMEOUT;
-        let Some(pattern) = xml_text(&containing(query)) else {
-            // No name that can be listed has such a character.
+        let words = query.split_whitespace();
+        let patterns: Option<Vec<String>> = words.map(|word| xml_text(&containing(word))).collect();
+        // No name that can be listed has a character that XML cannot hold, and
+        // without a word every file would match.
+        let Some(patterns) = patterns.filter(|patterns| !patterns.is_empty()) else {
             return Ok(Vec::new());
         };
         let Some((mut root, user, below)) = self.search_root(deadline)? else {
@@ -930,7 +945,11 @@ impl Engine for WebDav {
             scope.push_str(name);
         }
         let scope = xml_text(&scope).ok_or(EngineError::Unsupported)?;
-        let request = search_request(&scope, &pattern, limit);
+        // The user id may have been asked for since the last look.
+        if !wanted() {
+            return Ok(Vec::new());
+        }
+        let request = search_request(&scope, &patterns, limit);
         let headers = [("Content-Type", "text/xml; charset=utf-8")];
         let response = self.send_until(
             Some(deadline),

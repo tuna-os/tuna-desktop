@@ -5,7 +5,7 @@
 //! A result's id is its local path, so nothing is kept between the calls.
 
 use std::collections::HashMap;
-use std::sync::{mpsc, Arc, Condvar, Mutex};
+use std::sync::{mpsc, Arc, Condvar, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use zbus::object_server::SignalEmitter;
@@ -21,13 +21,16 @@ const SHORTEST: usize = 3;
 /// For the answers of all drives. Well below the shell's 5 seconds.
 const DEADLINE: Duration = Duration::from_secs(3);
 const PER_DRIVE: usize = 5;
+/// Searches of one drive that may run at once. More than one, so that the last
+/// query typed need not wait for an older one on a slow server.
+const AT_ONCE: usize = 3;
 
-/// One search of a drive at a time, so that typing does not pile up requests
-/// on a slow server. Of those that wait, only the latest goes on.
+/// The searches of one drive. So few run at once that typing does not pile up
+/// requests on a slow server. Of those that wait, only the latest goes on.
 #[derive(Default)]
 pub(super) struct Turn {
-    /// Whether a search is running, and the number of the latest one.
-    state: Mutex<(bool, u64)>,
+    /// How many searches are running, and the number of the latest one.
+    state: Mutex<(usize, u64)>,
     changed: Condvar,
 }
 
@@ -38,7 +41,7 @@ impl Turn {
         state.1 += 1;
         let number = state.1;
         self.changed.notify_all();
-        while state.0 && state.1 == number {
+        while state.0 >= AT_ONCE && state.1 == number {
             let left = deadline.checked_duration_since(Instant::now())?;
             let waited = self.changed.wait_timeout(state, left);
             state = waited.unwrap_or_else(|poisoned| poisoned.into_inner()).0;
@@ -46,10 +49,10 @@ impl Turn {
         if state.1 != number {
             return None;
         }
-        state.0 = true;
+        state.0 += 1;
         drop(state);
         let result = work();
-        lock(&self.state).0 = false;
+        lock(&self.state).0 -= 1;
         self.changed.notify_all();
         Some(result)
     }
@@ -57,8 +60,11 @@ impl Turn {
 
 /// The ids of what the drives found, one of each drive in turn: the shell
 /// shows only the first few. Blocks until the deadline at most.
-fn search(shared: &Shared, terms: &[String]) -> Vec<String> {
-    let query = terms.join(" ");
+fn search(shared: &Arc<Shared>, terms: &[String]) -> Vec<String> {
+    // Empty ones must not count towards the length of the query.
+    let words = terms.iter().map(String::as_str);
+    let words: Vec<&str> = words.flat_map(str::split_whitespace).collect();
+    let query = words.join(" ");
     if query.chars().count() < SHORTEST {
         return Vec::new();
     }
@@ -78,10 +84,14 @@ fn search(shared: &Shared, terms: &[String]) -> Vec<String> {
     for (number, (root, engine, turn)) in drives.into_iter().enumerate() {
         let (sender, query) = (sender.clone(), query.clone());
         // A drive whose thread cannot start has no results.
+        let shared = Arc::downgrade(shared);
         let _ = std::thread::Builder::new()
             .name("clouddrive-search".into())
             .spawn(move || {
-                let hits = turn.run(deadline, || engine.search(&query, PER_DRIVE));
+                // The drive may be removed while this waits.
+                let wanted = || is_served(&shared, &turn);
+                let search = || wanted().then(|| engine.search(&query, PER_DRIVE, &wanted));
+                let hits = turn.run(deadline, search).flatten();
                 let hits = hits.and_then(Result::ok).unwrap_or_default();
                 let ids = hits.into_iter().filter(is_safe).take(PER_DRIVE);
                 let ids = ids.map(|hit| format!("{root}/{}", hit.path)).collect();
@@ -99,6 +109,16 @@ fn search(shared: &Shared, terms: &[String]) -> Vec<String> {
     let longest = found.iter().map(Vec::len).max().unwrap_or(0);
     let each = (0..longest).flat_map(|at| found.iter().filter_map(move |ids| ids.get(at)));
     each.cloned().collect()
+}
+
+/// Whether the drive with this turn is still served: not once its account has
+/// Files switched off.
+fn is_served(shared: &Weak<Shared>, turn: &Arc<Turn>) -> bool {
+    shared.upgrade().is_some_and(|shared| {
+        let state = lock(&shared.state);
+        let mut entries = state.entries.iter();
+        entries.any(|entry| Arc::ptr_eq(&entry.served.searches, turn))
+    })
 }
 
 /// The path is untrusted.

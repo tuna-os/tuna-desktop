@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use support::bus::{call, connect, Bus};
@@ -126,6 +126,9 @@ fn a_cloud_search_returns_matching_files_labelled_with_the_drive() {
         &(&ids, &["report", "2026"][..]),
     );
     assert_eq!(again, ids[..1]);
+    // Each word may be anywhere in the name.
+    assert_eq!(search(&served.client, &["2026", "report"]), ids[..1]);
+    assert_eq!(search(&served.client, &["report", "absent"]), [""; 0]);
     // Nothing is downloaded or changed.
     for request in first.requests().iter().chain(&second.requests()) {
         assert!(
@@ -227,10 +230,20 @@ fn a_stuck_server_neither_delays_a_cloud_search_nor_hides_other_drives() {
     }
 }
 
-/// Its first search does not end until the test says so.
+/// Searches for the queries that `stuck` names do not end until the test says
+/// so. The others find a file named after the query.
 struct Slow {
     asked: Arc<Mutex<Vec<String>>>,
-    release: Mutex<mpsc::Receiver<()>>,
+    stuck: fn(&str) -> bool,
+    release: Release,
+}
+
+/// Set to true to end the stuck searches.
+type Release = Arc<(Mutex<bool>, Condvar)>;
+
+fn end_the_stuck_searches((released, changed): &(Mutex<bool>, Condvar)) {
+    *released.lock().unwrap() = true;
+    changed.notify_all();
 }
 
 impl Engine for Slow {
@@ -238,10 +251,25 @@ impl Engine for Slow {
         Ok(Vec::new())
     }
 
-    fn search(&self, query: &str, _: usize) -> Result<Vec<SearchHit>, EngineError> {
+    fn search(
+        &self,
+        query: &str,
+        _: usize,
+        _: &dyn Fn() -> bool,
+    ) -> Result<Vec<SearchHit>, EngineError> {
         self.asked.lock().unwrap().push(query.to_owned());
-        let _ = self.release.lock().unwrap().recv();
-        Ok(Vec::new())
+        if (self.stuck)(query) {
+            let (released, changed) = &*self.release;
+            let released = released.lock().unwrap();
+            let waited = changed.wait_timeout_while(released, SHELL_DEADLINE, |done| !*done);
+            drop(waited.unwrap());
+            return Ok(Vec::new());
+        }
+        let name = format!("{query}.txt");
+        Ok(vec![SearchHit {
+            path: name.clone(),
+            name,
+        }])
     }
 
     fn revision(&self, _: &str) -> Result<Revision, EngineError> {
@@ -278,20 +306,22 @@ impl Engine for Slow {
 #[test]
 fn typing_does_not_pile_up_searches_on_a_stuck_drive() {
     let asked = Arc::new(Mutex::new(Vec::new()));
-    let (release, released) = mpsc::channel();
+    let release = Release::default();
     let engine = Slow {
         asked: asked.clone(),
-        release: Mutex::new(released),
+        stuck: |query| query.starts_with("pla"),
+        release: release.clone(),
     };
     let served = Served::new(vec![("Slow", Arc::new(engine))]);
     std::thread::scope(|scope| {
-        for query in ["pla", "plan", "plans"] {
+        for query in ["pla", "plan", "plane", "planet", "planets"] {
             scope.spawn(|| assert_eq!(search(&served.client, &[query]), [""; 0]));
+            std::thread::sleep(Duration::from_millis(50));
         }
     });
-    assert_eq!(asked.lock().unwrap().len(), 1);
-    // Once it ends, the next search is sent.
-    drop(release);
+    assert_eq!(*asked.lock().unwrap(), ["pla", "plan", "plane"]);
+    // Once they end, the next search is sent.
+    end_the_stuck_searches(&release);
     wait_until("another search", || {
         search(&served.client, &["later"]);
         asked.lock().unwrap().iter().any(|query| query == "later")
@@ -299,10 +329,39 @@ fn typing_does_not_pile_up_searches_on_a_stuck_drive() {
 }
 
 #[test]
+fn the_last_query_typed_does_not_wait_for_a_slow_older_one() {
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let release = Release::default();
+    let engine = Slow {
+        asked: asked.clone(),
+        stuck: |query| query == "pla",
+        release: release.clone(),
+    };
+    let served = Served::new(vec![("Slow", Arc::new(engine))]);
+    std::thread::scope(|scope| {
+        scope.spawn(|| search(&served.client, &["pla"]));
+        wait_until("the first search", || !asked.lock().unwrap().is_empty());
+        assert_eq!(
+            search(&served.client, &["plan"]),
+            [format!("{}/plan.txt", served.roots[0])]
+        );
+        end_the_stuck_searches(&release);
+    });
+}
+
+#[test]
 fn a_short_cloud_search_sends_no_request() {
     let server = DavServer::with(&[("ab.txt", "x")]);
     let served = Served::over(&server);
-    for terms in [&["ab"][..], &["é€"], &[""], &[], &["a", ""]] {
+    for terms in [
+        &["ab"][..],
+        &["é€"],
+        &[""],
+        &[],
+        &["a", ""],
+        &["", "", "", ""],
+        &["a", "", ""],
+    ] {
         assert_eq!(search(&served.client, terms), [""; 0]);
     }
     assert_eq!(server.requests(), [""; 0]);
@@ -323,41 +382,125 @@ fn a_server_that_is_not_nextcloud_is_not_searched() {
     assert_eq!(server.requests(), [""; 0]);
 }
 
+/// A service that follows the stand-in for GOA, where `account_1` has Files on
+/// and `account_2`, if there is one, has it off.
+struct Followed {
+    client: Connection,
+    goa: Goa,
+    _following: accounts::Following,
+    _service: Connection,
+    _bus: Bus,
+    _dir: tempfile::TempDir,
+}
+
+impl Followed {
+    fn new(on: &DavServer, off: Option<&DavServer>) -> Self {
+        let bus = Bus::start();
+        let mut accounts = vec![Account::nextcloud("account_1", on)];
+        accounts.extend(off.map(|off| Account::nextcloud("account_2", off)));
+        let goa = Goa::start(&bus.address, &accounts);
+        if off.is_some() {
+            goa.switch_files("account_2", false);
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let (home, state) = (dir.path().join("home"), dir.path().join("state"));
+        fs::create_dir(&home).unwrap();
+        fs::create_dir(&state).unwrap();
+        let client = zbus::block_on(connect(&bus.address).build()).unwrap();
+        let builder = service::serve(connect(&bus.address), Vec::new());
+        let service = zbus::block_on(builder.build()).unwrap();
+        let settle = Duration::from_millis(20);
+        let following = accounts::follow(&service, &home, &state, settle);
+        let followed = Self {
+            client,
+            goa,
+            _following: zbus::block_on(following).unwrap(),
+            _service: service,
+            _bus: bus,
+            _dir: dir,
+        };
+        wait_until("the folder", || followed.folders() == 1);
+        followed
+    }
+
+    fn folders(&self) -> usize {
+        let folders = call::<_, Vec<(String, String)>>(&self.client, "ListFolders", &());
+        folders.unwrap().len()
+    }
+
+    fn switch_files_off(&self) {
+        self.goa.switch_files("account_1", false);
+        wait_until("no folder", || self.folders() == 0);
+    }
+}
+
 #[test]
 fn an_account_with_files_off_is_not_searched() {
-    let bus = Bus::start();
     let on = DavServer::with(&[("plan.txt", "x")]);
     let off = DavServer::with(&[("plan.md", "x")]);
-    let goa = Goa::start(
-        &bus.address,
-        &[
-            Account::nextcloud("account_1", &on),
-            Account::nextcloud("account_2", &off),
-        ],
-    );
-    goa.switch_files("account_2", false);
-    let dir = tempfile::tempdir().unwrap();
-    let (home, state) = (dir.path().join("home"), dir.path().join("state"));
-    fs::create_dir(&home).unwrap();
-    fs::create_dir(&state).unwrap();
-    let client = zbus::block_on(connect(&bus.address).build()).unwrap();
-    let builder = service::serve(connect(&bus.address), Vec::new());
-    let service = zbus::block_on(builder.build()).unwrap();
-    let settle = Duration::from_millis(20);
-    let following = accounts::follow(&service, &home, &state, settle);
-    let _following = zbus::block_on(following).unwrap();
-    let folders = || call::<_, Vec<(String, String)>>(&client, "ListFolders", &()).unwrap();
-    wait_until("the folder", || folders().len() == 1);
+    let followed = Followed::new(&on, Some(&off));
 
-    assert_eq!(search(&client, &["plan"]).len(), 1);
+    assert_eq!(search(&followed.client, &["plan"]).len(), 1);
     assert_eq!(off.requests(), [""; 0]);
 
-    goa.switch_files("account_1", false);
-    wait_until("no folder", || folders().is_empty());
+    followed.switch_files_off();
     let before = on.requests();
-    assert_eq!(search(&client, &["plan"]), [""; 0]);
+    assert_eq!(search(&followed.client, &["plan"]), [""; 0]);
     assert_eq!(on.requests(), before);
     assert_eq!(off.requests(), [""; 0]);
+}
+
+/// Holds the first `method` request until the returned sender is dropped, and
+/// tells when it has arrived. The server answers one request at a time, so the
+/// later ones wait too.
+fn hold(server: &DavServer, method: &'static str) -> (mpsc::Receiver<()>, mpsc::Sender<()>) {
+    let (arrived, arrival) = mpsc::channel();
+    let (release, released) = mpsc::channel::<()>();
+    let mut held = false;
+    server.answer(move |request| {
+        if request.method == method && !std::mem::replace(&mut held, true) {
+            let _ = arrived.send(());
+            let _ = released.recv_timeout(SHELL_DEADLINE);
+        }
+        None
+    });
+    (arrival, release)
+}
+
+#[test]
+fn a_waiting_search_is_not_sent_once_files_is_switched_off() {
+    let server = DavServer::with(&[("plan.txt", "x")]);
+    let followed = Followed::new(&server, None);
+    let (arrival, release) = hold(&server, "SEARCH");
+    std::thread::scope(|scope| {
+        // The last one has to wait for one of the others.
+        for query in ["pla", "plan", "plan.", "plan.t"] {
+            scope.spawn(|| search(&followed.client, &[query]));
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        arrival.recv_timeout(SHELL_DEADLINE).unwrap();
+        followed.switch_files_off();
+        drop(release);
+    });
+    // Time for a request that should not come.
+    std::thread::sleep(Duration::from_millis(500));
+    // Only the one that was already there.
+    assert_eq!(searches(&server), 1, "{:?}", server.requests());
+}
+
+#[test]
+fn files_switched_off_while_the_user_id_is_asked_for_stops_the_search() {
+    let server = DavServer::with(&[("plan.txt", "x")]);
+    let followed = Followed::new(&server, None);
+    let (arrival, release) = hold(&server, "PROPFIND");
+    std::thread::scope(|scope| {
+        let found = scope.spawn(|| search(&followed.client, &["plan"]));
+        arrival.recv_timeout(SHELL_DEADLINE).unwrap();
+        followed.switch_files_off();
+        drop(release);
+        assert_eq!(found.join().unwrap(), [""; 0]);
+    });
+    assert_eq!(searches(&server), 0, "{:?}", server.requests());
 }
 
 /// A stand-in for the desktop portal, which opens addresses.

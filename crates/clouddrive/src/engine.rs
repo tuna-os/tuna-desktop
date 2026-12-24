@@ -134,11 +134,20 @@ pub trait Engine: Send + Sync {
     /// must never create, restore or delete a version.
     fn versions(&self, path: &str) -> Result<Option<Vec<Version>>, EngineError>;
 
-    /// Files whose name contains `query`, at most `limit` of them, without
-    /// regard to case if the service ignores it. Every character of the query
-    /// is literal. Read-only. Should give up after a few seconds: a person is
-    /// waiting, and later searches wait for this one.
-    fn search(&self, _query: &str, _limit: usize) -> Result<Vec<SearchHit>, EngineError> {
+    /// Files whose name contains every word of `query`, in any order, at most
+    /// `limit` of them, without regard to case if the service ignores it. Every
+    /// character of a word is literal. Read-only. Should give up after a few
+    /// seconds: a person is waiting, and later searches may wait for this one.
+    ///
+    /// `wanted` turns false when the drive is removed. An engine that sends
+    /// more than one request asks before each further one, and then returns no
+    /// hits instead.
+    fn search(
+        &self,
+        _query: &str,
+        _limit: usize,
+        _wanted: &dyn Fn() -> bool,
+    ) -> Result<Vec<SearchHit>, EngineError> {
         Err(EngineError::Unsupported)
     }
 

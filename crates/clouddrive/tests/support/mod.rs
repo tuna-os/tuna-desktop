@@ -345,8 +345,13 @@ impl Engine for Https {
         self.0.upload(path, content, size, replaces)
     }
 
-    fn search(&self, query: &str, limit: usize) -> Result<Vec<SearchHit>, EngineError> {
-        self.0.search(query, limit)
+    fn search(
+        &self,
+        query: &str,
+        limit: usize,
+        wanted: &dyn Fn() -> bool,
+    ) -> Result<Vec<SearchHit>, EngineError> {
+        self.0.search(query, limit, wanted)
     }
 
     fn web_url(&self, path: &str) -> Result<Option<String>, EngineError> {

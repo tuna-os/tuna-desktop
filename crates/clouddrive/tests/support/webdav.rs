@@ -428,15 +428,26 @@ fn search(body: &[u8], state: &State) -> Vec<u8> {
         let below = scope.strip_prefix("/files/alice-id")?;
         (below.is_empty() || below.starts_with('/')).then(|| below.trim_matches('/').to_owned())
     });
-    let (Some(below), Some(pattern)) = (below, text("literal")) else {
+    let patterns: Vec<Vec<char>> = document
+        .descendants()
+        .filter(|node| node.has_tag_name(("DAV:", "literal")))
+        .map(|node| {
+            node.text()
+                .unwrap_or_default()
+                .to_lowercase()
+                .chars()
+                .collect()
+        })
+        .collect();
+    let (Some(below), false) = (below, patterns.is_empty()) else {
         return status("400 Bad Request");
     };
     let limit = text("nresults").map_or(usize::MAX, |limit| limit.parse().unwrap());
-    let pattern: Vec<char> = pattern.to_lowercase().chars().collect();
     let matches = |path: &&String| {
         let inside = below.is_empty() || path.starts_with(&format!("{below}/"));
         let name = path.rsplit('/').next().unwrap().to_lowercase();
-        inside && like(&pattern, &name.chars().collect::<Vec<_>>())
+        let name: Vec<char> = name.chars().collect();
+        inside && patterns.iter().all(|pattern| like(pattern, &name))
     };
     let found = state.files.keys().filter(matches).take(limit);
     let entries: String = found

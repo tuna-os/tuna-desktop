@@ -25,6 +25,7 @@
 - proof:G-CLOUDDRIVE-ACCOUNT
 - proof:G-CLOUDDRIVE-ACCOUNT-LIVE
 - proof:G-CLOUDDRIVE-SERVICE
+- proof:G-CLOUDDRIVE-SEARCH
 - proof:G-QS-CLOUD-DRIVES
 - proof:G-QS-CLOUD-DRIVES-REASON
 - proof:G-QS-CLOUD-DRIVES-ABSENT
@@ -241,6 +242,9 @@
 - cargo:a_cloud_result_outside_the_drive_is_dropped
 - cargo:a_stuck_server_neither_delays_a_cloud_search_nor_hides_other_drives
 - cargo:typing_does_not_pile_up_searches_on_a_stuck_drive
+- cargo:the_last_query_typed_does_not_wait_for_a_slow_older_one
+- cargo:a_waiting_search_is_not_sent_once_files_is_switched_off
+- cargo:files_switched_off_while_the_user_id_is_asked_for_stops_the_search
 - cargo:a_short_cloud_search_sends_no_request
 - cargo:a_server_that_is_not_nextcloud_is_not_searched
 - cargo:an_account_with_files_off_is_not_searched
@@ -257,7 +261,7 @@ The service opens a drive, in a new folder of its own, for each Nextcloud accoun
 The contract can give a file's web address, and a Files menu plugin (`share/nautilus-python/extensions/tuna-clouddrive.py`) uses it for Open in Browser and Copy Link on cloud items ([#1979](https://github.com/tuna-os/tuna-desktop/issues/1979)). The plugin's functions are tested against the service; it is not installed yet and has not been tested inside a running Nautilus.
 The contract can list a file's earlier versions, and the WebDAV engine reads them from Nextcloud's versions collection. This works for the address that GOA gives every Nextcloud account, `remote.php/webdav`, where the engine asks the server for the user id, and for `remote.php/dav/files/<user id>`. It is tested only against the stand-in for GOA and the WebDAV test server, and no version can be restored.
 Items without bytes, such as native Google Docs, are web-only: the core never downloads them as an empty file. Opening them in the browser by default still needs placeholders on disk.
-The service also serves the shell's search interface (`org.gnome.Shell.SearchProvider2`, [#1978](https://github.com/tuna-os/tuna-desktop/issues/1978)): a search by name on the Nextcloud drives that are open, whose results open in the browser. It is tested only against the WebDAV test server and stand-ins for GOA and the desktop portal, **not against a real Nextcloud**. No provider `.ini` or desktop file is installed, because no package has the service, so users see nothing of it. There is no cloud content in Recent.
+The service also serves the shell's search interface (`org.gnome.Shell.SearchProvider2`, [#1978](https://github.com/tuna-os/tuna-desktop/issues/1978)): a search by name, for all the words typed, on the Nextcloud drives that are open, whose results open in the browser. A request that has not been sent when a drive is removed is not sent. It is tested only against the WebDAV test server and stand-ins for GOA and the desktop portal, **not against a real Nextcloud**. No provider `.ini` or desktop file is installed, because no package has the service, so users see nothing of it. There is no cloud content in Recent.
 The contract also gives the overall status and can pause syncing. The shell's Cloud Drives tile (`crates/shell-gtk/src/cloud_drives.rs`, [#1978](https://github.com/tuna-os/tuna-desktop/issues/1978)) shows it, pauses and resumes, and opens a drive's folder. The shell also shows a notification for conflicts, whose Show Conflict selects both versions in the file manager, and one when syncing fails. All of it is proved in the nested shell against a stand-in for the service (`scripts/tuna-gtk-shell-proof --cloud-drives-only`), and users see none of it yet, because no service is installed yet.
 Nothing is installed or user-visible yet: no package has the service, and there is no question about unsynced changes when an account is switched off, no OneDrive or Google Drive engine, FUSE placeholders, emblems, Sign in again or Flatpak portal journey.
 Contract, data-safety rules and open questions: [ADR 0020](../adr/0020-cloud-drive-service.md).
