@@ -31,6 +31,12 @@
 //!   (`Wallpaper::still_element`) instead ([`Behind::still`]). It samples
 //!   nothing, so it adds no damage.
 //!
+//! Window clones (overview previews, Alt+Tab thumbnails) blur too, as
+//! Mutter's surface actor paints its blur inside every clone's paint:
+//! region and radius scaled with the clone ([`quad_rects`]), sampling
+//! what the frame holds beneath the clone. Only regions clients committed;
+//! Blur my Shell's whole-window blur is not drawn on clones.
+//!
 //! Nothing here runs unless a surface has a committed blur region.
 
 use std::collections::hash_map::DefaultHasher;
@@ -448,20 +454,34 @@ fn pixel_edge(v: f64) -> i32 {
 /// The surface-local blur region `rects` in frame pixels, for a surface
 /// drawn at `geometry` with `sx` × `sy` frame pixels per logical pixel,
 /// clipped to it: the pixels Mutter's quads cover ([`pixel_edge`]).
+#[cfg(test)]
 pub(crate) fn frame_rects(
     rects: &[Rectangle<i32, Logical>],
     geometry: PhysicalRect,
     sx: f64,
     sy: f64,
 ) -> Vec<PhysicalRect> {
-    let x = |v: i32| pixel_edge(f64::from(geometry.loc.x) + f64::from(v) * sx);
-    let y = |v: i32| pixel_edge(f64::from(geometry.loc.y) + f64::from(v) * sy);
+    quad_rects(rects, geometry.to_f64(), geometry, sx, sy)
+}
+
+/// The surface-local blur region `rects` in frame pixels, for a surface
+/// drawn on `quad` (fractional, as a window clone's is) with `sx` × `sy`
+/// frame pixels per logical pixel, clipped to the pixels `drawn` of it.
+pub(crate) fn quad_rects(
+    rects: &[Rectangle<i32, Logical>],
+    quad: Rectangle<f64, Physical>,
+    drawn: PhysicalRect,
+    sx: f64,
+    sy: f64,
+) -> Vec<PhysicalRect> {
+    let x = |v: i32| pixel_edge(quad.loc.x + f64::from(v) * sx);
+    let y = |v: i32| pixel_edge(quad.loc.y + f64::from(v) * sy);
     rects
         .iter()
         .filter_map(|r| {
             let (x0, y0) = (x(r.loc.x), y(r.loc.y));
             let (x1, y1) = (x(r.loc.x + r.size.w), y(r.loc.y + r.size.h));
-            Rectangle::new((x0, y0).into(), (x1 - x0, y1 - y0).into()).intersection(geometry)
+            Rectangle::new((x0, y0).into(), (x1 - x0, y1 - y0).into()).intersection(drawn)
         })
         .collect()
 }
@@ -482,13 +502,13 @@ pub(crate) fn downscale_factor(width: f32, height: f32, radius: f32) -> f32 {
 /// `meta_background_blur_expand_redraw_clip`: damage that touches a
 /// blur's sample area takes all of it (within `output`), until no blur
 /// adds more (one blur's area may reach another's).
-pub(crate) fn expand_damage(
+pub(crate) fn expand_damage<'a>(
     mut damage: Vec<PhysicalRect>,
-    blurs: &[Behind],
+    blurs: impl IntoIterator<Item = &'a Behind>,
     output: PhysicalRect,
 ) -> Vec<PhysicalRect> {
     let samples: Vec<PhysicalRect> = blurs
-        .iter()
+        .into_iter()
         .filter_map(Behind::sample)
         .filter_map(|sample| sample.intersection(output))
         .collect();

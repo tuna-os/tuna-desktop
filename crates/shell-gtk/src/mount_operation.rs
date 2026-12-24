@@ -902,6 +902,77 @@ mod tests {
         );
     }
 
+    /// Where AT-SPI says a widget is in its window: GTK adds up each
+    /// widget's bounds in its parent, which leaves out every ancestor's CSS
+    /// padding and border. V-ENCRYPTED-MEDIA and V-MOUNT-HANDLER click
+    /// there.
+    fn accessible_centre(widget: &gtk::Widget) -> (f32, f32) {
+        let (mut x, mut y) = (0, 0);
+        let (_, _, width, height) = widget.bounds().expect("allocated");
+        let mut next = Some(widget.clone());
+        while let Some(current) = next {
+            let (dx, dy, _, _) = current.bounds().expect("allocated");
+            (x, y) = (x + dx, y + dy);
+            next = current.parent();
+        }
+        ((x + width / 2) as f32, (y + height / 2) as f32)
+    }
+
+    #[test]
+    fn actual_gtk_mount_dialog_buttons_are_hit_by_their_accessible_extents() {
+        // GTK belongs to one thread: the gtk-shell lane runs this test alone.
+        if std::env::var_os("TUNA_REQUIRE_MOUNT_DIALOG").is_none() {
+            return;
+        }
+        assert!(std::env::var_os("WAYLAND_DISPLAY").is_none());
+        gtk::init().expect("actual GTK display required");
+        let style = gtk::CssProvider::new();
+        style.load_from_string(include_str!("style.css"));
+        gtk::style_context_add_provider_for_display(
+            &gtk::gdk::Display::default().expect("display"),
+            &style,
+            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+        );
+        let window = gtk::Window::new();
+        for class in ["tuna-end-session", "tuna-polkit", "tuna-mount-operation"] {
+            window.add_css_class(class);
+        }
+        let card = ChoiceCard::new(Rc::new(|_| {}));
+        card.update(
+            "Authentication Required\nA passphrase is needed",
+            &[],
+            &["Unlock".to_owned(), "Cancel".to_owned()],
+        );
+        window.set_child(Some(&card.card));
+        window.set_default_size(800, 600);
+        window.present();
+        let context = glib::MainContext::default();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while card.card.width() == 0 {
+            assert!(std::time::Instant::now() < deadline, "never allocated");
+            context.iteration(false);
+        }
+        let mut button = card.buttons.first_child();
+        let mut checked = 0;
+        while let Some(current) = button {
+            let drawn = current.compute_bounds(&window).expect("allocated");
+            let label = current.first_child().expect("a label");
+            // The gate clicks the innermost node of the button's name.
+            let (x, y) = accessible_centre(&label);
+            assert!(
+                drawn.contains_point(&gtk::graphene::Point::new(x, y)),
+                "accessible centre ({x}, {y}) is outside the button at {drawn:?}"
+            );
+            checked += 1;
+            button = current.next_sibling();
+        }
+        assert_eq!(checked, 2);
+        window.destroy();
+        println!(
+            "MOUNT-BUTTON-EXTENTS pass the mount dialog's buttons are drawn where a click on their accessible extents lands"
+        );
+    }
+
     #[test]
     fn pim_is_empty_or_a_decimal_number() {
         assert_eq!(parse_pim(""), Some(0));

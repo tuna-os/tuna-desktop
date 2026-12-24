@@ -743,6 +743,7 @@ gtk-shell	motion-pairing/assertions.txt	MP-INSTANT
 gtk-shell	motion-pairing/assertions.txt	MP-MINIMIZE
 gtk-shell	motion-pairing/assertions.txt	MP-OPEN-CLOSE
 gtk-shell	motion-pairing/assertions.txt	MP-SIZE-CHANGE
+gtk-shell	mount-buttons/assertions.txt	MOUNT-BUTTON-EXTENTS
 gtk-shell	mount-processes/assertions.txt	MOUNT-PROCESSES
 gtk-shell	notify-link/assertions.txt	NOTIFY-LINK-A11Y
 gtk-shell	notify-stack/assertions.txt	NOTIFY-STACK
@@ -788,6 +789,7 @@ gtk-shell	preview-close/assertions.txt	G-OV-CLOSE-X11
 gtk-shell	preview-close/assertions.txt	G-SHELL-CAIRO
 gtk-shell	preview-close/assertions.txt	G-SHELL-STABLE
 gtk-shell	protocols/assertions.txt	G-BACKGROUND-BLUR
+gtk-shell	protocols/assertions.txt	G-BACKGROUND-BLUR-CLONE
 gtk-shell	protocols/assertions.txt	G-FRAME-PACING
 gtk-shell	protocols/assertions.txt	G-IDLE-INHIBITOR
 gtk-shell	protocols/assertions.txt	G-OSK-INPUT-PANEL
