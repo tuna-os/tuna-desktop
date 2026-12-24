@@ -58,6 +58,8 @@ V-SEARCH-DISABLE-EXTERNAL (`scripts/lib/vm_search_gates.py`) checks there that `
 V-SEARCH-ENABLED (`scripts/lib/vm_search_gates.py`) checks there that a `DefaultDisabled` provider is not asked until `enabled`, set live, names it, that it is then asked and shows its rows, and that it is off again when the key is restored, while another provider answers the same query throughout.
 No passing Marlin run is recorded here for V-ICON-THEME, V-SEARCH-DISABLE-EXTERNAL, V-SEARCH-ENABLED, V-LOCK-BACKGROUND-COLORS or V-LOCK-POWER-MENU.
 The GNOME 51 side of these pairs is the `settings-scenes` mode of `.github/workflows/gnome-reference-capture.yml` (`scripts/tuna-gnome-reference --settings-scenes`), judged by `scripts/tuna-settings-scenes-reference` against what each gate expects of Tuna Desktop.
+The capture's accent scene opens GNOME's tile preview directly, not by a held drag.
+The judge's V-LOCK-POWER-MENU verdict covers the Power button and its rows only, not the gate's Escape, confirmation and Cancel steps.
 It ran in [capture run 51652681713](https://github.com/tuna-os/tuna-desktop/actions/runs/51652681713) on GNOME Shell 51.2 (`gnome-shell-51.2-1.fc45`, `mutter-51.2-1.fc45`, `gtk4-4.24.2-2.fc45`; `image.txt` image `8fccfcb9308d133564fb625511cc2c13c2539487a4ac8c3900dd611d5cfd1c9d`), headless at 1280x800:
 
 | Gate | GNOME 51.2 | What the verdict covers |
@@ -86,6 +88,4 @@ Whether Tuna Desktop keeps this deviation or follows GNOME needs an owner decisi
 
 V-LOCK-POWER-MENU was inconclusive because of the capture's fixture: its `org.gnome.SessionManager` stand-in had no `CanReboot` and answered `CanShutdown` with the wrong type, so the unlocked session offered no `Restart…` or `Power Off…`.
 The fixture is fixed; a new `settings-scenes` capture is needed.
-Its accent scene opens GNOME's tile preview directly, not by a held drag.
-Its V-LOCK-POWER-MENU verdict covers the Power button and its rows only, not the gate's Escape, confirmation and Cancel steps.
 Key-count coverage is not behaviour coverage: 11 GNOME-Settings-exposed implemented keys still have only consumer tests (listed as `observable proof pending`), and 2 keys are unimplemented ([#356](https://github.com/tuna-os/tuna-desktop/issues/356) and [#347](https://github.com/tuna-os/tuna-desktop/issues/347))
