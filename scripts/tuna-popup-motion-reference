@@ -1,0 +1,246 @@
+#!/usr/bin/python3
+"""Distil a GNOME 51 popup capture into tests/gnome-reference/popup-motion-reference.json.
+
+Usage: tuna-popup-motion-reference [--capture DIR] [--out FILE] [--publish]
+
+DIR is the output of `scripts/tuna-gnome-reference --popup-motion`
+(popup-motion.json, its frames and image.txt; default
+target/gnome-reference-popup-motion). For the quick-settings submenu with the
+menu's dim, and Alt+Tab's thumbnail strip and popup, the reference keeps each
+transition's start, duration, delay and easing mode, and what GNOME drew at each
+time. A capture that failed, is not from GNOME Shell 51, lacks a family, time,
+frame or finite value, or does not start, move and end as such a transition must
+is rejected, so a partial capture cannot become the measured reference. Values
+are never compared with Tuna Desktop's: finding such differences is the purpose.
+
+--publish also prints the reference as one compact JSON line, the last line of
+stdout, prefixed POPUP-MOTION-REFERENCE; in GitHub Actions it adds a notice and
+the step summary. A reference too long for one notice is split into a notice for
+the identity and one for each family. A rejected capture still fails, after its
+raw measurements are printed on a line prefixed POPUP-MOTION-RAW, and emits no
+notice.
+"""
+import argparse
+import hashlib
+import json
+import math
+import os
+import re
+import sys
+from pathlib import Path
+
+root = Path(__file__).resolve().parent.parent
+SCRIPT = root / "tests/gnome-reference/popup-motion.js"
+SUBMENU_DELAYS = [0, 50, 100, 150, 200, 250, 300, 350, 400]
+FADE_DELAYS = [0, 25, 50, 75, 100]
+# What the reference keeps of every actor, with each field's number of values.
+DRAWN = {"opacity": 1, "position": 2, "size": 2}
+MENU = DRAWN | {"dim": 1}
+DIM = "@effects.dim.brightness"
+# Per actor: the properties GNOME must animate and the fields kept.
+SUBMENU = {"submenu": (("height",), DRAWN), "content": (("opacity",), DRAWN), "menu": ((DIM,), MENU)}
+# Family: its sample times, its actors, what must move, and for a motion in two
+# steps the transition of each. A move is (actor, field, direction): "up" rises
+# from 0, "down" falls to 0; the dim has no zero end.
+FAMILIES = {
+    "quick-submenu-open": (SUBMENU_DELAYS, SUBMENU,
+                           (("submenu", "height", "up"), ("content", "opacity", "up"), ("menu", "dim", "down")),
+                           (("submenu", "height"), ("content", "opacity"))),
+    "quick-submenu-close": (SUBMENU_DELAYS, SUBMENU,
+                            (("submenu", "height", "down"), ("content", "opacity", "down"), ("menu", "dim", "up")),
+                            (("content", "opacity"), ("submenu", "height"))),
+    "switcher-thumbnails-in": (FADE_DELAYS, {"popup": ((), DRAWN), "thumbnails": (("opacity",), DRAWN)},
+                               (("thumbnails", "opacity", "up"),), None),
+    "switcher-popup-out": (FADE_DELAYS, {"popup": (("opacity",), DRAWN)}, (("popup", "opacity", "down"),), None),
+}
+NOTICE_LIMIT = 4096  # GitHub cuts a longer notice
+TITLE = "GNOME 51 popup surfaces"
+
+
+def fail(message):
+    raise SystemExit(f"tuna-popup-motion-reference: {message}")
+
+
+def finite(where, name, value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        fail(f"{where}: {name} is {value}, not a finite number")
+    return value
+
+
+def field(where, record, name, count=1):
+    value = record.get(name)
+    if count == 1:
+        return finite(where, name, value)
+    if not isinstance(value, list) or len(value) != count:
+        fail(f"{where}: {name} is {value}, expected {count} numbers")
+    return [finite(where, name, v) for v in value]
+
+
+def distil_transitions(name, family, actors, steps, end):
+    kept = []
+    for t in family["transitions"]:
+        where = f"{name} {t.get('actor')} {t.get('property')}"
+        times = {key: field(where, t, key) for key in ("start_ms", "duration_ms", "delay_ms")}
+        if times["duration_ms"] <= 0 or min(times.values()) < 0:
+            fail(f"{where}: implausible timing {times}")
+        if sum(times.values()) > end:
+            fail(f"{where}: runs until {sum(times.values())} ms, after the last sample at {end} ms")
+        if not isinstance(t.get("mode"), str) or not t["mode"]:
+            fail(f"{where}: missing the easing mode")
+        kept.append({"actor": t["actor"], "property": t["property"], **times, "mode": t["mode"]})
+    for actor, (properties, _) in actors.items():
+        started = [t["property"] for t in kept if t["actor"] == actor]
+        for wanted in properties:
+            if started.count(wanted) != 1:
+                fail(f"{name}: GNOME started {started.count(wanted)} {actor} {wanted} transitions, expected 1")
+    if steps:
+        first, second = (next(t for t in kept if (t["actor"], t["property"]) == step) for step in steps)
+        ends = first["start_ms"] + first["delay_ms"] + first["duration_ms"]
+        if second["start_ms"] != ends:
+            fail(f"{name}: {' '.join(steps[1])} starts at {second['start_ms']} ms, "
+                 f"not when {' '.join(steps[0])} ends at {ends} ms")
+    return kept
+
+
+def distil_samples(name, family, delays, actors, directory):
+    times = [s.get("t_ms") for s in family["samples"]]
+    if times != delays:
+        fail(f"{name}: sampled at {times} ms, expected {delays}")
+    kept = []
+    for s in family["samples"]:
+        path = directory / s["png"]
+        if not path.is_file() or not path.stat().st_size:
+            fail(f"{name}: frame {s['png']} is missing")
+        sample = {"t_ms": s["t_ms"]}
+        for actor, (_, fields) in actors.items():
+            where = f"{name} {actor} at {s['t_ms']} ms"
+            if actor not in s["actors"]:
+                fail(f"{where}: not recorded")
+            values = {f: field(where, s["actors"][actor], f, count) for f, count in fields.items()}
+            for f in ("opacity", "dim"):
+                if f in values and not 0 <= values[f] <= 255:
+                    fail(f"{where}: {f} is outside 0 to 255: {values[f]}")
+            width, height = values["size"]
+            # A closed submenu has no height, and so may the box inside it.
+            if width <= 0 or height < 0 or (height == 0 and actor not in ("submenu", "content")):
+                fail(f"{where}: nothing is drawn: size {values['size']}")
+            sample[actor] = values
+        kept.append(sample)
+    return kept
+
+
+def check_moves(name, samples, moves):
+    """Each moving value goes from one end to the other, through values between."""
+    for actor, f, direction in moves:
+        values = [s[actor]["size"][1] if f == "height" else s[actor][f] for s in samples]
+        first, last = values[0], values[-1]
+        moved = first < last if direction == "up" else first > last
+        if f != "dim":
+            moved = moved and (first if direction == "up" else last) == 0
+        if not moved:
+            zero = "" if f == "dim" else " from 0" if direction == "up" else " to 0"
+            fail(f"{name}: {actor} {f} does not go {direction}{zero}: {values}")
+        if all(v in (first, last) for v in values):
+            fail(f"{name}: {actor} {f} only jumps: {values}")
+
+
+def distil_family(name, family, directory):
+    if family.get("error"):
+        fail(f"{name}: {family['error']}")
+    delays, actors, moves, steps = FAMILIES[name]
+    transitions = distil_transitions(name, family, actors, steps, delays[-1])
+    samples = distil_samples(name, family, delays, actors, directory)
+    check_moves(name, samples, moves)
+    if name == "switcher-thumbnails-in" and min(s["popup"]["opacity"] for s in samples) <= 0:
+        fail(f"{name}: popup is not shown while its thumbnails fade in")
+    return {"trigger": family["trigger"], "transitions": transitions, "samples": samples}
+
+
+def distil(capture, image, directory):
+    if capture.get("error"):
+        fail(f"capture failed in {capture.get('stage')}: {capture['error']}")
+    for name in ("gnome_shell", "monitor", "families"):
+        if capture.get(name) is None:
+            fail(f"capture is missing {name}")
+    if not re.match(r"51(\.|$)", str(capture["gnome_shell"])):
+        fail(f"captured on GNOME Shell {capture['gnome_shell']}, expected 51")
+    if not re.fullmatch(r"\d+x\d+", capture["monitor"]):
+        fail(f"monitor is {capture['monitor']}, expected WIDTHxHEIGHT")
+    identity = image.split()
+    if len(identity) < 2 or identity[0] != "image":
+        fail("image.txt has no image identity")
+    if set(capture["families"]) != set(FAMILIES):
+        fail(f"families are {list(capture['families'])}, expected {list(FAMILIES)}")
+    return rounded({
+        "gnome": {
+            "gnome_shell": capture["gnome_shell"],
+            "monitor": capture["monitor"],
+            "image": identity,
+            "popup_motion_js_sha256": hashlib.sha256(SCRIPT.read_bytes()).hexdigest(),
+            "source": "https://gitlab.gnome.org/GNOME/gnome-shell/-/tree/51.0/js/ui",
+        },
+        "families": {name: distil_family(name, capture["families"][name], directory) for name in FAMILIES},
+    })
+
+
+def rounded(value):
+    if isinstance(value, float):
+        return round(value, 5)
+    if isinstance(value, list):
+        return [rounded(v) for v in value]
+    if isinstance(value, dict):
+        return {k: rounded(v) for k, v in value.items()}
+    return value
+
+
+def compact(value):
+    return json.dumps(value, separators=(",", ":"))
+
+
+def escaped(value):
+    return compact(value).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+
+def publish(reference):
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        notices = [(TITLE, reference)]
+        if len(escaped(reference)) > NOTICE_LIMIT:
+            notices = [(TITLE, {"gnome": reference["gnome"]}),
+                       *((f"{TITLE}: {name}", family) for name, family in reference["families"].items())]
+        for title, value in notices:
+            print(f"::notice title={title}::{escaped(value)}")
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with open(summary, "a") as f:
+            f.write(f"### {TITLE}\n\n```json\n{json.dumps(reference, indent=1)}\n```\n")
+    print(f"POPUP-MOTION-REFERENCE {compact(reference)}")
+
+
+def main(argv):
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--capture", type=Path, default=root / "target/gnome-reference-popup-motion")
+    p.add_argument("--out", type=Path, default=root / "tests/gnome-reference/popup-motion-reference.json")
+    p.add_argument("--publish", action="store_true",
+                   help="print the reference, or a rejected capture's raw measurements, for the job log")
+    a = p.parse_args(argv)
+    try:
+        capture = json.loads((a.capture / "popup-motion.json").read_text())
+        image = (a.capture / "image.txt").read_text()
+    except (OSError, ValueError) as e:
+        fail(f"cannot read the capture in {a.capture}: {e}")
+    try:
+        reference = distil(capture, image, a.capture)
+    except (SystemExit, AttributeError, KeyError, TypeError) as e:
+        if a.publish:
+            print(f"POPUP-MOTION-RAW {compact(capture)}", flush=True)
+        if isinstance(e, SystemExit):
+            raise
+        fail(f"capture is malformed: {e!r}")
+    a.out.parent.mkdir(parents=True, exist_ok=True)
+    a.out.write_text(json.dumps(reference, indent=1) + "\n")
+    print(f"tuna-popup-motion-reference: GNOME {capture['gnome_shell']} popup surfaces -> {a.out}")
+    if a.publish:
+        publish(reference)
+
+
+main(sys.argv[1:])
