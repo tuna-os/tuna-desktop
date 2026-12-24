@@ -2770,8 +2770,8 @@ jobs:
       - name: Prove ICC descriptions and surface feedback on real capture consumers
         if: ${{ matrix.shard == 4 && !cancelled() }}
         run: /usr/bin/python3 scripts/tuna-color-capture-proof --mode icc --compositor target/debug/tuna-compositor --color-client target/debug/examples/tuna-color-pixel-client --artifacts gtk-shell-artifacts/colour-icc
-      # G-SCREENCAST-CURSOR-METADATA (#590): ScreenCast cursor-mode 2 read by
-      # a real PipeWire consumer while the pointer moves.
+      # G-SCREENCAST-CURSOR-METADATA and -WINDOW (#590): ScreenCast cursor
+      # modes read by a real PipeWire consumer while the pointer moves.
       - name: Prove screen-cast cursor metadata on real capture consumers
         if: ${{ matrix.shard == 4 && !cancelled() }}
         timeout-minutes: 5

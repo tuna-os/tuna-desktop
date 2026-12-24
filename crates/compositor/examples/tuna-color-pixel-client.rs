@@ -60,6 +60,10 @@ use wayland_protocols::xdg::shell::client::{
 /// The BT.2020/PQ code value the window shows (8-bit, R G B).
 const CODE: [u8; 3] = [140, 120, 100];
 
+/// `--windowed`: the window geometry's size, and the margin around it.
+const WINDOWED_SIZE: [i32; 2] = [400, 300];
+const SHADOW: i32 = 20;
+
 #[derive(Default)]
 struct Client {
     globals: HashMap<String, (u32, u32)>,
@@ -417,12 +421,15 @@ fn main() {
     let mut code = CODE;
     let mut screenshot = None;
     let mut hide_cursor_corner = false;
+    let mut windowed = false;
     let mut night_light_kelvin: Option<u32> = None;
     while let Some(option) = args.next() {
         if option == "--check-screenshot" {
             screenshot = Some(args.next().expect("--check-screenshot PATH"));
         } else if option == "--hide-cursor-corner" {
             hide_cursor_corner = true;
+        } else if option == "--windowed" {
+            windowed = true;
         } else if option == "--sdr" {
             source = Source::Sdr;
         } else if option == "--unmanaged" {
@@ -443,7 +450,7 @@ fn main() {
             );
         } else {
             panic!(
-                "expected --hide-cursor-corner, --sdr, --unmanaged, --icc, --highlight, --white, --night-light KELVIN or --check-screenshot PATH"
+                "expected --hide-cursor-corner, --windowed, --sdr, --unmanaged, --icc, --highlight, --white, --night-light KELVIN or --check-screenshot PATH"
             );
         }
     }
@@ -508,7 +515,9 @@ fn main() {
     let toplevel = xdg.get_toplevel(&qh, ());
     toplevel.set_app_id("tuna-color-pixel".into());
     toplevel.set_title("Colour pixel proof".into());
-    toplevel.set_fullscreen(None);
+    if !windowed {
+        toplevel.set_fullscreen(None);
+    }
     surface.commit();
     while !client.configured || client.described.is_none() {
         queue.blocking_dispatch(&mut client).unwrap();
@@ -539,7 +548,14 @@ fn main() {
             tf.as_deref().unwrap_or("none")
         );
     }
-    let (width, height) = client.size.expect("a fullscreen size");
+    let (width, height) = if windowed {
+        // A floating window inside a client-side shadow margin.
+        let [w, h] = WINDOWED_SIZE;
+        xdg.set_window_geometry(SHADOW, SHADOW, w, h);
+        (w + 2 * SHADOW, h + 2 * SHADOW)
+    } else {
+        client.size.expect("a fullscreen size")
+    };
 
     let stride = width * 4;
     let len = (stride * height) as usize;
