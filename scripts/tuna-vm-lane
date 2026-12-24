@@ -4560,23 +4560,35 @@ def run_confirmed_power_gates(qmp, agent_path, out, serial_path, vm, record, *, 
 
     V-PRIVACY-PERSIST (#356) sets privacy keys in the session that Restart…
     ends and reads them back in the next one; V-DATETIME-PERSIST (#359) does
-    the same with a time zone."""
+    the same with a time zone, and V-FOCUS-PERSIST (#347) with the focus
+    policy, set last."""
     from vm_datetime_persist import DatetimePersist
+    from vm_focus_persist import FocusPersist
     from vm_retention import PrivacyPersist
-    persists = [kind(os.path.join(out, "lifecycle"), record) for kind in (PrivacyPersist, DatetimePersist)]
+    persists = [kind(os.path.join(out, "lifecycle"), record)
+                for kind in (PrivacyPersist, DatetimePersist, FocusPersist)]
     scratch_ppm = os.path.join(out, "confirmed-power-greeter.ppm")
     result, agent = {}, None
     gate = "V-RESTART"
 
-    def persistence(step):
+    def reconnect():
+        """Whether the agent's connection was unusable, and so replaced."""
         nonlocal agent
+        if not getattr(agent, "poisoned", False):
+            return False
+        agent.close()
+        agent = guest_agent.GuestAgent(agent_path)
+        return True
+
+    def persistence(step):
         for persist in persists:
             getattr(persist, step)(agent)
             # A probe that timed out leaves its connection unusable; the next
-            # probe and the power gates go on with a fresh one.
-            if getattr(agent, "poisoned", False):
-                agent.close()
-                agent = guest_agent.GuestAgent(agent_path)
+            # probe and the power gates go on with a fresh one, on which the
+            # focus policy first puts the user's values back.
+            if reconnect() and isinstance(persist, FocusPersist):
+                persist.recover(agent)
+                reconnect()
     try:
         agent = guest_agent.GuestAgent(agent_path)
         result["lane_boot"] = agent.run("greeter")["boot_id"]
@@ -6367,10 +6379,12 @@ def main():
             results.setdefault(gate, (False, NotReached("the lifecycle never reached the end-session gates")))
 
         from vm_datetime_persist import GATE as DATETIME_PERSIST_GATE
+        from vm_focus_persist import GATE as FOCUS_PERSIST_GATE
         from vm_retention import GATE as RETENTION_GATE, PERSIST_GATE
         for gate in (RETENTION_GATE, PERSIST_GATE):
             results.setdefault(gate, (False, NotReached("the lifecycle never reached the privacy retention gates")))
         results.setdefault(DATETIME_PERSIST_GATE, (False, NotReached("the lifecycle never reached the time zone restart gate")))
+        results.setdefault(FOCUS_PERSIST_GATE, (False, NotReached("the lifecycle never reached the focus policy restart gate")))
 
         results.setdefault(PANEL_LAYOUT_GATE, (False, NotReached("the tour never reached the installed panel layout gate")))
         results.setdefault(STATUS_CLICK_GATE, (False, NotReached("the tour never reached the status area click gate")))

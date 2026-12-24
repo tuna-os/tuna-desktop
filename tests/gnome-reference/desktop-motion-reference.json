@@ -1,0 +1,790 @@
+{
+ "gnome": {
+  "gnome_shell": "51.2",
+  "monitor": "1280x800",
+  "image": [
+   "image",
+   "0281c3e520205e72d2521c7e0c4eae08759e4f5af9510232e0f021a60ee5d196",
+   "gnome-shell-51.2-1.fc45.x86_64",
+   "mutter-51.2-1.fc45.x86_64",
+   "gtk4-4.24.2-2.fc45.x86_64",
+   "mesa-dri-drivers-26.3.3-1.fc45.x86_64",
+   "orca-51.2-1.fc45.noarch",
+   "speech-dispatcher-0.12.1-9.fc45.x86_64",
+   "at-spi2-core-2.62.2-1.fc45.x86_64",
+   "ibus-1.5.35-2.fc45.x86_64",
+   "gnome-keyring-51.1-1.fc45.x86_64"
+  ],
+  "desktop_motion_js_sha256": "8e2290341c1eea35d7ec5f92c90672087af81e0ecd11138ca319643df79132d5",
+  "source": "https://gitlab.gnome.org/GNOME/gnome-shell/-/tree/51.0/js/ui"
+ },
+ "families": {
+  "flash-screen": {
+   "trigger": "org.gnome.Shell.Screenshot.Screenshot with flash",
+   "area": [
+    0,
+    0,
+    1280,
+    800
+   ],
+   "transitions": [
+    {
+     "actor": "flash",
+     "property": "opacity",
+     "duration_ms": 500,
+     "delay_ms": 0,
+     "mode": "EASE_OUT_QUAD"
+    }
+   ],
+   "samples": [
+    {
+     "t_ms": 0,
+     "flash": {
+      "opacity": 255,
+      "color": [
+       255,
+       255,
+       255,
+       255
+      ],
+      "position": [
+       0,
+       0
+      ],
+      "size": [
+       1280,
+       800
+      ]
+     }
+    },
+    {
+     "t_ms": 125,
+     "flash": {
+      "opacity": 143,
+      "color": [
+       255,
+       255,
+       255,
+       255
+      ],
+      "position": [
+       0,
+       0
+      ],
+      "size": [
+       1280,
+       800
+      ]
+     }
+    },
+    {
+     "t_ms": 250,
+     "flash": {
+      "opacity": 63,
+      "color": [
+       255,
+       255,
+       255,
+       255
+      ],
+      "position": [
+       0,
+       0
+      ],
+      "size": [
+       1280,
+       800
+      ]
+     }
+    },
+    {
+     "t_ms": 375,
+     "flash": {
+      "opacity": 15,
+      "color": [
+       255,
+       255,
+       255,
+       255
+      ],
+      "position": [
+       0,
+       0
+      ],
+      "size": [
+       1280,
+       800
+      ]
+     }
+    },
+    {
+     "t_ms": 500,
+     "flash": {
+      "opacity": 0,
+      "color": [
+       255,
+       255,
+       255,
+       255
+      ],
+      "position": [
+       0,
+       0
+      ],
+      "size": [
+       1280,
+       800
+      ]
+     }
+    }
+   ]
+  },
+  "flash-area": {
+   "trigger": "org.gnome.Shell.Screenshot.ScreenshotArea with flash",
+   "area": [
+    320,
+    200,
+    400,
+    300
+   ],
+   "transitions": [
+    {
+     "actor": "flash",
+     "property": "opacity",
+     "duration_ms": 500,
+     "delay_ms": 0,
+     "mode": "EASE_OUT_QUAD"
+    }
+   ],
+   "samples": [
+    {
+     "t_ms": 0,
+     "flash": {
+      "opacity": 255,
+      "color": [
+       255,
+       255,
+       255,
+       255
+      ],
+      "position": [
+       320,
+       200
+      ],
+      "size": [
+       400,
+       300
+      ]
+     }
+    },
+    {
+     "t_ms": 125,
+     "flash": {
+      "opacity": 143,
+      "color": [
+       255,
+       255,
+       255,
+       255
+      ],
+      "position": [
+       320,
+       200
+      ],
+      "size": [
+       400,
+       300
+      ]
+     }
+    },
+    {
+     "t_ms": 250,
+     "flash": {
+      "opacity": 63,
+      "color": [
+       255,
+       255,
+       255,
+       255
+      ],
+      "position": [
+       320,
+       200
+      ],
+      "size": [
+       400,
+       300
+      ]
+     }
+    },
+    {
+     "t_ms": 375,
+     "flash": {
+      "opacity": 15,
+      "color": [
+       255,
+       255,
+       255,
+       255
+      ],
+      "position": [
+       320,
+       200
+      ],
+      "size": [
+       400,
+       300
+      ]
+     }
+    },
+    {
+     "t_ms": 500,
+     "flash": {
+      "opacity": 0,
+      "color": [
+       255,
+       255,
+       255,
+       255
+      ],
+      "position": [
+       320,
+       200
+      ],
+      "size": [
+       400,
+       300
+      ]
+     }
+    }
+   ]
+  },
+  "wallpaper": {
+   "trigger": "org.gnome.desktop.background picture-uri",
+   "from": "file:///usr/share/backgrounds/gnome/adwaita-l.jxl",
+   "to": "file:///usr/share/backgrounds/gnome/adwaita-d.jxl",
+   "transitions": [
+    {
+     "actor": "outgoing",
+     "property": "opacity",
+     "duration_ms": 1000,
+     "delay_ms": 0,
+     "mode": "EASE_OUT_QUAD"
+    }
+   ],
+   "samples": [
+    {
+     "t_ms": 0,
+     "outgoing": {
+      "opacity": 255
+     },
+     "incoming": {
+      "opacity": 255
+     }
+    },
+    {
+     "t_ms": 250,
+     "outgoing": {
+      "opacity": 143
+     },
+     "incoming": {
+      "opacity": 255
+     }
+    },
+    {
+     "t_ms": 500,
+     "outgoing": {
+      "opacity": 63
+     },
+     "incoming": {
+      "opacity": 255
+     }
+    },
+    {
+     "t_ms": 750,
+     "outgoing": {
+      "opacity": 15
+     },
+     "incoming": {
+      "opacity": 255
+     }
+    },
+    {
+     "t_ms": 1000,
+     "outgoing": {
+      "opacity": 0
+     },
+     "incoming": {
+      "opacity": 255
+     }
+    }
+   ]
+  },
+  "ripples": {
+   "trigger": "PressureBarrier._trigger of the primary monitor's hot corner",
+   "transitions": [
+    {
+     "actor": "ring1",
+     "property": "opacity",
+     "duration_ms": 830,
+     "delay_ms": 0,
+     "mode": "EASE_IN_QUAD"
+    },
+    {
+     "actor": "ring1",
+     "property": "scale-x",
+     "duration_ms": 830,
+     "delay_ms": 0,
+     "mode": "EASE_OUT_QUAD"
+    },
+    {
+     "actor": "ring1",
+     "property": "scale-y",
+     "duration_ms": 830,
+     "delay_ms": 0,
+     "mode": "EASE_OUT_QUAD"
+    },
+    {
+     "actor": "ring2",
+     "property": "opacity",
+     "duration_ms": 1000,
+     "delay_ms": 50,
+     "mode": "EASE_IN_QUAD"
+    },
+    {
+     "actor": "ring2",
+     "property": "scale-x",
+     "duration_ms": 1000,
+     "delay_ms": 50,
+     "mode": "EASE_OUT_QUAD"
+    },
+    {
+     "actor": "ring2",
+     "property": "scale-y",
+     "duration_ms": 1000,
+     "delay_ms": 50,
+     "mode": "EASE_OUT_QUAD"
+    },
+    {
+     "actor": "ring3",
+     "property": "opacity",
+     "duration_ms": 1000,
+     "delay_ms": 350,
+     "mode": "EASE_IN_QUAD"
+    },
+    {
+     "actor": "ring3",
+     "property": "scale-x",
+     "duration_ms": 1000,
+     "delay_ms": 350,
+     "mode": "EASE_OUT_QUAD"
+    },
+    {
+     "actor": "ring3",
+     "property": "scale-y",
+     "duration_ms": 1000,
+     "delay_ms": 350,
+     "mode": "EASE_OUT_QUAD"
+    }
+   ],
+   "samples": [
+    {
+     "t_ms": 0,
+     "ring1": {
+      "opacity": 255,
+      "scale": [
+       0.25,
+       0.25
+      ],
+      "position": [
+       0,
+       0
+      ]
+     },
+     "ring2": {
+      "opacity": 213,
+      "scale": [
+       0,
+       0
+      ],
+      "position": [
+       0,
+       0
+      ]
+     },
+     "ring3": {
+      "opacity": 139,
+      "scale": [
+       0,
+       0
+      ],
+      "position": [
+       0,
+       0
+      ]
+     }
+    },
+    {
+     "t_ms": 50,
+     "ring1": {
+      "opacity": 254,
+      "scale": [
+       0.39607,
+       0.39607
+      ],
+      "position": [
+       0,
+       0
+      ]
+     },
+     "ring2": {
+      "opacity": 213,
+      "scale": [
+       0,
+       0
+      ],
+      "position": [
+       0,
+       0
+      ]
+     },
+     "ring3": {
+      "opacity": 139,
+      "scale": [
+       0,
+       0
+      ],
+      "position": [
+       0,
+       0
+      ]
+     }
+    },
+    {
+     "t_ms": 100,
+     "ring1": {
+      "opacity": 251,
+      "scale": [
+       0.53306,
+       0.53306
+      ],
+      "position": [
+       0,
+       0
+      ]
+     },
+     "ring2": {
+      "opacity": 212,
+      "scale": [
+       0.12188,
+       0.12188
+      ],
+      "position": [
+       0,
+       0
+      ]
+     },
+     "ring3": {
+      "opacity": 139,
+      "scale": [
+       0,
+       0
+      ],
+      "position": [
+       0,
+       0
+      ]
+     }
+    },
+    {
+     "t_ms": 200,
+     "ring1": {
+      "opacity": 240,
+      "scale": [
+       0.77983,
+       0.77983
+      ],
+      "position": [
+       0,
+       0
+      ]
+     },
+     "ring2": {
+      "opacity": 208,
+      "scale": [
+       0.34688,
+       0.34688
+      ],
+      "position": [
+       0,
+       0
+      ]
+     },
+     "ring3": {
+      "opacity": 139,
+      "scale": [
+       0,
+       0
+      ],
+      "position": [
+       0,
+       0
+      ]
+     }
+    },
+    {
+     "t_ms": 350,
+     "ring1": {
+      "opacity": 209,
+      "scale": [
+       1.08194,
+       1.08194
+      ],
+      "position": [
+       0,
+       0
+      ]
+     },
+     "ring2": {
+      "opacity": 193,
+      "scale": [
+       0.6375,
+       0.6375
+      ],
+      "position": [
+       0,
+       0
+      ]
+     },
+     "ring3": {
+      "opacity": 139,
+      "scale": [
+       0,
+       0
+      ],
+      "position": [
+       0,
+       0
+      ]
+     }
+    },
+    {
+     "t_ms": 500,
+     "ring1": {
+      "opacity": 162,
+      "scale": [
+       1.3024,
+       1.3024
+      ],
+      "position": [
+       0,
+       0
+      ]
+     },
+     "ring2": {
+      "opacity": 169,
+      "scale": [
+       0.87187,
+       0.87187
+      ],
+      "position": [
+       0,
+       0
+      ]
+     },
+     "ring3": {
+      "opacity": 135,
+      "scale": [
+       0.2775,
+       0.2775
+      ],
+      "position": [
+       0,
+       0
+      ]
+     }
+    },
+    {
+     "t_ms": 700,
+     "ring1": {
+      "opacity": 73,
+      "scale": [
+       1.46934,
+       1.46934
+      ],
+      "position": [
+       0,
+       0
+      ]
+     },
+     "ring2": {
+      "opacity": 123,
+      "scale": [
+       1.09688,
+       1.09688
+      ],
+      "position": [
+       0,
+       0
+      ]
+     },
+     "ring3": {
+      "opacity": 121,
+      "scale": [
+       0.5775,
+       0.5775
+      ],
+      "position": [
+       0,
+       0
+      ]
+     }
+    },
+    {
+     "t_ms": 830,
+     "ring1": {
+      "opacity": 0,
+      "scale": [
+       1.5,
+       1.5
+      ],
+      "position": [
+       0,
+       0
+      ]
+     },
+     "ring2": {
+      "opacity": 83,
+      "scale": [
+       1.1895,
+       1.1895
+      ],
+      "position": [
+       0,
+       0
+      ]
+     },
+     "ring3": {
+      "opacity": 106,
+      "scale": [
+       0.7296,
+       0.7296
+      ],
+      "position": [
+       0,
+       0
+      ]
+     }
+    },
+    {
+     "t_ms": 1050,
+     "ring1": {
+      "opacity": 0,
+      "scale": [
+       1.5,
+       1.5
+      ],
+      "position": [
+       0,
+       0
+      ]
+     },
+     "ring2": {
+      "opacity": 0,
+      "scale": [
+       1.25,
+       1.25
+      ],
+      "position": [
+       0,
+       0
+      ]
+     },
+     "ring3": {
+      "opacity": 70,
+      "scale": [
+       0.91,
+       0.91
+      ],
+      "position": [
+       0,
+       0
+      ]
+     }
+    },
+    {
+     "t_ms": 1200,
+     "ring1": {
+      "opacity": 0,
+      "scale": [
+       1.5,
+       1.5
+      ],
+      "position": [
+       0,
+       0
+      ]
+     },
+     "ring2": {
+      "opacity": 0,
+      "scale": [
+       1.25,
+       1.25
+      ],
+      "position": [
+       0,
+       0
+      ]
+     },
+     "ring3": {
+      "opacity": 38,
+      "scale": [
+       0.9775,
+       0.9775
+      ],
+      "position": [
+       0,
+       0
+      ]
+     }
+    },
+    {
+     "t_ms": 1350,
+     "ring1": {
+      "opacity": 0,
+      "scale": [
+       1.5,
+       1.5
+      ],
+      "position": [
+       0,
+       0
+      ]
+     },
+     "ring2": {
+      "opacity": 0,
+      "scale": [
+       1.25,
+       1.25
+      ],
+      "position": [
+       0,
+       0
+      ]
+     },
+     "ring3": {
+      "opacity": 0,
+      "scale": [
+       1,
+       1
+      ],
+      "position": [
+       0,
+       0
+      ]
+     }
+    }
+   ]
+  }
+ }
+}
