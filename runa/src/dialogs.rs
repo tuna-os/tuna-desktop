@@ -8,6 +8,7 @@ use rune::*;
 
 use crate::popups::Popup;
 use crate::session::{Cmd, Cmds, Dialog, Same, Session, Stuck, WindowMenu};
+use crate::words::{later, tr};
 
 /// The width GNOME gives dialogs, without their padding.
 const WIDTH: f32 = 352.0;
@@ -52,8 +53,8 @@ fn card<S: Answers>(s: &Session, dialog: &Dialog, width: f32) -> El {
         .child(shell::modal_title(&dialog.title))
         .child(shell::modal_text(&dialog.body, shell::body()));
     if !dialog.busy.is_empty() {
-        let title = "Some applications are busy or have unsaved work";
-        card = card.child(shell::modal_text(title, shell::bold()));
+        let title = later("Some applications are busy or have unsaved work");
+        card = card.child(shell::modal_text(&tr(title), shell::bold()));
         let rows = dialog.busy.iter().map(|busy| {
             let app = s.app(&busy.app);
             let name = app.map_or(busy.app.clone(), |a| a.name.clone());
@@ -227,15 +228,15 @@ pub fn run(r: &Run, cx: &mut Cx<Run>) -> El {
     };
     let field = text_input(&r.edit, shell::body())
         .key("command")
-        .label("Run a Command")
+        .label(tr("Run a Command"))
         .single_line()
         .grow(1.0)
         .color(shell::tint(0.98))
         .on_edit(|r: &mut Run| &mut r.edit)
         .on_submit(|r: &mut Run, _| r.run(false))
         .on_key_preview(run_key);
-    let hint = run.error.as_deref().unwrap_or("Press ESC to close");
-    let hint = text(hint.to_owned())
+    let hint = run.error.clone();
+    let hint = text(hint.unwrap_or_else(|| tr("Press ESC to close")))
         .font(shell::small(400.0))
         .color(Color::srgb(0xc4c4c7))
         .align(Align::Center)
@@ -243,9 +244,9 @@ pub fn run(r: &Run, cx: &mut Cx<Run>) -> El {
         .wrap()
         .mt(12.0)
         .role("status");
-    let card = shell::modal_card("Run a Command", WIDTH)
+    let card = shell::modal_card(&tr("Run a Command"), WIDTH)
         .pb(6.0)
-        .child(shell::modal_title("Run a Command"))
+        .child(shell::modal_title(&tr("Run a Command")))
         .child(shell::modal_entry().mt(11.0).child(field))
         .child(hint);
     let (w, h) = r.session.screen;

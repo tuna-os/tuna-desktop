@@ -13,6 +13,7 @@ use crate::drag::{Dragging, Links, Target};
 use crate::keynav::{self, At, Keys, Place, Step};
 use crate::launcher::Do;
 use crate::session::{App, Cmd, Cmds, DashItem, Session};
+use crate::words::{tr, tr_or};
 use crate::{grid, results};
 
 const SEARCH_WIDTH: f32 = 980.0;
@@ -195,13 +196,13 @@ pub fn search(s: &Search, cx: &mut Cx<Search>) -> El {
         .child(
             text_input(&s.edit, shell::body())
                 .key("search")
-                .label("Search")
+                .label(tr("Search"))
                 .single_line()
                 .grow(1.0)
                 .color(color)
                 // It waits for text out of sight.
                 .caret_color(if typed { color } else { Color::TRANSPARENT })
-                .placeholder("Type to search", color.alpha(0.5))
+                .placeholder(tr("Type to search"), color.alpha(0.5))
                 .on_edit(|s: &mut Search| &mut s.edit)
                 .on_input_change(|s: &mut Search, _| s.edited())
                 .on_submit(|s: &mut Search, _| s.open_selected())
@@ -225,7 +226,8 @@ pub fn search(s: &Search, cx: &mut Cx<Search>) -> El {
     let found = s.session.search(&s.edit.text, RESULTS);
     let others = !s.session.launcher.results.is_empty();
     if found.is_empty() && !others {
-        return page.child(shell::line("No Results", shell::large(700.0)).mt(48.0));
+        return page
+            .child(shell::line(tr_or("No results", "No Results"), shell::large(700.0)).mt(48.0));
     }
     let apps = found.len();
     let tiles = found.into_iter().enumerate().map(|(i, app)| {
@@ -468,7 +470,7 @@ pub fn dash_view(d: &Dash, cx: &mut Cx<Dash>) -> El {
         shell::search_color(true),
     );
     let unpin = d.over == Some(Target::Unpin);
-    let label = if unpin { "Unpin" } else { "Show Apps" };
+    let label = &if unpin { tr("Unpin") } else { tr("Show Apps") };
     let button = shell::dash_item("show-apps", label, picture, false, shown || unpin)
         .checked(shown)
         .on_press(move |d: &mut Dash| d.cmds.send(Cmd::AppGrid(!shown)));

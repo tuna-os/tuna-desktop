@@ -33,6 +33,7 @@ use crate::popups::{self, Popup};
 use crate::prompt::{self, PromptUi};
 use crate::session::{Cmd, Cmds, Redraw, Session, Stuck};
 use crate::sheet::{self, Sheet};
+use crate::words::{trs, trs_or};
 use crate::{device_dialog, monitors, screenshot};
 
 /// Over how many windows that don't answer it can say so at once.
@@ -561,10 +562,10 @@ pub fn run() {
         shell::FADE,
     );
 
-    a11y::name(&bar, "Top Bar");
-    a11y::name(&search.handle, "Search");
-    a11y::name(&grid.handle, "App Grid");
-    a11y::name(&dash.handle, "Dash");
+    a11y::name(&bar, trs("Top Bar"));
+    a11y::name(&search.handle, trs("Search"));
+    a11y::name(&grid.handle, trs_or("App grid", "App Grid"));
+    a11y::name(&dash.handle, trs("Dash"));
     a11y::name(&previews.handle, "Window Previews");
     a11y::name(&switcher.handle, "Switch Windows");
     a11y::name(&banner.handle, "Notifications");
@@ -575,14 +576,14 @@ pub fn run() {
     for (_, warning) in &stuck {
         a11y::name(&warning.handle, "Not Responding");
     }
-    a11y::name(&run.handle, "Run a Command");
+    a11y::name(&run.handle, trs("Run a Command"));
     a11y::name(&prompt.handle, "Authentication");
-    a11y::name(&shot.handle, "Screenshot");
+    a11y::name(&shot.handle, trs_or("Screen Capture", "Screenshot"));
     for other in &shot_others {
-        a11y::name(&other.handle, "Screenshot");
+        a11y::name(&other.handle, trs_or("Screen Capture", "Screenshot"));
     }
-    a11y::name(&monitors.handle, "Switch Monitor");
-    a11y::name(&devices.handle, "Select Audio Device");
+    a11y::name(&monitors.handle, trs_or("Switch monitor", "Switch Monitor"));
+    a11y::name(&devices.handle, trs("Select Audio Device"));
     let input = input_views::Surfaces::new(&mut app, &cmds);
     let sheet = Moving::new(
         app.overlay(

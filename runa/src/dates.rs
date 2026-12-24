@@ -10,7 +10,7 @@ use jiff::ToSpan;
 use jiff::civil::{Date, DateTime};
 
 use crate::clock::ClockSettings;
-use crate::words::{dated, ntr, ptr, tr};
+use crate::words::{HEADING, dated, ntr, ptr, tr};
 
 /// Holds the place of a one-digit hour's first digit.
 const FIGURE_SPACE: char = '\u{2007}';
@@ -31,6 +31,8 @@ pub struct Dates {
     date: String,
     /// The clock without a day, with its name, with its date and with both.
     clocks: [[[String; 2]; 2]; 4],
+    /// The time of day in lists, for 24 and 12 hours.
+    times: [String; 2],
     /// `%B %-d %Y`, `%B %-d`, `%OB` and `%OB %Y`.
     day: String,
     day_this_year: String,
@@ -89,6 +91,7 @@ impl Default for Dates {
             halves: ["AM", "PM"].map(Into::into),
             date: "%m/%d/%y".into(),
             clocks: CLOCKS.map(|day| day.map(|hours| hours.map(Into::into))),
+            times: ["%H:%M", "%l:%M %p"].map(Into::into),
             day: "%B %-d %Y".into(),
             day_this_year: "%B %-d".into(),
             month: "%OB".into(),
@@ -136,8 +139,9 @@ impl Dates {
             halves: [9, 15].map(|hour| name(2023, 1, 1, hour, "%p").unwrap_or_default()),
             date: langinfo(libc::D_FMT).unwrap_or(english.date),
             clocks: CLOCKS.map(|day| day.map(|hours| hours.map(|f| dated("gnome-desktop-3.0", f)))),
-            day: dated("gnome-shell", "%B %-d %Y"),
-            day_this_year: dated("gnome-shell", "%B %-d"),
+            times: english.times.map(|format| dated("gnome-shell", &format)),
+            day: dated("gnome-shell", HEADING[1]),
+            day_this_year: dated("gnome-shell", HEADING[0]),
             month: dated("gnome-shell", "%OB"),
             month_and_year: dated("gnome-shell", "%OB %Y"),
         }
@@ -226,7 +230,7 @@ impl Dates {
 
     /// The time of day of something in a list.
     pub fn time(&self, t: &DateTime, twelve_hour: bool) -> String {
-        self.format(if twelve_hour { "%l:%M %p" } else { "%H:%M" }, t)
+        self.format(&self.times[usize::from(twelve_hour)], t)
             .trim_start_matches(FIGURE_SPACE)
             .to_owned()
     }

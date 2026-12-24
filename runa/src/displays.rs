@@ -273,7 +273,7 @@ pub fn cards(m: &MenuState, day: Date, today: Date) -> Vec<El> {
     let s = &m.session;
     let events = s.displays.events.is_some().then(|| {
         let (title, body) = events(s, day, today);
-        let name = tr("Open Calendar");
+        let name = "Open Calendar";
         let card = shell::section("events", &title, false, None, body);
         let said = card.description(event_words(s, day, today));
         m.does(said.label(name), Cmd::OpenCalendar(day))

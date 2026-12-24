@@ -71,12 +71,22 @@ them through PipeWire (`privacy.rs`).
 - Text follows `text-scaling-factor`, and what holds it grows. Without `enable-animations` nothing
   moves. All of it is `adw::shell::Look`, and follows the settings at once.
 
-Also missing across all surfaces: blur, and translations but for what follows.
+Also missing across all surfaces: blur, and a mirrored layout for languages written from the right.
+
+## Languages
 
 Runa takes the language, first weekday and date formats of the user's locale (`runa/src/dates.rs`),
-and its words from GNOME Shell's translations, as the GTK shell does: a text goes through `tr`, `ntr`
-or `ptr` of `runa/src/words.rs`. The clock, calendar, notifications and banners do. The other
-surfaces are still in English.
+and its words from GNOME Shell's translations: a text goes through `tr`, `ntr`, `ptr` or one of their
+sisters in `runa/src/words.rs`. This goes for what screen readers say too, and is more than the GTK
+shell translates.
+
+- `runa/data/gnome-shell-msgids.tsv` lists the texts GNOME Shell 51 has. The tests of `words.rs` fail
+  for a text that is looked up but isn't in it, and for one of GNOME's that is left in English.
+- Where the English of the two shells differs, `tr_or` shows the GTK shell's to who reads English and
+  looks GNOME's up for everybody else.
+- What GNOME has no text for stays in English, such as Printers, Updates, Caffeine and window layouts.
+- The lock screen and the questions for passwords are in English until their
+  [security review](prompts.md).
 
 ## Services for other programs
 

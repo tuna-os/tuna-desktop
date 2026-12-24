@@ -23,7 +23,7 @@ use crate::session::{
     Slides,
 };
 use crate::tray::TrayAsk;
-use crate::words::tr;
+use crate::words::{later, ptr, tr, tr_or, trs};
 use crate::{extras, kbd_backlight, tray_view};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -304,8 +304,8 @@ impl Panel {
         }
         type View = fn(&MenuState, &mut Cx<MenuState>) -> El;
         let (label, view): (_, View) = match menu {
-            Menu::Date => (*DATE, date_menu),
-            Menu::System => (*QUICK, system_menu),
+            Menu::Date => (DATE, date_menu),
+            Menu::System => (QUICK, system_menu),
             Menu::Access => (*ACCESS, a11y::menu),
             Menu::Input => (*KEYBOARD, input_menu::view),
             Menu::Tray(_) => ("Tray Icon Menu", tray_view::view),
@@ -412,7 +412,7 @@ pub fn view(p: &Panel, cx: &mut Cx<Panel>) -> El {
         .iter()
         .position(|id| *id == s.active_workspace)
         .unwrap_or(0);
-    let activities = shell::panel_button("activities", "Activities", 12.0, s.overview)
+    let activities = shell::panel_button("activities", &tr("Activities"), 12.0, s.overview)
         .checked(s.overview)
         .on_press(|p: &mut Panel, tx: &mut Tx| {
             p.leave(tx);
@@ -421,7 +421,7 @@ pub fn view(p: &Panel, cx: &mut Cx<Panel>) -> El {
         .child(shell::workspace_dots(s.workspaces.len(), active));
 
     let open = p.is_open(Menu::Date);
-    let clock = shell::panel_button("clock", *DATE, 12.0, open)
+    let clock = shell::panel_button("clock", DATE, 12.0, open)
         .role("menu")
         .description(s.clock.clone())
         .expanded(open)
@@ -435,7 +435,7 @@ pub fn view(p: &Panel, cx: &mut Cx<Panel>) -> El {
 
     let input = s.input.current().map(|short| {
         let open = p.is_open(Menu::Input);
-        shell::panel_button("input", "Keyboard", 9.0, open)
+        shell::panel_button("input", *KEYBOARD, 9.0, open)
             .role("menu")
             .mr(7.0)
             .expanded(open)
@@ -446,11 +446,16 @@ pub fn view(p: &Panel, cx: &mut Cx<Panel>) -> El {
     });
 
     let open = p.is_open(Menu::System);
-    let mut system = shell::panel_button("system", "System", 9.0, open)
-        .role("menu")
-        .expanded(open)
-        .on_layout(|p: &mut Panel, at| p.system_at = at)
-        .on_press(|p: &mut Panel, tx: &mut Tx| p.toggle(Menu::System, false, tx));
+    let mut system = shell::panel_button(
+        "system",
+        &ptr("System menu in the top bar", "System"),
+        9.0,
+        open,
+    )
+    .role("menu")
+    .expanded(open)
+    .on_layout(|p: &mut Panel, at| p.system_at = at)
+    .on_press(|p: &mut Panel, tx: &mut Tx| p.toggle(Menu::System, false, tx));
     system = system.children(s.status.iter().map(|status| {
         let icon = match status.alert {
             true => shell::panel_alert(&status.icon),
@@ -471,13 +476,13 @@ pub fn view(p: &Panel, cx: &mut Cx<Panel>) -> El {
     }
 
     let stop = s.shared.then(|| {
-        shell::panel_stop_sharing("stop-sharing", STOP_SHARING)
+        shell::panel_stop_sharing("stop-sharing", &tr(STOP_SHARING))
             .on_press(|p: &mut Panel| p.cmds.send(Cmd::StopSharing))
     });
 
     let access = s.access_shown.then(|| {
         let open = p.is_open(Menu::Access);
-        shell::panel_button("access", "Accessibility", 9.0, open)
+        shell::panel_button("access", *ACCESS, 9.0, open)
             .role("menu")
             .expanded(open)
             .on_layout(|p: &mut Panel, at| p.access_at = at)
@@ -531,10 +536,10 @@ pub struct MenuState {
 }
 
 /// The names of the menus. Rune wants them to live as long as the program.
-static DATE: LazyLock<&str> = LazyLock::new(|| tr("Date and Time").leak());
-static QUICK: LazyLock<&str> = LazyLock::new(|| tr("Quick Settings").leak());
-static ACCESS: LazyLock<&str> = LazyLock::new(|| tr("Accessibility").leak());
-static KEYBOARD: LazyLock<&str> = LazyLock::new(|| tr("Keyboard").leak());
+const DATE: &str = "Date and Time";
+const QUICK: &str = "Quick Settings";
+static ACCESS: LazyLock<&str> = LazyLock::new(|| trs("Accessibility"));
+static KEYBOARD: LazyLock<&str> = LazyLock::new(|| trs("Keyboard"));
 
 /// Asks for the events of the calendar's page `months` after this one.
 fn events_needed(s: &Session, months: i32) -> Cmd {
@@ -649,21 +654,21 @@ fn toggles(s: &Session) -> Vec<Quick> {
     let own = [
         own(
             "dark",
-            "Dark Style",
+            trs("Dark Style"),
             "dark-mode-symbolic",
             t.dark,
             Cmd::Dark,
         ),
         own(
             "night-light",
-            "Night Light",
+            trs("Night Light"),
             "night-light-symbolic",
             t.night_light,
             Cmd::NightLight,
         ),
         own(
             "dnd",
-            "Do Not Disturb",
+            trs("Do Not Disturb"),
             "notifications-disabled-symbolic",
             t.do_not_disturb,
             Cmd::DoNotDisturb,
@@ -699,19 +704,18 @@ fn menu_of(s: &Session, key: &str) -> Option<QuickMenu> {
 fn power_menu(offered: &[PowerAction]) -> QuickMenu {
     let row = |action: &PowerAction| QuickRow {
         label: match action {
-            PowerAction::Suspend => "Suspend",
-            PowerAction::Restart => "Restart…",
-            PowerAction::PowerOff => "Power Off…",
-            PowerAction::LogOut => "Log Out…",
-        }
-        .into(),
+            PowerAction::Suspend => tr("Suspend"),
+            PowerAction::Restart => tr("Restart…"),
+            PowerAction::PowerOff => tr("Power Off…"),
+            PowerAction::LogOut => tr("Log Out…"),
+        },
         apart: *action == PowerAction::LogOut,
         cmd: Some(Cmd::Power(*action)),
         ..QuickRow::default()
     };
     QuickMenu {
         icon: "system-shutdown-symbolic".into(),
-        title: "Power Off".into(),
+        title: ptr("title", "Power Off"),
         rows: offered.iter().map(row).collect(),
         ..QuickMenu::default()
     }
@@ -776,10 +780,16 @@ pub fn system_menu(m: &MenuState, cx: &mut Cx<MenuState>) -> El {
     content = menu_under(content, &[POWER_MENU]);
 
     if let Some(level) = &s.volume {
-        let line = slider(level, "volume", "Volume", accent, Ask::Volume, |on| {
+        let line = slider(level, "volume", &tr("Volume"), accent, Ask::Volume, |on| {
             Some(Ask::Mute(on))
         });
-        let line = beside(line, m, SOUND_MENU, "Sound Output", s.outputs.is_some());
+        let line = beside(
+            line,
+            m,
+            SOUND_MENU,
+            &tr("Sound Output"),
+            s.outputs.is_some(),
+        );
         content = menu_under(content.child(dim(line)), &[SOUND_MENU]);
     }
     if let Some(level) = &s.microphone {
@@ -787,19 +797,19 @@ pub fn system_menu(m: &MenuState, cx: &mut Cx<MenuState>) -> El {
         let line = slider(
             level,
             "microphone",
-            "Microphone",
+            &tr("Microphone"),
             accent,
             Ask::Microphone,
             mute,
         );
-        let line = beside(line, m, INPUT_MENU, "Sound Input", s.inputs.is_some());
+        let line = beside(line, m, INPUT_MENU, &tr("Sound Input"), s.inputs.is_some());
         content = menu_under(content.child(dim(line)), &[INPUT_MENU]);
     }
     if let Some(level) = &s.brightness {
         content = content.child(dim(slider(
             level,
             "brightness",
-            "Brightness",
+            &tr("Brightness"),
             accent,
             Ask::Brightness,
             |_| None,
@@ -838,21 +848,34 @@ fn first_row(m: &MenuState) -> El {
         first = first.child(shell::quick_pill("battery", &label, &b.icon, &b.title));
         first = first.child(el().grow(1.0));
     }
-    let take = shell::round_button("screenshot", "Take Screenshot", "screenshooter-symbolic");
+    let take = shell::round_button(
+        "screenshot",
+        &tr("Take Screenshot"),
+        "screenshooter-symbolic",
+    );
     first = first.child(m.first(m.does(take, Cmd::OpenScreenshot)));
     if let Some(app) = settings_app(s) {
-        let button = shell::round_button("settings", "Settings", "org.gnome.Settings-symbolic");
+        let button =
+            shell::round_button("settings", &tr("Settings"), "org.gnome.Settings-symbolic");
         first = first.child(m.opens(button, app));
     }
     if s.battery.is_none() {
         first = first.child(el().grow(1.0));
     }
-    let lock = shell::round_button("lock", "Lock Screen", "system-lock-screen-symbolic")
-        .on_press(|m: &mut MenuState| m.cmds.send(Cmd::Lock));
+    let lock = shell::round_button(
+        "lock",
+        &ptr("action", "Lock Screen"),
+        "system-lock-screen-symbolic",
+    )
+    .on_press(|m: &mut MenuState| m.cmds.send(Cmd::Lock));
     first = first.child(lock);
     if !s.power.is_empty() {
-        let power = shell::round_button(POWER_MENU, "Power Off Menu", "system-shutdown-symbolic")
-            .expanded(m.unfolded.as_deref() == Some(POWER_MENU));
+        let power = shell::round_button(
+            POWER_MENU,
+            &tr("Power Off Menu"),
+            "system-shutdown-symbolic",
+        )
+        .expanded(m.unfolded.as_deref() == Some(POWER_MENU));
         first = first.child(m.unfolds(power, POWER_MENU));
     }
     first
@@ -873,8 +896,25 @@ fn toggle(m: &MenuState, q: &Quick, accent: Option<Color>) -> El {
     }
     let open = m.unfolded.as_deref() == Some(q.key);
     let (toggle, arrow) = shell::quick_halves(&look, open, accent);
+    let arrow = match opens_menu(q.key) {
+        Some(words) => arrow.label(tr_or(words, &format!("{} Menu", q.title))),
+        None => arrow,
+    };
     let halves = (toggle.on_press(press), m.unfolds(arrow, q.key));
     shell::quick_joined(halves, q.on, accent)
+}
+
+/// What GNOME calls the arrow of a toggle.
+fn opens_menu(key: &str) -> Option<&'static str> {
+    Some(match key {
+        "wifi" => later("Open Wi–Fi menu"),
+        "wired" => later("Open wired connections menu"),
+        "bluetooth" => later("Open Bluetooth menu"),
+        "mobile" => later("Open mobile connections menu"),
+        "power-mode" => later("Open power profiles menu"),
+        "keyboard-backlight" => later("Open keyboard brightness menu"),
+        _ => return None,
+    })
 }
 
 /// A slider beside its icon, which mutes what can be muted.
@@ -889,8 +929,8 @@ fn slider(
     let muted = level.muted;
     let icon = match mute(!muted) {
         Some(ask) => {
-            let label = if muted { "Unmute" } else { "Mute" };
-            shell::quick_flat(&format!("{key}-mute"), label, &level.icon, 9.0)
+            let label = if muted { tr("Unmute") } else { tr("Mute") };
+            shell::quick_flat(&format!("{key}-mute"), &label, &level.icon, 9.0)
                 .on_press(move |m: &mut MenuState| m.cmds.send(Cmd::Ask(ask.clone())))
         }
         None => el().child(adw::icon::symbolic(&level.icon, 16.0, Color::WHITE)),

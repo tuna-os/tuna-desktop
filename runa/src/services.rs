@@ -29,6 +29,7 @@ use crate::logic::{
 use crate::session::{Cmd, Level, Quick, QuickMenu, QuickRow};
 use crate::shortcuts::Change;
 use crate::sound_feedback::{self, Stream};
+use crate::words::{fill, ntr, ptr, ptrs, tr, trs, trs_or};
 use crate::wwan::{self, WwanDevice};
 use crate::{audio_devices, mobile};
 
@@ -290,7 +291,11 @@ impl Services {
             cmd: Some(Cmd::Ask(Ask::AudioOutput(row.output))),
             ..QuickRow::default()
         });
-        sound_menu("audio-headphones-symbolic", "Sound Output", rows.collect())
+        sound_menu(
+            "audio-headphones-symbolic",
+            &tr("Sound Output"),
+            rows.collect(),
+        )
     }
 
     /// The same beside the microphone's slider.
@@ -304,7 +309,7 @@ impl Services {
             cmd: Some(Cmd::Ask(Ask::AudioInput(input.clone()))),
             ..QuickRow::default()
         });
-        sound_menu(icon, "Sound Input", rows.collect())
+        sound_menu(icon, &tr("Sound Input"), rows.collect())
     }
 
     fn limit(&self) -> f64 {
@@ -352,23 +357,27 @@ impl Services {
         let wire = logic::wired_toggle(&net.wired, net.connectivity);
         let wifi = net.wifi.as_ref().filter(|w| w.enabled);
         if wire.checked {
-            icons.push(Status::new(Place::Network, wire.icon, "Wired"));
+            icons.push(Status::new(Place::Network, wire.icon, wired_name()));
         } else if let Some(n) = wifi.and_then(|w| w.networks.iter().find(|n| n.active)) {
             icons.push(Status::new(
                 Place::Network,
                 logic::signal_icon(n.strength),
-                "Wi-Fi",
+                wifi_name(),
             ));
         }
         if let Some((percent, muted)) = sound.sink {
             let icon = logic::volume_icon(percent, muted);
-            icons.push(Status::new(Place::Volume, icon, "Volume"));
+            icons.push(Status::new(Place::Volume, icon, tr("Volume")));
         }
         if let Some(p) = &state.power
             && logic::power_mode_checked(&p.profile)
         {
             let icon = logic::power_mode_icon(&p.profile);
-            icons.push(Status::new(Place::PowerMode, icon, "Power Mode"));
+            icons.push(Status::new(
+                Place::PowerMode,
+                icon,
+                ptr(POWER_TITLE, "Power Mode"),
+            ));
         }
         icons
     }
@@ -545,9 +554,42 @@ fn sound_menu(icon: &str, title: &str, rows: Vec<QuickRow>) -> Option<QuickMenu>
         icon: icon.into(),
         title: title.into(),
         rows,
-        settings: Some(("Sound Settings", "sound")),
+        settings: Some((trs("Sound Settings"), "sound")),
         ..QuickMenu::default()
     })
+}
+
+/// GNOME's words for them, or in English the GTK shell's.
+fn wifi_name() -> &'static str {
+    trs_or("Wi–Fi", "Wi-Fi")
+}
+
+fn wired_name() -> &'static str {
+    trs_or("Wired Connections", "Wired")
+}
+
+const POWER_TITLE: &str = "Quick settings button title";
+
+/// What pressing the row of a device does.
+fn connects(connected: bool) -> &'static str {
+    match connected {
+        true => trs("Disconnect"),
+        false => trs("Connect"),
+    }
+}
+
+/// All that screen readers say of a network.
+fn described(n: &WifiNetwork) -> String {
+    let secure = match n.security.secure() {
+        true => tr("Secure"),
+        false => tr("Not secure"),
+    };
+    let strength = tr("Signal strength %s%%");
+    let strength = strength.replacen("%s", &n.strength.to_string(), 1);
+    fill(
+        "%s, %s, %s",
+        &[&n.name, &secure, &strength.replace("%%", "%")],
+    )
 }
 
 fn wifi(w: &Wifi) -> Quick {
@@ -556,23 +598,14 @@ fn wifi(w: &Wifi) -> Quick {
         icon: logic::signal_icon(n.strength).into(),
         locked: n.security.secure(),
         label: n.name.clone(),
-        described: Some(format!(
-            "{}, {}, Signal strength {}%",
-            n.name,
-            if n.security.secure() {
-                "Secure"
-            } else {
-                "Not secure"
-            },
-            n.strength
-        )),
+        described: Some(described(n)),
         checked: n.active,
         cmd: Some(Cmd::Ask(Ask::WifiJoin(n.clone()))),
         ..QuickRow::default()
     };
     Quick {
         key: "wifi",
-        title: "Wi-Fi",
+        title: wifi_name(),
         subtitle: active.filter(|_| w.enabled).map(|n| n.name.clone()),
         icon: match active {
             _ if !w.enabled => "network-wireless-disabled-symbolic",
@@ -584,9 +617,9 @@ fn wifi(w: &Wifi) -> Quick {
         cmd: Cmd::Ask(Ask::Wifi(!w.enabled)),
         menu: Some(QuickMenu {
             icon: "network-wireless-signal-excellent-symbolic".into(),
-            title: "Wi–Fi".into(),
+            title: tr("Wi–Fi"),
             rows: w.networks.iter().map(row).collect(),
-            settings: Some(("All Networks", "wifi")),
+            settings: Some((trs("All Networks"), "wifi")),
             opening: Some(Cmd::Ask(Ask::WifiScan)),
             ..QuickMenu::default()
         }),
@@ -599,17 +632,18 @@ fn wired(net: &Network) -> Option<Quick> {
         return None;
     }
     let shown: Vec<_> = net.wired.iter().filter(|d| d.shown()).collect();
+    let active = shown.iter().filter(|d| d.is_active()).count();
     let mut rows = Vec::new();
     for d in &shown {
         let name = match shown.len() {
-            1 => "Wired".to_owned(),
-            _ => format!("Wired ({})", d.interface),
+            1 => wired_name().to_owned(),
+            _ => format!("{} ({})", wired_name(), d.interface),
         };
         let ask = |a: WiredAction| Some(Cmd::Ask(Ask::WiredDo(d.path.clone(), a)));
         rows.extend(d.menu(&name).into_iter().map(|row| match row {
             WiredRow::AutoConnect { label } => QuickRow {
                 label,
-                hint: Some("Connect"),
+                hint: Some(trs("Connect")),
                 cmd: ask(WiredAction::AutoConnect),
                 ..QuickRow::default()
             },
@@ -619,7 +653,7 @@ fn wired(net: &Network) -> Option<Quick> {
                 action,
             } => QuickRow {
                 label,
-                hint: Some(if active { "Disconnect" } else { "Connect" }),
+                hint: Some(connects(active)),
                 cmd: ask(action),
                 ..QuickRow::default()
             },
@@ -634,7 +668,7 @@ fn wired(net: &Network) -> Option<Quick> {
                 ..QuickRow::default()
             },
             WiredRow::TurnOff => QuickRow {
-                label: "Turn Off".into(),
+                label: tr("Turn Off"),
                 cmd: ask(WiredAction::Disconnect),
                 ..QuickRow::default()
             },
@@ -642,16 +676,16 @@ fn wired(net: &Network) -> Option<Quick> {
     }
     Some(Quick {
         key: "wired",
-        title: "Wired",
-        subtitle: toggle.subtitle,
+        title: wired_name(),
+        subtitle: (active > 1).then(|| ntr("%d connected", "%d connected", active as u64)),
         icon: toggle.icon.into(),
         on: toggle.checked,
         cmd: Cmd::Ask(Ask::Wired),
         menu: Some(QuickMenu {
             icon: "network-wired-symbolic".into(),
-            title: "Wired Connections".into(),
+            title: tr("Wired Connections"),
             rows,
-            settings: Some(("Wired Settings", "network")),
+            settings: Some((trs("Wired Settings"), "network")),
             ..QuickMenu::default()
         }),
     })
@@ -659,17 +693,21 @@ fn wired(net: &Network) -> Option<Quick> {
 
 fn bluetooth(b: &Bluetooth) -> Quick {
     let shown = logic::bt_devices(&b.devices, b.powered);
+    let connected = shown.iter().filter(|d| d.connected).count();
     let row = |d: &BtDevice| QuickRow {
         icon: logic::bt_icon(d.icon.as_deref()),
         label: d.alias.clone(),
-        hint: Some(if d.connected { "Disconnect" } else { "Connect" }),
+        hint: Some(connects(d.connected)),
         cmd: Some(Cmd::Ask(Ask::BluetoothDevice(d.path.clone(), !d.connected))),
         ..QuickRow::default()
     };
     Quick {
         key: "bluetooth",
-        title: "Bluetooth",
-        subtitle: logic::bt_subtitle(&shown),
+        title: trs("Bluetooth"),
+        subtitle: match connected {
+            0 | 1 => logic::bt_subtitle(&shown),
+            n => Some(ntr("%d Connected", "%d Connected", n as u64)),
+        },
         icon: match b.powered {
             true => "bluetooth-active-symbolic",
             false => "bluetooth-disabled-symbolic",
@@ -679,13 +717,13 @@ fn bluetooth(b: &Bluetooth) -> Quick {
         cmd: Cmd::Ask(Ask::Bluetooth(!b.powered)),
         menu: Some(QuickMenu {
             icon: "bluetooth-active-symbolic".into(),
-            title: "Bluetooth".into(),
+            title: tr("Bluetooth"),
             empty: match b.powered {
-                true => "No available or connected devices",
-                false => "Turn on Bluetooth to connect to devices",
+                true => trs("No available or connected devices"),
+                false => trs("Turn on Bluetooth to connect to devices"),
             },
             rows: shown.iter().map(row).collect(),
-            settings: Some(("Bluetooth Settings", "bluetooth")),
+            settings: Some((trs("Bluetooth Settings"), "bluetooth")),
             ..QuickMenu::default()
         }),
     }
@@ -694,7 +732,7 @@ fn bluetooth(b: &Bluetooth) -> Quick {
 fn power_mode(profile: &str) -> Quick {
     let row = |name: &'static str| QuickRow {
         icon: logic::power_mode_icon(name).into(),
-        label: logic::power_mode_label(name).into(),
+        label: ptr("Power profile", logic::power_mode_label(name)),
         checked: name == profile,
         cmd: Some(Cmd::Ask(Ask::PowerProfile(name))),
         ..QuickRow::default()
@@ -702,16 +740,16 @@ fn power_mode(profile: &str) -> Quick {
     let icon = logic::power_mode_icon(profile);
     Quick {
         key: "power-mode",
-        title: "Power Mode",
-        subtitle: Some(logic::power_mode_label(profile).into()),
+        title: ptrs(POWER_TITLE, "Power Mode"),
+        subtitle: Some(ptr("Power profile", logic::power_mode_label(profile))),
         icon: icon.into(),
         on: logic::power_mode_checked(profile),
         cmd: Cmd::Ask(Ask::PowerMode),
         menu: Some(QuickMenu {
             icon: icon.into(),
-            title: "Power Mode".into(),
+            title: ptr("Quick settings menu header", "Power Mode"),
             rows: ["performance", "balanced", "power-saver"].map(row).into(),
-            settings: Some(("Power Settings", "power")),
+            settings: Some((trs("Power Settings"), "power")),
             ..QuickMenu::default()
         }),
     }

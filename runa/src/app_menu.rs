@@ -1,6 +1,8 @@
 //! The menu of an app's icon in the dash, the grid and the search results: which rows it has.
 //! These are the rules of `crates/shell-gtk/src/app_menu.rs`, whose file needs GTK.
 
+use crate::words::tr;
+
 /// What choosing a row does.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
@@ -67,7 +69,7 @@ pub fn rows(facts: &Facts) -> Vec<Row> {
     let item = |label: &str, command| Row::Item(label.to_owned(), command);
     let mut all = Vec::new();
     if !facts.windows.is_empty() {
-        all.push(Row::Heading("Open Windows".into()));
+        all.push(Row::Heading(tr("Open Windows")));
         let windows = facts.windows.iter();
         all.extend(windows.map(|(id, title)| item(title, Command::Raise(*id))));
     }
@@ -75,30 +77,34 @@ pub fn rows(facts: &Facts) -> Vec<Row> {
     // Some apps bring a row like this one themselves.
     let own = facts.actions.iter().any(|(id, _)| id == "new-window");
     if facts.can_open_new_window && !own {
-        all.push(item("New Window", Command::NewWindow));
+        all.push(item(&tr("New Window"), Command::NewWindow));
     }
     let actions = facts.actions.iter();
     all.extend(actions.map(|(id, name)| item(name, Command::Action(id.clone()))));
     if facts.windows.is_empty() && facts.installed && facts.dual_gpu {
         let discrete = !facts.prefers_other_gpu;
         let label = match discrete {
-            true => "Launch Using Discrete Graphics Card",
-            false => "Launch Using Integrated Graphics Card",
+            true => tr("Launch Using Discrete Graphics Card"),
+            false => tr("Launch Using Integrated Graphics Card"),
         };
-        all.push(item(label, Command::OtherGpu { discrete }));
+        all.push(item(&label, Command::OtherGpu { discrete }));
     }
     all.push(Row::Line);
     if let Some(pinned) = facts.favorite {
-        let label = if pinned { "Unpin" } else { "Pin to Dash" };
-        all.push(item(label, Command::TogglePin));
+        let label = if pinned {
+            tr("Unpin")
+        } else {
+            tr("Pin to Dash")
+        };
+        all.push(item(&label, Command::TogglePin));
     }
     all.push(Row::Line);
     if facts.installed && facts.details {
-        all.push(item("App Details", Command::Details));
+        all.push(item(&tr("App Details"), Command::Details));
     }
     all.push(Row::Line);
     if !facts.windows.is_empty() {
-        all.push(item("Quit", Command::Quit));
+        all.push(item(&tr("Quit"), Command::Quit));
     }
     // A line only goes between two rows.
     let mut rows: Vec<Row> = Vec::with_capacity(all.len());

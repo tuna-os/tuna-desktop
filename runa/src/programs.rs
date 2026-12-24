@@ -9,6 +9,7 @@ use tuna_shell_control::AcceleratorGrab;
 
 use crate::session::Osd;
 use crate::shell_dbus::{self, AcceleratorRequest, OsdRequest, Service, ShellActions};
+use crate::words::tr;
 
 /// What a program asked for.
 #[derive(Debug, PartialEq)]
@@ -67,10 +68,10 @@ fn osd(request: &OsdRequest) -> Option<Osd> {
     let label = request.label.clone().unwrap_or_default();
     // The daemon says no more than this; a reader of the screen hears what the icon shows.
     let spoken = match &*label {
-        "" if icon.starts_with("audio-") => "Volume",
-        "" if icon.starts_with("microphone-") => "Microphone",
-        "" if icon.starts_with("display-brightness") => "Brightness",
-        "" if icon.starts_with("keyboard-brightness") => "Keyboard Brightness",
+        "" if icon.starts_with("audio-") => &tr("Volume"),
+        "" if icon.starts_with("microphone-") => &tr("Microphone"),
+        "" if icon.starts_with("display-brightness") => &tr("Brightness"),
+        "" if icon.starts_with("keyboard-brightness") => &tr("Keyboard Brightness"),
         label => label,
     };
     let finite = |n: Option<f64>| n.filter(|n| n.is_finite()).map(|n| n as f32);

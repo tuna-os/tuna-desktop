@@ -13,6 +13,7 @@ use crate::keysyms;
 use crate::session::{Cmd, Cmds, Session};
 use crate::shell_dbus;
 use crate::shortcuts_overlay::{self, Category, Entry, TITLE, key_caps, visible};
+use crate::words::tr;
 
 pub use crate::shortcuts_overlay::NAMESPACE;
 
@@ -250,7 +251,7 @@ pub fn view(k: &KeyboardShortcuts, cx: &mut Cx<KeyboardShortcuts>) -> El {
         .placeholder("Search shortcuts", shell::tint(0.5))
         .on_edit(|k: &mut KeyboardShortcuts| &mut k.edit)
         .on_key_preview(find_key);
-    let close = shell::message_button("close", "Close", "window-close-symbolic")
+    let close = shell::message_button("close", &tr("Close"), "window-close-symbolic")
         .on_press(|k: &mut KeyboardShortcuts| k.cmds.send(Cmd::CloseShortcuts));
     let header = row()
         .w_full()
