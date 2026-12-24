@@ -71,6 +71,9 @@ pub struct Battery {
     pub title: String,
     /// The level and what it is doing, in words.
     pub summary: String,
+    /// What a gauge shows of it, and whether there is to be one in place of the icon.
+    pub look: crate::battery_gauge_rules::Look,
+    pub gauge: bool,
     /// The level is shown in the top bar too.
     pub in_bar: bool,
 }

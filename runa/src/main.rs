@@ -17,6 +17,7 @@ mod shared {
     pub mod audio_selection_service;
     pub mod audio_state;
     pub mod battery;
+    pub mod battery_gauge_rules;
     #[allow(unused_imports)]
     pub mod brightness;
     pub mod brightness_service;
@@ -102,14 +103,14 @@ mod shared {
 use shared::test_settings;
 use shared::{
     app_favorites, app_integration, audio_devices, audio_selection_service, audio_state, battery,
-    brightness, brightness_service, bus_names, caffeine, compass_windows, consent, events, folders,
-    i18n, ibus_daemon, ibus_lookup, input_aid_rules, input_source_policy, introspect_forward,
-    kbd_backlight, keybindings, keyring_exchange, keyring_prompter, layout_mode, location, logic,
-    magnifier_sync, monitor_switch_rules, mpris, network_agent, network_secrets, polkit, printers,
-    privacy, providers, remote_access_rules, rfkill, run_completion, screenshot_rules,
-    screenshot_screens, screenshot_selection, shell_callers, shell_dbus, shortcut_consent,
-    shortcuts_overlay, sound_feedback, store, strip_focus_mode, strip_position, switcheroo,
-    tray_switch, updates, weather, wwan,
+    battery_gauge_rules, brightness, brightness_service, bus_names, caffeine, compass_windows,
+    consent, events, folders, i18n, ibus_daemon, ibus_lookup, input_aid_rules, input_source_policy,
+    introspect_forward, kbd_backlight, keybindings, keyring_exchange, keyring_prompter,
+    layout_mode, location, logic, magnifier_sync, monitor_switch_rules, mpris, network_agent,
+    network_secrets, polkit, printers, privacy, providers, remote_access_rules, rfkill,
+    run_completion, screenshot_rules, screenshot_screens, screenshot_selection, shell_callers,
+    shell_dbus, shortcut_consent, shortcuts_overlay, sound_feedback, store, strip_focus_mode,
+    strip_position, switcheroo, tray_switch, updates, weather, wwan,
 };
 mod a11y;
 mod app_menu;
@@ -141,6 +142,7 @@ mod direction;
 mod displays;
 mod drag;
 mod extras;
+mod gauge;
 mod grid;
 /// The one function `brightness_service` needs from the GTK shell's `fd_watch.rs`.
 mod fd_watch {

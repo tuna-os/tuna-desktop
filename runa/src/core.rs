@@ -22,6 +22,7 @@ use tuna_shell_host::notifications::{NotificationAction, NotificationCenter, Urg
 
 use crate::auth::{Auth, Timers};
 use crate::battery;
+use crate::battery_gauge_rules::Look;
 use crate::capture::{self, Shot, Taken};
 use crate::clock::{self, ClockSettings};
 use crate::commands;
@@ -348,6 +349,7 @@ fn run(
     };
     crate::a11y::watch(looks.clone());
     crate::click_type::watch(looks.clone());
+    crate::gauge::watch(looks);
     watch_input_settings(&core);
     crate::magnifier_sync::start_sync();
     crate::magnifier_sync::start_zoom_requests();
@@ -640,6 +642,7 @@ fn refresh(core: &Shared) {
     let in_bar = boolean(&c.interface, "show-battery-percentage") == Some(true);
     if let Some(b) = &mut c.session.battery {
         b.in_bar = in_bar;
+        b.gauge = crate::gauge::wanted();
     }
     read_messages(core, c);
     if std::mem::take(&mut c.displays_changed)
@@ -2422,6 +2425,8 @@ fn read_battery(get: impl Fn(&str) -> Option<glib::Variant>) -> Option<Battery> 
         icon: known.icon(),
         title: known.title(),
         summary: known.summary(),
+        look: Look::of(&known, false),
+        gauge: false,
         in_bar: false,
     })
 }

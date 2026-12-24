@@ -15,6 +15,7 @@ use crate::click_type;
 use crate::core::{GNOME_SETTINGS, TUNA_SETTINGS};
 use crate::direction;
 use crate::displays;
+use crate::gauge;
 use crate::input_menu;
 use crate::logic;
 use crate::notices;
@@ -470,8 +471,10 @@ pub fn view(p: &Panel, cx: &mut Cx<Panel>) -> El {
         icon.mr(8.0)
     }));
     let battery = s.battery.as_ref();
-    let power = battery.map_or("system-shutdown-symbolic", |b| &b.icon);
-    system = system.child(shell::panel_icon(power));
+    system = system.child(match battery {
+        Some(b) => gauge::in_bar(b),
+        None => shell::panel_icon("system-shutdown-symbolic"),
+    });
     if let Some(b) = battery.filter(|b| b.in_bar) {
         system = system.child(shell::panel_text(b.title.clone()));
     }
@@ -865,7 +868,7 @@ fn first_row(m: &MenuState) -> El {
     let mut first = row().w_full().h(shell::ROUND_BUTTON).gap(shell::QUICK_GAP);
     if let Some(b) = &s.battery {
         let label = format!("Battery {}", b.title);
-        first = first.child(shell::quick_pill("battery", &label, &b.icon, &b.title));
+        first = first.child(gauge::pill(b, &label));
         first = first.child(el().grow(1.0));
     }
     let take = shell::round_button("screenshot", "Take Screenshot", "screenshooter-symbolic");

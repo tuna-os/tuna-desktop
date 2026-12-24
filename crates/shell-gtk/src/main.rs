@@ -110,6 +110,7 @@ mod auto_brightness;
 mod background_settings;
 mod battery;
 mod battery_gauge;
+mod battery_gauge_rules;
 mod blur;
 mod blur_my_shell;
 mod brightness;
