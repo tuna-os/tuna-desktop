@@ -205,7 +205,7 @@ class Selection(unittest.TestCase):
                              ["desktop-proofs", "gtk-shell"])
 
     def test_shared_inputs_run_every_lane(self):
-        for path in (".github/workflows/ci.yml", "Cargo.lock", "Cargo.toml",
+        for path in (".github/workflows/ci.yml", "Cargo.lock", "Cargo.toml", "rust-toolchain.toml",
                      "third-party/smithay/src/lib.rs", "scripts/ci-prepare-artifacts",
                      "scripts/tuna-nested", ".github/actions/ci-tool/action.yml",
                      "scripts/lib/tuna-proof-session", "scripts/lib/tuna-proof-preflight"):
@@ -2874,13 +2874,13 @@ class RustCaches(unittest.TestCase):
         # The entry also depends on the cached paths, the toolchain and the
         # CARGO*/RUST* environment: a difference splits the key again.
         groups = {}
-        for name, (job, steps, with_) in self.caches.items():
+        for name, (job, _, with_) in self.caches.items():
             paths = {key: value for key, value in with_.items() if key not in ("shared-key", "save-if")}
             env = {key: value for key, value in job.get("env", {}).items()
                    if key.startswith(("CARGO", "CC", "CFLAGS", "CXX", "CMAKE", "RUST"))}
-            toolchain = [step["with"]["toolchain"] for step in steps
-                         if str(step.get("uses", "")).startswith("dtolnay/rust-toolchain@")]
-            groups.setdefault(with_["shared-key"], {})[name] = (paths, env, toolchain)
+            # One rust-toolchain.toml for every job; RUSTUP_TOOLCHAIN, which
+            # would override it, is part of env.
+            groups.setdefault(with_["shared-key"], {})[name] = (paths, env)
         for key, jobs in groups.items():
             first = next(iter(jobs.values()))
             for name, inputs in jobs.items():

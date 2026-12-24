@@ -14,7 +14,7 @@ runner_version=${RUNNER_VERSION:-$(gh api repos/actions/runner/releases/latest -
 stamp=$(date -u +%Y%m%d%H%M)
 remote_dir=$(ssh "$node" mktemp -d)
 trap 'ssh "$node" rm -rf "$remote_dir"' EXIT
-scp -q "$here"/image/* "$node:$remote_dir/"
+scp -q "$here"/image/* "$here/../../rust-toolchain.toml" "$node:$remote_dir/"
 
 for ubuntu in 24.04 26.04; do
   ref="localhost/tuna-ci-runner:${ubuntu}-${runner_version}-${stamp}"
