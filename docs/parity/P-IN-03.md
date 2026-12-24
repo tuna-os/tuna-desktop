@@ -4,7 +4,7 @@
 
 **Status:** pass (nested)
 
-**Owner:** installed DRM and multi-output cursor pixels are unqualified (V-CURSOR reads compositor state, not pixels); the cursor plane is moved from the main loop, so the pointer still freezes while that loop stalls ([#1931](https://github.com/tuna-os/tuna-desktop/issues/1931)); GNOME 51 draws only scalable themes (an Xcursor-only theme falls back to the bundled Adwaita), while Tuna Desktop still draws Xcursor themes ([#342](https://github.com/tuna-os/tuna-desktop/issues/342))
+**Owner:** installed DRM and multi-output cursor pixels are unqualified (V-CURSOR reads compositor state, not pixels); the cursor plane, which keeps the pointer moving while the main loop stalls, is off by default and unproven on a physical device under memory pressure ([#1931](https://github.com/tuna-os/tuna-desktop/issues/1931)); GNOME 51 draws only scalable themes (an Xcursor-only theme falls back to the bundled Adwaita), while Tuna Desktop still draws Xcursor themes ([#342](https://github.com/tuna-os/tuna-desktop/issues/342))
 
 **Tests:**
 
@@ -56,7 +56,17 @@
 - cargo:cursor_plane_snapshot_reports_use_and_position_but_not_while_locked
 - cargo:the_cursor_plane_gets_theme_images_and_knows_when_they_are_scaled
 - cargo:the_cursor_plane_takes_the_sprite_out_of_the_frame_but_not_the_ripples
-- proof:D-CURSOR-STALL-CONTROL
+- proof:D-CURSOR-STALL
+- cargo:cursor_plane_follows_the_input_thread_while_the_main_loop_does_nothing
+- cargo:cursor_plane_is_not_pulled_back_by_a_main_loop_that_is_behind
+- cargo:cursor_plane_clamps_queued_motion_at_an_edge_as_the_main_loop_does
+- cargo:cursor_plane_is_the_main_loops_alone_while_the_pointer_is_constrained
+- cargo:cursor_plane_waits_for_the_main_loop_at_an_absolute_motion
+- cargo:cursor_plane_that_is_leaving_or_gone_is_never_moved_by_the_input_thread
+- cargo:cursor_plane_move_the_input_thread_is_refused_falls_back_for_good
+- cargo:cursor_plane_move_after_the_vt_is_lost_is_no_refusal
+- cargo:cursor_plane_holds_at_the_edge_when_the_pointer_leaves_its_output
+- cargo:input_thread_moves_the_cursor_plane_before_it_sends_the_motion
 - proof:D-INPUT-THREAD
 - cargo:input_thread_opens_and_closes_devices_through_the_main_loops_session
 - cargo:input_thread_takes_a_dropped_open_reply_as_an_errno
@@ -92,5 +102,5 @@ the nested proof also checks a 48 px legacy image and a 30 px SVG raster both dr
 on the installed Marlin image (V-CURSOR, marlin-vm lifecycle) the HID tablet over a GTK entry draws its `text` shape and another client's `default`, `cursor-size` 48 redraws it live, and a lone QMP Ctrl tap ripples once at the pointer, all read from compositor state;
 tuna-scale-proof's S-CURSOR-GNOME51 captures default, text, pointer, wait (first frame), the four resize shapes, crosshair and not-allowed over a solid window at 100% and 200% and matches GNOME 51's own sprites (tests/gnome-reference/cursor, from tests/gnome-reference/cursor.js in GNOME Shell 51.1) within 2 levels per channel (measured 0 at 100%, at most 1 at 200%), where the earlier resvg raster differed by up to 117 levels on 110-208 of 1024 pixels;
 with `TUNA_HW_CURSOR=1` (off by default, [ADR 0015](../adr/0015-off-main-loop-hardware-cursor.md)) a still theme cursor on an upright SDR output at scale 1 is shown on the KMS cursor plane (`crates/compositor/src/drm/cursor_plane.rs`), and D-CURSOR-PLANE reads the plane's framebuffer and position back from the vkms kernel state as an injected mouse moves it;
-D-CURSOR-STALL-CONTROL is the control for the missing stall proof: the plane stays put while the main loop is held for 3 s and catches up exactly afterwards;
-with the same flag libinput runs on a `tuna-input` thread (`crates/compositor/src/drm/input_thread.rs`), and D-INPUT-THREAD checks on vkms that a live mouse key, an unplug and a replug of an emulated mouse go through it, while the plane is still moved from the main loop
+D-CURSOR-STALL holds the main loop for 3 s on vkms and requires the kernel's plane to follow injected motion by exactly the same pixels meanwhile, and the pointer and the plane to be at that position afterwards;
+with the same flag libinput runs on a `tuna-input` thread (`crates/compositor/src/drm/input_thread.rs`), and D-INPUT-THREAD checks on vkms that a live mouse key, an unplug and a replug of an emulated mouse go through it; that thread also moves the plane (`crates/compositor/src/drm/cursor_thread.rs`)

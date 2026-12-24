@@ -311,7 +311,7 @@ class LaneRouting(unittest.TestCase):
             with self.subTest(published=published):
                 results = {}
                 self.execute([defaults], {"a": SimpleNamespace(tour=True, published=published), "results": results,
-                                          "CONFIRMED_POWER_GATES": ("V-RESTART", "V-POWER-OFF")})
+                                          "NotReached": str, "CONFIRMED_POWER_GATES": ("V-RESTART", "V-POWER-OFF")})
                 for name in (gate.GATE, gate.PERSIST_GATE, "V-DATETIME-PERSIST"):
                     self.assertFalse(results[name][0])
 

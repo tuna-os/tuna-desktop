@@ -2,9 +2,9 @@
 
 **Behavior:** Parental-controls session limits (malcontent-timerd): warning, lock at the limit, refused unlock and parent extension
 
-**Status:** partial
+**Status:** pass (nested)
 
-**Owner:** Deliberate: GNOME reports a period of use when it ends; Tuna also reports the open one every 5 min, so a crash or a killed shell loses at most that much. A live logind `Unlock` proof and disabling the run dialog's internal commands under parental controls are pending ([#1637](https://github.com/tuna-os/tuna-desktop/issues/1637))
+**Owner:** Deliberate: GNOME reports a period of use when it ends; Tuna also reports the open one every 5 min, so a crash or a killed shell loses at most that much. The run dialog's internal commands follow session limits only, not GNOME's app filter too: Tuna has none ([P-OV-05](P-OV-05.md)); owner: shell.
 
 **Tests:**
 
@@ -47,6 +47,7 @@
 - cargo:parental_lock_reaches_the_poll_outcome_once_and_a_disconnect_sends_nothing
 - cargo:parental_limit_refuses_verified_and_logind_unlocks_until_cleared
 - cargo:actual_main_runtime_pam_conversation_relay
+- cargo:a_nested_session_follows_logind_only_for_a_proof_with_its_own_bus
 - cargo:malcontent_limit_type_enables_session_limits
 - cargo:malcontent_limit_type_of_another_type_is_unreadable
 - cargo:malcontent_estimate_is_the_login_sessions_end
@@ -57,6 +58,8 @@
 - cargo:malcontent_feed_drops_stale_replies
 - cargo:malcontent_feed_asks_timerd_only_while_limits_are_enabled
 - cargo:malcontent_feed_keeps_the_policy_when_a_later_read_fails
+- cargo:malcontent_session_limits_stay_on_until_a_read_finds_them_off
+- cargo:parental_session_limits_disable_the_internal_commands
 - cargo:malcontent_feed_refetches_when_the_policy_changes_with_limits_on
 - cargo:malcontent_feed_retries_a_policy_read_that_may_succeed_later
 - cargo:malcontent_errors_tell_a_missing_service_from_a_failed_call
@@ -108,10 +111,13 @@ While limits are on, `crates/shell-gtk/src/malcontent_usage.rs` reports active t
 it does not depend on `history-enabled`.
 `G-WELLBEING-PARENTAL` drives that path with AccountsService and timerd stubs and asserts that timerd is neither asked nor sent usage while limits are off, that usage is recorded once they are on, also with the history off, without a feedback loop or a refused record, the warning, the reached state, the screen lock it causes and the shield there with its Ignore and without a password entry, that typing the right password into it neither unlocks nor asks for more time, that Ignore sends one request until the parent answers, that a refusal keeps the limit and the shield, that a granted extension gives the password entry back, that losing timerd or a failed call keeps the limit, its release by an extension, a policy edit with limits still on and the retry after a failed call, and that the session stays locked after each release until the password is typed.
 Its timerd stub asks polkit nothing: the approval dialog itself is proven by `G-POLKIT-LOCKED`, and over the shield by `LOCK-POLKIT`.
-The nested session has no logind, so the `Unlock` guard is unit-tested only;
-`crates/compositor/tests/auth_owner_runtime.rs` has the actual runtime refuse a conversation PAM accepted and unlock after the release.
+`crates/compositor/tests/auth_owner_runtime.rs` has the actual runtime refuse, at the limit, both a conversation PAM accepted and logind's `Unlock`, and unlock after the release;
+without the limit the same `Lock` and `Unlock` signals lock and unlock it.
+That logind is a stub on a private bus, which a nested compositor follows only when a proof asks for it (`TUNA_PROOF_LOGIND_SESSION`), not a real one.
 The polkit agent (`crates/shell-gtk/src/polkit.rs`) follows the lock: while the session is locked, only `org.freedesktop.Malcontent.SessionLimits.Extend`, the parent's approval, is asked for, in a modal dialog inside the lock window;
 answering it unlocks nothing, and every other request waits unanswered for the unlock.
 `G-POLKIT-LOCKED` drives that in the nested session with a stand-in helper.
 The on-screen keyboard still types only into the unlock prompt, so that dialog needs a hardware keyboard.
-Pending: Tuna's run dialog handles `r` and `restart` as an internal command (`run_dialog.rs`); GNOME disables its internal commands under parental controls, and Tuna does not yet.
+While session limits are on, reached or not, the run dialog (`crates/shell-gtk/src/run_dialog.rs`) runs its internal commands `r` and `restart` as ordinary command lines, as GNOME does under parental controls;
+it goes by the last policy read, so losing timerd or AccountsService does not bring them back.
+`G-WELLBEING-PARENTAL` types `r` there with limits on: the dialog says "Command not found" and the shell keeps running.

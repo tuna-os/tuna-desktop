@@ -3,6 +3,7 @@ import ast
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -98,6 +99,33 @@ class ScreenshotFlashRuntime(unittest.TestCase):
             socket = runtime / "tuna-tuna-flash-proof.control"
             self.assertLess(len(os.fsencode(socket)), SUN_PATH, socket)
             self.assertFalse(runtime.exists(), "the runtime directory outlived the proof")
+
+    def test_a_missing_or_resampled_gnome_reference_stops_the_proof(self):
+        name = "tests/gnome-reference/desktop-motion-reference.json"
+        resampled = json.loads((SCRIPTS.parent / name).read_text())
+        resampled["families"]["flash-screen"]["samples"].pop()
+        for text, message in ((None, "cannot read the GNOME 51 flash"),
+                              ("{}", "cannot read the GNOME 51 flash"),
+                              (json.dumps(resampled), "sampled at [0, 125, 250, 375] ms")):
+            with self.subTest(message=message), tempfile.TemporaryDirectory() as directory:
+                top = Path(directory)
+                (top / "modules/PIL").mkdir(parents=True)
+                (top / "modules/PIL/__init__.py").write_text("Image = None\n")
+                (top / "scripts").mkdir()
+                proof = top / "scripts/tuna-screenshot-flash-proof"
+                shutil.copy(SCRIPTS / proof.name, proof)
+                if text is not None:
+                    (top / name).parent.mkdir(parents=True)
+                    (top / name).write_text(text)
+                result = subprocess.run(
+                    [sys.executable, str(proof), "--compositor", "/bin/true", "--codec", "/bin/true",
+                     "--artifacts", str(top / "artifacts")],
+                    env=dict(os.environ, PYTHONPATH=str(top / "modules"),
+                             TUNA_PROOF_SESSION="capture-proof-startup-test"),
+                    capture_output=True, text=True, timeout=60)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(message, result.stderr)
+                self.assertFalse((top / "artifacts").exists(), "the proof started anyway")
 
 
 if __name__ == "__main__":
