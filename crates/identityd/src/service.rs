@@ -49,9 +49,23 @@
 //! - `ResolveUser(s user_id) -> (as p2panda_keys, b verified)`: resolves a
 //!   Matrix user ID's `org.tunaos.p2panda.keys` profile field and checks
 //!   its device signature and cross-signing chain.
+//! - `ListAccounts() -> as user_ids`: the Matrix IDs signed in to Online
+//!   Accounts, in object-path order, without duplicates; empty when there
+//!   are none.
+//! - `SetAccount(s user_id) -> ()`: chooses which of them to bind and
+//!   remembers the choice ([`crate::choice`]). Without a choice, or while
+//!   the chosen account is not in Online Accounts, the first is bound. The
+//!   p2panda key stays the same: it is the person's, not the account's.
+//!   Fails, leaving the stored choice alone, with `…Error.NoAccount` when
+//!   the ID is not in `ListAccounts`; `…Error.RestoreNeeded` when the
+//!   current account's backed-up p2panda key is not restored here yet
+//!   (switching first could make a second key); and `…Error.Failed` when
+//!   the current account's profile names the p2panda key (call
+//!   `SetPublished(false)` first) or cannot be read.
 //! - `Changed(as user_ids)`: the Matrix IDs whose answers may have changed;
-//!   today the person's own, when the account, key, binding, backup,
-//!   cross-signing or published state changes.
+//!   today the person's own (the old and the new one after a switch), when
+//!   the account, key, binding, backup, cross-signing or published state
+//!   changes.
 //!
 //! The service owns the bus name before it reads or creates any key, so
 //! two instances never make two identities, and one task does all the
@@ -71,6 +85,7 @@ use zeroize::Zeroizing;
 
 use crate::backup::{self, BackupError, Outcome};
 use crate::binding::{self, Binding};
+use crate::choice;
 use crate::cross_signing;
 use crate::device::{self, Device, DeviceState};
 use crate::goa::{self, MatrixAccount};
@@ -195,6 +210,13 @@ enum Request {
         publish: bool,
         reply: async_channel::Sender<Result<(), Error>>,
     },
+    ListAccounts {
+        reply: async_channel::Sender<Result<Vec<String>, Error>>,
+    },
+    SetAccount {
+        user_id: String,
+        reply: async_channel::Sender<Result<(), Error>>,
+    },
     ResolveKey {
         p2panda_key: String,
         reply: async_channel::Sender<Result<(String, bool), Error>>,
@@ -270,6 +292,16 @@ impl Identity1 {
 
     async fn set_published(&self, publish: bool) -> Result<(), Error> {
         self.call_service(|reply| Request::SetPublished { publish, reply })
+            .await
+    }
+
+    async fn list_accounts(&self) -> Result<Vec<String>, Error> {
+        self.call_service(|reply| Request::ListAccounts { reply })
+            .await
+    }
+
+    async fn set_account(&self, user_id: String) -> Result<(), Error> {
+        self.call_service(|reply| Request::SetAccount { user_id, reply })
             .await
     }
 
@@ -413,6 +445,16 @@ pub(crate) async fn serve(
                 retry = service.refresh().await;
                 let _ = reply.send(result).await;
             }
+            Wake::Request(Request::ListAccounts { reply }) => {
+                let _ = reply.send(service.list_accounts().await).await;
+            }
+            Wake::Request(Request::SetAccount { user_id, reply }) => {
+                let result = service.set_account(&user_id).await;
+                if result.is_ok() {
+                    retry = service.refresh().await;
+                }
+                let _ = reply.send(result).await;
+            }
             Wake::Request(Request::ResolveKey { p2panda_key, reply }) => {
                 let result = service.resolve_key(&p2panda_key).await;
                 let _ = reply.send(result).await;
@@ -471,13 +513,18 @@ impl<S: SecretStore, A: MatrixApi> Service<'_, S, A> {
         retry
     }
 
-    /// The Matrix account, and a session for it when Online Accounts gives
-    /// an access token.
+    /// The signed-in Matrix accounts, in object-path order.
+    async fn accounts(&self) -> Result<Vec<MatrixAccount>, String> {
+        goa::list_matrix_accounts(self.connection)
+            .await
+            .map_err(|error| format!("Online Accounts: {error}"))
+    }
+
+    /// The Matrix account to bind ([`choice::select`]), and a session for
+    /// it when Online Accounts gives an access token.
     async fn account(&self) -> Result<Option<(MatrixAccount, Option<Session>)>, String> {
-        let account = match goa::find_matrix_account(self.connection).await {
-            Ok(Some(account)) => account,
-            Ok(None) => return Ok(None),
-            Err(error) => return Err(format!("Online Accounts: {error}")),
+        let Some(account) = choice::select(self.store, self.accounts().await?).await? else {
+            return Ok(None);
         };
         // Asking for the token also checks that the account still signs
         // in, as Online Accounts' AttentionNeeded would after a revoked
@@ -797,6 +844,77 @@ impl<S: SecretStore, A: MatrixApi> Service<'_, S, A> {
             .map_err(|error| Error::Failed(error.to_string()))
     }
 
+    async fn list_accounts(&self) -> Result<Vec<String>, Error> {
+        let mut user_ids = Vec::new();
+        for account in self.accounts().await.map_err(Error::Failed)? {
+            if !user_ids.contains(&account.user_id) {
+                user_ids.push(account.user_id);
+            }
+        }
+        Ok(user_ids)
+    }
+
+    /// Stores the choice of account. The caller refreshes.
+    async fn set_account(&self, user_id: &str) -> Result<(), Error> {
+        let accounts = self.accounts().await.map_err(Error::Failed)?;
+        if !accounts.iter().any(|account| account.user_id == user_id) {
+            return Err(Error::NoAccount(format!(
+                "{user_id:?} is not a Matrix account in Online Accounts"
+            )));
+        }
+        let current = choice::select(self.store, accounts)
+            .await
+            .map_err(Error::Failed)?;
+        if current.is_some_and(|current| current.user_id != user_id) {
+            self.check_can_leave_account().await?;
+        }
+        choice::save(self.store, user_id)
+            .await
+            .map_err(Error::Failed)
+    }
+
+    /// Whether the bound account can be left for another: the person's one
+    /// p2panda key must not stay published under two Matrix IDs, and a key
+    /// that waits to be restored must not be replaced by a second one.
+    async fn check_can_leave_account(&self) -> Result<(), Error> {
+        let (account, session) = self.active_session().await?;
+        let user_id = &account.user_id;
+        let field = self
+            .api
+            .profile_field(&session, user_id, binding::PROFILE_FIELD)
+            .await
+            .map_err(|error| {
+                Error::Failed(format!(
+                    "cannot check whether {user_id} publishes the p2panda key: {error}"
+                ))
+            })?;
+        let identity = keystore::load(self.store)
+            .await
+            .map_err(|error| Error::Failed(format!("p2panda identity: {error}")))?;
+        let Some(identity) = identity else {
+            let backed_up = backup::status(self.api, &session)
+                .await
+                .map_err(|error| {
+                    Error::Failed(format!("checking for a backed-up identity: {error}"))
+                })?
+                .exists();
+            if backed_up {
+                return Err(Error::RestoreNeeded(format!(
+                    "{user_id}'s p2panda identity is backed up in secret storage; \
+                     restore it with UseRecoveryKey before switching accounts"
+                )));
+            }
+            return Ok(());
+        };
+        if field.is_some_and(|field| names_key(&field, &identity.public().to_hex())) {
+            return Err(Error::Failed(format!(
+                "{user_id} publishes the p2panda key; \
+                 call SetPublished(false) before switching accounts"
+            )));
+        }
+        Ok(())
+    }
+
     async fn resolve_user_with(
         &self,
         session: &Session,
@@ -883,6 +1001,19 @@ impl<S: SecretStore, A: MatrixApi> Service<'_, S, A> {
         }
         Ok((String::new(), false))
     }
+}
+
+/// Whether a profile field names the p2panda key. The binding need not be
+/// valid or this machine's: another machine of the person's may have
+/// published it.
+fn names_key(field: &serde_json::Value, key_hex: &str) -> bool {
+    field["keys"].as_array().is_some_and(|keys| {
+        keys.iter().any(|key| {
+            key["p2panda"]
+                .as_str()
+                .is_some_and(|named| named.eq_ignore_ascii_case(key_hex))
+        })
+    })
 }
 
 fn is_current_binding_published(
@@ -1112,6 +1243,36 @@ pub(crate) mod tests {
                     Some(INTERFACE),
                     "SetPublished",
                     &(publish,),
+                )
+                .await?;
+            Ok(())
+        })
+    }
+
+    fn list_accounts(client: &zbus::Connection) -> zbus::Result<Vec<String>> {
+        zbus::block_on(async {
+            let reply = client
+                .call_method(
+                    Some(BUS_NAME),
+                    OBJECT_PATH,
+                    Some(INTERFACE),
+                    "ListAccounts",
+                    &(),
+                )
+                .await?;
+            reply.body().deserialize::<Vec<String>>()
+        })
+    }
+
+    fn set_account(client: &zbus::Connection, user_id: &str) -> zbus::Result<()> {
+        zbus::block_on(async {
+            client
+                .call_method(
+                    Some(BUS_NAME),
+                    OBJECT_PATH,
+                    Some(INTERFACE),
+                    "SetAccount",
+                    &(user_id,),
                 )
                 .await?;
             Ok(())
@@ -1630,6 +1791,175 @@ pub(crate) mod tests {
         );
         assert!(!flag(&who_am_i(&a.client).unwrap(), "published"));
         assert!(server.state.lock().unwrap().profile_fields.is_empty());
+    }
+
+    const BOB: &str = "@bob:example.org";
+    const FAILED: &str = "org.tunaos.Identity1.Error.Failed";
+
+    /// Alice's machine with Bob's account added after hers in object-path
+    /// order, and a second account object of Alice's after both.
+    fn machine_with_two_accounts(server: &MemoryHomeserver) -> Machine {
+        let machine = machine(server, DEVICE);
+        zbus::block_on(async {
+            let objects = machine._goa.object_server();
+            for (index, user_id) in [(1, BOB), (2, ALICE)] {
+                let path = format!("{ACCOUNT}{index}");
+                let matrix = StubMatrix {
+                    user_id: user_id.into(),
+                    device_id: format!("TUNA{index}"),
+                    ..StubMatrix::default()
+                };
+                objects.at(&*path, oauth2(Arc::default())).await.unwrap();
+                objects.at(&*path, matrix).await.unwrap();
+            }
+        });
+        machine
+    }
+
+    /// The stored account choices.
+    fn choices(store: &MemoryStore) -> Vec<String> {
+        store
+            .items
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(attributes, _)| attributes["xdg:schema"] == "org.tunaos.Identity1.Account")
+            .map(|(_, value)| String::from_utf8(value.clone()).unwrap())
+            .collect()
+    }
+
+    fn bound_user(client: &zbus::Connection) -> String {
+        text(&who_am_i(client).unwrap(), "user-id")
+    }
+
+    #[test]
+    fn set_account_switches_the_binding_and_says_changed_for_both_ids() {
+        let m = machine_with_two_accounts(&MemoryHomeserver::default());
+        assert_eq!(list_accounts(&m.client).unwrap(), [ALICE, BOB]);
+        let key = text(&who_am_i(&m.client).unwrap(), "p2panda-key");
+        let changed = collect_changed(&m.client);
+
+        // Choosing the account in use stores the choice and changes nothing.
+        set_account(&m.client, ALICE).unwrap();
+        assert_eq!(choices(&m.store), [ALICE]);
+        assert_eq!(bound_user(&m.client), ALICE);
+
+        set_account(&m.client, BOB).unwrap();
+        assert_eq!(choices(&m.store), [BOB], "the choice is replaced");
+        let answer = who_am_i(&m.client).unwrap();
+        assert_eq!(text(&answer, "user-id"), BOB);
+        assert_eq!(text(&answer, "p2panda-key"), key);
+        assert_eq!(identities(&m.store), 1);
+        wait_until("Changed for the switch", || {
+            !changed.lock().unwrap().is_empty()
+        });
+        assert_eq!(
+            *changed.lock().unwrap(),
+            [vec![ALICE.to_owned(), BOB.to_owned()]],
+            "one signal, for the switch only"
+        );
+    }
+
+    #[test]
+    fn set_account_refuses_an_unknown_id_and_keeps_the_choice() {
+        let m = machine_with_two_accounts(&MemoryHomeserver::default());
+        set_account(&m.client, BOB).unwrap();
+        assert_eq!(
+            error_name(set_account(&m.client, "@mallory:example.org")),
+            "org.tunaos.Identity1.Error.NoAccount"
+        );
+        assert_eq!(choices(&m.store), [BOB]);
+        assert_eq!(bound_user(&m.client), BOB);
+    }
+
+    #[test]
+    fn set_account_refuses_to_leave_a_published_key_behind() {
+        let server = MemoryHomeserver::default();
+        let m = machine_with_two_accounts(&server);
+        set_published(&m.client, true).unwrap();
+        match set_account(&m.client, BOB) {
+            Err(zbus::Error::MethodError(name, Some(message), _)) => {
+                assert_eq!(name.as_str(), FAILED);
+                assert!(message.contains("SetPublished(false)"), "{message}");
+            }
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+        assert!(choices(&m.store).is_empty());
+        assert_eq!(bound_user(&m.client), ALICE);
+        // Nothing was unpublished or published on the person's behalf.
+        let published: Vec<_> = server
+            .state
+            .lock()
+            .unwrap()
+            .profile_fields
+            .keys()
+            .map(|(user_id, _)| user_id.clone())
+            .collect();
+        assert_eq!(published, [ALICE]);
+
+        // A field that names another key is not ours to protect.
+        let other = p2panda_core::SigningKey::generate();
+        server.state.lock().unwrap().profile_fields.insert(
+            (ALICE.into(), binding::PROFILE_FIELD.into()),
+            Binding::issue(&other, 1, ALICE, "OTHER")
+                .unwrap()
+                .to_value(),
+        );
+        set_account(&m.client, BOB).unwrap();
+        assert_eq!(bound_user(&m.client), BOB);
+    }
+
+    #[test]
+    fn set_account_refuses_when_the_profile_field_cannot_be_read() {
+        let server = MemoryHomeserver::default();
+        let m = machine_with_two_accounts(&server);
+        who_am_i(&m.client).unwrap();
+        server.state.lock().unwrap().down = true;
+        assert_eq!(error_name(set_account(&m.client, BOB)), FAILED);
+        assert!(choices(&m.store).is_empty());
+        server.state.lock().unwrap().down = false;
+        set_account(&m.client, BOB).unwrap();
+        assert_eq!(bound_user(&m.client), BOB);
+    }
+
+    #[test]
+    fn set_account_makes_no_second_key_while_the_first_awaits_a_restore() {
+        let server = MemoryHomeserver::default();
+        let setup = Session {
+            homeserver_url: String::new(),
+            user_id: ALICE.into(),
+            device_id: "ELEMENT".into(),
+            token: Zeroizing::new(String::new()),
+        };
+        let recovery = zbus::block_on(backup::set_up_secret_storage(&server, &setup)).unwrap();
+        let a = machine(&server, "TUNAA");
+        use_recovery_key(&a.client, &recovery).unwrap();
+        let key = text(&who_am_i(&a.client).unwrap(), "p2panda-key");
+
+        // Bob's account has no backup, so binding it now would mint a key.
+        let b = machine_with_two_accounts(&server);
+        assert_eq!(
+            error_name(set_account(&b.client, BOB)),
+            "org.tunaos.Identity1.Error.RestoreNeeded"
+        );
+        assert_eq!(identities(&b.store), 0);
+        assert!(choices(&b.store).is_empty());
+        use_recovery_key(&b.client, &recovery).unwrap();
+        set_account(&b.client, BOB).unwrap();
+        assert_eq!(text(&who_am_i(&b.client).unwrap(), "p2panda-key"), key);
+    }
+
+    #[test]
+    fn without_matrix_accounts_the_list_is_empty_and_nothing_can_be_chosen() {
+        let bus = TestBus::spawn();
+        let client = bus.connect();
+        start_daemon(&bus, MemoryStore::default());
+        wait_for_name(&client);
+        assert!(list_accounts(&client).unwrap().is_empty());
+        assert_eq!(
+            error_name(set_account(&client, ALICE)),
+            "org.tunaos.Identity1.Error.NoAccount"
+        );
     }
 
     pub(crate) fn identities(store: &MemoryStore) -> usize {

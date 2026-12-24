@@ -25,7 +25,8 @@ GNOME settings daemons call.
   - `org.gnome.Shell.Introspect` and the private `org.tuna.Introspect`
     (calls the GTK shell relays from `org.gnome.Shell`): `introspect.rs`.
   - `org.gnome.Shell.Screenshot` and the private `org.tuna.Screenshot`:
-    `screenshot.rs`.
+    `screenshot.rs`. `InteractiveScreenshot` and `PickColor` ask the GTK
+    shell's private `org.tuna.Shell.ScreenshotUi` (`screenshot_request.rs`).
   - `org.gnome.Mutter.IdleMonitor`: `idle_monitor.rs`.
   - `org.gnome.SessionManager`: `session_manager.rs`.
   - `org.freedesktop.a11y.KeyboardMonitor`: `a11y_keyboard.rs`.
@@ -99,7 +100,7 @@ show the expected level of provenance.
 
 **GTK shell (gio).** Interfaces are exported with `gio::bus_own_name` on
 the GLib main loop (`shell_dbus.rs:422`, `screensaver.rs:60`). Caller
-checks run in the method handler. `shell_dbus.rs:372-396` checks the
+checks run in the method handler. `shell_callers.rs` (`admit`) checks the
 sender against the owners of `ALLOWED_SENDERS`. `network_agent.rs:700-709`
 answers only NetworkManager's current unique owner.
 
@@ -122,7 +123,9 @@ device with `EnrollDevice(uid, "default", "none")` only when the session
 is unlocked and polkit already allows `org.freedesktop.bolt.enroll`;
 otherwise it posts GNOME's "Unknown" or "Unauthorized Thunderbolt
 device" notice. Without boltd the proxy has no owner, so nothing is
-enrolled, shown or logged.
+enrolled, shown or logged. `scripts/tuna-thunderbolt-proof` proves this
+against the distribution's boltd over an emulated (umockdev) Thunderbolt
+domain, with python-dbusmock's polkitd, in the nested session.
 
 **Shared zbus edges (`shell-host`).** `NotificationBus` and `LockdownBus`
 expose `ensure()`, which tries to connect and own the name, and `poll()`.

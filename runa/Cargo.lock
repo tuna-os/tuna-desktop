@@ -1522,11 +1522,15 @@ dependencies = [
  "tuna-background",
  "tuna-backlight",
  "tuna-ibus",
+ "tuna-ipp",
+ "tuna-magnifier",
  "tuna-osk",
  "tuna-output",
  "tuna-settings",
  "tuna-shell-control",
  "tuna-shell-host",
+ "wayland-client",
+ "wayland-protocols",
  "xkbcommon",
  "zeroize",
 ]
@@ -2672,6 +2676,23 @@ name = "tuna-ibus"
 version = "0.1.0"
 dependencies = [
  "gio 0.22.11",
+]
+
+[[package]]
+name = "tuna-ipp"
+version = "0.1.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
+name = "tuna-magnifier"
+version = "0.1.0"
+dependencies = [
+ "gio 0.22.11",
+ "rustix",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

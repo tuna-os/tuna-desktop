@@ -21,7 +21,7 @@ const DEFAULT_INDEX_LABELS: [&str; MAX_CANDIDATES_PER_PAGE] = [
 const HORIZONTAL: i32 = 0;
 /// `.popup-menu-boxpointer { -arrow-rise: $base_padding }`: the gap
 /// between the cursor rectangle and the popup.
-const ARROW_RISE: i32 = 6;
+pub const ARROW_RISE: i32 = 6;
 
 /// org.freedesktop.IBus.Panel, as ibus's `ibuspanelservice.c` declares it.
 pub const XML: &str = r#"<node>

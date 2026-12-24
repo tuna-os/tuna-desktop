@@ -36,6 +36,10 @@ As a session at the login screen, next to Tuna Desktop's own: install `runa-tuna
 Vulkan driver, or when Runa fails three times before it has drawn its top bar, the GTK shell starts
 in its place (`src/guard.rs`).
 
+An image whose only session is Runa installs [`data/tuna.desktop`](data/tuna.desktop) instead, in the
+place of the GTK shell's file of that name: the session keeps its id, so accounts, GDM's
+`FallbackSession` and automatic logins that name `tuna` go on working.
+
 Without a display, use [`tuna-agent`](../docs/agent-testing.md). It takes a folder with the two
 programs, where Runa goes by the GTK shell's name:
 
@@ -56,6 +60,8 @@ runa/parity target/debug runa/target/debug/runa-tuna --out target/runa-parity --
 runa/accessible target/debug runa/target/debug/runa-tuna  # by role, name and keyboard
 runa/speech target/debug runa/target/debug/runa-tuna      # what Orca says; needs Orca 50
 runa/programs target/debug runa/target/debug/runa-tuna    # org.gnome.Shell, and keys of other programs
+runa/defaults target/debug runa/target/debug/runa-tuna    # with what Ohio switches on for everybody
+runa/effects target/debug runa/target/debug/runa-tuna     # what settings and keys have the compositor do
 runa/locks target/debug runa/target/debug/runa-tuna       # tries to get past the lock screen
 runa/prompts target/debug runa/target/debug/runa-tuna     # passwords and permission
 runa/policy target/debug runa/target/debug/runa-tuna      # when it locks, and what an administrator allows

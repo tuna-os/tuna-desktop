@@ -508,8 +508,61 @@ pub(crate) mod tests {
     use p2panda_core::SigningKey;
     use ruma::events::secret::request::SecretName;
 
+    /// The private cross-signing keys a person's Matrix client makes.
     pub(crate) struct TestCrossSigning {
-        pub user_signing: Ed25519SecretKey,
+        master: Ed25519SecretKey,
+        self_signing: Ed25519SecretKey,
+        user_signing: Ed25519SecretKey,
+    }
+
+    impl TestCrossSigning {
+        pub fn generate() -> Self {
+            Self {
+                master: Ed25519SecretKey::new(),
+                self_signing: Ed25519SecretKey::new(),
+                user_signing: Ed25519SecretKey::new(),
+            }
+        }
+
+        /// The public keys, as `keys/device_signing/upload` takes them.
+        pub fn upload_body(&self, user_id: &str) -> Value {
+            let signer = Some((user_id, &self.master));
+            json!({
+                "master_key":
+                    make_cross_signing_json(user_id, "master", &self.master, None),
+                "self_signing_key":
+                    make_cross_signing_json(user_id, "self_signing", &self.self_signing, signer),
+                "user_signing_key":
+                    make_cross_signing_json(user_id, "user_signing", &self.user_signing, signer),
+            })
+        }
+
+        /// Stores the private seeds in 4S under `recovery_key`.
+        pub async fn store_in_4s(
+            &self,
+            api: &impl MatrixApi,
+            session: &Session,
+            recovery_key: &str,
+        ) {
+            let storage_key = backup::unlock(api, session, recovery_key).await.unwrap();
+            for (secret_name, secret) in [
+                (MASTER_SECRET, &self.master),
+                (SELF_SIGNING_SECRET, &self.self_signing),
+                ("m.cross_signing.user_signing", &self.user_signing),
+            ] {
+                let seed = Zeroizing::new(secret.to_base64());
+                let data =
+                    storage_key.encrypt(seed.as_bytes().to_vec(), &SecretName::from(secret_name));
+                let mut encrypted = Map::new();
+                encrypted.insert(
+                    storage_key.key_id().to_owned(),
+                    serde_json::to_value(data).unwrap(),
+                );
+                api.set_account_data(session, secret_name, json!({ "encrypted": encrypted }))
+                    .await
+                    .unwrap();
+            }
+        }
     }
 
     fn make_cross_signing_json(
@@ -543,69 +596,34 @@ pub(crate) mod tests {
         session: &Session,
         recovery_key: &str,
     ) -> TestCrossSigning {
-        let master = Ed25519SecretKey::new();
-        let self_signing = Ed25519SecretKey::new();
-        let user_signing = Ed25519SecretKey::new();
-
-        let master_json = make_cross_signing_json(&session.user_id, "master", &master, None);
-        let self_json = make_cross_signing_json(
-            &session.user_id,
-            "self_signing",
-            &self_signing,
-            Some((&session.user_id, &master)),
-        );
-        let user_json = make_cross_signing_json(
-            &session.user_id,
-            "user_signing",
-            &user_signing,
-            Some((&session.user_id, &master)),
-        );
-
+        let keys = TestCrossSigning::generate();
+        let mut body = keys.upload_body(&session.user_id);
         {
             let mut state = server.state.lock().unwrap();
+            let user_id = &session.user_id;
             state
                 .master_keys
-                .insert(session.user_id.clone(), master_json);
+                .insert(user_id.clone(), body["master_key"].take());
             state
                 .self_signing_keys
-                .insert(session.user_id.clone(), self_json);
+                .insert(user_id.clone(), body["self_signing_key"].take());
             state
                 .user_signing_keys
-                .insert(session.user_id.clone(), user_json);
+                .insert(user_id.clone(), body["user_signing_key"].take());
         }
-
-        let storage_key = backup::unlock(server, session, recovery_key).await.unwrap();
-        for (secret_name, secret) in [
-            (MASTER_SECRET, &master),
-            (SELF_SIGNING_SECRET, &self_signing),
-            ("m.cross_signing.user_signing", &user_signing),
-        ] {
-            let seed = Zeroizing::new(secret.to_base64());
-            let data =
-                storage_key.encrypt(seed.as_bytes().to_vec(), &SecretName::from(secret_name));
-            let mut encrypted = Map::new();
-            encrypted.insert(
-                storage_key.key_id().to_owned(),
-                serde_json::to_value(data).unwrap(),
-            );
-            server
-                .set_account_data(session, secret_name, json!({ "encrypted": encrypted }))
-                .await
-                .unwrap();
-        }
-
-        TestCrossSigning { user_signing }
+        keys.store_in_4s(server, session, recovery_key).await;
+        keys
     }
 
     /// Simulates SAS/QR verification in a Matrix client: `verifier` signs
     /// `peer_user_id`'s master key with `verifier`'s user-signing key.
     pub(crate) async fn verify_peer_master_key(
-        server: &MemoryHomeserver,
+        api: &impl MatrixApi,
         verifier_session: &Session,
         verifier_keys: &TestCrossSigning,
         peer_user_id: &str,
     ) {
-        let keys = server
+        let keys = api
             .query_keys(verifier_session, &[peer_user_id])
             .await
             .unwrap();
@@ -622,13 +640,12 @@ pub(crate) mod tests {
             |msg| verifier_keys.user_signing.sign(msg.as_bytes()),
         )
         .unwrap();
-        server
-            .upload_signatures(
-                verifier_session,
-                json!({ peer_user_id: { parsed.pubkey.to_base64(): signed } }),
-            )
-            .await
-            .unwrap();
+        api.upload_signatures(
+            verifier_session,
+            json!({ peer_user_id: { parsed.pubkey.to_base64(): signed } }),
+        )
+        .await
+        .unwrap();
     }
 
     fn session(user_id: &str, device_id: &str) -> Session {
@@ -826,6 +843,7 @@ pub(crate) mod tests {
             }
             let fake_cs = TestCrossSigning {
                 user_signing: fake_bob_user,
+                ..TestCrossSigning::generate()
             };
             verify_peer_master_key(&server, &bob_s, &fake_cs, &alice_s.user_id).await;
 

@@ -5,14 +5,17 @@
 use std::sync::Arc;
 
 use adw::icon::symbolic;
-use adw::shell;
+use adw::shell::{self, Mark};
 use rune::*;
 
+use crate::app_menu::Side;
 use crate::dash::{self, Names};
+use crate::dock::{self, Scroll};
 use crate::drag::{Dragging, Links, Target};
 use crate::keynav::{self, At, Keys, Place, Step};
 use crate::launcher::Do;
-use crate::session::{App, Cmd, Cmds, DashItem, Session};
+use crate::session::{App, Cmd, Cmds, Session};
+use crate::words::{tr, tr_or};
 use crate::{grid, results};
 
 const SEARCH_WIDTH: f32 = 980.0;
@@ -37,7 +40,8 @@ pub fn search_size(s: &Session) -> (f32, f32) {
     if !s.searching {
         return (width, entry_height());
     }
-    let most = s.screen.1 - shell::panel_height() - DASH_MARGIN - shell::dash_size(1, false).1;
+    let most =
+        s.screen.1 - shell::panel_height() - dash::layout(&Session::default(), false).at[3] - 12.0;
     let all = results_height() + results::height(&s.launcher.results);
     (width, all.min(most).max(results_height()))
 }
@@ -195,13 +199,13 @@ pub fn search(s: &Search, cx: &mut Cx<Search>) -> El {
         .child(
             text_input(&s.edit, shell::body())
                 .key("search")
-                .label("Search")
+                .label(tr("Search"))
                 .single_line()
                 .grow(1.0)
                 .color(color)
                 // It waits for text out of sight.
                 .caret_color(if typed { color } else { Color::TRANSPARENT })
-                .placeholder("Type to search", color.alpha(0.5))
+                .placeholder(tr("Type to search"), color.alpha(0.5))
                 .on_edit(|s: &mut Search| &mut s.edit)
                 .on_input_change(|s: &mut Search, _| s.edited())
                 .on_submit(|s: &mut Search, _| s.open_selected())
@@ -225,7 +229,8 @@ pub fn search(s: &Search, cx: &mut Cx<Search>) -> El {
     let found = s.session.search(&s.edit.text, RESULTS);
     let others = !s.session.launcher.results.is_empty();
     if found.is_empty() && !others {
-        return page.child(shell::line("No Results", shell::large(700.0)).mt(48.0));
+        return page
+            .child(shell::line(tr_or("No results", "No Results"), shell::large(700.0)).mt(48.0));
     }
     let apps = found.len();
     let tiles = found.into_iter().enumerate().map(|(i, app)| {
@@ -240,7 +245,7 @@ pub fn search(s: &Search, cx: &mut Cx<Search>) -> El {
                         (s.session.screen.0 - SEARCH_WIDTH) / 2.0,
                         shell::panel_height(),
                     ],
-                    false,
+                    Side::Beside,
                 )
             },
             |s: &Search| &s.cmds,
@@ -297,6 +302,7 @@ impl Previews {
 
     fn focus(&mut self, window: Option<u64>, tx: &mut Tx) {
         self.focused = window;
+        tx.animated();
         if let Some(window) = window {
             tx.focus_when_shown(format!("preview-{window}"), true);
         }
@@ -373,13 +379,16 @@ pub fn previews(p: &Previews, cx: &mut Cx<Previews>) -> El {
             .justify_center()
             .child(shell::window_caption(&window.title).max_w(room - 24.0));
         let left = x + (shell::WINDOW_ICON - room) / 2.0;
-        page = page.child(caption.absolute(left, y + shell::WINDOW_ICON + 6.0));
+        let caption = caption.key(format!("caption-{id}"));
+        page = page.child(shell::fading_in(
+            caption.absolute(left, y + shell::WINDOW_ICON + 6.0),
+        ));
 
         let (x, y, ..) = preview.close_button();
         let close = shell::window_close(&format!("close-{id}"), "Close window")
             .on_press(move |p: &mut Previews| p.cmds.send(Cmd::CloseWindow(id)))
             .hit();
-        page = page.child(close.absolute(x as f32, y as f32));
+        page = page.child(shell::fading_in(close.absolute(x as f32, y as f32)));
     }
     page
 }
@@ -392,6 +401,11 @@ pub struct Dash {
     pub drag: Dragging,
     /// What letting go of a dragged app here would do.
     pub over: Option<Target>,
+    /// A dock comes and goes with a fade, except with the overview.
+    pub shown: bool,
+    pub fades: bool,
+    /// How far fingers have gone on a touchpad.
+    pub scrolled: f32,
 }
 
 impl Dash {
@@ -403,74 +417,110 @@ impl Dash {
             names,
             drag: Dragging::new(links),
             over: None,
+            shown: true,
+            fades: false,
+            scrolled: 0.0,
         }
     }
 }
 
-/// The margin GNOME keeps under it.
-pub const DASH_MARGIN: f32 = 12.0;
-
 /// How big the dash's surface has to be.
+#[cfg(test)]
 pub fn dash_size(s: &Session) -> (f32, f32) {
-    let items = s.dash();
-    shell::dash_size(items.len() + 1, first_unpinned(&items).is_some())
-}
-
-/// Where the line between pinned and other running apps goes, when there are both.
-fn first_unpinned(items: &[DashItem]) -> Option<usize> {
-    items.iter().position(|i| !i.favorite).filter(|at| *at > 0)
+    let [_, _, width, height] = dash::layout(s, false).at;
+    (width, height)
 }
 
 pub fn dash_view(d: &Dash, cx: &mut Cx<Dash>) -> El {
     shell::focus_ring(cx);
+    if !d.shown {
+        return el();
+    }
     let s = &*d.session;
-    let items = s.dash();
-    let line = first_unpinned(&items);
-    let mut bar = shell::dash();
+    let l = d.layout();
+    let look = l.look;
     let room = match d.over {
         Some(Target::Dash(slot)) => Some(slot),
         _ => None,
     };
+    let dock = s.dock.as_ref();
+    let places = dock.map_or(&[][..], |d| &d.places);
+    let items = s.dash();
     let count = items.len();
-    // Where the middle of an item is.
-    let middle = |i: usize| {
-        let lines = if line.is_some_and(|at| at <= i) {
-            9.0
-        } else {
-            0.0
-        };
-        10.0 + (i as f32 + 0.5) * shell::DASH_ITEM + lines
-    };
+    let mut all = Vec::new();
     for (i, item) in items.into_iter().enumerate() {
         if room == Some(i) {
-            bar = bar.child(shell::dash_room());
+            all.push(shell::dash_room(look));
         }
-        if line == Some(i) {
-            bar = bar.child(shell::dash_separator());
+        if l.line == Some(i) {
+            all.push(shell::dash_separator(look));
         }
         let app = s.app(&item.app);
-        let picture = shell::app_icon(s.icon(app), shell::DASH_ICON);
+        let picture = shell::app_icon(s.icon(app), look.icon);
         let name = app.map_or(item.app.as_str(), |a| &a.name);
-        let running = !item.windows.is_empty();
-        let (id, new) = (item.app.clone(), item.app.clone());
-        let icon = shell::dash_item(&format!("dash-{id}"), name, picture, running, false)
-            .on_press(move |d: &mut Dash| d.cmds.send(Cmd::OpenApp(id.clone())))
-            .on_middle_press(move |d: &mut Dash| d.cmds.send(Cmd::LaunchApp(new.clone())));
-        bar = bar.child(dash::item(icon, &item.app, name, middle(i), d));
+        let windows = item.windows.len();
+        let marks = dock.map_or((Mark::Dot, windows.min(1)), |d| d.prefs.marked(windows));
+        let (id, new, over) = (item.app.clone(), item.app.clone(), item.app.clone());
+        let mut icon = shell::dash_item(look, &format!("dash-{id}"), name, picture, marks, false)
+            .on_press(move |d: &mut Dash, tx: &mut Tx| d.press(&id, false, tx))
+            .on_middle_press(move |d: &mut Dash, tx: &mut Tx| d.press(&new, true, tx));
+        if dock.is_some_and(|d| d.prefs.scroll == Scroll::CycleWindows) {
+            icon = icon.on_wheel(move |d: &mut Dash, w, tx| d.wheel(Some(&over), w, tx));
+        }
+        all.push(dash::item(icon, &item.app, name, i, d));
     }
     if room.is_some_and(|slot| slot >= count) {
-        bar = bar.child(shell::dash_room());
+        all.push(shell::dash_room(look));
     }
-    let shown = s.app_grid;
-    let picture = symbolic(
-        "view-app-grid-symbolic",
-        shell::DASH_ICON,
-        shell::search_color(true),
-    );
-    let unpin = d.over == Some(Target::Unpin);
-    let label = if unpin { "Unpin" } else { "Show Apps" };
-    let button = shell::dash_item("show-apps", label, picture, false, shown || unpin)
-        .checked(shown)
-        .on_press(move |d: &mut Dash| d.cmds.send(Cmd::AppGrid(!shown)));
-    bar.child(dash::named(button, label, middle(count)))
+    for (i, place) in places.iter().enumerate() {
+        if l.line == Some(count + i) {
+            all.push(shell::dash_separator(look));
+        }
+        let picture = shell::app_icon(place.icon.as_ref().or(s.no_icon.as_ref()), look.icon);
+        let uri = place.uri.clone();
+        let key = format!("place-{i}");
+        let item = shell::dash_item(look, &key, &place.name, picture, (Mark::Dot, 0), false)
+            .on_press(move |d: &mut Dash| d.cmds.send(Cmd::Dock(dock::Do::Open(uri.clone()))));
+        all.push(dash::named(item, &place.name, Some(count + i)));
+    }
+    if l.show_apps {
+        let shown = s.app_grid;
+        let color = shell::search_color(true);
+        let picture = symbolic("view-app-grid-symbolic", look.icon, color);
+        let unpin = d.over == Some(Target::Unpin);
+        let label = &if unpin { tr("Unpin") } else { tr("Show Apps") };
+        let on = shown || unpin;
+        let button = shell::dash_item(look, "show-apps", label, picture, (Mark::Dot, 0), on)
+            .checked(shown)
+            .on_press(move |d: &mut Dash| d.cmds.send(Cmd::AppGrid(!shown)));
+        let at = if l.apps_first { 0 } else { all.len() };
+        all.insert(at, dash::named(button, label, None));
+    }
+    let [x, y, width, height] = l.bar;
+    let mut bar = shell::dash(look).children(all);
+    let long = if look.vertical() { height } else { width };
+    if l.length > long {
+        bar = match look.vertical() {
+            true => bar.h(height).scroll(ScrollSpec::default()),
+            false => bar.w(width).scroll_x().scroll_x_wheel(true),
+        };
+    } else {
+        bar = bar.size(width, height);
+    }
+    let Some(dock) = dock else {
+        return bar;
+    };
+    let mut page = el()
+        .w_full()
+        .h_full()
+        .key("dock")
+        .on_hover_change(|d: &mut Dash, on, _| d.cmds.send(Cmd::Dock(dock::Do::Over(on))))
+        .child(bar.absolute(x, y));
+    if dock.prefs.scroll == Scroll::SwitchWorkspace {
+        page = page.on_wheel(|d: &mut Dash, w, tx| d.wheel(None, w, tx));
+    }
+    match d.fades {
+        true => shell::fading_for(page, dock.prefs.animation.as_secs_f32()),
+        false => page,
+    }
 }

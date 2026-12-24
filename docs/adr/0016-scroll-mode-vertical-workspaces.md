@@ -118,8 +118,10 @@ renumbers the rest:
 
 - **Overview.** Its workspace cards and thumbnails stand in a column in
   scroll mode (#2004); this ADR first proposed keeping GNOME's row. The app
-  grid's cards stay in a row, and touchpad swipes stay sideways at 400
-  units until #2004's follow-ups. Opening it already settles a running
+  grid's cards stay in a row. A vertical swipe with
+  `workspace-swipe-fingers` fingers moves the window picker's column, 300
+  units a workspace; sideways swipes there still switch workspaces at 400
+  units. Opening it already settles a running
   slide, so the two are never drawn together.
 - **Workspace popup.** Super+Page_Down/Up keeps GNOME's popup, with its dots
   in a column in scroll mode, the first workspace on top (#2004); this ADR

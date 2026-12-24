@@ -16,6 +16,7 @@ use gio::prelude::*;
 use tuna_shell_host::apps::AppEntry;
 use tuna_shell_host::notification_policy::{GioPolicyStore, PolicyStore, SourcePolicy};
 
+use crate::i18n::tr;
 use crate::lock_notifications::{MediaAction, MediaEntry};
 
 /// `MPRIS_PLAYER_PREFIX`.
@@ -164,11 +165,11 @@ pub fn track(metadata: Option<&glib::Variant>) -> Track {
                 .map(|artist| clip(&artist, MAX_TEXT_BYTES).to_owned())
                 .collect()
         })
-        .unwrap_or_else(|| vec!["Unknown artist".to_owned()]);
+        .unwrap_or_else(|| vec![tr("Unknown artist")]);
     let title = lookup("xesam:title")
         .and_then(|v| v.get::<String>())
         .map(|title| clip(&title, MAX_TEXT_BYTES).to_owned())
-        .unwrap_or_else(|| "Unknown title".to_owned());
+        .unwrap_or_else(|| tr("Unknown title"));
     let cover_url = lookup("mpris:artUrl")
         .and_then(|v| v.get::<String>())
         .filter(|url| url.len() <= MAX_NAME_BYTES)

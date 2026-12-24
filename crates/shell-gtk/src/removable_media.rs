@@ -31,6 +31,8 @@ use std::collections::HashMap;
 use std::hash::Hash;
 use std::time::{Duration, Instant};
 
+use crate::i18n::tr;
+
 pub const SCHEMA: &str = "org.gnome.desktop.media-handling";
 pub const KEY_AUTOMOUNT: &str = "automount";
 pub const KEY_AUTORUN_NEVER: &str = "autorun-never";
@@ -357,7 +359,7 @@ pub fn pim_unsupported(message: &str) -> bool {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Notice {
     pub title: String,
-    pub body: &'static str,
+    pub body: String,
     /// `(action key, label)`, one per offered app, in order.
     pub actions: Vec<(String, String)>,
 }
@@ -365,12 +367,17 @@ pub struct Notice {
 /// `_addNotification`'s text: one "Open with" action per app.
 pub fn notice(mount_name: &str, app_names: &[String]) -> Notice {
     Notice {
-        title: format!("“{mount_name}” connected"),
-        body: "Disk can now be used",
+        title: tr("“%s” connected").replacen("%s", mount_name, 1),
+        body: tr("Disk can now be used"),
         actions: app_names
             .iter()
             .enumerate()
-            .map(|(i, name)| (format!("open-{i}"), format!("Open with {name}")))
+            .map(|(i, name)| {
+                (
+                    format!("open-{i}"),
+                    tr("Open with %s").replacen("%s", name, 1),
+                )
+            })
             .collect(),
     }
 }
@@ -383,9 +390,8 @@ mod runtime {
     use std::rc::Rc;
 
     use gio::prelude::*;
-    use gtk4::{gio, glib};
 
-    use crate::mount_operation::ShellMountOperation;
+    use crate::mount_operation::{PasswordDialog, ShellMountOperation};
     use crate::notify::NotifyUi;
     use tuna_shell_host::notifications::Urgency;
 
@@ -395,8 +401,12 @@ mod runtime {
     const SYSTEM_SOURCE: &str = "System";
     const SYSTEM_ICON: &str = "cog-wheel-symbolic";
 
+    /// Makes the operation a volume is mounted with, which asks what the
+    /// mount needs; the dialog is the one a refused passphrase left open.
+    type NewOperation = dyn Fn(&gio::Volume, Option<Rc<PasswordDialog>>) -> Rc<ShellMountOperation>;
+
     pub struct RemovableMedia {
-        app: gtk4::Application,
+        operation: Box<NewOperation>,
         monitor: gio::VolumeMonitor,
         settings: gio::Settings,
         session: RefCell<Option<gio::DBusProxy>>,
@@ -413,13 +423,17 @@ mod runtime {
     impl RemovableMedia {
         /// Start both components, disabled until [`Self::sync_lock`]
         /// learns the session is unlocked. `None` without the schema.
-        pub fn start(app: &gtk4::Application, notify: Rc<NotifyUi>) -> Option<Rc<Self>> {
+        pub fn start(
+            operation: impl Fn(&gio::Volume, Option<Rc<PasswordDialog>>) -> Rc<ShellMountOperation>
+                + 'static,
+            notify: Rc<NotifyUi>,
+        ) -> Option<Rc<Self>> {
             let Some(settings) = crate::settings(SCHEMA) else {
                 eprintln!("tuna-shell-gtk: removable media: no {SCHEMA} schema; automount off");
                 return None;
             };
             let me = Rc::new(Self {
-                app: app.clone(),
+                operation: Box::new(operation),
                 monitor: gio::VolumeMonitor::get(),
                 settings,
                 session: RefCell::new(None),
@@ -581,13 +595,13 @@ mod runtime {
             let weak = Rc::downgrade(self);
             self.monitor.connect_drive_connected(move |_, _| {
                 if let Some(me) = weak.upgrade() {
-                    me.drive_sound("device-added", "External drive connected");
+                    me.drive_sound("device-added", &tr("External drive connected"));
                 }
             });
             let weak = Rc::downgrade(self);
             self.monitor.connect_drive_disconnected(move |_, _| {
                 if let Some(me) = weak.upgrade() {
-                    me.drive_sound("device-removed", "External drive disconnected");
+                    me.drive_sound("device-removed", &tr("External drive disconnected"));
                 }
             });
             let weak = Rc::downgrade(self);
@@ -628,9 +642,7 @@ mod runtime {
                 Instant::now(),
             );
             if let Some(request) = request {
-                let operation = request
-                    .use_mount_op
-                    .then(|| ShellMountOperation::new(&self.app, volume, None));
+                let operation = request.use_mount_op.then(|| (self.operation)(volume, None));
                 self.mount_volume(volume, operation);
             }
         }
@@ -707,8 +719,8 @@ mod runtime {
                 self.notify.post(
                     SYSTEM_SOURCE,
                     SYSTEM_ICON,
-                    "Unable to unlock volume",
-                    "The installed udisks version does not support the PIM setting",
+                    &tr("Unable to unlock volume"),
+                    &tr("The installed udisks version does not support the PIM setting"),
                 );
             }
             if !e.matches(gio::IOErrorEnum::FailedHandled) {
@@ -724,7 +736,7 @@ mod runtime {
         fn reask_password(self: &Rc<Self>, volume: &gio::Volume) {
             let previous = self.operations.borrow().get(volume).cloned().flatten();
             let existing = previous.and_then(|op| op.borrow_dialog());
-            let operation = ShellMountOperation::new(&self.app, volume, existing);
+            let operation = (self.operation)(volume, existing);
             self.mount_volume(volume, Some(operation));
         }
 
@@ -852,7 +864,7 @@ mod runtime {
                 SYSTEM_SOURCE,
                 SYSTEM_ICON,
                 &notice.title,
-                notice.body,
+                &notice.body,
                 &actions,
                 Urgency::Normal,
                 None,

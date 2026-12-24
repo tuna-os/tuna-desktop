@@ -234,7 +234,7 @@ class PackagePolicy(unittest.TestCase):
         self.tools.mkdir()
         self.stage = self.dir / 'stage'
         self.stage.mkdir()
-        for name in M.BINS:
+        for name in (*M.BINS, 'tuna-identityd'):
             p = self.stage / 'usr/bin' / name
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_text('#!/bin/sh\nprintf "%s\\n" "' + name + ' 0.1.0"\n')
@@ -251,6 +251,9 @@ class PackagePolicy(unittest.TestCase):
                 ('usr/lib/systemd/user/tuna-initial-setup.service', 'share/systemd/user/tuna-initial-setup.service'),
                 ('usr/share/tuna-desktop/initial-setup/gnome-initial-setup.conf',
                  'share/initial-setup/gnome-initial-setup.conf'),
+                ('usr/lib/systemd/user/tuna-identityd.service', 'share/systemd/user/tuna-identityd.service'),
+                ('usr/share/dbus-1/services/org.tunaos.Identity1.service',
+                 'share/dbus-1/services/org.tunaos.Identity1.service'),
                 ('usr/share/glib-2.0/schemas/org.tuna.shell.gschema.xml',
                  'share/glib-2.0/schemas/org.tuna.shell.gschema.xml'),
                 ('usr/share/gnome-control-center/keybindings/50-tuna-shell.xml',
@@ -373,6 +376,20 @@ esac''')
         component.write_text(original)
         self.assertEqual(self.check(), 0)
 
+    def test_missing_or_invalid_identity_daemon_rejected(self):
+        daemon = self.stage / 'usr/bin/tuna-identityd'
+        original = daemon.read_bytes()
+        daemon.unlink()
+        self.assertNotEqual(self.check(), 0)
+        daemon.write_text('#!/bin/sh\necho "tuna-identityd 0.0.9"\n')
+        daemon.chmod(0o755)
+        self.assertNotEqual(self.check(), 0)
+        daemon.write_bytes(original)
+        daemon.chmod(0o644)
+        self.assertNotEqual(self.check(), 0)
+        daemon.chmod(0o755)
+        self.assertEqual(self.check(), 0)
+
     def test_missing_preferred_gtk(self):
         (self.stage / 'usr/bin/tuna-shell-gtk').unlink()
         self.assertNotEqual(self.check(), 0)
@@ -467,7 +484,7 @@ class ReleaseDelegatePolicy(unittest.TestCase):
                 path.write_text('#!/bin/sh\nset -eu\n' + body + '\n')
                 path.chmod(0o755)
             tool('git', 'echo v0.1.0')
-            tool('cargo', 'test "$*" = "build --locked --release -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-gtk -p tuna-shell-host -p tuna-x11-frames -p tuna-greeter -p tuna-extension-ports -p tuna-dictation"')
+            tool('cargo', 'test "$*" = "build --locked --release -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-gtk -p tuna-shell-host -p tuna-x11-frames -p tuna-greeter -p tuna-extension-ports -p tuna-dictation -p tuna-identityd"')
             tool('dpkg-shlibdeps', 'exit 9' if failure == 'shlibs' else ('echo unknown' if failure == 'malformed' else 'echo "shlibs:Depends=libc6 (>= 2.36)"'))
             # tuna-rename: keep-begin
             tool('dpkg-deb', '''test "$1" = --root-owner-group
@@ -488,6 +505,10 @@ assert_mode 755 "$3/usr/libexec/tuna-dictation-engine"
 for path in usr/share/ibus/component/tuna-dictation.xml usr/share/glib-2.0/schemas/org.tuna.dictation.gschema.xml; do
     test -f "$3/$path"; test ! -L "$3/$path"; assert_mode 644 "$3/$path"
 done
+assert_mode 755 "$3/usr/bin/tuna-identityd"
+for path in usr/lib/systemd/user/tuna-identityd.service usr/share/dbus-1/services/org.tunaos.Identity1.service; do
+    test -f "$3/$path"; test ! -L "$3/$path"; assert_mode 644 "$3/$path"
+done
 for path in DEBIAN/control DEBIAN/conffiles; do assert_mode 644 "$3/$path"; done
 printf '%s\\n' /etc/pam.d/tuna-lock /etc/pam.d/tuna-lock-fingerprint /etc/pam.d/roost-lock >"$EXPECTED_CONFFILES"
 cmp "$EXPECTED_CONFFILES" "$3/DEBIAN/conffiles"
@@ -499,12 +520,12 @@ cp "$3/DEBIAN/control" "$OUTPUT"''')
             # tuna-rename: keep-end
             # tuna-extensions (the Extensions window) is built with
             # tuna-shell-gtk and reports no version of its own.
-            for name in (*M.BINS, 'tuna-extensions', 'tuna-dictation-engine'):
+            for name in (*M.BINS, 'tuna-identityd', 'tuna-extensions', 'tuna-dictation-engine'):
                 path = root / 'target/release' / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text('#!/bin/sh\necho "' + name + ' 0.1.0"\nexit ' + str(version_exit if name == 'tuna-shell-gtk' else 0) + '\n')
                 path.chmod(0o755)
-            for name in ('share/wayland-sessions/tuna.desktop', 'share/systemd/user/tuna-session.target', 'share/systemd/user/tuna-greeter.service', 'share/greeter/gnome-login.session.conf', 'share/systemd/user/tuna-initial-setup.service', 'share/initial-setup/gnome-initial-setup.conf', 'share/pam.d/tuna-lock', 'share/pam.d/tuna-lock-fingerprint', 'share/xdg-desktop-portal/portals/tuna.portal', 'share/dbus-1/services/org.kde.StatusNotifierWatcher.service', 'packaging/marlin/tuna-portals.conf', 'share/glib-2.0/schemas/org.tuna.shell.gschema.xml', 'packaging/marlin/tuna-geoclue-agent-policy', 'share/compat/wayland-sessions/roost.desktop', 'share/compat/pam.d/roost-lock', 'share/applications/org.tuna.Extensions.desktop', 'share/gnome-shell/search-providers/org.tuna.Extensions.search-provider.ini', 'share/dbus-1/services/org.tuna.Extensions.service', 'share/gnome-control-center/keybindings/50-tuna-shell.xml', 'share/nautilus-python/extensions/tuna-tailscale.py', 'share/ibus/component/tuna-dictation.xml', 'share/glib-2.0/schemas/org.tuna.dictation.gschema.xml'):  # tuna-rename: keep
+            for name in ('share/wayland-sessions/tuna.desktop', 'share/systemd/user/tuna-session.target', 'share/systemd/user/tuna-greeter.service', 'share/greeter/gnome-login.session.conf', 'share/systemd/user/tuna-initial-setup.service', 'share/initial-setup/gnome-initial-setup.conf', 'share/pam.d/tuna-lock', 'share/pam.d/tuna-lock-fingerprint', 'share/xdg-desktop-portal/portals/tuna.portal', 'share/dbus-1/services/org.kde.StatusNotifierWatcher.service', 'packaging/marlin/tuna-portals.conf', 'share/glib-2.0/schemas/org.tuna.shell.gschema.xml', 'packaging/marlin/tuna-geoclue-agent-policy', 'share/compat/wayland-sessions/roost.desktop', 'share/compat/pam.d/roost-lock', 'share/applications/org.tuna.Extensions.desktop', 'share/gnome-shell/search-providers/org.tuna.Extensions.search-provider.ini', 'share/dbus-1/services/org.tuna.Extensions.service', 'share/gnome-control-center/keybindings/50-tuna-shell.xml', 'share/nautilus-python/extensions/tuna-tailscale.py', 'share/ibus/component/tuna-dictation.xml', 'share/glib-2.0/schemas/org.tuna.dictation.gschema.xml', 'share/systemd/user/tuna-identityd.service', 'share/dbus-1/services/org.tunaos.Identity1.service'):  # tuna-rename: keep
                 path = root / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(ROOT / name, path)
@@ -530,7 +551,7 @@ cp "$3/DEBIAN/control" "$OUTPUT"''')
                                         f"stderr:\n{result.stderr.decode(errors='replace')}")
             return result.returncode, output.read_text() if output.exists() else None
 
-    def test_real_release_delegates_locked_all_seven_and_abi_closure(self):
+    def test_real_release_delegates_locked_all_eight_and_abi_closure(self):
         status, control = self.run_release()
         self.assertEqual(status, 0, self.release_diagnostics)
         self.assertIn('libc6 (>= 2.36)', control)
@@ -546,7 +567,7 @@ cp "$3/DEBIAN/control" "$OUTPUT"''')
         # and libadwaita matches libadwaita v1_4.
         for name, floor in [('libgtk-4-1', '(>= 4.14)'), ('libadwaita-1-0', '(>= 1.4)'), ('libgtk4-layer-shell0', '(>= 1.1)')]:
             self.assertEqual([field for field in depends if field.split()[0] == name], [name + ' ' + floor])
-        for name in ('gnome-session-canberra', 'libcanberra-gtk3-module', 'libcanberra-pulse', 'sound-theme-freedesktop', 'python3'):
+        for name in ('gnome-session-canberra', 'libcanberra-gtk3-module', 'libcanberra-pulse', 'sound-theme-freedesktop', 'python3', 'xdg-dbus-proxy'):
             self.assertEqual(depends.count(name), 1, name)
         # GeoClue is recommended, never required: the session runs without it.
         recommends = next(line.removeprefix('Recommends: ') for line in control.splitlines() if line.startswith('Recommends: ')).split(', ')

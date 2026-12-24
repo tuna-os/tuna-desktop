@@ -11,25 +11,65 @@
 - proof:G-ASSIST-CLAIM
 - proof:G-ASSIST-EXPIRY
 - proof:G-ASSIST-GUESS-LIMIT
+- proof:G-ASSIST-PAIR
+- proof:G-ASSIST-TAMPER
+- proof:G-ASSIST-CPACE
 - cargo:an_invitation_code_is_ten_crockford_characters_in_two_groups
 - cargo:every_invitation_code_character_is_equally_likely
 - cargo:two_invitation_codes_differ
 - cargo:a_typed_invitation_code_is_normalised
 - cargo:a_malformed_invitation_code_is_refused
 - cargo:an_invitation_code_is_not_in_debug_output_or_errors
+- cargo:an_invitation_identifier_is_random_and_not_the_code
 - cargo:an_invitation_code_works_once_even_for_the_same_helper
 - cargo:a_second_helper_key_cannot_take_over_an_invitation
 - cargo:an_invitation_expires_exactly_at_its_lifetime
 - cargo:a_claimed_invitation_outlives_the_wait_for_a_helper
 - cargo:a_cancelled_invitation_is_over_before_and_after_a_claim
 - cargo:cancelling_an_ended_invitation_keeps_the_reason
-- cargo:the_fifth_wrong_code_ends_an_invitation
+- cargo:the_fifth_failed_attempt_ends_an_invitation
+- cargo:a_dropped_attempt_counts_as_a_failed_one
+- cargo:a_reused_helper_nonce_is_refused_without_spending_an_attempt
+- cargo:at_most_two_attempts_run_at_once
+- cargo:five_spent_attempts_wait_for_the_pending_one
+- cargo:an_attempt_of_another_invitation_is_refused
 - cargo:a_host_cannot_claim_its_own_invitation
 - cargo:an_invitation_never_prints_its_code
+- cargo:a_pairing_gives_each_side_the_others_identity_key
+- cargo:a_wrong_code_fails_at_key_confirmation_and_spends_an_attempt
+- cargo:a_false_host_without_the_code_is_refused_by_the_helper
+- cargo:a_reflected_share_is_refused_by_both_sides
+- cargo:a_confirmation_tag_sent_back_to_its_sender_is_refused
+- cargo:a_reflected_endpoint_key_is_refused_before_anything_is_spent
+- cargo:a_reflected_identity_key_is_refused_by_both_sides
+- cargo:different_endpoint_keys_on_the_two_sides_never_pair
+- cargo:a_swapped_identity_key_is_refused_by_both_sides
+- cargo:a_change_to_any_byte_of_any_message_is_refused
+- cargo:a_changed_nonce_is_caught_by_key_confirmation
+- cargo:an_invalid_or_identity_share_is_refused_and_spends_the_attempt
+- cargo:a_replayed_message_is_refused
+- cargo:a_reused_helper_nonce_is_refused_even_with_a_new_share
+- cargo:each_run_of_an_invitation_has_its_own_session_identifier
+- cargo:a_run_dropped_at_any_step_spends_its_attempt
+- cargo:a_third_pairing_at_once_is_refused_without_spending_an_attempt
+- cargo:the_last_pending_pairing_can_still_claim_after_five_attempts
+- cargo:the_first_of_two_pairings_to_finish_claims_the_invitation
+- cargo:an_invitation_that_ends_during_a_run_stops_it_at_every_step
+- cargo:a_run_is_refused_ten_seconds_after_it_began_at_every_step
+- cargo:a_weak_identity_key_is_refused_by_both_sides
+- cargo:a_signature_that_is_not_our_own_is_never_sent
+- cargo:a_run_cannot_go_on_with_another_invitation
+- cargo:an_oversized_or_truncated_message_is_refused_at_every_step
+- cargo:an_unknown_version_or_invitation_spends_no_attempt
+- cargo:the_peer_gets_the_same_refusal_for_every_cause
+- cargo:no_secret_is_in_debug_output_or_errors
+- cargo:a_failed_random_source_is_an_error_and_never_a_weaker_one
+- cargo:the_handshake_hash_and_confirmation_tags_match_fixed_values
+- cargo:the_signed_bytes_match_fixed_values
 
 **Evidence:**
 
-Only the invitation library exists (`crates/assist`): the code, its single use, expiry, cancelling, the limit on wrong codes, and the binding to one helper key.
-Nothing is user-visible, networked or installed: there is no transport, service, app, consent dialog or screen sharing yet.
-The library believes the helper key it is given; authenticating it is left to the networked slice, and consent stays with the portal.
-Decisions and rules: [ADR 0022](../adr/0022-attended-remote-assistance.md). Later slices: [design](../design/remote-assist.md#delivery-slices).
+Only a library exists (`crates/assist`): the invitation (the code, its single use, expiry, cancelling, the limit on attempts, and the binding to one helper key) and the pairing handshake as a state machine over byte messages.
+The handshake uses CPace over the code, key confirmation both ways and a signature by each identity key, so a claim needs a helper key that was proved. The CPace crates are unaudited and accepted for LAN use only.
+Nothing is user-visible, networked or installed: there is no transport, signing service, app, consent dialog or screen sharing yet. Consent stays with the portal.
+Decisions and rules: [ADR 0022](../adr/0022-attended-remote-assistance.md) and [ADR 0023](../adr/0023-remote-assistance-pairing-handshake.md). Later slices: [design](../design/remote-assist.md#delivery-slices).

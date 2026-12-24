@@ -51,6 +51,17 @@
 #                        force-expanded is on, read as it shows; the
 #                        pointer coming onto it expands and holds it
 #                        (messageTray.js _expandBanner)
+#   G-NOTIFY-HOVER-FOCUS that pointer also gives the banner the keyboard
+#                        (messageTray.js _ensureBannerFocused), and the
+#                        session's shortcuts still work
+#   G-NOTIFY-LIST-EXPANDED a date-menu card opens on one body line with no
+#                        actions; its expand button shows the rest and the
+#                        actions, one of which reaches the sender and takes
+#                        the card away (messageList.js Message.expand)
+#   G-NOTIFY-LIST-ACTIVATE a pointer click on a date-menu card runs its
+#                        default action and takes it away, a click on its
+#                        expand button does not; what was acted on from
+#                        its banner is not listed (messageTray.js activate)
 
 NL_SCHEMA=org.gnome.desktop.notifications
 NL_APP_SCHEMA=org.gnome.desktop.notifications.application
@@ -127,6 +138,73 @@ NL_BAND
 nl_shot() {
     sleep 1
     scrot "$ARTIFACTS/notify-lock-$1.png" >/dev/null
+}
+
+# nl_card_point STEP TITLE [BUTTON]: "X Y" on screen of the title, or the
+# button named BUTTON, of the date menu's card TITLE. GTK reports a
+# popover's bounds in its own frame, so the card is found on screen by its
+# fill (style.css .message): the first row with a run of it as wide as the
+# card is the card's top edge. The title is placed from there by its reported
+# offset. That offset is off by the paddings GTK leaves out, which is more
+# than the round expand button's radius, so that button (BUTTON "Expand") is
+# found by its own fill in the header: the second round button from the right.
+nl_card_point() {
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-notify-$1.json" 20 || return 1
+    scrot -o "$ARTIFACTS/notify-lock-$1.png" >/dev/null || return 1
+    "$PY" - "$ARTIFACTS/notify-lock-$1.png" "$ARTIFACTS/a11y-notify-$1.json" "$2" "${3:-}" <<'PY'
+import json, sys
+from PIL import Image
+image = Image.open(sys.argv[1]).convert("RGB")
+title, button = sys.argv[3:5]
+nodes = [n for n in json.load(open(sys.argv[2])) if n.get("showing") and n.get("bounds") and n["bounds"][2] > 0]
+cards = [n["bounds"] for n in nodes if n["role"] == "alert" and n["name"] == title]
+wanted = ("push button", "button") if button else ("label",)
+targets = [n["bounds"] for n in nodes if n["role"] in wanted and n["name"] == (button or title)]
+if len(cards) != 1 or len(targets) != 1:
+    sys.exit(f"{len(cards)} cards named {title!r}, {len(targets)} targets in it")
+(cx, cy, cw, _), (tx, ty, tw, th) = cards[0], targets[0]
+px, (width, height) = image.load(), image.size
+fill = lambda p: all(abs(a - b) <= 3 for a, b in zip(p, (0x54, 0x54, 0x5A)))
+def header_button(left, top):
+    # White at 15% over the card (style.css .message-expand-button). Only
+    # runs of 10px count: text has no flat runs of this colour.
+    chip = lambda p: all(abs(a - b) <= 4 for a, b in zip(p, (0x6E, 0x6E, 0x73)))
+    buttons = []  # [x0, x1, y0, y1]
+    for y in range(top, min(top + 48, height)):
+        start = None
+        for x in range(max(left, 0), min(left + cw, width) + 1):
+            if x < min(left + cw, width) and chip(px[x, y]):
+                start = x if start is None else start
+                continue
+            if start is not None and x - start >= 10:
+                for b in buttons:
+                    if start <= b[1] and x - 1 >= b[0]:
+                        b[:] = [min(b[0], start), max(b[1], x - 1), b[2], y]
+                        break
+                else:
+                    buttons.append([start, x - 1, y, y])
+            start = None
+    if len(buttons) != 2:
+        sys.exit(f"{len(buttons)} round buttons in the card's header, not two")
+    x0, x1, y0, y1 = min(buttons)
+    print((x0 + x1) // 2, (y0 + y1) // 2)
+for y in range(32, height):
+    start = None
+    for x in range(width + 1):
+        if x < width and fill(px[x, y]):
+            start = x if start is None else start
+            continue
+        # The corners round the top row off by their radius at most.
+        if start is not None and cw - 40 <= x - start <= cw + 2:
+            left = (start + x) / 2 - cw / 2
+            if button:
+                header_button(round(left), y)
+            else:
+                print(round(left + tx - cx + tw / 2), round(y + ty - cy + th / 2))
+            sys.exit()
+        start = None
+sys.exit(f"no {cw} px wide card on screen")
+PY
 }
 
 notify_lock_proof() {
@@ -463,6 +541,11 @@ notify_lock_proof() {
         nl_shot "expand-$1-$3"
     }
     nl_expand_step tuna-expand-plain "Plain Banner" 1 collapsed "a plain banner opened expanded"
+    nl_focused() { # name: a jq filter, the focused message of that name
+        printf 'any(.[]; .showing and .focused and .name == "%s")' "$1"
+    }
+    jq -e "$(nl_focused "Plain Banner")" "$nl_tree" >/dev/null &&
+        fail G-NOTIFY-HOVER-FOCUS "the banner took the keyboard before the pointer came onto it"
     # The pointer onto the banner expands it, and holds it there.
     xdotool mousemove --window "$WID" $((WIDTH / 2)) 60
     nl_until expand-hover 'any(.[]; .showing and .name == "Reply" and (.role == "push button" or .role == "button"))' G-NOTIFY-EXPANDED ||
@@ -471,6 +554,8 @@ notify_lock_proof() {
     [ "${nl_hover_h:-0}" -gt $((nl_line_h * 3 / 2)) ] ||
         fail G-NOTIFY-EXPANDED "hover showed the actions but the body stayed ${nl_hover_h:-0} px"
     nl_shot expand-hover
+    nl_until hover-focus "$(nl_focused "Plain Banner")" G-NOTIFY-HOVER-FOCUS ||
+        fail G-NOTIFY-HOVER-FOCUS "the banner under the pointer has no keyboard focus"
     sleep 5
     nl_dump expand-held G-NOTIFY-EXPANDED
     showing "$nl_tree" "Plain Banner" || fail G-NOTIFY-EXPANDED "the banner under the pointer timed out"
@@ -494,6 +579,116 @@ notify_lock_proof() {
     nl_close "$nl_id"
     sleep 1
     pass G-NOTIFY-EXPANDED "banners open collapsed (one body line, no actions) unless critical or force-expanded, read as each shows; the pointer expands a banner and holds it until it leaves"
+
+    # Date-menu cards, opened with Super+V while a hovered banner holds the
+    # keyboard: that focus is not modal. Every earlier notification is
+    # closed, so the list holds this one alone.
+    nl_expand_step tuna-expand-plain "Listed Banner" 1 collapsed "a plain banner opened expanded"
+    nl_card=$nl_id
+    xdotool mousemove --window "$WID" $((WIDTH / 2)) 60
+    nl_until hover-again "$(nl_focused "Listed Banner")" G-NOTIFY-HOVER-FOCUS ||
+        fail G-NOTIFY-HOVER-FOCUS "the second banner under the pointer has no keyboard focus"
+    xdotool key super+v
+    nl_until hover-menu 'any(.[]; .showing and .name == "Clear")' G-NOTIFY-HOVER-FOCUS ||
+        fail G-NOTIFY-HOVER-FOCUS "Super+V did nothing while a hovered banner had the keyboard"
+    pass G-NOTIFY-HOVER-FOCUS "the pointer coming onto a shown banner gives it the keyboard focus, which it did not have before, and Super+V still opens the date menu"
+    # The open menu hides the banner, so what shows is the card.
+    nl_until list-collapsed 'any(.[]; .showing and .name == "Expand")' G-NOTIFY-LIST-EXPANDED ||
+        fail G-NOTIFY-LIST-EXPANDED "the card has no expand button"
+    button_showing "$nl_tree" "Reply" &&
+        fail G-NOTIFY-LIST-EXPANDED "the collapsed card shows its action"
+    nl_card_h=$(nl_body_h "$nl_tree")
+    [ -n "$nl_card_h" ] && [ "$nl_card_h" -le $((nl_line_h * 3 / 2)) ] ||
+        fail G-NOTIFY-LIST-EXPANDED "the collapsed card's body is ${nl_card_h:-0} px, one line is $nl_line_h px"
+    nl_shot list-collapsed
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-notify-list-expand.json" 20 \
+        --press "Expand" || fail G-NOTIFY-LIST-EXPANDED "could not press Expand"
+    nl_until list-expanded 'any(.[]; .showing and .name == "Reply" and (.role == "push button" or .role == "button"))' G-NOTIFY-LIST-EXPANDED ||
+        fail G-NOTIFY-LIST-EXPANDED "expanding the card did not show its action"
+    nl_card_h=$(nl_body_h "$nl_tree")
+    [ "${nl_card_h:-0}" -gt $((nl_line_h * 3 / 2)) ] ||
+        fail G-NOTIFY-LIST-EXPANDED "the expanded card's body stayed ${nl_card_h:-0} px"
+    nl_shot list-expanded
+    gdbus monitor --session --dest org.freedesktop.Notifications \
+        --object-path /org/freedesktop/Notifications >"$ARTIFACTS/notify-list-signals.log" 2>&1 &
+    nl_monitor=$!
+    sleep 1
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-notify-list-reply.json" 20 \
+        --press "Reply" || fail G-NOTIFY-LIST-EXPANDED "could not press the card's action"
+    nl_until list-acted '(any(.[]; .showing and .name == "Listed Banner")) | not' G-NOTIFY-LIST-EXPANDED ||
+        fail G-NOTIFY-LIST-EXPANDED "the card stayed after its action"
+    kill "$nl_monitor" 2>/dev/null || true
+    wait "$nl_monitor" 2>/dev/null || true
+    grep -q "ActionInvoked (uint32 $nl_card, 'reply')" "$ARTIFACTS/notify-list-signals.log" ||
+        fail G-NOTIFY-LIST-EXPANDED "the card's action did not reach the sender"
+    xdotool key Escape
+    xdotool mousemove --window "$WID" $((WIDTH / 3)) $((HEIGHT / 2))
+    sleep 1
+    pass G-NOTIFY-LIST-EXPANDED "a date-menu card opens on one body line with no actions; its expand button shows the rest and the action, which reaches the sender and takes the card away"
+
+    # Activating a card (messageTray.js activate): the notification has a
+    # default action, and is alone in the list again. The menu opens on
+    # its banner, which it hides.
+    gdbus monitor --session --dest org.freedesktop.Notifications \
+        --object-path /org/freedesktop/Notifications >"$ARTIFACTS/notify-activate-signals.log" 2>&1 &
+    nl_monitor=$!
+    sleep 1
+    nl_card=$(nl_notify tuna-expand-plain "Default Card" "$nl_long" 1 "" 0 "['default', '', 'reply', 'Reply']") ||
+        fail G-NOTIFY-LIST-ACTIVATE "Notify failed"
+    sleep 1
+    xdotool key super+v
+    nl_until activate-listed 'any(.[]; .showing and .name == "Clear") and any(.[]; .showing and .name == "Default Card")' G-NOTIFY-LIST-ACTIVATE ||
+        fail G-NOTIFY-LIST-ACTIVATE "the date menu does not list the notification"
+    sleep 1
+    # Control: a click on the expand button expands the card only.
+    nl_at=$(nl_card_point activate-expand "Default Card" Expand) ||
+        fail G-NOTIFY-LIST-ACTIVATE "the card's expand button has no place on screen"
+    xdotool mousemove --window "$WID" "${nl_at% *}" "${nl_at#* }" click 1
+    nl_until activate-expanded 'any(.[]; .showing and .name == "Reply" and (.role == "push button" or .role == "button"))' G-NOTIFY-LIST-ACTIVATE ||
+        fail G-NOTIFY-LIST-ACTIVATE "a click on the expand button did not expand the card"
+    sleep 1
+    nl_dump activate-expanded G-NOTIFY-LIST-ACTIVATE
+    showing "$nl_tree" "Default Card" ||
+        fail G-NOTIFY-LIST-ACTIVATE "a click on the expand button took the card away"
+    grep -q "ActionInvoked (uint32 $nl_card," "$ARTIFACTS/notify-activate-signals.log" &&
+        fail G-NOTIFY-LIST-ACTIVATE "a click on the expand button activated the notification"
+    nl_at=$(nl_card_point activate-body "Default Card") ||
+        fail G-NOTIFY-LIST-ACTIVATE "the card has no place on screen"
+    xdotool mousemove --window "$WID" "${nl_at% *}" "${nl_at#* }" click 1
+    nl_until activate-gone '(any(.[]; .showing and .name == "Default Card")) | not' G-NOTIFY-LIST-ACTIVATE ||
+        fail G-NOTIFY-LIST-ACTIVATE "the card stayed after a click on it"
+    sleep 1
+    [ "$(grep -c "ActionInvoked (uint32 $nl_card, 'default')" "$ARTIFACTS/notify-activate-signals.log")" = 1 ] ||
+        fail G-NOTIFY-LIST-ACTIVATE "the click did not reach the sender as one default action"
+    xdotool key Escape
+    xdotool mousemove --window "$WID" $((WIDTH / 3)) $((HEIGHT / 2))
+    sleep 1
+    # Acted on from its banner (critical: it opens expanded), it is not in
+    # the list, which still holds the low-urgency one filed before it.
+    nl_kept=$(nl_notify tuna-lock-private "Kept Card" "kept body" 0) ||
+        fail G-NOTIFY-LIST-ACTIVATE "Notify failed"
+    nl_card=$(nl_notify tuna-expand-plain "Acted Banner" "acted body" 2 "" 0 "['reply', 'Reply']") ||
+        fail G-NOTIFY-LIST-ACTIVATE "Notify failed"
+    nl_until activate-banner 'any(.[]; .showing and .name == "Reply" and (.role == "push button" or .role == "button"))' G-NOTIFY-LIST-ACTIVATE ||
+        fail G-NOTIFY-LIST-ACTIVATE "the banner shows no action"
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-notify-activate-reply.json" 20 \
+        --press "Reply" || fail G-NOTIFY-LIST-ACTIVATE "could not press the banner's action"
+    nl_until activate-banner-gone '(any(.[]; .showing and .name == "Acted Banner")) | not' G-NOTIFY-LIST-ACTIVATE ||
+        fail G-NOTIFY-LIST-ACTIVATE "the banner stayed after its action"
+    xdotool key super+v
+    nl_until activate-kept 'any(.[]; .showing and .name == "Kept Card")' G-NOTIFY-LIST-ACTIVATE ||
+        fail G-NOTIFY-LIST-ACTIVATE "the date menu does not list the notification not acted on"
+    showing "$nl_tree" "Acted Banner" &&
+        fail G-NOTIFY-LIST-ACTIVATE "the date menu lists the notification acted on from its banner"
+    nl_shot activate-kept
+    kill "$nl_monitor" 2>/dev/null || true
+    wait "$nl_monitor" 2>/dev/null || true
+    grep -q "ActionInvoked (uint32 $nl_card, 'reply')" "$ARTIFACTS/notify-activate-signals.log" ||
+        fail G-NOTIFY-LIST-ACTIVATE "the banner's action did not reach the sender"
+    xdotool key Escape
+    sleep 1
+    nl_close "$nl_kept"
+    pass G-NOTIFY-LIST-ACTIVATE "a pointer click on a date-menu card sends its default action once and takes the card away, a click on its expand button only expands it; a notification acted on from its banner is not listed"
 
     # The date menu's media section (messageList.js MessageView
     # _setupMpris, #1037): the player above the notifications, live.

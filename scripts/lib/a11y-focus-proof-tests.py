@@ -5,6 +5,7 @@ The GTK/input plumbing is replaced only in this predicate unit test. This
 never emits a live proof receipt and does not substitute for the real-key
 pixel journey. Late onset must fail as onset, not masquerade as expiration.
 """
+import importlib.util
 import json
 from pathlib import Path
 import shutil
@@ -138,6 +139,119 @@ kill $started
                       ("xtuna-shell-gtk",)):
             with self.subTest(names=names):
                 self.assertFalse(self.lookup(*names))
+
+
+spec = importlib.util.spec_from_file_location(
+    "high_contrast_check", ROOT / "scripts/lib/tuna-high-contrast-check.py")
+CHECK = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(CHECK)
+
+
+def grey(value):
+    return (value, value, value)
+
+
+class HighContrastFrames(unittest.TestCase):
+    """G-A11Y-HIGH-CONTRAST's frame check on drawn-up frames."""
+    RECT = [20, 20, 38, 38]
+
+    def button(self, menu, fill, outline=None):
+        def pixel(x, y):
+            if not (20 <= x < 58 and 20 <= y < 58):
+                return grey(menu)
+            return grey(outline if outline is not None and y == 20 else fill)
+        return pixel
+
+    def control(self, off=None, on=None, again=None):
+        off = off or self.button(55, 72)
+        return CHECK.control_problem(off, on or self.button(26, 72, 145), again or off, self.RECT)
+
+    def test_an_outline_on_a_darker_menu_that_goes_away_passes(self):
+        self.assertIsNone(self.control())
+
+    def test_a_setting_without_pixels_fails(self):
+        self.assertIn("no outline", self.control(on=self.button(55, 72)))
+        self.assertIn("did not darken", self.control(on=self.button(55, 72, 145)))
+
+    def test_a_look_that_stays_or_was_there_before_fails(self):
+        self.assertIn("did not return", self.control(again=self.button(26, 72, 145)))
+        self.assertIn("outlined with high contrast off", self.control(off=self.button(55, 72, 145)))
+        self.assertIn("no button", self.control(off=self.button(55, 55)))
+
+    def text(self, on, again=None):
+        def label(card, ink):
+            return lambda x, y: grey(ink if 30 <= x < 34 else card)
+        off = label(55, 196)
+        return CHECK.text_problem(off, label(*on), label(*again) if again else off, self.RECT)
+
+    def test_text_must_gain_contrast_on_a_darker_card_and_lose_it_again(self):
+        self.assertIsNone(self.text((26, 255)))
+        self.assertIn("did not darken", self.text((55, 255)))
+        self.assertIn("did not gain", self.text((26, 180)))
+        self.assertIn("did not return", self.text((26, 255), (26, 255)))
+
+    def test_popover_bounds_are_placed_by_the_compositors_popup(self):
+        pane = {"role": "scroll pane", "showing": True, "bounds": [24, 24, 364, 400]}
+        button = {"role": "button", "name": "Settings", "showing": True, "bounds": [74, 24, 38, 38]}
+        state = {"layers": [{"popups": []}, {"popups": [{"rect": [880, 38, 400, 436]}]}]}
+        rect = CHECK.bounds([pane, button], "Settings", ("button",))
+        self.assertEqual(CHECK.in_popup([pane, button], state, rect), [948, 56, 38, 38])
+        with self.assertRaisesRegex(ValueError, "0 open popups"):
+            CHECK.in_popup([pane, button], {"layers": []}, rect)
+        with self.assertRaisesRegex(ValueError, "0 showing nodes"):
+            CHECK.bounds([pane], "Settings")
+
+
+class HighContrastGate(unittest.TestCase):
+    def run_gate(self, failing=""):
+        """The gate with its plumbing replaced: what it did, in order."""
+        with tempfile.TemporaryDirectory() as directory:
+            return subprocess.run(["/bin/sh", "-c", '''
+set -eu
+. "$1"
+ARTIFACTS="$2" ROOT=/r PY=check CSTATE=/dev/null WIDTH=1280 HEIGHT=800 WID=1 FAILING="$3"
+check() { echo "check $2"; [ "$2" != "$FAILING" ]; }
+xdotool() { echo "xdotool $*"; }
+scrot() { echo "scrot ${2##*/}" >&3; }
+tuna_gsettings_set() { echo "set $2 $3"; }
+tuna_gsettings_reset() { echo "reset $2"; }
+sleep() { :; }
+cstate() { :; }
+a11y_layer() { :; }
+a11y_focus_dump() { :; }
+a11y_shell_pid() { echo 7; }
+pass() { echo "PASS $1"; }
+fail() { echo "FAIL $1"; exit 1; }
+a11y_high_contrast_proof 3>&1 2>&1
+''', "sh", str(LIBRARY), directory, failing], text=True, capture_output=True, timeout=10)
+
+    def test_frames_bracket_the_live_key_and_all_is_restored(self):
+        result = self.run_gate()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        lines = result.stdout.splitlines()
+        for surface in ("qs", "dialog"):
+            start = lines.index(f"scrot high-contrast-{surface}-off.png")
+            self.assertEqual(lines[start:start + 5], [
+                f"scrot high-contrast-{surface}-off.png", "set high-contrast true",
+                f"scrot high-contrast-{surface}-on.png", "reset high-contrast",
+                f"scrot high-contrast-{surface}-again.png"])
+        self.assertEqual(lines.count("xdotool key Escape"), 2)
+        self.assertEqual(lines[-1], "PASS G-A11Y-HIGH-CONTRAST")
+
+    def test_either_frame_check_fails_the_gate(self):
+        for mode in ("controls", "text"):
+            with self.subTest(mode=mode):
+                result = self.run_gate(mode)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn("FAIL G-A11Y-HIGH-CONTRAST", result.stdout)
+                self.assertNotIn("PASS", result.stdout)
+
+    def test_both_runs_call_it_before_the_restart_and_not_installed(self):
+        for script in ("scripts/tuna-gtk-shell-proof", "scripts/lib/tuna-gtk-shell-proof-part-4.sh"):
+            with self.subTest(script=script):
+                text = (ROOT / script).read_text()
+                gate = text.index('if [ "$INSTALLED_PACKAGE" = 0 ]; then a11y_high_contrast_proof; fi')
+                self.assertLess(gate, text.index("then a11y_menu_restart_proof; fi"))
 
 
 if __name__ == "__main__":

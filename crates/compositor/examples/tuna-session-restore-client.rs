@@ -9,7 +9,8 @@
 //! first commit; `--no-session` maps the same windows without any session
 //! (the opt-out case). Pressing the left button moves a window (the
 //! header-bar drag of a client-side decorated app), within 24 px of its
-//! bottom-right corner resizes it. FILE gets every protocol event in
+//! bottom-right corner resizes it. A close request (Alt+F4) destroys that
+//! window and leaves the other open. FILE gets every protocol event in
 //! arrival order plus the session id, rewritten atomically after each
 //! dispatch. The client exits when the compositor goes away.
 
@@ -62,6 +63,7 @@ const CORNER: f64 = 24.0;
 
 struct Window {
     surface: wl_surface::WlSurface,
+    xdg: xdg_surface::XdgSurface,
     toplevel: xdg_toplevel::XdgToplevel,
     /// Size from the latest configure (0 = the client's choice).
     pending: (i32, i32),
@@ -263,9 +265,22 @@ impl Dispatch<xdg_toplevel::XdgToplevel, usize> for Peer {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let xdg_toplevel::Event::Configure { width, height, .. } = event {
-            peer.windows[*index].pending = (width, height);
-            peer.log(format!("configure {} {width}x{height}", NAMES[*index]));
+        match event {
+            xdg_toplevel::Event::Configure { width, height, .. } => {
+                peer.windows[*index].pending = (width, height);
+                peer.log(format!("configure {} {width}x{height}", NAMES[*index]));
+            }
+            xdg_toplevel::Event::Close => {
+                let window = &peer.windows[*index];
+                window.toplevel.destroy();
+                window.xdg.destroy();
+                window.surface.destroy();
+                if peer.pointer.is_some_and(|(at, _, _)| at == *index) {
+                    peer.pointer = None;
+                }
+                peer.log(format!("closed {}", NAMES[*index]));
+            }
+            _ => {}
         }
     }
 }
@@ -396,9 +411,9 @@ fn main() {
         }
         // The initial commit: restore_toplevel came before it.
         surface.commit();
-        std::mem::forget(xdg);
         peer.windows.push(Window {
             surface,
+            xdg,
             toplevel,
             pending: (0, 0),
             size: (0, 0),

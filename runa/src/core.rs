@@ -10,8 +10,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gio::prelude::*;
-use tuna_shell_control::gsettings::{self, settings};
-use tuna_shell_control::{CloseDialogResponse, CommandStatus, WindowAction};
+use tuna_shell_control::gsettings::settings;
+use tuna_shell_control::{
+    CloseDialogResponse, CommandStatus, MAX_WINDOW_ICON_GEOMETRIES, WindowAction,
+    WindowIconGeometry,
+};
 use tuna_shell_host::apps::{self, AppEntry};
 use tuna_shell_host::control::{
     CloseDialogRequest, ControlClient, ControlError, Handled, WindowMenuRequest,
@@ -22,26 +25,36 @@ use tuna_shell_host::notifications::{NotificationAction, NotificationCenter, Urg
 
 use crate::auth::{Auth, Timers};
 use crate::battery;
+use crate::blur::Blur;
 use crate::capture::{self, Shot, Taken};
+use crate::clipboard::{self, Clipboard};
 use crate::clock::{self, ClockSettings};
 use crate::commands;
+use crate::compass::{self, Windows};
 use crate::dates::Dates;
 use crate::device_dialog::Devices;
 use crate::displays::{self, Sources};
+use crate::dock::{self, Dock, Overlap, Plan};
 use crate::extras::Extras;
 use crate::idle_lock;
 use crate::indicators::{self, Place, Status};
 use crate::input::Input;
+use crate::keynav;
 use crate::launcher::{self, Launcher, Undo};
 use crate::light::Light;
 use crate::logic::{self, ClockFormat};
 use crate::messages;
 use crate::monitors::Monitors;
+use crate::mount_operation::ShellMountOperation;
 use crate::mpris::Mpris;
+use crate::notify::NotifyUi;
+use crate::parts::{Part, Parts};
+use crate::permits::Permits;
 use crate::pictures::Pictures;
 use crate::power::{self, EndSession, Wanted};
 use crate::programs::{self, Asked, Programs};
 use crate::prompts::Prompts;
+use crate::removable_media::RemovableMedia;
 use crate::run_completion::{command_completion, completion_dirs, completion_prefix};
 use crate::screensaver;
 use crate::services::{Ask, Services, brightness_level};
@@ -53,8 +66,12 @@ use crate::sharing::Sharing;
 use crate::shell_dbus::{AcceleratorRequest, Service};
 use crate::shortcuts::{self, Does};
 use crate::shortcuts_overlay;
+use crate::switcher::{Follow, Switcher};
+use crate::tiles::{self, Tiles};
 use crate::tray::Tray;
-use crate::{bus_names, keybindings, tray_switch};
+use crate::window_attention::WindowAttention;
+use crate::words::{ntr, ptr, ptrs, tr, tr_or, trs};
+use crate::{attention, bus_names, captive_portal, gradia, keybindings, tray_switch};
 
 /// `osdWindow.HIDE_TIMEOUT` of GNOME Shell 51, and the workspace popup's `DISPLAY_TIMEOUT`.
 const OSD_TIMEOUT: Duration = Duration::from_millis(1500);
@@ -132,8 +149,15 @@ struct Core {
     color: Option<gio::Settings>,
     notifications: Option<gio::Settings>,
     shell: Option<gio::Settings>,
+    /// The user's own order of quick settings.
+    tiles: Option<gio::Settings>,
+    search: Option<gio::Settings>,
     launcher: Launcher,
     undo: Undo,
+    /// What the shell itself says.
+    own: Rc<NotifyUi>,
+    attention: Option<Rc<WindowAttention>>,
+    media: Option<Rc<RemovableMedia>>,
     osd_timer: Option<glib::SourceId>,
     workspace_timer: Option<glib::SourceId>,
     banner_timer: Option<glib::SourceId>,
@@ -160,6 +184,7 @@ struct Core {
     freezing: bool,
     light: Option<Rc<Light>>,
     monitors: Option<Rc<Monitors>>,
+    parts: Option<Rc<Parts>>,
     devices: Option<Rc<Devices>>,
     sharing: Sharing,
     /// While other programs may put icons in the top bar.
@@ -190,6 +215,20 @@ struct Core {
     /// The icon that says that something knows where the user is.
     located: Option<String>,
     input: Option<Rc<Input>>,
+    clipboard: Clipboard,
+    permits: Permits,
+    /// What is blurred behind the shell.
+    blur: Option<Blur>,
+    dock: Dock,
+    dock_timer: Option<glib::SourceId>,
+    /// While the dock shows the trash.
+    trash: Option<gio::FileMonitor>,
+    /// Where the compositor was told that the icons of the windows are, and in which connection.
+    icons: (u64, Vec<WindowIconGeometry>),
+    switching: Follow,
+    /// For when the windows of the chosen app show, and for their motion.
+    switch_timer: Option<glib::SourceId>,
+    switch_moves: bool,
 }
 
 type Shared = Rc<RefCell<Core>>;
@@ -222,6 +261,7 @@ fn run(
         let _ = changed.try_send(());
     });
     bus.deliver_in(context.clone());
+    bus.activation_tokens(Box::new(|app| crate::tokens::mint(Some(app))));
     let (open, to_open) = async_channel::unbounded::<String>();
     bus.on_open_app(move |id| {
         let _ = open.try_send(id.to_owned());
@@ -247,6 +287,12 @@ fn run(
         };
         Launcher::new(changed, Box::new(tell))
     };
+    let own = {
+        let soon = soon.clone();
+        NotifyUi::new(center.clone(), move || {
+            let _ = soon.try_send(());
+        })
+    };
     let core = Rc::new(RefCell::new(Core {
         session: Session {
             connected: control.is_some(),
@@ -264,8 +310,13 @@ fn run(
         color: settings("org.gnome.settings-daemon.plugins.color"),
         notifications: settings("org.gnome.desktop.notifications"),
         shell: settings("org.gnome.shell"),
+        tiles: settings(tiles::SCHEMA),
+        search: settings("org.tuna.shell.search"),
         launcher,
         undo: undo.clone(),
+        own,
+        attention: None,
+        media: None,
         osd_timer: None,
         workspace_timer: None,
         banner_timer: None,
@@ -284,6 +335,7 @@ fn run(
         freezing: false,
         light: None,
         monitors: None,
+        parts: None,
         devices: None,
         sharing: Sharing::default(),
         tray: None,
@@ -304,6 +356,16 @@ fn run(
         prompts: None,
         located: None,
         input: None,
+        clipboard: Clipboard::default(),
+        permits: Permits::default(),
+        blur: None,
+        dock: Dock::default(),
+        dock_timer: None,
+        trash: None,
+        icons: Default::default(),
+        switching: Follow::default(),
+        switch_timer: None,
+        switch_moves: false,
     }));
     let services = {
         let core = core.clone();
@@ -316,6 +378,7 @@ fn run(
     };
     core.borrow_mut().services = Some(services);
     start_extras(&core);
+    start_own_notices(&core);
     follow_tray(&core);
 
     start_prompts(&core);
@@ -339,6 +402,25 @@ fn run(
     }
 
     watch_settings(&core);
+    let shell = core.borrow().shell.clone();
+    core.borrow_mut().dock = Dock::new(shell, dock_changed(&core));
+    read_dock(&core);
+    let blur = {
+        let core = core.clone();
+        Blur::start(move || {
+            let core = core.clone();
+            glib::idle_add_local_once(move || refresh(&core));
+        })
+    };
+    core.borrow_mut().blur = Some(blur);
+    let clipboard = {
+        let core = core.clone();
+        Clipboard::new(move || {
+            let core = core.clone();
+            glib::idle_add_local_once(move || refresh(&core));
+        })
+    };
+    core.borrow_mut().clipboard = clipboard;
     crate::a11y::watch({
         let core = core.clone();
         move || {
@@ -360,6 +442,16 @@ fn run(
         });
     }
     start_screensaver(&core);
+    crate::magnifier_sync::start_sync();
+    crate::magnifier_sync::start_zoom_requests();
+    crate::switcher::watch({
+        let core = core.clone();
+        move |policy| {
+            if let Some(control) = core.borrow_mut().control.as_mut() {
+                control.set_switcher_workspace_policy(policy);
+            }
+        }
+    });
     crate::background::watch();
     start_programs(&core);
     watch_control(&core);
@@ -582,6 +674,7 @@ fn start_prompts(core: &Shared) {
 /// Rebuilds what is read rather than pushed, and hands it to the surfaces.
 fn refresh(core: &Shared) {
     follow_lock(core);
+    follow_own_notices(core);
     let prompts = core.borrow().prompts.clone();
     if let Some(prompts) = &prompts {
         let known = core.borrow().control.is_some();
@@ -596,6 +689,7 @@ fn refresh(core: &Shared) {
         let locked = (!control.needs_snapshot()).then(|| control.locked());
         screensaver.sync(locked, control.lock_screen_shown());
     }
+    follow_dock(core, c);
     let settings = c.clock.as_ref().map(clock_settings).unwrap_or_default();
     c.session.twelve_hour = settings.twelve_hour;
     let now = jiff::ZonedDateTime::now().datetime();
@@ -614,6 +708,8 @@ fn refresh(core: &Shared) {
         night_light: boolean(&c.color, "night-light-enabled"),
         do_not_disturb: boolean(&c.notifications, "show-banners").map(|show| !show),
     };
+    c.session.fuzzy = boolean(&c.search, "fuzzy-app-search") == Some(true);
+    c.session.tiles = Tiles::read(c.tiles.as_ref());
     if let Some(services) = &c.services {
         let extras = c.extras.as_ref();
         c.session.quick = services.quick(extras.map(|e| e.printers()));
@@ -621,8 +717,8 @@ fn refresh(core: &Shared) {
         let located = c.located.iter();
         let located = located.map(|icon| Status::private(Place::Location, icon, "Location in use"));
         let night = c.session.toggles.night_light == Some(true);
-        let night =
-            night.then(|| Status::new(Place::NightLight, "night-light-symbolic", "Night Light"));
+        let night = night
+            .then(|| Status::new(Place::NightLight, "night-light-symbolic", tr("Night Light")));
         let recording = c.sharing.recording().then(|| {
             let label = "Screen is being recorded";
             Status::private(Place::Recording, "media-record-symbolic", label)
@@ -646,6 +742,10 @@ fn refresh(core: &Shared) {
         c.session.shot.open = None;
     }
     c.session.monitors = c.monitors.as_ref().and_then(|m| m.choice());
+    if c.session.locked {
+        c.parts.iter().for_each(|p| p.end());
+    }
+    c.session.parts = c.parts.as_ref().and_then(|p| p.choice());
     c.session.devices = c.devices.as_ref().and_then(|d| d.asked());
     c.session.shared = c.sharing.shown();
     let in_bar = boolean(&c.interface, "show-battery-percentage") == Some(true);
@@ -668,6 +768,22 @@ fn refresh(core: &Shared) {
     if let Some(control) = c.control.as_mut() {
         crate::a11y::publish_reader(control);
     }
+    if let Some(blur) = &mut c.blur {
+        let saving = c.services.as_ref().is_some_and(|s| s.power_saver());
+        blur.power_saver(saving);
+        c.session.glass = blur.glass(c.session.overview);
+        c.control.iter_mut().for_each(|c| blur.send(c));
+    }
+    if c.session.locked {
+        c.clipboard.lock();
+        c.permits.dismiss();
+        c.launcher.removal.dismiss();
+    }
+    c.clipboard.follow(c.control.as_mut());
+    c.session.clipboard = c.clipboard.view.clone();
+    follow_switcher(core, c);
+    tell_icons(c);
+    show_dialogs(c);
     let redraw = match &mut c.drawn {
         Some(drawn) => c.session.redraw(drawn),
         None => Redraw::All,
@@ -716,6 +832,112 @@ fn start_screensaver(core: &Shared) {
     };
     let served = screensaver::start(Rc::new(lock), Rc::new(active));
     core.borrow_mut().screensaver = Some(served);
+
+/// Has the dock come or go.
+fn follow_dock(core: &Shared, c: &mut Core) {
+    if let Some(timer) = c.dock_timer.take() {
+        timer.remove();
+    }
+    let outputs = c.control.as_ref().map_or(&[][..], |c| c.outputs());
+    let primary = outputs.iter().find(|o| o.primary).or(outputs.first());
+    let primary = primary.map(|o| o.name.clone());
+    let held = c.session.launcher.menu.is_some();
+    let overview = c.session.overview;
+    let wait = c
+        .dock
+        .follow(Instant::now(), primary.as_deref(), overview, held);
+    if let Some(wait) = wait {
+        rearm(core, &mut c.dock_timer, wait, |c| c.dock_timer = None);
+    }
+    c.session.dock = c.dock.view();
+    if let Some(control) = c.control.as_mut()
+        && let Some(pressure) = c.dock.pressure(control.connection_generation())
+    {
+        let _ = control.set_dock_pressure(pressure);
+    }
+}
+
+/// Says where windows go that are minimized.
+fn tell_icons(c: &mut Core) {
+    let Some(control) = c.control.as_mut() else {
+        return;
+    };
+    if !c.session.overview && c.session.dock.is_none() {
+        return;
+    }
+    let icons = crate::dash::icons(&c.session).into_iter();
+    let icons = icons.take(MAX_WINDOW_ICON_GEOMETRIES).map(|(window, at)| {
+        let [x, y, width, height] = at.map(|v| v.round() as i32);
+        WindowIconGeometry {
+            window,
+            x,
+            y,
+            width,
+            height,
+        }
+    });
+    let icons = (control.connection_generation(), icons.collect());
+    if icons != c.icons {
+        let _ = control.set_window_icon_geometries(icons.1.clone());
+        c.icons = icons;
+    }
+}
+
+/// A setting of the dock has changed, or one of its places.
+fn read_dock(core: &Shared) {
+    {
+        let c = &mut *core.borrow_mut();
+        c.dock.read();
+        let prefs = c.dock.prefs();
+        c.dock
+            .set_places(prefs.map_or_else(Vec::new, |p| dock::places(p, app_icon)));
+        if prefs.is_some() && c.trash.is_none() {
+            c.trash = dock::watch_places(dock_changed(core));
+        }
+    }
+    refresh(core);
+}
+
+fn dock_changed(core: &Shared) -> impl Fn() + Clone + 'static {
+    let core = Rc::downgrade(core);
+    move || {
+        if let Some(core) = core.upgrade() {
+            glib::idle_add_local_once(move || read_dock(&core));
+        }
+    }
+}
+
+/// Has the compositor draw the windows of the switcher, now and as they move.
+fn follow_switcher(core: &Shared, c: &mut Core) {
+    if let Some(timer) = c.switch_timer.take() {
+        timer.remove();
+    }
+    let now = Instant::now();
+    if let Some(wait) = c.switching.follow(&mut c.session, now) {
+        rearm(core, &mut c.switch_timer, wait, |c| c.switch_timer = None);
+    }
+    let Some(control) = c.control.as_mut() else {
+        return;
+    };
+    c.switching.send(control, now);
+    if c.switch_moves || !c.switching.moves(now) {
+        return;
+    }
+    c.switch_moves = true;
+    // Only the compositor draws again for these.
+    let core = core.clone();
+    glib::timeout_add_local(Duration::from_millis(8), move || {
+        let c = &mut *core.borrow_mut();
+        let now = Instant::now();
+        c.switch_moves = c.switching.moves(now);
+        if let Some(control) = c.control.as_mut() {
+            c.switching.send(control, now);
+        }
+        match c.switch_moves {
+            true => glib::ControlFlow::Continue,
+            false => glib::ControlFlow::Break,
+        }
+    });
 }
 
 fn read_control(control: &ControlClient, launcher: &Launcher, session: &mut Session) {
@@ -742,9 +964,7 @@ fn read_control(control: &ControlClient, launcher: &Launcher, session: &mut Sess
     let (previews, hovered) = control.overview_previews();
     session.previews = previews.to_vec();
     session.hovered = hovered;
-    session.switcher = model
-        .is_switcher_open()
-        .then(|| (model.switcher_items(), model.switcher_selection()));
+    session.switcher = Switcher::of(control);
     let outputs = control.outputs();
     if let Some(o) = outputs.iter().find(|o| o.primary).or(outputs.first()) {
         session.screen = (o.width as f32, o.height as f32);
@@ -755,10 +975,10 @@ fn read_control(control: &ControlClient, launcher: &Launcher, session: &mut Sess
 fn tell_undoable(center: &Mutex<NotificationCenter>, text: &str) -> u64 {
     let undo = NotificationAction {
         id: launcher::UNDO.into(),
-        label: "Undo".into(),
+        label: tr("Undo"),
     };
     let mut center = center.lock().unwrap_or_else(|e| e.into_inner());
-    let id = center.notify("System", text, "", vec![undo], Urgency::Normal, None);
+    let id = center.notify(&tr("System"), text, "", vec![undo], Urgency::Normal, None);
     center.set_source(id, "emblem-system-symbolic", "");
     id
 }
@@ -934,10 +1154,20 @@ fn keep_banner(core: &Shared, c: &mut Core, then: Option<Duration>) {
     }
 }
 
+/// Changes the user's toggles as they are stored now.
+fn edit_tiles(c: &Core, edit: impl Fn(&mut Tiles)) {
+    let mut tiles = Tiles::read(c.tiles.as_ref());
+    edit(&mut tiles);
+    c.tiles.iter().for_each(|s| report(tiles.write(s)));
+}
+
 fn read_dates(calendar: Option<&gio::Settings>) -> Dates {
     const KEY: &str = "week-start-day";
     let start = calendar.filter(|s| has(s, KEY)).map(|s| s.string(KEY));
-    Dates::of_locale(&start.unwrap_or_default())
+    let numbered = calendar
+        .filter(|s| has(s, "show-weekdate"))
+        .is_some_and(|s| s.boolean("show-weekdate"));
+    Dates::of_locale(&start.unwrap_or_default(), numbered)
 }
 
 fn clock_settings(s: &gio::Settings) -> ClockSettings {
@@ -986,12 +1216,63 @@ fn start_extras(core: &Shared) {
         }
     };
     let monitors = Monitors::new(choose, changed.clone());
-    let extras = Extras::start(changed, notify);
+    let parts = {
+        let core = core.clone();
+        Parts::new(move |part| go_to(&core, part), changed.clone())
+    };
+    let extras = Extras::start(changed, notify, core.borrow().own.clone());
     let c = &mut *core.borrow_mut();
     c.extras = Some(extras);
     c.light = Some(light);
     c.devices = Some(devices);
     c.monitors = Some(monitors);
+    c.parts = Some(parts);
+}
+
+/// Starts what the shell tells the user of by itself.
+fn start_own_notices(core: &Shared) {
+    let notify = core.borrow().own.clone();
+    let activate = {
+        let core = core.clone();
+        move |window| {
+            {
+                let c = &mut *core.borrow_mut();
+                if let Some(control) = c.control.as_mut() {
+                    let _ = control.activate_window(window);
+                }
+                leave_overview(c);
+            }
+            follow(&core);
+        }
+    };
+    let attention = WindowAttention::new(notify.clone(), Rc::new(activate));
+    let media = RemovableMedia::start(|_, _| ShellMountOperation::new(), notify.clone());
+    captive_portal::start(notify);
+    let shell = core.borrow().shell.clone();
+    if let Some(shell) = &shell {
+        let core = core.clone();
+        crate::welcome::start(shell, move |welcome| {
+            core.borrow_mut().session.welcome = Some(welcome);
+            refresh(&core);
+        });
+    }
+    let c = &mut *core.borrow_mut();
+    c.attention = Some(attention);
+    c.media = media;
+}
+
+/// Tells of windows that ask for attention, once their apps are known, and of drives while the
+/// session isn't locked.
+fn follow_own_notices(core: &Shared) {
+    let c = core.borrow();
+    if let Some(media) = &c.media {
+        // Without a compositor there is nobody to say that the session isn't locked.
+        media.sync_lock(c.control.is_some().then_some(c.session.locked));
+    }
+    if let Some(attention) = c.attention.as_ref().filter(|_| !c.entries.is_empty()) {
+        let source = |app: Option<&str>| attention::source(&c.entries, app);
+        attention.sync(&attention::windows(&c.session), &source);
+    }
 }
 
 /// Has a tray for as long as the user wants one. Its name on the bus goes with it, so that no
@@ -1055,14 +1336,16 @@ fn tick_clock(core: &Shared) {
 fn watch_settings(core: &Shared) {
     let all = {
         let c = core.borrow();
-        let all = [
+        [
             &c.interface,
             &c.color,
             &c.notifications,
             &c.shell,
             &c.lockdown,
-        ];
-        all.map(Clone::clone)
+            &c.tiles,
+            &c.search,
+        ]
+        .map(Clone::clone)
     };
     for s in all.into_iter().flatten() {
         let core = core.clone();
@@ -1077,12 +1360,12 @@ fn watch_settings(core: &Shared) {
 /// Keyboard layout, pointers and touchpad follow GNOME's settings, which the
 /// compositor hears about from its shell.
 fn watch_input_settings(core: &Shared) {
-    let all = Rc::new(gsettings::input_schemas());
+    let all = Rc::new(crate::input_settings::Watched::new());
     let send = {
         let (core, all) = (core.clone(), all.clone());
         move || {
             if let Some(control) = core.borrow_mut().control.as_mut() {
-                let _ = control.set_input_settings(gsettings::input_settings(&all, false));
+                let _ = control.set_input_settings(all.read());
             }
             // The compositor knows the layouts now, by their places.
             let input = core.borrow().input.clone();
@@ -1090,7 +1373,7 @@ fn watch_input_settings(core: &Shared) {
         }
     };
     send();
-    for s in all.iter().flatten() {
+    for s in all.all() {
         let send = send.clone();
         s.connect_changed(None, move |_, _| {
             let send = send.clone();
@@ -1126,7 +1409,10 @@ fn watch_control(core: &Shared) {
                 .as_ref()
                 .map(|c| c.connection_generation());
             let programs = source.borrow().programs.clone();
-            programs.iter().for_each(|p| p.control_changed(now));
+            for p in programs.iter() {
+                p.control_changed(now);
+                p.sync_compass_windows();
+            }
             if now != Some(generation) {
                 share(&source, |s, at| s.connected(now.unwrap_or(0), at));
                 authenticate(&source, Auth::reconnected);
@@ -1192,7 +1478,46 @@ fn handle(core: &Shared, message: Handled) {
                 apps::set_launch_environment(control.environment().to_vec());
             }
         }
-        Handled::Overview { open: false } => set_app_grid(&mut core.borrow_mut(), false),
+        Handled::Overview { open: false } => {
+            let c = &mut *core.borrow_mut();
+            c.session.launcher.menu = None;
+            set_app_grid(c, false);
+        }
+        Handled::DockOverlap {
+            output,
+            any,
+            focused_app,
+            maximized,
+            fullscreen,
+        } => {
+            let overlap = Overlap {
+                any,
+                focused_app,
+                maximized,
+                fullscreen,
+            };
+            core.borrow_mut().dock.overlaps(output, overlap);
+        }
+        Handled::ClipboardHistory { current, items } => {
+            let c = &mut *core.borrow_mut();
+            if c.clipboard.update(current, items, c.session.look.still) {
+                rearm(core, &mut c.clipboard.flash_timer, clipboard::FLASH, |c| {
+                    c.clipboard.flash_timer = None;
+                    c.clipboard.view.lit = false;
+                });
+            }
+        }
+        Handled::ClipboardRevealed { id, text } => core.borrow_mut().clipboard.reveal(id, text),
+        Handled::ClipboardConsent(request) => core.borrow_mut().permits.clipboard(request),
+        Handled::WindowNearPanel(near) => {
+            core.borrow().blur.iter().for_each(|b| b.near(near));
+        }
+        Handled::DockPressure { output } => {
+            let c = &mut *core.borrow_mut();
+            let outputs = c.control.as_ref().map_or(&[][..], |c| c.outputs());
+            let primary = outputs.iter().find(|o| o.primary).or(outputs.first());
+            c.dock.pushed(&output, primary.map(|o| o.name.as_str()));
+        }
         Handled::ShowOsd { icon, label, .. } => {
             let osd = Osd {
                 icon,
@@ -1255,12 +1580,60 @@ fn handle(core: &Shared, message: Handled) {
                 .iter()
                 .for_each(|p| p.accelerator_deactivated(action, time, mode));
         }
+        Handled::WindowAttention {
+            window,
+            demands_attention,
+            urgent,
+        } => {
+            if let Some(attention) = &core.borrow().attention {
+                attention.update(window, demands_attention, urgent);
+            }
+        }
         message => {
             let input = core.borrow().input.clone();
             if let Some(input) = input {
                 input.handle(message);
             }
         }
+    }
+}
+
+/// Gives the keyboard to a part of the shell, once the popup has let go of it.
+fn go_to(core: &Shared, part: Part) {
+    let c = &mut *core.borrow_mut();
+    let s = &mut c.session;
+    if part == Part::TopBar {
+        s.focus_bar = s.focus_bar.wrapping_add(1);
+        return;
+    }
+    s.leave_bar = s.leave_bar.wrapping_add(1);
+    let place = match part {
+        Part::Windows | Part::TopBar => {
+            // The focused window keeps the keyboard, and with none the last one gets it.
+            if let Some(control) = &mut c.control {
+                let model = control.model();
+                let none = !model.windows().iter().any(|w| w.active);
+                let last = model.mru_order().first().copied();
+                if let Some(id) = last.filter(|_| none) {
+                    let _ = control.activate_window(id);
+                }
+            }
+            return;
+        }
+        Part::Search => {
+            s.search_focus += 1;
+            return;
+        }
+        Part::Dash => keynav::Place::Dash,
+        Part::Apps => keynav::Place::Grid,
+        Part::Previews => keynav::Place::Previews,
+    };
+    if place != keynav::Place::Dash {
+        s.search_clears += 1;
+    }
+    s.go_to = (s.go_to.0.wrapping_add(1), Some(place));
+    if place != keynav::Place::Dash {
+        set_app_grid(c, place == keynav::Place::Grid);
     }
 }
 
@@ -1310,6 +1683,10 @@ fn execute(core: &Shared, cmd: Cmd) {
         let monitors = core.borrow().monitors.clone();
         return monitors.into_iter().for_each(|m| m.ask(request.clone()));
     }
+    if let Cmd::Parts(request) = cmd {
+        let parts = core.borrow().parts.clone();
+        return parts.into_iter().for_each(|p| p.ask(request.clone()));
+    }
     if let Cmd::Device(device, settings) = cmd {
         let devices = core.borrow().devices.clone();
         devices.into_iter().for_each(|d| d.answer(device));
@@ -1321,11 +1698,22 @@ fn execute(core: &Shared, cmd: Cmd) {
         }
         return;
     }
+    if let Cmd::Welcomed(tour) = cmd {
+        core.borrow_mut().session.welcome = None;
+        if tour {
+            crate::welcome::take_tour();
+            execute(core, Cmd::CloseOverview);
+        }
+        return;
+    }
     if let Cmd::Input(request) = cmd {
         let input = core.borrow().input.clone();
         return input.into_iter().for_each(|i| i.ask(request.clone()));
     }
     let c = &mut *core.borrow_mut();
+    if let Cmd::Dock(what) = cmd {
+        return use_dock(c, what);
+    }
     let open = c.session.overview;
     let result = match (cmd, c.control.as_mut()) {
         (Cmd::ToggleOverview, Some(control)) => control.toggle_overview().map(drop),
@@ -1393,6 +1781,14 @@ fn execute(core: &Shared, cmd: Cmd) {
                 .for_each(|s| report(s.set_boolean("show-banners", !on)));
             Ok(())
         }
+        (Cmd::HideTile(id, hide), _) => {
+            edit_tiles(c, |t| t.hide(id, hide));
+            Ok(())
+        }
+        (Cmd::MoveTile(id, way), _) => {
+            edit_tiles(c, |t| t.shift(id, way));
+            Ok(())
+        }
         (Cmd::QuickOpened, _) => {
             c.services.iter().for_each(|s| s.read_backlight());
             c.extras.iter().for_each(|e| e.shown(true));
@@ -1431,6 +1827,25 @@ fn execute(core: &Shared, cmd: Cmd) {
         }
         (Cmd::Ask(ask), _) => {
             c.services.iter().for_each(|s| s.ask(ask.clone()));
+            Ok(())
+        }
+        (Cmd::Clip(request), Some(control)) => {
+            if c.clipboard.ask(request, control) {
+                rearm(core, &mut c.clipboard.type_timer, clipboard::TYPED, |c| {
+                    c.clipboard.type_timer = None;
+                    if let Some(control) = c.control.as_mut() {
+                        c.clipboard.keep(control);
+                    }
+                });
+            }
+            Ok(())
+        }
+        (Cmd::Remove(answer), _) => {
+            c.launcher.removal.answer(answer);
+            Ok(())
+        }
+        (Cmd::Grant(id, choice), control) => {
+            c.permits.answer(id, choice, control);
             Ok(())
         }
         (Cmd::CloseShortcuts, _) => {
@@ -1513,10 +1928,27 @@ fn execute(core: &Shared, cmd: Cmd) {
             focused
         }
         (Cmd::Invoke(id, action), _) => {
+            if c.session.locked {
+                return;
+            }
             c.undo.run(id, &action);
             c.messages_changed = true;
+            let resident = {
+                let center = c.center.lock().unwrap_or_else(|e| e.into_inner());
+                center.history().iter().any(|n| n.id == id && n.resident())
+            };
             let invoked = c.bus.invoke_action(id as u32, &action);
-            let _ = c.bus.dismiss_banner(id as u32, DISMISSED);
+            if invoked.is_ok() {
+                c.own.chosen(id, &action);
+                // Whoever acts on a notification is done with it, unless its sender wants it kept.
+                if !resident {
+                    let _ = c.bus.dismiss_banner(id as u32, DISMISSED);
+                    c.center
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .remove(id);
+                }
+            }
             match invoked {
                 Ok(Invoked::Freedesktop) => {}
                 Ok(Invoked::Gtk {
@@ -1531,7 +1963,9 @@ fn execute(core: &Shared, cmd: Cmd) {
         (Cmd::ReplyTo(id, text), _) => {
             c.messages_changed = true;
             if !c.session.locked
-                && let Err(e) = c.bus.reply(id as u32, &text.0)
+                && let Err(e) =
+                    c.bus
+                        .reply(id as u32, tuna_shell_host::intake::INLINE_REPLY, &text.0)
             {
                 eprintln!("runa-tuna: notification {id}: {e:?}");
             }
@@ -1633,35 +2067,36 @@ fn show_dialogs(c: &mut Core) {
     let ending = c.ending.as_ref().map(|(wanted, left)| {
         let action = wanted.action;
         let (title, button) = match action {
-            PowerAction::Restart => ("Restart", "Restart"),
-            PowerAction::PowerOff => ("Power Off", "Power Off"),
-            _ => ("Log Out", "Log Out"),
+            PowerAction::Restart => (ptr("title", "Restart"), ptrs("button", "Restart")),
+            PowerAction::PowerOff => (ptr("title", "Power Off"), ptrs("button", "Power Off")),
+            _ => (ptr("title", "Log Out"), ptrs("button", "Log Out")),
         };
         Dialog {
-            title: title.into(),
+            title,
             body: power::countdown(action, wanted.seconds, *left),
             busy: wanted.busy.clone(),
             buttons: vec![
-                ("Cancel", Cmd::EndSession(None)),
+                (trs("Cancel"), Cmd::EndSession(None)),
                 (button, Cmd::EndSession(Some(action))),
             ],
             default: 0,
             cancel: Cmd::EndSession(None),
         }
     });
-    let displays = c.displays.map(|left| {
-        let unit = if left == 1 { "second" } else { "seconds" };
-        Dialog {
-            title: "Keep these display settings?".into(),
-            body: format!("Settings changes will revert in {left} {unit}"),
-            busy: Vec::new(),
-            buttons: vec![
-                ("Revert Settings", Cmd::KeepDisplays(false)),
-                ("Keep Changes", Cmd::KeepDisplays(true)),
-            ],
-            default: 1,
-            cancel: Cmd::KeepDisplays(false),
-        }
+    let displays = c.displays.map(|left| Dialog {
+        title: tr("Keep these display settings?"),
+        body: ntr(
+            "Settings changes will revert in %d second",
+            "Settings changes will revert in %d seconds",
+            left.into(),
+        ),
+        busy: Vec::new(),
+        buttons: vec![
+            (trs("Revert Settings"), Cmd::KeepDisplays(false)),
+            (trs("Keep Changes"), Cmd::KeepDisplays(true)),
+        ],
+        default: 1,
+        cancel: Cmd::KeepDisplays(false),
     });
     // The screen may be unusable until the displays are back, and the session is about to end.
     c.session.dialog = displays.or(ending);
@@ -1671,23 +2106,36 @@ fn show_dialogs(c: &mut Core) {
     c.session.prompt = prompts.filter(|_| free).and_then(|p| p.first());
     if free && c.session.prompt.is_none() {
         c.session.dialog = prompts.and_then(|p| p.permission());
+        c.session.dialog = c.session.dialog.take().or_else(|| c.permits.dialog());
+    }
+    c.session.delete_data = None;
+    if free
+        && c.session.prompt.is_none()
+        && c.session.dialog.is_none()
+        && let Some((dialog, delete)) = c.launcher.removal.dialog()
+    {
+        (c.session.dialog, c.session.delete_data) = (Some(dialog), delete);
     }
     let stuck = c.stuck.iter().map(|r| {
         let name = r.app_id.as_deref().map(|id| {
             let ids: Vec<&str> = c.session.apps.iter().map(|a| a.id.as_str()).collect();
             let app = c.launcher.app_of(id, &ids).and_then(|id| c.session.app(id));
-            app.map_or(id, |a| &a.name)
+            app.map_or(id, |a| &a.name).to_owned()
         });
         let (x, y, w, h) = (r.x, r.y, r.width, r.height);
         let dialog = Dialog {
-            title: format!("“{}” Is Not Responding", name.unwrap_or("Unknown")),
-            body: "You may choose to wait a short while for it to continue or force the app to \
-                   quit entirely"
-                .into(),
+            title: tr("“%s” Is Not Responding").replacen(
+                "%s",
+                &name.unwrap_or_else(|| ptr("program", "Unknown")),
+                1,
+            ),
+            body: tr(
+                "You may choose to wait a short while for it to continue or force the app to quit entirely",
+            ),
             busy: Vec::new(),
             buttons: vec![
-                ("Force Quit", Cmd::ForceQuit(r.window, true)),
-                ("Wait", Cmd::ForceQuit(r.window, false)),
+                (trs("Force Quit"), Cmd::ForceQuit(r.window, true)),
+                (trs("Wait"), Cmd::ForceQuit(r.window, false)),
             ],
             default: 0,
             cancel: Cmd::ForceQuit(r.window, false),
@@ -1743,21 +2191,31 @@ fn window_menu(r: &WindowMenuRequest) -> WindowMenu {
         cmd,
     };
     let does = |label, action| row(label, Cmd::CloseWindowMenu(Some((r.window, action))));
-    let size = if r.maximized { "Restore" } else { "Maximize" };
+    let size = if r.maximized {
+        trs("Restore")
+    } else {
+        trs("Maximize")
+    };
     let mut rows = vec![
-        row("Take Screenshot", Cmd::Screenshot(Some(r.window))),
-        does("Hide", WindowAction::Minimize),
+        row(
+            ptrs("window-menu", "Take Screenshot"),
+            Cmd::Screenshot(Some(r.window)),
+        ),
+        does(trs("Hide"), WindowAction::Minimize),
         does(size, WindowAction::ToggleMaximize),
-        does("Move", WindowAction::Move),
-        does("Resize", WindowAction::Resize),
+        does(trs("Move"), WindowAction::Move),
+        does(trs("Resize"), WindowAction::Resize),
         WindowRow {
             enabled: !r.maximized,
             checked: r.above,
-            ..does("Always on Top", WindowAction::ToggleAbove)
+            ..does(trs("Always on Top"), WindowAction::ToggleAbove)
         },
         WindowRow {
             checked: r.sticky,
-            ..does("Always on Visible Workspace", WindowAction::ToggleSticky)
+            ..does(
+                trs("Always on Visible Workspace"),
+                WindowAction::ToggleSticky,
+            )
         },
     ];
     if let Some(floated) = r.mosaic_floated {
@@ -1770,13 +2228,13 @@ fn window_menu(r: &WindowMenuRequest) -> WindowMenu {
     // A window on every workspace has nowhere to go.
     if r.workspace_left && !r.sticky {
         let left = WindowAction::MoveToWorkspaceLeft;
-        rows.push(does("Move to Workspace Left", left));
+        rows.push(does(trs("Move to Workspace Left"), left));
     }
     if r.workspace_right && !r.sticky {
         let right = WindowAction::MoveToWorkspaceRight;
-        rows.push(does("Move to Workspace Right", right));
+        rows.push(does(trs("Move to Workspace Right"), right));
     }
-    let close = row("Close", Cmd::CloseWindow(r.window));
+    let close = row(trs("Close"), Cmd::CloseWindow(r.window));
     let mut rows: Vec<_> = rows.into_iter().map(Some).collect();
     rows.extend([None, Some(close)]);
     WindowMenu {
@@ -1849,7 +2307,6 @@ fn try_press(core: &Shared, does: Does) -> Result<(), ControlError> {
             let count = c.session.open_menu.0.wrapping_add(1);
             c.session.open_menu = (count, Some(menu));
         }
-        Does::Bar => c.session.focus_bar = c.session.focus_bar.wrapping_add(1),
         Does::Banner if c.session.banner.is_some() => {
             c.session.on_banner = true;
             // It stays for as long as the user is on it.
@@ -1858,7 +2315,7 @@ fn try_press(core: &Shared, does: Does) -> Result<(), ControlError> {
         Does::Volume(change, quiet) => {
             let services = c.services.as_ref();
             if let Some(level) = services.and_then(|s| s.volume_key(change, quiet)) {
-                show_level(core, c, "Volume", level);
+                show_level(core, c, &tr("Volume"), level);
             }
         }
         Does::Brightness(step, here) => {
@@ -1871,7 +2328,7 @@ fn try_press(core: &Shared, does: Does) -> Result<(), ControlError> {
                 let core = core.clone();
                 move |percent| {
                     let level = brightness_level(percent);
-                    show_level(&core, &mut core.borrow_mut(), "Brightness", level);
+                    show_level(&core, &mut core.borrow_mut(), &tr("Brightness"), level);
                     refresh(&core);
                 }
             };
@@ -1882,8 +2339,14 @@ fn try_press(core: &Shared, does: Does) -> Result<(), ControlError> {
                 && !here
                 && let Some(level) = c.services.as_ref().and_then(|s| s.brightness_key(step))
             {
-                show_level(core, c, "Brightness", level);
+                show_level(core, c, &tr("Brightness"), level);
             }
+        }
+        Does::Parts { backward, mods } => {
+            let overview = c.session.overview;
+            c.parts
+                .iter()
+                .for_each(|p| p.press(overview, backward, mods));
         }
         Does::SwitchMonitor { mods } => c.monitors.iter().for_each(|m| m.press(mods)),
         Does::NewWindow => {
@@ -1908,6 +2371,7 @@ fn try_press(core: &Shared, does: Does) -> Result<(), ControlError> {
             c.services.iter().for_each(|s| s.toggle_microphone());
         }
         Does::Accessibility(key) => shortcuts::flip(key),
+        Does::Zoom(closer) => crate::magnifier_sync::zoom(closer),
         does => {
             let focused = c.session.windows.iter().find(|w| w.focused).map(|w| w.id);
             let Some(control) = c.control.as_mut() else {
@@ -2017,11 +2481,29 @@ fn start_programs(core: &Shared) {
             Some(request)
         }
     };
-    let programs = programs::start(Programs {
+    let programs = Programs {
         ask: Box::new(ask),
         overview: Box::new(overview),
         grab: Box::new(grab),
-    });
+        token: Box::new(|| crate::tokens::mint(None)),
+    };
+    let lent = core.clone();
+    let asked = core.clone();
+    let windows = Windows {
+        control: Box::new(move |f| match lent.try_borrow_mut() {
+            Ok(mut c) => c.control.as_mut().map(f).is_some(),
+            Err(_) => false,
+        }),
+        ask: Box::new(move |app| {
+            let (core, app) = (asked.clone(), app.to_owned());
+            glib::idle_add_local_once(move || {
+                core.borrow_mut().permits.windows(app);
+                refresh(&core);
+            });
+        }),
+        names: compass::names(),
+    };
+    let programs = programs::start(programs, Some(Rc::new(windows)));
     core.borrow_mut().programs = Some(programs);
 }
 
@@ -2285,7 +2767,12 @@ fn taken(core: &Shared, taken: Option<Taken>) {
             None => file.as_ref().and_then(|f| f.file_name()),
         };
         let body = name.map_or_else(
-            || "You can paste the image from the clipboard.".to_owned(),
+            || {
+                tr_or(
+                    "You can paste the image from the clipboard",
+                    "You can paste the image from the clipboard.",
+                )
+            },
             |name| name.to_string_lossy().into_owned(),
         );
         if let Some(image) = image {
@@ -2293,17 +2780,13 @@ fn taken(core: &Shared, taken: Option<Taken>) {
             let copy = &mut c.session.shot.copy;
             *copy = (copy.0.wrapping_add(1), Some(Same::new(image)));
         }
-        let mut center = c.center.lock().unwrap_or_else(|e| e.into_inner());
-        let title = "Screenshot captured";
-        let id = center.notify(
-            "Screenshot",
-            title,
+        gradia::post_saved(
+            &c.own,
+            &tr_or("Screen Capture", "Screenshot"),
+            &tr_or("Screenshot Captured", "Screenshot captured"),
             &body,
-            Vec::new(),
-            Urgency::Normal,
-            None,
+            file.as_deref(),
         );
-        center.set_source(id, "screenshot-recorded-symbolic", "");
     }
     refresh(core);
 }
@@ -2311,6 +2794,110 @@ fn taken(core: &Shared, taken: Option<Taken>) {
 fn report(written: Result<(), glib::BoolError>) {
     if let Err(e) = written {
         eprintln!("runa-tuna: a setting was not saved: {e}");
+    }
+}
+
+/// The windows of an app, the last used one first.
+fn windows_of(c: &Core, id: &str) -> Vec<u64> {
+    let own = c.session.windows.iter();
+    let own = own.filter(|w| w.app.as_deref() == Some(id)).map(|w| w.id);
+    let mut own: Vec<_> = own.collect();
+    let used = c.control.as_ref().map(|c| c.model().mru_order());
+    let used = used.unwrap_or_default();
+    own.sort_by_key(|w| used.iter().position(|u| u == w).unwrap_or(usize::MAX));
+    own
+}
+
+/// Does what was asked for on the dock.
+fn use_dock(c: &mut Core, what: dock::Do) {
+    let Some(prefs) = c.dock.prefs() else {
+        return;
+    };
+    let focused = c.session.windows.iter().find(|w| w.focused).map(|w| w.id);
+    let focused = c.dock.focused(focused);
+    match what {
+        dock::Do::Over(over) => c.dock.point(over),
+        dock::Do::AtEdge(on) => c.dock.point_at_edge(on),
+        dock::Do::Open(uri) => {
+            let none = gio::AppLaunchContext::NONE;
+            if let Err(e) = gio::AppInfo::launch_default_for_uri(&uri, none) {
+                eprintln!("runa-tuna: {uri} did not open: {e}");
+            }
+            leave_overview(c);
+        }
+        dock::Do::Click {
+            app,
+            middle,
+            shift,
+            plain,
+        } => {
+            let action = match (middle, shift) {
+                (false, false) => prefs.click,
+                (false, true) => prefs.shift_click,
+                (true, false) => prefs.middle_click,
+                (true, true) => prefs.shift_middle_click,
+            };
+            let windows = windows_of(c, &app);
+            let plan = dock::plan(action, &windows, focused, plain);
+            if !matches!(plan, Plan::Minimize(_)) {
+                c.dock.minimized(&windows, false);
+            }
+            match plan {
+                Plan::Default => open_app(c, &app, true),
+                Plan::Launch => open_app(c, &app, false),
+                Plan::Activate(window) => {
+                    if let Some(control) = c.control.as_mut() {
+                        let _ = control.activate_window(window);
+                    }
+                    leave_overview(c);
+                }
+                Plan::Minimize(all) => {
+                    c.dock.minimized(&all, true);
+                    for window in all {
+                        if let Some(control) = c.control.as_mut() {
+                            let _ = control.window_action(window, WindowAction::Minimize);
+                        }
+                    }
+                }
+                Plan::Close(all) => {
+                    for window in all {
+                        if let Some(control) = c.control.as_mut() {
+                            let _ = control.close_window(window);
+                        }
+                    }
+                }
+                Plan::Overview => {
+                    if !c.session.overview
+                        && let Some(control) = c.control.as_mut()
+                    {
+                        let _ = control.toggle_overview();
+                    }
+                }
+            }
+        }
+        dock::Do::Scroll {
+            app: Some(app),
+            down,
+        } => {
+            let windows = windows_of(c, &app);
+            if let Some(window) = dock::cycle(&windows, focused, !down)
+                && let Some(control) = c.control.as_mut()
+            {
+                c.dock.minimized(&windows, false);
+                let _ = control.activate_window(window);
+            }
+        }
+        dock::Do::Scroll { app: None, down } => {
+            let all = &c.session.workspaces;
+            let at = all.iter().position(|w| *w == c.session.active_workspace);
+            let to = at.and_then(|at| match down {
+                true => all.get(at + 1),
+                false => all.get(at.checked_sub(1)?),
+            });
+            if let (Some(to), Some(control)) = (to, c.control.as_mut()) {
+                let _ = control.focus_workspace(*to);
+            }
+        }
     }
 }
 
@@ -2335,8 +2922,13 @@ fn open_app(c: &mut Core, id: &str, focus: bool) {
             let _ = control.activate_window(window);
         }
     } else if let Some(entry) = c.entries.iter().find(|e| e.app_id == id) {
-        if let Err(e) = apps::launch(entry) {
-            eprintln!("runa-tuna: {id} did not start: {e}");
+        match apps::launch(entry) {
+            // The pointer says that it is coming, until its window is there.
+            Ok(_) => {
+                let control = c.control.as_mut();
+                _ = control.map(|control| control.begin_startup_sequence(id));
+            }
+            Err(e) => eprintln!("runa-tuna: {id} did not start: {e}"),
         }
     } else {
         eprintln!("runa-tuna: {id} is not installed");
@@ -2368,7 +2960,8 @@ fn watch_apps(core: &Shared) {
         let found = found.clone();
         // Reading and rasterizing a few hundred icons takes a while.
         std::thread::spawn(move || {
-            let entries = apps::discover_system();
+            let provider = apps::AppProvider::system();
+            let entries = provider.apps().to_vec();
             let mut shown: Vec<App> = entries
                 .iter()
                 .map(|e| App {
@@ -2385,7 +2978,7 @@ fn watch_apps(core: &Shared) {
             shown.sort_by_key(|a| a.name.to_lowercase());
             let classes = launcher::read_classes(&entries, &apps::default_app_dirs());
             let no_icon = app_icon("application-x-executable");
-            let _ = found.send_blocking((entries, classes, shown, no_icon));
+            let _ = found.send_blocking((provider, entries, classes, shown, no_icon));
         });
     };
     load();
@@ -2415,11 +3008,14 @@ fn watch_apps(core: &Shared) {
     let core = core.clone();
     glib::spawn_future_local(async move {
         let _keep = monitors;
-        while let Ok((entries, classes, shown, no_icon)) = list.recv().await {
+        while let Ok((provider, entries, classes, shown, no_icon)) = list.recv().await {
             let c = &mut *core.borrow_mut();
             c.launcher.set_apps(entries.clone(), classes);
             c.entries = entries;
             c.session.apps = Same::new(shown);
+            if let Some(control) = c.control.as_mut() {
+                control.set_app_resolver(launcher::resolver(provider));
+            }
             c.session.no_icon = Same::new(no_icon);
             let core = core.clone();
             glib::idle_add_local_once(move || refresh(&core));

@@ -9,16 +9,18 @@ use std::rc::Rc;
 
 use gio::prelude::*;
 use tuna_shell_control::gsettings::settings;
-use tuna_shell_host::apps::{self, AppEntry};
+use tuna_shell_host::apps::{self, AppEntry, AppProvider};
 use tuna_shell_host::control::ControlClient;
 
 use crate::app_favorites::{AppFavorites, desktop_id};
 use crate::app_menu::{self, Anchor, Command, Facts, Menu};
 use crate::folders::{self, FolderWatch};
 use crate::live_apps::LiveApps;
-use crate::logic::{self, DropEdge};
+use crate::logic;
+use crate::removal::Removal;
 use crate::results::{Finder, Section};
 use crate::session::{Same, Session, match_app};
+use crate::store::{is_flatpak, open_store_page, store_app, store_pages_enabled};
 use crate::switcheroo::Switcheroo;
 
 /// A folder of the app grid with the apps in it.
@@ -58,12 +60,15 @@ impl Item {
 pub struct View {
     pub pages: Same<Vec<Vec<Item>>>,
     pub columns: usize,
+    pub rows: usize,
     /// The folder that is open.
     pub folder: Option<String>,
     pub menu: Option<Menu>,
     pub results: Same<Vec<Section>>,
     /// Apps can be pinned to the dash.
     pub pins: bool,
+    /// Apps that are being uninstalled.
+    pub leaving: Vec<String>,
 }
 
 impl View {
@@ -96,8 +101,8 @@ pub enum Do {
     /// Pins an app here among the pinned ones, or moves it there.
     Pin(String, Option<usize>),
     Unpin(String),
-    /// Puts what has the first id beside what has the second one.
-    Move(String, String, Side),
+    /// Puts everything into this order, page by page.
+    Arrange(Vec<Vec<String>>),
     /// Puts an app into a folder, or makes one of it and another app.
     Into(String, Item),
     /// Takes an app out of a folder: the folder and the app.
@@ -137,6 +142,26 @@ fn app_of<'a>(
     class
         .filter(|id| ids.contains(id))
         .or_else(|| match_app(name, ids))
+}
+
+/// Which app a window belongs to, as GNOME's `WindowTracker` has it: by its name, and only one of
+/// its sandbox's when it comes from one.
+pub fn resolver(
+    apps: AppProvider,
+) -> impl Fn(Option<&str>, Option<&str>) -> Option<String> + 'static {
+    let on_disk = RefCell::new(HashMap::new());
+    move |name, sandbox| {
+        if let Some(app) = apps.window_app(name, sandbox) {
+            return Some(app.app_id.clone());
+        }
+        // An app that can't be started has windows of its own all the same.
+        let id = sandbox.or(name)?.trim_end_matches(".desktop");
+        let mut on_disk = on_disk.borrow_mut();
+        let found = on_disk
+            .entry(id.to_owned())
+            .or_insert_with(|| apps::desktop_file_exists(id));
+        found.then(|| id.to_owned())
+    }
 }
 
 /// Every app's `StartupWMClass`. When two have the same, the one of that name gets it.
@@ -216,8 +241,9 @@ pub struct Launcher {
     /// How many apps the pages were made for.
     shape: (usize, usize),
     finder: Finder,
-    /// Whether a software store can show an app's page.
-    store: Cell<bool>,
+    /// Whether GNOME Software can show an app's page.
+    software: Cell<bool>,
+    pub removal: Removal,
 }
 
 const SOFTWARE: &str = "org.gnome.Software";
@@ -251,6 +277,7 @@ impl Launcher {
             order.connect_changed(Some("app-picker-layout"), move |_, _| touch());
         }
         Self {
+            removal: Removal::new(changed.clone()),
             finder: Finder::new(apps.clone(), changed),
             apps,
             favorites,
@@ -260,7 +287,7 @@ impl Launcher {
             classes: HashMap::new(),
             stale,
             shape: (0, 0),
-            store: Cell::new(false),
+            software: Cell::new(false),
         }
     }
 
@@ -271,7 +298,7 @@ impl Launcher {
         self.apps.set(entries);
         self.stale.set(true);
         self.finder.reload();
-        self.store.set(apps::desktop_file_exists(SOFTWARE));
+        self.software.set(apps::desktop_file_exists(SOFTWARE));
     }
 
     pub fn connect(&mut self, bus: &gio::DBusConnection) {
@@ -298,15 +325,20 @@ impl Launcher {
         let view = &mut session.launcher;
         view.pins = self.favorites.writable();
         view.results = self.finder.found();
+        view.leaving = self.removal.leaving();
         // What was over the overview goes with it.
         if !session.overview {
-            (view.folder, view.menu) = (None, None);
+            view.folder = None;
+            // A dock has menus without it.
+            if session.dock.is_none() {
+                view.menu = None;
+            }
         }
         if !self.stale.replace(false) && self.shape == shape {
             return;
         }
         self.shape = shape;
-        view.columns = shape.0;
+        (view.columns, view.rows) = shape;
         self.folders.take_dirty();
         let apps = self.apps.get();
         // The session leaves out what isn't to be offered.
@@ -370,19 +402,7 @@ impl Launcher {
                 }
             }
             Do::Unpin(app) => self.favorites.remove(&desktop_id(&app)),
-            Do::Move(what, beside, side) => {
-                let ids = ids(view);
-                let edge = match side {
-                    Side::Before => DropEdge::Start,
-                    Side::After => DropEdge::End,
-                };
-                let (columns, rows) = self.shape;
-                let moved =
-                    logic::grid_move_in_pages(&ids, &what, &beside, edge, columns, columns * rows);
-                if let Some(moved) = moved {
-                    self.save(&logic::grid_save_pages(&moved));
-                }
-            }
+            Do::Arrange(pages) => self.save(&logic::grid_save_pages(&pages)),
             Do::Into(app, Item::Folder(folder)) => folders::add_app(&folder.id, &desktop_id(&app)),
             Do::Into(app, Item::App(other)) => self.make_folder(&app, &other, &ids(view)),
             Do::Out(folder, app) => folders::remove_app(&folder, &desktop_id(&app)),
@@ -453,7 +473,11 @@ impl Launcher {
                 .map(|e| self.favorites.is_favorite(&desktop_id(&e.app_id))),
             dual_gpu: self.gpus.has_dual_gpu(),
             prefers_other_gpu: menu.prefers_non_default_gpu,
-            details: self.store.get(),
+            software: self.software.get(),
+            store_page: entry.is_some_and(|e| {
+                let file = desktop_id(&e.app_id);
+                store_pages_enabled() && is_flatpak(&file) && store_app().is_some()
+            }),
             windows,
         }
     }
@@ -494,8 +518,17 @@ impl Launcher {
                 return false;
             }
             (Command::Details, Some(_)) => {
-                show_details(&desktop_id(app));
+                match self.facts(app, session).store_page {
+                    true => open_store_page(&desktop_id(app)),
+                    false => show_details(&desktop_id(app)),
+                }
                 return true;
+            }
+            (Command::Uninstall, Some(entry)) => {
+                if let Some(store) = store_app() {
+                    self.removal.start(app, &entry.name, &store);
+                }
+                return false;
             }
             (Command::NewWindow, Some(entry)) => apps::open_new_window(&entry),
             (Command::Action(id), Some(_)) => {
@@ -577,7 +610,7 @@ impl Undo {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
 
     pub fn entry(id: &str, name: &str) -> AppEntry {
@@ -591,6 +624,7 @@ mod tests {
             categories: Vec::new(),
             new_window: Default::default(),
             terminal: false,
+            startup_wm_class: None,
         }
     }
 

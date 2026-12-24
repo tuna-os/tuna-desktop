@@ -1,16 +1,24 @@
 """Harness logic of the installed search gates (scripts/lib/vm_search_gates.py):
-J-SEARCH-COMPOSE-SOURCES, -CAPS, -DEDUP, -SLOW, -ACTIVATE, -CANCEL and -FAIL.
+J-SEARCH-COMPOSE-SOURCES, -CAPS, -DEDUP, -SLOW, -ACTIVATE, -CANCEL and -FAIL,
+V-SEARCH-DISABLE-EXTERNAL, V-ICON-THEME and V-SEARCH-ENABLED.
 
 The gates run end to end against a fake session that follows the overview's
 documented rules (docs/design/search-result-composition.md) and answers from
 the guest probe's own SEARCH_PLAN, once whole and once per broken rule each
-gate must catch. No guest or GTK qualification: the marlin-vm lane proves them.
+gate must catch. The guest probe's own settings and files are tested against a
+fake gsettings and a temporary home. No guest or GTK qualification: the
+marlin-vm lane proves them.
 """
 import ast
+import importlib.util
 import json
+import os
+import subprocess
 import sys
 import tempfile
+import types
 import unittest
+from importlib.machinery import SourceFileLoader
 from pathlib import Path
 from unittest import mock
 
@@ -18,8 +26,33 @@ sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts" / "lib"))
 import vm_search_gates as search  # noqa: E402
+from vm_desktop_gates import HEIGHT, WIDTH  # noqa: E402
 
-GUEST = (ROOT / "packaging" / "marlin" / "vm-lane" / "tuna-vm-desktop-gates").read_text()
+GUEST_PATH = ROOT / "packaging" / "marlin" / "vm-lane" / "tuna-vm-desktop-gates"
+GUEST = GUEST_PATH.read_text()
+THEME = "fixture-theme"
+OPT_IN = "['fixture-optin.desktop']"
+MAGENTA = bytes((255, 0, 255))
+
+
+def load_guest():
+    """The guest probe as a module; it looks its session owner up on import."""
+    loader = SourceFileLoader("tuna_vm_desktop_gates_search", str(GUEST_PATH))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    owner = types.SimpleNamespace(pw_name="tuna-test", pw_uid=os.getuid(), pw_gid=os.getgid(), pw_dir="/nonexistent")
+    with mock.patch("pwd.getpwnam", return_value=owner):
+        loader.exec_module(module)
+    return module
+
+
+def painted(rects, size=(WIDTH, HEIGHT)):
+    """A black frame with solid magenta `rects`."""
+    width, height = size
+    data = bytearray(width * height * 3)
+    for x, y, w, h in rects:
+        for row in range(y, y + h):
+            data[(row * width + x) * 3:(row * width + x + w) * 3] = MAGENTA * w
+    return width, height, bytes(data)
 
 
 def guest_constants(*names):
@@ -41,6 +74,7 @@ class World:
         self.quirks, self.now = set(quirks), 1000.0
         self.overview, self.query, self.dropped, self.stopped = False, "", False, False
         self.log, self.pending, self.shown, self.default = [], [], {}, None
+        self.external_off, self.theme, self.restored, self.opted_in = False, None, [], False
         self.order = ["zlate", *(r for r in ROLES if r != "zlate")]
         if "shadow-searched" in self.quirks:
             self.order.append("shadow")
@@ -61,10 +95,22 @@ class World:
             ask["cancelled"] = "late-answer-shows" not in self.quirks
         if query not in PLAN:
             return
+        if self.external_off:
+            if "asked-while-disabled" in self.quirks:
+                self.write("asked", "burst", query=query)
+            return
         for role in self.order:
             if role == "dead" and self.dropped or role == "tail" and "tail-not-loaded" in self.quirks:
                 continue
-            self.write("asked", role, query=query)
+            if role == "tail" and query == "vmoptin" and "control-missing" in self.quirks:
+                continue
+            if role == "optin" and not self.opted_in and "on-before-opt-in" not in self.quirks and not (
+                    "asked-once-early" in self.quirks and query == "vmready"):
+                if "asked-after-restore" in self.quirks and "enabled" in self.restored:
+                    self.write("asked", role, query=query)
+                continue
+            if role != "optin" or "rows-unasked" not in self.quirks:
+                self.write("asked", role, query=query)
             count, delay = PLAN[query].get(role, (0, 0))
             self.pending.append({"role": role, "query": query, "count": count, "asked": self.now,
                                  "due": self.now + delay, "cancelled": False})
@@ -92,6 +138,8 @@ class World:
         rows, y = [], 100
         tiles = [name for name in APPS.values() if self.query in name.lower()][:search.APP_TILES]
         if "tile-collapsed" in self.quirks and self.query == "vmdedup":
+            tiles = []
+        if "tile-needs-provider" in self.quirks and self.external_off:
             tiles = []
         rows += [(name, [100 + 150 * i, y, 145, 145]) for i, name in enumerate(tiles)]
         y += 160
@@ -172,8 +220,44 @@ class World:
         Path(path).write_bytes(b"")
 
     def cmd(self, name, **args):
-        assert name == "screendump", name
-        Path(args["filename"]).write_bytes(b"")
+        assert name in ("screendump", "input-send-event"), name
+        if name == "screendump":
+            Path(args["filename"]).write_bytes(b"")
+
+    def read_ppm(self, _path):
+        """The framebuffer: black, but for the fixture theme's icon in its tile."""
+        themed = self.theme == THEME and "icon-stays-default" not in self.quirks
+        shown = themed or "magenta-at-baseline" in self.quirks
+        tiles = [rect for name, rect in self.buttons() if name == "Vmicon Tile"]
+        side = 20 if "small-icon" in self.quirks else 96
+        return painted([(x + 24, y + 32 + 10, side, side) for x, y, _, _ in tiles] if shown else [])
+
+    def setting(self, action, name, value=None):
+        if action == "restore" and f"{name}-restore-fails" in self.quirks:
+            return {"gates_error": "RuntimeError: the key was not restored"}
+        if action == "restore":
+            self.restored.append(name)
+        if name == "disable-external":
+            assert value == ("true" if action == "set" else None), value
+            if action == "set":
+                self.external_off = "disable-ignored" not in self.quirks
+            else:
+                self.external_off = self.external_off and "provider-never-returns" in self.quirks
+        elif name == "enabled":
+            assert value == (OPT_IN if action == "set" else None), value
+            if action == "set":
+                self.opted_in = "opt-in-ignored" not in self.quirks
+            else:
+                self.opted_in = self.opted_in and "stays-opted-in" in self.quirks
+        else:
+            assert (name, value) == ("icon-theme", THEME if action == "set" else None), (name, value)
+            if action == "set":
+                self.theme = THEME
+            elif "icon-stays-fixture" not in self.quirks:
+                self.theme = None
+            if action == "restore" and "search-closes" in self.quirks:
+                self.close()
+        return {name: "read"}
 
     def run(self, action, *args, timeout=30):
         self.now += 0.2
@@ -188,7 +272,10 @@ class World:
             return {"confirmed": "cleanup-unconfirmed" not in self.quirks}
         assert action == "gates-search", action
         if args[0] == "start":
-            return {"gates_error": "RuntimeError: no bus"} if "no-start" in self.quirks else {"disabled": []}
+            return {"gates_error": "RuntimeError: no bus"} if "no-start" in self.quirks else {
+                "disabled": [], "icon_theme": THEME, "enabled": OPT_IN}
+        if args[0] in ("set", "restore"):
+            return self.setting(args[0], *args[2:])
         if args[0] == "drop":
             self.dropped = True
             return {"bus_name": "dead", "error": "timed out" if "other-error" in self.quirks else ERROR}
@@ -202,7 +289,7 @@ def run_world(*quirks):
             mock.patch("time.monotonic", world.monotonic):
         try:
             search.run(world, world, out, lambda name, ok, detail: records.__setitem__(name, (ok, detail)),
-                       lambda _path: None)
+                       world.read_ppm)
         finally:
             world.files = sorted(path.name for path in Path(out, "search-gates").iterdir())
             world.records = records
@@ -218,8 +305,51 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(tuple(world.records), search.GATES)
         self.assertTrue(world.stopped)
         self.assertFalse(world.overview)
-        self.assertLessEqual({"composed.json", "dedup.json", "slow.json", "activate.json", "cancel.json", "fail.json"},
+        self.assertLessEqual({"composed.json", "dedup.json", "slow.json", "activate.json", "cancel.json", "fail.json",
+                              "disable-external.json", "icon-theme.json", "enabled.json", "enabled.png"},
                              set(world.files))
+        self.assertFalse(world.opted_in)
+        self.assertFalse(world.external_off)
+        self.assertIsNone(world.theme)
+
+    def test_the_settings_gates_run_before_a_provider_is_killed(self):
+        self.assertEqual(search.GATES[-4:], ("V-SEARCH-DISABLE-EXTERNAL", "V-ICON-THEME", "V-SEARCH-ENABLED",
+                                             "J-SEARCH-COMPOSE-FAIL"))
+
+    def test_the_settings_gates_catch_their_own_breakage(self):
+        external, icon, enabled = "V-SEARCH-DISABLE-EXTERNAL", "V-ICON-THEME", "V-SEARCH-ENABLED"
+        keys = {external: "disable-external", icon: "icon-theme", enabled: "enabled"}
+        cases = {"disable-ignored": (external, "still show"),
+                 "asked-while-disabled": (external, "were still asked"),
+                 "tile-needs-provider": (external, "tile never showed"),
+                 "provider-never-returns": (external, "after the key was restored"),
+                 "disable-external-restore-fails": (external, "was not restored"),
+                 "magenta-at-baseline": (icon, "before icon-theme changed"),
+                 "icon-stays-default": (icon, "did not take the fixture theme's icon"),
+                 "small-icon": (icon, "did not take the fixture theme's icon"),
+                 "icon-stays-fixture": (icon, "kept the fixture theme's icon"),
+                 "search-closes": (icon, "the tile"),
+                 "icon-theme-restore-fails": (icon, "was not restored"),
+                 "on-before-opt-in": (enabled, "before the key changed: the app shows 2 times"),
+                 "asked-once-early": (enabled, "asked before it was opted in"),
+                 "opt-in-ignored": (enabled, "with the provider in enabled: the opt-in provider shows []"),
+                 "rows-unasked": (enabled, "was never asked"),
+                 "control-missing": (enabled, "the control provider shows []"),
+                 "stays-opted-in": (enabled, "after the key was restored: the app shows 2 times"),
+                 "asked-after-restore": (enabled, "after the key was restored: the opt-in provider was still asked"),
+                 "enabled-restore-fails": (enabled, "was not restored")}
+        for quirk, (gate, message) in cases.items():
+            with self.subTest(quirk):
+                world = run_world(quirk)
+                ok, detail = world.records[gate]
+                self.assertFalse(ok, detail)
+                self.assertIn(message, detail)
+                # Providers that stay off leave the later gates nothing to search.
+                also = {enabled, "J-SEARCH-COMPOSE-FAIL"} if quirk in (
+                    "provider-never-returns", "disable-external-restore-fails") else set()
+                self.assertEqual({n for n, (ok, _) in world.records.items() if not ok}, {gate} | also)
+                if "restore-fails" not in quirk:
+                    self.assertIn(keys[gate], world.restored)
 
     def test_each_gate_catches_its_own_breakage(self):
         cases = {"arrival-order": ("SOURCES", "is not below"),
@@ -238,7 +368,10 @@ class EndToEnd(unittest.TestCase):
                 ok, detail = records[f"J-SEARCH-COMPOSE-{gate}"]
                 self.assertFalse(ok, detail)
                 self.assertIn(message, detail)
-                self.assertEqual([n for n, (ok, _) in records.items() if not ok], [f"J-SEARCH-COMPOSE-{gate}"])
+                # V-SEARCH-DISABLE-EXTERNAL judges by the same app's tile.
+                also = ["V-SEARCH-DISABLE-EXTERNAL"] if quirk == "tile-collapsed" else []
+                self.assertEqual([n for n, (ok, _) in records.items() if not ok],
+                                 [f"J-SEARCH-COMPOSE-{gate}", *also])
 
     def test_providers_that_never_load_fail_every_gate_by_name(self):
         for quirk, message in (("tail-not-loaded", "of the providers"), ("no-start", "no bus")):
@@ -269,14 +402,190 @@ class Observations(unittest.TestCase):
         self.assertFalse(search.raced([event("asked", "b", 1)], "a", "b", "zlate"))
 
 
+    def test_magenta_is_measured_inside_the_tile_only(self):
+        image = painted([(10, 10, 96, 96), (300, 10, 40, 40)])
+        self.assertEqual(search.magenta(image, [0, 0, 145, 145]), (96, 96 * 96))
+        self.assertEqual(search.magenta(image, [150, 0, 100, 145]), (0, 0))
+        self.assertEqual(search.magenta(image, [50, 0, 100, 145]), (56, 56 * 96))
+        with self.assertRaises(search.GateError):
+            search.magenta(painted([], (640, 480)), [0, 0, 145, 145])
+
+    def test_providers_are_off_only_with_the_tile_alone_and_nobody_asked(self):
+        tile, row = ("Vmdedup Burst", [0, 0, 9, 9]), ("Burst vmdedup 1", [0, 20, 9, 9])
+        asked = {"event": "asked", "role": "tail", "query": "vmdedup", "t": 1}
+        self.assertEqual(search.external_off_problems([tile], [], "vmdedup"), [])
+        for shown, events in (([], []), ([tile, tile], []), ([tile, row], []), ([tile], [asked])):
+            self.assertEqual(len(search.external_off_problems(shown, events, "vmdedup")), 1, (shown, events))
+
+    def test_an_opt_in_provider_is_judged_by_its_rows_its_log_and_the_control(self):
+        def row(name):
+            return name, [0, 0, 9, 9]
+        tile, control = row("Vmoptin Optin"), row("Tail vmoptin 1")
+        both = [row("Optin vmoptin 1"), row("Optin vmoptin 2")]
+        asked = {"event": "asked", "role": "optin", "query": "vmoptin", "t": 1}
+        other = {**asked, "query": "vmready"}
+        off, on = search.enabled_off_problems, search.enabled_on_problems
+        self.assertEqual(off([tile, control], [], "vmoptin"), [])
+        for shown, events in (([control], []), ([tile, tile, control], []), ([tile, control, *both], []),
+                              ([tile, control], [asked]), ([tile], [])):
+            self.assertEqual(len(off(shown, events, "vmoptin")), 1, (shown, events))
+        self.assertEqual(on([tile, tile, control, *both], [asked], "vmoptin"), [])
+        for shown, events in (([tile, control], [asked]), ([tile, control, both[0]], [asked]),
+                              ([tile, control, *both], []), ([tile, control, *both], [other]),
+                              ([tile, *both], [asked])):
+            self.assertEqual(len(on(shown, events, "vmoptin")), 1, (shown, events))
+
+
+class GuestSettings(unittest.TestCase):
+    """gates-search's three user keys and its icon theme, on a fake gsettings."""
+    KEY = "0123456789abcdef"
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.home = Path(directory.name)
+        self.guest = guest = load_guest()
+        share = self.home / ".local" / "share"
+        share.mkdir(parents=True)
+        guest.RUNTIME, guest.SEARCH_SAVED = self.home, self.home / "saved.json"
+        guest.APPS_DIR, guest.ICONS_DIR = share / "applications", share / "icons"
+        guest.SEARCH_DIR, guest.SEARCH_SYSTEM_DATA = share / "gnome-shell" / "search-providers", ()
+        self.theme = guest.search_theme(self.KEY)
+        self.opt_in = f"['tuna-vm-gates-{self.KEY}-search-optin.desktop']"
+        self.defaults = {"disable-external": "false", "icon-theme": "'Adwaita'", "disabled": "@as []",
+                         "enabled": "@as []", "sort-order": "@as []"}
+        self.user, self.refuse = {}, set()
+        guest.call_user = self.call_user
+        guest.spawn_user = lambda *_args, **_kw: guest.search_log(self.KEY).touch()
+        guest.private_lines = lambda _path: ['{"event": "ready"}']
+        guest.user_pids = lambda _key: []
+
+    def call_user(self, *command, timeout=15):
+        if command[-1] == "--search-user-keys":
+            return json.dumps(sorted(set(self.user) & set(self.guest.SEARCH_KEYS)))
+        _program, verb, schema, key, *value = command
+        self.assertEqual(schema, "org.gnome.desktop.interface" if key == "icon-theme" else
+                         "org.gnome.desktop.search-providers")
+        if verb == "get":
+            return self.user.get(key, self.defaults[key])
+        if key in self.refuse:
+            raise subprocess.CalledProcessError(1, command)
+        if verb == "reset":
+            self.user.pop(key, None)
+        else:
+            self.user[key] = value[0]
+        return ""
+
+    def call(self, action, *args):
+        return self.guest.search(action, self.KEY, *args)
+
+    def files(self):
+        return sorted(str(path.relative_to(self.home)) for path in self.home.rglob("*") if path.is_file())
+
+    def test_the_theme_is_the_proofs_and_belongs_to_the_user(self):
+        self.assertEqual(self.call("start")["icon_theme"], self.theme)
+        theme = self.guest.ICONS_DIR / self.theme
+        index = (theme / "index.theme").read_text()
+        self.assertIn("Directories=scalable/apps\n", index)
+        self.assertIn('fill="#ff00ff"', (theme / "scalable/apps/applications-system.svg").read_text())
+        entries = {path.read_text() for path in self.guest.APPS_DIR.iterdir()}
+        self.assertEqual([("Name=Vmicon Tile" in text) for text in entries if "Icon=applications-system\n" in text],
+                         [True])
+
+    def test_only_the_opt_in_provider_is_off_by_default(self):
+        self.assertEqual(self.call("start")["enabled"], self.opt_in)
+        files = {path.name: path.read_text() for path in self.guest.SEARCH_DIR.iterdir()}
+        self.assertEqual(len(files), len(ROLES) + 1)
+        prefix = f"tuna-vm-gates-{self.KEY}-search"
+        self.assertEqual([name for name, text in files.items() if "DefaultDisabled" in text], [f"{prefix}-optin.ini"])
+        self.assertIn("\nDefaultDisabled=true\n", files[f"{prefix}-optin.ini"])
+        self.assertIn(f"\nDesktopId={prefix}-optin.desktop\n", files[f"{prefix}-optin.ini"])
+        self.assertIn("\nName=Vmoptin Optin\n", (self.guest.APPS_DIR / f"{prefix}-optin.desktop").read_text())
+        self.assertNotIn("enabled", self.user)
+
+    def test_restore_puts_back_the_users_value_or_resets(self):
+        for before in ({}, {"icon-theme": "'Papirus'", "disable-external": "false",
+                            "enabled": "['org.example.Mine.desktop']"}):
+            with self.subTest(before):
+                self.user = dict(before)
+                self.call("start")
+                self.assertEqual(self.call("set", "disable-external", "true"), {"disable-external": "true"})
+                self.assertEqual(self.call("set", "icon-theme", self.theme), {"icon-theme": repr(self.theme)})
+                self.assertEqual(self.call("set", "enabled", self.opt_in), {"enabled": self.opt_in})
+                for name in ("disable-external", "icon-theme", "enabled"):
+                    self.call("restore", name)
+                    self.call("restore", name)
+                self.assertEqual({k: v for k, v in self.user.items() if k in self.guest.SEARCH_KEYS}, before)
+                self.call("stop")
+
+    def test_other_keys_and_values_are_refused_before_any_write(self):
+        with self.assertRaises(ValueError):
+            self.call("set", "disable-external", "true")  # nothing kept to restore yet
+        self.call("start")
+        before = dict(self.user)
+        for args in (("set", "icon-theme", "HighContrast"), ("set", "icon-theme"), ("set", "disable-external", "false"),
+                     ("set", "enabled", "true"), ("set", "enabled"), ("set", "enabled", "[]"),
+                     ("set", "enabled", "['org.example.Mine.desktop']"), ("set", "enabled", self.opt_in[2:-2]),
+                     ("set", "enabled", self.opt_in[:-1] + ", 'org.example.Mine.desktop']"),
+                     ("set", "enabled", self.opt_in.replace("optin", "tail")), ("restore", "enabled", self.opt_in),
+                     ("set",), ("restore", "disabled"), ("restore",),
+                     ("restore", "icon-theme", self.theme), ("read", "icon-theme")):
+            with self.subTest(args), self.assertRaises(ValueError):
+                self.call(*args)
+        self.assertEqual(self.user, before)
+
+    def test_stop_restores_and_removes_everything_and_is_safe_twice(self):
+        for had_icons in (False, True):
+            with self.subTest(had_icons):
+                if had_icons:
+                    self.guest.ICONS_DIR.mkdir()
+                self.call("start")
+                self.call("set", "disable-external", "true")
+                self.call("set", "icon-theme", self.theme)
+                self.call("set", "enabled", self.opt_in)
+                self.call("stop")
+                self.assertEqual((self.user, self.files()), ({}, []))
+                self.assertEqual(self.guest.ICONS_DIR.exists(), had_icons)
+                self.assertEqual(self.call("stop"), {"stopped": [], "removed": 0})
+
+    def test_stop_restores_the_keys_with_no_file_or_log_left(self):
+        self.call("start")
+        self.call("set", "disable-external", "true")
+        for path in (*self.guest.search_files(self.KEY), self.guest.search_log(self.KEY)):
+            path.unlink()
+        self.call("stop")
+        self.assertNotIn("disable-external", self.user)
+
+    def test_a_refused_restore_fails_stop_until_it_works(self):
+        self.call("start")
+        self.call("set", "disable-external", "true")
+        self.call("set", "icon-theme", self.theme)
+        self.refuse = {"disable-external"}
+        with self.assertRaisesRegex(RuntimeError, "disable-external"):
+            self.call("stop")
+        self.assertNotIn("icon-theme", self.user)
+        self.assertEqual(self.files(), ["saved.json"])
+        self.refuse = set()
+        self.call("stop")
+        self.assertEqual((self.user, self.files()), ({}, []))
+
+
 class Fixture(unittest.TestCase):
     def test_the_plan_can_prove_the_rules(self):
         # Unlisted providers sort by desktop id, so by role; zlate is last without sort-order.
         self.assertEqual(sorted(ROLES), list(ROLES))
-        self.assertEqual(set(ROLES), search.LOADED)
+        # `optin` stays off until V-SEARCH-ENABLED, so arm() must not wait for it.
+        self.assertEqual(set(ROLES), search.LOADED | {"optin"})
+        self.assertNotIn("optin", search.LOADED)
+        self.assertEqual([query for query, plan in PLAN.items() if "optin" in plan], ["vmoptin"])
+        self.assertEqual(set(PLAN["vmoptin"]), {"optin", "tail"})
+        self.assertEqual([name for name in APPS.values() if "vmoptin" in name.lower()], [search.OPT_IN_TILE])
+        self.assertEqual([query for query in (*PLAN, "vmicon") if query in search.OPT_IN_TILE.lower()], ["vmoptin"])
         self.assertEqual({r.title(): APPS[r] for r in ("burst", "tail", "zlate")}, search.ICONS)
         self.assertGreater(PLAN["vmstuck"]["stuck"][1], search.CALL_TIMEOUT_S)
         self.assertLess(PLAN["vmlate"]["zlate"][1], search.CALL_TIMEOUT_S)
+        self.assertEqual([name for name in APPS.values() if "vmicon" in name.lower()], [search.ICON_TILE])
+        self.assertNotIn("vmicon", PLAN)
         self.assertGreater(sum("vmcompose" in name.lower() for name in APPS.values()), search.APP_TILES)
 
     def test_the_limits_are_the_shells(self):
@@ -292,9 +601,11 @@ class Fixture(unittest.TestCase):
         self.assertTrue("for gate in SEARCH_GATES:" in lane)
 
     def test_the_ledger_cites_every_gate(self):
-        row = (ROOT / "docs/parity/P-OV-04.md").read_text()
+        rows = {"J": ("journey", (ROOT / "docs/parity/P-OV-04.md").read_text()),
+                "V": ("proof", (ROOT / "docs/parity/P-ST-11.md").read_text())}
         for gate in search.GATES:
-            self.assertTrue(f"- journey:{gate}\n" in row, gate)
+            kind, row = rows[gate[0]]
+            self.assertTrue(f"- {kind}:{gate}\n" in row, gate)
 
 
 if __name__ == "__main__":

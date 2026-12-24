@@ -9,24 +9,32 @@ use jiff::civil::Date;
 use rune::Pixels;
 use tuna_auth_prompt::{Ask as Pick, DEFAULT_QUESTION};
 use tuna_shell_control::{PreviewInfo, Secret, WindowAction};
+use tuna_shell_host::fuzzy;
 
 use crate::audio_selection_service::Device;
 use crate::capture::Shot;
 use crate::consent::Choice;
 use crate::dates::Dates;
 use crate::displays::Displays;
+use crate::dock;
 use crate::indicators::Status;
 use crate::input::{InputState, Request};
+use crate::keynav::Place;
 use crate::launcher::{Do, View};
 use crate::lock_notifications::MediaAction;
 use crate::monitors;
 use crate::network_agent::WifiSecret;
 use crate::network_secrets::Field;
 use crate::notices::{Notice, Player};
+use crate::parts;
+use crate::quick_layout::QsMove;
 use crate::secret::{Typed, never};
 use crate::services::Ask;
 use crate::shortcuts_overlay::Entry;
+use crate::switcher::Switcher;
+use crate::tiles::Tiles;
 use crate::tray::{TrayAsk, TrayItem};
+use crate::welcome::Welcome;
 
 /// An installed application.
 #[derive(Clone, Debug)]
@@ -286,8 +294,8 @@ pub struct Session {
     pub hovered: Option<u64>,
     /// The primary monitor.
     pub screen: (f32, f32),
-    /// Alt+Tab, while it is up: the windows in order and the chosen one.
-    pub switcher: Option<(Vec<u64>, Option<u64>)>,
+    /// Alt+Tab, while it is up.
+    pub switcher: Option<Switcher>,
     /// The workspace just switched to, and how many there are.
     pub workspace_popup: Option<(u32, u32)>,
     pub osd: Option<Osd>,
@@ -311,6 +319,8 @@ pub struct Session {
     pub quick: Vec<Quick>,
     /// The toggles that come after those of the desktop.
     pub more: Vec<Quick>,
+    /// The user's order of all of them, and those they hid.
+    pub tiles: Tiles,
     /// The icons of the top bar's system button, but for the power.
     pub status: Vec<Status>,
     /// Another program sees the screen, and can be stopped.
@@ -340,20 +350,40 @@ pub struct Session {
     pub window_menu: Option<WindowMenu>,
     /// The screenshot tool.
     pub shot: crate::capture::Tool,
+    /// The dash outside of the overview, when the user has turned that on.
+    pub dock: Option<dock::View>,
+    /// Ctrl+Alt+Tab.
+    pub parts: Option<parts::Choice>,
     /// Super+P.
     pub monitors: Option<monitors::Choice>,
     /// What may have been plugged in, while the user is asked.
     pub devices: Option<Vec<Device>>,
+    /// To someone who is here for the first time.
+    pub welcome: Option<Welcome>,
     /// Input sources, input methods and the on-screen keyboard.
     pub input: InputState,
     /// Counts up each time a key asks for a menu.
     pub open_menu: (u32, Option<OpenMenu>),
     /// Counts up each time a key asks for the top bar.
     pub focus_bar: u32,
+    /// Counts up each time the top bar has to let go of the keyboard.
+    pub leave_bar: u32,
+    /// Counts up each time a key asks for a part of the overview.
+    pub go_to: (u32, Option<Place>),
     /// The keyboard is on the banner.
     pub on_banner: bool,
+    /// The dialog asks whether to delete an app's data, and this is chosen now.
+    pub delete_data: Option<bool>,
+    /// The search finds apps by some of their letters too.
+    pub fuzzy: bool,
+    /// The clipboard and what was copied before.
+    pub clipboard: crate::clipboard::Clip,
     /// How the user wants everything to look.
     pub look: adw::shell::Look,
+    /// Which parts are over a blur, and their colours then.
+    pub glass: adw::shell::Glass,
+    /// The fonts to look for, best first.
+    pub fonts: String,
     /// The switches of the accessibility menu, and whether the top bar has its button.
     pub access: Vec<Access>,
     pub access_shown: bool,
@@ -416,14 +446,17 @@ impl Session {
             own.map(|w| w.id).collect()
         };
         let mut items: Vec<DashItem> = Vec::new();
-        for id in self.favorites.iter().filter(|id| self.app(id).is_some()) {
+        let shows = |of: fn(&dock::Prefs) -> bool| self.dock.as_ref().is_none_or(|d| of(&d.prefs));
+        let favorites = self.favorites.iter().filter(|_| shows(|p| p.favorites));
+        for id in favorites.filter(|id| self.app(id).is_some()) {
             items.push(DashItem {
                 app: id.clone(),
                 favorite: true,
                 windows: windows(id),
             });
         }
-        for app in self.windows.iter().filter_map(|w| w.app.as_ref()) {
+        let running = self.windows.iter().filter(|_| shows(|p| p.running));
+        for app in running.filter_map(|w| w.app.as_ref()) {
             if !items.iter().any(|i| &i.app == app) {
                 items.push(DashItem {
                     app: app.clone(),
@@ -463,7 +496,17 @@ impl Session {
             .collect();
         // The apps are sorted by name, and this keeps that order.
         hits.sort_by_key(|(rank, _)| *rank);
-        hits.into_iter().take(limit).map(|(_, a)| a).collect()
+        let mut hits: Vec<_> = hits.into_iter().map(|(_, a)| a).collect();
+        if self.fuzzy {
+            let score = |a: &&App| fuzzy::app_score(&query, &a.name, &a.keywords);
+            let others = self.apps.iter().filter(|a| rank(a).is_none());
+            let mut others: Vec<_> = others.map(|a| (score(&a), a)).collect();
+            others.retain(|(score, _)| *score > 0.0);
+            others.sort_by(|a, b| b.0.total_cmp(&a.0));
+            hits.extend(others.into_iter().map(|(_, a)| a));
+        }
+        hits.truncate(limit);
+        hits
     }
 }
 
@@ -646,6 +689,7 @@ pub struct RunCommand {
 /// A menu to open from the keyboard.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OpenMenu {
+    Clipboard,
     Date,
     System,
 }
@@ -689,6 +733,12 @@ pub enum Cmd {
     DoNotDisturb(bool),
     /// Does what a notification offers.
     Invoke(u64, String),
+    /// Of the clipboard history. Prints without texts.
+    Clip(crate::clipboard::Request),
+    /// Answers the question of [`crate::removal`].
+    Remove(crate::removal::Answer),
+    /// Answers a question of [`crate::permits`], by its number.
+    Grant(u64, crate::client_grants::Choice),
     /// Answers a notification. Prints as redacted.
     ReplyTo(u64, Secret),
     /// Takes a notification out of the list, and its banner away.
@@ -711,6 +761,10 @@ pub enum Cmd {
     /// Quick settings have been opened.
     QuickOpened,
     QuickClosed,
+    /// Hides this toggle of quick settings, or shows it again.
+    HideTile(&'static str, bool),
+    /// Moves it within its group.
+    MoveTile(&'static str, QsMove),
     /// The slider of the volume (true) or the microphone was let go.
     Slid(bool),
     /// Ends all sharing of the screen.
@@ -745,8 +799,13 @@ pub enum Cmd {
     Shot(Shot),
     /// Says what was plugged in, and whether to open the settings for it.
     Device(Option<Device>, bool),
+    /// Closes the welcome, and takes the tour or not.
+    Welcomed(bool),
     /// Something about the popup of Super+P.
     Monitors(Request),
+    /// The same for Ctrl+Alt+Tab.
+    Parts(Request),
+    Dock(dock::Do),
     /// Something about how text gets typed.
     Input(Request),
 }
@@ -962,6 +1021,16 @@ mod tests {
     fn search_ranks_and_ignores_blank_text() {
         let s = session();
         assert!(s.search("  ", 5).is_empty());
+        assert_eq!(s.search("file", 5)[0].id, "files");
+        assert!(s.search("zzzz", 5).is_empty());
+    }
+
+    #[test]
+    fn some_letters_find_an_app_only_when_that_is_on_and_after_the_others() {
+        let mut s = session();
+        assert!(s.search("fls", 5).is_empty());
+        s.fuzzy = true;
+        assert_eq!(s.search("fls", 5)[0].id, "files");
         assert_eq!(s.search("file", 5)[0].id, "files");
         assert!(s.search("zzzz", 5).is_empty());
     }

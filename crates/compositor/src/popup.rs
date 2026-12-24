@@ -167,6 +167,43 @@ fn anchor_point(popup: &PopupKind) -> Option<Point<i32, Logical>> {
     })
 }
 
+/// The rectangle an xdg popup hangs off, relative to its parent.
+pub fn anchor_rect(popup: &PopupKind) -> Option<Rectangle<i32, Logical>> {
+    let PopupKind::Xdg(popup) = popup else {
+        return None;
+    };
+    with_states(popup.wl_surface(), |states| {
+        let data = states.data_map.get::<XdgPopupSurfaceData>()?;
+        let data = data
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Some(data.current.positioner.anchor_rect)
+    })
+}
+
+/// Whether an xdg popup stands above what it hangs off (a menu of a button
+/// at the bottom of the screen, flipped there or asked for there).
+///
+/// Judged by the two rectangles, not by the positioner's anchor edge: a
+/// constraint flip moves the popup and leaves the client's positioner as
+/// it was sent.
+pub fn stands_above_anchor(popup: &PopupKind) -> bool {
+    let PopupKind::Xdg(popup) = popup else {
+        return false;
+    };
+    with_states(popup.wl_surface(), |states| {
+        let Some(data) = states.data_map.get::<XdgPopupSurfaceData>() else {
+            return false;
+        };
+        let data = data
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Both relative to the parent; twice the centres' heights.
+        let centre = |r: Rectangle<i32, Logical>| 2 * r.loc.y + r.size.h;
+        centre(data.current.geometry) < centre(data.current.positioner.anchor_rect)
+    })
+}
+
 /// Every live popup of `parent`, parents before children (bottom to
 /// top), placed for a parent whose surface origin is `parent_origin`.
 /// `geometry_relative` is true for xdg toplevels (positioners are

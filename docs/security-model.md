@@ -226,7 +226,10 @@ owner disconnects, the trusted portal name changes hands, the shell no
 longer declares the owner's name or the session locks (`mutter.rs`,
 `Authority::owner_alive`); a delivered libei client is then disconnected
 (R-EIS-REVOKE, remote-security lane). Capture paths also
-refuse locked frames. Full detail and the qualification evidence:
+refuse locked frames, and leave out the windows the user marked Hide from
+Screen Sharing (`org.tuna.shell.privacy capture-exclusion`, off by default;
+[P-EX-21](parity/P-EX-21.md)). That mark hides pixels only: window titles
+stay visible to capture callers and in the shell's own chrome. Full detail and the qualification evidence:
 [capture admission and revocation](capture-security.md),
 [remote desktop](remote-desktop.md),
 [input capture](input-capture.md),
@@ -301,13 +304,15 @@ Each interface checks its caller itself. The main policies:
 | `org.gnome.Mutter.ScreenCast`, `.RemoteDesktop`, `org.gnome.Shell.Screenshot` | compositor | Shell (its declared unique bus names) or authenticated installed portal. Denied while locked. |
 | `org.gnome.Mutter.InputCapture` | compositor | `CreateSession`: authenticated installed portal only (`Authority::admit_portal`), not the shell. Session methods: the unique owner, denied while locked. Lock closes every session at once; owner loss within the 100 ms scan. No input is captured while locked ([input capture](input-capture.md)). |
 | `org.tuna.Screenshot` (`ScreenshotWindows`, `ScreenshotOutputs`) | compositor | Shell only (its declared unique bus names): it stands in for GNOME Shell's in-process window selector and the stage screenshot its screenshot UI freezes, per monitor. The portal gets GNOME's "Saving to disk is disabled" under `disable-save-to-disk`, else AccessDenied. Pictures go only to `$XDG_RUNTIME_DIR/tuna-screenshot-windows` (windows) or `$XDG_RUNTIME_DIR/tuna-screenshot-outputs` (outputs), each a mode-0700 directory the compositor's user owns, never a symlink (`screenshot.rs`, `admit_shell`, `runtime_subdirectory`, `private_directory`). Denied while locked. Evidence: G-SCREENSHOT-DENY (a plain caller) and G-SCREENSHOT-WINDOWS-DENY (code inside the genuine portal backend owning its name) in `scripts/tuna-gtk-shell-proof`; `screenshot_outputs_over_the_bus_admits_only_the_shell_into_its_directory` for `ScreenshotOutputs`. |
+| `org.tuna.Shell.ScreenshotUi` | GTK shell | The owner of `org.gnome.Shell.Screenshot` (the compositor) only: it opens the screenshot UI for an `InteractiveScreenshot` caller, or the color picker for a `PickColor` caller, the compositor already admitted. The compositor calls it only on a connection the supervised shell declared (`Authority::shell_owner`; `shell-gtk/src/screenshot_request.rs`). Evidence: V-PORTAL-INTERACTIVE, V-PORTAL-PICK-COLOR and the untrusted-caller checks of the portal-security lane. |
 | `org.gnome.Mutter.ServiceChannel` | compositor | Same-user caller. Typed connections require the installed provider for that type. |
 | `org.gnome.Shell.Introspect` | compositor | Shell (its declared unique bus names) or authenticated installed portal (`capture_security::Authority::admit`). Denied while locked. `TUNA_INTROSPECT_UNRESTRICTED=1` (test/development "unsafe mode") allows metadata only while unlocked (`introspect.rs`). |
 | `/org/gnome/Shell/Introspect` on `org.gnome.Shell` | GTK shell relays to the compositor | The shell holds no window data and decides nothing: it forwards each call to the compositor's `org.tuna.Introspect` with the original caller's unique name. The compositor answers only when the relay is a unique name the supervised shell declared and the original caller passes the `org.gnome.Shell.Introspect` rule above (`Authority::admit_forwarded`; `shell-gtk/src/introspect_forward.rs`). |
 | `org.tunaos.compass.Shell.Windows` at `/org/tunaos/compass/Shell/Windows` on `org.gnome.Shell` (Compass's window contract, version 4) | GTK shell, caller identity from the compositor | `Version` is public. Every method is refused while locked (checked before and after identification). The shell asks the compositor's `org.tuna.Introspect.CallerAppIdFor` for the caller's app id. Only the supervised shell may ask; the compositor reads it from the caller's Flatpak metadata or systemd `app-*.scope` behind a pidfd (`sandbox_identity::discover_app_id`, the clipboard API's identity), never from the caller's claim. The id must be in `org.tuna.shell.launcher list-windows-allowed-clients` (the `list-windows` grant; empty by default, Ohio pre-grants `org.tunaos.compass`). An id in `list-windows-denied-clients` or an unidentified caller is refused. Any other app is refused and the user is asked once, and the answer is saved to those keys. Lists come from the shell's mirror of the compositor's windows. Activation uses the compositor-minted token, as the dock does; close sends `xdg_toplevel.close` (`shell-gtk/src/compass_windows.rs`, `windows_consent.rs`; unit tests `refused_without_a_grant_then_asked_and_allowed_once_granted`, `refused_while_locked_even_with_a_grant`). |
-| `org.gnome.Shell` (OSD, search, app grid) | GTK shell | Caller must own `org.gnome.Settings`, `org.gnome.SettingsDaemon.MediaKeys` or the GNOME portal name, as GNOME's `DBusSenderChecker`. `TUNA_SHELL_DBUS_UNRESTRICTED=1` disables this for harnesses (`shell-gtk/src/shell_dbus.rs:27-31`, `374-378`). |
+| `org.tuna.Shell.Strip` (scripts for the scroll-mode strip) | compositor | Off by default: only `Version` answers until the user sets `org.tuna.shell.strip scripting`, which the MCP settings tools cannot write. Every method is refused while locked. Callers of another user, Flatpak and Snap apps, and callers that cannot be identified within 500 ms are refused; the user's native processes are trusted, whatever systemd scope they run in ([ADR 0010](adr/0010-same-uid-trusted-identity.md)). A call can focus, move and resize columns and read window ids and column widths, never titles or app ids. 20 calls a second per connection. The login screen does not serve it (`strip_dbus.rs`, `sandbox_identity::confinement`; G-SCROLL-STRIP-DBUS, and G-SCROLL-SCRIPTING and G-SCROLL-SCRIPTING-LOCKED in a live session). |
+| `org.gnome.Shell` (OSD, search, app grid) | GTK shell | Caller must own `org.gnome.Settings`, `org.gnome.SettingsDaemon.MediaKeys` or the GNOME portal name, as GNOME's `DBusSenderChecker`. `TUNA_SHELL_DBUS_UNRESTRICTED=1` disables this for harnesses (`shell-gtk/src/shell_callers.rs`). |
 | `org.gnome.Shell.NetworkAgent` (system bus) | GTK shell | Only NetworkManager's current unique owner ([network agent](network-agent.md)). |
-| `org.gtk.MountOperationHandler` (`AskPassword`, `AskQuestion`, `ShowProcesses`, `Close`) | GTK shell | Same-user caller (ADR 0010). Open prompts are keyed by the caller's unique bus name and its object id, so a second caller using the same id gets its own prompt and never the answer to another's; `Close` ends only the calling sender's prompts; a sender's prompts close when it leaves the bus; at most 8 per sender and 32 in all, a call over the cap is answered ABORTED (`shell-gtk/src/mount_handler.rs`, `Prompts`; unit tests `a_second_caller_with_the_same_id_gets_its_own_prompt`, `close_and_a_vanished_sender_take_only_their_own_prompts`, `open_prompts_are_capped_per_sender_and_in_all`). |
+| `org.gtk.MountOperationHandler` (`AskPassword`, `AskQuestion`, `ShowProcesses`, `Close`) | GTK shell | Same-user caller (ADR 0010). Open prompts are keyed by the caller's unique bus name and its object id, so a second caller using the same id gets its own prompt and never the answer to another's; `Close` ends only the calling sender's prompts; a sender's prompts close when it leaves the bus; at most 8 per sender and 32 in all, a call over the cap is answered ABORTED; `ShowProcesses` pids come from the caller and only choose app names to show, at most 256 looked up (`shell-gtk/src/mount_handler.rs`, `Prompts`; unit tests `a_second_caller_with_the_same_id_gets_its_own_prompt`, `close_and_a_vanished_sender_take_only_their_own_prompts`, `open_prompts_are_capped_per_sender_and_in_all`). |
 | `org.tunaos.portal.Accounts` | `tuna-portal-accounts` | Caller identified from `/proc/<pid>/root/.flatpak-info`. A Flatpak app needs a consent grant, kept in the permission store, for the person's identity; a process outside a sandbox is not asked. A caller that cannot be identified is refused. No reply carries a token or private key (`crates/portal-accounts/src/core.rs`). |
 | `org.freedesktop.impl.portal.Access` | shell (`org.freedesktop.impl.portal.desktop.tuna`) | Always answers "cancelled", so the requester is refused (`shell-host/src/lockdown.rs:66-83`). |
 
@@ -429,6 +434,11 @@ there is no general search access for extensions:
   the prefix and has a word after it. It is told nothing of any other
   search, not even that there was one. From then on it sees the words as
   they are edited, until the text stops matching or the overview closes.
+- **The same with the standalone broker** (`TUNA_EXTENSION_BROKER=1`). The
+  shell sends the text to the broker only for an extension it addresses, so
+  other text never leaves the shell for it. That message holds the whole
+  search, prefix included; the broker checks the grant and the prefix again
+  and the extension still sees only the words after its prefix.
 - **Sensitive.** The Extensions window names the prefix, marks the
   capability "Sensitive permission" and asks before turning the extension
   on, with Cancel as the default. An image that enables an extension by
@@ -448,8 +458,10 @@ there is no general search access for extensions:
   both are then sent the words.
 
 Evidence: unit tests in `crates/extension/src/manifest.rs`,
-`crates/extension/src/broker/tests.rs` and
-`crates/shell-gtk/src/extensions_app.rs`, and proof `G-EXTENSION-SEARCH`.
+`crates/extension/src/broker/tests.rs`, `crates/extension/src/link.rs`,
+`crates/shell-gtk/src/extensions/remote.rs` and
+`crates/shell-gtk/src/extensions_app.rs`, and proofs `G-EXTENSION-SEARCH`
+and `G-EXTENSION-BROKER-SHELL`.
 
 ### Native CI reference observer (not product authority)
 
@@ -544,8 +556,12 @@ UI classification remain required for both legs.
 - **Hardware.** Qualification covers the Marlin VM, vkms and CI. The
   physical GPU/support matrix is open
   ([architecture](architecture.md#decisions-still-open)).
-- **Sandboxed app identity** is best-effort metadata, unqualified for
-  shipped Flatpak/Snap processes, and X11 windows have none
+- **Sandboxed app identity** is best-effort metadata and authorizes nothing.
+  An X11 window's comes from the X server's client PID, checked against PID
+  reuse but weaker than a Wayland client's kernel-pinned peer, so it reaches
+  only the published window list. VM gates cover Flatpak apps on the
+  source-built image. Snap parsing is unit-tested only, because no VM lane
+  runs snapd, and no published image has been qualified for these gates yet
   ([service channel](portal-service-channel.md#optional-gnome-sandbox-identities-410)).
 
 ## Release gates

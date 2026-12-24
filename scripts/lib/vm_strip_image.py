@@ -13,6 +13,12 @@ PROTOCOL_INPUTS = ('scripts/tuna-explicit-sync-build',
                    'scripts/lib/tuna-explicit-sync-client.c')
 
 
+GEOCLUE_POLICY = '/usr/libexec/tuna-geoclue-agent-policy'
+LIFECYCLE_MEMBERS = {'/usr/libexec/' + name: 'packaging/marlin/vm-lane/' + name
+                     for name in ('tuna-vm-input', 'tuna-vm-lifecycle', 'tuna-vm-shell-focus')}
+PUBLISHED_SCOPE = 'published image with CI fixtures, named by its shipped package version; not signed release proof'
+
+
 def fixture_members(fixture):
     """Fixed immutable installed observer set, never a caller-selected list.
 
@@ -235,6 +241,57 @@ def admission(package, observed, root, commit, image_id, base_image, *, fixture=
     return receipt
 
 
+def validate_published(receipt):
+    """The published variant of an image receipt (the nightly's autotz boot).
+
+    A published image does not come with its package archive, so the receipt
+    names the shipped package and version. It never carries a package_sha256;
+    source-built receipts keep their own validation.
+    """
+    if not isinstance(receipt, dict) or set(receipt) != {
+            'schema', 'acquisition', 'commit', 'harness_commit', 'image_id', 'base_image', 'package',
+            'member_sha256', 'installed_signed_release_qualified', 'scope'}:
+        raise ValueError('published image receipt fields differ')
+    def text(value, pattern):
+        return isinstance(value, str) and re.fullmatch(pattern, value) is not None
+    package, members = receipt['package'], receipt['member_sha256']
+    if (receipt['schema'] != 1 or receipt['acquisition'] != 'published'
+            or receipt['installed_signed_release_qualified'] is not False
+            or receipt['scope'] != PUBLISHED_SCOPE
+            or not text(receipt['commit'], '[0-9a-f]{40}') or not text(receipt['harness_commit'], '[0-9a-f]{40}')
+            or not text(receipt['image_id'], 'sha256:[0-9a-f]{64}')
+            or not text(receipt['base_image'], 'ghcr[.]io/tuna-os/marlin@sha256:[0-9a-f]{64}')
+            or not isinstance(package, dict) or set(package) != {'name', 'version'}
+            or package['name'] != 'tuna-desktop' or not text(package['version'], r'[0-9][A-Za-z0-9._+:]*-[0-9.]+')
+            or not isinstance(members, dict) or set(members) != set(inspected_members('autotz'))
+            or not all(text(digest, '[0-9a-f]{64}') for digest in members.values())):
+        raise ValueError('malformed published image receipt')
+
+
+def published_admission(observed, root, commit, harness_commit, image_id, base_image, package):
+    """Receipt for the published fixture image from hashes read inside it.
+
+    `commit` is the shipped payload's source and `package` the image's own
+    `pacman -Q tuna-desktop` line. CI's observers must be the executing
+    harness's files; the product's bytes are only recorded.
+    """
+    if (not isinstance(observed, dict) or observed.get('schema') != 1 or observed.get('image_id') != image_id
+            or not isinstance(observed.get('member_sha256'), dict)):
+        raise ValueError('image inspection identity differs')
+    name, _, version = package.partition(' ')
+    receipt = {'schema': 1, 'acquisition': 'published', 'commit': commit, 'harness_commit': harness_commit,
+               'image_id': image_id, 'base_image': base_image, 'package': {'name': name, 'version': version},
+               'member_sha256': observed['member_sha256'], 'installed_signed_release_qualified': False,
+               'scope': PUBLISHED_SCOPE}
+    validate_published(receipt)
+    for installed, source in {**LIFECYCLE_MEMBERS, **fixture_members('autotz')}.items():
+        if installed == GEOCLUE_POLICY:
+            continue  # shipped by the image's own package, not by this harness
+        if receipt['member_sha256'][installed] != hashlib.sha256((Path(root) / source).read_bytes()).hexdigest():
+            raise ValueError('published fixture observer differs from the harness: ' + installed)
+    return receipt
+
+
 # Executed inside the final immutable image by the existing CI job. No host
 # filesystem mounts, guest configuration changes, or credentials are required.
 _INSPECTION_BODY = '''result={}
@@ -256,7 +313,8 @@ print(json.dumps({"schema":1,"image_id":sys.argv[1],"member_sha256":result}))
 '''
 
 
-def inspection_program(fixture='lifecycle'):
+def inspected_members(fixture='lifecycle'):
+    """Every path the inspection program hashes inside the image."""
     names = ['/usr/bin/tuna-' + name for name in
              ('compositor', 'session', 'shell-gtk', 'ibus-bridge')]
     names += ['/usr/libexec/tuna-vm-input', '/usr/libexec/tuna-vm-lifecycle',
@@ -264,4 +322,8 @@ def inspection_program(fixture='lifecycle'):
     names += list(fixture_members(fixture))
     if fixture == 'explicit-sync':
         names += list(PROTOCOL_MEMBERS)
-    return 'import hashlib,json,os,stat,sys\nnames=' + repr(names) + '\n' + _INSPECTION_BODY
+    return names
+
+
+def inspection_program(fixture='lifecycle'):
+    return 'import hashlib,json,os,stat,sys\nnames=' + repr(inspected_members(fixture)) + '\n' + _INSPECTION_BODY

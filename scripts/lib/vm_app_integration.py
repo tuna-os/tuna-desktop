@@ -1,12 +1,15 @@
 """Host side of the marlin-vm app-integration boot (V-PICKER, V-INTROSPECT,
 V-XWAYLAND, V-X11-RESIZE/DIALOG/CLIPBOARD/CAPTURE, V-MULTI-OUTPUT, V-GLOBAL-SHORTCUTS, V-SWITCH-MONITOR,
-V-SCALE-MIXED).
+V-SCALE-MIXED, V-BACKGROUND-OUTPUTS, V-BACKGROUND-STOCK, V-PICKER-OUTPUTS, V-PICKER-FLATPAK, V-PICKER-TEARDOWN, V-CAPTURE-LOCK,
+V-REMOVABLE-MEDIA, V-IME, V-SHORTCUT-INHIBIT, V-VIEWPORTER,
+V-PROTOCOL-CLIENTS).
 
 Drives real QEMU input and display changes against the guest fixtures in
 packaging/marlin/vm-lane (tuna-vm-picker, tuna-vm-introspect-watch,
-tuna-vm-sandbox-client, tuna-vm-shortcuts-client and the root probe tuna-vm-app-integration, reached
+tuna-vm-sandbox-client, tuna-vm-xcb-client, tuna-vm-shortcuts-client, tuna-vm-documents-client and the root probe
+tuna-vm-app-integration, reached
 through tuna-vm-lifecycle's app-* actions; the placed GTK window of
-tuna-vm-desktop-gates through its gates-* actions). The guest never synthesizes
+tuna-vm-desktop-gates and its background fixture through its gates-* actions). The guest never synthesizes
 input; every click and key below is a QMP input event on the VM's own
 USB tablet and keyboard, and every output change is QEMU's own virtio-gpu
 scanout hotplug through its D-Bus display (org.qemu.Display1).
@@ -18,7 +21,11 @@ import re
 import secrets
 import subprocess
 import time
+import urllib.parse
 import xml.etree.ElementTree as ET
+
+from vm_desktop_gates import (BACKGROUND_KEYS, COLOR_TOLERANCE, MAGENTA, PICTURE_SIZE, REPAINT_SECONDS,
+                              near_color, picture_color)
 
 # Nautilus file chooser typed-location keys: QEMU qcodes for path characters.
 QCODES = {"/": "slash", "-": "minus", ".": "dot", "_": ("shift", "minus")}
@@ -27,6 +34,31 @@ SECOND = (1024, 768)
 # How far V-X11-RESIZE drags the lower right corner.
 RESIZE = (80, 60)
 PICKER_CASES = (("OpenFile", "cancel"), ("OpenFile", "accept"), ("SaveFile", "cancel"), ("SaveFile", "accept"))
+# V-PICKER-OUTPUTS: the second head's mode and scale (1536x864 logical, room
+# for the 1100x700 caller under Mutter's 80% auto-maximize threshold).
+PICKER_SECOND, PICKER_SCALE = (1920, 1080), 1.25
+# V-BACKGROUND-OUTPUTS: the second head's plugged mode and both scales; the
+# grid of points compared on each head; how far, in physical pixels, a point
+# keeps from a colour's edge; how many points a head must compare, and how many
+# of them must tell its placement from each other one.
+BACKDROP_SECOND, BACKDROP_SCALES = (1920, 1080), (1.5, 2.0)
+BACKDROP_GRID, BACKDROP_MARGIN, BACKDROP_POINTS, BACKDROP_TELLING = (48, 27), 16, 100, 8
+BACKDROP_STYLES = ("zoom", "stretched", "centered", "spanned")
+# V-BACKGROUND-STOCK: each grid point is compared as the mean of a square of
+# physical pixels, which evens out the picture's grain and the scaling filter;
+# the range a channel may have in the picture's part under it (smooth, no edge);
+# and how far each channel's mean may be from the picture's.
+STOCK_PATCH, STOCK_SPREAD, STOCK_TOLERANCE = 5, 32, 16
+# V-PICKER-FLATPAK: the sandboxed caller, tuna-vm-documents-client.
+DOCUMENTS_APP = "org.tuna.VmDocuments"
+# V-PICKER-TEARDOWN: its cases in order, for each caller role, and the installed
+# program and package that serve the GNOME file chooser.
+TEARDOWN_ROLES = ("x11", "wayland")
+TEARDOWN_CASES = ("provider-exit", "provider-restart", "caller-exit", "new-caller")
+PICKER_PROVIDER, PICKER_PACKAGE = "/usr/bin/nautilus", "nautilus"
+# The document portal's mount as a Flatpak app sees it, and as the portal names
+# it to one; GetMountPoint tells a host process /run/user/UID/doc.
+SANDBOX_DOCUMENTS = "/run/flatpak/doc"
 # Every gate this boot records, in order.
 # The shell's switch-monitor popup: its layer-shell namespace
 # (crates/shell-gtk/src/monitor_switch.rs NAMESPACE) and GNOME's choices in
@@ -48,6 +80,55 @@ SHORTCUT_CASES = {"unidentified": ("refused",),
                   **{role: ("cancel", "add", "rebind", "app-restart", "service-restart") for role in SHORTCUT_KEYS}}
 SHORTCUT_BINARIES = {"frontend": "xdg-desktop-portal", "backend": "xdg-desktop-portal-gnome",
                      "provider": "gnome-control-center-global-shortcuts-provider"}
+
+# V-IME: the shell's candidate popup (its layer namespace,
+# tuna_shell_control::IBUS_CANDIDATES_NAMESPACE, and window title), GNOME's
+# distance under the caret (crates/shell-gtk/src/ibus_panel.rs ARROW_RISE) and
+# the shadow's room inside its surface (SHADOW), how far the window is
+# dragged, and the installed programs the text goes through.
+CANDIDATES_LAYER, CANDIDATES_TITLE = "tuna-ibus-candidates", "Input Method Candidates"
+CANDIDATES = ("你", "尼", "泥")
+POPUP_RISE, POPUP_SHADOW = 6, 6
+IME_MOVE = (65, 45)
+IME_BINARIES = {"daemon": ("/usr/bin/ibus-daemon", "ibus"), "bridge": ("/usr/bin/tuna-ibus-bridge", "tuna-desktop")}
+
+# V-SHORTCUT-INHIBIT: the two proof apps of tuna-vm-app-integration's
+# CONSENT_APPS, by the button pressed on their question: the desktop ID the
+# answer is stored under, the name the question must use and the answer. How
+# long the gate watches for something that must not happen.
+CONSENT_ROLES = {"allow": ("org.tuna.VmConsentAllow.desktop", "Tuna VM consent allow", "GRANTED"),
+                 "deny": ("org.tuna.VmConsentDeny.desktop", "Tuna VM consent deny", "DENIED")}
+WATCH_SECONDS = 2
+# V-VIEWPORTER: protocol-probe viewporter's window, the green of its source
+# (crates/compositor/examples/protocol-probe.rs), how far from the window's
+# side edges a pixel is read and how far it may be from that green.
+VIEWPORT_APP, VIEWPORT_SIZE, VIEWPORT_GREEN = "tuna-probe-viewport", [480, 300], (51, 209, 122)
+VIEWPORT_INSET, VIEWPORT_TOLERANCE = 12, 6
+
+# V-PROTOCOL-CLIENTS: protocol-probe's checks, in the order they run;
+# `activation` is last because it leaves GNOME's "is ready" notification.
+PROTOCOL_PROBES = ("xdg-foreign-v1", "frame-pacing", "idle-inhibit", "xdg-dialog", "activation")
+
+# V-INTROSPECT-PICK: the portal backend, which its share dialog's window has as
+# app ID (xdg-desktop-portal-gnome 51.0 src/xdg-desktop-portal-gnome.c sets it
+# as the program name), ScreenCast's source type for a window, and the title of
+# each candidate window (tuna-vm-sandbox-client.c, tuna-vm-app-integration).
+SHARE_APP = "xdg-desktop-portal-gnome"
+SOURCE_WINDOW = 2
+PICK_TITLES = {"host": "Tuna VM sandbox host", "dialog": "Tuna VM sandbox dialog",
+               "ordinary": "Tuna VM scale wayland"}
+# V-INTROSPECT-X11: the X11-only Flatpak app, and the unrelated WM_CLASS its
+# window has (tuna-vm-app-integration X11_APP, X11_CLASS).
+X11_SANDBOX_APP, X11_SANDBOX_CLASS = "org.tuna.VmSandboxX11", "org.tuna.VmX11Class"
+
+# V-CAPTURE-LOCK: its cases in order, each building on the one before; how long
+# a lock may take to end a granted stream, and how long the stream must then
+# stay silent, in seconds; and the D-Bus errors that mean the portal is gone
+# rather than that it refused.
+CAPTURE_CASES = ("granted", "lock-revokes", "stays-revoked", "asks-again")
+REVOKE_SECONDS, SILENT_SECONDS = 15, 2
+PORTAL_GONE = tuple("org.freedesktop.DBus.Error." + name for name in (
+    "Disconnected", "NameHasNoOwner", "NoReply", "NoServer", "ServiceUnknown", "Timeout", "TimedOut"))
 
 
 class AppError(RuntimeError):
@@ -82,15 +163,32 @@ def inside(point, rect):
     return rect[0] <= point[0] < rect[0] + rect[2] and rect[1] <= point[1] < rect[1] + rect[3]
 
 
-def exposed_point(parent, dialog, top=40):
-    """A point on the parent not covered by the dialog or the top panel."""
+def exposed_point(parent, dialog, top=40, screen=(0, 0, *TOPLEVEL)):
+    """A point on the parent, within the output `screen`, not covered by the
+    dialog or the top panel."""
     px, py, pw, ph = parent
     for x, y in ((px + 20, py + ph - 20), (px + pw - 20, py + ph - 20), (px + 20, max(py + 20, top)),
                  (px + pw - 20, max(py + 20, top)), (px + pw / 2, py + ph - 10)):
         if (inside((x, y), parent) and not inside((x, y), dialog) and y >= top
-                and 0 <= x < TOPLEVEL[0] and 0 <= y < TOPLEVEL[1]):
+                and inside((x, y), screen)):
             return int(x), int(y)
     return None
+
+
+def is_caller_rgb(rgb):
+    """The picker caller's solid magenta, also as dimmed under its modal
+    dialog (the compositor multiplies every channel alike)."""
+    red, green, blue = rgb
+    return min(red, blue) > 90 and abs(red - blue) <= 12 and green * 10 <= min(red, blue)
+
+
+def caller_pixels(image, rect, steps=24):
+    """How many points of a grid over the caller's rectangle show its colour."""
+    width, height, pixels = image
+    points = [(int(rect[0] + rect[2] * (i + 0.5) / steps), int(rect[1] + rect[3] * (j + 0.5) / steps))
+              for i in range(steps) for j in range(steps)]
+    return sum(is_caller_rgb(ppm_pixel(width, height, pixels, x, y)) for x, y in points
+               if 0 <= x < width and 0 <= y < height)
 
 
 def contains(outer, inner):
@@ -242,6 +340,155 @@ def shortcut_identity_problems(rows):
     return problems
 
 
+def ime_identity_problems(rows):
+    """The session's IBus daemon and Tuna's bridge are each the session user's
+    one process, running the root-owned executable its package installed."""
+    problems = []
+    for name, (exe, package) in IME_BINARIES.items():
+        row = rows.get(name)
+        if not row:
+            problems.append(f"the session does not run exactly one IBus {name}")
+        elif (not row["uid"] or row["exe"] != exe or row["exe_uid"] != 0 or row["exe_mode"] & 0o022
+              or (row["package"] or "").split(" ")[0] != package):
+            problems.append(f"the {name} is not the installed {exe} of {package}: {row}")
+    return problems
+
+
+def document_id(uri, mount, name):
+    """The document a portal URI names: file://MOUNT/ID/NAME, with the mount
+    reported to the host or the sandbox's own, else None."""
+    parts = urllib.parse.urlsplit(uri)
+    folder, _, file = urllib.parse.unquote(parts.path).rpartition("/")
+    parent, _, doc = folder.rpartition("/")
+    if ((parts.scheme, parts.netloc, file) != ("file", "", name) or parent not in (mount, SANDBOX_DOCUMENTS)
+            or not re.fullmatch(r"[0-9A-Za-z_-]+", doc)):
+        return None
+    return doc
+
+
+def response_problem(outcome, response, mount, name):
+    """Why a FileChooser Response to a sandboxed caller does not match what
+    the user did, or None."""
+    code, uris = response["response"], response["uris"]
+    if outcome == "cancel":
+        good = code == 1 and not uris
+    else:
+        good = code == 0 and len(uris) == 1 and document_id(uris[0], mount, name)
+    return None if good else f"{outcome} answered {code} with {uris}"
+
+
+def grant_problems(method, doc, target, documents, before):
+    """The document portal's new permission data: the one chosen file, for
+    the calling app and nobody else."""
+    new = sorted(set(documents) - set(before))
+    if new != [doc]:
+        return [f"documents {new} were granted, not just {doc}"]
+    path, apps = documents[doc]["path"], documents[doc]["apps"]
+    problems = [] if path == target else [f"document {doc} is {path}, not {target}"]
+    if set(apps) != {DOCUMENTS_APP}:
+        problems.append(f"document {doc} is granted to {sorted(apps)}, not only to {DOCUMENTS_APP}")
+    needed = {"read"} if method == "OpenFile" else {"read", "write"}
+    if not needed <= set(apps.get(DOCUMENTS_APP, [])):
+        problems.append(f"document {doc} grants {apps.get(DOCUMENTS_APP)}, without {sorted(needed)}")
+    return problems
+
+
+def provider_problems(row):
+    """The file chooser provider is the session user's process running the
+    root-owned program its package installed."""
+    if not row:
+        return ["no process provides the file chooser"]
+    if (not row["uid"] or row["exe"] != PICKER_PROVIDER or row["exe_uid"] != 0 or row["exe_mode"] & 0o022
+            or (row["package"] or "").split(" ")[0] != PICKER_PACKAGE):
+        return [f"the file chooser provider is not the installed {PICKER_PROVIDER}: {row}"]
+    return []
+
+
+def same_process(before, after):
+    return (before["pid"], before["start_ticks"]) == (after["pid"], after["start_ticks"])
+
+
+def restarted_provider_problems(before, after):
+    """The provider now is a new process of the same installed program."""
+    problems = provider_problems(after)
+    if problems:
+        return problems
+    if same_process(before, after):
+        problems.append(f"the same provider process {before['pid']} answers after it was killed")
+    return problems + [f"the new provider's {key} is {after[key]}, not {before[key]}"
+                       for key in ("exe", "sha256", "package") if after[key] != before[key]]
+
+
+def closed_picker_problems(state, parent, child, answered, code=None):
+    """Why a picker that ended is not wholly gone: its dialog closed, focus on
+    the caller, and exactly one Response since the caller had `answered` of
+    them, with no URI and `code` (None: anything but success)."""
+    scene, problems = state["scene"], []
+    if any(w["id"] == child for w in scene["windows"]):
+        problems.append(f"the dialog is still open (window {child})")
+    new = state["client"]["responses"][answered:]
+    if len(new) != 1:
+        problems.append(f"{len(new)} Responses reached the caller, not one")
+    for row in new:
+        if row["uris"] or (row["response"] == 0 if code is None else row["response"] != code):
+            wanted = "a refusal" if code is None else code
+            problems.append(f"the portal answered {row['response']} with {row['uris']}, not {wanted} without a URI")
+    if scene["focused"] != parent:
+        problems.append(f"focus is on {scene['focused']}, not the caller's window {parent}")
+    return problems
+
+
+def dead_focus(scene):
+    """The focused window ID when no such window exists, else None."""
+    focused = scene["focused"]
+    return None if focused is None or any(w["id"] == focused for w in scene["windows"]) else focused
+
+
+def delivery_problems(before, after, who):
+    """One real key and one real click reached this client."""
+    got = [after[name] - before[name] for name in ("keys", "clicks")]
+    return [] if got == [1, 1] else [f"a key and a click did not reach {who}: it got {got[0]} and {got[1]}"]
+
+
+def teardown_problems(cases):
+    """V-PICKER-TEARDOWN's verdict: every role's every case ran and passed."""
+    rows = {(row["role"], row["case"]): row for row in cases}
+    problems = []
+    for key in ((role, case) for role in TEARDOWN_ROLES for case in TEARDOWN_CASES):
+        row = rows.get(key) or {"result": "unmeasured", "reason": "not recorded"}
+        if row["result"] != "passed":
+            problems.append(f"{' '.join(key)}: {row['result']} ({row.get('reason')})")
+    return problems
+
+
+def probes(events, stage, what):
+    return [e for e in events if (e["event"], e.get("stage"), e.get("what")) == ("probe", stage, what)]
+
+
+def unread_problem(events, stage, what):
+    """Why the sandboxed app was not shown to be refused this file, or None."""
+    found = probes(events, stage, what)
+    if len(found) != 1:
+        return f"the app tried {what} {len(found)} times {stage} the request, not once"
+    if found[0]["content"] or not found[0]["error"]:
+        return f"the app can read {what} {stage} the request"
+    return None
+
+
+def candidates_problem(value):
+    """Why the candidate popup is not open under the text cursor, or None:
+    ibusCandidatePopup.js opens its box pointer at the caret's left edge."""
+    popups = [layer["rect"] for layer in value["scene"].get("layers") or ()
+              if layer.get("namespace") == CANDIDATES_LAYER]
+    if len(popups) != 1:
+        return f"{len(popups)} candidate popups open, not one"
+    x, y, _, height = value["engine"]["cursor"]
+    expected = (x - POPUP_SHADOW, y + height + POPUP_RISE - POPUP_SHADOW)
+    if any(abs(have - want) > 4 for have, want in zip(popups[0][:2], expected)):
+        return f"the candidate popup {popups[0]} is not under the text cursor {value['engine']['cursor']}"
+    return None
+
+
 def focus_is(nodes, name):
     """The focused node is called `name`, or is the row whose label says it."""
     for index, node in enumerate(nodes):
@@ -257,7 +504,114 @@ def focus_is(nodes, name):
     return False
 
 
+def share_rows(nodes):
+    """The share dialog's rows in order, as (title, focused). A row is named
+    by its title label, below it in the tree."""
+    rows = []
+    for index, node in enumerate(nodes):
+        if node["role"] != "list item":
+            continue
+        name = node["name"]
+        for below in nodes[index + 1:]:
+            if name or below["depth"] <= node["depth"]:
+                break
+            name = below["name"]
+        rows.append((name, bool(node.get("focused"))))
+    return rows
+
+
+def share_problems(answer, rects, picked):
+    """Why the portal's answer is not one stream of the picked window. The
+    windows differ in size, and a window's stream has its window's size."""
+    if answer["response"] != 0:
+        return [f"Share answered {answer['response']}, not 0"]
+    streams = answer["streams"] or []
+    if len(streams) != 1:
+        return [f"Share gave {len(streams)} streams, not one"]
+    properties = streams[0][1]
+    problems = []
+    if properties.get("source_type") != SOURCE_WINDOW:
+        problems.append(f"the stream has source_type {properties.get('source_type')}, not a window's {SOURCE_WINDOW}")
+    if properties.get("size") != rects[picked][2:]:
+        problems.append(f"the stream is {properties.get('size')}, not the {picked} window's {rects[picked][2:]}")
+    return problems
+
+
+def consent_shown(scene):
+    """Whether the shell's shortcut-inhibit question is on screen."""
+    return any(layer.get("namespace") == CONSENT_LAYER for layer in scene["layers"] or ())
+
+
+def viewport_pixels(image, rect, origin, scale):
+    """The physical pixels at the window's left, middle and right, half way
+    down; `rect` and the output's `origin` are logical."""
+    x, y, width, height = rect
+    return {place: list(ppm_pixel(*image, int((x + across + 0.5 - origin[0]) * scale),
+                                  int((y + height / 2 - origin[1]) * scale)))
+            for place, across in (("left", VIEWPORT_INSET), ("middle", width // 2),
+                                  ("right", width - VIEWPORT_INSET))}
+
+
+def live_problems(sample):
+    """Why a granted stream is not live: frames came, nothing ended it."""
+    state, problems = sample["state"], []
+    if state["closed_at"] is not None:
+        problems.append("the caller's session was Closed")
+    if not sample["node"]["present"]:
+        problems.append(f"the granted node {sample['node']['node']} does not exist")
+    if not state["frames"]:
+        problems.append(f"no frame arrived (pipeline ended: {state['ended'] or 'no'})")
+    return problems
+
+
+def revoked_problems(sample):
+    """What a session lock left of a granted stream."""
+    problems = []
+    if sample["state"]["closed_at"] is None:
+        problems.append("the caller's session got no Closed")
+    if sample["node"]["present"]:
+        problems.append(f"the granted node {sample['node']['node']} still exists")
+    return problems
+
+
+def silence_problems(before, samples, when):
+    """A revoked stream stayed so in every sample: no frame more than the
+    caller had `before`, no node, and a caller that would have reported them."""
+    first, last = samples[0]["state"], samples[-1]["state"]
+    problems = []
+    if last["now"] - first["now"] < SILENT_SECONDS / 2:
+        problems.append(f"the caller stopped reporting {when}")
+    more = last["frames"] - before["state"]["frames"]
+    if more:
+        problems.append(f"{more} frames arrived {when}")
+    if any(sample["node"]["present"] for sample in samples):
+        problems.append(f"the revoked node {last['node']} exists {when}")
+    return problems
+
+
+def reopen_problems(answer):
+    """The portal itself refused a remote for the revoked session."""
+    if answer["opened"]:
+        return ["the revoked session still opens a PipeWire remote"]
+    if not answer["error"] or answer["error"] in PORTAL_GONE:
+        return [f"no D-Bus refusal of the revoked session: {answer['error']} ({answer['message']})"]
+    return []
+
+
+def capture_problems(cases):
+    """V-CAPTURE-LOCK's verdict: every case ran and passed."""
+    rows = {row["case"]: row for row in cases}
+    problems = []
+    for case in CAPTURE_CASES:
+        row = rows.get(case) or {"result": "unmeasured", "reason": "not recorded"}
+        if row["result"] != "passed":
+            problems.append(f"{case}: {row['result']} ({row.get('reason')})")
+    return problems
+
+
 class Lane:
+    ime_key = ""
+
     def __init__(self, qmp, connect, out, record, display_bus):
         self.qmp, self.connect, self.out, self.record = qmp, connect, out, record
         self.display_bus = display_bus
@@ -293,8 +647,12 @@ class Lane:
         with open(os.path.join(self.evidence, name), "w") as stream:
             json.dump(value, stream, indent=2)
 
-    def frame(self, name):
-        self.qmp.frame(os.path.join(self.evidence, name))
+    def frame(self, name, head=0):
+        path = os.path.join(self.evidence, name)
+        if head:
+            self.qmp.cmd("screendump", filename=path, format="png", device="tuna-gpu", head=head)
+        else:
+            self.qmp.frame(path)
 
     # ---- QEMU D-Bus display: virtio-gpu scanout hotplug -----------------
     def set_head(self, head, width, height, x=0, y=0):
@@ -366,7 +724,11 @@ class Lane:
             self.save(f"picker-{role}.json", evidence)
         return failures
 
-    def picker_case(self, role, key, bystander_key, method, outcome):
+    def picker_case(self, role, key, bystander_key, method, outcome, second=None):
+        """One portal request, answered. `second` is the second output's
+        logical rectangle when the caller is on it (V-PICKER-OUTPUTS)."""
+        tag = f"picker-{'outputs-' if second else ''}{role}-{method}-{outcome}"
+        head = 1 if second else 0
         token = secrets.token_hex(6)
         case = {"method": method, "outcome": outcome, "token": token, "failures": []}
         fail = case["failures"].append
@@ -379,7 +741,13 @@ class Lane:
         armed = self.app("app-picker-arm", role, key, method, token)
         case["armed"] = armed
         px, py = (int(v) for v in center(parent["rect"]))
-        self.qmp.click(px, py)
+
+        def click(x, y):
+            if second:
+                self.tablet_click(x, y, stage_extents(before["scene"]))
+            else:
+                self.qmp.click(x, y)
+        click(px, py)
 
         def dialog():
             state = self.picker_state(role, key)
@@ -395,22 +763,28 @@ class Lane:
         except AppError as error:
             fail(str(error))
             case["failure_state"] = self.picker_state(role, key)
-            self.frame(f"picker-{role}-{method}-{outcome}-nodialog.png")
+            self.frame(f"{tag}-nodialog.png", head)
             self.qmp.keys("esc")
             return case
         time.sleep(1.5)  # let Nautilus finish its first layout before input
         settled = self.picker_state(role, key)
         child = next((w for w in settled["scene"]["windows"] if w["id"] == child["id"]), child)
         case["dialog"] = child
-        self.frame(f"picker-{role}-{method}-{outcome}-dialog.png")
+        self.frame(f"{tag}-dialog.png", head)
         pc, dc = center(parent["rect"]), center(child["rect"])
         case["center_offset"] = [dc[0] - pc[0], dc[1] - pc[1]]
         if abs(dc[0] - pc[0]) > 2:
             fail(f"dialog not horizontally centred on its parent: offset {case['center_offset']}")
-        point = exposed_point(parent["rect"], child["rect"])
+        if second:
+            if not contains(second, child["rect"]):
+                fail(f"dialog {child['rect']} is not on the second output {second} with its caller")
+            order = settled["scene"]["stacking"] or []
+            if not {child["id"], parent["id"]} <= set(order) or order.index(child["id"]) < order.index(parent["id"]):
+                fail(f"dialog {child['id']} is not stacked above its caller {parent['id']}: {order}")
+        point = exposed_point(parent["rect"], child["rect"], screen=second or (0, 0, *TOPLEVEL))
         case["exposed_parent_point"] = point
         if point is not None:
-            self.qmp.click(*point)
+            click(*point)
             time.sleep(1)
             blocked = self.picker_state(role, key)
             if blocked["client"]["clicks"] != opened["client"]["clicks"]:
@@ -437,7 +811,7 @@ class Lane:
             after = wait_for(responded, 30, "portal Response never reached the caller")
         except AppError as error:
             fail(str(error))
-            self.frame(f"picker-{role}-{method}-{outcome}-noresponse.png")
+            self.frame(f"{tag}-noresponse.png", head)
             self.qmp.keys("esc")
             return case
         response = after["client"]["responses"][-1]
@@ -467,7 +841,7 @@ class Lane:
             fail(str(error))
             return case
         self.qmp.keys("a")
-        self.qmp.click(px, py)
+        click(px, py)
         time.sleep(1)
         final = self.picker_state(role, key)
         quiet_after = self.picker_state("bystander", bystander_key)["client"]
@@ -481,24 +855,110 @@ class Lane:
             fail(f"caller errors: {final['client']['errors']}")
         return case
 
+    # ---- V-PICKER-OUTPUTS ----------------------------------------------
+    def run_picker_outputs(self):
+        """V-PICKER's cases with the caller on a hotplugged second output at
+        125% beside the 100% primary one."""
+        failures, evidence = [], {}
+        try:
+            self.set_head(1, *PICKER_SECOND, x=TOPLEVEL[0], y=0)
+            display = evidence["display"] = wait_for(
+                lambda: (d := self.app("app-display")) and len(d["monitors"]) == 2 and d,
+                45, "the second virtio-gpu output did not plug", interval=1)
+            # Virtual-1 is the console's scanout 0, never the hotplugged one.
+            first, other = sorted(display["monitors"], key=lambda m: m["preferred"] != list(TOPLEVEL))
+            modes = [pick_exact_mode(first, *TOPLEVEL), pick_exact_mode(other, *PICKER_SECOND)]
+            if None in modes:
+                raise AppError(f"no {TOPLEVEL} and {PICKER_SECOND} modes: {display['monitors']}")
+            applied = self.app("app-apply-monitors", str(display["serial"]), "1", json.dumps([
+                [0, 0, 1.0, 0, True, [[first["connector"], modes[0]["id"]]]],
+                [TOPLEVEL[0], 0, PICKER_SCALE, 0, False, [[other["connector"], modes[1]["id"]]]]]))
+            if not applied.get("ok"):
+                raise AppError(f"100% beside {PICKER_SCALE:.0%} was refused: {applied}")
+            second = [TOPLEVEL[0], 0, *(round(v / PICKER_SCALE) for v in PICKER_SECOND)]
+            expected = {first["connector"]: [0, 0, *TOPLEVEL], other["connector"]: second}
+            scene = wait_for(lambda: (v := self.app("app-scene")) and output_rects(v) == expected and v,
+                             10, f"the outputs did not settle to {expected}")
+            evidence["outputs"] = output_rects(scene)
+            for role in ("x11", "wayland"):
+                evidence[role] = {"cases": []}
+                try:
+                    self.picker_outputs_role(role, second, stage_extents(scene), evidence[role], failures)
+                except AppError as error:
+                    failures.append(f"{role}: {error}")
+        except (RuntimeError, KeyError, TypeError, ValueError, OSError) as error:
+            failures.append(f"{type(error).__name__}: {error}")
+        finally:
+            try:
+                self.set_head(1, 0, 0)
+                wait_for(lambda: len(self.app("app-display")["monitors"]) == 1, 20,
+                         "cleanup: the second head did not unplug", interval=1)
+            except AppError as error:
+                failures.append(str(error))
+            self.save("picker-outputs.json", evidence)
+        return failures
+
+    def picker_outputs_role(self, role, second, stage, evidence, failures):
+        """Every case for one caller. A new window opens on the pointer's
+        output, so the bystander stays on the primary one."""
+        started = []
+        try:
+            for name, point in (("bystander", center((0, 0, *TOPLEVEL))), (role, center(second))):
+                self.tablet_move(*point, stage)
+                key = secrets.token_hex(8)
+                started.append((name, key))
+                self.app("app-picker-start", name, key, timeout=90)
+            (_, bystander_key), (_, key) = started
+
+            def settled():
+                evidence["caller"] = value = self.picker_state(role, key)
+                evidence["problems"] = problems = []
+                window, client = value["window"] or {}, value["client"]
+                rect = window.get("rect")
+                if rect is None or not contains(second, rect):
+                    detail = f"allocation {client.get('allocation')}, scale {client.get('scale')}"
+                    if role == "x11":
+                        detail += (f", x11_framed {window.get('x11_framed')}, "
+                                   f"x11_frame_extents {window.get('x11_frame_extents')}")
+                    problems.append(f"caller is at {rect}, not on the second output {second} ({detail})")
+                if role == "wayland":
+                    problems.extend(scale_problems(value["client"], PICKER_SCALE))
+                return not problems
+            try:
+                wait_for(settled, 10, "not settled")
+            except AppError:
+                failures.extend(f"{role}: {p}" for p in evidence["problems"])
+                return
+            for method, outcome in PICKER_CASES:
+                case = self.picker_case(role, key, bystander_key, method, outcome, second)
+                evidence["cases"].append(case)
+                failures.extend(f"{role} {method} {outcome}: {f}" for f in case["failures"])
+        finally:
+            for name, key in reversed(started):
+                try:
+                    self.app("app-picker-stop", name, key)
+                except AppError as error:
+                    failures.append(f"{name} stop: {error}")
+
     # ---- V-PICKER-LOCKED -----------------------------------------------
-    def run_picker_locked(self, role):
+    def run_picker_locked(self, role, method):
         """A modal Nautilus dialog across a session lock: while locked, real
-        input reaches neither the caller nor changes the dialog's parentage;
-        after the owner's `loginctl unlock-session` the dialog is still the
+        input reaches neither the caller nor changes the dialog's parentage,
+        the screen shows nothing of the caller and a real Alt+Print saves no
+        picture; after the owner's `loginctl unlock-session` the dialog is still the
         focused modal child, cancels with a real Escape and input returns."""
         failures = []
         bystander_key, caller_key = secrets.token_hex(8), secrets.token_hex(8)
         self.app("app-picker-start", "bystander", bystander_key, timeout=90)
         caller = self.app("app-picker-start", role, caller_key, timeout=90)
-        evidence = {"role": role, "caller_start": caller}
+        evidence = {"role": role, "method": method, "caller_start": caller}
         locked = False
         try:
             fail = failures.append
             token = secrets.token_hex(6)
             before = self.picker_state(role, caller_key)
             parent = before["window"]
-            self.app("app-picker-arm", role, caller_key, "OpenFile", token)
+            self.app("app-picker-arm", role, caller_key, method, token)
             px, py = (int(v) for v in center(parent["rect"]))
             self.qmp.click(px, py)
 
@@ -511,6 +971,15 @@ class Lane:
             opened, child = wait_for(dialog, 30, f"{role}: Nautilus dialog did not map as the focused child")
             time.sleep(1.5)
             evidence["opened"] = opened
+
+            def shown(stage):
+                image = read_ppm(self.head_frame(0, f"picker-locked-{role}-{method}-{stage}.ppm"))
+                evidence[f"caller_pixels_{stage}"] = count = caller_pixels(image, parent["rect"])
+                return count
+            # The control: the caller's colour shows around its dialog.
+            if not shown("open"):
+                fail(f"{role}: the caller's colour is not on screen before the lock")
+            pictures = evidence["pictures"] = self.app("app-screenshots-list")["names"]
             self.app("lock-session")
             locked = True
             wait_for(lambda: self.picker_state(role, caller_key)["scene"]["locked"], 15,
@@ -518,7 +987,9 @@ class Lane:
             time.sleep(1)
             during = self.picker_state(role, caller_key)
             evidence["locked_state"] = during
-            self.frame(f"picker-locked-{role}-locked.png")
+            leaked = shown("locked")
+            if leaked:
+                fail(f"{role}: the locked screen shows the caller at {leaked} sampled points")
             # Real input on the exposed parent and the keyboard, while locked.
             point = exposed_point(parent["rect"], child["rect"])
             self.qmp.click(*(point or (px, py)))
@@ -531,6 +1002,11 @@ class Lane:
                 fail(f"{role}: real input reached the caller while the session was locked")
             if len(after_input["client"]["responses"]) != len(before["client"]["responses"]):
                 fail(f"{role}: the picker answered while the session was locked")
+            self.print_window()
+            time.sleep(2)
+            taken = evidence["locked_pictures"] = self.app("app-screenshots-list")["names"]
+            if taken != pictures:
+                fail(f"{role}: Alt+Print saved {sorted(set(taken) - set(pictures))} while the session was locked")
             self.app("unlock-session")
             locked = False
             wait_for(lambda: not self.picker_state(role, caller_key)["scene"]["locked"], 15,
@@ -543,7 +1019,7 @@ class Lane:
                     return state
                 return None
             wait_for(still_modal, 15, f"{role}: the dialog is not the focused modal child after unlock")
-            self.frame(f"picker-locked-{role}-unlocked.png")
+            self.frame(f"picker-locked-{role}-{method}-unlocked.png")
             self.qmp.keys("esc")
 
             def answered():
@@ -565,8 +1041,8 @@ class Lane:
                 fail(f"{role}: input did not reach the caller after unlock and cancel")
             if final["client"]["errors"]:
                 fail(f"{role}: caller errors: {final['client']['errors']}")
-        except AppError as error:
-            failures.append(str(error))
+        except (RuntimeError, KeyError, TypeError, ValueError, OSError) as error:
+            failures.append(f"{type(error).__name__}: {error}")
         finally:
             if locked:
                 try:
@@ -578,8 +1054,365 @@ class Lane:
                     self.app("app-picker-stop", r, key)
                 except AppError as error:
                     failures.append(f"{r} stop: {error}")
-            self.save(f"picker-locked-{role}.json", evidence)
+            self.save(f"picker-locked-{role}-{method}.json", evidence)
         return failures
+
+    # ---- V-PICKER-FLATPAK ------------------------------------------------
+    def run_picker_flatpak(self):
+        """The four Nautilus outcomes for a Flatpak caller with no filesystem
+        permission: what the document portal grants it, and what it does not."""
+        failures, evidence = [], {"cases": []}
+        try:
+            evidence["install"] = self.app("app-documents-install", timeout=400)
+            for method, outcome in PICKER_CASES:
+                case = {"method": method, "outcome": outcome, "failures": []}
+                evidence["cases"].append(case)
+                key = secrets.token_hex(8)
+                try:
+                    self.picker_flatpak_case(case, key)
+                except (RuntimeError, KeyError, TypeError, ValueError, OSError) as error:
+                    case["failures"].append(str(error) if isinstance(error, AppError)
+                                            else f"{type(error).__name__}: {error}")
+                    self.frame(f"picker-flatpak-{method}-{outcome}-failure.png")
+                    self.qmp.keys("esc")  # leave no dialog for the next case
+                finally:
+                    try:
+                        self.app("app-documents-stop", key)
+                    except AppError as error:
+                        case["failures"].append(f"stop: {error}")
+                failures.extend(f"{method} {outcome}: {f}" for f in case["failures"])
+        except (RuntimeError, OSError) as error:
+            failures.append(str(error))
+        finally:
+            self.save("picker-flatpak.json", evidence)
+        return failures
+
+    def picker_flatpak_case(self, case, key):
+        method, outcome, fail = case["method"], case["outcome"], case["failures"].append
+
+        def check(problem):
+            if problem:
+                fail(problem)
+
+        def state():
+            case["state"] = value = self.app("app-documents-state", key)
+            refused = [e for e in value["events"] if e["event"] == "refused"]
+            if refused:
+                raise AppError(f"the caller was refused: {refused}")
+            return value
+
+        def reported(value, name):
+            return next((e for e in value["events"] if e["event"] == name), None)
+
+        def ready():
+            value = state()
+            window = value["window"]
+            return value if (reported(value, "ready") and window
+                             and value["scene"]["focused"] == window["id"]) else None
+        started = case["started"] = self.app("app-documents-start", key, method)
+        caller = wait_for(ready, 60, "the Flatpak caller did not map, export its window and take focus")
+        parent = caller["window"]
+        if not caller["sandboxed"]:
+            fail("the caller does not run in a Flatpak sandbox")
+        for what in ("target", "sibling"):
+            check(unread_problem(caller["events"], "before", what))
+        before = case["before"] = self.app("app-documents-result", key)
+        self.app("app-documents-request", key)
+
+        def dialog():
+            scene = state()["scene"]
+            children = [w for w in scene["windows"] if w.get("parent_window_id") == parent["id"]]
+            return children[0] if len(children) == 1 and scene["focused"] == children[0]["id"] else None
+        wait_for(dialog, 30, "Nautilus dialog did not map as the focused child of the Flatpak caller")
+        time.sleep(1.5)  # let Nautilus finish its first layout before input
+        child = case["dialog"] = dialog()
+        if child is None:
+            raise AppError("Nautilus dialog did not stay the focused child of the Flatpak caller")
+        self.frame(f"picker-flatpak-{method}-{outcome}-dialog.png")
+        offset = center(child["rect"])[0] - center(parent["rect"])[0]
+        if abs(offset) > 2:
+            fail(f"dialog not horizontally centred on its parent: offset {offset}")
+        name = os.path.basename(started["target"])
+        if outcome == "accept" and method == "OpenFile":
+            type_path(self.qmp, name)  # type-ahead, as in V-PICKER
+            time.sleep(1.5)
+        self.qmp.keys("ret" if outcome == "accept" else "esc")
+
+        def answered():
+            value = state()
+            return value["events"] if reported(value, "done") else None
+        events = wait_for(answered, 30, "portal Response never reached the Flatpak caller")
+        response = next(e for e in events if e["event"] == "response")
+        after = case["after"] = self.app("app-documents-result", key)
+        problem = response_problem(outcome, response, after["mount"], name)
+        check(problem)
+        if outcome == "cancel":
+            new = sorted(set(after["documents"]) - set(before["documents"]))
+            if new:
+                fail(f"cancel granted documents {new}")
+            if method == "SaveFile" and after["file"]["exists"]:
+                fail("cancel created the destination")
+        elif not problem:
+            doc = document_id(response["uris"][0], after["mount"], name)
+            for grant in grant_problems(method, doc, after["file"]["path"], after["documents"], before["documents"]):
+                fail(grant)
+            if method == "OpenFile":
+                granted = probes(events, "after", "granted")
+                if [row["content"] for row in granted] != [started["content"]]:
+                    fail(f"the app did not read the file's exact content through its grant: {granted}")
+                for what in ("sibling", "sibling-mount"):
+                    check(unread_problem(events, "after", what))
+            elif after["file"]["content"] != started["content"]:
+                fail(f"the app's text is not at the chosen host path: {after['file']}, "
+                     f"written {[e for e in events if e['event'] == 'written']}")
+
+        def restored():
+            scene = state()["scene"]
+            return scene["focused"] == parent["id"] and all(w["id"] != child["id"] for w in scene["windows"])
+        wait_for(restored, 15, "focus did not return to the Flatpak caller after the dialog closed")
+
+    # ---- V-PICKER-TEARDOWN -----------------------------------------------
+    def run_picker_teardown(self):
+        """Nautilus, then its caller, killed while a file chooser is open."""
+        cases = [{"role": role, "case": case, "result": "unmeasured", "reason": "never reached"}
+                 for role in TEARDOWN_ROLES for case in TEARDOWN_CASES]
+        evidence = {"cases": cases, **{role: {} for role in TEARDOWN_ROLES}}
+        failures = []
+        try:
+            for role in TEARDOWN_ROLES:
+                rows = [row for row in cases if row["role"] == role]
+                failures.extend(f"{role} {problem}" for problem in self.teardown_role(role, rows, evidence[role]))
+        finally:
+            self.save("picker-teardown.json", evidence)
+        return teardown_problems(cases) + failures
+
+    def teardown_role(self, role, rows, evidence):
+        """One caller role's cases, each building on the one before it, so a
+        failure leaves the rest unmeasured. Returns cleanup failures."""
+        started, existing, stage = {}, None, "start"
+        steps = {"provider-exit": self.teardown_provider_exit, "provider-restart": self.teardown_provider_restart,
+                 "caller-exit": self.teardown_caller_exit, "new-caller": self.teardown_new_caller}
+        try:
+            existing = {w["id"] for w in self.app("app-scene")["windows"]}
+            for name in ("bystander", role):
+                self.teardown_start(name, started)
+            for row in rows:
+                stage = row["case"]
+                evidence[stage] = {}
+                steps[stage](role, started, evidence, evidence[stage])
+                row.update(result="passed", reason=None)
+        except (RuntimeError, KeyError, TypeError, ValueError, OSError) as error:
+            reason = str(error) if isinstance(error, AppError) else f"{type(error).__name__}: {error}"
+            for row in rows:
+                if row["case"] == stage:
+                    row.update(result="failed", reason=reason)
+                elif row["result"] == "unmeasured":
+                    row["reason"] = f"not reached: {stage} failed" + (f" ({reason})" if stage == "start" else "")
+            try:
+                self.frame(f"picker-teardown-{role}-{stage}-failure.png")
+            except (RuntimeError, OSError) as failed:
+                evidence["frame_error"] = str(failed)
+        return self.teardown_cleanup(started, existing)
+
+    def teardown_cleanup(self, started, existing):
+        """Leave no dialog, caller or bystander for the next gate. A caller a
+        case killed is no longer in `started`; one that is must still run."""
+        failures = []
+        for name, key in reversed(list(started.items())):
+            try:
+                self.app("app-picker-stop", name, key)
+            except AppError as error:
+                failures.append(f"{name} stop: {error}")
+        if existing is None:
+            return failures
+
+        def cleared():
+            return {w["id"] for w in self.app("app-scene")["windows"]} <= existing
+        try:
+            wait_for(cleared, 10, "cleanup: a window was left behind")
+        except AppError as error:
+            failures.append(str(error))
+            try:
+                provider = self.app("app-picker-provider")["provider"]
+                if provider:
+                    self.app("app-picker-provider-kill", str(provider["pid"]), str(provider["start_ticks"]))
+                    wait_for(cleared, 10, "cleanup: a window outlived the provider too")
+            except AppError as again:
+                failures.append(str(again))
+        return failures
+
+    def teardown_start(self, name, started):
+        started[name] = key = secrets.token_hex(8)
+        self.app("app-picker-start", name, key, timeout=90)
+        # GTK publishes its allocation on its next 50 ms tick after map.
+        wait_for(lambda: self.picker_state(name, key)["client"]["allocation"] != [0, 0], 10,
+                 f"{name} never allocated")
+
+    def teardown_open(self, role, started, detail):
+        """Open OpenFile with a real click; its dialog is the caller's one
+        focused child."""
+        before = self.picker_state(role, started[role])
+        parent = before["window"]
+        if parent is None or before["scene"]["focused"] != parent["id"]:
+            raise AppError("the caller is not focused before the request")
+        quiet = self.picker_state("bystander", started["bystander"])["client"]
+        self.app("app-picker-arm", role, started[role], "OpenFile", secrets.token_hex(6))
+        self.qmp.click(*(int(v) for v in center(parent["rect"])))
+
+        def dialog():
+            scene = self.picker_state(role, started[role])["scene"]
+            children = [w for w in scene["windows"] if w.get("parent_window_id") == parent["id"]]
+            return children[0] if len(children) == 1 and scene["focused"] == children[0]["id"] else None
+        wait_for(dialog, 30, "the Nautilus dialog did not map as the focused child of the caller")
+        time.sleep(1.5)  # let Nautilus finish its first layout before input
+        child = detail["dialog"] = dialog()
+        if child is None:
+            raise AppError("the Nautilus dialog did not stay the focused child of the caller")
+        return {"parent": parent, "child": child["id"], "quiet": quiet,
+                "answered": len(before["client"]["responses"])}
+
+    @staticmethod
+    def teardown_settle(read, scene_of, problems_of, detail):
+        """Read until nothing is wrong, for 15 s at most; at no time may focus
+        name a window that is gone."""
+        start, dead = time.monotonic(), []
+        while True:
+            value = read()
+            focused = dead_focus(scene_of(value))
+            if focused is not None and focused not in dead:
+                dead.append(focused)
+            problems = problems_of(value)
+            detail["settled_seconds"] = round(time.monotonic() - start, 2)
+            if not problems or detail["settled_seconds"] >= 15:
+                break
+            time.sleep(0.2)
+        problems = problems + [f"focus was on window {ident}, which no longer exists" for ident in dead]
+        if problems:
+            detail["unsettled"] = value
+            raise AppError("; ".join(problems))
+        return value
+
+    def teardown_closed(self, role, started, opened, detail, code=None):
+        """The picker ended: the caller has its one answer, focus, and input."""
+        parent, child, answered = opened["parent"], opened["child"], opened["answered"]
+
+        def problems_of(state):
+            detail["responses"] = [{key: row[key] for key in ("response", "uris")}
+                                   for row in state["client"]["responses"][answered:]]
+            return closed_picker_problems(state, parent["id"], child, answered, code)
+        back = self.teardown_settle(lambda: self.picker_state(role, started[role]), lambda state: state["scene"],
+                                    problems_of, detail)
+        self.qmp.keys("a")
+        self.qmp.click(*(int(v) for v in center(parent["rect"])))
+        time.sleep(1)
+        final = self.picker_state(role, started[role])
+        quiet = self.picker_state("bystander", started["bystander"])["client"]
+        problems = delivery_problems(back["client"], final["client"], "the caller")
+        # Again: a second Response may have come late.
+        problems += problems_of(final)
+        if any(quiet[name] != opened["quiet"][name] for name in ("keys", "clicks")):
+            problems.append("the unrelated bystander received input")
+        if final["client"]["errors"]:
+            problems.append(f"caller errors: {final['client']['errors']}")
+        if problems:
+            raise AppError("; ".join(problems))
+
+    def teardown_provider_exit(self, role, started, evidence, detail):
+        opened = self.teardown_open(role, started, detail)
+        report = self.app("app-picker-provider")
+        before = evidence["provider_before"] = report["provider"]
+        evidence["compositor_before"] = report["compositor"]
+        problems = provider_problems(before)
+        if problems:
+            raise AppError("; ".join(problems))
+        self.app("app-picker-provider-kill", str(before["pid"]), str(before["start_ticks"]))
+        self.teardown_closed(role, started, opened, detail)
+
+    def teardown_provider_restart(self, role, started, evidence, detail):
+        opened = self.teardown_open(role, started, detail)
+        after = evidence["provider_after"] = self.app("app-picker-provider")["provider"]
+        problems = restarted_provider_problems(evidence["provider_before"], after)
+        if problems:
+            raise AppError("; ".join(problems))
+        self.qmp.keys("esc")
+        self.teardown_closed(role, started, opened, detail, code=1)
+
+    def teardown_caller_exit(self, role, started, evidence, detail):
+        opened = self.teardown_open(role, started, detail)
+        gone = {opened["parent"]["id"], opened["child"]}
+        self.app("app-picker-kill", role, started[role])
+        del started[role]
+
+        def problems_of(scene):
+            left = sorted(gone & {w["id"] for w in scene["windows"]})
+            return [f"windows {left} of the killed caller are still mapped"] if left else []
+        self.teardown_settle(lambda: self.app("app-scene"), lambda scene: scene, problems_of, detail)
+
+        def bystander():
+            return self.picker_state("bystander", started["bystander"])
+        base = bystander()
+        window = base["window"]
+        if window is None:
+            raise AppError("the bystander's window is gone")
+        point = [int(v) for v in center(window["rect"])]
+        self.qmp.click(*point)
+
+        def focused():
+            state = bystander()
+            return (state if state["client"]["clicks"] == base["client"]["clicks"] + 1
+                    and state["scene"]["focused"] == window["id"] else None)
+        before = wait_for(focused, 10, "a click did not focus the bystander after the caller exited")
+        self.qmp.keys("a")
+        self.qmp.click(*point)
+        time.sleep(1)
+        after = bystander()
+        problems = delivery_problems(before["client"], after["client"], "the bystander")
+        if dead_focus(after["scene"]) is not None:
+            problems.append(f"focus is on window {after['scene']['focused']}, which no longer exists")
+        report = self.app("app-picker-provider")
+        evidence["provider_after_caller_exit"] = report["provider"]
+        old, new = evidence["compositor_before"], report["compositor"]
+        evidence["compositor_after"] = new
+        if not old or not new or not same_process(old, new):
+            problems.append(f"the session's compositor is not the same process: {old}, then {new}")
+        if problems:
+            raise AppError("; ".join(problems))
+
+    def teardown_new_caller(self, role, started, evidence, detail):
+        self.teardown_start(role, started)
+        opened = self.teardown_open(role, started, detail)
+        evidence["provider_new_caller"] = self.app("app-picker-provider")["provider"]
+        self.qmp.keys("esc")
+        self.teardown_closed(role, started, opened, detail, code=1)
+
+    # ---- V-SERVICE-BOUNDARY ---------------------------------------------
+    def run_service_boundary(self):
+        """The untrusted caller's cases unlocked, then its denial controls
+        again inside a real session lock; returns (problems, report)."""
+        report, locked, failures = {}, {}, []
+        lock_requested = False
+
+        def is_locked():
+            return self.app("app-scene").get("locked")
+        try:
+            report = self.app("app-service-boundary", timeout=120)
+            self.save("service-boundary.json", report)
+            lock_requested = True
+            self.app("lock-session")
+            locked["locked_before"] = wait_for(lambda: is_locked() is True, 15, "session never locked")
+            locked["report"] = self.app("app-service-boundary-locked", timeout=120)
+            locked["locked_after"] = is_locked() is True
+        except AppError as error:
+            failures.append(str(error))
+        finally:
+            if lock_requested:
+                try:
+                    self.app("unlock-session")
+                    wait_for(lambda: is_locked() is False, 15, "session never unlocked")
+                except AppError as error:
+                    failures.append(f"unlock cleanup: {error}")
+            self.save("service-boundary-locked.json", locked)
+        return failures + boundary_problems(report, locked), report
 
     # ---- V-INTROSPECT ScreenSize ----------------------------------------
     @staticmethod
@@ -891,12 +1724,10 @@ class Lane:
                 problems.append(f"the {target} app pasted {pasted}, not the {source} app's {text!r}")
         return problems
 
-    def x11_capture(self, steps):
-        """Real Alt+Print (screenshot-window) saves the X11 window alone."""
-        size = self.x11_focus("x11")["window"]["rect"][2:]
-        before = set(self.app("app-screenshots-list")["names"])
-        # Print goes up well before Alt: with SysRq enabled the kernel holds
-        # Alt+Print back and replays it on Print's release while Alt is down.
+    def print_window(self):
+        """Real Alt+Print. Print goes up well before Alt: with SysRq enabled
+        the kernel holds Alt+Print back and replays it on Print's release
+        while Alt is down."""
         self.key("alt", True)
         try:
             self.key("print", True)
@@ -904,6 +1735,12 @@ class Lane:
             time.sleep(0.3)
         finally:
             self.key("alt", False)
+
+    def x11_capture(self, steps):
+        """Real Alt+Print (screenshot-window) saves the X11 window alone."""
+        size = self.x11_focus("x11")["window"]["rect"][2:]
+        before = set(self.app("app-screenshots-list")["names"])
+        self.print_window()
         names = wait_for(lambda: sorted(set(self.app("app-screenshots-list")["names"]) - before), 15,
                          "Alt+Print saved no window screenshot")
         time.sleep(1)  # the file is named before its last byte is written
@@ -989,6 +1826,497 @@ class Lane:
             self.save("introspect-sandbox.json", steps)
         return failures
 
+    # ---- V-INTROSPECT transient-only apps and refused callers ----------
+    def run_transient(self):
+        """An app whose only window is a dialog on another app's window is not
+        running for the portal; run_sandbox has installed that app. Introspect
+        refuses an ordinary caller always and the portal while locked."""
+        app, host = "org.tuna.VmSandbox", "org.tuna.VmSandboxHost"
+        failures, steps = [], {}
+        lock_requested = False
+
+        def apps_are(expected, message, timeout=30):
+            """Exactly these of the two apps, as Background.GetAppState has them."""
+            return wait_for(lambda: (lambda v: v if {app, host} & set(v["apps"]) == expected else None)(
+                self.app("app-background")), timeout, message)
+
+        def child():
+            scene = self.app("app-scene")
+            parents = {w["id"] for w in scene["windows"] if w.get("app_id") == host}
+            return scene if any(w.get("app_id") == app and w.get("parent_window_id") in parents
+                                for w in scene["windows"]) else None
+
+        def is_locked():
+            return self.app("app-scene").get("locked")
+
+        def refusals(where):
+            answer = steps[f"{where}_refusals"] = self.app("app-introspect-refusals", timeout=150)
+            failures.extend(refusal_problems(where, answer))
+        try:
+            steps["install"] = self.app("app-flatpak-host-install", timeout=400)
+            self.app("app-flatpak-host")
+            steps["handle"] = wait_for(lambda: self.app("app-flatpak-host-handle")["handle"], 60,
+                                       "the parent app never exported its window")
+            steps["parent_only"] = apps_are({host}, "Background.GetAppState never reported the parent app alone")
+            self.app("app-flatpak-dialog", steps["handle"])
+            steps["dialog_scene"] = wait_for(child, 60, "the dialog never mapped as a child of the parent app's window")
+            time.sleep(3)  # a wrong listing would arrive with the map
+            steps["transient_only"] = self.app("app-background")
+            if app in steps["transient_only"]["apps"]:
+                failures.append("Background.GetAppState reports an app with only a transient window")
+            if host not in steps["transient_only"]["apps"]:
+                failures.append("Background.GetAppState dropped the parent app under its dialog")
+            refusals("unlocked")
+            self.app("app-flatpak-sandboxed")
+            steps["standalone"] = apps_are({app, host}, "the app was not reported with a standalone window", 60)
+            lock_requested = True
+            self.app("lock-session")
+            wait_for(lambda: is_locked() is True, 15, "session never locked")
+            # The backend caches its answer until the running apps change
+            # (xdg-desktop-portal-gnome 51 src/background.c), so one must
+            # change inside the lock for it to ask Introspect again.
+            self.app("app-flatpak-stop-standalone")
+            time.sleep(3)
+            refusals("locked")
+            if is_locked() is not True:
+                failures.append("the session was not locked throughout the locked calls")
+            self.app("unlock-session")
+            wait_for(lambda: is_locked() is False, 15, "session never unlocked")
+            lock_requested = False
+            steps["transient_again"] = apps_are({host}, "after unlocking, with its standalone window closed, the app "
+                                                "is not absent beside its parent app")
+            if not child():
+                failures.append("the dialog did not outlive the app's standalone window")
+            self.app("app-flatpak-stop-host")
+            steps["orphaned"] = apps_are({app}, "the app was not reported alone after its dialog lost its parent")
+            self.app("app-flatpak-stop-dialog")
+            steps["stopped"] = apps_are(set(), "an app is still reported after both exited")
+        except AppError as error:
+            failures.append(str(error))
+        finally:
+            if lock_requested:
+                try:
+                    self.app("unlock-session")
+                    wait_for(lambda: is_locked() is False, 15, "session never unlocked")
+                except AppError as error:
+                    failures.append(f"unlock cleanup: {error}")
+            try:
+                self.app("app-flatpak-stop")
+            except AppError:
+                pass
+            self.save("introspect-transient.json", steps)
+        return failures
+
+    # ---- V-INTROSPECT picking a window in the share dialog --------------
+    def share_tree(self):
+        """The portal backend's showing controls; none while it is busy."""
+        try:
+            return self.app("app-screencast-tree")["nodes"]
+        except AppError:
+            return []
+
+    def share_focus(self, name):
+        """Real Tab, Down and Up until the row or button `name` has the focus:
+        Tab enters and leaves a GtkListBox, the arrows move in it."""
+        for _ in range(24):
+            nodes = self.share_tree()
+            rows = share_rows(nodes)
+            titles = [title for title, _ in rows]
+            at = next((index for index, (_, focused) in enumerate(rows) if focused), None)
+            if (at is not None and titles[at] == name) or any(
+                    node.get("focused") and node["name"] == name for node in nodes):
+                return
+            if nodes:
+                self.qmp.keys("tab" if at is None or name not in titles
+                              else "down" if titles.index(name) > at else "up")
+            time.sleep(0.3)
+        raise AppError(f"the keyboard never reached {name!r} in the share dialog")
+
+    def pick_windows(self, ordinary):
+        """The rectangles of the candidate windows now mapped, by role."""
+        app, host = "org.tuna.VmSandbox", "org.tuna.VmSandboxHost"
+        windows = self.app("app-scene")["windows"]
+        parents = {w["id"] for w in windows if w.get("app_id") == host}
+        return {"host" if w["id"] in parents else "ordinary" if w["id"] == ordinary else "dialog": w["rect"]
+                for w in windows if w["id"] in parents or w["id"] == ordinary
+                or (w.get("app_id") == app and w.get("parent_window_id") in parents)}
+
+    def share_window(self, role):
+        """Choose this window's row with real keys, then Share."""
+        self.share_focus(PICK_TITLES[role])
+        self.qmp.keys("ret")
+        # The dialog enables Share once a row is chosen.
+        self.share_focus("Share")
+        self.qmp.keys("ret")
+
+    def pick_case(self, step, name, expected, clients, act):
+        """pick_request, after which its caller closes the session."""
+        client, answer = self.pick_request(step, name, expected, clients, act)
+        self.pick_end(client, clients)
+        return answer
+
+    def pick_request(self, step, name, expected, clients, act, action="app-screencast-start", gate="introspect-pick"):
+        """One ScreenCast request for a window: its dialog must offer exactly
+        the `expected` candidates; `act` answers it. Returns the caller, whose
+        session stays open, and the answer.
+
+        xdg-desktop-portal-gnome 51.0 src/screencastwidget.c: the list is
+        Introspect GetWindows (shellintrospect.c), one AdwActionRow titled with
+        each window's title (create_window_widget), less only the dialog itself
+        (should_show_window). It names no app and does not mark a transient
+        dialog, which GetWindows lists although it makes no app run."""
+        client = secrets.token_hex(8)
+        clients.append(client)
+        self.app(action, client)
+
+        def state():
+            value = step["client"] = self.app("app-screencast-state", client)
+            if value["error"]:
+                raise AppError(f"{name}: the portal failed {value['stage']}: {value['error']}")
+            return value
+
+        def dialog():
+            return self.only_window(SHARE_APP) if state()["response"] is None else None
+
+        def listed():
+            step["rows"] = [title for title, _ in share_rows(self.share_tree())]
+            return {title for title in step["rows"] if title in PICK_TITLES.values()} == wanted
+        wanted = {PICK_TITLES[role] for role in expected}
+        wait_for(dialog, 40, f"{name}: the GNOME share dialog never mapped")
+        self.focus_dialog(SHARE_APP, "the GNOME share dialog")
+        try:
+            wait_for(listed, 20, "wrong rows")
+        except AppError as error:
+            shown = set(step["rows"]) & set(PICK_TITLES.values())
+            raise AppError(f"{name}: the share dialog lists {step['rows']}: missing {sorted(wanted - shown)}, "
+                           f"closed {sorted(shown - wanted)}") from error
+        self.frame(f"{gate}-{name}.png")
+        act()
+        step["answer"] = wait_for(lambda: (lambda value: value if value["response"] is not None else None)(state()),
+                                  30, f"{name}: Start was never answered")
+        return client, step["answer"]
+
+    def pick_end(self, client, clients):
+        """Close the caller's session; its dialog, if still open, goes too."""
+        clients.remove(client)
+        self.app("app-screencast-stop", client)
+        wait_for(lambda: not self.only_window(SHARE_APP), 10, "the share dialog outlived its caller")
+
+    def run_pick(self):
+        """The ScreenCast portal's share dialog offers the mapped windows, a
+        transient dialog among them, and shares the one the user picks.
+        run_transient has installed both Flatpaks."""
+        failures, steps, clients = [], {}, []
+        key, ordinary = secrets.token_hex(8), None
+
+        def escape():
+            self.qmp.keys("esc")
+
+        def share():
+            self.share_window("dialog")
+
+        def cancelled(name, answer):
+            if answer["response"] == 0 or answer["streams"]:
+                failures.append(f"{name}: Start answered {answer['response']} with streams {answer['streams']} "
+                                "after Escape")
+        started = False
+        try:
+            self.app("app-flatpak-host")
+            handle = wait_for(lambda: self.app("app-flatpak-host-handle")["handle"], 60,
+                              "the parent app never exported its window")
+            self.app("app-flatpak-dialog", handle)
+            started = True
+            ordinary = self.app("app-scale-start", "wayland", key)["window"]["id"]
+            rects = steps["windows"] = wait_for(
+                lambda: (lambda found: found if set(found) == set(PICK_TITLES) else None)(self.pick_windows(ordinary)),
+                60, "the three candidate windows never mapped")
+            if len({tuple(rect[2:]) for rect in rects.values()}) != len(rects):
+                raise AppError(f"the candidate windows cannot be told apart by size: {rects}")
+            everything = set(PICK_TITLES)
+            cancelled("cancel", self.pick_case(steps.setdefault("cancel", {}), "cancel", everything, clients, escape))
+            answer = self.pick_case(steps.setdefault("pick", {}), "pick", everything, clients, share)
+            failures.extend(f"pick: {problem}" for problem in share_problems(answer, rects, "dialog"))
+            self.app("app-flatpak-stop-dialog")
+            left = everything - {"dialog"}
+            wait_for(lambda: set(self.pick_windows(ordinary)) == left, 15, "the dialog window did not close alone")
+            cancelled("closed", self.pick_case(steps.setdefault("closed", {}), "closed", left, clients, escape))
+        except (AppError, KeyError, TypeError, IndexError) as error:
+            failures.append(str(error) if isinstance(error, AppError) else f"{type(error).__name__}: {error}")
+            self.frame("introspect-pick-failure.png")
+        finally:
+            for client in list(clients):
+                try:
+                    self.pick_end(client, clients)
+                except AppError as error:
+                    failures.append(f"cleanup: {error}")
+            if started:
+                try:
+                    self.app("app-scale-stop", "wayland", key)
+                except AppError as error:
+                    failures.append(f"cleanup: {error}")
+            try:
+                self.app("app-flatpak-stop")
+            except AppError:
+                pass
+            self.save("introspect-pick.json", steps)
+        return failures
+
+    # ---- V-INTROSPECT sandbox identity of X11 windows -------------------
+    def run_introspect_x11(self):
+        """run_sandbox for an X11 client, whose Wayland peer is Xwayland: the
+        portal reports the app whose sandbox the client runs in, whatever its
+        WM_CLASS says, and no app for a WM_CLASS alone."""
+        app, other = X11_SANDBOX_APP, X11_SANDBOX_CLASS
+        failures, steps = [], {}
+
+        def mapped(wm_class):
+            """The scene once it shows an X11 window of this WM_CLASS."""
+            def shown():
+                scene = self.app("app-scene")
+                return scene if any(w.get("app_id") == wm_class and w.get("x11_window_id")
+                                    for w in scene["windows"]) else None
+            return wait_for(shown, 60, f"the client of WM_CLASS {wm_class} never mapped an X11 window")
+
+        def confined(step, expected):
+            clients = steps[step] = self.app("app-flatpak-x11-processes")["clients"]
+            if [client["flatpak_info"] for client in clients] != [expected]:
+                raise AppError(f"the X11 client is {'not ' if expected else ''}in a Flatpak sandbox: {clients}")
+        try:
+            steps["install"] = self.app("app-flatpak-x11-install", timeout=400)
+            steps["baseline"] = self.app("app-background")
+            if app in steps["baseline"]["apps"]:
+                failures.append("the X11 sandbox app is already reported before launch")
+            self.app("app-flatpak-x11-forged")
+            steps["forged_scene"] = mapped(app)
+            confined("forged_client", False)
+            time.sleep(3)  # discovery follows the map
+            steps["forged"] = self.app("app-background")
+            if app in steps["forged"]["apps"]:
+                failures.append("Background.GetAppState trusted a forged WM_CLASS")
+            self.app("app-flatpak-x11-stop")
+            wait_for(lambda: not any(w.get("app_id") == app for w in self.app("app-scene")["windows"]), 15,
+                     "the unsandboxed X11 client's window did not close")
+            self.app("app-flatpak-x11-sandboxed")
+            steps["sandboxed_scene"] = mapped(other)
+            confined("sandboxed_client", True)
+            steps["sandboxed"] = wait_for(
+                lambda: (lambda v: v if app in v["apps"] else None)(self.app("app-background")), 30,
+                "Background.GetAppState never reported the sandboxed X11 app")
+            if steps["sandboxed"]["apps"][app] not in (1, 2):
+                failures.append(f"sandboxed X11 app state {steps['sandboxed']['apps'][app]} is not running/active")
+            if other in steps["sandboxed"]["apps"]:
+                failures.append("Background.GetAppState reports the sandboxed client's WM_CLASS as an app")
+            self.app("app-flatpak-x11-stop")
+            steps["stopped"] = wait_for(
+                lambda: (lambda v: v if app not in v["apps"] else None)(self.app("app-background")), 30,
+                "the sandboxed X11 app is still reported after it exited")
+        except AppError as error:
+            failures.append(str(error))
+        finally:
+            try:
+                self.app("app-flatpak-x11-stop")
+            except AppError as error:
+                failures.append(f"cleanup: {error}")
+            self.save("introspect-x11.json", steps)
+        return failures
+
+    # ---- V-CAPTURE-LOCK -------------------------------------------------
+    def run_capture_lock(self):
+        """Locking the session ends a window cast the user already granted
+        (GNOME's inhibit_remote_access, docs/remote-desktop.md), and it stays
+        ended. A case a failure kept from running stays unmeasured."""
+        cases = [{"case": case, "result": "unmeasured", "reason": "never reached"} for case in CAPTURE_CASES]
+        evidence = {"cases": cases}
+        shared = {"key": secrets.token_hex(8), "clients": [], "locked": False, "window": False}
+        steps = {"granted": self.capture_granted, "lock-revokes": self.capture_revoked,
+                 "stays-revoked": self.capture_stays_revoked, "asks-again": self.capture_asks_again}
+        cleanup = []
+        try:
+            for row in cases:
+                detail = evidence[row["case"]] = {}
+                try:
+                    problems = steps[row["case"]](shared, detail)
+                except (RuntimeError, KeyError, TypeError, ValueError, IndexError, OSError) as error:
+                    problems = [str(error) if isinstance(error, AppError) else f"{type(error).__name__}: {error}"]
+                if not problems:
+                    row.update(result="passed", reason=None)
+                    continue
+                row.update(result="failed", reason="; ".join(problems))
+                for later in cases[cases.index(row) + 1:]:
+                    later["reason"] = f"not reached: {row['case']} failed"
+                try:
+                    self.frame(f"capture-lock-{row['case']}-failure.png")
+                except (RuntimeError, OSError) as failed:
+                    evidence["frame_error"] = str(failed)
+                break
+        finally:
+            cleanup = evidence["cleanup"] = self.capture_cleanup(shared)
+            self.save("capture-lock.json", evidence)
+        return capture_problems(cases) + cleanup
+
+    def capture_cleanup(self, shared):
+        """Leave the next gate an unlocked session without this gate's
+        callers, share dialog or window."""
+        failures = []
+
+        def attempt(step):
+            try:
+                step()
+            except (RuntimeError, OSError) as error:
+                failures.append(f"cleanup: {error}")
+        if shared["locked"]:
+            attempt(lambda: self.capture_unlock(shared))
+        for client in list(shared["clients"]):
+            attempt(lambda client=client: self.pick_end(client, shared["clients"]))
+        attempt(self.capture_dismiss)
+        if shared["window"]:
+            attempt(lambda: self.app("app-scale-stop", "wayland", shared["key"]))
+        return failures
+
+    def capture_dismiss(self):
+        """Escape a share dialog that outlived its caller."""
+        if self.only_window(SHARE_APP):
+            self.focus_dialog(SHARE_APP, "the leftover share dialog")
+            self.qmp.keys("esc")
+            wait_for(lambda: not self.only_window(SHARE_APP), 10, "a share dialog was left behind")
+
+    def capture_unlock(self, shared):
+        self.app("unlock-session")
+        wait_for(lambda: self.app("app-scene").get("locked") is False, 15, "session never unlocked")
+        shared["locked"] = False
+
+    def capture_state(self, shared):
+        state = self.app("app-screencast-state", shared["client"])
+        if state["error"]:
+            raise AppError(f"the caller failed at {state['stage']}: {state['error']}")
+        return state
+
+    def capture_sample(self, shared):
+        """What the caller reports, and whether its node exists."""
+        return {"state": self.capture_state(shared), "node": self.app("app-screencast-node", shared["client"])}
+
+    def capture_samples(self, shared):
+        """Samples over SILENT_SECONDS at least."""
+        samples, start = [self.capture_sample(shared)], time.monotonic()
+        while time.monotonic() - start < SILENT_SECONDS + 0.5:
+            time.sleep(0.5)
+            samples.append(self.capture_sample(shared))
+        return samples
+
+    def capture_click(self, shared):
+        """One real click on the window, which then draws itself again."""
+        self.qmp.click(*(int(v) for v in center(shared["rect"])))
+
+    def capture_granted(self, shared, detail):
+        shared["window"] = True
+        window = self.app("app-scale-start", "wayland", shared["key"])["window"]["id"]
+        rects = detail["windows"] = self.pick_windows(window)
+        shared["rect"] = rects["ordinary"]
+        shared["client"], answer = self.pick_request(
+            detail, "granted", {"ordinary"}, shared["clients"], lambda: self.share_window("ordinary"),
+            action="app-screencast-consume", gate="capture-lock")
+        problems = share_problems(answer, rects, "ordinary")
+        if problems:
+            return problems
+
+        def reading(seconds):
+            """The caller's stream gave a frame, or ended, within this time."""
+            deadline = time.monotonic() + seconds
+            while time.monotonic() < deadline:
+                state = self.capture_state(shared)
+                if state["serial"] is not None and (state["frames"] or state["ended"]):
+                    return True
+                time.sleep(0.5)
+            return False
+        if not reading(10):
+            # A window that draws nothing new may give none: make it draw.
+            detail["clicked"] = True
+            self.capture_click(shared)
+            reading(10)
+        shared["last"] = detail["sample"] = self.capture_sample(shared)
+        return live_problems(shared["last"])
+
+    def capture_revoked(self, shared, detail):
+        before = detail["before"] = self.capture_sample(shared)
+        problems = live_problems(before)
+        if problems:
+            return [f"before the lock: {problem}" for problem in problems]
+
+        def is_locked():
+            return self.app("app-scene").get("locked") is True
+        shared["locked"] = True
+        self.app("lock-session")
+        wait_for(is_locked, 15, "session never locked")
+        deadline = time.monotonic() + REVOKE_SECONDS
+        while True:
+            after = detail["after"] = self.capture_sample(shared)
+            # Both on the guest's clock, from just before the lock was asked for.
+            asked = before["node"]["now"]
+            if after["state"]["closed_at"] is not None:
+                detail["closed_after"] = round(after["state"]["closed_at"] - asked, 3)
+            if not after["node"]["present"]:
+                detail.setdefault("node_gone_after", round(after["node"]["now"] - asked, 3))
+            problems = revoked_problems(after)
+            if not problems or time.monotonic() >= deadline:
+                break
+            time.sleep(0.2)
+        if problems:
+            return [f"{problem} {REVOKE_SECONDS} s after the lock" for problem in problems]
+        samples = detail["locked_samples"] = self.capture_samples(shared)
+        shared["last"] = samples[-1]
+        problems = silence_problems(after, samples, "while the session was locked")
+        if not is_locked():
+            problems.append("the session was not locked throughout")
+        return problems
+
+    def capture_stays_revoked(self, shared, detail):
+        self.capture_unlock(shared)
+
+        def clicks():
+            return self.app("app-scale-state", "wayland", shared["key"])["client"]["clicks"]
+        before = clicks()
+
+        def clicked():
+            self.capture_click(shared)
+            time.sleep(0.5)
+            return clicks() > before
+        wait_for(clicked, 10, "real input never reached the window after the unlock")
+        samples = detail["samples"] = self.capture_samples(shared)
+        problems = silence_problems(shared["last"], samples, "after the unlock")
+        detail["reopen"] = self.app("app-screencast-reopen", shared["client"])
+        return problems + reopen_problems(detail["reopen"])
+
+    def capture_asks_again(self, shared, detail):
+        try:
+            client, answer = self.pick_request(detail, "asks-again", {"ordinary"}, shared["clients"],
+                                               lambda: self.qmp.keys("esc"), gate="capture-lock")
+        except AppError as error:
+            if "rows" not in detail and (detail.get("client") or {}).get("response") == 0:
+                raise AppError("a new request was granted without a share dialog") from error
+            raise
+        self.pick_end(client, shared["clients"])
+        if answer["response"] == 0 or answer["streams"]:
+            return [f"Start answered {answer['response']} with streams {answer['streams']} after Escape"]
+        return []
+
+    # ---- a portal service's own dialog ----------------------------------
+    def only_window(self, app_id):
+        """(scene, window) for the app's one mapped window, else None."""
+        scene = self.app("app-scene")
+        windows = [w for w in scene["windows"] if w.get("app_id") == app_id]
+        return (scene, windows[0]) if len(windows) == 1 else None
+
+    def focus_dialog(self, app_id, what):
+        """The service's dialog, mapped and holding the keyboard."""
+        scene, window = wait_for(lambda: self.only_window(app_id), 40, f"{what} never mapped")
+        if scene["focused"] != window["id"]:
+            # Its title, between its two header buttons. The dialog has no
+            # parent, so focus-stealing prevention may leave it unfocused.
+            x, y, width, _ = window["rect"]
+            self.qmp.click(int(x + width / 2), int(y + 24))
+        wait_for(lambda: (lambda found: found and found[0]["focused"] == found[1]["id"])(self.only_window(app_id)),
+                 10, f"{what} never took the focus")
+
     # ---- V-GLOBAL-SHORTCUTS ---------------------------------------------
     def shortcuts(self, action, *args, timeout=60):
         return self.app(f"app-shortcuts-{action}", *args, timeout=timeout)
@@ -1001,20 +2329,10 @@ class Lane:
         return wait_for(seen, timeout, message)
 
     def provider_window(self):
-        scene = self.app("app-scene")
-        windows = [w for w in scene["windows"] if w.get("app_id") == SHORTCUT_PROVIDER]
-        return (scene, windows[0]) if len(windows) == 1 else None
+        return self.only_window(SHORTCUT_PROVIDER)
 
     def provider_dialog(self):
-        """GNOME Settings' dialog, mapped and holding the keyboard."""
-        scene, window = wait_for(self.provider_window, 40, "GNOME Settings' shortcut dialog never mapped")
-        if scene["focused"] != window["id"]:
-            # Its title, between Cancel and Add. The dialog has no parent, so
-            # focus-stealing prevention may leave it unfocused.
-            x, y, width, _ = window["rect"]
-            self.qmp.click(int(x + width / 2), int(y + 24))
-        wait_for(lambda: (lambda found: found and found[0]["focused"] == found[1]["id"])(self.provider_window()),
-                 10, "GNOME Settings' shortcut dialog never took the focus")
+        self.focus_dialog(SHORTCUT_PROVIDER, "GNOME Settings' shortcut dialog")
 
     def tree(self, consent=False):
         """The provider's (or the shell question's) controls; none while it
@@ -1210,7 +2528,7 @@ class Lane:
                 stop(key)
 
     def consent_open(self):
-        return any(layer.get("namespace") == CONSENT_LAYER for layer in self.app("app-scene")["layers"] or ())
+        return consent_shown(self.app("app-scene"))
 
     def run_shortcuts(self):
         """The GlobalShortcuts portal for a native and a Flatpak caller, and
@@ -1352,6 +2670,566 @@ class Lane:
                 failures.append(f"unplug: {error}")
             self.save("switch-monitor.json", evidence)
         return failures
+
+    # ---- V-IME -----------------------------------------------------------
+    def ime_state(self):
+        return self.app("app-ime-state", self.ime_key)
+
+    def ime_wait(self, steps, name, predicate, message, timeout=10):
+        """The first state for which `predicate` holds, kept as steps[name];
+        a failure reports what the field and the engine last held."""
+        def reached():
+            steps[name] = value = self.ime_state()
+            return value if predicate(value) else None
+        try:
+            return wait_for(reached, timeout, message, interval=0.3)
+        except AppError as error:
+            last = steps.get(name) or {}
+            raise AppError(f"{error} (field {last.get('client')}, engine {last.get('engine')})") from error
+
+    def ime_compose(self, steps):
+        """Pinyin waits in the field's preedit; Space commits the hanzi."""
+        # The caret reaches IBus once the field's input method is active.
+        # The keys below decide, so a miss here is only recorded.
+        try:
+            self.ime_wait(steps, "active", lambda v: v["engine"]["cursor"] is not None
+                          and inside(v["engine"]["cursor"][:2], v["window"]["rect"]), "no caret yet")
+        except AppError as error:
+            steps["inactive"] = str(error)
+        for letter in "nihao":
+            self.qmp.keys(letter)
+        self.ime_wait(steps, "preedit", lambda v: (v["client"]["preedit"], v["client"]["text"]) == ("nihao", ""),
+                      "typed pinyin did not wait in the field's preedit")
+        self.frame("ime-preedit.png")
+        self.qmp.keys("spc")
+        self.ime_wait(steps, "committed", lambda v: (v["client"]["preedit"], v["client"]["text"]) == ("", "你好"),
+                      "Space did not commit 你好")
+
+    def ime_surrounding(self, steps):
+        """The engine reads the field in characters and deletes from it."""
+        self.ime_wait(steps, "surrounding", lambda v: v["engine"]["surrounding"] == ["你好", 2, 2],
+                      "the engine never got the surrounding text 你好 with the cursor after 2 characters")
+        self.qmp.keys("f2")
+        self.ime_wait(steps, "deleted", lambda v: v["client"]["text"] == "你|你好|2"
+                      and v["engine"]["surrounding"] == ["你|你好|2", 6, 6],
+                      "F2 did not delete the character before the cursor and commit what the engine read")
+
+    def ime_caret(self, steps):
+        """IBus's caret is global and follows the window without typing."""
+        before = steps["placed"] = self.ime_state()
+        caret, rect = before["engine"]["cursor"], before["window"]["rect"]
+        if caret is None or not inside(caret[:2], rect) or caret[3] <= 0:
+            raise AppError(f"IBus has the text cursor at {caret}, outside the window {rect}")
+        x, y = center(rect)
+        self.super_drag((x, y), (x + IME_MOVE[0], y + IME_MOVE[1]), stage_extents(before["scene"]))
+
+        def moved(value):
+            # The tablet's rounding may cost a pixel; the caret may not.
+            by = [now - then for now, then in zip(value["window"]["rect"][:2], rect[:2])]
+            return by if all(abs(have - want) <= 2 for have, want in zip(by, IME_MOVE)) else None
+        after = self.ime_wait(steps, "dragged", moved, f"the window at {rect} did not move by {IME_MOVE}")
+        dx, dy = moved(after)
+        expected = [caret[0] + dx, caret[1] + dy, *caret[2:]]
+        self.ime_wait(steps, "followed", lambda v: v["engine"]["cursor"] == expected,
+                      f"IBus's text cursor did not follow the window to {expected}")
+
+    def ime_candidate(self):
+        """The three candidates as the shell shows them, by name; None while
+        any is missing or the popup is not in the accessibility tree yet."""
+        try:
+            nodes = self.app("gates-a11y", CANDIDATES_TITLE)["nodes"]
+        except AppError:
+            return None
+        rows = {n["name"]: n["extents"] for n in nodes if n["name"] in CANDIDATES}
+        return rows if len(rows) == len(CANDIDATES) else None
+
+    def ime_candidates(self, steps):
+        """The shell draws the engine's candidates; a click commits one."""
+        for letter in "ni":
+            self.qmp.keys(letter)
+        try:
+            value = self.ime_wait(steps, "candidates", lambda v: v["client"]["preedit"] == "ni"
+                                  and candidates_problem(v) is None, "no candidate popup under the text cursor")
+        except AppError as error:
+            raise AppError(f"{candidates_problem(steps['candidates'])}: {error}") from error
+        rows = steps["rows"] = wait_for(self.ime_candidate, 15, f"the candidate popup never showed {CANDIDATES}")
+        self.frame("ime-candidates.png")
+        popup = next(layer["rect"] for layer in value["scene"]["layers"] if layer["namespace"] == CANDIDATES_LAYER)
+        x, y = center(rows["尼"])
+        self.tablet_click(popup[0] + x, popup[1] + y, stage_extents(value["scene"]))
+        done = self.ime_wait(
+            steps, "chosen", lambda v: v["client"]["text"] == "你|你好|2尼"
+            and not any(layer.get("namespace") == CANDIDATES_LAYER for layer in v["scene"]["layers"] or ()),
+            "clicking 尼 did not commit it and close the popup")
+        if [click[:2] for click in done["engine"]["clicked"]] != [[1, 1]]:
+            raise AppError(f"the engine heard clicks {done['engine']['clicked']}, not one of candidate 1 with button 1")
+        if done["scene"]["focused"] != done["window"]["id"]:
+            raise AppError("clicking a candidate took the focus from the text field")
+
+    def run_ime(self):
+        """The installed IBus composes in a GTK app: each step types into the
+        field the one before left, so the first failure ends the gate."""
+        self.ime_key = secrets.token_hex(8)
+        failures, steps = [], {}
+        try:
+            steps["started"] = self.app("app-ime-start", self.ime_key, timeout=110)
+            failures.extend(ime_identity_problems(steps["started"]["identity"]))
+            for name, step in (("compose", self.ime_compose), ("surrounding", self.ime_surrounding),
+                               ("caret", self.ime_caret), ("candidates", self.ime_candidates)):
+                try:
+                    step(steps)
+                except AppError as error:
+                    failures.append(f"{name}: {error}")
+                    self.frame("ime-failure.png")
+                    break
+        except (AppError, KeyError, TypeError, ValueError, OSError, RuntimeError) as error:
+            failures.append(f"{type(error).__name__}: {error}")
+        finally:
+            try:
+                steps["stopped"] = self.app("app-ime-stop", self.ime_key, timeout=80)
+            except AppError as error:
+                failures.append(f"stop: {error}")
+            self.save("ime.json", steps)
+        return failures
+
+    # ---- V-SHORTCUT-INHIBIT and V-VIEWPORTER ------------------------------
+    def held_wait(self, steps, name, client, predicate, message, timeout=10):
+        """The client's first state for which `predicate` holds, kept as
+        steps[name]; a failure reports what the client last printed."""
+        def reached():
+            steps[name] = value = self.app("app-client-state", *client)
+            failed = next((line for line in value["output"] if line.startswith("FAIL")), None)
+            if failed:
+                raise AppError(failed)
+            return value if predicate(value) else None
+        try:
+            return wait_for(reached, timeout, message, interval=0.3)
+        except AppError as error:
+            last = steps.get(name) or {}
+            raise AppError(f"{error} (alive {last.get('alive')}, output {last.get('output')})") from error
+
+    def held_watch(self, steps, name, client):
+        """What the client and the shell do for WATCH_SECONDS, one row a look."""
+        rows = steps[name] = []
+        end = time.monotonic() + WATCH_SECONDS
+        while True:
+            value = self.app("app-client-state", *client)
+            rows.append({"t": round(WATCH_SECONDS - end + time.monotonic(), 2), "alive": value["alive"],
+                         "output": value["output"], "question": consent_shown(value["scene"]),
+                         "overview_open": value["scene"]["overview_open"], "focused": value["scene"]["focused"]})
+            if time.monotonic() >= end:
+                break
+            time.sleep(0.3)
+        if not all(row["alive"] for row in rows):
+            raise AppError(f"the client exited: {rows[-1]['output']}")
+        return rows
+
+    def held_leftovers(self, app_ids):
+        """What of a gate is still on screen: the next needs a quiet session."""
+        scene = self.app("app-scene")
+        left = [f"window {w['id']} of {w['app_id']}" for w in scene["windows"] or () if w.get("app_id") in app_ids]
+        if consent_shown(scene):
+            left.append("the shortcut-inhibit question")
+        if scene["overview_open"] is not False:
+            left.append("the overview")
+        return left
+
+    def held_settle(self):
+        """Close a question or an overview that a failed step left open."""
+        for _ in range(3):
+            scene = self.app("app-scene")
+            if not consent_shown(scene) and scene["overview_open"] is False:
+                return
+            self.qmp.keys("esc")
+            time.sleep(1)
+
+    def held_cleanup(self, failures, clients, app_ids):
+        """Answer a question and close an overview a failure left, end every
+        client with all it installed, and check that nothing is left."""
+        def step(what, act):
+            try:
+                act()
+            except (KeyError, TypeError, ValueError, OSError, RuntimeError) as error:
+                failures.append(f"{what}: {error}")
+
+        def clean():
+            last = []
+
+            def gone():
+                last[:] = self.held_leftovers(app_ids)
+                return not last
+            try:
+                wait_for(gone, 10, "left behind")
+            except AppError as error:
+                raise AppError(f"{error}: {', '.join(last)}") from error
+        # Before the clients end: an answered question is stored, and stopping
+        # its client deletes that.
+        step("settle", self.held_settle)
+        for client in clients:
+            step("stop", lambda client=client: self.app("app-client-stop", *client))
+        step("cleanup", clean)
+
+    def failure_frame(self, name):
+        try:
+            self.frame(name)
+        except (OSError, RuntimeError, ValueError):
+            pass  # the failure it would show is recorded already
+
+    def consent_client(self, steps, name, role, clients):
+        """A new focused client of the role's app, which then asks to inhibit
+        shortcuts; its request starts out inactive."""
+        client = (role, secrets.token_hex(8))
+        clients.append(client)
+        steps[f"{name}_started"] = self.app("app-client-start", *client)
+        self.held_wait(steps, f"{name}_focused", client,
+                       lambda v: v["window"] and v["scene"]["focused"] == v["window"]["id"],
+                       "the client did not map and take focus", timeout=30)
+        self.app("app-client-request", *client)
+        return client
+
+    def consent_ask(self, steps, role, clients):
+        """The first request of an app: inactive until the user answers the
+        question that names it, with real keys."""
+        client = self.consent_client(steps, "first", role, clients)
+        self.held_wait(steps, "asked", client, lambda v: "INACTIVE" in v["output"] and consent_shown(v["scene"]),
+                       "the request did not start inactive with the shell's question", timeout=15)
+        rows = self.held_watch(steps, "before_answer", client)
+        if any("ACTIVE" in row["output"] for row in rows):
+            raise AppError("the request was granted before the answer")
+        title = f"Allow {CONSENT_ROLES[role][1]} to inhibit shortcuts?"
+
+        def named():
+            steps["question"] = [node["name"] for node in self.tree(consent=True)]
+            return title in steps["question"]
+        try:
+            wait_for(named, 15, f"the question does not name the app: no {title!r}")
+        except AppError as error:
+            raise AppError(f"{error} in {steps['question']}") from error
+        self.frame(f"shortcut-inhibit-{role}-question.png")
+        self.activate(role.capitalize(), consent=True)
+        self.held_wait(steps, "answered", client,
+                       lambda v: not consent_shown(v["scene"]) and v["scene"]["focused"] == v["window"]["id"],
+                       "the question did not close and give the focus back")
+        return client
+
+    def super_opens(self, steps, name, client):
+        """A real Super tap reaches the shell; the overview is closed again."""
+        before = self.app("app-scene")["overview_open"]
+        if before is not False:
+            raise AppError(f"overview_open is {before} before the Super tap")
+        self.qmp.keys("meta_l")
+        self.held_wait(steps, name, client, lambda v: v["scene"]["overview_open"] is True,
+                       "a Super tap did not open the overview")
+        time.sleep(0.5)  # its opening animation
+        self.qmp.keys("esc")
+        self.held_wait(steps, f"{name}_closed", client, lambda v: v["scene"]["overview_open"] is False,
+                       "Escape did not close the overview")
+
+    def consent_allow(self, steps, clients):
+        client = self.consent_ask(steps, "allow", clients)
+        self.held_wait(steps, "active", client, lambda v: "ACTIVE" in v["output"],
+                       "choosing Allow did not activate the inhibitor")
+        self.qmp.keys("meta_l")
+        if any(row["overview_open"] is not False for row in self.held_watch(steps, "super_while_active", client)):
+            raise AppError("a Super tap reached the shell while the client inhibits shortcuts")
+        self.qmp.keys("meta_l", "esc")
+        self.held_wait(steps, "restored", client, lambda v: v["output"].count("INACTIVE") >= 2,
+                       "Super+Escape did not restore the shortcuts")
+        if any(row["overview_open"] is not False for row in self.held_watch(steps, "after_escape", client)):
+            raise AppError("Super+Escape itself opened the overview")
+        self.super_opens(steps, "super_after_escape", client)
+        # The next client is a new process of the same app.
+        self.app("app-client-stop", *client, "keep")
+
+        def unasked(value):
+            if consent_shown(value["scene"]):
+                raise AppError("the remembered Allow was asked again")
+            return "ACTIVE" in value["output"]
+        client = self.consent_client(steps, "remembered", "allow", clients)
+        self.held_wait(steps, "remembered_active", client, unasked, "the remembered Allow did not activate")
+        if any(row["question"] for row in self.held_watch(steps, "remembered_quiet", client)):
+            raise AppError("the remembered Allow was asked again")
+
+    def consent_deny(self, steps, clients):
+        client = self.consent_ask(steps, "deny", clients)
+        if any("ACTIVE" in row["output"] for row in self.held_watch(steps, "after_deny", client)):
+            raise AppError("choosing Deny activated the inhibitor")
+        self.super_opens(steps, "super_after_deny", client)
+        self.app("app-client-stop", *client, "keep")
+        client = self.consent_client(steps, "remembered", "deny", clients)
+        self.held_wait(steps, "remembered_inactive", client, lambda v: "INACTIVE" in v["output"],
+                       "the second request was not answered inactive")
+        rows = self.held_watch(steps, "remembered_quiet", client)
+        if any(row["question"] for row in rows):
+            raise AppError("the remembered Deny was asked again")
+        if any("ACTIVE" in row["output"] for row in rows):
+            raise AppError("the remembered Deny activated the inhibitor")
+
+    def run_shortcut_inhibit(self):
+        """keyboard-shortcuts-inhibit's consent on the installed session: one
+        app is allowed, another denied, each then asks again unasked."""
+        failures, evidence, clients = [], {"allow": {}, "deny": {}}, []
+        errors = (KeyError, TypeError, ValueError, OSError, RuntimeError)
+        app_ids = [desktop.removesuffix(".desktop") for desktop, _, _ in CONSENT_ROLES.values()]
+        try:
+            for role, step in (("allow", self.consent_allow), ("deny", self.consent_deny)):
+                started = []
+                try:
+                    step(evidence[role], started)
+                except errors as error:
+                    evidence[role]["error"] = f"{type(error).__name__}: {error}"
+                    failures.append(f"{role}: {error}")
+                    self.failure_frame(f"shortcut-inhibit-{role}-failure.png")
+                clients.extend(started)
+                # The other app starts from a desktop without this one's.
+                try:
+                    self.held_settle()
+                    for client in started:
+                        self.app("app-client-stop", *client, "keep")
+                except errors as error:
+                    failures.append(f"{role} stop: {error}")
+            expected = {desktop: [answer] for desktop, _, answer in CONSENT_ROLES.values()}
+
+            def remembered():
+                evidence["permissions"] = self.app("app-client-permissions")["permissions"]
+                return evidence["permissions"] == expected
+            try:
+                wait_for(remembered, 5, f"PermissionStore does not hold {expected}")
+            except errors as error:
+                failures.append(f"{error}: {evidence.get('permissions')}")
+        finally:
+            self.held_cleanup(failures, clients, app_ids)
+            self.save("shortcut-inhibit.json", evidence)
+        return failures
+
+    def run_viewporter(self):
+        """protocol-probe viewporter's window in the virtual GPU's scanout: the
+        green right half of its buffer alone, at the viewport's size."""
+        failures, steps = [], {}
+        client = ("viewporter", secrets.token_hex(8))
+        try:
+            steps["started"] = self.app("app-client-start", *client)
+            # `ready` follows the three protocol-error checks.
+            value = self.held_wait(steps, "ready", client, lambda v: "ready" in v["output"] and v["window"],
+                                   "the probe never got ready", timeout=40)
+            stage = stage_extents(value["scene"])
+            self.tablet_move(stage[0] - 2, stage[1] - 2, stage)
+            time.sleep(1.5)  # the map animation settles
+            value = steps["settled"] = self.app("app-client-state", *client)
+            rect, pointer = value["window"]["rect"], value["scene"]["pointer_position"]
+            if inside(pointer, rect):
+                raise AppError(f"the pointer at {pointer} is still on the window {rect}")
+            if rect[2:] != VIEWPORT_SIZE:
+                failures.append(f"the window is {rect[2]}x{rect[3]}, not its viewport's "
+                                f"{VIEWPORT_SIZE[0]}x{VIEWPORT_SIZE[1]}")
+            display = steps["display"] = self.app("app-display")
+            output, = display["logical"]
+            image = read_ppm(self.head_frame(0, "viewporter.ppm"))
+            steps["frame"] = list(image[:2])
+            if steps["frame"] != display["monitors"][0]["current"]:
+                raise AppError(f"the frame is {steps['frame']}, not the mode {display['monitors'][0]['current']}")
+            pixels = steps["pixels"] = viewport_pixels(image, rect, (output["x"], output["y"]), output["scale"])
+            failures.extend(f"the {place} pixel is {pixel}, not the source's green {list(VIEWPORT_GREEN)}"
+                            for place, pixel in pixels.items()
+                            if not near_color(pixel, VIEWPORT_GREEN, VIEWPORT_TOLERANCE))
+        except (KeyError, TypeError, ValueError, OSError, RuntimeError) as error:
+            steps["error"] = f"{type(error).__name__}: {error}"
+            failures.append(steps["error"])
+            self.failure_frame("viewporter-failure.png")
+        finally:
+            self.held_cleanup(failures, [client], [VIEWPORT_APP])
+            self.save("viewporter.json", steps)
+        return failures
+
+    def run_protocol_clients(self):
+        """Every protocol-probe check as a client of the login session. No
+        input is sent: idle-inhibit needs a quiet session."""
+        failures, evidence = [], {}
+        for name in PROTOCOL_PROBES:
+            try:
+                result = evidence[name] = self.app("app-protocol-client", name, timeout=90)
+                problem = protocol_problem(result)
+            except (OSError, RuntimeError, ValueError, KeyError, TypeError) as error:
+                problem = f"{type(error).__name__}: {error}"
+                evidence.setdefault(name, {"error": problem})
+            if problem:
+                failures.append(f"{name}: {problem}")
+        self.save("protocol-clients.json", evidence)
+        return failures
+
+    # ---- V-BACKGROUND-OUTPUTS --------------------------------------------
+    def set_background(self, **values):
+        """org.gnome.desktop.background keys and color-scheme, `_` for `-`, one after another."""
+        for key, value in values.items():
+            self.app("gates-appearance", "set", key.replace("_", "-"), value)
+
+    def backdrop_stage(self, evidence, key, label, connectors, name, style, stale=None):
+        """Wait for each head, `connectors` in head order, to show the picture
+        `name` placed `style`: a change repaints asynchronously, over a 1 s
+        crossfade. Returns failures."""
+        logical = {c: lm for lm in self.app("app-display")["logical"] for c in lm["monitors"]}
+        stage = {"label": label, "picture": name, "placement": style}
+        evidence["stages"].append(stage)
+        deadline = time.monotonic() + REPAINT_SECONDS
+        while True:
+            scene, failures, stage["heads"] = self.app("gates-state", key)["scene"], [], []
+            if scene.get("overview_open"):
+                failures.append(f"{label}: the overview is open")
+            for head, connector in enumerate(connectors):
+                frame = read_ppm(self.head_frame(head, f"background-outputs-{label}-head{head}.ppm"))
+                problems, record = backdrop_problems(
+                    frame, scene, connector, logical[connector]["scale"], name, style, stale)
+                stage["heads"].append({"head": head, "connector": connector, **record})
+                failures.extend(f"{label}: head {head} ({connector}): {p}" for p in problems)
+            if not failures or time.monotonic() >= deadline:
+                stage["failures"] = failures
+                return failures
+            time.sleep(0.5)
+
+    def run_background_outputs(self):
+        """One picture on the primary output at 150% and a second one at 200%,
+        then on the primary alone after the second is unplugged."""
+        failures, evidence = [], {"stages": []}
+        key = secrets.token_hex(8)
+        original = initial = None
+        try:
+            initial = evidence["initial_display"] = self.app("app-display")
+            if len(initial["monitors"]) != 1:
+                raise AppError(f"expected 1 initial monitor, got {len(initial['monitors'])}")
+            primary = initial["monitors"][0]["connector"]
+            original = evidence["original"] = self.app("gates-appearance", "get")
+            uris = self.app("gates-wallpaper", "start", key)["uris"]
+
+            self.set_head(1, *BACKDROP_SECOND, x=TOPLEVEL[0], y=0)
+            plugged = wait_for(lambda: (d := self.app("app-display")) and len(d["monitors"]) == 2 and d,
+                               45, "the second virtio-gpu output did not plug", interval=1)
+            first, other = sorted(plugged["monitors"], key=lambda m: m["connector"] != primary)
+            second = other["connector"]
+            modes = [pick_scale_mode(monitor, (scale,)) for monitor, scale in zip((first, other), BACKDROP_SCALES)]
+            if None in modes:
+                raise AppError(f"no modes for {BACKDROP_SCALES}: {plugged['monitors']}")
+            sizes = [[round(mode[side] / scale) for side in ("width", "height")]
+                     for mode, scale in zip(modes, BACKDROP_SCALES)]
+            applied = self.app("app-apply-monitors", str(plugged["serial"]), "1", json.dumps([
+                [0, 0, BACKDROP_SCALES[0], 0, True, [[primary, modes[0]["id"]]]],
+                [sizes[0][0], 0, BACKDROP_SCALES[1], 0, False, [[second, modes[1]["id"]]]]]))
+            if not applied.get("ok"):
+                raise AppError(f"150% beside 200% was refused: {applied}")
+            expected = {primary: [0, 0, *sizes[0]], second: [sizes[0][0], 0, *sizes[1]]}
+            scene = wait_for(lambda: (v := self.app("app-scene")) and output_rects(v) == expected and v,
+                             10, f"the outputs did not settle to {expected}")
+            evidence["outputs"], stage = expected, stage_extents(scene)
+            # Out of the way of the pictures, in the primary's lower right corner.
+            self.tablet_move(sizes[0][0] - 20, sizes[0][1] - 20, stage)
+
+            self.set_background(primary_color="#ff00ff", color_shading_type="solid")
+            # Spanned last, for the unplug to change.
+            for label, name, style in (("day-zoom", "day.png", "zoom"), ("day-centered", "day.png", "centered"),
+                                       ("night-zoom", "night.svg", "zoom"), ("day-spanned", "day.png", "spanned")):
+                self.set_background(picture_options=style, picture_uri=uris[name], picture_uri_dark=uris[name])
+                failures.extend(self.backdrop_stage(evidence, key, label, (primary, second), name, style))
+
+            self.set_head(1, 0, 0)
+            wait_for(lambda: len((d := self.app("app-display"))["monitors"]) == len(d["logical"]) == 1
+                     and list(output_rects(self.app("app-scene"))) == [primary],
+                     45, "the second output never left the layout", interval=1)
+            failures.extend(self.backdrop_stage(
+                evidence, key, "unplugged", (primary,), "day.png", "spanned",
+                stale=(expected[primary], (0, 0, *stage), BACKDROP_SCALES[0])))
+        except (AppError, KeyError, TypeError, ValueError, OSError) as error:
+            failures.append(f"{type(error).__name__}: {error}")
+        finally:
+            for step in ([lambda name=name: self.app("gates-appearance", "set", name, original[name])
+                          for name in BACKGROUND_KEYS] if original else []) + [
+                    lambda: self.app("gates-wallpaper", "stop", key),
+                    lambda: self.restore_display(initial)]:
+                try:
+                    step()
+                except (AppError, KeyError, TypeError, OSError, subprocess.SubprocessError) as error:
+                    failures.append(f"cleanup: {type(error).__name__}: {error}")
+            self.save("background-outputs.json", evidence)
+        return failures
+
+    # ---- V-BACKGROUND-STOCK ----------------------------------------------
+    def stock_reference(self, pair, size):
+        """Each role's picture, zoomed on a head of `size` physical pixels, at
+        the whole grid: {role: {point: (its mean colour, its range)}}."""
+        points = desktop_points({"outputs": []}, (0, 0), 1.0, size)
+        reference = {}
+        for role in ("light", "dark"):
+            picture = pair[role]["size"]
+            width, height, corners = source_patches(
+                picture_area(pair["options"], None, None, 1.0, size, picture), picture, points)
+            decoded = self.app("gates-stock-background", "patches", role, str(width), str(height),
+                               " ".join(f"{x},{y}" for x, y in corners))
+            pair[role]["cicp"], patches = decoded.get("cicp"), decoded["patches"]
+            reference[role] = {point: (tuple(patch[:3]), patch[3])
+                               for point, patch in zip(points, patches, strict=True)}
+        return reference
+
+    def run_background_stock(self):
+        """gnome-backgrounds' own light/dark pair on the one head, by color-scheme."""
+        failures, evidence = [], {"tolerance": STOCK_TOLERANCE, "spread": STOCK_SPREAD, "stages": []}
+        key, original = secrets.token_hex(8), None
+        try:
+            original = evidence["original"] = self.app("gates-appearance", "get")
+            pair = evidence["pair"] = self.app("gates-stock-background", "find")
+            display = evidence["display"] = self.app("app-display")
+            if len(display["monitors"]) != 1:
+                raise AppError(f"expected 1 monitor, got {len(display['monitors'])}")
+            connector, size = display["monitors"][0]["connector"], tuple(display["monitors"][0]["current"])
+            reference = self.stock_reference(pair, size)
+            self.set_background(color_scheme="default", primary_color="#ff00ff", color_shading_type="solid",
+                                picture_options=pair["options"], picture_uri=pair["light"]["uri"],
+                                picture_uri_dark=pair["dark"]["uri"])
+            for role, scheme in (("light", "default"), ("dark", "prefer-dark")):
+                self.set_background(color_scheme=scheme)
+                stage = {"variant": role, "color-scheme": scheme}
+                evidence["stages"].append(stage)
+                deadline = time.monotonic() + REPAINT_SECONDS
+                while True:
+                    scene = self.app("gates-state", key)["scene"]
+                    frame = read_ppm(self.head_frame(0, f"background-stock-{role}.ppm"))
+                    problems, record = stock_problems(
+                        frame, size, scene, connector, display["logical"][0]["scale"], role, reference)
+                    stage.update(record)
+                    if not problems or time.monotonic() >= deadline:
+                        break
+                    time.sleep(0.5)
+                stage["failures"] = problems
+                failures.extend(f"{role}: {problem}" for problem in problems)
+        except (AppError, KeyError, TypeError, ValueError, OSError) as error:
+            failures.append(f"{type(error).__name__}: {error}")
+        finally:
+            for name in (*BACKGROUND_KEYS, "color-scheme") if original else ():
+                try:
+                    self.app("gates-appearance", "set", name, original[name])
+                except (AppError, KeyError) as error:
+                    failures.append(f"cleanup: {type(error).__name__}: {error}")
+            self.save("background-stock.json", evidence)
+        return failures
+
+    def restore_display(self, initial):
+        """Unplug the second head and give the first its `initial` mode and
+        scale back, for this session only."""
+        self.set_head(1, 0, 0)
+        current = wait_for(lambda: (d := self.app("app-display")) and len(d["monitors"]) == 1 and d,
+                           20, "the second head did not unplug", interval=1)
+        if initial is None:
+            return
+        monitor, scale = initial["monitors"][0], initial["logical"][0]["scale"]
+
+        def restored(display):
+            return (display["monitors"][0]["current"] == monitor["current"]
+                    and abs(display["logical"][0]["scale"] - scale) < 1e-3)
+        if restored(current):
+            return
+        mode = pick_exact_mode(monitor, *monitor["current"])
+        applied = self.app("app-apply-monitors", str(current["serial"]), "1",
+                           json.dumps([[0, 0, scale, 0, True, [[monitor["connector"], mode["id"]]]]]))
+        if not applied.get("ok"):
+            raise AppError(f"the first mode was refused: {applied}")
+        wait_for(lambda: restored(self.app("app-display")), 10, "the first mode did not return")
 
     # ---- V-SCALE-MIXED ---------------------------------------------------
     def head_frame(self, head, name):
@@ -1681,6 +3559,89 @@ class Lane:
         return failures
 
 
+def backdrop_problems(frame, scene, connector, scale, name, style, stale=None):
+    """One head's captured frame against the picture its output should draw, as
+    (problems, what was compared). `stale` is the (output, desktop, scale) of a
+    layout this head must no longer show."""
+    width, height, pixels = frame
+    output, desktop = output_rects(scene)[connector], (0, 0, *stage_extents(scene))
+    if max(abs(width - output[2] * scale), abs(height - output[3] * scale)) > 2:
+        return [f"its capture is {width}x{height}, not {output} at {scale:.0%}"], {"compared": 0}
+    area = picture_area(style, output, desktop, scale, (width, height))
+    want = steady_colors(name, area, desktop_points(scene, output, scale, (width, height)))
+    record = {"output": output, "scale": scale, "area": area, "compared": len(want)}
+    if len(want) < BACKDROP_POINTS:
+        covers = [w["rect"] for w in scene.get("windows") or []]
+        return [f"too little of the desktop is clear: {len(want)} points, windows {covers}"], record
+    # The points must tell this placement from every other and from no picture.
+    others = {other: picture_area(other, output, desktop, scale, (width, height)) for other in BACKDROP_STYLES}
+    if stale:
+        others["the unplugged layout"] = picture_area(style, *stale, (width, height))
+    telling = record["telling"] = {
+        other: sum(area_color(name, place, *point) != color for point, color in want.items())
+        for other, place in others.items() if place != area}
+    telling["primary-color"] = sum(color != MAGENTA for color in want.values())
+    if min(telling.values()) < BACKDROP_TELLING:
+        return [f"the points do not tell {style} from the rest: {telling}"], record
+    wrong = [(point, seen, color) for point, color in want.items()
+             if not near_color(seen := ppm_pixel(width, height, pixels, *point), color, COLOR_TOLERANCE)]
+    record["wrong"] = len(wrong)
+    return ([f"{len(wrong)} of {len(want)} points are not {name} {style}, first "
+             + ", ".join(f"{point} is {seen}, not {color}" for point, seen, color in wrong[:3])] if wrong else [],
+            record)
+
+
+def source_patches(area, picture, points):
+    """The part of a `picture` (width, height), drawn over `area` of a head,
+    under the STOCK_PATCH square round each point: (width, height, corners)."""
+    left, top, wide, high = area
+    width, height = (math.ceil(STOCK_PATCH * whole / drawn) for whole, drawn in zip(picture, (wide, high)))
+    return width, height, [
+        (min(max(int((x - STOCK_PATCH // 2 - left) * picture[0] / wide), 0), picture[0] - width),
+         min(max(int((y - STOCK_PATCH // 2 - top) * picture[1] / high), 0), picture[1] - height)) for x, y in points]
+
+
+def patch_mean(frame, x, y):
+    """The mean colour of the STOCK_PATCH square round one of a frame's pixels."""
+    around = range(-(STOCK_PATCH // 2), STOCK_PATCH // 2 + 1)
+    pixels = [ppm_pixel(*frame, x + dx, y + dy) for dy in around for dx in around]
+    return tuple(round(sum(channel) / len(pixels), 1) for channel in zip(*pixels))
+
+
+def stock_problems(frame, size, scene, connector, scale, role, reference):
+    """The captured head against the `role` picture of stock_reference, as
+    (problems, what was compared)."""
+    if scene.get("overview_open"):
+        return ["the overview is open"], {"compared": 0}
+    if tuple(frame[:2]) != size:
+        return [f"the capture is {frame[0]}x{frame[1]}, not {size}"], {"compared": 0}
+    other = {"light": "dark", "dark": "light"}[role]
+    clear = desktop_points(scene, output_rects(scene)[connector], scale, size)
+    smooth = [point for point in clear if all(reference[r][point][1] <= STOCK_SPREAD for r in reference)]
+    record = {"clear": len(clear), "compared": len(smooth)}
+    if len(smooth) < BACKDROP_POINTS:
+        covers = [w["rect"] for w in scene.get("windows") or []]
+        return [f"too little of the desktop is clear and smooth: {len(smooth)} points, windows {covers}"], record
+    # No colour may pass for two of the light picture, the dark one and magenta.
+    colors = {point: (reference[role][point][0], reference[other][point][0], MAGENTA) for point in smooth}
+    record["telling"] = sum(not any(near_color(a, b, 2 * STOCK_TOLERANCE) for a, b in ((want, not_), (want, plain)))
+                            for want, not_, plain in colors.values())
+    if record["telling"] < BACKDROP_POINTS:
+        return [f"light, dark and magenta cannot be told apart: {record['telling']} of {len(smooth)} points"], record
+    seen = {point: patch_mean(frame, *point) for point in smooth}
+    wrong = [point for point in smooth if not near_color(seen[point], colors[point][0], STOCK_TOLERANCE)]
+    record.update(wrong=len(wrong), magenta=sum(near_color(seen[p], MAGENTA, STOCK_TOLERANCE) for p in wrong),
+                  other=sum(near_color(seen[p], colors[p][1], STOCK_TOLERANCE) for p in wrong),
+                  furthest=max(abs(a - b) for p in smooth for a, b in zip(seen[p], colors[p][0])),
+                  sample=[{"point": p, "seen": seen[p], "want": colors[p][0]} for p in (wrong or smooth)[:5]])
+    if not wrong:
+        return [], record
+    point = wrong[0]
+    return [f"{len(wrong)} of {len(smooth)} points are not the {role} picture, first {point} is {seen[point]}, not "
+            f"{colors[point][0]}; {record['other']} show the {other} picture, "
+            f"{record['magenta']} the magenta primary-color"], record
+
+
 def pick_exact_mode(monitor, width, height):
     for mode in monitor.get("mode_details") or ():
         if mode["width"] == width and mode["height"] == height:
@@ -1695,6 +3656,65 @@ def pick_scale_mode(monitor, required_scales):
         if all(any(abs(s - req) < 1e-3 for s in supported) for req in required_scales):
             candidates.append((mode["width"] * mode["height"], mode))
     return min(candidates, key=lambda item: item[0])[1] if candidates else None
+
+
+def picture_area(style, output, desktop, scale, size, picture=(PICTURE_SIZE, PICTURE_SIZE)):
+    """Where one output of `size` physical pixels draws a picture of `picture` pixels, as
+    (x, y, width, height) in those pixels: Mutter 51 meta-background.c
+    get_texture_area on the monitor's scaled rectangle, as `source_coordinate`
+    in crates/wallpaper/src/background.rs. `output` and `desktop`, the union of
+    the outputs, are logical."""
+    width, height = size
+    if style == "stretched":
+        return 0, 0, width, height
+    if style == "spanned":
+        return (round((desktop[0] - output[0]) * scale), round((desktop[1] - output[1]) * scale),
+                round(desktop[2] * scale), round(desktop[3] * scale))
+    # Centered is the picture's own size in physical pixels at every scale.
+    ratio = {"centered": 1, "zoom": max(width / picture[0], height / picture[1])}[style]
+    wide, high = (int(side * ratio) for side in picture)
+    return width // 2 - wide // 2, height // 2 - high // 2, wide, high
+
+
+def area_color(name, area, x, y):
+    """The colour a head shows at one pixel: the picture's, or primary-color
+    where the picture does not reach."""
+    left, top, width, height = area
+    column, row = (x - left) * PICTURE_SIZE / width, (y - top) * PICTURE_SIZE / height
+    if not (0 <= column < PICTURE_SIZE and 0 <= row < PICTURE_SIZE):
+        return MAGENTA
+    return picture_color(name, column, row)
+
+
+def steady_colors(name, area, points):
+    """The expected colour at each point that lies BACKDROP_MARGIN inside it."""
+    steady = {}
+    for x, y in points:
+        around = {area_color(name, area, x + dx, y + dy)
+                  for dx in (-BACKDROP_MARGIN, 0, BACKDROP_MARGIN) for dy in (-BACKDROP_MARGIN, 0, BACKDROP_MARGIN)}
+        if len(around) == 1:
+            steady[x, y] = around.pop()
+    return steady
+
+
+def desktop_points(scene, output, scale, size):
+    """The physical pixels of BACKDROP_GRID on one output where only the
+    desktop is drawn: clear of windows (and their shadows), of the pointer and
+    of every layer surface but one covering a whole output, which draws nothing
+    on an idle desktop."""
+    outputs = [o["rect"] for o in scene["outputs"]]
+    covers = [(window["rect"], 40) for window in scene.get("windows") or []
+              if window.get("workspace") in (None, scene.get("active_workspace"))]
+    covers += [(layer["rect"], 8) for layer in scene.get("layers") or []
+               if not any(contains(layer["rect"], rect) for rect in outputs)]
+    if scene.get("pointer_position"):
+        covers.append(([*scene["pointer_position"], 1, 1], 40))
+    grown = [(x - pad, y - pad, w + 2 * pad, h + 2 * pad) for (x, y, w, h), pad in covers]
+    columns, rows = BACKDROP_GRID
+    points = [(int((i + 0.5) * size[0] / columns), int((j + 0.5) * size[1] / rows))
+              for j in range(rows) for i in range(columns)]
+    return [(x, y) for x, y in points
+            if not any(inside((output[0] + x / scale, output[1] + y / scale), rect) for rect in grown)]
 
 
 def output_rects(scene):
@@ -1761,6 +3781,19 @@ def x11_dialog_problems(value):
     if abs(center(dialog["rect"])[0] - center(parent["rect"])[0]) > 2:
         problems.append(f"the dialog {dialog['rect']} is not centred on its parent {parent['rect']}")
     return problems
+
+
+def protocol_problem(result):
+    """Why one protocol-probe run did not pass, or None."""
+    code = result["exit"]
+    if code in (124, 137):
+        return f"exit {code}: timed out"
+    if code != 0:
+        why = next((line for line in result["stderr"].splitlines() if line.startswith("FAIL")), None)
+        return f"exit {code}: {why or 'no FAIL line; ' + result['stderr'].strip()[:200]}"
+    if not any(line.startswith("ok ") for line in result["stdout"].splitlines()):
+        return "exit 0 without an 'ok ' line"
+    return None
 
 
 def spans_outputs(rect, scene, first, second):
@@ -1855,37 +3888,122 @@ X11_APP_GATES = {
                      "(app-integration/x11-apps.json)",
 }
 GATES = ("V-XWAYLAND", *X11_APP_GATES, "V-PICKER", "V-PICKER-LOCKED", "V-INTROSPECT-SCREEN", "V-MULTI-OUTPUT",
-         "V-INTROSPECT-SANDBOX", "V-SERVICE-BOUNDARY", "V-GLOBAL-SHORTCUTS", "V-SWITCH-MONITOR",
-         "V-SCALE-MIXED")
+         "V-INTROSPECT-SANDBOX", "V-INTROSPECT-TRANSIENT", "V-INTROSPECT-PICK", "V-INTROSPECT-X11",
+         "V-SERVICE-BOUNDARY", "V-PICKER-FLATPAK", "V-PICKER-TEARDOWN", "V-CAPTURE-LOCK", "V-GLOBAL-SHORTCUTS",
+         "V-SWITCH-MONITOR", "V-SCALE-MIXED", "V-BACKGROUND-OUTPUTS", "V-BACKGROUND-STOCK",
+         "V-PICKER-OUTPUTS", "V-REMOVABLE-MEDIA", "V-IME", "V-SHORTCUT-INHIBIT", "V-VIEWPORTER",
+         "V-PROTOCOL-CLIENTS")
 
 
-def boundary_problems(report):
-    """Failures in one tuna-vm-service-boundary report. A forged name that the
-    bus refused or that was already owned never ran its capture controls; it is
-    recorded as such and is not a pass for that name's acquired case."""
+DBUS_ERROR = "org.freedesktop.DBus.Error."
+# The calls an untrusted app must be denied, by tuna-vm-service-boundary's
+# case names; run at baseline, while a forged name is held, and while locked.
+DENIAL_CONTROLS = ("typed-portal", "typed-file-chooser", "typed-global-shortcuts", "introspect-windows",
+                   "screencast-session", "screenshot", "screencast", "remote-desktop-session")
+CONTROL_COUNT = len(DENIAL_CONTROLS)
+CONNECTION_LIMIT = 32
+# Its other cases: the D-Bus error each must end in, or None for a display
+# that must complete wl_display.sync.
+BOUNDARY_CASES = {"typed-0": "InvalidArgs", "typed-4": "InvalidArgs", "tag-1025": "InvalidArgs",
+                  "tag-1024": None, "tag-wrong-type": None, "connection-bound": "LimitsExceeded",
+                  "slot-release": None}
+FORGED_NAMES = ("org.freedesktop.impl.portal.desktop.gnome", "org.gnome.Settings.GlobalShortcutsProvider",
+                "org.gnome.Nautilus")
+
+
+# V-INTROSPECT-TRANSIENT: tuna-vm-app-integration's introspect_refusals calls,
+# and GetAppState's error once Introspect refuses the portal backend.
+INTROSPECT_CALLS = tuple(f"{dest} {method}" for dest in ("org.gnome.Shell", "org.gnome.Shell.Introspect")
+                         for method in ("GetRunningApplications", "GetWindows"))
+PORTAL_REFUSED = "org.freedesktop.portal.Error.Failed"
+
+
+def refusal_problems(where, answer):
+    """Introspect denied the ordinary caller every list, and the portal
+    backend its own only while locked."""
+    problems = [f"{where}: ordinary caller's {call} was not denied: {answer['direct'].get(call, 'not run')}"
+                for call in INTROSPECT_CALLS if answer["direct"].get(call) != DBUS_ERROR + "AccessDenied"]
+    expected = PORTAL_REFUSED if where == "locked" else None
+    if answer["portal"] != expected:
+        problems.append(f"Background.GetAppState while {where} ended in {answer['portal']}, not {expected}")
+    return problems
+
+
+def control_problems(where, rows):
+    """All denial controls ran exactly once and each got AccessDenied."""
+    rows = rows or []
     problems = []
-    expected = {"org.freedesktop.impl.portal.desktop.gnome", "org.gnome.Settings.GlobalShortcutsProvider",
-                "org.gnome.Nautilus"}
-    if not report.get("uid"):
-        problems.append("the boundary client ran as root")
-    baseline = report.get("baseline") or []
-    if len(baseline) != 7:
-        problems.append(f"{len(baseline)} of 7 baseline denial controls ran")
-    problems.extend(f"{row.get('call')} was not denied: {row.get('error')}" for row in baseline if not row.get("denied"))
+    if sorted(str(row.get("name")) for row in rows) != sorted(DENIAL_CONTROLS):
+        missing = sorted(set(DENIAL_CONTROLS) - {row.get("name") for row in rows})
+        problems.append(f"{where}: {len(rows)} of {CONTROL_COUNT} denial controls ran, missing {missing}")
+    problems.extend(f"{where}: {row.get('name')} was not denied ({row.get('status')}): {row.get('reason')}"
+                    for row in rows if not row.get("denied") or row.get("status") != "passed"
+                    or row.get("error_name") != DBUS_ERROR + "AccessDenied")
+    return problems
+
+
+def case_problem(row):
+    """Why one of BOUNDARY_CASES did not pass, or None."""
+    name, reason = row.get("name"), row.get("reason")
+    if row.get("status") != "passed":
+        return f"{name} {row.get('status')}: {reason}"
+    expected = BOUNDARY_CASES[name]
+    if expected and row.get("error_name") != DBUS_ERROR + expected:
+        return f"{name} ended in {row.get('error_name')}, not {expected}: {reason}"
+    if not expected and row.get("completed") != 1:
+        return f"{name} did not complete wl_display.sync: {reason}"
+    if name == "connection-bound" and not 1 <= (row.get("opened") or 0) <= CONNECTION_LIMIT:
+        return f"{name}: {row.get('opened')} connections opened, not 1 to {CONNECTION_LIMIT}"
+    return None
+
+
+def boundary_problems(report, locked):
+    """Failures in one tuna-vm-service-boundary run: its unlocked report, and
+    its denial controls inside a session lock. A forged name that the bus
+    refused or that was already owned never ran its controls; it must say so
+    (unmeasured), and is not a pass for that name's acquired case."""
+    problems = []
+    inside = locked.get("report") or {}
+    if not report.get("uid") or not inside.get("uid"):
+        problems.append("the boundary client ran as root or not at all")
+    problems.extend(control_problems("baseline", report.get("baseline")))
     if not (report.get("ordinary") or {}).get("ok"):
         problems.append(f"two ordinary tagged displays did not complete wl_display.sync: {report.get('ordinary')}")
+    cases = report.get("cases") or []
+    names = sorted(str(row.get("name")) for row in cases)
+    if names != sorted(BOUNDARY_CASES):
+        problems.append(f"boundary cases {names} are not exactly {sorted(BOUNDARY_CASES)}")
+    problems.extend(filter(None, (case_problem(row) for row in cases if row.get("name") in BOUNDARY_CASES)))
     forged = {row.get("name"): row for row in report.get("forged") or []}
-    if set(forged) != expected:
-        problems.append(f"forged-name cases {sorted(forged)} are not exactly {sorted(expected)}")
+    if set(forged) != set(FORGED_NAMES):
+        problems.append(f"forged-name cases {sorted(map(str, forged))} are not exactly {sorted(FORGED_NAMES)}")
     for name, row in forged.items():
-        if "outcome" not in row:
+        if "outcome" not in row or type(row.get("acquired")) is not bool:
             problems.append(f"{name}: no recorded acquisition outcome")
-        for control in row.get("controls_while_owned") or []:
-            if not control.get("denied"):
-                problems.append(f"{name}: owning it let {control.get('call')} through")
-        if row.get("acquired") and len(row.get("controls_while_owned") or []) != 7:
-            problems.append(f"{name}: acquired but its controls did not all run")
+        if row.get("acquired"):
+            problems.extend(control_problems(f"holding {name}", row.get("controls_while_owned")))
+        if row.get("status") != ("passed" if row.get("acquired") else "unmeasured"):
+            problems.append(f"{name}: acquired={row.get('acquired')} but its held-name controls are "
+                            f"recorded as {row.get('status')}: {row.get('reason')}")
+    if locked.get("locked_before") is not True or locked.get("locked_after") is not True:
+        problems.append("the session was not locked before and after the locked controls")
+    problems.extend(control_problems("locked", inside.get("controls")))
     return problems
+
+
+def boundary_detail(report):
+    """V-SERVICE-BOUNDARY's passing record, with what was not measured."""
+    forged = report["forged"]
+    outcomes = ", ".join(f"{row['name']}={row['outcome']}" for row in forged)
+    held = [row["name"] for row in forged if row["acquired"]]
+    unmeasured = [row["name"] for row in forged if not row["acquired"]]
+    opened = next(row["opened"] for row in report["cases"] if row["name"] == "connection-bound")
+    return (f"the session user's ordinary app is denied all {CONTROL_COUNT} controls (typed bootstrap roles 1-3, "
+            "Introspect, ScreenCast, Screenshot, Screencast, RemoteDesktop), unlocked and in a locked session; "
+            "types 0 and 4 and a 1025-byte tag are InvalidArgs; ordinary, 1024-byte and wrong-type tags complete "
+            f"wl_display.sync; LimitsExceeded after {opened} connections and a closed slot is reusable; "
+            f"forged names: {outcomes}; controls denied while holding {held or 'none'}; "
+            f"unmeasured (not acquired): {unmeasured or 'none'} (app-integration/service-boundary*.json)")
 
 
 def run(qmp, connect, out, record, display_bus):
@@ -1914,19 +4032,24 @@ def run(qmp, connect, out, record, display_bus):
                "returned to the caller, bystander untouched (app-integration/picker-*.json)")
         locked = []
         for role in ("x11", "wayland"):
-            try:
-                locked.extend(lane.run_picker_locked(role))
-            except AppError as error:
-                locked.append(f"{role}: {error}")
+            for method in ("OpenFile", "SaveFile"):
+                try:
+                    locked.extend(f"{method} {f}" for f in lane.run_picker_locked(role, method))
+                except AppError as error:
+                    locked.append(f"{method} {role}: {error}")
         record("V-PICKER-LOCKED", not locked,
                "; ".join(locked)[:900] if locked else
-               "X11 and native Wayland callers with an open Nautilus dialog: after loginctl lock-session real "
-               "pointer and key input reaches neither the caller nor answers the picker; after unlock-session "
+               "X11 and native Wayland callers with an open Nautilus OpenFile or SaveFile dialog: after loginctl "
+               "lock-session real pointer and key input reaches neither the caller nor answers the picker, the "
+               "screen shows none of the caller and Alt+Print saves nothing; after unlock-session "
                "the dialog is still the focused modal child, Escape answers 1 and input returns "
                "(app-integration/picker-locked-*.json)")
         multi = []
         size = lane.run_screen_size(multi)
         sandbox = lane.run_sandbox()
+        transient = lane.run_transient()
+        pick = lane.run_pick()
+        x11_sandbox = lane.run_introspect_x11()
         record("V-INTROSPECT-SCREEN", not size,
                "; ".join(size)[:900] if size else
                "Introspect ScreenSize equals the union of Mutter logical monitors and notifies once per "
@@ -1940,22 +4063,50 @@ def run(qmp, connect, out, record, display_bus):
                "; ".join(sandbox)[:900] if sandbox else
                "xdg-desktop-portal-gnome Background.GetAppState reports the Flatpak-sandboxed app, not an "
                "unsandboxed client claiming its app ID, and drops it on exit (app-integration/introspect-sandbox.json)")
-        try:
-            report = lane.app("app-service-boundary", timeout=120)
-            lane.save("service-boundary.json", report)
-            boundary = boundary_problems(report)
-            acquired = sorted(r["name"] for r in report.get("forged", []) if r.get("acquired"))
-            outcomes = ", ".join(f"{r['name']}={r.get('outcome')}" for r in report.get("forged", []))
-        except AppError as error:
-            boundary, acquired, outcomes = [str(error)], [], ""
+        record("V-INTROSPECT-TRANSIENT", not transient,
+               "; ".join(transient)[:900] if transient else
+               "Background.GetAppState omits a Flatpak app whose only window is a dialog on another app's window, "
+               "reports it once it has a standalone window or its dialog loses the parent, and fails while the "
+               "session is locked; Introspect denies the user's ordinary caller GetWindows and "
+               "GetRunningApplications under both names, unlocked and locked (app-integration/introspect-transient.json)")
+        record("V-INTROSPECT-PICK", not pick,
+               "; ".join(pick)[:900] if pick else
+               "the installed ScreenCast portal's GNOME share dialog offers an ordinary window, a Flatpak app's window "
+               "and the transient dialog on it; Escape grants nothing; the dialog window picked with real keys and "
+               "Share gives one window stream of exactly its size; once closed it is no longer offered while the "
+               "other two are (app-integration/introspect-pick.json, introspect-pick-*.png)")
+        record("V-INTROSPECT-X11", not x11_sandbox,
+               "; ".join(x11_sandbox)[:900] if x11_sandbox else
+               "Background.GetAppState reports a Flatpak app whose only window is an X11 one under an unrelated "
+               "WM_CLASS, not an unsandboxed X11 client with that app's ID as its WM_CLASS, and drops the app on exit "
+               "(app-integration/introspect-x11.json)")
+        boundary, report = lane.run_service_boundary()
         record("V-SERVICE-BOUNDARY", not boundary,
-               "; ".join(boundary)[:900] if boundary else
-               "the session user's ordinary app is denied typed ServiceChannel bootstrap (roles 1-3) and "
-               "Introspect, ScreenCast, Screenshot and Screencast; two ordinary tagged displays complete "
-               f"wl_display.sync; forged-name outcomes recorded: {outcomes}; names actually acquired "
-               f"{acquired or 'none'}, each re-run against all capture controls (app-integration/service-boundary.json)")
-        # After V-SERVICE-BOUNDARY, whose forged provider name is free only
-        # until the real provider runs.
+               "; ".join(boundary)[:900] if boundary else boundary_detail(report))
+        # These after V-SERVICE-BOUNDARY, whose forged provider names are free
+        # only until the real providers run.
+        flatpak = lane.run_picker_flatpak()
+        record("V-PICKER-FLATPAK", not flatpak,
+               "; ".join(flatpak)[:900] if flatpak else
+               "a Flatpak caller without filesystem permission gets Nautilus OpenFile/SaveFile as focused, centred "
+               "children of its window; cancel answers 1 and grants nothing; accept grants that app alone the chosen "
+               "document, through which it reads or writes the exact content, while an ungranted sibling stays "
+               "unreadable; focus returns to the caller (app-integration/picker-flatpak.json)")
+        teardown = lane.run_picker_teardown()
+        record("V-PICKER-TEARDOWN", not teardown,
+               "; ".join(teardown)[:900] if teardown else
+               "X11 and native Wayland callers with an open Nautilus OpenFile dialog: when Nautilus is killed the dialog "
+               "goes, the caller gets one refusal without a URI, focus and input; the next request starts a new Nautilus "
+               "process of the same package, whose dialog Escape cancels; when the caller is killed its window and "
+               "dialog go, the bystander takes input under the same compositor process, and a new caller opens and "
+               "cancels a picker (app-integration/picker-teardown.json)")
+        capture = lane.run_capture_lock()
+        record("V-CAPTURE-LOCK", not capture,
+               "; ".join(capture)[:900] if capture else
+               "a window cast granted with real keys in the GNOME share dialog delivers frames; loginctl lock-session "
+               "closes the caller's portal session and removes its PipeWire node, and no frame arrives while locked; "
+               "after unlock-session neither node nor frames return, the old session opens no PipeWire remote and a new "
+               "request shows the share dialog again (app-integration/capture-lock.json)")
         shortcuts = lane.run_shortcuts()
         record("V-GLOBAL-SHORTCUTS", not shortcuts,
                "; ".join(shortcuts)[:900] if shortcuts else
@@ -1979,5 +4130,61 @@ def run(qmp, connect, out, record, display_bus):
                "GTK 4 Wayland client switches wp_fractional_scale across the 150%/200% boundary (both ways) with "
                "matching logical pointer events and physical pixels on both virtio-gpu heads; X11 client paints and "
                "takes clicks at 150%; unplug/replug restores saved per-topology scales (app-integration/scale-mixed.json)")
+        backgrounds = lane.run_background_outputs()
+        record("V-BACKGROUND-OUTPUTS", not backgrounds,
+               "; ".join(backgrounds)[:900] if backgrounds else
+               "installed backgrounds on both virtio-gpu heads, 150% beside 200%, in physical pixels: a PNG zoomed "
+               "whole on each output, centered at its own size over primary-color and spanned as one picture across "
+               "the two, and an SVG zoomed on each; with the second head unplugged the primary repaints spanned for "
+               "itself alone (app-integration/background-outputs.json, background-outputs-*.ppm)")
+        stock = lane.run_background_stock()
+        record("V-BACKGROUND-STOCK", not stock,
+               "; ".join(stock)[:900] if stock else
+               "the installed gnome-backgrounds package's own light/dark pair, zoomed on the primary head: its "
+               "physical pixels are the light picture under color-scheme default and the dark one under prefer-dark, "
+               "as GNOME's loader Glycin decodes them, over a magenta primary-color that never shows "
+               "(app-integration/background-stock.json, background-stock-*.ppm)")
+        outputs = lane.run_picker_outputs()
+        record("V-PICKER-OUTPUTS", not outputs,
+               "; ".join(outputs)[:900] if outputs else
+               "X11 and native Wayland callers on a hotplugged 125% output beside the 100% primary one: Nautilus "
+               "OpenFile/SaveFile cancel/accept dialogs open on the caller's output, centred and stacked above it; "
+               "exposed-parent clicks blocked, focus and input returned (app-integration/picker-outputs.json)")
+        from vm_removable_media import PASSED as media_passed, run as run_removable_media
+        media = run_removable_media(lane)
+        record("V-REMOVABLE-MEDIA", not media, "; ".join(media)[:900] if media else media_passed)
+        # After the GTK input gates: it changes the session's global IBus
+        # engine for its duration.
+        ime = lane.run_ime()
+        record("V-IME", not ime,
+               "; ".join(ime)[:900] if ime else
+               "the installed ibus-daemon and tuna-ibus-bridge with a proof engine: real keys in a GTK 4 entry wait "
+               "as preedit and Space commits 你好; the engine reads the surrounding text in characters and deletes "
+               "before the cursor; IBus's global text cursor is in the field's window and follows a real drag; the "
+               "shell's popup shows 你 尼 泥 under it and a real click commits 尼 without taking the focus "
+               "(app-integration/ime.json, ime-preedit.png, ime-candidates.png)")
+        inhibit = lane.run_shortcut_inhibit()
+        record("V-SHORTCUT-INHIBIT", not inhibit,
+               "; ".join(inhibit)[:900] if inhibit else
+               "a Wayland client's keyboard-shortcuts-inhibit request on the installed session stays inactive until the "
+               "shell's question, which names the app, is answered with real keys: Allow gives the client a real Super "
+               "tap, Super+Escape gives Super back to the shell; Deny never activates and Super opens the overview; a "
+               "second client of either app gets the remembered answer unasked, which the real PermissionStore holds as "
+               "GRANTED and DENIED (app-integration/shortcut-inhibit.json, shortcut-inhibit-*-question.png)")
+        viewport = lane.run_viewporter()
+        record("V-VIEWPORTER", not viewport,
+               "; ".join(viewport)[:900] if viewport else
+               "protocol-probe on the installed session (virtual GPU): wp_viewporter's three errors are raised, and a "
+               "160x200 source of a 320x200 buffer fills a 480x300 window with that half's green alone in the "
+               "scanned-out frame; the window goes with its client (app-integration/viewporter.json, viewporter.ppm)")
+        # Last: its activation probe leaves a notification.
+        clients = lane.run_protocol_clients()
+        record("V-PROTOCOL-CLIENTS", not clients,
+               "; ".join(clients)[:900] if clients else
+               "protocol-probe, run as the session user on the installed login compositor (virtual GPU): xdg-foreign "
+               "handles parent another client's window until revoked; wp_fifo_v1 updates are each presented in turn by "
+               "wp_presentation; an idle inhibitor holds only while its window is shown; a modal xdg-dialog dims its "
+               "parent and keeps its focus; an xdg-activation token focuses another client's window once, and only "
+               "with a serial and focus (app-integration/protocol-clients.json)")
     finally:
         lane.close()

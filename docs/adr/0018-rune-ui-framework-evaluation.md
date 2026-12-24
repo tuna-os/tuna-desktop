@@ -1,10 +1,14 @@
 # ADR 0018: Rune does not replace GTK4 and libadwaita in the shell
 
-- Status: Accepted for `main` (#2353, #2569); a maintainer can revise it
+- Status: Superseded by [ADR 0027](0027-rune-shell.md) for the shell and the
+  Rune dependency: the owner decided that the shell moves to Rune (#2569). The
+  toolkit-neutral applet contract below still holds
 - Date: 2026-12-23
 - Owner: project
 - Related: [#2353](https://github.com/tuna-os/tuna-desktop/issues/2353),
-  [#2569](https://github.com/tuna-os/tuna-desktop/issues/2569),
+  [#2569](https://github.com/tuna-os/tuna-desktop/issues/2569) (what happens
+  to the Runa branch),
+  [#2570](https://github.com/tuna-os/tuna-desktop/issues/2570) (the Runa epic),
   [ADR 0006](0006-gtk4-libadwaita-shell.md) (the current toolkit),
   [ADR 0012](0012-out-of-process-panel-applet-contract.md) (panel applets),
   [extensions](../extensions.md), [protocols](../protocols.md)
@@ -109,6 +113,42 @@ it follows dark style, high contrast, large text and reduced motion, under
 the same kinds of gates as the GTK shell. Its memory and start-up time are
 measured beside an equivalent GTK applet.
 
+## The Runa Tuna branch
+
+A proof of concept of the shell on Rune exists on the branch
+`claude/upbeat-dirac-m6jn8d`. It is not part of `main`. Its design is in the
+branch's
+[RFC 0001](https://github.com/tuna-os/tuna-desktop/blob/1c6da408e87c48e4f35a6d77baaaa30150d7ce40/docs/rfc/0001-runa-tuna.md)
+and its
+[own ADR 0023](https://github.com/tuna-os/tuna-desktop/blob/1c6da408e87c48e4f35a6d77baaaa30150d7ce40/docs/adr/0023-runa-tuna-proof-of-concept.md).
+That record is not `main`'s ADR 0023, which is about remote assistance. If the
+branch ever takes in `main`, its record must take a free number.
+
+Work on it continues on that branch only, as an experiment (#2569). Two issues
+come first, because they could rule Rune out:
+
+- [#2562](https://github.com/tuna-os/tuna-desktop/issues/2562): Orca reads open
+  menus;
+- [#2564](https://github.com/tuna-os/tuna-desktop/issues/2564): real hardware,
+  and no Vulkan driver.
+
+The other Runa feature issues wait for them.
+
+The project decides again when all of these hold for Runa:
+
+- it unlocks a session, and its lock screen has passed a security review;
+- Orca reads open menus;
+- it draws without a Vulkan driver;
+- its memory and frame times on real hardware are no worse than the GTK
+  shell's.
+
+Meeting this bar does not replace the GTK shell: that needs a new ADR. If
+#2562 or #2564 shows a blocker that cannot be fixed, work stops and the branch
+is kept for reference.
+
+`runa/` does not move to a repository of its own now. That is asked again only
+if the bar is met.
+
 ## Alternatives considered
 
 - **Adopt Rune for the shell.** Rejected: a rewrite onto an unreleased API,
@@ -117,7 +157,8 @@ measured beside an equivalent GTK applet.
   cargo feature. Rejected: even switched off it would put Rune's git
   dependency in `Cargo.lock`, and it could not show an applet, since the
   compositor refuses layer-shell to one. A throwaway probe outside the
-  repository answers the feasibility question (see Evidence).
+  repository answers the feasibility question (see Evidence). This stays
+  rejected for `main`; the Runa branch keeps its own lock file.
 - **Use Rune only for animated or GPU-heavy surfaces such as the overview.**
   Rejected: it brings the costs of a mixed shell, and no measured GTK limit
   calls for it.

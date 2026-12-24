@@ -1,8 +1,14 @@
 # GNOME 51 reference session for Tuna Desktop's pixel-parity harness
 # (scripts/tuna-gnome-reference). Fedora 45 ships GNOME 51.0.
+# ibus is the daemon GNOME Shell starts (its typelib is in ibus-libs, which
+# gnome-shell requires); the CJK font draws ibus-candidates.js's hanzi. GTK 4
+# comes with the apps. gnome-keyring and libsecret's secret-tool ask for
+# keyring-prompt.js's dialogs.
 FROM quay.io/fedora/fedora:45
 RUN dnf -y --enablerepo=updates-testing install gnome-shell mesa-dri-drivers dbus-daemon dbus-tools \
       adwaita-fonts-all adwaita-icon-theme glib2 python3-gobject python3-pyatspi \
       gnome-calculator nautilus gnome-text-editor gnome-backgrounds wayland-utils \
       orca speech-dispatcher procps-ng \
+      ibus google-noto-sans-cjk-vf-fonts \
+      gnome-keyring libsecret \
     && dnf clean all

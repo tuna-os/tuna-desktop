@@ -17,6 +17,7 @@ use crate::input::{Request, Typed};
 use crate::services::Ask;
 use crate::session::{Cmd, Cmds, Session};
 use crate::surfaces::Content;
+use crate::words::{tr, tr_or};
 
 /// How long it takes to come and go, in seconds.
 pub const SLIDE: f32 = KEYBOARD_ANIMATION_TIME_MS as f32 / 1000.0;
@@ -441,12 +442,13 @@ pub fn view(k: &Osk, cx: &mut Cx<Osk>) -> El {
     let card = el()
         .key("keyboard")
         .role("group")
-        .label("On-Screen Keyboard")
+        .label(tr_or("Screen Keyboard", "On-Screen Keyboard"))
         .size(size.0, size.1)
         .fill(Color::srgb(0x2e2e33))
         .hit()
         .child(el().w_full().h(1.0).fill(shell::tint(0.02)))
         .child(content);
+    let card = shell::behind(card, shell::glass().keyboard);
     match board.pulled.filter(|_| !board.visible) {
         Some(distance) => {
             let part = gesture_fraction(distance, size.1 as i32) as f32;
@@ -646,7 +648,7 @@ fn more_view(m: &MoreState, _: &mut Cx<MoreState>) -> El {
                 source_row(&format!("language-{i}"), name, None, *current)
                     .on_press(m.sender.on_press_with(SOURCE, i.to_string()))
             });
-            let settings = plain_row("keyboard-settings", "Keyboard Settings")
+            let settings = plain_row("keyboard-settings", &tr("Keyboard Settings"))
                 .on_press(m.sender.on_press_with(SETTINGS, ""));
             card(7.0)
                 .w_full()

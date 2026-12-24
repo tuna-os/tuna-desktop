@@ -157,6 +157,47 @@ fn sample_runs_reacts_and_exits_on_shutdown() {
     }
 }
 
+/// G-EXTENSIONS steps the sample through these with one press each.
+#[test]
+fn the_tone_sample_tones_all_three_contributions_and_its_toggle_keeps_the_tone() {
+    let mut h = Harness::start("Tone", &ALL);
+    let settle = |h: &mut Harness| {
+        let (seen, fault) = h.run(Duration::from_millis(400), Duration::from_secs(60));
+        assert_eq!(fault, None, "{seen:?}");
+    };
+    // The tone of the indicator, the menu and the toggle, and whether the
+    // toggle is on.
+    let shown = |h: &Harness| {
+        let drawn = |key: &str, kind: &str| {
+            serde_json::to_value(h.session.contribution(key).unwrap()).unwrap()[kind].clone()
+        };
+        let toggle = drawn("toggle", "Toggle");
+        let tones = [
+            drawn("cell", "Indicator"),
+            drawn("menu", "PanelMenu"),
+            toggle.clone(),
+        ]
+        .map(|c| c["tone"].as_str().unwrap().to_owned());
+        (tones, toggle["active"].as_bool().unwrap())
+    };
+    let all = |tone: &str| [tone; 3].map(str::to_owned);
+    settle(&mut h);
+    for tone in ["normal", "accent", "warning", "error", "normal"] {
+        assert_eq!(shown(&h), (all(tone), false));
+        if tone == "accent" {
+            for on in [true, false] {
+                let press = h.session.press("toggle", on).unwrap();
+                h.send(&press);
+                settle(&mut h);
+                assert_eq!(shown(&h), (all(tone), on));
+            }
+        }
+        let press = h.session.press("cell", false).unwrap();
+        h.send(&press);
+        settle(&mut h);
+    }
+}
+
 #[test]
 fn a_search_reaches_the_process_and_its_row_reports_back() {
     let mut h = Harness::start("Search", &ALL);

@@ -4,7 +4,7 @@
 
 **Status:** partial
 
-**Owner:** A `wl_shm` buffer already released to its client has no other copy, so recovery reads it again and asks the client to draw: until its next commit such a surface can show a frame the client was still drawing, or stay blank if the client has destroyed the buffer. X11 windows, cursors, drag icons and non-reactive popups cannot be asked and wait for their next change. The proof injects a status on a healthy context, so no GL call fails in it. Real hardware reset injection (including amdgpu debugfs) and the no-reset performance measurement remain unproven; both are deferred follow-ups for #1639.
+**Owner:** A `wl_shm` buffer already released to its client has no other copy, so recovery reads it again and asks the client to draw: until its next commit such a surface can show a frame the client was still drawing, or stay blank if the client has destroyed the buffer. X11 windows, cursors, drag icons and non-reactive popups cannot be asked and wait for their next change. The proof injects a status on a healthy context, so no GL call fails in it. Only real hardware reset injection (including amdgpu debugfs) remains unproven; the attended amdgpu run is tracked by #2295, with its [runbook](../hardware-qualification.md#gpu-reset-recovery-amdgpu).
 
 **Tests:**
 
@@ -27,3 +27,5 @@ D-GPU-RESET-LOCK repeats the reset in a locked session over a fullscreen window 
 It samples frames, so the first frame being lock-only rests on the unit test.
 Recovery preserves the lock state and invalidates renderer-owned surface textures and offscreen caches.
 Any failed render or buffer swap asks a robust context for its reset status.
+With recovery merged and no reset injected, the [paired GNOME 51 performance run on main](https://github.com/tuna-os/tuna-desktop/actions/runs/51415481472) of 2026-12-23 completed its budget check successfully.
+That run compares Tuna with GNOME 51 against the budgets in `docs/perf/budgets.json`; it is not a before/after measurement of the reset-status query alone.

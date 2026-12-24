@@ -134,7 +134,7 @@ Accepted differences from GNOME 51: touch points are mapped back through the zoo
 
 `scripts/tuna-gtk-accessibility-proof GTK_TEST_EXECUTABLE SOURCE_COMMIT ARTIFACT_DIRECTORY` runs the ignored `accessibility::tests::live_menu_and_focus_settings` test using actual GTK widgets, settings callbacks, and timers. Each run owns a mode 0700 runtime directory, private session and accessibility buses, a free Xvfb display, and memory settings, and records binary/source identity plus GTK version. A persistent guard queries the private bus for its daemon and registry processes, retains pidfds before the test starts, and verifies their exit before the runtime directory is removed. Query failure refuses proof. The dedicated focus schema fixture allows older hosts to exercise the new key without changing installed schemas or the user's settings.
 
-Scope: source GTK widget behavior on the recorded host. Nested shell pixels from real keys and the restart case are covered by the journey gates in the next section. External toolkit clients, native output sessions, the installed image and paired GNOME behavior still need qualification. Pure policy tests and this focused source proof alone do not close P-A11Y-05.
+Scope: source GTK widget behavior on the recorded host. Nested shell pixels from real keys and the restart case are covered by the journey gates in the next section. On the installed image, V-A11Y-CLIENT and V-A11Y-RESTART ([vm-lifecycle.md](vm-lifecycle.md)) cover GTK4 and GTK3 clients of the animation preference and the accessibility menu across a shell restart, and V-A11Y-FOCUS covers the focus timeout through GTK's native property. Paired GNOME behavior still needs qualification: its comparison has no main run yet. Qt clients are untested; the GTK3 client meets the requirement for a second toolkit. Pure policy tests and this focused source proof alone do not close P-A11Y-05.
 
 The wrapper emits `G-A11Y-PREFS pass` in `assertions.txt` only after the actual widget receipt, retained pidfds, verified registry/bus/launcher/Xvfb exits, and removed runtime directory all succeed. It clears previous receipts and assertions before starting. CI runs this proof explicitly; listing an ignored Cargo test is insufficient evidence that it ran.
 
@@ -147,7 +147,7 @@ Exact implementation source `88aa154950603ca5d60efc0d678b5a349c557fcc` was compi
 - Strict GTK lint: `cargo clippy -p tuna-shell-gtk --all-targets -- -D warnings` passed. Log: `/tmp/tuna-v1-a11y-clippy.log`.
 - Shellcheck, shell syntax, Rust formatting, and the 428-key settings inventory check passed.
 
-The manifest records host GTK **4.14.5**, private display/session/accessibility bus identities and mode 0700 runtime. `owned-accessibility.json` confirms retained pidfds and verified exit for the private registry and bus daemon; the runtime directory was removed. The newer native GTK property branch is source-reviewed and compiled but was not exercised on this host. The remaining qualification scope above applies; this is a partial P-A11Y-05 receipt.
+The manifest records host GTK **4.14.5**, private display/session/accessibility bus identities and mode 0700 runtime. `owned-accessibility.json` confirms retained pidfds and verified exit for the private registry and bus daemon; the runtime directory was removed. The newer native GTK property branch is source-reviewed and compiled but was not exercised on this host (V-A11Y-FOCUS now covers it on the installed image). The remaining qualification scope above applies; this is a partial P-A11Y-05 receipt.
 
 ## Focus indication and the accessibility menu in the running shell (#351)
 
@@ -163,10 +163,43 @@ Onset and expiration are separate assertions: the indication must first appear w
 
 Scope and remaining differences from GNOME 51:
 
-- These gates run in the nested GTK session on the CI host's GTK 4.14, so the older-toolkit timer path is exercised. The native `gtk-keyboard-focus-visible-timeout` property path (GTK 4.23.3 and later) is not exercised in a running shell.
+- These gates run in the nested GTK session on the CI host's GTK 4.14, so the older-toolkit timer path is exercised. The native `gtk-keyboard-focus-visible-timeout` property path (GTK 4.23.3 and later) is exercised in the running shell on the installed Marlin image by V-A11Y-FOCUS ([vm-lifecycle.md](vm-lifecycle.md)), which fails if the image's GTK lacks the property.
 - The installed-package run proves only the focus gates. It keeps its original shell for G-INSTALLED-STABLE, so it skips the restart gate.
-- Paired GNOME 51 captures and hardware sessions are still missing.
+- A paired GNOME 51 comparison of the menu, top bar focus and reduced motion exists (`scripts/lib/vm_a11y_prefs.py`, [vm-lifecycle.md](vm-lifecycle.md)). It runs in the native reference legs, on main and not on pull requests, and is report-only. No main run has recorded a result yet, so nothing here is measured against GNOME by it. Its motion part is expected to be inconclusive there, because GNOME Shell inhibits animations without hardware rendering. Hardware sessions are still missing.
+- Text size across the shell's dialogs is not yet verified ([#351](https://github.com/tuna-os/tuna-desktop/issues/351)): G-SETTINGS-FONT proves only the panel.
+- `show-status-shapes` covers the switches in the shell's menus only ([below](#status-shapes-on-menu-switches-351)).
+- Always-visible scrollbars in the shell's surfaces are not yet verified.
+- High contrast covers the surfaces listed in the next section only.
 - GNOME Shell's own St chrome does not read `keyboard-focus-visible-timeout`: a focused GNOME panel button stays lit for as long as it has key focus. Tuna's shell is GTK and applies the key, so with the default its panel indication clears after three seconds while focus stays. This is a known difference, not a GNOME behaviour.
+- GNOME Shell 51.0's overview does not read `reduced-motion`. Only `windowManager.js`, `boxpointer.js`, `unlockDialog.js` and `screenShield.js` do, so with `reduce` GNOME's overview still animates for 250 ms. Tuna's overview applies the key and snaps (`crates/compositor/src/overview.rs`, `allows_motion`; G-ANIMATIONS-OFF). This is a known difference, read from GNOME's source and not yet measured.
+
+## High Contrast in the shell (#351)
+
+GNOME Shell 51 loads another stylesheet while `org.gnome.desktop.a11y.interface high-contrast` is on ([`main.js`](https://github.com/GNOME/gnome-shell/blob/51.0/js/ui/main.js), `_loadDefaultStylesheet`). The GTK shell loads `crates/shell-gtk/src/high-contrast.css` over `style.css` in a provider of its own (`high_contrast.rs`), at start-up and live, and empties it when the key is off. The file holds overrides only. A host without the schema or the key stays as it is.
+
+The colours are GNOME 51's ([`_high-contrast-colors.scss`](https://github.com/GNOME/gnome-shell/blob/51.0/data/theme/gnome-shell-sass/_high-contrast-colors.scss), [`_drawing.scss`](https://github.com/GNOME/gnome-shell/blob/51.0/data/theme/gnome-shell-sass/_drawing.scss)): `#1a1a1a` menus and dialogs with a 50% white edge on menus, white text in place of grey, a 1px outline at 40% white inside each control, and a 2px accent ring on the focused one. Outlines are inset shadows, so no widget moves or changes size.
+
+Covered: the top bar's hover, focus and open states; every panel menu, with quick settings, its toggles and their menus, and the date menu with its cards; notification banners and list cards; and the modal dialogs of the end-session style (Run a Command and polkit among them), audio device selection and the close dialog.
+
+Not covered yet: the lock screen, the overview and dash, the switcher, the on-screen keyboard, the window menu, OSDs and the screenshot UI. The login screen has its own style ([greeter.md](greeter.md)).
+
+Differences from GNOME 51:
+
+- The top bar's hovered, focused and open buttons get an outline. GNOME changes nothing there.
+- Weekday headings, today's date and Bluetooth device states are full white, where GNOME keeps 50%. Stacked notification cards get an outline.
+- Accent-filled controls keep their normal fill. GNOME mixes 13% white into it, which lowers the contrast of the white text on it.
+
+Tests: `high_contrast_rules_follow_the_key_live`, `high_contrast_rules_load_at_start_up` and `high_contrast_stays_off_without_the_schema_or_its_key` cover the switch. `high_contrast_restyles_shell_surfaces_and_back` (`crates/shell-gtk/tests/high_contrast.rs`) runs under Xvfb: the file parses without errors, and the drawn pixels of a panel button, a menu, a toggle, a card, a banner and a dialog change and return while their sizes stay.
+
+**G-A11Y-HIGH-CONTRAST** runs in the nested shell, in the full journey and with `--a11y-focus-only`, not in the installed-package run. A real click opens quick settings and Alt+F2 opens Run a Command. For each, the gate takes a frame with the key off, on and off again without a shell restart. Inside the accessible tree's rectangles, the Settings and Lock Screen buttons must gain an outline on a darker menu, the dialog's hint must gain contrast on a darker card, and both must return to their first look (`scripts/lib/tuna-high-contrast-check.py`). Only those rectangles are read, so the clock does not count. The other covered surfaces rest on the stylesheet and the tests above.
+
+## Status shapes on menu switches (#351)
+
+GNOME Shell 51's popup menu switch shows its on or off shape while `org.gnome.desktop.a11y.interface show-status-shapes` is on, and none while it is off ([`popupMenu.js`, `Switch._updateIconOpacity`](https://github.com/GNOME/gnome-shell/blob/51.0/js/ui/popupMenu.js)). GtkSwitch already draws both shapes, under its handle, and shows them by `gtk-show-status-shapes`. GTK 4.22 takes that setting from the GNOME key on Wayland; GTK 4.14 does not. So `status_shapes.rs` draws nothing of its own: it sets the opacity of GtkSwitch's two images from the key, at start-up and live. A host without the schema or the key is left to GTK. The switch's size, accessible role, name and checked state do not change.
+
+Covered: the switch row of an extension's menu and the Auto Brightness switch. The Extensions window and extension settings windows are applications and are left to GTK.
+
+Tests: `status_shapes_follow_the_key_live`, `status_shapes_are_read_at_start_up` and `status_shapes_are_left_to_gtk_without_the_schema_or_its_key` cover the key. `status_shapes_appear_on_shell_menu_switches_and_go` (`crates/shell-gtk/tests/status_shapes.rs`) runs under Xvfb, with High Contrast off and on: on the production extension menu row, and on a switch set up as Auto Brightness's, the on and off states gain different shapes in the half the handle leaves free, the key off again restores every pixel, and the size stays. No paired GNOME 51 comparison has been made.
 
 ## On-screen keyboard (#349)
 

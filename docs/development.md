@@ -85,6 +85,7 @@ tuna-desktop/
 │   ├── backlight/            # tuna-backlight: bounded backlight/owned-connector reads
 │   ├── compositor/           # tuna-compositor and tuna-session binaries (Smithay)
 │   ├── ibus/                 # tuna-ibus: IBus wire values and property model (bridge, GTK panel)
+│   ├── ipp/                  # tuna-ipp: IPP codec and CUPS client (quick-settings printers)
 │   ├── output/               # tuna-output: compositor-owned native DRM output identity
 │   ├── shell-control-schema/ # tuna-shell-control: compositor/shell IPC protocol
 │   ├── shell-host/           # tuna-shell-host: shared toolkit-free shell logic and tuna-ibus-bridge
@@ -234,7 +235,7 @@ For deeper understanding of Tuna Desktop's design:
 ## Common tasks
 
 ### Adding a new protocol feature
-1. Define the protocol in `crates/shell-control-schema/`
+1. Add a named feature in `crates/shell-control-schema/src/features/`, by the steps in [API stability](api-stability.md#shell-control-protocol-tuna-shell-control)
 2. Implement compositor side in `crates/compositor/`
 3. Implement shell side in `crates/shell-gtk/` (and shared client/model in `crates/shell-host/` if needed)
 4. Add a protocol probe in `.spektacular/work/` if appropriate

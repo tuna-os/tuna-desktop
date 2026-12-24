@@ -48,9 +48,10 @@
 //!   same polls, whether or not history is enabled. Reaching the limit locks
 //!   the screen through the compositor lock, and the compositor then refuses
 //!   both a verified user and logind's `Unlock` until the limit is released
-//!   (`SetParentalLock`). The parent-extension flow and its lock-screen
-//!   presentation are pending (#1637): the password entry still shows, and
-//!   the right password is answered with the reason.
+//!   (`SetParentalLock`). Meanwhile the lock screen shows GNOME's shield in
+//!   the password entry's place (`lock.rs`), whose Ignore asks a parent for
+//!   more time (`RequestExtension`); only a new estimate from timerd
+//!   releases the limit, whatever the parent's answer said.
 //! - Grayscale and break fade-screen expose *desired* state
 //!   ([`ScreenTimeEvent::GrayscaleChanged`], [`BreakUiEvent::FadeScreen`]);
 //!   tuna-compositor has no desaturate/brightness effect hook yet, so applying
@@ -2485,6 +2486,9 @@ pub type EffectHook = Rc<dyn Fn(bool, bool) -> bool>;
 /// `CommandKind::SetParentalLock`. True once it has applied the value.
 pub type ParentalLockHook = Rc<dyn Fn(bool) -> bool>;
 
+/// Show or hide the lock screen's parental shield, on every tick.
+pub type ParentalShieldHook = Rc<dyn Fn(bool)>;
+
 /// Action keys and button labels for break notices. Keys are center action
 /// ids; labels are plain Header Case (GNOME 51 ships no verbatim strings
 /// for these buttons to match).
@@ -2527,6 +2531,7 @@ pub struct ShellHooks {
     pub break_action: BreakActionHook,
     pub effect_hook: EffectHook,
     pub parental_lock: ParentalLockHook,
+    pub parental_shield: ParentalShieldHook,
 }
 
 /// Reconcile effects on each tick, including an unchanged desired pair after
@@ -2616,12 +2621,16 @@ pub fn dispatch_screen_time(
     }
 }
 
-/// Send the parental verdict, on every tick: the hook sends only what the
-/// compositor has not applied. Returns whether nothing is outstanding.
-fn enforce_parental_limit(hooks: &ShellHooks, parental: &ParentalLimitSource) -> bool {
-    parental
-        .verdict()
-        .is_none_or(|locked| (hooks.parental_lock)(locked))
+/// Show the parental verdict on the lock screen and send it to the
+/// compositor, on every tick: each hook acts only on a change, or on what the
+/// compositor has not applied. No verdict changes neither. Returns whether
+/// nothing is outstanding.
+fn enforce_parental_limit(hooks: &ShellHooks, verdict: Option<bool>) -> bool {
+    let Some(reached) = verdict else {
+        return true;
+    };
+    (hooks.parental_shield)(reached);
+    (hooks.parental_lock)(reached)
 }
 
 /// Deliver parental-limit events: the resident notice, and the screen lock
@@ -2852,7 +2861,15 @@ fn screen_tick(rt: &Rc<RefCell<Runtime>>) {
     if rt.borrow().stopped {
         return;
     }
-    let (hooks, mut effect, mut limit_notice, mut parental_notice, events, parental_events) = {
+    let (
+        hooks,
+        mut effect,
+        mut limit_notice,
+        mut parental_notice,
+        events,
+        parental_events,
+        parental_verdict,
+    ) = {
         let mut r = rt.borrow_mut();
         let _ = r.clock.refresh();
         let controlled = r.clock.is_controlled();
@@ -2877,6 +2894,14 @@ fn screen_tick(rt: &Rc<RefCell<Runtime>>) {
             feed.clock_reached(now.wall_secs());
         }
         let parental_events = r.parental.poll(now.wall_secs());
+        let parental_verdict = r.parental.verdict();
+        if let Some(feed) = r
+            .parental_feed
+            .as_ref()
+            .filter(|_| parental_verdict == Some(false))
+        {
+            feed.limit_released();
+        }
         let parental_state = r.parental.state();
         if parental_state != r.parental_logged {
             r.parental_logged = parental_state;
@@ -2892,10 +2917,11 @@ fn screen_tick(rt: &Rc<RefCell<Runtime>>) {
             r.parental_notice,
             poll.events,
             parental_events,
+            parental_verdict,
         )
     };
     dispatch_screen_time(&hooks, &mut effect, &mut limit_notice, &events);
-    let parental_applied = enforce_parental_limit(&hooks, &rt.borrow().parental);
+    let parental_applied = enforce_parental_limit(&hooks, parental_verdict);
     dispatch_parental_limit(&hooks, &mut parental_notice, &parental_events);
     let mut r = rt.borrow_mut();
     r.parental_applied = parental_applied;
@@ -3041,6 +3067,15 @@ fn arm_break_timer(rt: &Rc<RefCell<Runtime>>) {
     }));
 }
 
+/// What the rest of the shell asks of the parental controls.
+#[cfg(not(test))]
+pub struct ParentalControls {
+    /// Ask a parent for more session time.
+    pub request_extension: Rc<dyn Fn()>,
+    /// Whether a parent has set session limits, reached or not.
+    pub session_limits_enabled: Rc<dyn Fn() -> bool>,
+}
+
 /// Start the live runtime: an immediate first poll, then screen-time boundary
 /// timers with a 30 s background cap and, while reminders are on, the 2 s
 /// break timer, live settings watches that re-poll at once (as
@@ -3051,7 +3086,7 @@ pub fn start(
     app: &gio::Application,
     hooks: ShellHooks,
     actions: Rc<RefCell<Vec<BreakActionKind>>>,
-) {
+) -> ParentalControls {
     let tracker = ScreenTimeTracker::new(
         read_screen_time_settings(),
         HistoryStore::new(history_path()),
@@ -3168,6 +3203,8 @@ pub fn start(
             }
         })
     };
+    let extension_feed = Rc::downgrade(&parental_feed);
+    let policy_feed = parental_feed.clone();
     rt.borrow_mut().parental_feed = Some(parental_feed);
     // The first polls run now so the startup edge, the limit state and any
     // due break apply immediately instead of a tick late.
@@ -3195,6 +3232,14 @@ pub fn start(
                 eprintln!("tuna-shell-gtk: wellbeing: shutdown flush failed: {e}");
             }
         });
+    }
+    ParentalControls {
+        request_extension: Rc::new(move || {
+            if let Some(feed) = extension_feed.upgrade() {
+                feed.request_extension();
+            }
+        }),
+        session_limits_enabled: Rc::new(move || policy_feed.session_limits_enabled()),
     }
 }
 
@@ -3468,7 +3513,7 @@ mod tests {
         now_secs: i64,
     ) {
         let events = source.poll(now_secs);
-        enforce_parental_limit(hooks, source);
+        enforce_parental_limit(hooks, source.verdict());
         dispatch_parental_limit(hooks, resident, &events);
     }
 
@@ -3540,14 +3585,41 @@ mod tests {
     }
 
     #[test]
+    fn parental_limit_shield_follows_the_verdict_even_if_it_cannot_be_sent() {
+        let (mut hooks, _) = recorded();
+        let shown = Rc::new(RefCell::new(Vec::new()));
+        let seen = shown.clone();
+        hooks.parental_shield = Rc::new(move |reached| seen.borrow_mut().push(reached));
+        hooks.parental_lock = Rc::new(|_| false);
+        let mut source = ParentalLimitSource::new(NO_MALCONTENT_FEED);
+        let mut resident = None;
+
+        parental_tick(&mut source, &hooks, &mut resident, T0);
+        assert!(shown.borrow().is_empty(), "no verdict changes nothing");
+
+        source.estimated_times_changed(parental_snapshot(true, true, Some(T0 + 100)), T0);
+        parental_tick(&mut source, &hooks, &mut resident, T0 + 99);
+        parental_tick(&mut source, &hooks, &mut resident, T0 + 100);
+        // Losing timerd keeps the limit, and the shield.
+        source.estimated_times_changed(parental_snapshot(false, true, None), T0 + 101);
+        parental_tick(&mut source, &hooks, &mut resident, T0 + 101);
+        source.estimated_times_changed(parental_snapshot(true, true, Some(T0 + 300)), T0 + 102);
+        parental_tick(&mut source, &hooks, &mut resident, T0 + 102);
+        assert_eq!(*shown.borrow(), [false, true, true, false]);
+    }
+
+    #[test]
     fn parental_limit_unconfirmed_verdict_is_retried_soon() {
         let (mut hooks, _) = recorded();
         let source = ParentalLimitSource::new(NO_MALCONTENT_FEED);
         hooks.parental_lock = Rc::new(|_| false);
-        assert!(enforce_parental_limit(&hooks, &source), "nothing to send");
+        assert!(
+            enforce_parental_limit(&hooks, source.verdict()),
+            "nothing to send"
+        );
         let mut source = ParentalLimitSource::new(parental_snapshot(true, true, Some(T0)));
         source.poll(T0);
-        assert!(!enforce_parental_limit(&hooks, &source));
+        assert!(!enforce_parental_limit(&hooks, source.verdict()));
         let now = Duration::from_secs(T0 as u64);
         let soon = Duration::from_millis(1050);
         assert_eq!(
@@ -4771,6 +4843,7 @@ mod tests {
                 })
             },
             parental_lock: Rc::new(|_| true),
+            parental_shield: Rc::new(|_| {}),
         }
     }
 

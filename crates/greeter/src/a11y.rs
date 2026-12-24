@@ -218,7 +218,7 @@ fn menu(icon: &str) -> (gtk::MenuButton, Vec<gtk::ToggleButton>) {
         grid.attach(&button, index % COLUMNS, index / COLUMNS, 1, 1);
         toggles.push(button);
     }
-    let popover = gtk::Popover::new();
+    let popover = tuna_osk::boxpointer::new_popover();
     popover.add_css_class("quick-settings");
     popover.set_child(Some(&grid));
     let button = gtk::MenuButton::new();
@@ -367,7 +367,35 @@ pub fn follow(window: &gtk::Window, control: &Rc<Control>, keyboard: &ScreenKeyb
         });
         keep(a11y);
     }
+    follow_motion();
     tuna_magnifier::gsettings::start_sync("tuna-greeter");
+}
+
+/// The menus' BoxPointer motion follows GNOME's animation settings, as the
+/// shell's does: off with `enable-animations`, the fade alone under
+/// `reduced-motion`.
+fn follow_motion() {
+    use tuna_osk::boxpointer;
+    boxpointer::set_trace(|line| crate::trace(&format!("greeter menu {line}")));
+    let interface = settings(INTERFACE_SCHEMA);
+    let a11y = settings(A11Y_INTERFACE_SCHEMA);
+    let apply = {
+        let (interface, a11y) = (interface.clone(), a11y.clone());
+        move || {
+            let policy =
+                tuna_shell_control::gsettings::motion_policy(interface.as_ref(), a11y.as_ref());
+            crate::trace(&format!("greeter a11y motion={}", policy.level.as_str()));
+            boxpointer::set_motion(policy);
+        }
+    };
+    apply();
+    for (settings, key) in [(interface, "enable-animations"), (a11y, "reduced-motion")] {
+        if let Some(settings) = settings {
+            let apply = apply.clone();
+            settings.connect_changed(Some(key), move |_, _| apply());
+            keep(settings);
+        }
+    }
 }
 
 /// The screen reader key's accelerators: gsd-media-keys' `screenreader`

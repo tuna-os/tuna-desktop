@@ -25,7 +25,7 @@ gi.require_version("Gdk", "4.0")
 # The backend typelib must load before GTK creates its first surface, or
 # PyGObject wraps that surface without the backend's methods.
 gi.require_version("GdkWayland" if sys.argv[1:2] != ["x11"] else "GdkX11", "4.0")
-from gi.repository import Gio, GLib, Gtk  # noqa: E402
+from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402
 if sys.argv[1:2] == ["x11"]:
     from gi.repository import GdkX11  # noqa: E402
 else:
@@ -44,7 +44,7 @@ SIZE = (1100, 700) if ROLE != "bystander" else (640, 420)
 state = {"role": ROLE, "nonce": NONCE, "pid": os.getpid(), "uid": os.getuid(),
          "app_id": APP_ID, "mapped": False, "active": False, "allocation": [0, 0],
          "button_allocation": [0, 0], "xid": None, "handle": None,
-         "clicks": 0, "keys": 0, "requests": [], "responses": [], "errors": []}
+         "scale": None, "clicks": 0, "keys": 0, "requests": [], "responses": [], "errors": []}
 
 
 def publish():
@@ -137,6 +137,13 @@ def activate(app):
     button = Gtk.Button(label=f"Tuna VM picker {ROLE}")
     button.set_hexpand(True)
     button.set_vexpand(True)
+    if ROLE != "bystander":
+        # Solid magenta in every state: the lane looks for it on the screen
+        # to prove a locked session shows nothing of the caller.
+        provider = Gtk.CssProvider()
+        provider.load_from_string("button { background: #ff00ff; box-shadow: none; }")
+        Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), provider,
+                                                  Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
     # Capture phase: every real release/press is counted before the
     # button's own click gesture claims the sequence.
     click = Gtk.GestureClick()
@@ -166,9 +173,11 @@ def activate(app):
     def tick(*_):
         allocation = [window.get_width(), window.get_height()]
         button_allocation = [button.get_width(), button.get_height()]
-        active = window.is_active()
-        if (allocation, button_allocation, active) != (state["allocation"], state["button_allocation"], state["active"]):
-            state.update(allocation=allocation, button_allocation=button_allocation, active=active)
+        surface = window.get_surface()
+        current = {"allocation": allocation, "button_allocation": button_allocation, "active": window.is_active(),
+                   "scale": surface.get_scale() if surface else None}
+        if any(state[name] != value for name, value in current.items()):
+            state.update(current)
             publish()
         return GLib.SOURCE_CONTINUE
 

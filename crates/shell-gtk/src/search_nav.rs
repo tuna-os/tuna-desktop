@@ -14,10 +14,15 @@
 //! with the arrows (no wrapping) and Tab (wrapping past the last result
 //! to the focus trap, which hands the keys back to the entry).
 //!
+//! A screen reader follows the focus, which stays in the entry, so the
+//! settled default is also announced ([`DefaultSpeech`], #352).
+//!
 //! [`navigate`] is St's `st_widget_real_navigate_focus` (st-widget.c)
 //! over a tree of result groups; [`Selection`] is the GTK side.
 
 use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::time::Duration;
 
 use gtk4 as gtk;
 use gtk4::prelude::*;
@@ -248,6 +253,84 @@ pub fn entry_passes(direction: Direction, cursor_at_end: bool, rtl: bool) -> boo
     }
 }
 
+/// How long the default result waits before it is spoken: typing goes on
+/// within it, and one announcement then follows the characters' echo.
+const SPEECH_SETTLE: Duration = Duration::from_millis(500);
+
+/// What a change does to the wait before the default result is spoken.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Wait {
+    Keep,
+    Restart,
+    Cancel,
+}
+
+/// When the screen reader hears the default result. GNOME speaks it as
+/// it is selected while the entry keeps the keys (a recorded GNOME 51
+/// Orca session, `gnome-orca-reference` run 51472733960); here it is
+/// spoken once per query, when the results have settled.
+#[derive(Debug, Default)]
+struct DefaultSpeech {
+    /// The running search's query; empty when none runs.
+    query: String,
+    spoken: bool,
+}
+
+impl DefaultSpeech {
+    /// The entry's text is searched for (blank: the search is over).
+    fn search(&mut self, text: &str, has_default: bool, entry_focused: bool) -> Wait {
+        let query = text.trim();
+        if query == self.query {
+            return Wait::Keep;
+        }
+        self.query = query.to_owned();
+        self.spoken = false;
+        self.wait(has_default, entry_focused)
+    }
+
+    /// The default result or the entry's focus changed.
+    fn wait(&self, has_default: bool, entry_focused: bool) -> Wait {
+        if has_default && entry_focused && !self.spoken && !self.query.is_empty() {
+            Wait::Restart
+        } else {
+            Wait::Cancel
+        }
+    }
+
+    /// The wait is over: the name to speak, if any. `text` is the
+    /// entry's, which may be ahead of the query.
+    fn settled(
+        &mut self,
+        text: &str,
+        default: Option<&str>,
+        entry_focused: bool,
+    ) -> Option<String> {
+        let name = default.filter(|name| !name.is_empty())?;
+        if self.wait(true, entry_focused) == Wait::Cancel || text.trim() != self.query {
+            return None;
+        }
+        self.spoken = true;
+        Some(name.to_owned())
+    }
+}
+
+/// A result's accessible name: its first label's text, which app tiles
+/// and provider rows (`overview::app_button`, `overview::result_row`)
+/// also set as their accessible label.
+fn result_name(result: &gtk::Widget) -> Option<String> {
+    if let Some(label) = result.downcast_ref::<gtk::Label>() {
+        return Some(label.text().into());
+    }
+    let mut child = result.first_child();
+    while let Some(widget) = child {
+        if let Some(name) = result_name(&widget) {
+            return Some(name);
+        }
+        child = widget.next_sibling();
+    }
+    None
+}
+
 /// The search results' selection: GNOME's default result and its
 /// highlight while the entry holds the keys.
 pub struct Selection {
@@ -256,8 +339,12 @@ pub struct Selection {
     roots: Vec<gtk::Widget>,
     /// The surface the boxes are measured in.
     surface: gtk::Widget,
+    /// The search entry, which the screen reader hears the default from.
+    entry: gtk::SearchEntry,
     default: RefCell<Option<gtk::Widget>>,
     highlight: Cell<bool>,
+    speech: RefCell<DefaultSpeech>,
+    speech_wait: RefCell<Option<glib::SourceId>>,
 }
 
 /// GNOME's `:selected` on a result: the style, and the accessible
@@ -296,12 +383,68 @@ fn keep_or_first<T>(
 }
 
 impl Selection {
-    pub fn new(roots: Vec<gtk::Widget>, surface: gtk::Widget) -> Self {
+    pub fn new(roots: Vec<gtk::Widget>, surface: gtk::Widget, entry: gtk::SearchEntry) -> Self {
         Self {
             roots,
             surface,
+            entry,
             default: RefCell::new(None),
             highlight: Cell::new(false),
+            speech: RefCell::default(),
+            speech_wait: RefCell::new(None),
+        }
+    }
+
+    /// The results are now for `text`; blank when the search is cleared or
+    /// the overview closes, and nothing more is spoken.
+    pub fn search(self: &Rc<Self>, text: &str) {
+        let has_default = self.default.borrow().is_some();
+        let wait = self
+            .speech
+            .borrow_mut()
+            .search(text, has_default, self.highlight.get());
+        self.apply(wait);
+    }
+
+    /// The default or the entry's focus changed: wait again, or stop.
+    fn update_wait(self: &Rc<Self>) {
+        let has_default = self.default.borrow().is_some();
+        let wait = self.speech.borrow().wait(has_default, self.highlight.get());
+        self.apply(wait);
+    }
+
+    fn apply(self: &Rc<Self>, wait: Wait) {
+        if wait == Wait::Keep {
+            return;
+        }
+        if let Some(source) = self.speech_wait.take() {
+            source.remove();
+        }
+        if wait == Wait::Restart {
+            let weak = Rc::downgrade(self);
+            let source = glib::timeout_add_local_once(SPEECH_SETTLE, move || {
+                if let Some(selection) = weak.upgrade() {
+                    selection.speech_wait.take();
+                    selection.speak_default();
+                }
+            });
+            self.speech_wait.replace(Some(source));
+        }
+    }
+
+    /// Speak the settled default result; the focus stays in the entry.
+    fn speak_default(&self) {
+        if !self.entry.is_mapped() {
+            return;
+        }
+        let name = self.default.borrow().as_ref().and_then(result_name);
+        let spoken = self.speech.borrow_mut().settled(
+            &self.entry.text(),
+            name.as_deref(),
+            self.highlight.get(),
+        );
+        if let Some(name) = spoken {
+            crate::accessibility::announce(&self.entry, &name);
         }
     }
 
@@ -314,7 +457,7 @@ impl Selection {
     /// section showing any becomes the default (search.js: a list
     /// section's first result is its first row, not its provider icon),
     /// and then stays the default until it goes (#1759).
-    pub fn refresh(&self) {
+    pub fn refresh(self: &Rc<Self>) {
         let first = || {
             self.roots.iter().find_map(|root| {
                 if !root.is_visible() {
@@ -354,15 +497,18 @@ impl Selection {
                 set_selected(new, self.highlight.get());
             }
             *default = first;
+            drop(default);
+            self.update_wait();
         }
     }
 
     /// `highlightDefault`: the entry took (or lost) the keys.
-    pub fn highlight(&self, on: bool) {
+    pub fn highlight(self: &Rc<Self>, on: bool) {
         self.highlight.set(on);
         if let Some(default) = self.default.borrow().as_ref() {
             set_selected(default, on);
         }
+        self.update_wait();
     }
 
     /// The results as St sees them: the shown containers and buttons,
@@ -694,5 +840,75 @@ mod tests {
             step(&t, Some("alpha"), Direction::TabForward, false),
             Some("bravo")
         );
+    }
+
+    /// A search for `text` with a default result and the entry focused.
+    fn searching(text: &str) -> DefaultSpeech {
+        let mut speech = DefaultSpeech::default();
+        assert_eq!(speech.search(text, true, true), Wait::Restart);
+        speech
+    }
+
+    #[test]
+    fn a_settled_query_speaks_its_default_once() {
+        let mut speech = searching("probe");
+        assert_eq!(
+            speech.settled("probe", Some("Grid Probe"), true).as_deref(),
+            Some("Grid Probe")
+        );
+        // The same query again, another default, the entry focused again.
+        assert_eq!(speech.search("probe", true, true), Wait::Keep);
+        assert_eq!(speech.search("probe ", true, true), Wait::Keep);
+        assert_eq!(speech.wait(true, true), Wait::Cancel);
+        assert_eq!(speech.settled("probe", Some("Speech Probe"), true), None);
+        // Another query speaks again, also when the default is the same.
+        assert_eq!(speech.search("prob", true, true), Wait::Restart);
+        assert_eq!(
+            speech.settled("prob", Some("Grid Probe"), true).as_deref(),
+            Some("Grid Probe")
+        );
+    }
+
+    #[test]
+    fn a_changed_query_or_default_restarts_the_wait() {
+        let mut speech = searching("p");
+        assert_eq!(speech.search("pr", true, true), Wait::Restart);
+        assert_eq!(speech.wait(true, true), Wait::Restart);
+        // Typed on, not searched for yet: the old query stays silent and
+        // the new one still speaks.
+        assert_eq!(speech.settled("pro", Some("Grid Probe"), true), None);
+        assert_eq!(speech.search("pro", true, true), Wait::Restart);
+        assert!(speech.settled("pro", Some("Grid Probe"), true).is_some());
+    }
+
+    #[test]
+    fn no_default_is_silent_until_a_provider_answers() {
+        let mut speech = DefaultSpeech::default();
+        assert_eq!(speech.search("probe", false, true), Wait::Cancel);
+        assert_eq!(speech.settled("probe", None, true), None);
+        assert_eq!(speech.settled("probe", Some(""), true), None);
+        assert_eq!(speech.wait(true, true), Wait::Restart);
+        assert!(speech.settled("probe", Some("Report"), true).is_some());
+    }
+
+    #[test]
+    fn the_default_is_silent_while_the_entry_lacks_the_keys() {
+        let mut speech = searching("probe");
+        assert_eq!(speech.wait(true, false), Wait::Cancel);
+        assert_eq!(speech.settled("probe", Some("Grid Probe"), false), None);
+        assert_eq!(speech.search("prob", true, false), Wait::Cancel);
+    }
+
+    #[test]
+    fn a_cleared_or_closed_search_cancels_the_wait() {
+        // Closing the overview ends the search with its text still there.
+        for text in ["", " ", "probe"] {
+            let mut speech = searching("probe");
+            assert_eq!(speech.search("", true, true), Wait::Cancel);
+            assert_eq!(speech.wait(true, true), Wait::Cancel);
+            assert_eq!(speech.settled(text, Some("Grid Probe"), true), None);
+            // The same query in the next search speaks again.
+            assert_eq!(speech.search("probe", true, true), Wait::Restart);
+        }
     }
 }

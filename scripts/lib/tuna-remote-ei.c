@@ -1,14 +1,98 @@
 /* Interoperability probe uses the installed libei, independently of Tuna Desktop's reis. */
 #include <libei.h>
 #include <poll.h>
+#include <signal.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <unistd.h>
+/* One line from the parent, within 15 seconds. */
+static bool acknowledged(void) {
+    struct pollfd ack = {.fd = STDIN_FILENO, .events = POLLIN};
+    char received;
+    return poll(&ack, 1, 15000) > 0 &&
+        read(STDIN_FILENO, &received, 1) == 1 && received == '\n';
+}
+
+/* `remote-ei FD touch`: a grant with a touchscreen (R-EIS-TOUCH). */
+static int touch(struct ei *ei) {
+    /* Writing to a revoked connection must not end the probe. */
+    signal(SIGPIPE, SIG_IGN);
+    for (int iteration = 0; iteration < 100; iteration++) {
+        ei_dispatch(ei);
+        struct ei_event *event;
+        while ((event = ei_get_event(ei))) {
+            enum ei_event_type type = ei_event_get_type(event);
+            if (type == EI_EVENT_DISCONNECT) return 4;
+            if (type == EI_EVENT_SEAT_ADDED)
+                ei_seat_bind_capabilities(ei_event_get_seat(event), EI_DEVICE_CAP_TOUCH, NULL);
+            if (type != EI_EVENT_DEVICE_RESUMED ||
+                !ei_device_has_capability(ei_event_get_device(event), EI_DEVICE_CAP_TOUCH)) {
+                ei_event_unref(event);
+                continue;
+            }
+            struct ei_device *device = ei_device_ref(ei_event_get_device(event));
+            ei_event_unref(event);
+            ei_device_start_emulating(device, 1);
+            puts("libei touch device resumed");
+            fflush(stdout);
+            /* The parent waits for the client to bind wl_touch. */
+            if (!acknowledged()) return 6;
+            struct ei_touch *tap = ei_device_touch_new(device);
+            ei_touch_down(tap, 640, 400);
+            ei_device_frame(device, ei_now(ei));
+            ei_touch_motion(tap, 680, 440);
+            ei_device_frame(device, ei_now(ei));
+            ei_touch_up(tap);
+            ei_device_frame(device, ei_now(ei));
+            /* A contact still down when the grant is revoked. */
+            struct ei_touch *held = ei_device_touch_new(device);
+            ei_touch_down(held, 600, 380);
+            ei_device_frame(device, ei_now(ei));
+            ei_dispatch(ei);
+            puts("libei touch frames sent");
+            fflush(stdout);
+            if (!acknowledged()) return 6;
+            /* The parent has revoked the grant: none of this may arrive. */
+            ei_touch_motion(held, 700, 460);
+            ei_device_frame(device, ei_now(ei));
+            struct ei_touch *late = ei_device_touch_new(device);
+            ei_touch_down(late, 640, 400);
+            ei_device_frame(device, ei_now(ei));
+            ei_touch_up(late);
+            ei_device_frame(device, ei_now(ei));
+            for (int wait = 0; wait < 50; wait++) {
+                ei_dispatch(ei);
+                while ((event = ei_get_event(ei))) {
+                    bool disconnected = ei_event_get_type(event) == EI_EVENT_DISCONNECT;
+                    ei_event_unref(event);
+                    if (disconnected) {
+                        puts("libei touch disconnected");
+                        ei_touch_unref(tap);
+                        ei_touch_unref(held);
+                        ei_touch_unref(late);
+                        ei_device_unref(device);
+                        ei_unref(ei);
+                        return 0;
+                    }
+                }
+                struct pollfd fd = {.fd = ei_get_fd(ei), .events = POLLIN};
+                poll(&fd, 1, 100);
+            }
+            return 8;
+        }
+        struct pollfd fd = {.fd = ei_get_fd(ei), .events = POLLIN};
+        poll(&fd, 1, 100);
+    }
+    return 5;
+}
+
 int main(int argc, char **argv) {
-    if (argc != 2) return 2;
+    if (argc != 2 && !(argc == 3 && strcmp(argv[2], "touch") == 0)) return 2;
     struct ei *ei = ei_new_sender(NULL);
     if (!ei || ei_setup_backend_fd(ei, atoi(argv[1])) != 0) return 3;
+    if (argc == 3) return touch(ei);
     bool keyboard = false, pointer = false;
     for (int iteration = 0; iteration < 100; iteration++) {
         ei_dispatch(ei);
@@ -18,9 +102,12 @@ int main(int argc, char **argv) {
             if (type == EI_EVENT_DISCONNECT) return 4;
             if (type == EI_EVENT_SEAT_ADDED)
                 ei_seat_bind_capabilities(ei_event_get_seat(event), EI_DEVICE_CAP_KEYBOARD,
-                    EI_DEVICE_CAP_POINTER_ABSOLUTE, EI_DEVICE_CAP_BUTTON, NULL);
+                    EI_DEVICE_CAP_POINTER_ABSOLUTE, EI_DEVICE_CAP_BUTTON,
+                    EI_DEVICE_CAP_TOUCH, NULL);
             if (type == EI_EVENT_DEVICE_RESUMED) {
                 struct ei_device *device = ei_event_get_device(event);
+                /* Asked for above, but this grant has no touchscreen. */
+                if (ei_device_has_capability(device, EI_DEVICE_CAP_TOUCH)) return 7;
                 ei_device_start_emulating(device, 1);
                 if (!pointer && ei_device_has_capability(device, EI_DEVICE_CAP_POINTER_ABSOLUTE)
                     && ei_device_has_capability(device, EI_DEVICE_CAP_BUTTON)) {
@@ -48,11 +135,7 @@ int main(int argc, char **argv) {
             ei_dispatch(ei);
             puts("libei keyboard and absolute pointer/button frames sent");
             fflush(stdout);
-            struct pollfd ack = {.fd = STDIN_FILENO, .events = POLLIN};
-            char received;
-            if (poll(&ack, 1, 15000) <= 0 ||
-                read(STDIN_FILENO, &received, 1) != 1 || received != '\n')
-                return 6;
+            if (!acknowledged()) return 6;
             ei_unref(ei);
             return 0;
         }

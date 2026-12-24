@@ -71,6 +71,7 @@ const KEY_STRUT_TOP: &str = "strut-top";
 const KEY_STRUT_BOTTOM: &str = "strut-bottom";
 const KEY_PRESET_COLUMN_WIDTHS: &str = "preset-column-widths";
 const KEY_INSERT_HINT: &str = "insert-hint";
+const KEY_SCRIPTING: &str = "scripting";
 const KEY_MOVE_LEAVES_LAYOUT: &str = "move-leaves-layout";
 const KEY_EDGE_PREVIEW_ENABLE: &str = "edge-preview-enable";
 const KEY_EDGE_PREVIEW_SCALE: &str = "edge-preview-scale";
@@ -79,6 +80,7 @@ const KEY_EDGE_PREVIEW_TIMEOUT_ENABLE: &str = "edge-preview-timeout-enable";
 const KEY_EDGE_PREVIEW_TIMEOUT: &str = "edge-preview-timeout";
 const KEY_KEEP_NAMED_WORKSPACES: &str = "keep-named-workspaces";
 const KEY_OPEN_ON_WORKSPACE: &str = "open-on-workspace";
+const KEY_WORKSPACES_WITHOUT_TOP_BAR: &str = "workspaces-without-top-bar";
 const KEY_SELECTION_BORDER_SIZE: &str = "selection-border-size";
 const KEY_SELECTION_BORDER_RADIUS: &str = "selection-border-radius";
 const KEY_FOCUS_RING_WIDTH: &str = "focus-ring-width";
@@ -88,6 +90,13 @@ const KEY_FOCUS_RING_URGENT_COLOR: &str = "focus-ring-urgent-color";
 const KEY_FOCUS_RING_ACTIVE_GRADIENT: &str = "focus-ring-active-gradient";
 const KEY_FOCUS_RING_INACTIVE_GRADIENT: &str = "focus-ring-inactive-gradient";
 const KEY_FOCUS_RING_URGENT_GRADIENT: &str = "focus-ring-urgent-gradient";
+const KEY_BORDER_WIDTH: &str = "border-width";
+const KEY_BORDER_ACTIVE_COLOR: &str = "border-active-color";
+const KEY_BORDER_INACTIVE_COLOR: &str = "border-inactive-color";
+const KEY_BORDER_URGENT_COLOR: &str = "border-urgent-color";
+const KEY_BORDER_ACTIVE_GRADIENT: &str = "border-active-gradient";
+const KEY_BORDER_INACTIVE_GRADIENT: &str = "border-inactive-gradient";
+const KEY_BORDER_URGENT_GRADIENT: &str = "border-urgent-gradient";
 const KEY_DEFAULT_COLUMN_WIDTH: &str = "default-column-width";
 const KEY_WINDOW_RULES: &str = "window-rules";
 const KEY_FOCUS_FOLLOWS_MOUSE_MAX_SCROLL: &str = "focus-follows-mouse-max-scroll";
@@ -176,6 +185,15 @@ impl RawWmPreferences {
             .rposition(|name| keep && !name.trim().is_empty())
             .map_or(0, |last| (last + 1).min(MAX_KEPT_WORKSPACES) as u32)
     }
+
+    /// Whether `scripting` lets scripts use `org.tuna.Shell.Strip` (#2014);
+    /// off when the schema or the key is missing.
+    pub(crate) fn strip_scripting(&self) -> bool {
+        self.strip
+            .as_ref()
+            .and_then(|strip| strip.scripting)
+            .unwrap_or(false)
+    }
 }
 
 /// The window layout as read.
@@ -187,7 +205,8 @@ pub(crate) struct RawLayout {
     pub(crate) previous: LayoutMode,
 }
 
-/// `org.tuna.shell.strip focus-ring-*` as read.
+/// `org.tuna.shell.strip focus-ring-*` as read, or the `border-*` keys of
+/// the same names.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct RawFocusRing {
     /// `focus-ring-width`.
@@ -215,11 +234,23 @@ pub(crate) struct RawRingGradients {
 
 impl From<&RawFocusRing> for crate::windows::FocusRing {
     fn from(raw: &RawFocusRing) -> Self {
-        let ring = Self::from_keys(raw.width, &raw.active, &raw.inactive, &raw.urgent);
-        match &raw.gradients {
+        raw.over(Self::default())
+    }
+}
+
+impl RawFocusRing {
+    /// The look the keys ask for, `default` where a colour is malformed.
+    fn over(&self, default: crate::windows::FocusRing) -> crate::windows::FocusRing {
+        let ring = default.with_keys(self.width, &self.active, &self.inactive, &self.urgent);
+        match &self.gradients {
             Some(raw) => ring.with_gradients(&raw.active, &raw.inactive, &raw.urgent),
             None => ring,
         }
+    }
+
+    /// The `border-*` keys' look.
+    pub(crate) fn border(&self) -> crate::windows::FocusRing {
+        self.over(crate::windows::FocusRing::border_default())
     }
 }
 
@@ -247,6 +278,8 @@ pub(crate) struct RawStripSettings {
     pub(crate) selection_style: Option<RawSelectionStyle>,
     /// The `focus-ring-*` keys; `None` when the schema lacks them.
     pub(crate) focus_ring: Option<RawFocusRing>,
+    /// The `border-*` keys; `None` when the schema lacks them.
+    pub(crate) border: Option<RawFocusRing>,
     /// `touchpad-swipe`'s nick; `None` when the schema lacks the key.
     pub(crate) touchpad_swipe: Option<String>,
     /// `strip-swipe-fingers`' nick; `None` when the schema lacks the key.
@@ -279,6 +312,9 @@ pub(crate) struct RawStripSettings {
     /// `open-on-workspace`, app id to workspace name; `None` when the
     /// schema lacks it.
     pub(crate) open_on_workspace: Option<HashMap<String, String>>,
+    /// `workspaces-without-top-bar`, workspace names; `None` when the
+    /// schema lacks it.
+    pub(crate) workspaces_without_top_bar: Option<Vec<String>>,
     /// `default-column-width`; `None` when the schema lacks it.
     pub(crate) default_column_width: Option<f64>,
     /// `window-rules`, unparsed; `None` when the schema lacks it.
@@ -289,6 +325,8 @@ pub(crate) struct RawStripSettings {
     pub(crate) animations: Option<AnimationKeys>,
     /// `drift-speed`; `None` when the schema lacks it.
     pub(crate) drift_speed: Option<i32>,
+    /// `scripting`; `None` when the schema lacks it.
+    pub(crate) scripting: Option<bool>,
 }
 
 #[derive(Clone, Copy)]
@@ -750,6 +788,8 @@ struct GioReader {
     focus_ring: bool,
     /// Whether `strip` has the `focus-ring-*-gradient` keys (strings).
     focus_ring_gradients: bool,
+    /// Whether `strip` has the `border-*` keys (an integer, strings).
+    strip_border: bool,
     /// Whether `strip` has `touchpad-swipe` (an enum, read as its nick).
     touchpad_swipe: bool,
     /// Whether `strip` has `strip-swipe-fingers` (an enum).
@@ -780,6 +820,8 @@ struct GioReader {
     strip_keep_named: bool,
     /// Whether `strip` has `open-on-workspace` (strings by string).
     strip_open_on: bool,
+    /// Whether `strip` has `workspaces-without-top-bar` (strings).
+    strip_without_top_bar: bool,
     /// Whether `strip` has `default-column-width` (a double).
     strip_default_width: bool,
     /// Whether `strip` has `window-rules` (an array of dictionaries).
@@ -790,6 +832,8 @@ struct GioReader {
     strip_animations: bool,
     /// Whether `strip` has `drift-speed` (an integer).
     strip_drift_speed: bool,
+    /// Whether `strip` has `scripting` (a boolean).
+    strip_scripting: bool,
     /// `org.gnome.desktop.a11y.interface`, when it has `high-contrast`.
     a11y: Option<gio::Settings>,
     /// `org.tuna.shell.mosaic`, when installed with `overflow`.
@@ -988,6 +1032,21 @@ impl GioReader {
                     ],
                 )
             });
+        self.strip_border = self.strip.is_some()
+            && strip.is_some_and(|schema| {
+                schema_matches(
+                    schema,
+                    &[
+                        (KEY_BORDER_WIDTH, "i"),
+                        (KEY_BORDER_ACTIVE_COLOR, "s"),
+                        (KEY_BORDER_INACTIVE_COLOR, "s"),
+                        (KEY_BORDER_URGENT_COLOR, "s"),
+                        (KEY_BORDER_ACTIVE_GRADIENT, "s"),
+                        (KEY_BORDER_INACTIVE_GRADIENT, "s"),
+                        (KEY_BORDER_URGENT_GRADIENT, "s"),
+                    ],
+                )
+            });
         self.touchpad_swipe = self.strip.is_some()
             && strip.is_some_and(|schema| schema_matches(schema, &[(KEY_TOUCHPAD_SWIPE, "s")]));
         self.strip_swipe_fingers = self.strip.is_some()
@@ -1027,6 +1086,8 @@ impl GioReader {
         self.strip_presets = self.strip.is_some()
             && strip
                 .is_some_and(|schema| schema_matches(schema, &[(KEY_PRESET_COLUMN_WIDTHS, "ad")]));
+        self.strip_scripting = self.strip.is_some()
+            && strip.is_some_and(|schema| schema_matches(schema, &[(KEY_SCRIPTING, "b")]));
         self.strip_insert_hint = self.strip.is_some()
             && strip.is_some_and(|schema| schema_matches(schema, &[(KEY_INSERT_HINT, "b")]));
         self.strip_move_leaves_layout = self.strip.is_some()
@@ -1050,6 +1111,10 @@ impl GioReader {
         self.strip_open_on = self.strip.is_some()
             && strip
                 .is_some_and(|schema| schema_matches(schema, &[(KEY_OPEN_ON_WORKSPACE, "a{ss}")]));
+        self.strip_without_top_bar = self.strip.is_some()
+            && strip.is_some_and(|schema| {
+                schema_matches(schema, &[(KEY_WORKSPACES_WITHOUT_TOP_BAR, "as")])
+            });
         self.strip_default_width = self.strip.is_some()
             && strip
                 .is_some_and(|schema| schema_matches(schema, &[(KEY_DEFAULT_COLUMN_WIDTH, "d")]));
@@ -1124,6 +1189,7 @@ impl GioReader {
             selection_style: false,
             focus_ring: false,
             focus_ring_gradients: false,
+            strip_border: false,
             touchpad_swipe: false,
             strip_swipe_fingers: false,
             workspace_swipe_fingers: false,
@@ -1139,11 +1205,13 @@ impl GioReader {
             strip_edge_previews: false,
             strip_keep_named: false,
             strip_open_on: false,
+            strip_without_top_bar: false,
             strip_default_width: false,
             window_rules: false,
             strip_hover_max_scroll: false,
             strip_animations: false,
             strip_drift_speed: false,
+            strip_scripting: false,
             a11y: None,
             mosaic: None,
             launcher: None,
@@ -1176,7 +1244,7 @@ impl NativeReader for GioReader {
             }
             if self.strip_move_leaves_layout {
                 strip
-                    .set_boolean(KEY_MOVE_LEAVES_LAYOUT, true)
+                    .set_boolean(KEY_MOVE_LEAVES_LAYOUT, false)
                     .expect("set the move-leaves-layout fixture");
             }
             if self.strip_edge_previews {
@@ -1342,6 +1410,25 @@ impl NativeReader for GioReader {
                 } else {
                     None
                 },
+                border: if self.strip_border {
+                    let text = |key| strip.value(key).get::<String>().ok_or_else(error);
+                    Some(RawFocusRing {
+                        width: strip
+                            .value(KEY_BORDER_WIDTH)
+                            .get::<i32>()
+                            .ok_or_else(error)?,
+                        active: text(KEY_BORDER_ACTIVE_COLOR)?,
+                        inactive: text(KEY_BORDER_INACTIVE_COLOR)?,
+                        urgent: text(KEY_BORDER_URGENT_COLOR)?,
+                        gradients: Some(RawRingGradients {
+                            active: text(KEY_BORDER_ACTIVE_GRADIENT)?,
+                            inactive: text(KEY_BORDER_INACTIVE_GRADIENT)?,
+                            urgent: text(KEY_BORDER_URGENT_GRADIENT)?,
+                        }),
+                    })
+                } else {
+                    None
+                },
                 touchpad_swipe: if self.touchpad_swipe {
                     Some(
                         strip
@@ -1410,6 +1497,11 @@ impl NativeReader for GioReader {
                 } else {
                     None
                 },
+                scripting: if self.strip_scripting {
+                    Some(strip.value(KEY_SCRIPTING).get::<bool>().ok_or_else(error)?)
+                } else {
+                    None
+                },
                 insert_hint: if self.strip_insert_hint {
                     Some(
                         strip
@@ -1464,6 +1556,16 @@ impl NativeReader for GioReader {
                         strip
                             .value(KEY_OPEN_ON_WORKSPACE)
                             .get::<HashMap<String, String>>()
+                            .ok_or_else(error)?,
+                    )
+                } else {
+                    None
+                },
+                workspaces_without_top_bar: if self.strip_without_top_bar {
+                    Some(
+                        strip
+                            .value(KEY_WORKSPACES_WITHOUT_TOP_BAR)
+                            .get::<Vec<String>>()
                             .ok_or_else(error)?,
                     )
                 } else {
@@ -1764,7 +1866,7 @@ mod tests {
         <key name='gaps' type='i'><default>16</default></key>\
         <key name='preset-column-widths' type='ad'><default>[0.3333333333, 0.5, 0.6666666667]</default></key>\
         <key name='insert-hint' type='b'><default>true</default></key>\
-        <key name='move-leaves-layout' type='b'><default>false</default></key>\
+        <key name='move-leaves-layout' type='b'><default>true</default></key>\
         <key name='edge-preview-enable' type='b'><default>true</default></key>\
         <key name='edge-preview-scale' type='d'><range min='0.05' max='0.5'/><default>0.15</default></key>\
         <key name='edge-preview-click-enable' type='b'><default>true</default></key>\
@@ -1927,7 +2029,7 @@ mod tests {
                 .strip
                 .as_ref()
                 .and_then(|strip| strip.move_leaves_layout),
-            Some(false)
+            Some(true)
         );
         assert_eq!(
             first
@@ -2022,7 +2124,7 @@ mod tests {
                 .strip
                 .as_ref()
                 .and_then(|strip| strip.move_leaves_layout),
-            Some(true)
+            Some(false)
         );
         assert_eq!(
             changed
@@ -2068,6 +2170,13 @@ mod tests {
             (KEY_FOCUS_RING_ACTIVE_GRADIENT, "'#ff0000 #0000ff'"),
             (KEY_FOCUS_RING_INACTIVE_GRADIENT, "'#00ff00 #000000 90'"),
             (KEY_FOCUS_RING_URGENT_GRADIENT, "'#0000ff #ffffff 45'"),
+            (KEY_BORDER_WIDTH, "6"),
+            (KEY_BORDER_ACTIVE_COLOR, "'#00ffff'"),
+            (KEY_BORDER_INACTIVE_COLOR, "'#ff00ff'"),
+            (KEY_BORDER_URGENT_COLOR, "'#ffff00'"),
+            (KEY_BORDER_ACTIVE_GRADIENT, "'#00ffff #000000'"),
+            (KEY_BORDER_INACTIVE_GRADIENT, "'#ff00ff #000000 90'"),
+            (KEY_BORDER_URGENT_GRADIENT, "'#ffff00 #000000 45'"),
             (KEY_CENTER_FOCUSED_COLUMN, "'on-overflow'"),
             (KEY_STRIP_GAPS, "24"),
             (KEY_STRUT_LEFT, "40"),
@@ -2076,7 +2185,7 @@ mod tests {
             (KEY_STRUT_BOTTOM, "30"),
             (KEY_PRESET_COLUMN_WIDTHS, "[0.25, 0.75]"),
             (KEY_INSERT_HINT, "false"),
-            (KEY_MOVE_LEAVES_LAYOUT, "true"),
+            (KEY_MOVE_LEAVES_LAYOUT, "false"),
             (KEY_EDGE_PREVIEW_ENABLE, "false"),
             (KEY_EDGE_PREVIEW_SCALE, "0.3"),
             (KEY_EDGE_PREVIEW_CLICK_ENABLE, "false"),
@@ -2084,6 +2193,7 @@ mod tests {
             (KEY_EDGE_PREVIEW_TIMEOUT, "250"),
             (KEY_KEEP_NAMED_WORKSPACES, "true"),
             (KEY_OPEN_ON_WORKSPACE, "{'org.gnome.Geary': 'Mail'}"),
+            (KEY_WORKSPACES_WITHOUT_TOP_BAR, "['Mail']"),
             (KEY_DEFAULT_COLUMN_WIDTH, "0.25"),
             (
                 KEY_WINDOW_RULES,
@@ -2104,6 +2214,13 @@ mod tests {
             (KEY_WINDOW_OPEN_ANIMATION, "'off'"),
             (KEY_WINDOW_CLOSE_ANIMATION, "'spring'"),
             (KEY_DRIFT_SPEED, "5"),
+            (KEY_SCRIPTING, "true"),
+        ];
+        // Keys only the GTK shell reads; its `workspace_names` tests cover them.
+        const SHELL_ONLY: &[&str] = &[
+            "workspace-backgrounds",
+            "workspace-colors",
+            "workspace-directories",
         ];
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(
@@ -2115,7 +2232,7 @@ mod tests {
             dir.path(),
             &format!("<schemalist>{ENUM_XML}{WM_XML}</schemalist>"),
         );
-        // A key added to the shipped schema must be added here too.
+        // A key added to the shipped schema must be added to a list above too.
         let schemas = gio::SettingsSchemaSource::from_directory(dir.path(), None, false).unwrap();
         let mut shipped: Vec<String> = schemas
             .lookup(STRIP_SCHEMA, false)
@@ -2126,6 +2243,7 @@ mod tests {
             .collect();
         shipped.sort();
         let mut covered: Vec<&str> = CHANGES.iter().map(|(key, _)| *key).collect();
+        covered.extend(SHELL_ONLY);
         covered.sort();
         assert_eq!(shipped, covered);
 
@@ -2134,7 +2252,11 @@ mod tests {
         let poll_at = Instant::now();
         let reader = gio_reader(&wake, dir.path().to_path_buf(), false, false);
         let mut before = completed(&reader, &mut loop_, poll_at).strip;
-        assert!(before.is_some());
+        assert_eq!(
+            before.as_ref().and_then(|strip| strip.move_leaves_layout),
+            Some(true),
+            "a dragged window leaves the strip by default, as in niri"
+        );
         for &(key, value) in CHANGES {
             // Names the key if the wait below fails.
             eprintln!("changing only {key}");
@@ -2156,6 +2278,7 @@ mod tests {
             last.open_on_workspace,
             Some(HashMap::from([("org.gnome.Geary".into(), "Mail".into())]))
         );
+        assert_eq!(last.workspaces_without_top_bar, Some(vec!["Mail".into()]));
         // The selection's size and radius each read their own key.
         assert_eq!(
             last.selection_style
@@ -2180,6 +2303,19 @@ mod tests {
                 active_gradient: gradient([1.0, 0.0, 0.0], [0.0, 0.0, 1.0], 180),
                 inactive_gradient: gradient([0.0, 1.0, 0.0], [0.0; 3], 90),
                 urgent_gradient: gradient([0.0, 0.0, 1.0], [1.0; 3], 45),
+            })
+        );
+        // So does each part of the border.
+        assert_eq!(
+            last.border.as_ref().map(RawFocusRing::border),
+            Some(crate::windows::FocusRing {
+                width: 6,
+                active: [0.0, 1.0, 1.0],
+                inactive: [1.0, 0.0, 1.0],
+                urgent: [1.0, 1.0, 0.0],
+                active_gradient: gradient([0.0, 1.0, 1.0], [0.0; 3], 180),
+                inactive_gradient: gradient([1.0, 0.0, 1.0], [0.0; 3], 90),
+                urgent_gradient: gradient([1.0, 1.0, 0.0], [0.0; 3], 45),
             })
         );
         // The rules reach the matcher in the shape the schema stores.
@@ -2277,6 +2413,47 @@ mod tests {
         retire(&reader);
     }
 
+    /// A schema from before the border keys keeps the other strip
+    /// settings, and the shipped one has niri's border, off (#2027).
+    #[test]
+    fn a_schema_without_the_border_keys_keeps_the_strip_settings() {
+        let shipped = include_str!("../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml");
+        let (before, rest) = shipped.split_once("<key name=\"border-width\"").unwrap();
+        let (_, after) = rest
+            .split_once("<key name=\"center-focused-column\"")
+            .unwrap();
+        let older = format!("{before}<key name=\"center-focused-column\"{after}");
+        assert!(!older.contains("name=\"border-"));
+        let read = |schema: &str| {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join("ship.gschema.xml"), schema).unwrap();
+            compile(
+                dir.path(),
+                &format!("<schemalist>{ENUM_XML}{WM_XML}</schemalist>"),
+            );
+            let (wake, mut loop_) = wake_loop();
+            let reader = gio_reader(&wake, dir.path().to_path_buf(), false, false);
+            let raw = completed(&reader, &mut loop_, Instant::now());
+            retire(&reader);
+            raw.strip.unwrap()
+        };
+        let old = read(&older);
+        let new = read(shipped);
+        assert_eq!(old.border, None);
+        assert_eq!(
+            new.border.as_ref().map(RawFocusRing::border),
+            Some(crate::windows::FocusRing::border_default())
+        );
+        assert!(old.focus_ring.is_some() && old.gaps.is_some());
+        assert_eq!(
+            old,
+            RawStripSettings {
+                border: None,
+                ..new
+            }
+        );
+    }
+
     /// An installed schema from before `drift-speed` keeps every other key.
     #[test]
     fn a_schema_without_drift_speed_keeps_the_strip_keys() {
@@ -2300,6 +2477,83 @@ mod tests {
                 .unwrap();
             assert_eq!(strip.drift_speed, speed);
             assert_eq!(strip.animations, Some(AnimationKeys::default()));
+            retire(&reader);
+        }
+    }
+
+    /// The switch of the strip's D-Bus interface (#2014) ships off, is
+    /// followed live both ways, and is off in a schema from before it.
+    #[test]
+    fn strip_scripting_is_off_by_default_and_followed_live() {
+        let shipped = include_str!("../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml");
+        let (before, rest) = shipped.split_once("<key name=\"scripting\"").unwrap();
+        let (_, after) = rest.split_once("</key>").unwrap();
+        for (schema, has_key) in [
+            (shipped.to_owned(), true),
+            (format!("{before}{after}"), false),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join("ship.gschema.xml"), schema).unwrap();
+            compile(
+                dir.path(),
+                &format!("<schemalist>{ENUM_XML}{WM_XML}</schemalist>"),
+            );
+            let (wake, mut loop_) = wake_loop();
+            let poll_at = Instant::now();
+            let reader = gio_reader(&wake, dir.path().to_path_buf(), false, false);
+            let mut read = completed(&reader, &mut loop_, poll_at);
+            assert!(!read.strip_scripting());
+            assert_eq!(
+                read.strip.as_ref().unwrap().scripting,
+                has_key.then_some(false)
+            );
+            for on in [true, false].into_iter().filter(|_| has_key) {
+                let source = glib::idle_source_new(None, glib::Priority::DEFAULT, move || {
+                    LOCAL.with(|local| {
+                        let local = local.borrow();
+                        let native = local.as_ref().unwrap().native.as_ref().unwrap();
+                        native.set_strip_key(KEY_SCRIPTING, if on { "true" } else { "false" });
+                    });
+                    glib::ControlFlow::Break
+                });
+                source.attach(Some(&reader.shared.context));
+                read = completed(&reader, &mut loop_, poll_at);
+                assert_eq!(read.strip_scripting(), on);
+            }
+            // Without the schema nothing turns it on.
+            read.strip = None;
+            assert!(!read.strip_scripting());
+            retire(&reader);
+        }
+    }
+
+    /// An installed schema from before `workspaces-without-top-bar` keeps
+    /// every other key.
+    #[test]
+    fn a_schema_without_workspaces_without_top_bar_keeps_the_strip_keys() {
+        let shipped = include_str!("../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml");
+        let (before, rest) = shipped
+            .split_once("<key name=\"workspaces-without-top-bar\"")
+            .unwrap();
+        let (_, after) = rest.split_once("</key>").unwrap();
+        for (schema, names) in [
+            (shipped.to_owned(), Some(Vec::new())),
+            (format!("{before}{after}"), None),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join("ship.gschema.xml"), schema).unwrap();
+            compile(
+                dir.path(),
+                &format!("<schemalist>{ENUM_XML}{WM_XML}</schemalist>"),
+            );
+            let (wake, mut loop_) = wake_loop();
+            let reader = gio_reader(&wake, dir.path().to_path_buf(), false, false);
+            let strip = completed(&reader, &mut loop_, Instant::now())
+                .strip
+                .unwrap();
+            assert_eq!(strip.workspaces_without_top_bar, names);
+            assert_eq!(strip.open_on_workspace, Some(HashMap::new()));
+            assert_eq!(strip.drift_speed, Some(2));
             retire(&reader);
         }
     }

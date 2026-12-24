@@ -73,6 +73,9 @@ rustix.workspace = true
 # GNOME51 RemoteDesktop.ConnectToEIS: bounded, revocable input transport.
 reis = { version = "=0.7.1", features = ["calloop"] }
 
+# Wipes what a control socket read: it can hold the lock screen's password.
+zeroize = "1"
+
 [features]
 default = ["drm", "xwayland"]
 # X11 compatibility (#59): Smithay's xwayland module within the pinned
