@@ -354,6 +354,10 @@ fn weeks_get_numbers_when_the_user_wants_them() {
     assert!(menu.runtime.find("week-0").is_some());
     assert!(menu.runtime.find("week-5").is_some());
     assert!(menu.runtime.find("week-6").is_none());
+    let read = menu.read();
+    let thursday = today.nth_weekday_of_month(1, jiff::civil::Weekday::Thursday);
+    let week = thursday.unwrap().iso_week_date().week();
+    assert!(read.contains(&format!(", Week {week:02}")), "{read}");
     // The days are still theirs.
     menu.click("next-month");
     assert_eq!(menu.runtime.state.month, 1);

@@ -150,12 +150,6 @@ pub fn key(c: &mut Chooser, key: &KeyEvent, tx: &mut Tx) -> bool {
     input_views::switcher_key(c, key, tx)
 }
 
-/// What is chosen, to say.
-pub fn words(s: &Session) -> Option<String> {
-    let choice = s.parts.filter(|c| c.shown)?;
-    choice.parts.get(choice.chosen).map(|p| p.name())
-}
-
 pub fn view(c: &Chooser, cx: &mut Cx<Chooser>) -> El {
     shell::focus_ring(cx);
     let Some(choice) = c.session.parts.filter(|c| c.shown) else {
@@ -171,7 +165,6 @@ pub fn view(c: &Chooser, cx: &mut Cx<Chooser>) -> El {
     let card = shell::switcher()
         .key("parts")
         .role("listbox")
-        .label("Switch System Controls")
         .hit()
         .child(row().gap(shell::SWITCHER_GAP).children(cells));
     row()

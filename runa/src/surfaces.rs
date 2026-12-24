@@ -694,7 +694,6 @@ pub fn run() {
     let looked = Cell::new(shell::Look::default());
     let fonts = RefCell::new(adw::FONTS.0.to_owned());
     let said = RefCell::new(None);
-    let said_part = RefCell::new(None);
     // Which part of the overview gets the keyboard as soon as it is there.
     let asked_for = Cell::new(0);
     let going = Cell::new(None::<Place>);
@@ -880,9 +879,9 @@ pub fn run() {
             }
             surface.set(at.is_some());
         }
-        let now = open.and_then(|_| switcher::words(&s)).map(str::to_owned);
+        let now = open.and_then(|_| switcher::words(&s));
         if said.replace(now.clone()) != now
-            && let Some(name) = now
+            && let Some((.., name)) = now
         {
             a11y::say(&switcher.handle, name);
         }
@@ -1027,12 +1026,6 @@ pub fn run() {
             if surface.set(on) {
                 surface.handle.request_keys();
             }
-        }
-        let now = parts::words(&s).filter(|_| on);
-        if said_part.replace(now.clone()) != now
-            && let Some(name) = now
-        {
-            a11y::say(&parts.handle, name);
         }
         warn(&stuck, &s);
         if on && s.run.is_some() {

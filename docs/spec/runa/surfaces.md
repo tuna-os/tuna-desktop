@@ -76,6 +76,8 @@ from windows as the compositor reports them and comes back when the pointer push
   Escape leaves it.
 - Arrow keys walk the top bar, quick settings and the days of the calendar. A menu opened with a key
   gives the keyboard to its first control.
+- A day of the calendar says its week when weeks have numbers, and a toggle that is moved in the quick
+  settings editor says its new place. The GTK shell says neither.
 - High contrast has the colours of GNOME Shell's own high contrast style, which the GTK shell
   doesn't have. The compositor still draws the overview's background in the usual colour.
 - Text follows `text-scaling-factor` and the family and size of `font-name`, and what holds it
