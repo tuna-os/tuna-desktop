@@ -1568,6 +1568,26 @@ class ConfirmedPowerGates(unittest.TestCase):
         self.assertEqual(zone, later_zone)
         self.assertNotEqual(zone, "Etc/UTC")
 
+    def test_a_restart_that_never_happens_still_puts_the_background_back(self):
+        """#360: no next session runs `after`, so the one left restores."""
+        for fault in ("logind-refused", "stays-up"):
+            with self.subTest(fault):
+                guest, _, _ = self.drive(fault)
+                self.assertEqual([(step, boot) for step, boot, _ in guest.background.calls],
+                                 [("before", 2), ("recover", 2)])
+
+    def test_a_failed_login_after_the_restart_still_tries_to_put_the_background_back(self):
+        log_in_again = lane.log_in_again
+
+        def refuse_the_next(*arguments):
+            if arguments[-1] == "power-off":
+                raise RuntimeError("the login after Restart… failed")
+            return log_in_again(*arguments)
+        with patch.object(lane, "log_in_again", refuse_the_next):
+            guest, _, _ = self.drive()
+        self.assertEqual([(step, boot) for step, boot, _ in guest.background.calls],
+                         [("before", 2), ("recover", 3)])
+
     def test_privacy_keys_are_read_back_after_the_restart_and_restored(self):
         """#356: on the source-built and the published image."""
         for published in (False, True):

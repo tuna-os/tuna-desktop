@@ -4697,6 +4697,10 @@ def run_confirmed_power_gates(qmp, agent_path, out, serial_path, vm, record, *, 
         record(gate, False, f"{type(error).__name__}: {error}")
         if gate == "V-RESTART":
             record("V-POWER-OFF", False, "not run: V-RESTART failed")
+        # A failure here can leave `after` unrun: try the restore with what is
+        # left of the guest; it does nothing once the values are back.
+        if agent is not None:
+            background.recover(agent)
     finally:
         for persist in (*persists, background):
             persist.finish()

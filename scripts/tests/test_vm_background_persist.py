@@ -30,19 +30,24 @@ class PersistDesktop(PictureDesktop):
         self.ORIGINAL = {**PictureDesktop.ORIGINAL, "color-scheme": "default"}
         self.settings = dict(self.ORIGINAL)
         self.boot, self.written_after_reboot, self.stale = 1, [], None
+        self.started, self.rebooted = 100, False
 
     def reboot(self):
         if self.quirk == "stale":
             self.stale = self.read_ppm(None)
-        if self.quirk != "same-compositor":
+        # A relogin alone: a new compositor on the boot that was already up.
+        if self.quirk not in ("same-compositor", "same-boot"):
             self.boot += 1
+        if self.quirk != "same-compositor":
+            self.started += 100
+        self.rebooted = True
         self.now[0] += 41
         self.workspace = 0
         if self.quirk == "key-changed":
             self.settings["picture-options"] = "zoom"
 
     def run(self, action, *args, timeout=30):
-        if action == "gates-appearance" and args[0] == "set" and self.boot == 2:
+        if action == "gates-appearance" and args[0] == "set" and self.rebooted:
             self.written_after_reboot.append(args[1])
         if action != "gates-background-persist":
             return super().run(action, *args, timeout=timeout)
@@ -53,9 +58,10 @@ class PersistDesktop(PictureDesktop):
             return {"uris": self.files, "originals": {key: self.saved[key] for key in persist.KEYS}}
         if operation == "observe":
             files = sorted(self.files)
-            if self.quirk == "files-gone" and self.boot == 2:
+            if self.quirk == "files-gone" and self.rebooted:
                 files = []
-            return {"boot_id": f"boot-{self.boot}", "compositors": [{"pid": 900, "start_ticks": self.boot * 100}],
+            boot = "" if self.quirk == "no-boot-id" else f"boot-{self.boot}"
+            return {"boot_id": boot, "compositors": [{"pid": 900, "start_ticks": self.started}],
                     "settings": {key: self.settings[key] for key in persist.KEYS}, "files": files}
         if operation == "restore":
             if self.quirk != "not-restored":
@@ -70,7 +76,7 @@ class PersistDesktop(PictureDesktop):
         width, height = gates.WIDTH, gates.HEIGHT
         if self.stale is not None:
             return self.stale
-        if self.quirk == "fallback" and self.boot == 2:
+        if self.quirk == "fallback" and self.rebooted:
             return width, height, bytes(gates.MAGENTA) * (width * height)
         uri = self.settings["picture-uri"]
         if self.settings["color-scheme"] == "prefer-dark" and self.quirk != "dark-ignored":
@@ -135,6 +141,16 @@ class BackgroundPersist(unittest.TestCase):
                 desktop, _, ok, detail = self.run_gate(quirk)
                 self.assertFalse(ok)
                 self.assertIn(message, detail)
+                self.assertEqual(desktop.settings, desktop.ORIGINAL)
+                self.assertIsNone(desktop.files)
+
+    def test_a_new_compositor_on_the_same_boot_fails_the_gate(self):
+        for quirk in ("same-boot", "no-boot-id"):
+            with self.subTest(quirk):
+                desktop, _, ok, detail = self.run_gate(quirk)
+                self.assertFalse(ok)
+                self.assertIn("boot ID did not change", detail)
+                self.assertNotIn("same compositor process", detail)
                 self.assertEqual(desktop.settings, desktop.ORIGINAL)
                 self.assertIsNone(desktop.files)
 

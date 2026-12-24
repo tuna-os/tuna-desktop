@@ -23,7 +23,7 @@ KEYS = ("picture-uri", "picture-uri-dark", "picture-options", "primary-color", "
 DARK = dict(zip(PARTS, ((255, 255, 0), (255, 0, 0), (0, 255, 0), (0, 0, 255), (0, 0, 0))))
 DARK_COLORS = {point: MAGENTA if part is None else DARK[part]
                for point, part in zip(PICTURE_POINTS, PLACEMENT_PARTS[PLACEMENT], strict=True)}
-# Over the reboot the slideshow must be seen to move by this much of its
+# After the reboot the slideshow must be seen to move by this much of its
 # night picture, which a frame left from before cannot.
 MOVED = 0.5
 FAILURES = (OSError, RuntimeError, ValueError, KeyError, TypeError)
@@ -58,6 +58,10 @@ def problems(report):
     if restarted is None:
         found.append("the session after the restart was never observed")
     if stored is not None and restarted is not None:
+        # A relogin alone also gives a new compositor process.
+        boots = [value["boot_id"] for value in (stored, restarted)]
+        if not all(boots) or boots[0] == boots[1]:
+            found.append(f"the boot ID did not change: {boots}")
         if compositor(stored) == compositor(restarted):
             found.append(f"the same compositor process still runs: {compositor(stored)}")
         changed = {key: value for key, value in restarted["settings"].items() if stored["settings"].get(key) != value}
