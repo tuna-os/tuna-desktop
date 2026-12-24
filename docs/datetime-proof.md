@@ -67,10 +67,11 @@ panel-follow proof; changing a version allowlist is not a repair.
 hosted Marlin journey, not an eleventh gate in the legacy collector and not
 another VM producer. Its typed guest observer is
 `packaging/marlin/vm-lane/core-apps/autotz.py`. The shared dispatcher/profile and
-image integration belong to that journey. Adding these observers does not
-qualify automatic timezone or close #359: a current-build admitted image must
-actually run them, and retain its package, boot, original GDM user, service,
-input and screenshot receipts.
+image integration belong to that journey. The observers alone do not qualify
+automatic timezone: a current-build admitted image must actually run them, and
+retain its package, boot, original GDM user, service, input and screenshot
+receipts. The required `marlin-vm-autotz` leg does so, and the parity ledger
+cites its `V-AUTOTZ` result (P-ST-07).
 
 `core_apps_autotz.run_native(qmp, agent_factory, out, metadata, nonce=...)`
 is the independent current-build native consumer. It uses shared
@@ -313,7 +314,11 @@ This is the published image, so it runs main's shell, not this change.
   (socket-activated instead), and the dialog fails and respawns the
   helper in a tight loop (`06b-unlock-after-password.png`,
   `polkit-nonadmin-interactive.txt`);
-  [#884](https://github.com/tuna-os/tuna-desktop/issues/884).
+  [#884](https://github.com/tuna-os/tuna-desktop/issues/884). Fixed since:
+  the agent now uses polkit's helper socket, and with that shell sideloaded
+  on the same image a non-admin unlocked the panel with an administrator's
+  password after a wrong one was refused
+  ([`marlin/2026-10-30-polkit-884/`](marlin/2026-10-30-polkit-884/)).
 - Reboot: the zone chosen in Settings survives a reboot, RTC stays UTC,
   and the session's clock starts in the new zone (`reboot.txt`,
   `14-session-after-reboot.png`).
@@ -328,7 +333,7 @@ This is the published image, so it runs main's shell, not this change.
   `geoclue-gsd-datetime-probe.txt`). That run supplied no usable location source.
   This does not establish that a VM requires GPS: the supported static source
   above provides a legitimate emulated input, whose actual service/UI outcome
-  still needs current-build qualification.
+  the `marlin-vm-autotz` leg now checks on the current build (`V-AUTOTZ`).
 
 ## Scope limits
 
@@ -336,7 +341,8 @@ This is the published image, so it runs main's shell, not this change.
   are parser-shape captures, not Marlin evidence.
 - RTC hardware accuracy is out of scope: the gate checks the UTC
   policy only.
-- Automatic time zone through GeoClue remains unqualified until the actual
-  standalone stage runs on an admitted current-build hosted image.
+- Automatic time zone is qualified by `V-AUTOTZ` on the current-build image
+  only, with a static GeoClue source and a stubbed reverse geocoder: not GPS,
+  the live geocoding provider or the published image.
 - Reboot persistence is Corral evidence only; the VM lane gates run
-  within one boot.
+  within one boot, so no CI gate covers it yet.
