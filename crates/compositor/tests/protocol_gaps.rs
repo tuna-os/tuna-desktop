@@ -8,11 +8,13 @@ use std::collections::HashMap;
 use std::os::unix::net::UnixStream;
 
 use smithay::output::{Mode, Output, PhysicalProperties, Subpixel};
+use smithay::utils::{Logical, Rectangle};
 use tuna_compositor::control::ControlHub;
 use tuna_compositor::osk::InputPanel;
 use tuna_compositor::state::{StateModel, TokenStore};
 use tuna_compositor::windows::{
-    ManagerInput, WindowManager, ESCAPE_KEYCODE, PAGE_DOWN_KEYCODE, SUPER_LEFT_KEYCODE,
+    ManagerInput, TileSide, WindowLayout, WindowManager, ESCAPE_KEYCODE, PAGE_DOWN_KEYCODE,
+    SUPER_LEFT_KEYCODE,
 };
 use tuna_compositor::{TestCompositor, SEAT_NAME};
 use tuna_shell_control::{
@@ -2924,6 +2926,295 @@ fn toplevel_drag_ends_cleanly_when_its_toplevel_drag_or_source_goes() {
     pump(&mut comp, &mut manager, &mut [&mut d.peer]);
     assert!(!comp.client_dnd_active());
     assert!(d.peer._conn.protocol_error().is_none());
+}
+
+/// A window put in `layout` from its floating rectangle, then attached to
+/// a drag pressed at `press` inside it, with the matching offset.
+struct ManagedDrag {
+    comp: TestCompositor,
+    manager: WindowManager,
+    d: Dragger,
+    drag: XdgToplevelDragV1,
+    source: WlDataSource,
+    surface: WlSurface,
+    role: XdgToplevel,
+    id: u64,
+    layout: WindowLayout,
+    /// Its rectangles while floating and in `layout`.
+    floating: Rectangle<i32, Logical>,
+    managed: Rectangle<i32, Logical>,
+    /// The press, in the desktop.
+    press: (i32, i32),
+}
+
+impl ManagedDrag {
+    fn start(layout: WindowLayout, press: (i32, i32)) -> Self {
+        let (mut comp, mut manager) = compositor();
+        let mut d = dragger(&mut comp, &mut manager);
+        let (tabs, role, id) = shown_window(&mut comp, &mut manager, &mut d, "tabs");
+        let floating = manager.geometry(id).unwrap();
+        assert!(match layout {
+            WindowLayout::Maximized => manager.set_maximized(&mut comp.state, id, true),
+            WindowLayout::Tiled(side) => manager.set_tiled(&mut comp.state, id, side),
+            _ => unreachable!("maximized or tiled"),
+        });
+        // The client draws the size it was told, so a press anywhere in
+        // the window lands on it.
+        let managed = manager.geometry(id).unwrap();
+        assert_ne!(managed.size, floating.size);
+        pump(&mut comp, &mut manager, &mut [&mut d.peer]);
+        show(&mut d, &tabs, managed.size.w, managed.size.h);
+        pump(&mut comp, &mut manager, &mut [&mut d.peer]);
+        assert_eq!(manager.geometry(id), Some(managed));
+        let at = (managed.loc.x + press.0, managed.loc.y + press.1);
+        let (source, drag) = start_drag(
+            &mut comp,
+            &mut manager,
+            &mut d,
+            &tabs,
+            f64::from(at.0),
+            f64::from(at.1),
+        );
+        // The drag takes the focus back.
+        manager.focus(&mut comp.state, None);
+        assert_eq!(manager.model().focused(), None);
+        drag.attach(&role, press.0, press.1);
+        pump(&mut comp, &mut manager, &mut [&mut d.peer]);
+        let case = Self {
+            comp,
+            manager,
+            d,
+            drag,
+            source,
+            surface: tabs,
+            role,
+            id,
+            layout,
+            floating,
+            managed,
+            press: at,
+        };
+        case.assert_held("attached");
+        assert_eq!(
+            case.manager.model().focused(),
+            Some(id),
+            "the window drag focuses it before it is freed"
+        );
+        assert_eq!(
+            case.manager
+                .window_at((f64::from(at.0), f64::from(at.1)).into()),
+            None,
+            "it takes no part in the hit test before it is freed"
+        );
+        case
+    }
+
+    /// Move the pointer to `dx`, `dy` from the press.
+    fn travel(&mut self, dx: i32, dy: i32) {
+        let (x, y) = (self.press.0 + dx, self.press.1 + dy);
+        motion(&mut self.manager, &mut self.comp, x.into(), y.into());
+        self.pump();
+    }
+
+    fn pump(&mut self) {
+        pump(&mut self.comp, &mut self.manager, &mut [&mut self.d.peer]);
+    }
+
+    fn escape(&mut self) {
+        assert!(self.comp.cancel_client_dnd(30));
+        self.pump();
+        assert_eq!(self.d.peer.client.drag.source, ["cancelled"]);
+    }
+
+    fn release(&mut self) {
+        button(&mut self.manager, &mut self.comp, false);
+        self.pump();
+        assert!(!self.comp.client_dnd_active());
+    }
+
+    /// Still in its layout, where the layout put it.
+    fn assert_held(&self, when: &str) {
+        assert_eq!(
+            self.manager.window_layout(self.id),
+            Some(self.layout),
+            "{when}"
+        );
+        assert_eq!(self.manager.geometry(self.id), Some(self.managed), "{when}");
+    }
+
+    /// Floating at its old size, the pointer (`dx`, `dy` from the press)
+    /// at the same proportion of the frame as the press.
+    fn assert_freed(&self, dx: i32, dy: i32) {
+        assert_eq!(
+            self.manager.window_layout(self.id),
+            Some(WindowLayout::Floating)
+        );
+        let rect = self.manager.geometry(self.id).unwrap();
+        assert_eq!(rect.size, self.floating.size);
+        let scaled = |press: i32, old: i32, new: i32| {
+            (f64::from(press) * f64::from(new) / f64::from(old)).round() as i32
+        };
+        let hotspot = (
+            scaled(
+                self.press.0 - self.managed.loc.x,
+                self.managed.size.w,
+                rect.size.w,
+            ),
+            scaled(
+                self.press.1 - self.managed.loc.y,
+                self.managed.size.h,
+                rect.size.h,
+            ),
+        );
+        assert_eq!(
+            (rect.loc.x + hotspot.0, rect.loc.y + hotspot.1),
+            (self.press.0 + dx, self.press.1 + dy),
+            "the pointer keeps its proportion of the frame"
+        );
+    }
+
+    /// The floating rectangle it had before its layout survives the drag.
+    fn assert_restores(&mut self) {
+        assert!(self.manager.restore_window(self.id));
+        assert_eq!(self.manager.geometry(self.id), Some(self.floating));
+        assert!(self.d.peer._conn.protocol_error().is_none());
+    }
+}
+
+/// Mutter's update_move shakes a maximized window loose only at 48 px of
+/// vertical travel (six drag thresholds) from the attach point.
+#[test]
+fn toplevel_drag_frees_a_maximized_window_at_48_px_of_vertical_travel() {
+    let mut case = ManagedDrag::start(WindowLayout::Maximized, (300, 200));
+    case.travel(600, 47);
+    case.assert_held("47 px down, 600 px across");
+    case.travel(-250, -47);
+    case.assert_held("47 px up, 250 px across");
+    case.travel(20, 48);
+    case.assert_freed(20, 48);
+    // It follows the pointer from then on, back over the press too.
+    case.travel(60, 90);
+    case.assert_freed(60, 90);
+    case.travel(0, 0);
+    case.assert_freed(0, 0);
+    case.release();
+    case.assert_freed(0, 0);
+    assert!(case.d.peer._conn.protocol_error().is_none());
+}
+
+/// A tiled window comes loose on either axis, half or quarter.
+#[test]
+fn toplevel_drag_frees_a_tiled_window_at_48_px_on_either_axis() {
+    for side in [TileSide::Left, TileSide::BottomRight] {
+        let mut case = ManagedDrag::start(WindowLayout::Tiled(side), (200, 100));
+        case.travel(47, -47);
+        case.assert_held("47 px on both axes");
+        case.travel(48, 0);
+        case.assert_freed(48, 0);
+
+        let mut case = ManagedDrag::start(WindowLayout::Tiled(side), (200, 100));
+        case.travel(0, -48);
+        case.assert_freed(0, -48);
+    }
+}
+
+/// The travel counts from where the attach offset is on screen, not from
+/// the pointer, and an offset outside the frame lands on its edge.
+#[test]
+fn toplevel_drag_measures_the_travel_from_the_attach_offset() {
+    let mut case = ManagedDrag::start(WindowLayout::Maximized, (300, 200));
+    case.drag.destroy();
+    case.source.destroy();
+    case.pump();
+    case.release();
+    let surface = case.surface.clone();
+    let (_source, drag) = start_drag(
+        &mut case.comp,
+        &mut case.manager,
+        &mut case.d,
+        &surface,
+        f64::from(case.press.0),
+        f64::from(case.press.1),
+    );
+    // 40 px above the press and left of the frame.
+    drag.attach(&case.role, -30, 160);
+    case.pump();
+    case.travel(0, 7);
+    case.assert_held("47 px below the attach offset");
+    case.travel(0, 8);
+    let rect = case.manager.geometry(case.id).unwrap();
+    assert_eq!(rect.size, case.floating.size);
+    assert_eq!(rect.loc.x, case.press.0, "the proportion is clamped to 0");
+}
+
+/// Escape leaves a window that never came loose alone, and returns one
+/// that did to its layout with its floating rectangle kept.
+#[test]
+fn toplevel_drag_escape_keeps_or_returns_the_layout() {
+    for layout in [
+        WindowLayout::Maximized,
+        WindowLayout::Tiled(TileSide::Right),
+    ] {
+        for freed in [false, true] {
+            let mut case = ManagedDrag::start(layout, (300, 200));
+            if freed {
+                case.travel(30, 120);
+                case.assert_freed(30, 120);
+            } else {
+                case.travel(30, 40);
+            }
+            case.escape();
+            case.assert_held("after Escape");
+            case.travel(0, 200);
+            case.assert_held("no longer attached");
+            case.release();
+            case.assert_restores();
+        }
+    }
+}
+
+/// A drop before the window came loose keeps its layout, even with the
+/// pointer on an edge that would tile it.
+#[test]
+fn toplevel_drag_drop_before_the_threshold_keeps_the_layout() {
+    let mut case = ManagedDrag::start(WindowLayout::Maximized, (300, 200));
+    let edge = -case.press.0;
+    case.travel(edge, 20);
+    case.release();
+    assert_eq!(
+        case.d.peer.client.drag.source,
+        ["dnd_drop_performed", "cancelled"]
+    );
+    case.assert_held("dropped on the left edge");
+    case.assert_restores();
+
+    // Tiled left, held near the top edge, which would maximize it.
+    let mut case = ManagedDrag::start(WindowLayout::Tiled(TileSide::Left), (200, 5));
+    let top = -case.press.1;
+    case.travel(0, top);
+    case.release();
+    case.assert_held("dropped on the top edge");
+    case.assert_restores();
+}
+
+/// Destroying the toplevel drag, or its source, before the window came
+/// loose leaves the layout alone.
+#[test]
+fn toplevel_drag_ending_before_the_threshold_keeps_the_layout() {
+    for by_source in [false, true] {
+        let mut case = ManagedDrag::start(WindowLayout::Maximized, (300, 200));
+        case.travel(100, 30);
+        if by_source {
+            case.source.destroy();
+        } else {
+            case.drag.destroy();
+        }
+        case.pump();
+        case.travel(100, 200);
+        case.assert_held("no longer attached");
+        case.release();
+        case.assert_restores();
+    }
 }
 
 /// Mutter's two errors: a source takes one toplevel drag, and a toplevel
