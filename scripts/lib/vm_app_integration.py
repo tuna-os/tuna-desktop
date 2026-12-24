@@ -2398,11 +2398,11 @@ class Lane:
                 return []
             time.sleep(0.5)
 
-    def remote_request(self, shared, detail, name, act):
+    def remote_request(self, shared, detail, name, act, action="app-screencast-remote"):
         """One RemoteDesktop request; `act` answers its consent dialog."""
         client = shared["client"] = secrets.token_hex(8)
         shared["clients"].append(client)
-        self.app("app-screencast-remote", client)
+        self.app(action, client)
 
         def state():
             value = detail["client"] = self.capture_state(shared)
@@ -2431,6 +2431,22 @@ class Lane:
         self.share_focus("Share")
         self.qmp.keys("ret")
 
+    def remote_states(self, shared):
+        """What the Notify* caller and the EIS caller report."""
+        return {route: self.capture_state({"client": shared[route]}) for route in ("notify", "eis")}
+
+    def remote_inject(self, shared):
+        """One injection by each route's own session."""
+        return {**self.app("app-screencast-inject", shared["notify"]),
+                **self.app("app-screencast-inject", shared["eis"])}
+
+    def remote_grant(self, shared, detail, name, action):
+        """One granted session with keyboard and pointer: what was wrong."""
+        answer = self.remote_request(shared, detail, name, self.remote_allow, action)
+        if answer["response"] != 0 or answer["devices"] != 3:
+            return [f"Start answered {answer['response']} with devices {answer['devices']}, not 0 with 3"]
+        return []
+
     def remote_granted(self, shared, detail):
         rows = detail["identity"] = self.app("app-screencast-identity")
         problems = remote_identity_problems(rows)
@@ -2439,12 +2455,20 @@ class Lane:
         shared["window"] = True
         window = self.app("app-scale-start", "wayland", shared["key"])["window"]["id"]
         shared["rect"] = detail["rect"] = self.pick_windows(window)["ordinary"]
-        answer = self.remote_request(shared, detail, "granted", self.remote_allow)
-        if answer["response"] != 0 or answer["devices"] != 3:
-            return [f"Start answered {answer['response']} with devices {answer['devices']}, not 0 with 3"]
+        # Two sessions: the portal refuses Notify* once a session uses EIS.
+        notify = detail["notify_grant"] = {}
+        problems = self.remote_grant(shared, notify, "granted-notify", "app-screencast-notify")
+        if problems:
+            return problems
+        shared["notify"] = shared["client"]
+        wait_for(lambda: self.capture_state(shared)["stage"] == "injecting", 20, "the Notify caller never got ready")
+        problems = self.remote_grant(shared, detail, "granted", "app-screencast-remote")
+        if problems:
+            return problems
+        shared["eis"] = shared["client"]
         wait_for(lambda: self.capture_state(shared)["eis"] == "resumed", 20, "the caller's EIS devices never resumed")
         before = detail["before"] = self.remote_focus_click(shared)
-        detail["attempt"] = self.app("app-screencast-inject", shared["client"])
+        detail["attempt"] = self.remote_inject(shared)
 
         def delivered():
             now = detail["after"] = self.remote_window(shared)
@@ -2455,32 +2479,34 @@ class Lane:
         except AppError:
             return [f"Notify and EIS input did not reach the window: {before} became {detail['after']} "
                     f"({detail['attempt']})"]
-        state = self.capture_state(shared)
-        if state["closed_at"] is not None or state["eis_disconnected_at"] is not None:
+        states = self.remote_states(shared)
+        if any(state["closed_at"] is not None for state in states.values()) \
+                or states["eis"]["eis_disconnected_at"] is not None:
             return ["the unlocked grant was already ended"]
         return []
 
     def remote_revoked(self, shared, detail):
         # Both on the guest's clock, from just before the lock was asked for.
-        asked = self.capture_state(shared)["now"]
+        asked = self.capture_state(shared)["now"]  # the EIS caller's
         shared["locked"] = True
         self.app("lock-session")
         wait_for(lambda: self.app("app-scene").get("locked") is True, 15, "session never locked")
-        ends = {"closed_at": ("closed_after", "portal Closed"),
-                "eis_disconnected_at": ("eis_disconnected_after", "EIS disconnect")}
         deadline = time.monotonic() + REVOKE_SECONDS
         while True:
-            state = detail["after"] = self.capture_state(shared)
-            for seen, (after, _) in ends.items():
-                if state[seen] is not None:
-                    detail[after] = round(state[seen] - asked, 3)
-            missing = [name for after, name in ends.values() if after not in detail]
+            states = detail["after"] = self.remote_states(shared)
+            # Closed counts once both sessions got it, timed by the later one.
+            ends = {"closed_after": ("portal Closed", [state["closed_at"] for state in states.values()]),
+                    "eis_disconnected_after": ("EIS disconnect", [states["eis"]["eis_disconnected_at"]])}
+            for after, (_, seen) in ends.items():
+                if None not in seen:
+                    detail[after] = round(max(seen) - asked, 3)
+            missing = [name for after, (name, _) in ends.items() if after not in detail]
             if not missing or time.monotonic() >= deadline:
                 break
             time.sleep(0.2)
         if missing:
             return [f"the caller got no {' or '.join(missing)} {REVOKE_SECONDS} s after the lock"]
-        detail["attempt"] = self.app("app-screencast-inject", shared["client"])
+        detail["attempt"] = self.remote_inject(shared)
         problems = route_problems(detail["attempt"], "while the session was locked")
         if self.app("app-scene").get("locked") is not True:
             problems.append("the session was not locked throughout")
@@ -2489,7 +2515,7 @@ class Lane:
     def remote_stays_revoked(self, shared, detail):
         self.capture_unlock(shared)
         before = detail["before"] = self.remote_focus_click(shared)
-        detail["attempt"] = self.app("app-screencast-inject", shared["client"])
+        detail["attempt"] = self.remote_inject(shared)
         problems = (route_problems(detail["attempt"], "after the unlock")
                     + self.remote_untouched(shared, before, "after the unlock"))
         if problems:

@@ -906,7 +906,7 @@ layer() {
 # Run a Command (runDialog.js), from Alt+F2.
 step run alt+F2
 layer tuna-run-dialog 1 || fail G-ORCA-SPEECH-DIALOG "Alt+F2 opened no Run a Command dialog"
-said G-ORCA-SPEECH-DIALOG run "Run a Command" "entry"
+said G-ORCA-SPEECH-DIALOG run "Run a Command" "text."
 step run-close Escape
 layer tuna-run-dialog 0 || fail G-ORCA-SPEECH-DIALOG "Escape did not close Run a Command"
 said G-ORCA-SPEECH-DIALOG run-close "Gamma button"
@@ -944,7 +944,7 @@ said G-ORCA-SPEECH-DIALOG logout-cancel "Gamma button"
 sleep 2
 kill -0 "$COMPOSITOR_PID" 2>/dev/null ||
     fail G-ORCA-SPEECH-DIALOG "the session ended although Log Out was cancelled"
-pass G-ORCA-SPEECH-DIALOG "Alt+F2: 'Run a Command', 'entry'; Escape back to 'Gamma button'; Log Out… from the power menu: '$logout_title', 'Cancel', 'button.'; Tab: 'Log Out', 'button.'; Escape cancelled it, the session kept running, back to 'Gamma button'"
+pass G-ORCA-SPEECH-DIALOG "Alt+F2: 'Run a Command', 'text.'; Escape back to 'Gamma button'; Log Out… from the power menu: '$logout_title', 'Cancel', 'button.'; Tab: 'Log Out', 'button.'; Escape cancelled it, the session kept running, back to 'Gamma button'"
 
 # ---- G-ORCA-SPEECH-DIALOG-SECRET: a real gnome-keyring-daemon asks for a
 # locked login keyring's password, a throwaway one under the artifacts.

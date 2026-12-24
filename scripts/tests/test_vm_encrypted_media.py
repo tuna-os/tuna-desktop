@@ -183,6 +183,15 @@ class Drive(unittest.TestCase):
         self.fails("cancel-ignored", "still open after Cancel", "cancel")
         self.fails("unlocks-despite-cancel", "did not stay locked", "cancel")
 
+    def test_a_failed_case_keeps_what_the_screen_showed_and_where_it_clicked(self):
+        _, guest = self.fails("cancel-ignored", "still open after Cancel", "cancel")
+        evidence = guest.saved["encrypted-media-cancel.json"]
+        self.assertEqual(evidence["clicked"], [["Cancel", [560, 480]]])
+        # Taken before the cleanup's Escape closed the dialog.
+        self.assertIn("Cancel", [node["name"] for node in evidence["failed"]["nodes"]])
+        self.assertEqual(guest.saved["encrypted-media-cancel-failure.png"], {"dialog": True})
+        self.assertNotIn(next(iter(guest.secrets.values())), repr(guest.saved))
+
     def test_failed_cleanup_fails(self):
         self.fails("lock-fails", "cleanup: app-media-lock: device busy")
         self.fails("unmount-fails", "cleanup: app-media-unmount")
