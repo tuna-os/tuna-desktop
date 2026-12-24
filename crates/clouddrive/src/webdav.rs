@@ -23,7 +23,10 @@ use ureq::http::{header, HeaderMap, HeaderValue, Request, Response};
 use ureq::{AsSendBody, Body, SendBody};
 use url::{Host, Url};
 
-use crate::engine::{Engine, EngineError, ItemKind, RemoteItem, Revision, SearchHit, Version};
+use crate::engine::{
+    Access, Engine, EngineError, ItemKind, RemoteItem, Revision, SearchHit, Share, ShareKind,
+    Version,
+};
 use crate::tree::Exactly;
 
 /// For the name lookup, and again for the connection with its TLS handshake.
@@ -379,6 +382,59 @@ fn resources(body: &str, host: &str) -> Result<Vec<Resource>, EngineError> {
         .collect()
 }
 
+/// A child of an OCS element, which has no namespace.
+fn field<'a, 'i>(node: Node<'a, 'i>, name: &str) -> Option<Node<'a, 'i>> {
+    node.children().find(|node| node.has_tag_name(name))
+}
+
+/// The status code and the `data` of an OCS answer, if it is one.
+fn ocs<'a, 'i>(document: &'a Document<'i>) -> Option<(&'a str, Node<'a, 'i>)> {
+    let root = document.root_element();
+    if !root.has_tag_name("ocs") {
+        return None;
+    }
+    let code = field(field(root, "meta")?, "statuscode")?.text()?;
+    Some((code.trim(), field(root, "data")?))
+}
+
+/// One share of an OCS answer. Its `token`, `url` and `share_with` are not
+/// read: each can give access, or is a secret.
+fn share(element: Node) -> Result<Share, EngineError> {
+    let malformed = || other("the server's list of shares is malformed");
+    let text = |name| field(element, name).and_then(|node| node.text());
+    let number = |name| -> Result<u32, EngineError> {
+        let digits = text(name).map(str::trim).filter(|text| is_digits(text));
+        digits
+            .and_then(|digits| digits.parse().ok())
+            .ok_or_else(malformed)
+    };
+    if !element.has_tag_name("element") {
+        return Err(malformed());
+    }
+    match text("item_type") {
+        Some("file") => {}
+        // Like the other calls, this one is only about files.
+        Some("folder") => return Err(EngineError::NotFound),
+        _ => return Err(malformed()),
+    }
+    let kind = match number("share_type")? {
+        // 6 is a person on another server.
+        0 | 6 => ShareKind::Person,
+        1 => ShareKind::Group,
+        3 => ShareKind::PublicLink,
+        _ => ShareKind::Other,
+    };
+    // Update, create and delete (the other bits are read and share).
+    let access = match number("permissions")? & (2 | 4 | 8) {
+        0 => Access::View,
+        _ => Access::Edit,
+    };
+    let name = text("share_with_displayname")
+        .filter(|name| !name.is_empty() && kind != ShareKind::PublicLink)
+        .map(str::to_owned);
+    Ok(Share { kind, access, name })
+}
+
 /// The decoded path of an `href`.
 fn href_path(href: &str, host: &str) -> Option<Vec<Vec<u8>>> {
     raw_href_path(href, host).map(components)
@@ -603,6 +659,11 @@ impl WebDav {
 
     /// The content of a `207 Multi-Status` answer.
     fn listing(&self, response: Response<Body>) -> Result<Vec<Resource>, EngineError> {
+        resources(&self.text(response)?, &self.host()?)
+    }
+
+    /// The body of an answer that lists something.
+    fn text(&self, response: Response<Body>) -> Result<String, EngineError> {
         let mut body = Vec::new();
         let mut reader = response.into_body().into_reader().take(MAX_LISTING + 1);
         reader
@@ -611,8 +672,7 @@ impl WebDav {
         if body.len() as u64 > MAX_LISTING {
             return Err(other("the server's listing is too large"));
         }
-        let body = String::from_utf8(body).map_err(|_| other("the listing is not UTF-8"))?;
-        resources(&body, &self.host()?)
+        String::from_utf8(body).map_err(|_| other("the listing is not UTF-8"))
     }
 
     fn host(&self) -> Result<String, EngineError> {
@@ -933,6 +993,57 @@ impl Engine for WebDav {
     /// 0020). Other servers have no history.
     fn versions(&self, path: &str) -> Result<Option<Vec<Version>>, EngineError> {
         Ok(self.history(path)?.map(|history| history.versions))
+    }
+
+    /// Nextcloud's OCS Share API, asked with one `GET` (ADR 0020). Other
+    /// servers have no sharing. With `reshares`, so that shares which others
+    /// made of the file are listed too.
+    fn shares(&self, path: &str) -> Result<Option<Vec<Share>>, EngineError> {
+        if path.is_empty() {
+            return Err(EngineError::NotFound);
+        }
+        // Refuses a path that leaves the collection.
+        self.address(path, false)?;
+        let Some(entry) = self.collection.iter().position(|n| n == b"remote.php") else {
+            return Ok(None);
+        };
+        // The API takes the path below the user's files.
+        let below = match &self.collection[entry + 1..] {
+            [dav, files, _, below @ ..] if dav == b"dav" && files == b"files" => below,
+            [webdav, below @ ..] if webdav == b"webdav" => below,
+            _ => return Ok(None),
+        };
+        let mut file = below.to_vec();
+        file.extend(path.split('/').map(|name| name.as_bytes().to_vec()));
+        let address = format!(
+            "{}{}/ocs/v2.php/apps/files_sharing/api/v1/shares?path={}&reshares=true",
+            self.origin,
+            encode(&self.collection[..entry]),
+            encode(&file),
+        );
+        let headers = [("OCS-APIRequest", "true")];
+        let response = self.send("GET", &address, &headers, ())?;
+        let status = response.status().as_u16();
+        if !matches!(status, 200 | 404) {
+            return Err(refusal("GET", &response));
+        }
+        let body = self.text(response)?;
+        // Refuses a DTD, and with it any entity expansion.
+        let document = Document::parse(&body).ok();
+        let answer = document.as_ref().and_then(ocs);
+        match (status, answer) {
+            (200, Some(("200", data))) => data
+                .children()
+                .filter(Node::is_element)
+                .map(share)
+                .collect::<Result<_, _>>()
+                .map(Some),
+            // The API's own answer for a path that does not exist. Without
+            // the app, or without Nextcloud, the address itself is unknown.
+            (404, Some(("404", _))) => Err(EngineError::NotFound),
+            (404, _) => Ok(None),
+            _ => Err(other("the server's list of shares is malformed")),
+        }
     }
 
     /// Nextcloud restores a version that is moved into `restore/target`. The

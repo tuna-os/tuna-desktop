@@ -23,7 +23,7 @@ use zbus::Connection;
 
 use crate::conditions::Watch;
 use crate::drive::{Drive, DriveError, Event, ItemState, Overall, Sink};
-use crate::engine::{EngineError, Version};
+use crate::engine::{Access, EngineError, Share, ShareKind, Version};
 use crate::pause::{Conditions, Pause, Reason};
 use crate::schedule::{Alarm, Schedule, Woken};
 
@@ -74,6 +74,7 @@ pub enum Error {
     UnsyncedChanges(String),
     NoWebUrl(String),
     NoVersions(String),
+    NoSharing(String),
     WebOnly(String),
     Offline(String),
     HeldChanged(String),
@@ -89,6 +90,7 @@ impl From<DriveError> for Error {
             DriveError::Unsynced => Self::UnsyncedChanges(text),
             DriveError::NoWebUrl => Self::NoWebUrl(text),
             DriveError::NoVersions => Self::NoVersions(text),
+            DriveError::NoSharing => Self::NoSharing(text),
             DriveError::WebOnly => Self::WebOnly(text),
             DriveError::HeldChanged => Self::HeldChanged(text),
             DriveError::Engine(EngineError::Offline) => Self::Offline(text),
@@ -125,6 +127,22 @@ fn wire_reason(reason: Option<Reason>) -> &'static str {
         Some(Reason::Metered) => "metered",
         Some(Reason::PowerSaver) => "power-saver",
     }
+}
+
+/// (kind, access, recipient's name, empty if it has none).
+fn wire_share(share: Share) -> (String, String, String) {
+    let kind = match share.kind {
+        ShareKind::Person => "person",
+        ShareKind::Group => "group",
+        ShareKind::PublicLink => "public-link",
+        ShareKind::Other => "other",
+    };
+    let access = match share.access {
+        Access::View => "view",
+        Access::Edit => "edit",
+    };
+    let name = share.name.unwrap_or_default();
+    (kind.to_owned(), access.to_owned(), name)
 }
 
 /// The state over all drives, and how many files are syncing or waiting.
@@ -541,6 +559,20 @@ impl CloudDrive {
             .await?;
         let wire = |version: Version| (version.id, version.modified, version.size);
         Ok(versions.into_iter().map(wire).collect())
+    }
+
+    /// The shares of the file: (`person`, `group`, `public-link` or `other`,
+    /// `view` or `edit`, the recipient's name or empty). Gives no link and
+    /// changes nothing.
+    async fn list_shares(
+        &self,
+        path: String,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+    ) -> Result<Vec<(String, String, String)>, Error> {
+        let shares = self
+            .on_drive(path, emitter, |drive, path, _| drive.shares(path))
+            .await?;
+        Ok(shares.into_iter().map(wire_share).collect())
     }
 
     /// Makes an earlier version, by its id from `ListVersions`, the file's

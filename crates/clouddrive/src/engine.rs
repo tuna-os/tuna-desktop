@@ -52,6 +52,34 @@ pub struct Version {
     pub size: u64,
 }
 
+/// Who a share is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShareKind {
+    Person,
+    Group,
+    /// Anybody who has its link.
+    PublicLink,
+    /// Any other, such as a chat room or a link sent by mail.
+    Other,
+}
+
+/// What a share lets its recipient do with the file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Access {
+    View,
+    Edit,
+}
+
+/// One share of a file. It has no link or token: those give access.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Share {
+    pub kind: ShareKind,
+    pub access: Access,
+    /// The recipient's name for people to read. Private and untrusted: the
+    /// drive checks it.
+    pub name: Option<String>,
+}
+
 #[derive(Debug)]
 pub enum EngineError {
     /// The service cannot be reached; trying again later may work.
@@ -133,6 +161,13 @@ pub trait Engine: Send + Sync {
     /// means that it has a history but no earlier version. Read-only: asking
     /// must never create, restore or delete a version.
     fn versions(&self, path: &str) -> Result<Option<Vec<Version>>, EngineError>;
+
+    /// The shares of a file, or `None` if the service offers no sharing for
+    /// it. Read-only: asking must never create, change or remove a share.
+    /// Works for a web-only item too.
+    fn shares(&self, _path: &str) -> Result<Option<Vec<Share>>, EngineError> {
+        Ok(None)
+    }
 
     /// Files whose name contains every word of `query`, in any order, at most
     /// `limit` of them, without regard to case if the service ignores it. Every

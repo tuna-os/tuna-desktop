@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use support::MockRemote;
 use tuna_clouddrive::drive::{Drive, DriveError, Event, ItemState, Overall, Status};
-use tuna_clouddrive::engine::EngineError;
+use tuna_clouddrive::engine::{Access, EngineError, ShareKind};
 
 struct Fixture {
     dir: tempfile::TempDir,
@@ -881,6 +881,47 @@ fn versions_of_what_is_not_a_file_with_bytes_are_refused() {
     assert!(matches!(error("missing"), DriveError::NotFound));
     assert!(matches!(error("../a.txt"), DriveError::InvalidPath));
     assert_only_on_the_web(&f);
+}
+
+#[test]
+fn shares_are_listed_without_a_download_and_a_link_has_no_name() {
+    let f = Fixture::new(&[("a.gdoc", "x")]);
+    f.remote.set_web_only("a.gdoc");
+    f.remote.set_shares(
+        "a.gdoc",
+        &[
+            (ShareKind::Person, Access::Edit, Some("Bob")),
+            (ShareKind::PublicLink, Access::View, Some("s3cret")),
+        ],
+    );
+    f.refresh();
+    f.events();
+    let shares = f.drive.shares("a.gdoc").unwrap();
+    let names: Vec<_> = shares.iter().map(|share| share.name.as_deref()).collect();
+    assert_eq!(names, [Some("Bob"), None]);
+    assert!(f.events().is_empty());
+    assert_eq!(f.remote.fetches(), 0);
+}
+
+#[test]
+fn a_share_with_an_unusable_name_is_refused_and_not_repeated() {
+    let f = Fixture::new(&[("a.txt", "one")]);
+    let set = |name: &str| {
+        let good = (ShareKind::Person, Access::View, Some("Bob"));
+        let bad = (ShareKind::Group, Access::View, Some(name));
+        f.remote.set_shares("a.txt", &[good, bad]);
+    };
+    set(&"x".repeat(1024));
+    assert_eq!(f.drive.shares("a.txt").unwrap().len(), 2);
+    for bad in [format!("s3cret{}", "x".repeat(1019)), "s3cret\n".to_owned()] {
+        set(&bad);
+        let error = f.drive.shares("a.txt").unwrap_err();
+        assert!(
+            matches!(error, DriveError::Engine(EngineError::Other(_))),
+            "{error:?}"
+        );
+        assert!(!format!("{error} {error:?}").contains("s3cret"));
+    }
 }
 
 #[test]

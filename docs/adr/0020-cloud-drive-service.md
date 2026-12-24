@@ -501,9 +501,83 @@ Later slices of #1979:
 
 1. Opening a web-only item in the browser by default. This needs placeholders on
    disk: so far the core only refuses to download it.
-2. Share: people, link scope, and view or edit access. This changes who can
-   see a file, so it needs its own design and security review.
+2. Share: creating, changing and removing shares (Share, below). Listing them
+   is done. The rest changes who can see a file, so it needs its own security
+   review.
 3. Send to a cloud folder from the share portal.
+
+**Share (#1979).** Only listing is implemented. **Creating, changing and
+removing shares are not implemented**, and need a security review first. The
+design is for Nextcloud's OCS Share API, at
+`<server>/ocs/v2.php/apps/files_sharing/api/v1/shares`, the only service with an
+engine. Every request there has the header `OCS-APIRequest: true`.
+
+| What a person does | OCS request | State |
+| --- | --- | --- |
+| See who has a file | `GET shares?path=<path>&reshares=true` | `ListShares` |
+| Share with a person or a group | `POST shares` with `path`, `shareType` 0 (person) or 1 (group), `shareWith`, `permissions` | Not implemented |
+| Make a public link | `POST shares` with `path`, `shareType` 3, `permissions` | Not implemented |
+| Change view or edit access | `PUT shares/<share id>` with `permissions` | Not implemented |
+| Remove a share | `DELETE shares/<share id>` | Not implemented |
+
+- *People.* A recipient is a person or a group of the server, found by the
+  server's sharee search (`GET .../sharees`, not implemented) and chosen from its
+  answer, so that a typed name never picks somebody by accident. Sharing with a
+  person on another server and by mail are out of scope at first.
+- *Link scope.* Either named people and groups only, or anybody with the link (a
+  public link). The first is the default.
+- *Access.* View is read (`permissions` 1). Edit of a file adds update (3).
+  Nothing grants the right to share on (16).
+- *Removing.* It takes access away, but not copies already made. It needs the id
+  of the share, which `ListShares` does not give yet.
+
+Security rules, for every slice:
+
+- Nothing widens access without an explicit confirmation by the person that names
+  who will get access: the people, the group, or "anyone with the link". Adding
+  edit access is widening too.
+- Copy Link stays as it is: the file's own page (`GetWebUrl`). It never creates a
+  share.
+- A public link is view-only by default.
+- Link tokens, share URLs and recipient names are never logged or put in errors.
+  Listing gives no token or URL.
+- Answers of the server are untrusted. No request goes to an address from one.
+
+*A caller on the session bus.* The service **cannot** tell a person's click from
+any other program that may call it, so no method can prevent silent sharing by
+checking who calls, or by taking a "confirmed" argument. For the creating slice
+it follows that the confirmation must not be the caller's: a call only asks, and
+the service, or a shell component only it can reach, shows the person the file,
+the recipients and the access, and sends nothing without their answer. If that
+cannot be built, the service must not create shares. This protects the service's
+interface only: a program that is not sandboxed can ask GOA for the account's
+password and call Nextcloud itself. A sandboxed app must not be given this bus
+name.
+
+*Listing.* `ListShares` takes the local path of a file and gives, for each share,
+(kind, access, name).
+
+- The kind is `person` (share types 0 and 6), `group` (1), `public-link` (3) or
+  `other`. The access is `edit` if the permissions have update, create or delete,
+  else `view`. The name is the recipient's display name, or empty. A public link
+  has none. A name over 1024 bytes or with a control character fails the whole
+  call.
+- It gives no link, token, recipient id or share id.
+- It tells recipients' names to any program that may call the service.
+- The WebDAV engine sends one `GET`, to an address made of the account's own and
+  the file's path below the user's files, for both forms of the account's address
+  (`remote.php/webdav` and `remote.php/dav/files/<user id>`).
+- A file that cannot be shared is `NoSharing`: the address is of neither form, or
+  the server answers 404 without the API's own "no such path" (the sharing app is
+  off, or it is not Nextcloud). That answer is `NotFound`.
+- Malformed data fails the whole call.
+- A folder is `NotFound` if the drive knows a file below it or the server says a
+  share is of a folder. Limit: as only the one `GET` is sent, a folder with
+  neither gives an empty list.
+- Limits: only shares of the file itself are listed, not those of a folder above
+  it, so **an empty list does not mean that nobody else can see the file**. With
+  `reshares`, what the server lists of other people's shares is up to it.
+- Tested only against the small test server, **not against a real Nextcloud**.
 
 **Overall status and pause (#1978).**
 
@@ -657,7 +731,8 @@ that syncs the drives, the automatic pause, the WebDAV engine, and the drives fo
 Nextcloud accounts, which follow GOA while the service runs, and the service binary
 with its user unit, tested against an
 in-memory remote, a WebDAV test server and a stand-in for GOA.
-The Files menu plugin has Open in Browser, Copy Link and Version History.
+The Files menu plugin has Open in Browser, Copy Link and Version History. Shares
+can be listed over D-Bus, but not created, changed or removed.
 The packages ship the service binary and its user unit, but nothing enables or
 starts it. The packages install the plugin too, so its items appear only while
 someone runs the service, and it has not been tested inside a running Nautilus.
@@ -744,7 +819,7 @@ For the service itself:
 - `crates/clouddrive/tests/sync.rs`: states, pinning, free up space,
   conflicts, races, hostile names, symlinks, new local files, what the scan
   leaves out or reports, clashes of a file with a folder, web addresses,
-  earlier versions and restoring them, web-only items, the overall status and pausing.
+  earlier versions and restoring them, shares, web-only items, the overall status and pausing.
 - `crates/clouddrive/src/tree.rs`: the scan's limits on depth, unreadable
   folders and other file systems.
 - `crates/clouddrive/tests/store.rs`: restarts, rejected and out-of-date
@@ -755,7 +830,8 @@ For the service itself:
 - `crates/clouddrive/tests/contract.rs`: the interface on a private bus.
   CI records it as `G-CLOUDDRIVE-PLACEHOLDER`, `G-CLOUDDRIVE-PIN`,
   `G-CLOUDDRIVE-CONFLICT`, `G-CLOUDDRIVE-RESTART`, `G-CLOUDDRIVE-NEWFILE`,
-  `G-CLOUDDRIVE-WEB-URL`, `G-CLOUDDRIVE-VERSIONS`, `G-CLOUDDRIVE-WEB-ONLY`,
+  `G-CLOUDDRIVE-WEB-URL`, `G-CLOUDDRIVE-VERSIONS`, `G-CLOUDDRIVE-SHARES`,
+  `G-CLOUDDRIVE-WEB-ONLY`,
   `G-CLOUDDRIVE-FILES-MENU`, `G-CLOUDDRIVE-FILES-VERSIONS`, `G-CLOUDDRIVE-WEBDAV`,
   `G-CLOUDDRIVE-WEBDAV-VERSIONS`, `G-CLOUDDRIVE-RESTORE`,
   `G-CLOUDDRIVE-WEBDAV-RESTORE`, `G-CLOUDDRIVE-STATUS`,

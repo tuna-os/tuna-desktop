@@ -11,11 +11,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use support::webdav::{
-    dav_root, entry, file_entry, multistatus, respond, status, DavServer, ACCOUNT_COLLECTION,
-    COLLECTION, DAV_ROOT, PASSWORD, USER, VERSIONS,
+    dav_root, entry, file_entry, multistatus, ocs, respond, status, DavServer, ACCOUNT_COLLECTION,
+    COLLECTION, DAV_ROOT, PASSWORD, SHARES, USER, VERSIONS,
 };
 use tuna_clouddrive::drive::{Drive, DriveError, Event, ItemState, SyncReport};
-use tuna_clouddrive::engine::{Engine, EngineError, ItemKind, Revision, Version};
+use tuna_clouddrive::engine::{
+    Access, Engine, EngineError, ItemKind, Revision, Share, ShareKind, Version,
+};
 use tuna_clouddrive::webdav::WebDav;
 
 struct Fixture {
@@ -1315,4 +1317,163 @@ fn a_webdav_server_without_a_history_restores_nothing() {
         assert_eq!(result.unwrap(), None);
     }
     assert_eq!(moves(&server), 0);
+}
+
+/// A server with the sharing app and one shared file.
+fn shared(shares: &[(u32, u32, &str)]) -> DavServer {
+    let server = DavServer::with(&[("docs/a b&c.txt", "one")]);
+    server.set_shares("docs/a b&c.txt", shares);
+    server
+}
+
+fn a_share(kind: ShareKind, access: Access, name: Option<&str>) -> Share {
+    Share {
+        kind,
+        access,
+        name: name.map(str::to_owned),
+    }
+}
+
+#[test]
+fn webdav_shares_are_listed_without_their_links_and_tokens() {
+    let server = shared(&[
+        (0, 1, "Bob"),
+        (6, 3, "carol@other.example"),
+        (1, 17, "Staff"),
+        (3, 1, "s3cret"),
+        (3, 15, ""),
+        (4, 9, "dan@mail.example"),
+        (10, 5, ""),
+    ]);
+    let shares = server.engine().shares("docs/a b&c.txt").unwrap().unwrap();
+    let expected = [
+        a_share(ShareKind::Person, Access::View, Some("Bob")),
+        a_share(ShareKind::Person, Access::Edit, Some("carol@other.example")),
+        a_share(ShareKind::Group, Access::View, Some("Staff")),
+        a_share(ShareKind::PublicLink, Access::View, None),
+        a_share(ShareKind::PublicLink, Access::Edit, None),
+        a_share(ShareKind::Other, Access::Edit, Some("dan@mail.example")),
+        a_share(ShareKind::Other, Access::Edit, None),
+    ];
+    assert_eq!(shares, expected);
+    assert!(!format!("{shares:?}").contains("s3cret"));
+}
+
+#[test]
+fn listing_webdav_shares_only_sends_get() {
+    // Both addresses of an account, neither of which needs the user id.
+    let request = format!("GET {SHARES}?path=/docs/a%20b%26c.txt&reshares=true");
+    for account in [false, true] {
+        let server = shared(&[(0, 1, "Bob")]);
+        let engine = match account {
+            true => server.account_engine(),
+            false => server.engine(),
+        };
+        engine.shares("docs/a b&c.txt").unwrap();
+        assert_eq!(server.requests(), [request.as_str()]);
+        server.each_request(|request| {
+            assert_eq!(request.header("ocs-apirequest"), Some("true"));
+        });
+    }
+}
+
+#[test]
+fn webdav_shares_of_a_folder_below_the_user_files_use_the_path_from_there() {
+    let server = DavServer::with(&[]);
+    server.answer(|_| Some(ocs("200 OK", 200, "")));
+    let url = format!("{}/My%20Folder", server.url());
+    let engine = WebDav::new(&url, USER, PASSWORD).unwrap();
+    assert_eq!(engine.shares("a.txt").unwrap(), Some(Vec::new()));
+    let request = format!("GET {SHARES}?path=/My%20Folder/a.txt&reshares=true");
+    assert_eq!(server.requests(), [request]);
+}
+
+#[test]
+fn a_webdav_server_without_the_sharing_api_has_no_sharing() {
+    let server = DavServer::with(&[("a.txt", "one")]);
+    assert_eq!(server.engine().shares("a.txt").unwrap(), None);
+    server.answer(|_| Some(status("404 Not Found")));
+    assert_eq!(server.engine().shares("a.txt").unwrap(), None);
+}
+
+#[test]
+fn a_webdav_server_that_is_not_nextcloud_is_not_asked_for_shares() {
+    for collection in ["/dav", "/webdav", "/remote.php/dav/files"] {
+        let server = DavServer::with(&[]);
+        let url = server.url().replace(COLLECTION, collection);
+        let engine = WebDav::new(&url, USER, PASSWORD).unwrap();
+        assert_eq!(engine.shares("a.txt").unwrap(), None, "{collection}");
+        assert!(server.requests().is_empty(), "{collection}");
+    }
+}
+
+#[test]
+fn webdav_shares_of_a_missing_file_or_a_folder_are_not_found() {
+    let server = shared(&[(0, 1, "Bob")]);
+    server.set_shares("docs", &[(0, 1, "Bob")]);
+    let engine = server.engine();
+    for path in ["missing", "docs", "", ".."] {
+        let result = engine.shares(path);
+        assert!(result.is_err(), "{path}: {result:?}");
+    }
+    for path in ["missing", "docs"] {
+        let result = engine.shares(path);
+        assert!(
+            matches!(result, Err(EngineError::NotFound)),
+            "{path}: {result:?}"
+        );
+    }
+}
+
+#[test]
+fn malformed_webdav_shares_fail_the_whole_list() {
+    let element = |kind: &str, permissions: &str, item: &str| {
+        format!(
+            "<element><share_type>{kind}</share_type><permissions>{permissions}</permissions>\
+             <item_type>{item}</item_type></element>"
+        )
+    };
+    let good = element("0", "1", "file");
+    let server = DavServer::with(&[]);
+    let listed = |answer: Vec<u8>| {
+        server.answer(move |_| Some(answer.clone()));
+        server.engine().shares("a.txt")
+    };
+    let answer = ocs("200 OK", 200, &good);
+    assert_eq!(listed(answer).unwrap().unwrap().len(), 1);
+
+    let mut bad: Vec<Vec<u8>> = [
+        element("", "1", "file"),
+        element("s3cret", "1", "file"),
+        element("0", "", "file"),
+        element("0", "-1", "file"),
+        element("0", "1", "s3cret"),
+        "<element/>".to_owned(),
+        "<s3cret/>".to_owned(),
+    ]
+    .iter()
+    .map(|bad| ocs("200 OK", 200, &format!("{good}{bad}")))
+    .collect();
+    bad.extend([
+        ocs("200 OK", 997, &good),
+        respond("200 OK", "", "s3cret"),
+        respond(
+            "200 OK",
+            "",
+            "<ocs><meta><statuscode>200</statuscode></meta></ocs>",
+        ),
+        respond("200 OK", "", "<!DOCTYPE ocs [<!ENTITY a \"b\">]><ocs/>"),
+        status("403 Forbidden"),
+        status("302 Found"),
+    ]);
+    for answer in bad {
+        let shown = String::from_utf8_lossy(&answer).into_owned();
+        let result = listed(answer);
+        let Err(EngineError::Other(text)) = &result else {
+            panic!("{shown}: {result:?}");
+        };
+        assert!(!text.contains("s3cret"), "{text}");
+    }
+    let result = listed(status("503 Service Unavailable"));
+    assert!(matches!(result, Err(EngineError::Offline)), "{result:?}");
 }
