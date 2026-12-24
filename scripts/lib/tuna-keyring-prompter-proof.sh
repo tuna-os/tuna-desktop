@@ -229,6 +229,102 @@ keyring_prompter_proof() {
     pass G-KEYRING-ISOLATION "a second client cannot perform, stop or take over another client's prompt, waits for its turn and gets its own key; a process watching the bus sees the exchange but neither the password nor a way to decrypt it"
 }
 
+# keyring_caps_layout DUMP: the distance from the last entry down to the
+# Cancel button, and with the Caps Lock warning showing its place between
+# them: "GAP" or "GAP TOP BOTTOM", all from the entry's top.
+keyring_caps_layout() {
+    jq -r '
+        def shown($name): first(.[] | select(.showing and .bounds and .name == $name)).bounds;
+        shown("Confirm Password") as $entry
+        | first(.[] | select(.showing and .bounds and .name == "Cancel"
+            and (.role == "push button" or .role == "button"))).bounds as $cancel
+        | [$cancel[1] - $entry[1],
+            ((first(.[] | select(.showing and .bounds and .name == "Caps lock is on")).bounds // empty)
+                | .[1] - $entry[1], .[1] + .[3] - $entry[1])]
+        | join(" ")' "$1"
+}
+
+# GNOME 51's Caps Lock warning in the dialog (#2736). Uses
+# keyring_prompter_proof's helpers: run it after that one.
+keyring_caps_lock_proof() {
+    kc_gate=G-KEYRING-CAPS-LOCK
+    kc_text="Caps lock is on"
+    kc_on='any(.[]; .showing and .name == "Caps lock is on")'
+
+    # A new password's prompt: off, on and off again.
+    kp_start new
+    kp_wait '^shown' || fail "$kc_gate" "the new-password fixture never asked ($(cat "$kp_marker"))"
+    kp_dialog 1 || fail "$kc_gate" "the new-password dialog did not show"
+    a11y_until "$ARTIFACTS/a11y-keyring-caps-off.json" 'any(.[]; .showing and .name == "Confirm Password")' 15 ||
+        fail "$kc_gate" "no confirmation entry"
+    hidden "$ARTIFACTS/a11y-keyring-caps-off.json" "$kc_text" || fail "$kc_gate" "the warning shows with Caps Lock off"
+    kc_off="$(keyring_caps_layout "$ARTIFACTS/a11y-keyring-caps-off.json")"
+    xdotool key Caps_Lock
+    a11y_until "$ARTIFACTS/a11y-keyring-caps-on.json" "$kc_on" 10 ||
+        fail "$kc_gate" "no warning on a new password's prompt with Caps Lock on"
+    # The warning eases in over 200 ms.
+    sleep 1
+    kp_dump caps-on
+    scrot "$ARTIFACTS/keyring-caps-lock.png" >/dev/null
+    kc_layout="$(keyring_caps_layout "$ARTIFACTS/a11y-keyring-caps-on.json")"
+    # Under the 43 px entry, over the button, which moves down to make room.
+    echo "$kc_off $kc_layout" | awk 'NF == 4 && $2 > $1 && $3 >= 43 && $4 > $3 && $4 < $2 { ok = 1 } END { exit !ok }' ||
+        fail "$kc_gate" "the warning is not between the entries and the buttons (off: $kc_off; on: $kc_layout)"
+    xdotool key Caps_Lock
+    a11y_until "$ARTIFACTS/a11y-keyring-caps-off-again.json" "$kc_on | not" 10 ||
+        fail "$kc_gate" "the warning stayed after Caps Lock went off"
+    sleep 1
+    kp_dump caps-off-again
+    [ "$(keyring_caps_layout "$ARTIFACTS/a11y-keyring-caps-off-again.json")" = "$kc_off" ] ||
+        fail "$kc_gate" "the dialog did not go back to its layout with Caps Lock off"
+    keyring_has_gnome_sizes "$ARTIFACTS/a11y-keyring-caps-off-again.json" ||
+        fail "$kc_gate" "the dialog does not have GNOME 51's sizes with Caps Lock off"
+    xdotool key Escape
+    kp_wait '^shown2' || fail "$kc_gate" "Escape did not cancel the new password ($(cat "$kp_marker"))"
+    sleep 1
+    xdotool key Escape
+    kp_wait '^done' || fail "$kc_gate" "the new-password client never got PromptDone ($(cat "$kp_marker"))"
+    kp_end new
+    kp_dialog 0 || fail "$kc_gate" "the new-password dialog stayed"
+
+    # A confirm prompt never warns. The lock stays on for the next prompt,
+    # whose warning shows that it was on here.
+    kp_start confirm
+    kp_wait '^shown' || fail "$kc_gate" "the confirm fixture never asked ($(cat "$kp_marker"))"
+    kp_dialog 1 || fail "$kc_gate" "the confirm dialog did not show"
+    sleep 1
+    xdotool key Caps_Lock
+    sleep 1
+    kp_dump caps-confirm
+    showing "$ARTIFACTS/a11y-keyring-caps-confirm.json" "Replace keyring?" || fail "$kc_gate" "the confirm message is missing"
+    hidden "$ARTIFACTS/a11y-keyring-caps-confirm.json" "$kc_text" || fail "$kc_gate" "a confirm prompt warns of Caps Lock"
+    xdotool key Return
+    kp_wait '^shown2' || fail "$kc_gate" "the second confirm did not show ($(cat "$kp_marker"))"
+    sleep 1
+    kp_dump caps-confirm2
+    showing "$ARTIFACTS/a11y-keyring-caps-confirm2.json" "Delete keyring?" || fail "$kc_gate" "the second confirm message is missing"
+    hidden "$ARTIFACTS/a11y-keyring-caps-confirm2.json" "$kc_text" || fail "$kc_gate" "a confirm prompt opened with Caps Lock on warns of it"
+    xdotool key Escape
+    kp_wait '^done' || fail "$kc_gate" "the confirm client never got PromptDone"
+    kp_end confirm
+    kp_dialog 0 || fail "$kc_gate" "the confirm dialog stayed"
+
+    # An unlock prompt that opens with Caps Lock on warns from the start.
+    kp_start password
+    kp_wait '^shown' || fail "$kc_gate" "the password fixture never asked ($(cat "$kp_marker"))"
+    kp_dialog 1 || fail "$kc_gate" "the password dialog did not show"
+    a11y_until "$ARTIFACTS/a11y-keyring-caps-unlock.json" "$kc_on" 10 ||
+        fail "$kc_gate" "no warning on an unlock prompt that opened with Caps Lock on"
+    xdotool key Caps_Lock
+    a11y_until "$ARTIFACTS/a11y-keyring-caps-unlock-off.json" "$kc_on | not" 10 ||
+        fail "$kc_gate" "the unlock prompt's warning stayed after Caps Lock went off"
+    xdotool key Escape
+    kp_wait '^done' || fail "$kc_gate" "the password client never got PromptDone ($(cat "$kp_marker"))"
+    kp_end password
+    kp_dialog 0 || fail "$kc_gate" "the password dialog stayed"
+    pass "$kc_gate" "with Caps Lock on, the keyring dialog's unlock and new-password prompts say \"$kc_text\" between the entries and the buttons, also when they open that way; the warning goes away with the lock and leaves GNOME 51's layout; confirm prompts never show it"
+}
+
 # Uses keyring_prompter_proof's helpers: run it after that one.
 keyring_real_clients_proof() {
     # Everything these clients keep; the sockets go in the short runtime path.
