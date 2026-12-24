@@ -1543,6 +1543,7 @@ jobs:
           node --input-type=module --check < tests/gnome-reference/swipe-motion.js
           node --input-type=module --check < tests/gnome-reference/desktop-motion.js
           node --input-type=module --check < tests/gnome-reference/transient-motion.js
+          node --input-type=module --check < tests/gnome-reference/popup-motion.js
           node --input-type=module --check < tests/gnome-reference/shield-motion.js
           node --input-type=module --check < tests/gnome-reference/overview-transitions.js
           node --input-type=module --check < tests/gnome-reference/close-dialog.js
