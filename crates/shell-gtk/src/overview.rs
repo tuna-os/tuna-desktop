@@ -939,6 +939,24 @@ fn layer_window(app: &gtk::Application, namespace: &str, css: &str) -> gtk::Appl
 }
 
 /// The overview's shell surfaces.
+/// What a swipe's phase does to the search entry and dash while the
+/// overview is not yet open.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum SwipeChrome {
+    Show,
+    /// Once the release has eased back over this many milliseconds.
+    Hide(f64),
+    Keep,
+}
+
+fn swipe_chrome(state: f64, settle_ms: Option<f64>) -> SwipeChrome {
+    match settle_ms {
+        None if state > 0.0 => SwipeChrome::Show,
+        Some(ms) if state < 1.0 => SwipeChrome::Hide(ms),
+        _ => SwipeChrome::Keep,
+    }
+}
+
 pub struct OverviewUi {
     search: gtk::ApplicationWindow,
     entry: gtk::SearchEntry,
@@ -1003,6 +1021,10 @@ pub struct OverviewUi {
     want_apps: std::cell::Cell<bool>,
     /// The session's first overview has played GNOME's startup animation.
     startup_played: std::cell::Cell<bool>,
+    /// A swipe mapped the search entry and dash before the overview opened.
+    swipe_revealed: Cell<bool>,
+    /// Outdates the pending hide of an earlier swipe's release.
+    swipe_generation: Cell<u64>,
     /// The startup animation's frame callback while it runs.
     startup_tick: Rc<RefCell<Option<gtk::TickCallbackId>>>,
     /// GNOME's app folder dialog.
@@ -1322,6 +1344,8 @@ impl OverviewUi {
             // animation belongs to the startup overview alone, not to the
             // first overview opened by hand.
             startup_played: std::cell::Cell::new(!crate::startup_animation::session_startup()),
+            swipe_revealed: Cell::new(false),
+            swipe_generation: Cell::new(0),
             startup_tick: Rc::default(),
             mirrors: RefCell::new(Vec::new()),
             dock_outputs: RefCell::new(Vec::new()),
@@ -3502,6 +3526,8 @@ impl OverviewUi {
     pub fn follow_swipe(ui: &Rc<RefCell<Self>>, state: f64, settle_ms: Option<f64>) {
         let mut me = ui.borrow();
         if !me.open {
+            drop(me);
+            Self::follow_swipe_chrome(ui, state, settle_ms);
             return;
         }
         let Some(settle_ms) = settle_ms else {
@@ -3535,6 +3561,69 @@ impl OverviewUi {
         me.swipe_settle.set(Some(settle_ms));
         drop(me);
         toggle.set_active(grid);
+    }
+
+    /// The search entry and dash while a swipe holds a not yet open
+    /// overview: GNOME 51 shows the overview from the first non-zero
+    /// progress (overview.js `_gestureUpdate`) with both at their places
+    /// in every state (overviewControls.js `vfunc_allocate`). Neither
+    /// takes the keyboard until the overview opens.
+    fn follow_swipe_chrome(ui: &Rc<RefCell<Self>>, state: f64, settle_ms: Option<f64>) {
+        match swipe_chrome(state, settle_ms) {
+            SwipeChrome::Show => {
+                {
+                    let me = ui.borrow();
+                    me.swipe_generation.set(me.swipe_generation.get() + 1);
+                    if me.swipe_revealed.replace(true) {
+                        return;
+                    }
+                }
+                let docked = ui.borrow().dock.active();
+                if !docked {
+                    Self::rebuild_dash(ui, false);
+                }
+                let me = ui.borrow();
+                // The chrome is on screen: no startup fall over it later.
+                me.startup_played.set(true);
+                me.entry.set_text("");
+                me.results.set_visible(false);
+                me.search.set_keyboard_mode(KeyboardMode::None);
+                me.search.set_default_size(1, 1);
+                me.search.present();
+                if !docked {
+                    me.dash.present();
+                }
+            }
+            SwipeChrome::Hide(settle_ms) => {
+                let me = ui.borrow();
+                if !me.swipe_revealed.get() {
+                    return;
+                }
+                let generation = me.swipe_generation.get() + 1;
+                me.swipe_generation.set(generation);
+                let weak = Rc::downgrade(ui);
+                glib::timeout_add_local_once(
+                    std::time::Duration::from_secs_f64(settle_ms.max(0.0) / 1000.0),
+                    move || {
+                        let Some(ui) = weak.upgrade() else {
+                            return;
+                        };
+                        let me = ui.borrow();
+                        if me.open
+                            || me.swipe_generation.get() != generation
+                            || !me.swipe_revealed.replace(false)
+                        {
+                            return;
+                        }
+                        me.search.set_visible(false);
+                        if !me.dock.active() {
+                            me.dash.set_visible(false);
+                        }
+                    },
+                );
+            }
+            SwipeChrome::Keep => {}
+        }
     }
 
     /// The grid's height, how far below the monitor a swipe starts it.
@@ -3657,6 +3746,12 @@ impl OverviewUi {
         }
         ui.borrow_mut().dash_signature = signature;
         ui.borrow_mut().open = open;
+        {
+            // Opening or closing takes the chrome over from a swipe.
+            let me = ui.borrow();
+            me.swipe_revealed.set(false);
+            me.swipe_generation.set(me.swipe_generation.get() + 1);
+        }
         if open {
             // The initial fill does not animate (dash.js:784-798); a dock
             // already on screen does.
@@ -5426,6 +5521,25 @@ mod gtk_page_dot_tests {
             assert_eq!(sync_page_dot(&button, index, 0.5), None);
         }
         println!("GRID-PAGE-DOTS pass samples observe stored scale/opacity through page, hover and pressed updates; no sample for disposed drawing");
+    }
+}
+
+#[cfg(test)]
+mod swipe_chrome_tests {
+    use super::{swipe_chrome, SwipeChrome};
+
+    /// GNOME shows the overview, its search entry and dash at full from
+    /// the first non-zero progress (overview.js `_gestureUpdate`), and
+    /// hides it when a release has eased back to the desktop.
+    #[test]
+    fn a_held_swipe_shows_the_search_entry_and_dash() {
+        for state in [0.001, 0.2, 0.4, 1.0] {
+            assert_eq!(swipe_chrome(state, None), SwipeChrome::Show, "{state}");
+        }
+        assert_eq!(swipe_chrome(0.0, None), SwipeChrome::Keep);
+        assert_eq!(swipe_chrome(0.0, Some(250.0)), SwipeChrome::Hide(250.0));
+        // Released into the overview: opening it takes over.
+        assert_eq!(swipe_chrome(1.0, Some(250.0)), SwipeChrome::Keep);
     }
 }
 
