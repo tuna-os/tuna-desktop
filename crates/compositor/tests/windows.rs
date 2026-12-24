@@ -17990,6 +17990,58 @@ fn move_to_monitor_follows_the_neighbouring_output() {
     assert_eq!((back.loc.x, back.size.w), (0, primary.w));
 }
 
+#[test]
+fn move_to_monitor_follows_vertically_stacked_outputs() {
+    use tuna_shell_control::{Direction, WindowAction};
+    let mut f = layout_windows();
+    let primary = f.comp.state.primary_size();
+    f.comp.state.add_output("secondary", None, 1024, 768);
+    f.comp
+        .state
+        .set_output_location("secondary", (0, primary.h));
+    let outputs = f.comp.state.output_slices();
+    let above = outputs.iter().find(|(n, _)| n != "secondary").unwrap().1;
+    let below = outputs.iter().find(|(n, _)| n == "secondary").unwrap().1;
+    assert_eq!((below.loc.x, below.loc.y), (0, primary.h), "stacked");
+    let id = f.id_a;
+    let act = |f: &mut Fixture, direction| {
+        f.manager.window_action(
+            &mut f.comp.state,
+            id,
+            WindowAction::MoveToMonitor { direction },
+        )
+    };
+    // Nothing above, left or right of the primary: no move.
+    let before = f.manager.geometry(id).unwrap();
+    for direction in [Direction::Up, Direction::Left, Direction::Right] {
+        assert!(!act(&mut f, direction), "{direction:?}");
+        assert_eq!(f.manager.geometry(id).unwrap(), before, "{direction:?}");
+    }
+    // Down: onto the secondary, kept wholly inside it.
+    assert!(act(&mut f, Direction::Down));
+    let moved = f.manager.geometry(id).unwrap();
+    assert!(below.contains_rect(moved), "{moved:?} in {below:?}");
+    assert_eq!(f.manager.preferred_output(id), Some("secondary"));
+    // Nothing further down.
+    assert!(!act(&mut f, Direction::Down));
+    assert_eq!(f.manager.geometry(id).unwrap(), moved);
+    assert!(act(&mut f, Direction::Up));
+    let back = f.manager.geometry(id).unwrap();
+    assert!(above.contains_rect(back), "{back:?} in {above:?}");
+    // A maximized window stays maximized on the output it moves to.
+    assert!(f.manager.set_maximized(&mut f.comp.state, id, true));
+    for (direction, output) in [(Direction::Down, below), (Direction::Up, above)] {
+        assert!(act(&mut f, direction), "{direction:?}");
+        assert_eq!(f.manager.window_layout(id), Some(WindowLayout::Maximized));
+        let maximized = f.manager.geometry(id).unwrap();
+        assert!(
+            output.contains_rect(maximized),
+            "{maximized:?} in {output:?}"
+        );
+        assert_eq!(maximized.size.w, output.size.w);
+    }
+}
+
 /// Mosaic (experiment, `org.tuna.shell.mosaic`): the manager moves its
 /// floating windows to `mosaic_layout`'s arrangement, keeps their sizes,
 /// floats the newest one when it does not fit, and stands aside in

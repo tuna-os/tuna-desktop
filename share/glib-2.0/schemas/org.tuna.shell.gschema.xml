@@ -160,7 +160,7 @@
         The tour of the Scrolling layout is offered once. "offered" is an
         offer without an answer; "tour" and "skip" are the answers. The
         shell writes it, and offers the tour when the user first turns
-        Scrolling on.
+        Scrolling on. Starting the tour also answers "tour".
       </description>
     </key>
     <key name="mosaic-tour-offer" enum="org.tuna.shell.TourOffer">
@@ -1559,6 +1559,15 @@
     <key name="pipeline-dark" type="s">
       <default>'pipeline_default'</default>
       <summary>The pipeline in the dark style</summary>
+    </key>
+    <key name="override-overview-component-style" type="b">
+      <default>true</default>
+      <summary>Style the overview's components over its blurred backdrop</summary>
+    </key>
+    <key name="style-components" type="i">
+      <default>3</default>
+      <summary>The overview components' style</summary>
+      <description>0 light, 1 dark, 2 transparent, 3 (or any other value) automatic: by color-scheme.</description>
     </key>
   </schema>
   <schema id="org.tuna.shell.blur-my-shell.lockscreen" path="/org/gnome/shell/extensions/blur-my-shell/lockscreen/">

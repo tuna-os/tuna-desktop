@@ -14,7 +14,9 @@ use gtk4::prelude::*;
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 
 use crate::layout_mode;
-use crate::layout_tour::{may_offer, Desktop, Event, Guide, Request, Swipes, PRACTICE_TITLES};
+use crate::layout_tour::{
+    may_offer, Desktop, Event, Guide, Request, Swipes, PRACTICE_PREFIX, PRACTICE_TITLES,
+};
 use crate::shortcuts_overlay::{entries, Watched};
 
 /// The card's heading, and the surface's accessible name.
@@ -39,15 +41,15 @@ const MARGIN: i32 = 12;
 struct Card {
     window: gtk::Window,
     body: gtk::Box,
-    /// `None` on the offer, which does not change.
+    /// Which windows the tour uses.
+    note: gtk::Label,
+    /// `None` on the offer.
     steps: Option<Steps>,
 }
 
 /// The parts of a tour's card that follow the tour and the settings.
 struct Steps {
     step: gtk::Label,
-    /// Which windows the tour uses.
-    note: gtk::Label,
     prompt: gtk::Label,
     /// What the prompts name: the shortcuts overlay's keys, and the strip's
     /// swipes.
@@ -138,7 +140,16 @@ impl LayoutTourWindow {
             Request::Activate(window) => activate(window),
             Request::Open => {
                 if let Some(ui) = weak.upgrade() {
-                    ui.open_practice_windows();
+                    for title in PRACTICE_TITLES {
+                        ui.open_practice_window(title);
+                    }
+                }
+                None
+            }
+            Request::OpenAnother => {
+                if let Some(ui) = weak.upgrade() {
+                    let number = ui.practice.borrow().len() + 1;
+                    ui.open_practice_window(&format!("{PRACTICE_PREFIX}{number}"));
                 }
                 None
             }
@@ -153,22 +164,25 @@ impl LayoutTourWindow {
         });
     }
 
-    fn open_practice_windows(&self) {
-        let windows = PRACTICE_TITLES.map(|title| {
-            let window = gtk::Window::new();
-            window.set_application(Some(&self.app));
-            window.set_title(Some(title));
-            window.update_property(&[gtk::accessible::Property::Label(title)]);
-            window.set_default_size(480, 360);
-            let text = gtk::Label::new(Some(PRACTICE_TEXT));
-            text.set_wrap(true);
-            text.set_margin_start(MARGIN);
-            text.set_margin_end(MARGIN);
-            window.set_child(Some(&text));
-            window.present();
-            window
-        });
-        self.practice.borrow_mut().extend(windows);
+    fn open_practice_window(&self, title: &str) {
+        let window = gtk::Window::new();
+        window.set_application(Some(&self.app));
+        window.set_title(Some(title));
+        window.update_property(&[gtk::accessible::Property::Label(title)]);
+        window.set_default_size(480, 360);
+        let text = gtk::Label::new(Some(PRACTICE_TEXT));
+        text.set_wrap(true);
+        text.set_margin_start(MARGIN);
+        text.set_margin_end(MARGIN);
+        window.set_child(Some(&text));
+        window.present();
+        self.practice.borrow_mut().push(window);
+    }
+
+    /// Open a practice window for the user's "new window" shortcut; false
+    /// when the tour leaves it to the focused window's app.
+    pub fn new_window(&self) -> bool {
+        self.guide.as_ref().is_some_and(Guide::new_window)
     }
 
     /// Take the compositor's workspaces and windows.
@@ -182,6 +196,12 @@ impl LayoutTourWindow {
         for &(id, applied) in results {
             self.with_guide(|guide| guide.command_result(id, applied));
         }
+    }
+
+    /// Whether the tour can run: not with an older schema without the layout
+    /// setting.
+    pub fn available(&self) -> bool {
+        self.guide.is_some()
     }
 
     /// Start the tour, or start the one on screen over.
@@ -244,6 +264,7 @@ impl LayoutTourWindow {
         }
     }
 
+    /// Say the offer, with the windows the tour would use now.
     fn announce_offer(&self) {
         let (card, Some(guide)) = (self.card.borrow(), self.guide.as_ref()) else {
             return;
@@ -262,7 +283,14 @@ impl LayoutTourWindow {
         let (Some(card), Some(guide)) = (card.as_ref(), self.guide.as_ref()) else {
             return;
         };
+        let note = windows_note(guide);
+        let noted = card.note.text() != note;
         let Some(steps) = card.steps.as_ref() else {
+            if noted {
+                card.note.set_label(note);
+                card.present();
+                self.announce_offer();
+            }
             return;
         };
         let shortcuts = entries(&steps.shortcuts.read());
@@ -272,15 +300,20 @@ impl LayoutTourWindow {
             return;
         };
         let step = format!("Step {step} of {total}");
-        let note = windows_note(guide);
-        if steps.step.text() == step && steps.prompt.text() == prompt && steps.note.text() == note {
+        let moved = steps.step.text() != step || steps.prompt.text() != prompt;
+        if !moved && !noted {
             return;
         }
         steps.step.set_label(&step);
         steps.prompt.set_label(&prompt);
-        steps.note.set_label(note);
+        card.note.set_label(note);
         card.present();
-        crate::accessibility::announce(&card.window, &format!("{step}. {prompt}"));
+        let mut text = format!("{step}. {prompt}");
+        // The first showing says it too.
+        if noted {
+            text = format!("{text}. {note}");
+        }
+        crate::accessibility::announce(&card.window, &text);
     }
 
     /// The layer surface both cards are, with their heading.
@@ -341,7 +374,8 @@ impl LayoutTourWindow {
         let (window, body) = self.build();
         body.append(&label(OFFER, "layout-tour-prompt"));
         let note = self.guide.as_ref().map_or(OWN_WINDOWS, windows_note);
-        body.append(&label(note, "layout-tour-note"));
+        let note = label(note, "layout-tour-note");
+        body.append(&note);
         let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         buttons.set_halign(gtk::Align::End);
         buttons.append(&self.button("Skip", SKIP_NAME, Guide::decline));
@@ -350,6 +384,7 @@ impl LayoutTourWindow {
         Card {
             window,
             body,
+            note,
             steps: None,
         }
     }
@@ -380,9 +415,9 @@ impl LayoutTourWindow {
         Card {
             window,
             body,
+            note,
             steps: Some(Steps {
                 step,
-                note,
                 prompt,
                 shortcuts,
                 strip,

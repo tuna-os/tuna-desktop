@@ -275,6 +275,15 @@ pub fn switch(part: Option<&gio::Settings>, key: &str) -> bool {
     }
 }
 
+/// Blur my Shell's overview `style-components`, or its default (3,
+/// automatic) without the key.
+pub fn style_components(overview: Option<&gio::Settings>) -> i32 {
+    match overview {
+        Some(overview) if has_key(overview, "style-components") => overview.int("style-components"),
+        _ => 3,
+    }
+}
+
 /// Blur my Shell's dash style: `style-dash-to-dock` 0 is transparent.
 pub fn dash_transparent(dash: Option<&gio::Settings>) -> bool {
     dash.is_some_and(|d| has_key(d, "style-dash-to-dock") && d.int("style-dash-to-dock") == 0)
