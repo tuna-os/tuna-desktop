@@ -45,6 +45,8 @@
 //!   the attached window's place; on release (no drop target) the source
 //!   must hear `dnd_drop_performed` and then `cancelled`, as Mutter 51
 //!   sends them. Prints `dropped` and keeps the window 5 s for the proof.
+//!   With `--maximized` the pressed window itself, shown and maximized, is
+//!   attached instead, at the offset of the press.
 //! - `viewporter --state FILE`: wp_viewporter shows the green right half of
 //!   a red and green buffer at another size; the window takes that size.
 //!   Mutter's viewport_exists, bad_value and out_of_buffer errors are
@@ -214,6 +216,8 @@ struct Probe {
     repeat_info: Vec<(u32, i32, i32)>,
     /// wl_keyboard.key as (binding version, key, state).
     keys: Vec<(u32, u32, wl_keyboard::KeyState)>,
+    /// The pointer in the surface it is on.
+    pointer: (f64, f64),
     /// The serial of the last pointer button press.
     press_serial: Option<u32>,
     /// The drag source's events, by name, in arrival order.
@@ -1171,6 +1175,69 @@ fn toplevel_drag(state: &Path) {
         "the attached tab to map",
         |_| true,
     );
+    finish_toplevel_drag(&mut client, &drag);
+}
+
+fn toplevel_drag_maximized(state: &Path) {
+    // Mutter 51 (meta-window-drag.c, update_move): a maximized window
+    // attached to a client drag stays put until the pointer has gone six
+    // drag thresholds vertically from the attach offset.
+    const APP_ID: &str = "tuna-probe-drag-shake";
+    let mut client = Client::connect();
+    let manager: XdgToplevelDragManagerV1 = client.bind("xdg_toplevel_drag_manager_v1", 1);
+    let seat: WlSeat = client.bind("wl_seat", 5);
+    let devices: WlDataDeviceManager = client.bind("wl_data_device_manager", 3);
+    let wm: XdgWmBase = client.bind("xdg_wm_base", 1);
+    let qh = client.qh();
+    let _pointer = seat.get_pointer(&qh, ());
+    let device = devices.get_data_device(&seat, &qh, ());
+    let index = client.window(&wm, APP_ID, Fill::Solid(0xff35_84e4), (480, 320));
+    await_state(
+        &mut [&mut client],
+        state,
+        APP_ID,
+        "the window to map at its own size",
+        |w| w["layout"] == "Floating" && w["rect"][2] == 480 && w["rect"][3] == 320,
+    );
+    let top = client.probe.windows[index].top.clone();
+    top.set_maximized();
+    client.until("the maximized configure", |p| {
+        p.windows[index]
+            .configures
+            .iter()
+            .any(|(states, _)| states.contains(&MAXIMIZED))
+    });
+    // Drawn at the size it was told, so the press lands on it anywhere.
+    await_state(
+        &mut [&mut client],
+        state,
+        APP_ID,
+        "the window to be shown maximized",
+        |w| {
+            w["layout"] == "Maximized"
+                && w["buffer_rect"].is_array()
+                && w["buffer_rect"] == w["rect"]
+        },
+    );
+    println!("ready");
+    client.until("a button press in the window", |p| p.press_serial.is_some());
+    let serial = client.probe.press_serial.unwrap();
+    let (x, y) = client.probe.pointer;
+    let source = devices.create_data_source(&qh, ());
+    source.offer("application/x-tuna-probe-tab".into());
+    source.set_actions(DndAction::Move);
+    let drag = manager.get_xdg_toplevel_drag(&source, &qh, ());
+    let origin = client.probe.windows[index].surface.clone();
+    device.start_drag(Some(&source), &origin, None, serial);
+    // Shown already: attached once its drag has started.
+    drag.attach(&top, x as i32, y as i32);
+    client.roundtrip();
+    finish_toplevel_drag(&mut client, &drag);
+}
+
+/// Print `dragging`, wait for the release over nothing and what the source
+/// hears of it, print `dropped` and keep the windows 5 s for the proof.
+fn finish_toplevel_drag(client: &mut Client, drag: &XdgToplevelDragV1) {
     println!("dragging");
     let _ = std::io::stdout().flush();
     let end = Instant::now() + Duration::from_secs(60);
@@ -1774,6 +1841,9 @@ fn main() {
             _ => fail("xwayland-grab needs INSTANCE CLASS"),
         },
         Some("text-input-v2") => text_input_v2(&need_state()),
+        Some("toplevel-drag") if args.iter().any(|a| a == "--maximized") => {
+            toplevel_drag_maximized(&need_state());
+        }
         Some("toplevel-drag") => toplevel_drag(&need_state()),
         Some("viewporter") => viewporter(&need_state()),
         Some("fractional-scale") => {
@@ -2040,13 +2110,23 @@ impl Dispatch<WlPointer, ()> for Probe {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let wl_pointer::Event::Button {
-            serial,
-            state: wayland_client::WEnum::Value(wl_pointer::ButtonState::Pressed),
-            ..
-        } = event
-        {
-            probe.press_serial = Some(serial);
+        match event {
+            wl_pointer::Event::Enter {
+                surface_x,
+                surface_y,
+                ..
+            }
+            | wl_pointer::Event::Motion {
+                surface_x,
+                surface_y,
+                ..
+            } => probe.pointer = (surface_x, surface_y),
+            wl_pointer::Event::Button {
+                serial,
+                state: wayland_client::WEnum::Value(wl_pointer::ButtonState::Pressed),
+                ..
+            } => probe.press_serial = Some(serial),
+            _ => {}
         }
     }
 }

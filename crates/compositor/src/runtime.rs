@@ -4080,6 +4080,7 @@ impl Runtime {
                     "application_window_id": self.manager.application_window(w.id),
                     "icon": model.window(w.id).and_then(|w| w.icon.clone()),
                     "workspace": w.workspace,
+                    "layout": self.manager.window_layout(w.id).map(|layout| format!("{layout:?}")),
                     // Shown on every workspace; `workspace` is then the
                     // active one.
                     "on_all_workspaces": model.window(w.id)

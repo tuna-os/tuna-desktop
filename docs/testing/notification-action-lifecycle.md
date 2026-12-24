@@ -6,8 +6,9 @@ constructs real `NotifyUi` widgets with an in-memory `NotificationCenter`. It
 retains the actual action buttons and emits their `clicked` signals after Take,
 banner close, programmatic dismissal, replacement, actual timeout `tick`, history
 close, and Clear. Local counters must remain zero after retirement, while Take
-runs once and a fresh resident still works. External notices keep their
-per-action, single-use history behavior after banner dismissal.
+runs once and a fresh resident still works. A notification acted on, from its
+banner or its date-menu card, leaves the history unless it is resident; one
+whose banner was only dismissed stays, its actions still to be used.
 
 Run the source-matched GTK test executable in an owned Xvfb and private D-Bus
 session after admitting its Cargo JSON build identity. For example, with the
