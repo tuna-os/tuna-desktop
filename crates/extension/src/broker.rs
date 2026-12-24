@@ -216,8 +216,10 @@ struct Search {
 
 /// The words of `query` after `prefix`, when it starts with it and says
 /// anything more. A query past [`MAX_TEXT`] is not a search for a name
-/// and yields nothing.
-fn search_terms(prefix: &str, query: &str) -> Option<Vec<String>> {
+/// and yields nothing. This is the one matcher: [`Session::search`] decides
+/// with it what an extension is sent, and a shell with a stand-alone broker
+/// which extensions a query is sent to at all.
+pub fn search_terms(prefix: &str, query: &str) -> Option<Vec<String>> {
     let head = query.get(..prefix.len())?;
     if !head.eq_ignore_ascii_case(prefix) || query.len() > MAX_TEXT {
         return None;

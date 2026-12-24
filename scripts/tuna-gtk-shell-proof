@@ -1707,7 +1707,7 @@ notify_fail() {
 extension_broker_gate() {
     cargo test --locked --manifest-path "$ROOT/Cargo.toml" -p tuna-extension --lib --bin tuna-extension-broker --test broker -- --test-threads=1 ||
         fail G-EXTENSION-BROKER "the standalone broker's lifecycle, supervision, notification-link or resource-scope tests failed"
-    pass G-EXTENSION-BROKER "the standalone broker follows whole-set extension changes without disturbing the others, refuses a non-private socket directory, withholds revoked capabilities, restarts pre-Hello extensions, restarts one extension on request, reports a spent restart budget with its reason and asks for one notice per failure, reports the sandbox status, routes notifications and their actions, asks for a resource-limited scope on every launch, and is itself restarted after a crash until a finite budget is spent and the shell's view shows the extensions unavailable"
+    pass G-EXTENSION-BROKER "the standalone broker follows whole-set extension changes without disturbing the others, refuses a non-private socket directory, withholds revoked capabilities, restarts pre-Hello extensions, restarts one extension on request, reports a spent restart budget with its reason and asks for one notice per failure, reports the sandbox status, routes notifications and their actions, passes searches on behind the prefix and the grant and only the newest one's rows back, asks for a resource-limited scope on every launch, and is itself restarted after a crash until a finite budget is spent and the shell's view shows the extensions unavailable"
 }
 
 showing() {
@@ -5545,14 +5545,42 @@ EXT
 # Extensions in overview search (docs/extensions.md, "Answering searches"):
 # the Search sample (tuna-extension-hello under that id) declares the
 # prefix "hi " and says in its top-bar cell how many searches it was sent,
-# the last one's terms and the row chosen.
-extension_search_gate() {
-    XS_BIN="${TUNA_PROOF_BIN_DIR:-$ROOT/target/debug}/tuna-extension-hello"
-    if [ "$GRID_CANCEL_ONLY" = 1 ] || { [ ! -x "$XS_BIN" ] && [ "$INSTALLED_PACKAGE" = 1 ]; }; then
-        echo "tuna-gtk-shell-proof: G-EXTENSION-SEARCH skipped: no sample extension in this slice"
-        return 0
-    fi
-    [ -x "$XS_BIN" ] || fail G-EXTENSION-SEARCH "no sample extension at $XS_BIN"
+# the last one's terms and the row chosen. The xs_* helpers also serve
+# G-EXTENSION-BROKER-SHELL (scripts/lib/tuna-extension-broker-proof.sh);
+# xs_enable says for which gate they fail.
+xs_fail() {
+    scrot "$ARTIFACTS/$XS_SHOT-fail.png" >/dev/null 2>&1 || true
+    xdotool key Escape key Escape
+    tuna_gsettings_set org.tuna.shell.extensions enabled-extensions "[]" || true
+    rm -f "$XS_MANIFEST"
+    fail "$XS_GATE" "$1"
+}
+xs_dump() { "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$XS_DUMP" 20 "$@" >/dev/null 2>&1; }
+# xs_wait FILTER: a showing node's name matches the jq regex.
+xs_wait() {
+    for _ in $(seq 1 40); do
+        xs_dump && jq -e --arg re "$1" 'any(.[]; .showing and (.name | test($re)))' "$XS_DUMP" >/dev/null && return 0
+        sleep 0.5
+    done
+    return 1
+}
+xs_open() {
+    xdotool key Super_L
+    cstate '.overview_open' "extension search overview" || xs_fail "the overview did not open"
+    sleep 1
+}
+# The first Escape clears the search, the next closes the overview.
+xs_close() {
+    xdotool key Escape
+    cstate '.overview_open | not' "extension search closed" 3 && return 0
+    xdotool key Escape
+    cstate '.overview_open | not' "extension search closed" || xs_fail "the overview did not close"
+}
+# xs_enable GATE SHOT: turn the sample, at XS_BIN, on for GATE, whose
+# screenshots are named SHOT.
+xs_enable() {
+    XS_GATE="$1"
+    XS_SHOT="$2"
     XS_ID=org.tuna.extensions.Search
     XS_DUMP="$ARTIFACTS/a11y-extension-search.json"
     XS_MANIFEST="$XDG_DATA_HOME/tuna/extensions/$XS_ID.toml"
@@ -5566,37 +5594,11 @@ api = 1
 capabilities = ["add-indicator", "add-search-provider"]
 search-prefix = "hi "
 EXT
-    xs_fail() {
-        scrot "$ARTIFACTS/03k-extension-search-fail.png" >/dev/null 2>&1 || true
-        xdotool key Escape key Escape
-        tuna_gsettings_set org.tuna.shell.extensions enabled-extensions "[]" || true
-        rm -f "$XS_MANIFEST"
-        fail G-EXTENSION-SEARCH "$1"
-    }
-    xs_dump() { "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$XS_DUMP" 20 "$@" >/dev/null 2>&1; }
-    # xs_wait FILTER: a showing node's name matches the jq regex.
-    xs_wait() {
-        for _ in $(seq 1 40); do
-            xs_dump && jq -e --arg re "$1" 'any(.[]; .showing and (.name | test($re)))' "$XS_DUMP" >/dev/null && return 0
-            sleep 0.5
-        done
-        return 1
-    }
-    xs_open() {
-        xdotool key Super_L
-        cstate '.overview_open' "extension search overview" || xs_fail "the overview did not open"
-        sleep 1
-    }
-    # The first Escape clears the search, the next closes the overview.
-    xs_close() {
-        xdotool key Escape
-        cstate '.overview_open | not' "extension search closed" 3 && return 0
-        xdotool key Escape
-        cstate '.overview_open | not' "extension search closed" || xs_fail "the overview did not close"
-    }
     tuna_gsettings_set org.tuna.shell.extensions enabled-extensions "['$XS_ID']"
     xs_wait '^searches=0 last= chosen=$' || xs_fail "the sample never showed its cell"
-    # Text without the prefix reaches nothing: not the words, not a count.
+}
+# Text without the prefix reaches nothing: not the words, not a count.
+xs_expect_unaddressed() {
     xs_open
     xdotool type --delay 40 "wor hi wor"
     sleep 2
@@ -5604,16 +5606,29 @@ EXT
     hidden "$XS_DUMP" "Greet wor" || xs_fail "a search without the prefix was answered"
     xs_close
     xs_wait '^searches=0 last= chosen=$' || xs_fail "a search without the prefix reached the extension"
-    # With it, only the words after it.
+}
+# With it, only the words after it; the row reports back when chosen.
+xs_expect_chosen() {
     xs_open
     xdotool type --delay 40 "hi wor"
     xs_wait '^Greet wor$' || xs_fail "the extension's result is not listed"
     xs_wait '^Search sample$' || xs_fail "the result does not name its extension"
-    scrot "$ARTIFACTS/03k-extension-search.png" >/dev/null
+    scrot "$ARTIFACTS/$XS_SHOT.png" >/dev/null
     xs_dump --press "Greet wor" || xs_fail "could not press the result"
     cstate '.overview_open | not' "extension search activated" || xs_fail "the overview stayed open after the result was chosen"
     xs_wait '^searches=[1-9][0-9]* last=wor chosen=greet$' ||
         xs_fail "the chosen result, or only the words after the prefix, did not reach the extension"
+}
+extension_search_gate() {
+    XS_BIN="${TUNA_PROOF_BIN_DIR:-$ROOT/target/debug}/tuna-extension-hello"
+    if [ "$GRID_CANCEL_ONLY" = 1 ] || { [ ! -x "$XS_BIN" ] && [ "$INSTALLED_PACKAGE" = 1 ]; }; then
+        echo "tuna-gtk-shell-proof: G-EXTENSION-SEARCH skipped: no sample extension in this slice"
+        return 0
+    fi
+    [ -x "$XS_BIN" ] || fail G-EXTENSION-SEARCH "no sample extension at $XS_BIN"
+    xs_enable G-EXTENSION-SEARCH 03k-extension-search
+    xs_expect_unaddressed
+    xs_expect_chosen
     # Disabled while its row shows: the row goes, and does not come back.
     xs_open
     xdotool type --delay 40 "hi bye"

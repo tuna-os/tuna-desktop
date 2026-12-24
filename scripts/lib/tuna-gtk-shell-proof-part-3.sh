@@ -1630,6 +1630,29 @@ if command -v ibus-daemon >/dev/null 2>&1 &&
         print (!bare && (mx0-mn0)>100 && mx0>150) ? "yes" : "no" }')"
     [ "$hl" = yes ] ||
         fail G-IME-CANDIDATES "the first candidate is not highlighted (pixel $r0 $g0 $b0)"
+    # GNOME 51.2's rows (gnome-reference-capture run 51494957184) are 35px
+    # high and 35px apart: 6px of padding above and below a 23px label. The
+    # label's height is the CJK fallback font's, so hold the rows to the
+    # padding plus this runner's own label height, within 1px of rounding.
+    row1="$(grep -oE 'ibus candidate 1 尼 at -?[0-9]+ -?[0-9]+ [0-9]+ [0-9]+' "$LOG" | tail -1 | sed 's/.* at //')"
+    label_height="$(jq -r '[.[] | select(.name == "你" and .showing and ((.bounds[3] // 0) > 0))][0].bounds[3] // empty' \
+        "$ARTIFACTS/a11y-ime-candidates.json")"
+    { [ -n "$row1" ] && [ -n "$label_height" ]; } ||
+        fail G-IME-CANDIDATES "no second row ($row1) or candidate label height ($label_height) to measure"
+    read -r _ row0_y _ row_height <<ROW
+$row0
+ROW
+    read -r _ row1_y _ _ <<ROW
+$row1
+ROW
+    row_pitch=$((row1_y - row0_y)) row_expected=$((label_height + 12))
+    rows_measured="row height $row_height, pitch $row_pitch; expected $row_expected (label $label_height + 12); GNOME 51.2: 35 (label 23 + 12)"
+    echo "tuna-gtk-shell-proof: G-IME-CANDIDATES measured: $rows_measured"
+    for size in "$row_height" "$row_pitch"; do
+        if [ $((size - row_expected)) -lt -1 ] || [ $((size - row_expected)) -gt 1 ]; then
+            fail G-IME-CANDIDATES "the candidate rows are not laid out like GNOME's: $rows_measured"
+        fi
+    done
     row1="$(grep 'ibus candidate 1 尼 at' "$LOG" | tail -1 | sed 's/.* at //')"
     # shellcheck disable=SC2086 # four numbers
     set -- $row1

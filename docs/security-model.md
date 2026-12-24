@@ -434,6 +434,11 @@ there is no general search access for extensions:
   the prefix and has a word after it. It is told nothing of any other
   search, not even that there was one. From then on it sees the words as
   they are edited, until the text stops matching or the overview closes.
+- **The same with the standalone broker** (`TUNA_EXTENSION_BROKER=1`). The
+  shell sends the text to the broker only for an extension it addresses, so
+  other text never leaves the shell for it. That message holds the whole
+  search, prefix included; the broker checks the grant and the prefix again
+  and the extension still sees only the words after its prefix.
 - **Sensitive.** The Extensions window names the prefix, marks the
   capability "Sensitive permission" and asks before turning the extension
   on, with Cancel as the default. An image that enables an extension by
@@ -453,8 +458,10 @@ there is no general search access for extensions:
   both are then sent the words.
 
 Evidence: unit tests in `crates/extension/src/manifest.rs`,
-`crates/extension/src/broker/tests.rs` and
-`crates/shell-gtk/src/extensions_app.rs`, and proof `G-EXTENSION-SEARCH`.
+`crates/extension/src/broker/tests.rs`, `crates/extension/src/link.rs`,
+`crates/shell-gtk/src/extensions/remote.rs` and
+`crates/shell-gtk/src/extensions_app.rs`, and proofs `G-EXTENSION-SEARCH`
+and `G-EXTENSION-BROKER-SHELL`.
 
 ### Native CI reference observer (not product authority)
 
