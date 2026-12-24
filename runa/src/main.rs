@@ -231,6 +231,7 @@ mod switcher;
 mod tests;
 mod tray;
 mod tray_view;
+mod turning;
 mod words;
 /// The one function `compass_windows` needs from the GTK shell's `workspace_names.rs`.
 mod workspace_names {

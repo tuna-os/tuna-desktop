@@ -2,6 +2,7 @@
 //! sides and the dots below.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use adw::shell;
 use rune::*;
@@ -11,7 +12,9 @@ use crate::app_menu::{self, Anchor};
 use crate::drag::{self, Dragging, Links, TURN, Target};
 use crate::keynav::{self, At, Keys, Place, Step};
 use crate::launcher::{Do, Item, Side, View};
+use crate::logic::{DropEdge, grid_move_in_pages};
 use crate::session::{Cmd, Cmds, Session};
+use crate::turning::{Turn, Turning};
 
 /// An item's size and the space between two.
 pub const CELL: f32 = 113.0;
@@ -26,10 +29,11 @@ pub const BOTTOM: f32 = 127.0;
 const ARROW: f32 = 60.0;
 const ARROW_ROOM: f32 = ARROW + 12.0;
 
-/// How far fingers go on a touchpad for a page, and how long a page stays when a wheel turns.
-const SMOOTH_STEP: f32 = 30.0;
-const REST: f64 = 0.15;
-const PAGE_TIME: f32 = 0.3;
+/// How long something rests between two others until they move aside.
+const ASIDE: Duration = Duration::from_millis(200);
+/// Clutter's time for that, and by how much each starts later than the one before.
+const MOVE_TIME: f32 = 0.25;
+const MOVE_LATER: f32 = 0.01;
 
 /// Where the grid starts on the screen, and how high it is.
 pub fn top(screen: (f32, f32)) -> f32 {
@@ -68,9 +72,9 @@ pub struct Grid {
     pub drag: Dragging,
     /// The page where the drag started: it is kept, as it is what gets the pointer.
     from: usize,
-    /// Since when a wheel may turn a page again, and how far fingers have gone.
-    rested: f64,
-    scrolled: f32,
+    turning: Turning,
+    /// The pages with what is dragged in its new place, until the session has them.
+    pub moved: Option<Vec<Vec<Item>>>,
 }
 
 impl Grid {
@@ -82,31 +86,43 @@ impl Grid {
             page: 0,
             drag: Dragging::new(links),
             from: 0,
-            rested: 0.0,
-            scrolled: 0.0,
+            turning: Turning::default(),
+            moved: None,
         }
     }
 
-    pub fn set(&mut self, session: Arc<Session>) {
+    /// Whether what was moved is in its place in the session now, so that nothing is to move.
+    pub fn set(&mut self, session: Arc<Session>) -> bool {
         // It starts over each time, as GNOME's does.
         if !session.overview {
             self.page = 0;
         }
         self.session = session;
-        self.page = self.page.min(self.view().pages.len().saturating_sub(1));
+        let placed = self.drag.held.is_none() && self.moved.is_some();
+        if placed {
+            self.moved = None;
+        }
+        self.page = self.page.min(self.pages().len().saturating_sub(1));
+        placed
     }
 
     fn view(&self) -> &View {
         &self.session.launcher
     }
 
+    /// The pages as they are drawn.
+    pub fn pages(&self) -> &[Vec<Item>] {
+        self.moved.as_deref().unwrap_or(&self.view().pages)
+    }
+
     fn counts(&self) -> Vec<usize> {
-        self.view().pages.iter().map(Vec::len).collect()
+        self.pages().iter().map(Vec::len).collect()
     }
 
     pub fn turn_to(&mut self, page: usize, tx: &mut Tx) {
-        let page = page.min(self.view().pages.len().saturating_sub(1));
+        let page = page.min(self.pages().len().saturating_sub(1));
         if page != self.page {
+            self.turning.turned(self.page, tx.clock());
             self.page = page;
             tx.animated();
         }
@@ -121,7 +137,7 @@ impl Grid {
     }
 
     fn focus(&mut self, page: usize, at: usize, tx: &mut Tx) {
-        let item = self.view().pages.get(page).and_then(|p| p.get(at));
+        let item = self.pages().get(page).and_then(|p| p.get(at));
         if let Some(key) = item.map(Item::key) {
             self.turn_to(page, tx);
             tx.focus_when_shown(key, true);
@@ -139,35 +155,35 @@ impl Grid {
     }
 
     fn wheel(&mut self, w: WheelEvent, tx: &mut Tx) {
-        let by = if w.dy.abs() > w.dx.abs() { w.dy } else { w.dx };
-        if w.phase == GesturePhase::Ended {
-            self.scrolled = 0.0;
-            return;
-        }
-        if w.precise {
-            self.scrolled += by;
-            if self.scrolled.abs() < SMOOTH_STEP {
-                return tx.live_only();
+        let (pages, width) = (self.pages().len(), self.session.screen.0);
+        match self.turning.wheel(&w, self.page, pages, width, tx.clock()) {
+            Turn::Nothing => tx.live_only(),
+            Turn::Moved => tx.instant(),
+            Turn::To(page) => {
+                self.page = page;
+                tx.animated();
             }
         }
-        self.scrolled = 0.0;
-        let now = tx.clock();
-        if by == 0.0 || now < self.rested {
-            return tx.live_only();
-        }
-        self.rested = now + REST;
-        // The content goes up when the wheel goes down.
-        self.turn(by < 0.0, tx);
+    }
+
+    /// Has the others move aside for what is dragged.
+    fn move_aside(&mut self, item: &Item, beside: &str, side: Side) -> bool {
+        let moved = moved(self.pages(), self.view(), item, beside, side);
+        let any = moved.is_some();
+        self.moved = moved.or(self.moved.take());
+        any
     }
 
     fn dragged(&mut self, item: &Item, d: &mut Drag, tx: &mut Tx) {
         let session = self.session.clone();
         let page = self.page;
+        let pages = self.pages().to_vec();
+        let held = self.drag.held.is_some();
         let was = self.drag.held.as_ref().and_then(|h| h.target.clone());
         let origin = [0.0, top(session.screen)];
         let aim = |held: &drag::Held, at| {
             let dash = drag::dash_at(&session, held, at);
-            dash.or_else(|| drag::grid_at(&session, page, &held.item, at))
+            dash.or_else(|| drag::grid_at(&session, &pages, page, &held.item, at))
         };
         if d.phase == Phase::Down {
             self.from = page;
@@ -187,8 +203,59 @@ impl Grid {
                 tx.drag_repeat_after(TURN);
             }
         }
+        if let Some(Target::Beside(id, side)) = &target {
+            if target != was {
+                tx.drag_repeat_after(ASIDE);
+            } else if tx.drag_repeat() && self.move_aside(item, id, *side) {
+                tx.animated();
+                return;
+            }
+        }
+        if d.phase == Phase::Up && held {
+            tx.animated();
+            self.dropped(item, was.filter(|_| !d.cancelled()));
+        }
         drag::finish(then, &self.cmds, tx);
     }
+}
+
+impl Grid {
+    /// Keeps the new order, or puts everything back.
+    fn dropped(&mut self, item: &Item, target: Option<Target>) {
+        match &target {
+            Some(Target::Beside(id, side)) => {
+                self.move_aside(item, id, *side);
+            }
+            Some(Target::Here | Target::Onto(_)) => {}
+            _ => self.moved = None,
+        }
+        if let Some(moved) = &self.moved {
+            let page = |page: &Vec<Item>| page.iter().map(Item::id).collect();
+            let pages = moved.iter().map(page).collect();
+            self.cmds.send(Cmd::Launcher(Do::Arrange(pages)));
+        }
+    }
+}
+
+/// The pages with `item` before or after another one; `None` when it is there already.
+fn moved(
+    pages: &[Vec<Item>],
+    view: &View,
+    item: &Item,
+    beside: &str,
+    side: Side,
+) -> Option<Vec<Vec<Item>>> {
+    let page = |page: &Vec<Item>| page.iter().map(Item::id).collect();
+    let ids: Vec<Vec<String>> = pages.iter().map(page).collect();
+    let edge = match side {
+        Side::Before => DropEdge::Start,
+        Side::After => DropEdge::End,
+    };
+    let room = view.columns * view.rows;
+    let ids = grid_move_in_pages(&ids, &item.id(), beside, edge, view.columns, room)?;
+    let find = |id: &String| pages.iter().flatten().find(|i| i.id() == *id).cloned();
+    let page = |page: &Vec<String>| page.iter().filter_map(find).collect();
+    Some(ids.iter().map(page).collect())
 }
 
 pub fn key(g: &mut Grid, key: &KeyEvent, tx: &mut Tx) -> bool {
@@ -216,7 +283,7 @@ pub fn key(g: &mut Grid, key: &KeyEvent, tx: &mut Tx) -> bool {
             let focused = tx
                 .focused()
                 .map(|k| k.rsplit('/').next().unwrap_or(k).to_owned());
-            let items = g.view().pages.get(g.page);
+            let items = g.pages().get(g.page);
             let at = items.and_then(|p| p.iter().position(|i| Some(i.key()) == focused));
             let Some(at) = at else {
                 g.focus(g.page, 0, tx);
@@ -267,9 +334,14 @@ pub fn tile(s: &Session, item: &Item, icon: f32) -> El {
 
 /// Pages side by side, of which `page` is seen. The ones beside it are drawn too, so that turning
 /// the page only moves them.
-pub fn strip(size: (f32, f32), page: usize, pages: impl IntoIterator<Item = (usize, El)>) -> El {
+pub fn strip(
+    size: (f32, f32),
+    page: usize,
+    turning: &Turning,
+    pages: impl IntoIterator<Item = (usize, El)>,
+) -> El {
     let (width, height) = size;
-    let ease = Curve::tween(PAGE_TIME, Easing::cubic(0.215, 0.61, 0.355, 1.0));
+    let (at, ease) = turning.drawn(page);
     let pages = pages.into_iter().map(|(i, content)| {
         let shown = i == page;
         let content = content
@@ -284,7 +356,7 @@ pub fn strip(size: (f32, f32), page: usize, pages: impl IntoIterator<Item = (usi
     });
     let all = el()
         .size(width, height)
-        .offset(-(page as f32) * width, 0.0)
+        .offset(-at * width, 0.0)
         .offset_motion(ease)
         .children(pages);
     el().size(width, height).clip_soft(0.0).child(all)
@@ -312,18 +384,35 @@ pub fn grid(g: &Grid, cx: &mut Cx<Grid>) -> El {
     let (width, height) = cx.window_size();
     let held = g.drag.held.as_ref();
     let near = |i: usize| i.abs_diff(g.page) <= 1 || (held.is_some() && i == g.from);
-    let pages = view.pages.iter().enumerate().filter(|(i, _)| near(*i));
+    let shown = g.pages();
+    let pages = shown.iter().enumerate().filter(|(i, _)| near(*i));
     let pages = pages.map(|(p, items)| {
+        let was = view.pages.get(p).map_or(&[][..], |page| page);
+        let place = |i| cell_at(i, view.columns, width);
+        let mut later = 0.0;
         let cells = items.iter().enumerate().map(|(i, item)| {
-            let (x, y) = cell_at(i, view.columns, width);
-            cell(g, item, held).absolute(x, y)
+            let (x, y) = place(i);
+            // It moves from where it was on this page.
+            let from = was.iter().position(|w| w == item).unwrap_or(i);
+            let (left, top) = place(from);
+            let mut motion = Anim::from(Curve::tween(MOVE_TIME, shell::EASE_OUT_QUAD));
+            if from != i {
+                motion = motion.delay(later);
+                later += MOVE_LATER;
+            }
+            cell(g, item, held)
+                .absolute(left, top)
+                .offset(x - left, y - top)
+                .offset_motion(motion)
         });
         let mut page = el().children(cells);
-        if p == g.page
-            && let Some(bar) =
-                held.and_then(|h| beside(items, h.target.as_ref()?, view.columns, width))
+        // What is dragged keeps the pointer on the page it was on, wherever it goes.
+        if let Some(held) = held.filter(|h| p == g.from && !items.contains(&h.item))
+            && let Some(at) = was.iter().position(|w| *w == held.item)
         {
-            page = page.child(bar);
+            let (x, y) = place(at);
+            let source = cell(g, &held.item, Some(held)).opacity(0.0);
+            page = page.child(source.a11y_hidden().absolute(x, y));
         }
         (p, page)
     });
@@ -333,9 +422,9 @@ pub fn grid(g: &Grid, cx: &mut Cx<Grid>) -> El {
             g.wheel(w, tx);
             true
         })
-        .child(strip((width, height), g.page, pages))
+        .child(strip((width, height), g.page, &g.turning, pages))
         .child(
-            dots(view.pages.len(), g.page, Grid::turn_to)
+            dots(shown.len(), g.page, Grid::turn_to)
                 .w(width)
                 .absolute(0.0, height - DOTS),
         );
@@ -349,7 +438,7 @@ pub fn grid(g: &Grid, cx: &mut Cx<Grid>) -> El {
         let icon = "go-previous-symbolic";
         all = all.child(arrow("previous-page", "Previous Page", icon, false, 6.0));
     }
-    if g.page + 1 < view.pages.len() {
+    if g.page + 1 < shown.len() {
         let icon = "go-next-symbolic";
         all = all.child(arrow(
             "next-page",
@@ -422,22 +511,4 @@ pub fn menu<S: 'static>(
         .on_secondary_press_local(open.clone())
         .on_long_press(open)
         .long_press_pointer_kinds([PointerKind::Touch])
-}
-
-/// The line where a dragged item would go.
-fn beside(items: &[Item], target: &Target, columns: usize, width: f32) -> Option<El> {
-    let Target::Beside(id, side) = target else {
-        return None;
-    };
-    let at = items.iter().position(|i| i.id() == *id)?;
-    let (x, y) = cell_at(at, columns, width);
-    let x = match side {
-        Side::Before => x - GAP / 2.0,
-        Side::After => x + CELL + GAP / 2.0,
-    };
-    let line = el()
-        .size(4.0, CELL)
-        .radius(2.0)
-        .fill(shell::overview_text());
-    Some(line.key("drop-line").a11y_hidden().absolute(x - 2.0, y))
 }

@@ -300,6 +300,7 @@ impl Previews {
 
     fn focus(&mut self, window: Option<u64>, tx: &mut Tx) {
         self.focused = window;
+        tx.animated();
         if let Some(window) = window {
             tx.focus_when_shown(format!("preview-{window}"), true);
         }
@@ -376,13 +377,16 @@ pub fn previews(p: &Previews, cx: &mut Cx<Previews>) -> El {
             .justify_center()
             .child(shell::window_caption(&window.title).max_w(room - 24.0));
         let left = x + (shell::WINDOW_ICON - room) / 2.0;
-        page = page.child(caption.absolute(left, y + shell::WINDOW_ICON + 6.0));
+        let caption = caption.key(format!("caption-{id}"));
+        page = page.child(shell::fading_in(
+            caption.absolute(left, y + shell::WINDOW_ICON + 6.0),
+        ));
 
         let (x, y, ..) = preview.close_button();
         let close = shell::window_close(&format!("close-{id}"), "Close window")
             .on_press(move |p: &mut Previews| p.cmds.send(Cmd::CloseWindow(id)))
             .hit();
-        page = page.child(close.absolute(x as f32, y as f32));
+        page = page.child(shell::fading_in(close.absolute(x as f32, y as f32)));
     }
     page
 }

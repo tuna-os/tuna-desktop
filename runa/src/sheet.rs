@@ -12,6 +12,7 @@ use crate::grid;
 use crate::keynav::{self, Step};
 use crate::launcher::{Do, Folder, Item, View};
 use crate::session::{Cmd, Cmds, Session};
+use crate::turning::{Turn, Turning};
 
 pub struct Sheet {
     pub session: Arc<Session>,
@@ -19,6 +20,7 @@ pub struct Sheet {
     /// False before it comes in and once it goes away.
     pub shown: bool,
     pub page: usize,
+    turning: Turning,
     pub drag: Dragging,
     /// The name of the folder while it is changed.
     pub name: Option<TextEdit>,
@@ -48,6 +50,7 @@ impl Sheet {
             cmds,
             shown: false,
             page: 0,
+            turning: Turning::default(),
             drag: Dragging::new(links),
             name: None,
         }
@@ -102,6 +105,7 @@ impl Sheet {
 
     fn turn_to(&mut self, page: usize, tx: &mut Tx) {
         if page != self.page {
+            self.turning.turned(self.page, tx.clock());
             self.page = page;
             tx.animated();
         }
@@ -283,28 +287,25 @@ fn folder_view(s: &Sheet, folder: &Folder) -> El {
             });
             (i, el().children(cells))
         });
-    let turn = |on: bool| {
-        move |s: &mut Sheet, tx: &mut Tx| {
-            let last = s
-                .folder()
-                .map_or(0, |f| f.apps.len().div_ceil(PAGE))
-                .saturating_sub(1);
-            let page = if on {
-                s.page + 1
-            } else {
-                s.page.saturating_sub(1)
-            };
-            s.turn_to(page.min(last), tx);
-        }
-    };
     let card = shell::folder_card(&folder.name)
         .h(card_height)
         .child(head)
-        .child(grid::strip((card_width, body - below), s.page, pages))
+        .child(grid::strip(
+            (card_width, body - below),
+            s.page,
+            &s.turning,
+            pages,
+        ))
         .child(grid::dots(count, s.page, Sheet::turn_to))
         .on_wheel(move |s: &mut Sheet, w, tx| {
-            if w.dy != 0.0 {
-                turn(w.dy < 0.0)(s, tx);
+            let now = tx.clock();
+            match s.turning.wheel(&w, s.page, count, card_width, now) {
+                Turn::Nothing => tx.live_only(),
+                Turn::Moved => tx.instant(),
+                Turn::To(page) => {
+                    s.page = page;
+                    tx.animated();
+                }
             }
             true
         });

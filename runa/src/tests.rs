@@ -85,6 +85,7 @@ pub fn session() -> Session {
         launcher: View {
             pages: Same::new(vec![vec![Item::App("editor".into())]]),
             columns: 8,
+            rows: 3,
             pins: true,
             ..Default::default()
         },

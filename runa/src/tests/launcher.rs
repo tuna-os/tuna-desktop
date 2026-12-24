@@ -11,7 +11,7 @@ use crate::dash::Names;
 use crate::drag::{Links, Target};
 use crate::grid::{self as app_grid, Grid};
 use crate::keynav::{At, Place};
-use crate::launcher::{Folder, Side};
+use crate::launcher::Folder;
 use crate::results::{Hit, Section};
 use crate::sheet::{self, Sheet};
 
@@ -19,7 +19,7 @@ pub fn grid(s: Session) -> Surface<Grid> {
     let size = (s.screen.0, app_grid::height(s.screen));
     let make = |session, cmds| {
         let mut grid = Grid::new(cmds, Keys::default(), Links::default());
-        grid.set(session);
+        _ = grid.set(session);
         grid
     };
     Surface::new(make, app_grid::grid, size, s)
@@ -496,12 +496,26 @@ fn apps_are_dragged_in_the_grid() {
     assert_eq!(grid.drop(to), does(Do::Into(id(3), Item::App(id(5)))));
     let beside = (to.0 + 50.0, to.1);
     grid.drag("app-app03", &[beside]);
-    assert!(grid.runtime.find("drop-line").is_some());
-    let moved = Do::Move(id(3) + ".desktop", id(5) + ".desktop", Side::After);
-    assert_eq!(grid.drop(beside), does(moved));
+    let before = grid.at("app-app04");
+    // They move aside after a while, and stay there.
+    for _ in 0..30 {
+        grid.runtime.frame(0.05);
+    }
+    let after = grid.at("app-app04");
+    assert!(after != before, "{after:?} {before:?}");
+    let order = |cmds: Vec<Cmd>| match &cmds[..] {
+        [Cmd::Launcher(Do::Arrange(pages))] => pages.concat(),
+        other => panic!("{other:?}"),
+    };
+    let order = order(grid.drop(beside));
+    let at = |n| order.iter().position(|i| *i == id(n) + ".desktop").unwrap();
+    assert!(at(4) < at(5) && at(5) < at(3), "{order:?}");
     grid.drag("app-app03", &[folder]);
     let onto = Item::Folder(self::folder(2));
-    assert_eq!(grid.drop(folder), does(Do::Into(id(3), onto)));
+    // The new order is kept as well.
+    let cmds = grid.drop(folder);
+    assert!(matches!(&cmds[..], [Cmd::Launcher(Do::Arrange(_)), _]));
+    assert_eq!(cmds[1..], does(Do::Into(id(3), onto)));
 
     // Down to the dash, which is under the grid's surface.
     let screen = (1280.0, 800.0);
@@ -577,4 +591,38 @@ fn the_surface_of_a_menu_goes_by_its_app() {
     let mut s = with_folder(3);
     s.launcher.folder = Some("tools".into());
     assert_eq!(sheet(s).runtime.state.title(), "App Folder");
+}
+
+#[test]
+fn a_drag_that_ends_elsewhere_puts_everything_back() {
+    let mut grid = grid(with_folder(2));
+    let (to, before) = (grid.at("app-app05"), grid.at("app-app04"));
+    grid.drag("app-app03", &[(to.0 + 50.0, to.1)]);
+    for _ in 0..30 {
+        grid.runtime.frame(0.05);
+    }
+    assert!(grid.runtime.state.moved.is_some());
+    // Above the grid.
+    let away = (640.0, -20.0);
+    grid.runtime.pointer_move(away.0, away.1);
+    grid.settle();
+    assert_eq!(grid.drop(away), []);
+    assert_eq!(grid.at("app-app04"), before);
+}
+
+#[test]
+fn pages_go_with_the_fingers() {
+    let mut grid = grid(many());
+    let mut swipe = |dx: f32, phase| {
+        let mut wheel = WheelEvent::default();
+        (wheel.x, wheel.y, wheel.dx) = (640.0, 200.0, dx);
+        (wheel.precise, wheel.phase) = (true, phase);
+        grid.runtime.wheel_event(wheel);
+        grid.runtime.frame(0.01);
+        (grid.at("app-app00").0, grid.runtime.state.page)
+    };
+    let (start, _) = swipe(0.0, GesturePhase::Began);
+    assert_eq!(swipe(-300.0, GesturePhase::Moved), (start - 300.0, 0));
+    assert_eq!(swipe(-400.0, GesturePhase::Moved), (start - 700.0, 0));
+    assert_eq!(swipe(0.0, GesturePhase::Ended).1, 1);
 }

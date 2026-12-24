@@ -6,7 +6,6 @@
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use adw::shell;
 use rune::*;
 
 use crate::app_favorites::{beside_itself, desktop_id, drop_position, placeholder_slot};
@@ -32,6 +31,8 @@ pub enum Target {
     Unpin,
     /// Beside this item of the grid.
     Beside(String, Side),
+    /// Where it is already.
+    Here,
     /// On this item of the grid, which makes a folder or fills one.
     Onto(Item),
     /// At the side of the grid, where the page turns: back or on.
@@ -185,7 +186,6 @@ fn drop(session: &Session, item: Item, folder: Option<String>, target: Target) -
             Some(Do::Pin(app, Some(at)))
         }
         (Target::Unpin, Item::App(app)) => Some(Do::Unpin(app)),
-        (Target::Beside(id, side), item) => Some(Do::Move(item.id(), id, side)),
         (Target::Onto(onto), Item::App(app)) => Some(Do::Into(app, onto)),
         (Target::Out, Item::App(app)) => Some(Do::Out(folder?, app)),
         _ => None,
@@ -222,15 +222,20 @@ pub fn dash_at(s: &Session, held: &Held, at: [f32; 2]) -> Option<Target> {
     (!beside_itself(slot, own)).then_some(Target::Dash(slot))
 }
 
-/// What of the grid's `page` is at a point of the screen.
-pub fn grid_at(s: &Session, page: usize, item: &Item, at: [f32; 2]) -> Option<Target> {
+/// What of the grid's `page` of `pages` is at a point of the screen.
+pub fn grid_at(
+    s: &Session,
+    pages: &[Vec<Item>],
+    page: usize,
+    item: &Item,
+    at: [f32; 2],
+) -> Option<Target> {
     let [x, y] = at;
     let top = grid::top(s.screen);
     if y < top || y >= top + grid::height(s.screen) {
         return None;
     }
     let width = s.screen.0;
-    let pages = &s.launcher.pages;
     // The grid has a tenth of its width at both sides for turning pages.
     let side = (width - grid::inner(s.launcher.columns)) / 2.0;
     let side = side.min(width / 10.0).max(EDGE);
@@ -260,7 +265,7 @@ pub fn grid_at(s: &Session, page: usize, item: &Item, at: [f32; 2]) -> Option<Ta
         return Some(Target::Beside(last.id(), Side::After));
     };
     if other == item {
-        return None;
+        return Some(Target::Here);
     }
     Some(match drop_edge(f64::from(x), f64::from(grid::CELL)) {
         DropEdge::Start => Target::Beside(other.id(), Side::Before),

@@ -709,9 +709,12 @@ pub fn run() {
         // The compositor draws the lock screen; nothing of ours may cover it.
         let open = s.overview && !s.locked;
         let next = s.clone();
-        previews
-            .handle
-            .update(move |v: &mut Previews, _| v.session = next);
+        previews.handle.update(move |v: &mut Previews, tx| {
+            if v.session.hovered != next.hovered {
+                tx.animated();
+            }
+            v.session = next;
+        });
         previews.handle.resize(s.screen);
         let pickable = open && !s.searching && !s.previews.is_empty();
         previews.set(pickable);
@@ -752,7 +755,11 @@ pub fn run() {
         search.handle.resize(overview::search_size(&s));
 
         let next = s.clone();
-        grid.handle.update(move |v: &mut Grid, _| v.set(next));
+        grid.handle.update(move |v: &mut Grid, tx| {
+            if v.set(next) {
+                tx.instant();
+            }
+        });
         grid.handle.resize((s.screen.0, grid::height(s.screen)));
         grid.set(open && s.app_grid && !s.searching);
 
