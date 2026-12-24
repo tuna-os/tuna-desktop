@@ -115,10 +115,10 @@ It is not part of `tuna-identityd`. That process holds the person's
 keys. The assist service holds a session capability instead, so a
 compromise of a helper's session does not reach the key store. It will ask
 the identity service for a signature through a narrow D-Bus method
-rather than reading the key. That method does not exist yet:
-`org.tunaos.Identity1` signs nothing for a caller today.
-[ADR 0023](../adr/0023-remote-assistance-pairing-handshake.md#orgtunaosidentity1-signs-nothing)
-specifies one that signs only a pairing transcript.
+rather than reading the key. `org.tunaos.Identity1.SignAssistPairing` is that
+method: it signs only a pairing transcript, only for the installed
+`tuna-assisted`, so it refuses every caller until that service exists
+([ADR 0023](../adr/0023-remote-assistance-pairing-handshake.md#orgtunaosidentity1-signs-nothing)).
 
 ```text
 helper's Tuna Desktop                        helped person's Tuna Desktop
@@ -236,7 +236,7 @@ requires.
      and 3 each needs a security review before it merges:
      1. The handshake as a transport-free state machine in `crates/assist`
         (built), not installed.
-     2. The narrow signing method in `tuna-identityd`.
+     2. The narrow signing method in `tuna-identityd` (built).
      3. The `tuna-assisted` service with LAN discovery. It reports the
         helper's verified Matrix ID when one exists. The gate is two instances
         that pair, a wrong code that does not, and proof that no relay is
