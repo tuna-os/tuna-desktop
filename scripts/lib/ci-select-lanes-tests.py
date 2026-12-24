@@ -2357,9 +2357,9 @@ class FastRequiredGate(unittest.TestCase):
                             ("pull_request", "proof-lanes"), ("merge_group", "proof-lanes")):
             self.assertEqual(evaluate(gate["name"], event, core_apps_only="", sound_gates_only=""), name, event)
 
-    def test_the_required_gate_waits_only_for_selection_and_check(self):
+    def test_the_required_gate_waits_only_for_selection_check_and_ratchet(self):
         gate = self.jobs["pr-gate"]
-        self.assertEqual(set(gate["needs"]), {"select-lanes", "check", "check-scripts", "check-lint"})
+        self.assertEqual(set(gate["needs"]), {"select-lanes", "check", "check-scripts", "check-lint", "ratchet"})
         self.assertNotIn("pr-gate", {need for job in self.jobs.values() for need in
                                      ([job["needs"]] if isinstance(job.get("needs"), str) else job.get("needs", []))})
         self.assertLessEqual(gate["timeout-minutes"], 5)
@@ -2390,6 +2390,23 @@ class FastRequiredGate(unittest.TestCase):
             for name in ("select-lanes", "check", "check-scripts", "check-lint"):
                 for result in ("failure", "cancelled", "skipped"):
                     self.assertFalse(passes(**{name: result}), f"{gate} passes with {name} {result}")
+
+    @unittest.skipUnless(__import__("shutil").which("jq"), "the gate expression runs under jq")
+    def test_the_required_gate_holds_a_red_ratchet(self):
+        # Two pull requests can exceed a budget together (#2744), so a merge
+        # group must run Ratchet. A pull request may leave it unselected.
+        job = self.jobs["pr-gate"]
+        expression = re.search(r"jq -e '([^']+)'", job["steps"][0]["run"]).group(1)
+        for event in ("pull_request", "merge_group"):
+            for result in ("success", "failure", "cancelled", "skipped"):
+                results = {name: {"result": "success", "outputs": {}} for name in job["needs"]}
+                results["ratchet"]["result"] = result
+                passed = subprocess.run(["jq", "-e", expression], input=json.dumps(results), text=True,
+                                        capture_output=True,
+                                        env={**os.environ, "GITHUB_EVENT_NAME": event}).returncode == 0
+                with self.subTest(event=event, result=result):
+                    self.assertEqual(passed, result == "success" or (event, result) == ("pull_request", "skipped"))
+
 
 class ScheduleGate(unittest.TestCase):
     """The nightly skips a commit whose full battery already passed (#2105)."""
@@ -2486,7 +2503,7 @@ class ScheduleGate(unittest.TestCase):
         for event in FastRequiredGate.EVENTS:
             expected = self.started(event)
             self.assertLessEqual({"journey", "gtk-shell", "marlin-vm", "arch-package", "parity-ledger"}, expected)
-            self.assertEqual("ratchet" in expected, event == "pull_request")
+            self.assertEqual("ratchet" in expected, event in ("pull_request", "merge_group"))
             for result in ("failure", "cancelled", "skipped"):
                 with self.subTest(event=event, gate=result):
                     self.assertEqual(expected - self.started(event, gate=result), set())

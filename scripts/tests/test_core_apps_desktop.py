@@ -1878,6 +1878,22 @@ class ServiceRestart(unittest.TestCase):
                           ('retain', 'software-service-quit')])
 
 
+class ClickRefusal(unittest.TestCase):
+    """A target gone from the click's own read sends no pointer input, and
+    says so in its type: only that refusal may be read again (#1881)."""
+
+    def test_missing_hidden_or_insensitive_target_is_refused_before_any_input(self):
+        node = {'path': [0], 'showing': True, 'sensitive': True}
+        for nodes in ([], [dict(node, showing=False)], [dict(node, sensitive=False)]):
+            with self.subTest(nodes=nodes):
+                desktop = core_apps.Desktop.__new__(core_apps.Desktop)
+                desktop.qmp = mock.Mock()
+                desktop.tree = lambda actor: {'nodes': nodes}
+                with self.assertRaisesRegex(core_apps.PointerTargetGone, 'no longer showing/sensitive'):
+                    desktop.click_path({'id': 'org.gnome.Software'}, [0])
+                desktop.qmp.cmd.assert_not_called()
+
+
 class ClickRevealed(unittest.TestCase):
     """Run 46285973263: Calendar's Delete Event row lay below its editor's
     scrolled pane and its accessible press failed."""
