@@ -2413,6 +2413,47 @@ window.tuna-strip-minimap .strip-minimap-view {
   border-radius: 10px;
 }
 
+/* The Scrolling tour's card (#2015), in the OSD's colours. */
+window.tuna-layout-tour {
+  background: none;
+  font-family: "Adwaita Sans", "Cantarell", sans-serif;
+  font-size: 11pt;
+}
+window.tuna-layout-tour .layout-tour {
+  color: #ffffff;
+  background-color: #2e2e33;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 18px;
+  padding: 18px;
+}
+window.tuna-layout-tour .layout-tour-title {
+  font-size: 1.2em;
+  font-weight: 800;
+}
+window.tuna-layout-tour .layout-tour-prompt {
+  font-weight: bold;
+}
+window.tuna-layout-tour .layout-tour-note {
+  font-size: 0.9em;
+  color: rgba(255, 255, 255, 0.8);
+}
+window.tuna-layout-tour button {
+  min-height: 25px;
+  padding: 6px 18px;
+  border-radius: 9px;
+  background-color: rgba(255, 255, 255, 0.1);
+  color: #ffffff;
+  font-weight: bold;
+  box-shadow: none;
+}
+window.tuna-layout-tour button:hover {
+  background-color: rgba(255, 255, 255, 0.13);
+}
+window.tuna-layout-tour button:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 2px rgb(121, 160, 208);
+}
+
 /* GNOME 51's app folder dialog: the overview dimmed to 20% under a
    720px #38383b dialog with 64px corners and a 1px light edge, the name
    in 26.7px extra bold, the rename button a 40px circle, and the apps
