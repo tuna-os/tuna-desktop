@@ -65,6 +65,10 @@ checking the same user-visible claim on the real Marlin session:
                                  evidence has the stored profile before the
                                  reboot, after the login and with the card
                                  back, and the audio services' journal
+  V-SETTINGS-USERS    P-ST-10    (report-only) a new Full Name typed into
+                                 stock Settings' Users panel reaches
+                                 AccountsService and the shell's Log Out dialog,
+                                 which is cancelled
   V-SETTINGS-NETWORK  P-ST-10    (report-only) real clicks on the Wired switch
                                  of stock Settings' Network panel take the
                                  VM's virtio-net device down and up again:
@@ -136,7 +140,7 @@ GATES = ("V-OVERVIEW-PICKER", "V-APP-GRID", "V-OVERVIEW-FOCUS", "V-NOTIFY", "V-N
 # Report-only gates run and report in the job log and in
 # shell-gates/<name>-result.json, but never call record(), so they cannot fail
 # the lane. A gate moves into GATES only after a marlin-vm run shows it passing.
-REPORT_ONLY_GATES = ("V-SOUND-PROFILE", "V-SETTINGS-NETWORK", "V-SOUND-PROFILE-RESTART")
+REPORT_ONLY_GATES = ("V-SOUND-PROFILE", "V-SETTINGS-USERS", "V-SETTINGS-NETWORK", "V-SOUND-PROFILE-RESTART")
 # Their verdicts, gate -> (passed, detail), for the lane's last lines.
 VERDICTS = {}
 # QEMU's USB sound card with its 5.1 and 7.1 alternate settings, present only
@@ -162,6 +166,12 @@ UNBALANCED_SHARE, SHARE_TOLERANCE, SHELL_STEPS, MOVED = 0.8, 0.02, 10, 0.05
 WIRED, NM_DISCONNECTED, NM_ACTIVATED, NETWORK_DRIVER = "Wired", 30, 100, "virtio_net"
 # The settings-network report job prints only the last 8 KB of the evidence.
 NETWORK_EVIDENCE_BYTES = 6000
+# V-SETTINGS-USERS: the Full Name typed into Settings' Name row, the shell's
+# power menu button and row, the text only its end-session dialog has, and the
+# title of its polkit dialog.
+NEW_NAME, POWER_BUTTON, LOG_OUT_ROW = "Tuna Renamed", "Power Off Menu", "Log Out\u2026"
+END_SESSION_TEXT, AUTHENTICATION = "automatically in", "Authentication Required"
+USERS_EVIDENCE_BYTES = 6000
 # Signed 16-bit PCM levels of the sink's monitor. The lane's sink is digital
 # (QEMU's `none` audio backend), so silence is zeros but for rounding; a theme
 # sound at full sink volume peaks in the thousands. A capture between the two
@@ -904,6 +914,26 @@ def balance_problems(before, after):
     if any(abs(a - b) > SHARE_TOLERANCE for a, b in zip(node, new)):
         problems.append(f"the sink node's levels {node} disagree with the Route's {new}")
     return problems
+
+
+def name_entry(nodes):
+    """The text entry of Settings' Name row, as the settings probe recorded it, or None."""
+    found = [node for node in nodes if (node["role"], node["name"]) == ("text", "Name")]
+    if len(found) > 1:
+        raise GateError(f"{len(found)} Name entries in Settings' Users panel, not one")
+    return found[0] if found else None
+
+
+def users_conclusion(diagnosis):
+    """Why AccountsService kept the old name."""
+    if diagnosis["authentication"]:
+        return f"the Name row could not be edited without authentication: the shell showed {AUTHENTICATION}"
+    lines = (diagnosis.get("journal") or {}).get("lines") or []
+    refusal = next((line for line in reversed(lines) if re.search(r"not authorized|not permitted", line, re.I)), None)
+    if refusal is not None:
+        return f"the Name row could not be edited, refused: {refusal[-160:]}"
+    now = (diagnosis.get("reading") or {}).get("real_name")
+    return f"AccountsService RealName stayed {now!r} after Return in the Name row"
 
 
 # ---- the gates on a live guest ---------------------------------------------
@@ -1845,6 +1875,142 @@ class ShellGates(Gates):
                 f"{start['interface']} down and up again on {start['connection']['id']!r} in NetworkManager, and the "
                 "shell's Wired tile went off and on with it (shell-gates/settings-network.json)")
 
+    # ---- V-SETTINGS-USERS -------------------------------------------------
+    def users(self, action):
+        return self.guest("gates-users", action, self.key, timeout=60)
+
+    def click_name_entry(self, evidence):
+        """Click the Name row's entry with the pointer, once two reads in a row
+        have it at the same place, and require it to take the keyboard focus."""
+        self.settings_focused()
+        deadline, extents = time.monotonic() + 20, None
+        while True:
+            entry, before = name_entry(self.settings_tree()), extents
+            extents = entry["extents"] if entry else None
+            if extents is not None and extents == before:
+                break
+            if time.monotonic() > deadline:
+                raise GateError("Settings' Users panel has no Name entry" if entry is None else
+                                "Settings' Name entry never settled")
+            time.sleep(0.5)
+        scene = self.state()["scene"]
+        window = window_of(scene, scene["focused"])
+        if window is None or window.get("app_id") != SETTINGS_APP_ID:
+            raise GateError("Settings lost the focus before the click on its Name row")
+        point = widget_point(window["rect"], extents)
+        evidence["press"] = {"point": list(point), "window": window["rect"], "extents": extents}
+        self.qmp.click(*point)
+        deadline = time.monotonic() + 10
+        while not (name_entry(self.settings_tree()) or {}).get("focused"):
+            if time.monotonic() > deadline:
+                raise GateError("Settings' Name row did not take the keyboard focus after a click, "
+                                "so it was not edited")
+            time.sleep(0.5)
+
+    def type_name(self, name):
+        self.qmp.keys("ctrl", "a")
+        for char in name:
+            if char == " ":
+                self.qmp.keys("spc")
+            elif char.isupper():
+                self.qmp.keys("shift", char.lower())
+            else:
+                self.qmp.keys(char)
+        self.qmp.keys("ret")
+
+    def await_new_name(self, evidence):
+        deadline = time.monotonic() + 15
+        while True:
+            now = self.users("read")
+            if now["real_name"] == NEW_NAME:
+                return now
+            authentication = has(self.dump()["nodes"], AUTHENTICATION)
+            if authentication or time.monotonic() > deadline:
+                break
+            time.sleep(0.5)
+        diagnosis = evidence["diagnosis"] = {"authentication": authentication, "reading": now}
+        self.attempt(lambda: self.frame("settings-users-failed"))
+        for name, action in (("journal", "journal"), ("settings_log", "settings-log")):
+            diagnosis[name] = self.attempt(lambda action=action: self.users(action))
+        raise GateError(users_conclusion(diagnosis))
+
+    def cancel_end_session(self):
+        """Escape, which cancels the end-session dialog, until none shows: it
+        must never count down to a Log Out."""
+        for _ in range(5):
+            self.qmp.keys("esc")
+            time.sleep(0.5)
+            if not any(END_SESSION_TEXT in node["name"] for node in self.dump()["nodes"]):
+                return
+        raise GateError("the Log Out dialog is still counting down")
+
+    def log_out_dialog_names(self, evidence, name):
+        """Open the shell's Log Out dialog from its power menu by keys, require
+        it to name the user `name`, and cancel it."""
+        self.qmp.keys("meta_l", "s")
+        self.see(lambda n: has(n, POWER_BUTTON, "Top Bar"), "Super+S did not show quick settings")
+        self.focus_node(lambda n: n.get("name") == POWER_BUTTON, [(("tab",), 40)],
+                        "Tab never focused the Power Off Menu button")
+        self.qmp.keys("ret")
+        self.see(lambda n: has(n, LOG_OUT_ROW, "Top Bar"), "Power Off Menu did not open")
+        self.focus_node(lambda n: n.get("name") == LOG_OUT_ROW, [(("tab",), 40)], "Tab never focused Log Out\u2026")
+        titles = []
+
+        def named(nodes):
+            titles[:] = [node["name"] for node in nodes if node["name"].startswith("Log Out ")]
+            return f"Log Out {name}" in titles
+        try:
+            self.qmp.keys("ret")
+            try:
+                self.see(named, "", timeout=15)
+            except GateError as error:
+                raise GateError(f"the shell's Log Out dialog did not name {name!r}; it shows {titles}") from error
+            evidence["dialog"] = f"Log Out {name}"
+            self.frame("settings-users-log-out")
+        finally:
+            self.cancel_end_session()
+
+    def settings_users(self):
+        evidence = {}
+        try:
+            return self.user_renamed(evidence)
+        except Exception as error:
+            evidence["failure"] = f"{type(error).__name__}: {error}"  # even if the cleanup fails too
+            if "diagnosis" not in evidence:
+                self.attempt(lambda: self.frame("settings-users-failed"))
+            raise
+        finally:
+            try:
+                for _ in range(3):  # a polkit prompt would hold the keyboard from every later gate
+                    if not has(self.dump()["nodes"], AUTHENTICATION):
+                        break
+                    self.qmp.keys("esc")
+                    time.sleep(0.6)
+                self.close_quick_settings(POWER_BUTTON)
+            finally:
+                try:
+                    evidence["released"] = self.users("release")
+                    restored = evidence["released"]["restored"]
+                    if restored and restored["real_name"] != evidence["start"]["real_name"]:
+                        raise GateError(f"the original name was not restored: AccountsService RealName is "
+                                        f"{restored['real_name']!r}")
+                finally:
+                    self.save("settings-users.json", cut_logs(evidence, USERS_EVIDENCE_BYTES))
+
+    def user_renamed(self, evidence):
+        self.idle_desktop()
+        start = evidence["start"] = self.users("start")
+        if start["real_name"] == NEW_NAME:
+            raise GateError(f"the user is already called {NEW_NAME!r}")
+        self.users("settings")
+        self.click_name_entry(evidence)
+        self.type_name(NEW_NAME)
+        evidence["renamed"] = self.await_new_name(evidence)
+        self.log_out_dialog_names(evidence, NEW_NAME)
+        return (f"the Name row of stock Settings' Users panel, edited by pointer and keys without unlocking, set "
+                f"{start['user_name']}'s AccountsService RealName to {NEW_NAME!r}, and the shell's Log Out dialog "
+                "named the user by it; the dialog was cancelled (shell-gates/settings-users.json)")
+
     # ---- V-TILING-KEYS ----------------------------------------------------
     def tiling(self):
         value = self.focus_main()
@@ -2467,6 +2633,7 @@ def run(qmp, agent, out, record, read_ppm):
         # report-only gate's USB card being unplugged again.
         gates.gate("V-SOUND-BALANCE", gates.sound_balance)
         gates.report_only("V-SOUND-PROFILE", "sound-profile-result.json", gates.sound_profile)
+        gates.report_only("V-SETTINGS-USERS", "settings-users-result.json", gates.settings_users)
         # Last: it takes the guest's network down, which no gate above may see.
         gates.report_only("V-SETTINGS-NETWORK", "settings-network-result.json", gates.settings_network)
     except (GateError, RuntimeError, ValueError, KeyError, TypeError, OSError) as error:

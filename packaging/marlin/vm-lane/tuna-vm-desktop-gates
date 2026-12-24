@@ -3385,22 +3385,29 @@ def wired_up(bus, uuid=None):
     return now if up else None
 
 
-def network_unit(key):
+def settings_unit(key):
     return f"tuna-vm-settings-{key}.service"
 
 
-def start_network_settings(key):
-    """Settings on its Network panel in the session user's own manager, as the
+def start_unit_settings(key, *panel):
+    """Settings on `panel` in the session user's own manager, as the
     settings probe starts it. Through runuser it would be in a session of its
     own that is not the active one, and polkit judges a caller by its session.
     Its output is in the journal of the unit."""
     if owned_processes("gnome-control-center"):
         raise RuntimeError("Settings is already running")
-    call_user("systemd-run", "--user", "--quiet", "--collect", f"--unit={network_unit(key)}",
+    call_user("systemd-run", "--user", "--quiet", "--collect", f"--unit={settings_unit(key)}",
               *[f"--setenv={value}" for value in (*session_env(), "XDG_CURRENT_DESKTOP=Tuna:GNOME")],
-              "gnome-control-center", "network")
+              "gnome-control-center", *panel)
     wait_for(lambda: owned_processes("gnome-control-center"), 20, "Settings did not start")
     return {"pid": settings_pid()}
+
+
+def close_unit_settings(key):
+    terminate(owned_processes("gnome-control-center"), "Settings")
+    # --collect unloads the unit once it has stopped, failed or not.
+    wait_for(lambda: call_user("systemctl", "--user", "show", "--property=LoadState", "--value", settings_unit(key),
+                               timeout=5) == "not-found", 5, "Settings' unit is still loaded")
 
 
 def network_session():
@@ -3427,7 +3434,7 @@ def network(action, key):
     saved = network_saved(key)
     if action == "settings-log":
         return {"lines": journal_lines(json.loads(saved.read_text())["since"], f"_UID={OWNER.pw_uid}",
-                                       f"_SYSTEMD_USER_UNIT={network_unit(key)}", width=320)}
+                                       f"_SYSTEMD_USER_UNIT={settings_unit(key)}", width=320)}
     if action == "journal":
         # Wide enough for the reason at the end of NetworkManager's audit lines.
         return {"lines": journal_lines(json.loads(saved.read_text())["since"], "_SYSTEMD_UNIT=NetworkManager.service",
@@ -3444,22 +3451,90 @@ def network(action, key):
         saved.write_text(json.dumps({**now, "since": int(time.time())}))
         return now
     if action == "settings":
-        return start_network_settings(key)
+        return start_unit_settings(key, "network")
     if action != "release":
         raise ValueError("unknown network action")
     if not saved.exists():
         return {"released": True, "restored": None}
     try:
-        terminate(owned_processes("gnome-control-center"), "Settings")
-        # --collect unloads the unit once it has stopped, failed or not.
-        wait_for(lambda: call_user("systemctl", "--user", "show", "--property=LoadState", "--value", network_unit(key),
-                                   timeout=5) == "not-found", 5, "Settings' unit is still loaded")
+        close_unit_settings(key)
     finally:
         start = json.loads(saved.read_text())
         uuid = start["connection"]["uuid"]
         if not wired_up(bus, uuid):
             nm_activate(bus, start["connection"]["path"], start["device"])
         restored = wait_for(lambda: wired_up(bus, uuid), 25, "the saved wired connection did not come back up")
+        saved.unlink()
+    return {"released": True, "restored": restored}
+
+
+# ---- V-SETTINGS-USERS ------------------------------------------------------
+
+ACCOUNTS_BUS = "org.freedesktop.Accounts"
+
+
+def users_saved(key):
+    return pathlib.Path(f"/run/tuna-vm-users-{key}.json")
+
+
+def accounts_user(bus):
+    """The session user's AccountsService object path, user name and RealName."""
+    from gi.repository import Gio, GLib
+    path = bus.call_sync(ACCOUNTS_BUS, "/org/freedesktop/Accounts", ACCOUNTS_BUS, "FindUserById",
+                         GLib.Variant("(x)", (OWNER.pw_uid,)), GLib.VariantType("(o)"),
+                         Gio.DBusCallFlags.NONE, 5000, None).unpack()[0]
+    props = bus.call_sync(ACCOUNTS_BUS, path, "org.freedesktop.DBus.Properties", "GetAll",
+                          GLib.Variant("(s)", (f"{ACCOUNTS_BUS}.User",)), GLib.VariantType("(a{sv})"),
+                          Gio.DBusCallFlags.NONE, 5000, None).unpack()[0]
+    return path, {"user_name": props["UserName"], "real_name": props["RealName"]}
+
+
+def accounts_set_real_name(bus, path, name):
+    from gi.repository import Gio, GLib
+    bus.call_sync(ACCOUNTS_BUS, path, f"{ACCOUNTS_BUS}.User", "SetRealName", GLib.Variant("(s)", (name,)),
+                  None, Gio.DBusCallFlags.NONE, 10000, None)
+
+
+def users(action, key):
+    """V-SETTINGS-USERS: what AccountsService says of the session user, stock
+    Settings on its Users panel, and the original name put back. No action sets
+    the name under test: only Settings may, and `release` writes only the saved
+    one. `settings-log` and `journal` only explain a name that did not change."""
+    saved = users_saved(key)
+    if action == "settings-log":
+        return {"lines": journal_lines(json.loads(saved.read_text())["since"], f"_UID={OWNER.pw_uid}",
+                                       f"_SYSTEMD_USER_UNIT={settings_unit(key)}", width=320)}
+    if action == "journal":
+        return {"lines": journal_lines(json.loads(saved.read_text())["since"],
+                                       "_SYSTEMD_UNIT=accounts-daemon.service", "_SYSTEMD_UNIT=polkit.service",
+                                       width=320)}
+    if action == "settings":
+        return start_unit_settings(key, "system", "users")
+    if action not in ("read", "start", "release"):
+        raise ValueError("unknown users action")
+    if action == "release" and not saved.exists():
+        return {"released": True, "restored": None}
+    bus = nm_system_bus()
+    if action == "read":
+        return accounts_user(bus)[1]
+    if action == "start":
+        if saved.exists():
+            raise RuntimeError("a users case already exists")
+        now = accounts_user(bus)[1]
+        saved.write_text(json.dumps({**now, "since": int(time.time())}))
+        return now
+    try:
+        close_unit_settings(key)
+    finally:
+        name = json.loads(saved.read_text())["real_name"]
+        path, now = accounts_user(bus)
+        if now["real_name"] != name:
+            accounts_set_real_name(bus, path, name)
+
+        def back():
+            reading = accounts_user(bus)[1]
+            return reading if reading["real_name"] == name else None
+        restored = wait_for(back, 10, "the user's original name was not restored")
         saved.unlink()
     return {"released": True, "restored": restored}
 
@@ -3707,6 +3782,8 @@ def main():
         result = balance(args[0], nonce(args[1]))
     elif action == "gates-network":
         result = network(args[0], nonce(args[1]))
+    elif action == "gates-users":
+        result = users(args[0], nonce(args[1]))
     elif action == "gates-touchpad":
         result = touchpad(*args)
     elif action == "gates-password-entry":
