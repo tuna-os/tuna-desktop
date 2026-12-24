@@ -37,6 +37,8 @@ CORNER = (SIZE[0] - 4, SIZE[1] - 4)
 CLOCK = (SIZE[0] // 2, 16)
 SYSTEM = (SIZE[0] - 30, 16)
 WINDOWS = (("Alpha", "#3584e4"), ("Beta", "#2ec27e"), ("Gamma", "#e66100"))
+TOKYO = "<(uint32 2, <('Tokyo', 'RJTI', true, [(0.6219, 2.4408)], [(0.6228, 2.4391)])>)>"
+NEW_YORK = "<(uint32 2, <('New York', 'KNYC', true, [(0.7118, -1.2910)], [(0.7107, -1.2916)])>)>"
 SETTINGS = (
     ("org.gnome.desktop.interface", "icon-theme", "Adwaita"),
     ("org.gnome.desktop.interface", "font-name", "Adwaita Sans 11"),
@@ -67,11 +69,15 @@ class SystemBus:
         daemon = subprocess.Popen(["dbus-daemon", "--session", "--nofork", "--print-address=1"],
                                   stdout=subprocess.PIPE, text=True)
         self.children.append(daemon)
+        (self.dir / "weather.json").write_text(json.dumps({
+            "state": "forecast", "location": "Lisbon", "forecasts": [
+                {"in_minutes": 95 + 60 * n, "icon": "weather-clear-symbolic", "temp": 21.4 - n} for n in range(6)]}))
         self.env = {
             "DBUS_SYSTEM_BUS_ADDRESS": daemon.stdout.readline().strip(),
             "TUNA_STUB_SERVICES": "polkit",
             "TUNA_STUB_POLKIT_LOG": str(self.dir / "polkit"),
             "TUNA_POLKIT_HELPER": str(ROOT / "scripts/lib/tuna-polkit-helper-stub.py"),
+            "TUNA_WEATHER_FIXTURE": str(self.dir / "weather.json"),
         }
         for stub, log in (("tuna-service-stubs.py", self.dir), ("tuna-wwan-location-stub.py", self.dir / "geoclue")):
             self.children.append(subprocess.Popen(
@@ -243,6 +249,7 @@ class Capture:
         self.click(CLOCK)
         self.shot("09-calendar-with-notification")
         self.key("Escape")
+        self.messages()
         self.osds()
         self.questions()
         self.key("super+l")
@@ -254,6 +261,67 @@ class Capture:
         self.shot("23-lock", 1.6)
         self.key("o")
         self.shot("24-lock-question", 1)
+
+    def notify(self, app, title, body, actions="[]", hints="{}", icon="cog-wheel-symbolic"):
+        self.run("gdbus", "call", "--session", "--dest", "org.freedesktop.Notifications",
+                 "--object-path", "/org/freedesktop/Notifications", "--method",
+                 "org.freedesktop.Notifications.Notify", "--", app, "0", icon,
+                 title, body, actions, hints, "5000")
+
+    def messages(self):
+        """What else the message list and banners show."""
+        # For the displays below. The shells take a while to see a new app.
+        apps = self.session.dir / "home/.local/share/applications"
+        apps.mkdir(parents=True, exist_ok=True)
+        for app in ("org.gnome.clocks", "org.gnome.Weather"):
+            (apps / f"{app}.desktop").write_text(
+                f"[Desktop Entry]\nType=Application\nName={app}\nExec=true\nNoDisplay=true\n")
+        picture = self.session.dir / "picture.png"
+        Image.new("RGB", (96, 96), "#c061cb").save(picture)
+        time.sleep(0.5)
+        self.notify("Chat", "Ada", "A picture, <b>bold</b> words and buttons",
+                    "['yes', 'Accept', 'no', 'Decline']", f"{{'image-path': <'{picture}'>, 'urgency': <byte 2>}}")
+        self.shot("30-banner-open", 1.5)
+        # The first button takes the banner away.
+        self.click((430, 155))
+        time.sleep(0.5)
+        for title in ("Second", "Third"):
+            self.notify("System", title, "Another one of the same app")
+        player = subprocess.Popen(
+            [self.python, str(ROOT / "scripts/lib/tuna-mpris-player-stub.py"),
+             str(self.session.dir / "player.marker"), "120"], env=self.session.env)
+        time.sleep(1.5)
+        self.click(CLOCK)
+        self.shot("31-message-list")
+        player.kill()
+        player.wait()
+        self.key("Escape")
+        time.sleep(0.5)
+        self.displays()
+
+    def displays(self):
+        """Events, world clocks and weather below the calendar."""
+        self.run("gsettings", "set", "org.gnome.shell.world-clocks", "locations", f"[{TOKYO}, {NEW_YORK}]")
+        events = self.session.dir / "events.json"
+        events.write_text(json.dumps([
+            {"summary": "Team meeting", "day": 0, "start": "10:00", "end": "11:30"},
+            {"summary": "Birthday", "day": 0}, {"summary": "Dentist", "day": -2, "start": "09:00", "end": "10:00"}]))
+        server = subprocess.Popen(
+            [self.python, str(ROOT / "scripts/lib/tuna-calendar-server-stub.py"), str(events)],
+            env=self.session.env, stdout=subprocess.DEVNULL)
+        time.sleep(1.5)
+        self.click(CLOCK)
+        self.shot("32-displays")
+        server.kill()
+        server.wait()
+        # The three of the app System.
+        self.click((450, 105))
+        self.shot("33-message-group")
+        # The GTK shell closes the group first.
+        self.key("Escape")
+        time.sleep(0.5)
+        self.key("Escape")
+        time.sleep(0.5)
 
     def osds(self):
         """What the settings daemon shows; the states of scripts/tuna-parity-capture."""

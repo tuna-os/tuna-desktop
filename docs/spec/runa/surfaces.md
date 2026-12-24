@@ -7,8 +7,8 @@ shortcuts. "Missing" is against `tuna-shell-gtk`.
 |---|---|---|
 | Top bar | Activities with workspace dots, clock in GNOME's formats, system button | Input source, tray, extensions, privacy and battery indicators, fading over maximised windows |
 | Quick settings | Sound with its outputs, microphone, brightness, networks, Bluetooth, power mode, Dark Style, Night Light, Do Not Disturb, Caffeine, screenshot, Tuna Settings, lock, power menu | Mobile networks, privacy switches, printers, window layouts, the sound when the volume changes; brightness of one screen only |
-| Calendar | Month, change month, notifications with actions, Clear, Add World Clocks | Events, world clocks, weather, media controls, first day of the week from the locale |
-| Banners | Text, icon, actions, close; critical ones stay | Stacks per app, images, markup, replies |
+| Calendar | Month in the user's language and week order, pick a day, its events, world clocks, weather; notifications grouped per app, with pictures, markup and links, Clear; media players with cover art | Week numbers |
+| Banners | Text with markup and links, picture, actions, inline reply, expand, close, sound, per-app settings; critical ones stay, and one waits for a user who is away | Focusing the banner with a shortcut |
 | Search | Installed apps, ranked as the GTK shell does | Search providers, calculator, settings, windows |
 | Dash | Pinned and running apps, running dots, Show Apps | Menus, dragging, tooltips, the dock |
 | App grid | All other apps by name | Pages, folders, dragging, menus |
@@ -26,7 +26,12 @@ shortcuts. "Missing" is against `tuna-shell-gtk`.
 The bar, menus and dialogs follow when a monitor is unplugged. Banners, menus, dialogs, the
 on-screen display and the lock screen move as GNOME's do when they come; menus go without.
 
-Also missing across all surfaces: blur, high contrast and large text, and translations.
+Also missing across all surfaces: blur, high contrast and large text.
+
+Runa takes the language, first weekday and date formats of the user's locale (`runa/src/dates.rs`),
+and its words from GNOME Shell's translations, as the GTK shell does: a text goes through `tr`, `ntr`
+or `ptr` of `runa/src/words.rs`. The clock, calendar, notifications and banners do. The other
+surfaces are still in English.
 
 ## Services for other programs
 
