@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Capture GNOME 51 itself in the states Tuna Desktop recreates, for pixel parity.
 #
-# Usage: tuna-gnome-reference [--motion | --overview-motion | --workspace-motion | --workspace-swipe | --swipe-motion | --desktop-motion | --transient-motion | --popup-motion | --shield-motion | --overview-transitions | --pointer-a11y | --ibus-candidates | --close-dialog | --keyring-prompt | --orca] [--out DIR]
+# Usage: tuna-gnome-reference [--motion | --overview-motion | --workspace-motion | --workspace-swipe | --swipe-motion | --desktop-motion | --transient-motion | --popup-motion | --shield-motion | --overview-transitions | --pointer-a11y | --ibus-candidates | --close-dialog | --keyring-prompt | --settings-scenes | --orca] [--out DIR]
 #
 # Builds tests/gnome-reference/Containerfile (Fedora 45, GNOME Shell
 # 51) with podman, runs gnome-shell headless at 1280x800 with
@@ -86,6 +86,12 @@
 # keyring), as DIR/25-keyring-unlock, 25b-keyring-wrong and 25c-keyring-new
 # .png and .json. DIR stays target/gnome-reference, for
 # scripts/tuna-parity-capture --keyring-prompt-only, as with --close-dialog.
+# --settings-scenes runs settings-scenes.js: the scenes of the P-ST-11 Marlin V-
+# gates and sort-order (background and lock colours, accent, icon theme, the
+# search-provider keys, the lock screen's power menu), with
+# settings-fixtures.py's providers installed, into DIR/settings-scenes.json and
+# frames (default DIR target/gnome-reference-settings-scenes);
+# scripts/tuna-settings-scenes-reference judges them.
 # --orca runs orca.js instead: GNOME 51's own Orca (screen reader) driven
 # through the dash, app grid, calendar and the Ctrl+Alt+Tab group switcher,
 # then the top bar, search, window previews, app grid tiles, quick settings,
@@ -116,8 +122,9 @@ while [ $# -gt 0 ]; do
         --ibus-candidates) SCRIPT=ibus-candidates.js; DONE='GREF ibus candidates done'; shift ;;
         --close-dialog) SCRIPT=close-dialog.js; DONE='GREF close dialog done'; shift ;;
         --keyring-prompt) SCRIPT=keyring-prompt.js; DONE='GREF keyring prompt done'; shift ;;
+        --settings-scenes) SCRIPT=settings-scenes.js; DONE='GREF settings scenes done'; shift ;;
         --orca) SCRIPT=orca.js; DONE='GREF orca done'; shift ;;
-        --help|-h) sed -n '2,96p' "$0"; exit 0 ;;
+        --help|-h) sed -n '2,102p' "$0"; exit 0 ;;
         *) echo "tuna-gnome-reference: unknown argument $1" >&2; exit 1 ;;
     esac
 done
@@ -135,6 +142,7 @@ if [ -z "$OUT" ]; then
         overview-transitions.js) OUT="$ROOT/target/gnome-reference-overview-transitions" ;;
         pointer-a11y.js) OUT="$ROOT/target/gnome-reference-pointer-a11y" ;;
         ibus-candidates.js) OUT="$ROOT/target/gnome-reference-ibus-candidates" ;;
+        settings-scenes.js) OUT="$ROOT/target/gnome-reference-settings-scenes" ;;
         orca.js) OUT="$ROOT/target/gnome-reference-orca" ;;
         *) OUT="$ROOT/target/gnome-reference" ;;
     esac
@@ -147,7 +155,7 @@ mkdir -p "$OUT"
 OUT="$(cd "$OUT" && pwd)"
 IMAGE=localhost/tuna-gnome51-reference
 "${podman[@]}" build -q -t "$IMAGE" "$ROOT/tests/gnome-reference" >/dev/null
-rm -rf "$OUT"/*.png "$OUT"/*.json "$OUT/share" "$OUT/spoken.log" "$OUT/spoken-report.txt" "$OUT/speechd" \
+rm -rf "$OUT"/*.png "$OUT"/*.json "$OUT"/*.jsonl "$OUT/share" "$OUT/spoken.log" "$OUT/spoken-report.txt" "$OUT/speechd" \
     "$OUT"/*.log
 # The image identity and GNOME package versions behind these frames.
 {
