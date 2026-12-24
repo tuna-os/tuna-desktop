@@ -104,6 +104,7 @@ mod app_menu;
 mod app_remove;
 mod audio_devices;
 mod audio_selection;
+mod audio_selection_service;
 mod audio_state;
 mod auto_brightness;
 mod background_settings;
@@ -116,6 +117,7 @@ mod brightness_service;
 mod bt_menu;
 mod bus_names;
 mod caffeine;
+mod caffeine_tile;
 mod calendar;
 mod captive_portal;
 mod cli;
@@ -154,6 +156,7 @@ mod input_sources;
 mod introspect_forward;
 mod kbd_a11y;
 mod kbd_backlight;
+mod kbd_backlight_tile;
 mod keybindings;
 mod keyring_dialog;
 mod keyring_exchange;
@@ -161,6 +164,7 @@ mod keyring_prompter;
 mod keysyms;
 mod launcher_entry;
 mod layout_mode;
+mod layout_widgets;
 // The tour's window, which drives this, is a later part of #2015.
 #[cfg_attr(not(test), expect(dead_code))]
 mod layout_tour;
@@ -178,6 +182,7 @@ mod malcontent_usage;
 mod media_keys;
 mod monitor_labels;
 mod monitor_switch;
+mod monitor_switch_rules;
 mod motion;
 mod mount_handler;
 mod mount_operation;
@@ -201,17 +206,22 @@ mod portal_opt_out;
 mod power;
 mod preview_chrome;
 mod printers;
+mod printers_menu;
 mod privacy;
 mod privacy_portal;
 mod providers;
 mod public_search_diagnostic;
 mod remote_access;
+mod remote_access_rules;
 mod removable_media;
 mod renderer;
 mod rfkill;
+mod rfkill_tile;
+mod run_completion;
 mod run_dialog;
 mod screencast;
 mod screensaver;
+mod screenshot_rules;
 mod screenshot_screens;
 mod screenshot_selection;
 mod screenshot_ui;
@@ -225,6 +235,7 @@ mod shortcuts_overlay;
 mod shortcuts_window;
 mod sound_feedback;
 mod startup_animation;
+mod store;
 mod strip_focus_mode;
 mod strip_position;
 mod strip_view;
@@ -237,6 +248,7 @@ mod transient;
 mod tray;
 mod tray_switch;
 mod updates;
+mod updates_tile;
 mod user_switch;
 mod wall_clock;
 mod weather;
@@ -253,6 +265,7 @@ mod world_clocks;
 mod ws_dots;
 mod ws_popup;
 mod wwan;
+mod wwan_menu;
 
 use std::cell::{Cell, RefCell};
 use std::os::fd::AsRawFd;
@@ -2495,7 +2508,7 @@ fn quick_settings_popover(
     // Settings or the toggle opens GNOME Settings on Printers; printers
     // have no on/off, so the toggle is momentary.
     let printers_menu_ui = QsMenu::new("printer-symbolic", "Printers");
-    let printers_menu = printers::PrintersMenu::new(printers_menu_ui.list());
+    let printers_menu = printers_menu::PrintersMenu::new(printers_menu_ui.list());
     printers_menu_ui.separator();
     let (print_settings, _) = printers_menu_ui.item(None, "Print Settings");
     print_settings.connect_clicked({
@@ -2531,7 +2544,7 @@ fn quick_settings_popover(
         "network-cellular-signal-excellent-symbolic",
         "Mobile Network",
     );
-    let wwan_menu = wwan::WwanMenu::new(wwan_menu_ui.list());
+    let wwan_menu = wwan_menu::WwanMenu::new(wwan_menu_ui.list());
     wwan_menu_ui.separator();
     let (wwan_settings, _) = wwan_menu_ui.item(None, "Mobile Network Settings");
     wwan_settings.connect_clicked(|_| {
@@ -2620,15 +2633,16 @@ fn quick_settings_popover(
             kbd_backlight::MENU_BUTTON_NAME,
         )]);
     }
-    let keyboard = kbd_backlight::KeyboardBacklight::new(kbd_tile.clone(), &kbd_menu_ui.section);
+    let keyboard =
+        kbd_backlight_tile::KeyboardBacklight::new(kbd_tile.clone(), &kbd_menu_ui.section);
     // GNOME 51's Airplane Mode toggle (status/rfkill.js) and its panel
     // indicator.
     let airplane_tile = qs_tile(rfkill::ICON, rfkill::TITLE, None);
-    let airplane = rfkill::Airplane::new(airplane_tile.clone(), icons.airplane);
+    let airplane = rfkill_tile::Airplane::new(airplane_tile.clone(), icons.airplane);
     // Caffeine, built in for Dakota's default extension (caffeine.rs).
     let caffeine_menu_ui = QsMenu::new(caffeine::ICON_ON, caffeine::MENU_TITLE);
     let caffeine_tile = qs_menu_tile(caffeine::ICON_OFF, caffeine::TITLE, None, &caffeine_menu_ui);
-    let caffeine = caffeine::Caffeine::new(
+    let caffeine = caffeine_tile::Caffeine::new(
         caffeine_tile.clone(),
         icons.caffeine,
         caffeine_menu_ui.section.clone(),
@@ -2749,7 +2763,7 @@ fn quick_settings_popover(
     grid.add("updates", "Device", updates::TITLE, &updates_tile, None);
     let updates = {
         let popover = popover.clone();
-        updates::Updates::start(
+        updates_tile::Updates::start(
             icons.updates,
             updates_tile,
             Rc::new(move || popover.popdown()),
@@ -2839,17 +2853,17 @@ fn quick_settings_popover(
         });
     }
     let layout = layout_mode::settings();
-    strip_position::wire(
+    layout_widgets::wire_position(
         &icons.strip_position,
         settings(STRIP_SCHEMA).as_ref(),
         layout.as_ref(),
     );
-    strip_focus_mode::wire(
+    layout_widgets::wire_focus_mode(
         &icons.strip_focus_mode,
         settings(STRIP_SCHEMA).as_ref(),
         layout.as_ref(),
     );
-    layout_mode::wire(
+    layout_widgets::wire_tile(
         &layout_tile,
         &layout_menu_ui.header_icon,
         layout_items,
@@ -3986,7 +4000,10 @@ fn build(app: &adw::Application) {
     // watcher behind it runs either way.
     let tray_slot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     tray_slot.append(&tray_box);
-    tray_switch::bind(&tray_slot);
+    {
+        let slot = tray_slot.clone();
+        tray_switch::follow(move |on| slot.set_visible(on));
+    }
     end.append(&tray_slot);
     extension_host.start();
     // The host lives for the session: its callbacks hold it weakly, so
@@ -4440,7 +4457,7 @@ fn build(app: &adw::Application) {
     let osd_ui = osd::OsdUi::new(app.upcast_ref());
     {
         let osd = osd_ui.clone();
-        caffeine::set_osd(Rc::new(move |icon, label| {
+        caffeine_tile::set_osd(Rc::new(move |icon, label| {
             osd.show(&osd::OsdRequest {
                 icon: Some(icon.into()),
                 label: Some(label.into()),

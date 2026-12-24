@@ -12,31 +12,56 @@
 #[allow(dead_code, clippy::collapsible_if)]
 mod shared {
     pub mod app_favorites;
+    pub mod audio_devices;
+    pub mod audio_selection_service;
     pub mod audio_state;
+    pub mod battery;
+    #[allow(unused_imports)]
+    pub mod brightness;
+    pub mod brightness_service;
     pub mod bus_names;
+    pub mod caffeine;
     /// Runa doesn't offer it yet.
     pub mod compass_windows;
     pub mod consent;
     pub mod folders;
+    pub mod i18n;
     pub mod ibus_daemon;
     pub mod ibus_lookup;
     pub mod input_source_policy;
     pub mod introspect_forward;
+    pub mod kbd_backlight;
     pub mod keybindings;
     pub mod keyring_exchange;
     pub mod keyring_prompter;
+    pub mod layout_mode;
     pub mod location;
     pub mod logic;
+    pub mod monitor_switch_rules;
     pub mod network_agent;
     pub mod network_secrets;
     pub mod polkit;
+    pub mod printers;
     pub mod providers;
+    pub mod remote_access_rules;
+    pub mod rfkill;
+    pub mod run_completion;
+    pub mod screenshot_rules;
+    pub mod screenshot_screens;
+    pub mod screenshot_selection;
     /// `org.gnome.Shell`. What it asks of this shell is in `programs.rs`.
     pub mod shell_callers;
     pub mod shell_dbus;
     pub mod shortcut_consent;
     pub mod shortcuts_overlay;
+    pub mod sound_feedback;
+    pub mod store;
+    pub mod strip_focus_mode;
+    pub mod strip_position;
     pub mod switcheroo;
+    pub mod tray_switch;
+    pub mod updates;
+    pub mod wwan;
     /// For the shared files' own tests.
     #[cfg(test)]
     pub mod test_settings;
@@ -70,10 +95,14 @@ mod shared {
 #[cfg(test)]
 use shared::test_settings;
 use shared::{
-    app_favorites, audio_state, bus_names, compass_windows, consent, folders, ibus_daemon,
-    ibus_lookup, input_source_policy, introspect_forward, keybindings, keyring_exchange,
-    keyring_prompter, location, logic, network_agent, network_secrets, polkit, privacy, providers,
-    shell_callers, shell_dbus, shortcut_consent, shortcuts_overlay, switcheroo,
+    app_favorites, audio_devices, audio_selection_service, audio_state, battery, brightness,
+    brightness_service, bus_names, caffeine, compass_windows, consent, folders, i18n, ibus_daemon,
+    ibus_lookup, input_source_policy, introspect_forward, kbd_backlight, keybindings,
+    keyring_exchange, keyring_prompter, layout_mode, location, logic, monitor_switch_rules,
+    network_agent, network_secrets, polkit, printers, privacy, providers, remote_access_rules,
+    rfkill, run_completion, screenshot_rules, screenshot_screens, screenshot_selection,
+    shell_callers, shell_dbus, shortcut_consent, shortcuts_overlay, sound_feedback, store,
+    strip_focus_mode, strip_position, switcheroo, tray_switch, updates, wwan,
 };
 mod a11y;
 mod app_menu;
@@ -91,15 +120,23 @@ mod clipboard {
 }
 #[cfg(test)]
 mod a11y_tests;
+mod capture;
 mod clock;
 mod commands;
 mod core;
 mod dash;
+mod device_dialog;
 mod dialogs;
 mod drag;
+mod extras;
 mod grid;
+/// The one function `brightness_service` needs from the GTK shell's `fd_watch.rs`.
+mod fd_watch {
+    pub use glib_unix::unix_fd_add_local as add_local;
+}
 mod guard;
 mod ibus;
+mod indicators;
 mod input;
 mod input_menu;
 #[cfg(test)]
@@ -111,8 +148,11 @@ mod keynav;
 mod keysyms;
 mod labels;
 mod launcher;
+mod light;
 mod live_apps;
 mod lock;
+mod mobile;
+mod monitors;
 mod overview;
 mod panel;
 mod popups;
@@ -121,14 +161,18 @@ mod programs;
 mod prompt;
 mod prompts;
 mod results;
+mod screenshot;
 mod secret;
 mod services;
 mod session;
+mod sharing;
 mod sheet;
 mod shortcuts;
 mod surfaces;
 #[cfg(test)]
 mod tests;
+mod tray;
+mod tray_view;
 /// The one function `compass_windows` needs from the GTK shell's `workspace_names.rs`.
 mod workspace_names {
     pub fn name_at(names: &[String], position: usize) -> Option<&str> {
@@ -136,6 +180,16 @@ mod workspace_names {
         (!name.trim().is_empty()).then_some(name.as_str())
     }
 }
+
+/// The one function `sound_feedback` needs from the GTK shell's `media_keys.rs`.
+mod media_keys {
+    pub fn sound_settings() -> Option<gio::Settings> {
+        crate::settings("org.gnome.desktop.sound")
+    }
+}
+
+/// Where the shared files look for it.
+use tuna_shell_control::gsettings::settings;
 
 /// Only one test at a time may use GLib's main context.
 #[cfg(test)]

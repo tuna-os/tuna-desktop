@@ -7,6 +7,7 @@ use tuna_shell_host::control::{ControlClient, ControlError};
 
 use crate::core::has;
 use crate::keybindings::{self, Action, Binding, Target};
+use crate::light::BrightnessStep;
 use crate::session::{Cmd, OpenMenu};
 use crate::shell_dbus::parse_accelerator;
 
@@ -35,10 +36,14 @@ pub enum Does {
     /// Of the focused app.
     NewWindow,
     /// By this much of the usual step, or of a percent when precise. `None` mutes.
-    Volume(Option<Change>),
-    Brightness(f64),
-    /// Goes up, and from full to nothing.
-    BrightnessCycle,
+    /// The second says to make no sound.
+    Volume(Option<Change>, bool),
+    /// Of all monitors, or (true) the one with the pointer.
+    Brightness(BrightnessStep, bool),
+    /// Super+P, with these modifiers held.
+    SwitchMonitor {
+        mods: u32,
+    },
     MuteMicrophone,
     /// Turns a setting of the accessibility schema on or off.
     Accessibility(&'static str),
@@ -64,7 +69,8 @@ pub struct Change {
 fn does(action: Action) -> Option<Does> {
     use WindowAction as W;
     let source = |backward| Does::InputSource { backward, mods: 0 };
-    let volume = |up, precise| Does::Volume(Some(Change { up, precise }));
+    let volume = |up, precise, quiet| Does::Volume(Some(Change { up, precise }), quiet);
+    use BrightnessStep as Step;
     Some(match action {
         Action::ToggleOverview => Does::Send(Cmd::ToggleOverview),
         Action::LockScreen => Does::Send(Cmd::Lock),
@@ -81,18 +87,23 @@ fn does(action: Action) -> Option<Does> {
         Action::SwitchToApplication(n) => Does::App(usize::from(n), false),
         Action::NewWindowOfFocusedApp => Does::NewWindow,
         Action::OpenNewWindow(n) => Does::App(usize::from(n), true),
-        // There is no screenshot UI yet: this takes the whole screen.
-        Action::Screenshot | Action::ShowScreenshotUi => Does::Send(Cmd::Screenshot(None)),
+        Action::Screenshot => Does::Send(Cmd::Screenshot(None)),
+        Action::ShowScreenshotUi => Does::Send(Cmd::OpenScreenshot),
         Action::ScreenshotWindow => Does::ScreenshotWindow,
-        Action::VolumeUp { precise } => volume(true, precise),
-        Action::VolumeDown { precise } => volume(false, precise),
-        Action::VolumeUpQuiet => volume(true, false),
-        Action::VolumeDownQuiet => volume(false, false),
-        Action::VolumeMute | Action::VolumeMuteQuiet => Does::Volume(None),
+        Action::VolumeUp { precise } => volume(true, precise, false),
+        Action::VolumeDown { precise } => volume(false, precise, false),
+        Action::VolumeUpQuiet => volume(true, false, true),
+        Action::VolumeDownQuiet => volume(false, false, true),
+        Action::VolumeMute => Does::Volume(None, false),
+        Action::VolumeMuteQuiet => Does::Volume(None, true),
         Action::MicrophoneMute => Does::MuteMicrophone,
-        Action::BrightnessUp | Action::BrightnessUpMonitor => Does::Brightness(5.0),
-        Action::BrightnessDown | Action::BrightnessDownMonitor => Does::Brightness(-5.0),
-        Action::BrightnessCycle | Action::BrightnessCycleMonitor => Does::BrightnessCycle,
+        Action::BrightnessUp => Does::Brightness(Step::Up, false),
+        Action::BrightnessUpMonitor => Does::Brightness(Step::Up, true),
+        Action::BrightnessDown => Does::Brightness(Step::Down, false),
+        Action::BrightnessDownMonitor => Does::Brightness(Step::Down, true),
+        Action::BrightnessCycle => Does::Brightness(Step::Cycle, false),
+        Action::BrightnessCycleMonitor => Does::Brightness(Step::Cycle, true),
+        Action::SwitchMonitor => Does::SwitchMonitor { mods: 0 },
         Action::ToggleMagnifier => Does::Accessibility("screen-magnifier-enabled"),
         Action::ToggleScreenReader => Does::Accessibility("screen-reader-enabled"),
         Action::WindowMenu => Does::Window(W::ShowMenu),
@@ -137,7 +148,7 @@ pub fn keys(daemon: bool, own: &[Binding]) -> (Vec<(String, u32, u32)>, Vec<Does
     all.into_iter()
         .filter_map(|b| {
             let mut does = does(b.action)?;
-            if let Does::InputSource { mods, .. } = &mut does {
+            if let Does::InputSource { mods, .. } | Does::SwitchMonitor { mods } = &mut does {
                 *mods = parse_accelerator(&b.accelerator)?.1;
             }
             Some(((b.accelerator, b.modes, b.flags), does))
@@ -248,14 +259,13 @@ mod tests {
         };
         assert_eq!(
             key("XF86AudioRaiseVolume"),
-            Some(Does::Volume(Some(louder)))
+            Some(Does::Volume(Some(louder), false))
         );
     }
 
     #[test]
     fn keys_for_what_is_missing_stay_with_the_app() {
         assert_eq!(does(Action::ShowScreenRecordingUi), None);
-        assert_eq!(does(Action::SwitchMonitor), None);
     }
 
     /// The daemon's own keys show their level once: by the daemon.
@@ -264,7 +274,7 @@ mod tests {
         let volume = |daemon| {
             let (keys, does) = keys(daemon, &[]);
             assert_eq!(keys.len(), does.len());
-            does.iter().any(|d| matches!(d, Does::Volume(_)))
+            does.iter().any(|d| matches!(d, Does::Volume(..)))
         };
         assert!(volume(false));
         assert!(!volume(true));

@@ -1497,6 +1497,7 @@ dependencies = [
  "tuna-backlight",
  "tuna-ibus",
  "tuna-osk",
+ "tuna-output",
  "tuna-settings",
  "tuna-shell-control",
  "tuna-shell-host",

@@ -7,14 +7,46 @@ use adw::shell;
 use rune::*;
 
 use crate::popups::Popup;
-use crate::session::{Cmd, Cmds, Dialog, Session, WindowMenu};
+use crate::session::{Cmd, Cmds, Dialog, Same, Session, Stuck, WindowMenu};
 
 /// The width GNOME gives dialogs, without their padding.
 const WIDTH: f32 = 352.0;
 /// The same of the dialog over a window.
 const STUCK_WIDTH: f32 = 411.0;
 
-fn card(s: &Session, dialog: &Dialog, width: f32) -> El {
+/// A surface that can answer.
+trait Answers: 'static {
+    fn answer(&self, cmd: &Cmd);
+}
+
+impl Answers for Popup {
+    fn answer(&self, cmd: &Cmd) {
+        self.cmds.send(cmd.clone());
+    }
+}
+
+impl Answers for Warning {
+    fn answer(&self, cmd: &Cmd) {
+        self.cmds.send(cmd.clone());
+    }
+}
+
+impl Warning {
+    fn stuck(&self) -> Option<&Stuck> {
+        self.session.stuck.iter().find(|s| s.window == self.window)
+    }
+}
+
+/// The dialog over one window that doesn't answer.
+pub struct Warning {
+    pub session: Arc<Session>,
+    pub cmds: Cmds,
+    pub shown: bool,
+    /// Whose it is. The surface keeps its last one while it goes away.
+    pub window: u64,
+}
+
+fn card<S: Answers>(s: &Session, dialog: &Dialog, width: f32) -> El {
     let mut card = shell::modal_card(&dialog.title, width)
         .description(dialog.body.clone())
         .child(shell::modal_title(&dialog.title))
@@ -44,11 +76,11 @@ fn card(s: &Session, dialog: &Dialog, width: f32) -> El {
         let cmd = cmd.clone();
         shell::modal_button(&format!("answer-{i}"), label)
             .focus_ring_always()
-            .on_press(move |p: &mut Popup| p.cmds.send(cmd.clone()))
+            .on_press(move |p: &mut S| p.answer(&cmd))
     });
     let cancel = dialog.cancel.clone();
     card.child(shell::modal_buttons(buttons))
-        .modal(false, move |p: &mut Popup| p.cmds.send(cancel.clone()))
+        .modal(false, move |p: &mut S| p.answer(&cancel))
 }
 
 /// The key of the button Enter presses.
@@ -75,13 +107,13 @@ pub fn dialog(p: &Popup, cx: &mut Cx<Popup>) -> El {
     over(
         (w, h),
         shell::modal_shade(w, h),
-        card(&p.session, dialog, WIDTH),
+        card::<Popup>(&p.session, dialog, WIDTH),
     )
 }
 
-pub fn stuck(p: &Popup, cx: &mut Cx<Popup>) -> El {
+pub fn stuck(p: &Warning, cx: &mut Cx<Warning>) -> El {
     shell::focus_ring(cx);
-    let Some(stuck) = p.session.stuck.as_ref().filter(|_| p.shown) else {
+    let Some(stuck) = p.stuck().filter(|_| p.shown) else {
         return el();
     };
     let [.., w, h] = stuck.at;
@@ -89,7 +121,11 @@ pub fn stuck(p: &Popup, cx: &mut Cx<Popup>) -> El {
         .absolute(0.0, 0.0)
         .size(w, h)
         .fill(Color::srgb(0).alpha(0.3));
-    over((w, h), shade, card(&p.session, &stuck.dialog, STUCK_WIDTH))
+    over(
+        (w, h),
+        shade,
+        card::<Warning>(&p.session, &stuck.dialog, STUCK_WIDTH),
+    )
 }
 
 /// The Run a Command dialog.
@@ -100,6 +136,7 @@ pub struct Run {
     pub edit: TextEdit,
     /// Which of the earlier commands is in the field, and what was in it before.
     past: Option<(usize, String)>,
+    completed: Option<Same<(String, String)>>,
 }
 
 impl Run {
@@ -110,6 +147,7 @@ impl Run {
             shown: false,
             edit: TextEdit::default(),
             past: None,
+            completed: None,
         }
     }
 
@@ -117,6 +155,30 @@ impl Run {
         self.edit = TextEdit::default();
         self.past = None;
         tx.focus_when_shown("command", false);
+    }
+
+    pub fn set(&mut self, session: Arc<Session>) {
+        let completion = session.run.as_ref().and_then(|r| r.completion.clone());
+        self.session = session;
+        if completion == self.completed {
+            return;
+        }
+        self.completed = completion;
+        // Typing may have gone on.
+        if let Some(done) = &self.completed
+            && done.0 == self.edit.text
+        {
+            let text = format!("{}{}", done.0, done.1);
+            self.fill(text);
+        }
+    }
+
+    /// Puts something else in the field, with the caret after it.
+    fn fill(&mut self, text: String) {
+        // A new edit would lose the caret.
+        let end = text.len();
+        self.edit.replace_text(text);
+        self.edit.set_caret(end);
     }
 
     fn run(&mut self, terminal: bool) {
@@ -142,16 +204,14 @@ impl Run {
         };
         let text = history.get(at).unwrap_or(&typed).clone();
         self.past = (at < history.len()).then_some((at, typed));
-        // A new edit would lose the caret.
-        let end = text.len();
-        self.edit.replace_text(text);
-        self.edit.set_caret(end);
+        self.fill(text);
     }
 }
 
 fn run_key(r: &mut Run, key: &KeyEvent, _: &mut Tx) -> bool {
     match key.key {
         Key::Escape => r.cmds.send(Cmd::CloseRun),
+        Key::Tab => r.cmds.send(Cmd::CompleteRun(r.edit.text.to_string())),
         Key::Up => r.step(true),
         Key::Down => r.step(false),
         Key::Enter if key.mods.ctrl => r.run(true),
@@ -296,6 +356,7 @@ mod tests {
             run: Some(crate::session::RunCommand {
                 error: None,
                 history: vec!["old".into(), "new".into()],
+                completion: None,
             }),
             ..Default::default()
         });

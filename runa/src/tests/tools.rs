@@ -1,0 +1,398 @@
+//! The screenshot tool, Super+P, what was plugged in, and the smaller parts of the dialogs.
+
+use rune::Mods;
+
+use super::*;
+use crate::audio_selection_service::Device;
+use crate::capture::{self, Frozen, Shot};
+use crate::dialogs::Warning;
+use crate::indicators::{Place, Status};
+use crate::input::Request;
+use crate::monitor_switch_rules::items;
+use crate::screenshot::{self, Tool};
+use crate::screenshot_rules::ShotWindow;
+use crate::screenshot_screens::ShotOutput;
+use crate::screenshot_selection::Rect;
+use crate::session::Stuck;
+use crate::tray::{TrayAsk, TrayItem, TrayRow};
+use crate::{device_dialog, monitors, tray_view};
+
+fn rect(x: f64, y: f64, w: f64, h: f64) -> Rect {
+    Rect { x, y, w, h }
+}
+
+fn frozen() -> Frozen {
+    let output = |name: &str, x, primary| ShotOutput {
+        name: name.into(),
+        rect: rect(x, 0.0, 1280.0, 800.0),
+        scale: 1.0,
+        primary,
+        path: String::new(),
+    };
+    let window = |id, title: &str, focused, x| ShotWindow {
+        id,
+        title: title.into(),
+        focused,
+        slot: rect(x, 100.0, 300.0, 200.0),
+        path: String::new(),
+    };
+    let picture = capture::tests::picture;
+    Frozen {
+        screens: vec![
+            (output("DP-1", 0.0, true), picture()),
+            (output("DP-2", 1280.0, false), picture()),
+        ],
+        windows: vec![
+            (window(1, "One", false, 100.0), picture()),
+            (window(2, "", true, 600.0), picture()),
+        ],
+    }
+}
+
+fn tool() -> Surface<Tool> {
+    let mut s = session();
+    s.shot.open = Some(Same::new(frozen()));
+    let mut tool = Surface::new(
+        |_, cmds| Tool::new(cmds),
+        screenshot::view,
+        (1280.0, 800.0),
+        session(),
+    );
+    assert!(!tool.read().contains("Capture"), "it is closed");
+    tool.runtime.update(move |t, tx| {
+        assert!(t.set(Arc::new(s), tx));
+        tx.focus_when_shown("screenshot", false);
+    });
+    tool.settle();
+    tool
+}
+
+fn press(tool: &mut Surface<Tool>, key: Key, mods: Mods) -> Vec<Cmd> {
+    tool.runtime.key(KeyEvent { key, mods });
+    tool.settle();
+    tool.commands()
+}
+
+fn text(key: &str) -> Key {
+    Key::Text(key.into())
+}
+
+fn plain() -> Mods {
+    Mods::default()
+}
+
+const SCREEN: (f64, f64) = (1280.0, 800.0);
+
+#[test]
+fn a_screenshot_starts_with_an_area_that_keys_move() {
+    let mut tool = tool();
+    let first = rect(480.0, 300.0, 320.0, 200.0);
+    let area = |r| [Cmd::Shot(Shot::Area(0, r, SCREEN))];
+    assert_eq!(press(&mut tool, Key::Enter, plain()), area(first));
+    assert!(tool.read().contains("x 480, y 300, width 320, height 200"));
+    let alt = Mods {
+        alt: true,
+        ..plain()
+    };
+    let moved = press(&mut tool, Key::Right, alt);
+    assert!(
+        matches!(moved[..], [Cmd::Shot(Shot::Pointer(..))]),
+        "{moved:?}"
+    );
+    assert_eq!(
+        press(&mut tool, text(" "), plain()),
+        area(rect(485.0, 300.0, 320.0, 200.0))
+    );
+    press(&mut tool, text("r"), plain());
+    assert_eq!(tool.click("capture"), area(first));
+}
+
+#[test]
+fn a_key_needs_exactly_its_modifiers() {
+    let mut tool = tool();
+    let ctrl = Mods {
+        ctrl: true,
+        cmd: true,
+        ..plain()
+    };
+    let shift = Mods {
+        shift: true,
+        ..plain()
+    };
+    assert_eq!(press(&mut tool, Key::Command('c'), ctrl).len(), 1);
+    assert_eq!(press(&mut tool, Key::Enter, shift), []);
+    press(&mut tool, text("S"), shift);
+    assert!(tool.read().contains("Selected area"));
+    // Nothing records the screen here, so there is nothing to switch to.
+    assert_eq!(press(&mut tool, text("v"), plain()), []);
+    assert_eq!(
+        press(&mut tool, Key::Escape, plain()),
+        [Cmd::Shot(Shot::Close)]
+    );
+    assert_eq!(tool.click("record"), []);
+}
+
+#[test]
+fn a_screenshot_takes_one_monitor_or_window() {
+    let mut tool = tool();
+    press(&mut tool, text("c"), plain());
+    assert!(tool.read().contains("Selected screen DP-1"));
+    press(&mut tool, Key::Right, plain());
+    assert!(tool.read().contains("Selected screen DP-2"));
+    assert_eq!(tool.click("capture"), [Cmd::Shot(Shot::Screen(1))]);
+
+    tool.click("take-window");
+    // The one with the keyboard comes first, and one without a name still has one.
+    assert_eq!(
+        press(&mut tool, Key::Enter, plain()),
+        [Cmd::Shot(Shot::Window(1))]
+    );
+    assert!(tool.read().contains("Window"));
+    press(&mut tool, Key::Left, plain());
+    assert_eq!(tool.click("capture"), [Cmd::Shot(Shot::Window(0))]);
+    tool.click("shot-window-1");
+    assert_eq!(tool.click("capture"), [Cmd::Shot(Shot::Window(1))]);
+    assert_eq!(tool.click("close-screenshot"), [Cmd::Shot(Shot::Close)]);
+}
+
+#[test]
+fn what_was_chosen_stays_for_the_next_time() {
+    let mut tool = tool();
+    press(&mut tool, text("c"), plain());
+    press(&mut tool, Key::Right, plain());
+    let again = |tool: &mut Surface<Tool>, open| {
+        let mut s = session();
+        s.shot.open = open;
+        tool.runtime.update(move |t, tx| {
+            t.set(Arc::new(s), tx);
+        });
+        tool.settle();
+    };
+    again(&mut tool, None);
+    assert!(!tool.read().contains("Capture"));
+    again(&mut tool, Some(Same::new(frozen())));
+    assert!(tool.read().contains("Selected screen DP-2"));
+}
+
+#[test]
+fn super_p_shows_what_there_is_to_choose() {
+    let s = Session {
+        monitors: Some(monitors::Choice {
+            items: items(true),
+            chosen: 1,
+            shown: true,
+            number: 1,
+        }),
+        ..session()
+    };
+    let make = |session, cmds| {
+        let mut chooser = monitors::chooser(cmds);
+        chooser.set(session, 0);
+        chooser
+    };
+    let mut chooser = Surface::new(make, monitors::view, (1280.0, monitors::height()), s);
+    chooser.commands();
+    let read = chooser.read();
+    for part in ["Mirror", "Join Displays", "External Only", "Built-in Only"] {
+        assert!(read.contains(part), "{part} is missing from {read}");
+    }
+    assert_eq!(
+        chooser.click("monitors-2"),
+        [Cmd::Monitors(Request::Choose(2))]
+    );
+}
+
+#[test]
+fn the_plugged_in_device_is_asked_for() {
+    let s = || Session {
+        devices: Some(vec![Device::Headphones, Device::Headset]),
+        ..session()
+    };
+    let mut dialog = over_the_screen(device_dialog::view, s());
+    let read = dialog.read();
+    assert!(read.contains("Headset") && !read.contains("Microphone"));
+    let answer = |device, settings| [Cmd::Device(device, settings)];
+    assert_eq!(
+        dialog.click("headset"),
+        answer(Some(Device::Headset), false)
+    );
+    assert_eq!(dialog.click("settings"), answer(None, true));
+    let mut dialog = over_the_screen(device_dialog::view, s());
+    assert_eq!(dialog.press(Key::Escape), answer(None, false));
+}
+
+#[test]
+fn each_window_that_does_not_answer_has_its_own_dialog() {
+    let stuck = |window| Stuck {
+        window,
+        dialog: Dialog {
+            title: format!("“{window}” Is Not Responding"),
+            body: String::new(),
+            busy: Vec::new(),
+            buttons: vec![("Force Quit", Cmd::ForceQuit(window, true))],
+            default: 0,
+            cancel: Cmd::ForceQuit(window, false),
+        },
+        at: [0.0, 0.0, 600.0, 400.0],
+        monitor: None,
+    };
+    for window in [3, 4] {
+        let s = Session {
+            stuck: vec![stuck(3), stuck(4)],
+            ..session()
+        };
+        let make = |session, cmds| Warning {
+            session,
+            cmds,
+            shown: true,
+            window,
+        };
+        let mut warning = Surface::new(make, dialogs::stuck, (600.0, 400.0), s);
+        assert!(warning.read().contains(&format!("“{window}”")));
+        assert_eq!(warning.click("answer-0"), [Cmd::ForceQuit(window, true)]);
+    }
+}
+
+#[test]
+fn tab_completes_a_command() {
+    let s = |completion: Option<(&str, &str)>| Session {
+        run: Some(RunCommand {
+            completion: completion.map(|(line, more)| Same::new((line.into(), more.into()))),
+            ..Default::default()
+        }),
+        ..session()
+    };
+    let make = |session, cmds| {
+        let mut run = Run::new(cmds);
+        run.set(session);
+        run.shown = true;
+        run
+    };
+    let mut run = Surface::new(make, dialogs::run, (1280.0, 800.0), s(None));
+    run.runtime.update(Run::open);
+    run.settle();
+    run.press(Key::Text("sudo ged".into()));
+    assert_eq!(run.press(Key::Tab), [Cmd::CompleteRun("sudo ged".into())]);
+    let follow = |run: &mut Surface<Run>, s| {
+        run.runtime.update(move |r: &mut Run, _| r.set(Arc::new(s)));
+        run.settle();
+    };
+    follow(&mut run, s(Some(("sudo ged", "it"))));
+    assert_eq!(
+        run.press(Key::Enter),
+        [Cmd::Run("sudo gedit".into(), false)]
+    );
+    // What comes too late changes nothing.
+    follow(&mut run, s(Some(("sudo ged", "itor"))));
+    assert_eq!(
+        run.press(Key::Enter),
+        [Cmd::Run("sudo gedit".into(), false)]
+    );
+}
+
+fn tray_item() -> TrayItem {
+    let row = |id, label: &str, rows| TrayRow {
+        id,
+        label: label.into(),
+        enabled: true,
+        rows,
+        ..Default::default()
+    };
+    TrayItem {
+        id: 9,
+        name: "Chat".into(),
+        label: String::new(),
+        tooltip: "3 new messages".into(),
+        icon: Same::new(None),
+        menu: vec![
+            row(1, "Status", Some(vec![row(2, "Away", None)])),
+            row(3, "Quit", None),
+        ],
+        activates: true,
+    }
+}
+
+#[test]
+fn the_top_bar_shows_programs_and_who_watches() {
+    let s = Session {
+        tray: vec![tray_item()],
+        shared: true,
+        status: vec![Status {
+            place: Place::Camera,
+            icon: "camera-web-symbolic".into(),
+            label: "Camera in use".into(),
+            alert: true,
+        }],
+        ..session()
+    };
+    let make = |session, cmds| {
+        let mut panel = Panel::new(cmds);
+        panel.session = session;
+        panel
+    };
+    let mut panel = Surface::new(make, panel::view, (1280.0, 32.0), s);
+    let read = panel.read();
+    for part in ["Chat", "Camera in use", "Stop Screen Sharing"] {
+        assert!(read.contains(part), "{part} is missing from {read}");
+    }
+    assert_eq!(panel.click("stop-sharing"), [Cmd::StopSharing]);
+}
+
+#[test]
+fn a_programs_menu_sends_what_was_picked() {
+    let s = Session {
+        tray: vec![tray_item()],
+        ..session()
+    };
+    let mut menu = menu(tray_view::view, s);
+    menu.runtime.state.tray = Some(9);
+    menu.runtime.update(|_, _| ());
+    menu.settle();
+    assert!(!menu.read().contains("Away"), "the submenu is closed");
+    assert_eq!(
+        menu.click("row-3").first(),
+        Some(&Cmd::Tray(TrayAsk::Pick(9, 3)))
+    );
+}
+
+#[test]
+fn an_area_is_drawn_moved_and_resized() {
+    let mut tool = tool();
+    let mut drag = |from: (f32, f32), to: (f32, f32)| {
+        tool.runtime.pointer_down(from.0, from.1);
+        tool.runtime.pointer_move(to.0, to.1);
+        tool.runtime.pointer_up(to.0, to.1);
+        tool.settle();
+        match &tool.click("capture")[..] {
+            [Cmd::Shot(Shot::Area(0, area, _))] => *area,
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(
+        drag((640.0, 400.0), (540.0, 350.0)),
+        rect(380.0, 250.0, 320.0, 200.0)
+    );
+    assert_eq!(
+        drag((700.0, 450.0), (720.0, 440.0)),
+        rect(380.0, 250.0, 340.0, 190.0)
+    );
+    assert_eq!(
+        drag((100.0, 100.0), (150.0, 140.0)),
+        rect(100.0, 100.0, 50.0, 40.0)
+    );
+}
+
+#[test]
+fn a_screenshot_is_copied_once_the_keyboard_is_there() {
+    let mut tool = tool();
+    let mut s = session();
+    let image = rune::ClipboardImage::from_rgba(1, 1, &[1, 2, 3, 255]).unwrap();
+    s.shot.busy = true;
+    s.shot.copy = (1, Some(Same::new(image)));
+    tool.runtime.update(move |t, tx| {
+        t.set(Arc::new(s), tx);
+        assert!(!tx.has_pending_copy());
+        t.focus(true, tx);
+        assert!(tx.has_pending_copy());
+    });
+}

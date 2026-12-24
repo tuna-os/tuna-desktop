@@ -7,7 +7,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -15,8 +15,12 @@ use gio::prelude::*;
 use glib::Variant;
 use glib::variant::ObjectPath;
 
+use tuna_shell_control::gsettings::settings;
+
 use crate::audio_state::{AudioState, Output, Snapshot};
 use crate::commands::settings_panel;
+use crate::extras::Extra;
+use crate::indicators::{Place, Status};
 use crate::keybindings;
 use crate::logic::{
     self, AccessPoint, BtDevice, WifiNetwork, WifiSecurity, WiredAction, WiredConnection,
@@ -24,8 +28,14 @@ use crate::logic::{
 };
 use crate::session::{Cmd, Level, Quick, QuickMenu, QuickRow};
 use crate::shortcuts::Change;
+use crate::sound_feedback::{self, Stream};
+use crate::wwan::{self, WwanDevice};
+use crate::{audio_devices, mobile};
 
-const PROPS: &str = "org.freedesktop.DBus.Properties";
+// What the shared files look for here.
+pub use crate::light::{BrightnessStep, raise_legacy_backlight};
+
+pub const PROPS: &str = "org.freedesktop.DBus.Properties";
 const NM: &str = "org.freedesktop.NetworkManager";
 const NM_PATH: &str = "/org/freedesktop/NetworkManager";
 const NM_DEVICE: &str = "org.freedesktop.NetworkManager.Device";
@@ -64,6 +74,7 @@ pub enum Ask {
     Bluetooth(bool),
     /// A device's object path, and whether to connect it.
     BluetoothDevice(String, bool),
+    Mobile(bool),
     /// A click on the power mode toggle.
     PowerMode,
     PowerProfile(&'static str),
@@ -72,7 +83,10 @@ pub enum Ask {
     Microphone(f64),
     MuteMicrophone(bool),
     AudioOutput(Output),
+    AudioInput(Output),
     Brightness(f64),
+    /// Something `extras.rs` does.
+    Extra(Extra),
     /// A panel of Settings.
     Settings(&'static str),
 }
@@ -81,6 +95,8 @@ pub enum Ask {
 struct Network {
     wifi: Option<Wifi>,
     wired: Vec<WiredDevice>,
+    mobile: Vec<WwanDevice>,
+    mobile_on: bool,
     connectivity: u32,
 }
 
@@ -102,11 +118,11 @@ struct Power {
     profile: String,
 }
 
-struct Backlight {
-    name: String,
+pub struct Backlight {
+    pub name: String,
     max: u32,
-    floor: u32,
-    now: u32,
+    pub floor: u32,
+    pub now: u32,
 }
 
 #[derive(Default)]
@@ -125,6 +141,8 @@ pub struct Services {
     changed: Box<dyn Fn()>,
     sound: Option<gio::Settings>,
     shell: Option<gio::Settings>,
+    /// The names of sound outputs, and which are hidden.
+    devices: Option<gio::Settings>,
     /// The newest value for each slider while an older one is being set.
     volume: Slide,
     microphone: Slide,
@@ -135,6 +153,8 @@ pub struct Services {
 struct Slide {
     next: Cell<Option<f64>>,
     busy: Cell<bool>,
+    /// The pointer or key that moved it is done.
+    let_go: Cell<bool>,
 }
 
 impl Services {
@@ -144,12 +164,15 @@ impl Services {
         shell: Option<gio::Settings>,
         changed: impl Fn() + 'static,
     ) -> Rc<Self> {
+        let devices = settings(audio_devices::SCHEMA);
+        devices.iter().for_each(audio_devices::migrate);
         let services = Rc::new(Self {
             bus: RefCell::default(),
             state: RefCell::default(),
             changed: Box::new(changed),
             sound,
             shell,
+            devices,
             volume: Slide::default(),
             microphone: Slide::default(),
             brightness: Slide::default(),
@@ -162,7 +185,7 @@ impl Services {
                 Err(e) => return eprintln!("runa-tuna: no system bus: {e}"),
             };
             *s.bus.borrow_mut() = Some(bus.clone());
-            watch(&bus, &[NM], {
+            watch(&bus, &[NM, wwan::MM], {
                 let s = s.clone();
                 move |bus| read_network(s.clone(), bus)
             });
@@ -196,14 +219,17 @@ impl Services {
     }
 
     /// What a volume key changes, and the level to show for it.
-    pub fn volume_key(self: &Rc<Self>, change: Option<Change>) -> Option<Level> {
+    pub fn volume_key(self: &Rc<Self>, change: Option<Change>, quiet: bool) -> Option<Level> {
         let level = self.volume()?;
         let (percent, muted) = self.state.borrow().sound.sink?;
         let (percent, muted) = stepped(percent, muted, level.limit, volume_step(), change);
+        let before = self.state.borrow().sound.sink;
         self.ask(Ask::Mute(muted));
         if change.is_some() {
             self.ask(Ask::Volume(percent));
         }
+        let changed = before != Some((percent, muted));
+        sound_feedback::volume(Stream::Sink { muted }, quiet, changed);
         Some(Level {
             icon: logic::volume_icon(percent, muted).into(),
             percent: if muted { 0.0 } else { percent },
@@ -212,18 +238,18 @@ impl Services {
         })
     }
 
-    /// The same for a brightness key, by so many percent.
-    pub fn brightness_key(self: &Rc<Self>, by: f64) -> Option<Level> {
+    /// The same for a brightness key.
+    pub fn brightness_key(self: &Rc<Self>, step: BrightnessStep) -> Option<Level> {
         let level = self.brightness()?;
-        let percent = (level.percent + by).clamp(0.0, 100.0);
+        let percent = match step {
+            BrightnessStep::Up => level.percent + 5.0,
+            BrightnessStep::Down => level.percent - 5.0,
+            BrightnessStep::Cycle if level.percent > 99.9 => 0.0,
+            BrightnessStep::Cycle => level.percent + 5.0,
+        };
+        let percent = percent.clamp(0.0, 100.0);
         self.ask(Ask::Brightness(percent));
         Some(Level { percent, ..level })
-    }
-
-    /// The same for the one key that some keyboards have, which starts over when it is full.
-    pub fn brightness_cycle(self: &Rc<Self>) -> Option<Level> {
-        let full = self.brightness()?.percent > 99.9;
-        self.brightness_key(if full { -100.0 } else { 5.0 })
     }
 
     pub fn toggle_microphone(self: &Rc<Self>) {
@@ -248,33 +274,37 @@ impl Services {
     pub fn brightness(&self) -> Option<Level> {
         let state = self.state.borrow();
         let b = state.backlight.as_ref()?;
-        Some(Level {
-            icon: "display-brightness-symbolic".into(),
-            percent: logic::brightness_percent(b.now, b.max),
-            limit: 100.0,
-            muted: false,
-        })
+        Some(brightness_level(logic::brightness_percent(b.now, b.max)))
     }
 
-    /// The menu beside the volume: only when there is a choice.
+    /// The menu beside the volume: only when there is a choice. Outputs have the names the user
+    /// gave them, without those they hid.
     pub fn outputs(&self) -> Option<QuickMenu> {
         let outputs = &self.state.borrow().sound.outputs;
-        (outputs.len() > 1).then(|| QuickMenu {
-            icon: "audio-headphones-symbolic".into(),
-            title: "Sound Output".into(),
-            rows: outputs
-                .iter()
-                .map(|o| QuickRow {
-                    icon: logic::sink_icon(&o.name).into(),
-                    label: o.name.clone(),
-                    checked: o.selected,
-                    cmd: Some(Cmd::Ask(Ask::AudioOutput(o.clone()))),
-                    ..QuickRow::default()
-                })
-                .collect(),
-            settings: Some(("Sound Settings", "sound")),
-            ..QuickMenu::default()
-        })
+        let prefs = self.devices.as_ref().map(audio_devices::Prefs::read);
+        let shown = audio_devices::present(outputs, &prefs.unwrap_or_default());
+        let rows = shown.into_iter().map(|row| QuickRow {
+            icon: logic::sink_icon(&row.output.name).into(),
+            label: row.label,
+            checked: row.output.selected,
+            cmd: Some(Cmd::Ask(Ask::AudioOutput(row.output))),
+            ..QuickRow::default()
+        });
+        sound_menu("audio-headphones-symbolic", "Sound Output", rows.collect())
+    }
+
+    /// The same beside the microphone's slider.
+    pub fn inputs(&self) -> Option<QuickMenu> {
+        let icon = "audio-input-microphone-symbolic";
+        let inputs = &self.state.borrow().sound.inputs;
+        let rows = inputs.iter().map(|input| QuickRow {
+            icon: icon.into(),
+            label: input.name.clone(),
+            checked: input.selected,
+            cmd: Some(Cmd::Ask(Ask::AudioInput(input.clone()))),
+            ..QuickRow::default()
+        });
+        sound_menu(icon, "Sound Input", rows.collect())
     }
 
     fn limit(&self) -> f64 {
@@ -283,12 +313,14 @@ impl Services {
     }
 
     /// The toggles for what this computer has, in GNOME's order.
-    pub fn quick(&self) -> Vec<Quick> {
+    pub fn quick(&self, printers: Option<Quick>) -> Vec<Quick> {
         let state = &*self.state.borrow();
         [
             state.network.wifi.as_ref().map(wifi),
             wired(&state.network),
             state.bluetooth.as_ref().map(bluetooth),
+            printers,
+            mobile::quick(&state.network.mobile, state.network.mobile_on),
             state.power.as_ref().map(|p| power_mode(&p.profile)),
         ]
         .into_iter()
@@ -296,33 +328,47 @@ impl Services {
         .collect()
     }
 
-    /// The icons of the top bar's system button, but for the power.
-    pub fn status(&self) -> Vec<String> {
+    /// The icons of the top bar's system button that are about services.
+    pub fn status(&self) -> Vec<Status> {
         let state = &*self.state.borrow();
+        let sound = &state.sound;
         let mut icons = Vec::new();
-        if let Some(p) = &state.power
-            && logic::power_mode_checked(&p.profile)
+        if sound.recording
+            && let Some((percent, muted)) = sound.source
         {
-            icons.push(logic::power_mode_icon(&p.profile).to_owned());
+            let mut status = Status::private(
+                Place::Microphone,
+                logic::mic_icon(percent, muted),
+                "Microphone in use",
+            );
+            status.alert = !muted;
+            icons.push(status);
+        }
+        if sound.camera_in_use {
+            let icon = "camera-web-symbolic";
+            icons.push(Status::private(Place::Camera, icon, "Camera in use"));
         }
         let net = &state.network;
         let wire = logic::wired_toggle(&net.wired, net.connectivity);
+        let wifi = net.wifi.as_ref().filter(|w| w.enabled);
         if wire.checked {
-            icons.push(wire.icon.to_owned());
-        } else if let Some(n) = net
-            .wifi
-            .as_ref()
-            .and_then(|w| w.networks.iter().find(|n| n.active && w.enabled))
-        {
-            icons.push(logic::signal_icon(n.strength).to_owned());
+            icons.push(Status::new(Place::Network, wire.icon, "Wired"));
+        } else if let Some(n) = wifi.and_then(|w| w.networks.iter().find(|n| n.active)) {
+            icons.push(Status::new(
+                Place::Network,
+                logic::signal_icon(n.strength),
+                "Wi-Fi",
+            ));
         }
-        if state.sound.recording
-            && let Some((percent, muted)) = state.sound.source
-        {
-            icons.push(logic::mic_icon(percent, muted).to_owned());
+        if let Some((percent, muted)) = sound.sink {
+            let icon = logic::volume_icon(percent, muted);
+            icons.push(Status::new(Place::Volume, icon, "Volume"));
         }
-        if let Some((percent, muted)) = state.sound.sink {
-            icons.push(logic::volume_icon(percent, muted).to_owned());
+        if let Some(p) = &state.power
+            && logic::power_mode_checked(&p.profile)
+        {
+            let icon = logic::power_mode_icon(&p.profile);
+            icons.push(Status::new(Place::PowerMode, icon, "Power Mode"));
         }
         icons
     }
@@ -356,6 +402,14 @@ impl Services {
             Ask::Mute(on) => run(["wpctl", "set-mute", SINK, flag(on)]),
             Ask::MuteMicrophone(on) => run(["wpctl", "set-mute", SOURCE, flag(on)]),
             Ask::AudioOutput(output) => drop(glib::spawn_future_local(use_output(output))),
+            // One that went away since the menu was drawn is no choice any more.
+            Ask::AudioInput(input) => {
+                let there =
+                    crate::audio_state::still_listed(&self.state.borrow().sound.inputs, &input);
+                if there {
+                    glib::spawn_future_local(use_output(input));
+                }
+            }
             Ask::Settings(panel) => settings_panel(panel),
             ask => {
                 let Some(bus) = self.bus.borrow().clone() else {
@@ -387,6 +441,7 @@ impl Services {
                 }
             }
             Ask::WiredDo(device, action) => wired_do(bus, &device, &action),
+            Ask::Mobile(on) => set(bus, NM, NM_PATH, NM, "WwanEnabled", on),
             Ask::Bluetooth(on) => {
                 if let Some(b) = &state.bluetooth {
                     set(bus, BLUEZ, &b.adapter, BT_ADAPTER, "Powered", on);
@@ -437,17 +492,63 @@ impl Services {
                 set(percent).await;
             }
             which(&s).busy.set(false);
+            s.sound_of(which(&s));
         });
     }
 }
 
+impl Services {
+    /// A slider was let go: the sound of its new level comes once that is set.
+    pub fn slid(&self, output: bool) {
+        let slide = match output {
+            true => &self.volume,
+            false => &self.microphone,
+        };
+        slide.let_go.set(true);
+        self.sound_of(slide);
+    }
+
+    fn sound_of(&self, slide: &Slide) {
+        if slide.busy.get() || !slide.let_go.take() {
+            return;
+        }
+        let stream = match std::ptr::eq(slide, &self.volume) {
+            true => {
+                let muted = self.state.borrow().sound.sink.is_some_and(|(_, m)| m);
+                Stream::Sink { muted }
+            }
+            false => Stream::Source,
+        };
+        sound_feedback::volume(stream, false, true);
+    }
+}
+
 const LAST_POWER: &str = "last-selected-power-profile";
+
+pub fn brightness_level(percent: f64) -> Level {
+    Level {
+        icon: "display-brightness-symbolic".into(),
+        percent,
+        limit: 100.0,
+        muted: false,
+    }
+}
 
 fn flag(on: bool) -> &'static str {
     if on { "1" } else { "0" }
 }
 
 // What the menus show.
+
+fn sound_menu(icon: &str, title: &str, rows: Vec<QuickRow>) -> Option<QuickMenu> {
+    (rows.len() > 1).then(|| QuickMenu {
+        icon: icon.into(),
+        title: title.into(),
+        rows,
+        settings: Some(("Sound Settings", "sound")),
+        ..QuickMenu::default()
+    })
+}
 
 fn wifi(w: &Wifi) -> Quick {
     let active = w.networks.iter().find(|n| n.active);
@@ -620,7 +721,7 @@ fn power_mode(profile: &str) -> Quick {
 
 /// Runs `read` now, and again after any signal of these services and when
 /// they come or go.
-fn watch<F: Future<Output = ()> + 'static>(
+pub fn watch<F: Future<Output = ()> + 'static>(
     bus: &gio::DBusConnection,
     names: &[&str],
     read: impl Fn(gio::DBusConnection) -> F + 'static,
@@ -667,7 +768,7 @@ fn watch<F: Future<Output = ()> + 'static>(
 }
 
 /// Calls a service that is running; `None` when it isn't, or refuses.
-async fn call(
+pub async fn call(
     bus: &gio::DBusConnection,
     name: &str,
     path: &str,
@@ -691,7 +792,7 @@ async fn call(
 }
 
 /// Calls without waiting. What it did arrives as a signal; a refusal is logged.
-fn send(
+pub fn send(
     bus: &gio::DBusConnection,
     name: &'static str,
     path: &str,
@@ -720,7 +821,7 @@ fn send(
     );
 }
 
-fn set(
+pub fn set(
     bus: &gio::DBusConnection,
     name: &'static str,
     path: &str,
@@ -733,10 +834,15 @@ fn set(
 }
 
 /// The properties of an object. Absent and mistyped ones read as nothing.
-struct Props(glib::VariantDict);
+pub struct Props(pub glib::VariantDict);
 
 impl Props {
-    async fn of(bus: &gio::DBusConnection, name: &str, path: &str, iface: &str) -> Option<Self> {
+    pub async fn of(
+        bus: &gio::DBusConnection,
+        name: &str,
+        path: &str,
+        iface: &str,
+    ) -> Option<Self> {
         let args = Some((iface,).to_variant());
         let all = call(bus, name, path, PROPS, "GetAll", args).await?;
         Self::dict(&all.try_child_value(0)?)
@@ -746,12 +852,12 @@ impl Props {
         (v.type_().as_str() == "a{sv}").then(|| Self(glib::VariantDict::new(Some(v))))
     }
 
-    fn get<T: glib::variant::FromVariant>(&self, key: &str) -> Option<T> {
+    pub fn get<T: glib::variant::FromVariant>(&self, key: &str) -> Option<T> {
         self.0.lookup_value(key, None)?.get()
     }
 
     /// An object path, unless it is "/", which stands for none.
-    fn path(&self, key: &str) -> Option<String> {
+    pub fn path(&self, key: &str) -> Option<String> {
         let path: ObjectPath = self.get(key)?;
         Some(path.as_str().to_owned()).filter(|p| p != "/")
     }
@@ -782,6 +888,7 @@ async fn network(bus: &gio::DBusConnection) -> Option<Network> {
     let devices: Vec<ObjectPath> = devices.try_child_value(0)?.get()?;
     let mut network = Network {
         connectivity: nm.get("Connectivity").unwrap_or(0),
+        mobile_on: nm.get("WwanEnabled").unwrap_or(false),
         ..Network::default()
     };
     for path in devices.iter().map(|d| d.as_str()) {
@@ -801,6 +908,9 @@ async fn network(bus: &gio::DBusConnection) -> Option<Network> {
                     enabled: nm.get("WirelessEnabled").unwrap_or(false),
                     networks: wifi_networks(bus, path, &device).await,
                 });
+            }
+            Some(wwan::NM_DEVICE_MODEM) => {
+                network.mobile.push(mobile::read(bus, path, &device).await);
             }
             _ => {}
         }
@@ -993,6 +1103,10 @@ async fn read_power(s: Rc<Services>, bus: gio::DBusConnection) {
 fn backlight() -> Option<Backlight> {
     let root = std::env::var_os("TUNA_BACKLIGHT_ROOT")
         .map_or_else(|| PathBuf::from("/sys/class/backlight"), PathBuf::from);
+    backlight_in(&root, tuna_backlight::Floor::Gnome)
+}
+
+pub fn backlight_in(root: &Path, floor: tuna_backlight::Floor) -> Option<Backlight> {
     let mut dirs: Vec<PathBuf> = std::fs::read_dir(root)
         .ok()?
         .filter_map(|entry| Some(entry.ok()?.path()))
@@ -1005,7 +1119,7 @@ fn backlight() -> Option<Backlight> {
         Some(Backlight {
             name: dir.file_name()?.to_str()?.to_owned(),
             max,
-            floor: tuna_backlight::floor_value(kind, max, tuna_backlight::Floor::Gnome),
+            floor: tuna_backlight::floor_value(kind, max, floor),
             now: read("brightness")?,
         })
     })
@@ -1025,8 +1139,16 @@ async fn set_brightness(s: Rc<Services>, percent: f64) {
     };
     (s.changed)();
     let args = ("backlight", name, value).to_variant();
+    if !set_backlight(&bus, args).await {
+        s.read_backlight();
+        (s.changed)();
+    }
+}
+
+/// Asks logind, which may write where the shell may not.
+pub async fn set_backlight(bus: &gio::DBusConnection, args: Variant) -> bool {
     let done = call(
-        &bus,
+        bus,
         "org.freedesktop.login1",
         "/org/freedesktop/login1/session/auto",
         "org.freedesktop.login1.Session",
@@ -1036,9 +1158,8 @@ async fn set_brightness(s: Rc<Services>, percent: f64) {
     .await;
     if done.is_none() {
         eprintln!("runa-tuna: logind did not set the brightness");
-        s.read_backlight();
-        (s.changed)();
     }
+    done.is_some()
 }
 
 // Sound.
@@ -1142,6 +1263,12 @@ async fn follow_pipewire(s: &Rc<Services>) -> Option<()> {
                 Ok(false) => false,
                 Ok(true) => {
                     let sound = state.audio.snapshot();
+                    sound_feedback::set_sink_running(sound.sink_running);
+                    sound_feedback::set_source_running(sound.source_running);
+                    sound_feedback::set_own_playing(
+                        sound_feedback::feedback_process_id()
+                            .is_some_and(|p| state.audio.default_sink_has_running_process(p)),
+                    );
                     std::mem::replace(&mut state.sound, sound) != state.sound
                 }
                 Err(e) => {

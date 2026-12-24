@@ -8,14 +8,19 @@ use rune::Pixels;
 use tuna_auth_prompt::{Ask as Pick, DEFAULT_QUESTION};
 use tuna_shell_control::{PreviewInfo, WindowAction};
 
+use crate::audio_selection_service::Device;
+use crate::capture::Shot;
 use crate::consent::Choice;
+use crate::indicators::Status;
 use crate::input::{InputState, Request};
 use crate::launcher::{Do, View};
+use crate::monitors;
 use crate::network_agent::WifiSecret;
 use crate::network_secrets::Field;
 use crate::secret::{Typed, never};
 use crate::services::Ask;
 use crate::shortcuts_overlay::Entry;
+use crate::tray::{TrayAsk, TrayItem};
 
 /// An installed application.
 #[derive(Clone, Debug)]
@@ -69,6 +74,12 @@ pub struct Osd {
 pub struct Battery {
     pub percent: u8,
     pub icon: String,
+    /// The level, as the user's language writes it.
+    pub title: String,
+    /// The level and what it is doing, in words.
+    pub summary: String,
+    /// The level is shown in the top bar too.
+    pub in_bar: bool,
 }
 
 /// A slider of quick settings.
@@ -101,12 +112,28 @@ pub struct QuickMenu {
     pub icon: String,
     pub title: String,
     pub rows: Vec<QuickRow>,
+    /// Sliders above the rows.
+    pub slides: Vec<QuickSlide>,
     /// Said when there are no rows.
     pub empty: &'static str,
     /// The last row: its name and the panel of Settings it opens.
     pub settings: Option<(&'static str, &'static str)>,
     /// Asked for when it opens.
     pub opening: Option<Cmd>,
+}
+
+/// A slider in a menu, from 0 to 100.
+#[derive(Clone, Debug, PartialEq)]
+pub struct QuickSlide {
+    pub label: String,
+    pub percent: f64,
+    pub what: Slides,
+}
+
+/// What a [`QuickSlide`] moves.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Slides {
+    Keyboard,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -182,8 +209,14 @@ impl Default for LockView {
     }
 }
 
+impl<T> std::fmt::Debug for Same<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("Same(..)")
+    }
+}
+
 /// Something big that is only ever replaced: the same when it is the very same one.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct Same<T>(Arc<T>);
 
 impl<T> Same<T> {
@@ -279,12 +312,20 @@ pub struct Session {
     pub battery: Option<Battery>,
     /// The toggles for networks and other services this computer has.
     pub quick: Vec<Quick>,
-    /// The top bar's icons for them.
-    pub status: Vec<String>,
+    /// The toggles that come after those of the desktop.
+    pub more: Vec<Quick>,
+    /// The icons of the top bar's system button, but for the power.
+    pub status: Vec<Status>,
+    /// Another program sees the screen, and can be stopped.
+    pub shared: bool,
+    /// What other programs put in the top bar.
+    pub tray: Vec<TrayItem>,
     pub volume: Option<Level>,
     /// Where sound can go, when there is a choice.
     pub outputs: Option<QuickMenu>,
     pub microphone: Option<Level>,
+    /// What can be recorded from, when there is a choice.
+    pub inputs: Option<QuickMenu>,
     pub brightness: Option<Level>,
     /// What the power menu offers.
     pub power: Vec<PowerAction>,
@@ -294,10 +335,16 @@ pub struct Session {
     pub prompt: Option<Prompt>,
     /// What is typed in secret may be shown when the user wants to see it.
     pub reveal: bool,
-    /// Over a window that doesn't answer.
-    pub stuck: Option<Stuck>,
+    /// Over the windows that don't answer.
+    pub stuck: Vec<Stuck>,
     pub run: Option<RunCommand>,
     pub window_menu: Option<WindowMenu>,
+    /// The screenshot tool.
+    pub shot: crate::capture::Tool,
+    /// Super+P.
+    pub monitors: Option<monitors::Choice>,
+    /// What may have been plugged in, while the user is asked.
+    pub devices: Option<Vec<Device>>,
     /// Input sources, input methods and the on-screen keyboard.
     pub input: InputState,
     /// Counts up each time a key asks for a menu.
@@ -556,6 +603,7 @@ impl PromptField {
 /// A window that doesn't answer, and what to do about it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Stuck {
+    pub window: u64,
     pub dialog: Dialog,
     /// Where the window is on its monitor: x, y, width and height.
     pub at: [f32; 4],
@@ -586,6 +634,8 @@ pub struct RunCommand {
     pub error: Option<String>,
     /// What was run before, the newest last.
     pub history: Vec<String>,
+    /// What Tab adds to this line.
+    pub completion: Option<Same<(String, String)>>,
 }
 
 /// A menu to open from the keyboard.
@@ -637,6 +687,13 @@ pub enum Cmd {
     ClearNotices,
     /// Quick settings have been opened.
     QuickOpened,
+    QuickClosed,
+    /// The slider of the volume (true) or the microphone was let go.
+    Slid(bool),
+    /// Ends all sharing of the screen.
+    StopSharing,
+    /// Something for a program in the tray.
+    Tray(TrayAsk),
     /// Flips a switch of the accessibility menu.
     FlipAccess(usize),
     /// Takes the keyboard off the banner.
@@ -651,12 +708,22 @@ pub enum Cmd {
     /// Force a window that doesn't answer to quit, or wait for it.
     ForceQuit(u64, bool),
     CloseRun,
+    /// Tab, after this line.
+    CompleteRun(String),
     /// Runs a command line, in a terminal or not.
     Run(String, bool),
     /// Closes the window menu, after something for its window.
     CloseWindowMenu(Option<(u64, WindowAction)>),
     /// Takes a picture of the screen, or of one window.
     Screenshot(Option<u64>),
+    /// Opens the tool to choose what is on a screenshot.
+    OpenScreenshot,
+    /// Something of that tool.
+    Shot(Shot),
+    /// Says what was plugged in, and whether to open the settings for it.
+    Device(Option<Device>, bool),
+    /// Something about the popup of Super+P.
+    Monitors(Request),
     /// Something about how text gets typed.
     Input(Request),
 }
