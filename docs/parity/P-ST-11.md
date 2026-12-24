@@ -84,6 +84,7 @@ With the screensaver keys set to red, yellow, blue and both gradients over a mag
 
 GNOME Shell 51.2's `js/ui/unlockDialog.js` builds the lock background with `BackgroundManager`'s default schema, `org.gnome.desktop.background` (`js/ui/background.js`).
 So the inventory's `background.js` citations for the screensaver background keys do not show that GNOME reads them.
+By that source the same holds for the screensaver's `picture-uri`, which Tuna Desktop draws on its lock screen; the capture set `picture-options` `none`, so it did not exercise that key.
 Whether Tuna Desktop keeps this deviation or follows GNOME needs an owner decision.
 
 V-LOCK-POWER-MENU was inconclusive because of the capture's fixture: its `org.gnome.SessionManager` stand-in had no `CanReboot` and answered `CanShutdown` with the wrong type, so the unlocked session offered no `Restart…` or `Power Off…`.
