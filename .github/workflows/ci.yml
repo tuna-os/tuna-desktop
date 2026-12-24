@@ -1784,6 +1784,8 @@ jobs:
               client_resize::strip_window_rule_floating_leaves_dialogs_and_other_modes_alone \
               client_resize::strip_window_rule_floating_leaves_a_window_the_user_toggled > "$RUNNER_TEMP/scroll-layout-settings/window-rules.log" 2>&1 \
             && grep -q '^test result: ok. 26 passed' "$RUNNER_TEMP/scroll-layout-settings/window-rules.log" \
+            && cargo test --locked -p tuna-compositor --test windows layout_events_ > "$RUNNER_TEMP/scroll-layout-settings/tour-events.log" 2>&1 \
+            && grep -q '^test result: ok. 20 passed' "$RUNNER_TEMP/scroll-layout-settings/tour-events.log" \
             && cargo test --locked -p tuna-compositor --lib strip_dbus::tests:: > "$RUNNER_TEMP/scroll-layout-settings/strip-dbus.log" 2>&1 \
             && grep -Eq '^test result: ok\. [1-9][0-9]* passed' "$RUNNER_TEMP/scroll-layout-settings/strip-dbus.log" \
             && cargo test --locked -p tuna-compositor --lib wm_preferences::tests::strip_scripting_is_off_by_default_and_followed_live -- --exact > "$RUNNER_TEMP/scroll-layout-settings/strip-scripting.log" 2>&1 \
@@ -1808,11 +1810,13 @@ jobs:
             printf '%s\n' 'G-SCROLL-WINDOW-RULES-OPEN pass A window rule opens matching windows maximized or fullscreen, and leaving either gives the column its own width' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-WINDOW-RULES-WORKSPACE pass A window rule matched on app id or title opens windows on a named workspace without switching to it or taking focus' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-WINDOW-RULES-FLOATING pass A window rule matched on app id or title opens windows in the floating layer above the strip' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
+            printf '%s\n' 'G-SCROLL-TOUR-EVENTS pass The window manager reports each scroll-mode action the tour waits for once, and nothing for closing a window, compaction, a move by a window rule, the full width a window opens with or a view that follows' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-FOCUS-MODE pass Super+Shift+C cycles how the strip positions the focused column' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-FOCUS-EDGE pass The edge focus mode aligns the focused column to the nearer edge' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
           else
             cat "$RUNNER_TEMP/scroll-layout-settings/test.log"
             cat "$RUNNER_TEMP/scroll-layout-settings/window-rules.log" || true
+            cat "$RUNNER_TEMP/scroll-layout-settings/tour-events.log" || true
             cat "$RUNNER_TEMP/scroll-layout-settings/strip-dbus.log" || true
             cat "$RUNNER_TEMP/scroll-layout-settings/strip-scripting.log" || true
             exit 1
@@ -1889,9 +1893,10 @@ jobs:
             a_webdav_drive_syncs_over_the_bus \
             the_overall_status_and_pause_are_served_over_the_bus \
             a_scheduled_sync_runs_without_a_call_over_the_bus \
+            syncing_pauses_by_itself_on_a_metered_connection_and_in_power_saver_mode_over_the_bus \
             a_nextcloud_account_gets_a_synced_folder_over_the_bus \
             an_engine_error_text_never_reaches_the_bus > "$RUNNER_TEMP/clouddrive/test.log" 2>&1 \
-            && grep -q '^test result: ok. 14 passed' "$RUNNER_TEMP/clouddrive/test.log"; then
+            && grep -q '^test result: ok. 15 passed' "$RUNNER_TEMP/clouddrive/test.log"; then
             cat "$RUNNER_TEMP/clouddrive/test.log"
             printf '%s\n' 'G-CLOUDDRIVE-PLACEHOLDER pass A listed cloud item is online-only over D-Bus and has no local content' > "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-PIN pass Pin keeps content readable offline; free up space drops it, but never unsynced changes' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
@@ -1905,6 +1910,7 @@ jobs:
             printf '%s\n' 'G-CLOUDDRIVE-WEBDAV pass Pin downloads from and uploads to a WebDAV test server, and the item is synced over D-Bus' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-STATUS pass GetStatus and SetPaused answer during a transfer, and StatusChanged tells each change once' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-SCHEDULE pass The service uploads a new file by itself and signals it as synced, syncs nothing while paused, and syncs when resumed' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+            printf '%s\n' 'G-CLOUDDRIVE-AUTO-PAUSE pass The service pauses by itself on a metered connection and in power-saver mode, gives the reason, can be overridden until the reason ends, and syncs again without a call' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-ACCOUNT pass A Nextcloud account in a stand-in for Online Accounts gets a synced folder, which keeps an unsynced edit while Files is switched off and uploads it afterwards' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
           else
             cat "$RUNNER_TEMP/clouddrive/test.log"

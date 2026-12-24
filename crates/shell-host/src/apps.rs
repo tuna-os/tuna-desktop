@@ -15,7 +15,7 @@
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -564,6 +564,36 @@ pub fn launch_environment() -> Vec<(String, String)> {
     LAUNCH_ENV.lock().map(|env| env.clone()).unwrap_or_default()
 }
 
+/// Where the programs a person starts from the shell start: the active
+/// workspace's directory (`org.tuna.shell.strip workspace-directories`).
+/// `None` leaves them the shell's own.
+static LAUNCH_DIRECTORY: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+
+/// Replace the directory launched programs start in.
+pub fn set_launch_directory(directory: Option<PathBuf>) {
+    if let Ok(mut current) = LAUNCH_DIRECTORY.lock() {
+        *current = directory;
+    }
+}
+
+/// Start `command` in the current launch directory. Only for what a person
+/// starts on the workspace: [`application_command`] also runs the shell's
+/// own helpers, such as Settings panels.
+pub fn apply_launch_directory(command: &mut Command) {
+    let directory = LAUNCH_DIRECTORY.lock().ok().and_then(|d| d.clone());
+    start_in(command, directory.as_deref());
+}
+
+/// Start `command` in `directory`, with `PWD` to match. One that is missing
+/// or cannot be entered is ignored: the spawn would fail with it, and a
+/// missing one reads as a missing program.
+fn start_in(command: &mut Command, directory: Option<&Path>) {
+    // Looking up `.` in it needs the permission that entering it does.
+    if let Some(directory) = directory.filter(|dir| dir.join(".").is_dir()) {
+        command.current_dir(directory).env("PWD", directory);
+    }
+}
+
 /// Caller environment for variables the shell overrides privately. Capture
 /// once before toolkit initialization; never restore them in the live shell.
 static APPLICATION_ENV: std::sync::OnceLock<Vec<(OsString, Option<OsString>)>> =
@@ -723,7 +753,9 @@ fn spawn(
     let (program, args) = argv
         .split_first()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "empty Exec argv"))?;
-    let child = application_command(program)
+    let mut command = application_command(program);
+    apply_launch_directory(&mut command);
+    let child = command
         .args(args)
         .envs(environment.iter().map(|(k, v)| (k, v)))
         .stdin(Stdio::null())
@@ -843,7 +875,6 @@ mod tests {
     use super::*;
     use crate::search::SearchAction;
     use std::fs;
-    use std::path::Path;
 
     #[test]
     fn application_environment_is_restored_only_for_commands_and_gio_launches() {
@@ -1425,5 +1456,66 @@ Type=Application
             std::thread::sleep(Duration::from_millis(5));
         }
         assert!(!proc.exists(), "launched pid {pid} was never reaped");
+    }
+
+    #[test]
+    fn a_launch_directory_sets_the_working_directory_and_pwd() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = dir.path().canonicalize().expect("canonical tempdir");
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "echo \"$PWD\"; readlink /proc/self/cwd"]);
+        start_in(&mut command, Some(&dir));
+        assert_eq!(command.get_current_dir(), Some(dir.as_path()));
+        assert!(command
+            .get_envs()
+            .any(|env| env == ("PWD".as_ref(), Some(dir.as_os_str()))));
+        let output = command.output().expect("run in the directory");
+        let dir = dir.display();
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            format!("{dir}\n{dir}\n")
+        );
+    }
+
+    #[test]
+    fn a_missing_launch_directory_leaves_the_command_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = dir.path().join("file");
+        fs::write(&file, "").expect("write file");
+        let missing = dir.path().join("missing");
+        for directory in [None, Some(missing.as_path()), Some(file.as_path())] {
+            let mut command = Command::new("/bin/true");
+            start_in(&mut command, directory);
+            assert_eq!(command.get_current_dir(), None, "{directory:?}");
+            assert_eq!(command.get_envs().count(), 0, "{directory:?}");
+            assert!(command.status().expect("still starts").success());
+        }
+        // One nobody may enter must not fail the launch either (root may).
+        let closed = dir.path().join("closed");
+        fs::create_dir(&closed).expect("create directory");
+        fs::set_permissions(&closed, fs::Permissions::from_mode(0o600)).expect("close it");
+        let mut command = Command::new("/bin/true");
+        start_in(&mut command, Some(&closed));
+        assert!(command.status().expect("still starts").success());
+    }
+
+    #[test]
+    fn an_app_starts_in_the_launch_directory() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let out = dir.path().join("cwd");
+        let argv = [
+            "/bin/sh".into(),
+            "-c".into(),
+            "readlink /proc/self/cwd >\"$0\"".into(),
+            out.clone().into(),
+        ];
+        // A directory that stays, as tests launching beside this one use it too.
+        set_launch_directory(Some("/usr".into()));
+        let launched = spawn("cwd-test", &argv, false, &[]);
+        set_launch_directory(None);
+        let mut child = launched.expect("launch").child.expect("child");
+        assert!(child.wait().expect("wait").success());
+        assert_eq!(fs::read_to_string(&out).expect("read cwd"), "/usr\n");
     }
 }

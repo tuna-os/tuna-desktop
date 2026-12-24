@@ -1043,6 +1043,125 @@ fn a_manual_restart_replaces_only_that_extension() {
     press_cell(&mut shell_end, &mut reader, &mut view, other, 1);
 }
 
+/// Ask whether `id`'s executable was replaced, as the shell does.
+fn check_executable(stream: &mut UnixStream, id: &str) {
+    write(
+        stream,
+        &serde_json::json!({"type": "check_executable", "extension": id}),
+    );
+}
+
+/// Put a new copy of the sample at `path` in one step, as an update does.
+/// `install` writes it, so no process another test forks meanwhile holds
+/// it open for writing (ETXTBSY).
+fn install_hello(path: &std::path::Path) {
+    let staging = path.with_extension("new");
+    let status = Command::new("install")
+        .args(["-m", "755", HELLO])
+        .arg(&staging)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    std::fs::rename(&staging, path).unwrap();
+}
+
+/// The process that runs the file now at `path`: one whose file was
+/// replaced since does not count.
+fn wait_for_process_of(path: &std::path::Path) -> u32 {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let pid = std::fs::read_dir("/proc")
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter_map(|entry| entry.file_name().to_str()?.parse::<u32>().ok())
+            .find(|pid| {
+                std::fs::read_link(format!("/proc/{pid}/exe")).is_ok_and(|exe| exe == path)
+            });
+        if let Some(pid) = pid {
+            return pid;
+        }
+        assert!(Instant::now() < deadline, "nothing runs {}", path.display());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn a_replaced_executable_relaunches_only_its_extension() {
+    let dir = tempdir().unwrap();
+    // As `/proc` names the executables.
+    let root = dir.path().canonicalize().unwrap();
+    let other = "org.tuna.extensions.Other";
+    let (exec, other_exec) = (root.join("replaced"), root.join("other"));
+    install_hello(&exec);
+    install_hello(&other_exec);
+    let manifest = manifest_with_exec(&root, ID, exec.to_str().unwrap());
+    let untouched = manifest_with_exec(&root, other, other_exec.to_str().unwrap());
+    let socket_path = root.join("broker.sock");
+    let (_broker, mut shell) = empty_broker(&socket_path);
+    let mut reader = link_reader();
+    let mut view = ShellView::new();
+    revoke_nothing(&mut shell);
+    set_extensions(&mut shell, &[&manifest, &untouched]);
+    press_after_launch(&mut shell, &mut reader, &mut view);
+    let first = wait_for_process_of(&exec);
+    let other_pid = wait_for_process_of(&other_exec);
+
+    // Nothing was replaced. The count shows that the same process answers.
+    for id in [ID, other, "org.tuna.extensions.Unknown"] {
+        check_executable(&mut shell, id);
+    }
+    press_cell(&mut shell, &mut reader, &mut view, ID, 2);
+
+    install_hello(&exec);
+    check_executable(&mut shell, other);
+    check_executable(&mut shell, ID);
+    let down = |message: &ToShell, _: &ShellView| matches!(message, ToShell::Unavailable { extension } if extension == ID);
+    read_until(&mut shell, &mut reader, &mut view, down);
+    press_after_launch(&mut shell, &mut reader, &mut view);
+    let second = wait_for_process_of(&exec);
+    assert_ne!(second, first);
+    wait_for_end(first);
+    // Asked again without a new file, it keeps running.
+    check_executable(&mut shell, ID);
+    press_cell(&mut shell, &mut reader, &mut view, ID, 2);
+    assert_eq!(wait_for_process_of(&exec), second);
+
+    // A file that is missing or not executable yet is no new image.
+    std::fs::remove_file(&exec).unwrap();
+    check_executable(&mut shell, ID);
+    press_cell(&mut shell, &mut reader, &mut view, ID, 3);
+    std::fs::write(&exec, "half an update").unwrap();
+    check_executable(&mut shell, ID);
+    press_cell(&mut shell, &mut reader, &mut view, ID, 4);
+
+    // Replaced while no shell is connected, it is found by the next one.
+    drop(shell);
+    install_hello(&exec);
+    let mut shell = UnixStream::connect(&socket_path).unwrap();
+    let mut reader = link_reader();
+    revoke_nothing(&mut shell);
+    set_extensions(&mut shell, &[&manifest, &untouched]);
+    check_executable(&mut shell, ID);
+    check_executable(&mut shell, other);
+    // The first snapshot may be from before the relaunch or after it; only
+    // a new process counts from 0.
+    let mut view = ShellView::new();
+    read_until(&mut shell, &mut reader, &mut view, |_, view| {
+        view.shown().iter().any(|(id, _, shown)| {
+            *id == ID
+                && matches!(shown.contribution,
+                    Contribution::Indicator { label, .. } if label == "Hello")
+        })
+    });
+    press_cell(&mut shell, &mut reader, &mut view, ID, 1);
+    assert_ne!(wait_for_process_of(&exec), second);
+    wait_for_end(second);
+
+    // Through all of it the other extension's first process answers.
+    press_cell(&mut shell, &mut reader, &mut view, other, 1);
+    assert_eq!(wait_for_process_of(&other_exec), other_pid);
+}
+
 #[test]
 fn a_spent_budget_is_reported_with_its_reason_until_a_manual_restart() {
     const REASON: &str = "sent a malformed message";

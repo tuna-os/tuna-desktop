@@ -56,9 +56,11 @@ interface `org.tuna.CloudDrive1`. Paths are absolute local paths in UTF-8.
 | `ListVersions` | `s → a(sxt)` | The file's earlier versions, newest first: opaque id, modified in Unix seconds, size in bytes |
 | `GetStatus` | `() → su` | The state over all drives, and how many files are syncing or waiting for a sync |
 | `SetPaused` | `b → ()` | Pause or resume syncing on all drives |
+| `GetPauseReason` | `() → s` | `user`, `metered` or `power-saver`, or empty if not paused |
 | `ItemStateChanged` (signal) | `ss` | Path, new state |
 | `ConflictCreated` (signal) | `ss` | Path of the file, path of the conflict copy |
 | `StatusChanged` (signal) | `su` | What `GetStatus` now returns |
+| `PauseReasonChanged` (signal) | `s` | What `GetPauseReason` now returns |
 
 Errors are `org.tuna.CloudDrive.Error.` followed by `InvalidPath`, `NotFound`,
 `UnsyncedChanges`, `NoWebUrl`, `NoVersions`, `WebOnly`, `Offline` or `Failed`. `Pin`,
@@ -363,7 +365,8 @@ Later slices of #1979:
   error until a later sync gets through without such a failure.
 - `StatusChanged` is sent only if the state or the number differs from the last
   one sent, or, for the first, from that at the start. The service checks after
-  each file event, at the end of each call about a file, and after `SetPaused`.
+  each file event, at the end of each call about a file, after `SetPaused` and
+  when an automatic pause starts or ends.
 - `SetPaused` does not wait for a transfer, and repeating a value is not an
   error. While paused, a sync contacts no engine, and says so in
   `SyncReport::paused`. A sync that is running finishes its current file and
@@ -372,6 +375,34 @@ Later slices of #1979:
 - `SetPaused(false)` after a pause starts a sync at once, if the service syncs
   by itself (below).
 - Limit: the pause is kept in memory only, so it ends with the service.
+- *Automatic pause.* `service::follow_conditions` makes the service pause by itself
+  on a metered connection and in power-saver mode. The policy is in the service,
+  so it also holds without the shell. `serve` alone follows nothing.
+  - The reasons are `user`, `metered` and `power-saver`. Syncing is paused while a
+    person paused it, or while an automatic reason applies that is not overridden.
+    `GetPauseReason` gives the first that applies, in that order. The state is
+    `paused` for each of them.
+  - An automatic pause acts like one by a person: explicit requests still work, and
+    its end starts one sync at once. A change from one reason to another starts none.
+  - `SetPaused(false)` ends a person's pause and overrides the automatic reasons that
+    apply at that moment, each until it ends. So the next metered connection pauses
+    again, and so does a reason that starts later. If nothing applies, nothing is
+    stored.
+  - `PauseReasonChanged` is sent only if the reason differs from the last one sent;
+    at the start there is none. Neither member names a network or an account.
+  - Metered is `Metered` of NetworkManager with the value yes or guessed yes. Power
+    saver is `ActiveProfile` of the power profiles service with the value
+    `power-saver`, read from `org.freedesktop.UPower.PowerProfiles`, or from
+    `net.hadess.PowerProfiles` if the first gives no value.
+  - Changes are followed by signals, which count only from the owner of the name. No
+    service is started. One that is absent, leaves, does not answer within 2 seconds
+    or answers with a wrong type pauses nothing, and nothing is logged.
+  - It returns after the first read and must be called before `start_syncing`, so that
+    no first sync runs on a metered connection. Dropping its handle ends the
+    automatic pauses.
+  - Limits: a sync that is running finishes its current file on the metered
+    connection. Tested only against stand-ins, **not against a real NetworkManager
+    or power profiles service**.
 
 **When a sync runs.** `service::start_syncing` makes a service sync its drives by
 itself, on a timer. `serve` alone starts nothing. The timer comes before a file
@@ -401,8 +432,8 @@ watch because a watch cannot see remote changes, so a timer is needed anyway.
   - A file that an app saves in parts may be uploaded half-written, and again by
     a later sync.
 
-**Shell integration (#1978).** The Quick Settings tile uses this; items 3
-and 4 are later slices, in order:
+**Shell integration (#1978).** The Quick Settings tile uses this. The
+rest of item 3, and item 4, are later slices, in order:
 
 1. Done: a "Cloud Drives" tile in Quick Settings, with Pause/Resume and Open
    folder (`crates/shell-gtk/src/cloud_drives.rs`). It is hidden while no service
@@ -418,8 +449,12 @@ and 4 are later slices, in order:
    them. An error is told once, until everything is up to date or the service
    leaves. Limits: a conflict signalled while the shell is not running is not
    shown, and an error names no file or drive. Proved like the tile.
-3. Automatic pause on metered connections and in power-saver mode, with an
-   override, and the reason shown in the row.
+3. Automatic pause on metered connections and in power-saver mode:
+   - Done in the service, with an override and the reason over D-Bus (Overall status
+     and pause, above). The tile already shows such a pause as paused, and its click
+     overrides it.
+   - Next: the tile shows the reason ("Paused on metered connection", "Paused in
+     power saver"), proved in the nested shell.
 4. Remote search and Recent, once a real engine and GOA accounts exist. Search
    is served as `org.gnome.Shell.SearchProvider2`, which the shell already
    queries asynchronously with a deadline (`crates/shell-gtk/src/providers.rs`),
@@ -428,7 +463,7 @@ and 4 are later slices, in order:
 
 **So far.** `crates/clouddrive` is a library with the contract, the `Engine`
 trait, the sync core with its store and its scan for new local files, the timer
-that syncs the drives, the WebDAV engine, and the drives for Nextcloud accounts,
+that syncs the drives, the automatic pause, the WebDAV engine, and the drives for Nextcloud accounts,
 tested against an in-memory remote, a WebDAV test server and a stand-in for GOA.
 The Files menu plugin has Open in Browser and Copy Link.
 Nothing is installed or started. A placeholder is a record and an explicit
@@ -521,12 +556,15 @@ For the service itself:
 - `crates/clouddrive/tests/store.rs`: restarts, rejected and out-of-date
   stores, held local files and when they are downloaded, and failed saves.
 - `crates/clouddrive/src/schedule.rs`: the delays and their limits.
+- `crates/clouddrive/src/pause.rs`: the reasons of a pause, their order and when an
+  override ends.
 - `crates/clouddrive/tests/contract.rs`: the interface on a private bus.
   CI records it as `G-CLOUDDRIVE-PLACEHOLDER`, `G-CLOUDDRIVE-PIN`,
   `G-CLOUDDRIVE-CONFLICT`, `G-CLOUDDRIVE-RESTART`, `G-CLOUDDRIVE-NEWFILE`,
   `G-CLOUDDRIVE-WEB-URL`, `G-CLOUDDRIVE-VERSIONS`, `G-CLOUDDRIVE-WEB-ONLY`,
   `G-CLOUDDRIVE-FILES-MENU`, `G-CLOUDDRIVE-WEBDAV`, `G-CLOUDDRIVE-STATUS`,
-  `G-CLOUDDRIVE-SCHEDULE` and `G-CLOUDDRIVE-ACCOUNT` for ledger row
+  `G-CLOUDDRIVE-SCHEDULE`, `G-CLOUDDRIVE-AUTO-PAUSE` and
+  `G-CLOUDDRIVE-ACCOUNT` for ledger row
   [P-EX-CLOUDDRIVE](../parity/P-EX-CLOUDDRIVE.md). The Files menu test runs the
   plugin's own functions with PyGObject; only the launcher and the clipboard are
   stand-ins.
