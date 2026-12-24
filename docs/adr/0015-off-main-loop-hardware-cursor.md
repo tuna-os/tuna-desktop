@@ -107,7 +107,8 @@ the thread's boundary runs.
     ([as built](#as-built-output-scales), `D-CURSOR-SCALED`).
   - Open:
     - (ii) No regression in the performance and pointer lanes with the flag
-      on.
+      on. Partly covered, pending CI
+      ([as built](#as-built-the-flag-on-proof-passes)).
     - (iii) The cursor stays responsive on a physical device under memory
       pressure.
     - (iv) Turn the default on.
@@ -210,6 +211,44 @@ Added on 2026-12-24, for slice (d)(i).
   whose theme or size needs resampling still gets the cursor that freezes in
   a stall.
 
+### As built: the flag-on proof passes
+
+Added on 2026-12-24, for part of slice (d)(ii). CI has yet to run these
+passes; until it has passed them, they are no evidence.
+
+- `scripts/tuna-drm-dual` (`drm-smoke`) and `scripts/tuna-dock-monitors-proof`
+  (`hotplug`) run a second time with `TUNA_HW_CURSOR=1`. Their vkms configfs
+  devices had primary planes only, on which every plane call is refused, so
+  the second pass adds a cursor plane per CRTC. The first pass is unchanged.
+- The second pass must show that it used the plane: a `tuna-input` thread, a
+  plane in use over the desktop of each of two outputs, and no refused plane
+  call in any compositor log (`D-HW-CURSOR-PLANE`).
+- `scripts/tuna-drm-smoke` runs its pointer-settings session and its hot-corner
+  sessions at scale 1.25 again with the flag. These require the thread and the
+  reported planes, not a plane in use.
+- `D-CURSOR-PLANE-LANES` is written by the `parity-ledger` job, the one place
+  that has both lanes' artifacts, only when every gate of these passes passed
+  (`scripts/lib/drm_hw_cursor.py`).
+
+Which lanes build a DRM backend, and so can read the flag at all:
+
+- With the flag, in these passes: `drm-smoke` and `hotplug`, as above. Other
+  sessions of `scripts/tuna-drm-smoke` already set it (`D-CURSOR-*`,
+  `D-INPUT-THREAD`, `D-DIRECT-SCANOUT` and their neighbours).
+- Without it: the rest of `scripts/tuna-drm-smoke`,
+  `scripts/tuna-idle-wakeups-proof`, `scripts/tuna-scroll-parity-proof`,
+  `scripts/tuna-hotplug-stress`, the colour and installed-VM lanes
+  (`colour-native`, `marlin-vm`), and the performance samples
+  (`.github/workflows/performance-baseline.yml`).
+- The nested lanes (`journey`, `desktop-proofs`, `gtk-shell` and the others on
+  the winit backend) build no DRM backend and never read the flag. They say
+  nothing about it.
+
+So no performance result is claimed with the flag on: the performance samples
+never set it, and `D-CURSOR-COST` records software-rendering figures from vkms
+without a threshold. (ii) stays open for that and for the DRM lanes listed
+without the flag.
+
 ## Alternatives
 
 - **Atomic cursor commits from a second thread.** The modern interface, but
@@ -295,5 +334,7 @@ Added on 2026-12-24, for slice (d)(i).
 - `D-INPUT-THREAD` in `scripts/tuna-drm-smoke`: with the flag a `tuna-input`
   thread exists, and a live mouse key, an unplug and a replug reach libinput
   and its readback through it. Without the flag there is no such thread.
-- Open: (d) (ii) to (iv), including the check on a physical device under memory
-  pressure.
+- `D-CURSOR-PLANE-LANES`: the flag-on passes above. Unit tests of their
+  check and of the gate are in `scripts/tests/test_drm_hw_cursor.py`.
+- Open: the rest of (d)(ii), then (iii), the check on a physical device under
+  memory pressure, and (iv).

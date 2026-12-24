@@ -46,6 +46,11 @@ With the dock off again, on the same two outputs:
                     it is (for outputs side by side: up, down and one of
                     left and right, so up and down never move here)
 
+With TUNA_HW_CURSOR=1 (#1931) the device also has cursor planes, and
+D-HW-CURSOR-PLANE requires a tuna-input thread, each of A's and B's cursor
+planes in use with the pointer over its desktop, and no refused plane call
+in the whole run.
+
 Writes DIR/assertions.txt ("<ID> pass|fail <detail>"), DIR/state-*.json at
 each gate and the compositor and shell log. Needs what the hotplug lane
 needs (Linux 6.19+ vkms configfs, sudo, python3-evdev) and the
@@ -68,6 +73,8 @@ _loader = importlib.machinery.SourceFileLoader("tuna_hotplug_stress", str(ROOT /
 _spec = importlib.util.spec_from_loader("tuna_hotplug_stress", _loader)
 hotplug = importlib.util.module_from_spec(_spec)
 _loader.exec_module(hotplug)
+sys.path.insert(0, str(ROOT / "scripts/lib"))
+import drm_hw_cursor  # noqa: E402
 
 SOCKET = "tuna-dock-monitors"
 DASH = "tuna-shell-dash"
@@ -104,7 +111,8 @@ def run(out):
                XDG_DATA_HOME=str(private / "data"))
     assertions = {}
     logs, processes = [], []
-    vkms = hotplug.Vkms()
+    hw_cursor = drm_hw_cursor.flag_on(os.environ)
+    vkms = hotplug.Vkms(cursor_planes=hw_cursor)
     system_seatd = subprocess.run(["systemctl", "is-active", "--quiet", "seatd"]).returncode == 0
     seatd = seat = compositor = dbus_pid = None
 
@@ -229,6 +237,37 @@ def run(out):
         primary = next(o["name"] for o in state()["outputs"] if o.get("primary"))
         if primary != A:
             raise RuntimeError(f"expected {A} primary, the compositor has {primary}")
+
+        def cursor_plane_gate():
+            """TUNA_HW_CURSOR=1 (#1931): the pass runs on the planes."""
+            outs = outputs()
+            found = []
+            for name in (A, B):
+                x, y = outs[name][0] + outs[name][2] / 2, outs[name][1] + outs[name][3] / 2
+
+                def shown():
+                    nonlocal found
+                    pos = state().get("pointer_position") or [0, 0]
+                    dx, dy = x - pos[0], y - pos[1]
+                    if abs(dx) > 40 or abs(dy) > 40:
+                        send(f"move {max(-40, min(40, round(dx / 2)))} {max(-40, min(40, round(dy / 2)))}")
+                        return False
+                    found = drm_hw_cursor.problems(drm_hw_cursor.thread_names(compositor.pid), state(),
+                                                   connector=name)
+                    if found:
+                        # A plane is shown by a frame: motion asks for one.
+                        send("move 1 0")
+                        send("move -1 0")
+                    return not found
+                try:
+                    wait_for(f"the cursor plane of {name}", shown, 60)
+                except RuntimeError as error:
+                    raise RuntimeError("; ".join(found) or str(error)) from None
+                snapshot(f"hw-cursor-{name}")
+            return (f"a tuna-input thread reads libinput, and over the desktop of {A} and of {B} that output's "
+                    "cursor plane shows the pointer")
+        if hw_cursor:
+            gate(drm_hw_cursor.GATE, cursor_plane_gate)
 
         def primary_gate():
             wait_for(f"one dock on {A}", lambda: docks_on(A))
@@ -535,6 +574,10 @@ def run(out):
                     except subprocess.TimeoutExpired:
                         os.killpg(client.pid, 9)
         gate("D-WM-KEYS-MONITOR", monitor_keys_gate)
+        if hw_cursor:
+            refused = drm_hw_cursor.refusals(log_path.read_text(errors="replace"))
+            if refused:
+                assertions[drm_hw_cursor.GATE] = [False, refused[0]]
         alive = compositor.poll() is None and "panicked" not in log_path.read_text(errors="replace")
         assertions["D-DOCK-LIVE"] = [alive, "the compositor and shell stayed up" if alive else "the compositor exited or panicked"]
     except Exception as error:  # noqa: BLE001

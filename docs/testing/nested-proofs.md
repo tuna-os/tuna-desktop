@@ -497,6 +497,19 @@ regression covers this mirrored/clamped arithmetic without timing sleeps.
 Fresh native evidence is still required for that RTL route correction and
 the remainder of the DRM lane.
 
+`D-CURSOR-PLANE-LANES` (P-IN-03, #1931,
+[ADR 0015](../adr/0015-off-main-loop-hardware-cursor.md#as-built-the-flag-on-proof-passes))
+runs DRM pointer proofs a second time with `TUNA_HW_CURSOR=1`:
+`scripts/tuna-drm-dual` (`--artifacts drm-smoke-artifacts/dual-hw-cursor`),
+`scripts/tuna-dock-monitors-proof`
+(`--out hotplug-artifacts/dock-monitors-hw-cursor`), and, inside
+`scripts/tuna-drm-smoke`, the pointer-settings and hot-corner sessions (lines
+in `hw-cursor/assertions.txt`). The `parity-ledger` job combines the three
+files with `scripts/lib/drm_hw_cursor.py combine` into the one gate. To run a
+pass locally, put `TUNA_HW_CURSOR=1` before the command and give it a fresh
+directory. Only DRM-backend proofs read the flag; the nested ones do not, and
+none of this measures performance.
+
 `D-INPUT-THREAD` (P-IN-03, #1931, [ADR 0015](../adr/0015-off-main-loop-hardware-cursor.md))
 runs in the `TUNA_HW_CURSOR=1` session below, before its other gates. It
 requires a thread named `tuna-input` in the compositor

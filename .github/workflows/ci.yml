@@ -1154,7 +1154,7 @@ jobs:
     runs-on: ubuntu-26.04
     needs: [select-lanes]
     if: ${{ !cancelled() && needs.select-lanes.result == 'success' && contains(fromJSON(needs.select-lanes.outputs.lanes), 'drm-smoke') }}
-    timeout-minutes: 40
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -1209,8 +1209,9 @@ jobs:
       - run: shellcheck -x scripts/ci-install-vkms scripts/tuna-drm-smoke scripts/tuna-idle-wakeups-proof scripts/tuna-extension-memory-proof scripts/lib/colord-startup.sh scripts/tuna-frame-pacer-build scripts/tuna-drm-cost
       - run: bash -n scripts/tuna-drm-smoke scripts/lib/colord-startup.sh
       - run: python3 scripts/tests/test_colord_startup.py
-      - run: python3 -m py_compile scripts/tuna-drm-dual scripts/lib/drm_dual.py scripts/lib/drm_kms_readback.py scripts/tuna-scroll-parity-proof scripts/lib/tuna-uinput-scroll.py tests/gnome-reference/scroll-logind.py
+      - run: python3 -m py_compile scripts/tuna-drm-dual scripts/lib/drm_dual.py scripts/lib/drm_hw_cursor.py scripts/lib/drm_kms_readback.py scripts/tuna-scroll-parity-proof scripts/lib/tuna-uinput-scroll.py tests/gnome-reference/scroll-logind.py
       - run: python3 scripts/tests/test_drm_dual.py
+      - run: python3 scripts/tests/test_drm_hw_cursor.py
       - run: python3 scripts/tests/test_drm_frame_cost.py
       - run: python3 scripts/tests/test_drm_input_startup.py
       - run: scripts/ci-install-vkms
@@ -1238,6 +1239,13 @@ jobs:
       # two connectors of a vkms configfs device; the lines join drm-smoke's
       # assertions.txt, the parity ledger's input.
       - run: scripts/tuna-drm-dual --artifacts drm-smoke-artifacts/dual --assertions drm-smoke-artifacts/assertions.txt
+      # The same leg with the pointer on KMS cursor planes (#1931, ADR 0015
+      # slice (d)(ii)). Its lines stay in its own assertions.txt, whose ids
+      # repeat the run above; parity-ledger makes D-CURSOR-PLANE-LANES of it.
+      - name: Two-output leg with TUNA_HW_CURSOR=1
+        env:
+          TUNA_HW_CURSOR: "1"
+        run: scripts/tuna-drm-dual --artifacts drm-smoke-artifacts/dual-hw-cursor
       # D-COLOR-YUV, D-COLOR-YUV-CAPTURE (P-DS-03): actual system DMA-heap
       # buffers, foreign to every GPU, imported by this runner's llvmpipe
       # (no render node, so Mesa maps the dma-buf itself) in the all-format
@@ -1506,6 +1514,13 @@ jobs:
       - name: Dash to Dock on several outputs and its pressure barrier
         if: ${{ !cancelled() }}
         run: scripts/tuna-dock-monitors-proof --out hotplug-artifacts/dock-monitors
+      # Again with the pointer on KMS cursor planes (#1931, ADR 0015 slice
+      # (d)(ii)); parity-ledger makes D-CURSOR-PLANE-LANES of it.
+      - name: Dash to Dock proof with TUNA_HW_CURSOR=1
+        if: ${{ !cancelled() }}
+        env:
+          TUNA_HW_CURSOR: "1"
+        run: scripts/tuna-dock-monitors-proof --out hotplug-artifacts/dock-monitors-hw-cursor
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
@@ -5458,6 +5473,13 @@ jobs:
           name: session-restore-gtk
           path: ledger-in/session-restore-gtk
 
+      # D-CURSOR-PLANE-LANES: one gate for the flag-on passes of two lanes
+      # (#1931), written only when all of their gates passed.
+      - run: >-
+          python3 scripts/lib/drm_hw_cursor.py combine ledger-in/hw-cursor-lanes/assertions.txt
+          ledger-in/drm-smoke/dual-hw-cursor/assertions.txt
+          ledger-in/hotplug/dock-monitors-hw-cursor/assertions.txt
+          ledger-in/drm-smoke/hw-cursor/assertions.txt
       - env:
           CORE_APPS: ${{ needs.select-lanes.outputs.core_apps }}
         run: |
@@ -5547,6 +5569,7 @@ jobs:
             --assertions ledger-in/drm-smoke/assertions.txt \
             --assertions ledger-in/hotplug/assertions.txt \
             --assertions ledger-in/hotplug/dock-monitors/assertions.txt \
+            --assertions ledger-in/hw-cursor-lanes/assertions.txt \
             --assertions ledger-in/marlin-vm/assertions.txt \
             --assertions ledger-in/colour-native/hdr/assertions.txt \
             --assertions ledger-in/colour-native/hdr/capture-assertions.txt \

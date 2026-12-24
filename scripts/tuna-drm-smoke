@@ -1209,6 +1209,18 @@ DBUS_SESSION_BUS_ADDRESS="$(sed -n 1p "$ARTIFACTS/dbus-pointer.txt")"
 DBUS_PID="$(sed -n 2p "$ARTIFACTS/dbus-pointer.txt")"
 export DBUS_SESSION_BUS_ADDRESS
 LOG="$POINTER_LOG"
+# The pointer-settings and hot-corner sessions run once without
+# TUNA_HW_CURSOR and once with it (#1931, ADR 0015 slice (d)(ii)). The second
+# pass's gate lines go to a file of their own: their ids repeat the first's.
+HW_ASSERTIONS="$ARTIFACTS/hw-cursor/assertions.txt"
+mkdir -p "$ARTIFACTS/hw-cursor"
+: >"$HW_ASSERTIONS"
+pointer_hw=""
+# hw_cursor_check GATE: the flag reached the compositor.
+hw_cursor_check() {
+    hw_found="$(python3 "$ROOT/scripts/lib/drm_hw_cursor.py" check "$COMP_PID" "$CSTATE" 2>&1)" ||
+        fail "$1" "$hw_found"
+}
 start_pointer_session() {
     rm -f "$CSTATE"
     # The restarted compositor and its shell must not retain the emulator's
@@ -1216,6 +1228,7 @@ start_pointer_session() {
     env -u DISPLAY -u WAYLAND_DISPLAY \
         XDG_RUNTIME_DIR="$RUNTIME" XDG_STATE_HOME="$ARTIFACTS/state" XDG_DATA_HOME="$ARTIFACTS/data" \
         LIBSEAT_BACKEND=seatd TUNA_DRM_DEVICE="$CARD" TUNA_COMPOSITOR_STATE="$CSTATE" \
+        ${pointer_hw:+TUNA_HW_CURSOR=1} \
         "$ROOT/target/debug/tuna-compositor" --backend drm --socket tuna-drm-pointer \
         --shell-bin "$ROOT/target/debug/tuna-shell-gtk" 7>&- >>"$POINTER_LOG" 2>&1 &
     COMP_PID=$!
@@ -1223,7 +1236,13 @@ start_pointer_session() {
         fail D-POINTER-SETTINGS "the pointer session never lit its output"
     state '.layers | any(.namespace == "tuna-panel")' 30 ||
         fail D-POINTER-SETTINGS "the GTK shell never mapped its panel"
+    if [ -n "$pointer_hw" ]; then hw_cursor_check D-POINTER-SETTINGS; fi
 }
+for pointer_hw in "" 1; do
+if [ -n "$pointer_hw" ]; then
+    ASSERTIONS="$HW_ASSERTIONS"
+    rm -f "$ARTIFACTS/pointer-emulator.fifo"
+fi
 start_pointer_session
 
 # The emulator answers one line per command on the pipe. Only uinput
@@ -1417,6 +1436,8 @@ kill -TERM "$COMP_PID"
 wait "$COMP_PID" || true
 COMP_PID=""
 if grep -q panicked "$POINTER_LOG"; then fail D-NOPANIC "panic in the pointer sessions"; fi
+done
+ASSERTIONS="$ARTIFACTS/assertions.txt"
 if [ -n "$POINTER_SCHEMA_DIR_BEFORE" ]; then
     GSETTINGS_SCHEMA_DIR="$POINTER_SCHEMA_DIR_BEFORE"
 else
@@ -1443,14 +1464,17 @@ LOG="$CORNER_LOG"
 # compositor_threads: the names of the compositor's threads, one per line.
 # One may end while its name is read.
 compositor_threads() { cat /proc/"$COMP_PID"/task/*/comm 2>/dev/null || true; }
-# corner_run DIRECTION PHASE [LOCALE]
+# corner_run DIRECTION PHASE [LOCALE], with TUNA_HW_CURSOR=1 when corner_hw
+# is set.
+corner_hw=""
 corner_run() {
     corner_dir=$1 phase=$2
-    CSTATE="$ARTIFACTS/compositor-state-corner-$corner_dir.json"
+    CSTATE="$ARTIFACTS/compositor-state-corner-$corner_dir${corner_hw:+-hw}.json"
     rm -f "$CSTATE"
     env -u DISPLAY -u WAYLAND_DISPLAY ${3:+LANG="$3" LANGUAGE="${3%%_*}" LC_ALL="$3"} \
         XDG_RUNTIME_DIR="$RUNTIME" XDG_STATE_HOME="$ARTIFACTS/state-corner" XDG_DATA_HOME="$ARTIFACTS/data" \
         LIBSEAT_BACKEND=seatd TUNA_DRM_DEVICE="$CARD" TUNA_COMPOSITOR_STATE="$CSTATE" TUNA_SCALE=1.25 \
+        ${corner_hw:+TUNA_HW_CURSOR=1} \
         "$ROOT/target/debug/tuna-compositor" --backend drm --socket tuna-drm-corner \
         --shell-bin "$ROOT/target/debug/tuna-shell-gtk" >>"$CORNER_LOG" 2>&1 &
     COMP_PID=$!
@@ -1476,7 +1500,9 @@ corner_run() {
     threads="$(compositor_threads)"
     printf '%s\n' "$threads" | grep -qx tuna-compositor ||
         fail D-INPUT-THREAD "cannot read the compositor's threads: $threads"
-    if printf '%s\n' "$threads" | grep -qx tuna-input; then
+    if [ -n "$corner_hw" ]; then
+        hw_cursor_check "$phase"
+    elif printf '%s\n' "$threads" | grep -qx tuna-input; then
         fail D-INPUT-THREAD "a session without TUNA_HW_CURSOR has an input thread"
     fi
     # Without TUNA_VRR nothing is reported of it (D-VRR).
@@ -1586,6 +1612,16 @@ locale -a | grep -qix 'he_IL.utf-\?8' ||
     fail D-HOT-CORNER-RTL "no he_IL.UTF-8 locale (install language-pack-he-base and language-pack-gnome-he-base)"
 corner_run rtl D-HOT-CORNER-RTL he_IL.UTF-8
 pass D-HOT-CORNER-RTL "in a Hebrew session GTK is right-to-left and the barrier is at the top-right with the same threshold, timeout, sliding filter and fullscreen guard; the top-left has none"
+# Both again with TUNA_HW_CURSOR=1. At scale 1.25 the theme image may need
+# resampling, so no plane is required to be in use here.
+corner_hw=1
+ASSERTIONS="$HW_ASSERTIONS"
+corner_run ltr D-HOT-CORNER
+pass D-HOT-CORNER "with TUNA_HW_CURSOR=1 the left-to-right hot corner behaves as without it, with the input thread reading libinput"
+corner_run rtl D-HOT-CORNER-RTL he_IL.UTF-8
+pass D-HOT-CORNER-RTL "with TUNA_HW_CURSOR=1 the right-to-left hot corner behaves as without it, with the input thread reading libinput"
+ASSERTIONS="$ARTIFACTS/assertions.txt"
+corner_hw=""
 if grep -q panicked "$CORNER_LOG"; then fail D-NOPANIC "panic in the hot-corner sessions"; fi
 
 # The KMS cursor plane (#1931, ADR 0015), off by default: its own session
@@ -1625,7 +1661,7 @@ thread_mouse() {
 }
 thread_mouse '.natural_scroll | not' ||
     fail D-INPUT-THREAD "the emulated mouse does not start with GNOME's defaults: $(jq -c '.input_devices' "$CSTATE")"
-tuna_gsettings_set $MOUSE_KEYS natural-scroll true
+tuna_gsettings_set "$MOUSE_KEYS" natural-scroll true
 thread_mouse '.natural_scroll' ||
     fail D-INPUT-THREAD "a live mouse key did not reach libinput on the input thread: $(jq -c '.input_devices' "$CSTATE")"
 cp "$CSTATE" "$ARTIFACTS/input-thread-live-key.json"
@@ -1635,7 +1671,7 @@ state "[.input_devices[]? | select($MOUSE)] | length == 0" 10 ||
 pemu add mouse
 thread_mouse '.natural_scroll' ||
     fail D-INPUT-THREAD "the replugged mouse did not arrive with the current keys: $(jq -c '.input_devices' "$CSTATE")"
-tuna_gsettings_reset $MOUSE_KEYS natural-scroll
+tuna_gsettings_reset "$MOUSE_KEYS" natural-scroll
 thread_mouse '.natural_scroll | not' ||
     fail D-INPUT-THREAD "resetting natural-scroll did not reach libinput: $(jq -c '.input_devices' "$CSTATE")"
 pass D-INPUT-THREAD "with TUNA_HW_CURSOR=1 the tuna-input thread reads libinput: a live natural-scroll key reaches the emulated mouse, which leaves the snapshot when unplugged and comes back with the current keys; the sessions without the flag have no such thread"

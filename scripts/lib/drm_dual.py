@@ -11,6 +11,8 @@ inputs without a kernel.
 import math
 import xml.etree.ElementTree as ET
 
+from drm_hw_cursor import cursor_plane_lines
+
 # wp_fractional_scale_v1 sends the preferred scale in 120ths.
 FRACTIONAL_DENOMINATOR = 120
 # tuna_shell_control::SCREENSHOT_NAMESPACE, the screenshot UI's layers.
@@ -27,10 +29,11 @@ MARKER_MAX_SHARE = 0.005
 MARKER_MIN_FILL = 0.95
 
 
-def configfs_script(path, pipes):
+def configfs_script(path, pipes, cursor_planes=False):
     """sh lines creating a vkms configfs device at `path` with `pipes`
     plane/CRTC/encoder/connector pipes, every connector connected, each
-    encoder bound to its own CRTC (Linux 6.19+ vkms configfs layout)."""
+    encoder bound to its own CRTC (Linux 6.19+ vkms configfs layout). A
+    pipe has a primary plane only, unless `cursor_planes`."""
     lines = [f"C={path}", 'mkdir "$C"']
     for i in range(pipes):
         lines += [
@@ -41,6 +44,8 @@ def configfs_script(path, pipes):
             f'ln -s "$C/encoders/encoder{i}" "$C/connectors/connector{i}/possible_encoders"',
             f'echo 1 > "$C/connectors/connector{i}/status"',
         ]
+        if cursor_planes:
+            lines += cursor_plane_lines(i)
     lines.append('echo 1 > "$C/enabled"')
     return "\n".join(lines)
 
