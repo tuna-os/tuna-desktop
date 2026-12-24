@@ -234,6 +234,43 @@ class FailureReport(unittest.TestCase):
                 self.assertEqual(out.getvalue(), stdout)
                 self.assertEqual(err.getvalue(), "tuna-vm-lane: V-COLOUR FAIL: no frame\n")
 
+    # The shape of marlin-vm run 51517974621's final boot.
+    STOPPED = {"V-A11Y-CLIENT": (False, "the lifecycle never reached the installed desktop gates"),
+               "V-CURSOR": (False, "the lifecycle never reached the installed desktop gates"),
+               "V-PANEL": (True, "drawn"),
+               "V-PANEL-LAYOUT": (False, "the tour never reached the installed panel layout gate"),
+               "V-NOTIFY": (False, "not reached: GateError: no fixture"),
+               "V-STRIP-INSTALLED": (False, "actual installed strip input failed"),
+               "V-LIFECYCLE": (False, "tour/lifecycle failed: installed strip endpoint did not become ready")}
+
+    def test_annotations_start_with_the_root_causes_and_fold_the_unreached_gates(self):
+        lines = lane.failure_annotations(self.STOPPED)
+        self.assertEqual(lines[:2], [
+            "::error title=V-LIFECYCLE::tour/lifecycle failed: installed strip endpoint did not become ready",
+            "::error title=V-STRIP-INSTALLED::actual installed strip input failed"])
+        self.assertEqual(lines[2:], [
+            "::error title=Assertions not reached::4 not reached: V-A11Y-CLIENT, V-CURSOR, V-NOTIFY, V-PANEL-LAYOUT. "
+            "Reasons: not reached: GateError: no fixture; the lifecycle never reached the installed desktop gates; "
+            "the tour never reached the installed panel layout gate"])
+
+    def test_the_unreached_summary_is_one_bounded_line(self):
+        results = {f"V-GATE-{index:04d}": (False, f"not reached: error {index}\n" + "x " * 900) for index in range(900)}
+        line, = lane.failure_annotations(results)
+        self.assertNotRegex(line, r"[\r\n]")
+        self.assertLess(len(line), 4200)
+
+    def test_the_report_keeps_every_failure_and_ends_with_the_root_causes(self):
+        report = lane.failure_report(self.STOPPED)
+        self.assertEqual([line.split()[1] for line in report],
+                         ["V-A11Y-CLIENT", "V-CURSOR", "V-NOTIFY", "V-PANEL-LAYOUT", "V-LIFECYCLE", "V-STRIP-INSTALLED"])
+
+    def test_a_gate_that_ran_and_missed_its_own_target_is_a_root_cause(self):
+        for detail in ("Tab never reached the accessibility menu",
+                       "logind suspend never reached QEMU SUSPENDED; no pause substitute",
+                       "session never came up, no screendump checked"):
+            with self.subTest(detail=detail):
+                self.assertEqual(lane.failure_annotations({"V-X": (False, detail)}), [f"::error title=V-X::{detail}"])
+
 
 class ReportOnlyVerdicts(unittest.TestCase):
     """The lane's last lines: report-only verdicts beside, never in, its result."""
@@ -905,6 +942,45 @@ class RepeatedCoverage(unittest.TestCase):
                 proof = json.loads((Path(root) / "repeat-manifest.json").read_text())
                 self.assertEqual(proof["boot_results"][-1]["returncode"], codes[-1])
                 self.assertIn("V-REPEAT fail", (Path(root) / "assertions.txt").read_text())
+
+    def final_line(self, manifests, codes):
+        """The one line repeat_boots prints before its unchanged exit."""
+        with tempfile.TemporaryDirectory() as root, patch("sys.stderr", io.StringIO()) as err:
+            with self.assertRaises(SystemExit) as stop:
+                self.run_boots(root, manifests, codes)
+        self.assertEqual(stop.exception.code, "tuna-vm-lane: repeated boot gate failed")
+        line, = err.getvalue().splitlines()
+        return line
+
+    def test_the_last_line_names_the_failed_boot_and_its_root_causes(self):
+        startup = {"V-DRM": {"pass": True, "detail": "lit"}}
+        stopped = {**startup,
+                   "V-CURSOR": {"pass": False, "detail": "the lifecycle never reached the installed desktop gates"},
+                   "V-ACTUAL": {"pass": False, "detail": "strip\nfailed"},
+                   "V-LIFECYCLE": {"pass": False, "detail": "tour/lifecycle failed: no endpoint"}}
+        self.assertEqual(
+            self.final_line([startup] * 4 + [stopped], [0, 0, 0, 0, 1]),
+            "tuna-vm-lane: boots that returned nonzero: 5 (exit 1); boot 5: "
+            "V-LIFECYCLE: tour/lifecycle failed: no endpoint; V-ACTUAL: strip failed")
+
+    def test_the_last_line_covers_boots_without_a_root_cause(self):
+        startup = {"V-DRM": {"pass": True, "detail": "lit"}}
+        unreached = {**startup, "V-NOTIFY": {"pass": False, "detail": "not reached: GateError: no fixture"}}
+        for last, codes, line in (
+                (unreached, [0, 0, 0, 0, 1], "5 (exit 1); boot 5: V-NOTIFY: not reached: GateError: no fixture"),
+                (startup, [0, -9, 0, 0, 0], "2 (exit -9); boot 2: no failed assertion"),
+                ({}, [0] * 5, "none; boot 5: V-DRM: missing from its manifest")):
+            with self.subTest(line=line):
+                self.assertEqual(self.final_line([startup] * 4 + [last], codes),
+                                 "tuna-vm-lane: boots that returned nonzero: " + line)
+
+    def test_the_last_line_is_bounded_and_keeps_every_failing_boot(self):
+        broken = {f"V-GATE-{index:03d}": {"pass": False, "detail": "x " * 3000} for index in range(200)}
+        line = self.final_line([broken] * 5, [1] * 5)
+        self.assertLess(len(line), 4200)
+        self.assertIn("nonzero: 1 (exit 1), 2 (exit 1), 3 (exit 1), 4 (exit 1), 5 (exit 1);", line)
+        for boot in range(1, 6):
+            self.assertIn(f"boot {boot}: V-GATE-000: x x", line)
 
 
 class PciCapabilities(unittest.TestCase):
