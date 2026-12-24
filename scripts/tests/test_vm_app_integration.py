@@ -1,9 +1,13 @@
 """V-SWITCH-MONITOR gate logic on a simulated guest; no VM or QEMU."""
 import copy
 import json
+import os
 from pathlib import Path
+import re
+import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'lib'))
@@ -174,13 +178,15 @@ class Run(unittest.TestCase):
                 mock.patch.object(app.Lane, 'run_shortcuts', lambda lane: []), \
                 mock.patch.object(app.Lane, 'run_switch_monitor', lambda lane: ['Mirror never applied']), \
                 mock.patch.object(app.Lane, 'run_scale_mixed', lambda lane: []), \
+                mock.patch.object(app.Lane, 'run_background_outputs', lambda lane: ['spanned: repeated']), \
                 mock.patch.object(app.Lane, 'run_picker_outputs', lambda lane: ['x11: dialog off its output']), \
                 mock.patch.object(app.Lane, 'run_ime', lambda lane: ['compose: no preedit']):
             app.run(guest, lambda: guest, out, lambda gate, ok, desc: recorded.append((gate, ok, desc)), 'unused')
         self.assertEqual([gate for gate, _, _ in recorded], list(app.GATES))
-        self.assertEqual(recorded[-6], ('V-PICKER-FLATPAK', False, 'OpenFile accept: no grant'))
-        self.assertEqual(recorded[-4], ('V-SWITCH-MONITOR', False, 'Mirror never applied'))
-        self.assertEqual(recorded[-3][0:2], ('V-SCALE-MIXED', True))
+        self.assertEqual(recorded[-7], ('V-PICKER-FLATPAK', False, 'OpenFile accept: no grant'))
+        self.assertEqual(recorded[-5], ('V-SWITCH-MONITOR', False, 'Mirror never applied'))
+        self.assertEqual(recorded[-4][0:2], ('V-SCALE-MIXED', True))
+        self.assertEqual(recorded[-3], ('V-BACKGROUND-OUTPUTS', False, 'spanned: repeated'))
         self.assertEqual(recorded[-2], ('V-PICKER-OUTPUTS', False, 'x11: dialog off its output'))
         self.assertEqual(recorded[-1], ('V-IME', False, 'compose: no preedit'))
 
@@ -557,6 +563,174 @@ class ScaleMixed(unittest.TestCase):
             self.assertTrue(app.is_marker_rgb(app.ppm_pixel(w, h, data, 3, 4)))
             self.assertFalse(app.is_marker_rgb(app.ppm_pixel(w, h, data, 0, 0)))
 
+
+
+class BackdropGuest(ScaleGuest):
+    """V-SCALE-MIXED's two heads with a desktop background: every head shows
+    the fixture picture where Mutter 51 places it (meta-background.c
+    get_texture_area, on a monitor's own scaled rectangle). `fault` breaks one
+    rule of it."""
+    ORIGINAL = {'picture-uri': 'file:///usr/share/backgrounds/a.jpg',
+                'picture-uri-dark': 'file:///usr/share/backgrounds/b.jpg', 'picture-options': 'zoom',
+                'primary-color': '000000', 'secondary-color': 'FFFFFF', 'color-shading-type': 'solid',
+                'accent-color': 'blue'}
+
+    def __init__(self, fault=None, window=None):
+        super().__init__()
+        self.fault, self.window = fault, window
+        self.settings, self.files, self.used = dict(self.ORIGINAL), None, []
+        self.spanned_over, self.drawn = None, {}
+
+    def run(self, action, *args, timeout=60):
+        if action == 'gates-appearance':
+            if args[0] == 'set':
+                if self.fault == 'set-fails' and args[2] == 'centered':
+                    return {'gates_error': 'RuntimeError: no gsettings'}
+                self.settings[args[1]] = args[2]
+                self.used.append(args[1:])
+            return dict(self.settings)
+        if action == 'gates-wallpaper':
+            if args[0] == 'stop':
+                self.files = None
+                return {'removed': True}
+            self.files = {name: f'file:///run/fixture/{name}' for name in ('day.png', 'night.svg', 'cut.xml')}
+            return {'uris': self.files}
+        if action == 'gates-state':
+            windows = [{'id': 1, 'workspace': 0, 'rect': self.window}] if self.window else []
+            return {'fixtures': {}, 'scene': {**self._scene(), 'windows': windows, 'active_workspace': 0,
+                                              'overview_open': self.fault == 'overview'}}
+        return super().run(action, *args, timeout=timeout)
+
+    def area(self, mode, style, union):
+        """The picture's rectangle on a head, in that head's pixels."""
+        width, height, scale = mode['width'], mode['height'], mode['scale']
+        if style == 'spanned' and self.fault in ('repeated', 'as-zoom'):
+            style = {'repeated': 'stretched', 'as-zoom': 'zoom'}[self.fault]
+        if style == 'spanned':
+            scale = 1 if self.fault == 'unscaled' else scale
+            return -mode['x'] * scale, 0, union[0] * scale, union[1] * scale
+        if style == 'zoom':
+            side = max(width, height)
+            return (width - side) // 2, (height - side) // 2, side, side
+        if style == 'centered':
+            return width // 2 - 160, height // 2 - 160, 320, 320
+        return 0, 0, width, height
+
+    def cmd(self, command, **args):
+        if command != 'screendump' or not self.settings['picture-uri'].startswith('file:///run/fixture/'):
+            return super().cmd(command, **args)
+        name = 'Virtual-2' if args.get('head') else 'Virtual-1'
+        mode, picture = self.modes[name], self.settings['picture-uri'].rsplit('/', 1)[1]
+        union = app.stage_extents(self._scene())
+        if self.plugged:
+            self.spanned_over = union
+        elif self.fault == 'stale':
+            union = self.spanned_over
+        blank = (self.fault == 'second-plain' and name == 'Virtual-2'
+                 or self.fault == 'no-svg' and picture == 'night.svg')
+        area = self.area(mode, self.settings['picture-options'], union)
+        look = (name, area, mode['width'], mode['height'], mode['scale'], picture, blank)
+        if look not in self.drawn:
+            self.drawn[look] = self.draw(*look)
+        Path(args['filename']).write_bytes(self.drawn[look])
+        return {}
+
+    @staticmethod
+    def draw(name, area, width, height, scale, picture, blank):
+        left, top, wide, high = area
+        columns = [(x + 0.5 - left) * 320 / wide for x in range(width)]
+        rows, data = {}, bytearray()
+        for y in range(height):
+            row = (y + 0.5 - top) * 320 / high
+            # The picture only changes at these rows.
+            band = sum(row >= edge for edge in (0, 40, 160, 280, 320))
+            if y < round(32 * scale) and name == 'Virtual-1':
+                data += bytes(3 * width)
+                continue
+            if band not in rows:
+                rows[band] = b''.join(bytes(
+                    app.MAGENTA if blank or not (0 <= row < 320 and 0 <= column < 320)
+                    else app.picture_color(picture, column, row)) for column in columns)
+            data += rows[band]
+        return f'P6 {width} {height} 255\n'.encode() + data
+
+
+class BackgroundOutputs(unittest.TestCase):
+    def drive(self, fault=None, **options):
+        guest, clock = BackdropGuest(fault, **options), Clock()
+        before = guest._display()['logical']
+        with tempfile.TemporaryDirectory() as out, \
+                mock.patch.object(app, 'time', clock), mock.patch.object(app, 'REPAINT_SECONDS', 1), \
+                mock.patch.object(app.Lane, 'set_head',
+                                  lambda lane, head, width, height, x=0, y=0: guest.plug(width, height, x)):
+            lane = app.Lane(guest, lambda: guest, out, None, 'unix:path=/unused')
+            failures = lane.run_background_outputs()
+            lane.close()
+            evidence = json.loads((Path(out) / 'app-integration/background-outputs.json').read_text())
+            evidence['files'] = sorted(p.name for p in Path(out, 'app-integration').glob('background-outputs-*.ppm'))
+        # Pass or fail, the next gate finds the session as this one did.
+        self.assertEqual(guest.settings, guest.ORIGINAL)
+        self.assertIsNone(guest.files)
+        self.assertFalse(guest.plugged)
+        self.assertEqual(guest._display()['logical'], before)
+        self.assertEqual(guest._display()['monitors'][0]['current'], [1280, 800])
+        return guest, failures, evidence
+
+    def test_the_backgrounds_pass_on_both_heads_and_after_the_unplug(self):
+        guest, failures, evidence = self.drive()
+        self.assertEqual(failures, [])
+        self.assertEqual(evidence['outputs'], {'Virtual-1': [0, 0, 1280, 720], 'Virtual-2': [1280, 0, 960, 540]})
+        self.assertEqual([stage['label'] for stage in evidence['stages']],
+                         ['day-zoom', 'day-centered', 'night-zoom', 'day-spanned', 'unplugged'])
+        for stage in evidence['stages']:
+            self.assertEqual([head['head'] for head in stage['heads']], [0] if stage['label'] == 'unplugged' else [0, 1])
+            self.assertTrue(all(head['compared'] >= 100 for head in stage['heads']), stage)
+        for name in ('day-spanned-head0', 'day-spanned-head1', 'unplugged-head0'):
+            self.assertIn(f'background-outputs-{name}.ppm', evidence['files'])
+        self.assertIn(('color-shading-type', 'solid'), guest.used)
+        self.assertIn(('primary-color', '#ff00ff'), guest.used)
+
+    def test_each_wrong_background_fails(self):
+        for fault, label, others in (
+                ('repeated', 'day-spanned', ('day-zoom', 'day-centered', 'night-zoom', 'unplugged')),
+                ('as-zoom', 'day-spanned', ('day-zoom', 'day-centered', 'night-zoom')),
+                ('second-plain', 'day-zoom: head 1', ('head 0', 'unplugged')),
+                ('unscaled', 'day-spanned', ('day-zoom', 'day-centered', 'night-zoom')),
+                ('no-svg', 'night-zoom', ('day-zoom', 'day-centered', 'day-spanned', 'unplugged')),
+                ('stale', 'unplugged', ('day-zoom', 'day-centered', 'night-zoom', 'day-spanned'))):
+            with self.subTest(fault):
+                failures = '; '.join(self.drive(fault)[1])
+                self.assertIn(label, failures)
+                for other in others:
+                    self.assertNotIn(other, failures)
+
+    def test_a_covered_desktop_or_a_refused_setting_is_no_pass(self):
+        self.assertIn('overview is open', '; '.join(self.drive('overview')[1]))
+        self.assertIn('no gsettings', '; '.join(self.drive('set-fails')[1]))
+        self.assertIn('too little of the desktop', '; '.join(self.drive(window=[0, 32, 1280, 688])[1]))
+
+    def test_the_expected_area_is_mutters_and_the_wallpaper_crates(self):
+        # crates/wallpaper/src/background.rs
+        # spanned_maps_real_global_union_instead_of_repeating_each_monitor:
+        # two outputs either side of the origin, then the right one at scale 2.
+        union = (-4, 0, 8, 2)
+        self.assertEqual(app.picture_area('spanned', (-4, 0, 4, 2), union, 1.0, (4, 2)), (0, 0, 8, 2))
+        self.assertEqual(app.picture_area('spanned', (0, 0, 4, 2), union, 1.0, (4, 2)), (-4, 0, 8, 2))
+        self.assertEqual(app.picture_area('spanned', (0, 0, 4, 2), union, 2.0, (8, 4)), (-8, 0, 16, 4))
+        # The gate's own heads: 1920x1080 at 150% beside 1920x1080 at 200%.
+        second, union, size = (1280, 0, 960, 540), (0, 0, 2240, 720), (1920, 1080)
+        self.assertEqual(app.picture_area('spanned', second, union, 2.0, size), (-2560, 0, 4480, 1440))
+        self.assertEqual(app.picture_area('zoom', second, union, 2.0, size), (0, -420, 1920, 1920))
+        self.assertEqual(app.picture_area('stretched', second, union, 2.0, size), (0, 0, 1920, 1080))
+        # Centered is the picture's own size in physical pixels at any scale.
+        self.assertEqual(app.picture_area('centered', second, union, 2.0, size), (800, 380, 320, 320))
+
+    def test_only_points_well_inside_one_colour_are_compared(self):
+        area = (0, 0, 320, 320)
+        points = [(20, 100), (39, 100), (100, 100), (155, 100), (220, 220), (400, 100)]
+        self.assertEqual(app.steady_colors('day.png', area, points),
+                         {(20, 100): (255, 255, 255), (100, 100): (255, 0, 0), (220, 220): (255, 255, 0),
+                          (400, 100): app.MAGENTA})
 
 
 class PickerGuest:
@@ -1921,6 +2095,122 @@ class Pick(unittest.TestCase):
         _, state = self.ask_portal(dict(answers, SelectSources=(2, {})))
         self.assertIn('SelectSources answered 2', state['error'])
         self.assertIsNone(state['response'])
+
+
+
+class PublishedNightly(unittest.TestCase):
+    """marlin-tuna-nightly.yml's report-only app-integration boot (#404), run
+    from the workflow's own step scripts on a scratch runner; no VM."""
+    ROOT = Path(__file__).resolve().parents[2]
+    TAG = 'v1.0.0-beta.9'
+
+    def setUp(self):
+        self.workflow = (self.ROOT / '.github/workflows/marlin-tuna-nightly.yml').read_text()
+        self.steps = re.split(r'(?m)^      - ', self.workflow.split('    steps:\n', 1)[1])[1:]
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.work = Path(scratch.name)
+        self.vm = self.work / 'mnt-vm'
+        self.vm.mkdir()
+        (self.vm / 'harness-tag').write_text(self.TAG + '\n')
+        (self.work / 'release-harness').mkdir()
+        (self.work / 'release-harness/scripts').symlink_to(self.ROOT / 'scripts')
+
+    def step(self, marker):
+        found = [step for step in self.steps if marker in step]
+        self.assertEqual(len(found), 1, marker)
+        return found[0]
+
+    def shell(self, step, **env):
+        script = textwrap.dedent(step.split('run: |\n', 1)[1]).replace('/mnt/vm', str(self.vm))
+        paths = {name: self.work / name.lower() for name in ('GITHUB_OUTPUT', 'GITHUB_STEP_SUMMARY')}
+        for path in paths.values():
+            path.write_text('')
+        subprocess.run(['bash', '-e', '-c', script], cwd=self.work, check=True, capture_output=True, text=True,
+                       timeout=60, env={**os.environ, **{k: str(v) for k, v in paths.items()}, **env})
+        return {name: path.read_text() for name, path in paths.items()}
+
+    def supported(self, containerfile):
+        lane = self.work / 'release-harness/packaging/marlin/vm-lane'
+        lane.mkdir(parents=True, exist_ok=True)
+        (lane / 'Containerfile.published').write_text(containerfile)
+        return self.shell(self.step('id: app-integration-support\n'))['GITHUB_OUTPUT']
+
+    def publish(self, supported, outcome, assertions=None):
+        if assertions is not None:
+            out = self.work / 'published-vm-app-integration'
+            out.mkdir(exist_ok=True)
+            (out / 'assertions.txt').write_text(assertions)
+            (out / 'manifest.json').write_text(json.dumps({
+                'acquisition': 'published', 'qualification_mode': 'strict',
+                'waived_assertions': [], 'skipped_assertions': []}))
+        lifecycle = self.work / 'published-vm-artifacts'
+        lifecycle.mkdir(exist_ok=True)
+        (lifecycle / 'assertions.txt').write_text('V-LIFECYCLE pass boot 5 of 5\n')
+        summary = self.shell(self.step('name: Publish per-check results'), RUN_ID='7', RUN_URL='https://example.invalid/7',
+                             APP_INTEGRATION_SUPPORTED=supported, APP_INTEGRATION_OUTCOME=outcome)['GITHUB_STEP_SUMMARY']
+        return json.loads((lifecycle / 'qualification.json').read_text()), summary
+
+    def test_the_boot_runs_the_release_harness_on_the_installed_disk(self):
+        boot = self.step('id: app-integration\n')
+        self.assertIn('release-harness/scripts/tuna-vm-lane --disk /mnt/vm/disk.raw --out published-vm-app-integration', boot)
+        for flag in ('--published', '--require-kvm', '--app-integration'):
+            self.assertRegex(boot, rf'{flag}(?=\s)')
+        self.assertNotRegex(boot, r'--(tour|boots|soak)')
+        self.assertIn("if: ${{ !cancelled() && steps.disk.outcome == 'success' && "
+                      "steps.app-integration-support.outputs.supported == 'true' }}", boot)
+        self.assertIn('continue-on-error: true', boot)
+        self.assertIn('timeout-minutes: 30\n', boot)
+        self.assertIn('    timeout-minutes: 180\n', self.workflow)
+        metas = lambda step: re.findall(r'--meta "([^"]+)"', step)
+        self.assertEqual(metas(boot), metas(self.step('--boots 5')))
+        self.assertLess(self.workflow.index('--boots 5'), self.workflow.index('--app-integration'))
+        packages = self.step('name: Prepare the existing KVM profile').split()
+        self.assertLessEqual({'qemu-system-modules-opengl', 'dbus-daemon', 'libglib2.0-bin'}, set(packages))
+        upload = self.step('name: published-marlin-tuna-app-integration-')
+        self.assertIn('path: published-vm-app-integration/', upload)
+        self.assertIn("steps.app-integration.outcome != 'skipped'", upload)
+        self.assertIn('retention-days: 30', upload)
+
+    def test_support_is_read_from_the_checked_out_harness(self):
+        fixture = (self.ROOT / 'packaging/marlin/vm-lane/Containerfile.published').read_text()
+        self.assertEqual(self.supported(fixture), 'supported=true\n')
+        old = re.sub(r'(?m)^COPY .*tuna-vm-app-integration\n', '# no tuna-vm-app-integration here\n', fixture)
+        self.assertNotEqual(old, fixture)
+        self.assertEqual(self.supported(old), 'supported=false\n')
+
+    def test_an_old_harness_is_reported_as_not_run_never_as_a_pass(self):
+        results, summary = self.publish('false', 'skipped')
+        line = f'not run: harness {self.TAG} has no published app-integration boot'
+        self.assertIn(line, summary)
+        self.assertEqual(results['app_integration']['status'], line)
+        self.assertEqual(results['app_integration']['checks'], {})
+        # Without a disk the harness was never asked, and that is said instead.
+        results, summary = self.publish('', 'skipped')
+        self.assertNotIn(line, summary)
+        self.assertTrue(results['app_integration']['status'].startswith('not run: '))
+
+    def test_verdicts_are_reported_apart_from_the_strict_checks(self):
+        results, summary = self.publish('true', 'failure', 'V-PICKER pass centred | modal\nV-PICKER-FLATPAK fail no grant\n')
+        section = results['app_integration']
+        self.assertEqual((section['status'], section['report_only'], section['acquisition']), ('fail', True, 'published'))
+        self.assertEqual(section['checks'], {'V-PICKER': {'pass': True, 'detail': 'centred | modal'},
+                                             'V-PICKER-FLATPAK': {'pass': False, 'detail': 'no grant'}})
+        self.assertEqual(set(results['checks']), {'V-LIFECYCLE', 'V-STRICT-PUBLISHED-REPEAT'})
+        strict, table = summary.split('## App-integration boot (report-only)')
+        self.assertNotIn('V-PICKER', strict)
+        self.assertIn('| V-PICKER | pass | centred \\| modal |', table)
+        self.assertIn('| V-PICKER-FLATPAK | **FAIL** | no grant |', table)
+        results, _ = self.publish('true', 'success', 'V-PICKER pass centred\n')
+        self.assertEqual(results['app_integration']['status'], 'pass')
+        # The lane failed after it wrote passing gates: still not a pass.
+        results, _ = self.publish('true', 'failure', 'V-PICKER pass centred\n')
+        self.assertEqual(results['app_integration']['status'], 'fail')
+
+    def test_a_boot_that_ends_without_verdicts_is_a_failure(self):
+        results, summary = self.publish('true', 'failure')
+        self.assertTrue(results['app_integration']['status'].startswith('fail: '))
+        self.assertIn('**FAIL**', summary.split('## App-integration boot (report-only)')[1])
 
 
 if __name__ == '__main__':

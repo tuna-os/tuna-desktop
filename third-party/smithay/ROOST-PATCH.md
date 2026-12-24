@@ -1078,8 +1078,11 @@ Issue #2659 changes AtomicDrmSurface::use_vrr in
 src/backend/drm/surface/atomic.rs. Its atomic tests ran on the state before
 the change, so a kernel that refuses VRR_ENABLED was noticed only when the
 page flip failed, and a change that needs a modeset was committed without
-one. The tests now carry the requested value. The public API is unchanged.
-The isolated diff is retained in VRR-TEST-STATE-PATCH.diff.
+one. The tests now carry the requested value. The decision is in the helper
+stage_vrr, whose unit test needs no device; CI runs it with the backend_drm
+feature, for which Cargo.lock moved drm-sys to 0.8.1, the version of the
+workspace (drm-ffi 0.9.1 does not build with 0.8.0). The public API is
+unchanged. The isolated diff is retained in VRR-TEST-STATE-PATCH.diff.
 
 ## Patch count
 

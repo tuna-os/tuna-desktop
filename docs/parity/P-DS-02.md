@@ -27,7 +27,10 @@
 - cargo:vrr_is_reported_off_when_the_device_is_lost_before_the_reset
 - cargo:vrr_off_refused_at_the_vt_switch_request_is_retried
 - cargo:vrr_keeps_an_output_that_is_off_reported_so_across_a_vt_switch
-- cargo:variable_refresh_reports_and_waits_for_no_fixed_interval
+- cargo:variable_refresh_reports_no_fixed_interval
+- cargo:a_timed_update_waits_for_its_deadline_while_the_refresh_varies
+- cargo:a_varying_refresh_elsewhere_leaves_the_primary_pacing_alone
+- cargo:a_commit_timer_wakes_the_loop_at_its_deadline
 - cargo:display_settings_requests_are_checked
 - cargo:display_settings_apply_requested_modes_and_disabled_outputs
 - cargo:display_rotation_validates_mutter_transforms
@@ -61,7 +64,7 @@ P-DS-03 adds capability-gated SDR/BT.2100 colour modes and commit-aware persiste
 its separate colour runtime qualification is recorded there.
 `org.gnome.Shell` `ShowMonitorLabels`/`HideMonitorLabels` (allowlisted callers only) put a large label in the top-left corner of each named monitor, per caller as `osdMonitorLabeler.js` and dropped when the caller leaves the bus (`crates/shell-gtk/src/monitor_labels.rs`, `shell_dbus.rs`);
 the call parsing and per-caller merge are unit-tested, the layer-surface drawing has no nested or VM gate yet ([#1187](https://github.com/tuna-os/tuna-desktop/issues/1187)).
-Variable refresh rate is opt-in (`TUNA_VRR=1`, `crates/compositor/src/drm/vrr.rs`, [#2659](https://github.com/tuna-os/tuna-desktop/issues/2659)): on only while one opaque fullscreen window is all a capable output shows, with presentation feedback reporting a variable refresh;
+Variable refresh rate is opt-in (`TUNA_VRR=1`, `crates/compositor/src/drm/vrr.rs`, [#2659](https://github.com/tuna-os/tuna-desktop/issues/2659)): on only while one opaque fullscreen window is all a capable output shows, with presentation feedback reporting a variable refresh and commit timers released at their own deadline, without repeated frames;
 the decision, its transitions and a refused property change are unit-tested, while D-VRR (drm-smoke) shows only that the flag is harmless on vkms, which has no VRR, so VRR itself is unproven without a physical monitor;
 Unproven/different: Mutter advertises a wl_output per mirrored monitor where Tuna advertises the leader only;
 Mutter's synthesized fallback modes for `scaling mode` connectors, VRR modes, physical layout mode, underscanning and native-SDR colour mode 2 are not offered;

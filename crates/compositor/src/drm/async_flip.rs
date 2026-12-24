@@ -65,7 +65,7 @@ pub(crate) fn queue(
     fb: GbmFramebuffer,
     buffer: Buffer,
     flip: QueuedFlip,
-) -> Result<Flip, String> {
+) -> Result<Flip, super::direct_scanout::SurfaceError> {
     let keep_alive: Box<dyn Any + Send> = Box::new(buffer);
     submit(
         surface,
@@ -81,11 +81,7 @@ pub(crate) fn queue(
                     Box::new((refused.fb, refused.keep_alive, flip))
                 })
         },
-        |surface, (fb, keep_alive, flip)| {
-            surface
-                .queue_framebuffer(fb, keep_alive, flip)
-                .map_err(|error| error.to_string())
-        },
+        |surface, (fb, keep_alive, flip)| surface.queue_framebuffer(fb, keep_alive, flip),
     )
 }
 

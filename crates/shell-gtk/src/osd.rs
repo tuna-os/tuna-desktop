@@ -424,6 +424,7 @@ mod gtk_countdown_tests {
             break_action: Rc::new(|_| {}),
             effect_hook: Rc::new(|_, _| false),
             parental_lock: Rc::new(|_| false),
+            parental_shield: Rc::new(|_| {}),
         };
         let mut effect = EffectState::default();
         let mut countdown = None;

@@ -82,6 +82,12 @@
 #              the flag is harmless there: unsupported is reported, VRR stays
 #              off and a fullscreen client's frames still flow. VRR itself
 #              needs a physical monitor
+#   D-SCANOUT-TRANCHE in that session the output's scanout tranche (the
+#              layouts both the renderer and the primary plane read) lists
+#              XRGB8888 LINEAR, which the client allocates; where the
+#              dmabuf global carries feedback (version 4 and later) the
+#              client hears of the tranche while fullscreen and of its
+#              removal after (#1045)
 #   D-TEARING-CONTROL with TUNA_TEARING_CONTROL=1 in the same session the
 #              kernel reports no async page flips on vkms, so that client
 #              is offered no wp_tearing_control_manager_v1 and none of its
@@ -1727,6 +1733,32 @@ env -u DISPLAY XDG_RUNTIME_DIR="$RUNTIME" WAYLAND_DISPLAY=tuna-drm-plane \
 CLIENT_PID=$!
 state '.direct_scanout[0].in_use and .direct_scanout[0].frames >= 60' 20 ||
     fail D-DIRECT-SCANOUT "the fullscreen client is composited: $(jq -c .direct_scanout "$CSTATE"); client: $(tail -n 3 "$SCANOUT_LOG")"
+# The dmabuf feedback of that client (D-SCANOUT-TRANCHE). A renderer without
+# a device node (vkms) keeps the global at version 3, which has none: then
+# only the tranche's formats are proven here.
+# client_tranche on|off: within 5 s the client's latest feedback has, or has
+# not, a scanout tranche with its own layout.
+client_tranche() {
+    end=$(($(date +%s) + 5))
+    until [ "$(grep '^SCANOUT_TRANCHE ' "$SCANOUT_LOG" | tail -n 1)" = "SCANOUT_TRANCHE $1" ]; do
+        [ "$(date +%s)" -le "$end" ] ||
+            fail D-SCANOUT-TRANCHE "the client's latest dmabuf feedback is not '$1': $(grep '^SCANOUT_TRANCHE ' "$SCANOUT_LOG" | tr '\n' ' '); $(jq -c .direct_scanout "$CSTATE")"
+        sleep 0.1
+    done
+}
+dmabuf_version="$(sed -n 's/^DMABUF //p' "$SCANOUT_LOG")"
+[ -n "$dmabuf_version" ] || fail D-SCANOUT-TRANCHE "the client reported no linux-dmabuf version"
+state '.direct_scanout[0].tranche | any(.code == "XR24" and .modifier == "0x0")' 5 ||
+    fail D-SCANOUT-TRANCHE "the output's scanout tranche lacks XRGB8888 LINEAR, which its plane is reading: $(jq -c .direct_scanout "$CSTATE")"
+tranche_formats="$(jq '.direct_scanout[0].tranche | length' "$CSTATE")"
+if [ "$dmabuf_version" -ge 4 ]; then
+    state '.direct_scanout[0].tranche_given' 5 ||
+        fail D-SCANOUT-TRANCHE "the fullscreen client was given no tranche: $(jq -c .direct_scanout "$CSTATE")"
+    client_tranche on
+else
+    state '.direct_scanout[0].tranche_given | not' 5 ||
+        fail D-SCANOUT-TRANCHE "a version $dmabuf_version global cannot carry a tranche: $(jq -c .direct_scanout "$CSTATE")"
+fi
 client_pitch="$(sed -n 's/^PITCH //p' "$SCANOUT_LOG")"
 [ -n "$client_pitch" ] && [ "$client_pitch" != "$composited_pitch" ] ||
     fail D-DIRECT-SCANOUT "the client's pitch '$client_pitch' does not tell its buffers from the compositor's $composited_pitch"
@@ -1759,6 +1791,10 @@ state '.direct_scanout[0] | (.in_use | not) and .fallback == "NotFullscreen"' 10
 wait_pitch "$composited_pitch"
 state ".vrr[0] | $vrr_windowed" 5 ||
     fail D-VRR "out of fullscreen the compositor reports $(jq -c .vrr "$CSTATE")"
+state '.direct_scanout[0].tranche_given | not' 5 ||
+    fail D-SCANOUT-TRANCHE "the window left fullscreen but keeps its tranche: $(jq -c .direct_scanout "$CSTATE")"
+[ "$dmabuf_version" -lt 4 ] || client_tranche off
+cp "$CSTATE" "$ARTIFACTS/scanout-tranche.json"
 kill -0 "$CLIENT_PID" 2>/dev/null ||
     fail D-DIRECT-SCANOUT "the client died: $(tail -n 3 "$SCANOUT_LOG")"
 kill "$CLIENT_PID"
@@ -1769,6 +1805,11 @@ if [ "$vrr_support" = unsupported ]; then
     pass D-VRR "TUNA_VRR=1 is harmless without VRR: vkms is reported as unsupported, VRR stays off and a fullscreen client's frames keep flowing; VRR itself needs a physical monitor"
 else
     pass D-VRR "vkms reports VRR support ($vrr_support): on while a fullscreen window is all the output shows, with frames flowing, and off after it; a physical monitor's refresh is unproven"
+fi
+if [ "$dmabuf_version" -ge 4 ]; then
+    pass D-SCANOUT-TRANCHE "the output's scanout tranche lists $tranche_formats layouts, XRGB8888 LINEAR among them; the version $dmabuf_version client got it while fullscreen and the default feedback after"
+else
+    pass D-SCANOUT-TRANCHE "the output's scanout tranche lists $tranche_formats layouts, XRGB8888 LINEAR among them; delivery to the client was NOT exercised here, as the renderer names no device and the global is version $dmabuf_version (the headless tests in crates/compositor/tests/protocols.rs cover it)"
 fi
 
 # Tearing control (#2660), off by default, in the same session. vkms flips
