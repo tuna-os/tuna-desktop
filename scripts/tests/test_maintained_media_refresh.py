@@ -292,11 +292,15 @@ class Tests(unittest.TestCase):
 class SkippedProducer(unittest.TestCase):
     """main() against a controlled API: a successful source run without all its media."""
     HEAD = 'a' * 40
-    # GitHub lists a skipped matrix job once, under its unexpanded name.
+    # GitHub lists a skipped matrix job once, under its unexpanded name; a name
+    # that is all one expression, such as marlin-vm's, loses its `${{ }}`.
     RAN = {'check': 'success', 'gtk-shell': 'success', 'gtk-shell-shard (1)': 'success',
            'gtk-shell-shard (5)': 'success', 'marlin-vm': 'success', 'marlin-vm-autotz': 'success'}
     GTK_SKIPPED = {'check': 'success', 'gtk-shell': 'skipped', 'gtk-shell-shard': 'skipped',
                    'marlin-vm': 'success', 'marlin-vm-autotz': 'success'}
+    # The producer rows of a light push to main, as in run 51487106967 attempt 1.
+    LIGHT_PUSH = {'check': 'success', 'gtk-shell': 'skipped', 'gtk-shell-shard': 'skipped',
+                  'matrix.artifact': 'skipped'}
 
     def refresh_run(self, jobs, artifacts=(), page_size=100):
         rows = [{'name': name, 'conclusion': conclusion} for name, conclusion in jobs.items()]
@@ -346,12 +350,16 @@ class SkippedProducer(unittest.TestCase):
         self.assertIn('gtk-shell, overview-demo', log)
         self.assertNotIn('marlin-vm', log)
 
+    def test_light_push_notice_names_every_artifact(self):
+        self.assertIn('that makes gtk-shell, marlin-vm, tuna-tour, overview-demo;',
+                      self.refresh_run(self.LIGHT_PUSH))
+
     def test_each_producer_is_recognised_when_skipped(self):
         without_vm = {name: result for name, result in self.RAN.items() if not name.startswith('marlin-vm')}
         without_shards = {name: result for name, result in self.RAN.items() if 'shard' not in name}
         for jobs, artifacts in ((dict(self.RAN, **{'gtk-shell': 'skipped'}), 'gtk-shell'),
                                 (dict(without_shards, **{'gtk-shell-shard': 'skipped'}), 'overview-demo'),
-                                (dict(without_vm, **{'${{ matrix.artifact }}': 'skipped'}), 'marlin-vm, tuna-tour'),
+                                (dict(without_vm, **{'matrix.artifact': 'skipped'}), 'marlin-vm, tuna-tour'),
                                 (dict(without_vm, **{'marlin-vm': 'skipped'}), 'marlin-vm, tuna-tour')):
             with self.subTest(artifacts=artifacts):
                 self.assertIn('that makes ' + artifacts + ';', self.refresh_run(jobs))
