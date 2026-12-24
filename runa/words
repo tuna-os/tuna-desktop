@@ -1,0 +1,26 @@
+#!/usr/bin/python3
+"""Prints every word a screen reader could get from a session: whole, and of every program.
+
+Usage: runa/words SESSION
+
+`tuna-agent snapshot` cuts long texts and leaves out what has no name.
+"""
+import pathlib
+import sys
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "scripts/lib"))
+from tuna_agent import AgentError, Session  # noqa: E402
+from tuna_agent.a11y import Tree  # noqa: E402
+
+if len(sys.argv) != 2:
+    sys.exit(__doc__.split("\n\n")[1])
+tree = Tree(Session.attach(sys.argv[1]))
+for node in tree.read().walk():
+    words = [node.role, node.name, node.description]
+    for interface, get in (("Text", tree.text), ("Value", tree.value)):
+        if interface in node.interfaces:
+            try:
+                words.append(str(get(node)))
+            except AgentError:
+                pass  # it went away
+    print(*words, sep="\t")

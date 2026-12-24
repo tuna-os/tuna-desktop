@@ -339,7 +339,7 @@ pub fn window_menu(p: &Popup, cx: &mut Cx<Popup>) -> El {
     let close = |p: &mut Popup| p.cmds.send(Cmd::CloseWindowMenu(None));
     let (w, h) = p.session.screen;
     el().size(w, h)
-        .child(shell::unfolding(card).modal(true, close))
+        .child(shell::appearing(card).modal(true, close))
 }
 
 /// Up and down go through the menu's rows.

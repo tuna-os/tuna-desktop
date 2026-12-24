@@ -15,6 +15,7 @@ use crate::keynav::{self, At, Place, Way};
 use crate::launcher::Item;
 use crate::overview::Dash;
 use crate::session::{Cmd, Cmds, Session};
+use crate::zoom;
 
 /// How long the pointer rests on an item before its name shows (`DASH_ITEM_HOVER_TIMEOUT`).
 const REST: Duration = Duration::from_millis(300);
@@ -23,7 +24,7 @@ const REST: Duration = Duration::from_millis(300);
 const STEP: f32 = 30.0;
 
 /// The margin GNOME keeps under it.
-const MARGIN: f32 = 12.0;
+pub const MARGIN: f32 = 12.0;
 /// What a dock keeps between it and the edge of the screen.
 const DOCK_MARGIN: f32 = 8.0;
 
@@ -286,9 +287,18 @@ impl Dash {
     }
 
     /// What a press on an app does.
-    pub fn press(&mut self, app: &str, middle: bool, tx: &Tx) {
-        let app = app.to_owned();
+    pub fn press(&mut self, app: &str, middle: bool, tx: &mut Tx) {
         let mods = tx.mods();
+        let l = self.layout();
+        zoom::launch::<Dash>(
+            &format!("dash-{app}"),
+            [l.at[0], l.at[1]],
+            &self.session,
+            (app, middle),
+            zoom::What::Icon(l.look.icon),
+            tx,
+        );
+        let app = app.to_owned();
         self.cmds.send(match (self.session.dock.is_some(), middle) {
             (true, _) => Cmd::Dock(Do::Click {
                 app,
@@ -413,8 +423,7 @@ pub fn name_rect(named: &Named) -> [f32; 4] {
 }
 
 /// The name of an item.
-pub fn name(named: &Option<Named>, _: &mut Cx<Option<Named>>) -> El {
-    let Some(named) = named else { return el() };
+pub fn name(named: &Named) -> El {
     // The item has the same name for screen readers.
     let label = shell::dash_label(&named.name).max_w(NAME_WIDTH);
     let line = row().w_full().h_full().a11y_hidden();

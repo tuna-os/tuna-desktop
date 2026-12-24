@@ -2653,6 +2653,7 @@ name = "tuna-auth-prompt"
 version = "0.1.0"
 dependencies = [
  "tuna-shell-control",
+ "zeroize",
 ]
 
 [[package]]

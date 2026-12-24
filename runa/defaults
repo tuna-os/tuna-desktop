@@ -76,8 +76,12 @@ check "with the trash" shows 'button "Trash"'
 agent open gnome-calculator >/dev/null
 agent key super+Up >/dev/null
 check "it hides from a window" last "dock " hidden
+# Some versions of it are high enough to reach the dock without being maximized.
 agent key super+Down >/dev/null
+agent key super+h >/dev/null
 check "and comes back" last "dock " shown
+set_ org.tuna.shell.dock dock-fixed true
+agent click button:Calculator >/dev/null
 agent run gnome-calculator >/dev/null 2>&1 &
 two() { [ "$(agent status | grep -c '"app_id": "org.gnome.Calculator"')" = 2 ]; }
 check "there are two windows of an app" two

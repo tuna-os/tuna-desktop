@@ -16,8 +16,10 @@ use crate::clipboard_menu::{self, COPIED_WORDS};
 use crate::core::{GNOME_SETTINGS, TUNA_SETTINGS};
 use crate::direction;
 use crate::displays;
+use crate::dots::Dots;
 use crate::input_menu;
 use crate::logic;
+use crate::motion::Leaving;
 use crate::notices;
 use crate::remote_access_rules::STOP_SHARING;
 use crate::services::Ask;
@@ -47,6 +49,9 @@ pub struct Panel {
     /// The bar itself, to ask for the keyboard. `None` in tests.
     pub bar: Option<OverlayHandle<Panel>>,
     open: Option<(Menu, PopupId)>,
+    dots: Dots,
+    /// The menu gets smaller, which its surface does last.
+    shrinking: Leaving,
     /// The menu open in quick settings, by the key of its button.
     unfolded: Option<String>,
     /// Quick settings show their editor.
@@ -77,6 +82,8 @@ impl Panel {
             host: PopupHost::default(),
             bar: None,
             open: None,
+            dots: Dots::default(),
+            shrinking: Leaving::default(),
             unfolded: None,
             editing: false,
             day: None,
@@ -90,6 +97,15 @@ impl Panel {
             tray_at: BTreeMap::new(),
             tray_wait: (0, None),
             held: false,
+        }
+    }
+
+    /// The dots of the workspaces go with a swipe between them.
+    pub fn swipe(&mut self, s: &Session, tx: &mut Tx) {
+        let mut all = s.workspaces.iter();
+        let active = all.position(|id| *id == s.active_workspace);
+        if active.is_some_and(|a| self.dots.follow(a, s.swipe.workspace)) {
+            tx.animated();
         }
     }
 
@@ -120,6 +136,7 @@ impl Panel {
         if session.leave_bar != self.session.leave_bar {
             self.leave(tx);
         }
+        self.swipe(&session, tx);
         let close = session.overview && !self.session.overview;
         self.session = session.clone();
         self.editing &= self.session.tiles.editable;
@@ -149,12 +166,12 @@ impl Panel {
         if let Some((_, id)) = self.open {
             self.host
                 .update_popup_state(id, |m: &mut MenuState| m.set(session));
-            self.fit();
+            self.resize(tx);
         }
     }
 
     /// Opens a part of quick settings, or closes it when it is open.
-    fn unfold(&mut self, key: &str) {
+    fn unfold(&mut self, key: &str, tx: &mut Tx) {
         if let Some((Menu::Tray(id), popup)) = self.open {
             let next = tray_view::pressed(self.unfolded.as_deref(), key);
             self.unfold_tray(id, next.clone());
@@ -175,7 +192,23 @@ impl Panel {
             self.host.update_popup_state(id, |m: &mut MenuState| {
                 (m.editing, m.unfolded) = now;
             });
+            self.resize(tx);
+        }
+    }
+
+    /// Gives the menu's surface room at once, but takes that away only when what was in it is gone.
+    fn resize(&mut self, tx: &mut Tx) {
+        let Some((menu, _)) = self.open else { return };
+        let (width, height) = self.room(menu).1;
+        let moves = menu == Menu::System && !shell::look().still;
+        let same_width = width == self.size.0;
+        if height == self.size.1 && same_width {
+            self.shrinking.stop();
+        } else if height > self.size.1 || !same_width || !moves {
+            self.shrinking.stop();
             self.fit();
+        } else if !self.shrinking.under_way() {
+            self.shrinking.start(shell::time(shell::SUBMENU), tx);
         }
     }
 
@@ -235,8 +268,10 @@ impl Panel {
         PopupPlacement::below(anchor, size, 0.0)
     }
 
+    /// The compositor draws how a menu goes away (`menu_close.rs`), whoever closes it.
     fn close(&mut self) -> Option<Menu> {
         let (menu, id) = self.open.take()?;
+        self.shrinking.stop();
         self.cmds.send(Cmd::ListOpen(false));
         self.host.dismiss(id, PopupDismissReason::Programmatic);
         self.release_keys();
@@ -427,7 +462,7 @@ pub fn poll(panel: &mut Panel, _: f64, tx: &mut Tx) -> bool {
         let payload = action.payload().unwrap_or_default();
         match action.id() {
             OPEN_APP => panel.cmds.send(Cmd::OpenApp(payload.into())),
-            UNFOLD => panel.unfold(payload),
+            UNFOLD => panel.unfold(payload, tx),
             DAY => {
                 panel.day = payload.parse().ok();
                 panel.fit();
@@ -439,6 +474,9 @@ pub fn poll(panel: &mut Panel, _: f64, tx: &mut Tx) -> bool {
             clipboard_menu::COPIED => tx.announce(COPIED_WORDS, LiveRegion::Polite),
             _ => {}
         }
+    }
+    if panel.shrinking.done(tx) {
+        panel.fit();
     }
     for note in notes {
         if let PopupNotification::Placed { id, .. } = note {
@@ -466,18 +504,13 @@ pub fn view(p: &Panel, cx: &mut Cx<Panel>) -> El {
     if s.locked {
         return el();
     }
-    let active = s
-        .workspaces
-        .iter()
-        .position(|id| *id == s.active_workspace)
-        .unwrap_or(0);
     let activities = shell::panel_button("activities", &tr("Activities"), 12.0, s.overview)
         .checked(s.overview)
         .on_press(|p: &mut Panel, tx: &mut Tx| {
             p.leave(tx);
             p.cmds.send(Cmd::ToggleOverview);
         })
-        .child(shell::workspace_dots(s.workspaces.len(), active));
+        .child(p.dots.view(s.workspaces.len()));
 
     let open = p.is_open(Menu::Date);
     let clock = shell::panel_button("clock", DATE, 12.0, open)
@@ -560,6 +593,7 @@ pub fn view(p: &Panel, cx: &mut Cx<Panel>) -> El {
     // Over the wallpaper in the overview, black otherwise, as in GNOME.
     direction::read(bar)
         .child(shell::panel_black(!s.overview))
+        .child(shell::panel_dim(s.overview && s.launcher.folder.is_some()))
         .child(shell::panel_side().child(activities))
         .child(clock)
         .child(
@@ -848,11 +882,13 @@ pub fn system_menu(m: &MenuState, cx: &mut Cx<MenuState>) -> El {
     };
     let mut content = col().gap(shell::QUICK_GAP).child(dim(first_row(m)));
     // A menu goes under the row its button is in.
-    let menu_under = |content: El, keys: &[&str]| match (&menu, open) {
-        (Some(menu), Some(key)) if keys.contains(&key) => {
-            content.child(unfolded(m, key, menu, accent))
-        }
-        _ => content,
+    let menu_under = |content: El, keys: &[&str]| {
+        let menu = match (&menu, open) {
+            (Some(menu), Some(key)) if keys.contains(&key) => Some(unfolded(m, key, menu, accent)),
+            _ => None,
+        };
+        let place = format!("under-{}", keys.first().unwrap_or(&""));
+        content.child(shell::submenu_place(&place, menu, shell::QUICK_GAP))
     };
     content = menu_under(content, &[POWER_MENU]);
 
@@ -907,10 +943,14 @@ pub fn system_menu(m: &MenuState, cx: &mut Cx<MenuState>) -> El {
     }
     let content = content.grow(1.0).min_h(0.0).scroll(ScrollSpec::default());
     let content = content.directional_focus();
-    m.unfolding(match menu {
+    let card = match menu {
         Some(_) => shell::dimmed_menu(36.0, shell::QUICK_PADDING, content),
         None => shell::quick_settings_menu(36.0, shell::QUICK_PADDING, content),
-    })
+    };
+    // Its surface has room for all of it already, or still.
+    let height = system_size(s, open, m.editing).1;
+    let motion = shell::submenu_height(menu.is_some());
+    m.unfolding(el().w_full().animated_height(height, motion).child(card))
 }
 
 /// Adds the button of a slider's menu, when it has one.
@@ -955,7 +995,9 @@ fn first_row(m: &MenuState) -> El {
         "system-lock-screen-symbolic",
     )
     .on_press(|m: &mut MenuState| m.cmds.send(Cmd::Lock));
-    first = first.child(lock);
+    if !s.never_locks {
+        first = first.child(lock);
+    }
     if !s.power.is_empty() {
         let power = shell::round_button(
             POWER_MENU,

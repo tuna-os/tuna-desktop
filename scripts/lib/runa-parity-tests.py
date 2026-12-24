@@ -154,6 +154,36 @@ class Reports(unittest.TestCase):
         self.assertEqual(sorted(saved.splitlines()),
                          ["gtk: gone", "gtk: not there", "runa: gone", "runa: not there"])
 
+    def test_a_grid_without_a_folder_is_in_the_file(self):
+        real = parity.Capture
+
+        class Capture:
+            def __init__(self, name, _, out, *__, **___):
+                self.name, self.out, self.failures = name, out, []
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                pass
+
+            def park(self):
+                pass
+
+            def shot(self, state, *_):
+                Image.new("RGB", (1280, 800), "black").save(self.out / f"{state}.png")
+
+            def states(self):
+                real.folder(self)
+
+        with mock.patch.object(parity, "Capture", Capture), \
+                mock.patch.object(parity, "python_with_gtk", lambda: "python3"), \
+                self.welcome_pass(0):
+            status, _, saved = self.run_parity(("dash", "same", 0.0), options=())
+        self.assertTrue(status)
+        self.assertEqual(sorted(saved.splitlines()),
+                         [f"{side}: there is no folder in the grid" for side in ("gtk", "runa")])
+
     def test_without_a_needed_setting_it_does_not_start(self):
         def start(*_):
             self.fail("it started a session")

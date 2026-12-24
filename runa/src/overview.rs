@@ -16,7 +16,7 @@ use crate::keynav::{self, At, Keys, Place, Step};
 use crate::launcher::Do;
 use crate::session::{App, Cmd, Cmds, Session};
 use crate::words::{tr, tr_or};
-use crate::{grid, results};
+use crate::{grid, results, zoom};
 
 const SEARCH_WIDTH: f32 = 980.0;
 
@@ -65,6 +65,8 @@ pub struct Search {
     pub keys: Keys,
     /// The result that Enter opens: an app, or behind the apps what programs found.
     selected: usize,
+    /// False before it comes in when the session starts.
+    pub here: bool,
 }
 
 impl Search {
@@ -75,6 +77,7 @@ impl Search {
             keys,
             edit: TextEdit::default(),
             selected: 0,
+            here: true,
         }
     }
 
@@ -124,10 +127,24 @@ impl Search {
         }
     }
 
-    fn open_selected(&mut self) {
+    /// Where its surface is on the screen.
+    fn origin(s: &Session) -> [f32; 2] {
+        let left = (s.screen.0 - SEARCH_WIDTH) / 2.0;
+        [left, shell::panel_height()]
+    }
+
+    fn open(&self, id: &str, tx: &mut Tx) {
+        let (key, origin) = (format!("app-{id}"), Self::origin(&self.session));
+        let what = zoom::What::Tile(96.0);
+        zoom::launch::<Search>(&key, origin, &self.session, (id, false), what, tx);
+        self.cmds.send(Cmd::OpenApp(id.to_owned()));
+    }
+
+    fn open_selected(&mut self, tx: &mut Tx) {
         let found = self.session.search(&self.edit.text, RESULTS);
         if let Some(app) = found.get(self.selected) {
-            return self.cmds.send(Cmd::OpenApp(app.id.clone()));
+            let id = app.id.clone();
+            return self.open(&id, tx);
         }
         let behind = self.selected - found.len();
         if let Some((program, hit)) = results::listed(&self.session).nth(behind) {
@@ -208,9 +225,16 @@ pub fn search(s: &Search, cx: &mut Cx<Search>) -> El {
                 .placeholder(tr("Type to search"), color.alpha(0.5))
                 .on_edit(|s: &mut Search| &mut s.edit)
                 .on_input_change(|s: &mut Search, _| s.edited())
-                .on_submit(|s: &mut Search, _| s.open_selected())
+                .on_submit(|s: &mut Search, tx: &mut Tx| s.open_selected(tx))
                 .on_key_preview(|s: &mut Search, key, tx| search_key(s, key, tx)),
         );
+    // GNOME's falls from above the screen.
+    let entry = shell::starting(
+        entry,
+        s.here,
+        -entry_height() - shell::panel_height(),
+        false,
+    );
     let page = col().w_full().h_full().items_center();
     if !typed {
         return page.child(entry);
@@ -239,18 +263,10 @@ pub fn search(s: &Search, cx: &mut Cx<Search>) -> El {
         grid::menu(
             tile,
             &app.id,
-            |s: &Search| {
-                (
-                    [
-                        (s.session.screen.0 - SEARCH_WIDTH) / 2.0,
-                        shell::panel_height(),
-                    ],
-                    Side::Beside,
-                )
-            },
+            |s: &Search| (Search::origin(&s.session), Side::Beside),
             |s: &Search| &s.cmds,
         )
-        .on_press(move |s: &mut Search| s.cmds.send(Cmd::OpenApp(id.clone())))
+        .on_press(move |s: &mut Search, tx: &mut Tx| s.open(&id, tx))
     });
     let mut page = page;
     if apps > 0 {
@@ -406,6 +422,8 @@ pub struct Dash {
     pub fades: bool,
     /// How far fingers have gone on a touchpad.
     pub scrolled: f32,
+    /// False before it comes in when the session starts.
+    pub here: bool,
 }
 
 impl Dash {
@@ -420,6 +438,7 @@ impl Dash {
             shown: true,
             fades: false,
             scrolled: 0.0,
+            here: true,
         }
     }
 }
@@ -467,7 +486,8 @@ pub fn dash_view(d: &Dash, cx: &mut Cx<Dash>) -> El {
         if dock.is_some_and(|d| d.prefs.scroll == Scroll::CycleWindows) {
             icon = icon.on_wheel(move |d: &mut Dash, w, tx| d.wheel(Some(&over), w, tx));
         }
-        all.push(dash::item(icon, &item.app, name, i, d));
+        let icon = dash::item(icon, &item.app, name, i, d);
+        all.push(shell::dash_item_coming(icon));
     }
     if room.is_some_and(|slot| slot >= count) {
         all.push(shell::dash_room(look));
@@ -497,7 +517,8 @@ pub fn dash_view(d: &Dash, cx: &mut Cx<Dash>) -> El {
         all.insert(at, dash::named(button, label, None));
     }
     let [x, y, width, height] = l.bar;
-    let mut bar = shell::dash(look).children(all);
+    let bar = shell::dash(look).children(all);
+    let mut bar = shell::dash_dimmed(bar, s.dragging);
     let long = if look.vertical() { height } else { width };
     if l.length > long {
         bar = match look.vertical() {
@@ -507,6 +528,14 @@ pub fn dash_view(d: &Dash, cx: &mut Cx<Dash>) -> El {
     } else {
         bar = bar.size(width, height);
     }
+    // GNOME's rises from below the screen.
+    let away = if dock.is_some() {
+        0.0
+    } else {
+        l.at[3] + dash::MARGIN
+    };
+    let bar = el().size(width, height).child(bar);
+    let bar = shell::starting(bar, d.here, away, dock.is_none());
     let Some(dock) = dock else {
         return bar;
     };

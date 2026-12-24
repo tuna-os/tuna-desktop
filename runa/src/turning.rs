@@ -3,7 +3,8 @@
 
 use std::time::Duration;
 
-use rune::{Anim, Curve, Easing, GesturePhase, WheelEvent};
+use adw::shell;
+use rune::{Anim, Curve, GesturePhase, WheelEvent};
 
 /// How far fingers go up or down on a touchpad for a page, and how long a page stays when a wheel
 /// turns.
@@ -88,7 +89,7 @@ impl Turning {
     /// Goes away from the page `was`, as when an arrow is pressed.
     pub fn turned(&mut self, was: usize, now: f64) {
         self.from = self.at(was, now);
-        (self.since, self.time, self.fingers) = (now, PAGE_TIME, None);
+        (self.since, self.time, self.fingers) = (now, shell::time(PAGE_TIME), None);
     }
 
     /// Where the pages are to be drawn, and how they get there.
@@ -99,10 +100,12 @@ impl Turning {
                 let time = if self.time > 0.0 {
                     self.time
                 } else {
-                    PAGE_TIME
+                    shell::time(PAGE_TIME)
                 };
-                let ease = Easing::cubic(0.215, 0.61, 0.355, 1.0);
-                (page as f32, Curve::tween(time, ease).into())
+                (
+                    page as f32,
+                    Curve::tween(time, shell::EASE_OUT_CUBIC).into(),
+                )
             }
         }
     }
@@ -174,7 +177,7 @@ impl Turning {
             fingers.device,
             last,
         );
-        (self.from, self.since, self.time) = (fingers.at, now, time.as_secs_f32());
+        (self.from, self.since, self.time) = (fingers.at, now, shell::time(time.as_secs_f32()));
         Turn::To(page as usize)
     }
 }

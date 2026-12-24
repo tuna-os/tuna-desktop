@@ -543,6 +543,19 @@ fn the_power_menu_offers_what_the_session_can_do() {
     assert!(!read.contains("Restart"), "it isn't offered");
 }
 
+#[test]
+fn the_lock_button_goes_when_it_isnt_allowed() {
+    let read = |never_locks| {
+        let session = Session {
+            never_locks,
+            ..with_services()
+        };
+        menu(panel::system_menu, session).read()
+    };
+    assert!(read(false).contains("Lock Screen"));
+    assert!(!read(true).contains("Lock Screen"));
+}
+
 fn log_out() -> Dialog {
     Dialog {
         title: "Log Out".into(),
@@ -1061,6 +1074,10 @@ fn only_what_changed_is_drawn_again() {
     assert_eq!(redraw(&|_| {}), Redraw::Nothing);
     assert_eq!(redraw(&|s| s.previews = vec![preview]), Redraw::Previews);
     assert_eq!(redraw(&|s| s.hovered = Some(1)), Redraw::Previews);
+    assert_eq!(
+        redraw(&|s| s.swipe.workspace = Some((0.5, 0.0))),
+        Redraw::Previews
+    );
     assert_eq!(redraw(&|s| s.clock = "Wed 13:38".into()), Redraw::All);
     assert_eq!(redraw(&|s| s.apps = Same::new(Vec::new())), Redraw::All);
     // Always, as the lock screen follows more than this.
