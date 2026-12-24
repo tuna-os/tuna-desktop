@@ -170,6 +170,14 @@ class Selection(unittest.TestCase):
             self.assertEqual(pr("tests/gnome-reference/swipe-motion-reference.json", run=run),
                              ["desktop-proofs", "gtk-shell"])
 
+    def test_the_measured_transient_reference_runs_what_reads_it(self):
+        # The distiller's lane, and G-TRANSIENT-CLOSE-CLOCK's mid-close frame.
+        # The unit tests that embed it run in check, on every pull request.
+        self.assertIn("check", m.WORKFLOW_ALWAYS_ON_JOBS)
+        for run in (0, 4):
+            self.assertEqual(pr("tests/gnome-reference/transient-motion-reference.json", run=run),
+                             ["desktop-proofs", "gtk-shell"])
+
     def test_shared_inputs_run_every_lane(self):
         for path in (".github/workflows/ci.yml", "Cargo.lock", "Cargo.toml",
                      "third-party/smithay/src/lib.rs", "scripts/ci-prepare-artifacts",

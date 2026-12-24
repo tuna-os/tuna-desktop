@@ -97,7 +97,13 @@ It records opacity, scale, pivot, position and size, the OSD level's bar value
 and the lightbox's vignette, with a frame per time.
 `scripts/tuna-transient-motion-reference` distils `transient-motion.json` under
 the same rules, and the `gnome-motion-reference` workflow runs both and
-publishes the result. No reference is committed yet
+publishes the result. The recorded reference is
+`tests/gnome-reference/transient-motion-reference.json`: GNOME Shell 51.2 in
+image `13a32a18b239`, from workflow run 51555991016. The unit tests of
+`crates/shell-gtk/src/transient.rs` and `crates/compositor/src/menu_close.rs`
+compare Tuna Desktop's motion with every sample, except the banner going out,
+and `G-TRANSIENT-CLOSE-CLOCK` compares the running compositor's menu close at
+75 ms. [P-AN-09](../parity/P-AN-09.md) records what differs or is not compared
 ([#501](https://github.com/tuna-os/tuna-desktop/issues/501)).
 
 `scripts/tuna-gnome-reference --ibus-candidates` records GNOME 51's own IBus
