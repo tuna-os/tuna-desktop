@@ -37,7 +37,8 @@ With the dock off again, on the same two outputs:
                     with org.gnome.mutter edge-tiling off, the same window
                     shaken loose on its output is maximized again as the
                     pointer enters the other one near the top, and stays so
-                    when dropped
+                    when dropped; so is one tiled with Super+Left and then
+                    shaken loose
   D-WM-KEYS-MONITOR
                     GNOME's Super+Shift+arrows (move-to-monitor-*), from a
                     uinput keyboard, move a focused GTK window to the other
@@ -328,7 +329,7 @@ def run(out):
             wait_for(f"the compositor to hear edge-tiling {enabled}",
                      lambda: state().get("multitasking", {}).get("edge_tiling") is enabled)
 
-        def toplevel_drag_gate(remaximize=False):
+        def toplevel_drag_gate(remaximize=False, tiled=False):
             # No dock, and A and B alone, whatever an earlier gate left.
             for key in ("enabled", "multi-monitor", "autohide", "require-pressure-to-show"):
                 gset(key, "false")
@@ -361,6 +362,9 @@ def run(out):
                 wait_for(what, there, 60)
 
             name = "toplevel-drag-remaximize" if remaximize else "toplevel-drag"
+            if tiled:
+                name += "-tiled"
+            layout = "Tiled(Left)" if tiled else "Maximized"
             probe_log = out / f"{name}-probe.log"
             if remaximize:
                 edge_tiling(False)
@@ -391,16 +395,22 @@ def run(out):
                 source = next((n for n in outs if inside(filled, outs[n])), None)
                 if source is None:
                     raise RuntimeError(f"the maximized window {filled} is on neither output: {outs}")
+                if tiled:
+                    send("chord KEY_LEFTMETA KEY_LEFT")
+                    wait_for(f"Super+Left to tile the window on {source}", lambda: window().get("layout") == layout
+                             and window()["rect"][2] < outs[source][2]
+                             and window().get("buffer_rect") == window()["rect"], 10)
+                    filled = window()["rect"]
                 target = B if source == A else A
                 src, dst = outs[source], outs[target]
                 # Pressed near the edge the two outputs share.
                 rightwards = dst[0] > src[0]
-                press = (src[0] + src[2] - 150 if rightwards else src[0] + 150, filled[1] + 20)
+                press = (filled[0] + filled[2] - 150 if rightwards else filled[0] + 150, filled[1] + 20)
                 landing = dst[0] + 200 if rightwards else dst[0] + dst[2] - 200
-                steer("the pointer on the maximized window", *press)
+                steer(f"the pointer on the {layout} window", *press)
                 send("press")
                 probe_says("dragging")
-                if window().get("layout") != "Maximized" or window()["rect"] != filled:
+                if window().get("layout") != layout or window()["rect"] != filled:
                     raise RuntimeError(f"the press alone changed the window: {window()}")
                 if remaximize:
                     # Down on its own output, which shakes it loose, and
@@ -429,7 +439,8 @@ def run(out):
                     if window().get("layout") != "Maximized" or window()["rect"] != held:
                         raise RuntimeError(f"dropped maximized at {held}, the window went to {window()}")
                     leaves()
-                    return (f"with edge-tiling off, shaken loose on {source} and taken near the top of {target}, "
+                    return (f"with edge-tiling off, {layout} and shaken loose on {source}, then taken near the top "
+                            f"of {target}, "
                             f"the window is maximized again at {held} and stays when dropped")
                 steer("the pointer 100 px further down", landing, press[1] + 100)
                 wait_for(f"the window floating at 480x320 on {target}", lambda: window().get("layout") == "Floating"
@@ -459,7 +470,8 @@ def run(out):
                     if remaximize:
                         edge_tiling(True)
         gate("D-TOPLEVEL-DRAG-MONITOR", toplevel_drag_gate)
-        gate("D-TOPLEVEL-DRAG-REMAXIMIZE", lambda: toplevel_drag_gate(remaximize=True))
+        gate("D-TOPLEVEL-DRAG-REMAXIMIZE", lambda: "; ".join(
+            toplevel_drag_gate(remaximize=True, tiled=tiled) for tiled in (False, True)))
 
         def monitor_keys_gate():
             wait_for(f"{A} and {B} alone, without a dock", lambda: set(outputs()) == {A, B}
