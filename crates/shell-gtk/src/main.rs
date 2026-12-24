@@ -253,6 +253,7 @@ mod test_settings;
 mod thunderbolt;
 mod transient;
 mod tray;
+mod tray_identity;
 mod tray_switch;
 mod updates;
 mod updates_tile;
