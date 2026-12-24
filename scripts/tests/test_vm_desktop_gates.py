@@ -8,6 +8,7 @@ or framebuffer qualification; the marlin-vm lane proves the gates.
 """
 import ast
 import contextlib
+import hashlib
 import importlib.machinery
 import importlib.util
 import io
@@ -782,7 +783,7 @@ class GuestAppearance(unittest.TestCase):
         self.guest = load_guest()
         self.store = {"picture-uri": "file:///it's/day.jxl", "picture-uri-dark": "", "picture-options": "zoom",
                       "primary-color": "rgb(2,60,136)", "secondary-color": "#5789ca", "color-shading-type": "solid",
-                      "accent-color": "blue"}
+                      "accent-color": "blue", "color-scheme": "default"}
         self.writes = []
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
@@ -791,7 +792,7 @@ class GuestAppearance(unittest.TestCase):
         def call_user(*command, timeout=15):
             self.assertEqual(command[0], "gsettings")
             verb, schema, key = command[1:4]
-            self.assertEqual(schema, "org.gnome.desktop.interface" if key == "accent-color"
+            self.assertEqual(schema, "org.gnome.desktop.interface" if key in ("accent-color", "color-scheme")
                              else "org.gnome.desktop.background")
             if verb == "set":
                 self.writes.append(key)
@@ -806,7 +807,8 @@ class GuestAppearance(unittest.TestCase):
         original = self.guest.appearance("get")
         self.assertEqual(original, self.store)
         for key, value in (("primary-color", "#ff0000"), ("picture-options", "none"), ("accent-color", "red"),
-                           ("color-shading-type", "vertical")):
+                           ("color-shading-type", "vertical"), ("color-scheme", "prefer-dark"),
+                           ("picture-uri-dark", "file:///usr/share/backgrounds/gnome/adwaita-d.jxl")):
             self.assertEqual(self.guest.appearance("set", key, value), {key: value})
         self.guest.appearance("get")  # a later get keeps the first originals restorable
         for key, value in original.items():
@@ -815,7 +817,9 @@ class GuestAppearance(unittest.TestCase):
 
     def test_bad_keys_and_values_are_refused_before_any_write(self):
         self.guest.appearance("get")
-        for args in (("set", "color-scheme", "default"), ("set", "picture-options", "tiled"),
+        for args in (("set", "color-scheme", "dark"), ("set", "picture-options", "tiled"),
+                     ("set", "picture-uri", "file:///usr/share/backgrounds/../../../etc/passwd"),
+                     ("set", "picture-uri", "file:///usr/share/backgrounds/gnome/a.jxl\n"),
                      ("set", "color-shading-type", "diagonal"), ("set", "accent-color", "#ff0000"),
                      ("set", "primary-color", "red"), ("set", "primary-color", "#ff00001"),
                      ("set", "primary-color", "#ff0000\n"), ("set", "picture-uri", "file:///etc/passwd"),
@@ -1050,6 +1054,122 @@ class GuestWallpaper(unittest.TestCase):
         source = (ROOT / "packaging" / "marlin" / "vm-lane" / "tuna-vm-desktop-gates").read_text()
         self.assertIn('elif action == "gates-wallpaper":', source)
         self.assertIn('wallpaper("stop", key)', source)
+
+
+class GuestStockBackground(unittest.TestCase):
+    """gates-stock-background against a fake package and a fake loader."""
+
+    def setUp(self):
+        self.guest = load_guest()
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.guest.STOCK_PROPERTIES = self.root / "gnome-background-properties"
+        self.guest.STOCK_PROPERTIES.mkdir()
+        self.guest.SHIPPED_PACKAGES = self.root / "shipped-packages.txt"
+        self.guest.SHIPPED_PACKAGES.write_text("glycin 2-1\ngnome-backgrounds 51.0.1-1\n")
+        self.packages = {"gnome-backgrounds": "51.0.1-1", "glycin": "2.2.6-2"}
+        self.files, self.calls = [], []
+
+        def run(command, **_):
+            self.assertEqual(command[0], "pacman")
+            if command[-1] not in self.packages:
+                return subprocess.CompletedProcess(command, 1, "", "error: package was not found\n")
+            out = {"-Q": f"{command[-1]} {self.packages[command[-1]]}\n",
+                   "-Qlq": "".join(f"{path}\n" for path in self.files)}[command[1]]
+            return subprocess.CompletedProcess(command, 0, out, "")
+        patcher = mock.patch.object(self.guest.subprocess, "run", run)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+        def call_user(*command, timeout=15):
+            self.calls.append(command)
+            return json.dumps({"size": [4096, 4096], **({"patches": [[1, 2, 3, 0]]} if len(command) > 4 else {})})
+        self.guest.call_user = call_user
+
+    def wallpaper(self, name, light, dark, options="zoom", owned=True, deleted="false"):
+        pictures = [self.root / each for each in (light, dark) if each]
+        for picture in pictures:
+            picture.write_bytes(picture.name.encode())
+        properties = self.guest.STOCK_PROPERTIES / name
+        properties.write_text(
+            '<?xml version="1.0"?>\n<!DOCTYPE wallpapers SYSTEM "gnome-wp-list.dtd">\n<wallpapers>'
+            f'<wallpaper deleted="{deleted}"><name>x</name><filename>{self.root / light}</filename>'
+            + (f"<filename-dark>{self.root / dark}</filename-dark>" if dark else "")
+            + f"<options>{options}</options></wallpaper></wallpapers>\n")
+        if owned:
+            self.files += [properties, *pictures]
+
+    def test_the_default_pair_is_preferred_and_identified(self):
+        self.wallpaper("aaa.xml", "a-l.jxl", "a-d.jxl")
+        self.wallpaper("adwaita.xml", "adwaita-l.jxl", "adwaita-d.jxl")
+        found = self.guest.stock_background("find")
+        self.assertEqual(found["packages"], self.packages)
+        self.assertEqual(found["shipped"], "gnome-backgrounds 51.0.1-1")
+        self.assertEqual((found["properties"], found["options"]),
+                         (str(self.guest.STOCK_PROPERTIES / "adwaita.xml"), "zoom"))
+        for role, name in (("light", "adwaita-l.jxl"), ("dark", "adwaita-d.jxl")):
+            self.assertEqual(found[role], {
+                "path": str(self.root / name), "uri": (self.root / name).as_uri(),
+                "sha256": hashlib.sha256(name.encode()).hexdigest(), "size": [4096, 4096]})
+
+    def test_another_complete_zoomed_pair_of_the_package_will_do(self):
+        self.wallpaper("a.xml", "a-l.jxl", None)
+        self.wallpaper("b.xml", "b-l.jxl", "b-d.jxl", options="wallpaper")
+        self.wallpaper("c.xml", "c-l.jxl", "c-d.jxl", owned=False)
+        self.wallpaper("d.xml", "d-l.jxl", "d-d.jxl", deleted="true")
+        self.wallpaper("e.xml", "e-l.xml", "e-d.xml")
+        with self.assertRaisesRegex(RuntimeError, "no zoomed light/dark pair"):
+            self.guest.stock_background("find")
+        self.wallpaper("f.xml", "f-l.jxl", "f-d.jxl")
+        self.assertEqual(self.guest.stock_background("find")["dark"]["path"], str(self.root / "f-d.jxl"))
+
+    def test_a_missing_package_is_an_error(self):
+        del self.packages["gnome-backgrounds"]
+        with self.assertRaisesRegex(RuntimeError, "gnome-backgrounds is not installed"):
+            self.guest.stock_background("find")
+
+    def test_the_session_user_decodes_the_named_picture_and_errors_pass_through(self):
+        self.wallpaper("adwaita.xml", "adwaita-l.jxl", "adwaita-d.jxl")
+        self.assertEqual(self.guest.stock_background("patches", "dark", "16", "16", "0,768 5,6")["patches"],
+                         [[1, 2, 3, 0]])
+        self.assertEqual(self.calls[-1][2:], ("--picture", str(self.root / "adwaita-d.jxl"), "16", "16", "0,768 5,6"))
+        self.guest.call_user = lambda *command, **_: '{"gates_error": "Error: no loader"}'
+        for args in (("find",), ("patches", "light", "16", "16", "0,0")):
+            with self.assertRaisesRegex(RuntimeError, "no loader"):
+                self.guest.stock_background(*args)
+        for args in ((), ("find", "x"), ("patches", "middle", "1", "1", "0,0"), ("patches", "light")):
+            with self.subTest(args), self.assertRaises(ValueError):
+                self.guest.stock_background(*args)
+
+    def test_a_patch_is_the_mean_and_spread_of_its_own_pixels(self):
+        # 4x3 RGBA, 2 bytes of padding a row; red counts pixels, green marks one.
+        data = b"".join(b"".join(bytes((y * 4 + x, 90 if (x, y) == (3, 2) else 0, 7, 255)) for x in range(4)) + b"\0\0"
+                        for y in range(3))
+        self.assertEqual(self.guest.picture_patches(data, (4, 3), 18, 2, 2, "0,0 2,1"),
+                         [[2.5, 0.0, 7.0, 5], [8.5, 22.5, 7.0, 90]])
+        for corners in ("3,0", "0,2", "-1,0", "x"):
+            with self.subTest(corners), self.assertRaises(ValueError):
+                self.guest.picture_patches(data, (4, 3), 18, 2, 2, corners)
+        with self.assertRaises(ValueError):
+            self.guest.picture_patches(data, (4, 3), 18, 0, 2, "0,0")
+
+    def test_the_loaders_display_p3_colours_become_srgb(self):
+        # Glycin 2.2 hands GNOME's JPEG XL defaults over in Display P3, tagged
+        # CICP 12/13; the second colour is one of adwaita-l.jxl's and lcms's sRGB for it.
+        for color, want in (((255, 255, 255), (255, 255, 255)), ((58.6, 45.1, 253.7), (61.1, 44.5, 255)),
+                            ((255, 0, 0), (255, 0, 0)), ((0, 0, 0), (0, 0, 0))):
+            for got, channel in zip(self.guest.srgb_color(color, (12, 13)), want, strict=True):
+                self.assertAlmostEqual(got, channel, delta=0.6)
+        for tag in (None, (1, 13)):
+            self.assertEqual(self.guest.srgb_color((58.6, 45.1, 253.7), tag), [58.6, 45.1, 253.7])
+        with self.assertRaisesRegex(RuntimeError, "9/16"):
+            self.guest.srgb_color((1, 2, 3), (9, 16))
+
+    def test_the_probe_serves_the_action(self):
+        source = (ROOT / "packaging" / "marlin" / "vm-lane" / "tuna-vm-desktop-gates").read_text()
+        self.assertIn('elif action == "gates-stock-background":', source)
+        self.assertIn('sys.argv[1] == "--picture"', source)
 
 
 class Tray(unittest.TestCase):
@@ -1702,6 +1822,7 @@ class MultiOutput(unittest.TestCase):
                                           "V-PICKER-TEARDOWN",
                                           "V-GLOBAL-SHORTCUTS",
                                           "V-SWITCH-MONITOR", "V-SCALE-MIXED", "V-BACKGROUND-OUTPUTS",
+                                          "V-BACKGROUND-STOCK",
                                           "V-PICKER-OUTPUTS", "V-IME",
                                           "V-PROTOCOL-CLIENTS"})
         lane = (ROOT / "scripts" / "tuna-vm-lane").read_text()

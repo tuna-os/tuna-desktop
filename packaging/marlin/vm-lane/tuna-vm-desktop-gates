@@ -46,6 +46,9 @@ session-user GTK fixtures it launches from this same file:
   --display-scale get|set [1.0|1.25]
                              read or temporarily set primary output scale via
                              Mutter DisplayConfig (method 1, no monitors.xml)
+  --picture PATH [WIDTH HEIGHT CORNERS]
+                             a picture's size as GNOME's own loader (Glycin)
+                             decodes it, and the mean colour of patches of it
 
 Every action prints one JSON object; a failure prints {"gates_error": ...}.
 The lane sends real keys and pointer events through QEMU. The probe itself
@@ -72,6 +75,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import xml.etree.ElementTree as ET
 import zlib
 
 OWNER = pwd.getpwnam("tuna-test")
@@ -147,10 +151,11 @@ NIGHT = ("#0000ff", "#ffff00", "#ff0000", "#00ff00", "#000000")
 STATIC_SECONDS, BLEND_SECONDS = 15, 20
 # V-BACKGROUND-* and V-ACCENT-COLOR: each key's schema and the new values it
 # accepts. The first `get` keeps the originals, which `set` always accepts; a
-# picture URI otherwise takes only the fixture's own files.
+# picture URI otherwise takes only the fixture's own files and installed backgrounds.
 COLOR = re.compile(r"#[0-9a-f]{6}")
 PICTURE_URI = re.compile(r"file:///\S+/tuna-vm-gates-[0-9a-f]{16,32}-wallpaper/"
-                         r"(?:day\.png|night\.svg|cut\.xml|slideshow\.xml)")
+                         r"(?:day\.png|night\.svg|cut\.xml|slideshow\.xml)"
+                         r"|file:///usr/share/backgrounds/(?:[\w-][\w.-]*/)*[\w-][\w.-]*", re.ASCII)
 APPEARANCE_SAVED = pathlib.Path("/run/tuna-vm-appearance.json")
 APPEARANCE = {
     "picture-uri": ("org.gnome.desktop.background", PICTURE_URI),
@@ -162,7 +167,13 @@ APPEARANCE = {
     "color-shading-type": ("org.gnome.desktop.background", ("horizontal", "vertical", "solid")),
     "accent-color": ("org.gnome.desktop.interface",
                      ("blue", "teal", "green", "yellow", "orange", "red", "pink", "purple", "slate")),
+    "color-scheme": ("org.gnome.desktop.interface", ("default", "prefer-dark", "prefer-light")),
 }
+# V-BACKGROUND-STOCK: the package, its chooser entries and GNOME's default pair.
+STOCK_PACKAGE, STOCK_DEFAULT = "gnome-backgrounds", ("adwaita-l.jxl", "adwaita-d.jxl")
+STOCK_PROPERTIES = pathlib.Path("/usr/share/gnome-background-properties")
+# Linear Display P3 to linear sRGB, both D65 (CSS Color 4).
+P3_TO_SRGB = ((1.2249402, -0.2249402, 0.0), (-0.0420570, 1.0420570, 0.0), (-0.0196376, -0.0786360, 1.0982736))
 # V-A11Y-FOCUS: the original keyboard-focus-visible-timeout, and its new values.
 FOCUS_SAVED = pathlib.Path("/run/tuna-vm-a11y-focus-timeout")
 FOCUS_TIMEOUTS = ("-1", "2", "5", "0")
@@ -1129,7 +1140,7 @@ def motion_settings(action, *values):
 
 
 def appearance(action, key=None, value=None):
-    """The desktop background's keys and accent-color, as plain values:
+    """The desktop background's keys, accent-color and color-scheme, as plain values:
     gsettings prints and takes strings and enums as quoted GVariant text."""
     def read(name):
         return ast.literal_eval(call_user("gsettings", "get", APPEARANCE[name][0], name))
@@ -1217,6 +1228,110 @@ def wallpaper(action, key):
             shutil.rmtree(directory)
         return {"removed": present}
     raise ValueError("unknown wallpaper action")
+
+
+def installed_package(name):
+    found = subprocess.run(["pacman", "-Q", name], capture_output=True, text=True, timeout=15, check=False)
+    if found.returncode:
+        raise RuntimeError(f"{name} is not installed")
+    return found.stdout.split()[1]
+
+
+def stock_pair():
+    """A light/dark pair gnome-backgrounds ships for GNOME Settings' chooser,
+    GNOME's default one if it is there: (properties file, options, paths)."""
+    listed = subprocess.run(["pacman", "-Qlq", STOCK_PACKAGE], capture_output=True, text=True, timeout=15, check=True)
+    owned, pairs = set(listed.stdout.splitlines()), []
+    for properties in sorted(STOCK_PROPERTIES.glob("*.xml")):
+        if str(properties) not in owned:
+            continue
+        for entry in ET.parse(properties).getroot().iter("wallpaper"):
+            light, dark, options = ((entry.findtext(tag) or "").strip()
+                                    for tag in ("filename", "filename-dark", "options"))
+            # The lane knows where Mutter puts a zoomed picture; an XML file is a slideshow.
+            if (entry.get("deleted") != "true" and options == "zoom" and light != dark
+                    and {light, dark} <= owned and not (light + dark).count(".xml")):
+                pairs.append((str(properties), options, {"light": light, "dark": dark}))
+    if not pairs:
+        raise RuntimeError(f"{STOCK_PACKAGE} ships no zoomed light/dark pair")
+    return next((pair for pair in pairs
+                 if tuple(pathlib.Path(path).name for path in pair[2].values()) == STOCK_DEFAULT), pairs[0])
+
+
+def stock_background(action=None, *args):
+    """The V-BACKGROUND-STOCK pair, and its colours as GNOME's own loader has
+    them. The session user decodes: Glycin runs its loaders in a sandbox."""
+    def decoded(path, *patches):
+        value = json.loads(call_user(sys.executable, SELF, "--picture", path, *patches, timeout=50))
+        if "gates_error" in value:
+            raise RuntimeError(value["gates_error"])
+        return value
+    if action == "find" and not args:
+        packages = {name: installed_package(name) for name in (STOCK_PACKAGE, "glycin")}
+        properties, options, paths = stock_pair()
+        return {"packages": packages, "properties": properties, "options": options,
+                # As the image shipped it, before the fixture layer.
+                "shipped": next((line for line in SHIPPED_PACKAGES.read_text().splitlines()
+                                 if line.split(" ")[0] == STOCK_PACKAGE), None),
+                **{role: {"path": path, "uri": pathlib.Path(path).as_uri(),
+                          "sha256": hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest(), **decoded(path)}
+                   for role, path in paths.items()}}
+    if action == "patches" and len(args) == 4 and args[0] in ("light", "dark"):
+        return decoded(stock_pair()[2][args[0]], *args[1:])
+    raise ValueError("invalid stock background request")
+
+
+def picture_patches(data, size, stride, width, height, corners):
+    """Of each WIDTHxHEIGHT patch of an RGBA picture, by its "x,y" upper left
+    corner: the mean red, green and blue, and the widest channel's range."""
+    patches = []
+    for corner in corners.split():
+        x, y = map(int, corner.split(","))
+        if not (0 <= x < x + width <= size[0] and 0 <= y < y + height <= size[1]):
+            raise ValueError(f"patch {corner} is outside the picture")
+        rows = [data[row * stride + x * 4:row * stride + (x + width) * 4] for row in range(y, y + height)]
+        channels = [b"".join(row[channel::4] for row in rows) for channel in range(3)]
+        patches.append([*(round(sum(channel) / len(channel), 1) for channel in channels),
+                        max(max(channel) - min(channel) for channel in channels)])
+    return patches
+
+
+def srgb_color(color, cicp):
+    """A colour in the space a loader names by its CICP (primaries, transfer), in
+    sRGB as an sRGB output shows it. No name is sRGB; an unknown one is an error."""
+    if cicp in (None, (1, 13)):
+        return list(color)
+    if cicp != (12, 13):
+        raise RuntimeError(f"Glycin's colours are CICP {cicp[0]}/{cicp[1]}, neither sRGB nor Display P3")
+    # Display P3 has sRGB's transfer function.
+    linear = [value / 12.92 if value <= 0.04045 else ((value + 0.055) / 1.055) ** 2.4
+              for value in (channel / 255 for channel in color)]
+    inside = [min(max(sum(a * b for a, b in zip(row, linear)), 0), 1) for row in P3_TO_SRGB]
+    return [round(255 * (value * 12.92 if value <= 0.0031308 else 1.055 * value ** (1 / 2.4) - 0.055), 1)
+            for value in inside]
+
+
+def picture(path, width=None, height=None, corners=None):
+    """Session user: decode with Glycin, as GNOME Shell 51 does; colours in sRGB."""
+    import gi
+    gi.require_version("Gly", "2")
+    from gi.repository import Gio, Gly
+    loader = Gly.Loader.new(Gio.File.new_for_path(path))
+    loader.set_accepted_memory_formats(Gly.MemoryFormatSelection.R8G8B8A8)
+    # Glycin converts ICC profiles to sRGB itself (its default), but only names a CICP one.
+    image = loader.load()
+    size = [image.get_width(), image.get_height()]
+    if corners is None:
+        return {"size": size}
+    frame = image.next_frame()
+    if [frame.get_width(), frame.get_height()] != size or frame.get_memory_format() != Gly.MemoryFormat.R8G8B8A8:
+        raise RuntimeError(f"Glycin decoded {frame.get_width()}x{frame.get_height()} "
+                           f"{frame.get_memory_format()}, not {size} RGBA")
+    cicp = frame.get_color_cicp()
+    cicp = cicp and (cicp.color_primaries, cicp.transfer_characteristics)
+    patches = picture_patches(frame.get_buf_bytes().get_data(), size, frame.get_stride(),
+                              int(width), int(height), corners)
+    return {"size": size, "cicp": cicp, "patches": [[*srgb_color(patch[:3], cicp), patch[3]] for patch in patches]}
 
 
 def night_light_settings(action, enabled=None, temperature=None):
@@ -3102,6 +3217,9 @@ def main():
     if len(sys.argv) == 3 and sys.argv[1] == "--search-provider":
         search_provider(nonce(sys.argv[2]))
         return
+    if len(sys.argv) in (3, 6) and sys.argv[1] == "--picture":
+        print(json.dumps(picture(*sys.argv[2:])))
+        return
     if len(sys.argv) in (3, 4) and sys.argv[1] == "--display-scale":
         print(json.dumps(display_scale(sys.argv[2], *sys.argv[3:4])))
         return
@@ -3126,6 +3244,8 @@ def main():
         result = appearance(*args)
     elif action == "gates-wallpaper":
         result = wallpaper(args[0], nonce(args[1]))
+    elif action == "gates-stock-background":
+        result = stock_background(*args)
     elif action.startswith("gates-tray-"):
         result = tray(action.removeprefix("gates-tray-"), nonce(args[0]))
     elif action == "gates-a11y":
