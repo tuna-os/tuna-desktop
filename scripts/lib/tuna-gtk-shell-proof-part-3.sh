@@ -1630,6 +1630,29 @@ if command -v ibus-daemon >/dev/null 2>&1 &&
         print (!bare && (mx0-mn0)>100 && mx0>150) ? "yes" : "no" }')"
     [ "$hl" = yes ] ||
         fail G-IME-CANDIDATES "the first candidate is not highlighted (pixel $r0 $g0 $b0)"
+    # GNOME 51.2's rows (gnome-reference-capture run 51494957184) are 35px
+    # high and 35px apart: 6px of padding above and below a 23px label. The
+    # label's height is the CJK fallback font's, so hold the rows to the
+    # padding plus this runner's own label height, within 1px of rounding.
+    row1="$(grep -oE 'ibus candidate 1 尼 at -?[0-9]+ -?[0-9]+ [0-9]+ [0-9]+' "$LOG" | tail -1 | sed 's/.* at //')"
+    label_height="$(jq -r '[.[] | select(.name == "你" and .showing and ((.bounds[3] // 0) > 0))][0].bounds[3] // empty' \
+        "$ARTIFACTS/a11y-ime-candidates.json")"
+    { [ -n "$row1" ] && [ -n "$label_height" ]; } ||
+        fail G-IME-CANDIDATES "no second row ($row1) or candidate label height ($label_height) to measure"
+    read -r _ row0_y _ row_height <<ROW
+$row0
+ROW
+    read -r _ row1_y _ _ <<ROW
+$row1
+ROW
+    row_pitch=$((row1_y - row0_y)) row_expected=$((label_height + 12))
+    rows_measured="row height $row_height, pitch $row_pitch; expected $row_expected (label $label_height + 12); GNOME 51.2: 35 (label 23 + 12)"
+    echo "tuna-gtk-shell-proof: G-IME-CANDIDATES measured: $rows_measured"
+    for size in "$row_height" "$row_pitch"; do
+        if [ $((size - row_expected)) -lt -1 ] || [ $((size - row_expected)) -gt 1 ]; then
+            fail G-IME-CANDIDATES "the candidate rows are not laid out like GNOME's: $rows_measured"
+        fi
+    done
     row1="$(grep 'ibus candidate 1 尼 at' "$LOG" | tail -1 | sed 's/.* at //')"
     # shellcheck disable=SC2086 # four numbers
     set -- $row1
@@ -3435,6 +3458,67 @@ tuna_gsettings_set org.tuna.shell.wm layout-mode windowed
 cstate ".session_mode == \"gnome\" and .active_workspace == $ws_name_home" "floating after the workspace top bar" ||
     fail G-SCROLL-WS-TOP-BAR "layout-mode windowed did not leave scroll mode on the first workspace"
 pass G-SCROLL-WS-TOP-BAR "workspaces-without-top-bar hides the top bar on the listed workspace only, live, and Super+Ctrl+B brings it back there"
+sleep 1
+
+# The background of a named workspace (#2006): workspace-backgrounds puts
+# its picture in the wallpaper drop file while that workspace is active in
+# scroll mode, live, and GNOME's picture comes back everywhere else.
+ws_background_first() {
+    sed -n '1p' "$XDG_RUNTIME_DIR/tuna-wallpaper" 2>/dev/null || true
+}
+# Wait until line 1 of the drop file is $1.
+ws_background_until() {
+    ws_background_end=$(($(date +%s) + 15))
+    while :; do
+        ws_background_now="$(ws_background_first)"
+        [ "$ws_background_now" != "$1" ] || return 0
+        [ "$(date +%s)" -lt "$ws_background_end" ] || return 1
+        sleep 0.3
+    done
+}
+ws_background_before="$(ws_background_first)"
+ws_background_options="$(gsettings get org.gnome.desktop.background picture-options)"
+[ "$ws_background_options" != "'none'" ] ||
+    fail G-SCROLL-WS-BACKGROUND "picture-options is none, which allows no workspace picture"
+ws_background_picture="$ARTIFACTS/scroll-workspace-background.png"
+ffmpeg -loglevel error -y -f lavfi -i color=c=0x0050ff:s=64x64 -frames:v 1 -threads 1 "$ws_background_picture"
+ws_background_uri=$("$PY" -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).resolve().as_uri())' "$ws_background_picture")
+tuna_gsettings_set org.gnome.desktop.wm.preferences workspace-names "$ws_name_list"
+tuna_gsettings_set org.tuna.shell.wm layout-mode scrolling
+cstate ".session_mode == \"scroll\" and .active_workspace == $ws_name_home" "scroll for the workspace background" ||
+    fail G-SCROLL-WS-BACKGROUND "layout-mode scrolling did not enter scroll mode on the first workspace"
+tuna_gsettings_set org.tuna.shell.strip workspace-backgrounds "{'Gate Mail': '$ws_background_uri'}"
+ws_background_until "$ws_background_uri" ||
+    fail G-SCROLL-WS-BACKGROUND "the shell did not publish the workspace's picture (got '$ws_background_now')"
+ws_background_end=$(($(date +%s) + 20))
+while :; do
+    snapshot_state "$CSTATE" "$ARTIFACTS/scroll-ws-background.json"
+    "$PY" "$ROOT/scripts/lib/tuna-set-gates.py" wallpaper-check "$ARTIFACTS/scroll-ws-background.json" \
+        --uri "$ws_background_uri" --identity file --decoded \
+        >"$ARTIFACTS/scroll-ws-background-check.txt" 2>&1 && break
+    [ "$(date +%s)" -lt "$ws_background_end" ] ||
+        fail G-SCROLL-WS-BACKGROUND "the compositor never decoded the workspace's picture: $(cat "$ARTIFACTS/scroll-ws-background-check.txt")"
+    sleep 0.3
+done
+scrot -o "$ARTIFACTS/24o-scroll-workspace-background.png" >/dev/null
+xdotool key ctrl+alt+Right
+cstate ".active_workspace != $ws_name_home" "workspace without a background" ||
+    fail G-SCROLL-WS-BACKGROUND "Ctrl+Alt+Right did not switch workspace"
+ws_background_until "$ws_background_before" ||
+    fail G-SCROLL-WS-BACKGROUND "GNOME's picture did not return on a workspace that is not listed (got '$ws_background_now')"
+xdotool key ctrl+alt+Left
+cstate ".active_workspace == $ws_name_home" "back on the workspace with a background" ||
+    fail G-SCROLL-WS-BACKGROUND "Ctrl+Alt+Left did not return to the first workspace"
+ws_background_until "$ws_background_uri" ||
+    fail G-SCROLL-WS-BACKGROUND "the workspace's picture did not return with its workspace (got '$ws_background_now')"
+tuna_gsettings_reset org.tuna.shell.strip workspace-backgrounds
+ws_background_until "$ws_background_before" ||
+    fail G-SCROLL-WS-BACKGROUND "GNOME's picture did not return after the reset (got '$ws_background_now')"
+tuna_gsettings_reset org.gnome.desktop.wm.preferences workspace-names
+tuna_gsettings_set org.tuna.shell.wm layout-mode windowed
+cstate ".session_mode == \"gnome\" and .active_workspace == $ws_name_home" "floating after the workspace background" ||
+    fail G-SCROLL-WS-BACKGROUND "layout-mode windowed did not leave scroll mode on the first workspace"
+pass G-SCROLL-WS-BACKGROUND "workspace-backgrounds publishes and decodes the active named workspace's picture, live, and GNOME's returns on another workspace and after a reset"
 sleep 1
 
 # Named workspaces that always exist (#2006): keep-named-workspaces keeps

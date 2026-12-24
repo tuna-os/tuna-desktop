@@ -666,8 +666,9 @@ runs a session with `TUNA_EXTENSION_BROKER=1`
 (`scripts/lib/tuna-extension-broker-proof.sh`) and kills its shell:
 G-EXTENSION-BROKER-SHELL (the broker and the sample extension keep their
 PIDs, the restarted shell shows and drives the extension again and, like
-the first one, lists its sandbox status, and Restart then replaces only
-the extension).
+the first one, lists its sandbox status, Restart then replaces only the
+extension, and the Search sample is sent nothing without its prefix, lists
+its row in the overview with it and hears the row chosen).
 `scripts/tuna-gtk-shell-proof --airplane-kbd-only --artifacts DIR` proves
 GNOME 51's Airplane Mode and Keyboard tiles (P-PN-05) against emulated
 daemons: `scripts/lib/tuna-gsd-rfkill-kbd-stub.py` stands in for gsd-rfkill
@@ -781,11 +782,11 @@ Wayland app. A libadwaita window must answer its pings for 8 s of pointer
 motion with no dialog. Held with SIGSTOP, it must get the dialog with Force
 Quit and Wait, its card and buttons the sizes measured on GNOME 51
 (`tests/gnome-reference/close-dialog-reference.json`). Escape with no click
-first, then a pointer click on Wait, must hide the dialog and leave the app
-running, and the dialog must come back while the app is still hung. A window
-maximized over the hung one must cover the dialog and get the click on its
-Wait button. A click on Force Quit must end the app with SIGKILL and close its
-window, and so must Enter, with no click, for a second hung app.
+first, then a pointer click on Wait, must fade the dialog out over 150 ms and
+leave the app running, and the dialog must come back while the app is still
+hung. A window maximized over the hung one must cover the dialog and get the
+click on its Wait button. A click on Force Quit must end the app with SIGKILL
+and close its window, and so must Enter, with no click, for a second hung app.
 `close-dialog-{wait,covered,force-quit}.png` in DIR show the dialog each time.
 The slice takes about a minute; CI runs the gate in the full proof (part 1),
 from the source build and from the installed `.deb`. G-X11-PING, also in

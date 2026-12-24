@@ -17,21 +17,31 @@
 //! 0.8 over 150 ms with `EASE_OUT_BACK` (style.css `close-dialog-in`),
 //! and shows at once with animations off, as every GTK animation does.
 //!
+//! As it hides (`vfunc_hide`) the shade goes at once, and the card fades
+//! and scales out to 0.8 over 150 ms with `EASE_OUT_QUAD`; with reduced
+//! motion it only fades, with animations off it goes at once. The answer
+//! is sent first thing, and a dialog on its way out takes no input: its
+//! surface asks for no keyboard and has an empty input region.
+//!
 //! Divergences, stated plainly: gnome-shell dims only the window's surface
 //! (a -0.3 `BrightnessContrastEffect`); here the layer surface dims the
 //! window's frame with 30% black, which is what brightness -0.3 does. It
-//! follows a moving window as the compositor resends the frame. It hides
-//! at once, without `vfunc_hide`'s 150 ms fade and scale-out.
+//! follows a moving window as the compositor resends the frame. One on
+//! its way out goes at once if its window does, or if the dialog shows
+//! again for that window, where gnome-shell draws both.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::time::Duration;
 
 use gtk::prelude::*;
 use gtk4 as gtk;
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use tuna_shell_control::CloseDialogResponse;
 use tuna_shell_host::control::CloseDialogRequest;
+
+use crate::transient::{animations, ease_out_quad, lerp, Frame, MotionBin, Player};
 
 /// closeDialog.js `_createDialogContent` description.
 pub const DESCRIPTION: &str =
@@ -43,6 +53,15 @@ pub const WAIT: &str = "Wait";
 
 /// The card's class while shown: style.css scales it in as it is added.
 const OPENING_CLASS: &str = "opening";
+/// The shade's class while shown: style.css dims the window with it.
+const SHADE_CLASS: &str = "close-dialog-shade";
+
+/// closeDialog.js `DIALOG_TRANSITION_TIME`.
+const TRANSITION_MS: f64 = 150.0;
+/// The card's scale where `vfunc_hide` ends.
+const HIDDEN_SCALE: f64 = 0.8;
+/// How long after its transition a dialog without frames goes anyway.
+const LEAVE_SPARE_MS: f64 = 1000.0;
 
 // The card's layout, with the paddings in style.css. The unit test
 // `card_layout_adds_up_to_gnomes` holds both to GNOME's measured dialog
@@ -88,22 +107,35 @@ pub fn response_for_key(key: gtk::gdk::Key) -> Option<CloseDialogResponse> {
     }
 }
 
-/// The shade over the window, and the empty card centered in it.
-fn shaded_card() -> (gtk::Box, gtk::Box) {
+/// `vfunc_hide`'s frame `t` (linear) of the way: `EASE_OUT_QUAD` to
+/// nothing at [`HIDDEN_SCALE`].
+fn leaving_frame(t: f64) -> Frame {
+    let e = ease_out_quad(t);
+    Frame {
+        opacity: 1.0 - e,
+        scale: lerp(1.0, HIDDEN_SCALE, e),
+        ..Frame::REST
+    }
+}
+
+/// The shade over the window, and the empty card centered in it, in the
+/// bin that moves it as it leaves.
+fn shaded_card() -> (gtk::Box, MotionBin, gtk::Box) {
     // The window dimmed as by closeDialog.js FROZEN_WINDOW_BRIGHTNESS.
     let shade = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    shade.add_css_class("close-dialog-shade");
+    shade.add_css_class(SHADE_CLASS);
     let card = gtk::Box::new(gtk::Orientation::Vertical, CARD_SPACING);
     card.set_property("accessible-role", gtk::AccessibleRole::AlertDialog);
     card.add_css_class("modal-dialog");
     card.add_css_class("close-dialog");
-    card.set_halign(gtk::Align::Center);
-    card.set_valign(gtk::Align::Center);
-    card.set_vexpand(true);
     // `vfunc_show`'s scale-in, from the first frame on screen.
     card.connect_map(|card| card.add_css_class(OPENING_CLASS));
-    shade.append(&card);
-    (shade, card)
+    let bin = MotionBin::dialog_card(&card);
+    bin.set_halign(gtk::Align::Center);
+    bin.set_valign(gtk::Align::Center);
+    bin.set_vexpand(true);
+    shade.append(&bin);
+    (shade, bin, card)
 }
 
 /// One compositor update for the dialogs, in arrival order.
@@ -119,6 +151,7 @@ pub type Answer = Rc<dyn Fn(u64, CloseDialogResponse)>;
 struct Dialog {
     window: gtk::Window,
     shade: gtk::Box,
+    bin: MotionBin,
     card: gtk::Box,
     title: gtk::Label,
     force_quit: gtk::Button,
@@ -129,6 +162,8 @@ pub struct CloseDialogs {
     app: gtk::Application,
     answer: Answer,
     shown: RefCell<HashMap<u64, Dialog>>,
+    /// The dialogs fading out, by window id: they answer nothing.
+    leaving: RefCell<HashMap<u64, gtk::Window>>,
     /// The control connection the shown dialogs came from.
     generation: Cell<Option<u64>>,
 }
@@ -139,6 +174,7 @@ impl CloseDialogs {
             app: app.clone(),
             answer,
             shown: RefCell::default(),
+            leaving: RefCell::default(),
             generation: Cell::new(None),
         })
     }
@@ -170,6 +206,11 @@ impl CloseDialogs {
 
     /// Show the dialog over `request`'s window, or move it there.
     fn show(self: &Rc<Self>, request: &CloseDialogRequest, app_name: &str) {
+        // The compositor takes one dialog per window: this one replaces
+        // the one still fading out.
+        if let Some(old) = self.leaving.borrow_mut().remove(&request.window) {
+            old.destroy();
+        }
         let mut shown = self.shown.borrow_mut();
         let dialog = shown
             .entry(request.window)
@@ -199,29 +240,86 @@ impl CloseDialogs {
         }
     }
 
-    /// Hide `window`'s dialog without answering.
-    pub fn hide(&self, window: u64) {
+    /// Hide `window`'s dialog without answering. One already leaving goes
+    /// on: the compositor echoes the hide of a dialog that answered.
+    pub fn hide(self: &Rc<Self>, window: u64) {
         let dialog = self.shown.borrow_mut().remove(&window);
         if let Some(dialog) = dialog {
-            dialog.window.destroy();
+            self.leave(window, dialog);
         }
     }
 
-    /// Hide every dialog without answering (lock, lost connection).
+    /// Remove every dialog at once, without answering (lock, lost
+    /// connection), the ones fading out too.
     pub fn hide_all(&self) {
-        let dialogs: Vec<Dialog> = self.shown.borrow_mut().drain().map(|(_, d)| d).collect();
-        for dialog in dialogs {
-            dialog.window.destroy();
+        let shown: Vec<Dialog> = self.shown.borrow_mut().drain().map(|(_, d)| d).collect();
+        let leaving: Vec<gtk::Window> = self.leaving.borrow_mut().drain().map(|(_, w)| w).collect();
+        for window in shown.into_iter().map(|d| d.window).chain(leaving) {
+            window.destroy();
         }
     }
 
     /// `meta_close_dialog_response`: hide, then answer.
-    fn respond(&self, window: u64, response: CloseDialogResponse) {
+    fn respond(self: &Rc<Self>, window: u64, response: CloseDialogResponse) {
         let Some(dialog) = self.shown.borrow_mut().remove(&window) else {
             return;
         };
-        dialog.window.destroy();
+        self.leave(window, dialog);
         (self.answer)(window, response);
+    }
+
+    /// `vfunc_hide`, for a dialog no longer in `shown`.
+    fn leave(self: &Rc<Self>, id: u64, dialog: Dialog) {
+        let Dialog {
+            window, shade, bin, ..
+        } = dialog;
+        if !animations() {
+            window.destroy();
+            return;
+        }
+        // `makeInactive`; the compositor gives the keyboard and the
+        // pointer back to the window beneath.
+        window.set_can_target(false);
+        window.set_keyboard_mode(KeyboardMode::None);
+        if let Some(surface) = window.surface() {
+            surface.set_input_region(Some(&gtk::cairo::Region::create()));
+        }
+        // `_removeWindowEffect`: only the card fades.
+        shade.remove_css_class(SHADE_CLASS);
+        self.leaving.borrow_mut().insert(id, window.clone());
+        let (weak, leaving) = (Rc::downgrade(self), window.downgrade());
+        let gone = move || {
+            if let (Some(ui), Some(window)) = (weak.upgrade(), leaving.upgrade()) {
+                ui.left(id, &window);
+            }
+        };
+        bin.animate(
+            &Player::new("close-dialog"),
+            TRANSITION_MS,
+            |_, t| leaving_frame(t),
+            gone.clone(),
+        );
+        // A dialog the compositor does not draw (its window went away or
+        // is on another workspace) gets no frames to end on.
+        let after = crate::motion::current().adjust_ms(TRANSITION_MS) + LEAVE_SPARE_MS;
+        glib::timeout_add_local(Duration::from_secs_f64(after / 1000.0), move || {
+            if crate::anim_clock::manual() {
+                // A proof holds animation time.
+                return glib::ControlFlow::Continue;
+            }
+            gone();
+            glib::ControlFlow::Break
+        });
+    }
+
+    /// `window`, `id`'s dialog on its way out, has faded.
+    fn left(&self, id: u64, window: &gtk::Window) {
+        let mut leaving = self.leaving.borrow_mut();
+        if leaving.get(&id) == Some(window) {
+            leaving.remove(&id);
+            drop(leaving);
+            window.destroy();
+        }
     }
 
     fn build(self: &Rc<Self>, id: u64) -> Dialog {
@@ -237,7 +335,7 @@ impl CloseDialogs {
         // Margins count from the output's edge, under the top bar too.
         window.set_exclusive_zone(-1);
         window.set_keyboard_mode(KeyboardMode::OnDemand);
-        let (shade, card) = shaded_card();
+        let (shade, bin, card) = shaded_card();
         let content = gtk::Box::new(gtk::Orientation::Vertical, CONTENT_SPACING);
         content.add_css_class("message-dialog-content");
         content.add_css_class("modal-dialog-content-box");
@@ -309,6 +407,7 @@ impl CloseDialogs {
         Dialog {
             window,
             shade,
+            bin,
             card,
             title,
             force_quit,
@@ -372,11 +471,173 @@ pub(crate) mod tests {
         }
     }
 
+    /// closeDialog.js `vfunc_hide`: opacity 0 and scale 0.8 with Clutter's
+    /// `EASE_OUT_QUAD`.
+    #[test]
+    fn the_dialog_leaves_as_gnomes_does() {
+        assert_eq!(leaving_frame(0.0), Frame::REST);
+        let half = leaving_frame(0.5);
+        assert!((half.opacity - 0.25).abs() < 1e-9, "{half:?}");
+        assert!((half.scale - 0.85).abs() < 1e-9, "{half:?}");
+        let end = leaving_frame(1.0);
+        assert!(
+            end.opacity == 0.0 && (end.scale - 0.8).abs() < 1e-9,
+            "{end:?}"
+        );
+        assert_eq!((end.dy, end.extent), (0.0, 1.0));
+    }
+
+    fn spin(ms: u64) {
+        let end = std::time::Instant::now() + std::time::Duration::from_millis(ms);
+        while std::time::Instant::now() < end {
+            glib::MainContext::default().iteration(false);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+
+    /// GNOME's slow-down factor here: a dialog leaves over 600 ms, which
+    /// a slow first repaint does not use up.
+    const SLOWDOWN: f64 = 4.0;
+
+    fn animate(enabled: bool, reduced: bool) {
+        crate::motion::set(tuna_shell_control::MotionPolicy::from_gnome(
+            enabled, reduced, SLOWDOWN,
+        ));
+    }
+
+    /// The running dialogs leaving, on GTK's own frames: what the last
+    /// one drew, as (opacity, scale), with full and with reduced motion.
+    fn check_dialogs_leave() -> [Vec<(f64, f32)>; 2] {
+        use gtk::gio::prelude::ApplicationExt;
+        let app = gtk::Application::new(None::<&str>, gtk::gio::ApplicationFlags::NON_UNIQUE);
+        app.register(gtk::gio::Cancellable::NONE).unwrap();
+        let answers = Rc::new(RefCell::new(Vec::new()));
+        let sent = answers.clone();
+        let ui = CloseDialogs::new(
+            &app,
+            Rc::new(move |window, response| sent.borrow_mut().push((window, response))),
+        );
+        let request = CloseDialogRequest {
+            window: 7,
+            app_id: None,
+            connector: None,
+            x: 0,
+            y: 0,
+            width: 640,
+            height: 420,
+        };
+        // Show the dialog and let it settle: its window, and Wait.
+        let show = || {
+            ui.apply(vec![Update::Show(request.clone())], |_| "Hung".into());
+            spin(500);
+            ui.shown.borrow()[&7].window.clone()
+        };
+        // The shown card has the height its wrapped labels need at its
+        // width, in the middle of the window, as `shaded_card`'s bin asks.
+        let check_layout = |window: &gtk::Window| {
+            let shown = ui.shown.borrow();
+            let Dialog { bin, card, .. } = &shown[&7];
+            let vertical = gtk::Orientation::Vertical;
+            let bounds = card.compute_bounds(window).unwrap();
+            let (min, natural, ..) = card.measure(vertical, card.width());
+            assert_eq!(bounds.height(), natural as f32, "{bounds:?}");
+            assert!(natural < request.height * 3 / 4, "{natural} px");
+            let center = (bounds.center().x(), bounds.center().y());
+            let middle = (window.width() as f32 / 2.0, window.height() as f32 / 2.0);
+            assert!(
+                (center.0 - middle.0).abs() <= 1.0 && (center.1 - middle.1).abs() <= 1.0,
+                "{bounds:?} in {middle:?}"
+            );
+            // A window shorter than the card makes room for all of it.
+            assert_eq!(bin.request_mode(), card.request_mode());
+            let (bin_min, bin_natural, ..) = bin.measure(vertical, card.width());
+            assert_eq!((bin_min, bin_natural), (min, natural));
+        };
+        let press_wait = |window: &gtk::Window| {
+            let force_quit = window.default_widget().unwrap();
+            let wait = force_quit.next_sibling().unwrap();
+            wait.downcast::<gtk::Button>().unwrap().emit_clicked();
+        };
+
+        let drawn = [false, true].map(|reduced| {
+            animate(true, reduced);
+            answers.borrow_mut().clear();
+            let window = show();
+            check_layout(&window);
+            let (bin, card) = {
+                let shown = ui.shown.borrow();
+                (shown[&7].bin.clone(), shown[&7].card.clone())
+            };
+            let settled = card.compute_bounds(&window).unwrap().width();
+            let frames = Rc::new(RefCell::new(Vec::new()));
+            let (seen, on) = (frames.clone(), window.clone());
+            window.frame_clock().unwrap().connect_after_paint(move |_| {
+                if let Some(bounds) = card.compute_bounds(&on) {
+                    seen.borrow_mut()
+                        .push((bin.opacity(), bounds.width() / settled));
+                }
+            });
+            let pressed = std::time::Instant::now();
+            press_wait(&window);
+            // Answered at once, while the dialog is still there; it takes
+            // no more input and answers nothing more.
+            let waited = [(7, CloseDialogResponse::Wait)];
+            assert_eq!(*answers.borrow(), waited);
+            assert!(window.is_visible(), "it went without fading out");
+            assert!(!window.can_target());
+            press_wait(&window);
+            window.close();
+            // The compositor's echo of the answer does not cut it short.
+            ui.apply(vec![Update::Hide(7)], |_| String::new());
+            assert!(window.is_visible());
+            assert_eq!(*answers.borrow(), waited);
+            while window.is_visible() {
+                assert!(pressed.elapsed().as_secs() < 5, "it never went");
+                spin(2);
+            }
+            let took = pressed.elapsed().as_secs_f64() * 1000.0;
+            assert!(took >= TRANSITION_MS * SLOWDOWN, "it went in {took} ms");
+            assert!(ui.leaving.borrow().is_empty());
+            let drawn = frames.borrow().clone();
+            drawn
+        });
+
+        // Shown again on its way out: a new dialog, which outlives the old
+        // one's timers and answers.
+        animate(true, false);
+        answers.borrow_mut().clear();
+        let old = show();
+        ui.apply(vec![Update::Hide(7)], |_| String::new());
+        spin(40);
+        assert!(old.is_visible());
+        let new = show();
+        assert!(!old.is_visible() && new != old);
+        spin(1300);
+        assert!(new.is_visible() && new.can_target());
+        assert!(answers.borrow().is_empty());
+        press_wait(&new);
+        assert_eq!(answers.borrow().len(), 1);
+
+        // Locked: the one leaving goes at once too.
+        assert!(new.is_visible());
+        ui.hide_all();
+        assert!(!new.is_visible() && ui.leaving.borrow().is_empty());
+
+        // Animations off: gone as it answers.
+        animate(false, false);
+        let window = show();
+        press_wait(&window);
+        assert_eq!(answers.borrow().len(), 2);
+        assert!(!window.is_visible() && ui.leaving.borrow().is_empty());
+        drawn
+    }
+
     /// The card as GTK draws it: scaling in with animations on, at its
-    /// size at once with them off. The gtk-shell job runs this alone under
-    /// private Xvfb with `TUNA_REQUIRE_CLOSE_DIALOG_GTK=1`, as gtk::init()
-    /// takes the default main context for good, and requires its pass
-    /// marker; anywhere else it skips.
+    /// size at once with them off; and the whole dialog, laid out over its
+    /// window and leaving. The gtk-shell job runs this alone under private
+    /// Xvfb with `TUNA_REQUIRE_CLOSE_DIALOG_GTK=1`, as gtk::init() takes
+    /// the default main context for good, and requires its pass marker;
+    /// anywhere else it skips.
     #[test]
     fn actual_gtk_card_scales_in_unless_animations_are_off() {
         if std::env::var("TUNA_REQUIRE_CLOSE_DIALOG_GTK").as_deref() != Ok("1") {
@@ -397,24 +658,15 @@ pub(crate) mod tests {
         );
         // Every width the card is drawn at, against its settled one.
         let scales = |animations: bool| -> Vec<f32> {
-            crate::motion::set(tuna_shell_control::MotionPolicy::from_gnome(
-                animations, false, 1.0,
-            ));
+            animate(animations, false);
             let window = gtk::Window::new();
             window.add_css_class("tuna-close-dialog");
             window.set_default_size(600, 400);
-            let spin = |ms| {
-                let end = std::time::Instant::now() + std::time::Duration::from_millis(ms);
-                while std::time::Instant::now() < end {
-                    glib::MainContext::default().iteration(false);
-                    std::thread::sleep(std::time::Duration::from_millis(2));
-                }
-            };
             // A window's first frame sets up its renderer, which can take
             // longer than the animation: have it over before the card maps.
             window.present();
             spin(300);
-            let (shade, card) = shaded_card();
+            let (shade, _, card) = shaded_card();
             card.set_size_request(300, 150);
             let widths = Rc::new(RefCell::new(Vec::new()));
             let seen = widths.clone();
@@ -445,11 +697,39 @@ pub(crate) mod tests {
         );
         let off = scales(false);
         assert!(off.iter().all(|scale| *scale == 1.0), "{off:?}");
+        let [full, reduced] = check_dialogs_leave();
+        for (name, frames) in [("full", &full), ("reduced", &reduced)] {
+            assert!(
+                frames
+                    .iter()
+                    .any(|(opacity, _)| (0.0..0.9).contains(opacity)),
+                "{name}: {frames:?}"
+            );
+            assert!(
+                frames.windows(2).all(|pair| pair[1].0 <= pair[0].0),
+                "{name}: {frames:?}"
+            );
+        }
+        let faded = |frames: &[(f64, f32)]| frames.iter().filter(|(o, _)| *o < 1.0).count();
+        assert!(full.iter().any(|(_, scale)| *scale < 0.95), "{full:?}");
+        assert!(
+            full.iter().all(|(opacity, scale)| {
+                (f64::from(*scale) - (0.8 + 0.2 * opacity)).abs() < 0.01
+            }),
+            "{full:?}"
+        );
+        assert!(
+            reduced.iter().all(|(_, scale)| (scale - 1.0).abs() < 1e-3),
+            "{reduced:?}"
+        );
         println!(
-            "CLOSE-DIALOG-SCALE-IN pass the close dialog's card scales in from {:.2} over {} frames, and draws all {} at its size with animations off",
+            "CLOSE-DIALOG-SCALE-IN pass the close dialog's card scales in from {:.2} over {} frames, and draws all {} at its size with animations off; the shown dialog's card is as high as its wrapped text needs and centered over the window; an answered dialog fades and scales out to {:.2} over {} frames, only fades over {} with reduced motion, goes at once with animations off or when locked, answers once, and can be shown again meanwhile",
             on.iter().copied().fold(1.0, f32::min),
             on.iter().filter(|scale| **scale != 1.0).count(),
-            off.len()
+            off.len(),
+            full.iter().map(|(_, scale)| *scale).fold(1.0, f32::min),
+            faded(&full),
+            faded(&reduced)
         );
     }
 

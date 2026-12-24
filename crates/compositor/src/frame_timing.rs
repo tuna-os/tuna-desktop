@@ -47,7 +47,7 @@ use smithay::{
     utils::{Clock, Monotonic, Time},
     wayland::{
         commit_timing::{CommitTimerBarrierStateUserData, CommitTimingManagerState},
-        compositor::{with_surface_tree_downward, CompositorHandler, TraversalAction},
+        compositor::{with_surface_tree_downward, CompositorHandler, SurfaceData, TraversalAction},
         fifo::{FifoBarrierCachedState, FifoManagerState},
         presentation::{PresentationState, Refresh},
         seat::WaylandFocus,
@@ -122,6 +122,15 @@ impl Varying {
     }
 }
 
+/// When a surface's next commit timer falls due, on the presentation clock.
+fn timer_deadline(states: &SurfaceData) -> Option<Duration> {
+    states
+        .data_map
+        .get::<CommitTimerBarrierStateUserData>()
+        .and_then(|timers| timers.lock().unwrap().next_deadline())
+        .map(|due| Duration::from(Time::<Monotonic>::from(due)))
+}
+
 /// When the earliest commit timer of `roots` that waits for its deadline
 /// falls due, on the presentation clock.
 pub fn next_commit_timer(roots: &[WlSurface], varying: &Varying) -> Option<Duration> {
@@ -132,11 +141,7 @@ pub fn next_commit_timer(roots: &[WlSurface], varying: &Varying) -> Option<Durat
             (),
             |_, _, _| TraversalAction::DoChildren(()),
             |_, states, _| {
-                let due = states
-                    .data_map
-                    .get::<CommitTimerBarrierStateUserData>()
-                    .and_then(|timers| timers.lock().unwrap().next_deadline())
-                    .map(|due| Duration::from(Time::<Monotonic>::from(due)));
+                let due = timer_deadline(states);
                 let first = earliest.get().into_iter().chain(due).min();
                 earliest.set(first);
             },
@@ -409,13 +414,7 @@ fn pending_work(
                             .current()
                             .barrier
                             .is_some())
-                    || (include_timers
-                        && states
-                            .data_map
-                            .get::<CommitTimerBarrierStateUserData>()
-                            .is_some_and(|timers| {
-                                timers.lock().unwrap().next_deadline().is_some()
-                            }));
+                    || (include_timers && timer_deadline(states).is_some());
             },
             |_, _, _| true,
         );

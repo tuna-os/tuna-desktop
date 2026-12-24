@@ -14,13 +14,14 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, SyncSender};
 use std::time::{Duration, Instant};
 
-use tuna_extension::broker::Contribution;
+use tuna_extension::broker::{search_terms, Contribution};
 use tuna_extension::broker_process::RECONNECT_SOCKET_ENV;
 use tuna_extension::limits::{HEARTBEAT_SECONDS, MAX_QUEUED_EVENTS};
 use tuna_extension::link::{link_reader, FromShell, LinkState, ShellView, Shown, ToShell};
 use tuna_extension::protocol::{write_frame, FrameError};
 use tuna_extension::sandbox::Status;
 use tuna_extension::supervisor::Decision;
+use tuna_extension::Capability;
 
 use super::registry::{Registry, State};
 
@@ -80,6 +81,11 @@ pub struct Remote {
     /// told of. The broker asks once, so they outlive a link lost before
     /// the snapshot that carried them was complete.
     unannounced: BTreeSet<String>,
+    /// The newest search's serial. It outlives the link, so no answer to an
+    /// older search can pass for one to this.
+    search_serial: u64,
+    /// The extensions the newest search was sent to, less those gone since.
+    asked: BTreeSet<String>,
 }
 
 impl Remote {
@@ -101,6 +107,8 @@ impl Remote {
             started: BTreeMap::new(),
             next_start: 0,
             unannounced: BTreeSet::new(),
+            search_serial: 0,
+            asked: BTreeSet::new(),
         }
     }
 
@@ -190,6 +198,84 @@ impl Remote {
             return false;
         }
         true
+    }
+
+    /// The search prefix of `id`, if it runs and may be asked.
+    fn search_prefix<'a>(&self, registry: &'a Registry, id: &str) -> Option<&'a str> {
+        if !self.allows(id) || !self.running(id) {
+            return None;
+        }
+        let (_, entry) = registry.brokered_entries().find(|(i, _)| *i == id)?;
+        let manifest = &entry.installed.manifest;
+        let search = Capability::AddSearchProvider;
+        let granted =
+            manifest.capabilities.contains(&search) && !registry.revoked(id).contains(&search);
+        manifest.search_prefix.as_deref().filter(|_| granted)
+    }
+
+    /// The overview's search text is now `query`. It is sent only to the
+    /// extensions it addresses, which are returned; one asked before that
+    /// it no longer addresses is told its search is over.
+    pub fn search(&mut self, query: &str, registry: &Registry) -> Vec<String> {
+        self.search_serial += 1;
+        let addressed: BTreeSet<String> = registry
+            .brokered_entries()
+            .map(|(id, _)| id)
+            .filter(|id| {
+                self.search_prefix(registry, id)
+                    .is_some_and(|prefix| search_terms(prefix, query).is_some())
+            })
+            .cloned()
+            .collect();
+        for id in std::mem::take(&mut self.asked) {
+            if !addressed.contains(&id) {
+                self.send_search(&id, "");
+            }
+        }
+        for id in addressed {
+            if self.send_search(&id, query) {
+                self.asked.insert(id);
+            }
+        }
+        self.asked.iter().cloned().collect()
+    }
+
+    fn send_search(&mut self, id: &str, query: &str) -> bool {
+        self.send(&FromShell::Search {
+            extension: id.to_owned(),
+            serial: self.search_serial,
+            query: query.to_owned(),
+        })
+    }
+
+    /// Whether an answer of `id` to search `serial` is one to draw.
+    pub fn awaits_answer(&self, id: &str, serial: u64) -> bool {
+        serial == self.search_serial && self.asked.contains(id)
+    }
+
+    /// The user chose the row `result` of `id`'s answer to the newest search.
+    pub fn activate_result(&mut self, id: &str, result: &str) {
+        if self.asked.contains(id) {
+            self.send(&FromShell::ActivateResult {
+                extension: id.to_owned(),
+                serial: self.search_serial,
+                result: result.to_owned(),
+            });
+        }
+    }
+
+    /// The extensions asked that can no longer answer or be chosen from,
+    /// each once: their rows must go. They are not asked again before the
+    /// search text changes.
+    pub fn take_gone(&mut self, registry: &Registry) -> Vec<String> {
+        let gone: Vec<String> = self
+            .asked
+            .iter()
+            .filter(|id| self.search_prefix(registry, id).is_none())
+            .cloned()
+            .collect();
+        self.asked.retain(|id| !gone.contains(id));
+        gone
     }
 
     pub fn apply(&mut self, frame: ToShell) {
@@ -385,7 +471,7 @@ mod tests {
     use std::os::unix::net::UnixListener;
     use tuna_extension::discovery::{Found, Installed, Origin};
     use tuna_extension::protocol::{FrameReader, IndicatorArea};
-    use tuna_extension::{Capability, Manifest};
+    use tuna_extension::Manifest;
 
     const A: &str = "org.example.A";
     const B: &str = "org.example.B";
@@ -440,13 +526,17 @@ mod tests {
         remote.apply(ToShell::SnapshotEnd);
     }
 
-    /// A and B installed and enabled, A's indicator revoked.
+    /// A and B installed and enabled, A's indicator revoked. Both answer
+    /// searches: A those after "aa ", B those after "bb ".
     fn registry(recovery: &Recovery) -> Registry {
         let extensions = [A, B]
             .map(|id| {
                 let path = PathBuf::from(format!("/x/{id}.toml"));
-                let text =
-                    format!("id = \"{id}\"\nname = \"{id}\"\nexec = \"/bin/true\"\napi = 1\n");
+                let prefix = if id == A { "aa " } else { "bb " };
+                let text = format!(
+                    "id = \"{id}\"\nname = \"{id}\"\nexec = \"/bin/true\"\napi = 1\n\
+                     capabilities = [\"add-search-provider\"]\nsearch-prefix = \"{prefix}\"\n"
+                );
                 let manifest = Manifest::parse(&text, &path, true).unwrap();
                 let origin = Origin::User;
                 (
@@ -473,6 +563,17 @@ mod tests {
             },
         );
         registry
+    }
+
+    /// Change the settings with the same extensions installed.
+    fn apply_settings(registry: &mut Registry, settings: Settings) {
+        let extensions = registry.entries().iter();
+        let extensions = extensions.map(|(id, e)| (id.clone(), e.installed.clone()));
+        let found = Found {
+            extensions: extensions.collect(),
+            problems: Vec::new(),
+        };
+        registry.reconcile(found, settings);
     }
 
     fn manifests(registry: &Registry) -> Vec<PathBuf> {
@@ -644,13 +745,7 @@ mod tests {
             ..Recovery::default()
         });
         let mut disabled = registry(&Recovery::default());
-        let extensions = disabled.entries().iter();
-        let extensions = extensions.map(|(id, e)| (id.clone(), e.installed.clone()));
-        let found = Found {
-            extensions: extensions.collect(),
-            problems: Vec::new(),
-        };
-        disabled.reconcile(found, Settings::default());
+        apply_settings(&mut disabled, Settings::default());
         for mut registry in [quarantined, disabled] {
             let mut remote = remote(&registry);
             for frame in [ToShell::SnapshotBegin, failed(true), ToShell::SnapshotEnd] {
@@ -675,6 +770,155 @@ mod tests {
         assert_eq!(notices(&mut remote, &mut registry), []);
         let state = &registry.entry(A).unwrap().state;
         assert_eq!(state.held(), Some(UNAVAILABLE));
+    }
+
+    /// `remote` linked to a broker that runs A and B, and what it is sent.
+    fn searching(registry: &Registry) -> (Remote, Receiver<Vec<u8>>) {
+        let mut remote = Remote::new("/x");
+        let (out, sent) = std::sync::mpsc::sync_channel(32);
+        remote.connected(out, registry);
+        for frame in [
+            ToShell::SnapshotBegin,
+            available(A),
+            available(B),
+            ToShell::SnapshotEnd,
+        ] {
+            remote.apply(frame);
+        }
+        searches(&sent);
+        (remote, sent)
+    }
+
+    fn available(id: &str) -> ToShell {
+        ToShell::Available {
+            extension: id.into(),
+            sandbox: None,
+        }
+    }
+
+    /// The searches sent since the last call: (extension, serial, query).
+    fn searches(sent: &Receiver<Vec<u8>>) -> Vec<(String, u64, String)> {
+        sent.try_iter()
+            .filter_map(|frame| match serde_json::from_slice(&frame[4..]).unwrap() {
+                FromShell::Search {
+                    extension,
+                    serial,
+                    query,
+                } => Some((extension, serial, query)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn query(id: &str, serial: u64, query: &str) -> (String, u64, String) {
+        (id.into(), serial, query.into())
+    }
+
+    #[test]
+    fn remote_sends_a_search_only_to_the_extensions_it_addresses() {
+        let registry = registry(&Recovery::default());
+        let (mut remote, sent) = searching(&registry);
+        for typed in ["", "a", "aa", "aa ", "password", "my aa x"] {
+            assert!(remote.search(typed, &registry).is_empty());
+            assert_eq!(searches(&sent), [], "{typed:?} crossed the link");
+        }
+        assert_eq!(remote.search("AA x", &registry), [A]);
+        assert_eq!(searches(&sent), [query(A, 7, "AA x")]);
+        assert!(remote.awaits_answer(A, 7));
+        assert!(!remote.awaits_answer(A, 6), "an older search");
+        assert!(!remote.awaits_answer(B, 7), "not asked");
+        // Turning to B ends A's search, and tells A nothing of B's.
+        assert_eq!(remote.search("bb y", &registry), [B]);
+        assert_eq!(searches(&sent), [query(A, 8, ""), query(B, 8, "bb y")]);
+        assert!(!remote.awaits_answer(A, 8));
+        remote.activate_result(A, "row");
+        assert!(sent.try_recv().is_err(), "not asked, nothing to choose");
+        assert!(remote.search("", &registry).is_empty());
+        assert_eq!(searches(&sent), [query(B, 9, "")]);
+    }
+
+    #[test]
+    fn remote_drops_a_search_with_its_extension_or_its_link() {
+        let down = [
+            ToShell::Unavailable {
+                extension: A.into(),
+            },
+            failed(false),
+            ToShell::Forgotten {
+                extension: A.into(),
+            },
+        ];
+        for frame in down {
+            let registry = registry(&Recovery::default());
+            let (mut remote, sent) = searching(&registry);
+            remote.search("aa x", &registry);
+            assert!(remote.take_gone(&registry).is_empty());
+            remote.apply(frame);
+            assert_eq!(remote.take_gone(&registry), [A]);
+            assert!(remote.take_gone(&registry).is_empty(), "once");
+            // Back, it is not asked until the text changes.
+            remote.apply(available(A));
+            assert!(!remote.awaits_answer(A, 1));
+            assert_eq!(searches(&sent), [query(A, 1, "aa x")]);
+            assert_eq!(remote.search("aa xy", &registry), [A]);
+        }
+
+        let registry = registry(&Recovery::default());
+        let (mut remote, sent) = searching(&registry);
+        remote.search("aa x", &registry);
+        remote.lost(Instant::now());
+        assert_eq!(remote.take_gone(&registry), [A]);
+        searches(&sent);
+        assert!(remote.search("aa xy", &registry).is_empty(), "no link");
+        // The serial goes on with the next link.
+        let (out, sent) = std::sync::mpsc::sync_channel(32);
+        remote.connected(out, &registry);
+        for frame in [ToShell::SnapshotBegin, available(A), ToShell::SnapshotEnd] {
+            assert!(remote.search("aa x", &registry).is_empty(), "no snapshot");
+            remote.apply(frame);
+        }
+        searches(&sent);
+        assert_eq!(remote.search("aa x", &registry), [A]);
+        assert_eq!(searches(&sent), [query(A, 6, "aa x")]);
+    }
+
+    #[test]
+    fn remote_asks_no_disabled_revoked_or_quarantined_extension() {
+        let enabled = Settings {
+            enabled: [A, B].map(str::to_owned).into(),
+            ..Settings::default()
+        };
+        let revoked = Settings {
+            revoked: [(
+                A.to_owned(),
+                BTreeSet::from([Capability::AddSearchProvider]),
+            )]
+            .into(),
+            ..enabled
+        };
+        let disabled = Settings {
+            enabled: [B.to_owned()].into(),
+            ..Settings::default()
+        };
+        for settings in [revoked, disabled] {
+            let mut registry = registry(&Recovery::default());
+            let (mut remote, sent) = searching(&registry);
+            assert_eq!(remote.search("aa x", &registry), [A]);
+            // At once, not when the broker reports it.
+            apply_settings(&mut registry, settings);
+            remote.send_settings(&registry);
+            assert_eq!(remote.take_gone(&registry), [A]);
+            searches(&sent);
+            assert!(remote.search("aa x", &registry).is_empty());
+            assert_eq!(searches(&sent), []);
+        }
+        let held = registry(&Recovery {
+            quarantined: [A.to_owned()].into(),
+            ..Recovery::default()
+        });
+        let (mut remote, sent) = searching(&held);
+        assert!(remote.search("aa x", &held).is_empty());
+        assert_eq!(searches(&sent), []);
     }
 
     /// Over a real socket, which appears late as a restarting broker's does.

@@ -424,7 +424,7 @@
 #                  dialog; held with SIGSTOP it gets GNOME's "not responding"
 #                  dialog, its card and buttons the sizes measured on GNOME
 #                  51. Wait (a click, or Escape with no click first)
-#                  hides it and leaves the app running, it comes back while
+#                  fades it out and leaves the app running, it comes back while
 #                  the app stays hung, and Force Quit (a click, or Enter with
 #                  no click first) kills the app. A window over the hung one
 #                  covers the dialog and gets the clicks there
@@ -1018,6 +1018,9 @@
 #   G-SCROLL-WS-TOP-BAR workspaces-without-top-bar hides the top bar on
 #                    the listed workspace only, live, and Super+Ctrl+B
 #                    brings it back there (#2006)
+#   G-SCROLL-WS-BACKGROUND workspace-backgrounds publishes and decodes the
+#                    active named workspace's picture, live, and
+#                    GNOME's returns on another workspace (#2006)
 #   G-SCROLL-WS-KEEP keep-named-workspaces keeps every workspace up to the
 #                    last workspace-names entry, plus an empty one, live
 #                    in scroll mode (#2006)
@@ -1704,7 +1707,7 @@ notify_fail() {
 extension_broker_gate() {
     cargo test --locked --manifest-path "$ROOT/Cargo.toml" -p tuna-extension --lib --bin tuna-extension-broker --test broker -- --test-threads=1 ||
         fail G-EXTENSION-BROKER "the standalone broker's lifecycle, supervision, notification-link or resource-scope tests failed"
-    pass G-EXTENSION-BROKER "the standalone broker follows whole-set extension changes without disturbing the others, refuses a non-private socket directory, withholds revoked capabilities, restarts pre-Hello extensions, restarts one extension on request, reports a spent restart budget with its reason and asks for one notice per failure, reports the sandbox status, routes notifications and their actions, asks for a resource-limited scope on every launch, and is itself restarted after a crash until a finite budget is spent and the shell's view shows the extensions unavailable"
+    pass G-EXTENSION-BROKER "the standalone broker follows whole-set extension changes without disturbing the others, refuses a non-private socket directory, withholds revoked capabilities, restarts pre-Hello extensions, restarts one extension on request, reports a spent restart budget with its reason and asks for one notice per failure, reports the sandbox status, routes notifications and their actions, passes searches on behind the prefix and the grant and only the newest one's rows back, asks for a resource-limited scope on every launch, and is itself restarted after a crash until a finite budget is spent and the shell's view shows the extensions unavailable"
 }
 
 showing() {
@@ -3246,11 +3249,17 @@ close_dialog_hang() {
     close_dialog_shown "close dialog for the hung Wayland window" ||
         fail G-CLOSE-DIALOG "no close dialog for a Wayland window that stopped answering xdg_wm_base.ping"
 }
-# close_dialog_waited HOW: Wait, answered by HOW, hid the dialog and left
-# the app stopped (T) and mapped; the dialog then comes back.
+# close_dialog_waited HOW: Wait, answered by HOW, faded the dialog out over
+# 150 ms (#2555) and left the app stopped (T) and mapped; the dialog then
+# comes back. close_fades counts the fades seen so far.
+close_fades=0
 close_dialog_waited() {
     close_dialog_hidden "$1 hid the dialog" 4 ||
         fail G-CLOSE-DIALOG "$1 left the close dialog up"
+    close_faded="$(grep -c 'transient close-dialog settled after [0-9]* ms of 150 ms' "$LOG" || true)"
+    [ "${close_faded:-0}" -gt "$close_fades" ] ||
+        fail G-CLOSE-DIALOG "the dialog did not fade out over 150 ms after $1"
+    close_fades="$close_faded"
     if ! grep -q '^State:[[:space:]]*T' "/proc/$HUNG_PID/status" ||
         ! jq -e "any(.windows[]; .id == $ping_id)" "$CSTATE" >/dev/null; then
         fail G-CLOSE-DIALOG "$1 did not leave the hung app running"
@@ -3342,7 +3351,7 @@ close_dialog_gate() {
     sleep 1
     xdotool key Return
     close_dialog_killed Enter
-    pass G-CLOSE-DIALOG "a Wayland window answered its pings for 8 s with no dialog; held with SIGSTOP it got the Force Quit/Wait dialog; Escape with no click, then a click on Wait, hid it and left the app running, and it came back; a window over the hung one covered it and got the click there; a click on Force Quit killed the app, and Enter with no click killed a second one; its card and buttons are the size of GNOME 51's"
+    pass G-CLOSE-DIALOG "a Wayland window answered its pings for 8 s with no dialog; held with SIGSTOP it got the Force Quit/Wait dialog; Escape with no click, then a click on Wait, faded it out over 150 ms and left the app running, and it came back; a window over the hung one covered it and got the click there; a click on Force Quit killed the app, and Enter with no click killed a second one; its card and buttons are the size of GNOME 51's"
 }
 
 # The globals a client finds (P-SY-06, #89): wayland-info against this
@@ -5536,14 +5545,42 @@ EXT
 # Extensions in overview search (docs/extensions.md, "Answering searches"):
 # the Search sample (tuna-extension-hello under that id) declares the
 # prefix "hi " and says in its top-bar cell how many searches it was sent,
-# the last one's terms and the row chosen.
-extension_search_gate() {
-    XS_BIN="${TUNA_PROOF_BIN_DIR:-$ROOT/target/debug}/tuna-extension-hello"
-    if [ "$GRID_CANCEL_ONLY" = 1 ] || { [ ! -x "$XS_BIN" ] && [ "$INSTALLED_PACKAGE" = 1 ]; }; then
-        echo "tuna-gtk-shell-proof: G-EXTENSION-SEARCH skipped: no sample extension in this slice"
-        return 0
-    fi
-    [ -x "$XS_BIN" ] || fail G-EXTENSION-SEARCH "no sample extension at $XS_BIN"
+# the last one's terms and the row chosen. The xs_* helpers also serve
+# G-EXTENSION-BROKER-SHELL (scripts/lib/tuna-extension-broker-proof.sh);
+# xs_enable says for which gate they fail.
+xs_fail() {
+    scrot "$ARTIFACTS/$XS_SHOT-fail.png" >/dev/null 2>&1 || true
+    xdotool key Escape key Escape
+    tuna_gsettings_set org.tuna.shell.extensions enabled-extensions "[]" || true
+    rm -f "$XS_MANIFEST"
+    fail "$XS_GATE" "$1"
+}
+xs_dump() { "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$XS_DUMP" 20 "$@" >/dev/null 2>&1; }
+# xs_wait FILTER: a showing node's name matches the jq regex.
+xs_wait() {
+    for _ in $(seq 1 40); do
+        xs_dump && jq -e --arg re "$1" 'any(.[]; .showing and (.name | test($re)))' "$XS_DUMP" >/dev/null && return 0
+        sleep 0.5
+    done
+    return 1
+}
+xs_open() {
+    xdotool key Super_L
+    cstate '.overview_open' "extension search overview" || xs_fail "the overview did not open"
+    sleep 1
+}
+# The first Escape clears the search, the next closes the overview.
+xs_close() {
+    xdotool key Escape
+    cstate '.overview_open | not' "extension search closed" 3 && return 0
+    xdotool key Escape
+    cstate '.overview_open | not' "extension search closed" || xs_fail "the overview did not close"
+}
+# xs_enable GATE SHOT: turn the sample, at XS_BIN, on for GATE, whose
+# screenshots are named SHOT.
+xs_enable() {
+    XS_GATE="$1"
+    XS_SHOT="$2"
     XS_ID=org.tuna.extensions.Search
     XS_DUMP="$ARTIFACTS/a11y-extension-search.json"
     XS_MANIFEST="$XDG_DATA_HOME/tuna/extensions/$XS_ID.toml"
@@ -5557,37 +5594,11 @@ api = 1
 capabilities = ["add-indicator", "add-search-provider"]
 search-prefix = "hi "
 EXT
-    xs_fail() {
-        scrot "$ARTIFACTS/03k-extension-search-fail.png" >/dev/null 2>&1 || true
-        xdotool key Escape key Escape
-        tuna_gsettings_set org.tuna.shell.extensions enabled-extensions "[]" || true
-        rm -f "$XS_MANIFEST"
-        fail G-EXTENSION-SEARCH "$1"
-    }
-    xs_dump() { "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$XS_DUMP" 20 "$@" >/dev/null 2>&1; }
-    # xs_wait FILTER: a showing node's name matches the jq regex.
-    xs_wait() {
-        for _ in $(seq 1 40); do
-            xs_dump && jq -e --arg re "$1" 'any(.[]; .showing and (.name | test($re)))' "$XS_DUMP" >/dev/null && return 0
-            sleep 0.5
-        done
-        return 1
-    }
-    xs_open() {
-        xdotool key Super_L
-        cstate '.overview_open' "extension search overview" || xs_fail "the overview did not open"
-        sleep 1
-    }
-    # The first Escape clears the search, the next closes the overview.
-    xs_close() {
-        xdotool key Escape
-        cstate '.overview_open | not' "extension search closed" 3 && return 0
-        xdotool key Escape
-        cstate '.overview_open | not' "extension search closed" || xs_fail "the overview did not close"
-    }
     tuna_gsettings_set org.tuna.shell.extensions enabled-extensions "['$XS_ID']"
     xs_wait '^searches=0 last= chosen=$' || xs_fail "the sample never showed its cell"
-    # Text without the prefix reaches nothing: not the words, not a count.
+}
+# Text without the prefix reaches nothing: not the words, not a count.
+xs_expect_unaddressed() {
     xs_open
     xdotool type --delay 40 "wor hi wor"
     sleep 2
@@ -5595,16 +5606,29 @@ EXT
     hidden "$XS_DUMP" "Greet wor" || xs_fail "a search without the prefix was answered"
     xs_close
     xs_wait '^searches=0 last= chosen=$' || xs_fail "a search without the prefix reached the extension"
-    # With it, only the words after it.
+}
+# With it, only the words after it; the row reports back when chosen.
+xs_expect_chosen() {
     xs_open
     xdotool type --delay 40 "hi wor"
     xs_wait '^Greet wor$' || xs_fail "the extension's result is not listed"
     xs_wait '^Search sample$' || xs_fail "the result does not name its extension"
-    scrot "$ARTIFACTS/03k-extension-search.png" >/dev/null
+    scrot "$ARTIFACTS/$XS_SHOT.png" >/dev/null
     xs_dump --press "Greet wor" || xs_fail "could not press the result"
     cstate '.overview_open | not' "extension search activated" || xs_fail "the overview stayed open after the result was chosen"
     xs_wait '^searches=[1-9][0-9]* last=wor chosen=greet$' ||
         xs_fail "the chosen result, or only the words after the prefix, did not reach the extension"
+}
+extension_search_gate() {
+    XS_BIN="${TUNA_PROOF_BIN_DIR:-$ROOT/target/debug}/tuna-extension-hello"
+    if [ "$GRID_CANCEL_ONLY" = 1 ] || { [ ! -x "$XS_BIN" ] && [ "$INSTALLED_PACKAGE" = 1 ]; }; then
+        echo "tuna-gtk-shell-proof: G-EXTENSION-SEARCH skipped: no sample extension in this slice"
+        return 0
+    fi
+    [ -x "$XS_BIN" ] || fail G-EXTENSION-SEARCH "no sample extension at $XS_BIN"
+    xs_enable G-EXTENSION-SEARCH 03k-extension-search
+    xs_expect_unaddressed
+    xs_expect_chosen
     # Disabled while its row shows: the row goes, and does not come back.
     xs_open
     xdotool type --delay 40 "hi bye"

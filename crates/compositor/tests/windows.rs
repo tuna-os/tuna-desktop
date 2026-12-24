@@ -15179,6 +15179,23 @@ mod unresponsive_windows {
             sync_client(&mut f.comp, &self.conn, &mut self.queue, &mut self.client);
         }
 
+        /// What the shell commits as the dialog starts to fade out.
+        fn leave(&mut self, f: &mut Fixture) {
+            let qh = self.queue.handle();
+            let nowhere = self
+                .client
+                .compositor
+                .as_ref()
+                .unwrap()
+                .create_region(&qh, ());
+            self.surface.set_input_region(Some(&nowhere));
+            self.layer
+                .set_keyboard_interactivity(KeyboardInteractivity::None);
+            self.surface.commit();
+            self.sync(f);
+            f.manager.reconcile(&mut f.comp.state);
+        }
+
         fn unmap(mut self, f: &mut Fixture) {
             self.layer.destroy();
             self.surface.destroy();
@@ -15291,6 +15308,42 @@ mod unresponsive_windows {
         release(&mut f.manager, &mut f.comp, KEY_A);
         sync_windows(&mut f);
         assert_eq!((f.client_a.keys.len(), f.client_b.keys.len()), (2, 2));
+    }
+
+    /// closeDialog.js `vfunc_hide` fades the dialog out: the shell's
+    /// surface stays for that, asking for no input, and the keyboard and
+    /// the pointer go back to the window beneath at once.
+    #[test]
+    fn a_close_dialog_on_its_way_out_takes_no_input() {
+        let mut f = two_windows();
+        assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+        sync_windows(&mut f);
+        let (hung, frame) = (f.id_a, f.manager.geometry(f.id_a).unwrap());
+        let mut dialog = ShellDialog::map(&mut f, hung, frame);
+        let input = |f: &mut Fixture, dialog: &mut ShellDialog| {
+            press(&mut f.manager, &mut f.comp, KEY_A);
+            release(&mut f.manager, &mut f.comp, KEY_A);
+            click(f, alpha_only());
+            sync_windows(f);
+            dialog.sync(f);
+            [&f.client_a, &dialog.client]
+                .map(|client| (client.keys.len(), client.pointer_buttons.len()))
+        };
+        assert_eq!(input(&mut f, &mut dialog), [(0, 0), (2, 2)]);
+
+        dialog.leave(&mut f);
+        assert_eq!(input(&mut f, &mut dialog), [(2, 2), (2, 2)]);
+        // Nor does focus coming back to its window give it the keyboard.
+        assert!(f.manager.focus(&mut f.comp.state, Some(f.id_b)));
+        f.manager.reconcile(&mut f.comp.state);
+        assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+        f.manager.reconcile(&mut f.comp.state);
+        assert_eq!(input(&mut f, &mut dialog), [(4, 4), (2, 2)]);
+
+        // Shown again, the new dialog has both.
+        dialog.unmap(&mut f);
+        let mut dialog = ShellDialog::map(&mut f, hung, frame);
+        assert_eq!(input(&mut f, &mut dialog), [(4, 4), (2, 2)]);
     }
 
     /// A workspace switch slides the dialog along with its window: the

@@ -229,11 +229,49 @@ fn is_top_bar_namespace(namespace: &str) -> bool {
     )
 }
 
-/// Whether the grabbed popups of a `namespace` layer are GNOME's BoxPointer
-/// menus: the GTK shell's top bar and, in greeter mode, the login screen.
-fn is_boxpointer_namespace(namespace: &str, greeter: bool) -> bool {
-    namespace == tuna_shell_control::GTK_PANEL_NAMESPACE
-        || (greeter && namespace == tuna_shell_control::GREETER_NAMESPACE)
+/// A layer whose popups close as GNOME's BoxPointer (`crate::menu_close`),
+/// and so how its menus are told from its other popups.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BoxPointerLayer {
+    /// The GTK shell's top bar: its grabbed popups are menus, the others
+    /// tooltips.
+    Panel,
+    /// The login screen, in greeter mode: grabbed popups, as on the bar.
+    LoginScreen,
+    /// The shell's on-screen keyboard: every popup directly on it is one.
+    /// They are GNOME's `NoGrabPopup` and take no grab, so the text field
+    /// keeps the keyboard. `crates/osk` sets no tooltips; one added on
+    /// this layer would close as a menu, so revisit this rule first.
+    Keyboard,
+}
+
+impl BoxPointerLayer {
+    fn of(namespace: &str, greeter: bool) -> Option<Self> {
+        match namespace {
+            tuna_shell_control::GTK_PANEL_NAMESPACE => Some(Self::Panel),
+            tuna_shell_control::GREETER_NAMESPACE if greeter => Some(Self::LoginScreen),
+            tuna_shell_control::OSK_NAMESPACE => Some(Self::Keyboard),
+            _ => None,
+        }
+    }
+
+    /// Whether a popup directly on this layer is a BoxPointer menu.
+    pub fn is_menu(self, grabbed: bool) -> bool {
+        grabbed || self == Self::Keyboard
+    }
+
+    /// Whether `CloseMenuUnanimated`, a hidden panel button's request, can
+    /// mean a popup of this layer.
+    pub fn closes_unanimated(self) -> bool {
+        self == Self::Panel
+    }
+
+    /// Whether a popup opening where another one closes is that menu
+    /// opening again. The keyboard makes a new popup each time, so only
+    /// the key it stands on tells; elsewhere a menu keeps its surface.
+    pub fn reopens_by_anchor(self) -> bool {
+        self == Self::Keyboard
+    }
 }
 
 /// Whether `surface` is a mapped top bar ([`is_top_bar_namespace`]).
@@ -961,14 +999,16 @@ impl State {
         })
     }
 
-    /// Whether `surface`'s menus close as GNOME's BoxPointer
-    /// (`crate::menu_close`): the GTK shell's top bar, or the login
-    /// screen's layer when the compositor runs as the `greeter`. Like
-    /// [`Self::is_gtk_panel`], this only chooses a visual effect.
-    pub fn has_boxpointer_menus(&self, surface: &WlSurface, greeter: bool) -> bool {
-        self.panel_surfaces.iter().any(|record| {
-            &record.surface == surface && is_boxpointer_namespace(&record.namespace, greeter)
-        })
+    /// The kind of layer `surface` is when its menus close as GNOME's
+    /// BoxPointer (`crate::menu_close`): the GTK shell's top bar, its
+    /// on-screen keyboard, or the login screen's layer when the compositor
+    /// runs as the `greeter`. Like [`Self::is_gtk_panel`], this only
+    /// chooses a visual effect.
+    pub fn boxpointer_layer(&self, surface: &WlSurface, greeter: bool) -> Option<BoxPointerLayer> {
+        self.panel_surfaces
+            .iter()
+            .find(|record| &record.surface == surface)
+            .and_then(|record| BoxPointerLayer::of(&record.namespace, greeter))
     }
 
     /// Whether `surface` holds the GTK window switcher's app icons, drawn
@@ -986,9 +1026,9 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::{
-        front_to_back, hit_layer_rect, is_boxpointer_namespace, is_shell_peer,
-        is_top_bar_namespace, press_takes_keyboard, stack_rank, KeyboardInteractivity, Layer,
-        OVERVIEW_KEYBOARD_PRIORITY, OVERVIEW_KEYNAV_NAMESPACES,
+        front_to_back, hit_layer_rect, is_shell_peer, is_top_bar_namespace, press_takes_keyboard,
+        stack_rank, BoxPointerLayer, KeyboardInteractivity, Layer, OVERVIEW_KEYBOARD_PRIORITY,
+        OVERVIEW_KEYNAV_NAMESPACES,
     };
 
     #[test]
@@ -1034,18 +1074,35 @@ mod tests {
     }
 
     #[test]
-    fn the_shells_bar_and_the_login_screen_have_boxpointer_menus() {
-        use tuna_shell_control::{GREETER_NAMESPACE, GTK_PANEL_NAMESPACE};
-        assert!(is_boxpointer_namespace(GTK_PANEL_NAMESPACE, false));
-        assert!(is_boxpointer_namespace(GREETER_NAMESPACE, true));
+    fn the_shells_bar_keyboard_and_the_login_screen_have_boxpointer_menus() {
+        use tuna_shell_control::{GREETER_NAMESPACE, GTK_PANEL_NAMESPACE, OSK_NAMESPACE};
+        let of = BoxPointerLayer::of;
+        assert_eq!(of(GTK_PANEL_NAMESPACE, false), Some(BoxPointerLayer::Panel));
+        assert_eq!(of(OSK_NAMESPACE, false), Some(BoxPointerLayer::Keyboard));
+        assert_eq!(
+            of(GREETER_NAMESPACE, true),
+            Some(BoxPointerLayer::LoginScreen)
+        );
         // The login screen's name means nothing in a user's session.
-        assert!(!is_boxpointer_namespace(GREETER_NAMESPACE, false));
+        assert_eq!(of(GREETER_NAMESPACE, false), None);
         for other in [
-            tuna_shell_control::OSK_NAMESPACE,
             tuna_shell_control::INITIAL_SETUP_PANEL_NAMESPACE,
             tuna_shell_control::DASH_NAMESPACE,
         ] {
-            assert!(!is_boxpointer_namespace(other, true), "{other}");
+            assert_eq!(of(other, true), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn only_the_keyboards_popups_are_menus_without_a_grab() {
+        use BoxPointerLayer::{Keyboard, LoginScreen, Panel};
+        // keyboard.js NoGrabPopup: no grab, and no tooltips beside them.
+        assert!(Keyboard.is_menu(false));
+        // An ungrabbed popup of the bar or the login screen is a tooltip
+        // (or, at the login screen, its keyboard's popup).
+        for layer in [Panel, LoginScreen] {
+            assert!(!layer.is_menu(false), "{layer:?}");
+            assert!(layer.is_menu(true), "{layer:?}");
         }
     }
 
