@@ -1639,5 +1639,247 @@ class Transient(unittest.TestCase):
             self.assertTrue(app.refusal_problems('unlocked', dict(good, direct=direct)))
 
 
+class PickGuest:
+    """A guest with V-INTROSPECT-PICK's three windows and the GNOME share
+    dialog of xdg-desktop-portal-gnome 51 (screencastwidget.c), driven by real
+    keys: Tab enters the list at its first row and leaves it again, Down and
+    Up move in it, Enter chooses the focused row, and Share takes the focus
+    only once a row is chosen. Each fault breaks one rule."""
+    IDS = {'host': 1, 'dialog': 2, 'ordinary': 3}
+    SIZES = {'host': [480, 300], 'dialog': [320, 200], 'ordinary': [360, 240]}
+
+    def __init__(self, fault=None):
+        self.fault = fault
+        self.open, self.clients, self.started = [], {}, 0
+        self.asking = None  # the client whose dialog is open
+        self.focus = self.chosen = None
+        self.dialog_focused = False
+
+    # ---- the desktop
+    def scene(self):
+        rows = [{'id': self.IDS[role], 'rect': [100, 100, *self.SIZES['host' if self.fault == 'same_sizes' else role]],
+                 'app_id': {'host': TransientGuest.HOST, 'dialog': TransientGuest.APP}.get(role, 'org.tuna.VmScale'),
+                 'parent_window_id': 1 if role == 'dialog' else None} for role in self.open]
+        if self.asking:
+            rows.append({'id': 9, 'app_id': app.SHARE_APP, 'rect': [310, 150, 660, 500], 'parent_window_id': None})
+        return {'windows': rows, 'focused': 9 if self.asking and self.dialog_focused else 1}
+
+    def rows(self):
+        listed = [role for role in self.IDS if role in self.open]
+        if self.fault == 'dialog_missing':
+            listed = [role for role in listed if role != 'dialog']
+        if self.fault == 'stale_row' and 'dialog' not in listed:
+            listed.append('dialog')
+        return listed
+
+    def nodes(self):
+        if not self.asking:
+            return []
+        nodes = [{'role': 'button', 'name': name, 'depth': 4, 'focused': self.focus == name}
+                 for name in ('Cancel', 'Share')]
+        for role in self.rows():
+            nodes += [{'role': 'list item', 'name': '', 'depth': 8, 'focused': self.focus == role},
+                      {'role': 'label', 'name': app.PICK_TITLES[role], 'depth': 10, 'focused': False}]
+        return nodes
+
+    # ---- QEMU input
+    def click(self, x, y):
+        assert self.asking and 310 <= x < 970 and 150 <= y < 200, (x, y)
+        self.dialog_focused = True
+
+    def keys(self, *codes):
+        code, = codes
+        assert self.asking and self.dialog_focused, code
+        rows = self.rows()
+        if code == 'tab':
+            stops = ['Cancel', *(['Share'] if self.chosen else []), rows[0]]
+            here = rows[0] if self.focus in rows else self.focus
+            self.focus = stops[(stops.index(here) + 1) % len(stops)] if here in stops else stops[0]
+        elif code in ('down', 'up'):
+            index = rows.index(self.focus) + (1 if code == 'down' else -1)
+            self.focus = rows[min(max(index, 0), len(rows) - 1)]
+        elif code == 'esc':
+            self.answer(0 if self.fault == 'cancel_grants' else 1, 'host')
+        elif self.focus in rows:
+            self.chosen = self.focus
+        else:
+            assert (code, self.focus) == ('ret', 'Share'), (code, self.focus)
+            self.answer(0, 'host' if self.fault == 'wrong_window' else self.chosen)
+
+    def answer(self, response, role):
+        stream = [44, {'source_type': 1 if self.fault == 'monitor' else 2, 'size': self.SIZES[role]}]
+        streams = [stream] * (2 if self.fault == 'two_streams' else 1) if response == 0 else []
+        self.clients[self.asking].update(response=response, streams=streams)
+        self.asking = None
+
+    def frame(self, path):
+        pass
+
+    # ---- the guest agent
+    def run(self, action, *args, timeout=60):
+        if action == 'app-flatpak-host':
+            self.open.append('host')
+        elif action == 'app-flatpak-host-handle':
+            return {'handle': 'handle-1'}
+        elif action == 'app-flatpak-dialog':
+            assert args == ('handle-1',), args
+            self.open.append('dialog')
+        elif action == 'app-flatpak-stop-dialog':
+            self.open.remove('dialog')
+        elif action == 'app-flatpak-stop':
+            self.open = [role for role in self.open if role == 'ordinary']
+        elif action == 'app-scale-start':
+            self.open.append('ordinary')
+            return {'window': {'id': 3}}
+        elif action == 'app-scale-stop':
+            self.open.remove('ordinary')
+        elif action == 'app-scene':
+            return self.scene()
+        elif action == 'app-screencast-start':
+            self.started += 1
+            self.clients[args[0]] = {'response': None, 'streams': None, 'error': None, 'stage': 'Start'}
+            if self.fault == 'refused':
+                self.clients[args[0]].update(stage='CreateSession', error='AccessDenied')
+            else:
+                self.asking, self.focus, self.chosen, self.dialog_focused = args[0], None, None, False
+        elif action == 'app-screencast-tree':
+            return {'nodes': self.nodes()}
+        elif action == 'app-screencast-state':
+            return copy.deepcopy(self.clients[args[0]])
+        elif action == 'app-screencast-stop':
+            del self.clients[args[0]]
+            if self.asking == args[0] and self.fault != 'dialog_stuck':
+                self.asking = None
+        else:
+            raise AssertionError(action)
+        return {}
+
+    def close(self):
+        pass
+
+
+class Pick(unittest.TestCase):
+    def play(self, fault=None):
+        guest = PickGuest(fault)
+        with tempfile.TemporaryDirectory() as out, mock.patch.object(app, 'time', Clock()):
+            lane = app.Lane(guest, lambda: guest, out, None, 'unix:path=/unused')
+            failures = lane.run_pick()
+            lane.close()
+            evidence = json.loads((Path(out) / 'app-integration/introspect-pick.json').read_text())
+        # Whatever failed, no caller, dialog or window is left for the next gate.
+        self.assertEqual((guest.clients, guest.open, guest.asking), ({}, [], None))
+        return failures, evidence, guest
+
+    def test_the_dialog_lists_the_windows_and_shares_the_chosen_one(self):
+        failures, evidence, guest = self.play()
+        self.assertEqual(failures, [])
+        titles = app.PICK_TITLES
+        everything = sorted(titles.values())
+        self.assertEqual({case: sorted(evidence[case]['rows']) for case in ('cancel', 'pick', 'closed')},
+                         {'cancel': everything, 'pick': everything,
+                          'closed': sorted([titles['host'], titles['ordinary']])})
+        self.assertEqual(evidence['cancel']['answer']['response'], 1)
+        self.assertEqual(evidence['pick']['answer']['streams'], [[44, {'source_type': 2, 'size': [320, 200]}]])
+        self.assertEqual(guest.started, 3)
+
+    def test_each_broken_rule_fails(self):
+        for fault, message in (('dialog_missing', "missing ['Tuna VM sandbox dialog']"),
+                               ('stale_row', "closed ['Tuna VM sandbox dialog']"),
+                               ('wrong_window', "not the dialog window's [320, 200]"),
+                               ('monitor', 'source_type 1'), ('two_streams', '2 streams'),
+                               ('cancel_grants', 'cancel: Start answered 0'),
+                               ('same_sizes', 'told apart'), ('refused', 'AccessDenied')):
+            with self.subTest(fault=fault):
+                self.assertIn(message, '; '.join(self.play(fault)[0]))
+
+    def test_a_refused_start_is_not_a_share(self):
+        rects = {role: [0, 0, *size] for role, size in PickGuest.SIZES.items()}
+        good = {'response': 0, 'streams': [[44, {'source_type': 2, 'size': [320, 200]}]]}
+        self.assertEqual(app.share_problems(good, rects, 'dialog'), [])
+        for change in ({'response': 2, 'streams': []}, {'streams': []}, {'streams': [[44, {'source_type': 2}]]}):
+            self.assertTrue(app.share_problems(dict(good, **change), rects, 'dialog'), change)
+
+    def test_the_fixture_windows_carry_the_expected_titles(self):
+        lane = Path(__file__).resolve().parents[2] / 'packaging/marlin/vm-lane'
+        client = (lane / 'tuna-vm-sandbox-client.c').read_text()
+        for role in ('host', 'dialog'):
+            self.assertIn(f'"{app.PICK_TITLES[role]}"', client)
+        self.assertEqual(app.PICK_TITLES['ordinary'], 'Tuna VM scale wayland')
+        self.assertIn('title=f"Tuna VM scale {role}"', (lane / 'tuna-vm-app-integration').read_text())
+
+    def ask_portal(self, answers, stop_during=None):
+        """Run the guest's ScreenCast caller against a stub portal: its calls,
+        and the last state it published. SIGTERM arrives once the request
+        `stop_during` is made, or once the caller has its answer."""
+        calls, handlers = [], {}
+
+        class Reply:
+            def __init__(self, value):
+                self.value = value
+
+            def unpack(self):
+                return self.value
+
+        class Bus:
+            def signal_subscribe(self, *arguments):
+                handlers['response'], handlers['data'] = arguments[-2:]
+
+            def call_sync(self, _name, target, interface, method, arguments, *_rest):
+                calls.append((method, target, arguments))
+                if interface.endswith('.ScreenCast'):
+                    return Reply(('/request/' + method,))
+                return Reply(())
+
+        def iteration(_block):
+            method = calls[-1][0]
+            state = json.loads(path.read_text())
+            if method == stop_during or state['response'] is not None or state['error']:
+                handlers['term']()
+            elif method in answers:
+                handlers['response'](None, None, '/request/' + method, None, None, Reply(answers[method]),
+                                     handlers['data'])
+
+        glib = mock.Mock(Error=type('Error', (Exception,), {}), Variant=lambda _signature, value: value)
+        glib.MainContext.default.return_value.iteration = iteration
+        gio = mock.Mock()
+        gio.bus_get_sync.return_value = Bus()
+        repository = mock.Mock(Gio=gio, GLib=glib)
+        probe = {'__name__': 'probe', '__file__': 'probe'}
+        source = Path(__file__).resolve().parents[2] / 'packaging/marlin/vm-lane/tuna-vm-app-integration'
+        with mock.patch('pwd.getpwnam', return_value=mock.Mock(pw_uid=1000)):
+            exec(compile(source.read_text(), str(source), 'exec'), probe)
+        with tempfile.TemporaryDirectory() as runtime, \
+                mock.patch.dict(sys.modules, {'gi': mock.Mock(repository=repository), 'gi.repository': repository}), \
+                mock.patch('signal.alarm'), \
+                mock.patch('signal.signal', side_effect=lambda _number, handler: handlers.update(term=handler)):
+            probe['RUNTIME'] = Path(runtime)
+            path = probe['screencast_path']('0' * 16)
+            probe['screencast_worker']('0' * 16)
+            return calls, json.loads(path.read_text())
+
+    def test_the_caller_asks_for_one_window_and_closes_its_session(self):
+        stream = (44, {'source_type': 2, 'size': (320, 200)})
+        answers = {'CreateSession': (0, {'session_handle': '/session'}), 'SelectSources': (0, {}),
+                   'Start': (0, {'streams': [stream]})}
+        calls, state = self.ask_portal(answers)
+        self.assertEqual([call[:2] for call in calls][-1], ('Close', '/session'))
+        self.assertEqual([call[0] for call in calls], ['CreateSession', 'SelectSources', 'Start', 'Close'])
+        session, options = calls[1][2]
+        self.assertEqual((session, options['types'], options['multiple']), ('/session', 2, False))
+        self.assertEqual((state['response'], state['streams'], state['error']),
+                         (0, [[44, {'source_type': 2, 'size': [320, 200]}]], None))
+        # Cancelled: an answer without streams, and no error.
+        _, state = self.ask_portal(dict(answers, Start=(1, {})))
+        self.assertEqual((state['response'], state['streams'], state['error']), (1, [], None))
+        # Stopped with the dialog open: the request is closed, then the session.
+        calls, state = self.ask_portal(answers, stop_during='Start')
+        self.assertEqual([call[:2] for call in calls][-2:], [('Close', '/request/Start'), ('Close', '/session')])
+        self.assertIsNone(state['response'])
+        # Refused before any dialog: reported as an error, not as a cancel.
+        _, state = self.ask_portal(dict(answers, SelectSources=(2, {})))
+        self.assertIn('SelectSources answered 2', state['error'])
+        self.assertIsNone(state['response'])
+
+
 if __name__ == '__main__':
     unittest.main()
