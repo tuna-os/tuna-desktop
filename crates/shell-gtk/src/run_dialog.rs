@@ -200,21 +200,28 @@ pub fn terminal_command(exec: &str, exec_arg: &str, input: &str) -> String {
     format!("{exec} {exec_arg} {input}")
 }
 
+/// The command a line names, to start in the active workspace's directory
+/// when it has one.
+fn parse_command_line(line: &str) -> Result<std::process::Command, String> {
+    let argv = glib::shell_parse_argv(line).map_err(|e| e.message().to_owned())?;
+    let (program, args) = argv.split_first().ok_or("Text was empty")?;
+    let mut command = tuna_shell_host::apps::application_command(program);
+    tuna_shell_host::apps::apply_launch_directory(&mut command);
+    command.args(args);
+    Ok(command)
+}
+
 /// Spawn a command line (`Util.trySpawnCommandLine`): GLib's shell
 /// parsing, then a `PATH` search with the session's application
 /// environment. Errors read as GNOME shows them: "Command not found"
 /// for a missing program, the bare system reason otherwise, GLib's own
 /// text for an unparsable line.
 pub fn try_spawn_command_line(command: &str) -> Result<(), String> {
-    let argv = glib::shell_parse_argv(command).map_err(|e| e.message().to_owned())?;
-    let (program, args) = argv.split_first().ok_or("Text was empty")?;
-    let child = tuna_shell_host::apps::application_command(program)
-        .args(args)
-        .spawn()
-        .map_err(|e| spawn_error_text(&e))?;
+    let mut command = parse_command_line(command)?;
+    let child = command.spawn().map_err(|e| spawn_error_text(&e))?;
     // Its own app scope, as `trySpawn` asks gnome-desktop for one named
     // after argv[0], so a command typed here never runs in session.slice.
-    tuna_shell_host::app_scope::place(&program.to_string_lossy(), child.id());
+    tuna_shell_host::app_scope::place(&command.get_program().to_string_lossy(), child.id());
     // GNOME keeps the child (no double fork) and reaps it with a dummy
     // watch, so polkit sees the real parent.
     if let Ok(pid) = i32::try_from(child.id()) {
@@ -607,5 +614,17 @@ mod tests {
             .is_empty());
         let denied = std::io::Error::from_raw_os_error(libc::EACCES);
         assert_eq!(spawn_error_text(&denied), "Permission denied");
+    }
+
+    #[test]
+    fn a_command_line_starts_in_the_launch_directory() {
+        // A directory that stays, as tests launching beside this one use it too.
+        tuna_shell_host::apps::set_launch_directory(Some("/usr".into()));
+        let command = parse_command_line("touch 'a b'");
+        tuna_shell_host::apps::set_launch_directory(None);
+        let command = command.unwrap();
+        assert_eq!(command.get_current_dir(), Some(Path::new("/usr")));
+        assert_eq!(command.get_program(), "touch");
+        assert!(command.get_args().eq(["a b"]));
     }
 }
