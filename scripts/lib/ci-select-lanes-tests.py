@@ -839,7 +839,15 @@ class Selection(unittest.TestCase):
                 with self.subTest(path=path, run=run):
                     self.assertIn('desktop-proofs', pr(path, run=run))
                     self.assertIn('arch-package', pr(path, run=run))
+                    # journey builds the .deb that ships it (G-IDENTITY-DEB).
+                    self.assertIn('journey', pr(path, run=run))
                     self.assertNotIn('gtk-shell', pr(path, run=run))
+        # Its unit and activation file: only the packages install them.
+        for path in ("share/systemd/user/tuna-identityd.service",
+                     "share/dbus-1/services/org.tunaos.Identity1.service"):
+            for run in range(len(m.ROTATION)):
+                with self.subTest(path=path, run=run):
+                    self.assertEqual(pr(path, run=run), ['journey', 'arch-package'])
 
     def test_accounts_portal_runs_the_lane_that_activates_it(self):
         # #1548: arch-package installs the package and starts the portal
@@ -1371,6 +1379,41 @@ class WorkflowSync(unittest.TestCase):
         for path in run:
             with self.subTest(test=path):
                 self.assertEqual(pr(path, size=0), ['journey'])
+
+    def test_the_packaged_identity_service_reaches_the_ledger(self):
+        # #1547: G-IDENTITY-DEB is written only after the clean install
+        # passed and printed the line check-deb-clean-install ends its
+        # activation probe with.
+        steps = self.jobs['journey-package']['steps']
+        clean = next(i for i, step in enumerate(steps)
+                     if 'scripts/check-deb-clean-install package-artifacts' in step.get('run', ''))
+        script = steps[clean]['run']
+        line = 'identity service: packaged D-Bus activation OK (WhoAmI answers NoAccount)'
+        self.assertIn(f'echo "{line}"', (ROOT / 'scripts/check-deb-clean-install').read_text())
+        for output, status, passes in ((line, 0, True), (line, 1, False), ('no such line', 0, False)):
+            with self.subTest(output=output, status=status), tempfile.TemporaryDirectory() as temp:
+                checker = Path(temp) / 'scripts/check-deb-clean-install'
+                checker.parent.mkdir()
+                checker.write_text(f'#!/bin/sh\necho "{output}"\nexit {status}\n')
+                checker.chmod(0o755)
+                # GitHub's default shell for a run step.
+                result = subprocess.run(['bash', '-e', '-c', script], cwd=temp, capture_output=True,
+                                        env=dict(os.environ, RUNNER_TEMP=temp), timeout=30)
+                self.assertEqual(result.returncode == 0, passes)
+                assertions = Path(temp) / 'identity-deb/assertions.txt'
+                self.assertEqual(assertions.exists(), passes)
+                if passes:
+                    self.assertRegex(assertions.read_text(), r'\AG-IDENTITY-DEB pass \S.*\n\Z')
+        uploads = [step['with'] for step in steps[clean + 1:]
+                   if step.get('uses', '').startswith('actions/upload-artifact@')]
+        self.assertIn(('identity-deb', '${{ runner.temp }}/identity-deb/'),
+                      [(upload['name'], upload['path']) for upload in uploads])
+        ledger = self.jobs['parity-ledger']['steps']
+        self.assertIn({'name': 'identity-deb', 'path': 'ledger-in/identity-deb'},
+                      [step.get('with', {}) for step in ledger])
+        self.assertIn('--assertions ledger-in/identity-deb/assertions.txt',
+                      ' '.join(step.get('run', '') for step in ledger))
+        self.assertIn('proof:G-IDENTITY-DEB', (ROOT / 'docs/parity/P-EX-IDENTITY.md').read_text())
 
     def test_journey_proves_the_installed_greeter(self):
         # The login screen from the installed .deb's own binaries, after
