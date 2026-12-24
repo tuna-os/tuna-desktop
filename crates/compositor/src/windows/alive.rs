@@ -24,7 +24,9 @@
 //! names its window, so the compositor draws it right above that window
 //! (`scene_elements`), gives it the input there, and gives it the keyboard
 //! while its window has focus (`meta_window_focus` and
-//! `meta_window_show_close_dialog` → closeDialog.js `vfunc_focus`).
+//! `meta_window_show_close_dialog` → closeDialog.js `vfunc_focus`). While
+//! the shell fades a hidden dialog out (`vfunc_hide`) its surface is still
+//! drawn there, but asks for no keyboard and has an empty input region.
 
 use std::collections::HashMap;
 use std::time::Instant;
@@ -443,10 +445,10 @@ impl WindowManager {
         pos: Point<f64, Logical>,
     ) -> Option<(WlSurface, Point<f64, Logical>)> {
         let dialog = self.close_dialog_drawn(state, id)?;
-        Rectangle::from_size(dialog.size)
-            .to_f64()
-            .contains(dialog.placement.to_local(pos))
-            .then(|| (dialog.surface, dialog.placement.focus(pos)))
+        let local = dialog.placement.to_local(pos);
+        (Rectangle::from_size(dialog.size).to_f64().contains(local)
+            && crate::layer::accepts_input(&dialog.surface, local.to_i32_floor().into()))
+        .then(|| (dialog.surface, dialog.placement.focus(pos)))
     }
 
     /// Whether `id`'s attached modal dialog keeps a press at `pos` from
@@ -455,11 +457,18 @@ impl WindowManager {
         self.modal_target(id) != id && self.close_dialog_hit(state, id, pos).is_none()
     }
 
+    /// `id`'s close dialog where it takes the keyboard: not one that the
+    /// shell is fading out.
+    fn close_dialog_keyboard(&self, state: &State, id: u64) -> Option<WlSurface> {
+        self.close_dialog_over(state, id)
+            .map(|(dialog, _)| dialog)
+            .filter(crate::layer::surface_takes_keyboard_on_press)
+    }
+
     /// The surface that has the keyboard while `id` has focus: its close
     /// dialog, else its own.
     pub(super) fn keyboard_surface(&self, state: &State, id: u64) -> Option<WlSurface> {
-        self.close_dialog_over(state, id)
-            .map(|(dialog, _)| dialog)
+        self.close_dialog_keyboard(state, id)
             .or_else(|| self.surface_of(id))
     }
 
@@ -476,9 +485,7 @@ impl WindowManager {
             return;
         }
         let focused = self.model.focused();
-        let dialog = focused
-            .and_then(|id| self.close_dialog_over(state, id))
-            .map(|(surface, _)| surface);
+        let dialog = focused.and_then(|id| self.close_dialog_keyboard(state, id));
         if dialog == self.close_dialog_held {
             return;
         }

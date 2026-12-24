@@ -507,6 +507,18 @@
         Applies only to the scrolling layout.
       </description>
     </key>
+    <key name="workspace-backgrounds" type="a{ss}">
+      <default>{}</default>
+      <summary>Background pictures of named workspaces in the scrolling layout</summary>
+      <description>
+        Maps a workspace name from org.gnome.desktop.wm.preferences
+        workspace-names to the file:// URI of a local picture, for example
+        {'Mail': 'file:///home/me/mail.jpg'}. The desktop shows that picture
+        instead of GNOME's while the workspace is active, placed as GNOME's
+        picture-options says. Any other value shows GNOME's picture, and so
+        does the lock screen. Applies only to the scrolling layout.
+      </description>
+    </key>
     <key name="workspaces-without-top-bar" type="as">
       <default>[]</default>
       <summary>Named workspaces without the top bar in the scrolling layout</summary>
