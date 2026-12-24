@@ -285,6 +285,8 @@ impl RunDialog {
         card.add_css_class("run-dialog");
         card.set_halign(gtk::Align::Center);
         card.set_valign(gtk::Align::Center);
+        // GNOME's ModalDialog is an unnamed dialog to assistive technology.
+        card.set_accessible_role(gtk::AccessibleRole::Dialog);
         let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
         content.add_css_class("modal-dialog-content-box");
         let title = gtk::Label::new(Some(TITLE));
@@ -557,6 +559,29 @@ pub fn restart_requested() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn actual_gtk_card_is_a_dialog_to_assistive_technology() {
+        if std::env::var("TUNA_REQUIRE_RUN_DIALOG_GTK").as_deref() != Ok("1") {
+            eprintln!("skipping actual_gtk_card_is_a_dialog_to_assistive_technology: needs TUNA_REQUIRE_RUN_DIALOG_GTK=1");
+            return;
+        }
+        gtk::init().expect("GTK under X11");
+        let app = gtk::Application::builder()
+            .application_id("org.tuna.RunDialogProof")
+            .build();
+        app.register(gio::Cancellable::NONE).unwrap();
+        let ui = RunDialog::new(&app, Rc::new(|| false));
+        // GNOME's ModalDialog is an unnamed dialog holding the title, the
+        // entry and the caption (recorded run 51635268514).
+        let card = ui
+            .entry
+            .parent()
+            .and_then(|content| content.parent())
+            .expect("the entry sits in the card");
+        assert_eq!(card.accessible_role(), gtk::AccessibleRole::Dialog);
+        println!("RUN-DIALOG-ROLE pass the Run a Command card is a dialog");
+    }
 
     #[test]
     fn r_and_restart_restart_the_shell_like_gnomes_internal_commands() {

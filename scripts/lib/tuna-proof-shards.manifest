@@ -805,6 +805,7 @@ gtk-shell	protocols/assertions.txt	G-XDG-WM-BASE-7
 gtk-shell	protocols/assertions.txt	G-XWAYLAND-GRAB
 gtk-shell	qs-dim/assertions.txt	QS-DIM
 gtk-shell	remote-access-indicator/assertions.txt	REMOTE-ACCESS-INDICATOR
+gtk-shell	run-dialog-role/assertions.txt	RUN-DIALOG-ROLE
 gtk-shell	scale-1.25/assertions.txt	S-FRACTIONAL
 gtk-shell	scale-1.25/assertions.txt	S-INPUT
 gtk-shell	scale-1.25/assertions.txt	S-LOGICAL
