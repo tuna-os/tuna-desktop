@@ -1,5 +1,5 @@
-//! What comes up by itself: the window switcher, notification banners, the
-//! on-screen display and the workspace popup.
+//! What comes up by itself: the window switcher, the on-screen display
+//! and the workspace popup. Banners are in `banner.rs`.
 
 use std::sync::Arc;
 
@@ -7,8 +7,7 @@ use adw::icon::symbolic;
 use adw::shell;
 use rune::*;
 
-use crate::clock;
-use crate::session::{Cmd, Cmds, Session};
+use crate::session::{Cmds, Session};
 
 pub struct Popup {
     pub session: Arc<Session>,
@@ -68,41 +67,6 @@ pub fn switcher(p: &Popup, cx: &mut Cx<Popup>) -> El {
         .h_full()
         .padding(SWITCHER_MARGIN)
         .child(shell::switcher().w_full().child(row))
-}
-
-/// Wide enough for GNOME's banner, and as high as the longest one.
-pub const BANNER_SIZE: (f32, f32) = (521.0, 260.0);
-
-pub fn banner_view(p: &Popup, cx: &mut Cx<Popup>) -> El {
-    shell::focus_ring(cx);
-    let Some(n) = p.session.banner.as_ref().filter(|_| p.shown) else {
-        return el();
-    };
-    let id = n.id;
-    let close = shell::message_button("close-banner", "Close", "window-close-symbolic")
-        .on_press(move |p: &mut Popup| p.cmds.send(Cmd::Dismiss(id)));
-    let ago = clock::ago(jiff::Timestamp::now().as_second() as u64, n.received);
-    let mut card = shell::message(crate::panel::message(n, &ago), None, close)
-        .key("banner")
-        .role("alert")
-        .label(format!("{}: {}", n.title, n.body))
-        .hit();
-    if n.has_default {
-        card = card.on_press(move |p: &mut Popup| {
-            p.cmds.send(Cmd::Invoke(id, "default".into()));
-        });
-    }
-    if !n.actions.is_empty() {
-        let buttons = n.actions.iter().take(3).map(|(key, name)| {
-            let action = key.clone();
-            shell::text_button(&format!("action-{key}"), name, true)
-                .grow(1.0)
-                .justify_center()
-                .on_press(move |p: &mut Popup| p.cmds.send(Cmd::Invoke(id, action.clone())))
-        });
-        card = card.child(row().w_full().padding(6.0).gap(6.0).children(buttons));
-    }
-    shell::dropping(shell::banner(card).key(format!("banner-{id}")))
 }
 
 /// GNOME's OSDs and the workspace popup float this far above the bottom edge.

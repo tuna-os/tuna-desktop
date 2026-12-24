@@ -3,13 +3,19 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
 
+use jiff::civil::Date;
 use rune::Pixels;
 use tuna_auth_prompt::{Ask as Pick, DEFAULT_QUESTION};
 use tuna_shell_control::{PreviewInfo, Secret, WindowAction};
 
 use crate::consent::Choice;
+use crate::dates::Dates;
+use crate::displays::Displays;
+use crate::lock_notifications::MediaAction;
 use crate::network_secrets::Field;
+use crate::notices::{Notice, Player};
 use crate::services::Ask;
 use crate::shortcuts_overlay::Entry;
 
@@ -31,21 +37,6 @@ pub struct Window {
     /// The desktop entry of its app, or what it calls itself when there is none.
     pub app: Option<String>,
     pub focused: bool,
-}
-
-/// A notification, as a banner or in the date menu's list.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Notice {
-    pub id: u64,
-    pub app: String,
-    /// A symbolic icon's name.
-    pub icon: String,
-    pub title: String,
-    pub body: String,
-    pub received: u64,
-    /// `(key, label)`, without the default action.
-    pub actions: Vec<(String, String)>,
-    pub has_default: bool,
 }
 
 /// The on-screen display.
@@ -247,6 +238,12 @@ pub struct Session {
     pub favorites: Vec<String>,
     pub banner: Option<Notice>,
     pub notices: Vec<Notice>,
+    /// Media players, the newest first.
+    pub players: Vec<Player>,
+    pub dates: Same<Dates>,
+    pub displays: Displays,
+    /// Times of day are written with AM and PM.
+    pub twelve_hour: bool,
     pub toggles: Toggles,
     /// The colour of what is on, as `#rrggbb`.
     pub accent: &'static str,
@@ -574,8 +571,26 @@ pub enum Cmd {
     Dark(bool),
     NightLight(bool),
     DoNotDisturb(bool),
+    /// Does what a notification offers.
     Invoke(u64, String),
+    /// Answers a notification. Prints as redacted.
+    ReplyTo(u64, Secret),
+    /// Takes a notification out of the list, and its banner away.
     Dismiss(u64),
+    /// Takes only the banner away.
+    HideBanner(u64),
+    /// How much longer the banner stays. Without a time it is being read or answered.
+    KeepBanner(Option<Duration>),
+    /// The date menu shows the notifications, or no longer.
+    ListOpen(bool),
+    OpenLink(String),
+    /// The first and last day the calendar shows.
+    ShowDays(Date, Date),
+    /// Opens the calendar app on a day.
+    OpenCalendar(Date),
+    /// Something for the media player with this name on the bus.
+    Media(String, MediaAction),
+    RaisePlayer(String),
     ClearNotices,
     /// Quick settings have been opened.
     QuickOpened,

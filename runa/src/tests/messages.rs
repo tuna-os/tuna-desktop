@@ -1,0 +1,338 @@
+//! The date menu's list and calendar, and banners.
+
+use super::*;
+use crate::banner::{self, Banner};
+use crate::dates::tests::german;
+use crate::displays::{Displays, WorldClock};
+use crate::lock_notifications::MediaAction;
+use crate::notices::{Icon, Player};
+use crate::weather::{Forecast, Snapshot};
+
+fn mail(id: u64, title: &str) -> Notice {
+    Notice {
+        id,
+        title: title.into(),
+        ..notice()
+    }
+}
+
+impl<T: 'static> Surface<T> {
+    fn focus_on(&mut self, key: &str) {
+        self.runtime.update(|_, tx| tx.focus_when_shown(key, true));
+        self.settle();
+    }
+
+    fn draw_again(&mut self) {
+        self.runtime.update(|_, _| ());
+        self.settle();
+    }
+
+    fn type_in(&mut self, text: &str) {
+        for c in text.chars() {
+            self.press(Key::Text(c.to_string()));
+        }
+    }
+}
+
+fn date_menu(s: Session) -> Surface<MenuState> {
+    menu(panel::date_menu, s)
+}
+
+#[test]
+fn three_notifications_of_an_app_are_one_group_that_opens() {
+    let mut menu = date_menu(Session {
+        notices: vec![mail(9, "Third"), mail(8, "Second"), mail(7, "First")],
+        ..session()
+    });
+    let closed = menu.read();
+    assert!(closed.contains("3 notifications") && closed.contains("Third"));
+    assert!(!closed.contains("Second") && !closed.contains("First"));
+    assert_eq!(menu.click("stack-9"), []);
+    let open = menu.read();
+    assert!(
+        ["Third", "Second", "First"]
+            .iter()
+            .all(|t| open.contains(t))
+    );
+    assert_eq!(menu.click("close-8"), [Cmd::Dismiss(8)]);
+    menu.click("collapse-9");
+    assert!(!menu.read().contains("Second"));
+    // Closing the closed group closes all of it.
+    let all = [9, 8, 7].map(Cmd::Dismiss);
+    assert_eq!(menu.click("close-9"), all);
+}
+
+#[test]
+fn a_group_that_is_gone_is_closed_when_it_comes_back() {
+    let two = Session {
+        notices: vec![mail(8, "Second"), mail(7, "First")],
+        ..session()
+    };
+    let mut menu = date_menu(two.clone());
+    menu.click("stack-8");
+    let open = &mut menu.runtime.state.open_groups;
+    crate::notices::still_open(&two, open);
+    assert_eq!(open.len(), 1);
+    crate::notices::still_open(&session(), open);
+    assert!(open.is_empty());
+}
+
+#[test]
+fn links_and_keys_of_a_message() {
+    let mut menu = date_menu(Session {
+        notices: vec![Notice {
+            body: Styled::read("see <a href=\"https://example.org/\">this</a>"),
+            ..notice()
+        }],
+        ..session()
+    });
+    assert!(menu.read().contains("this"));
+    menu.focus_on("notice-7");
+    assert_eq!(menu.press(Key::Delete), [Cmd::Dismiss(7)]);
+}
+
+fn player() -> Player {
+    Player {
+        id: "org.mpris.MediaPlayer2.test".into(),
+        app: "Music".into(),
+        title: "A Song".into(),
+        artists: "A Singer".into(),
+        playing: true,
+        next: true,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn a_player_can_be_paused_from_the_menu() {
+    let playing = Session {
+        players: vec![player()],
+        ..session()
+    };
+    let mut menu = date_menu(playing.clone());
+    let id = player().id;
+    let does = |action| [Cmd::Media(id.clone(), action)];
+    assert!(menu.read().contains("Pause"));
+    assert_eq!(
+        menu.click(&format!("play-{id}")),
+        does(MediaAction::PlayPause)
+    );
+    assert_eq!(menu.click(&format!("next-{id}")), does(MediaAction::Next));
+    // It says that there is nothing before.
+    assert_eq!(menu.click(&format!("previous-{id}")), []);
+    assert_eq!(
+        menu.click(&format!("player-{id}")),
+        [Cmd::RaisePlayer(id.clone())]
+    );
+    // Players stay when the notifications are cleared.
+    assert_eq!(menu.click("clear"), []);
+    let paused = Player {
+        playing: false,
+        cover: Icon::Missing,
+        ..player()
+    };
+    menu.runtime.state.session = Arc::new(Session {
+        players: vec![paused],
+        ..playing
+    });
+    menu.draw_again();
+    assert!(menu.read().contains("\"Play\""));
+}
+
+#[test]
+fn a_german_calendar_starts_on_monday() {
+    let menu = date_menu(Session {
+        dates: Same::new(german()),
+        ..session()
+    });
+    let said = menu.read();
+    let monday = said.find("Montag").expect("the first weekday");
+    assert!(monday < said.find("Sonntag").expect("the last weekday"));
+    let today = jiff::ZonedDateTime::now().date();
+    let days = [today, today.first_of_month()].map(|day| german().day(day));
+    assert!(days.iter().all(|day| said.contains(day)), "{days:?}");
+    assert!(!said.contains("Monday"));
+}
+
+#[test]
+fn picking_a_day_turns_to_its_month() {
+    let mut menu = date_menu(session());
+    // The last day on the page is always in the next month.
+    menu.click("day-41");
+    let state = &menu.runtime.state;
+    assert_eq!(state.month, 1);
+    assert!(state.day.is_some());
+    menu.click("today");
+    let state = &menu.runtime.state;
+    assert_eq!((state.month, state.day), (0, None));
+}
+
+fn with_displays() -> Session {
+    let now = jiff::ZonedDateTime::now();
+    let noon = now.date().at(12, 0, 0, 0);
+    let noon = noon.to_zoned_datetime(now.time_zone().clone()).unwrap();
+    let start = noon.timestamp().as_second();
+    let event = |id: &str, summary: &str, start| crate::logic::CalEvent {
+        id: id.into(),
+        summary: summary.into(),
+        start,
+        end: start + 5400,
+    };
+    let clock = |city: &str, hour, offset: &str| WorldClock {
+        city: city.into(),
+        time: noon.date().at(hour, 5, 0, 0),
+        offset: offset.into(),
+    };
+    let forecast = |hours: i64, temp| Forecast {
+        update: Some(now.timestamp().as_second() + hours * 3600),
+        icon: Some("weather-clear-symbolic".into()),
+        temp: Some(temp),
+    };
+    Session {
+        displays: Displays {
+            events: Some(vec![
+                event("a", "Lunch", start),
+                event("b", "Later", start + 7 * 86400),
+            ]),
+            clocks: Some(vec![clock("Oslo", 13, "+0"), clock("Tokyo", 21, "+8")]),
+            weather: Some(Snapshot {
+                available: true,
+                has_location: true,
+                valid: true,
+                location_name: "Oslo".into(),
+                forecasts: vec![forecast(1, 3.6), forecast(2, -4.0)],
+                ..Default::default()
+            }),
+        },
+        ..session()
+    }
+}
+
+#[test]
+fn the_date_menu_shows_events_clocks_and_weather() {
+    let mut menu = date_menu(with_displays());
+    let said = menu.read();
+    for words in ["Lunch", "12:00 – 13:30", "Tokyo 21:05", "Oslo", "4°", "-4°"] {
+        assert!(said.contains(words), "{words}: {said}");
+    }
+    assert!(!said.contains("Later"));
+    let today = jiff::ZonedDateTime::now().date();
+    assert_eq!(menu.click("events"), [Cmd::OpenCalendar(today)]);
+
+    // Another day has its own events, and turning the page asks for that month's.
+    let days = session().dates.month_page(today.first_of_month());
+    let at = days.iter().position(|day| *day == today).unwrap() + 7;
+    if at < days.len() {
+        let asked = menu.click(&format!("day-{at}"));
+        assert!(matches!(asked[..], [Cmd::ShowDays(..)]), "{asked:?}");
+        assert!(menu.read().contains("Later") && !menu.read().contains("Lunch"));
+    }
+}
+
+#[test]
+fn displays_that_nothing_feeds_are_not_there() {
+    let menu = date_menu(session());
+    for key in ["events", "world-clocks", "weather"] {
+        assert!(menu.runtime.find(key).is_none(), "{key}");
+    }
+    let empty = Displays {
+        events: Some(Vec::new()),
+        clocks: Some(Vec::new()),
+        weather: Some(Snapshot {
+            available: true,
+            ..Default::default()
+        }),
+    };
+    let menu = date_menu(Session {
+        displays: empty,
+        ..session()
+    });
+    for words in ["No Events", "Add World Clocks…", "Select Weather Location…"] {
+        assert!(menu.read().contains(words), "{words}");
+    }
+}
+
+fn banner(n: Notice) -> Surface<Banner> {
+    let make = |session, cmds| {
+        let mut banner = Banner::new(cmds);
+        banner.set(session);
+        banner.shown = true;
+        banner
+    };
+    let s = Session {
+        banner: Some(n),
+        ..session()
+    };
+    Surface::new(make, banner::view, banner::SIZE, s)
+}
+
+#[test]
+fn a_banner_opens_to_its_actions() {
+    let mut banner = banner(notice());
+    assert!(banner.read().contains("New message") && banner.read().contains("Hello"));
+    assert!(banner.runtime.find("action-reply").is_none());
+    // The pointer opens it on its way, so a click closes it again.
+    banner.click("expand");
+    assert!(banner.runtime.find("action-reply").is_none());
+    banner.click("expand");
+    let acts = banner.click("action-reply");
+    assert!(acts.contains(&Cmd::Invoke(7, "reply".into())), "{acts:?}");
+    let closes = banner.click("close-banner");
+    assert!(closes.contains(&Cmd::HideBanner(7)), "{closes:?}");
+}
+
+#[test]
+fn a_banner_stays_while_the_pointer_is_on_it() {
+    let mut banner = banner(notice());
+    let (x, y) = banner.runtime.find("banner").expect("it is there");
+    banner.runtime.pointer_move(x, y);
+    banner.settle();
+    assert_eq!(banner.commands(), [Cmd::KeepBanner(None)]);
+    assert!(banner.runtime.find("action-reply").is_some());
+}
+
+fn answerable() -> Notice {
+    Notice {
+        actions: Vec::new(),
+        reply: Some("Reply".into()),
+        expanded: true,
+        ..notice()
+    }
+}
+
+#[test]
+fn a_message_is_answered_in_its_banner() {
+    let mut banner = banner(answerable());
+    banner.click("answer");
+    assert_eq!(banner.click("send"), []);
+    banner.focus_on("reply");
+    banner.type_in("private words");
+    // A click beside the field keeps what is in it.
+    assert!(
+        !banner
+            .click("banner")
+            .contains(&Cmd::Invoke(7, "default".into()))
+    );
+    let sent = banner.click("send");
+    assert_eq!(sent, [Cmd::ReplyTo(7, Secret("private words".into()))]);
+    assert!(!format!("{sent:?}").contains("private"));
+    assert!(!banner.read().contains("private words"));
+}
+
+#[test]
+fn the_lock_takes_a_reply_away() {
+    let mut banner = banner(answerable());
+    banner.click("answer");
+    banner.focus_on("reply");
+    banner.type_in("private words");
+    banner.runtime.state.gone();
+    let locked = Session {
+        locked: true,
+        ..(*banner.runtime.state.session).clone()
+    };
+    banner.runtime.state.set(Arc::new(locked));
+    banner.draw_again();
+    assert!(!banner.read().contains("private words"));
+    banner.click("answer");
+    assert!(banner.runtime.find("send").is_none());
+}

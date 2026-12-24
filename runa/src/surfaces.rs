@@ -14,6 +14,7 @@ use tuna_shell_control::{
     WORKSPACE_POPUP_NAMESPACE,
 };
 
+use crate::banner::{self, Banner};
 use crate::core;
 use crate::dialogs::{self, Run};
 use crate::guard;
@@ -74,6 +75,12 @@ trait Content: 'static {
 }
 
 impl Content for Popup {
+    fn shown(&mut self) -> &mut bool {
+        &mut self.shown
+    }
+}
+
+impl Content for Banner {
     fn shown(&mut self) -> &mut bool {
         &mut self.shown
     }
@@ -314,15 +321,19 @@ pub fn run() {
         app.overlay(
             layer(
                 GTK_BANNERS_NAMESPACE,
-                popups::BANNER_SIZE,
+                banner::SIZE,
                 ScreenEdge::Top,
-                popups::banner_view,
+                banner::view,
             )
-            .options(regions()),
-            popup(),
+            .options(keys()),
+            Banner::new(cmds.clone()),
         ),
         shell::DROP,
     );
+    let surface = banner.handle.clone();
+    banner
+        .handle
+        .update(move |b: &mut Banner, _| b.surface = Some(surface));
     let floating = |name, view| {
         layer(name, popups::OSD_SIZE, ScreenEdge::Bottom, view)
             .margin(popups::OSD_MARGIN)
@@ -465,8 +476,17 @@ pub fn run() {
                 .update(move |v: &mut Popup, _| v.session = next);
         }
         switcher.set(on && s.switcher.is_some());
+        if on && s.banner.is_some() {
+            let next = s.clone();
+            banner.handle.update(move |b: &mut Banner, _| b.set(next));
+        } else {
+            banner.handle.update(|b: &mut Banner, _| b.gone());
+        }
+        if s.locked {
+            banner.drop_now();
+        }
+        banner.set(on && s.banner.is_some());
         for (popup, on) in [
-            (&banner, on && s.banner.is_some()),
             (&osd, s.osd.is_some()),
             (&workspace, on && s.workspace_popup.is_some()),
         ] {

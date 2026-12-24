@@ -8,17 +8,20 @@ use tuna_shell_control::Secret;
 
 use crate::dialogs::{self, Run};
 use crate::lock::{self, LockScreen};
+use crate::notices::{Notice, Styled};
 use crate::overview::{self, Dash, Grid, Search};
 use crate::panel::{self, MenuState, Panel};
 use crate::popups::{self, Popup};
 use crate::prompt::{self, PromptUi};
 use crate::services::Ask;
 use crate::session::{
-    App, BusyApp, Cmd, Cmds, Dialog, Level, LockView, Needs, Notice, PowerAction, Prompt,
-    PromptField, Quick, QuickMenu, QuickRow, Redraw, RunCommand, Same, Session, Toggles, Window,
-    WindowMenu, WindowRow,
+    App, BusyApp, Cmd, Cmds, Dialog, Level, LockView, Needs, PowerAction, Prompt, PromptField,
+    Quick, QuickMenu, QuickRow, Redraw, RunCommand, Same, Session, Toggles, Window, WindowMenu,
+    WindowRow,
 };
 
+/// Notifications, media players and the calendar.
+mod messages;
 /// What other programs show, and the list of shortcuts.
 mod programs;
 
@@ -37,12 +40,12 @@ fn notice() -> Notice {
     Notice {
         id: 7,
         app: "Mail".into(),
-        icon: String::new(),
+        source: "mail".into(),
         title: "New message".into(),
-        body: "Hello".into(),
-        received: 0,
+        body: Styled::read("Hello"),
         actions: vec![("reply".into(), "Reply".into())],
         has_default: true,
+        ..Default::default()
     }
 }
 
@@ -138,6 +141,8 @@ fn menu(view: fn(&MenuState, &mut Cx<MenuState>) -> El, s: Session) -> Surface<M
         session,
         cmds,
         month: 0,
+        day: None,
+        open_groups: Default::default(),
         unfolded: None,
         shown: true,
         sender: None,
@@ -312,23 +317,6 @@ fn the_grid_opens_apps() {
         "it is in the dash already"
     );
     assert_eq!(grid.click("app-editor"), [Cmd::OpenApp("editor".into())]);
-}
-
-#[test]
-fn banners_offer_their_actions() {
-    let mut banner = popup(
-        popups::banner_view,
-        Session {
-            banner: Some(notice()),
-            ..session()
-        },
-    );
-    assert_eq!(
-        banner.click("action-reply"),
-        [Cmd::Invoke(7, "reply".into())]
-    );
-    assert_eq!(banner.click("close-banner"), [Cmd::Dismiss(7)]);
-    assert!(banner.read().contains("New message: Hello"));
 }
 
 #[test]
