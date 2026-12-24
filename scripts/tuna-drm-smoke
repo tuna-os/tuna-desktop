@@ -77,6 +77,13 @@
 #              the compositor's buffers by its pitch, for 60 frames and
 #              more; out of fullscreen the compositor's buffer is back
 #              (#1045)
+#   D-SCANOUT-COST scripts/lib/drm_frame_cost.py samples what the compositor
+#              spends per client frame while that client is scanned out
+#              directly, and in a session that differs only in having no
+#              TUNA_DIRECT_SCANOUT: direct and composited are told apart, both
+#              have frames and CPU time, and GPU time is unavailable, not
+#              zero, without the driver's counters. No threshold: vkms renders
+#              in software, so this proves the tool, not a saving (#1045)
 #   D-VRR      with TUNA_VRR=1 (#2659) the compositor reports each output's
 #              variable refresh rate. vkms has none, so this proves only that
 #              the flag is harmless there: unsupported is reported, VRR stays
@@ -205,7 +212,7 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --artifacts) ARTIFACTS="$2"; shift 2 ;;
         --seconds) SECONDS_UP="$2"; shift 2 ;;
-        --help|-h) sed -n '2,159p' "$0"; exit 0 ;;
+        --help|-h) sed -n '2,197p' "$0"; exit 0 ;;
         *) echo "tuna-drm-smoke: unknown argument $1" >&2; exit 1 ;;
     esac
 done
@@ -1784,6 +1791,28 @@ vrr_frames="$(jq '.direct_scanout[0].frames' "$CSTATE")"
 state ".direct_scanout[0].frames >= $((vrr_frames + 60))" 20 ||
     fail D-VRR "frames stopped after $vrr_frames: $(jq -c '{vrr, direct_scanout}' "$CSTATE")"
 cp "$CSTATE" "$ARTIFACTS/vrr-fullscreen.json"
+# What that costs the compositor per client frame (D-SCANOUT-COST); the
+# composited half has its own session below.
+# scanout_cost MODE LOG: sample $COMP_PID and the client that writes LOG into
+# scanout-cost-MODE.json, whose frames must have been MODE.
+scanout_cost() {
+    cost_json="$ARTIFACTS/scanout-cost-$1.json"
+    python3 "$ROOT/scripts/lib/drm_frame_cost.py" --pid "$COMP_PID" --seconds 5 \
+        --state "$CSTATE" --client-log "$2" --label "$1" >"$cost_json" 2>"$ARTIFACTS/scanout-cost-$1.stderr" ||
+        fail D-SCANOUT-COST "no complete $1 sample: $(cat "$ARTIFACTS/scanout-cost-$1.stderr"; jq -c . "$cost_json")"
+    jq -e --arg mode "$1" '.scanout.mode == $mode and .client_frames > 0 and .cpu.ms > 0
+        and .cpu.ms_per_client_frame > 0' "$cost_json" >/dev/null ||
+        fail D-SCANOUT-COST "not a $1 sample with client frames and CPU time: $(jq -c . "$cost_json")"
+    # The driver's own word on whether it counts engine time.
+    if cat /proc/"$COMP_PID"/fdinfo/* 2>/dev/null | grep '^drm-engine-' | grep -qv '^drm-engine-capacity-'; then
+        gpu_expected='.gpu.status == "available" and (.gpu.busy_ms | type) == "number"'
+    else
+        gpu_expected='.gpu.status == "unavailable" and .gpu.busy_ms == null and .gpu.ms_per_client_frame == null'
+    fi
+    jq -e "$gpu_expected" "$cost_json" >/dev/null ||
+        fail D-SCANOUT-COST "the GPU reading does not match the driver's fdinfo ($gpu_expected): $(jq -c .gpu "$cost_json")"
+}
+scanout_cost direct "$SCANOUT_LOG"
 direct_frames="$(jq '.direct_scanout[0].frames' "$CSTATE")"
 kill -USR1 "$CLIENT_PID"
 state '.direct_scanout[0] | (.in_use | not) and .fallback == "NotFullscreen"' 10 ||
@@ -1833,6 +1862,60 @@ kill -TERM "$COMP_PID"
 wait "$COMP_PID" || true
 COMP_PID=""
 if grep -q panicked "$PLANE_LOG"; then fail D-NOPANIC "panic in the cursor-plane session"; fi
+
+# The baseline of D-SCANOUT-COST: that session again, with the same settings,
+# client and flags but TUNA_DIRECT_SCANOUT, so the client is composited.
+COST_LOG="$ARTIFACTS/compositor-scanout-cost.log"
+CSTATE="$ARTIFACTS/compositor-state-scanout-cost.json"
+LOG="$COST_LOG"
+env -u DISPLAY -u WAYLAND_DISPLAY -u TUNA_DIRECT_SCANOUT \
+    XDG_RUNTIME_DIR="$RUNTIME" XDG_STATE_HOME="$ARTIFACTS/state-scanout-cost" XDG_DATA_HOME="$ARTIFACTS/data" \
+    LIBSEAT_BACKEND=seatd TUNA_DRM_DEVICE="$CARD" TUNA_COMPOSITOR_STATE="$CSTATE" \
+    TUNA_HW_CURSOR=1 TUNA_TEARING_CONTROL=1 TUNA_VRR=1 TUNA_SCALE=1 TUNA_PROOF_STALL_FILE="$STALL_FILE" \
+    "$ROOT/target/debug/tuna-compositor" --backend drm --socket tuna-drm-cost \
+    --shell-bin "$ROOT/target/debug/tuna-shell-gtk" >"$COST_LOG" 2>&1 &
+COMP_PID=$!
+state '.display_config.monitors[0].scale == 1 and (.layers | any(.namespace == "tuna-panel"))
+    and (.transitions.startup.active | not)' 30 ||
+    fail D-SCANOUT-COST "the composited session never settled at scale 1"
+POINTER_EMU_OUT="$ARTIFACTS/scanout-cost-emulator.log"
+start_pointer_emulator "$ARTIFACTS/scanout-cost-emulator.fifo"
+pemu add mouse
+thread_mouse true ||
+    fail D-SCANOUT-COST "the emulated mouse did not arrive: $(jq -c '.input_devices' "$CSTATE")"
+pemu move mouse 5000 5000 1 0
+state '.pointer_position[0] > 0' 5 || fail D-SCANOUT-COST "the emulated mouse moved nothing"
+pemu move mouse -300 -300 1 0
+COST_CLIENT_LOG="$ARTIFACTS/scanout-cost-client.log"
+env -u DISPLAY XDG_RUNTIME_DIR="$RUNTIME" WAYLAND_DISPLAY=tuna-drm-cost \
+    "$ROOT/target/debug/examples/tuna-scanout-client" "$CARD" >"$COST_CLIENT_LOG" 2>&1 7>&- &
+CLIENT_PID=$!
+end=$(($(date +%s) + 20))
+until grep -q '^FRAMES 60$' "$COST_CLIENT_LOG"; do
+    if [ "$(date +%s)" -gt "$end" ] || ! kill -0 "$CLIENT_PID" 2>/dev/null; then
+        fail D-SCANOUT-COST "the composited client drew fewer than 60 frames: $(tail -n 3 "$COST_CLIENT_LOG")"
+    fi
+    sleep 0.1
+done
+state '.pointer_fullscreen_blocked and (has("direct_scanout") | not)' 5 ||
+    fail D-SCANOUT-COST "the baseline is not a fullscreen window without direct scanout: $(jq -c '{pointer_fullscreen_blocked, direct_scanout}' "$CSTATE")"
+scanout_cost composited "$COST_CLIENT_LOG"
+kill "$CLIENT_PID"
+wait "$CLIENT_PID" 2>/dev/null || true
+CLIENT_PID=""
+exec 7>&-
+wait "$POINTER_EMU_PID" 2>/dev/null || true
+POINTER_EMU_PID=""
+kill -TERM "$COMP_PID"
+wait "$COMP_PID" || true
+COMP_PID=""
+if grep -q panicked "$COST_LOG"; then fail D-NOPANIC "panic in the scanout-cost session"; fi
+# cost_figures MODE: that sample's CPU cost, for the pass message.
+cost_figures() {
+    jq -r '"\(.cpu.ms_per_client_frame) ms of compositor CPU per client frame over \(.client_frames) \(.label) frames"' \
+        "$ARTIFACTS/scanout-cost-$1.json"
+}
+pass D-SCANOUT-COST "$(cost_figures direct), $(cost_figures composited), GPU time $(jq -r .gpu.status "$ARTIFACTS/scanout-cost-direct.json"); these are software-rendering figures from vkms, NOT a GPU measurement, and no saving is claimed"
 if [ -n "$POINTER_SCHEMA_DIR_BEFORE" ]; then
     GSETTINGS_SCHEMA_DIR="$POINTER_SCHEMA_DIR_BEFORE"
 else

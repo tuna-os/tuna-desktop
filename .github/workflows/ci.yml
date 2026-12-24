@@ -1196,6 +1196,7 @@ jobs:
       - run: python3 scripts/tests/test_colord_startup.py
       - run: python3 -m py_compile scripts/tuna-drm-dual scripts/lib/drm_dual.py scripts/lib/drm_kms_readback.py scripts/tuna-scroll-parity-proof scripts/lib/tuna-uinput-scroll.py tests/gnome-reference/scroll-logind.py
       - run: python3 scripts/tests/test_drm_dual.py
+      - run: python3 scripts/tests/test_drm_frame_cost.py
       - run: python3 scripts/tests/test_drm_input_startup.py
       - run: scripts/ci-install-vkms
       # Installer/helper qualification above deliberately uses the merge ref.
