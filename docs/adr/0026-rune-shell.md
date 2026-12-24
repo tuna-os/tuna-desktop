@@ -53,8 +53,10 @@ takes over, not whether.
 
 When all of these hold:
 
-- its lock screen, password dialogs and consent dialogs have passed a security
-  review (#2671, #2642), and the gaps in #2643 are closed;
+- its password and consent dialogs have passed a security review (#2642), and
+  the gaps in #2643 are closed. The owner reports that the lock screen passed
+  its review (#2671); a later change to it, or to the pinned Rune or
+  rune-adwaita, is reviewed again as ADR 0025 says;
 - Orca reads its open menus (#2562), and input methods and the on-screen
   keyboard work (#2563);
 - it covers what the GTK shell covers for the parity ledger's rows (#2557 to
@@ -80,8 +82,8 @@ proven.
 
 - **Keep Runa an experiment** and decide again later, as ADR 0018 had it. The
   owner decided against it.
-- **Switch at once.** Rejected: the lock screen and the password dialogs have
-  had no security review, and accessibility is not proven.
+- **Switch at once.** Rejected: the password dialogs have had no security
+  review, and accessibility is not proven.
 - **Mix Rune and GTK in one shell process.** Still rejected, for ADR 0018's
   reasons: two event loops, text stacks and accessibility bridges.
 
