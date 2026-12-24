@@ -156,7 +156,8 @@ mod keyring_exchange;
 mod keyring_prompter;
 mod launcher_entry;
 mod layout_mode;
-// The tour's window, which drives this, is a later part of #2015.
+// The tour's window, which drives this with the `layout_event`
+// feature, is a later part of #2015.
 #[cfg_attr(not(test), expect(dead_code))]
 mod layout_tour;
 mod live_apps;
@@ -2058,7 +2059,8 @@ fn quick_settings_popover(
     brightness_controller: &Rc<brightness_service::Controller>,
     icons: PanelIcons,
     extension_host: &Rc<extensions::Host>,
-) -> gtk::Popover {
+) -> (gtk::Popover, Rc<services::PowerSaver>) {
+    let power_saver = Rc::new(services::PowerSaver::default());
     let popover = transient::MenuPopover::new_popover();
     popover.add_css_class("tuna-shell-popover");
     popover.add_css_class("tuna-qs");
@@ -2974,6 +2976,7 @@ fn quick_settings_popover(
         wwan_menu,
         location_agent,
         power_mode,
+        power_saver: power_saver.clone(),
         power_header: power_menu_ui.header_icon.clone(),
         power_items,
         panel_mic: icons.mic,
@@ -3118,7 +3121,7 @@ fn quick_settings_popover(
         });
     }
     popover.set_child(Some(&scroll));
-    popover
+    (popover, power_saver)
 }
 
 /// Open a GNOME Settings panel, as the quick-settings menus' "… Settings"
@@ -3778,7 +3781,7 @@ fn build(app: &adw::Application) {
             }
         });
     }
-    let qs = quick_settings_popover(
+    let (qs, power_saver) = quick_settings_popover(
         app,
         &shell,
         &notify,
@@ -3870,6 +3873,10 @@ fn build(app: &adw::Application) {
         },
     );
     workspace_names.set_active(active_workspace_position(&shell.borrow()));
+    // A workspace switch runs this with `shell` borrowed.
+    workspace_names.connect_directory(|directory| {
+        tuna_shell_host::apps::set_launch_directory(directory.map(Into::into));
+    });
     // Scroll mode's position bar (#2010).
     let strip_view_bar = strip_view::Bar::new();
     panel_left.append(strip_view_bar.widget());
@@ -4381,6 +4388,15 @@ fn build(app: &adw::Application) {
         .attach_extension_search(extension_host.clone());
     // Tuna's opt-in Blur my Shell (org.tuna.shell.blur, off by default).
     let shell_blur = blur::ShellBlur::new(&window, &overview_ui.borrow().dash_background(), &qs);
+    {
+        // Blur my Shell's `power-saver`: no blur in the Power Saver profile.
+        let blur = Rc::downgrade(&shell_blur);
+        power_saver.follow(move |on| {
+            if let Some(blur) = blur.upgrade() {
+                blur.set_power_saver(on);
+            }
+        });
+    }
     let switcher_ui = switcher::SwitcherUi::new(app.upcast_ref(), apps.clone());
     // Keep both switcher policies live, including while a popup is open.
     {

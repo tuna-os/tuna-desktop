@@ -104,6 +104,31 @@ class StepTests(unittest.TestCase):
         self.assertEqual(manifest['steps'][2]['reason'], 'no account')
         self.assertNotIn('/pw', json.dumps(manifest['argv']))
 
+    def run_steps(self, keep):
+        """The step IDs run() goes through, and its receipt."""
+        with tempfile.TemporaryDirectory() as tmp:
+            j = self.make(Path(tmp))
+            j.args.keep_account = keep
+            ids = []
+
+            def step(sid, title, action):
+                ids.append(sid)
+                j.account = {'id': 'account_1'}
+                j.receipt['steps'].append({'id': sid, 'result': 'pass'})
+            with patch.object(j, 'step', side_effect=step):
+                j.g.unconfirmed = 0
+                self.assertTrue(j.run())
+            j.server.logout_observer.assert_called_once_with()
+            return ids, json.loads((Path(tmp) / 'manifest-spindle.json').read_text())
+
+    def test_keep_account_leaves_out_remove_and_says_so(self):
+        default, receipt = self.run_steps(keep=False)
+        self.assertEqual(default[-1], 'remove')
+        self.assertNotIn('account_kept', receipt)
+        kept, receipt = self.run_steps(keep=True)
+        self.assertEqual(kept, default[:-1])
+        self.assertIs(receipt['account_kept'], True)
+
     def test_tokens_are_recorded_as_short_hashes(self):
         self.assertEqual(len(journey.digest('secret-token')), 16)
         self.assertNotEqual(journey.digest('a'), journey.digest('b'))

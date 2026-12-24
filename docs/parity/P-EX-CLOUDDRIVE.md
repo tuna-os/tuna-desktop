@@ -20,6 +20,7 @@
 - proof:G-CLOUDDRIVE-WEBDAV
 - proof:G-CLOUDDRIVE-STATUS
 - proof:G-CLOUDDRIVE-SCHEDULE
+- proof:G-CLOUDDRIVE-AUTO-PAUSE
 - proof:G-CLOUDDRIVE-ACCOUNT
 - proof:G-CLOUDDRIVE-ACCOUNT-LIVE
 - proof:G-QS-CLOUD-DRIVES
@@ -136,6 +137,18 @@
 - cargo:dropping_the_handle_stops_syncing_and_releases_the_drives
 - cargo:syncing_ends_when_the_connection_closes
 - cargo:a_slow_drive_does_not_delay_another
+- cargo:syncing_pauses_by_itself_on_a_metered_connection_and_in_power_saver_mode_over_the_bus
+- cargo:a_user_pause_outlasts_the_automatic_ones_over_the_bus
+- cargo:a_second_follower_replaces_the_first
+- cargo:services_that_are_absent_leave_or_answer_wrongly_do_not_pause
+- cargo:a_service_that_does_not_answer_holds_up_the_start_only_shortly
+- cargo:following_ends_when_a_connection_closes
+- cargo:each_pause_reason_applies_alone_and_ends
+- cargo:the_first_of_several_pause_reasons_is_told
+- cargo:a_pause_override_ends_with_its_reason
+- cargo:a_reason_that_starts_during_a_pause_override_pauses
+- cargo:a_user_pause_and_resume_under_a_condition
+- cargo:a_resume_without_a_pause_stores_nothing
 - cargo:a_nextcloud_account_gets_a_synced_folder_over_the_bus
 - cargo:without_online_accounts_there_are_no_drives
 - cargo:accounts_that_are_no_enabled_nextcloud_are_not_reported
@@ -187,6 +200,7 @@
 The `org.tuna.CloudDrive1` D-Bus contract, the sync core and a WebDAV engine for Nextcloud exist (`crates/clouddrive`, a library, which keeps pins and synced versions across a restart and uploads new local files), tested on a private bus against a mock remote and a small WebDAV test server.
 The WebDAV engine has not been tested against a real Nextcloud.
 The service can sync its drives by itself on a timer, which backs off after failures and respects the pause; nothing starts the service yet, and there is no file watch.
+The service can also pause by itself on a metered connection and in power-saver mode, gives the reason over D-Bus, and lets a person override it until the reason ends. This is tested only against stand-ins for NetworkManager and the power profiles service. The shell's tile shows such a pause as paused and can override it, but does not give the reason yet.
 The library can open a drive, in a new folder of its own, for each Nextcloud account in GNOME Online Accounts (GOA) that has Files switched on. A running service follows accounts that are added, switched off or on, changed or removed, without a restart, and leaves the files of an account that is switched off or removed in place. This is tested only against a stand-in for GOA and the WebDAV test server.
 The contract can give a file's web address, and a Files menu plugin (`share/nautilus-python/extensions/tuna-clouddrive.py`) uses it for Open in Browser and Copy Link on cloud items ([#1979](https://github.com/tuna-os/tuna-desktop/issues/1979)). The plugin's functions are tested against the service; it is not installed yet and has not been tested inside a running Nautilus.
 The contract can list a file's earlier versions, but so far this works only against the mock remote: the WebDAV engine reports no version history, and no version can be restored.

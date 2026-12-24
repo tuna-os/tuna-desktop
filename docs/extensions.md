@@ -432,8 +432,9 @@ reason. The "was turned off" notice appears once for each such failure,
 also for one that happened while the shell was away, and the Extensions
 window shows the sandbox status. Overview search works too, but its rows
 go at once when the broker is lost and return only when the search text
-changes. This is a prototype: `tuna-extensions dev` and picking up a
-replaced executable do not work in this mode yet.
+changes. A running extension whose executable is replaced is restarted, also
+when that happened while the shell was away. This is a prototype:
+`tuna-extensions dev` does not work in this mode yet.
 
 ### Process environment
 

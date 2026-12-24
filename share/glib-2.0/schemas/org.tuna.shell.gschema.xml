@@ -519,6 +519,19 @@
         does the lock screen. Applies only to the scrolling layout.
       </description>
     </key>
+    <key name="workspace-directories" type="a{ss}">
+      <default>{}</default>
+      <summary>Directories of named workspaces in the scrolling layout</summary>
+      <description>
+        Maps a workspace name from org.gnome.desktop.wm.preferences
+        workspace-names to the absolute path of a local directory, for
+        example {'Code': '/home/me/src/project'}. Programs started from the
+        overview, the dash, app menus and the Run dialog while the workspace
+        is active start in that directory. "~" and variables are not
+        expanded. Any other value, or a directory that does not exist,
+        changes nothing. Applies only to the scrolling layout.
+      </description>
+    </key>
     <key name="workspaces-without-top-bar" type="as">
       <default>[]</default>
       <summary>Named workspaces without the top bar in the scrolling layout</summary>
@@ -1342,6 +1355,17 @@
         are not read, as Blur my Shell 2 and later ignore them. Wave is
         not drawn, since its animation would repaint continuously.
         Empty by default: Tuna's own look.
+      </description>
+    </key>
+    <key name="power-saver" type="b">
+      <default>true</default>
+      <summary>Whether to disable blur effects in Power Saver mode</summary>
+      <description>
+        While the power profile is Power Saver, nothing is blurred: the
+        shell, the windows of applications and the overview, and the lock
+        screen keeps GNOME's own look. The blur comes back live with
+        another profile, or when this is false. On by default, as in Blur
+        my Shell.
       </description>
     </key>
   </schema>

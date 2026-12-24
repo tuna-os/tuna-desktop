@@ -127,6 +127,18 @@ case "$1" in
                     done
                     exit 1
                 fi
+                if [ "$TUNA_GREF_TEST_MODE" = transient-motion ]; then
+                    printf 'script %s\nGREF transient motion done\n' "$(printf '%s\n' "$@" | grep '^GREF_SCRIPT=')"
+                    exit 0
+                fi
+                if [ "$TUNA_GREF_TEST_MODE" = transient-motion-error ]; then
+                    for arg in "$@"; do
+                        case "$arg" in
+                            *:/out:Z) printf '{"stage":"osd-show","error":"fake osd boom"}\n' >"${arg%:/out:Z}/transient-motion.json" ;;
+                        esac
+                    done
+                    exit 1
+                fi
                 if [ "$TUNA_GREF_TEST_MODE" = overview-transitions ]; then
                     printf 'script %s\nGREF overview transitions done\n' "$(printf '%s\n' "$@" | grep '^GREF_SCRIPT=')"
                     exit 0
@@ -498,10 +510,27 @@ printf 'image synthetic\n' >"$TMP/fake-desktop-motion/image.txt"
 python3 "$ROOT/scripts/tuna-desktop-motion-reference" --capture "$TMP/fake-desktop-motion" \
     --out "$TMP/fake-desktop-motion-reference.json" >/dev/null
 
+# --transient-motion likewise.
+mkdir -p "$TMP/transient-motion"
+TUNA_GREF_TEST_MODE=transient-motion TUNA_GREF_TEST_DIR="$TMP/transient-motion" \
+    PODMAN="$TMP/podman" "$ROOT/scripts/tuna-gnome-reference" \
+        --transient-motion --out "$TMP/out-transient-motion" >"$TMP/transient-motion.stdout" 2>"$TMP/transient-motion.stderr"
+grep -Fxq 'script GREF_SCRIPT=transient-motion.js' "$TMP/out-transient-motion/gnome-shell.log"
+check_failure_log desktop-motion 'GREF desktop motion done' --transient-motion
+grep -Fq "capture incomplete (no 'GREF transient motion done')" "$TMP/desktop-motion.stderr"
+check_failure_log transient-motion-error 'transient-motion.json: stage=osd-show error=fake osd boom' --transient-motion
+check_annotation transient-motion-error 'transient-motion.js stage=osd-show: fake osd boom'
+[ "$(grep -c 'transient-motion\.js' "$ROOT/tests/gnome-reference/run.sh")" = 2 ]
+node "$ROOT/scripts/lib/tuna-transient-motion-tests.mjs" "$TMP/fake-transient-motion"
+printf 'image synthetic\n' >"$TMP/fake-transient-motion/image.txt"
+python3 "$ROOT/scripts/tuna-transient-motion-reference" --capture "$TMP/fake-transient-motion" \
+    --out "$TMP/fake-transient-motion-reference.json" >/dev/null
+
 # --help prints the whole header and none of the code below it.
 "$ROOT/scripts/tuna-gnome-reference" --help >"$TMP/help"
 grep -Fq -- '# --swipe-motion runs swipe-motion.js' "$TMP/help"
 grep -Fq -- '# --desktop-motion runs desktop-motion.js' "$TMP/help"
+grep -Fq -- '# --transient-motion runs transient-motion.js' "$TMP/help"
 [ "$(tail -n 1 "$TMP/help")" = '# PODMAN overrides the podman command (e.g. PODMAN="sudo -n podman").' ]
 TUNA_PARITY_PRIVATE_BUS=1 "$ROOT/scripts/tuna-parity-capture" --help >"$TMP/capture-help"
 grep -Fq -- '# --keyring-prompt-only writes just 25-keyring-unlock' "$TMP/capture-help"
@@ -1627,6 +1656,7 @@ hung_line="$(capture_line 'tuna-test-window.py" Hung ')"
 python3 "$ROOT/scripts/lib/tuna-workspace-motion-reference-tests.py"
 python3 "$ROOT/scripts/lib/tuna-swipe-motion-reference-tests.py"
 python3 "$ROOT/scripts/lib/tuna-desktop-motion-reference-tests.py"
+python3 "$ROOT/scripts/lib/tuna-transient-motion-reference-tests.py"
 python3 "$ROOT/scripts/lib/tuna-overview-transitions-reference-tests.py"
 python3 "$ROOT/scripts/lib/tuna-pointer-a11y-reference-tests.py"
 python3 "$ROOT/scripts/lib/tuna-ibus-candidates-reference-tests.py"

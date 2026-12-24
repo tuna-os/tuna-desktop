@@ -3,12 +3,13 @@
 //! G-CLOUDDRIVE-PLACEHOLDER, G-CLOUDDRIVE-PIN, G-CLOUDDRIVE-CONFLICT,
 //! G-CLOUDDRIVE-RESTART, G-CLOUDDRIVE-NEWFILE, G-CLOUDDRIVE-WEB-URL,
 //! G-CLOUDDRIVE-VERSIONS, G-CLOUDDRIVE-WEB-ONLY, G-CLOUDDRIVE-FILES-MENU,
-//! G-CLOUDDRIVE-STATUS, G-CLOUDDRIVE-SCHEDULE, G-CLOUDDRIVE-ACCOUNT,
-//! G-CLOUDDRIVE-ACCOUNT-LIVE). The Files menu test needs `/usr/bin/python3` with
-//! PyGObject, and fails without.
+//! G-CLOUDDRIVE-STATUS, G-CLOUDDRIVE-SCHEDULE, G-CLOUDDRIVE-AUTO-PAUSE,
+//! G-CLOUDDRIVE-ACCOUNT, G-CLOUDDRIVE-ACCOUNT-LIVE). The Files menu test
+//! needs `/usr/bin/python3` with PyGObject, and fails without.
 
 mod support;
 
+use std::cell::RefCell;
 use std::process::Command;
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
@@ -16,13 +17,14 @@ use std::time::{Duration, Instant};
 use futures_lite::{future, StreamExt};
 use support::bus::{call, connect, Bus};
 use support::goa::{Account, Goa};
+use support::system::{self, NetworkManager, OddNetworkManager, OldPowerProfiles, PowerProfiles};
 use support::webdav::DavServer;
 use support::{give_it_time, wait_until, MockRemote, FAST, ONCE};
 use tuna_clouddrive::accounts;
 use tuna_clouddrive::drive::Drive;
 use tuna_clouddrive::engine::Engine;
 use tuna_clouddrive::schedule::Schedule;
-use tuna_clouddrive::service::{self, Folder, Syncing};
+use tuna_clouddrive::service::{self, Folder, Following, Syncing};
 use zbus::Connection;
 
 struct Session<E = MockRemote> {
@@ -31,6 +33,8 @@ struct Session<E = MockRemote> {
     client: Connection,
     /// `None` while the service is stopped.
     server: Option<Connection>,
+    /// What the service follows as the system bus, once it does.
+    system: RefCell<Option<Connection>>,
     bus: Bus,
     dir: tempfile::TempDir,
 }
@@ -52,6 +56,7 @@ impl<E: Engine + 'static> Session<E> {
             remote,
             client,
             server: None,
+            system: RefCell::default(),
             bus,
             dir,
         };
@@ -769,6 +774,267 @@ fn a_slow_drive_does_not_delay_another() {
     assert_eq!(session.remote.read("a.txt"), None);
     finish.send(()).unwrap();
     session.wait_for_upload("a.txt", "one");
+}
+
+impl Session {
+    /// The service follows the stand-ins on the session's own private bus.
+    fn follow_conditions(&self) -> Following {
+        let system = zbus::block_on(connect(&self.bus.address).build()).unwrap();
+        let server = self.server.as_ref().unwrap();
+        let following = zbus::block_on(service::follow_conditions(server, &system)).unwrap();
+        *self.system.borrow_mut() = Some(system);
+        following
+    }
+
+    fn reason(&self) -> String {
+        self.call("GetPauseReason", &()).unwrap()
+    }
+
+    fn wait_for_reason(&self, reason: &str) {
+        wait_until(&format!("the reason {reason:?}"), || {
+            self.reason() == reason
+        });
+        assert_eq!(self.status().0 == "paused", !reason.is_empty());
+    }
+
+    fn signals(&self, member: &'static str) -> zbus::MessageStream {
+        let rule = zbus::MatchRule::builder()
+            .msg_type(zbus::message::Type::Signal)
+            .interface("org.tuna.CloudDrive1")
+            .member(member)
+            .build()
+            .unwrap();
+        zbus::block_on(zbus::MessageStream::for_match_rule(
+            rule,
+            &self.client,
+            None,
+        ))
+        .unwrap()
+    }
+}
+
+/// The PauseReasonChanged signals up to the `count`th, and any more that have
+/// come by then.
+fn reason_signals(stream: &mut zbus::MessageStream, count: usize) -> Vec<String> {
+    let mut seen = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        while let Some(message) = zbus::block_on(future::poll_once(stream.next())) {
+            seen.push(message.unwrap().unwrap().body().deserialize().unwrap());
+        }
+        if seen.len() >= count {
+            return seen;
+        }
+        assert!(Instant::now() < deadline, "only the reasons {seen:?}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn syncing_pauses_by_itself_on_a_metered_connection_and_in_power_saver_mode_over_the_bus() {
+    let session = Session::start(&[]);
+    let network = NetworkManager::start(&session.bus.address, system::YES);
+    let power = PowerProfiles::start(&session.bus.address, "balanced");
+    let mut reasons = session.signals("PauseReasonChanged");
+    let mut statuses = session.signals("StatusChanged");
+    assert_eq!(session.reason(), "");
+
+    // Metered from the start: not even the first sync runs.
+    let _following = session.follow_conditions();
+    assert_eq!(session.reason(), "metered");
+    assert_eq!(session.status().0, "paused");
+    // One sync at the start and one at each end of a pause, but none by time.
+    let _syncing = session.start_syncing(ONCE);
+    session.write("a.txt", "one");
+    give_it_time();
+    assert!(session.remote.paths().is_empty());
+    assert_eq!(session.remote.listings(), 1, "only the refresh of the test");
+
+    // The person overrides it, for this connection only.
+    session.set_paused(false);
+    session.wait_for_upload("a.txt", "one");
+    assert_eq!(session.reason(), "");
+    network.set(system::GUESS_YES);
+    give_it_time();
+    assert_eq!(session.reason(), "", "it never stopped being metered");
+    // At once after each other: the end of the override is not missed.
+    network.set(system::NO);
+    network.set(system::YES);
+    session.wait_for_reason("metered");
+    session.write("b.txt", "two");
+    give_it_time();
+    assert_eq!(session.remote.read("b.txt"), None);
+
+    // From one reason to the other, still paused.
+    power.set("power-saver");
+    give_it_time();
+    assert_eq!(session.reason(), "metered");
+    network.set(system::NO);
+    session.wait_for_reason("power-saver");
+    give_it_time();
+    assert_eq!(session.remote.read("b.txt"), None);
+
+    // Resumes without a call, with one sync.
+    let listings = session.remote.listings();
+    power.set("performance");
+    session.wait_for_upload("b.txt", "two");
+    session.wait_for_reason("");
+    give_it_time();
+    assert_eq!(session.remote.listings() - listings, 1);
+
+    let expected = ["metered", "", "metered", "power-saver", ""];
+    assert_eq!(reason_signals(&mut reasons, expected.len()), expected);
+    let mut states: Vec<String> = status_signals(&mut statuses)
+        .into_iter()
+        .map(|(state, _)| state)
+        .collect();
+    // The number of files changes too.
+    states.dedup();
+    let pauses = states.iter().filter(|state| *state == "paused").count();
+    assert_eq!(pauses, 2, "{states:?}");
+}
+
+#[test]
+fn a_user_pause_outlasts_the_automatic_ones_over_the_bus() {
+    let session = Session::start(&[]);
+    let network = NetworkManager::start(&session.bus.address, system::YES);
+    let mut reasons = session.signals("PauseReasonChanged");
+    let following = session.follow_conditions();
+    let _syncing = session.start_syncing(ONCE);
+    assert_eq!(session.reason(), "metered");
+
+    session.set_paused(true);
+    assert_eq!(session.reason(), "user");
+    // Ends the pause and overrides the metered connection in one click.
+    session.set_paused(false);
+    assert_eq!(session.reason(), "");
+    session.set_paused(true);
+    network.set(system::NO);
+    give_it_time();
+    assert_eq!(session.reason(), "user");
+    session.set_paused(false);
+    assert_eq!(session.reason(), "");
+    let expected = ["metered", "user", "", "user", ""];
+    assert_eq!(reason_signals(&mut reasons, expected.len()), expected);
+
+    // An explicit request works during an automatic pause.
+    network.set(system::YES);
+    session.wait_for_reason("metered");
+    session.write("d.txt", "four");
+    session.pin("d.txt").unwrap();
+    assert_eq!(session.remote.read("d.txt").as_deref(), Some("four"));
+
+    // Without the handle nothing is followed.
+    drop(following);
+    session.wait_for_reason("");
+    network.set(system::NO);
+    network.set(system::YES);
+    give_it_time();
+    assert_eq!(session.reason(), "");
+}
+
+#[test]
+fn a_second_follower_replaces_the_first() {
+    let session = Session::start(&[]);
+    let _network = NetworkManager::start(&session.bus.address, system::YES);
+    let first = session.follow_conditions();
+    let second = session.follow_conditions();
+    drop(first);
+    give_it_time();
+    assert_eq!(session.reason(), "metered");
+    drop(second);
+    session.wait_for_reason("");
+}
+
+#[test]
+fn services_that_are_absent_leave_or_answer_wrongly_do_not_pause() {
+    let session = Session::start(&[]);
+    let address = &session.bus.address;
+    let _following = session.follow_conditions();
+    assert_eq!(session.reason(), "");
+
+    // They appear, and leave.
+    let network = NetworkManager::start(address, system::GUESS_YES);
+    session.wait_for_reason("metered");
+    network.stop();
+    session.wait_for_reason("");
+    let power = OldPowerProfiles::start(address, "power-saver");
+    session.wait_for_reason("power-saver");
+    // The newer name counts first.
+    let newer = PowerProfiles::start(address, "balanced");
+    session.wait_for_reason("");
+    newer.stop();
+    session.wait_for_reason("power-saver");
+    power.stop();
+    session.wait_for_reason("");
+
+    let odd = OddNetworkManager::start(address, "1");
+    give_it_time();
+    odd.set("3");
+    give_it_time();
+    assert_eq!(session.reason(), "");
+    odd.stop();
+
+    // The values that are not metered, and a signal of someone else.
+    for value in [system::UNKNOWN, system::NO, system::GUESS_NO, 5] {
+        let network = NetworkManager::start(address, value);
+        give_it_time();
+        assert_eq!(session.reason(), "", "{value}");
+        network.stop();
+    }
+    let _network = NetworkManager::start(address, system::NO);
+    let changed =
+        std::collections::HashMap::from([("Metered", zbus::zvariant::Variant::from(1_u32))]);
+    let follower = session
+        .system
+        .borrow()
+        .as_ref()
+        .unwrap()
+        .unique_name()
+        .unwrap()
+        .to_string();
+    let body = (NetworkManager::NAME, changed, Vec::<&str>::new());
+    let forged = session.client.emit_signal(
+        Some(follower.as_str()),
+        NetworkManager::PATH,
+        "org.freedesktop.DBus.Properties",
+        "PropertiesChanged",
+        &body,
+    );
+    zbus::block_on(forged).unwrap();
+    give_it_time();
+    assert_eq!(session.reason(), "");
+}
+
+#[test]
+fn a_service_that_does_not_answer_holds_up_the_start_only_shortly() {
+    let session = Session::start(&[]);
+    // Has the name, but nothing that answers.
+    let silent = connect(&session.bus.address).name(NetworkManager::NAME);
+    let silent = zbus::block_on(silent.build()).unwrap();
+    let _power = PowerProfiles::start(&session.bus.address, "power-saver");
+    let started = Instant::now();
+    let _following = session.follow_conditions();
+    assert!(started.elapsed() < Duration::from_secs(8));
+    assert_eq!(session.reason(), "power-saver");
+    drop(silent);
+}
+
+#[test]
+fn following_ends_when_a_connection_closes() {
+    let mut session = Session::start(&[]);
+    let _network = NetworkManager::start(&session.bus.address, system::YES);
+    // The system bus goes away.
+    let _following = session.follow_conditions();
+    assert_eq!(session.reason(), "metered");
+    zbus::block_on(session.system.take().unwrap().close()).unwrap();
+    session.wait_for_reason("");
+
+    let _following = session.follow_conditions();
+    assert_eq!(session.reason(), "metered");
+    let server = session.server.take().unwrap();
+    zbus::block_on(server.close()).unwrap();
+    session.wait_for_the_drive_to_go();
 }
 
 /// One of `ListFolders`: name and path.

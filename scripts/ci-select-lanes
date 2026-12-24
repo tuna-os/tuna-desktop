@@ -193,6 +193,8 @@ CODE_OWNED = [
     # (#2007): per-app column widths, and opening maximized, fullscreen, on a
     # named workspace or in the floating layer.
     ("crates/compositor/src/window_rules.rs", ["desktop-proofs"]),
+    # G-SCROLL-TOUR-EVENTS (#2015): what scroll mode's tour waits for.
+    ("crates/compositor/src/layout_events.rs", ["desktop-proofs"]),
     # G-SCROLL-WINDOW-ANIMATIONS (#2025): its window open and close keys.
     ("crates/compositor/src/window_lifecycle.rs", ["desktop-proofs"]),
     ("crates/compositor/tests/windows.rs", ["desktop-proofs"]),
@@ -306,14 +308,19 @@ CODE_OWNED = [
     # Scene::with_blur integrates the effect into compositor rendering.
     ("crates/compositor/src/runtime.rs", ["blur-parity"]),
     # A real browser's tab drag runs only there (G-TOPLEVEL-DRAG-BROWSER);
-    # gtk-shell's G-TOPLEVEL-DRAG drives a probe client.
+    # gtk-shell's G-TOPLEVEL-DRAG drives a probe client. The jump to
+    # another output needs two: hotplug's D-TOPLEVEL-DRAG-MONITOR.
     ("crates/compositor/src/toplevel_drag.rs", ["blur-parity"]),
-    ("crates/compositor/src/windows/toplevel_drag.rs", ["blur-parity"]),
+    ("crates/compositor/src/windows/toplevel_drag.rs", ["blur-parity", "hotplug"]),
     # Tuna's opt-in shell blur is proven there too (run-shell.sh).
     ("crates/shell-gtk/src/blur.rs", ["blur-parity"]),
     ("crates/shell-gtk/src/blur_my_shell.rs", ["blur-parity"]),
     ("crates/shell-gtk/src/resize_popup.rs", ["blur-parity"]),
     ("crates/compositor/src/windows/resize_popup.rs", ["blur-parity"]),
+    # The profile the blur's power-saver key follows, and its daemon there
+    # (G-SHELL-BLUR-POWER-SAVER).
+    ("crates/shell-gtk/src/services.rs", ["blur-parity"]),
+    ("scripts/lib/tuna-service-stubs.py", ["blur-parity"]),
     ("share/glib-2.0/schemas/*", ["blur-parity"]),
     # Window sessions: only session-restore-gtk drives them from a real GTK
     # app (#1631).
@@ -341,8 +348,9 @@ CODE_OWNED = [
     # (V-NIGHT-LIGHT-GEOCLUE) runs it against a real GeoClue daemon.
     ("crates/compositor/src/night_light_geoclue.rs", ["marlin-vm"]),
     # The nested protocol gates' client, also V-PROTOCOL-CLIENTS' in the
-    # installed session (marlin-vm's integration leg, #588).
-    ("crates/compositor/examples/protocol-probe.rs", ["marlin-vm"]),
+    # installed session (marlin-vm's integration leg, #588) and
+    # D-TOPLEVEL-DRAG-MONITOR's on vkms (hotplug).
+    ("crates/compositor/examples/protocol-probe.rs", ["marlin-vm", "hotplug"]),
 ]
 
 # fnmatch patterns: `*` also matches `/`. First matching rule wins.
@@ -425,11 +433,12 @@ OWNED = [
     ("scripts/tuna-extension-memory-proof", ["drm-smoke"]),
     ("crates/extension/tests/broker.rs", ["gtk-shell"]),
     # GNOME 51 reference capture diagnostics, its workspace-motion,
-    # workspace-swipe, swipe-motion, desktop-motion, overview-transitions,
-    # pointer-a11y, ibus-candidates, close-dialog and keyring-prompt scripts
-    # and the workspace-motion, swipe-motion, desktop-motion,
-    # overview-transitions, pointer-a11y and ibus-candidates distillers are
-    # tested without the container in desktop-proofs.
+    # workspace-swipe, swipe-motion, desktop-motion, transient-motion,
+    # overview-transitions, pointer-a11y, ibus-candidates, close-dialog and
+    # keyring-prompt scripts and the workspace-motion, swipe-motion,
+    # desktop-motion, transient-motion, overview-transitions, pointer-a11y and
+    # ibus-candidates distillers are tested without the container in
+    # desktop-proofs.
     ("scripts/tuna-gnome-reference", ["desktop-proofs"]),
     ("scripts/lib/tuna-gnome-reference-tests.sh", ["desktop-proofs"]),
     ("scripts/tuna-workspace-motion-reference", ["desktop-proofs"]),
@@ -445,6 +454,10 @@ OWNED = [
     ("scripts/lib/tuna-desktop-motion-reference-tests.py", ["desktop-proofs"]),
     ("scripts/lib/tuna-desktop-motion-tests.mjs", ["desktop-proofs"]),
     ("tests/gnome-reference/desktop-motion.js", ["desktop-proofs"]),
+    ("scripts/tuna-transient-motion-reference", ["desktop-proofs"]),
+    ("scripts/lib/tuna-transient-motion-reference-tests.py", ["desktop-proofs"]),
+    ("scripts/lib/tuna-transient-motion-tests.mjs", ["desktop-proofs"]),
+    ("tests/gnome-reference/transient-motion.js", ["desktop-proofs"]),
     ("scripts/tuna-overview-transitions-reference", ["desktop-proofs"]),
     ("scripts/lib/tuna-overview-transitions-reference-tests.py", ["desktop-proofs"]),
     ("tests/gnome-reference/overview-transitions.js", ["desktop-proofs"]),
@@ -916,6 +929,8 @@ OWNED = [
     ("tests/a11y/*.txt", [*CORE, "marlin-vm"]),
     # The nested tray proof's stub, also V-TRAY's fixture in the VM images.
     ("scripts/lib/tuna-tray-item-stub.py", ["gtk-shell", "journey", "marlin-vm"]),
+    # The nested focus-policy proof's targeting, also V-FOCUS-MODES' and V-FOCUS-CLICK's.
+    ("scripts/lib/tuna-focus-points.py", ["gtk-shell", "journey", "marlin-vm"]),
     # The nested G-IME proof's IBus engine, also V-IME's in the VM image.
     ("scripts/lib/tuna-ibus-test-engine.py", ["gtk-shell", "journey", "marlin-vm"]),
     # Both marlin images ship it as /usr/libexec/tuna-datetime-proof; the
@@ -991,6 +1006,7 @@ NO_LANE = [
     "tests/gnome-reference/workspace-swipe.js",
     "tests/gnome-reference/swipe-motion.js",
     "tests/gnome-reference/desktop-motion.js",
+    "tests/gnome-reference/transient-motion.js",
     "tests/gnome-reference/overview-transitions.js",
     ".github/workflows/gnome-motion-reference.yml",
 ]
