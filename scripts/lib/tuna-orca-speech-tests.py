@@ -588,7 +588,9 @@ class GnomeReferenceRecorder(unittest.TestCase):
             "grid", "grid-first", "grid-next", "grid-up", "grid-close",
             "qs", "qs-next", "qs-next-2", "qs-close",
             "switcher", "switcher-next", "switcher-release",
-            "notify", "notify-focus", "notify-close"])
+            "notify", "notify-focus", "notify-close",
+            "run-dialog", "run-dialog-close",
+            "lock", "lock-prompt", "lock-type", "lock-leave"])
         # The recorder's format: a mark line, then speech-dispatcher's lines.
         log = "".join(f"=== {name}\nspoken {name}\n" for name in steps)
         for name in steps:
@@ -610,7 +612,9 @@ class GnomeReferenceRecorder(unittest.TestCase):
                               ("'previews-close'", "'grid'"),
                               ("'grid-close'", "'qs'"),
                               ("'qs-close'", "'switcher'"),
-                              ("'switcher-release'", "'notify'")):
+                              ("'switcher-release'", "'notify'"),
+                              ("'notify-close'", "'run-dialog'"),
+                              ("'run-dialog-close'", "'lock'")):
             between = session[session.index(before):session.index(after)]
             self.assertIn("await showDesktop();", between, f"{before} to {after}")
 

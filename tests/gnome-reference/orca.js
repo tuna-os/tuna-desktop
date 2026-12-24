@@ -8,11 +8,14 @@
 // the overview). Then, with two probe windows open, it walks what
 // scripts/tuna-orca-speech-proof walks in Tuna Desktop: the top bar, the
 // overview search, the window previews, the app grid's tiles, quick settings,
-// Alt+Tab and a notification. The lock screen is left out: this container's
-// GDM is a stub. Each part starts from the desktop, not the overview GNOME
-// opens at login. Everything Orca says reaches OUT/spoken.log through the
-// speech-dispatcher module run.sh configures; before each step this script
-// appends a "=== <step>" line to the same file, the format
+// Alt+Tab and a notification. Last, it opens and closes the Run dialog
+// (run-dialog, run-dialog-close) and walks the lock screen: lock, raise the
+// unlock prompt (lock-prompt), type a throwaway string that is never
+// submitted (lock-type) and go back to the curtain (lock-leave). GDM here is
+// a stub, so the password question is set by this script. Each part starts
+// from the desktop, not the overview GNOME opens at login. Everything Orca
+// says reaches OUT/spoken.log through the speech-dispatcher module run.sh
+// configures; before each step this script appends a "=== <step>" line to the same file, the format
 // scripts/lib/tuna-orca-speech.py section() reads. It asserts no utterance:
 // the log is the reference the G-ORCA-SPEECH gates are derived from.
 import Clutter from 'gi://Clutter';
@@ -316,6 +319,54 @@ async function runSession() {
         for (const probe of probes)
             probe.send_signal(SIGTERM);
     }
+
+    // Last, so a failure here leaves every section above recorded.
+    await showDesktop();
+    await step('run-dialog', () => chord([Clutter.KEY_Alt_L, Clutter.KEY_F2]));
+    await step('run-dialog-close', () => chord([Clutter.KEY_Escape]));
+    await showDesktop();
+    // The lock screen, as scripts/tuna-orca-speech-proof's G-ORCA-SPEECH-LOCK
+    // walks it, up to the unlock: there is no PAM conversation to submit to.
+    const shield = Main.screenShield;
+    if (!shield)
+        throw new Error('no screen shield to lock');
+    await step('lock', async () => {
+        shield.lock(false);
+        await Scripting.sleep(3000);
+        // As capture.js: without gnome-settings-daemon the shield stays
+        // faded to black (its blanking lightbox).
+        shield._shortLightbox?.lightOff(0);
+        shield._longLightbox?.lightOff(0);
+        shield.showDialog();
+    });
+    const dialog = shield._dialog;
+    if (!dialog)
+        throw new Error('the screen shield has no unlock dialog');
+    // As capture.js: the stubbed display manager fails every verification,
+    // which would send the dialog back to the curtain.
+    dialog._fail = () => {};
+    await step('lock-prompt', async () => {
+        await chord([Clutter.KEY_Return]);
+        if (!dialog._authPrompt)
+            throw new Error('Return raised no unlock prompt');
+        if (dialog._activePage !== dialog._promptBox) {
+            print('GREF orca lock prompt dropped; raised again by the script');
+            dialog._showPrompt();
+        }
+        // Without GDM's PAM conversation the prompt asks nothing. This
+        // script sets the question, so its speech is not evidence of GDM's
+        // own prompt flow.
+        dialog._authPrompt.setMessage(null);
+        dialog._authPrompt.setQuestion('Password');
+        await Scripting.sleep(1500);
+    });
+    // Never Return: nothing can verify the text.
+    await step('lock-type', async () => {
+        for (const key of [Clutter.KEY_t, Clutter.KEY_u, Clutter.KEY_n, Clutter.KEY_a,
+            Clutter.KEY_s, Clutter.KEY_p, Clutter.KEY_e, Clutter.KEY_a, Clutter.KEY_k])
+            await chord([key]);
+    });
+    await step('lock-leave', () => chord([Clutter.KEY_Escape]));
 
     print('GREF orca done');
 }
