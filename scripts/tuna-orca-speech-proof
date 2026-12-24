@@ -30,7 +30,9 @@
 #                         ("Files button"; gnome-shell 51.2, Orca 51.2,
 #                         gnome-orca-reference run 50942676868)
 #   G-ORCA-SPEECH-SEARCH   Super opens the overview on the search entry;
-#                         typing lists both apps; Tab reaches the result
+#                         typing lists both apps and announces the default
+#                         result once, the keyboard still in the entry (as
+#                         GNOME 51 speaks it); Tab reaches the result
 #                         after the default and Shift+Tab the default
 #                         (GNOME's navigateFocus, #1516); Escape clears
 #                         the search, a second closes the overview
@@ -65,6 +67,12 @@
 #                         takes Orca with it; the next one starts Orca from
 #                         the saved screen-reader-enabled, with no key
 #                         pressed, and it reads learn mode and the top bar
+# The top bar, search, window previews, app grid tiles, quick settings,
+# Alt+Tab and notification gates were compared with a recorded GNOME 51 Orca
+# session (gnome-shell 51.2, Orca 51.2, gnome-orca-reference run
+# 51472733960); a comment at a gate says where Tuna Desktop differs. Orca 50,
+# used here, speaks a name and its role as two utterances, Orca 51 as one.
+# The app names differ because the sessions have different apps installed.
 # Writes assertions.txt for the parity ledger.
 set -eu
 
@@ -91,7 +99,7 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --display) DISPLAY_ARG="$2"; shift 2 ;;
         --artifacts) ARTIFACTS="$2"; shift 2 ;;
-        --help|-h) sed -n '2,68p' "$0"; exit 0 ;;
+        --help|-h) sed -n '2,76p' "$0"; exit 0 ;;
         *) echo "tuna-orca-speech-proof: unknown argument $1" >&2; exit 1 ;;
     esac
 done
@@ -449,6 +457,9 @@ cstate '.focused_app_id == "org.tuna.ProbeBeta"' "Beta focused" ||
 sleep 2
 
 # ---- G-ORCA-SPEECH-PANEL
+# GNOME: 'Top Bar button', 'Activities toggle button not pressed', then the
+# clock by its own text, 'Dec 24 00:28 menu'. Here the clock is named 'Date
+# and Time' and its text is the accessible description, which no gate checks.
 step panel ctrl+alt+Tab
 said G-ORCA-SPEECH-PANEL panel "Top Bar" "Activities" "toggle button not pressed."
 step panel-next Right
@@ -525,6 +536,7 @@ cstate '.focused_app_id == "org.tuna.ProbeBeta"' "Beta focused again" ||
 pass G-ORCA-SPEECH-DASH "Super then a quick Ctrl+Alt+Tab: 'org.tuna.ProbeAlpha', 'button.' (GNOME 51: 'Files button'); Escape back to 'Beta button'"
 
 # ---- G-ORCA-SPEECH-SEARCH
+# GNOME says 'Overview' as the overview opens; here the entry is read.
 step search super
 cstate '.overview_open == true' "overview open" ||
     fail G-ORCA-SPEECH-SEARCH "Super did not open the overview"
@@ -532,7 +544,19 @@ said G-ORCA-SPEECH-SEARCH search "Search" "entry" "Type to search."
 type_echo G-ORCA-SPEECH-SEARCH search-type probe ""
 said G-ORCA-SPEECH-SEARCH search-type p r o b e
 # Both apps match; which is the default (the first) follows discovery
-# order. Tab moves from the default to the other, Shift+Tab back.
+# order. The shell announces the default once the results settle, with the
+# keyboard still in the entry, as GNOME speaks it while 'probe' is typed
+# ('Grid Probe button'; gnome-orca-reference run 51472733960). Tab moves
+# from the default to the other, Shift+Tab back.
+# search_announced SECONDS: the one app announced after typing began.
+search_announced() {
+    "$PY" "$LIB" one-of "$SPOKEN" search-type "$1" "Speech Probe" "Grid Probe" 2>"$ARTIFACTS/said.err" ||
+        fail G-ORCA-SPEECH-SEARCH "typing did not announce one default result: $(tr '\n' ' ' <"$ARTIFACTS/said.err")" >&2
+}
+search_typed="$(search_announced 30)" || exit 1
+# As said: late speech stays in its own step, and a second name fails.
+sleep 1
+search_typed="$(search_announced 0)" || exit 1
 search_named() {
     for search_app in "Speech Probe" "Grid Probe"; do
         if [ "$("$PY" "$LIB" count "$SPOKEN" "$1" "$search_app")" -gt 0 ]; then
@@ -551,6 +575,8 @@ search_default="$(search_named search-default)"
 [ -n "$search_default" ] && [ "$(echo "$search_default" | wc -l)" = 1 ] &&
     [ "$search_default" != "$search_next" ] ||
     fail G-ORCA-SPEECH-SEARCH "Shift+Tab announced [$search_default] after Tab's [$search_next]; want the other result"
+[ "$search_typed" = "$search_default" ] ||
+    fail G-ORCA-SPEECH-SEARCH "typing announced [$search_typed], but the default result is [$search_default]"
 step search-clear Escape
 cstate '.overview_open == true and .overview_search == false' "search cleared" ||
     fail G-ORCA-SPEECH-SEARCH "Escape did not clear the search and keep the overview open"
@@ -559,9 +585,11 @@ step search-close Escape
 cstate '.overview_open == false' "overview closed" ||
     fail G-ORCA-SPEECH-SEARCH "a second Escape did not close the overview"
 said G-ORCA-SPEECH-SEARCH search-close "Beta button"
-pass G-ORCA-SPEECH-SEARCH "Super: 'Search', 'entry', 'Type to search.'; typing echoed 'p r o b e'; Tab: '$search_next', 'button.'; Shift+Tab: '$search_default', 'button.'; Escape cleared the search ('Search', 'entry'), Escape closed the overview"
+pass G-ORCA-SPEECH-SEARCH "Super: 'Search', 'entry', 'Type to search.'; typing echoed 'p r o b e', then the default result '$search_typed'; Tab: '$search_next', 'button.'; Shift+Tab: '$search_default', 'button.'; Escape cleared the search ('Search', 'entry'), Escape closed the overview"
 
 # ---- G-ORCA-SPEECH-PREVIEWS
+# GNOME: 'Alpha button', 'Beta button', 'Alpha button', no name for the
+# group, and silence on Up, where the search entry is read here.
 step previews super
 cstate '.overview_open == true' "overview open" ||
     fail G-ORCA-SPEECH-PREVIEWS "Super did not open the overview"
@@ -583,6 +611,8 @@ said G-ORCA-SPEECH-PREVIEWS previews-activate "Alpha button"
 pass G-ORCA-SPEECH-PREVIEWS "Tab: 'Window Previews', 'Alpha', 'button.'; Right: 'Beta', 'button.'; Left: 'Alpha', 'button.'; Up: 'Search', 'entry'; Enter on Alpha activated it ('Alpha button')"
 
 # ---- G-ORCA-SPEECH-GRID
+# GNOME: 'App grid grouping', then each tile as '<name> button', and silence
+# on Up, where the search entry is read here.
 step grid super+a
 cstate '.overview_open == true and .overview_app_grid == true' "app grid" ||
     fail G-ORCA-SPEECH-GRID "Super+A did not open the app grid"
@@ -600,6 +630,9 @@ said G-ORCA-SPEECH-GRID grid-close "Alpha button"
 pass G-ORCA-SPEECH-GRID "Super+A then Tab: 'App Grid', 'Speech Probe', 'button.'; Right: 'Grid Probe', 'button.'; Up: 'Search', 'entry'"
 
 # ---- G-ORCA-SPEECH-QS
+# GNOME: 'Take Screenshot button', 'Settings button', 'Lock Screen button';
+# closing goes straight back to the window, where the System menu is read
+# first here.
 step qs super+s
 said G-ORCA-SPEECH-QS qs "Take Screenshot" "button."
 step qs-next Tab
@@ -707,7 +740,8 @@ pass G-ORCA-SPEECH-PANEL-INACTIVE "Super+S, then Super+V, each closed on Escape:
 sleep 2
 
 # ---- G-ORCA-SPEECH-SWITCHER: Alpha was activated last, so Alt+Tab
-# selects Beta first.
+# selects Beta first. GNOME says '<app> button'; here the window's title
+# follows the app's name, without a role.
 cstate '.focused_app_id == "org.tuna.ProbeAlpha"' "Alpha focused" ||
     fail G-ORCA-SPEECH-SWITCHER "Alpha lost the focus before Alt+Tab"
 mark switcher
@@ -723,6 +757,9 @@ pass G-ORCA-SPEECH-SWITCHER "Alt+Tab: 'org.tuna.ProbeBeta: Beta'; Tab: 'org.tuna
 sleep 2
 
 # ---- G-ORCA-SPEECH-NOTIFY
+# GNOME: 'notification', then 'Tuna Proof Just now Build finished All tests
+# passed'; the arrival here leaves out the time. Super+N read only 'Main
+# stage window' there and reads the banner here.
 mark notify
 WAYLAND_DISPLAY="$SOCKET" notify-send -a "Tuna Proof" "Build finished" "All tests passed" ||
     fail G-ORCA-SPEECH-NOTIFY "notify-send failed"

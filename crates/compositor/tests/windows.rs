@@ -8369,6 +8369,98 @@ fn strip_columns_resize_on_primary_output_failover_without_losing_focus() {
     assert_eq!(f.manager.model().active_workspace(), workspace);
 }
 
+/// Direct scanout keeps a window's dmabuf hint for as long as this holds
+/// (#1045), whether or not the window shows.
+#[test]
+fn a_window_is_fullscreen_on_its_own_output_until_it_leaves() {
+    let mut f = layout_windows();
+    f.comp.state.add_output("secondary", None, 1024, 768);
+    let surface = f.manager.surface_of(f.id_b).unwrap();
+    let on = |f: &Fixture, name: &str| {
+        f.manager
+            .is_fullscreen_on(&surface, name, &f.comp.state.output_slices())
+    };
+    assert!(!on(&f, "tuna-0") && !on(&f, "secondary"));
+    assert!(f.manager.set_fullscreen(&mut f.comp.state, f.id_b, true));
+    assert!(on(&f, "tuna-0") && !on(&f, "secondary"));
+    assert!(f.manager.minimize(&mut f.comp.state, f.id_b));
+    assert!(on(&f, "tuna-0"), "hidden, but still fullscreen");
+    assert!(f.manager.set_fullscreen(&mut f.comp.state, f.id_b, false));
+    assert!(!on(&f, "tuna-0") && !on(&f, "secondary"));
+}
+
+#[test]
+fn a_fullscreen_window_moved_to_another_output_is_fullscreen_only_there() {
+    use tuna_shell_control::{Direction, WindowAction};
+    let mut f = layout_windows();
+    f.comp.state.add_output("secondary", None, 1024, 768);
+    let surface = f.manager.surface_of(f.id_b).unwrap();
+    assert!(f.manager.set_fullscreen(&mut f.comp.state, f.id_b, true));
+    for (direction, here, left) in [
+        (Direction::Right, "secondary", "tuna-0"),
+        (Direction::Left, "tuna-0", "secondary"),
+    ] {
+        let action = WindowAction::MoveToMonitor { direction };
+        assert!(f.manager.window_action(&mut f.comp.state, f.id_b, action));
+        assert!(f.manager.is_fullscreen(f.id_b));
+        let outputs = f.comp.state.output_slices();
+        assert!(f.manager.is_fullscreen_on(&surface, here, &outputs));
+        assert!(!f.manager.is_fullscreen_on(&surface, left, &outputs));
+    }
+}
+
+/// Such a window can be scanned out too, so its client must not reallocate
+/// for every notification over it.
+#[test]
+fn a_floating_window_that_covers_its_output_counts_as_fullscreen_there() {
+    let mut f = layout_windows();
+    f.comp.state.add_output("secondary", None, 1024, 768);
+    let surface = f.manager.surface_of(f.id_b).unwrap();
+    let outputs = f.comp.state.output_slices();
+    let loc = f.manager.geometry(f.id_b).unwrap().loc;
+    assert!(f.manager.move_window(f.id_b, -loc.x, -loc.y));
+    // One pixel short, exact, and spilling onto the other output.
+    for (width, covers) in [(1279, false), (1280, true), (1300, true)] {
+        assert!(f.manager.resize_window(f.id_b, width, 800));
+        assert!(!f.manager.is_fullscreen(f.id_b));
+        let on = |name| f.manager.is_fullscreen_on(&surface, name, &outputs);
+        assert_eq!(on("tuna-0"), covers, "{width}");
+        assert!(!on("secondary"), "{width}");
+    }
+    assert!(f.manager.resize_window(f.id_b, 1280, 799));
+    assert!(!f.manager.is_fullscreen_on(&surface, "tuna-0", &outputs));
+}
+
+#[test]
+fn a_fullscreen_column_stays_fullscreen_on_its_output_wherever_the_strip_scrolls() {
+    let mut f = three_windows();
+    f.comp.state.add_output("secondary", None, 1024, 768);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    let first = [f.id_a, f.id_b, f.id_c]
+        .into_iter()
+        .min_by_key(|id| f.manager.geometry(*id).unwrap().loc.x)
+        .unwrap();
+    let surface = f.manager.surface_of(first).unwrap();
+    assert!(f.manager.set_fullscreen(&mut f.comp.state, first, true));
+    assert_eq!(
+        f.manager.window_layout(first),
+        Some(WindowLayout::StripFullscreen)
+    );
+    let outputs = f.comp.state.output_slices();
+    // To either end: at the far one, the other two columns fill the output.
+    let mut offsets = Vec::new();
+    for amount in [-10_000.0, 10_000.0] {
+        assert!(f.manager.scroll_strip_view(&mut f.comp.state, amount));
+        offsets.push(f.manager.strip_offset());
+        assert!(f.manager.is_fullscreen_on(&surface, "tuna-0", &outputs));
+        assert!(!f.manager.is_fullscreen_on(&surface, "secondary", &outputs));
+    }
+    assert!(
+        offsets[1] - offsets[0] > 600.0,
+        "it did scroll: {offsets:?}"
+    );
+}
+
 #[test]
 fn exclusive_overlay_receives_navigation_and_retains_popup_system_accelerators() {
     use tuna_shell_control::{Accelerator, MODE_NORMAL, MODE_POPUP, MOD_ALT, MOD_CTRL};
