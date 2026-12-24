@@ -941,6 +941,17 @@ class World:
             self.close_settings()
             return {"released": True}
         assert sub in ("read", "attach", "await")
+        unread = self.quirks & {"profile-await-fails", "profile-card-gone", "profile-inactive", "profile-unread"}
+        if unread and self.plugs > 1:  # after the reboot
+            if sub == "await":
+                return {"gates_error": "RuntimeError: the USB sound card never came up in PipeWire"}
+            if "profile-unread" in unread:
+                return {"gates_error": "RuntimeError: pw-dump failed"}
+            if "profile-card-gone" in unread:
+                return {"card": None, "default": SINK, "default_device": 40, "stored": None, "outputs": [HDA_OUTPUT]}
+            if "profile-inactive" in unread:
+                return {"card": {"id": 70, "name": CARD, "active": None, "profiles": list(self.profiles)},
+                        "default": SINK, "default_device": 40, "stored": self.stored, "outputs": [HDA_OUTPUT]}
         if sub == "await" and "profile-no-output" in self.quirks:
             self.card = {"name": "off", "description": "Off"}
             return {"gates_error": "RuntimeError: the USB sound card never came up in PipeWire"}
@@ -1921,6 +1932,22 @@ class EndToEnd(unittest.TestCase):
                 self.assertTrue(result["journal"])
                 # The state file is read before the plug.
                 self.assertEqual(actions[0][0], "stored")
+
+    def test_a_restart_failure_blames_wireplumber_only_for_a_card_read_with_another_profile(self):
+        right = "GateError: the stored entry was right before the plug and "
+        for quirk, fact, active in (
+                ("profile-card-gone", "the card was not in PipeWire when last read", None),
+                ("profile-unread", "the card could not be read", None),
+                ("profile-inactive", "no active profile was read from the card", None),
+                ("profile-await-fails", "the card ran the chosen profile, so the failure is something else",
+                 SURROUND["name"])):
+            with self.subTest(quirk):
+                result, _ = self.restart_outcome(quirk)
+                self.assertIs(result["passed"], False)
+                self.assertTrue(result["detail"].startswith(right + fact), result["detail"])
+                self.assertNotIn("WirePlumber did not apply", result["detail"])
+                self.assertIn("never came up", result["detail"])
+                self.assertEqual(result.get("active"), active)
 
     def test_a_restart_pass_records_the_card_and_no_journal(self):
         result, _ = self.restart_outcome()

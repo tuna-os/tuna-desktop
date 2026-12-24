@@ -2347,7 +2347,8 @@ def _report_only(self, name, filename, body):
 
 def restart_conclusion(facts):
     """What became of the stored choice, from the card name and the stored
-    value read before the replugged card could touch it."""
+    value read before the replugged card could touch it. WirePlumber is blamed
+    only when the card was read running another profile."""
     before, card = facts.get("card_before_reboot"), facts.get("card")
     if card is not None and before is not None and card != before:
         return f"the card name is {card!r}, not {before!r} as before the reboot"
@@ -2357,7 +2358,16 @@ def restart_conclusion(facts):
     if stored != facts["chosen"]:
         found = "missing" if stored is None else repr(stored)
         return f"the stored entry was already {found} before the plug"
-    return "the stored entry was right before the plug and WirePlumber did not apply it"
+    right = "the stored entry was right before the plug and"
+    if "card" not in facts:
+        return f"{right} the card could not be read"
+    if card is None:
+        return f"{right} the card was not in PipeWire when last read"
+    if facts.get("active") is None:
+        return f"{right} no active profile was read from the card"
+    if facts["active"] == facts["chosen"]:
+        return f"{right} the card ran the chosen profile, so the failure is something else"
+    return f"{right} WirePlumber did not apply it"
 
 
 def run_sound_profile_restart(qmp, agent, out):
