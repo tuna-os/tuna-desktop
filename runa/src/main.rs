@@ -27,6 +27,15 @@ mod shared {
     pub mod compass_windows;
     pub mod consent;
     pub mod events;
+    /// The host of extensions, whose checks are in here and in `crates/extension`.
+    pub mod extensions {
+        pub mod crash_guard;
+        pub mod dev;
+        pub mod host;
+        pub mod registry;
+        pub mod remote;
+        pub mod watch;
+    }
     pub mod folders;
     pub mod hotplug_sniffer;
     pub mod i18n;
@@ -62,6 +71,7 @@ mod shared {
     pub mod strip_focus_mode;
     pub mod strip_position;
     pub mod switcheroo;
+    pub mod tray_identity;
     pub mod tray_switch;
     pub mod updates;
     pub mod weather;
@@ -103,13 +113,13 @@ use shared::test_settings;
 use shared::{
     app_favorites, app_integration, audio_devices, audio_selection_service, audio_state, battery,
     brightness, brightness_service, bus_names, caffeine, captive_portal, compass_windows, consent,
-    events, folders, hotplug_sniffer, i18n, ibus_lookup, introspect_forward, kbd_backlight,
-    keybindings, keyring_exchange, layout_mode, location, logic, magnifier_sync,
+    events, extensions, folders, hotplug_sniffer, i18n, ibus_lookup, introspect_forward,
+    kbd_backlight, keybindings, keyring_exchange, layout_mode, location, logic, magnifier_sync,
     monitor_switch_rules, mpris, network_secrets, printers, privacy, providers, quick_layout,
     remote_access_rules, removable_media, rfkill, run_completion, screenshot_rules,
     screenshot_screens, screenshot_selection, shell_callers, shell_dbus, shortcut_consent,
     shortcuts_overlay, sound_feedback, store, strip_focus_mode, strip_position, switcheroo,
-    tray_switch, updates, weather, welcome_rules, window_attention, wwan,
+    tray_identity, tray_switch, updates, weather, welcome_rules, window_attention, wwan,
 };
 mod a11y;
 mod app_menu;
@@ -151,6 +161,8 @@ mod direction;
 mod displays;
 mod dock;
 mod drag;
+mod ext;
+mod ext_view;
 mod extras;
 mod font;
 mod grid;

@@ -12,7 +12,7 @@ use crate::drag::{Links, Target};
 use crate::grid::{self as app_grid, Grid};
 use crate::keynav::{At, Place};
 use crate::launcher::Folder;
-use crate::results::{Hit, Section};
+use crate::results::{Hit, Program, Section};
 use crate::sheet::{self, Sheet};
 
 pub fn grid(s: Session) -> Surface<Grid> {
@@ -416,8 +416,9 @@ fn found() -> Session {
     let mut s = session();
     s.searching = true;
     s.launcher.results = Same::new(vec![Section {
-        program: 3,
+        program: Program::App(3),
         app: "calc".into(),
+        icon: None,
         hits: vec![hit("one", "Colour"), hit("two", "Cursor")],
     }]);
     s
@@ -440,11 +441,17 @@ fn what_programs_find_comes_after_the_apps() {
     // Past the one app and then the first of them.
     search.press(Key::Down);
     search.press(Key::Down);
-    assert_eq!(search.press(Key::Enter), does(Do::Result(3, "two".into())));
+    assert_eq!(
+        search.press(Key::Enter),
+        does(Do::Result(Program::App(3), "two".into()))
+    );
     search.press(Key::Up);
     search.press(Key::Up);
     assert_eq!(search.press(Key::Enter), [Cmd::OpenApp("calc".into())]);
-    assert_eq!(search.click("result-1"), does(Do::Result(3, "two".into())));
+    assert_eq!(
+        search.click("result-1"),
+        does(Do::Result(Program::App(3), "two".into()))
+    );
     assert_eq!(search.click("more-3"), does(Do::More(3)));
 }
 

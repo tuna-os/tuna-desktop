@@ -1257,7 +1257,9 @@ impl Core {
 
     fn arm_breadcrumb_expiry(self: &Rc<Self>, after: Duration) {
         let weak = Rc::downgrade(self);
-        glib::timeout_add_local_once(after, move || {
+        // Of the thread's own context, so that a host in a test leaves nothing in the default one.
+        glib::spawn_future_local(async move {
+            glib::timeout_future(after).await;
             let Some(host) = weak.upgrade() else { return };
             let now = Instant::now();
             let next = host.breadcrumb.borrow_mut().expire(now);

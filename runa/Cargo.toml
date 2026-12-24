@@ -25,6 +25,7 @@ tuna-settings = { git = "https://github.com/hanthor/rune-adwaita", rev = "0a938b
 tuna-auth-prompt = { path = "../crates/auth-prompt" }
 tuna-backlight = { path = "../crates/backlight" }
 tuna-background = { path = "../crates/background" }
+tuna-extension = { path = "../crates/extension" }
 tuna-ibus = { path = "../crates/ibus" }
 tuna-magnifier = { path = "../crates/magnifier", features = ["gio"] }
 tuna-output = { path = "../crates/output" }

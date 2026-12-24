@@ -300,6 +300,7 @@ fn tray_item() -> TrayItem {
         ..Default::default()
     };
     TrayItem {
+        identity: Default::default(),
         id: 9,
         name: "Chat".into(),
         label: String::new(),
@@ -323,6 +324,7 @@ fn the_top_bar_shows_programs_and_who_watches() {
             icon: "camera-web-symbolic".into(),
             label: "Camera in use".into(),
             alert: true,
+            tone: Default::default(),
         }],
         ..session()
     };

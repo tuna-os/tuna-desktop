@@ -32,6 +32,7 @@ use crate::dates::Dates;
 use crate::device_dialog::Devices;
 use crate::displays::{self, Sources};
 use crate::dock::{self, Dock, Overlap, Plan};
+use crate::ext::Extensions;
 use crate::extras::Extras;
 use crate::indicators::{self, Place, Status};
 use crate::input::Input;
@@ -62,7 +63,7 @@ use crate::shortcuts::{self, Does};
 use crate::shortcuts_overlay;
 use crate::switcher::{Follow, Switcher};
 use crate::tiles::{self, Tiles};
-use crate::tray::Tray;
+use crate::tray::{Tray, TrayItem};
 use crate::window_attention::WindowAttention;
 use crate::words::{ntr, ptr, ptrs, tr, tr_or, trs};
 use crate::{attention, bus_names, captive_portal, keybindings, tray_switch};
@@ -182,6 +183,13 @@ struct Core {
     sharing: Sharing,
     /// While other programs may put icons in the top bar.
     tray: Option<Tray>,
+    /// All of them, also those an extension stands for.
+    tray_items: Vec<TrayItem>,
+    extensions: Option<Rc<Extensions>>,
+    /// Where the button of the overview is, and what the compositor was told of it in which
+    /// connection.
+    activities: Option<(u32, u32)>,
+    activities_told: Option<(u64, (u32, u32))>,
     session_bus: Option<gio::DBusConnection>,
     end_session: Option<Rc<EndSession>>,
     /// The end-session dialog, and the seconds left of all it had.
@@ -322,6 +330,10 @@ fn run(
         devices: None,
         sharing: Sharing::default(),
         tray: None,
+        tray_items: Vec::new(),
+        extensions: None,
+        activities: None,
+        activities_told: None,
         session_bus: None,
         end_session: None,
         ending: None,
@@ -357,6 +369,7 @@ fn run(
     start_extras(&core);
     start_own_notices(&core);
     follow_tray(&core);
+    start_extensions(&core);
 
     start_prompts(&core);
     let input = {
@@ -623,6 +636,10 @@ fn start_prompts(core: &Shared) {
 fn refresh(core: &Shared) {
     follow_lock(core);
     follow_own_notices(core);
+    let extensions = core.borrow().extensions.clone();
+    if let Some(extensions) = extensions {
+        extensions.follow(&core.borrow().session);
+    }
     let prompts = core.borrow().prompts.clone();
     if let Some(prompts) = &prompts {
         let known = core.borrow().control.is_some();
@@ -639,6 +656,8 @@ fn refresh(core: &Shared) {
     let now = jiff::ZonedDateTime::now().datetime();
     c.session.clock = c.session.dates.clock(&now, settings);
     c.launcher.write(&mut c.session);
+    read_extensions(c);
+    tell_activities(c);
     let accent = c.interface.as_ref().filter(|s| has(s, "accent-color"));
     c.session.accent = crate::background::accent(
         &accent.map_or_else(Default::default, |s| s.string("accent-color")),
@@ -668,6 +687,7 @@ fn refresh(core: &Shared) {
         let status = services.status().into_iter();
         let status = status.chain(extras.into_iter().flat_map(|e| e.status()));
         let status = status.chain(located).chain(night).chain(recording);
+        let status = status.chain(c.extensions.iter().flat_map(|e| e.status()));
         c.session.status = indicators::arranged(status);
         c.session.volume = services.volume();
         c.session.outputs = services.outputs();
@@ -1178,16 +1198,59 @@ fn follow_tray(core: &Shared) {
                 let core = core.clone();
                 move |items| {
                     let on = core.borrow().tray.is_some();
-                    core.borrow_mut().session.tray = if on { items } else { Vec::new() };
+                    core.borrow_mut().tray_items = if on { items } else { Vec::new() };
                     refresh(&core);
                 }
             };
             let tray = on.then(|| Tray::start(shown)).flatten();
             core.borrow_mut().tray = tray;
-            core.borrow_mut().session.tray.clear();
+            core.borrow_mut().tray_items.clear();
             refresh(&core);
         });
     });
+}
+
+/// Starts the extensions the user has switched on.
+fn start_extensions(core: &Shared) {
+    let changed = {
+        let core = core.clone();
+        move || {
+            let core = core.clone();
+            glib::idle_add_local_once(move || refresh(&core));
+        }
+    };
+    let show_apps = {
+        let core = core.clone();
+        move || {
+            let core = core.clone();
+            glib::idle_add_local_once(move || command(&core, Cmd::AppGrid(true)));
+        }
+    };
+    let own = core.borrow().own.clone();
+    let extensions = Extensions::start(own, changed, show_apps);
+    core.borrow_mut().extensions = Some(extensions);
+}
+
+/// Reads what extensions show, and the tray without the programs they stand for.
+fn read_extensions(c: &mut Core) {
+    let Some(extensions) = c.extensions.clone() else {
+        return c.session.tray.clone_from(&c.tray_items);
+    };
+    c.session.extensions = extensions.shown();
+    c.session.tray = extensions.tray(&c.tray_items);
+    let results = c.session.launcher.results.clone();
+    c.session.launcher.results = extensions.with(results);
+}
+
+/// Tells the compositor where the button of the overview is.
+fn tell_activities(c: &mut Core) {
+    let (Some(at), Some(control)) = (c.activities, c.control.as_mut()) else {
+        return;
+    };
+    let told = Some((control.connection_generation(), at));
+    if c.activities_told != told && control.set_activities_bounds(at.0, at.1).is_ok() {
+        c.activities_told = told;
+    }
 }
 
 /// Changes what is known of who sees the screen, and comes back when its button may go.
@@ -1532,6 +1595,16 @@ fn execute(core: &Shared, cmd: Cmd) {
         (Cmd::Permit(id, choice), Some(p)) => return p.permit(id, choice),
         (cmd, _) => cmd,
     };
+    let extensions = core.borrow().extensions.clone();
+    let left = match extensions {
+        Some(extensions) => extensions.take(cmd),
+        None => Some(cmd),
+    };
+    let Some(cmd) = left else { return };
+    if let Cmd::ActivitiesAt(start, width) = cmd {
+        core.borrow_mut().activities = Some((start, width));
+        return;
+    }
     if let Cmd::CompleteRun(line) = cmd {
         return complete(core, line);
     }
@@ -1644,11 +1717,12 @@ fn execute(core: &Shared, cmd: Cmd) {
             Ok(())
         }
         (Cmd::HideTile(id, hide), _) => {
-            edit_tiles(c, |t| t.hide(id, hide));
+            edit_tiles(c, |t| t.hide(&id, hide));
             Ok(())
         }
         (Cmd::MoveTile(id, way), _) => {
-            edit_tiles(c, |t| t.shift(id, way));
+            let extensions = c.session.extensions.clone();
+            edit_tiles(c, |t| t.shift(&id, way, &extensions));
             Ok(())
         }
         (Cmd::QuickOpened, _) => {

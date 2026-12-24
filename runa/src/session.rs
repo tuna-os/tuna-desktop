@@ -16,6 +16,7 @@ use crate::consent::Choice;
 use crate::dates::Dates;
 use crate::displays::Displays;
 use crate::dock;
+use crate::ext::{Does, Shown};
 use crate::indicators::Status;
 use crate::input::{InputState, Request};
 use crate::keynav::Place;
@@ -326,6 +327,8 @@ pub struct Session {
     pub shared: bool,
     /// What other programs put in the top bar.
     pub tray: Vec<TrayItem>,
+    /// What extensions show.
+    pub extensions: Same<Shown>,
     pub volume: Option<Level>,
     /// Where sound can go, when there is a choice.
     pub outputs: Option<QuickMenu>,
@@ -728,15 +731,20 @@ pub enum Cmd {
     QuickOpened,
     QuickClosed,
     /// Hides this toggle of quick settings, or shows it again.
-    HideTile(&'static str, bool),
+    HideTile(String, bool),
     /// Moves it within its group.
-    MoveTile(&'static str, QsMove),
+    MoveTile(String, QsMove),
     /// The slider of the volume (true) or the microphone was let go.
     Slid(bool),
     /// Ends all sharing of the screen.
     StopSharing,
     /// Something for a program in the tray.
     Tray(TrayAsk),
+    /// Something for an extension.
+    Extension(Does),
+    /// Where the button of the overview is in the top bar: its start from the leading edge, and
+    /// its width.
+    ActivitiesAt(u32, u32),
     /// Flips a switch of the accessibility menu.
     FlipAccess(usize),
     /// Takes the keyboard off the banner.

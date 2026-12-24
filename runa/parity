@@ -281,6 +281,7 @@ class Capture:
         self.osds()
         self.input_sources()
         self.tools()
+        self.extensions()
         self.switchers()
         self.dock()
         self.own_notices()
@@ -445,6 +446,42 @@ time.sleep(60)
         field.wait()
         self.until("no text field", lambda s: not self.field(s))
         time.sleep(0.5)
+
+    def extensions(self):
+        """An extension with one of everything."""
+        folder = self.session.dir / "home/.local/share/tuna/extensions"
+        folder.mkdir(parents=True, exist_ok=True)
+        program = self.session.dir / "peer"
+        program.write_text(f"#!/bin/sh\nexec {self.python} {ROOT}/scripts/lib/tuna-extension-peer.py show Peer /dev/null\n")
+        program.chmod(0o755)
+        (folder / "org.tuna.extensions.Peer.toml").write_text(
+            f'id = "org.tuna.extensions.Peer"\nname = "Peer"\nexec = "{program}"\napi = 1\nsearch-prefix = "pp "\n'
+            'capabilities = ["add-indicator", "add-panel-menu", "add-quick-settings-toggle", "add-search-provider"]\n')
+        self.run("gsettings", "set", "org.tuna.shell.extensions", "enabled-extensions", "['org.tuna.extensions.Peer']")
+        self.park()
+        time.sleep(3)
+        # After Activities.
+        self.click((110, 16))
+        self.shot("96-extension-menu")
+        self.key("Escape")
+        time.sleep(0.5)
+        self.click(SYSTEM)
+        self.shot("97-extension-toggle")
+        self.key("Escape")
+        time.sleep(0.5)
+        external = ("org.gnome.desktop.search-providers", "disable-external")
+        self.run("gsettings", "set", *external, "false")
+        self.key("super")
+        self.overview(True)
+        self.run("xdotool", "type", "--delay", "80", "pp x")
+        self.shot("98-extension-search", 2)
+        self.key("Escape")
+        time.sleep(0.5)
+        self.key("Escape")
+        self.overview(False)
+        self.run("gsettings", "set", *external, "true")
+        self.run("gsettings", "reset", "org.tuna.shell.extensions", "enabled-extensions")
+        time.sleep(1)
 
     def tools(self):
         """A program in the tray, the screenshot tool, and what was plugged in."""
