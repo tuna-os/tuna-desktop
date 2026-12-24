@@ -999,6 +999,14 @@ class Selection(unittest.TestCase):
                          "crates/compositor/examples/tuna-scanout-client.rs"):
                 self.assertIn("drm-smoke", pr(path, run=run), (path, run))
 
+    def test_tearing_control_always_runs_drm_smoke(self):
+        # #2660: D-TEARING-CONTROL is the only proof against a kernel.
+        for run in range(len(m.ROTATION)):
+            for path in ("crates/compositor/src/drm/async_flip.rs",
+                         "crates/compositor/src/tearing_control.rs",
+                         "scripts/lib/drm_async_flip.py"):
+                self.assertIn("drm-smoke", pr(path, run=run), (path, run))
+
     def test_the_input_thread_always_runs_drm_smoke(self):
         # #1931: D-INPUT-THREAD is its only proof on real libinput.
         for run in range(len(m.ROTATION)):

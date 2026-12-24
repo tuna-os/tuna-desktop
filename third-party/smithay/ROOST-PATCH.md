@@ -1063,20 +1063,31 @@ queue_buffer wraps its slot in. The isolated diff applies on top of
 SLEEP-RESET-API-PATCH.diff and NATIVE-HDR-API-PATCH.diff and is retained in
 DIRECT-SCANOUT-API-PATCH.diff.
 
+Issue #2660 additionally changes src/backend/drm/surface/{mod,atomic,legacy,gbm}.rs
+and re-exports RefusedFlip from src/backend/drm/mod.rs. The additive
+DrmSurface::page_flip_async is page_flip with the kernel's ASYNC flag, and
+GbmBufferedSurface::flip_framebuffer_async shows a framebuffer that is not of
+the swapchain by one. It submits at once or hands the framebuffer, its
+keep-alive value and the user data back (RefusedFlip), so that the caller can
+use queue_framebuffer instead. page_flip and the existing GbmBufferedSurface
+API behave as before; internally the surfaces' page_flip now shares a body
+that takes extra flags. The isolated diff applies on top of
+DIRECT-SCANOUT-API-PATCH.diff and is retained in ASYNC-FLIP-API-PATCH.diff.
+
 ## Patch count
 
-There are 52 `*-PATCH.diff` files in this directory: the 47 re-applied at the
+There are 53 `*-PATCH.diff` files in this directory: the 47 re-applied at the
 0.7.1 re-vendor (none was merged into another or dropped; the "48" in notes
-from before it does not match the files then on disk), plus five made
+from before it does not match the files then on disk), plus six made
 against 0.7.1: X11-SELECTION-API-PATCH.diff (#587),
 X11-MODAL-STATE-PATCH.diff (#498), WL-SEAT-10-PATCH.diff (#364),
-EGL-ROBUSTNESS-API-PATCH.diff, for GPU reset recovery (#1639), and
-DIRECT-SCANOUT-API-PATCH.diff (#1045).
+EGL-ROBUSTNESS-API-PATCH.diff, for GPU reset recovery (#1639),
+DIRECT-SCANOUT-API-PATCH.diff (#1045) and ASYNC-FLIP-API-PATCH.diff (#2660).
 
-In addition to those 52 diffs, several in-tree changes in
+In addition to those 53 diffs, several in-tree changes in
 `third-party/smithay/` have no `*-PATCH.diff` file (and `MIPMAP-MINIFY-PATCH.diff`
 only holds a follow-up delta on top of an earlier un-diffed commit). A future
-re-vendor must re-apply the 52 diffs **and** preserve or re-apply every
+re-vendor must re-apply the 53 diffs **and** preserve or re-apply every
 un-diffed change below (or extract isolated diffs against upstream first):
 
 - `src/wayland/compositor/tree.rs` (commit `586e3a310`, issue #203):
@@ -1136,6 +1147,7 @@ Roost's shell; "tuna-specific" means keep it local.
 
 | Patch | Class | Reason |
 | --- | --- | --- |
+| ASYNC-FLIP-API-PATCH | upstream candidate | Async page flips on `DrmSurface` and `GbmBufferedSurface`; additive. |
 | CLIPBOARD-SOURCE-ALIVE-PATCH | upstream candidate | Selection source liveness check is a general correctness fix. |
 | COLOR-DAMAGE-API-PATCH | upstream candidate | Generic renderer damage API for color-managed surfaces. |
 | DENIED-SELECTION-CANCEL-PATCH | upstream candidate | Cancels denied selections for clients; protocol-correct behaviour. |
