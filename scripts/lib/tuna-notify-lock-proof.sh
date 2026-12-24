@@ -166,7 +166,9 @@ nl_click() {
 # than the round expand button's radius, so that button (BUTTON "Expand") is
 # found by its own fill in the header: the second round button from the right.
 nl_card_point() {
-    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-notify-$1.json" 20 || return 1
+    # stdout is the point alone: the dump's node count on it moved the click
+    # off the menu (#2840).
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-notify-$1.json" 20 >&2 || return 1
     scrot -o "$ARTIFACTS/notify-lock-$1.png" >/dev/null || return 1
     "$PY" - "$ARTIFACTS/notify-lock-$1.png" "$ARTIFACTS/a11y-notify-$1.json" "$2" "${3:-}" <<'PY'
 import json, sys
