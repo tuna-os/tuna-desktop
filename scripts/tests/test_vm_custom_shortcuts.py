@@ -39,6 +39,7 @@ class Guest:
         self.settings = {"remember-numlock-state": "false", "numlock-state": "false"}
         self.num_lock = False
         self.poisoned = False
+        self.hang = None  # (guest, action) -> whether this probe times out
         self.keys_log = []
 
     # -- time --
@@ -152,7 +153,7 @@ class Guest:
     def run(self, action, *arguments, **_):
         assert not self.poisoned, "a poisoned connection was used again"
         self.clock += 0.3
-        if action == self.fault:
+        if action == self.fault or (self.hang and self.hang(self, action)):
             self.poisoned = True
             raise TimeoutError(action)
         if action == "wm-shortcut-observe":
@@ -233,6 +234,26 @@ class Run(unittest.TestCase):
                 self.assertFalse(ok)
                 self.assertEqual(guest.shortcuts, [SHIPPED])
                 self.assertFalse(guest.installed)
+
+    def test_cleanup_goes_on_after_a_step_that_fails(self):
+        """A Remove that keeps failing still takes the command away, and a Num
+        Lock that will not go back still gets its keys back."""
+        guest, (ok, _), _ = self.drive(gates.CustomShortcuts, "remove-keeps")
+        self.assertFalse(ok)
+        self.assertFalse(guest.installed)
+        self.assertIsNone(guest.page)
+
+        def stuck(app, action):
+            """The restore's key press changes nothing."""
+            if action == "wm-shortcut-observe" and app.boot == 2:
+                app.num_lock = True
+            return False
+        guest, (ok, detail), report = self.drive(gates.NumlockPersist,
+                                                 prepare=lambda app: setattr(app, "hang", stuck))
+        self.assertFalse(ok)
+        self.assertIn("never returned to its original state", detail)
+        self.assertFalse(report["cleaned"])
+        self.assertEqual(guest.settings, {"remember-numlock-state": "false", "numlock-state": "false"})
 
     def test_a_remembered_num_lock_is_on_in_the_next_session(self):
         for on, remember, state in ((False, "false", "false"), (True, "true", "true")):

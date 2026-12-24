@@ -249,9 +249,16 @@ class CustomShortcuts(Persist):
         return wait_for(add_button, "the Custom Shortcuts page has no Add button")
 
     def _close(self, agent):
+        """Stop Settings, open or not. A lost connection cannot: the lane
+        recovers on a new one."""
         if not getattr(agent, "poisoned", False):
             probe(agent, "wm-shortcut-settings", "close")
             time.sleep(1)
+
+    def dismiss(self, agent):
+        """For the lane, when `recover` lost its connection too: at least leave
+        no window to take the power menu's keys."""
+        self._attempt(self._close, agent)
 
     def _shows_chord(self, agent, control):
         wait_for(lambda: self._label(agent, SHOWN, control), f"{control} does not show {SHOWN}")
@@ -329,15 +336,20 @@ class CustomShortcuts(Persist):
         self.report["removed"] = self._chord(agent)
 
     def _restore(self, agent):
-        """Remove what is left of the shortcut, in Settings, and the command."""
-        if mine(probe(agent, "wm-shortcut-observe")):
-            try:
-                self._remove(agent)
-            finally:
-                self._close(agent)
-        left = mine(probe(agent, "wm-shortcut-observe"))
-        probe(agent, "wm-shortcut-fixture", "remove")
-        self.report["cleaned"] = not left
+        """Close what a lost connection left open, remove what is left of the
+        shortcut, in Settings, and the command."""
+        self._close(agent)
+        try:
+            if mine(probe(agent, "wm-shortcut-observe")):
+                try:
+                    self._remove(agent)
+                finally:
+                    self._close(agent)
+        finally:
+            if not getattr(agent, "poisoned", False):
+                left = mine(probe(agent, "wm-shortcut-observe"))
+                probe(agent, "wm-shortcut-fixture", "remove")
+                self.report["cleaned"] = not left
 
 
 def numlock_on(observed):
@@ -406,14 +418,18 @@ class NumlockPersist(Persist):
     def _restore(self, agent):
         original = self.report["original"]
         was = numlock_on(original)
-        if numlock_on(probe(agent, "wm-shortcut-observe")) != was:
-            self.qmp.keys("num_lock")
 
         def settled():
             keyboard = probe(agent, "wm-shortcut-observe").get("keyboard") or {}
             return keyboard.get("num_lock") is was and keyboard.get("numlock_saving") is False
-        wait_for(settled, "Num Lock never returned to its original state")
-        for name in ("numlock-state", "remember-numlock-state"):
-            probe(agent, "wm-numlock-set", name, original["numlock_settings"][name])
+        try:
+            if numlock_on(probe(agent, "wm-shortcut-observe")) != was:
+                self.qmp.keys("num_lock")
+            wait_for(settled, "Num Lock never returned to its original state")
+        finally:
+            # The keys go back even when Num Lock itself would not.
+            if not getattr(agent, "poisoned", False):
+                for name in ("numlock-state", "remember-numlock-state"):
+                    probe(agent, "wm-numlock-set", name, original["numlock_settings"][name])
         self.report["cleaned"] = (probe(agent, "wm-shortcut-observe")["numlock_settings"]
                                   == original["numlock_settings"])

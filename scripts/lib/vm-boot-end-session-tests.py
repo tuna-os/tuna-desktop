@@ -24,6 +24,8 @@ lane = importlib.util.module_from_spec(spec)
 loader.exec_module(lane)
 import vm_custom_shortcuts  # noqa: E402
 import vm_focus_persist  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
+from test_vm_custom_shortcuts import Guest as FakeSettings  # noqa: E402
 
 
 class S3AbsoluteDeadline(unittest.TestCase):
@@ -1500,10 +1502,54 @@ class FakePowerGuest(FakeEndSessionGuest):
                     "focus_change_on_pointer_rest": True}}
 
 
+class SettingsPowerGuest(FakePowerGuest):
+    """FakePowerGuest with the Settings window and keyboard state the real
+    #346 gates drive. An open Settings window takes the keys, so the power
+    menu gets none until it is closed."""
+
+    def __init__(self, serial, fault=None, receipt=None):
+        super().__init__(serial, fault, receipt)
+        self.settings_app = FakeSettings()
+        self.at_power_menu = []  # (open Settings page, Num Lock) each time
+
+    def reboot(self):
+        super().reboot()
+        self.settings_app.reboot()
+
+    def keys(self, *names, **_):
+        app = self.settings_app
+        if self.logged_in and (app.page or names in (vm_custom_shortcuts.CHORD, ("num_lock",))):
+            self.clock += 0.2
+            app.keys(*names)
+        else:
+            super().keys(*names)
+
+    def type_text(self, text):
+        if self.settings_app.page:
+            self.settings_app.type_text(text)
+        else:
+            super().type_text(text)
+
+    def run(self, action, *arguments, **options):
+        app = self.settings_app
+        if action == "power-button-start":
+            self.at_power_menu.append((app.page, app.num_lock))
+        if not action.startswith(("wm-shortcut-", "wm-numlock-")):
+            return super().run(action, *arguments, **options)
+        assert self.logged_in, "Settings and Num Lock belong to a session"
+        assert not self.poisoned, "a poisoned guest agent connection was used again"
+        app.poisoned = False
+        try:
+            return app.run(action, *arguments)
+        except TimeoutError:
+            self.poisoned = True
+            raise
+
+
 class ConfirmedPowerGates(unittest.TestCase):
     """#1210: V-RESTART and V-POWER-OFF, from the state V-LOCKDOWN leaves."""
 
-    def drive(self, fault=None, receipt=None, published=False):
+    def drive(self, fault=None, receipt=None, published=False, hang=None):
         def stand_in(gate):
             """test_vm_custom_shortcuts.py drives the real gates; here only
             where in V-RESTART's two sessions the lane calls them."""
@@ -1529,7 +1575,14 @@ class ConfirmedPowerGates(unittest.TestCase):
             os.mkdir(os.path.join(out, "lifecycle"))
             serial = os.path.join(out, "serial.log")
             Path(serial).write_text("")
-            guest, recorded = FakePowerGuest(serial, fault, receipt), {}
+            if hang:
+                guest = SettingsPowerGuest(serial, fault, receipt)
+                guest.settings_app.hang = hang
+            else:
+                guest = FakePowerGuest(serial, fault, receipt)
+            recorded = {}
+            settings_gates = {} if hang else {"CustomShortcuts": stand_in("V-CUSTOM-SHORTCUTS"),
+                                              "NumlockPersist": stand_in("V-NUMLOCK-PERSIST")}
             guest.frame = lambda path: None
             guest.shortcut_steps = {}
             def record(gate, ok, detail):
@@ -1537,8 +1590,8 @@ class ConfirmedPowerGates(unittest.TestCase):
                 recorded[gate] = (ok, detail)
             with patch.object(lane, "time", guest), patch.object(vm_focus_persist, "time", guest), \
                     patch.object(lane.guest_agent, "GuestAgent", connect), \
-                    patch.object(vm_custom_shortcuts, "CustomShortcuts", stand_in("V-CUSTOM-SHORTCUTS")), \
-                    patch.object(vm_custom_shortcuts, "NumlockPersist", stand_in("V-NUMLOCK-PERSIST")), \
+                    patch.object(vm_custom_shortcuts, "time", guest), \
+                    patch.dict(vm_custom_shortcuts.__dict__, settings_gates), \
                     patch.object(lane, "await_login", lambda agent, _deadline: (agent.logged_in, None)):
                 lane.run_confirmed_power_gates(guest, "unused.sock", out, serial, guest, record, published=published)
             evidence = json.loads(Path(out, "lifecycle", "confirmed-power.json").read_text())
@@ -1592,6 +1645,50 @@ class ConfirmedPowerGates(unittest.TestCase):
         for gate in ("V-CUSTOM-SHORTCUTS", "V-NUMLOCK-PERSIST"):
             self.assertEqual(guest.shortcut_steps[gate],
                              [("before", 2, FOCUS_ORIGINAL), ("after", 3, FOCUS_ORIGINAL)])
+
+    def test_a_probe_that_hangs_leaves_no_settings_window_or_num_lock_behind(self):
+        """#346: the lane's new connection closes Settings, removes the
+        shortcut and puts Num Lock back before the power menu is used."""
+        def once(action, page, boot):
+            fired = []
+
+            def hang(app, probed):
+                if fired or (probed, app.page, app.boot) != (action, page, boot):
+                    return False
+                fired.append(probed)
+                return True
+            return hang
+
+        def recovery_hangs_too(app, probed):
+            """Every tree probe after the reboot, the recovery's included."""
+            return probed == "wm-shortcut-tree" and app.boot == 3
+
+        def toggled(app, probed, fired=[]):
+            if fired or probed != "wm-shortcut-observe" or not app.num_lock:
+                return False
+            fired.append(probed)
+            return True
+
+        shortcuts, numlock = "V-CUSTOM-SHORTCUTS", "V-NUMLOCK-PERSIST"
+        for name, hang, failed, removed in (
+                ("focus wait", once("wm-shortcut-observe", "panel", 2), shortcuts, True),
+                ("Add dialog", once("wm-shortcut-tree", "add", 2), shortcuts, True),
+                ("chord capture", once("wm-shortcut-tree", "capture", 2), shortcuts, True),
+                ("closing after Add", once("wm-shortcut-settings", "custom", 2), shortcuts, True),
+                ("Remove", once("wm-shortcut-tree", "edit", 3), shortcuts, True),
+                ("Remove and its recovery", recovery_hangs_too, shortcuts, False),
+                ("Num Lock on", toggled, numlock, True)):
+            with self.subTest(name):
+                guest, recorded, _ = self.drive(hang=hang)
+                self.assertIn("TimeoutError", recorded[failed][1])
+                self.assertEqual([gate for gate, (ok, _) in recorded.items() if not ok], [failed], recorded)
+                self.assertEqual([page for page, _ in guest.at_power_menu], [None, None])
+                self.assertIsNone(guest.settings_app.page)
+                if failed == numlock:
+                    self.assertFalse(guest.at_power_menu[0][1], "Num Lock is back before the restart")
+                if removed:
+                    self.assertEqual(vm_custom_shortcuts.mine({"shortcuts": guest.settings_app.shortcuts}), [])
+                    self.assertFalse(guest.settings_app.installed)
 
     def test_each_focus_persistence_fault_fails_that_gate_alone(self):
         """The user's values come back, whatever failed and whichever

@@ -4651,10 +4651,14 @@ def run_confirmed_power_gates(qmp, agent_path, out, serial_path, vm, record, *, 
             getattr(persist, step)(agent)
             # A probe that timed out leaves its connection unusable; the next
             # probe and the power gates go on with a fresh one, on which the
-            # focus policy first puts the user's values back.
-            if reconnect() and isinstance(persist, FocusPersist):
+            # gate that lost it first closes what it opened and puts the
+            # user's values back.
+            if reconnect() and isinstance(persist, (CustomShortcuts, NumlockPersist, FocusPersist)):
                 persist.recover(agent)
-                reconnect()
+                # Settings must not stay open to take the power menu's keys.
+                if reconnect() and isinstance(persist, CustomShortcuts):
+                    persist.dismiss(agent)
+                    reconnect()
     try:
         agent = guest_agent.GuestAgent(agent_path)
         result["lane_boot"] = agent.run("greeter")["boot_id"]
