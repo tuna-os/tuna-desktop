@@ -34,9 +34,10 @@ pub struct Account {
 }
 
 impl Account {
-    /// An enabled account on `server`.
+    /// An enabled account on `server`, with the address that GOA's Nextcloud
+    /// provider always gives: `remote.php/webdav`.
     pub fn nextcloud(id: &str, server: &DavServer) -> Self {
-        let address = server.url().replace("http://", "");
+        let address = server.account_url().replace("http://", "");
         Self {
             object: id.to_owned(),
             id: id.to_owned(),

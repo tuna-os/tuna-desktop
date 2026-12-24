@@ -114,6 +114,10 @@ class Selection(unittest.TestCase):
                      "scripts/lib/tuna-transient-motion-reference-tests.py",
                      "scripts/lib/tuna-transient-motion-tests.mjs",
                      "tests/gnome-reference/transient-motion.js",
+                     "scripts/tuna-shield-motion-reference",
+                     "scripts/lib/tuna-shield-motion-reference-tests.py",
+                     "scripts/lib/tuna-shield-motion-tests.mjs",
+                     "tests/gnome-reference/shield-motion.js",
                      "scripts/tuna-overview-transitions-reference",
                      "scripts/lib/tuna-overview-transitions-reference-tests.py",
                      "tests/gnome-reference/overview-transitions.js",
@@ -495,6 +499,10 @@ class Selection(unittest.TestCase):
         for path in ("crates/shell-gtk/src/services.rs", "scripts/lib/tuna-service-stubs.py"):
             self.assertIn("blur-parity", pr(path, run=0), path)
             self.assertIn("gtk-shell", pr(path, run=0), path)
+        # G-SHELL-BLUR-STATIC: the wallpaper's copies and the keys' feature.
+        for path in ("crates/compositor/src/wallpaper.rs",
+                     "crates/shell-control-schema/src/features/static_blur.rs"):
+            self.assertIn("blur-parity", pr(path, run=0), path)
         self.assertNotIn("blur-parity", pr("crates/compositor/src/occlusion.rs", run=0))
         # The real-GTK session restore gate (#1631): its harness and pinned
         # GTK build alone, and the window session code beside the code lanes.

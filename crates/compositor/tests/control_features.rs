@@ -252,6 +252,38 @@ fn layout_events_are_sent_once_in_order_to_a_shell_that_lists_them() {
     assert_eq!(rig.exchange(&mut silent, &listed), []);
 }
 
+/// Blur my Shell's `static-blur` keys (#1946), as the shell sends them.
+#[test]
+fn the_static_blur_of_a_shell_reaches_the_compositor_as_sent() {
+    use features::static_blur::StaticBlur;
+    let mut rig = Rig::new();
+    let heard = std::rc::Rc::new(std::cell::Cell::new(None));
+    let sink = heard.clone();
+    rig.hub.on_feature(move |still: StaticBlur, _| {
+        sink.set(Some(still));
+        CommandStatus::Applied
+    });
+    let (mut shell, frames) = rig.connect(CURRENT_VERSION.minor);
+    let listed = frames.iter().any(|frame| {
+        matches!(frame, Message::Features { names } if names.iter().any(|n| n == "static_blur"))
+    });
+    assert!(listed, "{frames:?}");
+    for (id, panel, dash_to_dock) in [(1, true, false), (2, false, true)] {
+        let still = StaticBlur {
+            panel,
+            dash_to_dock,
+        };
+        let body = features::encode(&still).unwrap();
+        let answer = Message::CommandResult {
+            id,
+            status: CommandStatus::Applied,
+        };
+        let sent = command(id, "static_blur", body);
+        assert_eq!(rig.exchange(&mut shell, &sent), [answer]);
+        assert_eq!(heard.take(), Some(still));
+    }
+}
+
 #[test]
 fn a_newcomer_is_sent_held_state_when_its_list_arrives() {
     let mut rig = Rig::new();

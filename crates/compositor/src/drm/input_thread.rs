@@ -1128,7 +1128,14 @@ mod tests {
             .handle()
             .insert_source(source, |_, _, ()| {})
             .unwrap();
-        let error = event_loop.dispatch(Some(PATIENCE), &mut ()).unwrap_err();
+        // The wake of `Ready`, which `start_with` has read, may come first.
+        let deadline = Instant::now() + PATIENCE;
+        let error = loop {
+            assert!(Instant::now() < deadline, "the dispatch never failed");
+            if let Err(error) = event_loop.dispatch(Some(Duration::from_millis(100)), &mut ()) {
+                break error;
+            }
+        };
         assert!(format!("{error:?}").contains("gone"), "{error:?}");
     }
 }

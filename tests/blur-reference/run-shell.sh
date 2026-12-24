@@ -25,6 +25,10 @@
 #   resize        an X11 window with resize increments being resized, its
 #                 size popup blurring the window under it
 #   resize-off    still being resized, blur-resize-popups false
+#   static-plain  the bar's blur static, the default, no window open, sigma 30
+#   live-plain    the same with panel static-blur false
+#   live-window   still live, a white maximized window at the bar
+#   static-window the window still there, the key reset: static again
 #   power-saver   the Power Saver profile active, the blur still enabled
 #   power-saver-key-off still in Power Saver, the power-saver key false
 #   power-saver-over the key reset, the profile balanced again
@@ -150,9 +154,11 @@ capture off
 overview off-overview "$PANEL | .blur_region == null"
 stat -c %s "$OUT/shell-compositor.log" >"$OUT/shell-off.offset"
 gsettings set org.tuna.shell.blur enabled true
-wait_for "$PANEL | .blur_region != null"
+# The bar's blur is static by default, once the wallpaper's copy is ready.
+wait_for "$PANEL | .blur_region != null and .blur_source == \"static\"" "on: the bar's blur is static"
 capture on
-overview overview "($DASH | .blur_region != null) and ($PANEL | .blur_region == null)"
+# There the dash's is live: its backdrop is not the wallpaper.
+overview overview "($DASH | .blur_region != null and .blur_source == \"live\") and ($PANEL | .blur_region == null)"
 wait_for "$PANEL | .blur_region != null"
 WAYLAND_DISPLAY=tuna-shell-blur python3 "$BREF/blur-client.py" stripes >"$OUT/shell-window.log" 2>&1 &
 client=$!
@@ -162,7 +168,7 @@ wait_for "$PANEL | .blur_region == null"
 capture near
 kill "$client"
 wait_for ".windows | length == 0"
-wait_for "$PANEL | .blur_region != null"
+wait_for "$PANEL | .blur_region != null and .blur_source == \"static\"" "on-again: the bar's blur is back, static"
 capture on-again
 # The date menu: clicking the clock opens a popover, an xdg popup of the
 # bar's layer surface; it commits its own blur region.
@@ -228,7 +234,7 @@ gsettings set org.tuna.shell.blur-my-shell.panel pipeline-auto-mode false
 gsettings set org.tuna.shell.blur-my-shell.panel pipeline pipeline_part_panel
 gsettings set org.tuna.shell.blur-my-shell.popup pipeline-auto-mode false
 gsettings set org.tuna.shell.blur-my-shell.popup pipeline pipeline_part_popup
-wait_for "$PANEL | .blur_region != null" "part styles: panel blur region"
+wait_for "$PANEL | .blur_region != null and .blur_source == \"live\"" "part styles: panel blur region, live for its colour"
 capture parts
 click_x="$(jq -r "$PANEL | .rect[0] + (.rect[2] / 2 | floor)" "$TUNA_COMPOSITOR_STATE")"
 click_y="$(jq -r "$PANEL | .rect[1] + (.rect[3] / 2 | floor)" "$TUNA_COMPOSITOR_STATE")"
@@ -309,6 +315,30 @@ xdotool click 1
 wait_for ".resize_popup == null and ([$RESIZE] | length == 0)" "resize: a click ends the resize and hides the popup"
 kill "$client"
 wait_for ".windows | length == 0" "resize: the X11 window is gone"
+# Blur my Shell's panel static-blur, on by default: the bar shows the
+# wallpaper blurred once, so a white window under it does not lighten it as
+# it does the live blur. A wide sigma reaches further into the window.
+static_is() { printf '%s' "$PANEL | .blur_region != null and .blur_source == \"$1\""; }
+gsettings set org.tuna.shell.blur panel-opaque-near-windows false
+gsettings set org.tuna.shell.blur-my-shell sigma 30
+wait_for "$(static_is static)" "static-plain: the bar's blur is static by default"
+capture static-plain
+gsettings set org.tuna.shell.blur-my-shell.panel static-blur false
+wait_for "$(static_is live)" "live-plain: the key makes the bar's blur live"
+capture live-plain
+WAYLAND_DISPLAY=tuna-shell-blur python3 "$BREF/blur-client.py" solid >"$OUT/shell-solid.log" 2>&1 &
+client=$!
+pids="$pids $client"
+wait_for ".windows | any(.app_id == \"org.tuna.BlurProbe.Solid\")" "live-window: the white window maps"
+wait_for "$(static_is live)" "live-window: the bar beside the window is still blurred, live"
+capture live-window
+gsettings reset org.tuna.shell.blur-my-shell.panel static-blur
+wait_for "$(static_is static)" "static-window: the default makes the bar's blur static again"
+capture static-window
+kill "$client"
+wait_for ".windows | length == 0" "static: the white window is gone"
+gsettings reset org.tuna.shell.blur-my-shell sigma
+gsettings reset org.tuna.shell.blur panel-opaque-near-windows
 # Blur my Shell's power-saver key, on by default: the Power Saver profile
 # turns every blur off, and it comes back live with the key false or with
 # another profile.

@@ -88,11 +88,31 @@ The recorded reference is `tests/gnome-reference/desktop-motion-reference.json`.
 `cargo:flashes_match_the_gnome_51_capture`,
 `cargo:the_crossfade_matches_the_gnome_51_capture` and
 `cargo:ripples_match_the_gnome_51_capture` compare Tuna Desktop's timing,
-opacity and scale with it, and `G-SCREENSHOT-FLASH-CLOCK` takes the opacities it
+opacity and scale with it.
+`cargo:a_wallpaper_swap_matches_the_gnome_51_capture` and
+`cargo:hot_corner_ripples_match_the_gnome_51_capture` do so through the state
+that draws the wallpaper swap and the hot-corner ripples.
+`G-SCREENSHOT-FLASH-CLOCK` takes the opacities it
 expects in the output pixels from it. The wallpaper's and the ripples' pixels
-are not compared with GNOME's. Captures of the lock curtain, startup and monitor
-change are not scripted yet
+are not compared with GNOME's.
+
+`scripts/tuna-gnome-reference --shield-motion` records the lock curtain and the
+screen transition (the monitor-change fade) in the same way
+(`tests/gnome-reference/shield-motion.js`), full motion only: the
+`org.gnome.Shell.ScreenTransition` method, called as the portal
+(0/250/375/500/625/750 ms), the curtain coming down after `ScreenShield.lock`
+(0/62/125/187/250 ms), and lifting after `ScreenShield.deactivate`
+(0/62/125/187/250/300 ms). GNOME eases the lifting curtain twice in a row with
+different durations; the script records the transition left on the actor. It
+turns off the lightboxes that would black out the frames, and records opacity,
+translation, position, size and scale. `scripts/tuna-shield-motion-reference`
+distils `shield-motion.json` under the same rules, and the
+`gnome-motion-reference` workflow runs both and publishes the result. No
+reference is committed yet, and the startup capture is not scripted
 ([#1455](https://github.com/tuna-os/tuna-desktop/issues/1455)).
+gnome-shell calls an automation script's exported `init()` before the startup
+animation, while `run()` starts only after it, so that capture has to hold its
+transitions from `init()`.
 
 `scripts/tuna-gnome-reference --transient-motion` records GNOME 51's transient
 surfaces in the same way (`tests/gnome-reference/transient-motion.js`), full
@@ -276,6 +296,17 @@ lock-pipeline and lock-off):
   blur-resize-popups false` removes the region and leaves the popup showing,
   flat and opaque. Its judge is unit-tested by
   `scripts/lib/tuna-shell-blur-tests.py`.
+- G-SHELL-BLUR-STATIC: with `panel-opaque-near-windows` false and the root
+  `sigma` at 30, a maximized all-white window
+  (`tests/blur-reference/blur-client.py solid`) under the bar. With `panel
+  static-blur` false the live blur reaches into the window and the bar's
+  lowest rows get at least 8 of 255 lighter than without it; with the
+  default they stay within 2. The stripes behind the bar are smooth in every
+  capture (mean step under 16), and each layer's `blur_source` in the state
+  snapshot says `live` or `static`. Its judge is unit-tested by
+  `scripts/lib/tuna-shell-blur-tests.py`, equal captures failing. The lane's
+  other captures of the bar wait for its default, static blur, but
+  G-SHELL-BLUR-PART-STYLES', which is live for its colour effect.
 - G-SHELL-BLUR-POWER-SAVER: with the blur on, a stand-in power-profiles-daemon
   (`scripts/lib/tuna-service-stubs.py`, on a private system bus) switches
   to `power-saver`: no layer keeps a blur region and the bar is opaque

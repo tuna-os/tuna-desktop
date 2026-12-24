@@ -314,6 +314,10 @@ CODE_OWNED = [
     ("crates/compositor/src/background_effect.rs", ["blur-parity"]),
     # Scene::with_blur integrates the effect into compositor rendering.
     ("crates/compositor/src/runtime.rs", ["blur-parity"]),
+    # Blur my Shell's static blur (G-SHELL-BLUR-STATIC): the wallpaper's
+    # blurred copies, and the shell's keys on the wire.
+    ("crates/compositor/src/wallpaper.rs", ["blur-parity"]),
+    ("crates/shell-control-schema/src/features/static_blur.rs", ["blur-parity"]),
     # A real browser's tab drag runs only there (G-TOPLEVEL-DRAG-BROWSER);
     # gtk-shell's G-TOPLEVEL-DRAG drives a probe client. The jump to
     # another output needs two: hotplug's D-TOPLEVEL-DRAG-MONITOR.
@@ -443,10 +447,10 @@ OWNED = [
     ("crates/extension/tests/broker.rs", ["gtk-shell"]),
     # GNOME 51 reference capture diagnostics, its workspace-motion,
     # workspace-swipe, swipe-motion, desktop-motion, transient-motion,
-    # overview-transitions, pointer-a11y, ibus-candidates, close-dialog and
+    # shield-motion, overview-transitions, pointer-a11y, ibus-candidates, close-dialog and
     # keyring-prompt scripts and the workspace-motion, swipe-motion,
-    # desktop-motion, transient-motion, overview-transitions, pointer-a11y and
-    # ibus-candidates distillers are tested without the container in
+    # desktop-motion, transient-motion, shield-motion, overview-transitions,
+    # pointer-a11y and ibus-candidates distillers are tested without the container in
     # desktop-proofs.
     ("scripts/tuna-gnome-reference", ["desktop-proofs"]),
     ("scripts/lib/tuna-gnome-reference-tests.sh", ["desktop-proofs"]),
@@ -471,6 +475,10 @@ OWNED = [
     ("tests/gnome-reference/transient-motion.js", ["desktop-proofs"]),
     # What it measured: G-TRANSIENT-CLOSE-CLOCK compares the menu close with it.
     ("tests/gnome-reference/transient-motion-reference.json", ["desktop-proofs", "gtk-shell"]),
+    ("scripts/tuna-shield-motion-reference", ["desktop-proofs"]),
+    ("scripts/lib/tuna-shield-motion-reference-tests.py", ["desktop-proofs"]),
+    ("scripts/lib/tuna-shield-motion-tests.mjs", ["desktop-proofs"]),
+    ("tests/gnome-reference/shield-motion.js", ["desktop-proofs"]),
     ("scripts/tuna-overview-transitions-reference", ["desktop-proofs"]),
     ("scripts/lib/tuna-overview-transitions-reference-tests.py", ["desktop-proofs"]),
     ("tests/gnome-reference/overview-transitions.js", ["desktop-proofs"]),
@@ -1027,6 +1035,7 @@ NO_LANE = [
     "tests/gnome-reference/swipe-motion.js",
     "tests/gnome-reference/desktop-motion.js",
     "tests/gnome-reference/transient-motion.js",
+    "tests/gnome-reference/shield-motion.js",
     "tests/gnome-reference/overview-transitions.js",
     ".github/workflows/gnome-motion-reference.yml",
 ]

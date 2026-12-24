@@ -6,7 +6,8 @@ Usage: tuna-shell-blur.py OUT
 OUT holds shell-<step>.png and shell-<step>.json for the steps off,
 off-overview, on, overview, near, on-again, parts, parts-menu and off-again
 (run-shell.sh), plus datemenu, banner, banner-off, dialog, dialog-off,
-screenshot, screenshot-off, resize, resize-off, power-saver,
+screenshot, screenshot-off, resize, resize-off, static-plain, live-plain,
+live-window, static-window, power-saver,
 power-saver-key-off, power-saver-over, osk, osk-off, osk-disabled, lock,
 lock-pipeline and lock-off, shell-compositor.log (with the shell's
 WAYLAND_DEBUG=client requests) and shell-off.offset (its size when the key was set). The
@@ -54,6 +55,11 @@ Appends to OUT/assertions.txt and writes OUT/shell-report.json:
                       smoothed, while those beside it stay sharp, with white
                       text at 4.5:1; blur-resize-popups false removes the
                       region and leaves the popup showing, opaque
+  G-SHELL-BLUR-STATIC beside a white maximized window the live blur (panel
+                      static-blur false) lightens the bar's lowest rows; the
+                      static one, the default, leaves them as without the
+                      window, the stripes still smoothed, and the state
+                      snapshot names each blur's source
   G-SHELL-BLUR-POWER-SAVER in the Power Saver profile no layer has a region
                       and the bar is opaque; blur-my-shell power-saver false
                       brings its blur back in that profile, and so does the
@@ -116,7 +122,7 @@ def mean_step(image, columns, rows):
 TEXT_CONTRAST = 4.5
 EXTRA = ("on-again", "datemenu", "banner", "banner-off", "parts", "parts-menu",
          "dialog", "dialog-off", "screenshot", "screenshot-off",
-         "resize", "resize-off",
+         "resize", "resize-off", "static-plain", "live-plain", "live-window", "static-window",
          "power-saver", "power-saver-key-off", "power-saver-over", "osk", "osk-off", "osk-disabled",
          "lock", "lock-pipeline", "lock-off")
 
@@ -401,6 +407,50 @@ def judge_resize(on_meta, off_meta, on, off):
     return ok, report, text
 
 
+# How much lighter the live blur draws the bar's lowest rows beside a white
+# window: at sigma 30 nearly half of the kernel reaches it, about 17 of 255
+# through the bar's tint. And how far the static blur's may be from the same
+# rows without the window.
+STATIC_BLEED, STATIC_TOLERANCE = 8, 2
+
+
+def judge_static(metas, images, columns):
+    """G-SHELL-BLUR-STATIC: (passed, report, text) from the static-plain,
+    live-plain, live-window and static-window layers and frames, over the
+    bar's glyph-free columns."""
+    names = ("static-plain", "live-plain", "live-window", "static-window")
+    windowed = (False, False, True, True)
+    bars = [panel_of(meta) or {} for meta in metas]
+    sources = [bar.get("blur_source") for bar in bars]
+    if not all(bar.get("rect") for bar in bars):
+        return False, {"sources": sources}, "the bar is missing from a capture"
+    width, height = bars[0]["rect"][2:]
+    blurred = all(bar.get("blur_region") == [[0, 0, width, height]] for bar in bars)
+    lowest = range(height - 6, height - 2)
+    greys = [sum(image.getpixel((x, y)) for x in columns for y in lowest)
+             / (len(columns) * len(lowest)) if columns else 0 for image in images]
+    steps = [mean_step(image, columns, range(2, height - 2)) for image in images]
+    # Below the bar: the white window, or the wallpaper's sharp stripes.
+    below = [region_stats(image, [[0, height, width, 40]]) for image in images]
+    there = [step < 1 and grey >= 250 if window else step > SHARP
+             for (step, grey), window in zip(below, windowed)]
+    static_plain, live_plain, live, static = greys
+    report = {"sources": dict(zip(names, sources)), "regions": blurred,
+              "lowest_rows_mean": dict(zip(names, greys)), "mean_steps": dict(zip(names, steps)),
+              "scene_as_expected": dict(zip(names, there)), "columns": len(columns)}
+    ok = len(columns) >= 200 and blurred and all(there) \
+        and sources == ["static", "live", "live", "static"] \
+        and all(step is not None and step < SMOOTH for step in steps) \
+        and all(grey > BLACK for grey in greys) \
+        and live - live_plain >= STATIC_BLEED and live - static >= STATIC_BLEED \
+        and abs(static - static_plain) <= STATIC_TOLERANCE
+    text = (f"beside a white window the live blur lightens the bar's lowest rows from "
+            f"{round(live_plain, 1)} to {round(live, 1)}, while the static one keeps them at "
+            f"{round(static, 1)} ({round(static_plain, 1)} without the window), its stripes smooth "
+            f"(mean step {round(steps[3] or 0, 2)}); the state names their sources {sources}")
+    return ok, report, text
+
+
 def judge_power_saver(saver_meta, key_off_meta, over_meta, saver, key_off, over, columns):
     """G-SHELL-BLUR-POWER-SAVER: (passed, report, text) from the power-saver,
     power-saver-key-off and power-saver-over layers and frames, over the
@@ -651,6 +701,11 @@ def main():
         extra_meta["resize"], extra_meta["resize-off"],
         extra_img["resize"], extra_img["resize-off"])
     verdict("G-SHELL-BLUR-RESIZE", resize_ok, resize_text)
+    static_steps = ("static-plain", "live-plain", "live-window", "static-window")
+    static_ok, report["static"], static_text = judge_static(
+        [extra_meta[step] for step in static_steps],
+        [extra_img[step] for step in static_steps], columns)
+    verdict("G-SHELL-BLUR-STATIC", static_ok, static_text)
     saver_ok, report["power_saver"], saver_text = judge_power_saver(
         extra_meta["power-saver"], extra_meta["power-saver-key-off"],
         extra_meta["power-saver-over"], extra_img["power-saver"],

@@ -6,6 +6,10 @@ Usage:
       of the given windows, neither focused nor on top, is the topmost window
   tuna-focus-points.py STATE visible ID [br]  -> "X Y": a point where window
       ID is topmost (br: inside its bottom-right third)
+  tuna-focus-points.py STATE stroke ID LENGTH -> "X Y DX DY": a point where
+      window ID is topmost and stays so for LENGTH px along (DX, DY), a unit
+      step right or down
+  tuna-focus-points.py STATE at X Y           -> "ID": the window under a point
   tuna-focus-points.py STATE desktop W H      -> "X Y": a point on no window
 
 Points avoid header bars and window edges, and the shell's layer surfaces
@@ -78,6 +82,20 @@ def visible_point(stack, layers, window, third=None):
     return None
 
 
+def stroke(stack, layers, window, length):
+    x, y, w, h = window["rect"]
+    right, bottom = x + w - EDGE, y + h - EDGE
+    for py in range(y + HEADER, bottom, STEP):
+        for px in range(x + EDGE, right, STEP):
+            for dx, dy in ((1, 0), (0, 1)):
+                if px + dx * length < right and py + dy * length < bottom and all(
+                    topmost(stack, layers, px + dx * step, py + dy * step) == window["id"]
+                    for step in range(length + 1)
+                ):
+                    return px, py, dx, dy
+    return None
+
+
 def desktop_point(stack, layers, width, height):
     for py in range(40, height - EDGE, STEP):
         for px in range(EDGE, width - EDGE, STEP):
@@ -114,6 +132,19 @@ def main(argv):
                 if point:
                     print(*point)
                     return 0
+    elif mode == "stroke":
+        wanted, length = int(argv[3]), int(argv[4])
+        for window in stack:
+            if window["id"] == wanted:
+                found = stroke(stack, layers, window, length)
+                if found:
+                    print(*found)
+                    return 0
+    elif mode == "at":
+        hit = topmost(stack, layers, int(argv[3]), int(argv[4]))
+        if hit:
+            print(hit)
+            return 0
     elif mode == "desktop":
         width, height = (int(v) for v in argv[3:5])
         point = desktop_point(stack, layers, width, height)
