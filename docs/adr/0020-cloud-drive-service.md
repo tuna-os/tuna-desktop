@@ -484,10 +484,11 @@ later slice:
    shown, and an error names no file or drive. Proved like the tile.
 3. Done: automatic pause on metered connections and in power-saver mode. The
    service has it, with an override and the reason over D-Bus (Overall status and
-   pause, above). The tile shows the reason ("Paused on metered connection",
-   "Paused in power saver"), and its click overrides the pause. A pause by the
-   user, or for a reason the shell does not know, is only "Paused". Limit: the
-   tile is proved in the nested shell only against a stub service.
+   pause, above). The unchecked tile shows the reason ("Metered",
+   "Power saver"; a longer sentence does not fit it), and its click overrides
+   the pause. A pause by the user, or for a reason the shell does not know, is
+   only "Paused". Limit: the tile is proved in the nested shell only against a
+   stub service.
 4. Remote search and Recent, once a real engine and GOA accounts exist. Search
    is served as `org.gnome.Shell.SearchProvider2`, which the shell already
    queries asynchronously with a deadline (`crates/shell-gtk/src/providers.rs`),

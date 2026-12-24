@@ -97,15 +97,16 @@ impl Status {
     }
 
     /// The tile's subtitle; none for a state this shell does not know. Of
-    /// the reasons for a pause, it names the automatic ones it knows.
+    /// the reasons for a pause, it names the automatic ones it knows, in
+    /// words short enough for the tile: unchecked, it already says paused.
     fn subtitle(&self, pause_reason: &str) -> Option<String> {
         let text = match (self.state.as_str(), self.files) {
             (UP_TO_DATE, _) => "Up to date",
             ("syncing", 1) => "Syncing 1 file",
             ("syncing", files) => return Some(format!("Syncing {files} files")),
             (PAUSED, _) => match pause_reason {
-                "metered" => "Paused on metered connection",
-                "power-saver" => "Paused in power saver",
+                "metered" => "Metered",
+                "power-saver" => "Power saver",
                 _ => "Paused",
             },
             ("offline", _) => "Offline",
@@ -762,8 +763,8 @@ mod tests {
     #[test]
     fn cloud_drives_paused_tile_tells_the_reason() {
         for (reason, subtitle) in [
-            ("metered", "Paused on metered connection"),
-            ("power-saver", "Paused in power saver"),
+            ("metered", "Metered"),
+            ("power-saver", "Power saver"),
             ("user", "Paused"),
             // Not told, as by an older service.
             ("", "Paused"),
@@ -775,6 +776,18 @@ mod tests {
                 subtitle: Some(subtitle.into()),
             };
             assert_eq!(with_reason("paused", reason).view(), expected, "{reason}");
+        }
+    }
+
+    /// The split tile gives its subtitle about 86px and ellipsizes the
+    /// rest, which the nested proof's accessible names cannot show.
+    /// "Syncing 3 files" fits, so a pause subtitle is no longer than that.
+    #[test]
+    fn cloud_drives_pause_subtitles_fit_the_tile() {
+        let fits = "Syncing 3 files".len();
+        for reason in ["metered", "power-saver", "user", "", "solar-flare"] {
+            let subtitle = with_reason("paused", reason).view().subtitle.unwrap();
+            assert!(subtitle.len() <= fits, "{reason}: {subtitle:?} is cut off");
         }
     }
 

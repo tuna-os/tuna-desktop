@@ -190,6 +190,7 @@
 - cargo:cloud_drives_paused_tile_tells_the_reason
 - cargo:cloud_drives_reason_is_ignored_unless_paused
 - cargo:cloud_drives_click_overrides_an_automatic_pause
+- cargo:cloud_drives_pause_subtitles_fit_the_tile
 - cargo:cloud_drives_ignore_a_root_that_is_not_absolute
 - cargo:cloud_drives_open_an_escaped_file_uri
 - cargo:cloud_drives_conflict_must_lie_below_one_listed_root

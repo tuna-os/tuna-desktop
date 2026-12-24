@@ -290,17 +290,18 @@ cloud_drives_gates() {
     : >"$CD_LOG"
     cd_reason G-QS-CLOUD-DRIVES-REASON metered
     cd_set G-QS-CLOUD-DRIVES-REASON paused 3 "[('Proof Drive', '$cd_root')]"
-    ak_until cloud-metered "$(cd_tile false "Paused on metered connection")" ||
-        fail G-QS-CLOUD-DRIVES-REASON "the tile is not unchecked with 'Paused on metered connection'"
+    ak_until cloud-metered "$(cd_tile false "Metered")" ||
+        fail G-QS-CLOUD-DRIVES-REASON "the tile is not unchecked with 'Metered'"
     ak_frame cloud-08-metered
     # The state stays paused, so only PauseReasonChanged is sent.
     cd_reason G-QS-CLOUD-DRIVES-REASON power-saver
-    ak_until cloud-power-saver "$(cd_tile false "Paused in power saver")" ||
-        fail G-QS-CLOUD-DRIVES-REASON "the tile is not unchecked with 'Paused in power saver'"
+    ak_until cloud-power-saver "$(cd_tile false "Power saver")" ||
+        fail G-QS-CLOUD-DRIVES-REASON "the tile is not unchecked with 'Power saver'"
+    ak_frame cloud-09-power-saver
     ak_click cloud-click-override "Cloud Drives" ||
         fail G-QS-CLOUD-DRIVES-REASON "could not find the Cloud Drives tile"
     cd_called G-QS-CLOUD-DRIVES-REASON "SetPaused \(false,\)"
-    ak_until cloud-overridden "$(cd_tile true "Syncing 3 files") and (any(.[]; .role == \"label\" and .showing and (.name | startswith(\"Paused\"))) | not)" ||
+    ak_until cloud-overridden "$(cd_tile true "Syncing 3 files") and (any(.[]; .role == \"label\" and .showing and (.name == \"Paused\" or .name == \"Metered\" or .name == \"Power saver\")) | not)" ||
         fail G-QS-CLOUD-DRIVES-REASON "the tile is not checked again without a pause subtitle after the click"
     [ "$(grep -c " call SetPaused " "$CD_LOG")" = 1 ] ||
         fail G-QS-CLOUD-DRIVES-REASON "one click did not make exactly one SetPaused call"
@@ -309,7 +310,7 @@ cloud_drives_gates() {
     xdotool key Escape
     ak_until cloud-reason-closed "$(ak_absent "Dark Style")" ||
         fail G-QS-CLOUD-DRIVES-REASON "quick settings stayed open after Escape"
-    pass G-QS-CLOUD-DRIVES-REASON "(emulated service) an automatic pause unchecks the tile, which says Paused on metered connection, then Paused in power saver when only the reason changes; a real click sends one SetPaused false from tuna-shell-gtk and the tile checks again"
+    pass G-QS-CLOUD-DRIVES-REASON "(emulated service) an automatic pause unchecks the tile, which says Metered, then Power saver when only the reason changes; a real click sends one SetPaused false from tuna-shell-gtk and the tile checks again"
 
     # G-QS-CLOUD-DRIVES-ABSENT, after the service leaves.
     ak_open_qs cloud-reopened G-QS-CLOUD-DRIVES-ABSENT
