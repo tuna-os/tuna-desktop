@@ -60,4 +60,5 @@ their paired GNOME 51 capture is unmeasured.
 The GNOME 51 side of the eight missing pairs has a capture: the `settings-scenes` mode of `.github/workflows/gnome-reference-capture.yml` (`scripts/tuna-gnome-reference --settings-scenes`), judged by `scripts/tuna-settings-scenes-reference` against what each gate expects of Tuna Desktop.
 It has not run on GNOME yet, so it is not evidence and all eight pairs stay unmeasured.
 Its accent scene opens GNOME's tile preview directly, not by a held drag.
+Its V-LOCK-POWER-MENU verdict covers the Power button and its rows only, not the gate's Escape, confirmation and Cancel steps.
 Key-count coverage is not behaviour coverage: 11 GNOME-Settings-exposed implemented keys still have only consumer tests (listed as `observable proof pending`), and 2 keys are unimplemented ([#356](https://github.com/tuna-os/tuna-desktop/issues/356) and [#347](https://github.com/tuna-os/tuna-desktop/issues/347))

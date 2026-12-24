@@ -9,7 +9,8 @@ target/gnome-reference-settings-scenes). Each scene is judged by what the
 Marlin gate of the same name expects of Tuna Desktop
 (scripts/lib/vm_{desktop,lockdown,shell,search}_gates.py): `same` when GNOME
 does that, `differs` with what GNOME did instead. A difference is a result, not
-a failure. A scene that is missing, failed, or whose control did not hold (so
+a failure. V-LOCK-POWER-MENU covers only the Power button and its rows: not the
+gate's Escape, confirmation and Cancel steps. A scene that is missing, failed, or whose control did not hold (so
 it measured nothing) fails the run, and no reference is written.
 
 --publish also appends a table to the step summary and, in GitHub Actions,
@@ -31,7 +32,12 @@ SAME, COLOR, LOCK_TOLERANCE, LOCK_BRIGHTNESS = 6, 40, 26, 0.65
 # Colours at the upper-left, bottom-left and bottom-right points.
 SHADING = {"solid": (RED, RED, RED), "solid-secondary": (RED, RED, RED), "solid-primary": (YELLOW,) * 3,
            "horizontal": (RED, RED, BLUE), "vertical": (RED, BLUE, BLUE)}
-MAGENTA_STRAY, MAGENTA_ICON = 50, 48 * 48
+# The V- gates' accent shift in red and blue, stray magenta pixels and icon sides.
+ACCENT_SHIFT, STRAY_PIXELS, ICON_SIDES = 60, 50, range(48, 161)
+# White pixels below the panel that show the lock screen's clock was drawn.
+LIT_PIXELS = 200
+# The providers' app names, in the order sort-order gives their sections.
+SECTIONS = {"Zlate": "Vmsource Zlate", "Burst": "Vmdedup Burst", "Tail": "Vmsource Tail"}
 POWER = ("Restart…", "Power Off…")
 
 
@@ -56,27 +62,44 @@ def shading(scene, tolerance, dim):
     return problems
 
 
+def drawn(scene, *states):
+    """A frame that is black at every point measured nothing."""
+    for state in states:
+        if all(near(seen, (0, 0, 0), SAME) for seen in scene[state]):
+            raise Inconclusive(f"{state}: the frame is blank")
+
+
 def background_colors(scene):
+    drawn(scene, "picture", "picture-over-primary", *SHADING, "restored")
     problems = []
     if not all_near(scene["picture-over-primary"], scene["picture"], SAME):
         problems.append("primary-color showed over the picture")
-    return problems + shading(scene, COLOR, 1)
+    problems += shading(scene, COLOR, 1)
+    if not all_near(scene["solid-secondary"], scene["solid"], SAME):
+        problems.append("secondary-color changed a solid background")
+    if not all_near(scene["restored"], scene["picture"], SAME):
+        problems.append("restoring the settings did not bring the first picture back")
+    return problems
 
 
 def lock_background_colors(scene):
+    for state in SHADING:
+        if scene["lit"][state] < LIT_PIXELS:
+            raise Inconclusive(f"{state}: no lit clock, {scene['lit'][state]} white pixels")
     return shading(scene, LOCK_TOLERANCE, LOCK_BRIGHTNESS)
 
 
 def accent_color(scene):
-    (blue, desktop), (red, red_desktop), (again, _) = scene["blue"], scene["red"], scene["blue-again"]
-    if near(blue, desktop, SAME):
-        raise Inconclusive("no tile preview showed: its point is the desktop's colour")
+    frames = [scene[state] for state in ("blue", "red", "blue-again")]
+    if any(near(preview, scene["baseline"][0], SAME) for preview, _ in frames):
+        raise Inconclusive("no tile preview showed: its point is as it was before the preview")
+    (blue, desktop), (red, red_desktop), (again, again_desktop) = frames
     problems = []
-    if not (red[0] - blue[0] >= COLOR and blue[2] - red[2] >= COLOR):
+    if not (red[0] - blue[0] >= ACCENT_SHIFT and blue[2] - red[2] >= ACCENT_SHIFT):
         problems.append(f"the preview went from {blue} to {red}, not from blue to red")
     if not near(again, blue, SAME):
         problems.append(f"blue again shows {again}, not {blue}")
-    if not near(red_desktop, desktop, SAME):
+    if not (near(red_desktop, desktop, SAME) and near(again_desktop, desktop, SAME)):
         problems.append("the desktop beside the preview changed")
     return problems
 
@@ -91,17 +114,35 @@ def rows(search, query):
 
 def sort_order(scene):
     search = scene["search"]
-    sources = list(dict.fromkeys(t.split()[0] for t in rows(search, "vmorder")))
-    if sorted(sources) != ["Burst", "Tail", "Zlate"]:
+    shown = rows(search, "vmorder")
+    sources = list(dict.fromkeys(t.split()[0] for t in shown))
+    if sorted(sources) != sorted(SECTIONS):
         raise Inconclusive(f"not every provider showed a row: {sources}")
     problems = []
-    if sources != ["Zlate", "Burst", "Tail"]:
-        problems.append(f"the sections are {sources}, not Zlate, Burst, Tail")
-    shown = texts(search)
-    first = shown.index(rows(search, "vmorder")[0])
-    if "Vmorder Tile" not in shown[:first]:
-        problems.append("the app row is not above the provider sections")
+    if sources != list(SECTIONS):
+        problems.append(f"the sections are {sources}, not {', '.join(SECTIONS)}")
+    tiles = [label for label in search["labels"] if label["text"] == "Vmorder Tile"]
+    if not tiles:
+        return problems + ["no app row"]
+    above, bottom = "the app row", max(t["y"] + t["h"] for t in tiles)
+    for source, app in SECTIONS.items():
+        body = [label for label in search["labels"] if label["text"] in shown
+                and label["text"].startswith(f"{source} ")]
+        title = [label for label in search["labels"] if label["text"] == app]
+        if len(title) != 1:
+            problems.append(f"{source}'s section shows its app {len(title)} times")
+            continue
+        section = body + title
+        if min(label["y"] for label in section) < bottom:
+            problems.append(f"{source}'s section is not below {above}")
+        above, bottom = f"{source}'s section", max(label["y"] + label["h"] for label in section)
     return problems
+
+
+def logged(search, role):
+    """The provider that must answer is in the call log, so the log works."""
+    if role not in search["asked"]:
+        raise Inconclusive(f"the call to the {role} provider was not logged")
 
 
 def disable_external(scene):
@@ -110,7 +151,11 @@ def disable_external(scene):
             raise Inconclusive(f"{state}: the app's own result never showed")
     if rows(scene["before"], "vmdedup") != ["Burst vmdedup 1"]:
         raise Inconclusive("the provider showed no row before the key changed")
+    logged(scene["before"], "burst")
     problems = []
+    shown = texts(scene["changed"]).count("Vmdedup Burst")
+    if shown != 1:
+        problems.append(f"the app shows {shown} times, not as its tile alone")
     if rows(scene["changed"], "vmdedup"):
         problems.append(f"provider rows still show: {rows(scene['changed'], 'vmdedup')}")
     if scene["changed"]["asked"]:
@@ -124,34 +169,50 @@ def enabled(scene):
     for state in ("before", "changed", "restored"):
         if "Tail vmoptin 1" not in texts(scene[state]):
             raise Inconclusive(f"{state}: the control provider showed no row")
+        logged(scene[state], "tail")
     problems = []
+    if scene["earlier_optin"]:
+        problems.append("the opt-in provider was asked before it was opted in")
     for state, on in (("before", False), ("changed", True), ("restored", False)):
         got = sorted(t for t in rows(scene[state], "vmoptin") if t.startswith("Optin "))
         if got != (["Optin vmoptin 1", "Optin vmoptin 2"] if on else []):
             problems.append(f"{state}: the opt-in provider shows {got}")
         if ("optin" in scene[state]["asked"]) != on:
             problems.append(f"{state}: the opt-in provider was {'not ' if on else ''}asked")
+        tiles = texts(scene[state]).count("Vmoptin Optin")
+        if not on and tiles != 1:
+            problems.append(f"{state}: the app shows {tiles} times, not as its tile alone")
     return problems
 
 
 def icon_theme(scene):
     if "Vmicon Tile" not in texts(scene):
         raise Inconclusive("the fixture app's result never showed")
-    if scene["before"] >= MAGENTA_STRAY:
-        raise Inconclusive(f"{scene['before']} magenta pixels showed before the key changed")
+    before, fixture, restored = (scene[state] for state in ("before", "fixture", "restored"))
+    if not before["tile"] == fixture["tile"] == restored["tile"]:
+        raise Inconclusive("the tile moved while its icon was measured")
+    if before["total"] >= STRAY_PIXELS:
+        raise Inconclusive(f"{before['total']} magenta pixels showed before the key changed")
     problems = []
-    if scene["fixture"] < MAGENTA_ICON:
-        problems.append(f"the fixture theme's icon drew {scene['fixture']} magenta pixels")
-    if scene["restored"] >= MAGENTA_STRAY:
+    if fixture["side"] not in ICON_SIDES:
+        problems.append(f"the tile's largest solid magenta square is {fixture['side']} px, "
+                        f"of {fixture['total']} magenta pixels")
+    if restored["total"] >= STRAY_PIXELS:
         problems.append("the fixture icon stayed after the key was restored")
     return problems
 
 
 def lock_power_menu(scene):
-    if not all(row in scene["unlocked"]["rows"] for row in POWER):
-        raise Inconclusive(f"the unlocked session offers {scene['unlocked']['rows']}, not {list(POWER)}")
+    for state in ("unlocked", "default", "enabled", "reset"):
+        if not scene[state]["open"]:
+            raise Inconclusive(f"{state}: quick settings did not open")
+    unlocked = scene["unlocked"]
+    if not (unlocked["button"] and all(row in unlocked["rows"] for row in POWER)):
+        raise Inconclusive(f"the unlocked session offers {unlocked['rows']}, not {list(POWER)}")
     problems = []
     for state, on in (("default", False), ("enabled", True), ("reset", False)):
+        if scene[state]["button"] != on:
+            problems.append(f"{state}: the Power button is {'hidden' if on else 'shown'}")
         got = [row for row in POWER if row in scene[state]["rows"]]
         if got != (list(POWER) if on else []):
             problems.append(f"{state}: the lock screen offers {got}")

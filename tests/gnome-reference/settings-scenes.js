@@ -47,21 +47,45 @@ async function frame(name) {
         width: image.get_width(), height: image.get_height()};
 }
 
-async function sample(name, points) {
-    const image = await frame(name);
+function pick(image, points) {
     return points.map(([x, y]) => {
         const at = y * image.stride + x * image.channels;
         return [image.pixels[at], image.pixels[at + 1], image.pixels[at + 2]];
     });
 }
 
-async function magenta(name) {
-    const {pixels, stride, channels, width, height} = await frame(name);
+async function sample(name, points) {
+    return pick(await frame(name), points);
+}
+
+// The V-ICON-THEME gate's measure (vm_search_gates.py magenta): the side of the
+// largest solid magenta square in `rect`, and its magenta pixels.
+function solidMagenta({pixels, stride, channels, width, height}, [left, top, w, h]) {
+    let side = 0, total = 0, above = new Array(w + 1).fill(0);
+    for (let y = Math.max(top, 0); y < Math.min(top + h, height); y++) {
+        // Each entry is the side of the solid square ending at that pixel.
+        const row = new Array(w + 1).fill(0);
+        for (let column = 1; column <= w; column++) {
+            const x = left + column - 1;
+            const at = y * stride + x * channels;
+            if (x >= 0 && x < width && pixels[at] >= 230 && pixels[at + 1] <= 25 && pixels[at + 2] >= 230) {
+                row[column] = 1 + Math.min(above[column - 1], above[column], row[column - 1]);
+                side = Math.max(side, row[column]);
+                total++;
+            }
+        }
+        above = row;
+    }
+    return {side, total};
+}
+
+// White pixels below the top panel: the lock screen's clock and hint.
+function litPixels({pixels, stride, channels, width, height}) {
     let count = 0;
-    for (let y = 0; y < height; y++) {
+    for (let y = 40; y < height; y++) {
         for (let x = 0; x < width; x++) {
             const at = y * stride + x * channels;
-            if (pixels[at] > 230 && pixels[at + 1] < 40 && pixels[at + 2] > 230)
+            if (pixels[at] > 200 && pixels[at + 1] > 200 && pixels[at + 2] > 200)
                 count++;
         }
     }
@@ -113,6 +137,10 @@ async function backgroundColors(record) {
             await settle();
             record[state] = await sample(`background-${state}`, CORNERS);
         }
+        for (const key of keys)
+            background.reset(key);
+        await settle();
+        record.restored = await sample('background-restored', CORNERS);
     } finally {
         for (const key of keys)
             background.reset(key);
@@ -131,10 +159,12 @@ async function accentColor(record) {
             throw new Error('no window to preview a tile for');
         window.move_frame(true, 760, 120);
         await Scripting.sleep(1000);
-        const tile = new Mtk.Rectangle({x: 0, y: 32, width: 640, height: 768});
-        Main.wm._showTilePreview(global.window_manager, window, tile, 0);
         // Inside the preview, and on the desktop beside it.
         const points = [[20, 400], [1270, 790]];
+        await settle();
+        record.baseline = await sample('accent-baseline', points);
+        const tile = new Mtk.Rectangle({x: 0, y: 32, width: 640, height: 768});
+        Main.wm._showTilePreview(global.window_manager, window, tile, 0);
         for (const [state, accent] of [['blue', 'blue'], ['red', 'red'], ['blue-again', 'blue']]) {
             desktop.set_string('accent-color', accent);
             await settle();
@@ -156,7 +186,8 @@ function resultLabels() {
             return;
         if (actor instanceof St.Label && actor.mapped && actor.text) {
             const [x, y] = actor.get_transformed_position();
-            found.push({text: actor.text, x: Math.round(x), y: Math.round(y)});
+            const [w, h] = actor.get_transformed_size();
+            found.push({text: actor.text, x: Math.round(x), y: Math.round(y), w: Math.round(w), h: Math.round(h)});
         }
         for (const child of actor.get_children())
             walk(child);
@@ -216,6 +247,8 @@ async function searchKey(record, key, query, change) {
     await withOverview(async () => {
         try {
             record.before = await search(query, `search-${key}-before`);
+            // Every query so far, so no earlier search had it on either.
+            record.earlier_optin = asked().filter(call => call.role === 'optin').length;
             change(providers);
             await Scripting.sleep(1500);
             record.changed = await search(query, `search-${key}-changed`);
@@ -228,6 +261,37 @@ async function searchKey(record, key, query, change) {
     });
 }
 
+// The rectangle of the result tile labelled `name`: its nearest button.
+function tileRect(name) {
+    const find = actor => {
+        if (!actor.visible)
+            return null;
+        if (actor instanceof St.Label && actor.mapped && actor.text === name) {
+            let tile = actor;
+            while (tile && !(tile instanceof St.Button))
+                tile = tile.get_parent();
+            return tile;
+        }
+        for (const child of actor.get_children()) {
+            const found = find(child);
+            if (found)
+                return found;
+        }
+        return null;
+    };
+    const tile = find(Main.overview._overview.controls._searchController);
+    if (!tile)
+        throw new Error(`no result tile ${name}`);
+    return [...tile.get_transformed_position(), ...tile.get_transformed_size()].map(Math.round);
+}
+
+// The magenta inside the app's tile, which must still be there to be measured.
+async function tileMagenta(name) {
+    const image = await frame(name);
+    const tile = tileRect('Vmicon Tile');
+    return {...solidMagenta(image, tile), tile};
+}
+
 async function iconTheme(record) {
     const desktop = settings('org.gnome.desktop.interface');
     await withOverview(async () => {
@@ -235,13 +299,13 @@ async function iconTheme(record) {
             Main.overview.searchEntry.set_text('vmicon');
             await Scripting.sleep(3000);
             record.labels = resultLabels();
-            record.before = await magenta('icon-theme-before');
+            record.before = await tileMagenta('icon-theme-before');
             desktop.set_string('icon-theme', 'TunaReferenceIcons');
             await settle();
-            record.fixture = await magenta('icon-theme-fixture');
+            record.fixture = await tileMagenta('icon-theme-fixture');
             desktop.reset('icon-theme');
             await settle();
-            record.restored = await magenta('icon-theme-restored');
+            record.restored = await tileMagenta('icon-theme-restored');
         } finally {
             desktop.reset('icon-theme');
         }
@@ -259,6 +323,11 @@ async function lock() {
     await Scripting.sleep(1000);
     if (!Main.screenShield.locked)
         throw new Error('the session did not lock');
+}
+
+function stillLocked(when) {
+    if (!Main.screenShield.locked)
+        throw new Error(`the session did not stay locked through ${when}`);
 }
 
 async function unlock() {
@@ -286,7 +355,10 @@ async function lockBackgroundColors(record) {
         ]) {
             setColors(screensaver, ...colors);
             await settle();
-            record[state] = await sample(`lock-${state}`, CORNERS);
+            const image = await frame(`lock-${state}`);
+            record[state] = pick(image, CORNERS);
+            record.lit = {...record.lit, [state]: litPixels(image)};
+            stillLocked(state);
         }
     } finally {
         await unlock();
@@ -303,7 +375,13 @@ async function powerRows(name) {
     const system = quickSettings._system.quickSettingsItems[0];
     quickSettings.menu.open(BoxPointer.PopupAnimation.NONE);
     await Scripting.sleep(1000);
-    const button = system.visible;
+    const open = quickSettings.menu.isOpen;
+    // The system row's menu belongs to its Power button, which shows only when
+    // it has something to offer.
+    const shutdown = system.menu.sourceActor;
+    if (shutdown?.icon_name !== 'system-shutdown-symbolic')
+        throw new Error('quick settings has no Power button to look for');
+    const button = shutdown.visible && shutdown.mapped;
     if (button)
         system.menu.open(false);
     await Scripting.sleep(1000);
@@ -322,7 +400,7 @@ async function powerRows(name) {
     system.menu.close(false);
     quickSettings.menu.close(BoxPointer.PopupAnimation.NONE);
     await Scripting.sleep(500);
-    return {button, rows};
+    return {open, button, rows};
 }
 
 async function lockPowerMenu(record) {
@@ -337,6 +415,7 @@ async function lockPowerMenu(record) {
         screensaver.reset('restart-enabled');
         await Scripting.sleep(1000);
         record.reset = await powerRows('power-reset');
+        stillLocked('the power menu');
     } finally {
         screensaver.reset('restart-enabled');
         await unlock();
