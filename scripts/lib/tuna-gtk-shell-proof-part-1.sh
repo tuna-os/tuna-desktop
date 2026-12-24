@@ -6150,6 +6150,16 @@ anim_clock 75
 # Ease-out quad: three quarters of the way at half time.
 cstate "$(menu_ghost '.elapsed_ms == 75 and ((.frame.alpha - 0.25) | fabs) < 1e-9 and ((.frame.dy + 4.5) | fabs) < 1e-9 and ((.frame.scale - 0.97) | fabs) < 1e-9')" "menu close at 75 ms" ||
     fail G-TRANSIENT-CLOSE-CLOCK "the menu was not a quarter opaque, 4.5px up and 97% 75 ms in"
+# And where gnome-shell 51.2 drew its date menu then (transient-motion.js):
+# opacity of 255, the rise from its place at rest, and the scale.
+menu_close_gnome="$ROOT/tests/gnome-reference/transient-motion-reference.json"
+menu_close_expected="$(jq -er '.families["panel-menu-close"].samples
+    | .[0].menu.position[1] as $rest | .[] | select(.t_ms == 75) | .menu
+    | "((.frame.alpha - \(.opacity / 255)) | fabs) < 0.005 and ((.frame.dy - (\(.position[1] - $rest))) | fabs) < 0.5 and ((.frame.scale - \(.scale[1])) | fabs) < 0.001"' \
+    "$menu_close_gnome")" ||
+    fail G-TRANSIENT-CLOSE-CLOCK "the GNOME 51 capture has no menu close sample at 75 ms"
+cstate "$(menu_ghost ".elapsed_ms == 75 and $menu_close_expected")" "menu close at GNOME's 75 ms frame" ||
+    fail G-TRANSIENT-CLOSE-CLOCK "the menu was not where GNOME 51 drew it 75 ms in: $menu_close_expected"
 snapshot_state "$CSTATE" "$ARTIFACTS/menu-close-75ms.json"
 anim_clock 150
 cstate '(.menu_close.closing | length) == 0 and .menu_close.history[-1].outcome == "started"' "menu close at 150 ms" ||
@@ -6210,4 +6220,4 @@ cstate '.menu_close.retained == 0 and (.menu_close.closing | length) == 0 and .m
     fail G-TRANSIENT-CLOSE-CLOCK "hiding the Accessibility button under its menu drew BoxPointer's close (GNOME closes it unanimated)"
 tuna_gsettings_reset org.gnome.desktop.a11y always-show-universal-access-status
 real_clock
-pass G-TRANSIENT-CLOSE-CLOCK "panel menus close logically at once (accessible tree, one outside click) while the compositor draws BoxPointer's 150 ms out-quad fade, 6px rise and 96% shrink, sampled at 0/75/150 ms; reopening replaces the close; a button hidden under its menu closes it unanimated"
+pass G-TRANSIENT-CLOSE-CLOCK "panel menus close logically at once (accessible tree, one outside click) while the compositor draws BoxPointer's 150 ms out-quad fade, 6px rise and 96% shrink, sampled at 0/75/150 ms and matching the gnome-shell 51.2 capture at 75 ms; reopening replaces the close; a button hidden under its menu closes it unanimated"

@@ -57,6 +57,7 @@
 - cargo:the_cursor_plane_gets_theme_images_and_knows_when_they_are_scaled
 - cargo:the_cursor_plane_takes_the_sprite_out_of_the_frame_but_not_the_ripples
 - proof:D-CURSOR-STALL
+- proof:D-CURSOR-CONSTRAINED
 - cargo:cursor_plane_follows_the_input_thread_while_the_main_loop_does_nothing
 - cargo:cursor_plane_is_not_pulled_back_by_a_main_loop_that_is_behind
 - cargo:cursor_plane_clamps_queued_motion_at_an_edge_as_the_main_loop_does
@@ -103,4 +104,5 @@ on the installed Marlin image (V-CURSOR, marlin-vm lifecycle) the HID tablet ove
 tuna-scale-proof's S-CURSOR-GNOME51 captures default, text, pointer, wait (first frame), the four resize shapes, crosshair and not-allowed over a solid window at 100% and 200% and matches GNOME 51's own sprites (tests/gnome-reference/cursor, from tests/gnome-reference/cursor.js in GNOME Shell 51.1) within 2 levels per channel (measured 0 at 100%, at most 1 at 200%), where the earlier resvg raster differed by up to 117 levels on 110-208 of 1024 pixels;
 with `TUNA_HW_CURSOR=1` (off by default, [ADR 0015](../adr/0015-off-main-loop-hardware-cursor.md)) a still theme cursor on an upright SDR output at scale 1 is shown on the KMS cursor plane (`crates/compositor/src/drm/cursor_plane.rs`), and D-CURSOR-PLANE reads the plane's framebuffer and position back from the vkms kernel state as an injected mouse moves it;
 D-CURSOR-STALL holds the main loop for 3 s on vkms and requires the kernel's plane to follow injected motion by exactly the same pixels meanwhile, and the pointer and the plane to be at that position afterwards;
+D-CURSOR-CONSTRAINED repeats that stall and motion where the input thread may not move the plane: under a client's pointer lock the kernel's plane stays at its exact position, without the lock the same motion moves it, and on the lock screen the plane has no framebuffer and gets none;
 with the same flag libinput runs on a `tuna-input` thread (`crates/compositor/src/drm/input_thread.rs`), and D-INPUT-THREAD checks on vkms that a live mouse key, an unplug and a replug of an emulated mouse go through it; that thread also moves the plane (`crates/compositor/src/drm/cursor_thread.rs`)

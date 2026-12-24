@@ -1539,6 +1539,204 @@ mod tests {
             1.0
         );
     }
+
+    /// One surface gnome-shell 51.2 drew at fixed animation times
+    /// (`tests/gnome-reference/transient-motion.js`).
+    struct Gnome {
+        name: &'static str,
+        family: serde_json::Value,
+    }
+
+    impl Gnome {
+        fn family(name: &'static str) -> Self {
+            let mut reference: serde_json::Value = serde_json::from_str(include_str!(
+                "../../../tests/gnome-reference/transient-motion-reference.json"
+            ))
+            .unwrap();
+            Self {
+                name,
+                family: reference["families"][name].take(),
+            }
+        }
+
+        /// GNOME eased exactly these properties of `actor`, at once, over
+        /// `duration_ms`, and nothing of any other recorded actor.
+        fn assert_eases(&self, actor: &str, duration_ms: f64, eased: &[(&str, &str)]) {
+            let transitions = self.family["transitions"].as_array().unwrap();
+            let found: Vec<_> = transitions
+                .iter()
+                .map(|t| {
+                    assert_eq!(t["actor"], actor, "{}: {t}", self.name);
+                    assert_eq!(t["duration_ms"], duration_ms, "{}: {t}", self.name);
+                    assert_eq!(t["delay_ms"], 0, "{}: {t}", self.name);
+                    (t["property"].as_str().unwrap(), t["mode"].as_str().unwrap())
+                })
+                .collect();
+            assert_eq!(found, eased, "{}", self.name);
+        }
+
+        /// What GNOME drew of `actor`, by sample time.
+        fn samples(&self, actor: &str, times: [f64; 5]) -> Vec<(f64, &serde_json::Value)> {
+            let samples = self.family["samples"].as_array().unwrap();
+            let found: Vec<_> = samples
+                .iter()
+                .map(|s| s["t_ms"].as_f64().unwrap())
+                .collect();
+            assert_eq!(found, times, "{}", self.name);
+            found
+                .into_iter()
+                .zip(samples.iter().map(|s| &s[actor]))
+                .collect()
+        }
+
+        fn assert_near(&self, ms: f64, what: &str, tuna: f64, gnome: f64, tolerance: f64) {
+            assert!(
+                (tuna - gnome).abs() <= tolerance,
+                "{} at {ms} ms: {what} {tuna}, GNOME {gnome}",
+                self.name
+            );
+        }
+
+        /// GNOME keeps opacity as a whole number up to 255.
+        fn assert_opacity(&self, ms: f64, tuna: f64, drawn: &serde_json::Value) {
+            let gnome = drawn["opacity"].as_f64().unwrap() / 255.0;
+            self.assert_near(ms, "opacity", tuna, gnome, 0.005);
+        }
+
+        fn assert_scale(&self, ms: f64, tuna: f64, drawn: &serde_json::Value) {
+            for gnome in pair(&drawn["scale"]) {
+                self.assert_near(ms, "scale", tuna, gnome, 0.001);
+            }
+        }
+
+        /// `actor` only fades, from `from` to `to`.
+        fn assert_fades(&self, actor: &str, duration_ms: f64, from: f64, to: f64) {
+            self.assert_eases(actor, duration_ms, &[("opacity", "EASE_OUT_QUAD")]);
+            let samples = self.samples(actor, FADE_TIMES);
+            for (ms, drawn) in &samples {
+                let t = progress(*ms, duration_ms, true);
+                self.assert_opacity(*ms, fade(from, to, t), drawn);
+                self.assert_scale(*ms, 1.0, drawn);
+                assert_eq!(drawn["position"], samples[0].1["position"], "{}", self.name);
+            }
+        }
+    }
+
+    const FADE_TIMES: [f64; 5] = [0.0, 25.0, 50.0, 75.0, 100.0];
+
+    fn pair(value: &serde_json::Value) -> [f64; 2] {
+        [value[0].as_f64().unwrap(), value[1].as_f64().unwrap()]
+    }
+
+    #[test]
+    fn a_panel_menu_opens_as_in_the_gnome_51_capture() {
+        let gnome = Gnome::family("panel-menu-open");
+        gnome.assert_eases(
+            "menu",
+            MENU_MS,
+            &[
+                ("opacity", "EASE_OUT_QUAD"),
+                ("translation-x", "EASE_OUT_QUAD"),
+                ("translation-y", "EASE_OUT_QUAD"),
+                ("scale-x", "EASE_OUT_QUAD"),
+                ("scale-y", "EASE_OUT_QUAD"),
+            ],
+        );
+        let samples = gnome.samples("menu", [0.0, 38.0, 75.0, 113.0, 150.0]);
+        let rest = pair(&samples[4].1["position"]);
+        for (ms, drawn) in samples {
+            let frame = menu_open(progress(ms, MENU_MS, true));
+            gnome.assert_opacity(ms, frame.opacity, drawn);
+            gnome.assert_scale(ms, frame.scale, drawn);
+            let [width, height] = pair(&drawn["size"]);
+            let (dx, dy, cx, cy) = boxpointer_transform(
+                frame,
+                gtk::PositionType::Bottom,
+                width as i32,
+                height as i32,
+            );
+            let [x, y] = pair(&drawn["position"]);
+            gnome.assert_near(ms, "dx", dx, x - rest[0], 0.5);
+            gnome.assert_near(ms, "dy", dy, y - rest[1], 0.5);
+            // GNOME's pivot is a share of the menu's size: the top centre.
+            let [pivot_x, pivot_y] = pair(&drawn["pivot"]);
+            gnome.assert_near(ms, "pivot x", cx, pivot_x * width, 0.5);
+            gnome.assert_near(ms, "pivot y", cy, pivot_y * height, 0.5);
+        }
+    }
+
+    #[test]
+    fn the_osd_fades_as_in_the_gnome_51_capture() {
+        Gnome::family("osd-show").assert_fades("osd", OSD_MS, 0.0, 1.0);
+        Gnome::family("osd-hide").assert_fades("osd", OSD_MS, 1.0, 0.0);
+    }
+
+    #[test]
+    fn the_osd_level_moves_as_in_the_gnome_51_capture() {
+        let gnome = Gnome::family("osd-level");
+        gnome.assert_eases("level", OSD_MS, &[("value", "EASE_OUT_QUAD")]);
+        let values: Vec<_> = gnome
+            .samples("level", FADE_TIMES)
+            .into_iter()
+            .map(|(ms, level)| (ms, level["value"].as_f64().unwrap()))
+            .collect();
+        let (from, to) = (values[0].1, values[4].1);
+        for (ms, value) in values {
+            let level = fade(from, to, progress(ms, OSD_MS, true));
+            gnome.assert_near(ms, "level", level, value, 0.001);
+        }
+    }
+
+    /// The leaving banner is not paired: GNOME's opacity wraps round below
+    /// zero while its curve overshoots (docs/parity/P-AN-09.md).
+    #[test]
+    fn a_banner_drops_in_as_in_the_gnome_51_capture() {
+        let gnome = Gnome::family("banner-in");
+        gnome.assert_eases(
+            "banner",
+            BANNER_MS,
+            &[
+                ("opacity", "EASE_OUT_QUAD"),
+                ("y", "EASE_OUT_BACK"),
+                ("scale-x", "EASE_OUT_BACK"),
+                ("scale-y", "EASE_OUT_BACK"),
+            ],
+        );
+        let samples = gnome.samples("banner", [0.0, 50.0, 100.0, 150.0, 200.0]);
+        let top = |drawn: &serde_json::Value| pair(&drawn["position"])[1];
+        let rest = top(samples[4].1);
+        let height = rest - top(samples[0].1);
+        for (ms, drawn) in samples {
+            let frame = banner_enter(progress(ms, BANNER_MS, true), height);
+            gnome.assert_opacity(ms, frame.opacity, drawn);
+            gnome.assert_scale(ms, frame.scale, drawn);
+            // GNOME eases the banner's `y`, and Clutter rounds an actor's
+            // allocated origin down to a whole pixel
+            // (`clutter_actor_allocate_align_fill`, clutter-actor.c:13224
+            // at mutter 51.0); so is Tuna's here. The unrounded offset
+            // differs by up to that pixel.
+            gnome.assert_near(
+                ms,
+                "whole-pixel dy",
+                frame.dy.floor(),
+                top(drawn) - rest,
+                0.5,
+            );
+        }
+    }
+
+    /// The lightbox is inside GNOME's dialog and has no fade of its own, as
+    /// `ModalFade`'s one opacity covers both. Its shade is not compared.
+    #[test]
+    fn a_modal_dialog_fades_as_in_the_gnome_51_capture() {
+        for (name, from, to) in [("modal-open", 0.0, 1.0), ("modal-close", 1.0, 0.0)] {
+            let gnome = Gnome::family(name);
+            gnome.assert_fades("dialog", MODAL_MS, from, to);
+            for (ms, lightbox) in gnome.samples("lightbox", FADE_TIMES) {
+                gnome.assert_opacity(ms, 1.0, lightbox);
+            }
+        }
+    }
 }
 
 #[cfg(test)]
