@@ -9,7 +9,7 @@ use crate::popups::Popup;
 use crate::session::{Cmd, Same};
 use crate::shell_dbus::SHELL_VERSION;
 use crate::welcome_rules::{self as rules, DESCRIPTION, IMAGE_SIZE};
-use crate::words::tr;
+use crate::words::{later, tr};
 
 pub const NAMESPACE: &str = "tuna-welcome";
 /// The button that Enter presses.
@@ -74,8 +74,8 @@ pub fn view(p: &Popup, cx: &mut Cx<Popup>) -> El {
             .on_press(move |p: &mut Popup| p.cmds.send(Cmd::Welcomed(tour)))
     };
     let buttons = [
-        button("skip", "Skip", false),
-        button(TOUR, "Take Tour", true),
+        button("skip", later("Skip"), false),
+        button(TOUR, later("Take Tour"), true),
     ];
     let card = shell::modal_card(&welcome.title, WIDTH)
         .description(body.clone())

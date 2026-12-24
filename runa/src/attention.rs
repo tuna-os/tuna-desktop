@@ -5,7 +5,6 @@ use tuna_shell_host::apps::AppEntry;
 
 use crate::session::Session;
 use crate::window_attention::{Source, WindowView};
-use crate::words::tr;
 
 pub fn windows(s: &Session) -> Vec<WindowView> {
     let all = s.windows.iter().map(|w| WindowView {
@@ -24,7 +23,7 @@ pub fn source(entries: &[AppEntry], app: Option<&str>) -> Source {
     let name = name.or(app.filter(|id| !id.is_empty()));
     let icon = entry.and_then(|e| e.icon.clone());
     Source {
-        name: name.map_or_else(|| tr("Unknown"), str::to_owned),
+        name: name.map_or_else(|| "Unknown".into(), str::to_owned),
         icon: icon.unwrap_or_else(|| "application-x-executable".into()),
         desktop_id: entry.map(|e| e.app_id.clone()).unwrap_or_default(),
     }
