@@ -930,14 +930,20 @@ class Selection(unittest.TestCase):
         self.assertNotIn('journey', pr("share/systemd/user/tuna-session.target", run=1))
 
     def test_clouddrive_runs_the_lane_that_proves_its_contract(self):
-        # #1977: G-CLOUDDRIVE-* run in desktop-proofs; nothing installs the
-        # library, so no other lane sees it.
+        # #1977: G-CLOUDDRIVE-* run in desktop-proofs; no package has the
+        # service, so no other lane sees it.
         for path in ("crates/clouddrive/src/drive.rs",
+                     "crates/clouddrive/src/main.rs",
                      "crates/clouddrive/tests/contract.rs"):
             for run in range(len(m.ROTATION)):
                 with self.subTest(path=path, run=run):
                     self.assertIn('desktop-proofs', pr(path, run=run))
                     self.assertNotIn('gtk-shell', pr(path, run=run))
+        # Its user unit, which no package has either.
+        for run in range(len(m.ROTATION)):
+            with self.subTest(run=run):
+                self.assertEqual(pr("share/systemd/user/tuna-clouddrive.service", run=run),
+                                 ['desktop-proofs'])
 
     def test_the_clouddrive_files_plugin_runs_the_lane_that_proves_it(self):
         # #1979: G-CLOUDDRIVE-FILES-MENU runs in desktop-proofs, beside the
