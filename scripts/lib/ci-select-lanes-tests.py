@@ -432,6 +432,7 @@ class Selection(unittest.TestCase):
                              ["desktop-proofs", "gtk-shell", "arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_retention.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_datetime_persist.py"), ["arch-package", "marlin-vm"])
+        self.assertEqual(pr("scripts/lib/vm_focus_persist.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("packaging/marlin/vm-lane/tuna-vm-retention-tick.c"),
                          ["arch-package", "marlin-image", "marlin-vm"])
         # The nested GTK gates (G-*) live in the GTK shell proof; journey
@@ -523,7 +524,7 @@ class Selection(unittest.TestCase):
                          ["arch-package", "marlin-image", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/tuna-tray-item-stub.py"),
                          ["journey", "gtk-shell", "arch-package", "marlin-vm"])
-        # G-FOCUS-*'s targeting is also V-FOCUS-MODES' and V-FOCUS-CLICK's.
+        # G-FOCUS-*'s targeting is also that of the V-FOCUS-* gates.
         self.assertEqual(pr("scripts/lib/tuna-focus-points.py"),
                          ["journey", "gtk-shell", "arch-package", "marlin-vm"])
         # The goldens the nested gtk-shell proof checks are the installed V-A11Y-TREE's
