@@ -29,7 +29,9 @@
 //! by the compositor from `SetOverviewBlur`). Blur my Shell's own
 //! switches and pipelines apply as well (blur_my_shell.rs). Its lockscreen
 //! component restyles the lock background GNOME already blurs, only with
-//! pipelines set ([`lock_blur`], `SetLockBlur`).
+//! pipelines set ([`lock_blur`], `SetLockBlur`). With `static-blur`, the
+//! default, the bar and the dock show the wallpaper blurred once instead of
+//! the live scene ([`ShellBlur::static_blur`]).
 //!
 //! The translucent colours keep the bar's white text at WCAG AA (4.5:1)
 //! over the worst backdrop, a white wallpaper (blurring and Mutter's 1.25
@@ -1012,6 +1014,19 @@ impl ShellBlur {
             }
         })
         .collect()
+    }
+
+    /// Which parts show the wallpaper blurred once instead of the live
+    /// scene: Blur my Shell's `static-blur` of the bar and of the dash and
+    /// dock. None while the blur is off, so that the compositor keeps no
+    /// copy of the wallpaper then.
+    pub fn static_blur(&self) -> tuna_shell_control::features::static_blur::StaticBlur {
+        let on = self.prefs().enabled;
+        let is_static = |part| on && crate::blur_my_shell::switch(part, "static-blur");
+        tuna_shell_control::features::static_blur::StaticBlur {
+            panel: is_static(self.bms.panel.as_ref()),
+            dash_to_dock: is_static(self.bms.dash.as_ref()),
+        }
     }
 
     /// `part`'s pipeline's blur, or the root keys without pipelines.
@@ -2389,5 +2404,70 @@ mod tests {
         assert_eq!(asked.get(), 1);
         blur.set_power_saver(false);
         assert_eq!(asked.get(), 2);
+    }
+
+    /// Blur my Shell's `static-blur` keys, with their type and default.
+    #[test]
+    fn the_static_blur_keys_match_the_extension() {
+        let fixture = SettingsFixture::new(include_str!(
+            "../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml"
+        ));
+        for schema in [PANEL_SCHEMA, DASH_SCHEMA] {
+            let part = fixture.settings(schema);
+            let key = part.settings_schema().unwrap().key("static-blur");
+            assert_eq!(key.value_type().as_str(), "b", "{schema}");
+            assert_eq!(key.default_value().get::<bool>(), Some(true), "{schema}");
+        }
+    }
+
+    /// Each key reaches its own part, and its change asks for a sync.
+    #[test]
+    fn a_static_blur_change_asks_for_a_sync() {
+        use tuna_shell_control::features::static_blur::StaticBlur;
+        let _guard = crate::test_dispatch_guard();
+        let fixture = SettingsFixture::new(include_str!(
+            "../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml"
+        ));
+        let (panel, dash) = (
+            fixture.settings(PANEL_SCHEMA),
+            fixture.settings(DASH_SCHEMA),
+        );
+        let settings = fixture.settings(SCHEMA);
+        settings.set_boolean("enabled", true).unwrap();
+        let blur = Rc::new(ShellBlur {
+            settings: Some(settings.clone()),
+            supported: Cell::new(Some(false)),
+            ..shell_blur(
+                &fixture.settings(STYLE_SCHEMA),
+                BlurMyShell {
+                    panel: Some(panel.clone()),
+                    dash: Some(dash.clone()),
+                    ..BlurMyShell::default()
+                },
+            )
+        });
+        blur.follow();
+        let asked = Rc::new(Cell::new(0));
+        let seen = asked.clone();
+        blur.watch(Rc::new(move || seen.set(seen.get() + 1)));
+        let parts = |panel, dash_to_dock| StaticBlur {
+            panel,
+            dash_to_dock,
+        };
+        assert_eq!(blur.static_blur(), parts(true, true));
+        let context = glib::MainContext::default();
+        panel.set_boolean("static-blur", false).unwrap();
+        dispatch_until(&context, || asked.get() == 1);
+        assert_eq!(blur.static_blur(), parts(false, true));
+        dash.set_boolean("static-blur", false).unwrap();
+        dispatch_until(&context, || asked.get() == 2);
+        assert_eq!(blur.static_blur(), parts(false, false));
+        panel.reset("static-blur");
+        dispatch_until(&context, || asked.get() == 3);
+        assert_eq!(blur.static_blur(), parts(true, false));
+        // Off with the whole blur.
+        settings.set_boolean("enabled", false).unwrap();
+        dispatch_until(&context, || asked.get() == 4);
+        assert_eq!(blur.static_blur(), parts(false, false));
     }
 }

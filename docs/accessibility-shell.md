@@ -166,9 +166,32 @@ Scope and remaining differences from GNOME 51:
 - These gates run in the nested GTK session on the CI host's GTK 4.14, so the older-toolkit timer path is exercised. The native `gtk-keyboard-focus-visible-timeout` property path (GTK 4.23.3 and later) is exercised in the running shell on the installed Marlin image by V-A11Y-FOCUS ([vm-lifecycle.md](vm-lifecycle.md)), which fails if the image's GTK lacks the property.
 - The installed-package run proves only the focus gates. It keeps its original shell for G-INSTALLED-STABLE, so it skips the restart gate.
 - A paired GNOME 51 comparison of the menu, top bar focus and reduced motion exists (`scripts/lib/vm_a11y_prefs.py`, [vm-lifecycle.md](vm-lifecycle.md)). It runs in the native reference legs, on main and not on pull requests, and is report-only. No main run has recorded a result yet, so nothing here is measured against GNOME by it. Its motion part is expected to be inconclusive there, because GNOME Shell inhibits animations without hardware rendering. Hardware sessions are still missing.
-- High contrast, text size, status shapes and always-visible scrollbars across the shell's own dialogs are not yet verified ([#351](https://github.com/tuna-os/tuna-desktop/issues/351)).
+- Text size across the shell's dialogs is not yet verified ([#351](https://github.com/tuna-os/tuna-desktop/issues/351)): G-SETTINGS-FONT proves only the panel.
+- `show-status-shapes` on the shell's switches is not implemented. It is shell behaviour, not only the toolkit's: GNOME Shell's own popup menu switch reads it ([`popupMenu.js` `_updateIconOpacity`](https://github.com/GNOME/gnome-shell/blob/51.0/js/ui/popupMenu.js)).
+- Always-visible scrollbars in the shell's surfaces are not yet verified.
+- High contrast covers the surfaces listed in the next section only.
 - GNOME Shell's own St chrome does not read `keyboard-focus-visible-timeout`: a focused GNOME panel button stays lit for as long as it has key focus. Tuna's shell is GTK and applies the key, so with the default its panel indication clears after three seconds while focus stays. This is a known difference, not a GNOME behaviour.
 - GNOME Shell 51.0's overview does not read `reduced-motion`. Only `windowManager.js`, `boxpointer.js`, `unlockDialog.js` and `screenShield.js` do, so with `reduce` GNOME's overview still animates for 250 ms. Tuna's overview applies the key and snaps (`crates/compositor/src/overview.rs`, `allows_motion`; G-ANIMATIONS-OFF). This is a known difference, read from GNOME's source and not yet measured.
+
+## High Contrast in the shell (#351)
+
+GNOME Shell 51 loads another stylesheet while `org.gnome.desktop.a11y.interface high-contrast` is on ([`main.js`](https://github.com/GNOME/gnome-shell/blob/51.0/js/ui/main.js), `_loadDefaultStylesheet`). The GTK shell loads `crates/shell-gtk/src/high-contrast.css` over `style.css` in a provider of its own (`high_contrast.rs`), at start-up and live, and empties it when the key is off. The file holds overrides only. A host without the schema or the key stays as it is.
+
+The colours are GNOME 51's ([`_high-contrast-colors.scss`](https://github.com/GNOME/gnome-shell/blob/51.0/data/theme/gnome-shell-sass/_high-contrast-colors.scss), [`_drawing.scss`](https://github.com/GNOME/gnome-shell/blob/51.0/data/theme/gnome-shell-sass/_drawing.scss)): `#1a1a1a` menus and dialogs with a 50% white edge on menus, white text in place of grey, a 1px outline at 40% white inside each control, and a 2px accent ring on the focused one. Outlines are inset shadows, so no widget moves or changes size.
+
+Covered: the top bar's hover, focus and open states; every panel menu, with quick settings, its toggles and their menus, and the date menu with its cards; notification banners and list cards; and the modal dialogs of the end-session style (Run a Command and polkit among them), audio device selection and the close dialog.
+
+Not covered yet: the lock screen, the overview and dash, the switcher, the on-screen keyboard, the window menu, OSDs and the screenshot UI. The login screen has its own style ([greeter.md](greeter.md)).
+
+Differences from GNOME 51:
+
+- The top bar's hovered, focused and open buttons get an outline. GNOME changes nothing there.
+- Weekday headings, today's date and Bluetooth device states are full white, where GNOME keeps 50%. Stacked notification cards get an outline.
+- Accent-filled controls keep their normal fill. GNOME mixes 13% white into it, which lowers the contrast of the white text on it.
+
+Tests: `high_contrast_rules_follow_the_key_live`, `high_contrast_rules_load_at_start_up` and `high_contrast_stays_off_without_the_schema_or_its_key` cover the switch. `high_contrast_restyles_shell_surfaces_and_back` (`crates/shell-gtk/tests/high_contrast.rs`) runs under Xvfb: the file parses without errors, and the drawn pixels of a panel button, a menu, a toggle, a card, a banner and a dialog change and return while their sizes stay.
+
+**G-A11Y-HIGH-CONTRAST** runs in the nested shell, in the full journey and with `--a11y-focus-only`, not in the installed-package run. A real click opens quick settings and Alt+F2 opens Run a Command. For each, the gate takes a frame with the key off, on and off again without a shell restart. Inside the accessible tree's rectangles, the Settings and Lock Screen buttons must gain an outline on a darker menu, the dialog's hint must gain contrast on a darker card, and both must return to their first look (`scripts/lib/tuna-high-contrast-check.py`). Only those rectangles are read, so the clock does not count. The other covered surfaces rest on the stylesheet and the tests above.
 
 ## On-screen keyboard (#349)
 

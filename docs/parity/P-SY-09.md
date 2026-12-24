@@ -4,7 +4,7 @@
 
 **Status:** partial
 
-**Owner:** Remaining: explicit sync on a physical GPU (emulated virgl timeline syncobjs and feedback are proven by V-SYNCOBJ without virtio QMP surface capture; physical GPU drivers remain hardware-only), direct scanout of a fullscreen client and its dmabuf scanout tranche are off by default (`TUNA_DIRECT_SCANOUT=1`) and unmeasured on a GPU (#1045), async page flips on a physical GPU (`TUNA_TEARING_CONTROL=1`, beyond GNOME 51; vkms has none; #2660), blur behind overview/Alt+Tab clones; Mutter's `xwayland-allow-grabs` focus lock for override-redirect windows (Tuna Desktop shows none); the colour protocols are tracked under P-DS-03. DRM lease: leasing a real VR headset (`non-desktop`) is hardware-only and unqualified; Mutter's monitors.xml for-lease option and per-GPU lease devices on multi-GPU systems are not implemented (Tuna Desktop drives one DRM device). Text-input v2 never sends action, language or preedit_hint (Mutter sends no language and no reachable action; preedit hints need IBus attributes input-method-v2 lacks). Toplevel drag: a window shaken loose is not maximized again on another monitor when edge tiling is off, no move in scroll mode, no Firefox tab-detach proof, and Chromium proven nested only, not on native hardware
+**Owner:** Remaining: explicit sync on a physical GPU (emulated virgl timeline syncobjs and feedback are proven by V-SYNCOBJ without virtio QMP surface capture; physical GPU drivers remain hardware-only), direct scanout of a fullscreen client and its dmabuf scanout tranche are off by default (`TUNA_DIRECT_SCANOUT=1`) and unmeasured on a GPU (#1045; the tool for it, D-SCANOUT-COST, is proven on vkms only, and the [GPU run](../testing/nested-proofs.md#measuring-direct-scanout-on-a-physical-gpu) remains), async page flips on a physical GPU (`TUNA_TEARING_CONTROL=1`, beyond GNOME 51; vkms has none; #2660), blur behind overview/Alt+Tab clones; Mutter's `xwayland-allow-grabs` focus lock for override-redirect windows (Tuna Desktop shows none); the colour protocols are tracked under P-DS-03. DRM lease: leasing a real VR headset (`non-desktop`) is hardware-only and unqualified; per-GPU lease devices on multi-GPU systems are not implemented (Tuna Desktop drives one DRM device). Text-input v2 never sends action, language or preedit_hint (Mutter sends no language and no reachable action; preedit hints need IBus attributes input-method-v2 lacks). Toplevel drag: a window shaken loose is not maximized again on another monitor when edge tiling is off, no move in scroll mode, no Firefox tab-detach proof, and Chromium proven nested only, not on native hardware
 
 **Tests:**
 
@@ -43,6 +43,16 @@
 - proof:G-BACKGROUND-BLUR-ROUNDED-GNOME-15
 - proof:G-BACKGROUND-EFFECT-LIFETIME
 - proof:D-LEASE
+- proof:D-LEASE-CONFIGURED
+- cargo:monitors_for_lease_round_trip_in_mutter_format
+- cargo:a_monitor_for_lease_that_is_not_disabled_invalidates_its_configuration
+- cargo:saving_keeps_and_clears_the_lease_flag_of_a_monitor_set
+- cargo:verify_leases_only_switched_off_known_monitors
+- cargo:layouts_offer_only_switched_off_connected_monitors_for_lease
+- cargo:the_lease_flag_follows_a_monitor_that_stays_off
+- cargo:monitors_for_lease_are_read_and_reported
+- cargo:only_switched_off_monitors_for_lease_give_up_their_resources
+- cargo:a_configured_monitor_leases_its_own_crtc
 - cargo:mutter_debug_list_syntax
 - cargo:non_desktop_connectors_are_for_lease
 - cargo:named_desktop_connectors_are_for_lease
@@ -114,6 +124,7 @@
 - cargo:direct_scanout_counts_client_frames_and_reports_the_last_queued
 - cargo:direct_scanout_is_not_in_use_once_the_output_stops_showing_it
 - proof:D-SCANOUT-TRANCHE
+- proof:D-SCANOUT-COST
 - cargo:direct_scanout_reports_its_tranche_whatever_the_global_can_carry
 - cargo:a_scanout_tranche_is_what_the_renderer_and_the_plane_both_read
 - cargo:a_scanout_tranche_outlives_interruptions_but_not_fullscreen
@@ -150,6 +161,8 @@ non-desktop connectors and those named in `TUNA_DEBUG_LEASE_CONNECTORS` (Mutter'
 a lease takes a free CRTC with its primary (and cursor) plane, withdraws the connector, and ends on destroy, lease-fd close, hotplug removal or VT switch.
 D-LEASE on vkms: the normal session advertises the global with no connector;
 with the env var the vkms connector is offered, leased (the lessee fd holds it and a CRTC), withdrawn and offered again after destroy and after the fd closes.
+A monitor switched off and configured for lease (`monitors-for-lease`, monitors.xml `<forlease>`) is offered as in Mutter 51 and stays listed with `is-for-lease`.
+D-LEASE-CONFIGURED on two emulated vkms outputs (`scripts/tuna-drm-dual`): B off without the property is not offered; with it B's CRTC is off and B alone is offered, leased, withdrawn and offered again while A scans out; kept on the dialog, the next session offers it; extending to B while a client scans out on its lease ends the lease, withdraws B and relights it in the kernel. No physical hardware is claimed.
 wp_linux_drm_syncobj_manager_v1 1 behind Mutter's checks (meta-wayland-linux-drm-syncobj.c: native fence sync, EGL device node, DRM_CAP_SYNCOBJ_TIMELINE, syncobj eventfd) on either backend;
 commit errors in Mutter's order via `third-party/smithay/DRM-SYNCOBJ-PATCH.diff`;
 acquire points hold commits on the event loop, release points signal when the buffer is dropped, or at once for commits still held when their surface is destroyed.
@@ -169,4 +182,5 @@ G-TOPLEVEL-DRAG-BROWSER (blur-parity lane, `scripts/tuna-toplevel-drag-proof`) i
 Firefox tab detach and native hardware remain unproven;
 D-DIRECT-SCANOUT (drm-smoke, vkms) has the kernel's primary plane read a fullscreen client's own dmabuf with `TUNA_DIRECT_SCANOUT=1` (`crates/compositor/src/drm/direct_scanout.rs`), and the compositor's buffer once the window leaves fullscreen;
 D-SCANOUT-TRANCHE, in the same session, has the output's scanout tranche list the XRGB8888 LINEAR layout that plane is reading. Where the global is version 4 or later the client must also get the tranche while fullscreen and lose it after; with a version 3 global the pass message says that delivery was not exercised, and headless client tests cover it;
+D-SCANOUT-COST (drm-smoke, vkms) samples the compositor's CPU time, and GPU engine time where the driver counts it, per client frame (`scripts/lib/drm_frame_cost.py`) with that client scanned out directly and again composited in a session without the flag. It proves the measurement, not a saving: vkms renders in software and has no engine counters;
 D-TEARING-CONTROL (drm-smoke, vkms) sets `TUNA_TEARING_CONTROL=1` too: the kernel reports no async page flips, so `wp_tearing_control_manager_v1` is absent and every direct frame is a normal flip. The hint, the flip decision, its fallback and the feedback flags are covered by headless and unit tests (`crates/compositor/src/tearing_control.rs`, `crates/compositor/src/drm/async_flip.rs`); a real async flip needs a physical GPU and is unproven

@@ -8,6 +8,9 @@
 //! (`tuna_shell_control::screenshot_ui`). The user's own Capture is the
 //! consent: nothing is returned for a UI that was closed, locked away or
 //! kept off the disk by lockdown.
+//!
+//! The same object starts the colour picker (`color_picker.rs`) for the
+//! portal's `PickColor`, where the click is the consent.
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -16,8 +19,11 @@ use std::rc::Rc;
 use gtk4::gio;
 use gtk4::glib;
 use gtk4::prelude::*;
-use tuna_shell_control::screenshot_ui::{COMPOSITOR_NAME, INTERACTIVE_SCREENSHOT, INTERFACE, PATH};
+use tuna_shell_control::screenshot_ui::{
+    COMPOSITOR_NAME, INTERACTIVE_SCREENSHOT, INTERFACE, PATH, PICK_COLOR,
+};
 
+use crate::color_picker::{Color, ColorPicker};
 use crate::screenshot_ui::ScreenshotUi;
 
 /// Told the saved file, or `None` when there is none.
@@ -78,6 +84,12 @@ fn reply(file: Option<&Path>) -> (bool, String) {
     }
 }
 
+/// The `(success, r, g, b)` reply for the picked `color`.
+fn color_reply(color: Option<Color>) -> (bool, f64, f64, f64) {
+    let (r, g, b) = color.unwrap_or_default();
+    (color.is_some(), r, g, b)
+}
+
 const SCHEMA: &str = "org.tuna.shell.screenshot";
 const ENABLED_KEY: &str = "interactive-portal";
 
@@ -93,8 +105,8 @@ fn enabled(settings: Option<&gio::Settings>) -> bool {
 }
 
 /// Export the object on the shell's session connection.
-pub fn serve(ui: &Rc<ScreenshotUi>) {
-    let ui = ui.clone();
+pub fn serve(ui: &Rc<ScreenshotUi>, picker: &Rc<ColorPicker>) {
+    let (ui, picker) = (ui.clone(), picker.clone());
     gio::bus_get(
         gio::BusType::Session,
         gio::Cancellable::NONE,
@@ -104,6 +116,7 @@ pub fn serve(ui: &Rc<ScreenshotUi>) {
                     &conn,
                     Rc::new(|| enabled(crate::settings(SCHEMA).as_ref())),
                     Rc::new(move |done| ui.open_for_request(done)),
+                    Rc::new(move |done| picker.pick(done)),
                 ) {
                     eprintln!("tuna-shell-gtk: {INTERFACE} object: {e}");
                 }
@@ -114,11 +127,13 @@ pub fn serve(ui: &Rc<ScreenshotUi>) {
 }
 
 /// Serve [`INTERFACE`] on `conn`, opening the UI through `open` while
-/// `enabled`, which is asked for every request.
+/// `enabled`, which is asked for every request, and the colour picker
+/// through `pick`.
 fn register(
     conn: &gio::DBusConnection,
     enabled: Rc<dyn Fn() -> bool>,
     open: Rc<dyn Fn(Done)>,
+    pick: Rc<dyn Fn(crate::color_picker::Done)>,
 ) -> Result<gio::RegistrationId, glib::Error> {
     let node = gio::DBusNodeInfo::for_xml(&format!(
         r#"<node><interface name="{INTERFACE}">
@@ -126,16 +141,23 @@ fn register(
                <arg type="b" direction="out" name="success"/>
                <arg type="s" direction="out" name="uri"/>
              </method>
+             <method name="{PICK_COLOR}">
+               <arg type="b" direction="out" name="success"/>
+               <arg type="d" direction="out" name="r"/>
+               <arg type="d" direction="out" name="g"/>
+               <arg type="d" direction="out" name="b"/>
+             </method>
            </interface></node>"#
     ))?;
     let info = node
         .lookup_interface(INTERFACE)
         .expect("the interface XML names the interface");
     conn.register_object(PATH, &info)
-        .method_call(move |conn, sender, _, _, _, _, invocation| {
+        .method_call(move |conn, sender, _, _, method, _, invocation| {
             // Only the compositor asks: it has admitted the app's broker.
             let sender = sender.map(str::to_owned);
-            let (enabled, open) = (enabled.clone(), open.clone());
+            let (enabled, open, pick) = (enabled.clone(), open.clone(), pick.clone());
+            let picks = method == PICK_COLOR;
             conn.call(
                 Some("org.freedesktop.DBus"),
                 "/org/freedesktop/DBus",
@@ -153,6 +175,10 @@ fn register(
                             "org.freedesktop.DBus.Error.AccessDenied",
                             "only the compositor opens the screenshot UI",
                         );
+                    } else if picks {
+                        pick(Box::new(move |color| {
+                            invocation.return_value(Some(&color_reply(color).to_variant()));
+                        }));
                     } else if !enabled() {
                         invocation.return_dbus_error(
                             "org.freedesktop.DBus.Error.NotSupported",
@@ -327,6 +353,10 @@ mod tests {
                 let count = opened.clone();
                 let switch = Rc::new(std::cell::Cell::new(true));
                 let on = switch.clone();
+                let picked = Rc::new(std::cell::Cell::new(0));
+                let picks = picked.clone();
+                let answer = Rc::new(std::cell::Cell::new(Some((0.0, 0.5, 1.0))));
+                let color = answer.clone();
                 register(
                     &shell,
                     Rc::new(move || on.get()),
@@ -334,20 +364,25 @@ mod tests {
                         count.set(count.get() + 1);
                         done(Some(PathBuf::from("/p/a b.png")));
                     }),
+                    Rc::new(move |done| {
+                        picks.set(picks.get() + 1);
+                        done(color.get());
+                    }),
                 )
                 .unwrap();
-                let call = |from: &gio::DBusConnection| {
+                let ask = |from: &gio::DBusConnection, method: &str| {
                     context.block_on(from.call_future(
                         shell.unique_name().as_deref(),
                         PATH,
                         INTERFACE,
-                        INTERACTIVE_SCREENSHOT,
+                        method,
                         None,
                         None,
                         gio::DBusCallFlags::NONE,
                         5_000,
                     ))
                 };
+                let call = |from| ask(from, INTERACTIVE_SCREENSHOT);
                 let denied = call(&stranger).unwrap_err();
                 assert!(denied.to_string().contains("AccessDenied"), "{denied}");
                 assert_eq!(opened.get(), 0);
@@ -360,6 +395,17 @@ mod tests {
                 let off = call(&compositor).unwrap_err();
                 assert!(off.to_string().contains("NotSupported"), "{off}");
                 assert_eq!(opened.get(), 1, "a request opened the UI while off");
+
+                // The colour picker: the same caller, whatever the switch.
+                let denied = ask(&stranger, PICK_COLOR).unwrap_err();
+                assert!(denied.to_string().contains("AccessDenied"), "{denied}");
+                assert_eq!(picked.get(), 0);
+                let pick = || ask(&compositor, PICK_COLOR).unwrap();
+                assert_eq!(pick().get(), Some((true, 0.0, 0.5, 1.0)));
+                answer.set(None);
+                assert_eq!(pick().get(), Some((false, 0.0, 0.0, 0.0)));
+                assert_eq!((picked.get(), opened.get()), (2, 1));
+
                 switch.set(true);
                 call(&compositor).unwrap();
                 assert_eq!(opened.get(), 2);

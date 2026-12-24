@@ -545,6 +545,22 @@ least 60 frames, and the compositor's before and after. The client draws only
 into released buffers, so it also proves that it gets them back. vkms shows
 no GPU saving; that needs a measurement on hardware.
 
+`D-SCANOUT-COST` (P-SY-09, #1045) proves the tool for that measurement.
+`scripts/lib/drm_frame_cost.py` takes two samples of the compositor and prints
+its CPU time and GPU engine time per client frame as JSON. The client reports
+its frames 30 at a time, so each sample is taken right after a report.
+`boundary_ms` says how late at most. The gate samples the client above for 5
+seconds while it is scanned out directly, then starts one more session, equal
+but for `TUNA_DIRECT_SCANOUT`, and samples the same client composited. The two
+results are kept as `scanout-cost-direct.json` and
+`scanout-cost-composited.json`. The first must be `direct` and the second
+`composited`, both with client frames and CPU time. The GPU status must match
+the driver's fdinfo: without `drm-engine-*` counters it is `unavailable` with
+nulls, never zero. The gate sets no threshold and does not compare the two,
+because CI runners are noisy and vkms renders in software. Its figures are not
+a GPU measurement; [the steps for one](#measuring-direct-scanout-on-a-physical-gpu)
+are below.
+
 `D-VRR` (P-DS-02, #2659) runs in the same session, which also sets
 `TUNA_VRR=1`, while that client is fullscreen. vkms reports no variable
 refresh rate, so the gate proves only that the flag is harmless there: the
@@ -624,6 +640,12 @@ old behaviour produces:
   disable, each kept with Enter on the shell's "Keep these display
   settings?" dialog, land in `tuna/monitors.xml`, and the next session
   starts mirrored, then with B off, in the kernel;
+- `D-LEASE-CONFIGURED` (P-SY-09, #364): `ApplyMonitorsConfig` with B in
+  `monitors-for-lease` turns B off, keeps it listed with `is-for-lease` and
+  offers it alone over `wp_drm_lease_device_v1`; off without the property it
+  is not offered. A client leases it and gives it back while A scans out;
+  kept on the dialog, `<forlease>` makes the next session offer it; extending
+  to B while a client scans out on the lease ends it and relights B;
 - `D-WORKSPACES-PRIMARY` (P-WM-08): with `workspaces-only-on-primary`,
   Super+Page_Down hides A's window (throttled frame callbacks) while B's
   stays on the active workspace and keeps drawing; with the key false
@@ -739,6 +761,80 @@ store permission changes or an authentication bypass.
 The startup boundary regression tests use fake sudo/unshare/mount/setpriv
 and daemon commands, not a real privileged mount:
 `python3 -m unittest discover -s scripts/tests -p test_colord_startup.py`.
+
+### Measuring direct scanout on a physical GPU
+
+This takes the same two samples on real hardware. It has not been done yet.
+Use one monitor, close other programs that use the GPU, and build in the
+checkout:
+
+```sh
+cargo build --release -p tuna-compositor -p tuna-shell-gtk
+cargo build --release -p tuna-compositor --example tuna-scanout-client
+```
+
+Save this as `measure.sh` in the checkout:
+
+```sh
+#!/bin/sh
+# Usage: measure.sh /dev/dri/cardN OUTPUT-DIR (an absolute path)
+card=$1
+out=$2
+mkdir -p "$out/config"
+# measure LABEL TUNA_DIRECT_SCANOUT
+measure() {
+    env -u DISPLAY -u WAYLAND_DISPLAY GSETTINGS_BACKEND=memory XDG_CONFIG_HOME="$out/config" \
+        TUNA_DRM_DEVICE="$card" TUNA_COMPOSITOR_STATE="$out/state-$1.json" \
+        TUNA_SCALE=1 TUNA_HW_CURSOR=1 TUNA_DIRECT_SCANOUT="$2" \
+        target/release/tuna-compositor --backend drm --socket "tuna-cost-$1" \
+        --shell-bin target/release/tuna-shell-gtk >"$out/compositor-$1.log" 2>&1 &
+    compositor=$!
+    sleep 10
+    env -u DISPLAY WAYLAND_DISPLAY="tuna-cost-$1" \
+        target/release/examples/tuna-scanout-client "$card" >"$out/client-$1.log" 2>&1 &
+    client=$!
+    sleep 5
+    python3 scripts/lib/drm_frame_cost.py --pid "$compositor" --seconds 30 \
+        --state "$out/state-$1.json" --client-log "$out/client-$1.log" --label "$1" \
+        >"$out/scanout-cost-$1.json" 2>"$out/sampler-$1.log"
+    kill "$client" "$compositor"
+    wait
+}
+measure direct 1
+measure composited 0
+```
+
+Then:
+
+1. Find the GPU's card with `ls -l /dev/dri/by-path/`. The monitor must be
+   connected to that card.
+2. Log in on a spare VT (Ctrl+Alt+F3) as an ordinary user and go to the
+   checkout.
+3. Run this with that card. The monitor shows a plain fullscreen window twice,
+   for about 100 seconds in all. Do not touch the mouse or keyboard meanwhile.
+
+   ```sh
+   dbus-run-session -- sh measure.sh /dev/dri/card1 "$HOME/scanout-cost"
+   ```
+4. Attach `scanout-cost-direct.json` and `scanout-cost-composited.json` to
+   #1045, with the GPU's model, the kernel version and the monitor's mode. If
+   one is empty, attach its `sampler-*.log`, `client-*.log` and
+   `compositor-*.log` instead. Read the logs before you post them.
+
+The answer is `gpu.ms_per_client_frame` and `cpu.ms_per_client_frame`, direct
+against composited. Before comparing them, check three things:
+
+- `scanout.mode` in the first file should be `direct`. The client allocates
+  LINEAR dumb buffers, which some GPUs refuse to scan out. The file then says
+  `composited`, and `scanout.fallback` gives the reason (`Refused`). Post that
+  as it is: it is a result, not a failed run.
+- `gpu.status` is `unavailable` if the driver has no `drm-engine-*` time
+  counters in `/proc/PID/fdinfo`. That run gives the CPU cost only.
+- `status` is `incomplete` if the readings could not be compared or the frames
+  were partly direct. `gpu.reasons` and `scanout` say why; run it again.
+
+Both sessions write the state file on every frame, so the CPU figures include
+that cost equally. Compare them with each other, not with other programs.
 
 ## Settings writes in proofs
 
@@ -946,6 +1042,12 @@ window previews, app grid tiles, quick settings, Alt+Tab and notification gates
 (run 51472733960; the differences are in
 [P-A11Y-06](../parity/P-A11Y-06.md)). The lock screen is not in the recording.
 The recording is a reference and qualifies nothing by itself.
+
+`G-ORCA-SPEECH-CLOCK` needs the top bar clock's text spoken when Right reaches
+"Date and Time", in the format the session's `clock-*` settings give (the proof
+turns `clock-show-seconds` off). Orca also speaks the new text when the minute
+turns while the clock has the keyboard, so the proof presses Right 2 to 25
+seconds into a minute and accepts only that minute's text, heard before it ends.
 
 `G-ORCA-SPEECH-SEARCH` also needs the default search result announced while the
 query is typed, before any key moves into the results, and requires it to be the
