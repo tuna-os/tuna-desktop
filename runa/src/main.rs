@@ -135,6 +135,7 @@ mod dash;
 mod dates;
 mod device_dialog;
 mod dialogs;
+mod direction;
 mod displays;
 mod drag;
 mod extras;

@@ -237,7 +237,7 @@ pub fn view(b: &Banner, cx: &mut Cx<Banner>) -> El {
             false => buttons(n),
         });
     }
-    shell::dropping(shell::banner(card).key(format!("banner-{id}")))
+    shell::dropping(crate::direction::read(shell::banner(card)).key(format!("banner-{id}")))
 }
 
 fn buttons(n: &notices::Notice) -> El {

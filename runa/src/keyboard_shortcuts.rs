@@ -324,7 +324,7 @@ pub fn view(k: &KeyboardShortcuts, cx: &mut Cx<KeyboardShortcuts>) -> El {
         .child(sidebar)
         .child(shell::rule(true))
         .child(found);
-    let card = shell::window_card(TITLE)
+    let card = crate::direction::read(shell::window_card(TITLE))
         .size(width, height)
         .child(header)
         .child(modifiers)

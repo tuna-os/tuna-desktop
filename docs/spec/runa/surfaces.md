@@ -91,6 +91,14 @@ The pointer is busy from when the dash, the app grid or search starts an app unt
 there. An app that a key or a notification calls gets an activation token, with which it may come to
 the front. Runa asks for it over a Wayland connection of its own (`runa/src/tokens.rs`).
 
+## Right to left
+
+The user's locale says the direction, as in GTK (`runa/src/direction.rs`), and the compositor hears
+of it for the hot corner and workspaces. The top bar, its menus, banners, the on-screen display, the
+window menu, dialogs and the list of shortcuts are mirrored, with the icons that point somewhere. A
+surface asks for it with `direction::read`. Not mirrored yet: the app grid, whose pages and drags
+count from the left, the dash, search, the window switcher, and what asks for passwords.
+
 ## Services for other programs
 
 Who may call `org.gnome.Shell` is the GTK shell's own list, in the same file

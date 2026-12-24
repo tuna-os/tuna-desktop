@@ -6,6 +6,7 @@ use adw::icon::symbolic;
 use adw::shell;
 use rune::*;
 
+use crate::direction;
 use crate::popups::Popup;
 use crate::session::{Cmd, Cmds, Dialog, Same, Session, Stuck, WindowMenu};
 
@@ -47,7 +48,7 @@ pub struct Warning {
 }
 
 fn card<S: Answers>(s: &Session, dialog: &Dialog, width: f32) -> El {
-    let mut card = shell::modal_card(&dialog.title, width)
+    let mut card = direction::read(shell::modal_card(&dialog.title, width))
         .description(dialog.body.clone())
         .child(shell::modal_title(&dialog.title))
         .child(shell::modal_text(&dialog.body, shell::body()));
@@ -243,7 +244,7 @@ pub fn run(r: &Run, cx: &mut Cx<Run>) -> El {
         .wrap()
         .mt(12.0)
         .role("status");
-    let card = shell::modal_card("Run a Command", WIDTH)
+    let card = direction::read(shell::modal_card("Run a Command", WIDTH))
         .pb(6.0)
         .child(shell::modal_title("Run a Command"))
         .child(shell::modal_entry().mt(11.0).child(field))
@@ -291,7 +292,7 @@ pub fn window_menu(p: &Popup, cx: &mut Cx<Popup>) -> El {
         }
     });
     let (x, y) = menu_at(menu, p.session.screen);
-    let card = shell::window_menu("Window Menu")
+    let card = direction::read(shell::window_menu("Window Menu"))
         .absolute(x, y)
         .w(menu_width())
         .children(rows);

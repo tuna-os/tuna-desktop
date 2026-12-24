@@ -31,7 +31,7 @@ impl Watched {
     }
 
     pub fn read(&self) -> InputSettings {
-        let mut out = gsettings::input_settings(&self.shared, false);
+        let mut out = gsettings::input_settings(&self.shared, crate::direction::right_to_left());
         let mutter = gsettings::INPUT_SCHEMAS.iter().position(|s| *s == MUTTER);
         if let Some(mutter) = mutter.and_then(|i| self.shared[i].as_ref()) {
             // Without them GNOME's defaults stay, which are `out`'s.
