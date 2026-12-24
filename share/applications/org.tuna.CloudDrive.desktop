@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Cloud Drives
+Comment=Manage the online accounts whose files Tuna Desktop can reach
+Exec=gnome-control-center online-accounts
+Icon=folder-remote
+Terminal=false
+Categories=GTK;Settings;DesktopSettings;
+Keywords=cloud;drive;nextcloud;sync;
+OnlyShowIn=Tuna;
+StartupNotify=true

@@ -2008,7 +2008,8 @@ jobs:
             exit 1
           fi
       # The service's search for the shell's overview (#1978), on the same
-      # stand-ins. Appends to the assertions of the step above.
+      # stand-ins, and the shipped provider files as the shell reads them.
+      # Appends to the assertions of the step above.
       - name: Verify the cloud drive search
         if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
         env:
@@ -2016,11 +2017,16 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/clouddrive"
           if cargo test --locked -p tuna-clouddrive --test search > "$RUNNER_TEMP/clouddrive/search.log" 2>&1 \
-            && grep -q '^test result: ok. 18 passed' "$RUNNER_TEMP/clouddrive/search.log"; then
-            cat "$RUNNER_TEMP/clouddrive/search.log"
-            printf '%s\n' 'G-CLOUDDRIVE-SEARCH pass The service answers the shell search interface with files from a WebDAV test server shaped like Nextcloud, labelled with the drive and within the deadline, and sends nothing for a drive whose account has Files switched off' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+            && grep -q '^test result: ok. 18 passed' "$RUNNER_TEMP/clouddrive/search.log" \
+            && cargo test --locked -p tuna-shell-gtk --bin tuna-shell-gtk -- --exact \
+              providers::tests::the_shipped_cloud_drive_provider_is_selected_and_matches_the_service \
+              > "$RUNNER_TEMP/clouddrive/provider.log" 2>&1 \
+            && grep -q '^test result: ok. 1 passed' "$RUNNER_TEMP/clouddrive/provider.log"; then
+            cat "$RUNNER_TEMP/clouddrive/search.log" "$RUNNER_TEMP/clouddrive/provider.log"
+            printf '%s\n' 'G-CLOUDDRIVE-SEARCH pass The service answers the shell search interface with files from a WebDAV test server shaped like Nextcloud, labelled with the drive and within the deadline, and sends nothing for a drive whose account has Files switched off, and the shipped provider files are selected by the shell and name what the service serves' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
           else
             cat "$RUNNER_TEMP/clouddrive/search.log"
+            cat "$RUNNER_TEMP/clouddrive/provider.log" || true
             exit 1
           fi
       - uses: actions/upload-artifact@v7.0.2
