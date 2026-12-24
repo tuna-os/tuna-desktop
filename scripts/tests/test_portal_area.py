@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""V-PORTAL-INTERACTIVE's picture check rejects anything but the selected area."""
+"""V-PORTAL-INTERACTIVE's picture check rejects anything but the selected area,
+and V-PORTAL-PICK-COLOR's anything but the clicked pixel."""
 import sys
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
-from tuna_portal_area import check_area, crop  # noqa: E402
+from tuna_portal_area import check_area, check_color, crop, pixel  # noqa: E402
 
 AREA = (30, 20, 160, 80)
 
@@ -39,6 +40,19 @@ class PortalArea(unittest.TestCase):
             check_area(crop(plain, *AREA), plain, AREA)
         with self.assertRaisesRegex(ValueError, "outside"):
             crop(SCREEN, 200, 20, 160, 80)
+
+    def test_only_the_clicked_pixels_color_passes(self):
+        window, beside = pixel(SCREEN, 110, 7), pixel(SCREEN, 109, 7)
+        self.assertEqual((window, beside), ((53, 132, 228), (40, 40, 7)))
+        picked = tuple(channel / 255 for channel in window)
+        check_color(picked, window)
+        check_color(picked, (52, 133, 228))
+        for wrong in (beside, (51, 132, 228), window[::-1]):
+            with self.assertRaisesRegex(ValueError, "the screen has"):
+                check_color(picked, wrong)
+        for broken in ((), (0.1, 0.2), (0.1, 0.2, 1.5), (float("nan"), 0, 0)):
+            with self.assertRaisesRegex(ValueError, "not a color"):
+                check_color(broken, window)
 
 
 if __name__ == "__main__":

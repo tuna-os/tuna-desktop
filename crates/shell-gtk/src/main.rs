@@ -123,6 +123,7 @@ mod clipboard;
 mod clipboard_consent;
 mod close_dialog;
 mod cloud_drives;
+mod color_picker;
 mod compass_windows;
 mod ctrl_alt_tab;
 mod dash_motion;
@@ -4729,8 +4730,10 @@ fn build(app: &adw::Application) {
             }),
         )
     };
-    // Apps' interactive screenshots, asked for through the portal.
-    screenshot_request::serve(&screenshot_ui);
+    // Apps' interactive screenshots and colour picks, asked for through the
+    // portal.
+    let color_picker = color_picker::ColorPicker::new(app.upcast_ref(), &screenshot_ui);
+    screenshot_request::serve(&screenshot_ui, &color_picker);
 
     // GNOME Shell is the session's polkit agent.
     let polkit_agent = polkit::start(app.upcast_ref());
@@ -6096,6 +6099,7 @@ fn build(app: &adw::Application) {
                 thunderbolt.sync_lock(authoritative_lock);
                 // A lock closes the screenshot UI and drops its frozen screen.
                 screenshot_ui.sync_lock(authoritative_lock);
+                color_picker.sync_lock(authoritative_lock);
                 // The keyring's prompts work only in an unlocked session
                 // (keyring.js `enable`/`disable` by session mode).
                 keyring_prompter.sync_lock(authoritative_lock);
