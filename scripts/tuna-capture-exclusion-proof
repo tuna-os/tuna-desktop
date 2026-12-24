@@ -261,7 +261,9 @@ def hidden_area(windows, shown):
     x, y, width, height = shown["buffer_rect"]
     mask.paste(0, (max(x, 0), max(y, 0), max(x + width, 0), max(y + height, 0)))
     mask.paste(0, (0, 0, WIDTH, PANEL))
-    assert mask.histogram()[255] > 20000, "the hidden windows are all but covered"
+    assert mask.histogram()[255] > 20000, (
+        f"the hidden windows are all but covered: hidden {[w['rect'] for w in windows]}, "
+        f"shown rect {shown.get('rect')} buffer_rect {shown['buffer_rect']}")
     return mask
 
 
@@ -354,7 +356,9 @@ try:
 
     requests = art / "requests.json"
     requests.unlink(missing_ok=True)
-    open_window("Other", "#3584e4", "400x300")
+    # As small as a libadwaita window goes: centred like the other, it must
+    # leave a margin of it uncovered, however wide its toolkit's shadow.
+    open_window("Other", "#3584e4", "360x200")
     open_window("Secret", "#e01b24", "480x360", requests)
     time.sleep(1.5)
     d = wait_state(lambda d: d["focused"] == by_app(d, "tuna-test-secret")["id"], "secret focused")
