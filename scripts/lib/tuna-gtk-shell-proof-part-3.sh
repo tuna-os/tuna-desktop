@@ -3792,14 +3792,21 @@ tour_window="$(jq -r .focused "$CSTATE")"
 tour_ws="$(jq -r .active_workspace "$CSTATE")"
 tour_ids="$(jq -c '[.windows[].id]' "$CSTATE")"
 tour_count="$(jq '.windows | length' "$CSTATE")"
+tuna_gsettings_reset org.tuna.shell.wm scrolling-tour-offer
 tour_start
+# Taken from the menu with no offer made: it counts as the answer.
+[ "$(gsettings get org.tuna.shell.wm scrolling-tour-offer)" = "'tour'" ] ||
+    fail G-SCROLL-TOUR "starting the tour did not answer its offer: $(gsettings get org.tuna.shell.wm scrolling-tour-offer)"
 tour_step 1 "Open a window: Super+Enter"
 scrot -o "$ARTIFACTS/24o-scroll-tour.png" >/dev/null
 tour_practice="$(jq -r .focused "$CSTATE")"
-WAYLAND_DISPLAY="$SOCKET_NAME" "$PY" "$ROOT/scripts/lib/tuna-test-window.py" Toured '#00a040' >"$ARTIFACTS/scroll-tour-window.log" 2>&1 &
-SCROLL_PROBE_PID=$!
-cstate "(.windows | length) == $((tour_count + 3)) and .focused_app_id == \"tuna-test-toured\"" "tour window" ||
-    fail G-SCROLL-TOUR "the test window did not open focused"
+# The shortcut the card names, on a practice window, which has no app.
+xdotool key super+Return
+cstate "(.windows | length) == $((tour_count + 3)) and .focused != $tour_practice and
+    (.focused as \$new | $tour_ids | index(\$new) | not)" "third practice window" ||
+    fail G-SCROLL-TOUR "Super+Return on a practice window opened no window"
+a11y_until "$ARTIFACTS/a11y-scroll-tour-third.json" 'any(.[]; .showing and .name == "Practice Window 3")' ||
+    fail G-SCROLL-TOUR "Super+Return did not open a third practice window"
 tour_step 2 "Focus the column to the left or right"
 # It opened right of the column that was focused.
 xdotool key super+Left
@@ -3808,12 +3815,7 @@ cstate ".focused == $tour_practice" "column on the left focused" ||
 tour_step 3 "Move the column left or right"
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-scroll-tour.json" 20 --press "Skip the Scrolling Tour" ||
     fail G-SCROLL-TOUR "could not press Skip"
-# The window opened during the tour is the user's, and stays.
-tour_gone "Skip" $((tour_count + 1))
-kill "$SCROLL_PROBE_PID" 2>/dev/null || true
-SCROLL_PROBE_PID=""
-cstate "(.windows | length) == $tour_count and .focused == $tour_window" "tour window closed" ||
-    fail G-SCROLL-TOUR "closing the test window did not leave window $tour_window the focus"
+tour_gone "Skip" "$tour_count"
 tour_start
 tour_step 1 "Open a window"
 xdotool key super+shift+t
@@ -3838,7 +3840,7 @@ tour_step 1 "Open a window"
     fail G-SCROLL-TOUR "could not press Skip"
 tour_gone "Skip after the overlay" "$tour_count"
 tuna_gsettings_reset org.tuna.shell.wm last-selected-layout-mode
-pass G-SCROLL-TOUR "Take the Scrolling Tour turns Scrolling on and opens two practice windows on an empty workspace, with one card; opening a window and Super+Left move it on; Skip and Super+Shift+T close the practice windows, go back to Windowed and to the user's workspace and window; the shortcuts overlay's button, reached by keyboard, closes the overlay and starts it too"
+pass G-SCROLL-TOUR "Take the Scrolling Tour turns Scrolling on and opens two practice windows on an empty workspace, with one card; starting it answers the offer; Super+Return opens a third practice window and, with Super+Left, moves it on; Skip and Super+Shift+T close the practice windows, go back to Windowed and to the user's workspace and window; the shortcuts overlay's button, reached by keyboard, closes the overlay and starts it too"
 sleep 1
 
 # The offer of the tour (#2015), made once, on the first switch to Scrolling.
@@ -3860,6 +3862,19 @@ a11y_until "$ARTIFACTS/a11y-scroll-tour-offer-note.json" \
 cstate "(.windows | length) == $tour_count and .active_workspace == $tour_ws" "offer alone" ||
     fail G-SCROLL-TOUR-OFFER "the offer opened a window or left the workspace before it was taken"
 scrot -o "$ARTIFACTS/24o-scroll-tour-offer.png" >/dev/null
+# The offer's note follows the workspaces. A fixed number without the empty
+# last one, which moves no window, leaves none to practise on.
+tour_fixed="$(($(jq '.workspaces | length' "$CSTATE") - 1))"
+tuna_gsettings_set org.gnome.desktop.wm.preferences num-workspaces "$tour_fixed"
+tuna_gsettings_set org.gnome.mutter dynamic-workspaces false
+a11y_until "$ARTIFACTS/a11y-scroll-tour-offer-own.json" \
+    'any(.[]; .showing and .name == "This tour uses your own open windows.")' ||
+    fail G-SCROLL-TOUR-OFFER "with no empty workspace left, the offer does not say the tour uses your own windows"
+tuna_gsettings_reset org.gnome.mutter dynamic-workspaces
+tuna_gsettings_reset org.gnome.desktop.wm.preferences num-workspaces
+a11y_until "$ARTIFACTS/a11y-scroll-tour-offer-practice.json" \
+    'any(.[]; .showing and .name == "This tour opens two practice windows on an empty workspace.")' ||
+    fail G-SCROLL-TOUR-OFFER "with an empty workspace again, the offer does not say the tour uses practice windows"
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-scroll-tour-offer-skip.json" 20 --press "Skip the Scrolling Tour" ||
     fail G-SCROLL-TOUR-OFFER "could not press Skip"
 cstate '.session_mode == "scroll" and all(.layers[]; .namespace != "tuna-layout-tour")' "tour offer closed" ||
@@ -3873,7 +3888,7 @@ cstate 'all(.layers[]; .namespace != "tuna-layout-tour")' "no second offer" ||
     fail G-SCROLL-TOUR-OFFER "the tour was offered a second time"
 tour_offer_scrolling windowed gnome
 tuna_gsettings_reset org.tuna.shell.wm last-selected-layout-mode
-pass G-SCROLL-TOUR-OFFER "the first switch to Scrolling offers its tour on one card without taking focus; Skip is remembered, leaves Scrolling on, and the next switch offers nothing"
+pass G-SCROLL-TOUR-OFFER "the first switch to Scrolling offers its tour on one card without taking focus, whose note follows the workspaces; Skip is remembered, leaves Scrolling on, and the next switch offers nothing"
 sleep 1
 
 # Scroll mode's workspace name (#2006): GNOME's workspace-names, by

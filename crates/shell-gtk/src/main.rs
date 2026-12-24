@@ -4907,6 +4907,7 @@ fn build(app: &adw::Application) {
         let fired_accelerator: Rc<RefCell<String>> = Rc::new(RefCell::new(String::new()));
         let run: Rc<dyn Fn(keybindings::Action, u32)> = {
             let input_sources = input_sources.clone();
+            let layout_tour = layout_tour.clone();
             let monitor_switch_popup = monitor_switch_popup.clone();
             let fired_accelerator = fired_accelerator.clone();
             let (shell, overview_ui, clock, system) = (
@@ -5059,6 +5060,8 @@ fn build(app: &adw::Application) {
                             let _ = tuna_shell_host::apps::launch(&entry);
                         }
                     }
+                    // A practice window of scroll mode's tour has no app.
+                    Action::NewWindowOfFocusedApp if layout_tour.new_window() => {}
                     Action::NewWindowOfFocusedApp => {
                         let app_id = shell.borrow().control.as_ref().and_then(|control| {
                             let model = control.model();

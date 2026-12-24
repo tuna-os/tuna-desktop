@@ -22,7 +22,8 @@ so its key stays `not-offered`.
 
 The first time Scrolling is turned on while the session runs, from the menu,
 the tile, Super+Shift+T or Settings, a small card offers its tour: *Take the
-tour* or *Skip*. The offer is made once. Nothing is offered when Scrolling is
+tour* or *Skip*. The offer is made once, and not at all after you have
+started the tour yourself. Nothing is offered when Scrolling is
 already on at login, while the session is locked or while the welcome dialog
 is up; the offer then waits for a later switch. Locking or leaving Scrolling
 closes the card without an answer. The card takes the keyboard only when
@@ -42,7 +43,11 @@ then Enter. The overlay closes first. The button stays up through any search.
 
 The tour practises on windows of its own, *Practice Window 1* and *Practice
 Window 2*, which it opens on an empty workspace. Opening them and switching
-there advance no step. However the tour ends, it closes those two and no
+there advance no step. They belong to no app, so while the tour runs
+Super+Enter on one (or on the practice workspace with nothing focused) opens
+another practice window. Starting the tour over stays on a practice window
+of the current workspace, else goes to one, and opens new ones when all were
+closed. However the tour ends, it closes its practice windows and no
 other window, and goes back to the workspace and window you were on; if the
 session locks, the return waits for the unlock. When every workspace holds a
 window (a fixed number of workspaces, all in use), the tour runs on your open

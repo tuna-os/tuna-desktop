@@ -55,6 +55,10 @@
 - cargo:a_lock_closes_the_practice_windows_and_goes_back_after_the_unlock
 - cargo:the_way_back_follows_the_users_windows
 - cargo:restarting_keeps_the_practice_windows_and_the_way_back
+- cargo:restarting_on_the_practice_workspace_stays_there
+- cargo:restarting_with_no_practice_window_left_sets_the_practice_up_again
+- cargo:a_new_window_from_a_practice_window_is_the_tours_to_open
+- cargo:taking_the_tour_without_an_offer_answers_it
 - cargo:a_refused_switch_leaves_the_tour_on_the_open_windows
 - cargo:leaving_scrolling_before_the_windows_are_up_ends_the_tour
 - cargo:only_a_whole_layout_event_is_taken_from_a_feature
@@ -65,7 +69,7 @@
 `crates/compositor/src/layout_events.rs` compares the strip's layout between ticks and sends what the user did as the named feature `layout_event`, never which window it was.
 Compositor tests with real Wayland clients prove it in the desktop-proofs lane.
 The shell has the steps (`crates/shell-gtk/src/layout_tour.rs`) and shows them on a card (`crates/shell-gtk/src/layout_tour_window.rs`) that the Window Layout menu opens.
-G-SCROLL-TOUR in the gtk-shell lane starts it, finds its practice windows on another workspace, takes its first two steps, and leaves it with Skip and with Super+Shift+T, after which the practice windows are gone and the user's workspace and focus are back.
+G-SCROLL-TOUR in the gtk-shell lane starts it, finds its practice windows on another workspace, takes its first two steps (the first with Super+Return on a practice window), and leaves it with Skip and with Super+Shift+T, after which the practice windows are gone and the user's workspace and focus are back.
 It then starts the tour from the shortcuts overlay by keyboard, sees the overlay close and the card and practice windows appear, and leaves with Skip.
-The same card offers the tour once, on the first switch to Scrolling; G-SCROLL-TOUR-OFFER turns Scrolling on, finds both buttons, presses Skip and sees no second offer.
+The same card offers the tour once, on the first switch to Scrolling; G-SCROLL-TOUR-OFFER turns Scrolling on, finds both buttons, sees the note follow the workspaces, presses Skip and sees no second offer.
 The offer's buttons cannot be reached by keyboard alone, since the card takes the keyboard only when pressed; the menu item and the shortcuts overlay are the keyboard routes to the tour.
