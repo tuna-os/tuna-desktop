@@ -313,8 +313,14 @@ window.tuna-pad-osd button:not(:disabled),
 window.tuna-pad-osd entry {
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.4);
 }
+/* Their items, outlined only on hover or focus, not at rest like the
+   controls. */
+window.tuna-pad-osd popover button:not(:hover):not(:focus) {
+  box-shadow: none;
+}
 window.tuna-pad-osd popover > contents {
   background-color: #1a1a1a;
+  color: #ffffff;
   border-color: rgba(255, 255, 255, 0.5);
   box-shadow: none;
 }

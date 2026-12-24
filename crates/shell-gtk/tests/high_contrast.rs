@@ -215,6 +215,33 @@ fn high_contrast_restyles_shell_surfaces_and_back() {
     let pad_button = control(&[], rest);
     let pad_focused = control(&[], focus);
     let pad = boxed(&["pad-osd-window"], &[&pad_button, &pad_focused]);
+    // Its entry, and a menu as `ActionEditor` and `pad_chooser` build
+    // theirs: `flat` buttons in a popover under the window.
+    let pad_entry = gtk::Entry::new();
+    pad_entry.set_focusable(false);
+    pad.append(&pad_entry);
+    let item = |states| control(&["flat"], states);
+    let (pad_item, pad_item_hovered) = (item(rest), item(hover));
+    let pad_item_focused = item(gtk::StateFlags::FOCUSED);
+    let pad_item_ringed = item(focus);
+    let pad_popover = gtk::Popover::new();
+    pad_popover.set_autohide(false);
+    pad_popover.set_has_arrow(false);
+    // In a row: GTK closes a popover that does not fit the screen, and
+    // xvfb-run's is 640x480.
+    let items = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+    for item in [
+        &pad_item,
+        &pad_item_hovered,
+        &pad_item_focused,
+        &pad_item_ringed,
+    ] {
+        items.append(item);
+    }
+    pad_popover.set_child(Some(&items));
+    pad_popover.set_parent(&pad);
+    let pad_menu = pad_popover.first_child().expect("the popover's contents");
+    let pad_entry: gtk::Widget = pad_entry.upcast();
     let backdrop = popup(&["pad-osd-window"], None);
     let selected_column = popup(&["strip-minimap-column", "selected"], None);
     let other_column = popup(&["strip-minimap-column"], None);
@@ -293,7 +320,10 @@ fn high_contrast_restyles_shell_surfaces_and_back() {
         windows.push(window);
     }
     popover.popup();
+    pad_popover.popup();
     settle();
+    assert!(popover.is_mapped(), "the panel menu is closed");
+    assert!(pad_popover.is_mapped(), "the pad OSD menu is closed");
 
     let named = [
         ("open panel button", &open),
@@ -323,6 +353,12 @@ fn high_contrast_restyles_shell_surfaces_and_back() {
         ("monitor label", &monitor_label),
         ("pad OSD button", &pad_button),
         ("focused pad OSD button", &pad_focused),
+        ("pad OSD entry", &pad_entry),
+        ("pad OSD menu", &pad_menu),
+        ("pad OSD menu item", &pad_item),
+        ("hovered pad OSD menu item", &pad_item_hovered),
+        ("focused pad OSD menu item", &pad_item_focused),
+        ("keyboard-focused pad OSD menu item", &pad_item_ringed),
         ("pad OSD backdrop", &backdrop),
         ("strip minimap", &minimap),
         ("selected minimap column", &selected_column),
@@ -355,36 +391,50 @@ fn high_contrast_restyles_shell_surfaces_and_back() {
     // holds, and whether anything of its own is painted there.
     let icons_look = || (size(&icons), top(&icons));
     let separator = || middle_column(line.upcast_ref())[0];
+    let pad_text = || pad_menu.color().to_string();
     let line_off = separator();
     let (off, icons_off) = (look(), icons_look());
     a11y.set_boolean("high-contrast", true).unwrap();
     let (on, icons_on) = (look(), icons_look());
     let line_on = separator();
+    let pad_text_on = pad_text();
     a11y.set_boolean("high-contrast", false).unwrap();
     let restored = look();
     println!("off {off:?}\non  {on:?}");
 
-    assert_eq!(off, restored, "the key off again leaves nothing behind");
-    assert_eq!(line_off, separator(), "the separator returns");
+    for (before, after) in off.iter().zip(&restored) {
+        assert_eq!(before, after, "the key off again leaves nothing behind");
+    }
+    let line_restored = separator();
+    assert_eq!(line_off, line_restored, "the separator returns");
     // White at 10%, then at 50%.
     assert!(
         line_off[0] <= 30 && line_on[0] >= 120,
-        "separator {line_on:?}"
+        "separator: off {line_off:?}, on {line_on:?}"
     );
+    assert_eq!(pad_text_on, "rgb(255,255,255)", "pad OSD menu's text");
     assert_eq!(icons_off.1, [[0; 3]; 5], "the icons' list is unpainted");
     assert_eq!(icons_off, icons_on, "the icons' list stays unpainted");
     for ((name, size, [fill, edge]), (_, size_on, [fill_on, edge_on])) in off.iter().zip(&on) {
-        assert_eq!(size, size_on, "{name}: nothing moves");
+        // Every failure shows what was measured: CI may run another GTK.
+        let seen = format!("{name}: off {fill:?}/{edge:?}, on {fill_on:?}/{edge_on:?}");
+        assert_eq!(size, size_on, "{seen}: nothing moves");
         // Away from its fill, as an outline must be to be seen.
         let outline = |fill: &Rgb, edge: &Rgb| i32::from(edge[0]) - i32::from(fill[0]);
         match *name {
-            "menu" => assert_eq!((*fill, *fill_on), ([0x36, 0x36, 0x3a], [0x1a; 3])),
-            "window menu" => {
-                assert_eq!((*fill, *fill_on), ([0x36, 0x36, 0x3a], [0x1a; 3]));
-                // White at 50%: GTK 4.14 draws 128 here, later GTK more.
-                assert!(edge_on[0] >= 120, "{name}: edge {edge_on:?}");
+            "menu" | "dialog" => {
+                assert_eq!((*fill, *fill_on), ([0x36, 0x36, 0x3a], [0x1a; 3]), "{seen}")
             }
-            "dialog" => assert_eq!((*fill, *fill_on), ([0x36, 0x36, 0x3a], [0x1a; 3])),
+            "window menu" => {
+                assert_eq!((*fill, *fill_on), ([0x36, 0x36, 0x3a], [0x1a; 3]), "{seen}");
+                // White at 50%: GTK 4.14 draws 128 here, later GTK more.
+                assert!(edge_on[0] >= 120, "{seen}: no edge");
+            }
+            // With the key off it has the theme's colours.
+            "pad OSD menu" => {
+                assert_eq!(*fill_on, [0x1a; 3], "{seen}");
+                assert!(edge_on[0] >= 120, "{seen}: no edge");
+            }
             // GNOME's %osd_panel: black inside a white outline.
             "app switcher"
             | "window switcher"
@@ -397,13 +447,13 @@ fn high_contrast_restyles_shell_surfaces_and_back() {
             | "vertical workspace popup"
             | "screenshot panel"
             | "strip minimap" => {
-                assert_eq!((*fill, *fill_on), ([0x2e, 0x2e, 0x33], [0; 3]), "{name}");
-                assert!(outline(fill, edge) <= 5, "{name}: outlined when off");
-                assert!(outline(fill_on, edge_on) >= 90, "{name}: no outline");
+                assert_eq!((*fill, *fill_on), ([0x2e, 0x2e, 0x33], [0; 3]), "{seen}");
+                assert!(outline(fill, edge) <= 5, "{seen}: outlined when off");
+                assert!(outline(fill_on, edge_on) >= 90, "{seen}: no outline");
             }
             "monitor label" => {
-                assert_eq!(*fill_on, [0; 3], "{name}");
-                assert!(outline(fill_on, edge_on) >= 90, "{name}: no outline");
+                assert_eq!(*fill_on, [0; 3], "{seen}");
+                assert!(outline(fill_on, edge_on) >= 90, "{seen}: no outline");
             }
             // GNOME's %default_button has no outline, and neither do flat
             // buttons at rest or disabled ones; the pad OSD's backdrop is
@@ -411,6 +461,7 @@ fn high_contrast_restyles_shell_surfaces_and_back() {
             "checked quick toggle"
             | "window menu row"
             | "disabled window menu row"
+            | "pad OSD menu item"
             | "pad OSD backdrop"
             | "type button"
             | "checked shot button"
@@ -419,11 +470,12 @@ fn high_contrast_restyles_shell_surfaces_and_back() {
             | "show-pointer button"
             | "checked window tile"
             | "hovered window tile" => {
-                assert_eq!((fill, edge), (fill_on, edge_on), "{name}")
+                assert_eq!((fill, edge), (fill_on, edge_on), "{seen}")
             }
             // The accent ring, inside the capture button's white one.
             "focused window menu row"
             | "focused pad OSD button"
+            | "keyboard-focused pad OSD menu item"
             | "focused type button"
             | "focused capture button"
             | "focused window tile" => {
@@ -434,15 +486,15 @@ fn high_contrast_restyles_shell_surfaces_and_back() {
                 };
                 assert!(
                     ring[0] >= 100 && ring[2] >= ring[0].saturating_add(40),
-                    "{name}: ring {ring:?}"
+                    "{seen}: no accent ring"
                 );
             }
             // The frame's own 2px border, from 80% white to white.
-            "minimap view frame" => assert_eq!((edge[0], edge_on[0]), (204, 255), "{name}"),
-            "window tile" => assert!(edge[0] == 0 && edge_on[0] >= 90, "{name}: {edge_on:?}"),
+            "minimap view frame" => assert_eq!((edge[0], edge_on[0]), (204, 255), "{seen}"),
+            "window tile" => assert!(edge[0] == 0 && edge_on[0] >= 90, "{seen}"),
             _ => {
-                assert!(outline(fill, edge).abs() <= 2, "{name}: outlined when off");
-                assert!(outline(fill_on, edge_on) >= 40, "{name}: no outline");
+                assert!(outline(fill, edge).abs() <= 2, "{seen}: outlined when off");
+                assert!(outline(fill_on, edge_on) >= 40, "{seen}: no outline");
             }
         }
     }
