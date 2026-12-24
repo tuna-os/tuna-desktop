@@ -25,10 +25,10 @@
 //!
 //! Divergences, stated plainly: gnome-shell dims only the window's surface
 //! (a -0.3 `BrightnessContrastEffect`); here the layer surface dims the
-//! window's frame with 30% black, which is what brightness -0.3 does. It
-//! follows a moving window as the compositor resends the frame. One on
-//! its way out goes at once if its window does, or if the dialog shows
-//! again for that window, where gnome-shell draws both.
+//! window's frame with 30% black, which is what brightness -0.3 does.
+//! One on its way out goes at once if its window does (after Force Quit,
+//! say), or if the dialog shows again for that window, where gnome-shell
+//! draws both.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -475,6 +475,7 @@ pub(crate) mod tests {
     /// `EASE_OUT_QUAD`.
     #[test]
     fn the_dialog_leaves_as_gnomes_does() {
+        assert_eq!(TRANSITION_MS, 150.0);
         assert_eq!(leaving_frame(0.0), Frame::REST);
         let half = leaving_frame(0.5);
         assert!((half.opacity - 0.25).abs() < 1e-9, "{half:?}");
@@ -485,6 +486,22 @@ pub(crate) mod tests {
             "{end:?}"
         );
         assert_eq!((end.dy, end.extent), (0.0, 1.0));
+    }
+
+    /// GTK on the private X display, with the shell's style sheet.
+    fn styled_gtk() {
+        assert!(std::env::var_os("WAYLAND_DISPLAY").is_none());
+        gtk::init().expect("actual GTK display required");
+        let css = gtk::CssProvider::new();
+        css.connect_parsing_error(|_, section, error| {
+            panic!("style.css {}: {error}", section.to_str());
+        });
+        css.load_from_string(include_str!("style.css"));
+        gtk::style_context_add_provider_for_display(
+            &gtk::gdk::Display::default().unwrap(),
+            &css,
+            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+        );
     }
 
     fn spin(ms: u64) {
@@ -530,7 +547,22 @@ pub(crate) mod tests {
         let show = || {
             ui.apply(vec![Update::Show(request.clone())], |_| "Hung".into());
             spin(500);
-            ui.shown.borrow()[&7].window.clone()
+            // A process's first window sets up its renderer, which can take
+            // longer than that: the card is at its size once scaled in.
+            let started = std::time::Instant::now();
+            loop {
+                {
+                    let shown = ui.shown.borrow();
+                    let Dialog { window, card, .. } = &shown[&7];
+                    let drawn = card.compute_bounds(window).unwrap().width();
+                    let laid_out = card.compute_bounds(card).unwrap().width();
+                    if laid_out > 0.0 && drawn == laid_out {
+                        return window.clone();
+                    }
+                }
+                assert!(started.elapsed().as_secs() < 5, "it never settled");
+                spin(10);
+            }
         };
         // The shown card has the height its wrapped labels need at its
         // width, in the middle of the window, as `shaded_card`'s bin asks.
@@ -633,29 +665,17 @@ pub(crate) mod tests {
     }
 
     /// The card as GTK draws it: scaling in with animations on, at its
-    /// size at once with them off; and the whole dialog, laid out over its
-    /// window and leaving. The gtk-shell job runs this alone under private
-    /// Xvfb with `TUNA_REQUIRE_CLOSE_DIALOG_GTK=1`, as gtk::init() takes
-    /// the default main context for good, and requires its pass marker;
-    /// anywhere else it skips.
+    /// size at once with them off. The gtk-shell job runs this alone under
+    /// private Xvfb with `TUNA_REQUIRE_CLOSE_DIALOG_GTK=1`, as gtk::init()
+    /// takes the default main context for good, and requires its pass
+    /// marker; anywhere else it skips.
     #[test]
     fn actual_gtk_card_scales_in_unless_animations_are_off() {
         if std::env::var("TUNA_REQUIRE_CLOSE_DIALOG_GTK").as_deref() != Ok("1") {
             eprintln!("skipping actual_gtk_card_scales_in_unless_animations_are_off: needs TUNA_REQUIRE_CLOSE_DIALOG_GTK=1");
             return;
         }
-        assert!(std::env::var_os("WAYLAND_DISPLAY").is_none());
-        gtk::init().expect("actual GTK display required");
-        let css = gtk::CssProvider::new();
-        css.connect_parsing_error(|_, section, error| {
-            panic!("style.css {}: {error}", section.to_str());
-        });
-        css.load_from_string(include_str!("style.css"));
-        gtk::style_context_add_provider_for_display(
-            &gtk::gdk::Display::default().unwrap(),
-            &css,
-            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
-        );
+        styled_gtk();
         // Every width the card is drawn at, against its settled one.
         let scales = |animations: bool| -> Vec<f32> {
             animate(animations, false);
@@ -697,6 +717,24 @@ pub(crate) mod tests {
         );
         let off = scales(false);
         assert!(off.iter().all(|scale| *scale == 1.0), "{off:?}");
+        println!(
+            "CLOSE-DIALOG-SCALE-IN pass the close dialog's card scales in from {:.2} over {} frames, and draws all {} at its size with animations off",
+            on.iter().copied().fold(1.0, f32::min),
+            on.iter().filter(|scale| **scale != 1.0).count(),
+            off.len()
+        );
+    }
+
+    /// The whole dialog, laid out over its window and leaving
+    /// (`vfunc_hide`). Run like the scale-in's test, alone under private
+    /// Xvfb.
+    #[test]
+    fn actual_gtk_card_fades_and_scales_out_unless_animations_are_off() {
+        if std::env::var("TUNA_REQUIRE_CLOSE_DIALOG_GTK").as_deref() != Ok("1") {
+            eprintln!("skipping actual_gtk_card_fades_and_scales_out_unless_animations_are_off: needs TUNA_REQUIRE_CLOSE_DIALOG_GTK=1");
+            return;
+        }
+        styled_gtk();
         let [full, reduced] = check_dialogs_leave();
         for (name, frames) in [("full", &full), ("reduced", &reduced)] {
             assert!(
@@ -723,10 +761,7 @@ pub(crate) mod tests {
             "{reduced:?}"
         );
         println!(
-            "CLOSE-DIALOG-SCALE-IN pass the close dialog's card scales in from {:.2} over {} frames, and draws all {} at its size with animations off; the shown dialog's card is as high as its wrapped text needs and centered over the window; an answered dialog fades and scales out to {:.2} over {} frames, only fades over {} with reduced motion, goes at once with animations off or when locked, answers once, and can be shown again meanwhile",
-            on.iter().copied().fold(1.0, f32::min),
-            on.iter().filter(|scale| **scale != 1.0).count(),
-            off.len(),
+            "CLOSE-DIALOG-SCALE-OUT pass the shown dialog's card is as high as its wrapped text needs and centered over the window; an answered dialog fades and scales out to {:.2} over {} frames, only fades over {} with reduced motion, goes at once with animations off or when locked, answers once, and can be shown again meanwhile",
             full.iter().map(|(_, scale)| *scale).fold(1.0, f32::min),
             faded(&full),
             faded(&reduced)
