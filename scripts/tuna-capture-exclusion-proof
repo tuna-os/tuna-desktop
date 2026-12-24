@@ -121,14 +121,15 @@ def stop(proc):
 def wait_state(check, label, timeout=30):
     end = time.monotonic() + timeout
     while time.monotonic() < end:
+        reason = ""
         try:
             data = json.loads(state.read_text())
             if check(data):
                 return data
-        except (OSError, ValueError, KeyError, TypeError):
-            pass
+        except (OSError, ValueError, LookupError, TypeError) as error:
+            reason = f" ({error})"
         time.sleep(.05)
-    raise AssertionError(f"timed out: {label}; see {art}")
+    raise AssertionError(f"timed out: {label}{reason}; see {art}")
 
 
 SCHEMA = "org.tuna.shell.privacy"
@@ -223,6 +224,13 @@ def showing(tree, name):
     return [n for n in tree if n["name"] == name and n["showing"]]
 
 
+def menu_item(tree, name):
+    """The one control showing with this name: the label inside it has it too."""
+    items = [n for n in showing(tree, name) if n["role"] != "label"]
+    assert len(items) == 1, f"{len(items)} controls named {name}: {items}"
+    return items[0]
+
+
 def window_menu(window, label):
     """Open the window's menu from its header bar; the shell's tree."""
     x, y, w, _ = window["rect"]
@@ -235,7 +243,11 @@ def window_menu(window, label):
 
 
 def by_app(d, app):
-    return next(w for w in d["windows"] if w["app_id"] == app)
+    """The app's window; wait_state waits while there is none."""
+    for w in d["windows"]:
+        if w["app_id"] == app:
+            return w
+    raise LookupError(f"no window of {app}")
 
 
 def hidden_area(windows, shown):
@@ -363,13 +375,13 @@ try:
     gset("capture-exclusion", "true")
     wait_state(lambda d: d["multitasking"]["capture_exclusion"], "key on", timeout=10)
     tree = window_menu(secret, "menu-on")
-    item, = showing(tree, ITEM)
+    item = menu_item(tree, ITEM)
     assert not item["description"], f"an unmarked window's item says {item['description']!r}"
     dump("menu-press", press=ITEM)
     wait_state(lambda d: d["capture_excluded"] == [secret["id"]], "marked", timeout=10)
     time.sleep(.5)
     tree = window_menu(secret, "menu-marked")
-    item, = showing(tree, ITEM)
+    item = menu_item(tree, ITEM)
     assert "left out" in item["description"], f"no cue on the marked window's item: {item}"
     time.sleep(.5)
     screen("02-menu-marked")
@@ -384,7 +396,10 @@ try:
     os.replace(staged, requests)
 
     def dialog_of(d):
-        return next(w for w in d["windows"] if w["parent_window_id"] == secret["id"])
+        for w in d["windows"]:
+            if w["parent_window_id"] == secret["id"]:
+                return w
+        raise LookupError(f"no dialog of window {secret['id']}")
 
     d = wait_state(lambda d: d["focused"] == dialog_of(d)["id"], "dialog")
     time.sleep(1)
