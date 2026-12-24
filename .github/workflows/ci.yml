@@ -586,6 +586,7 @@ jobs:
       - run: python3 scripts/tests/test_vm_lock_fprint.py
       - run: python3 scripts/tests/test_vm_lock_smartcard.py
       - run: python3 scripts/tests/test_vm_lock_keyring.py
+      - run: python3 scripts/tests/test_vm_lock_user_switch.py
       - run: python3 scripts/tests/test_vm_retention.py
       - run: python3 scripts/tests/test_vm_app_integration.py
       - run: python3 scripts/tests/test_vm_removable_media.py
