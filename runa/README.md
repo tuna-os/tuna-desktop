@@ -61,11 +61,13 @@ runa/prompts target/debug runa/target/debug/runa-tuna     # passwords and permis
 runa/settings target/debug runa/target/debug/runa-tuna    # with Tuna Settings
 runa/fallback target/debug runa/target/debug/runa-tuna    # a computer without Vulkan
 runa/monitors runa/target/debug/runa-tuna                 # unplugs a monitor, under sway
+runa/lock-monitors runa/target/debug/runa-tuna runa/target/debug/examples/lock-says  # locks several
 runa/gpu target/release runa/target/release/runa-tuna     # costs on a real GPU
 runa/card target/release runa/target/release/runa-tuna    # on a virtual card (CI: loads a kernel module)
 ```
 
-`prompts` also needs `cargo build -p tuna-compositor --example shortcut-inhibit-client`.
+`prompts` also needs `cargo build -p tuna-compositor --example shortcut-inhibit-client`, and
+`lock-monitors` `cargo build --example lock-says` in `runa`.
 
 `parity` runs both shells side by side, takes the same screenshots of each and compares them. It
 takes about a minute and needs `tuna-shell-gtk` built too. See
