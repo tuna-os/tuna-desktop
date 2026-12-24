@@ -787,6 +787,21 @@ impl overview::OverviewActions for ShellActions {
             .map(|w| w.id)
     }
 
+    fn on_this_workspace(&self, id: u64) -> bool {
+        self.0
+            .borrow()
+            .control
+            .as_ref()
+            .is_some_and(|c| c.model().is_here(id))
+    }
+
+    fn raise_order(&self, windows: Vec<u64>) -> Vec<u64> {
+        match self.0.borrow().control.as_ref() {
+            Some(control) => control.model().raise_order(windows),
+            None => windows,
+        }
+    }
+
     fn mru(&self) -> Vec<u64> {
         self.0
             .borrow()
@@ -1335,22 +1350,13 @@ fn calendar_popover(
 }
 
 /// `Shell.App.activate()` for a media player's app (mpris.js `raise`):
-/// raise the app's newest window when it runs, else launch it.
+/// raise the app's window when it runs, else launch it.
 fn activate_app(shell: &RefCell<Shell>, entry: &tuna_shell_host::apps::AppEntry) {
-    let app_id = entry
-        .app_id
-        .strip_suffix(".desktop")
-        .unwrap_or(&entry.app_id);
     let mut shell = shell.borrow_mut();
-    let window = shell.control.as_ref().and_then(|control| {
-        control
-            .model()
-            .windows()
-            .iter()
-            .rev()
-            .find(|w| control.model().window_app(w.id).as_deref() == Some(app_id))
-            .map(|w| w.id)
-    });
+    let window = shell
+        .control
+        .as_ref()
+        .and_then(|control| control.model().app_window(&entry.app_id));
     match (window, shell.control.as_mut()) {
         (Some(id), Some(control)) => {
             let _ = control.activate_window(id);
@@ -5001,19 +5007,13 @@ fn build(app: &adw::Application) {
                     }
                     Action::SwitchToApplication(n) => {
                         let Some(entry) = dash_entry(n) else { return };
-                        // Its newest window when it runs, else a launch;
+                        // Its window when it runs, else a launch;
                         // the overview steps aside either way.
-                        let window = shell.borrow().control.as_ref().and_then(|c| {
-                            c.model()
-                                .windows()
-                                .iter()
-                                .rev()
-                                .find(|w| {
-                                    c.model().window_app(w.id).as_deref()
-                                        == Some(entry.app_id.as_str())
-                                })
-                                .map(|w| w.id)
-                        });
+                        let window = shell
+                            .borrow()
+                            .control
+                            .as_ref()
+                            .and_then(|c| c.model().app_window(&entry.app_id));
                         let mut shell = shell.borrow_mut();
                         if let Some(control) = shell.control.as_mut() {
                             match window {
