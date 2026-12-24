@@ -55,6 +55,12 @@
 - proof:G-SHELL-BLUR-OSK
 - proof:G-SHELL-BLUR-LOCK
 - cargo:the_lock_blur_needs_pipelines_its_switch_and_no_high_contrast
+- proof:G-SHELL-BLUR-LOCK-EFFECTS
+- cargo:lock_effects_roundtrip_and_are_bounded
+- cargo:the_lock_effects_are_the_lockscreen_pipelines_while_its_blur_applies
+- cargo:lock_effects_tint_within_gnomes_brightness
+- cargo:lock_effects_saturate_and_grain_the_same_way_every_time
+- cargo:the_locks_effects_have_a_cache_key_of_their_own
 - cargo:a_lockscreen_change_asks_for_a_sync
 - cargo:set_lock_blur_follows_set_blur_part_style_and_roundtrips
 - cargo:set_lock_blur_reaches_the_outcome_locked_or_not
@@ -115,7 +121,7 @@ the mapping from Blur my Shell's keys is in `docs/dock-and-blur.md`.
 Per-app blur behind translucent windows (Blueshell, Ghostty) follows the extension's `applications` keys at its dconf path (`SetBlurWindows`, control 0.71).
 Sigma and brightness follow its root keys (`SetBlurStyle`, control 0.72).
 Blur my Shell's per-part switches (panel, dash-to-dock, popup and its blur-* switches, appfolder, overview, lockscreen) and its pipelines (each part's blur radius and brightness, light or dark by color-scheme) are read at its dconf paths (`crates/shell-gtk/src/blur_my_shell.rs`);
-the overview's backdrop is the wallpaper blurred (`SetOverviewBlur`, control 0.81), and with pipelines set the lock background takes the lockscreen pipeline's radius and brightness, never brighter than GNOME's 0.65 (`SetLockBlur`, control 0.90; G-SHELL-BLUR-LOCK);
+the overview's backdrop is the wallpaper blurred (`SetOverviewBlur`, control 0.81), and with pipelines set the lock background takes the lockscreen pipeline's radius and brightness, never brighter than GNOME's 0.65 (`SetLockBlur`, control 0.90; G-SHELL-BLUR-LOCK), with that pipeline's colour, noise and luminosity capped at the same brightness (the `lock_effects` control feature; G-SHELL-BLUR-LOCK-EFFECTS);
 each part's tint thins with its own pipeline's brightness at constant contrast.
 The compositor's blur composite supports colour blend modes (`cargo:blend_modes_match_color_glsl_reference_values`, `cargo:a_colour_tint_draws_through_the_composite`, `cargo:every_blend_mode_matches_the_reference_on_the_gpu`), and the shell sends the bar's pipeline's colour, noise and luminosity effects as the fallback for a part never sent (`SetBlurEffects`, control 0.83; `cargo:set_blur_effects_follows_clipboard_consent_roundtrips_and_is_bounded`, `cargo:the_neutral_wire_effects_are_the_default_and_a_colour_reaches_the_params`).
 Panel, dash-to-dock, popup, appfolder and application windows each draw with their own configured pipeline (`SetBlurPartStyle`, control 0.86; `cargo:set_blur_part_style_appends_roundtrips_and_is_bounded`, `cargo:layer_namespaces_fall_into_the_blur_parts`, `cargo:a_part_draws_with_its_own_style_and_the_rest_keep_the_global_one`, `cargo:set_blur_part_style_reaches_the_outcome_and_out_of_range_is_denied`);
@@ -125,5 +131,5 @@ The resize popup is gnome-shell's (`crates/shell-gtk/src/resize_popup.rs`): the 
 In the Power Saver profile nothing is blurred, application windows and the overview included, and the lock screen keeps GNOME's look, unless Blur my Shell's root `power-saver` key (on by default) is false; the blur comes back live (`ShellBlur::set_power_saver`, from the shell's power-profiles-daemon client; G-SHELL-BLUR-POWER-SAVER checks the bar).
 The bar and the dock show the wallpaper blurred once and cached while Blur my Shell's `static-blur` key for each (on by default) is true, and blur live otherwise and wherever a copy cannot show their look (the `static_blur` control feature, `Wallpaper::still_element`; G-SHELL-BLUR-STATIC checks the bar, the dock by unit tests only).
 Wave is not drawn, by decision: its default animation repaints continuously (`docs/dock-and-blur.md`, Effects), and the rest of its pipeline is drawn without it.
-Not yet: refraction's other glass parameters (falloff, style, rim, fringing, gloss, fresnel, specular, shadows, glow and zoom), overview style-components and the lock pipeline's effects other than blur (colour, noise);
+Not yet: refraction's other glass parameters (falloff, style, rim, fringing, gloss, fresnel, specular, shadows, glow and zoom) and overview style-components;
 the Extensions app (`tuna-extensions`, #1573) turns the blur on and edits its parts, sigma, brightness and app lists under Built-in Features, writing the same keys
