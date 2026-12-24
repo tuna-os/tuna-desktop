@@ -42,6 +42,7 @@ use crate::power::{self, EndSession, Wanted};
 use crate::programs::{self, Asked, Programs};
 use crate::prompts::Prompts;
 use crate::run_completion::{command_completion, completion_dirs, completion_prefix};
+use crate::sensors::Sensors;
 use crate::services::{Ask, Services, brightness_level};
 use crate::session::{
     Answer, App, Battery, Cmd, Dialog, Level, LockView, Osd, PowerAction, Redraw, RunCommand, Same,
@@ -157,6 +158,7 @@ struct Core {
     /// The pictures for the screenshot tool are being taken.
     freezing: bool,
     light: Option<Rc<Light>>,
+    sensors: Option<Rc<Sensors>>,
     monitors: Option<Rc<Monitors>>,
     devices: Option<Rc<Devices>>,
     sharing: Sharing,
@@ -281,6 +283,7 @@ fn run(
         extras: None,
         freezing: false,
         light: None,
+        sensors: None,
         monitors: None,
         devices: None,
         sharing: Sharing::default(),
@@ -600,7 +603,10 @@ fn refresh(core: &Shared) {
     if let Some(services) = &c.services {
         let extras = c.extras.as_ref();
         c.session.quick = services.quick(extras.map(|e| e.printers()));
-        c.session.more = extras.map_or_else(Vec::new, |e| e.quick());
+        let turns = c.sensors.as_ref().and_then(|s| s.rotation());
+        let more = extras.map_or_else(Vec::new, |e| e.quick());
+        c.session.more = turns.into_iter().chain(more).collect();
+        c.session.brightness_menu = c.sensors.as_ref().and_then(|s| s.brightness());
         let located = c.located.iter();
         let located = located.map(|icon| Status::private(Place::Location, icon, "Location in use"));
         let night = c.session.toggles.night_light == Some(true);
@@ -919,6 +925,7 @@ fn start_extras(core: &Shared) {
         }
     };
     let light = Light::start(changed.clone());
+    let sensors = Sensors::start(changed.clone());
     let devices = Devices::start(changed.clone());
     let choose = {
         let core = core.clone();
@@ -933,6 +940,7 @@ fn start_extras(core: &Shared) {
     let c = &mut *core.borrow_mut();
     c.extras = Some(extras);
     c.light = Some(light);
+    c.sensors = Some(sensors);
     c.devices = Some(devices);
     c.monitors = Some(monitors);
 }
@@ -1311,6 +1319,10 @@ fn execute(core: &Shared, cmd: Cmd) {
         }
         (Cmd::FlipAccess(index), _) => {
             crate::a11y::flip(index);
+            Ok(())
+        }
+        (Cmd::Follow(what), _) => {
+            c.sensors.iter().for_each(|s| s.follow(what));
             Ok(())
         }
         (Cmd::SwitchAid(on), _) => {

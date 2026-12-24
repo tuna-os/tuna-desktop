@@ -25,6 +25,7 @@ use crate::network_secrets::Field;
 use crate::notices::{Notice, Player};
 use crate::pie::Wait;
 use crate::secret::{Typed, never};
+use crate::sensors::Follow;
 use crate::services::Ask;
 use crate::shortcuts_overlay::Entry;
 use crate::tray::{TrayAsk, TrayItem};
@@ -140,6 +141,8 @@ pub struct QuickRow {
     /// What pressing it does, at its end.
     pub hint: Option<&'static str>,
     pub checked: bool,
+    /// It is a switch, on or off, and leaves the menu open.
+    pub switch: Option<bool>,
     /// A line goes above it.
     pub apart: bool,
     pub cmd: Option<Cmd>,
@@ -325,6 +328,8 @@ pub struct Session {
     /// What can be recorded from, when there is a choice.
     pub inputs: Option<QuickMenu>,
     pub brightness: Option<Level>,
+    /// The switch for what the light sensor does.
+    pub brightness_menu: Option<QuickMenu>,
     /// What the power menu offers.
     pub power: Vec<PowerAction>,
     /// The dialog over everything.
@@ -720,6 +725,8 @@ pub enum Cmd {
     FlipAccess(usize),
     /// Answers the dialog about a keyboard aid: whether that is on.
     SwitchAid(bool),
+    /// Has the screen follow a sensor, or no longer.
+    Follow(Follow),
     /// Resting the pointer makes this click next.
     ClickType(DwellClick),
     /// Takes the keyboard off the banner.

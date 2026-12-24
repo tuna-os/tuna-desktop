@@ -19,6 +19,7 @@ use crate::input_menu;
 use crate::logic;
 use crate::notices;
 use crate::remote_access_rules::STOP_SHARING;
+use crate::sensors::BRIGHTNESS_MENU;
 use crate::services::Ask;
 use crate::session::{
     Cmd, Cmds, Level, OpenMenu, PowerAction, Quick, QuickMenu, QuickRow, QuickSlide, Session,
@@ -713,6 +714,7 @@ fn menu_of(s: &Session, key: &str) -> Option<QuickMenu> {
         POWER_MENU => (!s.power.is_empty()).then(|| power_menu(&s.power)),
         SOUND_MENU => s.outputs.clone(),
         INPUT_MENU => s.inputs.clone(),
+        BRIGHTNESS_MENU => s.brightness_menu.clone(),
         key => {
             let mut all = s.quick.iter().chain(&s.more);
             all.find(|q| q.key == key)?.menu.clone()
@@ -821,14 +823,17 @@ pub fn system_menu(m: &MenuState, cx: &mut Cx<MenuState>) -> El {
         content = menu_under(content.child(dim(line)), &[INPUT_MENU]);
     }
     if let Some(level) = &s.brightness {
-        content = content.child(dim(slider(
+        let line = slider(
             level,
             "brightness",
             "Brightness",
             accent,
             Ask::Brightness,
             |_| None,
-        )));
+        );
+        let label = "Open brightness menu";
+        let line = beside(line, m, BRIGHTNESS_MENU, label, s.brightness_menu.is_some());
+        content = menu_under(content.child(dim(line)), &[BRIGHTNESS_MENU]);
     }
     for pair in toggles(s).chunks(2) {
         let cells = pair.iter().map(|q| toggle(m, q, accent));
@@ -962,9 +967,17 @@ fn unfolded(m: &MenuState, key: &str, menu: &QuickMenu, accent: Option<Color>) -
         if r.checked {
             line = line.child(shell::quick_check()).a11y_selected(true);
         }
-        if let Some(cmd) = r.cmd.clone() {
-            line = m.does(line, cmd);
+        if let Some(on) = r.switch {
+            line = line.role("menuitemcheckbox").checked(on);
+            line = line.child(shell::quick_switch(on, accent));
         }
+        line = match r.cmd.clone() {
+            Some(cmd) if r.switch.is_some() => {
+                line.on_press(move |m: &mut MenuState| m.cmds.send(cmd.clone()))
+            }
+            Some(cmd) => m.does(line, cmd),
+            None => line,
+        };
         rows = rows.child(line);
     }
     if let Some((name, panel)) = menu.settings {

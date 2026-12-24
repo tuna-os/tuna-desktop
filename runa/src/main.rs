@@ -225,6 +225,7 @@ mod restart;
 mod results;
 mod screenshot;
 mod secret;
+mod sensors;
 mod services;
 mod session;
 mod sharing;
