@@ -1,0 +1,7 @@
+# The one Rust release CI, the runner image and local builds use (#2859).
+# Renovate proposes each new release, so its new lints fail that pull request
+# and not main. Plain `rustup toolchain install` installs what is listed here.
+[toolchain]
+channel = "1.101.0"
+profile = "minimal"
+components = ["rustfmt", "clippy"]

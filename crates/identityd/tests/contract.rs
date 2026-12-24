@@ -8,6 +8,7 @@
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -17,7 +18,7 @@ use base64::Engine as _;
 use p2panda_core::{Signature, SigningKey, VerifyingKey};
 use serde_json::{json, Value};
 use tuna_identityd::binding::{canonical_json, Binding, DeviceSigner, PROFILE_FIELD};
-use tuna_identityd::{BUS_NAME, INTERFACE, OBJECT_PATH};
+use tuna_identityd::{CallerPolicy, ASSIST_BUS_NAME, BUS_NAME, INTERFACE, OBJECT_PATH};
 use zbus::{ObjectServer, OwnedObjectPath, OwnedVariant};
 
 const ALICE: &str = "@alice:example.org";
@@ -468,6 +469,17 @@ impl Machine {
         machine
     }
 
+    /// Replaces the built daemon with the library in this process, which
+    /// admits the callers `callers` says. It runs until the bus stops.
+    fn serve_library(&mut self, callers: CallerPolicy) {
+        self.daemon = None;
+        self.wait_for_owner(false);
+        let connection = zbus::connection::Builder::address(self.address.as_str());
+        let connection = zbus::block_on(connection.build()).expect("the service connects");
+        std::thread::spawn(move || zbus::block_on(tuna_identityd::run(connection, callers)));
+        self.wait_for_owner(true);
+    }
+
     /// Starts the daemon, after stopping one that runs.
     fn start_daemon(&mut self) {
         self.daemon = None;
@@ -683,4 +695,167 @@ fn the_chosen_account_is_bound_and_survives_a_restart() {
         other => panic!("an unknown account is refused, got {other:?}"),
     }
     bound_to_bob(&machine.who_am_i());
+}
+
+// --- Pairing signatures for remote assistance (ADR 0023, step 2) -------------
+
+const ACCESS_DENIED: &str = "org.tunaos.Identity1.Error.AccessDenied";
+
+/// `SignAssistPairing`'s arguments.
+type Pairing<'a> = (&'a str, &'a [u8], &'a [u8], &'a [u8], &'a [u8], &'a str);
+
+const INVITATION: &[u8] = &[0x11; 16];
+const HOST_ENDPOINT: &[u8] = &[0xa1; 32];
+const HELPER_ENDPOINT: &[u8] = &[0xb2; 32];
+const HANDSHAKE_HASH: &[u8] = &[0xc3; 64];
+
+fn pairing<'a>(role: &'a str, peer: &'a str) -> Pairing<'a> {
+    (
+        role,
+        INVITATION,
+        HOST_ENDPOINT,
+        HELPER_ENDPOINT,
+        HANDSHAKE_HASH,
+        peer,
+    )
+}
+
+fn error_name(result: zbus::Result<zbus::Message>) -> String {
+    match result {
+        Err(zbus::Error::MethodError(name, _, _)) => name.to_string(),
+        other => panic!("expected a D-Bus error, got {other:?}"),
+    }
+}
+
+/// The shipped daemon accepts only the installed `tuna-assisted`. This test
+/// process is not it, whether or not it owns the assist name.
+#[test]
+fn the_built_daemon_refuses_to_sign_a_pairing_for_another_executable() {
+    let homeserver = Homeserver::start();
+    let machine = Machine::start(&homeserver, ALICE, ALICE_DEVICE);
+    machine.who_am_i();
+    let peer = SigningKey::generate().verifying_key().to_hex();
+    let sign = |role: &str| machine.try_call("SignAssistPairing", &pairing(role, &peer));
+
+    // Nobody owns the assist name, so no caller does.
+    for role in ["host", "helper"] {
+        assert_eq!(error_name(sign(role)), ACCESS_DENIED, "{role}");
+    }
+    // Owning the name is not enough: the executable must be the installed one.
+    zbus::block_on(machine.client.request_name(ASSIST_BUS_NAME)).unwrap();
+    for role in ["host", "helper"] {
+        assert_eq!(error_name(sign(role)), ACCESS_DENIED, "{role}");
+    }
+}
+
+/// A policy that admits this test process, standing in for `tuna-assisted`.
+fn admits_this_process() -> CallerPolicy {
+    let executable = std::env::current_exe().unwrap();
+    // A permissive umask may leave the test binary group-writable.
+    std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let owner = std::fs::metadata(&executable).unwrap().uid();
+    CallerPolicy::new(vec![executable], owner)
+}
+
+/// The bytes `SigningRequest::signed_bytes` of `crates/assist` builds.
+fn signed_bytes(role: &str, host: &VerifyingKey, helper: &VerifyingKey) -> Vec<u8> {
+    let mut bytes = b"org.tunaos.assist.pairing.v1\n".to_vec();
+    for field in [
+        role.as_bytes(),
+        INVITATION,
+        HOST_ENDPOINT,
+        HELPER_ENDPOINT,
+        HANDSHAKE_HASH,
+        host.as_bytes(),
+        helper.as_bytes(),
+    ] {
+        bytes.push(u8::try_from(field.len()).unwrap());
+        bytes.extend_from_slice(field);
+    }
+    bytes
+}
+
+#[test]
+fn the_identity_service_signs_a_pairing_for_the_admitted_assist_service() {
+    let homeserver = Homeserver::start();
+    let mut machine = Machine::start(&homeserver, ALICE, ALICE_DEVICE);
+    machine.serve_library(admits_this_process());
+    let own: VerifyingKey = text(&machine.who_am_i(), "p2panda-key").parse().unwrap();
+    let peer = SigningKey::generate().verifying_key();
+    let peer_hex = peer.to_hex();
+
+    // The admitted executable must still own the assist name.
+    let refused = machine.try_call("SignAssistPairing", &pairing("host", &peer_hex));
+    assert_eq!(error_name(refused), ACCESS_DENIED);
+    zbus::block_on(machine.client.request_name(ASSIST_BUS_NAME)).unwrap();
+
+    for (role, host, helper) in [("host", &own, &peer), ("helper", &peer, &own)] {
+        let signature: Vec<u8> = machine
+            .call("SignAssistPairing", &pairing(role, &peer_hex))
+            .body()
+            .deserialize()
+            .unwrap();
+        let signature = Signature::try_from(signature.as_slice()).unwrap();
+        // `verify` is strict.
+        assert!(own.verify(&signed_bytes(role, host, helper), &signature));
+    }
+
+    // Refused fields are not signed.
+    let own_hex = own.to_hex();
+    let good = pairing("host", &peer_hex);
+    for (what, refused) in [
+        ("role", pairing("guest", &peer_hex)),
+        (
+            "invitation",
+            (good.0, &[1; 15][..], good.2, good.3, good.4, good.5),
+        ),
+        (
+            "host endpoint",
+            (good.0, good.1, &[1; 33][..], good.3, good.4, good.5),
+        ),
+        (
+            "helper endpoint",
+            (good.0, good.1, good.2, &[1; 31][..], good.4, good.5),
+        ),
+        (
+            "handshake hash",
+            (good.0, good.1, good.2, good.3, &[1; 32][..], good.5),
+        ),
+        (
+            "equal endpoints",
+            (good.0, good.1, good.2, good.2, good.4, good.5),
+        ),
+        ("peer key", pairing("host", "not a key")),
+        ("own key as peer", pairing("host", &own_hex)),
+    ] {
+        assert_eq!(
+            error_name(machine.try_call("SignAssistPairing", &refused)),
+            "org.tunaos.Identity1.Error.Failed",
+            "{what}"
+        );
+    }
+
+    // Another connection of the same executable does not own the name.
+    let other = zbus::connection::Builder::address(machine.address.as_str());
+    let other = zbus::block_on(other.build()).unwrap();
+    let refused = zbus::block_on(other.call_method(
+        Some(BUS_NAME),
+        OBJECT_PATH,
+        Some(INTERFACE),
+        "SignAssistPairing",
+        &pairing("host", &peer_hex),
+    ));
+    assert_eq!(error_name(refused), ACCESS_DENIED);
+}
+
+#[test]
+fn no_pairing_is_signed_without_a_bound_identity() {
+    let homeserver = Homeserver::start();
+    let mut machine = Machine::start_with(&homeserver, &[]);
+    machine.serve_library(admits_this_process());
+    zbus::block_on(machine.client.request_name(ASSIST_BUS_NAME)).unwrap();
+    let peer = SigningKey::generate().verifying_key().to_hex();
+    let refused = machine.try_call("SignAssistPairing", &pairing("host", &peer));
+    assert_eq!(error_name(refused), "org.tunaos.Identity1.Error.NoAccount");
+    assert!(machine.items.lock().unwrap().is_empty(), "no key is made");
 }

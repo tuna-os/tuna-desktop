@@ -10,7 +10,8 @@
 //! on opt-in, binds the Matrix account the person chose when there are
 //! several (`choice`), verifies Matrix cross-signing (`cross_signing`), and answers
 //! `org.tunaos.Identity1` on the session bus (`service`'s docs describe
-//! the API).
+//! the API). For attended remote help it signs a pairing transcript, and
+//! nothing else, for the installed `tuna-assisted` (`assist`, ADR 0023).
 //!
 //! matrix-sdk-crypto is used without its `OlmMachine` and crypto store:
 //! the device's `Account` and the secret storage key are synchronous, so
@@ -21,6 +22,7 @@
 //! or QR) in any Matrix client, and the daemon only reads the cross-signing
 //! signatures that leaves on the homeserver (`cross_signing`).
 
+mod assist;
 mod backup;
 pub mod binding;
 mod choice;
@@ -33,11 +35,14 @@ mod live_tests;
 mod matrix;
 mod service;
 
+pub use assist::{CallerPolicy, ASSIST_BUS_NAME};
 pub use service::{ServeError, BUS_NAME, INTERFACE, OBJECT_PATH};
 
 /// Serves `org.tunaos.Identity1` on `connection`, keeping the identity in
-/// the host's Secret Service, until the connection closes.
-pub async fn run(connection: zbus::Connection) -> Result<(), ServeError> {
+/// the host's Secret Service, until the connection closes. `callers` says who
+/// may ask for a pairing signature; the daemon passes
+/// [`CallerPolicy::installed`].
+pub async fn run(connection: zbus::Connection, callers: CallerPolicy) -> Result<(), ServeError> {
     let store = keystore::Oo7Store::new(connection.clone());
-    service::serve(connection, store, matrix::HttpApi::new()).await
+    service::serve(connection, store, matrix::HttpApi::new(), callers).await
 }
