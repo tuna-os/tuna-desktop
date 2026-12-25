@@ -4908,6 +4908,72 @@ mod tests {
         assert!((shown.alpha - 0.75).abs() < 1e-6);
     }
 
+    /// GNOME 51.2's preview growth, pointer onto a preview and off it:
+    /// the window actor's rectangle and scale at 0, 50, 100, 150, 200 and
+    /// 250 ms (capture run 51723243515, `overview-hover-panel.js`; every
+    /// transition 200 ms `EASE_OUT_QUAD`, no delay). The preview under test
+    /// takes GNOME's resting rectangle, so only the growth is compared. The
+    /// overlay's fade is the GTK shell's (`preview_chrome.rs`).
+    #[test]
+    fn hover_matches_the_gnome_51_capture() {
+        const REST: [f64; 4] = [336.0, 156.0, 608.0, 456.0];
+        const ENTER: [([f64; 4], f64); 6] = [
+            (REST, 1.0),
+            ([333.8125, 154.3594, 612.375, 459.2812], 1.0072),
+            ([332.25, 153.1875, 615.5, 461.625], 1.0123),
+            ([331.3125, 152.4844, 617.375, 463.0312], 1.0154),
+            ([331.0, 152.25, 618.0, 463.5], 1.0164),
+            ([331.0, 152.25, 618.0, 463.5], 1.0164),
+        ];
+        const LEAVE: [([f64; 4], f64); 6] = [
+            ([331.0, 152.25, 618.0, 463.5], 1.0164),
+            ([333.1875, 153.8906, 613.625, 460.2188], 1.0093),
+            ([334.75, 155.0625, 610.5, 457.875], 1.0041),
+            ([335.6875, 155.7656, 608.625, 456.4688], 1.001),
+            (REST, 1.0),
+            (REST, 1.0),
+        ];
+        assert_eq!(HOVER_MS, 200.0);
+        let windows = [win(1, 0, 320, 182, 640, 480)];
+        let mut base = layout(output(), 32, &[0], 0, &windows);
+        let [x, y, w, h] = REST;
+        base.previews[0].rect =
+            Rectangle::new((x as i32, y as i32).into(), (w as i32, h as i32).into());
+        base.previews[0].exact = Rectangle::new((x, y).into(), (w, h).into());
+        let rest_scale = base.previews[0].scale;
+        let center = Point::from((x + w / 2.0, y + h / 2.0));
+        let mut motion = OverviewMotion::default();
+        opened(&mut motion);
+        motion.step_scene(0.0, &base, cues(false, false), None, AWAY);
+        for (name, pointer, gnome) in [("enter", center, ENTER), ("leave", AWAY, LEAVE)] {
+            motion.step_scene(0.0, &base, cues(false, false), None, pointer);
+            for (i, (rect, scale)) in gnome.into_iter().enumerate() {
+                let dt = if i == 0 { 0.0 } else { 50.0 };
+                motion.step_scene(dt, &base, cues(false, false), None, pointer);
+                let scene = motion.scene(&base, None, pointer, output(), 32, &windows);
+                let p = scene.previews[0];
+                let drawn = [p.exact.loc.x, p.exact.loc.y, p.exact.size.w, p.exact.size.h];
+                for (ours, theirs) in drawn.into_iter().zip(rect) {
+                    // GNOME's samples are rounded to 4 decimals.
+                    assert!(
+                        (ours - theirs).abs() <= 1e-3,
+                        "{name} {i}: {drawn:?}, GNOME {rect:?}"
+                    );
+                }
+                assert!((p.scale / rest_scale - scale).abs() <= 1e-4, "{name} {i}");
+                // The published rectangle is in whole pixels.
+                assert!(
+                    (f64::from(p.rect.size.w) - rect[2]).abs() <= 1.0,
+                    "{name} {i}"
+                );
+                assert!(
+                    (f64::from(p.rect.loc.x) - rect[0]).abs() <= 1.0,
+                    "{name} {i}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn hover_grows_over_200_ms_out_quad() {
         let windows = [win(1, 0, 320, 182, 640, 420)];

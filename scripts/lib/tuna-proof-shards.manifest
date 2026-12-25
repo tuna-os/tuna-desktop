@@ -196,6 +196,7 @@ gtk-shell	assertions.txt	G-MEDIA-LOCK
 gtk-shell	assertions.txt	G-MEDIA-VOLUME
 gtk-shell	assertions.txt	G-MONITOR-BRIGHTNESS-KEYS
 gtk-shell	assertions.txt	G-MONITOR-TRANSITION
+gtk-shell	assertions.txt	G-MOSAIC-TOUR
 gtk-shell	assertions.txt	G-MOUNT-HANDLER
 gtk-shell	assertions.txt	G-NIGHT-LIGHT-PIXELS
 gtk-shell	assertions.txt	G-NM-AGENT
@@ -813,6 +814,7 @@ gtk-shell	protocols/assertions.txt	G-XDG-DIALOG
 gtk-shell	protocols/assertions.txt	G-XDG-FOREIGN-V1
 gtk-shell	protocols/assertions.txt	G-XDG-WM-BASE-7
 gtk-shell	protocols/assertions.txt	G-XWAYLAND-GRAB
+gtk-shell	protocols/assertions.txt	G-XWAYLAND-GRAB-LOCK
 gtk-shell	qs-dim/assertions.txt	QS-DIM
 gtk-shell	remote-access-indicator/assertions.txt	REMOTE-ACCESS-INDICATOR
 gtk-shell	run-dialog-role/assertions.txt	RUN-DIALOG-ROLE
@@ -1167,6 +1169,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-MEDIA-LOCK
 tuna-deb-installed-proof	controls/assertions.txt	G-MEDIA-VOLUME
 tuna-deb-installed-proof	controls/assertions.txt	G-MONITOR-BRIGHTNESS-KEYS
 tuna-deb-installed-proof	controls/assertions.txt	G-MONITOR-TRANSITION
+tuna-deb-installed-proof	controls/assertions.txt	G-MOSAIC-TOUR
 tuna-deb-installed-proof	controls/assertions.txt	G-MOUNT-HANDLER
 tuna-deb-installed-proof	controls/assertions.txt	G-NIGHT-LIGHT-PIXELS
 tuna-deb-installed-proof	controls/assertions.txt	G-NM-AGENT

@@ -34,6 +34,9 @@
 //!   zwp_xwayland_keyboard_grab_v1), prints `grabbed WINDOW` and then one
 //!   `press KEYCODE` / `release KEYCODE` line per key it receives until
 //!   killed; the proof presses keys and reads the compositor's verdict.
+//! - `xwayland-grab-lock INSTANCE CLASS --state FILE`: the same with an
+//!   override-redirect window, which waits to be shown, not focused: it
+//!   gets keys only while `xwayland-allow-grabs` locks focus on it.
 //! - `text-input-v2 --state FILE`: with GNOME's on-screen keyboard enabled,
 //!   a zwp_text_input_manager_v3 version 2 field enabled alone opens no
 //!   keyboard; show_input_panel+commit opens the shell's keyboard,
@@ -880,7 +883,7 @@ fn state_json(state: &Path) -> Option<serde_json::Value> {
 /// compositor's shortcuts is the compositor's decision; this reports the
 /// keys the window receives.
 #[cfg(feature = "xwayland")]
-fn xwayland_grab(state: &Path, instance: &str, class: &str) {
+fn xwayland_grab(state: &Path, instance: &str, class: &str, unmanaged: bool) {
     use smithay::reexports::x11rb::{
         connection::Connection,
         protocol::{
@@ -913,6 +916,7 @@ fn xwayland_grab(state: &Path, instance: &str, class: &str) {
         root.root_visual,
         &CreateWindowAux::new()
             .background_pixel(0x253040)
+            .override_redirect(u32::from(unmanaged))
             .event_mask(EventMask::KEY_PRESS | EventMask::KEY_RELEASE),
     )
     .unwrap_or_else(|e| x("create_window", &e));
@@ -936,21 +940,29 @@ fn xwayland_grab(state: &Path, instance: &str, class: &str) {
         .unwrap_or_else(|e| x("map_window", &e));
     conn.flush().unwrap_or_else(|e| x("flush", &e));
     // Xwayland asks for the grab only for the surface holding keyboard
-    // focus, as a viewer grabs once the user clicked into it.
+    // focus, as a viewer grabs once the user clicked into it. An
+    // override-redirect window never takes focus; it grabs once shown.
     let end = Instant::now() + DEADLINE;
     loop {
-        let focused = state_json(state).is_some_and(|json| {
+        let ready = state_json(state).is_some_and(|json| {
+            if unmanaged {
+                return json["x11_unmanaged"].as_array().is_some_and(|windows| {
+                    windows
+                        .iter()
+                        .any(|w| w["x11_window_id"] == window && w["shown"] == true)
+                });
+            }
             json["windows"].as_array().is_some_and(|windows| {
                 windows
                     .iter()
                     .any(|w| w["app_id"] == class && json["focused"] == w["id"])
             })
         });
-        if focused {
+        if ready {
             break;
         }
         if Instant::now() >= end {
-            fail(format!("{class}'s X11 window never took focus"));
+            fail(format!("{class}'s X11 window never took focus or showed"));
         }
         std::thread::sleep(Duration::from_millis(100));
     }
@@ -1884,9 +1896,14 @@ fn main() {
         Some("background-blur-clone") => background_blur_clone(&need_state()),
         Some("syncobj-unoffered") => syncobj_unoffered(),
         #[cfg(feature = "xwayland")]
-        Some("xwayland-grab") => match (args.get(1), args.get(2)) {
-            (Some(instance), Some(class)) => xwayland_grab(&need_state(), instance, class),
-            _ => fail("xwayland-grab needs INSTANCE CLASS"),
+        Some(mode @ ("xwayland-grab" | "xwayland-grab-lock")) => match (args.get(1), args.get(2)) {
+            (Some(instance), Some(class)) => xwayland_grab(
+                &need_state(),
+                instance,
+                class,
+                mode == "xwayland-grab-lock",
+            ),
+            _ => fail(format!("{mode} needs INSTANCE CLASS")),
         },
         Some("text-input-v2") => text_input_v2(&need_state()),
         Some("toplevel-drag") if args.iter().any(|a| a == "--maximized") => {
@@ -1907,7 +1924,7 @@ fn main() {
         Some("xdg-dialog") => xdg_dialog(&need_state()),
         Some("activation") => activation(&need_state()),
         other => fail(format!(
-            "unknown check {other:?}: xdg-wm-base-7, xdg-foreign-v1, wl-fixes, wl-seat-10, background-blur, syncobj-unoffered, xwayland-grab, text-input-v2, toplevel-drag, viewporter, fractional-scale, frame-pacing, idle-inhibit, xdg-dialog, activation"
+            "unknown check {other:?}: xdg-wm-base-7, xdg-foreign-v1, wl-fixes, wl-seat-10, background-blur, syncobj-unoffered, xwayland-grab, xwayland-grab-lock, text-input-v2, toplevel-drag, viewporter, fractional-scale, frame-pacing, idle-inhibit, xdg-dialog, activation"
         )),
     }
 }

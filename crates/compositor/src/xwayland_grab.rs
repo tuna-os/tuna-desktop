@@ -21,10 +21,19 @@
 //! the grab (`shortcuts_restored_cb`); destroying the grab or its
 //! surface releases it. A denied grab changes nothing.
 //!
-//! Not implemented: Mutter's focus lock for override-redirect windows
-//! (`meta_xwayland_grab_should_lock_focus`, gated on
-//! `xwayland-allow-grabs`). Tuna Desktop does not present
-//! override-redirect X11 windows, so there is nothing to lock onto.
+//!
+//! Focus lock (`meta_xwayland_grab_should_lock_focus`): a granted grab
+//! on an override-redirect window, which otherwise never takes keyboard
+//! focus, locks it there while `org.gnome.mutter.wayland
+//! xwayland-allow-grabs` is true (default false; read when the grab is
+//! decided). As Mutter's event handler does, only the keyboard moves:
+//! the focused window stays the focused window, and gets the keyboard
+//! back when the grab is destroyed, its window goes away or Super+Escape
+//! is pressed. Whatever takes the keyboard above it (the lock screen,
+//! the overview, a shell dialog or menu, an application popup grab, the
+//! close dialog) ends the grab, as Mutter's handler does when the focus
+//! it is given is not its own surface. The window manager applies it
+//! ([`crate::windows`], `reconcile_x11_grab_lock`).
 
 use smithay::{
     delegate_xwayland_keyboard_grab,
@@ -154,6 +163,8 @@ struct Grab {
     /// `window-associated`); then whether it inhibits shortcuts. A
     /// restore-shortcuts ends it for good.
     granted: Option<bool>,
+    /// A granted grab that locks keyboard focus on its surface.
+    lock: bool,
 }
 
 impl Grab {
@@ -166,6 +177,8 @@ impl Grab {
 pub(crate) struct XwaylandGrabs {
     _global: XWaylandKeyboardGrabState,
     rules: AccessRules,
+    /// `xwayland-allow-grabs`.
+    allow_grabs: bool,
     grabs: Vec<Grab>,
 }
 
@@ -174,6 +187,7 @@ impl XwaylandGrabs {
         Self {
             _global: XWaylandKeyboardGrabState::new::<State>(dh),
             rules: AccessRules::default(),
+            allow_grabs: false,
             grabs: Vec::new(),
         }
     }
@@ -185,6 +199,16 @@ impl XwaylandGrabs {
             .any(|grab| grab.granted == Some(true) && &grab.surface == surface && grab.live())
     }
 
+    /// The latest live grab's decision for `surface`.
+    #[cfg(test)]
+    pub(crate) fn decision(&self, surface: &WlSurface) -> Option<bool> {
+        self.grabs
+            .iter()
+            .rev()
+            .find(|grab| &grab.surface == surface && grab.live())
+            .and_then(|grab| grab.granted)
+    }
+
     /// restore-shortcuts on `surface`: its granted grabs end. Returns
     /// whether one was granted.
     pub(crate) fn restore(&mut self, surface: &WlSurface) -> bool {
@@ -192,6 +216,7 @@ impl XwaylandGrabs {
         for grab in &mut self.grabs {
             if grab.granted == Some(true) && &grab.surface == surface && grab.live() {
                 grab.granted = Some(false);
+                grab.lock = false;
                 restored = true;
             }
         }
@@ -204,7 +229,34 @@ impl XwaylandGrabs {
         self.rules = rules;
     }
 
-    fn decide(&self, window: &X11Surface) -> bool {
+    /// The surface the latest live locking grab holds keyboard focus on.
+    pub(crate) fn lock_surface(&self) -> Option<WlSurface> {
+        self.grabs
+            .iter()
+            .rev()
+            .find(|grab| grab.lock && grab.live())
+            .map(|grab| grab.surface.clone())
+    }
+
+    /// Something above the grabs took the keyboard: the locking grabs
+    /// end (`meta_xwayland_keyboard_grab_end`, shortcuts included).
+    pub(crate) fn end_locks(&mut self) {
+        for grab in &mut self.grabs {
+            if grab.lock {
+                grab.granted = Some(false);
+                grab.lock = false;
+            }
+        }
+    }
+
+    /// `xwayland-allow-grabs`, for grabs decided from now on.
+    pub(crate) fn set_allow_grabs(&mut self, allow: bool) {
+        self.allow_grabs = allow;
+    }
+
+    /// Whether the grab is granted, and whether it locks focus
+    /// (`meta_xwayland_grab_should_lock_focus`).
+    fn decide(&self, window: &X11Surface) -> (bool, bool) {
         let (class, instance) = (window.class(), window.instance());
         let granted = self
             .rules
@@ -214,7 +266,8 @@ impl XwaylandGrabs {
             if granted { "granted" } else { "denied" },
             window.window_id(),
         );
-        granted
+        let lock = granted && self.allow_grabs && window.is_override_redirect();
+        (granted, lock)
     }
 }
 
@@ -252,10 +305,11 @@ impl State {
             .iter()
             .any(|grab| grab.granted.is_none() && &grab.surface == surface);
         if pending {
-            let granted = grabs.decide(window);
+            let (granted, lock) = grabs.decide(window);
             for grab in &mut grabs.grabs {
                 if grab.granted.is_none() && &grab.surface == surface {
                     grab.granted = Some(granted);
+                    grab.lock = lock;
                 }
             }
         }
@@ -264,6 +318,11 @@ impl State {
     /// Replace the user's `xwayland-grab-access-rules` entries.
     pub(crate) fn set_xwayland_grab_access_rules(&mut self, rules: AccessRules) {
         self.protocols.xwayland_grabs.set_rules(rules);
+    }
+
+    /// Follow `xwayland-allow-grabs`.
+    pub(crate) fn set_xwayland_allow_grabs(&mut self, allow: bool) {
+        self.protocols.xwayland_grabs.set_allow_grabs(allow);
     }
 }
 
@@ -280,18 +339,22 @@ impl XWaylandKeyboardGrabHandler for State {
     fn grab(&mut self, surface: WlSurface, _seat: Seat<Self>, grab: XWaylandKeyboardGrab<Self>) {
         let grabs = &mut self.protocols.xwayland_grabs;
         grabs.grabs.retain(Grab::live);
-        let granted = match x11_window(&surface) {
-            Some(window) => Some(grabs.decide(&window)),
-            None if get_role(&surface).is_some() => None,
+        let (granted, lock) = match x11_window(&surface) {
+            Some(window) => {
+                let (granted, lock) = grabs.decide(&window);
+                (Some(granted), lock)
+            }
+            None if get_role(&surface).is_some() => (None, false),
             None => {
                 eprintln!("tuna-compositor: xwayland: cannot grant a keyboard grab to a surface without a role");
-                Some(false)
+                (Some(false), false)
             }
         };
         grabs.grabs.push(Grab {
             resource: grab.grab().clone(),
             surface,
             granted,
+            lock,
         });
     }
 }

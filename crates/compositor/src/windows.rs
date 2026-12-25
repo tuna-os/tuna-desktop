@@ -31,6 +31,8 @@ mod toplevel_drag;
 mod unmanaged;
 #[cfg(feature = "xwayland")]
 mod x11;
+#[cfg(all(test, feature = "xwayland"))]
+mod x11_grab_lock_tests;
 #[cfg(feature = "xwayland")]
 pub(crate) mod x11_identity;
 #[cfg(all(test, feature = "xwayland"))]
@@ -1330,6 +1332,10 @@ pub struct WindowManager {
     /// [`unmanaged`]).
     #[cfg(feature = "xwayland")]
     x11_unmanaged: Vec<X11Surface>,
+    /// The override-redirect surface an Xwayland keyboard grab holds the
+    /// keyboard on ([`unmanaged`], `reconcile_x11_grab_lock`).
+    #[cfg(feature = "xwayland")]
+    x11_grab_lock: Option<WlSurface>,
     /// Model ids bottom-to-top; focus raises to the top.
     stacking: Vec<u64>,
     // Explicit activation history is independent of raising transient families.
@@ -1930,6 +1936,8 @@ impl WindowManager {
             x11: x11::X11Windows::default(),
             #[cfg(feature = "xwayland")]
             x11_unmanaged: Vec::new(),
+            #[cfg(feature = "xwayland")]
+            x11_grab_lock: None,
             stacking: Vec::new(),
             focus_history: Vec::new(),
             strip_preview: Vec::new(),
@@ -4082,6 +4090,8 @@ impl WindowManager {
         self.reconcile_exclusive_layer(state);
         self.reconcile_close_dialog_focus(state);
         self.reconcile_gone_layer(state);
+        #[cfg(feature = "xwayland")]
+        self.reconcile_x11_grab_lock(state);
         // Transient parents and maps change who minimize hides.
         self.sync_x11_iconic();
         // The shell's ext-foreign-toplevel-list follows the model as it
@@ -6301,11 +6311,19 @@ impl WindowManager {
         // menu, as gnome-shell's modal grab does: its surface losing the
         // keyboard would close it. The grab's end hands it over.
         let locked = self.session_locked || state.shell_menu_open();
+        // A locking Xwayland grab keeps the keyboard (and the clipboard
+        // that follows it) while the focus window changes under it, as
+        // Mutter's grab event handler does.
+        #[cfg(feature = "xwayland")]
+        let grabbed = self.x11_grab_lock_holds(state);
+        #[cfg(not(feature = "xwayland"))]
+        let grabbed = false;
+        let keeps_keyboard = locked || grabbed;
         if let Some(id) = id {
             self.configure(id, true);
             self.activated = Some(id);
             if let (Some(keyboard), Some(window)) = (
-                self.keyboard.clone().filter(|_| !locked),
+                self.keyboard.clone().filter(|_| !keeps_keyboard),
                 self.windows.get(&id),
             ) {
                 // Unassociated X11 windows contribute no surface yet;
@@ -6319,13 +6337,16 @@ impl WindowManager {
                 self.focus_awaits_surface = focus.is_none().then_some(id);
                 keyboard.set_focus(state, focus, serial);
             }
-        } else if let Some(keyboard) = self.keyboard.clone().filter(|_| !locked) {
+        } else if let Some(keyboard) = self.keyboard.clone().filter(|_| !keeps_keyboard) {
             clear_keyboard_focus(state, &keyboard, serial);
         }
         if locked {
             return;
         }
         self.sync_x11_input_focus(id);
+        if grabbed {
+            return;
+        }
         // Clipboard offers follow keyboard focus, with or without a
         // keyboard capability attached.
         let surface = id.and_then(|id| self.keyboard_surface(state, id));
