@@ -21,7 +21,28 @@ pub mod taildrop;
 pub mod tailscale;
 pub mod valent;
 
+use std::io;
 use std::path::PathBuf;
+
+use tuna_extension::protocol::Event;
+use tuna_extension::sdk::Extension;
+
+/// Read the shell's events on a thread of their own (which also answers
+/// its pings) and hand each to `deliver`, so a port's loop can sleep until
+/// there is work instead of polling the socket. `Ok(None)` or an error is
+/// the last one; so is the one `deliver` refuses with `false`.
+pub fn forward_events(
+    mut ext: Extension,
+    mut deliver: impl FnMut(io::Result<Option<Event>>) -> bool + Send + 'static,
+) {
+    std::thread::spawn(move || loop {
+        let event = ext.next_event();
+        let last = !matches!(event, Ok(Some(_)));
+        if !deliver(event) || last {
+            break;
+        }
+    });
+}
 
 /// The ports' private schema directory: upstream extension schemas,
 /// compiled, kept out of `/usr/share/glib-2.0/schemas` so they never

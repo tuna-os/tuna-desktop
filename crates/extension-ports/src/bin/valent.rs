@@ -1,11 +1,12 @@
 //! `tuna-ext-valent`: Valent's Quick Settings tile and device menu
 //! (docs/extension-ports.md, `tuna_extension_ports::valent`).
 //!
-//! One thread: the default GLib main context delivers Valent's signals
+//! The default GLib main context delivers Valent's signals
 //! (ObjectManager, device properties, action state such as battery) and
-//! its bus name coming and going between SDK events; any of them marks
-//! the state dirty, and a dirty state is re-read and sent only when the
-//! tile changed, so battery, connection and new devices update live.
+//! its bus name coming and going, and a second thread wakes it for the
+//! shell's events. Any signal marks the state dirty; a dirty state is
+//! re-read and sent only when the tile changed, so battery, connection and
+//! new devices update live.
 //! Tuna's Valent build is driven when it runs or is installed, upstream's
 //! otherwise (`valent::choose`).
 
@@ -13,7 +14,8 @@ use std::cell::Cell;
 use std::io;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::sync::mpsc;
+use std::time::Duration;
 
 use gio::prelude::*;
 use tuna_extension::protocol::{Event, Request};
@@ -71,10 +73,20 @@ fn main() -> io::Result<()> {
     let _owner = context
         .acquire()
         .map_err(|e| io::Error::other(e.to_string()))?;
-    let mut ext = Extension::connect(ID)?;
+    let ext = Extension::connect(ID)?;
     let bus = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE)
         .map_err(|e| io::Error::other(e.to_string()))?;
     let dirs = data_dirs();
+    let panel = ext.granted(Capability::AddPanelMenu);
+    let sender = ext.sender();
+    // The shell's events wake the context, so the loop sleeps in it.
+    let (events_tx, events) = mpsc::channel();
+    let waker = context.clone();
+    tuna_extension_ports::forward_events(ext, move |event| {
+        let sent = events_tx.send(event).is_ok();
+        waker.wakeup();
+        sent
+    });
 
     let dirty = Rc::new(Cell::new(true));
     let mut _signals = Vec::new();
@@ -106,13 +118,18 @@ fn main() -> io::Result<()> {
     let mut last: Option<Request> = None;
     let mut current: Option<App> = None;
     let mut devices: Vec<Device> = Vec::new();
-    let mut checked = Instant::now();
     let mut showing = false;
+    // A source on the default context, so it also ends the sleep below.
+    let recheck = dirty.clone();
+    glib::timeout_add_local(RECHECK, move || {
+        recheck.set(true);
+        glib::ControlFlow::Continue
+    });
     loop {
         while context.pending() {
             context.iteration(false);
         }
-        let want_indicators = ext.granted(Capability::AddPanelMenu)
+        let want_indicators = panel
             && settings
                 .as_ref()
                 .is_some_and(|s| s.boolean(valent::SHOW_INDICATORS));
@@ -121,8 +138,7 @@ fn main() -> io::Result<()> {
             showing = want_indicators;
             dirty.set(true);
         }
-        if dirty.replace(false) || checked.elapsed() >= RECHECK {
-            checked = Instant::now();
+        if dirty.replace(false) {
             current = valent::choose(
                 |app| valent::running(&bus, app),
                 |app| valent::installed(&bus, app, desktop_installed(&dirs, app)),
@@ -142,8 +158,8 @@ fn main() -> io::Result<()> {
             };
             if next != last {
                 match &next {
-                    Some(request) => ext.send(request)?,
-                    None => ext.send(&Request::Remove {
+                    Some(request) => sender.send(request)?,
+                    None => sender.send(&Request::Remove {
                         key: valent::TOGGLE_KEY.into(),
                     })?,
                 }
@@ -157,21 +173,28 @@ fn main() -> io::Result<()> {
             if indicators != shown_indicators {
                 for request in &indicators {
                     if !shown_indicators.contains(request) {
-                        ext.send(request)?;
+                        sender.send(request)?;
                     }
                 }
                 for n in indicators.len()..shown_indicators.len() {
-                    ext.send(&Request::Remove {
+                    sender.send(&Request::Remove {
                         key: valent::indicator_key(n),
                     })?;
                 }
                 shown_indicators = indicators;
             }
         }
-        let event = match ext.next_event_timeout(Duration::from_millis(250))? {
-            None => return Ok(()),
-            Some(None) => continue,
-            Some(Some(event)) => event,
+        let event = match events.try_recv() {
+            Ok(event) => match event? {
+                None => return Ok(()),
+                Some(event) => event,
+            },
+            Err(mpsc::TryRecvError::Empty) => {
+                // Until a signal, a setting, the re-check or the shell.
+                context.iteration(true);
+                continue;
+            }
+            Err(mpsc::TryRecvError::Disconnected) => return Ok(()),
         };
         match event {
             Event::Activate { key, active } if key == valent::TOGGLE_KEY => {

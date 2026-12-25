@@ -9,6 +9,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from types import SimpleNamespace
 from unittest import mock
@@ -184,6 +185,47 @@ class LiveProc(unittest.TestCase):
         self.assertIn("MemAvailable", wl.meminfo())
         vol, invol = wl.thread_switches(os.getpid())
         self.assertGreater(vol + invol, 0)
+
+
+class Attribution(unittest.TestCase):
+    """Which desktop processes and threads a phase's CPU and wakeups are."""
+
+    def test_deltas_by_process_and_thread_name(self):
+        def with_threads(p, threads):
+            return {**p, "threads": threads}
+
+        a = snap(0, [with_threads(proc(1, "tuna-compositor", "desktop", 100, vol=10),
+                                  {"1": ("tuna-compositor", 100, 10), "2": ("llvmpipe-0", 0, 0)})])
+        b = snap(10_000_000, [
+            with_threads(proc(1, "tuna-compositor", "desktop", 400, vol=50),
+                         {"1": ("tuna-compositor", 200, 40), "2": ("llvmpipe-0", 100, 5),
+                          "3": ("llvmpipe-1", 50, 5)}),
+            with_threads(proc(2, "tuna-ext-valent", "desktop", 5, vol=40), {"2b": ("tuna-ext-valent", 5, 40)}),
+            proc(3, "nautilus", None, 900),
+        ])
+        out = wl.attribution(a, b, "desktop")
+        hz = wl.HZ
+        self.assertEqual(out["by_process"], [
+            {"process": "tuna-compositor", "cpu_s": round(300 / hz, 3), "wakeups": 40},
+            {"process": "tuna-ext-valent", "cpu_s": round(5 / hz, 3), "wakeups": 40}])
+        self.assertEqual(out["by_thread"][0], {"process": "tuna-compositor", "thread": "llvmpipe",
+                                               "cpu_s": round(150 / hz, 3), "wakeups": 10})
+
+    def test_threads_of_this_process(self):
+        time.sleep(0.01)  # one voluntary switch at least
+        threads = wl.thread_stats(os.getpid())
+        name, cpu, vol = threads[str(os.getpid())]
+        self.assertTrue(name)
+        self.assertGreaterEqual(cpu, 0)
+        self.assertGreater(vol, 0)
+
+    def test_summary_carries_it_for_the_budgeted_phases(self):
+        class Sampler:
+            battery_w, display = [], {}
+        b = snap(1_000_000, [proc(1, "tuna-compositor", "desktop", 1)])
+        for name in ("idle1", "overview", "appgrid"):
+            self.assertIn("by_process", wl.summarise(name, snap(0, []), b, [], {}, Sampler())["desktop"])
+        self.assertNotIn("by_process", wl.summarise("typing", snap(0, []), b, [], {}, Sampler())["desktop"])
 
 
 def write(path, text):
@@ -469,6 +511,26 @@ class Parity(unittest.TestCase):
         self.assertIn("image_gnome=abababababab", line)
         self.assertIn("image_tuna=", line)
         self.assertLess(r.stdout.index("SUMMARY"), r.stdout.index("PASS"))
+
+    def test_top_contributors(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.tree(d, {"dakota": (1, 2, 10, 2), "ohio": (1, 2, 10, 2)})
+            path = Path(d) / "ohio-1" / "summary.json"
+            j = json.loads(path.read_text())
+            j["phases"][0]["desktop"].update(
+                by_process=[{"process": "tuna-ext-tailscale", "cpu_s": 0.1, "wakeups": 3000},
+                            {"process": "tuna-compositor", "cpu_s": 1.2, "wakeups": 600}],
+                by_thread=[{"process": "tuna-compositor", "thread": "llvmpipe", "cpu_s": 1.0, "wakeups": 90}])
+            path.write_text(json.dumps(j))
+            r = subprocess.run([sys.executable, str(HERE / "bench_parity.py"), d], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        lines = r.stdout.splitlines()
+        top = [l for l in lines if l.startswith("TOP ")]
+        self.assertEqual(top, [
+            "TOP idle1 processes: cpu_s tuna-compositor=1.20 tuna-ext-tailscale=0.10"
+            " | wakeups tuna-ext-tailscale=3000 tuna-compositor=600",
+            "TOP idle1 threads: cpu_s tuna-compositor/llvmpipe=1.00 | wakeups tuna-compositor/llvmpipe=90"])
+        self.assertEqual(lines.index(top[-1]) + 1, next(i for i, l in enumerate(lines) if l.startswith("SUMMARY")))
 
     def test_missing(self):
         self.assertEqual(self.run_parity({"dakota": (1, 2, 10, 2)}).returncode, 2)
