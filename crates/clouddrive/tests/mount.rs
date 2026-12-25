@@ -1,5 +1,7 @@
 //! The read-only mount of a drive (G-CLOUDDRIVE-MOUNT), over the mock remote.
-//! These tests make real FUSE mounts, so a plain `cargo test` skips them.
+//! These tests make real FUSE mounts, which need /dev/fuse and fusermount3, so
+//! a plain `cargo test` leaves them out. Run them with
+//! `cargo test -p tuna-clouddrive --features mount-tests --test mount`.
 //! Dropping the [`Mounted`] unmounts, also when a test fails, and every access
 //! through the mount has a time limit.
 
@@ -92,7 +94,6 @@ fn tree(folder: &Path) -> Vec<PathBuf> {
 }
 
 #[test]
-#[ignore = "needs /dev/fuse and fusermount3; run with --ignored"]
 fn mount_listing_and_stat_download_nothing() {
     let remote = MockRemote::with(&[("a.txt", "one"), ("docs/b.txt", "three")]);
     let mut fixture = fixture(remote);
@@ -116,7 +117,6 @@ fn mount_listing_and_stat_download_nothing() {
 }
 
 #[test]
-#[ignore = "needs /dev/fuse and fusermount3; run with --ignored"]
 fn mount_open_downloads_the_whole_file() {
     let remote = MockRemote::with(&[("docs/b.txt", "three")]);
     let fixture = fixture(remote);
@@ -141,7 +141,6 @@ fn mount_open_downloads_the_whole_file() {
 }
 
 #[test]
-#[ignore = "needs /dev/fuse and fusermount3; run with --ignored"]
 fn mount_open_offline_fails_and_creates_nothing() {
     let remote = MockRemote::with(&[("docs/b.txt", "three")]);
     let fixture = fixture(remote);
@@ -153,7 +152,6 @@ fn mount_open_offline_fails_and_creates_nothing() {
 }
 
 #[test]
-#[ignore = "needs /dev/fuse and fusermount3; run with --ignored"]
 fn mount_refuses_writes() {
     let remote = MockRemote::with(&[("online.txt", "one"), ("docs/kept.txt", "two")]);
     let fixture = fixture(remote);
@@ -207,7 +205,6 @@ fn mount_refuses_writes() {
 }
 
 #[test]
-#[ignore = "needs /dev/fuse and fusermount3; run with --ignored"]
 fn mount_leaves_web_only_items_out() {
     let remote = MockRemote::with(&[("a.txt", "one"), ("page", "")]);
     remote.set_web_only("page");
@@ -224,7 +221,6 @@ fn mount_leaves_web_only_items_out() {
 }
 
 #[test]
-#[ignore = "needs /dev/fuse and fusermount3; run with --ignored"]
 fn mount_stat_of_an_unknown_size_fails() {
     let remote = MockRemote::with(&[("a.txt", "one")]);
     remote.omit_metadata("a.txt");

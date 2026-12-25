@@ -2548,11 +2548,13 @@ jobs:
           scripts/ci-apt-get update && scripts/ci-apt-get install -y fuse3
           test -c /dev/fuse || { echo "::error::/dev/fuse is missing"; exit 1; }
           command -v fusermount3
+      # The workspace lint leaves out this test target, which needs a feature.
+      - run: cargo clippy --locked -p tuna-clouddrive --features mount-tests --test mount -- -D warnings
       - name: Verify the read-only cloud drive mount
         run: |
           mkdir -p "$RUNNER_TEMP/clouddrive-mount"
           log="$RUNNER_TEMP/clouddrive-mount/mount.log"
-          if timeout 900 cargo test --locked -p tuna-clouddrive --test mount -- --ignored > "$log" 2>&1 \
+          if timeout 900 cargo test --locked -p tuna-clouddrive --features mount-tests --test mount > "$log" 2>&1 \
             && grep -q '^test result: ok. 6 passed' "$log"; then
             cat "$log"
             printf '%s\n' 'G-CLOUDDRIVE-MOUNT pass A read-only FUSE mount of a drive lists and stats without a download, downloads a whole file to open it, fails that offline without creating anything, refuses every change, leaves web-only items out and never shows an unknown size as 0' > "$RUNNER_TEMP/clouddrive-mount/assertions.txt"

@@ -5,6 +5,14 @@ edition = "2021"
 license.workspace = true
 description = "org.tuna.CloudDrive: the cloud drive contract and sync core, with the engine behind a trait (ADR 0020, #1977)"
 
+[features]
+# Builds tests/mount.rs, which makes real FUSE mounts.
+mount-tests = []
+
+[[test]]
+name = "mount"
+required-features = ["mount-tests"]
+
 [dependencies]
 base64 = "0.23"
 blocking = "1"
