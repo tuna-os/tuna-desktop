@@ -1,0 +1,110 @@
+name: Runa in a VM
+# Runa on an installed system, with the real login screen, lock, polkit and the rest (#3197):
+# runa/vm/drive says what it does. It takes the VM lane's image (docs/vm-lifecycle.md) and puts Runa
+# on it. Only on Runa's branch, and only when what it tests has changed.
+on:
+  push:
+    branches: [claude/upbeat-dirac-m6jn8d]
+    paths:
+      - 'runa/vm/**'
+      - 'runa/src/lock*.rs'
+      - 'runa/src/auth.rs'
+      - 'runa/src/shield.rs'
+      - 'runa/src/prompt*.rs'
+      - 'runa/src/agents/**'
+      - 'runa/Cargo.toml'
+      - '.github/workflows/runa-vm.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: runa-vm-${{ github.ref_name }}
+  cancel-in-progress: true
+
+jobs:
+  # In the distribution of the image, so that what is built runs there.
+  build:
+    runs-on: ubuntu-latest
+    container: archlinux:latest # zizmor: ignore[unpinned-images] the image is of the current Arch too
+    timeout-minutes: 90
+    steps:
+      - run: pacman -Syu --noconfirm --needed base-devel git rustup python pkgconf clang pipewire gtk4 gtk4-layer-shell libadwaita libgweather-4 libsecret libcanberra libseat seatd libinput mesa libxkbcommon libxkbcommon-x11 systemd-libs pam vulkan-icd-loader colord gnome-color-manager gnome-settings-daemon gnome-session librsvg glycin sound-theme-freedesktop adwaita-fonts xdg-dbus-proxy
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      # Everything that is built, but not what tests it.
+      - id: source
+        shell: bash
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git ls-files -s -- . ':!docs' ':!runa/vm' ':!.github' ':!scripts' ':!tests' ':!packaging/marlin' | sha256sum | cut -c1-40 | sed 's/^/key=/' >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v6.1.0
+        id: built
+        with:
+          path: built
+          key: runa-vm-built-${{ steps.source.outputs.key }}
+      - name: Build the package and Runa
+        if: steps.built.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          useradd -m builder
+          chown -R builder "$GITHUB_WORKSPACE"
+          su builder -c "set -e; rustup toolchain install stable --profile minimal
+            cd '$GITHUB_WORKSPACE/packaging/arch' && RUSTUP_TOOLCHAIN=stable TUNA_LOCAL_SRC='$GITHUB_WORKSPACE' makepkg -f --nocheck
+            cd '$GITHUB_WORKSPACE/runa' && ./setup && cargo build --locked --release"
+          mkdir -p built/runa-bin
+          cp packaging/arch/tuna-desktop-[0-9]*.pkg.tar.zst built/tuna.pkg.tar.zst
+          cp runa/target/release/{runa-tuna,tuna-settings} built/runa-bin/
+          strip built/runa-bin/*
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: runa-vm-built
+          path: built
+          compression-level: 0
+          retention-days: 3
+
+  drive:
+    needs: build
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: runa-vm-built
+      - name: KVM, disk and tools
+        run: |
+          sudo chmod a+rw /dev/kvm
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache /usr/local/share/boost /usr/share/swift
+          sudo mkdir -p /mnt/vm && sudo chown "$(id -u):$(id -g)" /mnt/vm
+          scripts/ci-apt-get update -qq
+          scripts/ci-apt-get install -y --no-install-recommends qemu-system-x86 qemu-system-modules-opengl qemu-utils ovmf python3-pil python3-gi libglib2.0-bin dbus-daemon podman
+          df -h / /mnt
+      - name: Build the image
+        run: |
+          sudo podman pull --platform linux/amd64 ghcr.io/tuna-os/marlin:gnome
+          sudo podman build -f packaging/marlin/Containerfile --build-arg BASE_IMAGE=ghcr.io/tuna-os/marlin:gnome \
+            --build-arg TUNA_PKG=tuna.pkg.tar.zst -t localhost/marlin-tuna-preview:ci .
+          sudo podman build -f packaging/marlin/vm-lane/Containerfile -t localhost/marlin-tuna-vm:ci .
+          sudo podman build -f runa/vm/Containerfile -t localhost/runa-vm:ci .
+      # As ci.yml's marlin-vm does: composefs, on a file system with fs-verity.
+      - name: Install it to a disk
+        run: |
+          truncate -s 20G /mnt/vm/disk.raw
+          sudo podman run --rm --privileged --pid=host --security-opt label=type:unconfined_t \
+            -v /dev:/dev -v /var/lib/containers:/var/lib/containers -v /mnt/vm:/output localhost/runa-vm:ci \
+            bootc install to-disk --via-loopback --generic-image --wipe --composefs-backend --filesystem ext4 /output/disk.raw
+          sudo chown "$(id -u):$(id -g)" /mnt/vm/disk.raw
+          sudo podman rmi -a -f >/dev/null 2>&1 || true
+      - name: Use it
+        timeout-minutes: 45
+        run: /usr/bin/python3 runa/vm/drive /mnt/vm/disk.raw target/runa-vm
+      - uses: actions/upload-artifact@v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: runa-vm
+          path: target/runa-vm
+          retention-days: 7

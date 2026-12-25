@@ -1,0 +1,107 @@
+#!/usr/bin/python3
+"""What runa/vm/drive needs from inside the VM, whose accounts and image are thrown away.
+
+words        Every role, name, description and text a screen reader could get, one a line
+press NAME   Does what a click on the control of that name does
+lid          As root: a laptop's lid, which "open" and "close" on its input move
+displays TURN SCALE   Turns and rescales the first monitor, as the settings do
+app FILE     A red app over the whole screen that writes what is typed into it to FILE
+"""
+import sys
+
+
+def nodes():
+    import gi
+    gi.require_version("Atspi", "2.0")
+    from gi.repository import Atspi, GLib
+    Atspi.set_timeout(2000, 5000)
+
+    def walk(node, depth=0):
+        if node is None or depth > 60:
+            return
+        yield node
+        try:
+            count = node.get_child_count()
+        except GLib.Error:
+            return
+        for i in range(min(count, 2000)):
+            try:
+                yield from walk(node.get_child_at_index(i), depth + 1)
+            except GLib.Error:
+                pass  # it went away
+    yield from walk(Atspi.get_desktop(0))
+
+
+def words():
+    from gi.repository import Atspi, GLib
+    for node in nodes():
+        try:
+            line = [node.get_role_name(), node.get_name() or "", node.get_description() or ""]
+            if node.is_text():
+                line.append(Atspi.Text.get_text(node, 0, Atspi.Text.get_character_count(node)))
+            print(*line, sep="\t")
+        except GLib.Error:
+            pass
+
+
+def press(name):
+    from gi.repository import Atspi, GLib
+    for node in nodes():
+        try:
+            if node.get_name() == name and node.is_action() and Atspi.Action.get_n_actions(node):
+                print("pressed", Atspi.Action.do_action(node, 0))
+                return
+        except GLib.Error:
+            pass
+    sys.exit(f"no control is called {name}")
+
+
+def lid():
+    from evdev import UInput, ecodes
+    with UInput({ecodes.EV_SW: [ecodes.SW_LID]}, name="runa-vm-lid") as switch:
+        for line in sys.stdin:
+            switch.write(ecodes.EV_SW, ecodes.SW_LID, int(line.strip() == "close"))
+            switch.syn()
+
+
+def displays(turn, scale):
+    from gi.repository import Gio, GLib
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+
+    def call(method, args=None):
+        return bus.call_sync("org.gnome.Mutter.DisplayConfig", "/org/gnome/Mutter/DisplayConfig",
+                             "org.gnome.Mutter.DisplayConfig", method, args, None, 0, 10000)
+    serial, monitors, logical, _ = call("GetCurrentState")
+    if turn != "show":
+        x, all_of_them = 0, []
+        for i, ((connector, *_), modes, _) in enumerate(monitors):
+            mode = next(m for m in modes if m[6].get("is-current") or m[6].get("is-preferred"))
+            now = (int(turn), float(scale)) if i == 0 else (0, 1.0)
+            all_of_them.append((x, 0, now[1], now[0], i == 0, [(connector, mode[0], {})]))
+            x += round((mode[2] if now[0] % 2 else mode[1]) / now[1])
+        call("ApplyMonitorsConfig", GLib.Variant("(uua(iiduba(ssa{sv}))a{sv})", (serial, 1, all_of_them, {})))
+        serial, monitors, logical, _ = call("GetCurrentState")
+    print([(entry[2], entry[3], [m[0] for m in entry[5]]) for entry in logical])
+
+
+def app(file):
+    import gi
+    gi.require_version("Gtk", "4.0")
+    from gi.repository import Gdk, Gtk
+    css = Gtk.CssProvider()
+    css.load_from_string("window, entry { background: #ff0000; }")
+
+    def start(application):
+        Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), css, 900)
+        entry = Gtk.Entry()
+        entry.connect("changed", lambda e: open(file, "w").write(e.get_text()))
+        window = Gtk.ApplicationWindow(application=application, title="Typed", child=entry)
+        window.fullscreen()
+        window.present()
+    application = Gtk.Application(application_id="org.tuna.VmTyped")
+    application.connect("activate", start)
+    application.run([])
+
+
+commands = {"words": words, "press": press, "lid": lid, "displays": displays, "app": app}
+commands[sys.argv[1]](*sys.argv[2:])
