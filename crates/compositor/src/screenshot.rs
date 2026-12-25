@@ -8,6 +8,8 @@
 //! answers. In the nested preview the host's GNOME Shell owns the name,
 //! so this service stays down there.
 
+use crate::workspace_policy::{output_of, OutputBounds};
+use smithay::utils::{Logical, Rectangle};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
@@ -51,7 +53,7 @@ pub enum Request {
 }
 
 /// One window of GNOME's screenshot window selector: the window, where
-/// its preview sits (primary-output logical pixels, laid out as GNOME's
+/// its preview sits (logical pixels local to `output`, laid out as GNOME's
 /// `UIWindowSelectorLayout` does) and its picture at full size.
 #[derive(Debug, Clone, PartialEq)]
 pub struct WindowShot {
@@ -62,6 +64,8 @@ pub struct WindowShot {
     pub y: i32,
     pub width: i32,
     pub height: i32,
+    /// The connector of the output whose selector it is in.
+    pub output: String,
     pub path: PathBuf,
 }
 
@@ -103,14 +107,63 @@ pub const SELECTOR_MARGIN: i32 = 100;
 pub const SELECTOR_MARGIN_BOTTOM: i32 = 200;
 
 /// Where the window selector lays windows out on a `width` x `height`
-/// output (logical pixels): `(x, y, width, height)`.
-pub fn selector_area(width: i32, height: i32) -> (i32, i32, i32, i32) {
+/// output (logical pixels): `(x, y, width, height)`. Only the `primary`
+/// output, which has the panel, gets the larger bottom margin.
+pub fn selector_area(width: i32, height: i32, primary: bool) -> (i32, i32, i32, i32) {
+    let bottom = if primary {
+        SELECTOR_MARGIN_BOTTOM
+    } else {
+        SELECTOR_MARGIN
+    };
     (
         SELECTOR_MARGIN,
         SELECTOR_MARGIN,
         (width - 2 * SELECTOR_MARGIN).max(1),
-        (height - SELECTOR_MARGIN - SELECTOR_MARGIN_BOTTOM).max(1),
+        (height - SELECTOR_MARGIN - bottom).max(1),
     )
+}
+
+/// The window selector's slots, one selector per monitor (screenshot.js
+/// `_rebuildMonitorBins`): each window goes to the output it overlaps
+/// most ([`output_of`]; `window.get_monitor()`) and is spread with that
+/// output's other windows inside its own size and work area. Answers
+/// `(index into outputs, window, slot)`, the slot local to that output.
+/// `windows` are in global logical pixels, in GNOME's stable order.
+pub fn selector_slots(
+    outputs: &[OutputBounds],
+    windows: &[(u64, Rectangle<i32, Logical>)],
+) -> Vec<(usize, u64, Rectangle<i32, Logical>)> {
+    let mut members = vec![Vec::new(); outputs.len()];
+    for &(id, geo) in windows {
+        let Some(output) = output_of((geo.loc.x, geo.loc.y, geo.size.w, geo.size.h), outputs)
+        else {
+            continue;
+        };
+        let Some(index) = outputs.iter().position(|o| std::ptr::eq(o, output)) else {
+            continue;
+        };
+        let local = Rectangle::new(
+            (geo.loc.x - output.x, geo.loc.y - output.y).into(),
+            geo.size,
+        );
+        members[index].push((id, local));
+    }
+    let top = crate::windows::WORK_AREA_TOP;
+    let mut slots = Vec::new();
+    for (index, (output, windows)) in outputs.iter().zip(members).enumerate() {
+        let (width, height) = (output.width, output.height);
+        let workarea = Rectangle::new((0, top).into(), (width, (height - top).max(1)).into());
+        let (x, y, w, h) = selector_area(width, height, output.primary);
+        let placed = crate::overview::window_slots_spaced(
+            workarea,
+            height,
+            Rectangle::new((x, y).into(), (w, h).into()),
+            &windows,
+            crate::overview::SELECTOR_SPACING,
+        );
+        slots.extend(placed.into_iter().map(|(id, rect, _)| (index, id, rect)));
+    }
+    slots
 }
 
 struct Service {
@@ -134,8 +187,8 @@ struct WindowsService {
 }
 
 /// One window as `ScreenshotWindows` answers it: id, title, focused,
-/// x, y, width, height, path.
-pub type WindowShotReply = (u64, String, bool, i32, i32, i32, i32, String);
+/// x, y, width, height (the slot, local to the output), output, path.
+pub type WindowShotReply = (u64, String, bool, i32, i32, i32, i32, String, String);
 
 /// One output as `ScreenshotOutputs` answers it: name, x, y, width,
 /// height (global logical pixels), scale, primary, path, and the path of
@@ -144,8 +197,9 @@ pub type OutputShotReply = (String, i32, i32, i32, i32, f64, bool, String, Strin
 
 #[zbus::interface(name = "org.tuna.Screenshot")]
 impl WindowsService {
-    /// `(directory) -> a(tsbiiiis)`: the active workspace's windows,
-    /// each saved as a PNG into `directory`, with their selector slots.
+    /// `(directory) -> a(tsbiiiiss)`: the active workspace's windows,
+    /// each saved as a PNG into `directory`, with their selector slots and
+    /// the output each slot is on.
     async fn screenshot_windows(
         &self,
         directory: String,
@@ -179,6 +233,7 @@ impl WindowsService {
                     s.y,
                     s.width,
                     s.height,
+                    s.output,
                     s.path.to_string_lossy().into_owned(),
                 )
             })
@@ -719,8 +774,71 @@ mod tests {
 
     #[test]
     fn the_window_selector_leaves_room_for_the_panel() {
-        assert_eq!(selector_area(1280, 800), (100, 100, 1080, 500));
-        assert_eq!(selector_area(100, 100), (100, 100, 1, 1));
+        assert_eq!(selector_area(1280, 800, true), (100, 100, 1080, 500));
+        assert_eq!(selector_area(1280, 800, false), (100, 100, 1080, 600));
+        assert_eq!(selector_area(100, 100, true), (100, 100, 1, 1));
+    }
+
+    /// A 1920x1080 primary and, lower on its right, a scale-2 output of
+    /// 960x540 logical pixels.
+    fn selector_outputs() -> [OutputBounds; 2] {
+        let output = |x, y, width, height, primary| OutputBounds {
+            x,
+            y,
+            width,
+            height,
+            primary,
+        };
+        [
+            output(0, 0, 1920, 1080, true),
+            output(1920, 200, 960, 540, false),
+        ]
+    }
+
+    fn window(id: u64, x: i32, y: i32) -> (u64, Rectangle<i32, Logical>) {
+        (id, Rectangle::new((x, y).into(), (360, 240).into()))
+    }
+
+    fn centre(r: Rectangle<i32, Logical>) -> (i32, i32) {
+        (r.loc.x + r.size.w / 2, r.loc.y + r.size.h / 2)
+    }
+
+    #[test]
+    fn each_monitor_spreads_its_own_windows_in_its_own_pixels() {
+        // One window on each output, listed secondary first.
+        let slots = selector_slots(
+            &selector_outputs(),
+            &[window(1, 2200, 300), window(2, 100, 100)],
+        );
+        let of = |id| *slots.iter().find(|s| s.1 == id).unwrap();
+        assert_eq!((of(1).0, of(2).0), (1, 0));
+        // Alone in its selector, a window sits in the middle of the
+        // container: 100px all round on the secondary, 200px below on the
+        // primary.
+        let near = |a: (i32, i32), b: (i32, i32)| (a.0 - b.0).abs() <= 1 && (a.1 - b.1).abs() <= 1;
+        assert!(near(centre(of(1).2), (480, 270)), "{slots:?}");
+        assert!(near(centre(of(2).2), (960, 490)), "{slots:?}");
+    }
+
+    #[test]
+    fn a_window_over_two_monitors_is_in_one_selector_only() {
+        let outputs = selector_outputs();
+        // 100px on the primary, 260px on the secondary.
+        let slots = selector_slots(&outputs, &[window(1, 1820, 300)]);
+        assert_eq!(slots.len(), 1);
+        assert_eq!(slots[0].0, 1);
+        // 260px on the primary.
+        let slots = selector_slots(&outputs, &[window(1, 1660, 300)]);
+        assert_eq!(slots[0].0, 0);
+    }
+
+    #[test]
+    fn a_monitor_without_windows_has_an_empty_selector() {
+        let slots = selector_slots(&selector_outputs(), &[window(1, 2000, 300)]);
+        assert!(slots.iter().all(|s| s.0 == 1), "{slots:?}");
+        assert_eq!(slots.len(), 1);
+        assert!(selector_slots(&selector_outputs(), &[]).is_empty());
+        assert!(selector_slots(&[], &[window(1, 0, 0)]).is_empty());
     }
 
     #[test]

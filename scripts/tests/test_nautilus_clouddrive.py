@@ -2,7 +2,7 @@
 """Unit tests for the Nautilus cloud drive plugin on a stand-in bus.
 
 share/nautilus-python/extensions/tuna-clouddrive.py adds Open in Browser,
-Copy Link and Version History to files below a cloud folder. A fake connection stands in for
+Copy Link, Version History and Sharing to files below a cloud folder. A fake connection stands in for
 org.tuna.CloudDrive here, so this needs neither PyGObject nor Nautilus. The
 real service, over a mock remote, is in crates/clouddrive/tests/contract.rs.
 
@@ -28,7 +28,8 @@ URL = "https://drive.example/file/d/s3cret/view"
 FILE = "/home/ada/Drive/docs/a.txt"
 LABELS = ["Open in Browser", "Copy Link"]
 HISTORY = "Version History…"
-MENU = [*LABELS, HISTORY]
+SHARING = "Sharing…"
+MENU = [*LABELS, HISTORY, SHARING]
 ERROR = "org.tuna.CloudDrive.Error."
 
 
@@ -467,6 +468,140 @@ class HistoryTest(PluginTest):
             self.view.answer(True)
         self.assertEqual(self.view.busy, [True, False])
         self.assertIn("may have been restored", self.view.said[-1])
+
+
+class SharingTest(PluginTest):
+    SHARES = [("person", "edit", "Bob <b>&"), ("group", "view", "Staff"),
+              ("public-link", "view", ""), ("other", "view", ""), ("person", "view", "")]
+
+    def setUp(self):
+        super().setUp()
+        self.start("/home/ada/Drive")
+        self.shown = []
+        patcher = mock.patch.object(P, "show_sharing", self.shown.append)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def sharing(self, shares=SHARES):
+        self.click(SHARING)
+        self.bus.answer("ListShares", (shares,))
+        return self.shown[-1]
+
+    def test_the_shares_are_asked_for_without_blocking_or_starting_the_service(self):
+        self.bus.calls.clear()
+        self.click(SHARING)
+        [call] = self.bus.calls
+        self.assertEqual((call.method, call.params), ("ListShares", (FILE,)))
+        self.assertEqual(call.flags, self.gio.DBusCallFlags.NO_AUTO_START)
+        self.assertGreater(call.timeout, 0)
+        self.assertEqual(self.shown, [])
+
+    def test_each_row_gives_the_kind_the_access_and_the_name(self):
+        sharing = self.sharing()
+        self.assertEqual(sharing.path, FILE)
+        self.assertEqual(sharing.rows, [
+            ("Person \u2014 can edit", "Bob <b>&"), ("Group \u2014 can view", "Staff"),
+            ("Anyone with the link \u2014 can view", ""), ("Other share \u2014 can view", ""),
+            ("Person \u2014 can view", "")])
+
+    def test_an_unknown_kind_or_access_is_not_presented_as_a_known_one(self):
+        self.assertEqual(self.sharing([("s3cret", "s3cret", "")]).rows,
+                         [("Other share \u2014 access unknown", "")])
+        # Whatever the service says, a link has no name to show.
+        self.assertEqual(self.sharing([("public-link", "edit", "s3cret")]).rows,
+                         [("Anyone with the link \u2014 can edit", "")])
+
+    def test_the_summary_always_says_that_others_may_have_access(self):
+        for shares in ([], self.SHARES):
+            summary = self.sharing(shares).summary
+            self.assertIn("Only shares of this file itself are listed", summary)
+            self.assertIn("Others may still have access", summary)
+            self.assertIn("shared folder", summary)
+        empty = self.sharing([])
+        self.assertEqual(empty.rows, [])
+        self.assertIn("No shares of this file itself were found.", empty.summary)
+        self.assertNotRegex(empty.summary.lower(), "private|not shared|only you|nobody|no one")
+        self.assertNotIn("No shares", self.sharing().summary)
+
+    def test_a_listing_failure_is_one_fixed_notification(self):
+        def body(result):
+            self.bus.calls.clear()
+            log = io.StringIO()
+            with contextlib.redirect_stderr(log), contextlib.redirect_stdout(log):
+                self.click(SHARING)
+                self.bus.answer("ListShares", result)
+                [sent] = self.bus.named("Notify")
+            self.assertEqual(log.getvalue(), "")
+            self.assertEqual(sent.params[3], "Could not show the sharing")
+            self.assertNotRegex(sent.params[4], "s3cret|raw text|[<>&]")
+            return sent.params[4]
+
+        no_sharing, not_found, offline, other = (
+            body(RemoteError(ERROR + name))
+            for name in ("NoSharing", "NotFound", "Offline", "Failed"))
+        self.assertIn("not available", no_sharing)
+        self.assertIn("not found", not_found)
+        self.assertIn("offline", offline)
+        self.assertEqual(len({no_sharing, not_found, offline, other}), 4)
+        self.assertEqual(body(RemoteError("org.freedesktop.DBus.Error.NoReply")), other)
+        self.assertEqual(self.shown, [])
+
+    def test_a_dialog_that_cannot_be_shown_does_not_break_files_or_log_names(self):
+        log = io.StringIO()
+        with contextlib.redirect_stderr(log), contextlib.redirect_stdout(log):
+            with mock.patch.object(P, "show_sharing", side_effect=RuntimeError("s3cret")):
+                self.click(SHARING)
+                self.bus.answer("ListShares", ([("person", "view", "s3cret")],))
+            [sent] = self.bus.named("Notify")
+            sent.done(self.bus, RemoteError("org.freedesktop.DBus.Error.ServiceUnknown"))
+            with mock.patch.object(self.bus, "call", side_effect=RuntimeError("s3cret")):
+                self.click(SHARING)
+        self.assertNotIn("s3cret", log.getvalue())
+
+
+class SharingWindowTest(unittest.TestCase):
+    """The dialog's widgets, with a stand-in for Gtk."""
+
+    def setUp(self):
+        self.gtk = mock.MagicMock()
+        self.made = {}
+        for kind in ("Window", "Label", "Button", "ListBoxRow", "Shortcut"):
+            made = self.made[kind] = []
+
+            def make(*_args, _made=made, **kwargs):
+                widget = mock.MagicMock()
+                widget.options = kwargs
+                _made.append(widget)
+                return widget
+
+            getattr(self.gtk, kind).side_effect = make
+
+    def window(self, shares):
+        return P.SharingWindow(P.Sharing(FILE, shares), self.gtk, mock.Mock())
+
+    def test_the_names_are_plain_text_and_each_row_can_be_read(self):
+        self.window([("person", "edit", "<b>Bob</b>")])
+        texts = [label.options["label"] for label in self.made["Label"]]
+        self.assertIn("a.txt", texts)
+        self.assertIn("<b>Bob</b>", texts)
+        for label in self.made["Label"]:
+            self.assertNotIn("use_markup", label.options)
+            label.set_markup.assert_not_called()
+        [row] = self.made["ListBoxRow"]
+        self.assertTrue(row.options["focusable"])
+        row.update_property.assert_called_once_with(
+            [self.gtk.AccessibleProperty.LABEL], ["Person \u2014 can edit, <b>Bob</b>"])
+
+    def test_close_and_escape_are_the_only_actions(self):
+        window = self.window([("public-link", "view", "")])
+        [button] = self.made["Button"]
+        self.assertEqual(button.options["label"], "Close")
+        [(signal, clicked)] = [call.args for call in button.connect.call_args_list]
+        self.assertEqual(signal, "clicked")
+        clicked(button)
+        window.window.close.assert_called_once_with()
+        self.gtk.ShortcutTrigger.parse_string.assert_called_once_with("Escape")
+        self.gtk.NamedAction.new.assert_called_once_with("window.close")
 
 
 class ProviderTest(unittest.TestCase):
