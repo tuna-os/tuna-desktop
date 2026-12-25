@@ -519,18 +519,19 @@ idle or sleep lock), origin loss or unlock cancels the conversation.
   which has `XDG_RUNTIME_DIR` from `pam_systemd`. Tuna sends nothing to the
   keyring itself.
 
-- `scripts/tuna-vm-lane` V-LOCK-USER-SWITCH (marlin-vm, KVM, CI only,
-  source-built image; `scripts/lib/vm_lock_user_switch.py`): Switch User…
-  locks the session and goes to GDM's login window. The same user's password
-  is verified there over GDM's re-authentication channel; a wrong one leaves
-  the session locked and the right one returns to the same logind session and
-  compositor, unlocked. It does not run on the published image: its login
-  screen is GNOME Shell's until tunaOS enables the Tuna greeter
-  ([greeter.md](../greeter.md)).
-- `scripts/tuna-vm-lane` V-LOCK-SECOND-USER (same image and limits;
-  `scripts/lib/vm_lock_second_user.py`): a second account logs in at that
-  login window while the first session stays locked, then switches back. Its
-  password does not unlock the first session; the first user's does.
+- `scripts/tuna-vm-lane` V-LOCK-USER-SWITCH (marlin-vm, KVM, CI only;
+  `scripts/lib/vm_lock_user_switch.py`): Switch User… locks the session and
+  goes to GDM's login window. The same user's password is verified there over
+  GDM's re-authentication channel; a wrong one leaves the session locked and
+  the right one returns to the same logind session and compositor, unlocked.
+  It runs on the source-built image, and is wired for a published image that
+  ships the Tuna greeter ([greeter.md](../greeter.md)), from the first release
+  whose harness contains that; no published run has happened yet.
+- `scripts/tuna-vm-lane` V-LOCK-SECOND-USER (marlin-vm, KVM, CI only,
+  source-built image; `scripts/lib/vm_lock_second_user.py`): a second account
+  logs in at that login window while the first session stays locked, then
+  switches back. Its password does not unlock the first session; the first
+  user's does.
 - `crates/compositor/tests/auth_owner_runtime.rs`
   `actual_main_runtime_smartcard_through_pam` (emulated `pam_sss`, no sssd,
   reader or card): the actual runtime and private helper; no card, a blocked
