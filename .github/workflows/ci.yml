@@ -2307,6 +2307,33 @@ jobs:
             printf '%s\n' 'G-ASSIST-NET-HOSTILE-HELPER pass A helper that has not proved the code and offers canary addresses makes the built host probe those on its subnet and send nothing off it, over IPv4; a host with a default route, offered the same, does probe off it'
             printf '%s\n' 'G-ASSIST-NET-HOSTILE-HOST pass A host that offers canary addresses and never answers makes the built helper probe those on its subnet and send nothing off it, over IPv4; a helper with a default route, offered the same, does probe off it'
           } >> "$RUNNER_TEMP/assist/assertions.txt"
+      # The real tuna-identityd signs for the real tuna-assisted (#1825,
+      # ADR 0023): both built, installed root-owned in /usr/bin, and run in a
+      # network namespace of their own by an ignored contract test. Root makes
+      # the namespace and returns to the runner's user. It needs real root: a
+      # user namespace would not show the installed files as root's.
+      - name: Verify the installed identity service signs for attended help
+        if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
+        timeout-minutes: 15
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
+        run: |
+          mkdir -p "$RUNNER_TEMP/assist"
+          scripts/ci-apt-get install -y dbus-daemon iproute2
+          cargo build --locked -p tuna-identityd -p tuna-assisted --bins
+          sudo install -o root -g root -m 0755 "$CARGO_TARGET_DIR/debug/tuna-identityd" \
+            "$CARGO_TARGET_DIR/debug/tuna-assisted" /usr/bin/
+          if CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="sudo $PWD/scripts/tuna-assist-installed-netns" \
+            cargo test --locked -p tuna-identityd --test contract -- --ignored --exact \
+            the_installed_identity_service_signs_a_pairing_for_the_installed_assist_service \
+            > "$RUNNER_TEMP/assist/installed.log" 2>&1 \
+            && grep -q '^test result: ok. 1 passed' "$RUNNER_TEMP/assist/installed.log"; then
+            cat "$RUNNER_TEMP/assist/installed.log"
+            printf '%s\n' 'G-ASSIST-INSTALLED-SIGN pass The built tuna-identityd and tuna-assisted, installed root-owned in /usr/bin and run with the shipped caller policy, pair a host and a helper through org.tunaos.Assist1, each getting the identity key and Matrix ID of the other, and another executable is refused a pairing signature' >> "$RUNNER_TEMP/assist/assertions.txt"
+          else
+            cat "$RUNNER_TEMP/assist/installed.log"
+            exit 1
+          fi
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:

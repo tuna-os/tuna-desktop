@@ -265,6 +265,10 @@ requires.
           the maintainer's behalf on #1825, not an independent audit by a
           person. IPv6 is not proved, and internet use needs a new decision
           ([ADR 0023](../adr/0023-remote-assistance-pairing-handshake.md#limits-of-step-3a)).
+          `G-ASSIST-INSTALLED-SIGN` tests the built `tuna-identityd` signing
+          for the built `tuna-assisted`, both installed in `/usr/bin`, with the
+          shipped caller policy and stand-in accounts, keyring and homeserver.
+          It installs no package and uses no systemd unit.
 2. **Consent and view-only.** The host asks for consent, the portal
    grants ScreenCast only, and the helper sees the screen through the
    existing stack. Lock and Stop revoke it. The gate extends the
