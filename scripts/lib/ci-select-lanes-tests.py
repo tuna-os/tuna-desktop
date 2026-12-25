@@ -653,8 +653,8 @@ class Selection(unittest.TestCase):
                 with self.subTest(path=path, run=run):
                     lanes = pr(path, run=run)
                     self.assertTrue({"portal-security", "gtk-shell", "arch-package"} <= set(lanes))
-        # R-EIS-REFRESH (#590): only remote-security drives a genuine
-        # portal's libei connection through a keymap change.
+        # R-EIS-REFRESH, R-EIS-MODIFIERS (#590): only remote-security drives a
+        # genuine portal's libei connection through a keymap or lock change.
         for run in range(len(m.ROTATION)):
             with self.subTest(run=run):
                 lanes = pr("crates/compositor/src/mutter/remote_eis.rs", run=run)

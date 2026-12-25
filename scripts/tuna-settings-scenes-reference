@@ -38,7 +38,7 @@ ACCENT_SHIFT, STRAY_PIXELS, ICON_SIDES = 60, 50, range(48, 161)
 LIT_PIXELS = 200
 # The providers' app names, in the order sort-order gives their sections.
 SECTIONS = {"Zlate": "Vmsource Zlate", "Burst": "Vmdedup Burst", "Tail": "Vmsource Tail"}
-POWER = ("Restart…", "Power Off…")
+POWER = ("Suspend", "Restart…", "Power Off…")
 
 
 class Inconclusive(Exception):
@@ -215,10 +215,10 @@ def lock_power_menu(scene):
         raise Inconclusive(f"the unlocked session offers {unlocked['rows']}, not {list(POWER)}")
     problems = []
     for state, on in (("default", False), ("enabled", True), ("reset", False)):
-        if scene[state]["button"] != on:
-            problems.append(f"{state}: the Power button is {'hidden' if on else 'shown'}")
+        if not scene[state]["button"]:
+            problems.append(f"{state}: the Power button is hidden")
         got = [row for row in POWER if row in scene[state]["rows"]]
-        if got != (list(POWER) if on else []):
+        if got != list(POWER if on else POWER[:1]):
             problems.append(f"{state}: the lock screen offers {got}")
     return problems
 
