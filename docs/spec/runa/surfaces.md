@@ -14,7 +14,7 @@ shortcuts. "Missing" is against `tuna-shell-gtk`.
 | App grid | Pages by wheel, keys, arrows and dots, and that follow fingers on a touchpad; folders; menus; dragging to move, with the others moving aside, to make and fill folders, and to the dash | Swiping pages on a touch screen, dropping on another monitor |
 | Window previews | Icon, title and close button, which fade in; keyboard navigation | |
 | Alt+Tab | Apps with a list of their windows, the windows of one app, or single windows; previews; arrow keys | Choosing with the pointer, as in the GTK shell |
-| Workspace popup, on-screen display | Both; levels over 100 %, labels; numbers on the monitors for Settings | The display on one given monitor |
+| Workspace popup, on-screen display | Both; levels over 100 %, labels; on one monitor where the compositor says so; numbers on the monitors for Settings | |
 | Window menu | All of its rows | |
 | Dialogs | Log out, restart and power off with [what they tell](#leaving), Run a Command with Tab completion, where `r` or `restart` starts the shell again, each window that doesn't answer, keep display changes, which audio device was plugged in, an aid of the keyboard that a key turned on or off, the welcome with GNOME's tour | Boot Options, for Restart with Alt held |
 | Shortcuts | GNOME's for windows, workspaces, the overview, volume, brightness (of all monitors or the one with the pointer), switching monitors (Super+P) and screenshots; the magnifier and its zoom; those of other programs; the list of all of them (Super+?); the choice of parts with Ctrl+Alt+Tab | The coding agent |
@@ -31,7 +31,8 @@ While IBus runs, characters that the current layout has no key for (accented let
 emoji) don't arrive from the on-screen keyboard of either shell: IBus hands them back to the
 compositor, which can only press keys. They do arrive with `TUNA_IBUS=0`.
 
-The bar, menus and dialogs follow when a monitor is unplugged. How things move is
+The bar, menus, dialogs and the on-screen display follow when a monitor is unplugged, and go back when it
+is plugged in again (`runa/monitors`). How things move is
 [below](#motion).
 
 The bar doesn't change over a maximised window: neither GNOME 51's nor the GTK shell's does.

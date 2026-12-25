@@ -72,6 +72,8 @@ pub struct Osd {
     /// A bar, which is full at `limit`. Over 1 is louder than sound should be.
     pub level: Option<f32>,
     pub limit: f32,
+    /// The connector of the monitor it is for, if it is for one.
+    pub monitor: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

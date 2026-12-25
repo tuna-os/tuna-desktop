@@ -15,6 +15,7 @@ fn osd(level: Option<f32>, limit: f32, label: &str) -> Surface<Popup> {
             spoken: "Volume".into(),
             level,
             limit,
+            monitor: None,
         }),
         ..session()
     };

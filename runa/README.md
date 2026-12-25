@@ -74,7 +74,7 @@ runa/wellbeing target/debug runa/target/debug/runa-tuna   # screen time, breaks
 runa/methods target/debug runa/target/debug/runa-tuna     # passwords beside an input method
 runa/settings target/debug runa/target/debug/runa-tuna    # with Tuna Settings
 runa/fallback target/debug runa/target/debug/runa-tuna    # a computer without Vulkan
-runa/monitors runa/target/debug/runa-tuna                 # unplugs a monitor, under sway
+runa/monitors runa/target/debug/runa-tuna runa/target/debug/examples/lock-says       # unplugs monitors, under sway
 runa/lock-monitors runa/target/debug/runa-tuna runa/target/debug/examples/lock-says  # locks several
 runa/gpu target/release runa/target/release/runa-tuna     # costs on a real GPU
 runa/card target/release runa/target/release/runa-tuna    # on a virtual card (CI: loads a kernel module)

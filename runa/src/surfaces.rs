@@ -725,6 +725,8 @@ pub fn run() {
     let asked_aid = RefCell::new(None);
     let looked = Cell::new(shell::Look::default());
     let glazed = Cell::new(shell::Glass::NONE);
+    // The monitor that the on-screen display was last put on, if not on the primary one.
+    let osd_monitor = RefCell::new(None);
     let fonts = RefCell::new(adw::FONTS.0.to_owned());
     let said = RefCell::new(None);
     // Which part of the overview gets the keyboard as soon as it is there.
@@ -996,6 +998,15 @@ pub fn run() {
             banner.drop_now();
         }
         banner.set(on && s.banner.is_some());
+        let monitor = s.osd.as_ref().map(|o| &o.monitor);
+        if let Some(monitor) = monitor.filter(|m| m.is_some() || osd_monitor.borrow().is_some()) {
+            osd_monitor.replace(monitor.clone());
+            let (handle, monitor) = (osd.handle.clone(), monitor.clone());
+            // On the thread that knows the displays.
+            osd.handle.update(move |_: &mut Popup, _| {
+                handle.set_display(display(monitor.as_deref(), displays()));
+            });
+        }
         for (popup, on) in [
             (&osd, s.osd.is_some()),
             (&workspace, on && s.workspace_popup.is_some()),

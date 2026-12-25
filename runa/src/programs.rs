@@ -88,6 +88,7 @@ fn osd(request: &OsdRequest) -> Option<Osd> {
         limit: finite(request.max_level).unwrap_or(1.0),
         label,
         icon,
+        monitor: None,
     })
 }
 

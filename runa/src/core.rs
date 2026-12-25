@@ -1365,6 +1365,7 @@ fn start_extras(core: &Shared) {
                 label: label.into(),
                 level: None,
                 limit: 1.0,
+                monitor: None,
             };
             let core = core.clone();
             glib::idle_add_local_once(move || {
@@ -1935,13 +1936,18 @@ fn handle(core: &Shared, message: Handled) {
             let primary = outputs.iter().find(|o| o.primary).or(outputs.first());
             c.dock.pushed(&output, primary.map(|o| o.name.as_str()));
         }
-        Handled::ShowOsd { icon, label, .. } => {
+        Handled::ShowOsd {
+            connector,
+            icon,
+            label,
+        } => {
             let osd = Osd {
                 icon,
                 spoken: label.clone(),
                 label,
                 level: None,
                 limit: 1.0,
+                monitor: connector,
             };
             show_osd(core, &mut core.borrow_mut(), osd);
         }
@@ -2958,6 +2964,7 @@ fn show_level(core: &Shared, c: &mut Core, label: &str, level: Level) {
         spoken: label.into(),
         level: Some((level.percent / 100.0) as f32),
         limit: (level.limit / 100.0) as f32,
+        monitor: None,
     };
     show_osd(core, c, osd);
 }
