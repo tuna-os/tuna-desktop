@@ -175,7 +175,7 @@ class Banners:
             time.sleep(POLL)
 
     def notify(self, role, text, urgency="normal"):
-        self.fixture("send", role, *self.report["texts"][text], urgency)
+        return self.fixture("send", role, *self.report["texts"][text], urgency)
 
     def banner(self, text):
         """The banner of the notification `text`, settled."""
