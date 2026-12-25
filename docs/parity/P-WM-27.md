@@ -1,17 +1,25 @@
 # P-WM-27
 
-**Behavior:** Tuna addition beyond GNOME 51: a hands-on tour of scroll mode, whose steps go on when the compositor reports the action done
+**Behavior:** Tuna addition beyond GNOME 51: a hands-on tours of scroll mode and Mosaic, whose steps go on when the compositor reports the action done
 
 **Status:** partial
 
-**Owner:** The user takes the tour from the offer made when they first turn Scrolling on, or starts it from the Window Layout menu or the keyboard shortcuts overlay. It practises on two windows of its own on an empty workspace, or on the open windows when no workspace is empty. Mosaic's events are reported; its steps, offer and card, and a proof that completes the tour with a pointer alone, remain in #2015.
+**Owner:** The user takes the tour from the offer made when they first turn Scrolling on, or starts it from the Window Layout menu or the keyboard shortcuts overlay. It practises on two windows of its own on an empty workspace, or on the open windows when no workspace is empty. The Mosaic tour starts from the Window Layout menu. Remaining in #2015: the Mosaic offer, the shortcuts overlay entry for it, a proof that drives the Mosaic tour to its end, a pointer-only completion proof for both tours, and keyboard access to the offer's buttons.
 
 **Tests:**
 
 - proof:G-SCROLL-TOUR
 - proof:G-SCROLL-TOUR-EVENTS
 - proof:G-SCROLL-TOUR-OFFER
+- proof:G-MOSAIC-TOUR
 - proof:G-MOSAIC-TOUR-EVENTS
+- cargo:each_mosaic_step_advances_only_on_its_own_event
+- cargo:a_tour_takes_no_event_of_the_other_layout
+- cargo:skipping_the_mosaic_tour_restores_the_layout_and_offers_nothing
+- cargo:switching_layouts_or_locking_ends_the_mosaic_tour
+- cargo:the_other_tour_replaces_one_under_way_and_keeps_the_way_back
+- cargo:a_mosaic_prompt_names_keys_that_work_in_mosaic
+- cargo:only_a_whole_mosaic_event_is_taken_from_a_feature
 - cargo:turning_scrolling_on_offers_the_tour_once
 - cargo:searching_for_the_tour_finds_its_control
 - cargo:a_search_that_finds_only_the_tour_points_to_its_control
@@ -93,7 +101,9 @@
 
 `crates/compositor/src/layout_events.rs` compares the strip's layout between ticks and sends what the user did as the named feature `layout_event`, never which window it was.
 Compositor tests with real Wayland clients prove it in the desktop-proofs lane.
-`crates/compositor/src/mosaic_events.rs` does the same for Mosaic and sends `mosaic_event`: a window opened, closed, did not fit or was dropped after a drag, and Mosaic was left; G-MOSAIC-TOUR-EVENTS proves it. No shell part listens yet.
+`crates/compositor/src/mosaic_events.rs` does the same for Mosaic and sends `mosaic_event`: a window opened, closed, did not fit or was dropped after a drag, and Mosaic was left; G-MOSAIC-TOUR-EVENTS proves it. The Mosaic tour has five steps on the same card, practice windows and way back; the shell grabs Super+Return while it runs.
+G-MOSAIC-TOUR in the gtk-shell lane starts it from the menu, takes its first step with Super+Return and leaves it with Skip.
+Its drag step is done with a pointer or a finger only, because a keyboard move is not reported as a drop.
 The shell has the steps (`crates/shell-gtk/src/layout_tour.rs`) and shows them on a card (`crates/shell-gtk/src/layout_tour_window.rs`) that the Window Layout menu opens.
 A workspace switched back to in scroll mode focuses the column it was left on, which step 10 relies on.
 G-SCROLL-TOUR in the gtk-shell lane starts it, finds its practice windows on another workspace, takes its first two steps (the first with Super+Return on a practice window), and leaves it with Skip and with Super+Shift+T, after which the practice windows are gone and the user's workspace and focus are back.

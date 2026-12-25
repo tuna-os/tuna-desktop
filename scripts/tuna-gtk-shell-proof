@@ -1069,6 +1069,9 @@
 #                    card that leaves focus alone and says which windows it
 #                    would use; Skip is remembered and
 #                    the next switch offers nothing (#2015)
+#   G-MOSAIC-TOUR    the same menu starts the Mosaic tour on two practice
+#                    windows; Super+Return takes its first step, and Skip
+#                    goes back to Windowed and the user's window (#2015)
 #   G-SCROLL-WS-NAME the panel shows the active workspace's GNOME
 #                    workspace-names entry after Activities, in scroll
 #                    mode only, and follows a workspace switch (#2006)

@@ -22,6 +22,8 @@ pub const SETTINGS_TITLE: &str = "Window Layout Settings";
 pub const SETTINGS_PAGE: &str = "window-layout";
 /// The menu's item that starts the Scrolling tour (`layout_tour`, #2015).
 pub const TOUR_TITLE: &str = "Take the Scrolling Tour";
+/// The one that starts the Mosaic tour.
+pub const MOSAIC_TOUR_TITLE: &str = "Take the Mosaic Tour";
 
 /// A window layout, in the tile's menu order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
