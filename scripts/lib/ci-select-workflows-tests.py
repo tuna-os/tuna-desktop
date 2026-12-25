@@ -261,6 +261,34 @@ class RunaSettings(unittest.TestCase):
         self.assertIn("steps.settings.outcome == 'success'", self.steps[ids.index("parity")]["if"])
 
 
+class RunaSession(unittest.TestCase):
+    """The session job's log shows only its tail: each check keeps its output, and its status."""
+
+    def setUp(self):
+        self.steps = load("runa-gpu.yml")["jobs"]["session"]["steps"]
+
+    def test_each_check_keeps_its_output_and_fails_as_before(self):
+        checks = [step["run"] for step in self.steps
+                  if re.search(r"(runa/|runa-parity-tests)", step.get("run", ""))]
+        self.assertEqual(len(checks), 18)
+        for run in checks:
+            with tempfile.TemporaryDirectory() as tmp:
+                # The check itself is stood in for by one that fails.
+                stubbed, count = re.subn(r"^\S.* >session-report/", 'sh -c "echo FAIL: it; exit 3" '
+                                         ">session-report/", run, flags=re.M)
+                self.assertEqual(count, 1, run)
+                done = subprocess.run(["bash", "-e", "-c", stubbed], cwd=tmp,
+                                      capture_output=True, text=True, timeout=30)
+                self.assertEqual((done.returncode, done.stdout), (3, "FAIL: it\n"), run)
+                self.assertEqual(len(list(Path(tmp, "session-report").iterdir())), 1)
+
+    def test_the_output_is_uploaded(self):
+        upload = self.steps[-1]
+        self.assertEqual(upload["with"]["name"], "runa-session-report")
+        self.assertEqual(upload["with"]["path"], "session-report")
+        self.assertEqual(upload["if"], "always()")
+
+
 class RunaSpeech(unittest.TestCase):
     """runa/speech is the proof that Orca reads Runa (#2562), with the GTK shell's Orca."""
 
@@ -289,6 +317,26 @@ class RunaSpeech(unittest.TestCase):
         group = len(re.findall(r'^    tile\("[^"]+", "[^"]+", CONNECTIVITY\),$', tiles, re.M))
         expected = re.findall(r'"Bluetooth, \d+ of (\d+)"', (root / "runa/speech").read_text())
         self.assertEqual(expected, [str(group)] * 2)
+
+    def test_the_reply_banner_keeps_its_buttons_on_ubuntu(self):
+        """Ubuntu's AppArmor profile for notify-send denies GetCapabilities: it drops every -A."""
+        script = (ROOT / "runa/speech").read_text()
+        send = re.search(r"^step reply\n(.*?)^said ", script, re.M | re.S).group(1)
+        with tempfile.TemporaryDirectory() as tmp:
+            for tool in ("gdbus", "notify-send"):
+                stub = Path(tmp) / tool
+                stub.write_text(f'#!/bin/sh\nprintf "%s\\n" {tool} "$@" >>"{tmp}/sent"\n')
+                stub.chmod(0o755)
+            subprocess.run(["sh", "-euc", 'PIDS=\n' + send + 'wait'], check=True, timeout=30,
+                           env={**os.environ, "PATH": f"{tmp}:{os.environ['PATH']}",
+                                "OUT": tmp, "SOCKET": "none"})
+            sent = (Path(tmp) / "sent").read_text().splitlines()
+        self.assertEqual(sent[0], "gdbus")
+        self.assertIn("org.freedesktop.Notifications.Notify", sent)
+        self.assertIn("['inline-reply', 'Answer', 'open', 'Open']", sent)
+        # gdbus takes a value that starts with "-" for an option of its own.
+        values = sent[sent.index("org.freedesktop.Notifications.Notify") + 1:]
+        self.assertEqual([value for value in values if value.startswith("-")], [])
 
     def test_a_line_never_reached_reports_what_was_said_on_the_way(self):
         script = (Path(__file__).resolve().parents[2] / "runa/speech").read_text()

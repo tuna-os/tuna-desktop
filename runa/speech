@@ -75,7 +75,7 @@ said() {
     sleep 1
 }
 
-for tool in orca speech-dispatcher xdotool jq; do
+for tool in orca speech-dispatcher xdotool jq gdbus; do
     command -v "$tool" >/dev/null || die "$tool is needed"
 done
 cat >"$OUT/config/speech-dispatcher/speechd.conf" <<CONF
@@ -274,9 +274,12 @@ step banner-leave Escape
 said "Escape goes back" banner-leave "Beta button"
 
 step reply
-WAYLAND_DISPLAY=$SOCKET notify-send -a "Tuna Mail" -A "inline-reply=Answer" -A "open=Open" \
-    "Ada" "Lunch at noon" >"$OUT/answered.log" 2>&1 &
-PIDS="$PIDS $!"
+# Not notify-send -A: Ubuntu's AppArmor profile for it denies GetCapabilities, so it finds no
+# "actions" there and sends the banner without buttons.
+gdbus call --session --dest org.freedesktop.Notifications \
+    --object-path /org/freedesktop/Notifications --method org.freedesktop.Notifications.Notify \
+    "Tuna Mail" 0 "" "Ada" "Lunch at noon" "['inline-reply', 'Answer', 'open', 'Open']" "{}" "int32 -1" \
+    >"$OUT/answered.log" 2>&1 || die "the banner with buttons wasn't sent"
 said "a banner with buttons" reply "notification" "Tuna Mail, Ada, Lunch at noon Just now"
 step reply-focus super+n
 said "Super+N goes to it" reply-focus "Tuna Mail, Ada, Lunch at noon."
