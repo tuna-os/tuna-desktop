@@ -333,7 +333,8 @@ CODE_OWNED = [
     ("crates/shell-control-schema/src/features/static_blur.rs", ["blur-parity"]),
     # Its lockscreen effects on the wire (G-SHELL-BLUR-LOCK-EFFECTS).
     ("crates/shell-control-schema/src/features/lock_effects.rs", ["blur-parity"]),
-    # A real browser's tab drag runs only there (G-TOPLEVEL-DRAG-BROWSER);
+    # Real browsers' tab drags run only there (G-TOPLEVEL-DRAG-BROWSER and
+    # -FIREFOX);
     # gtk-shell's G-TOPLEVEL-DRAG drives a probe client. The jump to
     # another output needs two: hotplug's D-TOPLEVEL-DRAG-MONITOR.
     ("crates/compositor/src/toplevel_drag.rs", ["blur-parity"]),
@@ -992,6 +993,8 @@ OWNED = [
     # The real-Chromium xdg_toplevel_drag journey (G-TOPLEVEL-DRAG-BROWSER,
     # #364): that lane's image holds the browser.
     ("scripts/tuna-toplevel-drag-proof", ["blur-parity"]),
+    # Its Firefox sibling (G-TOPLEVEL-DRAG-FIREFOX), in the same image.
+    ("scripts/tuna-toplevel-drag-firefox-proof", ["blur-parity"]),
     # The real-GTK session restore gate (G-SESSION-RESTORE-GTK*, #1631):
     # its harness and the pinned GTK 4.23.2 build.
     ("scripts/tuna-session-restore-gtk-proof", ["session-restore-gtk"]),

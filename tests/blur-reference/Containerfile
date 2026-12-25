@@ -17,7 +17,7 @@ RUN dnf -y --setopt=install_weak_deps=False install libseat libinput libwacom li
       libX11-xcb libglvnd-egl libglvnd-gles gtk4-layer-shell \
       xorg-x11-server-Xwayland gtk3 \
     && dnf clean all
-# A real browser whose tabs detach through xdg_toplevel_drag_v1
-# (run-toplevel-drag.sh).
-RUN dnf -y --setopt=install_weak_deps=False install chromium \
+# Real browsers whose tabs detach (run-toplevel-drag.sh): Chromium through
+# xdg_toplevel_drag_v1, Firefox through a plain wl_data_device drag.
+RUN dnf -y --setopt=install_weak_deps=False install chromium firefox \
     && dnf clean all

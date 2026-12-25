@@ -21,12 +21,17 @@
 #   G-BACKGROUND-EFFECT-LIFETIME  blur is absent before the commit, present
 #       while the effect object lives and gone after destroy; a capture that
 #       fails or is unsupported fails the run (OUT/background-effect-status.txt)
-# and tests/blur-reference/run-toplevel-drag.sh, in the same image because it
-# holds the only Chromium beside the packaged compositor:
+# and tests/blur-reference/run-toplevel-drag.sh, once per browser, in the same
+# image because it holds the only Chromium and Firefox beside the packaged
+# compositor:
 #   G-TOPLEVEL-DRAG-BROWSER  real Chromium tears a tab off through
 #       xdg_toplevel_drag_v1, drops, reattaches and cancels it, and exits
 #       mid-drag (scripts/tuna-toplevel-drag-proof; OUT/toplevel-drag)
-# These last two run whatever the other's outcome, and each adds one line.
+#   G-TOPLEVEL-DRAG-FIREFOX  real Firefox tears a tab off into a second window
+#       and reattaches it; after Escape and after exiting mid-drag, pointer and
+#       keyboard work (scripts/tuna-toplevel-drag-firefox-proof;
+#       OUT/toplevel-drag-firefox)
+# These last three run whatever the others' outcome, and each adds one line.
 # PODMAN overrides the podman command.
 set -eu
 ROOT="$(cd -- "$(dirname -- "$0")/.." && pwd)"
@@ -52,7 +57,7 @@ mkdir -p "$OUT"
 OUT="$(cd "$OUT" && pwd)"
 [ ! -e "$OUT/assertions.txt" ] || { echo 'tuna-blur-parity: use a fresh output directory' >&2; exit 2; }
 [ ! -e "$OUT/background-effect" ] && [ ! -e "$OUT/background-effect-client-build" ] &&
-    [ ! -e "$OUT/toplevel-drag" ] ||
+    [ ! -e "$OUT/toplevel-drag" ] && [ ! -e "$OUT/toplevel-drag-firefox" ] ||
     { echo 'tuna-blur-parity: use a fresh output directory' >&2; exit 2; }
 PODMAN="${PODMAN:-podman}"
 # PODMAN may carry a wrapper such as sudo: split it into words once (as
@@ -113,6 +118,13 @@ run timeout --kill-after=10 480 /bref/run-toplevel-drag.sh \
 if [ "$drag_status" -ne 0 ]; then
     tail -n 90 "$OUT/toplevel-drag.log" >&2
 fi
+firefox_status=0
+run timeout --kill-after=10 480 /bref/run-toplevel-drag.sh \
+    "$SOURCE_REVISION" /out/toplevel-drag-source-status.txt firefox \
+    >"$OUT/toplevel-drag-firefox.log" 2>&1 || firefox_status=$?
+if [ "$firefox_status" -ne 0 ]; then
+    tail -n 90 "$OUT/toplevel-drag-firefox.log" >&2
+fi
 status=0
 run python3 /proof-lib/tuna-blur-parity.py /out "${scales[@]}" || status=1
 run python3 /proof-lib/tuna-shell-blur.py /out || status=1
@@ -167,14 +179,15 @@ PY
         >"$OUT/background-effect-status.txt"
     printf 'G-BACKGROUND-EFFECT-LIFETIME fail %s\n' "$effect_reason" >>"$OUT/assertions.txt"
 fi
-# One line: the manifest's pass, or why the journey failed.
-drag_reason="$(python3 - "$OUT/toplevel-drag/manifest.json" "$OUT/toplevel-drag.log" \
-    "$drag_status" "$SOURCE_REVISION" <<'PY'
+# One line per browser: nothing for the manifest's pass (Firefox: what it
+# observed), or why the journey failed.
+drag_check() {
+    python3 - "$@" "$SOURCE_REVISION" <<'PY'
 import json
 import sys
 from pathlib import Path
 
-manifest_path, log_path, status, revision = sys.argv[1:]
+browser, manifest_path, log_path, status, revision = sys.argv[1:]
 unreadable = ""
 try:
     manifest = json.loads(Path(manifest_path).read_text())
@@ -182,10 +195,21 @@ except (OSError, json.JSONDecodeError) as error:
     manifest, unreadable = {}, f"cannot read the browser journey's manifest: {error}"
 if status == "0":
     # The journey's four steps, each asserted by the proof before it is listed.
-    steps = ("real tab detaches", "real detached tab reattaches", "Escape cancels", "owner exit releases")
+    firefox = browser == "firefox"
+    steps = ("real tab detaches", "real detached tab reattaches",
+             "Escape ends" if firefox else "Escape cancels", "owner exit releases")
+    observed = ""
+    if firefox:
+        try:
+            counts = " ".join(f"{name}={manifest['trace_counts'][name]}"
+                              for name in ("create", "attach", "drop", "cancel"))
+            observed = f"trace_counts {counts}; windows after Escape: {int(manifest['windows_after_escape'])}"
+        except (KeyError, TypeError, ValueError):
+            unreadable = unreadable or "the browser journey's manifest does not show every step passing"
     passed = manifest.get("assertions", [])
     if (not unreadable and manifest.get("result") == "pass" and manifest.get("source_revision") == revision
             and len(passed) == len(steps) and all(map(str.startswith, passed, steps))):
+        print(observed)
         raise SystemExit
     reason = unreadable or "the browser journey's manifest does not show every step passing"
 else:
@@ -198,12 +222,22 @@ else:
 print(" ".join(reason.split()))
 raise SystemExit(1)
 PY
-)" || [ "$drag_status" -ne 0 ] || drag_status=1
+}
+drag_reason="$(drag_check chromium "$OUT/toplevel-drag/manifest.json" "$OUT/toplevel-drag.log" \
+    "$drag_status")" || [ "$drag_status" -ne 0 ] || drag_status=1
+firefox_reason="$(drag_check firefox "$OUT/toplevel-drag-firefox/manifest.json" "$OUT/toplevel-drag-firefox.log" \
+    "$firefox_status")" || [ "$firefox_status" -ne 0 ] || firefox_status=1
 if [ "$drag_status" -eq 0 ]; then
     printf '%s\n' 'G-TOPLEVEL-DRAG-BROWSER pass real Chromium on the nested packaged compositor detaches a tab through xdg_toplevel_drag_v1, which follows the pointer, stays where dropped and reattaches; Escape cancels and the owner exiting releases the drag' >>"$OUT/assertions.txt"
 else
     status=1
     printf 'G-TOPLEVEL-DRAG-BROWSER fail %s\n' "$drag_reason" >>"$OUT/assertions.txt"
+fi
+if [ "$firefox_status" -eq 0 ]; then
+    printf 'G-TOPLEVEL-DRAG-FIREFOX pass real Firefox, a Wayland client of the nested packaged compositor, drags a tab out into a second window that stays mapped and drags it back onto the first tab strip; after an Escape-ended drag and after exiting mid-drag, pointer and keyboard work (%s)\n' "$firefox_reason" >>"$OUT/assertions.txt"
+else
+    status=1
+    printf 'G-TOPLEVEL-DRAG-FIREFOX fail %s\n' "$firefox_reason" >>"$OUT/assertions.txt"
 fi
 # Keep this the last output, failures after passes: a failed CI job shows its
 # cause there.
@@ -212,6 +246,11 @@ outcomes() {
         echo 'passed tuna-blur-parity: background-effect lifetime: passed'
     else
         echo "failed tuna-blur-parity: background-effect lifetime: failed (exit $effect_status): $effect_reason"
+    fi
+    if [ "$firefox_status" -eq 0 ]; then
+        echo 'passed tuna-blur-parity: Firefox toplevel drag: passed'
+    else
+        echo "failed tuna-blur-parity: Firefox toplevel drag: failed (exit $firefox_status): $firefox_reason"
     fi
     if [ "$drag_status" -eq 0 ]; then
         echo 'passed tuna-blur-parity: browser toplevel drag: passed'

@@ -756,6 +756,7 @@ gtk-shell	notify-link/assertions.txt	NOTIFY-LINK-A11Y
 gtk-shell	notify-stack/assertions.txt	NOTIFY-STACK
 gtk-shell	osd-fade/assertions.txt	OSD-FADE-OUT
 gtk-shell	osk/assertions.txt	G-OSK-AUTOCAP
+gtk-shell	osk/assertions.txt	G-OSK-HIGH-CONTRAST
 gtk-shell	osk/assertions.txt	G-OSK-IBUS
 gtk-shell	osk/assertions.txt	G-OSK-IBUS-REPEAT
 gtk-shell	osk/assertions.txt	G-OSK-LOCK

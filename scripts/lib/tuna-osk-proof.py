@@ -12,6 +12,14 @@
       From a tuna-a11y-dump.py tree, print the global centre "X Y" of
       the showing key button NAME inside the top-level window titled
       WINDOW, whose surface origin is (OX, OY). Exit 1 when absent.
+  tuna-osk-proof.py rect DUMP WINDOW OX OY NAME
+      As `key`, but print the key's global rectangle "X Y W H".
+  tuna-osk-proof.py high-contrast OFF ON AGAIN X Y W H
+      OFF, ON and AGAIN are frames of the key at that rectangle with
+      high-contrast off, on and off again (G-OSK-HIGH-CONTRAST). Read
+      down the middle of its top edge: in ON its fill is lighter inside a
+      1px outline it has in neither of the others, and AGAIN is as OFF.
+      Exit 1 with the reason otherwise.
   tuna-osk-proof.py first WATCH SINCE PRESENT
       Print the CLOCK_MONOTONIC time of the first watched change at or
       after SINCE where the keyboard layer is mapped (PRESENT=1) or
@@ -75,7 +83,7 @@ def watch(state, out):
     sys.exit("watch: not stopped within 1800 s")
 
 
-def key(dump, window, ox, oy, name):
+def key_rect(dump, window, ox, oy, name):
     with open(dump, encoding="utf-8") as fh:
         nodes = json.load(fh)
     inside = None
@@ -91,9 +99,67 @@ def key(dump, window, ox, oy, name):
                 and node.get("showing") and node.get("bounds")):
             x, y, w, h = node["bounds"]
             if w > 0 and h > 0:
-                print(f"{int(ox) + x + w // 2} {int(oy) + y + h // 2}")
-                return 0
-    return 1
+                return int(ox) + x, int(oy) + y, w, h
+    return None
+
+
+def key(*args):
+    found = key_rect(*args)
+    if found is None:
+        return 1
+    x, y, w, h = found
+    print(f"{x + w // 2} {y + h // 2}")
+    return 0
+
+
+def rect(*args):
+    found = key_rect(*args)
+    if found is None:
+        return 1
+    print(*found)
+    return 0
+
+
+def key_look(pixel, x, y, width):
+    """(fill, outline) luminance down the middle of a key's top edge: inside
+    it short of its label, and the brightest at the edge."""
+    def luminance(row):
+        r, g, b = pixel(x + width // 2, y + row)[:3]
+        return 0.299 * r + 0.587 * g + 0.114 * b
+
+    return luminance(5), max(luminance(row) for row in range(-1, 3))
+
+
+def high_contrast_problem(off, on, again):
+    """Why the `key_look`s of one key do not show high contrast switching on
+    and off again, or None."""
+    if off[1] - off[0] > 10:
+        return "it is outlined with high contrast off"
+    # #4d4d4d to #646464 is 23.
+    if on[0] - off[0] < 15:
+        return "high contrast did not lighten its fill"
+    # 40% white over #646464 is 62 above it.
+    if on[1] - on[0] < 40:
+        return "high contrast gave it no outline"
+    if any(abs(a - b) > 3 for a, b in zip(off, again)):
+        return "it did not return to its look with high contrast off"
+    return None
+
+
+def high_contrast(off, on, again, x, y, width, _height):
+    from PIL import Image
+
+    looks = []
+    for path in (off, on, again):
+        image = Image.open(path).convert("RGB")
+        looks.append(key_look(lambda i, j: image.getpixel((i, j)), int(x), int(y), int(width)))
+    print(", ".join(f"{state} fill {fill:.0f} edge {edge:.0f}"
+                    for state, (fill, edge) in zip(("off", "on", "again"), looks)))
+    problem = high_contrast_problem(*looks)
+    if problem:
+        print(problem)
+        return 1
+    return 0
 
 
 def changes(path):
@@ -230,7 +296,8 @@ def main(argv):
     commands = {"watch": (watch, 2), "key": (key, 5), "first": (first, 3),
                 "lock-times": (lock_times, 2), "unlock-time": (unlock_time, 2),
                 "steady": (steady, 3), "never": (never, 3),
-                "word-delete": (word_delete, 4)}
+                "word-delete": (word_delete, 4),
+                "rect": (rect, 5), "high-contrast": (high_contrast, 7)}
     if len(argv) < 2 or argv[1] not in commands or len(argv) - 2 != commands[argv[1]][1]:
         print(__doc__, file=sys.stderr)
         return 2
