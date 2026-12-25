@@ -31,6 +31,11 @@
 - cargo:the_app_grid_swap_morphs_out_sine_over_250_ms
 - cargo:hover_grows_over_200_ms_out_quad
 - cargo:hover_matches_the_gnome_51_capture
+- cargo:leaving_a_preview_keeps_it_hovered_for_750_ms
+- cargo:entering_another_preview_ends_the_hover_leave_delay_at_once
+- cargo:returning_to_a_preview_cancels_the_hover_leave_delay
+- cargo:a_drag_closing_or_a_lost_window_cancels_the_hover_leave_delay
+- cargo:the_hover_leave_delay_ignores_the_motion_policy
 - cargo:preview_chrome::tests::the_hover_overlay_matches_the_gnome_51_capture
 - cargo:preview_chrome::tests::a_reversed_hover_overlay_fade_starts_from_the_drawn_opacity
 - cargo:preview_chrome::tests::the_hover_overlay_fade_keeps_reduced_motion_off_and_slow_down
@@ -128,8 +133,9 @@ The capture's values are written into those two tests; no reference file is comm
 Neither compares pixels.
 The fades keep under Reduced Motion, land at once with animations off, scale with the slow-down factor and reverse from the drawn opacity;
 G-OVERVIEW-HOVER-FADE traces both on real time with a real pointer.
+A preview the pointer left stays hovered for GNOME's 750 ms overlay idle timeout (`WINDOW_OVERLAY_IDLE_HIDE_TIMEOUT`, not sampled by the capture) before it shrinks and its overlay fades;
+entering another preview, a drag or closing the overview ends the wait, and no motion policy or slow-down factor changes it.
 Differences from GNOME that remain:
-Tuna starts the leave at once, where GNOME first waits out its 750 ms overlay idle timeout (`WINDOW_OVERLAY_IDLE_HIDE_TIMEOUT`, not sampled by the capture);
 GNOME's title and close button move with the growing window (3 px and 5 px in the capture), while Tuna draws them at the settled place for the whole fade.
 
 Paired GNOME 51 captures of thumbnails, drag, dash and panel transitions remain missing for the capture lane ([#499](https://github.com/tuna-os/tuna-desktop/issues/499)).

@@ -1434,6 +1434,49 @@ mod tests {
         assert!(!snapshot_allowed(32, 0, 1));
         assert!(!snapshot_allowed(0, u64::MAX, 1));
     }
+    /// Retained pixels filling the 64 MiB budget at four bytes each.
+    const BUDGET_PIXELS: u64 = 64 * 1024 * 1024 / 4;
+    /// Whether one more destroy effect of `pixels` joins `ghosts`, each a
+    /// start time and its retained pixels, as `step_frame` asks.
+    fn admits(ghosts: &[(Duration, u64)], pixels: u64) -> bool {
+        snapshot_allowed(ghosts.len(), ghosts.iter().map(|g| g.1).sum(), pixels)
+    }
+    #[test]
+    fn destroy_effects_are_admitted_up_to_32_and_refused_past_it() {
+        let mut ghosts = vec![(Duration::ZERO, 1); 31];
+        assert!(admits(&ghosts, 1), "the 32nd effect");
+        ghosts.push((Duration::ZERO, 1));
+        assert!(!admits(&ghosts, 1), "the 33rd effect");
+    }
+    #[test]
+    fn destroy_effects_are_admitted_up_to_64_mib_and_refused_past_it() {
+        assert!(admits(&[], BUDGET_PIXELS));
+        assert!(!admits(&[], BUDGET_PIXELS + 1));
+        let ghosts = [(Duration::ZERO, BUDGET_PIXELS - 1)];
+        assert!(admits(&ghosts, 1));
+        assert!(!admits(&ghosts, 2));
+    }
+    #[test]
+    fn admission_resumes_once_expired_ghosts_are_released() {
+        let later = Duration::from_millis(100);
+        let lifetime = Duration::from_millis(150);
+        let expired = |now: Duration| move |g: &(Duration, u64)| now - g.0 >= lifetime;
+        // Full by count, then by bytes; only the older effects have expired.
+        let by_count: Vec<_> = (0..32)
+            .map(|i| (if i < 16 { Duration::ZERO } else { later }, 1))
+            .collect();
+        let by_bytes = vec![
+            (Duration::ZERO, BUDGET_PIXELS / 2),
+            (later, BUDGET_PIXELS / 2),
+        ];
+        for (mut ghosts, released) in [(by_count, 16), (by_bytes, 1)] {
+            assert!(!admits(&ghosts, 1));
+            assert!(retire(&mut ghosts, expired(later)).is_empty());
+            assert!(!admits(&ghosts, 1));
+            assert_eq!(retire(&mut ghosts, expired(lifetime)).len(), released);
+            assert!(admits(&ghosts, 1));
+        }
+    }
     #[test]
     fn shared_stack_successors_preserve_order_without_hidden_windows() {
         assert_eq!(

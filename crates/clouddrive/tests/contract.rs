@@ -793,13 +793,18 @@ const COPY: &str = "a (conflicted copy).txt";
 
 /// The `HeldFilesChanged` signals of the service, from now on.
 fn held_stream<E: Engine + 'static>(session: &Session<E>) -> zbus::MessageStream {
+    signals_of(&session.client, "HeldFilesChanged")
+}
+
+/// The signals of the service with this name.
+fn signals_of(client: &Connection, member: &'static str) -> zbus::MessageStream {
     let rule = zbus::MatchRule::builder()
         .msg_type(zbus::message::Type::Signal)
         .interface("org.tuna.CloudDrive1")
-        .member("HeldFilesChanged")
+        .member(member)
         .build()
         .unwrap();
-    let stream = zbus::MessageStream::for_match_rule(rule, &session.client, None);
+    let stream = zbus::MessageStream::for_match_rule(rule, client, None);
     zbus::block_on(stream).unwrap()
 }
 
@@ -1584,6 +1589,132 @@ fn an_account_switched_off_and_on_is_followed_without_a_restart_over_the_bus() {
     // No second folder and no conflict copy.
     assert_eq!(std::fs::read_dir(&home).unwrap().count(), 1);
     assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1);
+    assert_eq!(server.paths(), ["a.txt"]);
+}
+
+/// The `UnsyncedCounted` signals that came and were not read yet: (root, files).
+fn counted(stream: &mut zbus::MessageStream) -> Vec<(String, i64)> {
+    let mut all = Vec::new();
+    while let Some(message) = zbus::block_on(future::poll_once(stream.next())) {
+        let message = message.unwrap().unwrap();
+        all.push(message.body().deserialize().unwrap());
+    }
+    all
+}
+
+#[test]
+fn an_account_switched_off_or_removed_tells_what_was_left_unsynced_over_the_bus() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let bus = Bus::start();
+    let server = DavServer::with(&[]);
+    let account = Account::nextcloud("account_1", &server);
+    let goa = Goa::start(&bus.address, std::slice::from_ref(&account));
+    let dir = tempfile::tempdir().unwrap();
+    let (home, state) = (dir.path().join("home"), dir.path().join("state"));
+    std::fs::create_dir(&home).unwrap();
+    std::fs::create_dir(&state).unwrap();
+    let client = zbus::block_on(connect(&bus.address).build()).unwrap();
+    let mut signals = signals_of(&client, "UnsyncedCounted");
+    let builder = service::serve(connect(&bus.address), Vec::new());
+    let service = zbus::block_on(builder.build()).unwrap();
+    let _syncing = zbus::block_on(service::start_syncing(&service, FAST)).unwrap();
+    let following = accounts::follow(&service, &home, &state, Duration::from_millis(20));
+    let _following = zbus::block_on(following).unwrap();
+
+    let root = home.canonicalize().unwrap().join("Nextcloud");
+    let text = root.to_str().unwrap().to_owned();
+    let listed = [("Nextcloud".to_owned(), text.clone())];
+    let folders = || call::<_, Vec<Listed>>(&client, "ListFolders", &()).unwrap();
+    let opened = || wait_until("the folder", || folders() == listed);
+    let closed = || wait_until("no folder", || folders().is_empty());
+    let paused = |paused: bool| call::<_, ()>(&client, "SetPaused", &(paused,)).unwrap();
+    let write = |name: &str, content: &str| std::fs::write(root.join(name), content).unwrap();
+    let read = |name: &str| std::fs::read_to_string(root.join(name)).unwrap();
+    let mut told = |files: i64| {
+        let mut all = Vec::new();
+        wait_until("the count", || {
+            all.extend(counted(&mut signals));
+            !all.is_empty()
+        });
+        assert_eq!(all, [(text.clone(), files)]);
+    };
+
+    // All synced.
+    opened();
+    write("a.txt", "one");
+    let file = root.join("a.txt");
+    wait_until("synced", || {
+        call::<_, String>(&client, "GetState", &(file.to_str().unwrap(),)).unwrap() == "synced"
+    });
+    goa.switch_files("account_1", false);
+    closed();
+    told(0);
+
+    // A changed file and a new one.
+    paused(true);
+    goa.switch_files("account_1", true);
+    opened();
+    write("a.txt", "edited");
+    write("b.txt", "new");
+    goa.remove("account_1");
+    closed();
+    told(2);
+
+    // Held files: without a store, what differs may be another account's.
+    std::fs::remove_file(state.join("drive-account_1.json")).unwrap();
+    let mut held = signals_of(&client, "HeldFilesChanged");
+    paused(false);
+    goa.add(&account);
+    opened();
+    wait_until("held", || !held_signals(&mut held).is_empty());
+    goa.switch_files("account_1", false);
+    closed();
+    told(2);
+
+    // A damaged store: what is on the remote is not known.
+    std::fs::write(state.join("drive-account_1.json"), "{").unwrap();
+    paused(true);
+    goa.switch_files("account_1", true);
+    opened();
+    goa.switch_files("account_1", false);
+    closed();
+    told(-1);
+
+    // A file that cannot be synced or counted.
+    goa.switch_files("account_1", true);
+    opened();
+    let odd = root.join(std::ffi::OsStr::from_bytes(b"\xff"));
+    std::fs::write(&odd, "odd").unwrap();
+    goa.switch_files("account_1", false);
+    closed();
+    told(-1);
+
+    // Other reasons to close a drive, and removing one that is closed.
+    paused(false);
+    goa.switch_files("account_1", true);
+    opened();
+    goa.change("account_1", |account| account.attention_needed = true);
+    closed();
+    goa.switch_files("account_1", false);
+    give_it_time();
+    goa.change("account_1", |account| account.attention_needed = false);
+    goa.switch_files("account_1", true);
+    opened();
+    let elsewhere = DavServer::with(&[]);
+    let uri = Account::nextcloud("account_1", &elsewhere).uri;
+    goa.change("account_1", |account| account.uri = uri);
+    wait_until("the new server", || !elsewhere.requests().is_empty());
+    opened();
+    drop(goa);
+    give_it_time();
+    assert_eq!(counted(&mut signals), []);
+
+    assert_eq!(read("a.txt"), "edited");
+    assert_eq!(read("b.txt"), "new");
+    assert_eq!(std::fs::read(&odd).unwrap(), b"odd");
+    assert_eq!(std::fs::read_dir(&root).unwrap().count(), 3);
+    assert_eq!(server.read("a.txt").unwrap(), "one");
     assert_eq!(server.paths(), ["a.txt"]);
 }
 

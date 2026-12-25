@@ -1370,6 +1370,66 @@ class TunaLoginScreen(unittest.TestCase):
         self.assertIn('"$@" > /usr/share/tuna-vm/shipped-payload.sha256', published)
 
 
+class PublishedGreeterExpectation(unittest.TestCase):
+    """The published image says which login screen it ships (tunaos#6203):
+    its fixture hashes /usr/bin/tuna-greeter only when the image enables it."""
+    TUNA = {"payload_sha256": ["a" * 64 + "  /usr/bin/tuna-session", "b" * 64 + "  /usr/bin/tuna-greeter"]}
+    GNOME = {"payload_sha256": ["a" * 64 + "  /usr/bin/tuna-session",
+                                "c" * 64 + "  /usr/share/tunaos/gdm-theme/gnome-shell-dark.css"]}
+
+    def expects(self, payload, published):
+        with tempfile.TemporaryDirectory() as out:
+            (Path(out) / "shipped-payload.json").write_text(json.dumps(payload))
+            return lane.expects_tuna_greeter(out, published)
+
+    def test_published_lane_expects_the_greeter_the_image_ships(self):
+        self.assertTrue(self.expects(self.TUNA, True))
+        self.assertFalse(self.expects(self.GNOME, True))
+
+    def test_source_built_lane_always_expects_the_tuna_greeter(self):
+        self.assertTrue(lane.expects_tuna_greeter("/nonexistent", False))
+
+    def test_login_judges_the_published_tuna_greeter(self):
+        for payload, judged in ((self.TUNA, True), (self.GNOME, False)):
+            recorded = []
+            agent = unittest.mock.Mock()
+            agent.run.side_effect = lambda action, payload=payload: payload if action == "payload" else {}
+            with self.subTest(judged=judged), tempfile.TemporaryDirectory() as out, \
+                    patch.object(lane.guest_agent, "GuestAgent", return_value=agent), \
+                    patch.object(lane, "greeter_ready", return_value=True), \
+                    patch.object(lane, "read_ppm"), patch.object(lane, "greeter_colors", return_value=9), \
+                    patch.object(lane, "difference", return_value=0), \
+                    patch.object(lane, "greeter_list_ok", return_value=(True, "")), \
+                    patch.object(lane, "fallback_session_ok", return_value=(True, "")), \
+                    patch.object(lane, "greeter_tuna_ok", return_value=(True, "")), \
+                    patch.object(lane, "await_login", return_value=(True, {})), \
+                    patch.object(lane.time, "sleep"):
+                lane.gdm_login(unittest.mock.Mock(), "qga", out, lambda gate, *_: recorded.append(gate),
+                               tuna_greeter=None)
+                self.assertEqual("V-GREETER-TUNA" in recorded, judged)
+
+    def test_user_switch_follows_the_greeter_not_the_acquisition(self):
+        source = Path(__file__).resolve().parents[1] / "tuna-vm-lane"
+        body = next(node for node in ast.parse(source.read_text()).body
+                    if isinstance(node, ast.FunctionDef) and node.name == "run_lifecycle").body
+        statement = next(node for node in body if "vm_lock_user_switch" in ast.unparse(node))
+        for tuna_greeter in (True, False):
+            ran = []
+            scope = dict.fromkeys(("qmp", "agent", "evidence", "record", "password_unlock",
+                                   "open_power_menu_row"))
+            scope |= {"published": True, "tuna_greeter": tuna_greeter}
+            with self.subTest(tuna_greeter=tuna_greeter), \
+                    patch("vm_lock_user_switch.run", lambda *_, ran=ran: ran.append(True)):
+                exec(compile(ast.Module(body=[statement], type_ignores=[]), str(source), "exec"), scope)
+                self.assertEqual(bool(ran), tuna_greeter)
+
+    def test_published_fixture_traces_the_login_screen_the_user_switch_reads(self):
+        published = (Path(__file__).resolve().parents[2]
+                     / "packaging/marlin/vm-lane/Containerfile.published").read_text()
+        self.assertIn("COPY packaging/marlin/vm-lane/tuna-greeter-trace.conf "
+                      "/usr/lib/systemd/user/tuna-greeter.service.d/90-tuna-vm-lane.conf", published)
+
+
 class GdmGreeterReadiness(unittest.TestCase):
     def gdm(self, **changes):
         greeter = {"manager": "gdm", "manager_active": True, "probe_uid": 0, "greeter_pids": ["812"],

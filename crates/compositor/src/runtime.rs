@@ -7776,12 +7776,11 @@ impl Runtime {
             match self.overview_dragged() {
                 Some((id, _)) => scene.previews.retain(|p| p.id != id),
                 // The preview the drawn scene hovers keeps its hover
-                // while the pointer is on its close button.
-                None => crate::overview::grow_hovered_holding(
-                    &mut scene,
-                    self.manager.pointer_pos(),
-                    self.overview_motion.hovered(),
-                ),
+                // while the pointer is on its close button, and while
+                // its leave delay runs.
+                None => self
+                    .overview_motion
+                    .grow_published(&mut scene, self.manager.pointer_pos()),
             }
             let list: Vec<tuna_shell_control::PreviewInfo> = scene
                 .previews
