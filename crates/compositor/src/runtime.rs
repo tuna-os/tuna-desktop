@@ -6056,7 +6056,7 @@ impl Runtime {
         }
         let (alpha, surface) = self.state.protocols.bell.visual(now)?;
         let target = if let Some(surface) = surface {
-            Some(
+            let (id, geo) =
                 self.manager
                     .render_entries()
                     .into_iter()
@@ -6066,8 +6066,10 @@ impl Runtime {
                             .mosaic_drawn_stash(id)
                             .map_or(geo, |(slot, _)| slot);
                         (self.manager.surface_of(id).as_ref() == Some(surface)).then_some((id, geo))
-                    })?,
-            )
+                    })?;
+            // A window with nothing to flash drops the flash: a `None`
+            // target would flash the whole screen.
+            Some((id, self.manager.flash_rect(id, geo)?))
         } else {
             None
         };
