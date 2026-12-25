@@ -1768,6 +1768,14 @@ impl ShortcutsOverlay {
         })
     }
 
+    /// The card, taken out of the layer window for a test's own window.
+    #[cfg(test)]
+    pub(crate) fn take_content(&self) -> gtk::Widget {
+        let content = self.window.child().expect("the card");
+        self.window.set_child(None::<&gtk::Widget>);
+        content
+    }
+
     /// Offer the layout tours in the footer; `start` starts one. Not called
     /// where they cannot run, so the controls stay hidden.
     pub fn set_tour(&self, start: impl Fn(Layout) + 'static) {
@@ -1812,7 +1820,7 @@ impl ShortcutsOverlay {
         self.fade.hide();
     }
 
-    fn reload(&self) {
+    pub(crate) fn reload(&self) {
         *self.entries.borrow_mut() = entries(&self.watched.read());
         self.render();
     }

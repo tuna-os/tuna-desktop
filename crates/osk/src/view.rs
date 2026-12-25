@@ -11,6 +11,7 @@ use gtk4 as gtk;
 use gtk4::glib;
 use gtk4::prelude::*;
 
+use crate::boxpointer::{SUBKEYS_CLASS, SUBKEYS_OFFSET};
 use crate::layout::{self, Action, EmojiSection, Key, Purpose};
 use crate::model::{Effect, KeyRef, Keyboard};
 
@@ -503,6 +504,11 @@ impl View {
         popover.set_focusable(false);
         popover.set_position(gtk::PositionType::Top);
         popover.add_css_class(class);
+        if class == SUBKEYS_CLASS {
+            // Tells the compositor this popup drops further as it closes.
+            let (x, y) = SUBKEYS_OFFSET;
+            popover.set_offset(x, y);
+        }
         popover.set_child(Some(child));
         popover.set_parent(anchor);
         popover.popup();
@@ -529,7 +535,7 @@ impl View {
             });
             row.append(&button);
         }
-        self.popup(anchor.upcast_ref(), row.upcast_ref(), "keyboard-subkeys");
+        self.popup(anchor.upcast_ref(), row.upcast_ref(), SUBKEYS_CLASS);
     }
 
     /// `LanguageSelectionPopup`: every input source, the current one

@@ -45,6 +45,35 @@ def function(name, path=MAIN):
     return re.search(rf"^{name}\(\) \{{[^\n]*\n.*?^\}}\n", path.read_text(), re.M | re.S).group(0)
 
 
+class TourFromOverlay(unittest.TestCase):
+    """G-SCROLL-TOUR's failure says what was missing (#3084)."""
+
+    def failure(self, mapped):
+        """What the gate fails with when the button is never read."""
+        script = f"""
+ARTIFACTS=/nonexistent
+xdotool() {{ :; }}
+scrot() {{ echo "scrot $*" >&2; }}
+cstate() {{ {"true" if mapped else "false"}; }}
+a11y_until() {{ false; }}
+fail() {{ echo "$1: $2"; exit 1; }}
+{function("tour_from_overlay", PARTS[3])}
+tour_from_overlay
+"""
+        run = subprocess.run(["sh", "-euc", script], capture_output=True, text=True, timeout=30)
+        self.assertEqual(run.returncode, 1, run.stderr)
+        self.assertIn("scrot ", run.stderr, "a failure keeps a screenshot")
+        return run.stdout.strip()
+
+    def test_an_overlay_that_never_opens(self):
+        self.assertEqual(self.failure(mapped=False),
+                         "G-SCROLL-TOUR: Super+? did not open the shortcuts overlay")
+
+    def test_an_open_overlay_without_the_button(self):
+        self.assertEqual(self.failure(mapped=True),
+                         "G-SCROLL-TOUR: the shortcuts overlay does not show Take the Scrolling Tour")
+
+
 class CastPointer(unittest.TestCase):
     """G-SCREENCAST-POINTER's and G-SCREENSHOT-POINTER's comparison (#590)."""
 

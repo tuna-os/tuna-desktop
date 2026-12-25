@@ -5,8 +5,8 @@
 #   scripts/tuna-gtk-shell-proof [--display :N] [--artifacts DIR]
 #   --screenshot-keys-only runs panel readiness and actual keyboard captures only.
 #   --a11y-focus-only runs panel readiness, G-FOCUS-RING, G-FOCUS-RING-TIMEOUT,
-#   G-A11Y-MENU-CLOSE-STABLE, G-A11Y-HIGH-CONTRAST, G-A11Y-MENU-RESTART and
-#   G-SHELL-STABLE only.
+#   G-A11Y-MENU-CLOSE-STABLE, G-A11Y-HIGH-CONTRAST, G-A11Y-TEXT-SIZE,
+#   G-A11Y-MENU-RESTART and G-SHELL-STABLE only.
 #   --folder-dnd-only runs panel readiness and the unchanged G-FOLDER-DND gate.
 #   --notify-lock-only runs panel readiness and the lock-screen notification
 #   and notification sound gates only (needs pam_wrapper).
@@ -900,8 +900,8 @@
 #                  animations off (#501)
 #   G-TRANSIENT-MESSAGE-CLOCK message list items zoom in/out over 100 ms
 #                  ease-out-quad and notification groups expand/collapse
-#                  over 200 ms on the proof clock; Reduced Motion keeps
-#                  item fades and snaps group height; animations off
+#                  over 200 ms on the proof clock; Reduced Motion drops
+#                  the item zoom and snaps group height; animations off
 #                  are instant (#501)
 #   G-TRANSIENT-SETTLE the transient animations ran over GNOME 51's
 #                  durations and settled; panel menus rose and grew; the
@@ -4546,6 +4546,7 @@ if [ "$A11Y_FOCUS_ONLY" = 1 ]; then
     a11y_focus_ring_proof
     if [ "$INSTALLED_PACKAGE" = 0 ]; then a11y_transient_stable_proof; fi
     if [ "$INSTALLED_PACKAGE" = 0 ]; then a11y_high_contrast_proof; fi
+    if [ "$INSTALLED_PACKAGE" = 0 ]; then a11y_text_size_proof; fi
     if [ "$INSTALLED_PACKAGE" = 0 ]; then a11y_menu_restart_proof; fi
     grep -q panicked "$LOG" && fail G-NOPANIC "panic in nested log"
     shell_stable_gate

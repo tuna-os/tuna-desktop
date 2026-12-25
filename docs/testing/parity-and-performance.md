@@ -178,7 +178,7 @@ recorded reference is `tests/gnome-reference/message-motion-reference.json`:
 GNOME Shell 51.2 in image `0b8d9a0bebf1` (`gnome-shell-51.2-1.fc45`,
 `mutter-51.2-1.fc45`), from run 51721747047. Tests in `transient.rs`,
 `card_expand.rs` and the compositor's `menu_close.rs` compare it with what Tuna
-computes. It differs in places, listed in
+computes. The differences Tuna keeps are listed in
 [P-AN-09](../parity/P-AN-09.md).
 
 `scripts/tuna-gnome-reference --ibus-candidates` records GNOME 51's own IBus
