@@ -319,6 +319,186 @@ fn high_contrast_restyles_shell_surfaces_and_back() {
     );
     let tiles = boxed(&[], &[&tile_off, &tile_on, &tile_hovered, &tile_focused]);
 
+    // The lock screen, as `lock.rs` and `lock_notifications.rs` class it.
+    let label = |class: &str| {
+        let label = gtk::Label::new(Some("12:00"));
+        label.add_css_class(class);
+        label.upcast::<gtk::Widget>()
+    };
+    let clock = label("unlock-dialog-clock-time");
+    let date = label("unlock-dialog-clock-date");
+    let hint = label("unlock-dialog-clock-hint");
+    let message = label("login-dialog-message");
+    let avatar = popup(&["user-icon"], None);
+    let lock_entry = |states| {
+        let entry = gtk::Entry::new();
+        entry.add_css_class("login-dialog-prompt-entry");
+        entry.set_focusable(false);
+        entry.set_state_flags(states, false);
+        entry.upcast::<gtk::Widget>()
+    };
+    let (entry_rest, entry_focused) = (lock_entry(rest), lock_entry(gtk::StateFlags::FOCUS_WITHIN));
+    let lock_button = |class: &str, states| control(&[class], states);
+    let cancel = lock_button("cancel-button", rest);
+    let next = lock_button("next-button", rest);
+    let next_off = lock_button("next-button", disabled);
+    let switch_user = lock_button("switch-user-button", rest);
+    let options = lock_button("login-dialog-auth-menu-button", checked);
+    let login = lock_button("login-button", rest);
+    let login_focused = lock_button("login-button", focus);
+    let media = lock_button("message-media-control", rest);
+    let source = popup(&["unlock-dialog-notification-source"], None);
+    let critical = popup(&["unlock-dialog-notification-source", "critical"], None);
+    let media_card = popup(&["message", "media-message"], None);
+    let notifications: gtk::Widget = boxed(
+        &["unlock-dialog-notifications-container"],
+        &[&source, &critical, &media_card],
+    )
+    .upcast();
+    let power_card = popup(&["unlock-power-card"], None);
+    // The card's buttons: Cancel, and Confirm, which is destructive.
+    let card_button = |classes: &[&str], states| control(classes, states);
+    let card_cancel = card_button(&[], rest);
+    let card_confirm = card_button(&["destructive-action"], rest);
+    let card_confirm_hovered = card_button(&["destructive-action"], hover);
+    let card_confirm_focused = card_button(&["destructive-action"], focus);
+    let row_of = |children: &[&gtk::Widget]| {
+        let bx = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        for child in children {
+            bx.append(*child);
+        }
+        bx.upcast::<gtk::Widget>()
+    };
+    let lock_labels = row_of(&[&clock, &date, &hint, &message]);
+    let lock_controls = row_of(&[
+        &entry_rest,
+        &entry_focused,
+        &cancel,
+        &next,
+        &next_off,
+        &switch_user,
+        &options,
+        &login,
+        &login_focused,
+        &media,
+    ]);
+    let card_buttons = popup(
+        &["unlock-power-card"],
+        Some(&row_of(&[
+            &card_cancel,
+            &card_confirm,
+            &card_confirm_hovered,
+            &card_confirm_focused,
+        ])),
+    );
+    let lock_cards = row_of(&[&avatar, &notifications, &power_card, &card_buttons]);
+    let lock = boxed(&[], &[&lock_labels, &lock_controls, &lock_cards]);
+
+    // The overview's search, dash, app grid and folder, as `overview.rs`
+    // and `folder_dialog.rs` class them.
+    let search_entry = |classes: &[&str]| {
+        let entry = gtk::Entry::new();
+        for class in classes {
+            entry.add_css_class(class);
+        }
+        entry.set_focusable(false);
+        entry.upcast::<gtk::Widget>()
+    };
+    let idle = search_entry(&["search", "idle"]);
+    let typing = search_entry(&["search"]);
+    let app = |states| control(&["overview-app"], states);
+    let (result, result_hovered) = (app(rest), app(hover));
+    let result_focused = app(focus);
+    let result_selected = control(&["overview-app", "selected"], rest);
+    let results = boxed(
+        &["overview-results"],
+        &[&row_of(&[
+            &result,
+            &result_hovered,
+            &result_selected,
+            &result_focused,
+        ])],
+    );
+    let found = |states| control(&["provider-result"], states);
+    let (found_rest, found_hovered) = (found(rest), found(hover));
+    let found_focused = found(focus);
+    let found_selected = control(&["provider-result", "selected"], rest);
+    let providers: gtk::Widget = boxed(
+        &["overview-providers"],
+        &[&row_of(&[
+            &found_rest,
+            &found_hovered,
+            &found_selected,
+            &found_focused,
+        ])],
+    )
+    .upcast();
+    let search = boxed(
+        &[],
+        &[
+            &idle,
+            &typing,
+            results.upcast_ref::<gtk::Widget>(),
+            &providers,
+        ],
+    );
+    let dash_tile = |states| {
+        let icon = popup(&["overview-icon"], None);
+        let button = gtk::Button::builder()
+            .child(&icon)
+            .focusable(false)
+            .css_classes(["dash-tile"])
+            .build();
+        button.set_state_flags(states, false);
+        (button.upcast::<gtk::Widget>(), icon)
+    };
+    let (tile_rest_button, dash_rest) = dash_tile(rest);
+    let (tile_hover_button, dash_hovered) = dash_tile(hover);
+    let (tile_checked_button, dash_checked) = dash_tile(checked);
+    let (tile_focus_button, dash_focused) = dash_tile(focus);
+    let dash_line = boxed(&["dash-separator"], &[]);
+    let dash: gtk::Widget = boxed(
+        &["overview-dash"],
+        &[&row_of(&[
+            &tile_rest_button,
+            &tile_hover_button,
+            &tile_checked_button,
+            &tile_focus_button,
+            dash_line.upcast_ref(),
+        ])],
+    )
+    .upcast();
+    let dash_label = popup(&["dash-label"], None);
+    let dash_window = boxed(&[], &[&dash, &dash_label]);
+    let grid_tile = |classes: &[&str], states| control(classes, states);
+    let item = grid_tile(&["grid-tile"], rest);
+    let item_hovered = grid_tile(&["grid-tile"], hover);
+    let item_focused = grid_tile(&["grid-tile"], focus);
+    let folder = grid_tile(&["grid-tile", "app-folder"], rest);
+    let folder_hovered = grid_tile(&["grid-tile", "app-folder"], hover);
+    let folder_focused = grid_tile(&["grid-tile", "app-folder"], focus);
+    let grid = row_of(&[
+        &item,
+        &item_hovered,
+        &item_focused,
+        &folder,
+        &folder_hovered,
+        &folder_focused,
+    ]);
+    let member = |states| control(&["folder-tile"], states);
+    let (member_hovered, member_focused) = (member(hover), member(focus));
+    let rename = control(&["icon-button"], rest);
+    let folder_dialog: gtk::Widget = boxed(
+        &["app-folder-dialog"],
+        // Room below the items: the dialog has no padding there, and
+        // what is read is the dialog's own.
+        &[
+            &row_of(&[&rename, &member_hovered, &member_focused]),
+            &popup(&[], None),
+        ],
+    )
+    .upcast();
+
     let mut windows = Vec::new();
     for (class, child) in [
         ("tuna-panel-window", panel.upcast_ref::<gtk::Widget>()),
@@ -342,6 +522,11 @@ fn high_contrast_restyles_shell_surfaces_and_back() {
         ("tuna-strip-minimap", &minimap),
         ("tuna-screenshot-ui", screenshot.upcast_ref()),
         ("tuna-screenshot-ui", tiles.upcast_ref()),
+        ("tuna-lock", lock.upcast_ref()),
+        ("tuna-overview-search", search.upcast_ref()),
+        ("tuna-overview-dash", dash_window.upcast_ref()),
+        ("tuna-overview-grid", &grid),
+        ("tuna-folder-dialog", &folder_dialog),
     ] {
         let window = gtk::Window::new();
         window.add_css_class(class);
@@ -412,7 +597,57 @@ fn high_contrast_restyles_shell_surfaces_and_back() {
         ("checked window tile", &tile_on),
         ("hovered window tile", &tile_hovered),
         ("focused window tile", &tile_focused),
+        ("lock avatar", &avatar),
+        ("lock entry", &entry_rest),
+        ("focused lock entry", &entry_focused),
+        ("lock cancel button", &cancel),
+        ("lock next button", &next),
+        ("disabled lock next button", &next_off),
+        ("switch user button", &switch_user),
+        ("checked login options button", &options),
+        ("login button", &login),
+        ("focused login button", &login_focused),
+        ("lock media control", &media),
+        ("lock notification", &source),
+        ("critical lock notification", &critical),
+        ("lock media card", &media_card),
+        ("lock power card", &power_card),
+        ("power card cancel button", &card_cancel),
+        ("destructive confirm button", &card_confirm),
+        ("hovered destructive confirm button", &card_confirm_hovered),
+        ("focused destructive confirm button", &card_confirm_focused),
+        ("idle search entry", &idle),
+        ("typing search entry", &typing),
+        ("search result", &result),
+        ("hovered search result", &result_hovered),
+        ("selected search result", &result_selected),
+        ("focused search result", &result_focused),
+        ("search providers", &providers),
+        ("provider result", &found_rest),
+        ("hovered provider result", &found_hovered),
+        ("selected provider result", &found_selected),
+        ("focused provider result", &found_focused),
+        ("dash", &dash),
+        ("dash icon", dash_rest.upcast_ref()),
+        ("hovered dash icon", dash_hovered.upcast_ref()),
+        ("checked dash icon", dash_checked.upcast_ref()),
+        ("focused dash icon", dash_focused.upcast_ref()),
+        ("dash label", &dash_label),
+        ("app grid item", &item),
+        ("hovered app grid item", &item_hovered),
+        ("focused app grid item", &item_focused),
+        ("app folder", &folder),
+        ("hovered app folder", &folder_hovered),
+        ("focused app folder", &folder_focused),
+        ("folder dialog", &folder_dialog),
+        ("folder rename button", &rename),
+        ("hovered folder item", &member_hovered),
+        ("focused folder item", &member_focused),
     ];
+    // Text alone: its colour and size.
+    let texts = [&clock, &date, &hint, &message];
+    let text_look = || texts.map(|text| (size(text), text.color().to_string()));
+    let dash_separator = || middle_column(dash_line.upcast_ref())[0];
     let look = || {
         settle();
         named.map(|(name, widget)| (name, size(widget), drawn(widget)))
@@ -423,10 +658,12 @@ fn high_contrast_restyles_shell_surfaces_and_back() {
     let separator = || middle_column(line.upcast_ref())[0];
     let pad_text = || pad_menu.color().to_string();
     let line_off = separator();
+    let (text_off, dash_line_off) = (text_look(), dash_separator());
     let (off, icons_off) = (look(), icons_look());
     a11y.set_boolean("high-contrast", true).unwrap();
     let (on, icons_on) = (look(), icons_look());
     let line_on = separator();
+    let (text_on, dash_line_on) = (text_look(), dash_separator());
     let pad_text_on = pad_text();
     a11y.set_boolean("high-contrast", false).unwrap();
     let restored = look();
@@ -435,6 +672,22 @@ fn high_contrast_restyles_shell_surfaces_and_back() {
     for (before, after) in off.iter().zip(&restored) {
         assert_eq!(before, after, "the key off again leaves nothing behind");
     }
+    assert_eq!(text_off, text_look(), "the lock screen's text returns");
+    for ((size, off), (size_on, on)) in text_off.iter().zip(&text_on) {
+        assert_eq!(size, size_on, "lock screen text: nothing moves");
+        assert_ne!(off, on, "lock screen text keeps its colour");
+        assert_eq!(on, "rgb(255,255,255)", "lock screen text");
+    }
+    assert_eq!(
+        dash_line_off,
+        dash_separator(),
+        "the dash's separator returns"
+    );
+    // White at 10%, then at 40%.
+    assert!(
+        dash_line_off[0] <= 30 && dash_line_on[0] >= 90,
+        "dash separator: off {dash_line_off:?}, on {dash_line_on:?}"
+    );
     let line_restored = separator();
     assert_eq!(line_off, line_restored, "the separator returns");
     // White at 10%, then at 50%.
@@ -485,6 +738,39 @@ fn high_contrast_restyles_shell_surfaces_and_back() {
                 assert_eq!(*fill_on, [0; 3], "{seen}");
                 assert!(outline(fill_on, edge_on) >= 90, "{seen}: no outline");
             }
+            // Outlined or ringed already with the key off: brighter.
+            "focused lock entry" | "focused login button" => {
+                assert!(
+                    i32::from(edge_on[0]) - i32::from(edge[0]) >= 40,
+                    "{seen}: no brighter ring"
+                );
+            }
+            "lock power card" => assert_eq!(*fill_on, [0x1a; 3], "{seen}"),
+            // The red fill is what marks it: kept, inside an outline. The
+            // outline is read in green, which the red has little of.
+            "destructive confirm button"
+            | "hovered destructive confirm button"
+            | "focused destructive confirm button" => {
+                assert!(fill[0] >= fill[1].saturating_add(20), "{seen}: not red");
+                assert_eq!(fill, fill_on, "{seen}: the destructive fill is lost");
+                assert!(
+                    i32::from(edge_on[1]) - i32::from(fill_on[1]) >= 40,
+                    "{seen}: no outline"
+                );
+            }
+            "folder dialog" => {
+                assert_eq!(*fill_on, [0x25; 3], "{seen}");
+                assert!(outline(fill_on, edge_on) >= 40, "{seen}: no outline");
+            }
+            "dash label" => {
+                assert_eq!(*fill_on, [0; 3], "{seen}");
+                assert!(edge_on[0] > edge[0], "{seen}: no brighter edge");
+            }
+            "disabled lock next button"
+            | "search result"
+            | "provider result"
+            | "dash icon"
+            | "app grid item" => assert_eq!((fill, edge), (fill_on, edge_on), "{seen}"),
             // GNOME's %default_button has no outline, and neither do flat
             // buttons at rest or disabled ones; the pad OSD's backdrop is
             // over the whole monitor.
@@ -508,7 +794,14 @@ fn high_contrast_restyles_shell_surfaces_and_back() {
             | "keyboard-focused pad OSD menu item"
             | "focused type button"
             | "focused capture button"
-            | "focused window tile" => {
+            | "focused window tile"
+            | "typing search entry"
+            | "focused search result"
+            | "focused provider result"
+            | "focused dash icon"
+            | "focused app grid item"
+            | "focused app folder"
+            | "focused folder item" => {
                 let ring = if *name == "focused capture button" {
                     fill_on
                 } else {

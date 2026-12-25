@@ -917,9 +917,10 @@
 #                  the shell process survives and no accessible object path
 #                  is NULL (#1077, GNOME/gtk#8444)
 #   G-A11Y-HIGH-CONTRAST the high-contrast key, switched live, outlines quick
-#                  settings' buttons on a darker menu and raises the Run a
-#                  Command dialog's text contrast, read from X frames; off
-#                  again, both look as before (P-A11Y-05, #351)
+#                  settings' buttons on a darker menu, raises the Run a
+#                  Command dialog's text contrast and outlines the overview's
+#                  dash, read from X frames; off again, all look as before
+#                  (P-A11Y-05, #351)
 #   G-A11Y-MENU-RESTART a menu row toggled with real keys persists across
 #                  one deliberate shell restart and the restarted menu
 #                  follows the settings live
