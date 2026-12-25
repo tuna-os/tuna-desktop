@@ -4532,6 +4532,65 @@ fn toplevel_drag_tiles_a_window_dropped_at_the_edge_by_a_finger() {
     ));
 }
 
+/// The device cancels its touches, or a shell gesture claims them.
+const TOUCH_CANCELS: [fn(&mut WindowManager, &mut TestCompositor); 2] = [
+    |manager, comp| touch(manager, comp, ManagerInput::TouchCancel { time: 22 }),
+    |manager, comp| manager.claim_touches(&mut comp.state),
+];
+
+/// A cancelled finger is no drop: the lifted column goes back.
+#[test]
+fn toplevel_drag_in_scroll_mode_returns_the_column_when_the_touch_is_cancelled() {
+    for cancel in TOUCH_CANCELS {
+        let mut case = StripDrag::touched();
+        let start = (case.rect(case.first_id), case.rect(case.tabs_id));
+        case.drag.attach(&case.tabs_role, 100, 20);
+        case.pump();
+        case.finger(2, 400);
+        cancel(&mut case.manager, &mut case.comp);
+        case.pump();
+        assert!(!case.comp.client_dnd_active());
+        case.assert_two_columns();
+        assert_eq!(
+            (case.rect(case.first_id), case.rect(case.tabs_id)),
+            start,
+            "its column and view"
+        );
+    }
+}
+
+/// Nor does it tile at the screen edge.
+#[test]
+fn toplevel_drag_does_not_tile_a_window_when_the_touch_is_cancelled_at_the_edge() {
+    for cancel in TOUCH_CANCELS {
+        let mut case = StripDrag::touched();
+        case.manager
+            .set_layout_mode(&mut case.comp.state, LayoutMode::Windowed);
+        case.manager.apply_workspace_policy(
+            &mut case.comp.state,
+            tuna_shell_control::WorkspacePolicy {
+                edge_tiling: true,
+                ..Default::default()
+            },
+        );
+        case.pump();
+        show(&mut case.d, &case.tabs, 400, 300);
+        case.pump();
+        let start = loc_of(&case.manager, case.tabs_id);
+        case.drag.attach(&case.tabs_role, 100, 20);
+        case.pump();
+        case.finger(1279, 400);
+        cancel(&mut case.manager, &mut case.comp);
+        case.pump();
+        assert!(!case.comp.client_dnd_active());
+        assert_eq!(
+            case.manager.window_layout(case.tabs_id),
+            Some(WindowLayout::Floating)
+        );
+        assert_eq!(loc_of(&case.manager, case.tabs_id), start);
+    }
+}
+
 #[test]
 fn toplevel_drag_in_scroll_mode_ends_cleanly_when_its_source_or_toplevel_goes() {
     // The source goes: the window joins the strip where the pointer is.

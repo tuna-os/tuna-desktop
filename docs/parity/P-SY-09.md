@@ -105,6 +105,8 @@
 - cargo:toplevel_drag_in_scroll_mode_drops_a_detached_window_where_the_finger_lifts
 - cargo:toplevel_drag_moves_a_floating_window_with_the_finger
 - cargo:toplevel_drag_tiles_a_window_dropped_at_the_edge_by_a_finger
+- cargo:toplevel_drag_in_scroll_mode_returns_the_column_when_the_touch_is_cancelled
+- cargo:toplevel_drag_does_not_tile_a_window_when_the_touch_is_cancelled_at_the_edge
 - proof:G-TOPLEVEL-DRAG
 - proof:G-TOPLEVEL-DRAG-SHAKE
 - proof:D-TOPLEVEL-DRAG-MONITOR
@@ -217,7 +219,7 @@ Headless real-X11-client tests cover off, allowed, denied, unmap, destroy, Super
 in the nested session G-XWAYLAND-GRAB-LOCK has an override-redirect X11 window's grab get no real key with the key false, and a key and a Super tap with it true, until Super+Escape.
 A real Xwayland and X11 client exercise it in the check job;
 in the nested session G-XWAYLAND-GRAB has an X11 remote-viewer's `XGrabKeyboard` take a real Super tap with the overview shut until Super+Escape, while XTerm's grab is refused and Super opens the overview.
-Toplevel drag is proven by headless real-client tests (touch drags included: the window follows the finger, not the mouse) and in the nested session by G-TOPLEVEL-DRAG (a real pointer drag: a toplevel attached unmapped shows at the pointer less its offset and follows it; a release over nothing sends `dnd_drop_performed` then `cancelled` and leaves it where it fell);
+Toplevel drag is proven by headless real-client tests (touch drags included: the window follows the finger, not the mouse, and a cancelled touch drops nothing: it ends as Escape does) and in the nested session by G-TOPLEVEL-DRAG (a real pointer drag: a toplevel attached unmapped shows at the pointer less its offset and follows it; a release over nothing sends `dnd_drop_performed` then `cancelled` and leaves it where it fell);
 G-TOPLEVEL-DRAG-SHAKE does the same with a shown, maximized window: as Mutter's `update_move` it keeps its layout and rectangle until 48 px of vertical travel (a tiled one 48 px on either axis), then floats with the pointer at the same proportion of its frame and stays where dropped; Escape, a drop or the drag's end before that leaves the layout alone, and a window restored, re-tiled or maximized by its client or a shortcut during the drag keeps its attach point and returns to its first layout on Escape (headless tests);
 D-TOPLEVEL-DRAG-MONITOR (hotplug lane, `scripts/tuna-dock-monitors-proof`) drags such a window between two DRM outputs, which are vkms, with a uinput mouse: still maximized, it moves to the output the pointer enters near the top, and 48 px further down floats and is dropped there;
 D-TOPLEVEL-DRAG-REMAXIMIZE, with `edge-tiling` off, shakes it loose on its own output, then has it maximized again on the other as the pointer enters near the top, and does the same with one tiled by Super+Left (Mutter 51.0 `update_move`, `shaken_loose`);

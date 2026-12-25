@@ -9394,12 +9394,17 @@ impl WindowManager {
             self.touch_cancels += 1;
         }
         state.touch_presses.clear();
+        // A client's touch drag cancelled with them ends in no drop, for
+        // its toplevel drag too.
+        state.protocols.toplevel_drag.set_cancelling(true);
         touch.cancel(state);
+        state.protocols.toplevel_drag.set_cancelling(false);
         for slot in self.touch_points.keys() {
             if self.touch_grab != Some(*slot) {
                 self.touch_swallowed.insert(*slot);
             }
         }
+        self.end_finished_toplevel_drag(state);
     }
 
     /// A shell gesture or the lock took every finger, and hears their
