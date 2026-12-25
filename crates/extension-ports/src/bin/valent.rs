@@ -114,6 +114,13 @@ fn main() -> io::Result<()> {
     }
 
     let settings = tuna_extension_ports::settings(valent::SCHEMA);
+    // Before the first read: a change must end the sleep below.
+    if let Some(settings) = &settings {
+        let mark = dirty.clone();
+        tuna_extension_ports::watch_setting(settings, valent::SHOW_INDICATORS, move || {
+            mark.set(true)
+        });
+    }
     let mut shown_indicators: Vec<Request> = Vec::new();
     let mut last: Option<Request> = None;
     let mut current: Option<App> = None;
