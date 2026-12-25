@@ -45,8 +45,40 @@ mod tests {
         gio::Settings::new_full(&schema, Some(&gio::memory_settings_backend_new()), None)
     }
 
+    /// Keeps the default main context owned by another thread, as the GTK
+    /// tests running beside this one do.
+    fn with_busy_default_context(test: impl FnOnce()) {
+        let (held, is_held) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let holder = std::thread::spawn(move || {
+            let context = glib::MainContext::default();
+            let _owner = loop {
+                match context.acquire() {
+                    Ok(owner) => break owner,
+                    Err(_) => std::thread::yield_now(),
+                }
+            };
+            held.send(()).unwrap();
+            let _ = released.recv();
+        });
+        is_held.recv().unwrap();
+        test();
+        drop(release);
+        holder.join().unwrap();
+    }
+
     #[test]
     fn keys_are_watched_before_they_are_first_read_and_stay_applied() {
+        // GSettings sends `changed` through the context that was the thread's
+        // default at construction; with our own, it arrives inside the write.
+        with_busy_default_context(|| {
+            glib::MainContext::new()
+                .with_thread_default(watched_then_read)
+                .unwrap();
+        });
+    }
+
+    fn watched_then_read() {
         for key in [Some(KEY), None] {
             let settings = app_switcher();
             let seen = Rc::new(RefCell::new(Vec::new()));
