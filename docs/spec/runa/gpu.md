@@ -77,6 +77,24 @@ screenshots. `DIR/report.md` has the table.
 
 It doesn't cover frame times on a display, more than one monitor, blur, or NVIDIA and Intel.
 
+### Frame times
+
+`report.md` has a second table with them. **There are no GPU numbers for frame times yet:** none of
+the runs above recorded them.
+
+Each shell is started once more per scale with `WAYLAND_DEBUG=client`, apart from the measurements
+above because tracing costs CPU time. A frame is a `wl_surface.commit` with a new buffer. libwayland
+prints it for both shells, also when Mesa's driver does the commit. The overview is opened and closed
+ten times, and only frames in the 500 ms after a key press count. Intervals are between two such
+frames of one surface after one press, so the pauses between openings are left out. The table has
+the number of frames and the median, 95th percentile and worst interval; with fewer than 20
+intervals it says "too few". The traces are kept in `DIR`, and a shell whose trace has no frames
+fails the run.
+
+These are the times the shell handed frames over, on a headless sway output, not when a physical
+display showed them. What the compositor animates by itself isn't in them, and a stall that lasts
+beyond the 500 ms is cut off.
+
 ## In CI
 
 [`runa-gpu.yml`](../../../.github/workflows/runa-gpu.yml) builds both shells and then does one of two

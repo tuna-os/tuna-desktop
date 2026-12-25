@@ -82,6 +82,7 @@ WORKFLOWS = {
         ".github/workflows/session-restore-journey.yml",
     ],
     "runa": ["runa/**", "crates/**", "Cargo.lock", "scripts/lib/runa-parity-tests.py",
+             "scripts/lib/runa-gpu-tests.py",
              ".github/workflows/runa-gpu.yml"],
 }
 

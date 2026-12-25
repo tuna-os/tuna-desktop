@@ -11,15 +11,20 @@ script itself: its numbers then say nothing).
 
 For each shell and scale: the time until it is ready, its memory, the CPU and GPU
 time it and the compositor take while idle and for ten openings and closings of
-the overview, and screenshots. DIR gets report.md and report.json. Use release
+the overview, and screenshots. Then, in a session of its own, the time between the
+frames the shell hands over while the overview opens and closes, from libwayland's
+trace (WAYLAND_DEBUG). DIR gets report.md, report.json and the traces. Use release
 builds. Needs sway, Xwayland, vulkan-tools and what tuna-agent needs.
 """
 import argparse
 import contextlib
 import json
+import math
 import os
 import re
+import shlex
 import shutil
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -35,6 +40,15 @@ SIZE = (1920, 1080)
 IDLE = 10
 ROUNDS = 10
 TICK = os.sysconf("SC_CLK_TCK")
+# How long after a key press a frame belongs to the animation: GNOME's takes 250 ms,
+# and the next press comes after 600.
+ANIMATION = 500
+# Fewer intervals than this give no median or percentile worth printing.
+ENOUGH = 20
+# libwayland stamps a line with the time of day in UTC (1.26), or with microseconds of
+# some clock in 32 bits (1.22).
+TRACED = re.compile(r"^\[\s*(?:(\d+):(\d+):(\d+\.\d+)|(\d+\.\d+))\]\s+(?:\{[^}]*\}\s+)?"
+                    r"->\s+wl_surface[#@](\d+)\.(attach|commit|destroy)\(([^)]*)", re.M)
 
 # tuna-agent takes its programs from one directory, and asks Mesa for software
 # rendering, which this takes back.
@@ -128,6 +142,62 @@ class Process:
                 yield fd
 
 
+def commits(trace):
+    """(ms, surface) of each new picture a shell handed over, by its Wayland trace."""
+    attached, lives = set(), {}
+    for hours, minutes, seconds, ms, surface, request, args in TRACED.findall(trace):
+        key = surface, lives.get(surface, 0)
+        if request == "attach" and not args.startswith("nil"):
+            attached.add(key)
+        elif request == "attach":
+            attached.discard(key)
+        elif request == "destroy":
+            lives[surface] = key[1] + 1
+        elif key in attached:
+            attached.remove(key)
+            yield (float(ms) if ms else
+                   (int(hours) * 3600 + int(minutes) * 60 + float(seconds)) * 1000), key
+
+
+def frame_times(trace, clocks):
+    """The intervals between frames inside animations, in ms.
+
+    `clocks` is (period, times of the key presses) for each clock the trace may be
+    stamped by; the one under which most frames follow a press is the trace's.
+    Intervals are between two frames of one surface after the same press.
+    """
+    found = list(commits(trace))
+
+    def animations(period, presses):
+        inside = {}
+        for at, surface in found:
+            for number, press in enumerate(presses):
+                after = (at - press) % period
+                if after < ANIMATION:
+                    inside.setdefault((number, surface), []).append(after)
+                    break
+        return inside
+
+    inside = max((animations(*clock) for clock in clocks),
+                 key=lambda found: sum(map(len, found.values())), default={})
+    intervals = sorted(b - a for times in inside.values() for a, b in zip(times, times[1:]))
+    result = {"seen": len(found), "frames": sum(map(len, inside.values())),
+              "intervals": len(intervals), "median": None, "p95": None, "worst": None}
+    if len(intervals) >= ENOUGH:
+        result["median"] = round(statistics.median(intervals), 1)
+        result["p95"] = round(intervals[math.ceil(0.95 * len(intervals)) - 1], 1)
+        result["worst"] = round(intervals[-1], 1)
+    return result
+
+
+def clocks(presses):
+    """frame_times' clocks, from (time(), monotonic()) at each press."""
+    wrap = 2**32 / 1000
+    return [(86_400_000, [real % 86_400 * 1000 for real, _ in presses]),
+            (wrap, [real * 1000 % wrap for real, _ in presses]),
+            (wrap, [mono * 1000 % wrap for _, mono in presses])]
+
+
 def used(processes, work):
     """What `work` costs each process, in seconds."""
     before = {name: (p.cpu(), p.gpu()) for name, p in processes.items()}
@@ -141,57 +211,98 @@ def used(processes, work):
     return cost
 
 
-def measure(name, compositor, shell, scale, out):
+@contextlib.contextmanager
+def running(name, compositor, shell, scale, out, trace=None):
+    """A session with `shell`; its Wayland messages go to `trace` if given."""
     with tempfile.TemporaryDirectory() as bins:
         bins = Path(bins)
-        for program, text in (("Xvfb", XSERVER), ("tuna-compositor", PROGRAM.format(compositor)),
-                              ("tuna-shell-gtk", PROGRAM.format(shell))):
-            (bins / program).write_text(text)
-            (bins / program).chmod(0o755)
+        program = PROGRAM.format(shell)
+        if trace:
+            trace.unlink(missing_ok=True)
+            program = program.replace("exec ", "export WAYLAND_DEBUG=client\nexec ")
+            program = program.rstrip("\n") + f" 2>>{shlex.quote(str(trace))}\n"
+        for file, text in (("Xvfb", XSERVER), ("tuna-compositor", PROGRAM.format(compositor)),
+                           ("tuna-shell-gtk", program)):
+            (bins / file).write_text(text)
+            (bins / file).chmod(0o755)
         with contextlib.suppress(Exception):
             Session.attach(f"gpu-{name}").stop()
-        start = time.monotonic()
         session = Session.start(f"gpu-{name}", SIZE, bins, scale=scale)
         try:
-            result = {"shell": name, "scale": scale, "ready": round(time.monotonic() - start, 2)}
-            processes = {"shell": Process(session, shell), "compositor": Process(session, compositor)}
-
-            def key(*keys):
-                session.run(["xdotool", "key", *keys], check=True)
-
-            def shot(state):
-                time.sleep(1.5)
-                session.run(["scrot", "-o", str(out / f"{name}-{scale}x-{state}.png")], check=True)
-
-            session.run(["xdotool", "mousemove", str(SIZE[0] - 4), str(SIZE[1] - 4)], check=True)
-            shot("desktop")
-            key("super")
-            shot("overview")
-            key("super")
-            session.run(["xdotool", "mousemove", str(SIZE[0] - 30), "16", "click", "1"], check=True)
-            shot("quick-settings")
-            key("Escape")
-            time.sleep(3)
-            result["idle"] = used(processes, lambda: time.sleep(IDLE))
-
-            def overview():
-                for _ in range(2 * ROUNDS):
-                    key("super")
-                    time.sleep(0.6)
-
-            result["overview"] = used(processes, overview)
-            for part, process in processes.items():
-                result[f"{part}_mib"] = round(process.pss(), 1)
-                result[f"{part}_driver"] = process.driver()
-            return result
+            yield session
         finally:
             log = session.dir / "session.log"
             with contextlib.suppress(OSError):
-                shutil.copy(log, out / f"{name}-{scale}x.log")
+                shutil.copy(log, out / f"{name}-{scale}x{'-frames' if trace else ''}.log")
             session.stop()
 
 
-def table(devices, results):
+def openings(session):
+    """Opens and closes the overview; when each key press was."""
+    presses = []
+    for _ in range(2 * ROUNDS):
+        presses.append((time.time(), time.monotonic()))
+        session.run(["xdotool", "key", "super"], check=True)
+        time.sleep(0.6)
+    return presses
+
+
+def trace_frames(name, compositor, shell, scale, out):
+    """Apart from measure, as tracing costs the shell CPU time."""
+    trace = out / f"{name}-{scale}x.wayland"
+    with running(name, compositor, shell, scale, out, trace) as session:
+        session.run(["xdotool", "mousemove", str(SIZE[0] - 4), str(SIZE[1] - 4)], check=True)
+        time.sleep(3)
+        presses = openings(session)
+    result = frame_times(trace.read_text(errors="replace"), clocks(presses))
+    return {"shell": name, "scale": scale, **result}
+
+
+def measure(name, compositor, shell, scale, out):
+    start = time.monotonic()
+    with running(name, compositor, shell, scale, out) as session:
+        result = {"shell": name, "scale": scale, "ready": round(time.monotonic() - start, 2)}
+        processes = {"shell": Process(session, shell), "compositor": Process(session, compositor)}
+
+        def key(*keys):
+            session.run(["xdotool", "key", *keys], check=True)
+
+        def shot(state):
+            time.sleep(1.5)
+            session.run(["scrot", "-o", str(out / f"{name}-{scale}x-{state}.png")], check=True)
+
+        session.run(["xdotool", "mousemove", str(SIZE[0] - 4), str(SIZE[1] - 4)], check=True)
+        shot("desktop")
+        key("super")
+        shot("overview")
+        key("super")
+        session.run(["xdotool", "mousemove", str(SIZE[0] - 30), "16", "click", "1"], check=True)
+        shot("quick-settings")
+        key("Escape")
+        time.sleep(3)
+        result["idle"] = used(processes, lambda: time.sleep(IDLE))
+
+        result["overview"] = used(processes, lambda: openings(session))
+        for part, process in processes.items():
+            result[f"{part}_mib"] = round(process.pss(), 1)
+            result[f"{part}_driver"] = process.driver()
+        return result
+
+
+def frame_table(frames):
+    lines = ["## Frame times", "",
+             f"Between the frames the shell hands over in the {ANIMATION} ms after each of the "
+             f"{2 * ROUNDS} key presses. The output is a headless sway's, not a display. "
+             f"Fewer than {ENOUGH} intervals are too few.", "",
+             "| Shell | Scale | Frames | Median | 95th percentile | Worst |", "|---|---|---|---|---|---|"]
+    for r in frames:
+        times = " | ".join("too few" if r[key] is None else f"{r[key]} ms"
+                           for key in ("median", "p95", "worst"))
+        lines.append(f"| {r['shell']} | {r['scale']} | {r['frames']} | {times} |")
+    return lines
+
+
+def table(devices, results, frames):
     lines = ["# Runa on a GPU", ""]
     lines += [f"- {device} ({driver}){'' if real else ': draws with the CPU'}"
               for device, driver, real in devices]
@@ -210,7 +321,7 @@ def table(devices, results):
                            for part in ("shell", "compositor"))
         lines.append(f"| {r['shell']} | {r['scale']} | {r['ready']} s | {r['shell_mib']} MiB "
                      f"| {costs} | {r['shell_driver']} |")
-    return "\n".join(lines) + "\n"
+    return "\n".join(lines + ["", *frame_table(frames)]) + "\n"
 
 
 def main():
@@ -229,7 +340,7 @@ def main():
     compositor = (args.gtk / "tuna-compositor").resolve(strict=True)
     shells = {"gtk": (args.gtk / "tuna-shell-gtk").resolve(strict=True),
               "runa": args.runa.resolve(strict=True)}
-    results, failures = [], []
+    results, frames, failures = [], [], []
     for scale in map(float, args.scales.split(",")):
         for name, shell in shells.items():
             try:
@@ -242,9 +353,19 @@ def main():
             if not args.allow_software and result["shell_driver"] in ("software", "lavapipe"):
                 if name == "runa":
                     failures.append(f"runa at {scale} drew with the CPU")
-    (out / "report.json").write_text(json.dumps({"devices": devices, "results": results}, indent=1))
-    (out / "report.md").write_text(table(devices, results))
-    print(table(devices, results))
+        for name, shell in shells.items():
+            try:
+                frames.append(trace_frames(name, compositor, shell, scale, out))
+            except Exception as error:
+                traceback.print_exc()
+                failures.append(f"{name} at {scale}, frames: {error!r}")
+                continue
+            if not frames[-1]["seen"]:
+                failures.append(f"{name} at {scale}: the trace shows no frames")
+    report = {"devices": devices, "results": results, "frames": frames}
+    (out / "report.json").write_text(json.dumps(report, indent=1))
+    (out / "report.md").write_text(table(devices, results, frames))
+    print(table(devices, results, frames))
     for failure in failures:
         print(f"gpu: {failure}", file=sys.stderr)
     return bool(failures)

@@ -75,7 +75,10 @@ Still in the way:
 - **Icons with text in them are drawn without it**, so XTerm's, which is only text, is blank.
 - **The lock screen and the password dialogs need a security review** before Runa can be anyone's usual session. Ohio offers it before that, as an extra one marked experimental, because the owner asked for it.
 
-Not measured: frame times, Orca, IBus, and GPUs other than AMD's.
+Not measured: frame times, Orca, IBus, and GPUs other than AMD's. `runa/gpu` now records frame
+times, from the frames each shell hands to the compositor while the overview opens and closes
+([how](../spec/runa/gpu.md#frame-times)). The GPU machine draws to a headless sway output, not a
+physical display, and there are no GPU numbers for frame times yet.
 
 ## Alternatives
 
