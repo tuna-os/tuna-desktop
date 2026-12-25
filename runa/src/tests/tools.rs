@@ -43,8 +43,8 @@ fn frozen() -> Frozen {
     let picture = capture::tests::picture;
     Frozen {
         screens: vec![
-            (output("DP-1", 0.0, true), picture()),
-            (output("DP-2", 1280.0, false), picture()),
+            (output("DP-1", 0.0, true), capture::tests::screen(true)),
+            (output("DP-2", 1280.0, false), capture::tests::screen(false)),
         ],
         windows: vec![
             (window(1, "One", false, 100.0), picture()),
@@ -100,7 +100,7 @@ const SCREEN: (f64, f64) = (1280.0, 800.0);
 fn a_screenshot_starts_with_an_area_that_keys_move() {
     let mut tool = tool();
     let first = rect(480.0, 300.0, 320.0, 200.0);
-    let area = |r| [Cmd::Shot(Shot::Area(0, r, SCREEN))];
+    let area = |r| [Cmd::Shot(Shot::Area(0, r, SCREEN, false))];
     assert_eq!(press(&mut tool, Key::Enter, plain()), area(first));
     assert!(tool.read().contains("x 480, y 300, width 320, height 200"));
     let alt = Mods {
@@ -175,7 +175,7 @@ fn the_tool_records_an_area_or_a_monitor_but_no_window() {
     let second = Shot::Record((1280, 0, 1280, 800), true);
     assert_eq!(tool.click("capture"), [Cmd::Shot(second)]);
     tool.click("photo");
-    assert_eq!(tool.click("capture"), [Cmd::Shot(Shot::Screen(1))]);
+    assert_eq!(tool.click("capture"), [Cmd::Shot(Shot::Screen(1, true))]);
     tool.click("record");
     assert!(tool.runtime.state.records());
 }
@@ -227,7 +227,7 @@ fn a_screenshot_takes_one_monitor_or_window() {
     assert!(tool.read().contains("Selected screen DP-1"));
     press(&mut tool, Key::Right, plain());
     assert!(tool.read().contains("Selected screen DP-2"));
-    assert_eq!(tool.click("capture"), [Cmd::Shot(Shot::Screen(1))]);
+    assert_eq!(tool.click("capture"), [Cmd::Shot(Shot::Screen(1, false))]);
 
     tool.click("take-window");
     // The one with the keyboard comes first, and one without a name still has one.
@@ -248,6 +248,9 @@ fn what_was_chosen_stays_for_the_next_time() {
     let mut tool = tool();
     press(&mut tool, text("c"), plain());
     press(&mut tool, Key::Right, plain());
+    // Without the pointer until it is asked for.
+    assert_eq!(tool.click("capture"), [Cmd::Shot(Shot::Screen(1, false))]);
+    press(&mut tool, text("p"), plain());
     let again = |tool: &mut Surface<Tool>, open| {
         let mut s = session();
         s.shot.open = open;
@@ -260,6 +263,13 @@ fn what_was_chosen_stays_for_the_next_time() {
     assert!(!tool.read().contains("Capture"));
     again(&mut tool, Some(Same::new(frozen())));
     assert!(tool.read().contains("Selected screen DP-2"));
+    assert_eq!(tool.click("capture"), [Cmd::Shot(Shot::Screen(1, true))]);
+    tool.click("take-area");
+    let sent = tool.click("capture");
+    assert!(
+        matches!(sent[..], [Cmd::Shot(Shot::Area(0, _, SCREEN, true))]),
+        "{sent:?}"
+    );
 }
 
 #[test]
@@ -546,7 +556,7 @@ fn an_area_is_drawn_moved_and_resized() {
         tool.runtime.pointer_up(to.0, to.1);
         tool.settle();
         match &tool.click("capture")[..] {
-            [Cmd::Shot(Shot::Area(0, area, _))] => *area,
+            [Cmd::Shot(Shot::Area(0, area, ..))] => *area,
             other => panic!("{other:?}"),
         }
     };
