@@ -245,6 +245,19 @@ print(*{'id': ids, 'serial': {info[i]['props']['object.serial'] for i in ids}, '
     check "the same goes for the sound" muted proof-speaker
     set_ $privacy disable-sound-output false
     check "which is back too" loud proof-speaker
+    # The slider in quick settings.
+    volume() { agent run wpctl get-volume "$(id proof-speaker)" | awk '{ print $2 * 100 }'; }
+    agent run wpctl set-volume "$(id proof-speaker)" 0.5
+    agent click menu:System >/dev/null
+    check "quick settings have the volume" shows 'slider "Volume"'
+    for _ in $(seq 12); do
+        agent snapshot | grep -F 'slider "Volume"' | grep -qF '[focused]' && break
+        agent key Tab >/dev/null
+    done
+    agent key Left >/dev/null
+    softer() { [ "$(volume)" -lt 50 ]; }
+    check "it changes the sound" softer
+    agent key Escape >/dev/null
     # A camera and a shared window, and an app for each.
     for node in proof-mic proof-other-mic proof-speaker; do
         agent run pw-cli destroy "$(id $node)" >/dev/null

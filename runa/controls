@@ -1,0 +1,133 @@
+#!/usr/bin/env bash
+# Works the quick settings with stand-ins for the services behind them, in a headless session: what
+# each button and slider changes there, what the bar says of it, and what is left when a service goes.
+#
+# Usage: runa/controls GTK_BIN_DIR RUNA_BINARY
+#
+# Sound is in runa/wellbeing, which has PipeWire. Takes half a minute.
+set -euo pipefail
+[ $# = 2 ] || { sed -n '5p' "$0" | cut -c3-; exit 2; }
+root=$(cd "$(dirname "$0")/.." && pwd)
+work=$(mktemp -d)
+mkdir -p "$work/bin" "$work/light/class/backlight/proof"
+ln -s "$(realpath "$1")/tuna-compositor" "$work/bin/tuna-compositor"
+ln -s "$(realpath "$2")" "$work/bin/tuna-shell-gtk"
+name=runa-controls-$$ started=()
+for python in python3 python3.12 python3.13 python3.14 /usr/bin/python3; do
+    "$python" -c 'import gi' 2>/dev/null && break
+done
+agent() { local cmd=$1; shift; "$python" "$root/scripts/tuna-agent" "$cmd" --name "$name" "$@"; }
+trap 'agent stop >/dev/null 2>&1 || true; kill "${started[@]}" 2>/dev/null || true; rm -r "$work"' EXIT
+
+fail() { echo "FAIL: $1" >&2; agent snapshot >&2 || true; exit 1; }
+# check WHAT COMMAND...: the command has to succeed within ten seconds.
+check() {
+    local what=$1 i; shift
+    for i in $(seq 50); do "$@" >/dev/null 2>&1 && { echo "ok: $what"; return; }; sleep 0.2; done
+    fail "$what"
+}
+# shows NAME [WORD]: there is one line with both.
+shows() { agent snapshot | grep -F -- "$1" | grep -qF -- "${2-}"; }
+hides() { ! shows "$@"; }
+# is VALUE SERVICE PATH INTERFACE PROPERTY
+is() {
+    gdbus call --address "$DBUS_SYSTEM_BUS_ADDRESS" --dest "$2" --object-path "$3" \
+        --method org.freedesktop.DBus.Properties.Get "$4" "$5" | grep -qF -- "$1"
+}
+wifi() { is "$1" org.freedesktop.NetworkManager /org/freedesktop/NetworkManager org.freedesktop.NetworkManager WirelessEnabled; }
+bluetooth() { is "$1" org.bluez /org/bluez/hci0 org.bluez.Adapter1 Powered; }
+profile() {
+    local at=org.freedesktop.UPower.PowerProfiles
+    is "$1" "$at" /org/freedesktop/UPower/PowerProfiles "$at" ActiveProfile
+}
+light() { [ "$(cat "$work/light/class/backlight/proof/brightness")" "$1" "$2" ]; }
+# serve SERVICES: these, in a process of their own.
+serve() {
+    TUNA_STUB_SERVICES=$1 "$python" "$root/scripts/lib/tuna-service-stubs.py" \
+        "$work/light/class/backlight/proof" "$work/power" >"$work/$1.log" 2>&1 &
+    started+=($!)
+    check "stand-ins for $1" grep -q ready "$work/$1.log"
+}
+
+echo 100 >"$work/light/class/backlight/proof/max_brightness"
+echo 50 >"$work/light/class/backlight/proof/brightness"
+echo raw >"$work/light/class/backlight/proof/type"
+export TUNA_BACKLIGHT_ROOT=$work/light/class/backlight TUNA_STUB_NM_LOG=$work/nm
+dbus-daemon --session --nofork --print-address=1 >"$work/address" &
+started+=($!)
+for _ in $(seq 25); do [ -s "$work/address" ] && break; sleep 0.2; done
+DBUS_SYSTEM_BUS_ADDRESS=$(head -1 "$work/address")
+export DBUS_SYSTEM_BUS_ADDRESS
+serve nm; network=${started[-1]}
+serve bluez; blue=${started[-1]}
+serve ppd; profiles=${started[-1]}
+serve logind,polkit
+agent start --bin-dir "$work/bin" >/dev/null
+check "the bar has its buttons" shows 'button "Activities"'
+agent click menu:System >/dev/null
+check "Quick Settings open" shows 'button "Lock Screen"'
+
+check "Wi-Fi is on" shows 'toggle button "Wi-Fi"' '[pressed]'
+agent click "Wi-Fi" >/dev/null
+check "its button turns it off" wifi false
+check "and shows that" hides 'toggle button "Wi-Fi"' '[pressed]'
+agent click "Wi-Fi" >/dev/null
+check "and on again" wifi true
+agent click "Wi-Fi Menu" >/dev/null
+check "its menu has the networks" shows 'Tuna Desktop Cafe'
+agent click "Tuna Desktop Cafe" >/dev/null
+check "one is joined from there" grep -q "ActivateConnection\|AddAndActivateConnection" "$work/nm"
+check "which closes the menu" hides 'button "Lock Screen"'
+check "the bar has the wired network" shows 'menu "System"' 'Wired'
+agent click menu:System >/dev/null
+check "it opens again" shows 'button "Lock Screen"'
+agent click "Wired" >/dev/null
+check "its button takes it down" grep -q Disconnect "$work/nm"
+check "which the bar says" hides 'menu "System"' 'Wired'
+agent click "Wired" >/dev/null
+check "and up again" shows 'menu "System"' 'Wired'
+agent click "Bluetooth" >/dev/null
+check "Bluetooth is turned off" bluetooth false
+check "which its button shows" hides 'toggle button "Bluetooth"' '[pressed]'
+agent click "Bluetooth" >/dev/null
+check "and on" bluetooth true
+agent click "Power Mode Menu" >/dev/null
+check "the power modes are listed" shows '"Performance"'
+agent click "Performance" >/dev/null
+check "one is chosen" profile performance
+check "the bar has a mark for it" shows 'menu "System"' 'Power Mode'
+agent click menu:System >/dev/null
+check "and its button says it" shows 'toggle button "Power Mode"' 'Performance'
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do
+    agent snapshot | grep -F 'slider "Brightness"' | grep -qF '[focused]' && break
+    agent key Tab >/dev/null
+done
+agent key Left >/dev/null
+check "the brightness goes down" light -lt 50
+agent key Right >/dev/null
+agent key Right >/dev/null
+check "and up" light -gt 50
+
+# Without its service a button goes, and the shell draws on.
+kill "$blue"
+check "without its service there is no Bluetooth" hides 'toggle button "Bluetooth"'
+kill "$profiles"
+check "nor a power mode" hides 'toggle button "Power Mode"'
+kill "$network"
+check "nor Wi-Fi" hides 'toggle button "Wi-Fi"'
+check "and nothing of networks in the bar" hides 'menu "System"' 'Wired'
+agent click "Do Not Disturb" >/dev/null
+check "the others still work" shows 'toggle button "Do Not Disturb"' '[pressed]'
+serve bluez
+check "Bluetooth is there again with its service" shows 'toggle button "Bluetooth"'
+# One that answers nothing: it is stopped, but still there.
+kill -STOP "${started[-1]}"
+agent click "Bluetooth" >/dev/null
+start=$(date +%s%N)
+agent click "Do Not Disturb" >/dev/null
+check "one that doesn't answer keeps nothing waiting" hides 'toggle button "Do Not Disturb"' '[pressed]'
+[ $((($(date +%s%N) - start) / 1000000)) -lt 5000 ] || fail "that took too long"
+kill -CONT "${started[-1]}"
+
+agent logs --problems | grep -q "no crashes" || { agent logs --problems >&2; fail "a clean log"; }
+echo "ok: nothing crashed"
