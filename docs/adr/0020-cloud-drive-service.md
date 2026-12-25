@@ -752,7 +752,9 @@ itself. A sandboxed app must not be given this bus name.
 
 **Confirming a share change (#3088).** A design that **passed two
 [security reviews](#security-review) with required changes**, which are in the
-text below. Nothing in it is implemented. Code that creates, changes or removes a
+text below. Only the shell's rules for when a dialog may show and count as a
+yes are implemented (`crates/shell-host/src/share_prompt.rs`); nothing calls
+them yet. Code that creates, changes or removes a
 share needs its own security review, and must meet the review's
 [conditions](#conditions), before it merges.
 
