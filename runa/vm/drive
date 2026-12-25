@@ -164,16 +164,27 @@ def unlock(password=None):
     until("the password unlocks", lambda: not guest.locked(), 25)
 
 
+def until_or_not(true, timeout):
+    try:
+        return bool(until("", true, timeout))
+    except Failed:
+        return False
+
+
+def log_picture(name):
+    small = io.BytesIO()
+    image = Image.open(out / f"{name}.png")
+    image.resize((image.width // 2, image.height // 2)).save(small, "JPEG", quality=55)
+    print(f"PICTURE {name} {base64.b64encode(small.getvalue()).decode()}", flush=True)
+
+
 def show(name):
     """What there is to see of a failure, in the log too: that is all some who look into it can get."""
     said = guest.words()
     (out / f"failed-{name}.txt").write_text(said, encoding="utf-8")
     print("   a screen reader gets:", *[" | ".join(line.split("\t")) for line in said.splitlines()[-60:]], sep="\n   ")
     print(guest.sh("journalctl -b --no-pager -o short-monotonic | grep -vE 'audit|virtio_gpu' | tail -60 | cut -c1-300"))
-    small = io.BytesIO()
-    image = Image.open(out / f"failed-{name}.png")
-    image.resize((image.width // 2, image.height // 2)).save(small, "JPEG", quality=55)
-    print(f"PICTURE {name} {base64.b64encode(small.getvalue()).decode()}", flush=True)
+    log_picture(f"failed-{name}")
 
 
 def step(name, does):
@@ -313,10 +324,7 @@ def no_app_while(asleep, wake):
 
 def suspend_by_menu():
     app("max")
-    print(guest.user("/usr/libexec/runa-vm press System 'Power Off Menu'", check=False))
-    print("another login, then:", "Power Off Menu" in guest.words(), flush=True)
-    if not guest.shows("Power Off Menu"):
-        guest.press("System")
+    guest.press("System")
     guest.press("Power Off Menu")
     until("the menu has Suspend", lambda: guest.shows("Suspend"))
     guest.start("runa-vm-suspend", "sleep 1; /usr/libexec/runa-vm press Suspend")
@@ -329,6 +337,18 @@ def menu_over_full_screen():
     until("Super+S opens quick settings over a full-screen app", lambda: guest.shows("Power Off Menu"), 10)
     picture("menu-over-full-screen")
     qmp.keys("esc")
+    closed = until_or_not(lambda: not guest.shows("Quick Settings"), 6)
+    picture("menu-after-escape")
+    app("max")
+    first = guest.user("/usr/libexec/runa-vm press System 'Power Off Menu'", check=False)
+    picture("menu-after-press")
+    if not closed or "'Power Off Menu'" not in first:
+        for name in ("menu-over-full-screen", "menu-after-escape", "menu-after-press"):
+            log_picture(name)
+        raise Failed(f"Escape closed it: {closed}; then a press on System: {first}")
+    qmp.keys("esc")
+    until("Escape closes the menu", lambda: not guest.shows("Quick Settings"), 6)
+    return "opened over it, closed by Escape, and opened by a press on System"
 
 
 def suspend_by_lid():
@@ -534,6 +554,8 @@ def flatpak():
     guest.user("gsettings set org.gnome.system.location enabled true")
     result = f"/run/user/{guest.uid}/location"
 
+    asked = set()
+
     def ask(button):
         guest.sh(f"rm -f {result}")
         guest.user("busctl --user call org.freedesktop.impl.portal.PermissionStore "
@@ -550,13 +572,15 @@ def flatpak():
                              "Lookup ss location location 2>&1", check=False), flush=True)
             raise Failed(f"{error}; the app: {guest.sh(f'cat {result}', check=False)!r}; "
                          + guest.sh("flatpak list; journalctl -b --no-pager -u geoclue | tail -8", check=False)) from None
+        asked.update(line.split("\t")[1] for line in guest.words().splitlines() if "access your location" in line)
         picture(f"location-{button}")
         guest.press(button)
         return until("the app hears", lambda: guest.sh(f"cat {result}").strip(), 30)
     denied, allowed = ask("Deny"), ask("Allow")
-    if denied == "allowed" or allowed != "allowed":
-        raise Failed(f"Deny: {denied}; Allow: {allowed}")
-    return f"Deny: {denied}; Allow: {allowed}"
+    if "Agent rejected" not in denied or allowed != "allowed" or not any("Runa location test" in a for a in asked):
+        log_picture("location-Allow")
+        raise Failed(f"{asked}; Deny: {denied}; Allow: {allowed}")
+    return f"{asked}: Deny refuses it, Allow gives it"
 
 
 def screen_time():
