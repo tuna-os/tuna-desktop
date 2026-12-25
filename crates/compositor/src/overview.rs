@@ -853,8 +853,9 @@ fn windows_on(layout: &OverviewLayout, card: &WorkspaceCard) -> Vec<Preview> {
 /// The slots that take the drawn strip `from` to `to`'s, in strip order.
 /// `running` is each of `from`'s thumbnails' slot when a change was still
 /// under way, with its `slide` and `collapse` as drawn. Dynamic workspaces
-/// are renumbered as they empty, so a thumbnail is followed by the windows
-/// on it, then by its workspace's key (its number, without keys).
+/// are renumbered as they empty, so a thumbnail is followed by its
+/// workspace's key; without keys, by the windows on it, then by its number.
+/// Two empty ones can also pair: the trailing one may get a new key.
 fn strip_slots(
     from: &OverviewLayout,
     to: &OverviewLayout,
@@ -875,25 +876,29 @@ fn strip_slots(
         .iter()
         .map(|c| windows_on(to, c).iter().map(|p| p.id).collect())
         .collect();
-    // (shared windows, same workspace, to, from), best pairs first.
+    // (same key, shared windows, same number, to, from), best pairs first.
     let mut pairs = Vec::new();
     for (t, card) in to.thumbnails.iter().enumerate() {
         for (f, old) in from.thumbnails.iter().enumerate() {
-            let shared = wanted[t].iter().filter(|id| held[f].contains(id)).count();
-            let same = match (card.key, old.key) {
-                (Some(new), Some(old)) => new == old,
-                _ => card.workspace == old.workspace,
+            let keys = card.key.zip(old.key);
+            let keyed = keys.is_some_and(|(new, old)| new == old);
+            // Keys that differ are two workspaces, whatever moved between.
+            let shared = match keys {
+                None => wanted[t].iter().filter(|id| held[f].contains(id)).count(),
+                Some(_) => 0,
             };
+            let same = keys.is_none() && card.workspace == old.workspace;
             // A leaving thumbnail is gone: it is not revived.
-            if !state(f).2 && (shared > 0 || same || (wanted[t].is_empty() && held[f].is_empty())) {
-                pairs.push((shared, same, t, f));
+            let empty = wanted[t].is_empty() && held[f].is_empty();
+            if !state(f).2 && (keyed || shared > 0 || same || empty) {
+                pairs.push((keyed, shared, same, t, f));
             }
         }
     }
     pairs.sort_by_key(|&pair| std::cmp::Reverse(pair));
     let mut source = vec![None; to.thumbnails.len()];
     let mut taken = vec![false; from.thumbnails.len()];
-    for (_, _, t, f) in pairs {
+    for (.., t, f) in pairs {
         if source[t].is_none() && !taken[f] {
             source[t] = Some(f);
             taken[f] = true;
@@ -934,10 +939,8 @@ fn strip_slots(
                 ..*old
             },
             // Drawn already faded: the slot's `slide` fades them again.
-            // Not one that moved: its new thumbnail draws it.
             windows: windows_on(from, old)
                 .into_iter()
-                .filter(|p| !wanted.iter().any(|ids| ids.contains(&p.id)))
                 .map(|p| Preview { alpha: 1.0, ..p })
                 .collect(),
             slide,
@@ -1039,6 +1042,14 @@ fn draw_strip(scene: &mut OverviewLayout, to: &OverviewLayout, slots: &[StripSlo
             })
             .collect()
     };
+    // A leaving thumbnail draws no window that one of `to`'s shows: it
+    // moved there, or came back since.
+    let shown: Vec<u64> = to
+        .thumbnails
+        .iter()
+        .flat_map(|t| windows_on(to, t))
+        .map(|p| p.id)
+        .collect();
     let mut previews = Vec::new();
     for ((slot, (slide, _)), at) in slots.iter().zip(states).zip(places) {
         // A leaving card's own place may be a scaled one: only the strip's
@@ -1064,7 +1075,13 @@ fn draw_strip(scene: &mut OverviewLayout, to: &OverviewLayout, slots: &[StripSlo
         if alpha <= 0.0 {
             continue;
         }
-        let windows = live.map_or_else(|| slot.windows.clone(), |t| windows_on(to, t));
+        let windows = live.map_or_else(
+            || {
+                let kept = slot.windows.iter().filter(|p| !shown.contains(&p.id));
+                kept.copied().collect()
+            },
+            |t| windows_on(to, t),
+        );
         let old = card.rect.to_f64();
         let (kx, ky) = (
             f64::from(rect.size.w) / old.size.w.max(1.0),
@@ -5682,10 +5699,12 @@ mod tests {
             &[(1, 0), (2, 0), (3, 0), (4, 1)],
             &[(1, 0), (2, 1)],
         );
-        let leaving: Vec<_> = slots.iter().filter(|s| s.leaving).collect();
-        assert_eq!(leaving.len(), 1);
-        assert!(windows_on(&to, &to.thumbnails[0]).iter().any(|p| p.id == 1));
-        assert!(leaving[0].windows.is_empty(), "{:?}", leaving[0].windows);
+        assert_eq!(slots.iter().filter(|s| s.leaving).count(), 1);
+        let mut scene = OverviewLayout::default();
+        draw_strip(&mut scene, &to, &slots, 0.0);
+        let mut drawn: Vec<_> = miniatures(&scene).iter().map(|m| m.0).collect();
+        drawn.sort_unstable();
+        assert_eq!(drawn, [1, 2, 3, 4]);
     }
 
     #[test]
@@ -5703,6 +5722,77 @@ mod tests {
                 .collect();
             assert_eq!(leaving, [from.thumbnails[emptied].key], "{remap:?}");
         }
+    }
+
+    #[test]
+    fn a_key_match_outranks_more_shared_windows() {
+        // Windows 2 and 3 join window 1 and their workspace goes: more of
+        // them than were there before.
+        let (from, _, slots) = renumbering(
+            &[(1, 0), (2, 1), (3, 1), (4, 2)],
+            &[(1, 0), (2, 0), (3, 0), (4, 1)],
+            &[(0, 0), (2, 1)],
+        );
+        let leaving: Vec<_> = slots
+            .iter()
+            .filter(|s| s.leaving)
+            .map(|s| s.card.key)
+            .collect();
+        assert_eq!(leaving, [from.thumbnails[1].key]);
+    }
+
+    #[test]
+    fn an_inserted_workspaces_thumbnail_grows_in() {
+        // The active workspace's only window is dropped on the placeholder
+        // before the third workspace; the emptied one stays.
+        let (_, _, slots) = renumbering(
+            &[(1, 0), (2, 1), (3, 2)],
+            &[(2, 1), (1, 2), (3, 3)],
+            &[(0, 0), (1, 1), (2, 3)],
+        );
+        let new: Vec<_> = slots
+            .iter()
+            .filter(|s| s.collapse == 1.0)
+            .map(|s| s.card.workspace)
+            .collect();
+        assert_eq!(new, [2]);
+        assert!(slots.iter().all(|s| !s.leaving));
+    }
+
+    #[test]
+    fn a_thumbnail_does_not_follow_its_window_to_another_workspace() {
+        // The second workspace's only window is dropped on the placeholder
+        // before the first: that workspace goes and a new one comes.
+        let (from, _, slots) = renumbering(
+            &[(1, 0), (2, 1), (3, 2)],
+            &[(2, 0), (1, 1), (3, 2)],
+            &[(0, 1), (2, 2)],
+        );
+        let leaving: Vec<_> = slots
+            .iter()
+            .filter(|s| s.leaving)
+            .map(|s| s.card.key)
+            .collect();
+        assert_eq!(leaving, [from.thumbnails[1].key]);
+        let new: Vec<_> = slots
+            .iter()
+            .filter(|s| !s.leaving && s.collapse == 1.0)
+            .map(|s| s.card.workspace)
+            .collect();
+        assert_eq!(new, [0]);
+    }
+
+    #[test]
+    fn a_window_back_during_a_removal_is_drawn_once() {
+        // Window 2 goes (minimized) with its workspace, then is back on the
+        // first one while that thumbnail is still leaving.
+        let remap = [(0, 0), (2, 1)];
+        let (_, _, slots) = renumbering(&[(1, 0), (2, 1), (3, 2)], &[(1, 0), (3, 1)], &remap);
+        let (back, ..) = renumbering(&[(1, 0), (2, 0), (3, 1)], &[(1, 0)], &[]);
+        let mut scene = OverviewLayout::default();
+        draw_strip(&mut scene, &back, &slots, 0.0);
+        let copies = miniatures(&scene).iter().filter(|m| m.0 == 2).count();
+        assert_eq!(copies, 1);
     }
 
     #[test]
