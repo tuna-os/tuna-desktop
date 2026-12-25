@@ -106,6 +106,10 @@ pub struct WorkspaceCard {
     /// Workspace id (for GNOME's trailing empty workspace, one past the
     /// last; switching to it creates it).
     pub workspace: u32,
+    /// The workspace's [`WorkspaceKeys`](crate::layout_events::WorkspaceKeys)
+    /// key, on the thumbnails the strip is followed by; `None` if not
+    /// looked up.
+    pub key: Option<u64>,
     /// Where the card sits on the output.
     pub rect: Rectangle<i32, Logical>,
     /// Whether this is the active (center) card.
@@ -848,8 +852,9 @@ fn windows_on(layout: &OverviewLayout, card: &WorkspaceCard) -> Vec<Preview> {
 
 /// The slots that take the drawn strip `from` to `to`'s, in strip order.
 /// `running` is each of `from`'s thumbnails' slot when a change was still
-/// under way, with its `slide` and `collapse` as drawn. Dynamic workspaces are renumbered as they empty, so a
-/// thumbnail is followed by the windows on it, then by its number.
+/// under way, with its `slide` and `collapse` as drawn. Dynamic workspaces
+/// are renumbered as they empty, so a thumbnail is followed by the windows
+/// on it, then by its workspace's key (its number, without keys).
 fn strip_slots(
     from: &OverviewLayout,
     to: &OverviewLayout,
@@ -870,12 +875,15 @@ fn strip_slots(
         .iter()
         .map(|c| windows_on(to, c).iter().map(|p| p.id).collect())
         .collect();
-    // (shared windows, same number, to, from), best pairs first.
+    // (shared windows, same workspace, to, from), best pairs first.
     let mut pairs = Vec::new();
     for (t, card) in to.thumbnails.iter().enumerate() {
         for (f, old) in from.thumbnails.iter().enumerate() {
             let shared = wanted[t].iter().filter(|id| held[f].contains(id)).count();
-            let same = card.workspace == old.workspace;
+            let same = match (card.key, old.key) {
+                (Some(new), Some(old)) => new == old,
+                _ => card.workspace == old.workspace,
+            };
             // A leaving thumbnail is gone: it is not revived.
             if !state(f).2 && (shared > 0 || same || (wanted[t].is_empty() && held[f].is_empty())) {
                 pairs.push((shared, same, t, f));
@@ -926,8 +934,10 @@ fn strip_slots(
                 ..*old
             },
             // Drawn already faded: the slot's `slide` fades them again.
+            // Not one that moved: its new thumbnail draws it.
             windows: windows_on(from, old)
                 .into_iter()
+                .filter(|p| !wanted.iter().any(|ids| ids.contains(&p.id)))
                 .map(|p| Preview { alpha: 1.0, ..p })
                 .collect(),
             slide,
@@ -2976,6 +2986,7 @@ pub fn layout_directed(
         let rect = card_rect(output, work_top, offset, shift, axis);
         let scale = f64::from(rect.size.w) / f64::from(output.size.w.max(1));
         out.cards.push(WorkspaceCard {
+            key: None,
             workspace,
             rect,
             active: false,
@@ -3006,6 +3017,7 @@ pub fn layout_directed(
     out.cards.insert(
         0,
         WorkspaceCard {
+            key: None,
             workspace: active,
             rect: active_card,
             active: true,
@@ -3132,6 +3144,7 @@ fn thumbnails(
             (w, h).into(),
         );
         out.thumbnails.push(WorkspaceCard {
+            key: None,
             workspace,
             rect,
             active: workspace == active,
@@ -3472,6 +3485,7 @@ pub fn app_grid_layout_directed(
             (sw as i32, sh as i32).into(),
         );
         let card = WorkspaceCard {
+            key: None,
             workspace,
             rect,
             active: is_active,
@@ -5631,6 +5645,66 @@ mod tests {
         }
     }
 
+    /// The strip's change when the windows of `before` end up as `after`,
+    /// keyed as the window manager keys them across the renumbering
+    /// `remap`.
+    fn renumbering(
+        before: &[(u64, u32)],
+        after: &[(u64, u32)],
+        remap: &[(u32, u32)],
+    ) -> (OverviewLayout, OverviewLayout, Vec<StripSlot>) {
+        let mut keys = crate::layout_events::WorkspaceKeys::default();
+        let mut scene = |windows: &[(u64, u32)]| {
+            let workspaces: Vec<u32> = (0..=windows.iter().map(|w| w.1).max().unwrap()).collect();
+            let windows: Vec<_> = windows
+                .iter()
+                .map(|&(id, ws)| win(id, ws, 320, 182, 640, 420))
+                .collect();
+            let row = Arrangement::default();
+            let active = *workspaces.last().unwrap();
+            let mut layout =
+                layout_directed(output(), 32, &workspaces, active, &windows, true, row);
+            for card in &mut layout.thumbnails {
+                card.key = Some(keys.key(card.workspace));
+            }
+            keys.remap(remap);
+            layout
+        };
+        let (from, to) = (scene(before), scene(after));
+        let slots = strip_slots(&from, &to, &[]);
+        (from, to, slots)
+    }
+
+    #[test]
+    fn a_window_moved_off_a_removed_workspace_is_drawn_once() {
+        let (_, to, slots) = renumbering(
+            &[(1, 0), (2, 1), (3, 1), (4, 2)],
+            &[(1, 0), (2, 0), (3, 0), (4, 1)],
+            &[(1, 0), (2, 1)],
+        );
+        let leaving: Vec<_> = slots.iter().filter(|s| s.leaving).collect();
+        assert_eq!(leaving.len(), 1);
+        assert!(windows_on(&to, &to.thumbnails[0]).iter().any(|p| p.id == 1));
+        assert!(leaving[0].windows.is_empty(), "{:?}", leaving[0].windows);
+    }
+
+    #[test]
+    fn the_emptied_workspaces_thumbnail_leaves_on_a_shared_window_tie() {
+        // Window 1 moves to the second workspace and the first goes, or
+        // window 2 moves to the first and the second goes: the same
+        // windows end up on the same number either way.
+        for (remap, emptied) in [([(1, 0), (2, 1)], 0), ([(0, 0), (2, 1)], 1)] {
+            let (from, _, slots) =
+                renumbering(&[(1, 0), (2, 1), (3, 2)], &[(1, 0), (2, 0), (3, 1)], &remap);
+            let leaving: Vec<_> = slots
+                .iter()
+                .filter(|s| s.leaving)
+                .map(|s| s.card.key)
+                .collect();
+            assert_eq!(leaving, [from.thumbnails[emptied].key], "{remap:?}");
+        }
+    }
+
     #[test]
     fn a_faded_out_thumbnail_takes_no_drop() {
         let mut scene = thumbnail_scene(1, Arrangement::default());
@@ -5755,12 +5829,24 @@ mod tests {
 
     #[test]
     fn a_second_strip_change_keeps_the_leaving_windows_opacity() {
-        let (mut motion, to) = removing(50.0);
+        // The second workspace goes with its window closed: one that moved
+        // is drawn on its new thumbnail only.
+        let row = Arrangement::default();
+        let from = thumbnail_scene(1, row);
+        let windows = thumbnail_fixture()[2].1;
+        let to = layout_directed(output(), 32, &[0, 1], 0, &windows[..2], true, row);
+        let mut motion = OverviewMotion::default();
+        opened(&mut motion);
+        motion.step_scene(0.0, &from, cues(false, false), None, AWAY);
+        motion.step_scene(0.0, &to, cues(false, false), None, AWAY);
+        motion.step_scene(50.0, &to, cues(false, false), None, AWAY);
         let before = miniatures(&drawn(&motion, &to));
         assert!(before.iter().any(|m| m.2 < 1.0), "{before:?}");
-        let back = thumbnail_scene(1, Arrangement::default());
-        motion.step_scene(0.0, &back, cues(false, false), None, AWAY);
-        let after = miniatures(&drawn(&motion, &back));
+        let new = win(4, 2, 320, 182, 640, 420);
+        let windows = [windows[0], windows[1], new];
+        let next = layout_directed(output(), 32, &[0, 1, 2], 0, &windows, true, row);
+        motion.step_scene(0.0, &next, cues(false, false), None, AWAY);
+        let after = miniatures(&drawn(&motion, &next));
         // The row itself moves, as GNOME's does when its count changes.
         for (id, rect, alpha) in before.iter().filter(|m| m.2 < 1.0) {
             assert!(

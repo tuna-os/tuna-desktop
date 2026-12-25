@@ -4826,7 +4826,11 @@ impl Runtime {
         self.overview_motion
             .step_progress(dt, cues.open, cues.motion);
         if self.overview_motion.progress() > 0.0 {
-            let base = self.overview_base();
+            let mut base = self.overview_base();
+            // The strip follows its thumbnails through renumbering.
+            for card in &mut base.thumbnails {
+                card.key = Some(self.manager.workspace_key(card.workspace));
+            }
             self.overview_motion.step_scene(
                 dt,
                 &base,
