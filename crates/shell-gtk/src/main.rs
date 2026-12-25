@@ -118,6 +118,7 @@ mod bt_menu;
 mod caffeine;
 mod calendar;
 mod captive_portal;
+mod card_expand;
 mod cli;
 mod clipboard;
 mod clipboard_consent;
@@ -662,6 +663,10 @@ type SentOverviewWindowBlur = (
 type SentRefractionSampling = (
     u64,
     tuna_shell_control::features::refraction_sampling::RefractionSampling,
+);
+type SentRefractionLighting = (
+    u64,
+    tuna_shell_control::features::refraction_lighting::RefractionLighting,
 );
 /// The overview blur last sent: connection generation, sigma and
 /// brightness (or off).
@@ -2710,6 +2715,7 @@ fn quick_settings_popover(
     let cloud_drives = {
         let popover = popover.clone();
         cloud_drives::CloudDrives::new(
+            app.upcast_ref(),
             cloud_tile.clone(),
             &cloud_menu_ui.section,
             notify.clone(),
@@ -5833,6 +5839,7 @@ fn build(app: &adw::Application) {
         let static_blur_sent: Rc<Cell<Option<SentStaticBlur>>> = Rc::default();
         let overview_window_blur_sent: Rc<Cell<Option<SentOverviewWindowBlur>>> = Rc::default();
         let refraction_sampling_sent: Rc<Cell<Option<SentRefractionSampling>>> = Rc::default();
+        let refraction_lighting_sent: Rc<Cell<Option<SentRefractionLighting>>> = Rc::default();
         let blur_effects_sent: Rc<Cell<Option<(u64, tuna_shell_control::BlurEffects)>>> =
             Rc::default();
         let overview_blur_sent: Rc<Cell<Option<SentOverviewBlur>>> = Rc::default();
@@ -6379,6 +6386,17 @@ fn build(app: &adw::Application) {
                                 && control.send_feature(&key.1).is_ok()
                             {
                                 refraction_sampling_sent.set(Some(key));
+                            }
+                            // How its refraction lights the glass, the
+                            // same way.
+                            let key = (
+                                control.connection_generation(),
+                                shell_blur.refraction_lighting(),
+                            );
+                            if refraction_lighting_sent.get() != Some(key)
+                                && control.send_feature(&key.1).is_ok()
+                            {
+                                refraction_lighting_sent.set(Some(key));
                             }
                             // Its static blur. A compositor without the
                             // feature is sent nothing and blurs live; one

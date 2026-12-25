@@ -1263,6 +1263,25 @@ impl ShellBlur {
         }
     }
 
+    /// How each part's refraction lights its glass, for the
+    /// `refraction_lighting` feature.
+    pub fn refraction_lighting(
+        &self,
+    ) -> tuna_shell_control::features::refraction_lighting::RefractionLighting {
+        let dark = crate::blur_my_shell::dark_style(self.interface.as_ref());
+        let of = |part: Option<&gio::Settings>| {
+            crate::blur_my_shell::part_blur(self.style_settings.as_ref(), part, dark)
+                .map_or_else(Default::default, |pipeline| pipeline.lighting)
+        };
+        tuna_shell_control::features::refraction_lighting::RefractionLighting {
+            panel: of(self.bms.panel.as_ref()),
+            dash_to_dock: of(self.bms.dash.as_ref()),
+            popup: of(self.bms.popup.as_ref()),
+            appfolder: of(self.bms.appfolder.as_ref()),
+            applications: of(self.apps.as_ref()),
+        }
+    }
+
     /// Which parts show the wallpaper blurred once instead of the live
     /// scene: Blur my Shell's `static-blur` of the bar and of the dash and
     /// dock. None while the blur is off, so that the compositor keeps no

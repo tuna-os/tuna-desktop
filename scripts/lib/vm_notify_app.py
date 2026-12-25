@@ -246,6 +246,24 @@ class Banners:
                 break
 
 
+def recover(qmp, agent, password_unlock, gate):
+    """Whatever the verdict, the tour goes on from an unlocked, lit session."""
+    def state():
+        return agent.run("inventory")["state"]
+
+    value = state()
+    if value["locked"] is True:
+        password_unlock()
+    elif value["power_save_mode"] != 0:
+        qmp.keys("ctrl")
+    deadline = time.monotonic() + RECOVER_TIMEOUT
+    while value["locked"] is not False or value["power_save_mode"] != 0:
+        value = state()
+        if time.monotonic() >= deadline:
+            raise RuntimeError(f"the session did not come back unlocked and lit after {gate}: {value}")
+        time.sleep(POLL)
+
+
 def run(qmp, agent, evidence, record, password_unlock):
     """Drive and record V-NOTIFY-APP, leaving the session unlocked and lit.
 
@@ -283,20 +301,6 @@ def run(qmp, agent, evidence, record, password_unlock):
                "in the shell's accessible tree; switching enable=false takes a listed notification away "
                "(lifecycle/notify-app.json)")
 
-    # Whatever the verdict, the tour goes on from an unlocked, lit session.
-    def state():
-        return agent.run("inventory")["state"]
-
-    value = state()
-    if value["locked"] is True:
-        password_unlock()
-    elif value["power_save_mode"] != 0:
-        qmp.keys("ctrl")
-    deadline = time.monotonic() + RECOVER_TIMEOUT
-    while value["locked"] is not False or value["power_save_mode"] != 0:
-        value = state()
-        if time.monotonic() >= deadline:
-            raise RuntimeError(f"the session did not come back unlocked and lit after {GATE}: {value}")
-        time.sleep(POLL)
+    recover(qmp, agent, password_unlock, GATE)
     if not report["stop"]["restored"]:
         raise RuntimeError(f"{GATE}'s fixtures were not undone: {report['stop']['errors']}")

@@ -20,7 +20,9 @@ The primary monitor starts selected. The selection then holds across openings un
 - the one whose integer midpoint is nearest wins;
 - on a tie, the later monitor wins.
 
-Modified arrows do nothing in Screen mode. Return, Space or Ctrl+C saves only the selected output, in its own physical pixels: a scale-2 monitor yields its full mode size, not its logical size. Escape closes every overlay without saving. Recording in Screen mode records the selected monitor. A recording from Selection mode records the area, offset by the primary monitor's position. The area selection and the window selector stay on the primary monitor.
+Modified arrows do nothing in Screen mode. Return, Space or Ctrl+C saves only the selected output, in its own physical pixels: a scale-2 monitor yields its full mode size, not its logical size. Escape closes every overlay without saving. Recording in Screen mode records the selected monitor. A recording from Selection mode records the area, offset by the primary monitor's position. The area selection stays on the primary monitor.
+
+Window mode likewise has one selector per monitor, holding the active workspace's windows on that monitor, with one window checked across all of them. The plain arrows move the check to the nearest window that way, on the same monitor first and then on the monitors beyond it, without wrap-around. `D-SCREENSHOT-WINDOWS-MULTI` in the same two-output leg proves it.
 
 `D-SCREENSHOT-KEYS-MULTI` in `scripts/tuna-drm-dual` (drm-smoke job; see [testing](../testing.md)) proves this on two vkms connectors: one at scale 1 and one at scale 2. The nested session has a single output, so the focused proof below covers only the one-monitor path.
 

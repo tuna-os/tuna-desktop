@@ -80,7 +80,7 @@ class Guest(MediaGuest):
                     self.retry = True
             elif self.fault != "right-rejected":
                 self.open()
-        elif (x, y) == (560, 480) and self.fault != "cancel-ignored":
+        elif (x, y) == (560, 480) and not (self.fault or "").startswith("cancel-ignored"):
             self.dialog = False
             if self.fault == "unlocks-despite-cancel":
                 self.unlocked = True
@@ -90,6 +90,8 @@ class Guest(MediaGuest):
         self.dialog = self.fault == "stays-after-unlock"
 
     def frame(self, name):
+        if self.fault == "cancel-ignored-no-frame" and name.endswith("-failure.png"):
+            raise RuntimeError("screendump failed")
         self.saved[name] = {"dialog": self.dialog}
 
     def tree(self):
@@ -99,7 +101,8 @@ class Guest(MediaGuest):
                 nodes.append({"role": role, "name": name, "toplevel": TITLE, "extents": extents})
             node("frame", TITLE, SCREEN)
             node("label", TITLE, [500, 300, 280, 30])
-            node("push button", "Cancel", CANCEL)
+            if self.fault != "no-cancel-button":
+                node("push button", "Cancel", CANCEL)
             node("push button", "Unlock", UNLOCK)
             if self.retry:
                 node("label", "Sorry, that didn’t work. Please try again.", [500, 420, 280, 20])
@@ -182,6 +185,26 @@ class Drive(unittest.TestCase):
     def test_a_cancel_that_does_not_cancel_fails(self):
         self.fails("cancel-ignored", "still open after Cancel", "cancel")
         self.fails("unlocks-despite-cancel", "did not stay locked", "cancel")
+
+    def test_a_failed_case_keeps_what_the_screen_showed_and_where_it_clicked(self):
+        _, guest = self.fails("cancel-ignored", "still open after Cancel", "cancel")
+        evidence = guest.saved["encrypted-media-cancel.json"]
+        self.assertEqual(evidence["clicked"], [["Cancel", [560, 480]]])
+        # Taken before the cleanup's Escape closed the dialog.
+        self.assertIn("Cancel", [node["name"] for node in evidence["failed"]["nodes"]])
+        self.assertEqual(guest.saved["encrypted-media-cancel-failure.png"], {"dialog": True})
+        self.assertNotIn(next(iter(guest.secrets.values())), repr(guest.saved))
+
+    def test_a_button_that_cannot_be_clicked_keeps_the_screen_too(self):
+        _, guest = self.fails("no-cancel-button", "no 'Cancel' control", "cancel")
+        evidence = guest.saved["encrypted-media-cancel.json"]
+        self.assertEqual(evidence["clicked"], [])
+        self.assertIn("Unlock", [node["name"] for node in evidence["failed"]["nodes"]])
+        self.assertEqual(guest.saved["encrypted-media-cancel-failure.png"], {"dialog": True})
+
+    def test_a_frame_that_cannot_be_taken_does_not_hide_the_failure(self):
+        _, guest = self.fails("cancel-ignored-no-frame", "still open after Cancel", "cancel")
+        self.assertEqual(guest.saved["encrypted-media-cancel.json"]["frame_error"], "screendump failed")
 
     def test_failed_cleanup_fails(self):
         self.fails("lock-fails", "cleanup: app-media-lock: device busy")

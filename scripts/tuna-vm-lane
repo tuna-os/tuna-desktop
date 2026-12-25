@@ -2135,6 +2135,11 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
     from vm_notify_app import run as prove_notify_app
     prove_notify_app(qmp, agent, evidence, record, password_unlock)
 
+    # Per-app notification sounds on the lane's HDA sink (#348, P-NT-03),
+    # before any sound gate plugs in a card or moves the default sink.
+    from vm_notify_sound import run as prove_notify_sound
+    prove_notify_sound(qmp, agent, evidence, record, password_unlock)
+
     # USB protection at lock time with USBGuard sideloaded (#356). Only the
     # source-built layer installs it; the published image must stay as shipped.
     if not published:
@@ -6522,6 +6527,8 @@ def main():
         results.setdefault(NOTIFY_LOCK_GATE, (False, NotReached("the lifecycle never reached the lock-screen notifications")))
         from vm_notify_app import GATE as NOTIFY_APP_GATE
         results.setdefault(NOTIFY_APP_GATE, (False, NotReached("the lifecycle never reached the per-app notifications")))
+        from vm_notify_sound import GATE as NOTIFY_SOUND_GATE
+        results.setdefault(NOTIFY_SOUND_GATE, (False, NotReached("the lifecycle never reached the notification sounds")))
         from vm_notify_persist import GATE as NOTIFY_PERSIST_GATE
         results.setdefault(NOTIFY_PERSIST_GATE, (False, NotReached("the lifecycle never reached the notification restart gate")))
         from vm_background_persist import GATE as BACKGROUND_PERSIST_GATE

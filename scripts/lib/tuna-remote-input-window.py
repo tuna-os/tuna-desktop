@@ -21,7 +21,9 @@ def button(gesture, _count, x, y):
     save()
 TOUCH = {Gdk.EventType.TOUCH_BEGIN: 'begin', Gdk.EventType.TOUCH_UPDATE: 'update',
          Gdk.EventType.TOUCH_END: 'end', Gdk.EventType.TOUCH_CANCEL: 'cancel'}
-def touch(_controller, event):
+def touch(controller, _event):
+    # PyGObject passes the signal's GdkEvent, which is not a GObject, as None.
+    event = controller.get_current_event()
     kind = TOUCH.get(event.get_event_type())
     if kind:
         # A cancel has no position.

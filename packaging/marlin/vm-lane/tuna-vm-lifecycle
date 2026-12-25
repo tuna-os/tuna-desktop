@@ -2022,9 +2022,14 @@ def seconduser_start():
         f"TUNA_COMPOSITOR_STATE=/run/user/{entry.pw_uid}/tuna-vm-state.json\nLC_ALL=C.UTF-8\nLANGUAGE=C\n")
     (config / "gnome-initial-setup-done").write_text("yes\n")
     call("chown", "-R", f"{SECONDUSER}:{SECONDUSER}", str(config))
-    # The welcome dialog would hold the keyboard.
-    call("runuser", "-u", SECONDUSER, "--", "env", f"HOME={entry.pw_dir}", "dbus-run-session", "gsettings", "set",
-         "org.gnome.shell", "welcome-dialog-last-shown-version", "999", timeout=30)
+    # The welcome dialog would hold the keyboard. No pipes: what the private bus
+    # activates outlives gsettings and would hold them until the timeout.
+    # GIO_USE_VFS keeps gvfs from mounting into the user's runtime directory.
+    subprocess.run(["runuser", "-u", SECONDUSER, "--", "env", f"HOME={entry.pw_dir}", "GIO_USE_VFS=local",
+                    "dbus-run-session", "gsettings", "set", "org.gnome.shell",
+                    "welcome-dialog-last-shown-version", "999"],
+                   check=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                   timeout=30)
     call("busctl", "--system", "call", "org.freedesktop.Accounts", "/org/freedesktop/Accounts",
          "org.freedesktop.Accounts", "CacheUser", "s", SECONDUSER)
     path = account_path(SECONDUSER)

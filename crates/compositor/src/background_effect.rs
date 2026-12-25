@@ -34,6 +34,7 @@ use smithay::wayland::compositor::{
     get_region_attributes, with_states, Cacheable, RectangleKind, RegionAttributes,
 };
 
+use tuna_shell_control::features::refraction_lighting::RefractionLighting;
 use tuna_shell_control::features::refraction_sampling::RefractionSampling;
 use tuna_shell_control::features::static_blur::StaticBlur;
 use tuna_shell_control::{BlurPart, BlurPartStyle};
@@ -69,6 +70,8 @@ pub(crate) struct BackgroundEffects {
     sampling: RefractionSampling,
     /// Whether `windows` stay blurred in their overview previews.
     overview_windows: bool,
+    /// How each part's glass is lit.
+    lighting: RefractionLighting,
 }
 
 /// Blur my Shell's `sigma` and `brightness`, for the shell's surfaces and
@@ -242,6 +245,7 @@ impl BackgroundEffects {
             still: StaticBlur::default(),
             sampling: RefractionSampling::default(),
             overview_windows: false,
+            lighting: RefractionLighting::default(),
         }
     }
 
@@ -273,6 +277,10 @@ impl BackgroundEffects {
             .refraction
             .set_sampling(self.sampling.of(part));
         style
+            .effects
+            .refraction
+            .set_lighting(self.lighting.of(part));
+        style
     }
 
     /// Blur my Shell's refraction `falloff`, `rgb_fringing` and
@@ -290,6 +298,12 @@ impl BackgroundEffects {
     /// Whether windows blurred behind as a whole are so in the overview.
     pub(crate) fn overview_windows(&self) -> bool {
         self.overview_windows
+    }
+
+    /// Blur my Shell's refraction lighting (the `refraction_lighting`
+    /// feature).
+    pub(crate) fn set_lighting(&mut self, lighting: RefractionLighting) {
+        self.lighting = lighting;
     }
 
     /// Blur my Shell's `static-blur` keys (the `static_blur` feature).
@@ -456,6 +470,7 @@ impl BackgroundEffects {
                     [glass.falloff, glass.fringing, glass.zoom]
                         .map(f32::to_bits)
                         .hash(&mut hasher);
+                    glass.lighting.hash_into(&mut hasher);
                 }
                 Some(Blurred {
                     id: Id::from_wayland_resource(&surface),
@@ -770,6 +785,26 @@ mod tests {
             .style_of(BlurPart::DashToDock)
             .still_look(1.0)
             .is_none());
+    }
+
+    #[test]
+    fn a_parts_glass_takes_its_own_lighting_and_blurs_live() {
+        use tuna_shell_control::features::refraction_lighting::{
+            GlassLighting, RefractionLighting,
+        };
+        let dh = smithay::reexports::wayland_server::Display::<State>::new().unwrap();
+        let mut effects = BackgroundEffects::new(&dh.handle());
+        effects.set_lighting(RefractionLighting {
+            dash_to_dock: GlassLighting {
+                shadow_milli: 300,
+                ..GlassLighting::NEUTRAL
+            },
+            ..RefractionLighting::default()
+        });
+        let dock = effects.style_of(BlurPart::DashToDock);
+        assert_eq!(dock.effects.refraction.lighting.shadow, 0.3);
+        assert!(dock.still_look(1.0).is_none());
+        assert_eq!(effects.style_of(BlurPart::Panel), BlurStyle::default());
     }
 
     #[test]

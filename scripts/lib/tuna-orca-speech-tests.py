@@ -311,6 +311,20 @@ class Report(unittest.TestCase):
         self.assertIn("one", err)
 
 
+class RunDialogSpeech(unittest.TestCase):
+    """G-ORCA-SPEECH-DIALOG against what Orca 50 says for Run a Command."""
+
+    def test_the_field_is_text_as_gnome_51_says_not_entry(self):
+        # CI run 51655383902; GNOME 51.2 says "Run a Command text" for the
+        # same field (gnome-orca-reference run 51635268514).
+        spoken = ["Run a Command", "text.", "opens popup"]
+        line = re.search(r"^said G-ORCA-SPEECH-DIALOG run (.*)$", Failures.PROOF, re.MULTILINE)
+        wanted = re.findall(r'"([^"]*)"', line.group(1))
+        self.assertIsNotNone(m.subsequence(spoken, wanted), wanted)
+        # The name alone would not show that the field was read.
+        self.assertIsNone(m.subsequence(["Run a Command"], wanted), wanted)
+
+
 class Failures(unittest.TestCase):
     """The proof's own fail() and calendar gate, run on a scripted Orca."""
 
