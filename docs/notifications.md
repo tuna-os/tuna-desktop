@@ -128,9 +128,10 @@ xdg-desktop-portal-gnome 51.0 RPM patch is merged in tuna-os/tunaos-packages
 With that patched build, on a session whose `XDG_CURRENT_DESKTOP` includes
 `Tuna`, the backend reports version 2, so the portal keeps the purpose. With a
 stock backend, sandboxed apps do not get the field. The patch does not cover
-Arch-based images, including Marlin. No nested proof covers the path through
-the portal: the Ubuntu proof image uses a stock backend, and G-GTK-NOTIFY-REPLY
-proves a direct `org.gtk.Notifications` call, which needs no patch.
+Arch-based images, including Marlin. No nested proof covers a reply through
+the portal: the Ubuntu proof image uses a stock backend, G-GTK-NOTIFY-PORTAL
+goes through the portal for a plain button only, and G-GTK-NOTIFY-REPLY proves
+a direct `org.gtk.Notifications` call, which needs no patch.
 
 ## Conversations
 
