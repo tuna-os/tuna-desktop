@@ -1758,8 +1758,8 @@ impl Secret {
     }
 
     fn wipe(&mut self) {
-        // SAFETY: exclusively owned string bytes become valid UTF-8 NULs.
-        unsafe { wipe_auth_bytes(self.0.as_mut_vec()) }
+        // The same allocation, which is given back once it is wiped.
+        wipe_auth_bytes(&mut std::mem::take(&mut self.0).into_bytes());
     }
 }
 
