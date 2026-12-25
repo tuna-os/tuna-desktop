@@ -1695,6 +1695,7 @@ dependencies = [
  "sha2 0.11.3",
  "svgtypes",
  "tempfile",
+ "tuna-agent",
  "tuna-auth-prompt",
  "tuna-background",
  "tuna-backlight",
@@ -2885,6 +2886,10 @@ name = "tracing-core"
 version = "0.1.37"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "35ce68ad442924d0ecb5b35745e9f6c4acff2825ebb76cfccafacef9eed5315f"
+
+[[package]]
+name = "tuna-agent"
+version = "0.1.0"
 
 [[package]]
 name = "tuna-auth-prompt"

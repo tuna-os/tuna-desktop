@@ -94,3 +94,9 @@ extension-toggle	97-extension-toggle	1078,226,178,50	=	5.0
 extension-search	98-extension-search	450,96,446,118	475,96,446,118	5.3
 # Only the lower rows: the GTK shell leaves out the style of a heading, a second line and a choice in the top bar.
 extension-menu	96-extension-menu	10,203,210,115	10,208,210,115	5.5
+# The scrolling layout. Only the letters differ, which GTK 4.22 gives whole pixels, and what is moved by them.
+strip-in-bar	102-strip	60,0,160,32	=	3.0
+strip-map	103-strip-map	340,36,600,140	=	0.6
+tour-offer	100-tour-offer	0,300,330,230	=	6.7
+tour-step	101-tour-step	0,300,330,230	=	7.4
+workspaces-in-a-column	104-workspaces-in-a-column	590,600,100,150	=	0.9

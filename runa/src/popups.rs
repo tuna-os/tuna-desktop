@@ -23,6 +23,16 @@ pub fn osd_size() -> (f32, f32) {
     (600.0, shell::osd_height() + 5.0)
 }
 
+/// As high as all the dots of a popup whose workspaces are one above the other.
+pub fn workspace_size(stacked: bool) -> (f32, f32) {
+    match stacked {
+        true => (600.0, 44.0 * MOST_DOTS as f32 + 40.0),
+        false => osd_size(),
+    }
+}
+
+const MOST_DOTS: u32 = 12;
+
 fn floating(pill: El) -> El {
     let page = crate::direction::read(row())
         .w_full()
@@ -62,8 +72,9 @@ pub fn workspace_view(p: &Popup, cx: &mut Cx<Popup>) -> El {
     let Some((index, count)) = p.session.workspace_popup.filter(|_| p.shown) else {
         return el();
     };
-    floating(shell::workspace_switcher(
-        count.min(12) as usize,
-        index as usize,
-    ))
+    let pill = match p.session.strip.stacked {
+        true => shell::workspace_switcher_stacked,
+        false => shell::workspace_switcher,
+    };
+    floating(pill(count.min(MOST_DOTS) as usize, index as usize))
 }
