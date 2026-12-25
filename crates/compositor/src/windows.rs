@@ -1841,8 +1841,7 @@ impl WindowManager {
             Some(PointerGrab::StripMove { owner, .. })
                 if self.application_window(id) == Some(owner.id)
         );
-        self.strip_owner_rect(id)
-            .filter(|_| !moved && self.on_strip(id))
+        self.on_strip_owner_rect(id).filter(|_| !moved)
     }
 
     /// The connector name of the output that owns window `id`'s strip:
@@ -1861,6 +1860,15 @@ impl WindowManager {
             .iter()
             .find_map(|(name, rect)| (name == owner).then_some(*rect))
             .filter(|rect| !rect.is_empty())
+    }
+
+    /// [`Self::strip_owner_rect`] of a window [`on_strip`](Self::on_strip).
+    /// Asked first: in GNOME mode and for a floating window it is the
+    /// cheaper answer.
+    fn on_strip_owner_rect(&self, id: u64) -> Option<Rectangle<i32, Logical>> {
+        self.on_strip(id)
+            .then(|| self.strip_owner_rect(id))
+            .flatten()
     }
 
     /// What of `rect` window `id` shows in: a strip column or its dialog
@@ -1903,9 +1911,7 @@ impl WindowManager {
         id: u64,
         geometry: Rectangle<i32, Logical>,
     ) -> Rectangle<i32, Logical> {
-        self.strip_owner_rect(id)
-            .filter(|_| self.on_strip(id))
-            .unwrap_or(geometry)
+        self.on_strip_owner_rect(id).unwrap_or(geometry)
     }
 
     /// Whether window `id` takes input at `pos`, as far as its
@@ -11967,8 +11973,9 @@ impl WindowManager {
                 return (self.strip_offset().round() as i32).saturating_add(admission_bias);
             }
         }
-        // Existing floating, resize and non-grab strip layout stays unchanged.
-        self.strip_offset() as i32
+        // Its own strip's, as `strip_layout` used: a column on every
+        // workspace is also shown over another strip's view.
+        self.strip_view_of(id).offset as i32
     }
 
     /// Lay out the strip `key` in screen coordinates: columns with
@@ -14957,17 +14964,16 @@ impl WindowManager {
             ),
             WindowLayout::Fullscreen => match self.windows.get(&id) {
                 Some(window) => self
-                    .strip_owner_rect(id)
-                    .filter(|_| self.on_strip(id))
+                    .on_strip_owner_rect(id)
                     .unwrap_or_else(|| Self::fullscreen_area(state, floating_rect(window))),
                 None => return false,
             },
             // A column is on the primary wherever the view has scrolled
             // it. One left fullscreen after scroll mode keeps its output.
             WindowLayout::StripFullscreen => match self.windows.get(&id) {
-                Some(window) => self
-                    .strip_owner_rect(id)
-                    .filter(|_| self.mode == SessionMode::Scroll)
+                Some(window) => (self.mode == SessionMode::Scroll)
+                    .then(|| self.strip_owner_rect(id))
+                    .flatten()
                     .unwrap_or_else(|| Self::fullscreen_area(state, window.geometry)),
                 None => return false,
             },
@@ -15038,8 +15044,9 @@ impl WindowManager {
     /// The owning output of a column or its dialog, which is on it
     /// wherever its rectangle is.
     fn strip_home_output(&self, id: u64) -> Option<String> {
-        Some(self.strip_owner(id))
-            .filter(|owner| self.on_strip(id) && !owner.is_empty())
+        self.on_strip(id)
+            .then(|| self.strip_owner(id))
+            .filter(|owner| !owner.is_empty())
             .map(str::to_owned)
     }
 

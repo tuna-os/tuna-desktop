@@ -11,6 +11,7 @@
 - cargo:scroll_view_offset_is_restored_per_workspace
 - cargo:each_workspace_strip_keeps_its_own_drawn_view
 - cargo:strip_columns_keep_one_owner_and_follow_the_primary
+- cargo:strip_sticky_column_stays_put_while_another_strip_shows_and_scrolls
 - proof:G-SCROLL-WORKSPACE-VIEW
 - proof:G-SCROLL-VERTICAL-SLIDE
 - proof:G-SCROLL-SWIPE

@@ -9372,6 +9372,49 @@ fn strip_columns_keep_one_owner_and_follow_the_primary() {
     assert_eq!(f.manager.strip_offset(), offset);
 }
 
+/// A column on every workspace belongs to its home strip: the view of the
+/// strip it is shown over, switched to or scrolled, does not move it.
+#[test]
+fn strip_sticky_column_stays_put_while_another_strip_shows_and_scrolls() {
+    use tuna_shell_control::WindowAction;
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(true);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    assert!(f
+        .manager
+        .window_action(&mut f.comp.state, f.id_a, WindowAction::ToggleSticky));
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_c)));
+    while f.manager.step_strip_view(1.0 / 60.0) {}
+    let at = |f: &ThreeFixture| strip_drawn_geometry(&f.manager, f.id_a).unwrap().loc.x;
+    let rest = at(&f);
+    assert!(f.manager.strip_offset() > 0.0);
+
+    let stays = |f: &mut ThreeFixture, what: &str| {
+        for step in 0..60 {
+            assert_eq!(at(f), rest, "{what}, frame {step}");
+            f.manager.step_strip_view(1.0 / 60.0);
+        }
+    };
+    assert!(f.manager.switch_relative(&mut f.comp.state, 1));
+    stays(&mut f, "switching workspace");
+
+    // Enough columns on this workspace for its view to scroll.
+    let mut clients = Vec::new();
+    for title in ["delta", "epsilon", "zeta"] {
+        let (conn, mut queue, mut client) = connect(&mut f.comp);
+        map_toplevel(&mut f.comp, &conn, &mut queue, &mut client, title);
+        f.manager.reconcile(&mut f.comp.state);
+        clients.push((conn, queue, client));
+        stays(&mut f, "opening a window");
+    }
+    let before = f.manager.strip_offset();
+    assert!(before > 0.0);
+    assert!(f.manager.scroll_strip_view(&mut f.comp.state, -100.0));
+    assert!(f.manager.strip_offset() < before);
+    stays(&mut f, "scrolling this strip");
+    assert_eq!(f.manager.geometry(f.id_a).unwrap().loc.x, rest);
+}
+
 /// The overview's miniatures show a strip on a primary away from the
 /// origin as they do one at it (ADR 0019 slice 1): its windows and their
 /// dialogs are measured from the primary, not from the global origin.
