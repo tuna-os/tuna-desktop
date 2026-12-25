@@ -49,6 +49,17 @@ revokes that grant. Runtime delivery
 checks the flag again, balances held key/button pairs and releases them on stop
 or lock. Relative pointer motion stays inside an output.
 
+A session has mutter 51's deprecated read-only `CapsLockState` and
+`NumLockState` properties: the seat's locked state for the keymap's Caps Lock
+and Num Lock modifiers. Only the owner of an unrevoked session reads them, and
+only while unlocked; anyone else gets AccessDenied from Get, and GetAll leaves
+them out. A change is sent as `PropertiesChanged` to the owner alone, within the
+100 ms registry scan and without blocking the compositor loop. `SetKeymap`,
+`SetKeymapLayoutIndex`, `KeymapCapabilities` and `CurrentKeymap` are not
+implemented. The reads and signals are proven by unit tests on a private bus;
+the remote-security lane proves only that a foreign caller is refused
+(R-REMOTE-LOCKSTATE).
+
 The registry checks caller/backend loss and lock every 100 ms; the EIS worker
 checks revocation on its 20 ms dispatch loop. Runtime input also checks lock and
 revocation before delivery. These intervals are scheduling bounds, not real-time

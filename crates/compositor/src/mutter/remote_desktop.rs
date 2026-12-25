@@ -3,6 +3,129 @@ use super::*;
 use std::os::unix::net::UnixStream;
 use std::sync::atomic::AtomicU32;
 
+/// The seat's lock keys, as `CapsLockState` and `NumLockState` report them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct LockKeys {
+    pub caps: bool,
+    pub num: bool,
+}
+
+/// A keymap with its Caps Lock and Num Lock modifier masks.
+type LockMasks = (Arc<str>, u32, u32);
+
+/// The seat state the event loop publishes (the one EIS connections
+/// report), read for the lock keys.
+#[derive(Clone, Default)]
+pub(crate) struct Keyboard {
+    pub keymap: super::Keymap,
+    pub modifiers: super::Modifiers,
+    /// Compiled once per published keymap.
+    masks: Arc<Mutex<Option<LockMasks>>>,
+}
+
+impl Keyboard {
+    pub(crate) fn locks(&self) -> LockKeys {
+        let Ok(keymap) = self.keymap.lock().map(|keymap| keymap.clone()) else {
+            return LockKeys::default();
+        };
+        let Ok(mut masks) = self.masks.lock() else {
+            return LockKeys::default();
+        };
+        if !matches!(&*masks, Some((text, ..)) if Arc::ptr_eq(text, &keymap)) {
+            let (caps, num) = lock_masks(&keymap);
+            *masks = Some((keymap, caps, num));
+        }
+        let locked = self.modifiers.lock().map_or(0, |mods| mods.locked);
+        masks
+            .as_ref()
+            .map_or_else(LockKeys::default, |&(_, caps, num)| LockKeys {
+                caps: locked & caps != 0,
+                num: locked & num != 0,
+            })
+    }
+}
+
+/// The keymap's Caps Lock and Num Lock modifier masks; zero for one it
+/// lacks.
+fn lock_masks(keymap: &str) -> (u32, u32) {
+    use smithay::input::keyboard::xkb;
+    let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
+    let Some(keymap) = (!keymap.is_empty())
+        .then(|| {
+            xkb::Keymap::new_from_string(
+                &context,
+                keymap.to_owned(),
+                xkb::KEYMAP_FORMAT_TEXT_V1,
+                xkb::COMPILE_NO_FLAGS,
+            )
+        })
+        .flatten()
+    else {
+        return (0, 0);
+    };
+    let mask = |name| 1u32.checked_shl(keymap.mod_get_index(name)).unwrap_or(0);
+    (mask(xkb::MOD_NAME_CAPS), mask(xkb::MOD_NAME_NUM))
+}
+
+/// Tell each live grant's owner, and nobody else, which lock keys changed
+/// since the grant last heard. Called from the revocation scan; sending is
+/// queued, so nothing waits on the bus.
+pub(crate) fn publish_lock_changes<'a>(
+    conn: &zbus::Connection,
+    grants: impl IntoIterator<Item = &'a RemoteGrant>,
+    keyboard: &Keyboard,
+    authority: &crate::capture_security::Authority,
+    signals: &crate::dbus_signals::SignalQueue,
+) {
+    if authority.unlocked().is_err() {
+        return;
+    }
+    let locks = keyboard.locks();
+    for grant in grants {
+        if grant.stopped.load(Ordering::SeqCst) {
+            continue;
+        }
+        let Ok(mut announced) = grant.locks.lock() else {
+            continue;
+        };
+        let mut changed = HashMap::new();
+        if announced.caps != locks.caps {
+            changed.insert("CapsLockState", Variant::from(locks.caps));
+        }
+        if announced.num != locks.num {
+            changed.insert("NumLockState", Variant::from(locks.num));
+        }
+        if changed.is_empty() {
+            continue;
+        }
+        *announced = locks;
+        let path = format!("/org/gnome/Mutter/RemoteDesktop/Session/u{}", grant.id);
+        let Ok(emitter) = SignalEmitter::new(conn, path) else {
+            continue;
+        };
+        let Ok(owner) = zbus::names::BusName::try_from(grant.owner.clone()) else {
+            continue;
+        };
+        let emitter = emitter.set_destination(owner);
+        let (stopped, authority) = (grant.stopped.clone(), authority.clone());
+        signals.emit(async move {
+            // Revoked or locked while queued: say nothing.
+            if stopped.load(Ordering::SeqCst) || authority.unlocked().is_err() {
+                return Ok(());
+            }
+            fdo::Properties::properties_changed(
+                &emitter,
+                zbus::names::InterfaceName::from_static_str_unchecked(
+                    "org.gnome.Mutter.RemoteDesktop.Session",
+                ),
+                changed,
+                std::borrow::Cow::Borrowed(&[]),
+            )
+            .await
+        });
+    }
+}
+
 pub(crate) type RemoteSessions = Arc<Mutex<HashMap<String, RemoteGrant>>>;
 #[derive(Clone)]
 pub(crate) struct RemoteGrant {
@@ -15,6 +138,8 @@ pub(crate) struct RemoteGrant {
     pub pending: Arc<AtomicU32>,
     eis_opened: Arc<AtomicBool>,
     pub clipboard: Arc<super::remote_clipboard::Shared>,
+    /// The lock keys the owner was last told (`publish_lock_changes`).
+    pub locks: Arc<Mutex<LockKeys>>,
 }
 
 /// Input is queued with its revocable grant, never with caller-provided identity.
@@ -91,6 +216,7 @@ pub(crate) struct RemoteDesktop {
     pub remote: RemoteSessions,
     pub(super) captures: Sessions,
     pub outputs: Outputs,
+    pub keyboard: Keyboard,
     pub to_loop: calloop::channel::Sender<ToLoop>,
     pub next_id: Arc<AtomicU64>,
     /// Wakes the revocation scan for the new grant.
@@ -102,6 +228,7 @@ pub(crate) struct RemoteSession {
     pub authority: crate::capture_security::Authority,
     pub(super) captures: Sessions,
     pub outputs: Outputs,
+    pub keyboard: Keyboard,
     pub to_loop: calloop::channel::Sender<ToLoop>,
 }
 impl RemoteSession {
@@ -122,6 +249,11 @@ impl RemoteSession {
             ));
         }
         Ok(())
+    }
+    fn lock_keys(&self, header: Option<zbus::message::Header<'_>>) -> fdo::Result<LockKeys> {
+        let header = header.ok_or_else(|| crate::capture_security::denied("unknown caller"))?;
+        self.admitted(&header, false)?;
+        Ok(self.keyboard.locks())
     }
     fn send(&self, input: Input) -> fdo::Result<()> {
         queue_input(&self.grant, &self.to_loop, input)
@@ -270,6 +402,7 @@ impl RemoteGrant {
             pending: Arc::new(AtomicU32::new(0)),
             eis_opened: Arc::new(AtomicBool::new(false)),
             clipboard: Default::default(),
+            locks: Default::default(),
         }
     }
 }
@@ -294,6 +427,10 @@ impl RemoteDesktop {
         }
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         let grant = RemoteGrant::new(id, owner, caller);
+        // The properties start at what a read returns now.
+        if let Ok(mut locks) = grant.locks.lock() {
+            *locks = self.keyboard.locks();
+        }
         let session_id = format!("tuna-remote-{id}");
         let path =
             OwnedObjectPath::try_from(format!("/org/gnome/Mutter/RemoteDesktop/Session/u{id}"))
@@ -306,6 +443,7 @@ impl RemoteDesktop {
                     authority: self.authority.clone(),
                     captures: self.captures.clone(),
                     outputs: self.outputs.clone(),
+                    keyboard: self.keyboard.clone(),
                     to_loop: self.to_loop.clone(),
                 },
             )
@@ -332,6 +470,21 @@ impl RemoteSession {
     #[zbus(property)]
     fn session_id(&self) -> String {
         format!("tuna-remote-{}", self.grant.id)
+    }
+    /// Deprecated upstream. A denied read is also left out of `GetAll`.
+    #[zbus(property)]
+    fn caps_lock_state(
+        &self,
+        #[zbus(header)] header: Option<zbus::message::Header<'_>>,
+    ) -> fdo::Result<bool> {
+        Ok(self.lock_keys(header)?.caps)
+    }
+    #[zbus(property)]
+    fn num_lock_state(
+        &self,
+        #[zbus(header)] header: Option<zbus::message::Header<'_>>,
+    ) -> fdo::Result<bool> {
+        Ok(self.lock_keys(header)?.num)
     }
     async fn start(&self, #[zbus(header)] header: zbus::message::Header<'_>) -> fdo::Result<()> {
         self.admitted(&header, false)?;
@@ -685,7 +838,9 @@ mod tests {
                 pending: Arc::new(AtomicU32::new(0)),
                 eis_opened: Arc::new(AtomicBool::new(false)),
                 clipboard: Default::default(),
+                locks: Default::default(),
             },
+            keyboard: Default::default(),
             authority: Default::default(),
             captures: Default::default(),
             outputs: Default::default(),
@@ -722,6 +877,7 @@ mod tests {
             pending: Arc::new(AtomicU32::new(0)),
             eis_opened: Arc::new(AtomicBool::new(false)),
             clipboard: Default::default(),
+            locks: Default::default(),
         };
         let (sender, receiver) = calloop::channel::channel();
         for _ in 0..256 {

@@ -2183,6 +2183,7 @@ impl Runtime {
         let input_capture = crate::mutter::input_capture::Router::default();
         let remote_access_stops: std::sync::Arc<crate::mutter::RemoteAccessStops> =
             Default::default();
+        let remote_keyboard = crate::mutter::remote_desktop::Keyboard::default();
         event_loop
             .handle()
             .insert_source(
@@ -2199,6 +2200,7 @@ impl Runtime {
                     input_capture.sessions(),
                     session.greeter,
                     remote_access_stops.clone(),
+                    remote_keyboard.clone(),
                 ),
                 |event, _, rt: &mut Runtime| {
                     if let calloop::channel::Event::Msg(request) = event {
@@ -2513,8 +2515,8 @@ impl Runtime {
             #[cfg(feature = "drm")]
             capture_hdr: Default::default(),
             cast_outputs,
-            remote_keymap: Default::default(),
-            remote_modifiers: Default::default(),
+            remote_keymap: remote_keyboard.keymap,
+            remote_modifiers: remote_keyboard.modifiers,
             orientation: Default::default(),
             orientation_share,
             power_save: Default::default(),
@@ -2570,6 +2572,9 @@ impl Runtime {
             #[cfg(feature = "drm")]
             performance_trace: crate::performance_trace::Trace::from_env(),
         };
+        // RemoteDesktop's lock state reads these before any EIS connection.
+        runtime.publish_keymap();
+        runtime.publish_modifiers();
         runtime.animation_clock =
             crate::animation_clock::AnimationClock::from_env(runtime.state_publisher.is_some());
         runtime.wallpaper.set_wake(&runtime.wake);

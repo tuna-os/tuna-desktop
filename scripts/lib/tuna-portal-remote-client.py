@@ -235,6 +235,30 @@ elif mode == 'refresh':
 elif mode == 'modifiers':
     # R-EIS-MODIFIERS: the sender learns Caps Lock only from
     # ei_keyboard.modifiers: off at first, then on, then off.
+    # R-REMOTE-LOCKSTATE: the portal backend owns the Mutter session, so this
+    # process may not read its lock state.
+    def mutter(path, iface, method, args):
+        return bus.call_sync('org.gnome.Mutter.RemoteDesktop', path, iface, method, args, None,
+                             Gio.DBusCallFlags.NONE, 10000, None).unpack()
+    parent = '/org/gnome/Mutter/RemoteDesktop/Session'
+    xml, = mutter(parent, 'org.freedesktop.DBus.Introspectable', 'Introspect', None)
+    paths = [parent + '/' + node.path for node in Gio.DBusNodeInfo.new_for_xml(xml).nodes]
+    if not paths: raise RuntimeError('no live Mutter remote session to read')
+    for path in paths:
+        for name in ('CapsLockState', 'NumLockState'):
+            try:
+                mutter(path, 'org.freedesktop.DBus.Properties', 'Get',
+                       GLib.Variant('(ss)', ('org.gnome.Mutter.RemoteDesktop.Session', name)))
+            except GLib.Error as error:
+                remote = Gio.DBusError.get_remote_error(error)
+                if remote != 'org.freedesktop.DBus.Error.AccessDenied':
+                    raise RuntimeError(name + ' refused with ' + str(remote) + ', not AccessDenied')
+            else: raise RuntimeError('a foreign caller read ' + name)
+        properties, = mutter(path, 'org.freedesktop.DBus.Properties', 'GetAll',
+                             GLib.Variant('(s)', ('org.gnome.Mutter.RemoteDesktop.Session',)))
+        if {'CapsLockState', 'NumLockState'} & set(properties):
+            raise RuntimeError('GetAll gave a foreign caller the lock state')
+    print('remote lock state: foreign reads denied', flush=True)
     reply, fds = bus.call_with_unix_fd_list_sync('org.freedesktop.portal.Desktop', '/org/freedesktop/portal/desktop',
         interface, 'ConnectToEIS', GLib.Variant('(oa{sv})', (session, {})), None,
         Gio.DBusCallFlags.NONE, 30000, None, None)

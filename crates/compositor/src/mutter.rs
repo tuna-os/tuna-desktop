@@ -1983,6 +1983,7 @@ pub(crate) fn start(
     input_capture: input_capture::CaptureSessions,
     greeter: bool,
     stops: Arc<RemoteAccessStops>,
+    keyboard: remote_desktop::Keyboard,
 ) -> calloop::channel::Channel<ToLoop> {
     let (to_loop, from_dbus) = calloop::channel::channel();
     let _ = std::thread::Builder::new()
@@ -2030,6 +2031,7 @@ pub(crate) fn start(
                 remote: remote.clone(),
                 captures: sessions.clone(),
                 outputs: outputs.clone(),
+                keyboard: keyboard.clone(),
                 to_loop: to_loop.clone(),
                 next_id,
                 scan: scan.clone(),
@@ -2215,6 +2217,14 @@ pub(crate) fn start(
                         remote.remove(&remote_id);
                     }
                 }
+                // Grants revoked above are marked stopped and skipped.
+                let grants: Vec<_> = remote
+                    .lock()
+                    .map(|s| s.values().cloned().collect())
+                    .unwrap_or_default();
+                remote_desktop::publish_lock_changes(
+                    &conn, &grants, &keyboard, &authority, &signals,
+                );
                 let snapshot = sessions.lock().map(|s| s.clone()).unwrap_or_default();
                 let owners: Vec<String> = snapshot
                     .iter()

@@ -190,6 +190,7 @@ python3 /repo/scripts/lib/tuna-portal-remote-client.py /out/modifiers.png modifi
 python3 /repo/scripts/lib/tuna-portal-consent.py /out/a11y-modifiers.json grant remote
 wait "$client"
 grep -q '^libei modifiers: Caps Lock off again$' /out/modifiers.log
+grep -q '^remote lock state: foreign reads denied$' /out/modifiers.log
 # Keep a genuine external portal stream active across the lock transition.
 python3 /repo/scripts/lib/tuna-portal-remote-client.py /out/lock-grant.png revoke >/out/lock-grant.log 2>&1 & client=$!; pids="$pids $client"
 python3 /repo/scripts/lib/tuna-portal-consent.py /out/a11y-lock-grant.json grant remote
@@ -222,6 +223,7 @@ printf '%s\n' \
     'R-EIS-TOUCH pass genuine GNOME51 portal touchscreen grant: libei touch down, motion and up reach the real GTK client; the lock takes back a held contact, disconnects the sender and nothing sent afterwards arrives; a keyboard and pointer grant gets no touch device' \
     'R-EIS-REFRESH pass genuine GNOME51 portal grant: a layout change during a live libei connection replaces its keyboard with the new keymap, releases the held Shift and the new keyboard types in the real GTK client' \
     'R-EIS-MODIFIERS pass genuine GNOME51 portal grant: a libei sender is told Caps Lock is off, then on after it types Caps Lock, then off after it types it again, through ei_keyboard.modifiers' \
+    'R-REMOTE-LOCKSTATE pass genuine GNOME51 portal grant: a caller that does not own the live Mutter RemoteDesktop session is refused CapsLockState and NumLockState with AccessDenied and gets neither from GetAll' \
     "R-EIS-REVOKE pass a delivered libei client held its EIS connection while granted and was $(grep -h '^libei client disconnected ' /out/eis-revoke.log | cut -d' ' -f3-) by the compositor" \
     "R-GRD-ENABLE pass genuine gnome-remote-desktop 51 Desktop Sharing daemon with RDP on in its own settings: a FreeRDP client is refused while the user's rdp enable is off, streams once it is on, and is dropped ${grd_dropped_ms} ms after it is switched off; in the genuine grd binary, Handover is refused with every sharing switch on, Headless follows only rdp.headless and User also vnc" \
     'R-REMOTE-INDICATOR pass an admitted grd remote control session shows the Stop Screen Sharing panel button, absent before and after it' \
