@@ -224,6 +224,10 @@ jobs:
         if: '!cancelled()'
         env: *programs
         run: runa/wellbeing bin bin/runa-tuna
+      - name: The time a parent allows
+        if: '!cancelled()'
+        env: *programs
+        run: runa/parent bin bin/runa-tuna
       - name: The scrolling layout, its tour, and the coding agent's key
         if: '!cancelled()'
         env: *programs
