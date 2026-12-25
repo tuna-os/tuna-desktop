@@ -101,6 +101,8 @@ background primary-color '#202020'
 check "or not" sees 'count(0x20, 0x20, 0x20) > 500000'
 
 if agent run gsettings range org.gnome.desktop.interface accent-color >/dev/null 2>&1; then
+    # Do Not Disturb is there on every computer.
+    agent run gsettings set org.gnome.desktop.notifications show-banners false >/dev/null
     agent click menu:System >/dev/null
     check "Quick Settings open" shows 'button "Lock Screen"'
     # Something has to be on to have the colour: without a network, nothing is by itself.

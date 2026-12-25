@@ -14,6 +14,8 @@ pub struct Popup {
     pub cmds: Cmds,
     /// False before it comes in and once it goes away.
     pub shown: bool,
+    /// Alt is held.
+    pub alt: bool,
 }
 
 /// GNOME's OSDs and the workspace popup float this far above the bottom edge.

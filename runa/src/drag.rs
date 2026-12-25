@@ -15,6 +15,7 @@ use crate::grid;
 use crate::launcher::{Do, Item, Side};
 use crate::logic::{DropEdge, drop_edge};
 use crate::session::{Cmd, Session};
+use crate::spot::Spot;
 
 /// How far the pointer goes before a press is a drag.
 pub const FAR: f32 = 8.0;
@@ -58,6 +59,8 @@ pub struct Carried {
     pub session: Arc<Session>,
     pub item: Item,
     pub at: Live<[f32; 2]>,
+    /// The monitor that the surface is on.
+    pub on: Spot,
 }
 
 /// What other surfaces hear about a drag.
@@ -107,8 +110,8 @@ impl Dragging {
         Self { held: None, links }
     }
 
-    /// Follows a drag of `item`. `origin` is where the surface is on the screen, and `aim` finds
-    /// what is at a point of the screen.
+    /// Follows a drag of `item`. `origin` is where the surface is, and `aim` finds what is at a
+    /// point. Both, as the icon, go by the primary monitor.
     pub fn follow(
         &mut self,
         session: &Arc<Session>,
@@ -132,6 +135,7 @@ impl Dragging {
                         session: session.clone(),
                         item: item.clone(),
                         at: live.clone(),
+                        on: Spot::primary(session.screen),
                     })));
                     self.held = Some(Held {
                         item,
@@ -198,6 +202,7 @@ pub fn dash_at(s: &Session, held: &Held, at: [f32; 2]) -> Option<Target> {
     let Item::App(app) = &held.item else {
         return None;
     };
+    let at = s.dash_spot().here(at)?;
     let l = dash::layout(s, matches!(held.target, Some(Target::Dash(_))));
     if !s.launcher.pins || !l.has(at) {
         return None;
@@ -279,12 +284,12 @@ pub fn grid_at(
 /// Draws the dragged icon.
 pub fn carried(c: &Option<Carried>, _: &mut Cx<Option<Carried>>) -> El {
     let Some(c) = c else { return el() };
-    let half = grid::ICON / 2.0;
+    let [x, y] = c.on.at.map(|corner| -corner - grid::ICON / 2.0);
     let icon = direction::read(grid::picture(&c.session, &c.item, grid::ICON));
     el().w_full()
         .h_full()
         .a11y_hidden()
-        .child(icon.absolute(-half, -half).live_offset(&c.at))
+        .child(icon.absolute(x, y).live_offset(&c.at))
 }
 
 /// Sends what comes of a drag, and says whether to draw again.

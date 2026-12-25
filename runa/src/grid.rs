@@ -1,5 +1,5 @@
-//! The app grid: pages of apps and folders, turned by the wheel, the keyboard, the arrows at the
-//! sides and the dots below.
+//! The app grid: pages of apps and folders, turned by the wheel, fingers, the keyboard, the arrows
+//! at the sides and the dots below.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -15,7 +15,8 @@ use crate::keynav::{self, At, Keys, Place, Step};
 use crate::launcher::{Do, Item, Side, View};
 use crate::logic::{DropEdge, grid_move_in_pages};
 use crate::session::{Cmd, Cmds, Session};
-use crate::turning::{Turn, Turning};
+use crate::spot::Spot;
+use crate::turning::Turning;
 use crate::zoom;
 
 /// An item's size and the space between two.
@@ -30,6 +31,9 @@ pub const BOTTOM: f32 = 127.0;
 /// The arrows with the space around them.
 const ARROW: f32 = 60.0;
 const ARROW_ROOM: f32 = ARROW + 12.0;
+
+/// How far a mouse has to go to turn pages: a finger's way doesn't depend on it.
+pub const FINGERS_ONLY: f32 = f32::MAX;
 
 /// How long something rests between two others until they move aside.
 const ASIDE: Duration = Duration::from_millis(200);
@@ -176,14 +180,20 @@ impl Grid {
 
     fn wheel(&mut self, w: WheelEvent, tx: &mut Tx) {
         let (pages, width) = (self.pages().len(), self.session.screen.0);
-        match self.turning.wheel(&w, self.page, pages, width, tx.clock()) {
-            Turn::Nothing => tx.live_only(),
-            Turn::Moved => tx.instant(),
-            Turn::To(page) => {
-                self.page = page;
-                tx.animated();
-            }
+        let turn = self.turning.wheel(&w, self.page, pages, width, tx.clock());
+        turn.apply(&mut self.page, tx);
+    }
+
+    /// Follows a finger on the screen, which may be on something that can be `carried`. False when
+    /// it doesn't turn pages.
+    fn swiped(&mut self, d: &Drag, carried: bool, tx: &mut Tx) -> bool {
+        if self.drag.held.is_some() || !self.turning.takes(d, carried) {
+            return false;
         }
+        let (pages, width) = (self.pages().len(), self.session.screen.0);
+        let turn = self.turning.finger(d, self.page, pages, width, tx.clock());
+        turn.apply(&mut self.page, tx);
+        true
     }
 
     /// Has the others move aside for what is dragged.
@@ -195,6 +205,9 @@ impl Grid {
     }
 
     fn dragged(&mut self, item: &Item, d: &mut Drag, tx: &mut Tx) {
+        if self.swiped(d, true, tx) {
+            return;
+        }
         let session = self.session.clone();
         let page = self.page;
         let pages = self.pages().to_vec();
@@ -459,6 +472,9 @@ pub fn grid(g: &Grid, cx: &mut Cx<Grid>) -> El {
             g.wheel(w, tx);
             true
         })
+        .on_drag(|g: &mut Grid, d, tx| _ = g.swiped(d, false, tx))
+        .claims_drag_axis(true)
+        .drag_threshold(FINGERS_ONLY)
         .child(strip((width, height), g.page, &g.turning, pages))
         .child(
             dots(shown.len(), g.page, &g.turning, Grid::turn_to)
@@ -522,8 +538,13 @@ fn cell(g: &Grid, item: &Item, held: Option<&drag::Held>) -> El {
                 tile,
                 id,
                 |g: &Grid| {
-                    let origin = [0.0, top(g.session.screen)];
-                    (origin, app_menu::Side::Beside, zoom::What::Tile(ICON))
+                    let (on, what) = (Spot::primary(g.session.screen), zoom::What::Tile(ICON));
+                    (
+                        on,
+                        [0.0, top(g.session.screen)],
+                        app_menu::Side::Beside,
+                        what,
+                    )
                 },
                 |g| &g.cmds,
             )
@@ -546,7 +567,7 @@ fn launching(id: &str, cmd: Cmd, new: bool) -> impl Fn(&mut Grid, &mut Tx) + 'st
         let what = zoom::What::Tile(ICON);
         zoom::launch::<Grid>(
             &format!("app-{id}"),
-            origin,
+            (Spot::primary(g.session.screen), origin),
             &g.session,
             (&id, new),
             what,
@@ -556,20 +577,18 @@ fn launching(id: &str, cmd: Cmd, new: bool) -> impl Fn(&mut Grid, &mut Tx) + 'st
     }
 }
 
-/// Opens the menu of an app on a secondary press, a long touch and the keys for it. `place` says
-/// where the surface is on the screen, and on which side the menu goes.
-pub fn menu<S: 'static>(
-    tile: El,
-    id: &str,
-    place: fn(&S) -> ([f32; 2], app_menu::Side, zoom::What),
-    cmds: fn(&S) -> &Cmds,
-) -> El {
+/// The monitor of a surface, where on it that is, and on which side of what a menu goes.
+type Origin = (Spot, [f32; 2], app_menu::Side, zoom::What);
+
+/// Opens the menu of an app on a secondary press, a long touch and the keys for it.
+pub fn menu<S: 'static>(tile: El, id: &str, place: fn(&S) -> Origin, cmds: fn(&S) -> &Cmds) -> El {
     let open = {
         let id = id.to_owned();
         move |s: &mut S, p: PointerEvent, tx: &mut Tx| {
-            let ([left, top], side, what) = place(s);
+            let (on, [left, top], side, what) = place(s);
             let icon = [p.window_x - p.x + left, p.window_y - p.y + top, p.w, p.h];
             let at = Anchor {
+                on,
                 icon,
                 what,
                 side,

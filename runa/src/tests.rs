@@ -107,7 +107,9 @@ impl From<Answer> for Typed {
     fn from(answer: Answer) -> Self {
         match answer {
             Answer::Unlock(typed) => Self::Unlock(typed.into_string()),
-            Answer::Prompt { id, values, check } => {
+            Answer::Prompt {
+                id, values, check, ..
+            } => {
                 let values = values.into_iter().map(|v| v.into_string()).collect();
                 Self::Prompt(id, values, check)
             }
@@ -274,6 +276,7 @@ fn popup(view: fn(&Popup, &mut Cx<Popup>) -> El, s: Session) -> Surface<Popup> {
             session,
             cmds,
             shown: true,
+            alt: false,
         },
         view,
         (600.0, 260.0),
@@ -658,6 +661,7 @@ pub fn over_the_screen(view: fn(&Popup, &mut Cx<Popup>) -> El, s: Session) -> Su
         session,
         cmds,
         shown: true,
+        alt: false,
     };
     Surface::new(make, view, (1280.0, 800.0), s)
 }
@@ -687,6 +691,7 @@ fn a_restart_says_who_is_signed_in_and_offers_updates() {
         let ending = Ending {
             install,
             low_battery,
+            boot_menu: false,
             people: people.map(|(name, icon)| (name.into(), icon)).into(),
         };
         let session = Session {
@@ -714,6 +719,36 @@ fn a_restart_says_who_is_signed_in_and_offers_updates() {
         !read.contains("Install") && !read.contains("battery"),
         "{read}"
     );
+}
+
+#[test]
+fn alt_offers_the_boot_menu_of_a_restart() {
+    let with = |boot_menu| {
+        let mut asks = log_out();
+        let restart = Cmd::EndSession(Some(PowerAction::Restart));
+        asks.buttons[1] = ("Restart", restart);
+        let session = Session {
+            dialog: Some(asks),
+            ending: Some(Ending {
+                boot_menu,
+                ..Ending::default()
+            }),
+            ..session()
+        };
+        over_the_screen(dialogs::dialog, session)
+    };
+    let alt = |dialog: &mut Surface<Popup>, on| {
+        dialog.runtime.update(move |p, _| p.alt = on);
+        dialog.settle();
+        let read = dialog.read();
+        (read.contains("Boot Options"), read.contains("answer-1"))
+    };
+    let mut dialog = with(true);
+    assert_eq!(alt(&mut dialog, false), (false, true));
+    assert_eq!(alt(&mut dialog, true), (true, false));
+    assert_eq!(dialog.click("boot-options"), [Cmd::BootOptions]);
+    assert_eq!(alt(&mut dialog, false), (false, true));
+    assert_eq!(alt(&mut with(false), true), (false, true));
 }
 
 #[test]
@@ -962,6 +997,91 @@ fn a_closed_question_takes_no_answer() {
     assert_eq!(s.click_to_answer("submit"), []);
 }
 
+#[test]
+fn the_shield_takes_the_place_of_the_question_and_no_password() {
+    let limit = |view| LockView {
+        limit: true,
+        ..view
+    };
+    let key = |key| KeyEvent {
+        key,
+        mods: Default::default(),
+    };
+    // Typed blindly at the clock, it only brings up the shield.
+    let mut s = lock_screen(limit(LockView::default()));
+    assert!(!s.read().contains("Screen Time Limit"));
+    s.early("hunter2");
+    assert_eq!(s.commands()[0], Cmd::ShowPrompt(false));
+    assert!(!s.follow(limit(asked())), "nothing gets the keys");
+    let read = s.read();
+    assert!(read.contains("Screen Time Limit Reached") && read.contains("Ada"));
+    assert!(s.runtime.find("answer").is_none() && s.runtime.find("submit").is_none());
+    s.early("hunter2");
+    assert!(s.runtime.state.key(&key(Key::Enter), true));
+    assert!(!s.runtime.state.key(&key(Key::Tab), true));
+    assert_eq!((s.commands(), s.answers()), (vec![], vec![]));
+    assert_eq!(s.click("more-time"), [Cmd::MoreTime]);
+    assert!(s.runtime.state.key(&key(Key::Escape), false));
+    assert_eq!(s.commands(), [Cmd::ClosePrompt]);
+    // The question comes back empty, and with the keys.
+    assert!(s.follow(asked()));
+    s.commands();
+    assert_eq!(s.click_to_answer("submit"), answer(""));
+
+    // What was typed before goes when the time is up.
+    s.early("hunter2");
+    s.follow(limit(LockView {
+        clears: 1,
+        ..asked()
+    }));
+    s.follow(LockView {
+        clears: 2,
+        ..asked()
+    });
+    s.commands();
+    assert_eq!(s.click_to_answer("submit"), answer(""));
+}
+
+#[test]
+fn a_parent_answers_over_the_lock_screen() {
+    let over = |approval, view| LockView { approval, ..view };
+    let mut s = lock_screen(asked());
+    s.early("hunter2");
+    s.commands();
+    assert!(s.follow(over(Some(authentication(3)), asked())));
+    assert_eq!(s.runtime.state.first(), "field-0");
+    let read = s.read();
+    assert!(read.contains("Change the time"), "{read}");
+    s.runtime
+        .update(|l, tx| tx.focus_when_shown(l.first(), true));
+    s.settle();
+    s.press(Key::Text("p".into()));
+    assert_eq!(s.press_to_answer(Key::Enter), reply(3, &["p"], false));
+    // Keys that nothing has go nowhere: not to the question below.
+    let key = KeyEvent {
+        key: Key::Text("x".into()),
+        mods: Default::default(),
+    };
+    assert!(!s.runtime.state.key(&key, true));
+    assert_eq!(s.press(Key::Escape), [Cmd::Refuse(3)]);
+    s.press(Key::Text("p".into()));
+    assert!(s.follow(asked()), "the question has the keys again");
+    assert_eq!(s.runtime.state.first(), "answer");
+    s.commands();
+    assert_eq!(s.click_to_answer("submit"), answer("hunter2"));
+    // Another one starts empty.
+    s.follow(over(Some(authentication(4)), asked()));
+    assert_eq!(s.click_to_answer("ok"), []);
+    // One that is there without a lock is not for here.
+    let open = Session {
+        locked: false,
+        ..locked(over(Some(authentication(5)), asked()))
+    };
+    s.runtime.state.set(Arc::new(open));
+    s.redraw();
+    assert!(!s.read().contains("Change the time"));
+}
+
 pub(crate) fn asks(prompt: Prompt) -> Session {
     Session {
         prompt: Some(prompt),
@@ -1144,6 +1264,63 @@ fn a_question_without_a_field_is_answered_by_its_buttons() {
     }));
     assert_eq!(ui.press_to_answer(Key::Enter), reply(9, &[], false));
     assert_eq!(ui.click("cancel"), [Cmd::Refuse(9)]);
+}
+
+#[test]
+fn a_volume_says_how_it_is_encrypted() {
+    let field = |label: &str, needs| PromptField {
+        label: label.into(),
+        needs,
+        ..Default::default()
+    };
+    let options = ["Hidden Volume", "Windows System Volume", "Uses Keyfiles"];
+    let prompt = Prompt {
+        user: None,
+        options: options.map(str::to_owned).into(),
+        instead: Some(("Use Disks instead".into(), Some("Open Disks".into()))),
+        fields: vec![
+            field("PIM Number", Needs::Pim),
+            field("Password", Needs::Nothing),
+        ],
+        ok: "Unlock".into(),
+        ..authentication(3)
+    };
+    let mut ui = prompt_dialog(asks(prompt));
+    ui.write("hunter2");
+    ui.click("field-0");
+    ui.write("12ab");
+    assert_eq!(ui.click_to_answer("ok"), []);
+    assert!(ui.read().contains("The PIM must be a number or empty"));
+    ui.click("field-0");
+    ui.write("485");
+    ui.click("option-0");
+    ui.click("ok");
+    match ui.answers.try_recv() {
+        Ok(Answer::Prompt { id: 3, options, .. }) => assert_eq!(options, [true, false, false]),
+        other => panic!("{other:?}"),
+    }
+    // Keyfiles are for another program.
+    ui.click("option-2");
+    assert!(ui.read().contains("Use Disks instead") && ui.runtime.find("ok").is_none());
+    assert_eq!(ui.click("instead"), [Cmd::Instead(3)]);
+}
+
+#[test]
+fn a_question_about_a_mount_has_its_own_buttons() {
+    let mut ui = prompt_dialog(asks(Prompt {
+        user: None,
+        fields: vec![],
+        choosing: true,
+        choices: vec![(1, "Cancel".into()), (0, "Unmount Anyway".into())],
+        apps: vec![("org.example.Files".into(), "Files".into())],
+        ..authentication(3)
+    }));
+    let read = ui.read();
+    assert!(read.contains("Files") && read.contains("Unmount Anyway"));
+    assert!(ui.runtime.find("ok").is_none() && ui.runtime.find("cancel").is_none());
+    assert_eq!(ui.press(Key::Enter), [Cmd::Pick(3, 1)]);
+    assert_eq!(ui.click("choice-0"), [Cmd::Pick(3, 0)]);
+    assert_eq!(ui.press(Key::Escape), [Cmd::Refuse(3)]);
 }
 
 #[test]

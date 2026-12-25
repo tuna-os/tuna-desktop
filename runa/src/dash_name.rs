@@ -47,6 +47,7 @@ pub fn show(surface: &OverlayHandle<Card>, named: Option<Named>) {
         });
     };
     let [x, y, width, height] = dash::name_rect(&named);
+    surface.set_display(named.on.target.clone());
     surface.resize((width, height));
     surface.set_placement(Some(OverlayPlacement::Rect {
         x,
@@ -92,6 +93,7 @@ mod tests {
         rt.frame(0.0);
         let named = Named {
             name: "Files".into(),
+            on: Default::default(),
             at: [600.0, 700.0],
             edge: ScreenEdge::Bottom,
         };

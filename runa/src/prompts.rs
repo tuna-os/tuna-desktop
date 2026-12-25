@@ -18,6 +18,8 @@ use zeroize::Zeroizing;
 use crate::consent::{self, Choice};
 use crate::keyring_prompter::{self as keyring, Kind};
 use crate::location::{LocationAgent, LocationPrompt};
+use crate::mount_handler;
+use crate::mount_rules;
 use crate::network_agent::{self as network, NetworkAgent};
 use crate::network_secrets::{Field, Secret};
 use crate::polkit::{self, PolkitAgent};
@@ -31,7 +33,19 @@ enum Source {
     Polkit,
     Network,
     Keyring,
+    /// A mount, by a number of its own: there can be several.
+    Mount(u64),
 }
+
+/// The user's answer about a mount.
+pub enum MountAnswer {
+    Refused,
+    Chosen(i32),
+    /// A value for each field, the check boxes above them, and the one below.
+    Typed(Vec<Typed>, Vec<bool>, bool),
+}
+
+type OnMount = Rc<dyn Fn(MountAnswer)>;
 
 /// Who asks for permission.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -48,10 +62,11 @@ struct Permission {
 }
 
 /// The questions there are.
-struct Board {
+pub struct Board {
     last: Cell<u64>,
     prompts: RefCell<Vec<(Source, Prompt)>>,
     permissions: RefCell<BTreeMap<Topic, Permission>>,
+    mounts: RefCell<BTreeMap<u64, OnMount>>,
     /// Shows the first question again, later: this is called in the middle of things.
     changed: Box<dyn Fn()>,
 }
@@ -89,6 +104,30 @@ impl Board {
     fn remove(&self, source: Source) {
         self.prompts.borrow_mut().retain(|(s, _)| *s != source);
         (self.changed)();
+    }
+
+    /// Asks something about a mount. Returns the number it has here.
+    pub fn ask_mount(&self, prompt: Prompt, answered: OnMount) -> u64 {
+        let mount = self.next();
+        self.mounts.borrow_mut().insert(mount, answered);
+        self.put(Source::Mount(mount), prompt);
+        mount
+    }
+
+    pub fn edit_mount(&self, mount: u64, change: impl FnOnce(&mut Prompt)) {
+        self.edit(Source::Mount(mount), change);
+    }
+
+    pub fn close_mount(&self, mount: u64) {
+        self.mounts.borrow_mut().remove(&mount);
+        self.remove(Source::Mount(mount));
+    }
+
+    fn tell_mount(&self, mount: u64, answer: MountAnswer) {
+        let answered = self.mounts.borrow().get(&mount).cloned();
+        if let Some(answered) = answered {
+            answered(answer);
+        }
     }
 }
 
@@ -321,6 +360,7 @@ impl Prompts {
             last: Cell::default(),
             prompts: RefCell::default(),
             permissions: RefCell::default(),
+            mounts: RefCell::default(),
             changed: Box::new(changed.clone()),
         });
         let polkit = PolkitAgent::new(|_| Box::new(PolkitView(board.clone())));
@@ -384,6 +424,7 @@ impl Prompts {
         located: impl Fn(Option<&str>) + 'static,
     ) -> Rc<Self> {
         let me = Self::new(changed, shortcuts, located);
+        mount_handler::start(&me.board);
         polkit::start(me.polkit.clone());
         network::start(me.network.clone());
         let (keyring, location) = (me.keyring.clone(), me.location.clone());
@@ -399,9 +440,10 @@ impl Prompts {
         me
     }
 
-    /// The session has been locked or unlocked. The keyring asks nothing meanwhile, and a program
-    /// that wants the shortcuts has to ask again.
+    /// The session has been locked or unlocked. polkit waits meanwhile, but for a parent's approval,
+    /// the keyring asks nothing, and a program that wants the shortcuts has to ask again.
     pub fn lock(&self, locked: bool) {
+        self.polkit.set_locked(locked);
         self.keyring.sync_lock(Some(locked));
         if locked && self.asks_for(Topic::Shortcuts) {
             self.shortcuts.dismiss();
@@ -420,6 +462,18 @@ impl Prompts {
     /// The question to show.
     pub fn first(&self) -> Option<Prompt> {
         self.board.prompts.borrow().first().map(|(_, p)| p.clone())
+    }
+
+    /// The question to show on the lock screen: only a parent's approval of more screen time.
+    pub fn approval(&self) -> Option<Prompt> {
+        let prompts = self.board.prompts.borrow();
+        let (_, prompt) = prompts.iter().find(|(s, _)| *s == Source::Polkit)?;
+        self.polkit.on_lock_screen().then(|| prompt.clone())
+    }
+
+    /// Where mounts ask.
+    pub fn board(&self) -> &Rc<Board> {
+        &self.board
     }
 
     /// The permission to ask for.
@@ -466,8 +520,8 @@ impl Prompts {
         prompts.iter().find(|(_, p)| p.id == id).map(|(s, _)| *s)
     }
 
-    /// The user's answer to a question: a value for each field, and the check mark.
-    pub fn reply(&self, id: u64, values: Vec<Typed>, check: bool) {
+    /// The user's answer to a question: a value for each field, the check mark, and the options.
+    pub fn reply(&self, id: u64, values: Vec<Typed>, check: bool, options: &[bool]) {
         match self.source(id) {
             Some(Source::Polkit) => {
                 if let Some(password) = values.first() {
@@ -480,6 +534,10 @@ impl Prompts {
                 self.network.submit(values);
             }
             Some(Source::Keyring) => self.answer_keyring(values, check),
+            Some(Source::Mount(mount)) => {
+                let answer = MountAnswer::Typed(values, options.to_vec(), check);
+                self.board.tell_mount(mount, answer);
+            }
             None => {}
         }
     }
@@ -541,7 +599,28 @@ impl Prompts {
             Some(Source::Polkit) => self.polkit.finish(false),
             Some(Source::Network) => self.network.dismiss(),
             Some(Source::Keyring) => self.end_keyring(keyring::Event::Cancel),
+            Some(Source::Mount(mount)) => self.board.tell_mount(mount, MountAnswer::Refused),
             None => {}
+        }
+    }
+
+    /// The user picked one of a question's choices, by its number.
+    pub fn choose(&self, id: u64, choice: i32) {
+        let offered = {
+            let prompts = self.board.prompts.borrow();
+            let asked = prompts.iter().find(|(_, p)| p.id == id);
+            asked.is_some_and(|(_, p)| p.choices.iter().any(|(n, _)| *n == choice))
+        };
+        if let Some(Source::Mount(mount)) = self.source(id).filter(|_| offered) {
+            self.board.tell_mount(mount, MountAnswer::Chosen(choice));
+        }
+    }
+
+    /// The user goes to another app with a volume that needs keyfiles.
+    pub fn instead(&self, id: u64) {
+        if let Some(Source::Mount(_)) = self.source(id) {
+            mount_rules::open_disks();
+            self.refuse(id);
         }
     }
 }
@@ -635,7 +714,7 @@ pub(crate) mod tests {
         (view, heard)
     }
 
-    fn secrets(values: &[&str]) -> Vec<Typed> {
+    pub(crate) fn secrets(values: &[&str]) -> Vec<Typed> {
         let typed = |v: &&str| Typed::from(rune::SecretString::from(*v));
         values.iter().map(typed).collect()
     }
@@ -713,7 +792,7 @@ pub(crate) mod tests {
         // The client asks again, or somebody else does, while the user presses Enter.
         view.close();
         polkit(&p);
-        p.reply(id, secrets(&["hunter2"]), false);
+        p.reply(id, secrets(&["hunter2"]), false, &[]);
         p.refuse(id);
         assert!(heard.borrow().is_empty() && p.first().is_some());
     }
@@ -723,12 +802,12 @@ pub(crate) mod tests {
         let (p, _) = prompts();
         let (_view, heard) = keyring_asks(&p, true);
         let id = p.first().unwrap().id;
-        p.reply(id, secrets(&["one", "two"]), false);
+        p.reply(id, secrets(&["one", "two"]), false, &[]);
         assert_eq!(*heard.borrow(), [keyring::MISMATCH]);
         let shown = p.first().unwrap();
         assert!(shown.open && shown.id == id && shown.wiggles == 1);
-        p.reply(id, secrets(&["one", "one"]), true);
-        p.reply(id, secrets(&["one", "one"]), true);
+        p.reply(id, secrets(&["one", "one"]), true, &[]);
+        p.reply(id, secrets(&["one", "one"]), true, &[]);
         assert_eq!(heard.borrow()[1..], ["password one true"]);
         assert!(
             !p.first().unwrap().open,

@@ -90,8 +90,22 @@ check "another drive is there" shows "“Second Stick” connected"
 drive Unplug
 check "until it is unplugged" hides "“Second Stick” connected"
 drive Plug "Locked Stick" true
-check "an encrypted drive stays locked" logged "refused Locked Stick"
-hides "“Locked Stick” connected" || fail "a locked drive is offered"
+check "an encrypted drive asks for its passphrase" shows "Enter a passphrase"
+agent type "the wrong one" >/dev/null; agent key Return >/dev/null
+check "a wrong one doesn't open it" logged "wrong passphrase for Locked Stick"
+check "and is asked for again" shows "Sorry, that didn’t work. Please try again."
+! logged "mounted Locked Stick" || fail "it is still locked"
+agent type "opens the stick" >/dev/null; agent key Return >/dev/null
+check "the right one does" logged "mounted Locked Stick"
+check "and the question is over" hides "Enter a passphrase"
+check "the user hears of it" shows "“Locked Stick” connected"
+drive Unplug
+drive Plug "Other Stick" true
+check "another one asks too" shows "Enter a passphrase"
+agent key Escape >/dev/null
+check "without an answer it stays locked" logged "refused Other Stick"
+check "and nothing is asked any more" hides "Enter a passphrase"
+hides "“Other Stick” connected" || fail "a locked drive is offered"
 drive Unplug
 
 requests=$dir/requests

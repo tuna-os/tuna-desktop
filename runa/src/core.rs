@@ -56,7 +56,7 @@ use crate::pad_osd::Pads;
 use crate::parts::{Part, Parts};
 use crate::permits::Permits;
 use crate::pictures::Pictures;
-use crate::power::{self, EndSession, People, Wanted};
+use crate::power::{self, Choice, EndSession, People, Wanted};
 use crate::programs::{self, Asked, Programs};
 use crate::prompts::Prompts;
 use crate::recording::{Area, Recording};
@@ -75,6 +75,7 @@ use crate::sharing::Sharing;
 use crate::shell_dbus::{AcceleratorRequest, Service};
 use crate::shortcuts::{self, Does};
 use crate::shortcuts_overlay;
+use crate::spot::Screen;
 use crate::switch_user::{self, SwitchUser};
 use crate::switcher::{Follow, Switcher};
 use crate::thunderbolt::{self, Notice, Show, Thunderbolt};
@@ -226,6 +227,10 @@ struct Core {
     battery_low: bool,
     /// Ends the count of the screen time.
     screen_time: Option<Rc<dyn Fn()>>,
+    /// Asks a parent for more time.
+    more_time: Option<Rc<dyn Fn()>>,
+    /// Whether a parent has set limits, reached or not.
+    limited: Option<Rc<dyn Fn() -> bool>>,
     lockdown: Option<gio::Settings>,
     /// `org.gnome.ScreenSaver`, which other programs lock the session with.
     screensaver: Option<Rc<screensaver::Service>>,
@@ -261,6 +266,7 @@ struct Core {
     blur: Option<Blur>,
     dock: Dock,
     dock_timer: Option<glib::SourceId>,
+    screens: Vec<Screen>,
     /// While the dock shows the trash.
     trash: Option<gio::FileMonitor>,
     /// Where the compositor was told that the icons of the windows are, and in which connection.
@@ -398,6 +404,8 @@ fn run(
         switch_user_timer: None,
         battery_low: false,
         screen_time: None,
+        more_time: None,
+        limited: None,
         lockdown: settings("org.gnome.desktop.lockdown"),
         screensaver: None,
         ending: None,
@@ -421,6 +429,7 @@ fn run(
         blur: None,
         dock: Dock::default(),
         dock_timer: None,
+        screens: Vec::new(),
         trash: None,
         icons: Default::default(),
         activities: Default::default(),
@@ -439,6 +448,7 @@ fn run(
     };
     core.borrow_mut().services = Some(services);
     start_extras(&core);
+    start_prompts(&core);
     start_own_notices(&core);
     start_recording(&core);
     start_thunderbolt(&core);
@@ -448,7 +458,6 @@ fn run(
     follow_tray(&core);
     start_extensions(&core);
 
-    start_prompts(&core);
     let input = {
         let core = core.clone();
         Input::start(move || {
@@ -601,6 +610,10 @@ fn listen(
 fn command(core: &Shared, cmd: Cmd) {
     match cmd {
         Cmd::Displays => show_again(core),
+        Cmd::Screens(screens) => {
+            core.borrow_mut().screens = screens;
+            follow(core);
+        }
         Cmd::Alive => crate::guard::alive(crate::guard::Thread::Session),
         Cmd::LockAgain => {
             let core = core.clone();
@@ -619,11 +632,16 @@ fn take(core: &Shared, answer: Answer) {
         Answer::Unlock(typed) => {
             authenticate(core, |auth, control| auth.answer(control, typed));
         }
-        Answer::Prompt { id, values, check } => {
+        Answer::Prompt {
+            id,
+            values,
+            check,
+            options,
+        } => {
             // Their answers come back to the core.
             let prompts = core.borrow().prompts.clone();
             if let Some(prompts) = prompts {
-                prompts.reply(id, values, check);
+                prompts.reply(id, values, check, &options);
             }
         }
     }
@@ -688,6 +706,9 @@ fn follow_lock(core: &Shared) {
         date: logic::lock_date_text(now.date()),
         name: logic::real_name(),
         hint: c.session.lock.hint,
+        limit: c.auth.limited(),
+        // It stays until the agent, which hears of the lock later, says otherwise.
+        approval: c.session.lock.approval.take(),
         ..c.auth.view().clone()
     };
     if lock.prompt {
@@ -770,6 +791,7 @@ fn refresh(core: &Shared) {
         if known {
             prompts.lock(locked);
         }
+        core.borrow_mut().session.lock.approval = prompts.approval().filter(|_| locked);
     }
     let c = &mut *core.borrow_mut();
     if let Some(recording) = &c.recording {
@@ -940,7 +962,9 @@ fn follow_lockdown(c: &mut Core) {
     c.session.switch_user = c.switch_user.offered(may_switch_user(c), c.session.locked);
     let denied = |(w, _): &mut (Wanted, u32)| !end_session::action_allowed(w.content.action, !kept);
     if let Some((wanted, _)) = c.ending.take_if(denied) {
-        c.end_session.iter().for_each(|e| e.answer(&wanted, false));
+        c.end_session
+            .iter()
+            .for_each(|e| e.answer(&wanted, Choice::No));
     }
 }
 
@@ -1009,13 +1033,9 @@ fn follow_dock(core: &Shared, c: &mut Core) {
         timer.remove();
     }
     let outputs = c.control.as_ref().map_or(&[][..], |c| c.outputs());
-    let primary = outputs.iter().find(|o| o.primary).or(outputs.first());
-    let primary = primary.map(|o| o.name.clone());
-    let held = c.session.launcher.menu.is_some();
-    let overview = c.session.overview;
-    let wait = c
-        .dock
-        .follow(Instant::now(), primary.as_deref(), overview, held);
+    c.dock.place(outputs, &c.screens, c.session.screen);
+    let held = c.session.launcher.menu.as_ref().map(|m| &m.at.on);
+    let wait = c.dock.follow(Instant::now(), c.session.overview, held);
     if let Some(wait) = wait {
         rearm(core, &mut c.dock_timer, wait, |c| c.dock_timer = None);
     }
@@ -1439,7 +1459,15 @@ fn start_own_notices(core: &Shared) {
         }
     };
     let attention = WindowAttention::new(notify.clone(), Rc::new(activate));
-    let media = RemovableMedia::start(|_, _| ShellMountOperation::new(), notify.clone());
+    let media = {
+        let prompts = core.borrow().prompts.clone();
+        let board = prompts.map(|p| p.board().clone());
+        board.and_then(|board| {
+            let operation =
+                move |volume: &_, dialog| ShellMountOperation::new(&board, volume, dialog);
+            RemovableMedia::start(operation, notify.clone())
+        })
+    };
     captive_portal::start(notify);
     let shell = core.borrow().shell.clone();
     if let Some(shell) = &shell {
@@ -1664,17 +1692,50 @@ fn start_screen_time(core: &Shared) {
                 })
         }
     };
+    let limit = {
+        let core = core.clone();
+        move |reached| {
+            let c = &mut *core.borrow_mut();
+            // The next tick tries again.
+            let Some(control) = c.control.as_mut() else {
+                return false;
+            };
+            control
+                .reconcile_parental_lock(reached)
+                .unwrap_or_else(|e| {
+                    eprintln!("runa-tuna: wellbeing: parental lock send failed: {e}");
+                    false
+                })
+        }
+    };
+    let shield = {
+        let core = core.clone();
+        move |reached| {
+            if core.borrow().auth.limited() == reached {
+                return;
+            }
+            if core.borrow_mut().auth.limit(reached) {
+                authenticate(&core, Auth::start_over);
+            }
+            refresh(&core);
+        }
+    };
     let own = core.borrow().own.clone();
-    let end = screen_time::start(
+    let parent = screen_time::start(
         own,
         screen_time::Means {
             countdown: Box::new(countdown),
             countdown_ends: Box::new(countdown_ends),
             lock: Box::new(lock),
             effects: Box::new(effects),
+            limit: Box::new(limit),
+            shield: Box::new(shield),
         },
     );
-    core.borrow_mut().screen_time = Some(end);
+    let c = &mut *core.borrow_mut();
+    c.screen_time = Some(parent.shutdown);
+    c.more_time = Some(parent.request_extension);
+    c.limited = Some(parent.session_limits_enabled);
 }
 
 /// Has a tray for as long as the user wants one. Its name on the bus goes with it, so that no
@@ -1953,10 +2014,7 @@ fn handle(core: &Shared, message: Handled) {
             core.borrow().blur.iter().for_each(|b| b.near(near));
         }
         Handled::DockPressure { output } => {
-            let c = &mut *core.borrow_mut();
-            let outputs = c.control.as_ref().map_or(&[][..], |c| c.outputs());
-            let primary = outputs.iter().find(|o| o.primary).or(outputs.first());
-            c.dock.pushed(&output, primary.map(|o| o.name.as_str()));
+            core.borrow_mut().dock.pushed(&output);
         }
         Handled::ShowOsd {
             connector,
@@ -2175,6 +2233,8 @@ fn execute(core: &Shared, cmd: Cmd) {
     let cmd = match (cmd, prompts) {
         (Cmd::Refuse(id), Some(p)) => return p.refuse(id),
         (Cmd::Permit(id, choice), Some(p)) => return p.permit(id, choice),
+        (Cmd::Pick(id, choice), Some(p)) => return p.choose(id, choice),
+        (Cmd::Instead(id), Some(p)) => return p.instead(id),
         (cmd, _) => cmd,
     };
     let extensions = core.borrow().extensions.clone();
@@ -2183,6 +2243,11 @@ fn execute(core: &Shared, cmd: Cmd) {
         None => Some(cmd),
     };
     let Some(cmd) = left else { return };
+    if let Cmd::MoreTime = cmd {
+        let more = core.borrow().more_time.clone();
+        let more = more.filter(|_| core.borrow().auth.limited());
+        return more.iter().for_each(|more| more());
+    }
     if let Cmd::CompleteRun(line) = cmd {
         return complete(core, line);
     }
@@ -2424,8 +2489,19 @@ fn execute(core: &Shared, cmd: Cmd) {
             // The button may be of a dialog that is gone.
             let fits = |(w, _): &mut (Wanted, u32)| answer.is_none_or(|a| a == w.content.action);
             if let Some((wanted, _)) = c.ending.take_if(fits) {
-                let yes = answer.is_some();
-                c.end_session.iter().for_each(|e| e.answer(&wanted, yes));
+                let answer = match answer {
+                    Some(_) => Choice::Yes,
+                    None => Choice::No,
+                };
+                let served = c.end_session.iter();
+                served.for_each(|e| e.answer(&wanted, answer));
+            }
+            Ok(())
+        }
+        (Cmd::BootOptions, _) => {
+            if let Some((wanted, _)) = c.ending.take_if(|(w, _)| w.boot_menu) {
+                let served = c.end_session.iter();
+                served.for_each(|e| e.answer(&wanted, Choice::BootMenu));
             }
             Ok(())
         }
@@ -2457,7 +2533,9 @@ fn execute(core: &Shared, cmd: Cmd) {
             Ok(())
         }
         (Cmd::Run(line, terminal), _) => {
-            c.session.run = match commands::run(&line, terminal) {
+            // GNOME has no words of its own for a child.
+            let internal = !c.limited.as_ref().is_some_and(|limited| limited());
+            c.session.run = match commands::run(&line, terminal, internal) {
                 Ok(()) => None,
                 Err(error) => Some(RunCommand {
                     error: Some(error),
@@ -2652,6 +2730,7 @@ fn show_dialogs(c: &mut Core) {
             low_battery: wanted
                 .content
                 .battery_warning(c.battery_low, wanted.checked()),
+            boot_menu: wanted.boot_menu,
             people: people.map(|(name, file)| (name, picture(file))).collect(),
         };
         (dialog, more)
@@ -3239,6 +3318,18 @@ fn end_session(core: &Shared, wanted: Option<Wanted>) {
         let seconds = w.seconds;
         (w, seconds)
     });
+    let restarts = |(w, _): &(Wanted, u32)| w.content.action == PowerAction::Restart;
+    if c.ending.as_ref().is_some_and(restarts) {
+        let core = core.clone();
+        glib::spawn_future_local(async move {
+            let boot_menu = power::has_boot_menu().await;
+            // Whatever dialog is there by now: the computer is the same.
+            if let Some((wanted, _)) = core.borrow_mut().ending.as_mut().filter(|e| restarts(e)) {
+                wanted.boot_menu = boot_menu;
+            }
+            refresh(&core);
+        });
+    }
     if c.ending.is_some() {
         let (core, own) = (core.clone(), Rc::downgrade(&served));
         served.count_down(move || {
@@ -3256,7 +3347,7 @@ fn end_session(core: &Shared, wanted: Option<Wanted>) {
             if !going && let Some(served) = own.upgrade() {
                 served.forget();
                 if let Some(wanted) = done {
-                    served.answer(&wanted, true);
+                    served.answer(&wanted, Choice::Yes);
                 }
             }
             refresh(&core);
@@ -3425,8 +3516,8 @@ fn use_dock(c: &mut Core, what: dock::Do) {
     let focused = c.session.windows.iter().find(|w| w.focused).map(|w| w.id);
     let focused = c.dock.focused(focused);
     match what {
-        dock::Do::Over(over) => c.dock.point(over),
-        dock::Do::AtEdge(on) => c.dock.point_at_edge(on),
+        dock::Do::Over(on, over) => c.dock.point(&on, over),
+        dock::Do::AtEdge(on, over) => c.dock.point_at_edge(&on, over),
         dock::Do::Open(uri) => {
             let none = gio::AppLaunchContext::NONE;
             if let Err(e) = gio::AppInfo::launch_default_for_uri(&uri, none) {

@@ -62,4 +62,5 @@ The shell also owns `org.gtk.MountOperationHandler` (`mount_handler.rs`: AskPass
 ShowProcesses names the apps holding the volume, found from GLib's launch record or the process's systemd app unit; GNOME matches the pid of an app's windows instead, so a helper process is listed here under its app and not there.
 In the nested session a D-Bus client drives all four methods through the real dialogs (G-MOUNT-HANDLER, MOUNT-PROCESSES);
 not yet exercised from a real gvfs or sandboxed client.
+Runa Tuna runs the same files under dialogs of its own; `runa/prompts` drives the handler in a session.
 Remaining: per-app permissions through Settings (blocked on `malcontent` in the tunaOS image), the mount handler driven by a real gvfs or sandboxed client, the candidate in a published image, and physical USB/optical media ([#361](https://github.com/tuna-os/tuna-desktop/issues/361))

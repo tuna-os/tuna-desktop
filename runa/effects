@@ -5,7 +5,7 @@
 # Usage: runa/effects GTK_BIN_DIR RUNA_BINARY
 #
 # The magnifier and its keys, the colour filter, shake to find, the overview's own key, Activities
-# and auto-maximize; the shell started again from Run a Command; the busy pointer while an app starts;
+# and auto-maximize; the pointer in a screenshot; the shell started again from Run a Command; the busy pointer while an app starts;
 # and apps that come to the front with a key or a notification. Takes about a minute.
 #
 # scripts/tuna-magnifier-scroll-proof and tuna-launcher-proof take Runa too: `--bin-dir` is a folder
@@ -57,6 +57,50 @@ never() {
 agent start --bin-dir "$bins" >/dev/null
 state=${TUNA_AGENT_HOME:-$HOME/.local/state/tuna-agent}/$name/state.json
 check "the bar has its buttons" shows 'button "Activities"'
+
+# With no window open, so that nothing but the pointer is in the middle of the screen.
+shots=$(agent run printenv HOME)/Pictures/Screenshots
+taken() { [ "$(find "$shots" -name '*.png' | wc -l)" = "$1" ]; }
+# take N KEY...: the Nth screenshot, with these keys before Return.
+take() {
+    local n=$1 key; shift
+    sleep 1  # their names are of a second
+    agent key Print >/dev/null
+    check "the screenshot tool opens" shows 'button "Show Pointer"'
+    for key; do agent key "$key" >/dev/null; done
+    agent key Return >/dev/null
+    check "a picture is saved" taken "$n"
+    sleep 0.5
+    find "$shots" -name '*.png' -printf '%T@ %p\n' | sort -n | tail -1 | cut -d' ' -f2- >"$bins/shot-$n"
+}
+agent hover 640,400 >/dev/null
+take 1 c
+take 2 c p
+take 3 s
+take 4 s p
+pointer=$("$python" - "$bins"/shot-{1,2,3,4} <<'END'
+import sys
+import gi
+gi.require_version("GdkPixbuf", "2.0")
+from gi.repository import GdkPixbuf
+names = [open(path).read().strip() for path in sys.argv[1:]]
+screen, pointer, with_it, area = (GdkPixbuf.Pixbuf.new_from_file(name) for name in names)
+def rows(p, x, y, w, h):
+    n, line, data = p.get_n_channels(), p.get_rowstride(), p.get_pixels()
+    return [[data[r * line + c * n:][:3] for c in range(x, x + w)] for r in range(y, y + h)]
+assert (screen.get_width(), area.get_width(), area.get_height()) == (1280, 320, 200)
+# Not the top, which has the clock and the notification about the last one.
+one, two = (rows(p, 0, 250, 1280, 500) for p in (screen, pointer))
+changed = [(c, r + 250) for r in range(500) for c in range(1280) if one[r][c] != two[r][c]]
+assert changed, "no pointer"
+(left, right), (top, bottom) = ((min(v), max(v)) for v in zip(*changed))
+assert 600 <= left and right <= 690 and 360 <= top and bottom <= 450, (left, top, right, bottom)
+assert rows(with_it, 0, 0, 320, 200) == rows(pointer, 480, 300, 320, 200), "none in the area"
+assert rows(area, 0, 0, 320, 200) == rows(screen, 480, 300, 320, 200), "one in the area"
+print(f"{left},{top} to {right},{bottom}")
+END
+) || fail "the pointer is in a screenshot only with Show Pointer"
+echo "ok: the pointer is in a screenshot with Show Pointer, at $pointer, also in the next one, and not without"
 
 universal=org.gnome.desktop.a11y.applications
 check "nothing is magnified at first" has 'not s["magnifier"]["active"]'

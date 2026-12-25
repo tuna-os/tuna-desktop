@@ -52,9 +52,22 @@ impl Picture {
     }
 }
 
+/// A monitor as it was, and where the pointer was on it the same with that.
+pub struct Screen {
+    pub plain: Picture,
+    pub pointer: Option<Picture>,
+}
+
+impl Screen {
+    pub fn picture(&self, pointer: bool) -> &Picture {
+        let with = self.pointer.as_ref().filter(|_| pointer);
+        with.unwrap_or(&self.plain)
+    }
+}
+
 /// The frozen screen that the screenshot tool shows.
 pub struct Frozen {
-    pub screens: Vec<(ShotOutput, Picture)>,
+    pub screens: Vec<(ShotOutput, Screen)>,
     pub windows: Vec<(ShotWindow, Picture)>,
 }
 
@@ -86,9 +99,10 @@ pub enum Shot {
     Copied,
     /// Puts the pointer there on the primary monitor, after a key moved the area.
     Pointer(f64, f64),
-    /// This part, in points, of a picture that is so big on the screen.
-    Area(usize, Rect, (f64, f64)),
-    Screen(usize),
+    /// This part, in points, of a picture that is so big on the screen, with the pointer or
+    /// without.
+    Area(usize, Rect, (f64, f64), bool),
+    Screen(usize, bool),
     Window(usize),
     /// Records this part of the desktop, with the pointer or without.
     Record(Area, bool),
@@ -158,11 +172,11 @@ pub async fn freeze(bus: gio::DBusConnection) -> Option<Frozen> {
         screens: outputs
             .into_iter()
             .filter_map(|o| {
-                // The same picture with the pointer in it, which nothing here shows yet.
-                if let Some(path) = &o.pointer_path {
-                    let _ = std::fs::remove_file(path);
-                }
-                Picture::take(Path::new(&o.path)).map(|p| (o, p))
+                // Both files go, whatever is in them.
+                let pointer = o.pointer_path.as_deref();
+                let pointer = pointer.and_then(|path| Picture::take(Path::new(path)));
+                let plain = Picture::take(Path::new(&o.path))?;
+                Some((o, Screen { plain, pointer }))
             })
             .collect(),
         windows: windows
@@ -183,9 +197,15 @@ pub async fn take(frozen: Same<Frozen>, shot: Shot) -> Option<Taken> {
     let to_disk = saves_to_disk();
     let work = move || {
         let image = match shot {
-            Shot::Screen(i) => (*frozen.screens.get(i)?.1.image).clone(),
+            Shot::Screen(i, pointer) => {
+                let screen = &frozen.screens.get(i)?.1;
+                (*screen.picture(pointer).image).clone()
+            }
             Shot::Window(i) => (*frozen.windows.get(i)?.1.image).clone(),
-            Shot::Area(i, area, size) => cut(&frozen.screens.get(i)?.1.pixels, area, size)?,
+            Shot::Area(i, area, size, pointer) => {
+                let screen = &frozen.screens.get(i)?.1;
+                cut(&screen.picture(pointer).pixels, area, size)?
+            }
             Shot::Close | Shot::Copied | Shot::Pointer(..) | Shot::Record(..) => return None,
         };
         let file = to_disk.then(|| save(&image)).flatten();
@@ -273,6 +293,28 @@ pub mod tests {
     pub fn picture() -> Picture {
         let rgba: Vec<u8> = (0..8).flat_map(|i| [i, 0, 0, 255]).collect();
         Picture::new(ClipboardImage::from_rgba(4, 2, &rgba).unwrap()).unwrap()
+    }
+
+    /// The same with the pointer in the first pixel, where that was.
+    pub fn screen(pointer: bool) -> Screen {
+        let mut rgba: Vec<u8> = (0..8).flat_map(|i| [i, 0, 0, 255]).collect();
+        rgba[1] = 200;
+        let with = ClipboardImage::from_rgba(4, 2, &rgba).unwrap();
+        Screen {
+            plain: picture(),
+            pointer: Picture::new(with).filter(|_| pointer),
+        }
+    }
+
+    #[test]
+    fn the_pointer_is_in_the_picture_where_it_was_and_only_then() {
+        let green = |on, shown| {
+            let screen = screen(on);
+            let image = screen.picture(shown).image.to_rgba().unwrap();
+            image.as_raw()[1]
+        };
+        assert_eq!(green(true, true), 200);
+        assert_eq!([green(true, false), green(false, true)], [0, 0]);
     }
 
     #[test]

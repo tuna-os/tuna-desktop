@@ -1,7 +1,7 @@
 # Runa Tuna: passwords and permission
 
 How other programs ask the user something: an administrator's password (polkit), the password of a
-network, a keyring's password, and whether an app may use the location or the shell's shortcuts.
+network, a keyring's password, the password of an encrypted drive or a server, and whether an app may use the location or the shell's shortcuts.
 
 Built as part of the proof of concept. **Nobody has reviewed it for security; it needs that before
 it is used on `main` or in a session that matters**
@@ -20,6 +20,7 @@ The rest are the GTK shell's own files, in `crates/shell-gtk/src`, which both sh
 | `agents/polkit.rs` | An administrator's right | polkit's helper, with PAM | No |
 | `agents/network_agent.rs`, `network_secrets.rs` | Network passwords | NetworkManager; `secret-tool` stores them | Only `network_secrets.rs` |
 | `agents/keyring_prompter.rs`, `keyring_exchange.rs` | A keyring's password, a new one, yes or no | The keyring; the answer goes to it encrypted | Only `keyring_exchange.rs` |
+| `mount_rules.rs`, `mount_handler.rs` | The password of an encrypted drive that was plugged in, and what GVfs asks for other programs: passwords, questions, which apps use a volume | GVfs and UDisks, who also store it if the user wants that | Yes |
 | `location.rs` | The location | The user; the portal's permission store remembers | Yes |
 | `shortcut_consent.rs` | The shell's shortcuts | The user; the compositor grants | Yes |
 
@@ -29,11 +30,18 @@ Runa's part:
 |---|---|
 | `runa/src/prompts.rs` | The open questions, on the session thread; takes each answer to the service that asked |
 | `runa/src/prompt.rs` | The dialog with fields. What is typed is only here until it is sent |
+| `runa/src/mount_operation.rs` | The questions about mounts, in the place of the GTK shell's dialogs |
 | `runa/src/secret.rs` | `Typed`, the type of every typed answer, and the field it comes from |
 | `runa/src/dialogs.rs` | Permission uses the dialog that logging out uses |
 
-The GTK shell's `polkit.rs` does more: while the session is locked, a parent's approval of more
-screen time shows on the lock screen, and other requests wait. Runa's doesn't yet.
+While the session is locked, a parent's approval of more screen time shows
+[on the lock screen](lock-screen.md#the-time-a-parent-allows), and polkit's other requests wait, by
+the GTK shell's rules (`polkit_requests.rs`). A request that is open when the session locks starts over
+after the unlock, and an approval that is open when it unlocks is cancelled.
+
+A volume of VeraCrypt has GNOME's PIM, "Hidden Volume", "Windows System Volume" and "Uses Keyfiles",
+which sends the user to GNOME's Disks. "Remember Password" starts as it was left
+(`org.gnome.shell remember-mount-password`), and shows where the asker can save.
 
 ## How an answer travels
 
@@ -62,6 +70,8 @@ These copies remain. Nothing wipes GLib's variants, key files, entries or D-Bus 
 | Network: the text of the GTK shell's own entries | `crates/shell-gtk/src/network_agent.rs` |
 | Keyring: a `String` that is wiped, for the code that encrypts it | `answer_keyring` in `prompts.rs` |
 | polkit: only lent to the agent, which writes it to polkit's helper | `reply` in `prompts.rs`, `polkit.rs` |
+| Mounts: the `GMountOperation`, whose password GLib keeps until it is gone | `mount_rules.rs` |
+| Mounts: the answer to another program, as a GLib variant and a D-Bus message that anybody on the session's bus may watch, as in GNOME | `password_reply` in `mount_handler.rs` |
 | Rune's own while it draws a field. It wipes the field's text, but doesn't promise that for text it has shaped while it is revealed | Rune |
 
 ## What must hold
@@ -71,7 +81,7 @@ These copies remain. Nothing wipes GLib's variants, key files, entries or D-Bus 
 | 1. An answer reaches only the question it was typed for. Every question has a number of its own | `prompts.rs`'s tests |
 | 2. A new question never takes the keys from one that is being answered: the oldest shows first | `prompts.rs`'s tests |
 | 3. Nothing typed or stored is in `Session`, `Cmd`, the log or the accessibility tree | `runa/prompts` searches the whole log and the tree after accepted, refused, cancelled and lock-interrupted requests, and while the password is revealed in the polkit, network and keyring dialogs; `tests.rs`; `session.rs`'s tests search all that `Session` and `Cmd` print |
-| 4. No question shows while the session is locked, and what was typed before is gone after | `runa/prompts`, also with the idle lock over an open polkit question: the same question is back afterwards, and its field is empty; `tests.rs` for the second |
+| 4. No question but a parent's approval shows while the session is locked, answering that one unlocks nothing, and what was typed before is gone after | `runa/prompts` and `runa/parent`, also with the idle lock over an open polkit question: the same question is back afterwards, and its field is empty; `tests.rs` for the second |
 | 5. A keyring's password can't be read on the bus, nor asked for in another program's name | `runa/prompts`, with the GTK shell's stand-in |
 | 6. Permission is never the default: Enter and Escape deny | `runa/prompts` |
 | 7. `disable-show-password` hides the button that shows what is typed, here and on the lock screen | `tests.rs` |
@@ -80,7 +90,7 @@ These copies remain. Nothing wipes GLib's variants, key files, entries or D-Bus 
 received, and that they got no cancelled one. It searches the whole tree, with what a password field
 gives as its text (`runa/words`).
 
-`runa/prompts` has stand-ins for polkit, NetworkManager, GeoClue and a keyring ask, on buses of
+`runa/prompts` has stand-ins for polkit, NetworkManager, GeoClue, a program that mounts and a keyring ask, on buses of
 their own. The real ones were not tried, and neither were Orca, VPN
 plugins, smart cards, and picking a new network with a password in quick settings.
 
@@ -107,7 +117,7 @@ before is back. `runa/methods` checks it with an input method that composes into
 
 ## Not there
 
-- The user's picture; the disc stays a symbol
+- The user's picture, which the GTK shell doesn't show either; the disc stays a symbol
 - What the portals ask, such as sharing the screen, is not the shell's to draw
 
 ## Check release builds

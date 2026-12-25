@@ -19,9 +19,9 @@ publish = false
 [dependencies]
 # Every Rune line must name the same revision as rune-adwaita does (./setup checks).
 rune = { git = "https://github.com/anomalyco/rune", rev = "6e57ad774e94b3409cd24ba138678b43e7e9ff5a" }
-adw = { package = "rune-adwaita", git = "https://github.com/hanthor/rune-adwaita", rev = "22c72d586af526d84746a8bfd406fcf3eeb58c1f", default-features = false }
+adw = { package = "rune-adwaita", git = "https://github.com/hanthor/rune-adwaita", rev = "fee4bcd211c7d0fb5a2825c6c03e74eef1cd5a32", default-features = false }
 # The settings app, built with the shell as src/bin/tuna-settings.rs.
-tuna-settings = { git = "https://github.com/hanthor/rune-adwaita", rev = "22c72d586af526d84746a8bfd406fcf3eeb58c1f" }
+tuna-settings = { git = "https://github.com/hanthor/rune-adwaita", rev = "fee4bcd211c7d0fb5a2825c6c03e74eef1cd5a32" }
 tuna-agent = { path = "../crates/agent" }
 tuna-auth-prompt = { path = "../crates/auth-prompt" }
 tuna-backlight = { path = "../crates/backlight" }
@@ -37,7 +37,8 @@ tuna-shell-control = { path = "../crates/shell-control-schema", features = ["gio
 aes = "0.9"
 async-channel = "2"
 cbc = "0.2"
-gio = "0.22"
+# From 2.58 on GMountOperation knows VeraCrypt.
+gio = { version = "0.22", features = ["v2_58"] }
 glib = "0.22"
 glib-unix = "0.22"
 hkdf = "0.13"
@@ -63,6 +64,8 @@ zeroize = "1"
 # Only to check that what is typed can't be serialised.
 serde = "1"
 tempfile = "3"
+# A pointer for headless sway, in examples/lock-says.rs.
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 
 [patch."https://github.com/anomalyco/rune"]
 rune = { path = ".deps/rune/crates/rune" }

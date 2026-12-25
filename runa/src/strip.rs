@@ -363,6 +363,7 @@ mod tests {
             session,
             cmds,
             shown: true,
+            alt: false,
         };
         let ui = Surface::new(popup, map_view, size, s);
         let words = "Strip minimap: Column 2 of 2, showing 50–100% of the strip";
@@ -392,6 +393,7 @@ mod tests {
             session,
             cmds,
             shown: true,
+            alt: false,
         };
         let ui = Surface::new(popup, popups::workspace_view, size, s);
         let all = ui.runtime.elements();

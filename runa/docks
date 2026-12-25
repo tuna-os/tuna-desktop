@@ -1,0 +1,227 @@
+#!/bin/bash
+# runa/docks RUNA LOCK_SAYS: is there a dock on every monitor, or on the chosen one?
+#
+# Under sway with two headless monitors, as Tuna's compositor has only one in a window. LOCK_SAYS
+# (cargo build --example lock-says) tells Runa what that would: which monitors there are, where
+# windows are in the way, and that the pointer pushes against an edge. Needs sway, grim, dbus,
+# glib-compile-schemas, jq and python3-pil. Takes a minute.
+set -u
+[ $# = 2 ] || { sed -n '2p' "$0" | cut -c3-; exit 2; }
+runa=$(realpath "$1") says=$(realpath "$2") root=$(realpath "$(dirname "$0")/..") dir=$(mktemp -d)
+export XDG_RUNTIME_DIR=$dir/run WAYLAND_DISPLAY=wayland-1 TUNA_CONTROL_SOCKET=$dir/control
+export XDG_CONFIG_HOME=$dir/settings XDG_DATA_HOME=$dir/data GSETTINGS_BACKEND=keyfile
+export GSETTINGS_SCHEMA_DIR=$dir/schemas
+mkdir -m 700 "$XDG_RUNTIME_DIR"
+mkdir -p "$dir"/{settings,schemas,data/applications}
+cp "$root"/share/glib-2.0/schemas/*.xml "$dir/schemas"
+glib-compile-schemas "$dir/schemas" 2>"$dir/schemas.log" || { cat "$dir/schemas.log"; exit 2; }
+cat >"$dir/data/applications/test.docks.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=Docks
+Exec=touch $dir/started
+Icon=utilities-terminal
+EOF
+dock() { gsettings set org.tuna.shell.dock "$@"; }
+gsettings set org.gnome.shell favorite-apps "['test.docks.desktop']"
+gsettings set org.gnome.desktop.interface enable-animations false
+dock enabled true
+dock multi-monitor true
+cat >"$dir/config" <<'EOF'
+output HEADLESS-1 resolution 1280x800 position 0,0
+output HEADLESS-2 resolution 1600x900 position 1280,0
+output * bg #003a87 solid_color
+EOF
+WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1 WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 \
+    setsid sway -c "$dir/config" >"$dir/sway.log" 2>&1 &
+sway=$!
+mkfifo "$dir/says"
+"$says" "$TUNA_CONTROL_SOCKET" <"$dir/says" >"$dir/says.log" 2>&1 &
+compositor=$!
+exec 5>"$dir/says"
+runa_pid=
+stop() {
+    [ -n "$runa_pid" ] && kill -- "-$runa_pid" 2>/dev/null
+    kill "$compositor" 2>/dev/null
+    kill -- "-$sway" 2>/dev/null
+    [ -z "${KEEP:-}" ] || cp -r "$dir"/*.png "$dir"/*.log "$KEEP"
+    wait "$runa_pid" "$sway" 2>/dev/null
+    fusermount -u "$XDG_RUNTIME_DIR/doc" 2>/dev/null
+    rm -rf "$dir"
+}
+trap stop EXIT
+for _ in {1..50}; do
+    SWAYSOCK=$(ls "$XDG_RUNTIME_DIR"/sway-ipc* 2>/dev/null) && [ -S "$TUNA_CONTROL_SOCKET" ] && break
+    sleep 0.1
+done
+export SWAYSOCK
+# Later than the first: some versions of sway tell of two at once in the other order.
+swaymsg create_output >/dev/null
+setsid dbus-run-session -- "$runa" >"$dir/runa.log" 2>&1 &
+runa_pid=$!
+
+failed=0
+says() { echo "$*" >&5; }
+both() { says outputs HEADLESS-1:1280:800 HEADLESS-2:1600:900; }
+# has NUMBER [EDGE]: monitor NUMBER has a dock at the bottom or the left. There the desktop has the
+# background's one colour otherwise.
+has() {
+    timeout 4 grim -o "HEADLESS-$1" "$dir/$1.png" 2>/dev/null &&
+        python3 - "$dir/$1.png" "${2:-bottom}" <<'EOF'
+import sys
+from PIL import Image
+image = Image.open(sys.argv[1]).convert("RGB")
+width, height = image.size
+middle = (width // 2 - 30, height - 40, width // 2 + 30, height - 4)
+if sys.argv[2] == "left":
+    middle = (4, height // 2 - 30, 40, height // 2 + 30)
+part = image.crop(middle)
+sys.exit(part.width * part.height - part.tobytes().count(bytes((0, 0x3A, 0x87))) < 1000)
+EOF
+}
+hasnt() { ! has "$@"; }
+# room NUMBER Y: windows on monitor NUMBER have room down to Y. Sway keeps the bar where it was once
+# its monitor is back, so what is above isn't asked.
+room() {
+    local at
+    at=$(swaymsg -r -t get_outputs |
+        jq -r --arg name "HEADLESS-$1" '.[] | select(.name == $name) | .current_workspace')
+    swaymsg -r -t get_workspaces |
+        jq -e --arg at "$at" --argjson y "$2" '
+            .[] | select(.name == $at) | .rect | .y + .height == $y' >"$dir/room.log"
+}
+check() {
+    local what=$1
+    shift
+    for _ in {1..15}; do
+        "$@" && { echo "ok: $what"; return; }
+        sleep 0.4
+    done
+    echo "FAIL: $what"
+    failed=1
+}
+monitor() { swaymsg "output HEADLESS-$1 $2" >/dev/null; }
+pointer() { swaymsg "seat seat0 cursor $*" >/dev/null; }
+click() {
+    pointer set "$1" "$2"
+    sleep 0.3
+    pointer press "${3:-button1}"
+    pointer release "${3:-button1}"
+}
+# differs NUMBER X Y: monitor NUMBER isn't as `plain` left it around this point.
+plain() { grim -o "HEADLESS-$1" "$dir/plain.png"; }
+differs() {
+    timeout 4 grim -o "HEADLESS-$1" "$dir/$1.png" && python3 - "$dir" "$@" <<'EOF'
+import sys
+from PIL import Image, ImageChops
+folder, number, x, y = sys.argv[1], *sys.argv[2:]
+x, y = int(x), int(y)
+parts = [Image.open(f"{folder}/{name}.png").convert("RGB").crop((x - 40, y - 20, x + 40, y + 20))
+         for name in ("plain", number)]
+sys.exit(ImageChops.difference(*parts).getbbox() is None)
+EOF
+}
+
+says mouse
+both
+check "a dock is on the first monitor" has 1
+check "and on the second" has 2
+
+says overlap HEADLESS-2 any
+check "the second hides from a window there" hasnt 2
+check "and the first stays" has 1
+says overlap HEADLESS-1 any
+check "until one is there too" hasnt 1
+pointer set 2080 700
+says push HEADLESS-2
+check "a push at the second monitor's edge brings its dock" has 2
+hasnt 1 || { echo "FAIL: the first came too"; failed=1; }
+pointer set 2080 870
+sleep 0.5
+pointer set 2080 500
+check "it goes when the pointer leaves it" hasnt 2
+dock require-pressure-to-show false
+sleep 0.5
+pointer set 2080 899
+check "without a push it comes when the pointer is at that edge" has 2
+hasnt 1 || { echo "FAIL: the first came too"; failed=1; }
+pointer set 2080 500
+check "and goes again" hasnt 2
+says overview open
+check "the overview shows both: the first" has 1
+check "and the second" has 2
+says overview closed
+check "which go with it: the first" hasnt 1
+check "and the second" hasnt 2
+says overlap HEADLESS-1 none
+says overlap HEADLESS-2 none
+check "both come back without windows: the first" has 1
+check "and the second" has 2
+
+# Pinned first, then the button of all apps.
+plain 2
+click 2012 850 button3
+check "an app's menu opens at the dock of the second monitor" differs 2 732 770
+click 1500 300
+check "a click elsewhere closes it" eval '! differs 2 732 770'
+click 2012 850
+check "a click there starts the app" test -e "$dir/started"
+
+dock dock-fixed true
+check "a fixed dock keeps its space free on the first monitor" room 1 708
+check "and on the second" room 2 808
+
+for round in 1 2; do
+    monitor 2 disable
+    says outputs HEADLESS-1:1280:800
+    sleep 1
+    check "round $round: the first keeps its dock without the second" has 1
+    check "round $round: and its space" room 1 708
+    monitor 2 enable
+    both
+    check "round $round: the second has one again" has 2
+    check "round $round: and its space" room 2 808
+done
+monitor 1 disable
+says outputs HEADLESS-2:1600:900
+sleep 1
+check "the second keeps its dock when the first is unplugged" has 2
+monitor 1 enable
+both
+check "the first has its dock back" has 1
+check "with its space" room 1 708
+check "and the second its own" room 2 808
+
+# Rune hears of a monitor before or after the compositor tells of it.
+monitor 2 disable
+sleep 0.5
+says outputs HEADLESS-1:1280:800
+both
+sleep 0.5
+monitor 2 enable
+check "it doesn't matter who tells of a monitor first" has 2
+
+dock dock-position LEFT
+check "at the left of the first" has 1 left
+check "and of the second" has 2 left
+dock dock-position BOTTOM
+
+dock multi-monitor false
+check "without the setting only the first has one" hasnt 2
+check "which it keeps" has 1
+check "and the second has all its space" room 2 900
+dock preferred-monitor-by-connector HEADLESS-2
+check "the chosen monitor has it" has 2
+check "and the first not" hasnt 1
+check "with its space there" room 2 808
+monitor 2 disable
+says outputs HEADLESS-1:1280:800
+check "the first has it while the chosen one is unplugged" has 1
+monitor 2 enable
+both
+check "the chosen one has it again" has 2
+check "and the first not any more" hasnt 1
+dock enabled false
+check "there is none without a dock" hasnt 2
+kill -0 "$runa_pid" 2>/dev/null || { echo "FAIL: Runa has ended"; failed=1; }
+exit $failed

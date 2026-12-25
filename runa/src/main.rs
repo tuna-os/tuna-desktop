@@ -32,6 +32,7 @@ mod shared {
     pub mod compass_windows;
     pub mod consent;
     pub mod default_agent;
+    pub mod dock_outputs;
     pub mod end_session;
     pub mod events;
     /// The host of extensions, whose checks are in here and in `crates/extension`.
@@ -60,11 +61,17 @@ mod shared {
     pub mod location;
     pub mod logic;
     pub mod magnifier_sync;
+    #[cfg_attr(test, allow(unused_imports))]
+    pub mod malcontent;
+    pub mod malcontent_usage;
     pub mod monitor_switch_rules;
+    pub mod mount_handler;
+    pub mod mount_rules;
     pub mod mpris;
     pub mod network_secrets;
     pub mod pad_diagram;
     pub mod pad_osd_dbus;
+    pub mod polkit_requests;
     pub mod printers;
     pub mod privacy;
     pub mod privacy_enforcer;
@@ -114,17 +121,18 @@ use shared::{
     app_favorites, app_integration, audio_devices, audio_selection_service, audio_state, battery,
     battery_gauge_rules, blur_my_shell, blur_state, brightness, brightness_service, bus_names,
     caffeine, captive_portal, client_grants, clipboard_rules, cloud_state, compass_windows,
-    consent, default_agent, end_session, events, extensions, folders, gradia, hotplug_sniffer,
-    i18n, ibus_lookup, idle_lock, input_aid_rules, introspect_forward, kbd_backlight, keybindings,
-    keyring_exchange, launcher_entries, layout_mode, layout_tour, location, logic, magnifier_sync,
-    monitor_switch_rules, mpris, network_secrets, pad_diagram, pad_osd_dbus, printers, privacy,
-    privacy_enforcer, privacy_portal, providers, quick_layout, remote_access_rules,
-    removable_media, rfkill, run_completion, screencast_recorder, screensaver, screenshot_rules,
-    screenshot_screens, screenshot_selection, shell_callers, shell_dbus, shortcut_consent,
-    shortcuts_overlay, sound_feedback, store, strip_focus_mode, strip_minimap_layout,
-    strip_position, strip_view, switcheroo, thunderbolt, tray_identity, tray_switch, uninstall,
-    updates, user_switch, weather, welcome_rules, wellbeing, window_attention, workspace_names,
-    wwan,
+    consent, default_agent, dock_outputs, end_session, events, extensions, folders, gradia,
+    hotplug_sniffer, i18n, ibus_lookup, idle_lock, input_aid_rules, introspect_forward,
+    kbd_backlight, keybindings, keyring_exchange, launcher_entries, layout_mode, layout_tour,
+    location, logic, magnifier_sync, malcontent, malcontent_usage, monitor_switch_rules,
+    mount_handler, mount_rules, mpris, network_secrets, pad_diagram, pad_osd_dbus, polkit_requests,
+    printers, privacy, privacy_enforcer, privacy_portal, providers, quick_layout,
+    remote_access_rules, removable_media, rfkill, run_completion, screencast_recorder, screensaver,
+    screenshot_rules, screenshot_screens, screenshot_selection, shell_callers, shell_dbus,
+    shortcut_consent, shortcuts_overlay, sound_feedback, store, strip_focus_mode,
+    strip_minimap_layout, strip_position, strip_view, switcheroo, thunderbolt, tray_identity,
+    tray_switch, uninstall, updates, user_switch, weather, welcome_rules, wellbeing,
+    window_attention, workspace_names, wwan,
 };
 mod a11y;
 #[cfg(test)]
@@ -277,66 +285,11 @@ mod lock_notifications {
         Next,
     }
 }
-/// What a parent allows, for `wellbeing`: nothing is known of it. The limit of a parent locks the
-/// session until they allow more, which the lock screen has to say.
-#[cfg(not(test))]
-mod malcontent {
-    use std::rc::Rc;
-
-    use crate::wellbeing::{ClockSample, MalcontentTimerSnapshot};
-
-    pub struct MalcontentFeed;
-
-    impl MalcontentFeed {
-        pub fn start(_: impl Fn(MalcontentTimerSnapshot) + 'static) -> Rc<Self> {
-            Rc::new(Self)
-        }
-
-        pub fn session_limits_enabled(&self) -> bool {
-            false
-        }
-
-        pub fn next_wakeup_secs(&self) -> Option<i64> {
-            None
-        }
-
-        pub fn usage_polled(&self, _: ClockSample, _: bool) {}
-        pub fn clock_switched(&self, _: ClockSample) {}
-        pub fn clock_reached(&self, _: i64) {}
-        pub fn limit_released(&self) {}
-        pub fn request_extension(&self) {}
-        pub fn shutdown(&self, _: ClockSample) {}
-    }
-}
 mod messages;
 mod mobile;
 mod monitors;
 mod motion;
-/// What `removable_media` mounts a drive with. The GTK shell's asks for the password of an encrypted
-/// one; this answers no question, so that such a drive stays locked.
-mod mount_operation {
-    use std::rc::Rc;
-
-    pub struct PasswordDialog;
-
-    pub struct ShellMountOperation(gio::MountOperation);
-
-    impl ShellMountOperation {
-        pub fn new() -> Rc<Self> {
-            Rc::new(Self(gio::MountOperation::new()))
-        }
-
-        pub fn mount_op(&self) -> &gio::MountOperation {
-            &self.0
-        }
-
-        pub fn borrow_dialog(&self) -> Option<Rc<PasswordDialog>> {
-            None
-        }
-
-        pub fn close(&self) {}
-    }
-}
+mod mount_operation;
 mod notices;
 mod notify;
 mod overview;
@@ -364,7 +317,9 @@ mod services;
 mod session;
 mod sharing;
 mod sheet;
+mod shield;
 mod shortcuts;
+mod spot;
 mod strip;
 mod suggestions;
 mod surfaces;

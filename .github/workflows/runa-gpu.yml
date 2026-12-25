@@ -125,7 +125,7 @@ jobs:
           pattern: runa-gpu-bin-*
           merge-multiple: true
           path: bin
-      - run: scripts/ci-apt-get update && scripts/ci-apt-get install -y --no-install-recommends xwayland mesa-vulkan-drivers libgl1-mesa-dri xvfb xdotool scrot dbus dbus-x11 dconf-gsettings-backend dconf-service libglib2.0-bin at-spi2-core python3-gi python3-pyatspi gir1.2-atspi-2.0 python3-pil adwaita-icon-theme gsettings-desktop-schemas libnotify-bin gnome-settings-daemon-common gnome-shell-common mutter-common pipewire wireplumber gstreamer1.0-tools gstreamer1.0-pipewire gstreamer1.0-plugins-base gstreamer1.0-plugins-good ffmpeg gnome-calculator gir1.2-gtk-4.0 gir1.2-adw-1 gvfs libpam-wrapper xdg-dbus-proxy jq sway grim locales ibus gir1.2-ibus-1.0 fonts-inter libadwaita-1-0 libgtk-4-1 libgweather-4-0t64 libpipewire-0.3-0t64 libseat1 libinput10 libgbm1 libegl1 libpam0g libxkbcommon-x11-0
+      - run: scripts/ci-apt-get update && scripts/ci-apt-get install -y --no-install-recommends xwayland mesa-vulkan-drivers libgl1-mesa-dri xvfb xdotool scrot dbus dbus-x11 dconf-gsettings-backend dconf-service libglib2.0-bin at-spi2-core python3-gi gir1.2-atspi-2.0 python3-pil adwaita-icon-theme gsettings-desktop-schemas libnotify-bin gnome-settings-daemon-common python3-pyatspi gnome-shell-common mutter-common pipewire wireplumber gstreamer1.0-tools gstreamer1.0-pipewire gstreamer1.0-plugins-base gstreamer1.0-plugins-good ffmpeg gnome-calculator gir1.2-gtk-4.0 gir1.2-adw-1 gvfs libpam-wrapper xdg-dbus-proxy jq sway grim locales ibus gir1.2-ibus-1.0 fonts-inter libadwaita-1-0 libgtk-4-1 libgweather-4-0t64 libpipewire-0.3-0t64 libseat1 libinput10 libgbm1 libegl1 libpam0g libxkbcommon-x11-0
       - name: The parity list
         run: |
           mkdir -p session-report; s=0
@@ -259,6 +259,13 @@ jobs:
           mkdir -p session-report; s=0
           runa/monitors bin/runa-tuna bin/examples/lock-says >session-report/monitors.log 2>&1 || s=$?
           cat session-report/monitors.log; exit "$s"
+      - name: Docks on several monitors
+        if: '!cancelled()'
+        env: *programs
+        run: |
+          mkdir -p session-report; s=0
+          runa/docks bin/runa-tuna bin/examples/lock-says >session-report/docks.log 2>&1 || s=$?
+          cat session-report/docks.log; exit "$s"
       - name: Fonts, icons and colours of the settings
         if: '!cancelled()'
         env: *programs
@@ -301,6 +308,13 @@ jobs:
           mkdir -p session-report; s=0
           runa/wellbeing bin bin/runa-tuna >session-report/wellbeing.log 2>&1 || s=$?
           cat session-report/wellbeing.log; exit "$s"
+      - name: The time a parent allows
+        if: '!cancelled()'
+        env: *programs
+        run: |
+          mkdir -p session-report; s=0
+          runa/parent bin bin/runa-tuna >session-report/parent.log 2>&1 || s=$?
+          cat session-report/parent.log; exit "$s"
       - name: The scrolling layout, its tour, and the coding agent's key
         if: '!cancelled()'
         env: *programs
@@ -308,6 +322,13 @@ jobs:
           mkdir -p session-report; s=0
           runa/scrolling bin bin/runa-tuna >session-report/scrolling.log 2>&1 || s=$?
           cat session-report/scrolling.log; exit "$s"
+      - name: A finger on the app grid
+        if: '!cancelled()'
+        env: *programs
+        run: |
+          mkdir -p session-report; s=0
+          runa/touch bin bin/runa-tuna >session-report/touch.log 2>&1 || s=$?
+          cat session-report/touch.log; exit "$s"
       - name: What failed
         if: failure()
         run: grep -rH 'FAIL' session-report || true

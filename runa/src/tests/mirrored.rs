@@ -4,6 +4,7 @@ use super::*;
 use crate::app_menu::Side;
 use crate::direction::Mirrored;
 use crate::dock::{Prefs, View as Dock};
+use crate::spot::Spot;
 use rune::ScreenEdge;
 
 fn presented<T>(surface: &Surface<T>, key: &str) -> [f32; 4] {
@@ -118,15 +119,11 @@ fn the_dash_starts_at_the_right() {
 #[test]
 fn the_dots_of_a_dock_stay_at_the_edge_of_the_screen() {
     let mut s = session();
-    s.dock = Some(Dock {
-        prefs: Prefs {
-            edge: ScreenEdge::Left,
-            ..Prefs::default()
-        },
-        shown: true,
-        strip: false,
-        places: Same::new(Vec::new()),
-    });
+    let left = Prefs {
+        edge: ScreenEdge::Left,
+        ..Prefs::default()
+    };
+    s.dock = Some(Dock::alone(left, Spot::primary(s.screen)));
     let marks = |s: &Session| {
         let dash = dash(s.clone());
         let [x, y, w, h] = presented(&dash, "dash-editor");
@@ -150,6 +147,7 @@ fn a_menu_opens_on_the_side_reading_goes_to() {
         app: "calc".into(),
         rows: vec![Row::Item("New Window".into(), Command::NewWindow)],
         at: Anchor {
+            on: Spot::primary((1280.0, 800.0)),
             icon,
             what: crate::zoom::What::Tile(96.0),
             side: Side::Beside,

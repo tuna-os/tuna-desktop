@@ -74,18 +74,21 @@ runa/prompts target/debug runa/target/debug/runa-tuna     # passwords and permis
 runa/policy target/debug runa/target/debug/runa-tuna      # when it locks, and what an administrator allows
 runa/leaving target/debug runa/target/debug/runa-tuna     # switching users, and what a restart asks
 runa/wellbeing target/debug runa/target/debug/runa-tuna   # screen time, breaks, microphone and camera switches
+runa/parent target/debug runa/target/debug/runa-tuna      # the time a parent allows, and tries to get past it
 runa/scrolling target/debug runa/target/debug/runa-tuna   # the scrolling layout, its tour, the coding agent's key
 runa/methods target/debug runa/target/debug/runa-tuna     # passwords beside an input method
+runa/touch target/debug runa/target/debug/runa-tuna       # a finger on the app grid and a folder
 runa/settings target/debug runa/target/debug/runa-tuna    # with Tuna Settings
 runa/fallback target/debug runa/target/debug/runa-tuna    # a computer without Vulkan
 runa/monitors runa/target/debug/runa-tuna runa/target/debug/examples/lock-says       # unplugs monitors, under sway
+runa/docks runa/target/debug/runa-tuna runa/target/debug/examples/lock-says          # a dock on every monitor or a chosen one, under sway
 runa/lock-monitors runa/target/debug/runa-tuna runa/target/debug/examples/lock-says  # locks several
 runa/gpu target/release runa/target/release/runa-tuna     # costs on a real GPU
 runa/card target/release runa/target/release/runa-tuna    # on a virtual card (CI: loads a kernel module)
 ```
 
 `prompts` also needs `cargo build -p tuna-compositor --example shortcut-inhibit-client`, and
-`lock-monitors` `cargo build --example lock-says` in `runa`.
+`monitors`, `docks` and `lock-monitors` `cargo build --example lock-says` in `runa`.
 
 `parity` runs both shells side by side, takes the same screenshots of each and compares them. It
 takes about a minute and needs `tuna-shell-gtk` built too. `scripts/lib/runa-parity-tests.py` tests
