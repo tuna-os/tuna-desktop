@@ -39,8 +39,8 @@ talks to a storage service sits behind a Rust trait and can be replaced.
   conflict copy is signalled and uploaded by the next sync, unless it is held
   (below).
 - Disabling an account must never discard unsynced local changes without
-  asking. So far nothing is discarded at all: the files stay where they are
-  (Accounts, below).
+  asking. So far nothing is discarded at all: the files stay where they are,
+  and the service only says how many were left unsynced (Accounts, below).
 - Remote names are untrusted. Absolute paths, `..`, empty components and NUL
   are rejected, and no symlink below the root is followed.
 
@@ -63,6 +63,7 @@ interface `org.tuna.CloudDrive1`. Paths are absolute local paths in UTF-8.
 | `ListHeld` | `s → as` | The held files (Held local files, below) of the folder with this root, sorted, as its last completed sync found them; empty before one |
 | `AcceptLocalFiles` | `sas → ()` | Lift the hold of the folder with this root, if the paths are exactly what `ListHeld` returns now, in any order |
 | `HeldFilesChanged` (signal) | `s` | `ListHeld` of the folder with this root would now return something else than before |
+| `UnsyncedCounted` (signal) | `sx` | The folder with this root was closed because its account was removed or has Files switched off; how many of its files are not known to be on the server, or -1 if that cannot be told (Accounts, below) |
 | `GetPauseReason` | `() → s` | `user`, `metered` or `power-saver`, or empty if not paused |
 | `ItemStateChanged` (signal) | `ss` | Path, new state |
 | `ConflictCreated` (signal) | `ss` | Path of the file, path of the conflict copy |
@@ -299,6 +300,23 @@ at all.
 - *Disabled or removed.* The account is not opened. Its folder, store and
   remembered name stay, so no local change is lost, and it goes on where it was
   when it is enabled again.
+- *Left unsynced.* When a running service closes a drive because its account is
+  gone from GOA's list or has Files switched off, `UnsyncedCounted` gives the
+  folder's root and a number, with no file names or account details. It deletes,
+  moves and uploads nothing.
+  - Counted are the files whose content differs from the last content both
+    sides agreed on, or that never had one: new and changed files, conflict
+    copies and held files. A change made only on the server does not count,
+    and neither does a stand-in for a web-only item.
+  - The count uses the folder and the drive's records, not the engine. It waits
+    for the drive's running operation and delays no other drive. The account's
+    next drive is opened only after the signal.
+  - It is -1, never 0, if the folder is no longer in its place, the folder or a
+    file in it cannot be read (also a name that is not UTF-8), or the drive's
+    store was rejected when it was opened.
+  - A drive closed for another reason (the account needs attention or accepts
+    any certificate, its address or user name changed) signals nothing, and
+    neither does a restart of GOA or the end of the service.
 - *Changes.* `follow` subscribes to GOA's signals, then lists the accounts. A signal
   that an object, a property or the owner of GOA's name changed only leads to a new
   listing, half a second later for all signals up to then. What it says about an
@@ -324,8 +342,13 @@ at all.
   - A folder added while the service is paused starts paused. The pause is kept
     without any folder too.
 - Limits:
-  - Nothing asks about unsynced changes when an account is disabled or removed. They
-    simply stay on disk.
+  - Nothing asks about unsynced changes when an account is disabled or removed. The
+    service signals their number, nothing listens yet, and they stay on disk.
+  - Nothing is signalled for an account that changed while the service was not
+    running, or whose drive was already closed, for example because it needed
+    attention, when it was removed. The signal is sent once and not kept.
+  - The number does not say that the folder can be deleted: what the scan leaves
+    out (symlinks, special and temporary files) and empty folders are not in it.
   - No signal tells that the folders changed. `StatusChanged` comes only if the
     overall status is another one then.
   - An account that could not be opened, for example without a password, is tried
@@ -871,11 +894,12 @@ open call, not a file on disk.
 
 **Next slices**, in order:
 
-1. Asking about unsynced changes when an account is disabled or removed.
-2. A file watch that wakes the timer, so that a local change syncs soon.
-3. Placeholders on disk, and the document portal.
-4. Emblems and conflict notifications in Files.
-5. OneDrive and Google Drive. rclone is still the candidate, and its open
+1. A shell notification for `UnsyncedCounted`.
+2. The choice to remove the folder of an account that was disabled or removed.
+3. A file watch that wakes the timer, so that a local change syncs soon.
+4. Placeholders on disk, and the document portal.
+5. Emblems and conflict notifications in Files.
+6. OneDrive and Google Drive. rclone is still the candidate, and its open
    questions below come first.
 
 ## Alternatives
@@ -965,8 +989,8 @@ For the service itself:
   `G-CLOUDDRIVE-WEBDAV-VERSIONS`, `G-CLOUDDRIVE-RESTORE`,
   `G-CLOUDDRIVE-WEBDAV-RESTORE`, `G-CLOUDDRIVE-STATUS`,
   `G-CLOUDDRIVE-SCHEDULE`, `G-CLOUDDRIVE-AUTO-PAUSE`, `G-CLOUDDRIVE-ACCOUNT`,
-  `G-CLOUDDRIVE-ACCOUNT-LIVE`, `G-CLOUDDRIVE-SERVICE` and `G-CLOUDDRIVE-HELD`
-  (listing and accepting held files) for ledger row
+  `G-CLOUDDRIVE-ACCOUNT-LIVE`, `G-CLOUDDRIVE-SERVICE`, `G-CLOUDDRIVE-HELD`
+  (listing and accepting held files) and `G-CLOUDDRIVE-CLOSED-UNSYNCED` for ledger row
   [P-EX-CLOUDDRIVE](../parity/P-EX-CLOUDDRIVE.md). The Files menu tests run the
   plugin's own functions with PyGObject; only the launcher, the clipboard, the two
   dialogs, the folder chooser and, for Sharing and Send to Cloud Drive, the

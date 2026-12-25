@@ -1,6 +1,9 @@
 #!/usr/bin/python3
 """Actual nested rendering/lifetime proof; requires built binaries + Xvfb.
 
+A native Wayland pass with XWayland off (WL-*), then an XWayland pass with a
+GTK3 X11 client on a second compositor and private Xvfb (WL-X11-*).
+
 Run under scripts/lib/tuna-proof-session --bus. --bin-dir points to a Cargo target/debug directory.
 Uses a private display, settings, runtime directory, and manual animation clock.
 This is local rendering evidence, not a GNOME paired benchmark or v1 verdict.
@@ -19,6 +22,9 @@ from gi.repository import Gio, GLib
 import time
 from PIL import Image
 import sys
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+from minimize_body_pixel import wait_clock_frames  # noqa: E402
 if __name__ == "__main__" and not os.environ.get("TUNA_PROOF_PRIVATE_BUS"):
     # One owned session on a private bus: nothing this run starts outlives it (#1082).
     session = str(Path(__file__).resolve().parent / "lib/tuna-proof-session")
@@ -66,6 +72,7 @@ manifest = {
     "binaries":binaries,
     "proof_sha256":digest(Path(__file__).resolve()),
     "client_sha256":digest(root / "scripts/lib/tuna-window-lifecycle-client.py"),
+    "x11_client_sha256":digest(root / "scripts/lib/tuna-x11-lifecycle-client.py"),
     "backend":"winit/Xvfb/llvmpipe", "gnome_comparison":False,
 }
 (art / "manifest.json").write_text(json.dumps(manifest,indent=2))
@@ -92,6 +99,7 @@ def wait(check, label):
 def screenshot(name):
     time.sleep(.1)
     path = art / f"{name}.png"
+    path.unlink(missing_ok=True)  # scrot would write beside an old one
     subprocess.run(["scrot", str(path)], env=env, check=True)
     return Image.open(path).convert("RGB")
 def move(ms):
@@ -122,6 +130,177 @@ def portal_capture(path):
             "TUNA_PROBE_ARGS": f"(false, false, '{path}')", "LD_PRELOAD": str(probe),
         }, stdout=log, stderr=subprocess.STDOUT, timeout=30, check=True)
     return out.read_text().strip()
+def wait_display():
+    for _ in range(100):
+        if subprocess.run(["xdotool", "getdisplaygeometry"], env=env, capture_output=True).returncode == 0:
+            break
+        time.sleep(.05)
+def start_private_xvfb(name):
+    """tuna-xvfb picks a free display and locks it, so concurrent proofs never collide."""
+    r, w = os.pipe()
+    spawn([str(root / "scripts/lib/tuna-xvfb"), "-displayfd", str(w), "-screen", "0", "1280x800x24", "-nolisten", "tcp"], name, pass_fds=(w,))
+    os.close(w)
+    number, deadline = b"", time.monotonic() + 30
+    while not number.endswith(b"\n"):
+        assert select.select([r], [], [], max(0, deadline - time.monotonic()))[0], "Xvfb readiness timeout"
+        chunk = os.read(r, 32)
+        assert chunk, "Xvfb exited before choosing a display"
+        number += chunk
+    os.close(r)
+    assert number.strip().isdigit(), "Xvfb reported no display number"
+    env["DISPLAY"] = ":" + number.decode().strip()
+    wait_display()
+X11_RED, X11_GREEN = (200, 40, 60), (40, 180, 80)
+def close_to(pixel, rgb):
+    return all(abs(pixel[i] - rgb[i]) <= 4 for i in range(3))
+def painted(name, point, rgb):
+    """A screenshot once `point` shows `rgb`: an X11 client paints after it maps."""
+    end = time.monotonic() + 25
+    while time.monotonic() < end:
+        image = screenshot(name)
+        if close_to(image.getpixel(point), rgb):
+            return image
+    raise AssertionError(f"{name}: {point} is {image.getpixel(point)}, not {rgb}; see {art}")
+def x11_pass():
+    """Map and close a real X11 window and its transient dialog on XWayland."""
+    state.unlink(missing_ok=True)
+    command.unlink(missing_ok=True)
+    clock.write_text("0\n")
+    for key in ("WAYLAND_DISPLAY", "WAYLAND_SOCKET"):
+        env.pop(key, None)
+    start_private_xvfb("x11-xvfb")
+    server = spawn([str(frozen / "tuna-compositor"), "--socket", "lifecycle-x11-proof", "--shell-bin", str(frozen / "tuna-shell-gtk")], "x11-compositor", dict(TUNA_XWAYLAND="1"))
+    ready = wait(lambda d: d["animation_clock_manual"] and d["rendered_frames"] >= 5 and d["x11_display"] and d["wallpaper_diagnostics"]["decode_result_count"] > 0 and any(layer["namespace"] == "tuna-panel" for layer in d["layers"]), "x11-ready")
+    x11 = {"DISPLAY": ready["x11_display"]}
+    base = ready["animation_clock_ms"]  # file values count from here
+    now = 1000
+    move(now)  # settle the wallpaper crossfade before the baseline
+    wait_clock_frames(wait, base + now, "x11-clock-settled")
+    baseline = screenshot("x11-00-baseline")
+    generation = 0
+    def command_client(name):
+        nonlocal generation
+        generation += 1
+        action(name, generation)
+    def client_spawn(name):
+        command.unlink(missing_ok=True)
+        return spawn(["/usr/bin/python3", str(root / "scripts/lib/tuna-x11-lifecycle-client.py")], name, x11)
+    def at(ms, check, label):
+        move(ms)
+        return wait(lambda d: d["animation_clock_ms"] == base + ms and check(d), label)
+    def effects(d, phase, kind):
+        return [e for e in d["window_lifecycle"][phase] if e["kind"] == kind]
+    def undimmed(d):
+        return not d["modal_dim"]["running"] and all(not p["dimmed"] and p["multiplier"] == 1.0 for p in d["modal_dim"]["parents"])
+    def rect_of(d, wid):
+        return next(w["rect"] for w in d["windows"] if w["id"] == wid)
+    def gone(d):
+        return not d["window_lifecycle"]["destroying"] and d["window_lifecycle"]["retained_destroy_bytes"] == 0
+
+    for mode in ("full", "reduce"):
+        full = mode == "full"
+        if not full:
+            subprocess.run(["gsettings", "set", "org.gnome.desktop.a11y.interface", "reduced-motion", "reduce"], env=env, check=True)
+            wait(lambda d: d["motion_policy"] == "fade-only", "x11-reduced-motion")
+        client = client_spawn(f"x11-{mode}-client")
+        opened = wait(lambda d: len(effects(d, "opening", "Normal")) == 1, f"x11-{mode}-map-start")
+        entry = effects(opened, "opening", "Normal")[0]
+        parent_id = entry["window"]
+        assert next(w for w in opened["windows"] if w["id"] == parent_id)["x11_window_id"], "not an X11 window"
+        assert entry["duration_ms"] == 150 and entry["elapsed_ms"] == 0 and entry["frame"]["alpha"] == 0, entry
+        assert entry["frame"]["scale"] == ([0.01, .05] if full else [1.0, 1.0]), entry
+        x, y, w, h = rect_of(opened, parent_id)
+        point = (x+w//2+70, y+h//2+50)
+        first = screenshot(f"x11-{mode}-01-map-start")
+        assert first.getpixel(point) == baseline.getpixel(point), "zero-alpha X11 map leaked content"
+        half = at(now+75, lambda d: effects(d, "opening", "Normal")[0]["elapsed_ms"] == 75, f"x11-{mode}-map-half")
+        frame = effects(half, "opening", "Normal")[0]["frame"]
+        assert 0 < frame["alpha"] < 1, frame
+        assert all(.01 < v < 1 for v in frame["scale"]) if full else frame["scale"] == [1.0, 1.0], frame
+        landed = at(now+150, lambda d: not d["window_lifecycle"]["opening"], f"x11-{mode}-map-end")
+        x, y, w, h = rect_of(landed, parent_id)
+        point = (x+w//2+70, y+h//2+50)
+        mapped = painted(f"x11-{mode}-02-mapped", point, X11_RED)
+        now += 150
+
+        command_client("dialog")
+        opened = wait(lambda d: len(effects(d, "opening", "Dialog")) == 1, f"x11-{mode}-dialog-map-start")
+        entry = effects(opened, "opening", "Dialog")[0]
+        dialog_id = entry["window"]
+        assert entry["duration_ms"] == 100 and entry["elapsed_ms"] == 0, entry
+        assert entry["frame"]["scale"] == ([1.0, 0.0] if full else [1.0, 1.0]), entry
+        assert entry["frame"]["alpha"] == (0 if full else 1), entry
+        half = at(now+50, lambda d: effects(d, "opening", "Dialog")[0]["elapsed_ms"] == 50, f"x11-{mode}-dialog-map-half")
+        frame = effects(half, "opening", "Dialog")[0]["frame"]
+        if full:
+            assert 0 < frame["alpha"] < 1 and 0 < frame["scale"][1] < 1, frame
+        else:
+            assert frame["alpha"] == 1 and frame["scale"] == [1.0, 1.0], frame
+        landed = at(now+100, lambda d: not d["window_lifecycle"]["opening"], f"x11-{mode}-dialog-map-end")
+        dx, dy, dw, dh = rect_of(landed, dialog_id)
+        # Away from the host pointer, which rests at the output centre.
+        centre, top = (dx+dw//2+60, dy+dh//2+40), (dx+dw//2+60, dy+4)
+        now += 700  # the parent's dim has run
+        at(now, lambda d: not d["modal_dim"]["running"], f"x11-{mode}-parent-dimmed")
+        painted(f"x11-{mode}-03-dialog-mapped", centre, X11_GREEN)
+
+        command_client("close-dialog")
+        closing = wait(lambda d: len(effects(d, "destroying", "Dialog")) == 1, f"x11-{mode}-dialog-destroy-start")
+        entry = effects(closing, "destroying", "Dialog")[0]
+        assert entry["duration_ms"] == 100 and entry["elapsed_ms"] == 0 and entry["frame"]["scale"] == [1.0, 1.0], entry
+        retained = screenshot(f"x11-{mode}-04-dialog-retained")
+        assert close_to(retained.getpixel(centre), X11_GREEN) and close_to(retained.getpixel(top), X11_GREEN), "X11 dialog frame lost"
+        half = at(now+50, lambda d: effects(d, "destroying", "Dialog")[0]["elapsed_ms"] == 50, f"x11-{mode}-dialog-destroy-half")
+        frame = effects(half, "destroying", "Dialog")[0]["frame"]
+        if full:
+            assert frame["alpha"] == 1 and 0 < frame["scale"][1] < 1, frame
+        else:
+            assert 0 < frame["alpha"] < 1 and frame["scale"] == [1.0, 1.0], frame
+        assert not close_to(screenshot(f"x11-{mode}-05-dialog-half").getpixel(top), X11_GREEN), "X11 dialog close did not progress"
+        at(now+100, gone, f"x11-{mode}-dialog-destroy-end")
+        now += 500
+        at(now, undimmed, f"x11-{mode}-parent-undimmed")
+        ended = screenshot(f"x11-{mode}-06-dialog-gone")
+        assert ended.getpixel(centre) == mapped.getpixel(centre), "X11 dialog close left stale pixels"
+
+        command_client("close")
+        client.wait(timeout=10)
+        closing = wait(lambda d: not d["windows"] and len(effects(d, "destroying", "Normal")) == 1, f"x11-{mode}-destroy-start")
+        entry = effects(closing, "destroying", "Normal")[0]
+        assert entry["duration_ms"] == 150 and entry["elapsed_ms"] == 0 and entry["frame"]["scale"] == [1.0, 1.0], entry
+        retained = screenshot(f"x11-{mode}-07-retained")
+        assert close_to(retained.getpixel(point), X11_RED), "X11 last frame lost after client exit"
+        half = at(now+75, lambda d: effects(d, "destroying", "Normal")[0]["elapsed_ms"] == 75, f"x11-{mode}-destroy-half")
+        frame = effects(half, "destroying", "Normal")[0]["frame"]
+        assert 0 < frame["alpha"] < 1, frame
+        assert all(.8 < v < 1 for v in frame["scale"]) if full else frame["scale"] == [1.0, 1.0], frame
+        assert not close_to(screenshot(f"x11-{mode}-08-half").getpixel(point), X11_RED), "X11 destroy did not fade"
+        at(now+150, gone, f"x11-{mode}-destroy-end")
+        assert screenshot(f"x11-{mode}-09-end").getpixel(point) == baseline.getpixel(point), "X11 destroy left stale pixels"
+        now += 150
+
+    subprocess.run(["gsettings", "set", "org.gnome.desktop.interface", "enable-animations", "false"], env=env, check=True)
+    wait(lambda d: d["motion_policy"] == "off", "x11-animations-off")
+    # The clock stays frozen: an effect would hold its first frame.
+    client = client_spawn("x11-off-client")
+    opened = wait(lambda d: len(d["windows"]) == 1 and not d["window_lifecycle"]["opening"], "x11-off-map")
+    parent_id = opened["windows"][0]["id"]
+    x, y, w, h = opened["windows"][0]["rect"]
+    point = (x+w//2+70, y+h//2+50)
+    painted("x11-off-01-mapped", point, X11_RED)
+    command_client("dialog")
+    opened = wait(lambda d: len(d["windows"]) == 2 and not d["window_lifecycle"]["opening"], "x11-off-dialog-map")
+    dx, dy, dw, dh = next(w["rect"] for w in opened["windows"] if w["id"] != parent_id)
+    centre = (dx+dw//2+60, dy+dh//2+40)
+    painted("x11-off-02-dialog", centre, X11_GREEN)
+    command_client("close-dialog")
+    wait(lambda d: len(d["windows"]) == 1 and gone(d), "x11-off-dialog-destroy")
+    painted("x11-off-03-dialog-gone", centre, X11_RED)
+    command_client("close")
+    client.wait(timeout=10)
+    wait(lambda d: not d["windows"] and gone(d), "x11-off-destroy")
+    assert screenshot("x11-off-04-end").getpixel(point) == baseline.getpixel(point), "animations-off X11 close left pixels"
+    assert server.poll() is None, "compositor crashed during the X11 pass"
 def require_owned_cleanup(cleanup):
     if not cleanup["runtime_removed"] or not cleanup["accessibility_processes_stopped"] or not cleanup["accessibility_identity_verified"]:
         raise AssertionError("owned proof session cleanup failed")
@@ -161,24 +340,9 @@ try:
         if Path(f"/tmp/.X11-unix/X{a.display.lstrip(':')}").exists():
             raise RuntimeError("display already in use; choose a private unused display")
         spawn(["Xvfb", a.display, "-screen", "0", "1280x800x24", "-nolisten", "tcp"], "xvfb")
+        wait_display()
     else:
-        # tuna-xvfb picks a free display and locks it, so concurrent proofs never collide.
-        r, w = os.pipe()
-        spawn([str(root / "scripts/lib/tuna-xvfb"), "-displayfd", str(w), "-screen", "0", "1280x800x24", "-nolisten", "tcp"], "xvfb", pass_fds=(w,))
-        os.close(w)
-        number, deadline = b"", time.monotonic() + 30
-        while not number.endswith(b"\n"):
-            assert select.select([r], [], [], max(0, deadline - time.monotonic()))[0], "Xvfb readiness timeout"
-            chunk = os.read(r, 32)
-            assert chunk, "Xvfb exited before choosing a display"
-            number += chunk
-        os.close(r)
-        assert number.strip().isdigit(), "Xvfb reported no display number"
-        env["DISPLAY"] = ":" + number.decode().strip()
-    for _ in range(100):
-        if subprocess.run(["xdotool", "getdisplaygeometry"], env=env, capture_output=True).returncode == 0:
-            break
-        time.sleep(.05)
+        start_private_xvfb("xvfb")
     if subprocess.run(["gsettings", "range", "org.gnome.desktop.a11y.interface", "reduced-motion"],env=env,capture_output=True).returncode:
         schemas = art / "schemas"
         schemas.mkdir(exist_ok=True)
@@ -288,6 +452,10 @@ try:
     wait(lambda d:not d["windows"] and not d["window_lifecycle"]["destroying"] and any(e["window"] == early_id and e["outcome"] == "interrupted-map" for e in d["window_lifecycle"]["history"]),"interrupted-close")
     closed = screenshot("07-interrupted-close")
     assert closed.getpixel(point) == baseline.getpixel(point), "interrupted map left an opaque ghost"
+    # Stop the Wayland-only session, then repeat on XWayland.
+    os.killpg(compositor.pid, signal.SIGTERM)
+    compositor.wait(timeout=10)
+    x11_pass()
     success = True
 finally:
     owned_accessibility_pids = [manifest["session_isolation"]["accessibility_bus_pid"]] if "session_isolation" in manifest else []
@@ -342,5 +510,5 @@ finally:
 
 require_owned_cleanup(manifest["owned_cleanup"])
 if success:
-    (art / "assertions.txt").write_text("WL-NORMAL-MAP pass 150ms scale/fade rendered\nWL-DIALOG pass 100ms map/destroy native transient\nWL-DESTROY pass retained frame after client exit; fade and cleanup\nWL-CAPTURE-GONE pass a screenshot during the close effect leaves the closed window out\nWL-REDUCED pass scale disabled, normal fades retained\nWL-OFF pass immediate map/destroy, no retained content\nWL-INTERRUPTED pass exit during map skips unsafe raw snapshot\nWL-CLEANUP pass private runtime and accessibility processes removed\n")
+    (art / "assertions.txt").write_text("WL-NORMAL-MAP pass 150ms scale/fade rendered\nWL-DIALOG pass 100ms map/destroy native transient\nWL-DESTROY pass retained frame after client exit; fade and cleanup\nWL-CAPTURE-GONE pass a screenshot during the close effect leaves the closed window out\nWL-REDUCED pass scale disabled, normal fades retained\nWL-OFF pass immediate map/destroy, no retained content\nWL-INTERRUPTED pass exit during map skips unsafe raw snapshot\nWL-X11-MAP pass XWayland window maps 150ms, start, half-way and settled\nWL-X11-DIALOG pass X11 transient dialog maps and closes 100ms; retained frame gone\nWL-X11-DESTROY pass X11 retained frame after client exit; fade and cleanup\nWL-X11-REDUCED pass X11 scale disabled, fades retained, dialog map immediate\nWL-X11-OFF pass X11 immediate map/destroy, no retained content\nWL-CLEANUP pass private runtime and accessibility processes removed\n")
     print(f"window lifecycle proof passed: {art}")

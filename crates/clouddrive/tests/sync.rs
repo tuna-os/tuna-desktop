@@ -1016,6 +1016,15 @@ fn a_stand_in_is_never_uploaded_and_neither_pinned_nor_freed() {
 }
 
 #[test]
+fn a_stand_in_is_not_counted_as_unsynced() {
+    let f = web_only();
+    assert_eq!(f.drive.unsynced_files(), Some(0));
+    // Edited, it is an ordinary file of the user's.
+    fs::write(f.local(BESIDE), "my notes").unwrap();
+    assert_eq!(f.drive.unsynced_files(), Some(1));
+}
+
+#[test]
 fn what_is_already_at_the_name_of_a_stand_in_is_left_alone() {
     // A local file, which syncs as any other.
     let f = Fixture::new(&[("a.gdoc", "bytes")]);

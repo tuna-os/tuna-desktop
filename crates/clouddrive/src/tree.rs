@@ -6,6 +6,7 @@ use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -281,6 +282,14 @@ impl Tree {
         let root = open(root, flags, Mode::empty())?;
         let device = fstat(&root)?.st_dev;
         Ok(Self { root, device })
+    }
+
+    /// Whether the folder at `path` is still the root that was opened.
+    pub fn is_at(&self, path: &Path) -> bool {
+        match (path.symlink_metadata(), fstat(&self.root)) {
+            (Ok(found), Ok(root)) => found.dev() == root.st_dev && found.ino() == root.st_ino,
+            _ => false,
+        }
     }
 
     /// Whether the root holds nothing but stand-ins and folders of them: none

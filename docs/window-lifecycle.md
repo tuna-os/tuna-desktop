@@ -67,8 +67,9 @@ still has one extra surface-tree traversal/import-cache lookup to retain its
 latest elements. Measure that cost on the approved Marlin comparison host.
 Copies are bounded to 32 simultaneous effects and 64 MiB of pixel storage;
 exceeding either budget skips a destroy effect with `snapshot-budget` in the
-state diagnostic. Copy failure records `snapshot-failed`. These are explicit
-qualification limitations, not passing parity cases.
+state diagnostic. Copy failure records `snapshot-failed`. Unit tests cover the
+admission rule at both limits and after expired effects are released; a skipped
+close is still a fidelity gap, not a passing parity case.
 
 ## Focused proof
 
@@ -98,7 +99,14 @@ screenshots for the retained final frame, half-way fade and absence of stale
 pixels at completion. The retained frame is the whole buffer, client shadows
 included, as GNOME retains the actor: its right and bottom edges must match
 the live window. It also checks reduced-motion normal-window transforms and
-immediate map/destroy with animations off. CI's gtk-shell job runs it against
+immediate map/destroy with animations off.
+It then stops that compositor, which runs with XWayland off, and starts one with
+XWayland on a second private X server (`scripts/lib/tuna-xvfb`). An undecorated
+GTK3 X11 window and its modal transient dialog
+(`scripts/lib/tuna-x11-lifecycle-client.py`) map and close on the frozen clock,
+checked at start, half-way and settled, including that the retained frame goes,
+under full and Reduced Motion and with animations off (WL-X11-*).
+CI's gtk-shell job runs it against
 the frozen `scripts/tuna-minimize-ci-proof` bundle; its WL-* assertions feed
 the parity ledger.
 The proof copies the supplied binaries into its artifact directory and records
@@ -114,7 +122,8 @@ JSON snapshots and PNGs accompany
 records running effects, opening transforms and recent outcomes.
 
 This is focused local rendering evidence. It does not prove a paired GNOME
-capture, all X11 role types, reduced-motion dialog runtime cases, simultaneous close
+capture, framed X11 windows or X11 role types other than normal and dialog,
+reduced-motion dialog runtime cases on native Wayland, simultaneous close
 ordering, hardware texture import paths, or the v1 performance targets. Those
 remain qualification work; the parity ledger must not mark the whole row
 passing solely from these unit tests.

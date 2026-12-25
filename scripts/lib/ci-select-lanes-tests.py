@@ -544,6 +544,7 @@ class Selection(unittest.TestCase):
         for path in ("scripts/tuna-blur-parity", "scripts/lib/tuna-blur-parity.py",
                      "tests/blur-reference/blur.js", "scripts/lib/background_effect_oracle.py",
                      "scripts/tuna-background-effect-proof", "scripts/tuna-toplevel-drag-proof",
+                     "scripts/tuna-toplevel-drag-firefox-proof",
                      "scripts/lib/tuna-background-effect-client.c"):
             self.assertEqual(pr(path), ["blur-parity", "arch-package"], path)
         self.assertIn("blur-parity", pr("crates/compositor/src/background_blur.rs"))
@@ -632,6 +633,8 @@ class Selection(unittest.TestCase):
         self.assertEqual(pr("scripts/lib/tuna-night-light-proof.sh"), ["journey", "gtk-shell"])
         self.assertEqual(pr("scripts/lib/tuna-night-light-pixels.py"),
                          ["journey", "gtk-shell", "arch-package", "marlin-vm"])
+        # The GTK proof part runs the menu close pixel check (G-TRANSIENT-CLOSE-CLOCK).
+        self.assertEqual(pr("scripts/lib/tuna-menu-close-pixels.py"), ["journey", "gtk-shell"])
         # The guest's /usr/libexec/tuna-datetime-proof (G-DATETIME-*).
         self.assertEqual(pr("scripts/lib/tuna-datetime-proof.py"),
                          ["arch-package", "marlin-image", "marlin-vm"])
