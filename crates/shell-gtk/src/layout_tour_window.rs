@@ -436,7 +436,7 @@ impl LayoutTourWindow {
     }
 
     /// The layer surface both cards are, with their heading.
-    fn build(&self, title: &str) -> (gtk::Window, gtk::Box) {
+    fn build(self: &Rc<Self>, title: &str) -> (gtk::Window, gtk::Box) {
         let window = gtk::Window::new();
         window.set_application(Some(&self.app));
         window.set_title(Some(title));
@@ -465,6 +465,27 @@ impl LayoutTourWindow {
         body.set_size_request(WIDTH, -1);
         body.append(&label(title, "layout-tour-title"));
         window.set_child(Some(&body));
+        // Large Text grows the surface, and it keeps that size when the text
+        // shrinks again unless asked for another.
+        let settings = window.settings();
+        let weak = Rc::downgrade(self);
+        let resize = settings.connect_gtk_xft_dpi_notify(move |_| {
+            let weak = weak.clone();
+            // Once the new size has reached the labels.
+            gtk::glib::idle_add_local_once(move || {
+                if let Some(ui) = weak.upgrade() {
+                    if let Some(card) = ui.card.borrow().as_ref() {
+                        card.present();
+                    }
+                }
+            });
+        });
+        let resize = RefCell::new(Some(resize));
+        window.connect_destroy(move |_| {
+            if let Some(id) = resize.take() {
+                settings.disconnect(id);
+            }
+        });
         (window, body)
     }
 
@@ -561,6 +582,30 @@ impl LayoutTourWindow {
                 strip,
             }),
         }
+    }
+}
+
+#[cfg(test)]
+impl LayoutTourWindow {
+    /// The offer of `layout`'s tour, as when the layout is first chosen.
+    pub fn preview_offer(self: &Rc<Self>, layout: Layout) {
+        let card = self.build_offer(layout);
+        card.present();
+        self.card.replace(Some(card));
+    }
+
+    /// The whole tour's card at a step, which the guide would fill in.
+    pub fn preview_step(self: &Rc<Self>, part: (usize, usize), step: (usize, usize), prompt: &str) {
+        let card = self.build_tour(Layout::Windowed, Some(part));
+        if let Some(steps) = &card.steps {
+            steps
+                .step
+                .set_label(&progress(card.layout, card.part, step));
+            steps.prompt.set_label(prompt);
+        }
+        card.note.set_label(words(card.layout).practice_windows);
+        card.present();
+        self.card.replace(Some(card));
     }
 }
 

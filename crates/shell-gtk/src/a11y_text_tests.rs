@@ -260,9 +260,11 @@ fn run_command(app: &adw::Application) -> Surface {
     window("Run a Command", "tuna-run-dialog", vec![Box::new(ui)])
 }
 
-fn end_session(app: &adw::Application) -> Surface {
+/// Restart's dialog, listing `count` busy applications and other users.
+fn end_session(app: &adw::Application, count: usize) -> Surface {
     let ui = power::PowerUi::new(app.upcast_ref(), Rc::new(|| {}));
     ui.open_restart(60);
+    ui.list_preview(count);
     window("end-session dialog", "tuna-end-session", vec![Box::new(ui)])
 }
 
@@ -433,19 +435,55 @@ fn keyboard_aid(app: &adw::Application) -> Surface {
     )
 }
 
-/// A dialog's card is no larger than the screen.
+fn held_files(app: &adw::Application, count: usize) -> Surface {
+    let ui = cloud_drives::held_preview(app.upcast_ref(), count);
+    window("held files", "tuna-mount-operation", vec![ui])
+}
+
+fn welcome_prompt(app: &adw::Application) -> Surface {
+    welcome::preview(
+        app.upcast_ref(),
+        "Bluefin LTS Developer Experience (Version 10.20261225)",
+    );
+    window("welcome dialog", "tuna-end-session", Vec::new())
+}
+
+fn tour_offer(app: &adw::Application) -> Surface {
+    let ui = layout_tour_window::LayoutTourWindow::new(app.upcast_ref());
+    ui.preview_offer(layout_mode::Layout::Mosaic);
+    window("layout tour offer", "tuna-layout-tour", vec![Box::new(ui)])
+}
+
+fn tour_step(app: &adw::Application) -> Surface {
+    let ui = layout_tour_window::LayoutTourWindow::new(app.upcast_ref());
+    ui.preview_step(
+        (1, 3),
+        (2, 6),
+        "Drag a window to the left or right edge of the screen to fill that half of it",
+    );
+    window("layout tour step", "tuna-layout-tour", vec![Box::new(ui)])
+}
+
+/// A dialog's or tour's card is no larger than the screen.
 fn fits(surface: &Surface, failures: &mut Vec<String>) {
     let mut widgets = Vec::new();
     descendants(&surface.root, &mut widgets);
-    for card in widgets.iter().filter(|w| w.has_css_class("modal-dialog")) {
-        let (_, height, _, _) = card.measure(gtk::Orientation::Vertical, card.width());
-        if card.width() == 0 || card.width() > SCREEN.0 || height > SCREEN.1 {
+    for card in widgets
+        .iter()
+        .filter(|w| w.has_css_class("modal-dialog") || w.has_css_class("layout-tour"))
+    {
+        // With its padding and border, which `width()` leaves out and
+        // `measure` counts.
+        let width = card
+            .compute_bounds(&surface.root)
+            .expect("in the surface")
+            .width()
+            .ceil() as i32;
+        let (_, height, _, _) = card.measure(gtk::Orientation::Vertical, width);
+        if width == 0 || width > SCREEN.0 || height > SCREEN.1 {
             failures.push(format!(
-                "{}: the card is {}x{height} on a {}x{} screen",
-                surface.name,
-                card.width(),
-                SCREEN.0,
-                SCREEN.1
+                "{}: the card is {width}x{height} on a {}x{} screen",
+                surface.name, SCREEN.0, SCREEN.1
             ));
         }
     }
@@ -528,9 +566,9 @@ fn actual_gtk_dialog_and_menu_text_follows_the_text_scale() {
         return;
     }
     let app = app("org.tuna.TextScaleProof");
-    let builders: [&dyn Fn() -> Surface; 20] = [
+    let builders: [&dyn Fn() -> Surface; 24] = [
         &|| run_command(&app),
-        &|| end_session(&app),
+        &|| end_session(&app, 2),
         &|| uninstall(&app),
         &|| quick_settings(&app),
         &|| date_menu(&app, 2),
@@ -549,6 +587,10 @@ fn actual_gtk_dialog_and_menu_text_follows_the_text_scale() {
         &|| shortcut_access(&app),
         &|| display_change_prompt(&app),
         &|| keyboard_aid(&app),
+        &|| held_files(&app, 3),
+        &|| welcome_prompt(&app),
+        &|| tour_offer(&app),
+        &|| tour_step(&app),
     ];
     let mut failures = Vec::new();
     for build in builders {
@@ -590,7 +632,7 @@ fn actual_gtk_dialog_and_menu_text_follows_the_text_scale() {
         close(surface);
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
-    println!("TEXT-SCALE pass Run a Command, end-session, uninstall, polkit, keyring, network, mount password and processes, close, audio device, clipboard, windows, location and shortcut consent, display change and keyboard accessibility dialogs, quick settings, date menu, clipboard history and shortcuts overlay: text grows at 1.5 unclipped, dialog cards fit 1920x1080, and the text returns on reset");
+    println!("TEXT-SCALE pass Run a Command, end-session, uninstall, polkit, keyring, network, mount password and processes, close, audio device, clipboard, windows, location and shortcut consent, display change, keyboard accessibility, held files and welcome dialogs, the layout tour offer and step cards, quick settings, date menu, clipboard history and shortcuts overlay: text grows at 1.5 unclipped, dialog and tour cards fit 1920x1080, and the text returns on reset");
 }
 
 /// The overlay's card in a window of `size`, standing in for its layer.
@@ -654,11 +696,13 @@ fn actual_gtk_scrollbars_follow_overlay_scrolling() {
     }
     let app = app("org.tuna.ScrollbarProof");
     let settings = gtk::Settings::default().expect("GTK settings");
-    let builders: [&dyn Fn() -> Surface; 5] = [
+    let builders: [&dyn Fn() -> Surface; 7] = [
         &|| date_menu(&app, 24),
         &|| clipboard_menu(40),
         &|| shortcuts(&app, (1024, 500)),
         &|| mount_processes(&app, 24),
+        &|| end_session(&app, 8),
+        &|| held_files(&app, 40),
         &|| {
             let surface = quick_settings(&app);
             // A short monitor, as the menu's own show handler caps it.
@@ -691,5 +735,5 @@ fn actual_gtk_scrollbars_follow_overlay_scrolling() {
     }
     settings.set_gtk_overlay_scrolling(true);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
-    println!("SCROLLBARS pass date menu notifications, clipboard history, shortcuts overlay and quick settings, and the mount processes list, show a bar beside overflowing content with overlay scrolling off");
+    println!("SCROLLBARS pass date menu notifications, clipboard history, shortcuts overlay and quick settings, and the mount processes, end-session applications and users and held files lists, show a bar beside overflowing content with overlay scrolling off");
 }
