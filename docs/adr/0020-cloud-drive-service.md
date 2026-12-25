@@ -655,7 +655,7 @@ engine. Every request there has the header `OCS-APIRequest: true`.
 - *Access.* View is read (`permissions` 1). Edit of a file adds update (3).
   Nothing grants the right to share on (16).
 - *Removing.* It takes access away, but not copies already made. It needs the id
-  of the share, which `ListShares` does not give yet.
+  of the share, which `ListShares` does not give.
 
 Security rules, for every slice:
 
@@ -671,14 +671,130 @@ Security rules, for every slice:
 
 *A caller on the session bus.* The service **cannot** tell a person's click from
 any other program that may call it, so no method can prevent silent sharing by
-checking who calls, or by taking a "confirmed" argument. For the creating slice
-it follows that the confirmation must not be the caller's: a call only asks, and
-the service, or a shell component only it can reach, shows the person the file,
-the recipients and the access, and sends nothing without their answer. If that
-cannot be built, the service must not create shares. This protects the service's
-interface only: a program that is not sandboxed can ask GOA for the account's
-password and call Nextcloud itself. A sandboxed app must not be given this bus
-name.
+checking who calls, or by taking a "confirmed" argument. The confirmation must
+not be the caller's: a call only asks, and nothing is sent without the person's
+answer in the design below. If that cannot be built, the service must not create,
+change or remove shares. This protects the service's interface only: a program
+that is not sandboxed can ask GOA for the account's password and call Nextcloud
+itself. A sandboxed app must not be given this bus name.
+
+**Confirming a share change (#3088).** A design that **has not passed its
+security review**. Nothing in it is implemented, and no code that creates,
+changes or removes a share may merge before the review passes. Names and
+signatures can still change in the review.
+
+*Requests.* The service would get these members. None of them answers a
+confirmation, and no other member or signal does.
+
+| Member | Signature | Meaning |
+| --- | --- | --- |
+| `FindRecipients` | `ss → a(sss)` | People and groups of the server of the file at the first argument that match the second: kind, id, display name |
+| `ListShareIds` | `s → a(ssss)` | As `ListShares`, with each share's id first. An id is not a link token |
+| `RequestShare` | `ssss → ()` | Path, `person`, `group` or `public-link`, recipient id (empty for a link), `view` or `edit` |
+| `RequestShareChange` | `sss → ()` | Path, share id, `view` or `edit` |
+| `RequestShareRemoval` | `ss → ()` | Path, share id |
+
+- A `Request…` call returns once the person has answered and the server has, so
+  the caller must allow minutes.
+- All three need the confirmation, also removing and narrowing: another program
+  could otherwise take away access that people rely on.
+- Files only, not folders: a folder share also covers what is added later, and
+  needs its own review. The file must be `synced` or `online-only`, since what is
+  shared is the server's content; otherwise `UnsyncedChanges`.
+- `FindRecipients` tells names from the server's directory to any program that
+  may call the service. It takes at least 2 characters and gives at most 20.
+
+*The path to the person.* The shell, not the service, shows the dialog. It can
+draw above every client and knows whether the session is locked; a window of the
+service could be covered or imitated. The shell would serve
+`org.tuna.Shell.SharePrompter1` under the name `org.tuna.Shell.SharePrompter`:
+
+| Member | Signature | Meaning |
+| --- | --- | --- |
+| `Confirm` | `a{sv} → b` | Show the request. `true` only if the person pressed the confirming button |
+| `Cancel` | `() → ()` | Close the open dialog; `Confirm` returns `false` |
+| `ShowLink` | `s → ()` | Offer to copy a new public link |
+
+- **The answer is the reply to the service's own call.** There is nothing for a
+  bus caller to call or emit to answer it. The service accepts a reply only to
+  its pending call and only from the unique name it sent that call to, and checks
+  both itself.
+- The service resolves the owner of the name, then checks that its process runs
+  the installed `tuna-shell-gtk`: the same file as the one beside the service's
+  own executable, owned by root and not writable by group or others. Then it
+  calls that unique name, never the well-known one. It does not start a prompter.
+  Tests replace the check in code; the binary has no switch or variable that does.
+- The shell accepts the three calls only from the current owner of
+  `org.tuna.CloudDrive`, so no other program can show this dialog through it.
+
+*What the person sees.* A system-modal dialog, titled for the operation (share,
+change access, remove access), with:
+
+- the file's name and its path in the drive, the drive's name and the server's
+  host name;
+- who gets or loses access: the person or group by display name **and** server
+  id, as two people can have one display name, or "Anyone with the link";
+- the access, "can view" or "can edit"; for a change, both before and after;
+- that the program asking is unknown, so to confirm only what they just asked
+  for;
+- Cancel, which has the focus and is what Escape does, and Share, Change Access
+  or Remove Access. The second button works only after the dialog has been shown
+  for 1 second, so that typing or a click meant for something else does not
+  confirm.
+
+All of this comes from the service's own records and the server's answers, not
+from the caller's text. The service looks up the recipient id and the share id on
+the server and refuses one it does not find. Names are plain text, never markup,
+at most 1024 bytes; a control character refuses the request, and characters that
+reorder text show as `�`. A path with such characters shows the same way.
+
+*No answer, no share.* Only a `true` reply lets the service send a request.
+
+| Case | Result |
+| --- | --- |
+| Cancel, Escape or the dialog closed | `Declined` |
+| No answer in 2 minutes | The shell closes the dialog and replies `false`. The service gives up after 130 seconds, calls `Cancel` and ignores a later reply: `Declined` |
+| The session is locked, or locks while the dialog is open | No dialog or it closes: `Declined` |
+| No prompter, one that fails the check, or no dialog can be shown (another desktop, Runa today) | `NoConfirmation`. There is no fallback to a notification, a terminal or a window of the service |
+| The prompter leaves the bus or replies with an error or another type | `NoConfirmation` |
+| The caller leaves the bus, or the drive is closed | `Cancel`; nothing is sent |
+| Another confirmation is open, or one was declined in the last 10 seconds | `Busy`, without a dialog |
+
+*After a yes.* Just before sending, the service reads the file's id and the share
+again. If the file, the recipient or the access is not what the dialog showed, it
+sends nothing and the call is `Changed`. Otherwise it sends one request with
+exactly the confirmed values. Nothing is queued, retried or stored, so a restart
+or being offline loses the request, never repeats it. A confirmation is used
+once. If the server's answer to a new share grants edit access that was not
+confirmed, or the right to share on to a person or group, the service removes
+that share and the call is `Failed`; if the removal fails too, the dialog's owner
+is told to check the share on the server.
+
+*The link.* A new public link is never returned to the caller, logged or stored.
+The service gives it only to `ShowLink` of the prompter that confirmed it, and
+only an `https` address that passes the checks of `GetWebUrl`.
+
+*What this does not stop.* A native program of the same user can do without the
+dialog (GOA's password), or forge it: by injecting code into the shell
+(`LD_PRELOAD`, or `ptrace` where allowed) or by pressing the button over
+AT-SPI. [ADR 0010](0010-same-uid-trusted-identity.md), still Proposed, puts such
+programs out of scope. The review has to accept this, and check that a sandboxed
+app's accessibility access cannot press the button *(to verify)*. A program that
+controls remote input with the person's consent can press it too. The server can
+lie about names, ids and what a share grants.
+
+*Open for the review:* the 1 and 10 second delays; how a real Nextcloud reports
+permissions and applies its own link defaults (password, expiry), which may make
+a request fail *(to verify)*; and the race in which another client replaces the
+file between the last read and the request.
+
+*Tests an implementation owes,* against the WebDAV test server and a stand-in
+prompter: each row of the table sends no request; a reply or signal from another
+connection changes nothing; a prompter that fails the check gets no call; the
+request sent equals what the dialog was given; no link or name is in output. The
+shell's dialog needs its own tests for the focus, Escape, the delay and the lock.
+
+*Review outcome:* not reviewed yet.
 
 *Listing.* `ListShares` takes the local path of a file and gives, for each share,
 (kind, access, name).
