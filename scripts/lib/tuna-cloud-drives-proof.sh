@@ -488,7 +488,8 @@ cloud_drives_remove_gate() {
     if [ "$(cd_removes)" != 1 ] || ! grep -Fq "$cd_sent" "$CD_LOG"; then
         fail G-CLOUD-DRIVES-REMOVE "not one '$cd_sent' but '$(grep " call RemoveFolder " "$CD_LOG")'"
     fi
-    cd_open_list cloud-list-removed
+    # Not cd_open_list, which waits for a listed notification.
+    xdotool mousemove --window "$WID" $((WIDTH / 2)) 16 click 1
     ak_until cloud-list-removed 'any(.[]; .name == "No Notifications" and .showing)' ||
         fail G-CLOUD-DRIVES-REMOVE "a notification stayed after the removal"
     cd_close_list cloud-list-removed-closed
