@@ -1017,10 +1017,29 @@ def run(args):
             toggle = "chord KEY_LEFTMETA KEY_LEFTSHIFT KEY_T"
             setting = ["org.gnome.mutter", "workspaces-only-on-primary"]
 
+            def seen():
+                """What a failure needs to be diagnosed from the log."""
+                snapshot = state()
+                windows = {w["id"]: (w.get("app_id"), w.get("layout"), w["rect"])
+                           for w in snapshot.get("windows", [])}
+                return (f"outputs {({n: o['rect'] for n, o in outputs().items()})}; windows {windows}; "
+                        f"multitasking {snapshot.get('multitasking')}; "
+                        f"session_mode {snapshot.get('session_mode')}; focused {snapshot.get('focused')}; "
+                        f"strips {snapshot.get('strips')}")
+
+            def settled(what, predicate):
+                """wait_for, the state at the failure kept: the cleanup changes it."""
+                try:
+                    return wait_for(f"H-SCROLL-OUTPUTS: {what}", predicate)
+                except RuntimeError as error:
+                    message = f"{error}; {seen()}"
+                    print(message, flush=True)
+                    raise RuntimeError(message) from None
+
             def only_on_primary(value):
                 subprocess.run(["gsettings", "set", *setting, value], env=env, check=True)
-                wait_for(f"H-SCROLL-OUTPUTS: workspaces-only-on-primary {value}",
-                         lambda: state().get("multitasking", {}).get("workspaces_only_on_primary") is (value == "true"))
+                settled(f"workspaces-only-on-primary {value}",
+                        lambda: state().get("multitasking", {}).get("workspaces_only_on_primary") is (value == "true"))
 
             def columns_on(expected):
                 """{client: strip output}, once it is `expected`."""
@@ -1032,28 +1051,25 @@ def run(args):
                 return found == expected and found
 
             def wait_columns(expected):
-                try:
-                    return wait_for(f"H-SCROLL-OUTPUTS: columns on {expected}", lambda: columns_on(expected))
-                except RuntimeError as error:
-                    raise RuntimeError(f"{error}; strips {state().get('strips')}") from None
+                return settled(f"columns on {expected}", lambda: columns_on(expected))
 
             before = subprocess.check_output(["gsettings", "get", *setting], env=env, text=True).strip()
             only_on_primary("false")
             try:
                 send(toggle)
                 try:
-                    wait_for("H-SCROLL-OUTPUTS: scroll mode", lambda: state().get("session_mode") == "scroll")
+                    settled("scroll mode", lambda: state().get("session_mode") == "scroll")
                     own = wait_columns({name: home if home in outputs() else A
                                         for name, (home, _) in clients.items()})
                     # In scroll mode a column may be scrolled out of sight, so
                     # the storm's per-step checks wait until it is off again.
                     vkms.plug(1, False)
                     counts["hotplugs"] += 1
-                    wait_for(f"H-SCROLL-OUTPUTS: {B} unplugged", lambda: sorted(outputs()) == [A])
+                    settled(f"{B} unplugged", lambda: sorted(outputs()) == [A])
                     wait_columns({name: A for name in clients})
                 finally:
                     send(toggle)
-                    wait_for("H-SCROLL-OUTPUTS: scroll mode off", lambda: state().get("session_mode") == "gnome")
+                    settled("scroll mode off", lambda: state().get("session_mode") == "gnome")
             finally:
                 only_on_primary(before)
             check(f"{label}: unplug {B}", [A])

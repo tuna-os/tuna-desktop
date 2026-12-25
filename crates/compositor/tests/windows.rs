@@ -27769,3 +27769,194 @@ fn fractions_of_the_view_use_the_strips_own_output() {
         .pointer_motion(&mut f.comp.state, over_c.to_f64(), 20);
     assert_eq!(f.manager.model().focused(), Some(a));
 }
+
+/// Full-width columns on both outputs: alpha and delta on the primary, beta
+/// and gamma on the secondary. Returns delta's id and its client.
+fn two_overflowing_strips() -> (ThreeFixture, u64, (Connection, EventQueue<Client>, Client)) {
+    let mut f = two_output_windows();
+    let (b, c) = (f.id_b, f.id_c);
+    move_right(&mut f, b);
+    move_right(&mut f, c);
+    let (conn, mut queue, mut client) = connect(&mut f.comp);
+    map_toplevel(&mut f.comp, &conn, &mut queue, &mut client, "delta");
+    f.manager.reconcile(&mut f.comp.state);
+    let d = f
+        .manager
+        .model()
+        .windows()
+        .find(|w| w.title == "delta")
+        .unwrap()
+        .id;
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    assert_eq!(output_columns(&f, "tuna-0"), [[f.id_a], [d]]);
+    assert_eq!(output_columns(&f, "secondary"), [[f.id_b], [f.id_c]]);
+    for id in [f.id_a, d, f.id_b, f.id_c] {
+        assert!(f.manager.focus(&mut f.comp.state, Some(id)));
+        chord3(&mut f, &[SUPER_LEFT_KEYCODE, F_KEYCODE]);
+    }
+    (f, d, (conn, queue, client))
+}
+
+/// The view offset of `output`'s strip on the active workspace.
+fn output_offset(f: &ThreeFixture, output: &str) -> f64 {
+    let active = f.manager.model().active_workspace();
+    f.manager
+        .strips_summary()
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["output"] == output && s["workspace"] == active)
+        .and_then(|strip| strip["offset"].as_f64())
+        .unwrap()
+}
+
+/// Draw enough frames for edge scrolling to start and reach the strip's end.
+fn edge_frames(f: &mut ThreeFixture) {
+    for _ in 0..200 {
+        f.manager.step_strip_view_with_pointer_dt(0.0, 0.05);
+    }
+}
+
+#[test]
+fn a_client_drag_scrolls_only_the_strip_of_the_output_it_is_over() {
+    let (mut f, d, _client) = two_overflowing_strips();
+    assert!(f.manager.focus(&mut f.comp.state, Some(d)));
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_c)));
+    let primary = output_offset(&f, "tuna-0");
+    let secondary = output_offset(&f, "secondary");
+    assert!(primary > 0.0 && secondary > 0.0, "{primary} {secondary}");
+    let drag = |f: &mut ThreeFixture, x: f64| {
+        f.manager
+            .pointer_motion(&mut f.comp.state, (x, 400.0).into(), 20);
+        f.manager.set_client_dnd_edge(&f.comp.state, true);
+        edge_frames(f);
+    };
+    // The middle of the primary is at no edge of either strip.
+    drag(&mut f, 600.0);
+    assert_eq!(output_offset(&f, "secondary"), secondary);
+    assert_eq!(output_offset(&f, "tuna-0"), primary);
+    // The primary's left edge scrolls the primary's, focused or not.
+    drag(&mut f, 2.0);
+    assert_eq!(output_offset(&f, "tuna-0"), 0.0);
+    assert_eq!(output_offset(&f, "secondary"), secondary);
+}
+
+#[test]
+fn a_strip_move_over_another_output_scrolls_no_strip() {
+    let (mut f, d, _client) = two_overflowing_strips();
+    let a = f.id_a;
+    // Alpha, the first column: there is room to scroll toward the right.
+    assert!(f.manager.focus(&mut f.comp.state, Some(d)));
+    assert!(f.manager.focus(&mut f.comp.state, Some(a)));
+    let primary = output_offset(&f, "tuna-0");
+    let secondary = output_offset(&f, "secondary");
+    let pos = start_strip_drag(&mut f, a);
+    f.manager
+        .pointer_motion(&mut f.comp.state, (1800.0, pos.y + 300.0).into(), 12);
+    edge_frames(&mut f);
+    assert_eq!(output_offset(&f, "tuna-0"), primary);
+    assert_eq!(output_offset(&f, "secondary"), secondary);
+}
+
+#[test]
+fn a_swipe_ends_when_another_outputs_strip_gets_the_focus() {
+    let (mut f, d, _client) = two_overflowing_strips();
+    assert!(f.manager.focus(&mut f.comp.state, Some(d)));
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_b)));
+    let primary = output_offset(&f, "tuna-0");
+    assert!(primary > 0.0);
+    assert_eq!(output_offset(&f, "secondary"), 0.0);
+    assert!(f
+        .manager
+        .strip_swipe_begin(&mut f.comp.state, 1000, SwipeTuning::default()));
+    assert!(f.manager.focus(&mut f.comp.state, Some(d)));
+    f.manager.strip_swipe_update(&mut f.comp.state, 10.0, 1010);
+    assert_eq!(output_offset(&f, "tuna-0"), primary);
+    f.manager.strip_swipe_end(&mut f.comp.state, 1020);
+    assert!(!f.manager.strip_swiping());
+    assert_eq!(output_offset(&f, "tuna-0"), primary);
+    assert_eq!(output_offset(&f, "secondary"), 0.0);
+    assert_eq!(f.manager.model().focused(), Some(d));
+}
+
+#[test]
+fn a_finger_scrolls_the_strip_of_the_window_it_is_on() {
+    let (mut f, d, _client) = two_overflowing_strips();
+    f.manager.set_touch_capability(&mut f.comp.state, true);
+    assert!(f.manager.focus(&mut f.comp.state, Some(d)));
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_b)));
+    let primary = output_offset(&f, "tuna-0");
+    press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    f.manager
+        .touch_down(&mut f.comp.state, 0, (1700.0, 300.0).into(), 1000);
+    // The focus moves to the primary before the finger does.
+    assert!(f.manager.focus(&mut f.comp.state, Some(d)));
+    strip_touch_move(&mut f, 1500.0, 300.0, 1010);
+    assert!(output_offset(&f, "secondary") > 0.0);
+    assert_eq!(output_offset(&f, "tuna-0"), primary);
+}
+
+#[test]
+fn the_primarys_edge_preview_stays_with_the_focus_on_another_output() {
+    let mut f = two_output_windows();
+    let (conn, mut queue, mut client) = connect(&mut f.comp);
+    map_toplevel(&mut f.comp, &conn, &mut queue, &mut client, "delta");
+    f.manager.reconcile(&mut f.comp.state);
+    let d = f
+        .manager
+        .model()
+        .windows()
+        .find(|w| w.title == "delta")
+        .unwrap()
+        .id;
+    move_right(&mut f, d);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+    f.manager.step_strip_view(0.0);
+    let shown = edge_preview_at(&mut f, (1279.0, 400.0));
+    assert_eq!(shown.map(|preview| preview.0), Some(f.id_c));
+    assert!(f.manager.focus(&mut f.comp.state, Some(d)));
+    f.manager.step_strip_view(0.0);
+    assert_eq!(edge_preview_at(&mut f, (1279.0, 400.0)), shown);
+}
+
+/// A cancelled move puts its own strip back at once, though the focus is
+/// on another output's strip by then.
+#[test]
+fn a_cancelled_strip_move_leaves_its_strip_drawn_where_it_was() {
+    let (mut f, d, _client) = two_overflowing_strips();
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_b)));
+    assert!(f.manager.focus(&mut f.comp.state, Some(d)));
+    f.manager.set_motion_allowed(true);
+    while f.manager.step_strip_view(1.0 / 60.0) {}
+    let offset = f.manager.strip_offset();
+    let pos = start_strip_drag(&mut f, d);
+    f.manager
+        .pointer_motion(&mut f.comp.state, (2.0, pos.y + 300.0).into(), 12);
+    edge_frames(&mut f);
+    assert!(f.manager.strip_offset() < offset);
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_b)));
+    assert!(f.manager.cancel_strip_pointer(&mut f.comp.state));
+    assert_eq!(output_offset(&f, "tuna-0"), offset);
+    assert_eq!(
+        strip_drawn_geometry(&f.manager, d),
+        f.manager.geometry(d),
+        "drawn where it is, with no spring back"
+    );
+}
+
+#[test]
+fn a_cancelled_finger_scroll_gives_its_own_strip_its_view_back() {
+    let (mut f, d, _client) = two_overflowing_strips();
+    f.manager.set_touch_capability(&mut f.comp.state, true);
+    assert!(f.manager.focus(&mut f.comp.state, Some(d)));
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_b)));
+    press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    f.manager
+        .touch_down(&mut f.comp.state, 0, (1700.0, 300.0).into(), 1000);
+    strip_touch_move(&mut f, 1500.0, 300.0, 1010);
+    assert!(output_offset(&f, "secondary") > 0.0);
+    assert!(f.manager.focus(&mut f.comp.state, Some(d)));
+    f.manager.cancel_touch(&mut f.comp.state);
+    assert_eq!(output_offset(&f, "secondary"), 0.0);
+}

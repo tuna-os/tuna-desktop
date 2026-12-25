@@ -139,7 +139,9 @@ PaperWM's `edge-preview-*` does
 `crates/compositor/src/windows/edge_preview.rs`): the window at 0.15 of its
 size, level with the pointer. It stays while the pointer is on it, and a click
 focuses the column and scrolls it into view (`G-SCROLL-EDGE-PREVIEW`). A
-column partly in view gets none.
+column partly in view gets none. Previews show only at the primary output's
+edges, for the primary's strip, even while another output's strip has the
+focus; a secondary output's edges have none yet.
 
 With `gsettings set org.tuna.shell.strip edge-preview-timeout-enable true`,
 keeping the pointer at the edge for `edge-preview-timeout` milliseconds (800)
@@ -546,8 +548,9 @@ Still missing compared with `niri msg`: niri's other actions, an event stream
 **Partly working.** With `workspaces-only-on-primary` on, GNOME's default, the
 strip is on the primary output only, wherever that output is. With it off,
 every output has a strip of its own: keys act on the focused window's, a
-window drag stays in its strip, and an unplugged output's columns join the
-primary's. No key in scroll mode focuses another monitor or moves a column to one. The
+window drag stays in its strip, a client's drag-and-drop scrolls the strip
+under the pointer, edge previews show for the primary's strip only, and an
+unplugged output's columns join the primary's. No key in scroll mode focuses another monitor or moves a column to one. The
 monitor chords below are not implemented
 ([#1669](https://github.com/tuna-os/tuna-desktop/issues/1669)) and are tracked
 in [#2005](https://github.com/tuna-os/tuna-desktop/issues/2005). Until then

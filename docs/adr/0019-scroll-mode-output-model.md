@@ -334,7 +334,8 @@ assertion in ledger row P-WM-17 and updates `docs/niri-parity.md`.
      animation), stored `strip_output`, and secondary strips **only while
      `workspaces-only-on-primary` is off**, where every key has a workspace
      number. With the setting on, every column is still the primary's. The
-     `None` workspace key remains.
+     `None` workspace key remains, as do edge previews on a secondary: they
+     show only at the primary's edges, for its own strip.
    - Acceptance test: `each_output_keeps_its_own_strip_and_offset`.
      Scrolling one strip leaves the other alone. Switching workspace leaves
      the secondary's alone while `workspaces-only-on-primary` is on, and

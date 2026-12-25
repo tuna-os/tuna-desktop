@@ -408,12 +408,13 @@ impl WindowManager {
         };
         self.toplevel_drag = None;
         self.pointer_scene_dirty.set(true);
-        if drop {
+        // Over another output the drop is cancelled, as a strip move's is.
+        if drop && !self.strip_drag_left_output(id, pos) {
             let owner = StripPointer {
                 id,
                 button: crate::focus_policy::BUTTON_LEFT,
                 workspace: lift.workspace,
-                work: Self::primary_work_area(state),
+                work: self.strip_owner_work_area(state, id),
                 offset: lift.offset,
             };
             self.commit_strip_move(state, owner, pos, true);
@@ -422,7 +423,7 @@ impl WindowManager {
                 && self.windows.contains_key(&id)
                 && self.model.active_workspace() == lift.workspace
             {
-                self.set_strip_offset(lift.offset);
+                self.strip_view_mut(self.strip_key_of(id)).offset = lift.offset;
             } else {
                 // The column takes its place again before the view goes to
                 // the focused one.
@@ -465,7 +466,7 @@ impl WindowManager {
             distance: 0.0,
             strip: Some(StripLift {
                 workspace: self.model.active_workspace(),
-                offset: self.strip_offset(),
+                offset: self.strip_offset_of(&self.strip_key_of(id)),
                 shown,
             }),
         };

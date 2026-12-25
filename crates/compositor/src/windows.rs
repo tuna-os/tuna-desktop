@@ -1504,6 +1504,8 @@ pub struct WindowManager {
     /// A three-finger touchpad swipe holding the strip view (niri's
     /// view gesture, [`crate::strip_swipe`]).
     strip_gesture: Option<crate::strip_swipe::StripGesture>,
+    /// The output of the strip `strip_gesture` began on.
+    strip_gesture_output: String,
     /// Dwell belongs to the active strip move, never an idle global timer.
     strip_edge_direction: i8,
     strip_edge_elapsed: f64,
@@ -1713,6 +1715,8 @@ pub struct WindowManager {
 /// trigger width, and the speed in px/s. A strip move keeps its own band
 /// and speed; a client drag follows niri's defaults.
 struct StripEdgeSource {
+    /// The output of the strip it scrolls.
+    output: String,
     pos: Point<f64, Logical>,
     work: Rectangle<i32, Logical>,
     workspace: u32,
@@ -2209,6 +2213,7 @@ impl WindowManager {
             strip_wheel: (0.0, 0.0),
             strip_wheel_workspace_at: None,
             strip_gesture: None,
+            strip_gesture_output: String::new(),
             strip_edge_direction: 0,
             strip_edge_elapsed: 0.0,
             strip_edge_first_frame: false,
@@ -7213,6 +7218,7 @@ impl WindowManager {
         self.strip_view_mut(self.strip_key_of(owner.id)).offset = owner.offset;
         self.relayout_strip(state);
         self.snap_strip_columns();
+        self.strip_view_mut(self.strip_key_of(owner.id)).snap();
         true
     }
 
@@ -7226,6 +7232,13 @@ impl WindowManager {
         if touch.scroll_x.is_some() {
             self.strip_gesture = None;
             self.follow_focus(state);
+            // The focus may be on another output's strip by now.
+            let key = self.strip_key_of(touch.owner.id);
+            if self.separate_strips() && key.output != self.active_strip_output() {
+                if let Some(home) = self.last_strip_window(&key) {
+                    self.follow_strip_column(state, home);
+                }
+            }
             self.relayout_strip(state);
         }
         true
@@ -7267,8 +7280,13 @@ impl WindowManager {
                 // A touchpad swipe that already holds the view keeps it.
                 // The touchpad's tuning would move the view off the finger.
                 let tuning = crate::strip_swipe::SwipeTuning::default();
-                if self.strip_swiping() || !self.strip_swipe_begin(state, touch.start_time, tuning)
-                {
+                if self.strip_swiping() {
+                    return;
+                }
+                // Held, the finger's window picks the active strip.
+                self.strip_touch = Some(touch);
+                if !self.begin_strip_swipe(state, touch.start_time, tuning) {
+                    self.strip_touch = None;
                     return;
                 }
                 touch.start.x
@@ -13284,16 +13302,16 @@ impl WindowManager {
     /// The farthest edge scrolling goes in work area `work`. The bands
     /// that start it stay at the edges of `work`, outside any struts, as
     /// niri's do.
-    fn strip_edge_max(&self, work: Rectangle<i32, Logical>) -> f64 {
+    fn strip_edge_max(&self, key: &StripKey, work: Rectangle<i32, Logical>) -> f64 {
         let work = self.strip_area(work);
-        let extent = self
-            .strip_laid_out_columns(&self.active_strip_key())
-            .into_iter()
-            .fold(0i64, |extent, (_, members)| {
-                extent
-                    .saturating_add(i64::from(self.strip_column_pixels(&members, work.size.w)))
-                    .saturating_add(i64::from(self.strip_layout_gap()))
-            });
+        let extent =
+            self.strip_laid_out_columns(key)
+                .into_iter()
+                .fold(0i64, |extent, (_, members)| {
+                    extent
+                        .saturating_add(i64::from(self.strip_column_pixels(&members, work.size.w)))
+                        .saturating_add(i64::from(self.strip_layout_gap()))
+                });
         // One interior gap per column and one additional end gap.
         (extent
             .saturating_add(i64::from(self.strip_layout_gap()))
@@ -13306,9 +13324,22 @@ impl WindowManager {
     /// scrolls at the output edge as niri's `dnd-edge-view-scroll` does.
     pub fn set_client_dnd_edge(&mut self, state: &State, active: bool) {
         self.client_dnd_edge = active.then(|| {
-            let work = Self::output_work_area(state, self.active_strip_output());
-            (self.client_dnd_pos(state), work)
+            let pos = self.client_dnd_pos(state);
+            let output = self.strip_output_at(pos).unwrap_or(&self.strip_primary);
+            (pos, Self::output_work_area(state, output))
         });
+    }
+
+    /// The output whose strip is at `pos`: with one strip, the primary's
+    /// from anywhere.
+    fn strip_output_at(&self, pos: Point<f64, Logical>) -> Option<&str> {
+        if !self.separate_strips() {
+            return Some(&self.strip_primary);
+        }
+        self.strip_output_rects
+            .iter()
+            .find(|(_, rect)| contains(*rect, pos))
+            .map(|(name, _)| name.as_str())
     }
 
     /// Edge scrolling at the pointer. A strip move keeps its own band and
@@ -13330,10 +13361,12 @@ impl WindowManager {
                     .model
                     .window(owner.id)
                     .is_some_and(|entry| entry.workspace == owner.workspace)
+                || self.strip_drag_left_output(owner.id, self.grab_point())
             {
                 return None;
             }
             return Some(StripEdgeSource {
+                output: self.strip_owner(owner.id).to_owned(),
                 pos: self.grab_point(),
                 work: owner.work,
                 workspace: owner.workspace,
@@ -13345,7 +13378,15 @@ impl WindowManager {
             return None;
         }
         let (pos, work) = self.client_dnd_edge?;
+        // A column a toplevel drag holds scrolls only its own strip.
+        if self
+            .toplevel_strip_dragged()
+            .is_some_and(|id| self.strip_drag_left_output(id, pos))
+        {
+            return None;
+        }
         Some(StripEdgeSource {
+            output: self.strip_output_at(pos)?.to_owned(),
             pos,
             work,
             workspace: self.model.active_workspace(),
@@ -13359,7 +13400,12 @@ impl WindowManager {
             return 0.0;
         };
         let StripEdgeSource {
-            pos, work, trigger, ..
+            output,
+            pos,
+            work,
+            workspace,
+            trigger,
+            ..
         } = source;
         if !pos.x.is_finite() || !pos.y.is_finite() || work.size.w <= 0 || work.size.h <= 0 {
             return 0.0;
@@ -13379,8 +13425,10 @@ impl WindowManager {
         } else {
             0.0
         };
-        if (pressure < 0.0 && self.strip_offset() <= 0.0)
-            || (pressure > 0.0 && self.strip_offset() >= self.strip_edge_max(work))
+        let key = StripKey { output, workspace };
+        let offset = self.strip_offset_of(&key);
+        if (pressure < 0.0 && offset <= 0.0)
+            || (pressure > 0.0 && offset >= self.strip_edge_max(&key, work))
         {
             0.0
         } else {
@@ -13430,24 +13478,26 @@ impl WindowManager {
             return false;
         };
         let StripEdgeSource {
+            output,
             work,
             workspace,
             speed,
             ..
         } = source;
-        let next = (self.strip_offset() + pressure * speed * moving_dt)
-            .clamp(0.0, self.strip_edge_max(work));
-        self.slide_strip_view(workspace, next);
+        let key = StripKey { output, workspace };
+        let next = (self.strip_offset_of(&key) + pressure * speed * moving_dt)
+            .clamp(0.0, self.strip_edge_max(&key, work));
+        self.slide_strip_view(&key, next);
         // Direct viewport movement cancels only the view spring. Independent
         // column/family springs keep their current position and velocity;
         // clearing them would jump a newly mapped family's neighbors to target.
-        self.snap_strip_view();
+        self.strip_view_mut(key).snap();
         self.strip_pointer_edge_pressure() != 0.0
     }
 
-    /// The user is about to slide the view to `next`.
-    fn note_strip_slide(&mut self, next: f64) {
-        if next != self.strip_offset() {
+    /// The user is about to slide the view of the strip `key` to `next`.
+    fn note_strip_slide(&mut self, key: &StripKey, next: f64) {
+        if next != self.strip_offset_of(key) {
             self.strip_slides = self.strip_slides.wrapping_add(1);
         }
     }
@@ -13510,9 +13560,9 @@ impl WindowManager {
         })
     }
 
-    /// Move the active `workspace`'s view target to `next` and its windows
-    /// along with it, without laying out.
-    fn slide_strip_view(&mut self, workspace: u32, next: f64) {
+    /// Move the view target of the strip `key`, on the active workspace, to
+    /// `next` and its windows along with it, without laying out.
+    fn slide_strip_view(&mut self, key: &StripKey, next: f64) {
         // View translation does not configure a new client size. Restrict it
         // to real active-workspace strip actors and preserve their restores.
         // Move them as a relayout would, in its own rounding: otherwise their
@@ -13529,12 +13579,12 @@ impl WindowManager {
                     && self
                         .model
                         .window(**id)
-                        .is_some_and(|entry| entry.workspace == workspace)
+                        .is_some_and(|entry| entry.workspace == key.workspace)
             })
             .map(|(id, _)| (*id, self.strip_column_layout_offset(*id)))
             .collect();
-        self.note_strip_slide(next);
-        self.set_strip_offset(next);
+        self.note_strip_slide(key, next);
+        self.strip_view_mut(key.clone()).offset = next;
         for (id, before) in actors {
             let shift = self.strip_column_layout_offset(id).saturating_sub(before);
             if let Some(window) = self.windows.get_mut(&id) {
@@ -13563,7 +13613,7 @@ impl WindowManager {
                 && if drift.step < 0.0 {
                     offset > 0.0
                 } else {
-                    offset < self.strip_edge_max(drift.work)
+                    offset < self.strip_edge_max(&self.active_strip_key(), drift.work)
                 }
         })
     }
@@ -13597,9 +13647,10 @@ impl WindowManager {
         }
         let drift = *drift;
         let old = self.strip_offset();
+        let key = self.strip_key(drift.workspace);
         let next = (old + drift.step.signum() * speed * moving_dt)
-            .clamp(0.0, self.strip_edge_max(drift.work));
-        self.slide_strip_view(drift.workspace, next);
+            .clamp(0.0, self.strip_edge_max(&key, drift.work));
+        self.slide_strip_view(&key, next);
         // The step's animation may still run: it lands on the moving view
         // instead of jumping to it or starting over.
         let view = self.strip_view_mut(self.active_strip_key());
@@ -13711,9 +13762,21 @@ impl WindowManager {
         time: u32,
         tuning: crate::strip_swipe::SwipeTuning,
     ) -> bool {
-        // A finger or key that held the view lets go of it.
-        self.strip_drift = None;
+        // A finger that held the view lets go of it.
         self.strip_touch = None;
+        self.begin_strip_swipe(state, time, tuning)
+    }
+
+    /// [`Self::strip_swipe_begin`] on the active strip, which is that of the
+    /// window a finger holds in `strip_touch`.
+    fn begin_strip_swipe(
+        &mut self,
+        state: &mut State,
+        time: u32,
+        tuning: crate::strip_swipe::SwipeTuning,
+    ) -> bool {
+        // So does a held drift key.
+        self.strip_drift = None;
         self.strip_gesture = None;
         if self.mode != SessionMode::Scroll
             || self.overview_open
@@ -13725,6 +13788,7 @@ impl WindowManager {
         self.commit_strip_preview(state);
         let max = self.strip_max_offset(state);
         let held = self.strip_view().clamp(0.0, max);
+        self.strip_gesture_output = self.active_strip_output().to_owned();
         self.strip_gesture = Some(crate::strip_swipe::StripGesture::new(
             held,
             self.strip_view_size(state).w,
@@ -13740,17 +13804,26 @@ impl WindowManager {
         self.strip_gesture.is_some()
     }
 
+    /// Let go of a swipe whose strip is no longer the active one: it must
+    /// not move another output's view.
+    fn drop_stray_strip_swipe(&mut self) {
+        if self.separate_strips() && self.strip_gesture_output != self.active_strip_output() {
+            self.strip_gesture = None;
+        }
+    }
+
     /// The fingers of a strip swipe moved `delta` touchpad units
     /// (positive moves the view toward later columns, natural scrolling
     /// applied): the view follows directly, 1200 units per work-area
     /// width at the default sensitivity.
     pub fn strip_swipe_update(&mut self, state: &mut State, delta: f64, time: u32) {
+        self.drop_stray_strip_swipe();
         let max = self.strip_max_offset(state);
         let Some(gesture) = self.strip_gesture.as_mut() else {
             return;
         };
         let offset = gesture.update(delta, time, max);
-        self.note_strip_slide(offset);
+        self.note_strip_slide(&self.active_strip_key(), offset);
         self.scroll_strip_view(state, offset - self.strip_offset());
     }
 
@@ -13760,6 +13833,7 @@ impl WindowManager {
     /// column wholly shown there in the swipe's direction. The view
     /// springs there from its drawn position with the fingers' velocity.
     pub fn strip_swipe_end(&mut self, state: &mut State, time: u32) {
+        self.drop_stray_strip_swipe();
         let Some(mut gesture) = self.strip_gesture.take() else {
             return;
         };
@@ -18466,7 +18540,7 @@ impl WindowManager {
         }
         let by = f64::from(step * self.strip_view_size(state).w / 8);
         let offset = (self.strip_offset() + by).clamp(0.0, self.strip_max_offset(state));
-        self.note_strip_slide(offset);
+        self.note_strip_slide(&self.active_strip_key(), offset);
         self.set_strip_offset(offset);
         self.relayout_strip(state);
         self.strip_drift = Some(StripDrift {
