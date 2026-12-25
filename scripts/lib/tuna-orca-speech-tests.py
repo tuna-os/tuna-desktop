@@ -324,6 +324,15 @@ class RunDialogSpeech(unittest.TestCase):
         # The name alone would not show that the field was read.
         self.assertIsNone(m.subsequence(["Run a Command"], wanted), wanted)
 
+    def test_the_log_out_row_is_heard_with_three_dots(self):
+        # CI run 51697866030: the label has U+2026, Orca's output "...".
+        spoken = ["tab", "Log Out...", "button."]
+        line = re.search(r"^said G-ORCA-SPEECH-DIALOG power-logout (.*)$", Failures.PROOF, re.MULTILINE)
+        wanted = re.findall(r'"([^"]*)"', line.group(1))
+        self.assertIsNotNone(m.subsequence(spoken, wanted), wanted)
+        # Without the ellipsis it would be another row.
+        self.assertIsNone(m.subsequence(["tab", "Log Out", "button."], wanted), wanted)
+
 
 class Failures(unittest.TestCase):
     """The proof's own fail() and calendar gate, run on a scripted Orca."""

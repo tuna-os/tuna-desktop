@@ -2,27 +2,32 @@
 //! Tuna extension (docs/extension-ports.md).
 //!
 //! Written from a description of the upstream behaviour, which declares
-//! no licence; no upstream code is used. As upstream, it colours the
-//! Quick Settings power button, yellow or red, while a restart is due;
-//! it also shows a top-bar menu that says why:
+//! no licence; no upstream code is used. While a restart is due it shows
+//! a top-bar restart icon, toned yellow or red, with a menu that says
+//! why; with the `power-button` setting it colours the Quick Settings
+//! power button instead, as upstream does.
 //!
 //! - **overdue**: the update has waited 7 days or more, or the system
 //!   has been up 30 days or more (wins);
-//! - **pending**: an update waits for a restart: `/run/reboot-required`
-//!   or `/var/run/reboot-required`, a staged ostree or composefs
-//!   deployment, or `bootc status` reporting a staged image. It has
-//!   waited since the oldest of those files was last written; `bootc`
-//!   alone gives no time, so counts as zero days.
+//! - **pending**: an update waits for a restart.
 //!
-//! Its one row, "Restart…", asks `org.gnome.SessionManager` to reboot,
-//! which shows the shell's own confirmation dialog.
+//! The shell detects both (`read-system-status`, docs/extensions.md
+//! "System status"): the port subscribes to `restart-pending` and
+//! `uptime` and reads no files itself. An update with no `since`, or one
+//! in the future, has waited zero days.
+//!
+//! The menu's one row, "Restart…", asks `org.gnome.SessionManager` to
+//! reboot, which shows the shell's own confirmation dialog.
 
-use std::path::Path;
-use std::time::SystemTime;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use tuna_extension::protocol::{MenuItem, Request};
+use tuna_extension::protocol::{Event, IconTone, MenuItem, Request};
+use tuna_extension::system_status::{RestartPending, Topic, Uptime};
 
 pub const ID: &str = "org.tuna.extensions.PowerStatus";
+pub const SCHEMA: &str = "org.tuna.extensions.power-status";
+/// The setting: mark the power button instead of adding a top-bar icon.
+pub const POWER_BUTTON: &str = "power-button";
 pub const KEY: &str = "status";
 pub const RESTART: &str = "restart";
 /// The power button decoration's contribution key.
@@ -32,14 +37,6 @@ pub const OVERDUE_DAYS: u64 = 30;
 /// Days an update may wait before the restart is overdue.
 pub const WAITING_DAYS: u64 = 7;
 const DAY_SECONDS: u64 = 86_400;
-/// Files whose presence means an update waits for a restart.
-pub const PENDING_FILES: [&str; 4] = [
-    "run/reboot-required",
-    "var/run/reboot-required",
-    "run/composefs/staged-deployment",
-    "run/ostree/staged-deployment",
-];
-
 /// Whether a restart is due. `waiting` is how many whole days an update
 /// has waited.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,41 +56,59 @@ pub enum Status {
     },
 }
 
-/// `/proc/uptime`'s first field, in seconds.
-pub fn parse_uptime(text: &str) -> Option<f64> {
-    text.split_whitespace().next()?.parse().ok()
+/// Whole days since `since` (Unix seconds); zero when it is not known or
+/// is in the future.
+pub fn days_since(since: Option<u64>, now: SystemTime) -> u64 {
+    let now = now.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    since.map_or(0, |at| now.saturating_sub(at) / DAY_SECONDS)
 }
 
-/// Whether `bootc status --format=json` reports a staged deployment.
-pub fn bootc_staged(json: &str) -> bool {
-    serde_json::from_str::<serde_json::Value>(json)
-        .ok()
-        .and_then(|v| v.get("status").and_then(|s| s.get("staged")).cloned())
-        .is_some_and(|staged| !staged.is_null())
+/// What the shell last said.
+#[derive(Debug, Default)]
+pub struct Readings {
+    restart: RestartPending,
+    /// The uptime, and when it arrived: it is only sent hourly.
+    uptime: Option<(u64, Instant)>,
 }
 
-/// Whole days since the oldest pending-restart file under `root` was
-/// written; `None` when there is none. A time in the future, or one the
-/// file system does not give, counts as zero days.
-pub fn waiting_days(root: &Path, now: SystemTime) -> Option<u64> {
-    PENDING_FILES
-        .iter()
-        .filter_map(|f| root.join(f).metadata().ok())
-        .map(|m| {
-            m.modified()
-                .ok()
-                .and_then(|written| now.duration_since(written).ok())
-                .map_or(0, |age| age.as_secs() / DAY_SECONDS)
-        })
-        .max()
+impl Readings {
+    /// Take in a `status` event; other events change nothing.
+    pub fn observe(&mut self, event: &Event, now: Instant) {
+        let Event::Status { topic, value } = event else {
+            return;
+        };
+        match Topic::parse(topic) {
+            Some(Topic::RestartPending) => {
+                if let Ok(restart) = serde_json::from_value(value.clone()) {
+                    self.restart = restart;
+                }
+            }
+            Some(Topic::Uptime) => {
+                if let Ok(Uptime { seconds }) = serde_json::from_value(value.clone()) {
+                    self.uptime = Some((seconds, now));
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// The status at this moment.
+    pub fn status(&self, now: Instant, wall: SystemTime) -> Status {
+        let uptime = self.uptime.map_or(0, |(seconds, at)| {
+            seconds.saturating_add(now.saturating_duration_since(at).as_secs())
+        });
+        let waiting = self
+            .restart
+            .pending
+            .then(|| days_since(self.restart.since, wall));
+        decide(uptime, waiting)
+    }
 }
 
-/// The status from what was observed: the uptime, how many days a
-/// pending-restart file has waited, and whether `bootc` reports a staged
-/// image.
-pub fn decide(uptime_seconds: f64, waiting: Option<u64>, bootc_staged: bool) -> Status {
-    let days = (uptime_seconds.max(0.0) / DAY_SECONDS as f64) as u64;
-    let waiting = waiting.or(bootc_staged.then_some(0));
+/// The status from the uptime and how many days an update has waited
+/// (`None`: none waits).
+pub fn decide(uptime_seconds: u64, waiting: Option<u64>) -> Status {
+    let days = uptime_seconds / DAY_SECONDS;
     match waiting {
         _ if days >= OVERDUE_DAYS => Status::OverdueUptime { days, waiting },
         Some(waiting) if waiting >= WAITING_DAYS => Status::OverdueUpdate { waiting },
@@ -135,9 +150,10 @@ fn subtitle(waiting: Option<u64>) -> String {
     }
 }
 
-/// The request that shows `status`: `None` means remove the menu.
-/// The API cannot tone a panel icon, so urgency changes the icon.
-pub fn request(status: Status) -> Option<Request> {
+/// The top-bar menu for `status`: `None` means remove it. On a shell that
+/// tones icons (`tones`) the icon stays and urgency is its colour; on one
+/// that does not, urgency changes the icon.
+pub fn request(status: Status, tones: bool) -> Option<Request> {
     let (icon, tooltip, waiting) = match status {
         Status::Fine => return None,
         Status::Pending { waiting } => (
@@ -159,7 +175,12 @@ pub fn request(status: Status) -> Option<Request> {
             waiting,
         ),
     };
-    Some(Request::SetPanelMenu {
+    let (icon, tone) = match status {
+        _ if !tones => (icon, IconTone::Normal),
+        Status::Pending { .. } => ("system-reboot-symbolic", IconTone::Warning),
+        _ => ("system-reboot-symbolic", IconTone::Error),
+    };
+    let menu = Request::SetPanelMenu {
         key: KEY.to_owned(),
         icon: icon.to_owned(),
         label: String::new(),
@@ -172,7 +193,27 @@ pub fn request(status: Status) -> Option<Request> {
         ],
         placement: None,
         tone: Default::default(),
-    })
+    };
+    Some(menu.with_tone(tone))
+}
+
+/// What to send to show `status`: the top-bar menu, or with `power_button`
+/// the power button's decoration, removing the other first.
+pub fn requests(status: Status, power_button: bool, tones: bool) -> [Request; 2] {
+    let remove = |key: &str| Request::Remove {
+        key: key.to_owned(),
+    };
+    if power_button {
+        [
+            remove(KEY),
+            decoration(status).unwrap_or_else(|| remove(POWER_KEY)),
+        ]
+    } else {
+        [
+            remove(POWER_KEY),
+            request(status, tones).unwrap_or_else(|| remove(KEY)),
+        ]
+    }
 }
 
 #[cfg(test)]
@@ -181,38 +222,30 @@ mod tests {
 
     use super::*;
 
-    const DAY: f64 = 86_400.0;
+    const DAY: u64 = DAY_SECONDS;
 
     #[test]
     fn power_status_thresholds() {
-        assert_eq!(decide(DAY, None, false), Status::Fine);
-        assert_eq!(decide(DAY, Some(0), false), Status::Pending { waiting: 0 });
-        assert_eq!(
-            decide(DAY, None, true),
-            Status::Pending { waiting: 0 },
-            "bootc alone gives no time"
-        );
+        assert_eq!(decide(DAY, None), Status::Fine);
+        assert_eq!(decide(DAY, Some(0)), Status::Pending { waiting: 0 });
         // An update waiting 6 days, then 7.
-        assert_eq!(decide(DAY, Some(6), true), Status::Pending { waiting: 6 });
-        assert_eq!(
-            decide(DAY, Some(7), false),
-            Status::OverdueUpdate { waiting: 7 }
-        );
+        assert_eq!(decide(DAY, Some(6)), Status::Pending { waiting: 6 });
+        assert_eq!(decide(DAY, Some(7)), Status::OverdueUpdate { waiting: 7 });
         // Up 29 days, then 30.
-        assert_eq!(decide(29.9 * DAY, None, false), Status::Fine);
+        assert_eq!(decide(30 * DAY - 1, None), Status::Fine);
         assert_eq!(
-            decide(29.9 * DAY, Some(2), false),
+            decide(30 * DAY - 1, Some(2)),
             Status::Pending { waiting: 2 }
         );
         assert_eq!(
-            decide(30.0 * DAY, None, false),
+            decide(30 * DAY, None),
             Status::OverdueUptime {
                 days: 30,
                 waiting: None
             }
         );
         assert_eq!(
-            decide(45.5 * DAY, Some(9), true),
+            decide(45 * DAY, Some(9)),
             Status::OverdueUptime {
                 days: 45,
                 waiting: Some(9)
@@ -222,35 +255,97 @@ mod tests {
     }
 
     #[test]
-    fn waiting_days_come_from_the_oldest_marker() {
-        let root = tempfile::tempdir().unwrap();
-        let now = SystemTime::now();
-        let write = |f: &str, age: Duration| {
-            let path = root.path().join(f);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            let file = std::fs::File::create(&path).unwrap();
-            file.set_modified(now - age).unwrap();
-            path
+    fn waiting_days_come_from_since() {
+        let now = UNIX_EPOCH + Duration::from_secs(100 * DAY);
+        assert_eq!(days_since(None, now), 0);
+        assert_eq!(days_since(Some(93 * DAY), now), 7);
+        assert_eq!(days_since(Some(93 * DAY + 1), now), 6);
+        assert_eq!(days_since(Some(101 * DAY), now), 0, "in the future");
+    }
+
+    #[test]
+    fn status_events_age_without_being_sent_again() {
+        let start = Instant::now();
+        let wall = UNIX_EPOCH + Duration::from_secs(100 * DAY);
+        let event = |topic: &str, value: serde_json::Value| Event::Status {
+            topic: topic.to_owned(),
+            value,
         };
-        let day = Duration::from_secs(DAY_SECONDS);
-        assert_eq!(waiting_days(root.path(), now), None);
-        for f in PENDING_FILES {
-            write(f, 7 * day);
-            assert_eq!(waiting_days(root.path(), now), Some(7), "{f}");
-            let path = write(f, 7 * day - Duration::from_secs(1));
-            assert_eq!(waiting_days(root.path(), now), Some(6), "{f}");
-            std::fs::remove_file(path).unwrap();
+        let mut readings = Readings::default();
+        assert_eq!(readings.status(start, wall), Status::Fine);
+        readings.observe(
+            &event(
+                "restart-pending",
+                serde_json::json!({"pending": true, "since": 94 * DAY}),
+            ),
+            start,
+        );
+        assert_eq!(readings.status(start, wall), Status::Pending { waiting: 6 });
+        assert_eq!(
+            readings.status(start, wall + Duration::from_secs(DAY)),
+            Status::OverdueUpdate { waiting: 7 }
+        );
+        readings.observe(
+            &event("restart-pending", serde_json::json!({"pending": false})),
+            start,
+        );
+        assert_eq!(readings.status(start, wall), Status::Fine);
+        readings.observe(
+            &event("uptime", serde_json::json!({"seconds": 30 * DAY - 60})),
+            start,
+        );
+        assert_eq!(readings.status(start, wall), Status::Fine);
+        assert_eq!(
+            readings.status(start + Duration::from_secs(60), wall),
+            Status::OverdueUptime {
+                days: 30,
+                waiting: None
+            }
+        );
+    }
+
+    #[test]
+    fn a_shell_without_tone_gets_the_old_icons() {
+        let shown = |status, tones| match request(status, tones) {
+            Some(Request::SetPanelMenu { icon, tone, .. }) => (icon, tone),
+            other => panic!("{other:?}"),
+        };
+        let pending = Status::Pending { waiting: 0 };
+        let overdue = Status::OverdueUpdate { waiting: 7 };
+        let reboot = "system-reboot-symbolic".to_owned();
+        assert_eq!(shown(pending, true), (reboot.clone(), IconTone::Warning));
+        assert_eq!(shown(overdue, true), (reboot.clone(), IconTone::Error));
+        assert_eq!(shown(pending, false), (reboot, IconTone::Normal));
+        assert_eq!(
+            shown(overdue, false),
+            ("dialog-warning-symbolic".to_owned(), IconTone::Normal)
+        );
+    }
+
+    #[test]
+    fn the_option_picks_the_icon_or_the_power_button() {
+        let pending = Status::Pending { waiting: 0 };
+        let remove = |key: &str| Request::Remove {
+            key: key.to_owned(),
+        };
+        assert_eq!(
+            requests(pending, false, true),
+            [remove(POWER_KEY), request(pending, true).unwrap()]
+        );
+        assert_eq!(
+            requests(pending, true, true),
+            [remove(KEY), decoration(pending).unwrap()]
+        );
+        for power_button in [false, true] {
+            for sent in requests(Status::Fine, power_button, true) {
+                assert!(matches!(sent, Request::Remove { .. }), "{sent:?}");
+            }
         }
-        write(PENDING_FILES[0], day);
-        write(PENDING_FILES[3], 9 * day);
-        assert_eq!(waiting_days(root.path(), now), Some(9));
-        // A clock set back since the marker was written.
-        assert_eq!(waiting_days(root.path(), now - 20 * day), Some(0));
     }
 
     #[test]
     fn the_restart_row_says_how_long_the_update_waited() {
-        let row = |status| match request(status) {
+        let row = |status| match request(status, true) {
             Some(Request::SetPanelMenu { items, .. }) => items[1].subtitle.clone(),
             _ => panic!(),
         };
@@ -266,24 +361,15 @@ mod tests {
     }
 
     #[test]
-    fn uptime_and_bootc_parsing() {
-        assert_eq!(parse_uptime("2592000.12 1000.0\n"), Some(2_592_000.12));
-        assert_eq!(parse_uptime(""), None);
-        assert!(bootc_staged(
-            r#"{"status":{"staged":{"image":"x"},"booted":{}}}"#
-        ));
-        assert!(!bootc_staged(r#"{"status":{"staged":null,"booted":{}}}"#));
-        assert!(!bootc_staged(r#"{"status":{}}"#));
-        assert!(!bootc_staged("not json"));
-    }
-
-    #[test]
-    fn requests() {
-        assert!(request(Status::Fine).is_none());
-        let Some(Request::SetPanelMenu { tooltip, items, .. }) = request(Status::OverdueUptime {
-            days: 42,
-            waiting: None,
-        }) else {
+    fn the_broker_accepts_every_request() {
+        assert!(request(Status::Fine, true).is_none());
+        let Some(Request::SetPanelMenu { tooltip, items, .. }) = request(
+            Status::OverdueUptime {
+                days: 42,
+                waiting: None,
+            },
+            true,
+        ) else {
             panic!()
         };
         assert_eq!(tooltip, "Restart recommended: up 42 days");
@@ -306,6 +392,15 @@ mod tests {
         };
         session.handle_frame(&frame(&hello), now).unwrap();
         assert!(decoration(Status::Fine).is_none());
+        for topic in Topic::ALL {
+            let subscribe = Request::Subscribe {
+                topic: topic.as_str().to_owned(),
+            };
+            assert_eq!(
+                session.handle_frame(&frame(&subscribe), now),
+                Ok(tuna_extension::broker::Outcome::Subscribed)
+            );
+        }
         for status in [
             Status::Pending { waiting: 6 },
             Status::OverdueUpdate { waiting: 7 },
@@ -319,7 +414,7 @@ mod tests {
                 Ok(tuna_extension::broker::Outcome::Upsert(POWER_KEY.into()))
             );
             assert_eq!(
-                session.handle_frame(&frame(&request(status).unwrap()), now),
+                session.handle_frame(&frame(&request(status, true).unwrap()), now),
                 Ok(tuna_extension::broker::Outcome::Upsert(KEY.into()))
             );
         }

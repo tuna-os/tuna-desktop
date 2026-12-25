@@ -2060,8 +2060,57 @@ mod tests {
         }
     }
 
+    /// GNOME 51.0 `js/ui/lightbox.js`: the modal dialogs' lightbox is black,
+    /// its alpha `1 - mix(1, 1 - sharpness, t) * brightness` from the centre
+    /// (`t` = 0) to the corners (`t` = 1), with `VIGNETTE_BRIGHTNESS` 0.5 and
+    /// `VIGNETTE_SHARPNESS` 0.7. `t` is `length(1.41421 * (uv - 0.5))`, the
+    /// position on a CSS `ellipse farthest-corner` gradient. The shader's
+    /// dither noise is left out.
+    #[test]
+    fn the_modal_shade_follows_the_gnome_51_vignette() {
+        const BRIGHTNESS: f64 = 0.5;
+        const SHARPNESS: f64 = 0.7;
+        let css = include_str!("style.css");
+        let rule = css
+            .split_once("\nwindow.tuna-end-session,\nwindow.tuna-audio-device-selection {")
+            .and_then(|(_, rest)| rest.split_once('}'))
+            .expect("the modal shade rule")
+            .0;
+        let stops = rule
+            .split_once("radial-gradient(ellipse farthest-corner at center, ")
+            .and_then(|(_, rest)| rest.split_once(");"))
+            .expect("the shade's gradient")
+            .0;
+        let stops: Vec<(f64, f64)> = stops
+            .split("rgba(0, 0, 0, ")
+            .skip(1)
+            .map(|stop| {
+                let (alpha, rest) = stop.split_once(')').unwrap();
+                let at = rest.split_once('%').unwrap().0;
+                (
+                    at.trim().parse::<f64>().unwrap() / 100.0,
+                    alpha.parse().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(stops.first().map(|s| s.0), Some(0.0));
+        assert_eq!(stops.last().map(|s| s.0), Some(1.0));
+        for t in [0.0, 0.25, 0.5, 0.75, 1.0] {
+            let next = stops.iter().position(|s| s.0 >= t).unwrap().max(1);
+            let ((from, a), (to, b)) = (stops[next - 1], stops[next]);
+            let drawn = a + (b - a) * (t - from) / (to - from);
+            let gnome = 1.0 - (1.0 + (1.0 - SHARPNESS - 1.0) * t) * BRIGHTNESS;
+            assert!(
+                (drawn - gnome).abs() * 255.0 <= 0.5,
+                "at {t}: drawn {drawn}, GNOME {gnome}"
+            );
+        }
+    }
+
     /// The lightbox is inside GNOME's dialog and has no fade of its own, as
-    /// `ModalFade`'s one opacity covers both. Its shade is not compared.
+    /// `ModalFade`'s one opacity covers both. Its shade is compared with
+    /// GNOME's source, not the capture, by
+    /// `the_modal_shade_follows_the_gnome_51_vignette`.
     #[test]
     fn a_modal_dialog_fades_as_in_the_gnome_51_capture() {
         for (name, from, to) in [("modal-open", 0.0, 1.0), ("modal-close", 1.0, 0.0)] {

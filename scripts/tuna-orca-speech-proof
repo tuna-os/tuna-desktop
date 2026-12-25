@@ -938,7 +938,8 @@ mark power-menu
 xdotool key Return
 sleep 1
 step power-logout Tab
-said G-ORCA-SPEECH-DIALOG power-logout "Log Out…"
+# Orca's output spells the label's U+2026 as three dots.
+said G-ORCA-SPEECH-DIALOG power-logout "Log Out..." "button."
 step logout Return
 layer tuna-shell-end-session 1 || fail G-ORCA-SPEECH-DIALOG "Log Out… opened no dialog"
 # The title names the user where AccountsService knows one ("Log Out NAME").
