@@ -21,7 +21,8 @@
 - proof:G-SWIPE-GNOME51
 - cargo:opening_and_closing_match_the_gnome_51_capture
 - cargo:overview::tests::card_shadows_do_not_scale_with_the_card
-- cargo:overview::tests::app_grid_cards_keep_their_card_scaled_corners
+- cargo:overview::tests::app_grid_cards_are_square_over_a_card_scaled_shadow
+- cargo:overview::tests::the_app_grid_card_radius_matches_the_gnome_51_capture
 - cargo:overview_card::tests::shadow_geometry_does_not_change_with_the_cards_size
 - cargo:the_app_grid_swap_matches_the_gnome_51_capture
 - cargo:app_grid_swap_keeps_clipped_windows_in_place_on_their_cards
@@ -120,11 +121,15 @@ the workspace box is interpolated at a whole pixel height, its width is the work
 A workspace scroll held part way and the scroll-mode column still blend the two rests.
 The morph to the app grid derives its cards from GNOME's boxes (below).
 A neighbouring card starts one workspace pitch from the active one at 0.94 of the whole work area and shrinks with it, opaque, its windows in place on it (workspacesView.js `_updateWorkspacesState`, `vfunc_allocate`); G-SWIPE-PROGRESS checks it at a held half swipe.
-The card's corner clip radius and `box-shadow` follow the same capture ([#1111](https://github.com/tuna-os/tuna-desktop/issues/1111)): the radius is 30 px x output scale x overview progress, and the shadow (`0 4px 16px 4px`, alpha 0.2, 30 px corners) scales with the output only, never with the card.
-That test compares the computed radius and shadow parameters at every sample, both ways (radius within 0.05 px);
-G-OVERVIEW-EASING checks the radius the compositor reports at rest and at a held half swipe.
-No pixels are compared with GNOME.
-The app grid's card keeps its corner and shadow scaled with the card, and they blend between the two rests during the morph: GNOME 51's clip radius there, and during the search fade, is not measured.
+The card's corner clip radius and `box-shadow` follow the same capture ([#1111](https://github.com/tuna-os/tuna-desktop/issues/1111)): GNOME's `rounded_clip_radius` is 30 px x overview progress, and the shadow (`0 4px 16px 4px`, alpha 0.2, 30 px corners) scales with the output only in the picker, never with the card.
+`opening_and_closing_match_the_gnome_51_capture` compares that radius property and the shadow parameters at every sample, both ways (radius within 0.05 px).
+The radius is applied to the background before it is scaled into the card (mutter 51.0 `meta-background-content.c`), so the drawn radius is that property x card width / work area width x output scale: 21.6 px, not 30, in the window picker on 1280x800.
+Toward the app grid the background's state is `(1 - p)^2` (gnome-shell 51.0 `workspacesView.js` `_updateWorkspacesState`, `workspace.js` `_updateBorderRadius`), so GNOME's grid cards are square.
+`the_app_grid_card_radius_matches_the_gnome_51_capture` holds Tuna's drawn radius at every sampled time, both ways, within 0.75 px of the radius measured from the pixels of run 51590356307's frames (circles fitted to the card's top corners; the frames are not committed).
+A held swipe uses the same function; no GNOME frame of one is measured.
+G-OVERVIEW-EASING checks the radius the compositor reports at rest and at a held half swipe, and G-OV-APPGRID that it is 0 in the grid.
+No pixels of Tuna's are compared with GNOME's.
+The app grid card's shadow and its corners stay scaled with the card and blend between the two rests: GNOME 51's shadow there is still unmeasured, as is the radius during the search fade.
 If the clip shader does not compile, the card is drawn as before, corner and shadow baked into one scaled picture.
 The gesture release is paired with GNOME 51's own swipe trackers (`tests/gnome-reference/swipe-motion-reference.json`): G-SWIPE-GNOME51 and `a_swipe_matches_the_gnome_51_capture` compare held progress, release target and duration on synthetic events, not pixels or a physical touchpad.
 GNOME 51's picker/app-grid swap and search fade are captured (`scripts/tuna-gnome-reference --overview-transitions`; `.github/workflows/gnome-reference-capture.yml`, mode `overview-transitions`) in `tests/gnome-reference/overview-transitions-reference.json` (run 51590356307, GNOME 51.2), and the compositor's share is compared with it at every sampled time, both ways:

@@ -5957,10 +5957,10 @@ sleep 1
 xdotool key Super_L
 cstate '.overview_open and .overview_progress == 1' "eased open" ||
     fail G-OVERVIEW-EASING "the overview did not open"
-# The open card is clipped to GNOME's 30 px at scale 1, not to 30 px
-# scaled with the card (#1111).
-cstate '.overview_motion.card_radius == 30' "eased open radius" ||
-    fail G-OVERVIEW-EASING "the open card's corner radius is not 30 px: $(jq -c .overview_motion.card_radius "$CSTATE")"
+# GNOME 51 clips the picture to 30 px before scaling it into the card, so
+# the drawn radius is 30 px x card width / work area width (#499).
+cstate '.overview_motion | .card_width < 1280 and (.card_radius - 30 * .card_width / 1280 | fabs) < 0.05' "eased open radius" ||
+    fail G-OVERVIEW-EASING "the open card's corner radius is not 30 px scaled with the card: $(jq -c '.overview_motion | {card_radius, card_width}' "$CSTATE")"
 sleep 1
 xdotool key Escape
 cstate '(.overview_open | not) and .overview_progress == 0' "eased close" ||
@@ -5980,16 +5980,17 @@ jq -e '
     all($c.samples[] | select(.[0] > 0 and .[0] < 250); .[1] < 1 - .[0] / 250)
 ' "$CSTATE" >/dev/null ||
     fail G-OVERVIEW-EASING "drawn progress did not follow out-sine opening and out-quad closing"
-# A held swipe holds the overview part way: the radius is 30 x progress.
+# A held swipe holds the overview part way: the radius is 30 x progress,
+# scaled with the card.
 swipe_phase begin 0 0
 swipe_phase update 0 -180
-cstate '.overview_progress > 0.55 and .overview_progress < 0.65 and (.overview_motion.card_radius - 30 * .overview_progress | fabs) < 0.05' "held radius" ||
-    fail G-OVERVIEW-EASING "the card radius did not follow 30 x progress: $(jq -c '{overview_progress, radius: .overview_motion.card_radius}' "$CSTATE")"
+cstate '.overview_progress > 0.55 and .overview_progress < 0.65 and (.overview_motion.card_radius - 30 * .overview_progress * .overview_motion.card_width / 1280 | fabs) < 0.05' "held radius" ||
+    fail G-OVERVIEW-EASING "the card radius did not follow 30 x progress x card scale: $(jq -c '{overview_progress, radius: .overview_motion.card_radius, width: .overview_motion.card_width}' "$CSTATE")"
 swipe_phase update 0 180
 swipe_phase end 0 0
 cstate '(.overview_open | not) and .overview_progress == 0 and .overview_motion.card_radius == null' "radius swipe closed" ||
     fail G-OVERVIEW-EASING "the swipe back did not close the overview"
-pass G-OVERVIEW-EASING "opening follows EASE_OUT_SINE and closing EASE_OUT_QUAD over 250 ms, sampled mid-transition, and the card clip radius is 30 x progress"
+pass G-OVERVIEW-EASING "opening follows EASE_OUT_SINE and closing EASE_OUT_QUAD over 250 ms, sampled mid-transition, and the card clip radius is 30 x progress, scaled with the card"
 
 # GNOME 51's top panel fades between #000000 and transparent over 250 ms
 # ease-out-quad as the overview opens and closes (_panel.scss:11-18).

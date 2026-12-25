@@ -6,21 +6,26 @@
 //!   `tuna-identityd`, so it belongs on the proof's private bus only.
 //! - `client`: calls `org.tunaos.Assist1` for the commands it reads on stdin,
 //!   one a line, over one connection, because an invitation and a search end
-//!   when their caller leaves the bus.
+//!   when their caller leaves the bus. `ended` waits for `SessionEnded`.
 //!
 //! Each answers on stdout with one line of tab-separated fields.
 
 use std::collections::HashMap;
 use std::error::Error;
 use std::io::{BufRead, Write};
+use std::time::Duration;
 
+use n0_future::StreamExt;
 use p2panda_core::{SigningKey, VerifyingKey};
 use tuna_assist::{Role, SigningRequest};
 use tuna_assisted::{BUS_NAME, INTERFACE, OBJECT_PATH};
-use zbus::Variant;
+use zbus::{MatchRule, MessageStream, Variant};
 
 /// A Matrix ID that must appear in nothing a side sends.
 const USER_ID: &str = "@tuna-canary-account:canary.invalid";
+
+/// How long `ended` waits for the signal.
+const ENDED: Duration = Duration::from_secs(30);
 
 struct Identity(SigningKey);
 
@@ -108,6 +113,7 @@ where
 
 async fn command(
     connection: &zbus::Connection,
+    ended: &mut MessageStream,
     words: &[&str],
 ) -> Result<Vec<String>, Box<dyn Error>> {
     Ok(match words {
@@ -138,18 +144,36 @@ async fn command(
             let (peer, user): (String, String) = reply.body().deserialize()?;
             vec![peer, user]
         }
+        ["allow"] => {
+            call(connection, "Allow", &()).await?;
+            Vec::new()
+        }
+        ["ended"] => {
+            let message = tokio::time::timeout(ENDED, ended.next())
+                .await?
+                .ok_or("the bus closed")??;
+            let (side, reason): (String, String) = message.body().deserialize()?;
+            vec![side, reason]
+        }
         _ => return Err("unknown command".into()),
     })
 }
 
 async fn client() -> Result<(), Box<dyn Error>> {
     let connection = zbus::Connection::session().await?;
+    // Before any call, so that no signal is missed.
+    let rule = MatchRule::builder()
+        .msg_type(zbus::message::Type::Signal)
+        .interface(INTERFACE)
+        .member("SessionEnded")
+        .build()?;
+    let mut ended = MessageStream::for_match_rule(rule, &connection, None).await?;
     say(&["ready"])?;
     // Blocking reads are fine: nothing else runs on this connection's behalf.
     for line in std::io::stdin().lock().lines() {
         let line = line?;
         let words: Vec<&str> = line.split_whitespace().collect();
-        match command(&connection, &words).await {
+        match command(&connection, &mut ended, &words).await {
             Ok(fields) => {
                 let mut answer = vec!["ok"];
                 answer.extend(fields.iter().map(String::as_str));
