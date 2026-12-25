@@ -35,6 +35,13 @@
 - cargo:thumbnail_changes_keep_rtl_columns_and_the_motion_policy
 - cargo:each_thumbnail_is_painted_at_its_own_opacity
 - cargo:a_faded_out_thumbnail_takes_no_drop
+- cargo:another_morph_leaves_the_thumbnail_change_running
+- cargo:only_a_strip_that_stays_gets_the_thumbnail_change
+- cargo:a_second_strip_change_keeps_the_leaving_windows_opacity
+- cargo:leaving_and_faded_thumbnails_are_no_targets
+- cargo:an_arriving_trailing_thumbnail_keeps_the_end_drop_at_its_number
+- cargo:a_drag_spreads_thumbnails_that_are_changing
+- cargo:an_invisible_active_thumbnail_has_no_ring_and_the_placeholder_stays
 - cargo:hover_matches_the_gnome_51_capture
 - cargo:hover_grows_the_longer_side_by_five_pixels
 - cargo:hovered_preview_grows_its_longer_side_five_pixels
@@ -164,10 +171,11 @@ the capture's values are written into that test and no reference file is committ
 That includes where GNOME's row jumps 8 px as the thumbnail is inserted and 10 px as it is dropped.
 A thumbnail is followed across dynamic-workspace renumbering by the windows on it, so the one that fades is the emptied one.
 A change under way continues from the drawn state, animations off lands at once, the slow-down factor stretches it and Reduced Motion snaps it, as before;
-a faded-out thumbnail takes no drop.
+another animation started meanwhile (a window, a workspace switch) runs beside it;
+a leaving or faded-out thumbnail takes no click, drop or drag hover, and a window dragged over a changing strip still spreads it.
 Right-to-left mirrors the row;
 a column (scroll mode, which GNOME does not have) uses the same two steps and stays centered.
-Not compared: pixels, the strip's own rectangle (the compositor draws no strip), the miniature windows, the workspace cards and window previews (which keep their 200 ms ease), the strip appearing or going (200 ms), a change that also switches the active workspace (250 ms) and adding and removing at once.
+Not compared: pixels, the strip's own rectangle (the compositor draws no strip), the miniature windows, the workspace cards and window previews (which keep their 200 ms ease), the strip appearing or going (200 ms), a change that also switches the active workspace (the strip keeps its two steps, the rest takes 250 ms) and adding and removing at once.
 
 Paired GNOME 51 captures of drag, dash and panel transitions remain missing for the capture lane ([#499](https://github.com/tuna-os/tuna-desktop/issues/499)).
 The panel cannot be sampled this way: GNOME fades its background with a CSS transition whose timeline a script cannot reach (`tests/gnome-reference/overview-hover-panel.js`).

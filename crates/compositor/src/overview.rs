@@ -116,6 +116,17 @@ pub struct WorkspaceCard {
     /// resize `rect`; the drawn wallpaper card is rendered once at this
     /// size and scaled, rather than re-rendered for every frame's size.
     pub settled: Size<i32, Logical>,
+    /// A thumbnail on its way out: still drawn, but its number may be
+    /// another workspace's by now.
+    pub leaving: bool,
+}
+
+impl WorkspaceCard {
+    /// Whether a click, a drop or a drag can act on this thumbnail: not
+    /// one that is leaving, nor one that cannot be seen.
+    pub(crate) fn targetable(&self) -> bool {
+        !self.leaving && self.alpha > 0.0
+    }
 }
 
 /// One window preview: where to draw the window's surface and at what
@@ -444,8 +455,15 @@ pub fn insertion_target(layout: &OverviewLayout, pos: Point<f64, Logical>) -> Op
     let start = |rect: Rectangle<i32, Logical>| split(rect.loc.x.into(), rect.loc.y.into());
     let size = |rect: Rectangle<i32, Logical>| split(rect.size.w.into(), rect.size.h.into());
     let end = |rect| start(rect).0 + size(rect).0;
-    let first = layout.thumbnails.first()?;
-    let last = layout.thumbnails.last()?;
+    let shown: Vec<_> = layout
+        .thumbnails
+        .iter()
+        .filter(|t| t.targetable())
+        .collect();
+    let first = shown.first()?;
+    let last = shown.last()?;
+    // The trailing workspace, also while its thumbnail is still arriving.
+    let trailing = layout.thumbnails.iter().rfind(|t| !t.leaving)?.workspace;
     let (along, across) = split(pos.x, pos.y);
     let (first_start, side) = start(first.rect);
     if across < side || across >= side + size(first.rect).1 {
@@ -456,7 +474,7 @@ pub fn insertion_target(layout: &OverviewLayout, pos: Point<f64, Logical>) -> Op
     if along >= first_start - pad && along < first_start + CUT {
         return Some(first.workspace);
     }
-    for pair in layout.thumbnails.windows(2) {
+    for pair in shown.windows(2) {
         if along >= end(pair[0].rect) && along < start(pair[1].rect).0 {
             return Some(pair[1].workspace);
         }
@@ -464,7 +482,7 @@ pub fn insertion_target(layout: &OverviewLayout, pos: Point<f64, Logical>) -> Op
     // The last shown thumbnail is GNOME's trailing empty workspace;
     // use its slot for an end drop rather than leaving an extra empty gap.
     let past = end(last.rect);
-    (along >= past && along <= past + pad + size(last.rect).0).then_some(last.workspace)
+    (along >= past && along <= past + pad + size(last.rect).0).then_some(trailing)
 }
 
 /// Spread the thumbnails around a new-workspace slot, keeping their
@@ -485,7 +503,7 @@ pub fn show_placeholder(layout: &mut OverviewLayout, at: u32) {
     let loc = layout
         .thumbnails
         .iter()
-        .find(|t| t.workspace >= at)
+        .find(|t| !t.leaving && t.workspace >= at)
         .map(|t| t.rect.loc)
         .unwrap_or_else(|| {
             let t = layout.thumbnails.last().unwrap().rect;
@@ -496,15 +514,14 @@ pub fn show_placeholder(layout: &mut OverviewLayout, at: u32) {
         });
     // Match each miniature against the original strip once. Moving it
     // first can otherwise place it inside the next thumbnail's old bounds.
+    let mut after = false;
     let original_thumbnails: Vec<_> = layout
         .thumbnails
         .iter()
         .map(|thumb| {
-            let offset = if thumb.workspace >= at {
-                step
-            } else {
-                Point::default()
-            };
+            // A leaving one moves with its neighbours, whatever its number.
+            after |= !thumb.leaving && thumb.workspace >= at;
+            let offset = if after { step } else { Point::default() };
             (thumb.rect, offset)
         })
         .collect();
@@ -541,8 +558,7 @@ pub fn drop_target(layout: &OverviewLayout, pos: Point<f64, Logical>) -> Option<
     layout
         .thumbnails
         .iter()
-        // A faded-out one, leaving or still arriving, takes no drop.
-        .find(|t| t.alpha > 0.0 && t.rect.to_f64().contains(pos))
+        .find(|t| t.targetable() && t.rect.to_f64().contains(pos))
         .or_else(|| {
             layout
                 .cards
@@ -779,8 +795,10 @@ fn collapse(
 /// room), where they started, and whether it is leaving.
 #[derive(Debug, Clone)]
 struct StripSlot {
+    /// A leaving one as it was last drawn. One that stays is drawn from
+    /// the scene as it now is, found by this card's number.
     card: WorkspaceCard,
-    /// The miniature windows on it, placed on `card.rect`.
+    /// A leaving one's miniature windows, placed on `card.rect`.
     windows: Vec<Preview>,
     slide: f64,
     collapse: f64,
@@ -803,6 +821,11 @@ impl StripSlot {
             (self.slide * (1.0 - second), self.collapse * (1.0 - first))
         }
     }
+
+    /// Whether a leaving thumbnail has given all its room up `ms` in.
+    fn gone(&self, ms: f64) -> bool {
+        self.leaving && self.at(ms).1 >= 1.0
+    }
 }
 
 /// Whether `preview` is a window on one of `layout`'s thumbnails.
@@ -813,33 +836,39 @@ fn on_strip(layout: &OverviewLayout, preview: &Preview) -> bool {
             .is_some_and(|clip| layout.thumbnails.iter().any(|t| t.rect == clip))
 }
 
+/// The miniature windows on `card`.
+fn windows_on(layout: &OverviewLayout, card: &WorkspaceCard) -> Vec<Preview> {
+    layout
+        .previews
+        .iter()
+        .filter(|p| !p.active && p.clip == Some(card.rect))
+        .copied()
+        .collect()
+}
+
 /// The slots that take the drawn strip `from` to `to`'s, in strip order.
-/// `running` is `from`'s `(slide, collapse, leaving)` when a change was
-/// still under way. Dynamic workspaces are renumbered as they empty, so a
+/// `running` is each of `from`'s thumbnails' slot when a change was still
+/// under way, with its `slide` and `collapse` as drawn. Dynamic workspaces are renumbered as they empty, so a
 /// thumbnail is followed by the windows on it, then by its number.
 fn strip_slots(
     from: &OverviewLayout,
     to: &OverviewLayout,
-    running: &[(f64, f64, bool)],
+    running: &[StripSlot],
 ) -> Vec<StripSlot> {
-    let windows = |layout: &OverviewLayout, card: &WorkspaceCard| -> Vec<Preview> {
-        layout
-            .previews
-            .iter()
-            .filter(|p| !p.active && p.clip == Some(card.rect) && card.alpha > 0.0)
-            .copied()
-            .collect()
+    let state = |i: usize| {
+        running
+            .get(i)
+            .map_or((0.0, 0.0, false), |s| (s.slide, s.collapse, s.leaving))
     };
-    let state = |i: usize| running.get(i).copied().unwrap_or((0.0, 0.0, false));
     let held: Vec<Vec<u64>> = from
         .thumbnails
         .iter()
-        .map(|c| windows(from, c).iter().map(|p| p.id).collect())
+        .map(|c| windows_on(from, c).iter().map(|p| p.id).collect())
         .collect();
     let wanted: Vec<Vec<u64>> = to
         .thumbnails
         .iter()
-        .map(|c| windows(to, c).iter().map(|p| p.id).collect())
+        .map(|c| windows_on(to, c).iter().map(|p| p.id).collect())
         .collect();
     // (shared windows, same number, to, from), best pairs first.
     let mut pairs = Vec::new();
@@ -871,7 +900,7 @@ fn strip_slots(
             let (slide, collapse) = source.map_or((1.0, 1.0), |f| (state(f).0, state(f).1));
             let slot = StripSlot {
                 card: *card,
-                windows: windows(to, card),
+                windows: Vec::new(),
                 slide,
                 collapse,
                 leaving: false,
@@ -893,9 +922,14 @@ fn strip_slots(
             card: WorkspaceCard {
                 active: false,
                 alpha: 1.0,
+                leaving: true,
                 ..*old
             },
-            windows: windows(from, old),
+            // Drawn already faded: the slot's `slide` fades them again.
+            windows: windows_on(from, old)
+                .into_iter()
+                .map(|p| Preview { alpha: 1.0, ..p })
+                .collect(),
             slide,
             collapse,
             leaving: true,
@@ -955,6 +989,7 @@ fn strip_offsets(size: i32, collapse: &[f64]) -> Vec<i32> {
 /// (Tuna Desktop's own) stays centered on the room its thumbnails take.
 /// Both end exactly on `to`.
 fn draw_strip(scene: &mut OverviewLayout, to: &OverviewLayout, slots: &[StripSlot], ms: f64) {
+    let slots: Vec<&StripSlot> = slots.iter().filter(|s| !s.gone(ms)).collect();
     let states: Vec<(f64, f64)> = slots.iter().map(|s| s.at(ms)).collect();
     let collapse: Vec<f64> = states.iter().map(|s| s.1).collect();
     let resting = vec![0.0; to.thumbnails.len()];
@@ -1005,16 +1040,22 @@ fn draw_strip(scene: &mut OverviewLayout, to: &OverviewLayout, slots: &[StripSlo
             full.loc.x = at;
         }
         let rect = scale_about_center(full, 1.0 - THUMBNAIL_SLIDE_SHRINK * slide);
-        let alpha = slot.card.alpha * (1.0 - slide) as f32;
+        let live = to
+            .thumbnails
+            .iter()
+            .find(|t| !slot.leaving && t.workspace == slot.card.workspace);
+        let card = live.copied().unwrap_or(slot.card);
+        let alpha = card.alpha * (1.0 - slide) as f32;
         scene.thumbnails.push(WorkspaceCard {
             rect,
             alpha,
-            ..slot.card
+            ..card
         });
         if alpha <= 0.0 {
             continue;
         }
-        let old = slot.card.rect.to_f64();
+        let windows = live.map_or_else(|| slot.windows.clone(), |t| windows_on(to, t));
+        let old = card.rect.to_f64();
         let (kx, ky) = (
             f64::from(rect.size.w) / old.size.w.max(1.0),
             f64::from(rect.size.h) / old.size.h.max(1.0),
@@ -1029,7 +1070,7 @@ fn draw_strip(scene: &mut OverviewLayout, to: &OverviewLayout, slots: &[StripSlo
                 (r.size.w * kx, r.size.h * ky).into(),
             )
         };
-        previews.extend(slot.windows.iter().map(|p| Preview {
+        previews.extend(windows.iter().map(|p| Preview {
             rect: place(p.rect.to_f64()).to_i32_round(),
             exact: place(p.exact),
             scale: p.scale * kx,
@@ -1038,31 +1079,23 @@ fn draw_strip(scene: &mut OverviewLayout, to: &OverviewLayout, slots: &[StripSlo
             ..*p
         }));
     }
+    // `to`'s slot moves with the thumbnails: it is spread again here.
+    scene.placeholder = None;
     previews.append(&mut scene.previews);
     scene.previews = previews;
 }
 
-/// `from` blended into `to` while thumbnails come and go: the strip follows
-/// GNOME's chain ([`draw_strip`]), the rest its 200 ms ease.
-fn blend_strip(
-    from: &OverviewLayout,
-    to: &OverviewLayout,
-    slots: &[StripSlot],
-    ms: f64,
-) -> OverviewLayout {
+/// [`blend`] with the thumbnails and their miniatures left out, for
+/// [`draw_strip`] to add.
+fn blend_beside_strip(from: &OverviewLayout, to: &OverviewLayout, p: f64) -> OverviewLayout {
     let without = |layout: &OverviewLayout| {
         let mut rest = layout.clone();
         rest.previews.retain(|p| !on_strip(layout, p));
         rest.thumbnails.clear();
         rest
     };
-    let mut scene = blend(
-        &without(from),
-        &without(to),
-        ease_out_quad(ms / THUMBNAIL_MS),
-    );
+    let mut scene = blend(&without(from), &without(to), p);
     scene.output_width = to.output_width;
-    draw_strip(&mut scene, to, slots, ms);
     scene
 }
 
@@ -1173,6 +1206,7 @@ pub fn blend(from: &OverviewLayout, to: &OverviewLayout, p: f64) -> OverviewLayo
                 rect: collapse(o.rect, p, from.axis),
                 active: false,
                 alpha: o.alpha * (1.0 - a),
+                leaving: true,
                 ..*o
             });
         }
@@ -1417,8 +1451,10 @@ pub struct OverviewMotion {
     shape: Option<SceneShape>,
     morph: Option<(OverviewLayout, Tween, MorphCause)>,
     last_morph: Option<MorphCause>,
-    /// The slots of a running [`MorphCause::ThumbnailChange`].
-    strip: Vec<StripSlot>,
+    /// A running thumbnail add or removal: its slots and its time, 0 to 1
+    /// over [`MorphCause::ThumbnailChange`]'s. It runs beside `morph`, so
+    /// that another change of the scene does not cut it short.
+    strip: Option<(Vec<StripSlot>, Tween)>,
     pending: Option<MorphCause>,
     last_scene: Option<OverviewLayout>,
     search: Tween,
@@ -1447,7 +1483,7 @@ impl Default for OverviewMotion {
             shape: None,
             morph: None,
             last_morph: None,
-            strip: Vec::new(),
+            strip: None,
             pending: None,
             last_scene: None,
             search: Tween::settled(0.0),
@@ -1501,6 +1537,7 @@ impl OverviewMotion {
                 .as_ref()
                 .is_some_and(|(_, tween, _)| !tween.done())
             || self.revert.as_ref().is_some_and(|(_, tween)| !tween.done())
+            || self.strip.as_ref().is_some_and(|(_, tween)| !tween.done())
             || self.pending.is_some()
     }
 
@@ -1917,26 +1954,50 @@ impl OverviewMotion {
                 .filter(|_| !swiped)
                 .and_then(|old| old.cause(&shape))
         });
-        if let (Some(cause), Some(from), true) = (cause, self.last_scene.take(), animate) {
+        // Whether the thumbnails changed, and if so whether the strip stays.
+        let strip_change = self
+            .shape
+            .as_ref()
+            .filter(|old| old.thumbnails != shape.thumbnails)
+            .map(|old| !old.thumbnails.is_empty() && !shape.thumbnails.is_empty());
+        let from = self.last_scene.take();
+        if let Some(stays) = strip_change {
+            // Whatever else changed with them. A change under way carries
+            // on from where it is drawn.
+            let old = self.strip.take();
+            let was_changing = old.is_some();
+            let running: Vec<StripSlot> = old.map_or_else(Vec::new, |(slots, t)| {
+                let ms = t.value() * 2.0 * THUMBNAIL_MS;
+                slots
+                    .into_iter()
+                    .filter(|slot| !slot.gone(ms))
+                    .map(|slot| {
+                        let (slide, collapse) = slot.at(ms);
+                        StripSlot {
+                            slide,
+                            collapse,
+                            ..slot
+                        }
+                    })
+                    .collect()
+            });
+            // The strip appearing or going is the whole scene's morph.
+            match &from {
+                Some(from) if animate && !swiped && stays => {
+                    let duration = motion.adjust_ms(MorphCause::ThumbnailChange.timing().0);
+                    self.strip = Some((
+                        strip_slots(from, base, &running),
+                        Tween::new(0.0, 1.0, duration, Curve::Linear),
+                    ));
+                }
+                // A morph begun beside a change holds its frames' strip.
+                _ if was_changing => self.morph = None,
+                _ => {}
+            }
+        }
+        if let (Some(cause), Some(from), true) = (cause, from, animate) {
             let (duration, curve) = cause.timing();
             let duration = motion.adjust_ms(duration);
-            if cause == MorphCause::ThumbnailChange {
-                // A change under way carries on from where it is drawn.
-                let running: Vec<_> = match &self.morph {
-                    Some((_, tween, MorphCause::ThumbnailChange)) => {
-                        let ms = tween.time() * 2.0 * THUMBNAIL_MS;
-                        self.strip
-                            .iter()
-                            .map(|slot| {
-                                let (slide, collapse) = slot.at(ms);
-                                (slide, collapse, slot.leaving)
-                            })
-                            .collect()
-                    }
-                    _ => Vec::new(),
-                };
-                self.strip = strip_slots(&from, base, &running);
-            }
             self.morph = Some((from, Tween::new(0.0, 1.0, duration, curve), cause));
             self.last_morph = Some(cause);
         }
@@ -2002,8 +2063,15 @@ impl OverviewMotion {
         if let Some((_, tween, _)) = self.morph.as_mut() {
             tween.step(dt_ms);
         }
+        if let Some((_, tween)) = self.strip.as_mut() {
+            tween.step(dt_ms);
+        }
         if self.morph.as_ref().is_some_and(|(_, t, _)| t.done()) {
             self.morph = None;
+        }
+        // Kept while a morph begun beside it still blends from its frames.
+        if self.morph.is_none() && self.strip.as_ref().is_some_and(|(_, t)| t.done()) {
+            self.strip = None;
         }
         self.last_scene = Some(self.settled_scene(base, drag, pointer));
     }
@@ -2012,6 +2080,7 @@ impl OverviewMotion {
     pub fn reset_scene(&mut self) {
         self.shape = None;
         self.morph = None;
+        self.strip = None;
         self.pending = None;
         self.last_scene = None;
         self.search = Tween::settled(0.0);
@@ -2049,10 +2118,17 @@ impl OverviewMotion {
         pointer: Point<f64, Logical>,
     ) -> OverviewLayout {
         let mut scene = base.clone();
+        let strip = self.strip.as_ref().filter(|_| !base.thumbnails.is_empty());
+        let spread = |scene: &mut OverviewLayout| {
+            if let Some(at) = insertion_target(scene, pointer) {
+                show_placeholder(scene, at);
+            }
+        };
         match drag {
             Some((id, start)) => {
-                if let Some(at) = insertion_target(&scene, pointer) {
-                    show_placeholder(&mut scene, at);
+                // A changing strip is spread where it is drawn, below.
+                if strip.is_none() {
+                    spread(&mut scene);
                 }
                 drag_preview_shrinking(&mut scene, id, start, pointer, self.drag_shrink.value());
             }
@@ -2068,15 +2144,37 @@ impl OverviewMotion {
                 p.alpha *= tween.value() as f32;
             }
         }
+        // Where the changing strip is drawn from, and how far into it.
+        let strip = strip.map(|(slots, t)| (scene.clone(), slots, t.value() * 2.0 * THUMBNAIL_MS));
         if let Some((from, tween, cause)) = &self.morph {
-            scene = if *cause == MorphCause::ThumbnailChange && !scene.thumbnails.is_empty() {
-                let ms = tween.value() * 2.0 * THUMBNAIL_MS;
-                blend_strip(from, &scene, &self.strip, ms)
+            // Beside a changing strip the rest takes a 200 ms ease.
+            let p = match cause {
+                MorphCause::ThumbnailChange => ease_out_quad(tween.value() * 2.0),
+                _ => tween.value(),
+            };
+            scene = if strip.is_some() {
+                blend_beside_strip(from, &scene, p)
             } else {
-                blend(from, &scene, tween.value())
+                blend(from, &scene, p)
             };
             if *cause == MorphCause::AppGrid {
-                bulge_app_grid(&mut scene, tween.value());
+                bulge_app_grid(&mut scene, p);
+            }
+        } else if strip.is_some() {
+            // At 1, `blend` returns its target: only the strip is taken out.
+            scene = blend_beside_strip(&scene, &scene, 1.0);
+        }
+        if let Some((to, slots, ms)) = strip {
+            draw_strip(&mut scene, &to, slots, ms);
+            if let Some((id, _)) = drag {
+                // The dragged preview rides the pointer: not spread.
+                let held = scene
+                    .previews
+                    .iter()
+                    .rposition(|p| p.id == id && !p.active && p.clip.is_none())
+                    .map(|i| scene.previews.remove(i));
+                spread(&mut scene);
+                scene.previews.extend(held);
             }
         }
         scene
@@ -2883,6 +2981,7 @@ pub fn layout_directed(
             active: false,
             alpha: 1.0,
             settled: rect.size,
+            leaving: false,
         });
         for w in windows.iter().filter(|w| w.workspace == workspace) {
             let geometry = w.in_miniature();
@@ -2912,6 +3011,7 @@ pub fn layout_directed(
             active: true,
             alpha: 1.0,
             settled: active_card.size,
+            leaving: false,
         },
     );
     // GNOME lays the windows out in the window picker: the card plus
@@ -3037,6 +3137,7 @@ fn thumbnails(
             active: workspace == active,
             alpha: 1.0,
             settled: rect.size,
+            leaving: false,
         });
         for win in windows.iter().filter(|w| w.workspace == workspace) {
             let geometry = win.in_miniature();
@@ -3183,7 +3284,8 @@ pub fn thumbnail_decor(layout: &OverviewLayout, accent: [f32; 3]) -> Vec<DecorFi
     }
     let mut ring = Vec::new();
     let mut ring_alpha = 1.0;
-    if let Some(t) = layout.thumbnails.iter().find(|t| t.active) {
+    let ringed = layout.thumbnails.iter().find(|t| t.active && t.alpha > 0.0);
+    if let Some(t) = ringed {
         ring_alpha = t.alpha;
         let b = THUMBNAIL_INDICATOR_BORDER;
         let outer = Rectangle::new(
@@ -3269,7 +3371,12 @@ pub fn thumbnail_decor(layout: &OverviewLayout, accent: [f32; 3]) -> Vec<DecorFi
                                 38.0 / 255.0 + (1.0 - 38.0 / 255.0) * alpha as f32,
                                 1.0,
                             ],
-                            layout.thumbnails[0].alpha,
+                            // The strip's own fade, not one thumbnail's.
+                            layout
+                                .thumbnails
+                                .iter()
+                                .map(|t| t.alpha)
+                                .fold(0.0, f32::max),
                         ),
                         vec![Rectangle::new((x, y).into(), (1, 1).into())],
                     ));
@@ -3370,6 +3477,7 @@ pub fn app_grid_layout_directed(
             active: is_active,
             alpha: 1.0,
             settled: rect.size,
+            leaving: false,
         };
         if is_active {
             out.cards.insert(0, card);
@@ -3417,7 +3525,7 @@ pub fn hit(layout: &OverviewLayout, pos: Point<f64, Logical>) -> OverviewHit {
     if let Some(t) = layout
         .thumbnails
         .iter()
-        .find(|t| t.rect.to_f64().contains(pos))
+        .find(|t| t.targetable() && t.rect.to_f64().contains(pos))
     {
         return OverviewHit::Workspace(t.workspace);
     }
@@ -5553,6 +5661,217 @@ mod tests {
             back.step_scene(400.0, &scenes[0], cues(false, false), None, AWAY);
             assert_eq!(drawn(&back, &scenes[0]), scenes[0]);
         }
+    }
+
+    /// Card geometry and opacity, ignoring which one is active.
+    fn places(layout: &OverviewLayout) -> Vec<(Rectangle<i32, Logical>, f32)> {
+        layout
+            .thumbnails
+            .iter()
+            .map(|t| (t.rect, t.alpha))
+            .collect()
+    }
+
+    /// The strip's miniatures: window, place and opacity.
+    fn miniatures(layout: &OverviewLayout) -> Vec<(u64, Rectangle<i32, Logical>, f32)> {
+        layout
+            .previews
+            .iter()
+            .filter(|p| on_strip(layout, p))
+            .map(|p| (p.id, p.rect, p.alpha))
+            .collect()
+    }
+
+    /// The fixture's thumbnail removal, `ms` in.
+    fn removing(ms: f64) -> (OverviewMotion, OverviewLayout) {
+        let scenes = [1, 2].map(|i| thumbnail_scene(i, Arrangement::default()));
+        let mut motion = OverviewMotion::default();
+        opened(&mut motion);
+        motion.step_scene(0.0, &scenes[0], cues(false, false), None, AWAY);
+        motion.step_scene(0.0, &scenes[1], cues(false, false), None, AWAY);
+        motion.step_scene(ms, &scenes[1], cues(false, false), None, AWAY);
+        let [_, to] = scenes;
+        (motion, to)
+    }
+
+    #[test]
+    fn another_morph_leaves_the_thumbnail_change_running() {
+        let (workspaces, windows) = thumbnail_fixture()[2].clone();
+        let mut opened_window = windows.to_vec();
+        opened_window.push(win(4, 0, 100, 100, 400, 300));
+        let row = Arrangement::default();
+        let scene = |active, windows: &[_]| {
+            layout_directed(output(), 32, &workspaces, active, windows, true, row)
+        };
+        for (cause, next) in [
+            ("windows", scene(0, &opened_window)),
+            ("workspace", scene(1, &windows)),
+        ] {
+            let (mut plain, to) = removing(50.0);
+            let mut other = plain.clone();
+            // The interrupting morph outlasts the strip's 400 ms.
+            for (i, dt) in [0.0, 50.0, 100.0, 100.0, 50.0, 100.0]
+                .into_iter()
+                .enumerate()
+            {
+                if i == 4 {
+                    // Late enough that it is still running at the end.
+                    other.pending = Some(MorphCause::Windows);
+                }
+                plain.step_scene(dt, &to, cues(false, false), None, AWAY);
+                other.step_scene(dt, &next, cues(false, false), None, AWAY);
+                if i == 0 {
+                    assert_eq!(other.diagnostics()["morph"]["cause"], cause);
+                }
+                let (a, b) = (drawn(&plain, &to), drawn(&other, &next));
+                assert_eq!(places(&a), places(&b), "{cause} step {i}");
+            }
+            other.step_scene(1000.0, &next, cues(false, false), None, AWAY);
+            assert_eq!(drawn(&other, &next), next, "{cause}");
+        }
+    }
+
+    #[test]
+    fn only_a_strip_that_stays_gets_the_thumbnail_change() {
+        let full = thumbnail_scene(0, Arrangement::default());
+        let mut bare = full.clone();
+        bare.thumbnails.clear();
+        let mut motion = OverviewMotion::default();
+        opened(&mut motion);
+        motion.step_scene(0.0, &full, cues(false, false), None, AWAY);
+        // Back while still going: it widens in again, as a strip.
+        motion.step_scene(0.0, &bare, cues(false, false), None, AWAY);
+        motion.step_scene(50.0, &bare, cues(false, false), None, AWAY);
+        motion.step_scene(0.0, &full, cues(false, false), None, AWAY);
+        assert!(motion.strip.is_none());
+        // A swipe taking the strip away leaves another morph running.
+        motion.step_scene(400.0, &full, cues(false, false), None, AWAY);
+        motion.pending = Some(MorphCause::Windows);
+        motion.step_scene(0.0, &full, cues(false, false), None, AWAY);
+        motion.drive = Some(Tween::new(1.0, 2.0, 250.0, Curve::EaseOutCubic));
+        motion.step_scene(50.0, &bare, cues(false, false), None, AWAY);
+        assert_eq!(motion.diagnostics()["morph"]["cause"], "windows");
+    }
+
+    #[test]
+    fn a_second_strip_change_keeps_the_leaving_windows_opacity() {
+        let (mut motion, to) = removing(50.0);
+        let before = miniatures(&drawn(&motion, &to));
+        assert!(before.iter().any(|m| m.2 < 1.0), "{before:?}");
+        let back = thumbnail_scene(1, Arrangement::default());
+        motion.step_scene(0.0, &back, cues(false, false), None, AWAY);
+        let after = miniatures(&drawn(&motion, &back));
+        // The row itself moves, as GNOME's does when its count changes.
+        for (id, rect, alpha) in before.iter().filter(|m| m.2 < 1.0) {
+            assert!(
+                after
+                    .iter()
+                    .any(|m| m.0 == *id && m.1.size == rect.size && (m.2 - alpha).abs() < 1e-6),
+                "{before:?} {after:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn leaving_and_faded_thumbnails_are_no_targets() {
+        // Leaving and still visible, then faded out.
+        for ms in [50.0, 250.0] {
+            let (motion, to) = removing(ms);
+            let scene = drawn(&motion, &to);
+            let gone = scene.thumbnails[1];
+            assert_eq!(gone.alpha > 0.0, ms < 200.0, "{gone:?}");
+            // A point on it alone.
+            let at = Point::<f64, Logical>::from((
+                f64::from(gone.rect.loc.x + gone.rect.size.w / 2),
+                f64::from(gone.rect.loc.y + gone.rect.size.h / 2),
+            ));
+            let mut without = scene.clone();
+            without.thumbnails.remove(1);
+            assert!(!without
+                .thumbnails
+                .iter()
+                .any(|t| t.rect.to_f64().contains(at)));
+            assert_eq!(hit(&scene, at), OverviewHit::Dismiss, "{ms}");
+            assert_eq!(drop_target(&scene, at), None, "{ms}");
+            assert_eq!(
+                crate::dnd_overview::Hover::in_overview(&scene, at, false).thumbnail,
+                None,
+                "{ms}"
+            );
+            for x in 500..800 {
+                let at = (f64::from(x), 115.0).into();
+                assert_eq!(
+                    insertion_target(&scene, at),
+                    insertion_target(&without, at),
+                    "{ms} at {x}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_arriving_trailing_thumbnail_keeps_the_end_drop_at_its_number() {
+        let mut scene = thumbnail_scene(1, Arrangement::default());
+        scene.thumbnails[3].alpha = 0.0;
+        let arriving = scene.thumbnails[3].rect;
+        let on_it = (f64::from(arriving.loc.x + arriving.size.w / 2), 115.0).into();
+        assert_eq!(insertion_target(&scene, on_it), Some(3));
+    }
+
+    #[test]
+    fn a_drag_spreads_thumbnails_that_are_changing() {
+        let scenes = [0, 1].map(|i| thumbnail_scene(i, Arrangement::default()));
+        let mut motion = OverviewMotion::default();
+        opened(&mut motion);
+        motion.step_scene(0.0, &scenes[0], cues(false, false), None, AWAY);
+        motion.step_scene(0.0, &scenes[1], cues(false, false), None, AWAY);
+        motion.step_scene(350.0, &scenes[1], cues(false, false), None, AWAY);
+        let still = drawn(&motion, &scenes[1]);
+        let third = still.thumbnails[2].rect;
+        let pointer = Point::from((f64::from(third.loc.x - 3), 115.0));
+        let id = scenes[1].previews.iter().find(|p| p.active).unwrap().id;
+        let grabbed = scenes[1].previews.iter().find(|p| p.id == id && p.active);
+        let start = grabbed.unwrap().rect.loc.to_f64() + Point::from((5.0, 5.0));
+        let drag = Some((id, start));
+        motion.step_scene(0.0, &scenes[1], cues(false, false), drag, pointer);
+        let scene = motion.scene(&scenes[1], drag, pointer, output(), 32, &[]);
+        let moved = pointer - start;
+        let dragged = scene.previews.iter().rfind(|p| p.id == id && !p.active);
+        let (at, rest) = (dragged.unwrap().rect.loc, grabbed.unwrap().rect.loc);
+        assert_eq!(at, (rest.to_f64() + moved).to_i32_round::<i32>());
+        let (_, slot) = scene.placeholder.expect("a placeholder");
+        assert!(
+            scene.thumbnails.iter().all(|t| !t.rect.overlaps(slot)),
+            "{slot:?} {:?}",
+            scene.thumbnails
+        );
+        assert!(scene.thumbnails[2].rect.loc.x > third.loc.x);
+        let dragged = scene.previews.iter().rfind(|p| p.id == id && !p.active);
+        assert!(
+            dragged.unwrap().rect.to_f64().contains(pointer),
+            "{dragged:?}"
+        );
+    }
+
+    #[test]
+    fn an_invisible_active_thumbnail_has_no_ring_and_the_placeholder_stays() {
+        let mut scene = thumbnail_scene(1, Arrangement::default());
+        show_placeholder(&mut scene, 1);
+        scene.thumbnails[0].alpha = 0.0;
+        let decor = thumbnail_decor(&scene, BLUE);
+        let slot = scene.placeholder.unwrap().1;
+        let center = (slot.loc.x + slot.size.w / 2, slot.loc.y + slot.size.h / 2);
+        let color = decor
+            .iter()
+            .rfind(|(_, rects)| rects.iter().any(|r| r.contains(center)))
+            .expect("a placeholder")
+            .0;
+        assert!(color[0] > 0.9, "{color:?}");
+        let ring = scene.thumbnails[0].rect;
+        let beside = (ring.loc.x - 1, ring.loc.y + ring.size.h / 2);
+        assert!(!decor
+            .iter()
+            .any(|(_, rects)| rects.iter().any(|r| r.contains(beside))));
     }
 
     #[test]
