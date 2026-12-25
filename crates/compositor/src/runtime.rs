@@ -15722,8 +15722,10 @@ mod tests {
             scale: 1.0,
         };
         let frame = (1024, 768).into();
+        use crate::workspace_slide::Axis;
         let decor = |pages: Vec<i32>| {
-            decor_for_output(&[slide_gap_decor(&[(primary, pages)])], still, frame)
+            let slides = [(primary, Axis::Horizontal, pages)];
+            decor_for_output(&[slide_gap_decor(&slides)], still, frame)
         };
         assert_eq!(decor(vec![-200, 924]), decor(vec![-600, 524]));
         assert!(decor(vec![-600, 524])[0].1.is_empty());
@@ -15732,7 +15734,11 @@ mod tests {
             scale: 1.0,
         };
         let own = decor_for_output(
-            &[slide_gap_decor(&[(primary, vec![-600, 524])])],
+            &[slide_gap_decor(&[(
+                primary,
+                Axis::Horizontal,
+                vec![-600, 524],
+            )])],
             sliding,
             frame,
         );
