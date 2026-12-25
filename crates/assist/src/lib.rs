@@ -9,8 +9,8 @@
 //! code.
 //!
 //! This is only a state machine over byte messages. The crate opens no
-//! connection and holds no private identity key, and nothing installs or
-//! starts it.
+//! connection and holds no private identity key. It is installed only as part
+//! of `tuna-assisted`.
 //!
 //! # What a pairing does not prove
 //!

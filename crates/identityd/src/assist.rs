@@ -15,8 +15,7 @@ use zbus::names::BusName;
 /// The bus name the caller of `SignAssistPairing` must own.
 pub const ASSIST_BUS_NAME: &str = "org.tunaos.Assist1";
 
-/// Where `tuna-assisted` is installed. Nothing installs it yet (ADR 0023,
-/// step 3), so the shipped daemon refuses every caller.
+/// Where the packages install `tuna-assisted` (ADR 0023, step 3c-ii).
 const ASSIST_EXECUTABLE: &str = "/usr/bin/tuna-assisted";
 
 /// The protocol name the signed bytes start with.

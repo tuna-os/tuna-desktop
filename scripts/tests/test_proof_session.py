@@ -341,6 +341,9 @@ DBUS_RUN_SESSION_ALLOWED = {
     "tuna-niri-compare", "tuna-niri-reference", "tuna-gnome-wayland-info",
     "tuna-auth-no-replay-gtk-proof", "gtk-atspi-root-proof",
     "check-deb-clean-install", "deb-clean-install-tests.py",
+    # Runs on an installed package, where scripts/lib is not there (the .deb
+    # lane mounts only this file into its container).
+    "check-assist-install",
 }
 
 

@@ -8,10 +8,11 @@
 //! connection, with no relay or port mapper. The only address lookup is mDNS,
 //! on the host; the helper's endpoint has none.
 //!
-//! Nothing installs or starts any of it, and it holds no identity key: the
+//! This library holds no identity key: the
 //! caller gives an [`IdentitySigner`]. The `tuna-assisted` binary [serves]
 //! both sides as `org.tunaos.Assist1` (the helper browses, chooses and pairs)
-//! and signs through `tuna-identityd`. Installation is step 3c-ii.
+//! and signs through `tuna-identityd`. The packages install that binary, and
+//! only D-Bus activation starts it.
 //!
 //! [serves]: serve
 //!
