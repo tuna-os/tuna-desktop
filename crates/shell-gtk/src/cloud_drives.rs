@@ -16,6 +16,10 @@
 //! held files, and one for what was left unsynced in the folder of an
 //! account that was switched off or removed (`UnsyncedCounted`).
 //!
+//! That last one's Remove Folder opens a dialog with what `ListUnsynced`
+//! returns, and only its Move to Trash sends `RemoveFolder`, with exactly
+//! those paths.
+//!
 //! Held files were in a drive's folder before the service could tell whose
 //! they were (`ListHeld`). The menu and that notification's Review open a
 //! dialog that lists them, and only its Upload sends `AcceptLocalFiles`,
@@ -54,6 +58,8 @@ const ERROR: &str = "error";
 const SHOW_CONFLICT: &str = "show-conflict";
 const REVIEW: &str = "review";
 const HELD_CHANGED: &str = "org.tuna.CloudDrive.Error.HeldChanged";
+const REMOVE_FOLDER: &str = "remove-folder";
+const UNSYNCED_CHANGED: &str = "org.tuna.CloudDrive.Error.UnsyncedChanged";
 
 /// One drive from `ListFolders`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -219,18 +225,36 @@ fn one_line(name: &str) -> String {
     name.replace(hides, "\u{fffd}")
 }
 
-/// The title and body that tell what `UnsyncedCounted` counted in `root`.
-/// `files` is -1 if the service could not tell. Nothing is told for none, or
-/// for what the service does not send. The folder is named by its root, as
-/// the drive may be gone from `ListFolders` by now.
-fn unsynced_notice(root: &str, files: i64) -> Option<(String, String)> {
+/// What tells of the folder of an account that is gone.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct UnsyncedNotice {
+    title: String,
+    body: String,
+    /// Whether it offers to remove the folder.
+    removable: bool,
+}
+
+/// The name of the folder `root`, by its last component, as the drive may be
+/// gone from `ListFolders` by now.
+fn root_name(root: &str) -> String {
     let root = Path::new(root);
-    if !root.is_absolute() {
+    let name = root.file_name().unwrap_or(root.as_os_str());
+    one_line(&name.to_string_lossy())
+}
+
+/// What tells what `UnsyncedCounted` counted in `root`. `files` is -1 if the
+/// service could not tell, and then it cannot remove the folder either.
+/// Nothing is told for what the service does not send.
+fn unsynced_notice(root: &str, files: i64) -> Option<UnsyncedNotice> {
+    if !Path::new(root).is_absolute() {
         return None;
     }
-    let name = root.file_name().unwrap_or(root.as_os_str());
-    let name = one_line(&name.to_string_lossy());
+    let name = root_name(root);
     let (title, body) = match files {
+        0 => (
+            format!("{name} Is No Longer Connected"),
+            "The account is no longer connected. Its folder is still on this device.",
+        ),
         1 => (
             format!("1 File in {name} Is Not Synced"),
             "It stays in the folder on this device.",
@@ -246,7 +270,46 @@ fn unsynced_notice(root: &str, files: i64) -> Option<(String, String)> {
         ),
         _ => return None,
     };
-    Some((title, body.to_owned()))
+    Some(UnsyncedNotice {
+        title,
+        body: body.to_owned(),
+        removable: files >= 0,
+    })
+}
+
+/// A folder to remove, as the user was asked about it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Removal {
+    root: String,
+    /// As `ListUnsynced` sent them.
+    paths: Vec<String>,
+}
+
+impl Removal {
+    /// What `RemoveFolder` gets.
+    fn args(&self) -> (String, Vec<String>) {
+        (self.root.clone(), self.paths.clone())
+    }
+}
+
+/// What tells that a call to remove the folder `name` failed.
+#[derive(Debug)]
+struct Refusal {
+    body: String,
+    review_again: bool,
+}
+
+/// `changed` is for `UnsyncedChanged`. After any other error the folder may
+/// be in the Trash all the same, so the text does not say where it is.
+fn refusal(name: &str, changed: bool) -> Refusal {
+    Refusal {
+        body: if changed {
+            format!("The list of unsynced files in {name} changed.")
+        } else {
+            format!("Could not finish removing {name}. Check the folder and the Trash.")
+        },
+        review_again: changed,
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -466,15 +529,21 @@ pub struct CloudDrives {
     error: RefCell<ErrorEpisode>,
     error_notice: Cell<Option<u64>>,
     held_notices: RefCell<HeldNotices>,
-    /// What `UnsyncedCounted` last posted for each root. It outlives the
-    /// drive and the service.
+    /// What was last posted for the folder of a gone account, by root. It
+    /// outlives the drive and the service.
     unsynced_notices: RefCell<BTreeMap<PathBuf, u64>>,
+    /// The `ListUnsynced` or `RemoveFolder` under way for each root. A reply
+    /// whose number is not here any more is dropped.
+    removals: RefCell<BTreeMap<PathBuf, u64>>,
+    removal_number: Cell<u64>,
+    /// The Remove Folder dialog, and the root it is for.
+    removal_dialog: RefCell<Option<(PathBuf, Dialog)>>,
     /// Told that an Upload did not work.
     refused_notice: Cell<Option<u64>>,
     /// Drives whose `AcceptLocalFiles` has no answer yet.
     accepting: RefCell<BTreeSet<PathBuf>>,
     /// The Review dialog, and the root it is for.
-    dialog: RefCell<Option<(PathBuf, HeldDialog)>>,
+    dialog: RefCell<Option<(PathBuf, Dialog)>>,
 }
 
 impl CloudDrives {
@@ -518,6 +587,9 @@ impl CloudDrives {
             error_notice: Cell::new(None),
             held_notices: RefCell::default(),
             unsynced_notices: RefCell::default(),
+            removals: RefCell::default(),
+            removal_number: Cell::new(0),
+            removal_dialog: RefCell::default(),
             refused_notice: Cell::new(None),
             accepting: RefCell::default(),
             dialog: RefCell::default(),
@@ -568,8 +640,9 @@ impl CloudDrives {
                 bump(&this.status_generation);
                 this.set_status(Status { state, files });
                 // No signal tells that the folders changed: a first drive
-                // is noticed by the status it brings.
-                if this.service.borrow().folders.is_empty() {
+                // is noticed by the status it brings, and so is an account
+                // that is back.
+                if this.service.borrow().folders.is_empty() || this.removal_pending() {
                     this.read_folders();
                 } else {
                     this.read_held();
@@ -652,6 +725,9 @@ impl CloudDrives {
             bump(&this.owner_generation);
             this.accepting.borrow_mut().clear();
             this.close_dialog();
+            // A restarted service has forgotten what can be removed.
+            this.close_removal();
+            this.removals.borrow_mut().clear();
             if let Some(id) = this.refused_notice.take() {
                 this.notify.remove_notification(id);
             }
@@ -705,6 +781,7 @@ impl CloudDrives {
             this.reading_folders.set(false);
             if let Some((listed,)) = reply.and_then(|v| v.get::<(Vec<(String, String)>,)>()) {
                 let folders = folders(listed);
+                this.accounts_back(&folders);
                 // Unchanged items stay, and the keyboard focus with them.
                 if this.service.borrow().folders != folders {
                     this.service.borrow_mut().folders = folders;
@@ -879,9 +956,10 @@ impl CloudDrives {
             return;
         };
         self.close_dialog();
+        self.close_removal();
         let weak = Rc::downgrade(self);
         let asked = review.clone();
-        let dialog = HeldDialog::new(&self.app, &review, move |upload| {
+        let dialog = held_dialog(&self.app, &review, move |upload| {
             if let Some(this) = weak.upgrade() {
                 this.close_dialog();
                 if upload {
@@ -993,28 +1071,202 @@ impl CloudDrives {
     }
 
     /// Tell what was left unsynced in `root`, in place of what was last told
-    /// of it. With nothing left, that is only taken back.
-    fn tell_unsynced(&self, root: &str, files: i64) {
-        let notice = unsynced_notice(root, files);
-        if notice.is_none() && files != 0 {
+    /// of it. What was asked about that folder before no longer counts.
+    fn tell_unsynced(self: &Rc<Self>, root: &str, files: i64) {
+        let Some(notice) = unsynced_notice(root, files) else {
             return;
-        }
-        let root = PathBuf::from(root);
-        let old = self.unsynced_notices.borrow_mut().remove(&root);
-        let live = old.filter(|id| notice.is_some() && self.notify.is_live(*id));
+        };
+        self.drop_removal(Path::new(root));
+        let action = notice.removable.then_some("Remove Folder…");
+        self.post_unsynced(root, &notice.title, &notice.body, action);
+        // The account may be back already.
+        self.read_folders();
+    }
+
+    /// A notification about the folder `root`, in place of the last one. With
+    /// an `action`, that and activating it open the Remove Folder dialog.
+    fn post_unsynced(self: &Rc<Self>, root: &str, title: &str, body: &str, action: Option<&str>) {
+        let path = PathBuf::from(root);
+        let old = self.unsynced_notices.borrow_mut().remove(&path);
+        let live = old.filter(|id| self.notify.is_live(*id));
         // One the user dismissed may still be listed.
         if let (Some(old), None) = (old, live) {
             self.notify.remove_notification(old);
         }
-        let Some((title, body)) = notice else {
+        if let Some(id) = live {
+            self.notify.drop_notification_actions(id);
+        }
+        let actions = action.map_or_else(Vec::new, |label| {
+            vec![
+                ("default".to_owned(), String::new()),
+                (REMOVE_FOLDER.to_owned(), label.to_owned()),
+            ]
+        });
+        let urgency = Urgency::Normal;
+        let posted = self
+            .notify
+            .post_with_actions(TITLE, ICON, title, body, &actions, urgency, live);
+        let Some(id) = posted else {
             return;
         };
-        let id =
-            self.notify
-                .post_with_actions(TITLE, ICON, &title, &body, &[], Urgency::Normal, live);
-        if let Some(id) = id {
-            self.unsynced_notices.borrow_mut().insert(root, id);
+        self.unsynced_notices.borrow_mut().insert(path, id);
+        if actions.is_empty() {
+            return;
         }
+        let weak = Rc::downgrade(self);
+        let root = root.to_owned();
+        let open: Rc<dyn Fn()> = Rc::new(move || {
+            if let Some(this) = weak.upgrade() {
+                this.ask_removal(&root);
+            }
+        });
+        for action in ["default", REMOVE_FOLDER] {
+            self.notify.on_notification_action(id, action, open.clone());
+        }
+    }
+
+    /// Whether something told or asked about a gone account's folder stands.
+    fn removal_pending(&self) -> bool {
+        !self.unsynced_notices.borrow().is_empty()
+            || !self.removals.borrow().is_empty()
+            || self.removal_dialog.borrow().is_some()
+    }
+
+    /// The accounts of the listed `folders` are back, if they were gone.
+    fn accounts_back(self: &Rc<Self>, folders: &[Folder]) {
+        for folder in folders {
+            self.drop_removal(&folder.root);
+            let notice = self.unsynced_notices.borrow_mut().remove(&folder.root);
+            if let Some(id) = notice {
+                self.notify.remove_notification(id);
+            }
+        }
+    }
+
+    /// Forget what is being asked about the folder `root`.
+    fn drop_removal(&self, root: &Path) {
+        self.removals.borrow_mut().remove(root);
+        let asked = self
+            .removal_dialog
+            .borrow()
+            .as_ref()
+            .is_some_and(|(asked, _)| asked == root);
+        if asked {
+            self.close_removal();
+        }
+    }
+
+    fn close_removal(&self) {
+        let open = self.removal_dialog.take();
+        if let Some((_, dialog)) = open {
+            dialog.close();
+        }
+    }
+
+    /// Call `method` about the folder `root`, unless a call about it is under
+    /// way. It waits for the drive's running operation, which may take long.
+    fn call_removal(
+        self: &Rc<Self>,
+        root: &str,
+        method: &str,
+        args: &glib::Variant,
+        done: impl FnOnce(&Rc<Self>, Result<glib::Variant, glib::Error>) + 'static,
+    ) {
+        let path = PathBuf::from(root);
+        let Some(conn) = self.conn.borrow().clone() else {
+            return;
+        };
+        if self.removals.borrow().contains_key(&path) {
+            return;
+        }
+        let number = bump(&self.removal_number);
+        self.removals.borrow_mut().insert(path.clone(), number);
+        let this = self.clone();
+        conn.call(
+            Some(BUS_NAME),
+            OBJECT_PATH,
+            IFACE,
+            method,
+            Some(args),
+            None,
+            gio::DBusCallFlags::NO_AUTO_START,
+            i32::MAX,
+            None::<&gio::Cancellable>,
+            move |reply| {
+                if this.removals.borrow().get(&path) != Some(&number) {
+                    return;
+                }
+                this.removals.borrow_mut().remove(&path);
+                done(&this, reply);
+            },
+        );
+    }
+
+    /// Read the unsynced files of the folder `root` and ask whether to remove
+    /// it. Nothing is removed here.
+    fn ask_removal(self: &Rc<Self>, root: &str) {
+        self.read_folders();
+        let asked = root.to_owned();
+        let args = (root,).to_variant();
+        self.call_removal(root, "ListUnsynced", &args, move |this, reply| {
+            let listed = reply.map(|reply| reply.get::<(Vec<String>,)>());
+            match listed {
+                Ok(Some((paths,))) => this.show_removal(Removal { root: asked, paths }),
+                Ok(None) => this.tell_refused(&asked, false),
+                Err(error) => this.tell_refused(&asked, unsynced_changed(&error)),
+            }
+        });
+    }
+
+    fn show_removal(self: &Rc<Self>, removal: Removal) {
+        self.close_dialog();
+        self.close_removal();
+        let root = PathBuf::from(&removal.root);
+        let weak = Rc::downgrade(self);
+        let dialog = removal_dialog(&self.app, &removal.clone(), move |confirmed| {
+            if let Some(this) = weak.upgrade() {
+                this.close_removal();
+                if confirmed {
+                    this.remove_folder(&removal);
+                }
+            }
+        });
+        dialog.open();
+        self.removal_dialog.replace(Some((root, dialog)));
+    }
+
+    /// The one place that sends `RemoveFolder`, after a click on Move to
+    /// Trash. It is never retried by itself.
+    fn remove_folder(self: &Rc<Self>, removal: &Removal) {
+        let root = removal.root.clone();
+        let args = removal.args().to_variant();
+        self.call_removal(
+            &removal.root,
+            "RemoveFolder",
+            &args,
+            move |this, reply| match reply {
+                Ok(_) => {
+                    let path = PathBuf::from(&root);
+                    let notice = this.unsynced_notices.borrow_mut().remove(&path);
+                    if let Some(id) = notice {
+                        this.notify.remove_notification(id);
+                    }
+                    this.drop_removal(&path);
+                }
+                Err(error) => this.tell_refused(&root, unsynced_changed(&error)),
+            },
+        );
+    }
+
+    fn tell_refused(self: &Rc<Self>, root: &str, changed: bool) {
+        let refusal = refusal(&root_name(root), changed);
+        let action = refusal.review_again.then_some("Review Again");
+        let title = if changed {
+            "Folder Was Not Removed"
+        } else {
+            "Could Not Remove Folder"
+        };
+        self.post_unsynced(root, title, &refusal.body, action);
     }
 
     /// Tell once that syncing fails, and take that back when it is over.
@@ -1129,54 +1381,69 @@ impl CloudDrives {
     }
 }
 
-/// Asks whether to upload a drive's held files.
-struct HeldDialog {
+/// A question with a safe answer, which has the focus and is also given by
+/// Escape and by closing, and one that acts.
+struct Dialog {
     window: gtk::Window,
     fade: crate::transient::ModalFade,
-    not_now: gtk::Button,
+    safe: gtk::Button,
 }
 
-impl HeldDialog {
-    /// `answer` gets whether Upload was chosen. The names are plain text.
-    fn new(app: &gtk::Application, review: &Review, answer: impl Fn(bool) + 'static) -> Self {
-        let title = format!("Upload Held Files to {}?", review.name);
-        let window = modal_window(app, &title);
+/// What a [`Dialog`] shows. All of it is plain text.
+struct Question<'a> {
+    title: &'a str,
+    texts: &'a [&'a str],
+    /// The paths below a root, with the list's accessible name.
+    list: Option<(&'a Path, &'a [String], &'a str)>,
+    safe: &'a str,
+    act: &'a str,
+    destructive: bool,
+}
+
+impl Dialog {
+    /// `answer` gets whether the acting button was chosen.
+    fn new(app: &gtk::Application, question: &Question, answer: impl Fn(bool) + 'static) -> Self {
+        let window = modal_window(app, question.title);
         let (card, content) = card();
         let text = |text: &str, class: &str| {
             let label = gtk::Label::new(Some(text));
             label.add_css_class(class);
             label.set_wrap(true);
+            label.set_wrap_mode(gtk::pango::WrapMode::WordChar);
             label.set_max_width_chars(1);
             label.set_hexpand(true);
             label.set_justify(gtk::Justification::Center);
             content.append(&label);
         };
-        text(&title, "message-dialog-title");
-        text(
-            "These files were in the folder before the service could tell whose they were, \
-             so uploading sends them to this account.",
-            "message-dialog-description",
-        );
-        text(
-            "A file that differs from the online one is kept in both versions. Uploading \
-             also releases files saved in this folder since the last sync.",
-            "message-dialog-description",
-        );
-        content.append(&path_list(review));
+        text(question.title, "message-dialog-title");
+        for body in question.texts {
+            text(body, "message-dialog-description");
+        }
+        if let Some((root, paths, label)) = question.list {
+            content.append(&path_list(root, paths, label));
+        }
 
         let buttons = button_box();
-        let not_now = dialog_button("Not Now");
-        let upload = dialog_button("Upload");
-        buttons.append(&not_now);
-        buttons.append(&upload);
+        let safe = dialog_button(question.safe);
+        let act = dialog_button(question.act);
+        if question.destructive {
+            act.add_css_class("destructive-action");
+        }
+        buttons.append(&safe);
+        buttons.append(&act);
         card.append(&buttons);
         window.set_child(Some(&card));
 
         let answer = Rc::new(answer);
-        for (button, uploads) in [(&not_now, false), (&upload, true)] {
+        for (button, acts) in [(&safe, false), (&act, true)] {
             let answer = answer.clone();
-            button.connect_clicked(move |_| answer(uploads));
+            button.connect_clicked(move |_| answer(acts));
         }
+        let closed = answer.clone();
+        window.connect_close_request(move |_| {
+            closed(false);
+            glib::Propagation::Stop
+        });
         let keys = gtk::EventControllerKey::new();
         keys.connect_key_pressed(move |_, key, _, _| {
             if key == gtk::gdk::Key::Escape {
@@ -1189,13 +1456,13 @@ impl HeldDialog {
         Self {
             fade: crate::transient::ModalFade::new(&window),
             window,
-            not_now,
+            safe,
         }
     }
 
     fn open(&self) {
         self.fade.present();
-        self.not_now.grab_focus();
+        self.safe.grab_focus();
     }
 
     fn close(&self) {
@@ -1203,14 +1470,55 @@ impl HeldDialog {
     }
 }
 
-/// Every held path, relative to the drive's root. A list view, as there may
-/// be thousands.
-fn path_list(review: &Review) -> gtk::ScrolledWindow {
-    let shown: Vec<String> = review
-        .paths
-        .iter()
-        .map(|path| shown_path(&review.root, path))
-        .collect();
+/// Asks whether to upload a drive's held files.
+fn held_dialog(app: &gtk::Application, review: &Review, answer: impl Fn(bool) + 'static) -> Dialog {
+    let question = Question {
+        title: &format!("Upload Held Files to {}?", review.name),
+        texts: &[
+            "These files were in the folder before the service could tell whose they were, \
+             so uploading sends them to this account.",
+            "A file that differs from the online one is kept in both versions. Uploading \
+             also releases files saved in this folder since the last sync.",
+        ],
+        list: Some((&review.root, &review.paths, "Held files")),
+        safe: "Not Now",
+        act: "Upload",
+        destructive: false,
+    };
+    Dialog::new(app, &question, answer)
+}
+
+/// Asks whether to move the folder of a gone account to the Trash.
+fn removal_dialog(
+    app: &gtk::Application,
+    removal: &Removal,
+    answer: impl Fn(bool) + 'static,
+) -> Dialog {
+    let name = root_name(&removal.root);
+    let whole = format!("The whole folder {name} moves to the Trash.");
+    let unsynced = match removal.paths.len() {
+        0 => "No file in it was found to be unsynced.",
+        1 => "This file is not on the server:",
+        _ => "These files are not on the server:",
+    };
+    let question = Question {
+        title: &format!("Remove the Folder {name}?"),
+        texts: &[&whole, unsynced],
+        list: (!removal.paths.is_empty()).then_some((
+            Path::new(&removal.root),
+            &removal.paths,
+            "Unsynced files",
+        )),
+        safe: "Cancel",
+        act: "Move to Trash",
+        destructive: true,
+    };
+    Dialog::new(app, &question, answer)
+}
+
+/// Every path, relative to `root`. A list view, as there may be thousands.
+fn path_list(root: &Path, paths: &[String], name: &str) -> gtk::ScrolledWindow {
+    let shown: Vec<String> = paths.iter().map(|path| shown_path(root, path)).collect();
     let model = gtk::StringList::new(&[]);
     model.splice(0, 0, &shown.iter().map(String::as_str).collect::<Vec<_>>());
     let factory = gtk::SignalListItemFactory::new();
@@ -1236,12 +1544,16 @@ fn path_list(review: &Review) -> gtk::ScrolledWindow {
         }
     });
     let list = gtk::ListView::new(Some(gtk::NoSelection::new(Some(model))), Some(factory));
-    list.update_property(&[gtk::accessible::Property::Label("Held files")]);
+    list.update_property(&[gtk::accessible::Property::Label(name)]);
     gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
         .min_content_height(160)
         .child(&list)
         .build()
+}
+
+fn unsynced_changed(error: &glib::Error) -> bool {
+    gio::DBusError::remote_error(error).is_some_and(|name| name == UNSYNCED_CHANGED)
 }
 
 fn bump(generation: &Cell<u64>) -> u64 {
@@ -1614,49 +1926,77 @@ mod tests {
 
     #[test]
     fn cloud_drives_unsynced_tells_only_a_count_or_a_failed_check() {
-        for files in [1, 7, -1, i64::MAX] {
+        for files in [0, 1, 7, -1, i64::MAX] {
             assert!(unsynced_notice("/home/me/Work", files).is_some(), "{files}");
         }
-        for files in [0, -2, i64::MIN] {
+        for files in [-2, i64::MIN] {
             assert_eq!(unsynced_notice("/home/me/Work", files), None, "{files}");
         }
         for root in ["", "Work", "../Work", "file:///home/me/Work"] {
+            assert_eq!(unsynced_notice(root, 0), None, "{root}");
             assert_eq!(unsynced_notice(root, 3), None, "{root}");
             assert_eq!(unsynced_notice(root, -1), None, "{root}");
         }
     }
 
+    fn told(title: &str, body: &str, removable: bool) -> Option<UnsyncedNotice> {
+        Some(UnsyncedNotice {
+            title: title.into(),
+            body: body.into(),
+            removable,
+        })
+    }
+
     #[test]
-    fn cloud_drives_unsynced_text_says_the_files_stay_here() {
-        let told = |files| unsynced_notice("/home/me/Work", files).unwrap();
+    fn cloud_drives_unsynced_count_offers_removal_and_says_the_files_stay() {
+        let notice = |files| unsynced_notice("/home/me/Work", files);
         assert_eq!(
-            told(1),
-            (
-                "1 File in Work Is Not Synced".into(),
-                "It stays in the folder on this device.".into()
+            notice(1),
+            told(
+                "1 File in Work Is Not Synced",
+                "It stays in the folder on this device.",
+                true
             )
         );
         assert_eq!(
-            told(3),
-            (
-                "3 Files in Work Are Not Synced".into(),
-                "They stay in the folder on this device.".into()
+            notice(3),
+            told(
+                "3 Files in Work Are Not Synced",
+                "They stay in the folder on this device.",
+                true
             )
         );
+    }
+
+    #[test]
+    fn cloud_drives_unsynced_none_tells_of_the_kept_folder() {
         assert_eq!(
-            told(-1),
-            (
-                "Could Not Check Work for Unsynced Files".into(),
+            unsynced_notice("/home/me/Work", 0),
+            told(
+                "Work Is No Longer Connected",
+                "The account is no longer connected. Its folder is still on this device.",
+                true
+            )
+        );
+    }
+
+    /// Both calls fail when the unsynced files cannot be told.
+    #[test]
+    fn cloud_drives_unsynced_unknown_offers_no_removal() {
+        assert_eq!(
+            unsynced_notice("/home/me/Work", -1),
+            told(
+                "Could Not Check Work for Unsynced Files",
                 "Not everything may have been uploaded. Any such files stay in the folder \
-                 on this device."
-                    .into()
+                 on this device.",
+                false
             )
         );
     }
 
     #[test]
     fn cloud_drives_unsynced_names_the_folder_as_one_line_of_plain_text() {
-        let title = |root: &str| unsynced_notice(root, 1).unwrap().0;
+        let title = |root: &str| unsynced_notice(root, 1).unwrap().title;
         assert_eq!(
             title("/home/me/secret/<b>x & #1/"),
             "1 File in <b>x & #1 Is Not Synced"
@@ -1667,6 +2007,34 @@ mod tests {
         );
         // Without a last component, the root itself.
         assert_eq!(title("/"), "1 File in / Is Not Synced");
+    }
+
+    #[test]
+    fn cloud_drives_removal_sends_back_exactly_the_listed_strings() {
+        let listed = vec![
+            "/home/me/Work/b\nc".to_owned(),
+            "/home/me/Work/a\u{202e}".to_owned(),
+            "/elsewhere".to_owned(),
+        ];
+        let removal = Removal {
+            root: "/home/me/Work/".into(),
+            paths: listed.clone(),
+        };
+        assert_eq!(removal.args(), ("/home/me/Work/".to_owned(), listed));
+    }
+
+    #[test]
+    fn cloud_drives_removal_refusals_say_what_is_known() {
+        let changed = refusal("Work", true);
+        assert!(changed.review_again);
+        assert_eq!(changed.body, "The list of unsynced files in Work changed.");
+        // The folder may be in the Trash already: nothing says where it is.
+        let failed = refusal("Work", false);
+        assert!(!failed.review_again);
+        assert_eq!(
+            failed.body,
+            "Could not finish removing Work. Check the folder and the Trash."
+        );
     }
 
     #[test]

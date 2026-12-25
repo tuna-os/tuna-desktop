@@ -3184,7 +3184,8 @@ jobs:
         run: scripts/tuna-gtk-shell-proof --airplane-kbd-only --artifacts gtk-shell-artifacts/airplane-kbd
       # Tuna's Cloud Drives tile (P-EX-CLOUDDRIVE, #1978), emulated: real
       # clicks against a stand-in for the cloud drive service, and no tile
-      # without the service or a folder.
+      # without the service or a folder; RemoveFolder only on confirmation
+      # (G-CLOUD-DRIVES-REMOVE).
       - name: Cloud Drives tile
         if: ${{ matrix.shard == 3 && !cancelled() && steps.proof-binaries.outcome == 'success' }}
         timeout-minutes: 6

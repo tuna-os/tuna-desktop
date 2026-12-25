@@ -368,9 +368,9 @@ at all.
   - A folder added while the service is paused starts paused. The pause is kept
     without any folder too.
 - Limits:
-  - Nothing asks what to do with unsynced changes when an account is disabled or
-    removed. The shell tells their number (Shell integration, below), and they stay
-    on disk. Nothing calls `RemoveFolder` yet.
+  - When an account is disabled or removed, the unsynced changes stay on disk.
+    Only the shell asks what to do with the folder (Shell integration, below), and
+    only if it was running when the service signalled.
   - The list to remove a folder with does not show what the scan leaves out
     (symlinks, special and temporary files) or empty folders, which go to the
     Trash with it. So does a file saved between the comparison and the move.
@@ -849,9 +849,26 @@ search and, for the service only, Recent:
      the folder on this device. It names the folder by the last part of its
      root, shown like a held path, because the drive is no longer listed. It
      shows without a tile and stays when the service leaves. A new signal for
-     the same root replaces it, and 0 only takes it back. It has no action.
+     the same root replaces it. For 0 it says that the account is no longer
+     connected and that the folder is still on this device.
      Limit: a count signalled while the shell is not running is not shown.
      Proved like the tile (`G-CLOUD-DRIVES-UNSYNCED`, `cloud_drives_unsynced_*`).
+   - *Remove the folder.* Except for -1, the notification has Remove Folder…,
+     which activating it does too. That only calls `ListUnsynced` and opens a
+     dialog with every path it returns, saying that the whole folder moves to
+     the Trash. Cancel has the focus and is what Escape and closing answer. Only
+     Move to Trash calls `RemoveFolder`, with the strings as `ListUnsynced` sent
+     them, one call for a root at a time. After `UnsyncedChanged` the shell
+     offers to review a new list, and never sends it by itself. After any other
+     error it says to check the folder and the Trash, because the folder may be
+     there although the call failed. The notification and dialog go once
+     `ListFolders` lists the root again, and the dialog and any pending reply go
+     when the service leaves or changes. Proved against a stub service
+     (`G-CLOUD-DRIVES-REMOVE`, `cloud_drives_removal_*`).
+   - Limits: a notification that was used or dismissed does not come back, so
+     after Cancel the shell offers no other way to remove the folder. No signal
+     tells that an account is back: the shell sees it only at its next read of
+     the folders, and until then the service refuses the removal.
 3. Done: automatic pause on metered connections and in power-saver mode. The
    service has it, with an override and the reason over D-Bus (Overall status and
    pause, above). The unchecked tile shows the reason ("Metered",
@@ -936,9 +953,10 @@ open call, not a file on disk.
 
 **Next slices**, in order:
 
-1. The choice to remove the folder of an account that was disabled or removed.
-   The service part is done (`ListUnsynced`, `RemoveFolder`). Next is the shell
-   dialog that lists the unsynced files and asks for a clear yes.
+1. Done: the choice to remove the folder of an account that was disabled or
+   removed. The service has `ListUnsynced` and `RemoveFolder`, and the shell's
+   dialog lists the unsynced files and asks for a clear yes (Shell integration,
+   above).
 2. A file watch that wakes the timer, so that a local change syncs soon.
 3. Placeholders on disk, and the document portal.
 4. Emblems and conflict notifications in Files.
