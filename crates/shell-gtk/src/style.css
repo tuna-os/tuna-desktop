@@ -1302,6 +1302,17 @@ window.tuna-audio-device-selection {
   font-size: 11pt;
 }
 
+/* The welcome dialog set aside: an ordinary window, so the card fills it. */
+window.tuna-end-session.tuna-welcome-aside {
+  background-color: #36363a;
+  background-image: none;
+}
+
+.tuna-welcome-aside .modal-dialog {
+  border-radius: 0;
+  box-shadow: none;
+}
+
 .tuna-end-session .modal-dialog-content-box,
 .tuna-audio-device-selection .modal-dialog-content-box,
 .tuna-close-dialog .modal-dialog-content-box {

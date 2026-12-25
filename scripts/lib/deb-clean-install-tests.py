@@ -327,6 +327,30 @@ sys.exit(int(os.environ['ENGINE_FAILURE']))
                                               '# Wants=tuna-clouddrive.service\n'})
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_cloud_drive_opener_files_are_checked(self):
+        result = self.run_check()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        body = json.loads(self.log.read_text())[-1]
+        start = body.index('# The opener of web-only items')
+        end = body.index('\n', body.index('echo "cloud drive opener: installed"')) + 1
+        sources = ('share/mime/packages/org.tuna.CloudDrive.xml',
+                   'share/applications/org.tuna.CloudDrive.Open.desktop')
+        repository = Path(__file__).resolve().parents[2]
+        for broken in (None, *sources):
+            with self.subTest(broken=broken):
+                fixture = Path(tempfile.mkdtemp(dir=self.root))
+                for source in sources:
+                    path = fixture / 'usr' / source
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text('' if source == broken else (repository / source).read_text())
+                    path.chmod(0o644)
+                checks = body[start:end].replace('/usr/share', f'{fixture}/usr/share')
+                checks = checks.replace('"0:0 644"', f'"{os.getuid()}:{os.getgid()} 644"')
+                script = 'fail() { echo "$1" >&2; exit 1; }\n' + checks
+                ran = subprocess.run(['/bin/sh', '-euc', script], text=True,
+                                     capture_output=True, timeout=30)
+                self.assertEqual(ran.returncode == 0, broken is None, ran.stderr)
+
     def test_missing_enabled_or_activatable_cloud_drive_service_fails(self):
         for case in (
                 {'unit': False},

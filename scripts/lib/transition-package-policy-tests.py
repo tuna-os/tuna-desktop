@@ -39,6 +39,8 @@ IDENTITY_UNIT = 'usr/lib/systemd/user/tuna-identityd.service'
 IDENTITY_ACTIVATION = 'usr/share/dbus-1/services/org.tunaos.Identity1.service'
 CLOUDDRIVE_UNIT = 'usr/lib/systemd/user/tuna-clouddrive.service'
 CLOUDDRIVE_ENTRY = 'usr/share/applications/org.tuna.CloudDrive.desktop'
+CLOUDDRIVE_OPENER = 'usr/share/applications/org.tuna.CloudDrive.Open.desktop'
+CLOUDDRIVE_MIME = 'usr/share/mime/packages/org.tuna.CloudDrive.xml'
 CLOUDDRIVE_PROVIDER = 'usr/share/gnome-shell/search-providers/org.tuna.CloudDrive.search-provider.ini'
 SHELL_SCHEMA = 'usr/share/glib-2.0/schemas/org.tuna.shell.gschema.xml'
 SHELL_KEYS = 'usr/share/gnome-control-center/keybindings/50-tuna-shell.xml'
@@ -151,6 +153,8 @@ int main(int argc, char **argv) {
                            (IDENTITY_ACTIVATION, (ROOT / 'share/dbus-1/services/org.tunaos.Identity1.service').read_text()),
                            (CLOUDDRIVE_UNIT, (ROOT / 'share/systemd/user/tuna-clouddrive.service').read_text()),
                            (CLOUDDRIVE_ENTRY, (ROOT / 'share/applications/org.tuna.CloudDrive.desktop').read_text()),
+                           (CLOUDDRIVE_OPENER, (ROOT / 'share/applications/org.tuna.CloudDrive.Open.desktop').read_text()),
+                           (CLOUDDRIVE_MIME, (ROOT / 'share/mime/packages/org.tuna.CloudDrive.xml').read_text()),
                            (CLOUDDRIVE_PROVIDER, (ROOT / 'share/gnome-shell/search-providers/org.tuna.CloudDrive.search-provider.ini').read_text()),
                            (SHELL_SCHEMA, (ROOT / 'share/glib-2.0/schemas/org.tuna.shell.gschema.xml').read_text()),
                            (SHELL_KEYS, (ROOT / 'share/gnome-control-center/keybindings/50-tuna-shell.xml').read_text()),
@@ -296,6 +300,8 @@ printf '%s\\n' 'shlibs:Depends=libc6 (>= 2.34)'
                              (IDENTITY_ACTIVATION, 'share/dbus-1/services/org.tunaos.Identity1.service'),
                              (CLOUDDRIVE_UNIT, 'share/systemd/user/tuna-clouddrive.service'),
                              (CLOUDDRIVE_ENTRY, 'share/applications/org.tuna.CloudDrive.desktop'),
+                             (CLOUDDRIVE_OPENER, 'share/applications/org.tuna.CloudDrive.Open.desktop'),
+                             (CLOUDDRIVE_MIME, 'share/mime/packages/org.tuna.CloudDrive.xml'),
                              (CLOUDDRIVE_PROVIDER, 'share/gnome-shell/search-providers/org.tuna.CloudDrive.search-provider.ini'),
                              (SHELL_SCHEMA, 'share/glib-2.0/schemas/org.tuna.shell.gschema.xml'),
                              (SHELL_KEYS, 'share/gnome-control-center/keybindings/50-tuna-shell.xml'),

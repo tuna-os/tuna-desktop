@@ -6425,3 +6425,32 @@ cstate '.menu_close.retained == 0 and (.menu_close.closing | length) == 0 and .m
 tuna_gsettings_reset org.gnome.desktop.a11y always-show-universal-access-status
 real_clock
 pass G-TRANSIENT-CLOSE-CLOCK "panel menus close logically at once (accessible tree, one outside click) while the compositor draws BoxPointer's 150 ms out-quad fade, 6px rise and 96% shrink, sampled at 0/75/150 ms and matching the gnome-shell 51.2 capture at 75 ms, where the date menu's rendered pixels are that curve too; reopening replaces the close; a button hidden under its menu closes it unanimated"
+
+# BoxPointer.open in rendered pixels, the close's counterpart: GTK draws it,
+# so the screen with the menu closed is the background and the 150 ms frame
+# the menu at rest. Grabs never move the proof clock.
+menu_open_grab() {
+    "$PY" "$ROOT/scripts/lib/tuna-menu-close-pixels.py" grab \
+        "$ARTIFACTS/menu-open-$1.png" --top 32 ${2:+--after "$ARTIFACTS/menu-open-$2.png"} ||
+        fail G-TRANSIENT-OPEN-CLOCK "no settled screenshot of the menu open ($1)"
+}
+# The pointer goes where open_calendar clicks, as for the close.
+xdotool mousemove --window "$WID" $((WIDTH / 2)) 16
+menu_open_grab closed
+anim_clock 0
+cstate '.animation_clock_manual and .motion_policy == "full" and .menu_close.retained == 0 and (.menu_close.closing | length) == 0' "frozen clock, menu closed" ||
+    fail G-TRANSIENT-OPEN-CLOCK "the clock did not freeze or a menu was still open"
+open_calendar
+anim_clock 75
+menu_open_grab 75ms closed
+anim_clock 150
+menu_open_grab 150ms 75ms
+"$PY" "$ROOT/scripts/lib/tuna-menu-close-pixels.py" check-open \
+    "$ARTIFACTS/menu-open-closed.png" "$ARTIFACTS/menu-open-75ms.png" \
+    "$ARTIFACTS/menu-open-150ms.png" --top 32 ||
+    fail G-TRANSIENT-OPEN-CLOCK "the rendered menu open was not GNOME's curve at 75 ms (errors above)"
+real_clock
+xdotool key Escape
+cstate '.menu_close.retained == 0 and (.menu_close.closing | length) == 0' "date menu closed again" 5 ||
+    fail G-TRANSIENT-OPEN-CLOCK "the date menu did not close after the open check"
+pass G-TRANSIENT-OPEN-CLOCK "the date menu's rendered pixels 75 ms into BoxPointer.open on the proof clock are three quarters of its 150 ms frame's difference from the closed screen, 1.5px up and 99% about its top centre"

@@ -1,4 +1,5 @@
 """V-SWITCH-MONITOR gate logic on a simulated guest; no VM or QEMU."""
+import base64
 import copy
 import hashlib
 import json
@@ -12,6 +13,7 @@ import tempfile
 import textwrap
 import threading
 import unittest
+import zlib
 from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'lib'))
 import vm_app_integration as app  # noqa: E402
@@ -4367,16 +4369,91 @@ class RemoteGuest(CaptureGuest):
         return super().run(action, *args, timeout=timeout)
 
 
+def paint(width, height, colour):
+    """An RGB picture of `colour(x, y)`."""
+    return width, height, bytes(c for y in range(height) for x in range(width) for c in colour(x, y))
+
+
 class ScreenshotGuest:
     """The portal's interactive Screenshot request and the shell's screenshot
     UI: its S and C keys pick the mode, Return captures, Escape and a lock
     close it. `fault` breaks one contract."""
     OUTPUT = [1280, 800]
+    INITIAL = [480, 300, 320, 200]
+    PLACES = {'target': [460, 280, 360, 240], 'front': [100, 100, 480, 320]}
+    SELECTORS = {'Tuna VM shot target': [100, 200, 360, 240], 'Tuna VM shot front': [600, 200, 480, 320]}
 
     def __init__(self, fault=None):
         self.fault, self.locked, self.mapped, self.mode = fault, False, False, 'Selection'
         self.clients, self.files, self.frames, self.waiting = {}, {'Screenshot From old.png'}, [], None
         self.lost_keys = 1 if fault == 'lost key' else 0
+        self.windows, self.selection, self.checked, self.picture = {}, list(self.INITIAL), None, None
+        self.pointer, self.press = (0, 0), None
+
+    @staticmethod
+    def colour(kind, x):
+        if kind == 'front':
+            return (0, 0, 255)
+        return (255, 0, 255) if x < 180 else (0, 255, 0)
+
+    def screen(self, x, y):
+        for kind in ('front', 'target'):
+            if kind in self.windows:
+                wx, wy, w, h = self.PLACES[kind]
+                if wx <= x < wx + w and wy <= y < wy + h:
+                    return self.colour(kind, x - wx)
+        return (40, y % 256, 40)
+
+    def window_picture(self, kind):
+        w, h = self.PLACES[kind][2:]
+        return paint(w, h, lambda x, y: self.colour(kind, x))
+
+    def captured(self):
+        """The picture Return saves in the mode the UI is in."""
+        if self.mode == 'Screen':
+            return None
+        if self.mode == 'Selection':
+            x, y, w, h = self.selection
+            if self.fault == 'area wrong size':
+                w, h = self.OUTPUT
+                x = y = 0
+            if self.fault == 'area wrong pixels':
+                x += 40
+            return paint(w, h, lambda i, j: self.screen(x + i, y + j))
+        if self.fault == 'window fullscreen':
+            return paint(*self.OUTPUT, self.screen)
+        if self.fault == 'window fallback':
+            return self.window_picture('front')
+        if self.fault == 'window wrong pixels':
+            return paint(360, 240, lambda x, y: (9, 9, 9))
+        return self.window_picture(self.checked)
+
+    def pointer_event(self, events):
+        for event in events:
+            data = event['data']
+            if event['type'] == 'abs':
+                axis = 0 if data['axis'] == 'x' else 1
+                at = list(self.pointer)
+                at[axis] = round(data['value'] * self.OUTPUT[axis] / 32767)
+                self.pointer = tuple(at)
+                if self.press and self.fault != 'drag ignored':
+                    (px, py), (x, y) = self.press, self.pointer
+                    self.selection = [min(px, x), min(py, y), abs(x - px), abs(y - py)]
+            elif not data['down']:
+                self.press = None
+            elif self.mapped and self.mode == 'Selection':
+                self.press = self.pointer
+            elif self.mapped and self.mode == 'Window' and self.fault != 'window click ignored':
+                for name, (x, y, w, h) in self.SELECTORS.items():
+                    if x <= self.pointer[0] < x + w and y <= self.pointer[1] < y + h:
+                        self.checked = name.rsplit(' ', 1)[1]
+
+    def cmd(self, command, **args):
+        if command == 'input-send-event':
+            return self.pointer_event(args['events'])
+        assert command == 'screendump' and args['format'] == 'ppm', command
+        width, height, pixels = paint(*self.OUTPUT, self.screen)
+        Path(args['filename']).write_bytes(f'P6\n{width} {height}\n255\n'.encode() + pixels)
 
     def answer(self, code, save=False):
         uri = None
@@ -4400,10 +4477,11 @@ class ScreenshotGuest:
                 self.answer(0, save=True)
             elif self.fault != 'never answers':
                 self.answer(2)
-        elif key in ('s', 'c') and self.fault != 'mode stuck':
-            self.mode = {'s': 'Selection', 'c': 'Screen'}[key]
+        elif key in ('s', 'c', 'w') and self.fault != 'mode stuck':
+            self.mode = {'s': 'Selection', 'c': 'Screen', 'w': 'Window'}[key]
         elif key == 'ret':
             self.mapped = False
+            self.picture = self.captured()
             self.answer(2 if self.fault == 'capture fails' else 0, save=self.fault != 'capture fails')
 
     def frame(self, path):
@@ -4412,9 +4490,17 @@ class ScreenshotGuest:
     def run(self, action, *args, timeout=60):
         if action == 'app-scene':
             layers = [{'namespace': app.SCREENSHOT_UI, 'rect': [0, 0, 1280, 800]}] if self.mapped else []
-            return {'layers': layers, 'locked': self.locked}
+            focused = 'target' if self.fault == 'target focused' else list(self.windows)[-1:]
+            return {'layers': layers, 'locked': self.locked, 'focused': ''.join(focused) or None,
+                    'outputs': [{'name': 'Virtual-1', 'rect': [0, 0, *self.OUTPUT]}]}
         if action == 'app-display':
             return {'monitors': [dict(FIRST)], 'logical': [logical(0, 0, ['Virtual-1'], True)]}
+        if action == 'app-shot-window-start':
+            self.windows[args[0]] = args[1]
+            return {'window': {'id': args[0], 'rect': list(self.PLACES[args[0]])}}
+        if action == 'app-shot-window-stop':
+            self.windows.pop(args[0], None)
+            return {}
         if action == 'app-screenshots-list':
             return {'names': sorted(self.files)}
         if action == 'app-screenshots-take':
@@ -4434,12 +4520,24 @@ class ScreenshotGuest:
             elif self.fault == 'no consent':
                 self.answer(0, save=True)
             else:
-                self.mapped = True
+                self.mapped, self.checked = True, list(self.windows)[-1] if self.windows else None
             return dict(client)
         if action == 'app-screenshot-request-state':
             return dict(self.clients[args[0]])
         if action == 'app-screenshot-request-tree':
-            return {'nodes': [{'name': name, 'checked': name == self.mode} for name in ('Selection', 'Screen')]}
+            nodes = [{'name': name, 'checked': name == self.mode} for name in ('Selection', 'Screen', 'Window')]
+            if self.mode == 'Selection':
+                x, y, w, h = self.selection
+                nodes.append({'name': f'Selected area at x {x}, y {y}, width {w}, height {h}'})
+            if self.mode == 'Window':
+                nodes += [{'name': name, 'checked': name.endswith(f' {self.checked}'), 'extents': list(rect)}
+                          for name, rect in self.SELECTORS.items() if name.rsplit(' ', 1)[1] in self.windows]
+            return {'nodes': nodes}
+        if action == 'app-screenshot-request-pixels':
+            self.files.discard('Screenshot From new.png')
+            width, height, pixels = self.picture
+            return {'name': 'Screenshot From new.png', 'size': [width, height],
+                    'rgb': base64.b64encode(zlib.compress(pixels)).decode() if width * height <= 640 * 480 else None}
         if action == 'app-screenshot-request-picture':
             self.files.discard('Screenshot From new.png')
             return {'name': 'Screenshot From new.png',
@@ -4483,6 +4581,7 @@ class CaptureScreenshot(unittest.TestCase):
     def assert_clean(self, guest):
         self.assertEqual((guest.clients, guest.locked, guest.mapped), ({}, False, False))
         self.assertEqual(guest.files, {'Screenshot From old.png'})
+        self.assertEqual(guest.windows, {})
 
     def test_the_request_follows_the_user(self):
         for fault in (None, 'lost key'):
@@ -4492,6 +4591,8 @@ class CaptureScreenshot(unittest.TestCase):
                 self.assertEqual([(row['case'], row['result']) for row in evidence['cases']],
                                  [(case, 'passed') for case in app.SCREENSHOT_CASES])
                 self.assertEqual(evidence['screen']['picture']['size'], [1280, 800])
+                self.assertEqual(evidence['area']['picture']['size'], [320, 160])
+                self.assertEqual(evidence['window']['picture']['size'], [360, 240])
                 self.assertEqual(guest.frames, [])
                 self.assert_clean(guest)
 
@@ -4505,6 +4606,14 @@ class CaptureScreenshot(unittest.TestCase):
                 ('wrong size', 'screen', 'the picture is [640, 400], the output [1280, 800]'),
                 ('flat picture', 'screen', 'single flat colour'),
                 ('capture fails', 'screen', 'Capture answered 2'),
+                ('drag ignored', 'area', 'the drag never selected'),
+                ('area wrong size', 'area', 'the picture is [1280, 800], the selected area [320, 160]'),
+                ('area wrong pixels', 'area', 'not the selected area'),
+                ('target focused', 'window', 'is not unfocused'),
+                ('window click ignored', 'window', 'was never checked'),
+                ('window fullscreen', 'window', 'the picture is [1280, 800], the window [360, 240]'),
+                ('window fallback', 'window', 'the picture is [480, 320], the window [360, 240]'),
+                ('window wrong pixels', 'window', 'the window has'),
                 ('never locks', 'lock-closes', 'never locked'),
                 ('ui survives lock', 'lock-closes', 'left the screenshot UI open'),
                 ('uri after lock', 'lock-closes', 'returned the URI'),
@@ -4526,6 +4635,22 @@ class CaptureScreenshot(unittest.TestCase):
         self.assertIn('cleanup: the screenshot UI never closed on Escape', '; '.join(failures))
 
     # The guest's side.
+    def test_a_pictures_pixels_are_rgb_without_row_padding(self):
+        probe = CaptureLock.probe(self)
+        # Two rows of two RGBA pixels, four bytes of padding after each.
+        rows = bytes(range(8)) + b'....' + bytes(range(8, 16)) + b'....'
+        gi = mock.MagicMock()
+        texture = gi.repository.Gdk.Texture.new_from_filename.return_value
+        texture.get_width.return_value, texture.get_height.return_value = 2, 2
+        data = mock.Mock(get_data=lambda: rows)
+        gi.repository.Gdk.TextureDownloader.new.return_value.download_bytes.return_value = data, 12
+        with mock.patch.dict(sys.modules, {'gi': gi, 'gi.repository': gi.repository}):
+            result = probe['screenshot_pixels']('/unused')
+            self.assertEqual(app.decoded_picture(result), (2, 2, bytes([0, 1, 2, 4, 5, 6, 8, 9, 10, 12, 13, 14])))
+            texture.get_width.return_value = 1280
+            texture.get_height.return_value = 800
+            self.assertEqual(probe['screenshot_pixels']('/unused'), {'size': [1280, 800], 'rgb': None})
+
     def test_only_a_saved_screenshot_is_read_and_removed(self):
         probe = CaptureLock.probe(self)
         with tempfile.TemporaryDirectory() as directory:
@@ -4545,6 +4670,10 @@ class CaptureScreenshot(unittest.TestCase):
             state.write_text(json.dumps({'pid': os.getpid(), 'uri': shot.as_uri()}))
             self.assertEqual(probe['screenshot_request']('picture', '0' * 16),
                              {'name': shot.name, 'size': [4, 4], 'colors': 2})
+            self.assertFalse(shot.exists())
+            shot.write_bytes(b'png')
+            probe['screenshot_request']('pixels', '0' * 16)
+            self.assertIn('--screenshot-pixels', probe['as_user'].call_args.args)
             self.assertFalse(shot.exists())
 
 

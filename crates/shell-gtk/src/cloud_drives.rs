@@ -12,8 +12,9 @@
 //!
 //! It also posts notifications: one for the conflicts the service
 //! signals, whose Show Conflict selects both versions in the file manager,
-//! one for each time syncing starts to fail, and one for each new list of
-//! held files.
+//! one for each time syncing starts to fail, one for each new list of
+//! held files, and one for what was left unsynced in the folder of an
+//! account that was switched off or removed (`UnsyncedCounted`).
 //!
 //! Held files were in a drive's folder before the service could tell whose
 //! they were (`ListHeld`). The menu and that notification's Review open a
@@ -195,11 +196,15 @@ fn review_label(name: &str, files: usize) -> String {
     format!("Review {files} Held {noun} in {name}")
 }
 
-/// `path` relative to `root`, on one line: a control character or one that
-/// reorders text would let a file's name pass for something else.
+/// `path` relative to `root`, as [`one_line`] shows it.
 fn shown_path(root: &Path, path: &str) -> String {
     let path = Path::new(path);
-    let relative = path.strip_prefix(root).unwrap_or(path);
+    one_line(&path.strip_prefix(root).unwrap_or(path).to_string_lossy())
+}
+
+/// `name` on one line: a control character or one that reorders text would
+/// let a file's name pass for something else.
+fn one_line(name: &str) -> String {
     let hides = |c: char| {
         c.is_control()
             || matches!(
@@ -211,7 +216,37 @@ fn shown_path(root: &Path, path: &str) -> String {
                     | '\u{2066}'..='\u{2069}'
             )
     };
-    relative.to_string_lossy().replace(hides, "\u{fffd}")
+    name.replace(hides, "\u{fffd}")
+}
+
+/// The title and body that tell what `UnsyncedCounted` counted in `root`.
+/// `files` is -1 if the service could not tell. Nothing is told for none, or
+/// for what the service does not send. The folder is named by its root, as
+/// the drive may be gone from `ListFolders` by now.
+fn unsynced_notice(root: &str, files: i64) -> Option<(String, String)> {
+    let root = Path::new(root);
+    if !root.is_absolute() {
+        return None;
+    }
+    let name = root.file_name().unwrap_or(root.as_os_str());
+    let name = one_line(&name.to_string_lossy());
+    let (title, body) = match files {
+        1 => (
+            format!("1 File in {name} Is Not Synced"),
+            "It stays in the folder on this device.",
+        ),
+        2.. => (
+            format!("{files} Files in {name} Are Not Synced"),
+            "They stay in the folder on this device.",
+        ),
+        -1 => (
+            format!("Could Not Check {name} for Unsynced Files"),
+            "Not everything may have been uploaded. Any such files stay in the folder \
+             on this device.",
+        ),
+        _ => return None,
+    };
+    Some((title, body.to_owned()))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -431,6 +466,9 @@ pub struct CloudDrives {
     error: RefCell<ErrorEpisode>,
     error_notice: Cell<Option<u64>>,
     held_notices: RefCell<HeldNotices>,
+    /// What `UnsyncedCounted` last posted for each root. It outlives the
+    /// drive and the service.
+    unsynced_notices: RefCell<BTreeMap<PathBuf, u64>>,
     /// Told that an Upload did not work.
     refused_notice: Cell<Option<u64>>,
     /// Drives whose `AcceptLocalFiles` has no answer yet.
@@ -479,6 +517,7 @@ impl CloudDrives {
             error: RefCell::default(),
             error_notice: Cell::new(None),
             held_notices: RefCell::default(),
+            unsynced_notices: RefCell::default(),
             refused_notice: Cell::new(None),
             accepting: RefCell::default(),
             dialog: RefCell::default(),
@@ -586,6 +625,21 @@ impl CloudDrives {
             gio::DBusSignalFlags::NONE,
             // The folder may be new or gone: the reply reads the held files.
             move |_| this.read_folders(),
+        );
+        std::mem::forget(sub);
+        let this = self.clone();
+        let sub = conn.subscribe_to_signal(
+            Some(BUS_NAME),
+            Some(IFACE),
+            Some("UnsyncedCounted"),
+            Some(OBJECT_PATH),
+            None,
+            gio::DBusSignalFlags::NONE,
+            move |signal| {
+                if let Some((root, files)) = signal.parameters.get::<(String, i64)>() {
+                    this.tell_unsynced(&root, files);
+                }
+            },
         );
         std::mem::forget(sub);
         let this = self.clone();
@@ -935,6 +989,31 @@ impl CloudDrives {
         let show: Rc<dyn Fn()> = Rc::new(move || show_items(&conn, &uris));
         for action in ["default", SHOW_CONFLICT] {
             self.notify.on_notification_action(id, action, show.clone());
+        }
+    }
+
+    /// Tell what was left unsynced in `root`, in place of what was last told
+    /// of it. With nothing left, that is only taken back.
+    fn tell_unsynced(&self, root: &str, files: i64) {
+        let notice = unsynced_notice(root, files);
+        if notice.is_none() && files != 0 {
+            return;
+        }
+        let root = PathBuf::from(root);
+        let old = self.unsynced_notices.borrow_mut().remove(&root);
+        let live = old.filter(|id| notice.is_some() && self.notify.is_live(*id));
+        // One the user dismissed may still be listed.
+        if let (Some(old), None) = (old, live) {
+            self.notify.remove_notification(old);
+        }
+        let Some((title, body)) = notice else {
+            return;
+        };
+        let id =
+            self.notify
+                .post_with_actions(TITLE, ICON, &title, &body, &[], Urgency::Normal, live);
+        if let Some(id) = id {
+            self.unsynced_notices.borrow_mut().insert(root, id);
         }
     }
 
@@ -1531,6 +1610,63 @@ mod tests {
         for mark in ['\u{061c}', '\u{200e}', '\u{200f}'] {
             assert_eq!(shown(&format!("/home/me/Work/a{mark}b")), "a\u{fffd}b");
         }
+    }
+
+    #[test]
+    fn cloud_drives_unsynced_tells_only_a_count_or_a_failed_check() {
+        for files in [1, 7, -1, i64::MAX] {
+            assert!(unsynced_notice("/home/me/Work", files).is_some(), "{files}");
+        }
+        for files in [0, -2, i64::MIN] {
+            assert_eq!(unsynced_notice("/home/me/Work", files), None, "{files}");
+        }
+        for root in ["", "Work", "../Work", "file:///home/me/Work"] {
+            assert_eq!(unsynced_notice(root, 3), None, "{root}");
+            assert_eq!(unsynced_notice(root, -1), None, "{root}");
+        }
+    }
+
+    #[test]
+    fn cloud_drives_unsynced_text_says_the_files_stay_here() {
+        let told = |files| unsynced_notice("/home/me/Work", files).unwrap();
+        assert_eq!(
+            told(1),
+            (
+                "1 File in Work Is Not Synced".into(),
+                "It stays in the folder on this device.".into()
+            )
+        );
+        assert_eq!(
+            told(3),
+            (
+                "3 Files in Work Are Not Synced".into(),
+                "They stay in the folder on this device.".into()
+            )
+        );
+        assert_eq!(
+            told(-1),
+            (
+                "Could Not Check Work for Unsynced Files".into(),
+                "Not everything may have been uploaded. Any such files stay in the folder \
+                 on this device."
+                    .into()
+            )
+        );
+    }
+
+    #[test]
+    fn cloud_drives_unsynced_names_the_folder_as_one_line_of_plain_text() {
+        let title = |root: &str| unsynced_notice(root, 1).unwrap().0;
+        assert_eq!(
+            title("/home/me/secret/<b>x & #1/"),
+            "1 File in <b>x & #1 Is Not Synced"
+        );
+        assert_eq!(
+            title("/d/a\nb\u{202e}c\u{061c}d\u{200e}e\u{200f}f\u{2066}g"),
+            "1 File in a\u{fffd}b\u{fffd}c\u{fffd}d\u{fffd}e\u{fffd}f\u{fffd}g Is Not Synced"
+        );
+        // Without a last component, the root itself.
+        assert_eq!(title("/"), "1 File in / Is Not Synced");
     }
 
     #[test]

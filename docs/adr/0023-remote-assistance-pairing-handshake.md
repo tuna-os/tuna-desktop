@@ -14,7 +14,7 @@
 
 Delivery step 1, the handshake library in `crates/assist`, and step 2, the signing method in
 `tuna-identityd`, are built. Step 3, the LAN service, ships in parts; in `crates/assisted` the
-transport (3a), mDNS discovery (3b-i) and the host side of the service (3b-ii-a) are built.
+transport (3a), mDNS discovery (3b-i) and both sides of the service (3b-ii) are built.
 Nothing is installed or visible to a user, and with no installed `tuna-assisted` the signing
 method refuses every caller. The
 review was done by Claude at the maintainer's request; it is [not an independent audit by a
@@ -334,7 +334,12 @@ configuration.
        private bus with stand-ins for `org.tunaos.Identity1` and mDNS: a pairing over loopback,
        no account, a second start, another connection, a caller that leaves, a signing failure,
        and the filter on interfaces and addresses.
-     - **3b-ii-b. The helper side**: browse, choose and pair.
+     - **3b-ii-b. The helper side** (built; not installed): browse, choose and pair. Tests, on
+       the same private bus with a stand-in for mDNS browsing: a pairing over loopback, a wrong
+       code after exactly one run, no run for an unknown id or a malformed code, another
+       connection, a caller that leaves, a contested host, and one pairing at a time. Also, for
+       both sides: a cancel, a caller that leaves and a service stop send the refusal, a claim is
+       not undone by a later cancel or stop, and each endpoint listens on local subnets only.
    - **3c. Installation and the proof on an isolated network**: two instances pair and a wrong code
      does not. A packet capture shows no relay, unicast DNS or gateway traffic, only requirement 6's
      fields in the host's mDNS records, no record once the invitation stops waiting, and only
@@ -351,12 +356,33 @@ configuration.
   as early data. The host relies on never taking a connection before then: the data of a replayed
   handshake is never read.
 
+### Limits of step 3b-ii-b
+
+- **It is tested with stand-ins.** The discovery events are made by the test and pairing is over
+  loopback, so no test shows what a helper sends on a network or a signature from the real
+  `tuna-identityd`.
+- **Nothing is installed**, and there is no UI.
+- **Any session-bus client can browse and pair**, with a code it was given. A pairing is still not
+  consent.
+- **Shared subnets only.** The helper listens on each local subnet that holds one of the host's
+  addresses, and on no other. A subnet both machines have but do not share, such as a container
+  bridge, is bound too and leads nowhere.
+- **A stop can come too late.** Stopping ends a run until the helper's last message is sent. After
+  that the host may claim, so the helper waits for its answer, up to the run's time limit, and
+  reports the result. If that answer is lost, the host is paired and the helper reports a failure.
+- **The typed code in D-Bus buffers is not wiped.** The service wipes its own copies; the D-Bus
+  library's message buffer, and the caller's copy, are not.
+
 ### Limits of step 3b-ii-a
 
 - **It is tested with stand-ins.** No test shows what reaches a network, or a signature from the
   real `tuna-identityd`, which admits only the installed binary (step 3c).
 - **Any session-bus client can invite.** The service admits any connection that can reach
   `org.tunaos.Assist1`, and gives it the code. A pairing is still not consent.
+- **No IPv6 link-local addresses.** Neither an announcement nor a subnet says which interface
+  one is on, so it cannot be dialled and is dropped.
+- **At most eight subnets.** Every interface gets one before any gets a second, IPv4 first. With
+  more interfaces than that, the later ones are left out.
 - **Addresses are read at the start.** A network that changes while an invitation waits is not
   followed. Only private and link-local IPv4 and unique local IPv6 addresses are used, so a
   network with public addresses only gets no invitation. A virtual bridge that is up, as for

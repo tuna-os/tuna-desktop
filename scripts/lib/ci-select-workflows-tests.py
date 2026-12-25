@@ -304,5 +304,33 @@ class RunaSettings(unittest.TestCase):
         self.assertIn("steps.settings.outcome == 'success'", self.steps[ids.index("parity")]["if"])
 
 
+class RunaScale2(unittest.TestCase):
+    """The scale 2 comparison fails over a limit, and prove_limits zeroes the
+    limits of both scales (#3065)."""
+
+    def setUp(self):
+        self.steps = {step["id"]: step for step in load("runa.yml")["jobs"]["runa"]["steps"] if "id" in step}
+
+    def test_the_scale_2_comparison_is_held_to_limits(self):
+        step = self.steps["parity-2x"]
+        self.assertIn("--check", step["run"].split())
+        self.assertIn("steps.limits.outcome != 'failure'", step["if"])
+
+    def test_prove_limits_zeroes_both_limits_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "runa").mkdir()
+            files = [root / "runa/parity.tsv", root / "runa/parity-2x.tsv"]
+            for path in files:
+                path.write_text("# element\tlimit\nmonth\t4.0\n")
+            subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+            env = dict(os.environ, RUNNER_TEMP=directory)
+            subprocess.run(["bash", "-e", "-c", self.steps["limits"]["run"]], cwd=root, env=env,
+                           check=True, capture_output=True)
+            for path in files:
+                with self.subTest(file=path.name):
+                    self.assertEqual(path.read_text(), "# element\tlimit\nmonth\t0\n")
+
+
 if __name__ == "__main__":
     unittest.main()

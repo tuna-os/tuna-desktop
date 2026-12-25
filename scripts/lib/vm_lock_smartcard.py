@@ -203,12 +203,14 @@ def run(qmp, agent, evidence, record, serial_mark, records_since, answer_passwor
         press("lock", "esc")
         if not until("asked", lambda value: events(report["trace"], "password", "query"), QUESTION_TIMEOUT):
             raise RuntimeError("the lock never asked for the password")
-        # Login Options is Shift+Tab from the entry; once it is open, Tab goes
-        # to the entry, Password and Smartcard
-        # (`actual_gtk_login_options_choose_the_smart_card` moves the same way
-        # through the real widgets). A locked session's accessibility tree
+        # The hardware session offers Suspend (#365), so the Power button is
+        # shown: Shift+Tab from the entry reaches it, a second one Login
+        # Options. Once that is open, Tab goes to Power, the entry, Password
+        # and Smartcard, whether or not another user may log in
+        # (`actual_gtk_login_options_choose_the_smart_card` presses the same
+        # keys on the real widgets). A locked session's accessibility tree
         # is never read, so the shell's own trace says what was chosen.
-        for keys in (("shift", "tab"), ("spc",), ("tab",), ("tab",), ("tab",), ("spc",)):
+        for keys in (("shift", "tab"), ("shift", "tab"), ("spc",), ("tab",), ("tab",), ("tab",), ("tab",), ("spc",)):
             time.sleep(KEY_PAUSE)
             press("choose", *keys)
         if not until("chosen", lambda value: any(row["kind"] == "select" for row in report["trace"]), SELECT_TIMEOUT):

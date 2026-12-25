@@ -518,7 +518,27 @@ fn a_web_only_item_is_not_stored_as_a_file_to_upload() {
     ));
     f.sync();
     assert_eq!(f.state("a.gdoc"), ItemState::WebOnly);
-    assert!(f.names().is_empty());
+    assert_eq!(f.names(), ["a.gdoc.tuna-web"]);
+}
+
+/// Without a trusted store, stand-ins are no sign of another account's files,
+/// and a restart adds no second one.
+#[test]
+fn a_folder_of_stand_ins_is_not_held_after_the_store_is_lost() {
+    let mut f = Fixture::new(&[("a.gdoc", "bytes"), ("docs/b.gdoc", "bytes")]);
+    f.remote.set_web_only("a.gdoc");
+    f.remote.set_web_only("docs/b.gdoc");
+    f.sync();
+    f.stop();
+    fs::remove_file(f.store()).unwrap();
+    f.start();
+    assert!(!f.drive().local_files_held());
+    f.sync();
+    assert_eq!(f.names(), ["a.gdoc.tuna-web", "docs"]);
+    f.write("new.txt", "new");
+    f.sync();
+    assert_eq!(f.remote.read("new.txt").unwrap(), "new");
+    assert_eq!(f.remote.paths(), ["a.gdoc", "docs/b.gdoc", "new.txt"]);
 }
 
 #[test]
@@ -536,7 +556,7 @@ fn a_local_file_in_the_place_of_a_web_only_item_survives_a_restart() {
                 report.failed
             );
             assert_eq!(f.state("a.gdoc"), ItemState::Error);
-            assert_eq!(f.names(), ["a.gdoc"]);
+            assert_eq!(f.names(), ["a.gdoc", "a.gdoc.tuna-web"]);
             assert_eq!(f.read("a.gdoc"), content);
             assert_eq!(f.remote.read("a.gdoc").unwrap(), "bytes");
             f.restart();
@@ -872,7 +892,7 @@ fn a_held_file_in_the_place_of_a_web_only_item_is_left_alone() {
             );
             assert!(report.held.is_empty(), "{:?}", report.held);
             assert_eq!(f.state("a.gdoc"), ItemState::Error);
-            assert_eq!(f.names(), ["a.gdoc"]);
+            assert_eq!(f.names(), ["a.gdoc", "a.gdoc.tuna-web"]);
             assert_eq!(f.read("a.gdoc"), "mine");
             assert_eq!(f.remote.read("a.gdoc").unwrap(), "bytes");
             f.restart();

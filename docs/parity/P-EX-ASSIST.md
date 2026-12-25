@@ -23,6 +23,7 @@
 - proof:G-ASSIST-LAN-ANNOUNCE
 - proof:G-ASSIST-LAN-DISCOVERY
 - proof:G-ASSIST-SERVICE
+- proof:G-ASSIST-SERVICE-HELPER
 - proof:G-IDENTITY-ASSIST-SIGN
 - proof:G-IDENTITY-ASSIST-REFUSED
 - cargo:the_assist_signed_bytes_match_the_pairing_library
@@ -127,15 +128,38 @@
 - cargo:a_caller_that_leaves_the_bus_ends_its_invitation
 - cargo:the_service_stopping_ends_the_invitation
 - cargo:a_signing_failure_claims_nothing
+- cargo:a_helper_pairs_with_the_host_the_person_chose
+- cargo:a_wrong_code_fails_after_exactly_one_run
+- cargo:an_unknown_id_or_a_malformed_code_starts_no_run
+- cargo:another_connection_cannot_browse_list_or_pair
+- cargo:a_caller_that_leaves_the_bus_ends_browsing
+- cargo:the_service_stopping_ends_browsing
+- cargo:a_contested_host_is_reported_as_contested
+- cargo:one_pairing_runs_at_a_time_and_stopping_ends_it
+- cargo:browsing_without_an_account_or_a_local_network_is_refused
 - cargo:only_connected_broadcast_interfaces_that_are_no_tunnel_are_listened_on
 - cargo:only_local_network_addresses_are_listened_on
+- cargo:a_caller_that_leaves_the_bus_ends_its_pairing
+- cargo:the_service_stopping_ends_its_pairing
+- cargo:stopping_while_the_host_signs_still_reports_the_pairing
+- cargo:stopping_after_the_claim_still_reports_the_pairing
+- cargo:the_service_stopping_waits_for_a_run_the_host_may_claim
+- cargo:cancelling_refuses_a_helper_in_a_run
+- cargo:a_caller_that_leaves_refuses_a_helper_in_a_run
+- cargo:the_service_stopping_refuses_a_helper_in_a_run
+- cargo:cancelling_after_a_claim_keeps_the_pairing
+- cargo:a_helper_listens_on_every_subnet_it_shares_with_the_host_and_nowhere_else
+- cargo:a_helper_pairs_when_one_of_two_shared_addresses_does_not_answer
+- cargo:an_endpoint_on_subnets_listens_on_their_addresses_and_nowhere_else
+- cargo:every_interface_gets_a_place_before_any_gets_a_second
+- cargo:places_left_over_go_to_ipv4_first
 
 **Evidence:**
 
 Nothing is installed. `crates/assist` has the invitation (the code, its single use, expiry, cancelling, the limit on attempts, and the binding to one helper key) and the pairing handshake as a state machine over byte messages.
 The handshake uses CPace over the code, key confirmation both ways and a signature by each identity key, so a claim needs a helper key that was proved. The CPace crates are unaudited and accepted for LAN use only.
 `tuna-identityd` can sign one pairing transcript with the p2panda key (`SignAssistPairing`), only for the installed, root-owned `tuna-assisted` that owns `org.tunaos.Assist1`. Nothing installs that binary, so the shipped daemon refuses every caller; the accepted path is tested with a policy that admits the test process.
-The `tuna-assisted` binary (step 3b-ii-a) serves the host side of `org.tunaos.Assist1`: start, cancel and report one invitation, listening only on local-network addresses. Its tests use a private bus, a stand-in `org.tunaos.Identity1` and a stand-in for mDNS, so they show neither network behaviour nor a signature from the real daemon. The helper side of the service (step 3b-ii-b) is not built.
+The `tuna-assisted` binary (step 3b-ii) serves both sides of `org.tunaos.Assist1`. The host starts, cancels and reports one invitation; the helper browses, lists the hosts and pairs with the one the person chose. Both use local-network addresses only. Its tests use a private bus, a stand-in `org.tunaos.Identity1` and stand-ins for mDNS, so they show neither network behaviour nor a signature from the real daemon.
 `crates/assisted` (ADR 0023 step 3a) runs the handshake between two iroh endpoints with direct addresses, no relay or port mapper, and filters announced addresses. Its tests use loopback, so they do not prove what reaches a network or that no relay is contacted; iroh's own NAT traversal can probe addresses a peer gives it.
 It also has mDNS discovery (step 3b-i): a host can announce its waiting invitation, and a helper can list the announced hosts. CI runs these tests without multicast, with a stand-in for the mDNS crate and events made by the test, so they do not show what a host or helper sends on a network. No test does a round trip over real multicast.
 Nothing is user-visible or installed: there is no app, consent dialog or screen sharing yet. Consent stays with the portal.

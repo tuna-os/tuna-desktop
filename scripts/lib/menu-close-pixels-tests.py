@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""tuna-menu-close-pixels.py on synthetic frames (G-TRANSIENT-CLOSE-CLOCK)."""
+"""tuna-menu-close-pixels.py on synthetic frames (G-TRANSIENT-CLOSE-CLOCK,
+G-TRANSIENT-OPEN-CLOCK)."""
 import importlib.util
 import subprocess
 import sys
@@ -130,6 +131,83 @@ class Check(unittest.TestCase):
                 run = subprocess.run(
                     [sys.executable, str(HELPER), "check", before, open_, middle,
                      closed, "--top", str(TOP)],
+                    capture_output=True, text=True, check=False)
+                self.assertEqual(run.returncode, status, run.stderr)
+                self.assertIn("mean error", run.stdout + run.stderr)
+
+
+def drawn(alpha=1.0, dy=0.0, scale=1.0):
+    """The screen with the menu drawn as GTK draws its open: moved and
+    scaled on fractions of a pixel, supersampled rather than the helper's
+    bilinear warp."""
+    n = 4
+    surface = menu_surface()
+    big = surface.resize((surface.width * n, surface.height * n), Image.Resampling.NEAREST)
+    layer = Image.new("RGBA", (SIZE[0] * n, SIZE[1] * n), (0, 0, 0, 0))
+    layer.paste(big, (SURFACE[0] * n, SURFACE[1] * n))
+    px, py = (MENU[0] + MENU[2]) / 2 * n, MENU[1] * n
+    layer = layer.transform(
+        layer.size, Image.Transform.AFFINE,
+        (1 / scale, 0, px - px / scale, 0, 1 / scale, py - (py + dy * n) / scale),
+        Image.Resampling.BILINEAR)
+    layer = layer.resize(SIZE, Image.Resampling.BOX)
+    layer.putalpha(layer.getchannel("A").point(lambda a: round(a * alpha)))
+    screen = background().convert("RGBA")
+    screen.alpha_composite(layer)
+    screen = screen.convert("RGB")
+    screen.paste(background().crop((0, 0, SIZE[0], TOP)), (0, 0))
+    return screen
+
+
+OPEN = {"alpha": 0.75, "dy": -1.5, "scale": 0.99}
+
+
+class CheckOpen(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.closed = background()
+        cls.rest = drawn()
+
+    def check(self, middle=None, rest=None):
+        return MOD.check_open(
+            self.closed, middle or drawn(**OPEN), rest or self.rest, TOP)
+
+    def rejects(self, message, **frames):
+        with self.assertRaisesRegex(MOD.Mismatch, message):
+            self.check(**frames)
+
+    def test_accepts_gnomes_75_ms_frame(self):
+        for draw in (drawn, frame):
+            with self.subTest(draw=draw.__name__):
+                report = self.check(middle=draw(**OPEN), rest=draw())
+                self.assertIn("mean error", report["summary"])
+                for name, ratio in report["ratios"].items():
+                    self.assertLess(ratio, MOD.OPEN_MAX_RATIO, name)
+
+    def test_rejects_each_wrong_open(self):
+        wrong = {"full opacity": {"alpha": 1.0}, "half opacity": {"alpha": 0.5},
+                 "not drawn": {"alpha": 0.0}, "no rise": {"dy": 0.0},
+                 "no scale": {"scale": 1.0}}
+        for name, change in wrong.items():
+            with self.subTest(name):
+                self.rejects(f"75 ms.*as near {name}.*mean error",
+                             middle=drawn(**{**OPEN, **change}))
+
+    def test_rejects_no_menu_at_150_ms(self):
+        self.rejects("menu-sized", rest=background())
+
+    def test_command_prints_the_errors_on_pass_and_on_failure(self):
+        with tempfile.TemporaryDirectory() as directory:
+            paths = [str(Path(directory, name + ".png")) for name in
+                     ("closed", "good", "rest", "bad")]
+            images = (self.closed, drawn(**OPEN), self.rest, drawn(alpha=0.5))
+            for path, image in zip(paths, images):
+                image.save(path)
+            closed, good, rest, bad = paths
+            for middle, status in ((good, 0), (bad, 1)):
+                run = subprocess.run(
+                    [sys.executable, str(HELPER), "check-open", closed, middle,
+                     rest, "--top", str(TOP)],
                     capture_output=True, text=True, check=False)
                 self.assertEqual(run.returncode, status, run.stderr)
                 self.assertIn("mean error", run.stdout + run.stderr)

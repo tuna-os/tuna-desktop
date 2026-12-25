@@ -16,6 +16,7 @@ input; every click and key below is a QMP input event on the VM's own
 USB tablet and keyboard, and every output change is QEMU's own virtio-gpu
 scanout hotplug through its D-Bus display (org.qemu.Display1).
 """
+import base64
 import json
 import math
 import os
@@ -25,6 +26,7 @@ import subprocess
 import time
 import urllib.parse
 import xml.etree.ElementTree as ET
+import zlib
 
 from vm_desktop_gates import (BACKGROUND_KEYS, BLEND_SECONDS, COLOR_TOLERANCE, CYCLE_SECONDS, LAG_SECONDS,
                               MAGENTA, PICTURE_SIZE, REPAINT_SECONDS, SAME_TOLERANCE, STATIC_SECONDS, near_color,
@@ -33,6 +35,7 @@ from vm_multitasking import (ALL_APPS, ALL_DISPLAYS, APPS_EDGES_GATE, COUNT, CUR
                              FIXED, PAGE, PRIMARY_ONLY, SETTINGS_GATE, applied_values, edge_drop_problems,
                              switcher_items, switcher_problems,
                              in_silent_control, page_focus, value_problems)
+from tuna_portal_area import check_area
 from vm_shell_gates import SETTINGS_APP_ID
 from vm_wm_gates import MODAL_PARENT_COLOR, fixed_workspace_problems
 
@@ -148,8 +151,17 @@ PORTAL_GONE = tuple("org.freedesktop.DBus.Error." + name for name in (
 
 # V-CAPTURE-SCREENSHOT: its cases in order; the shell's screenshot UI by its
 # layer namespace (tuna_shell_control::SCREENSHOT_NAMESPACE).
-SCREENSHOT_CASES = ("escape", "screen", "lock-closes", "locked")
+SCREENSHOT_CASES = ("escape", "screen", "area", "window", "lock-closes", "locked")
 SCREENSHOT_UI = "tuna-screenshot-ui"
+# The two windows of its area and window cases (tuna-vm-app-integration
+# SHOT_WINDOWS): the captured one's halves; the other is all one colour and
+# of another size. The UI describes its selection for screen readers
+# (screenshot_ui.rs describe_selection), and grabs a selection's corner
+# within half a handle and 4 px (screenshot_ui.rs `hit`).
+SHOT_TITLES = {"target": "Tuna VM shot target", "front": "Tuna VM shot front"}
+SHOT_HALVES = ((255, 0, 255), (0, 255, 0))
+SELECTION_LABEL = re.compile(r"Selected area at x (\d+), y (\d+), width (\d+), height (\d+)")
+CORNER_GRAB = 16
 
 # V-REMOTE-LOCK: the same four cases for two RemoteDesktop grants, one used by
 # Notify* and one by EIS; the switch in GNOME's consent dialog; the evdev keys
@@ -698,6 +710,64 @@ def granted_screenshot_problems(answer, picture, size):
     if picture["colors"] < 2:
         problems.append("the picture is a single flat colour")
     return problems
+
+
+def drag_corners(want, selection):
+    """Where to press and release to draw `want` while `selection` shows: a
+    press inside it would move it, and one near its corner would resize it."""
+    x, y, width, height = want
+    sx, sy, sw, sh = selection
+    corners = ((x, y), (x + width, y), (x, y + height), (x + width, y + height))
+    for press, release in zip(corners, reversed(corners)):
+        px, py = press
+        inside_it = sx - 1 <= px <= sx + sw + 1 and sy - 1 <= py <= sy + sh + 1
+        grabs = any(math.hypot(px - cx, py - cy) <= CORNER_GRAB + 1
+                    for cx in (sx, sx + sw) for cy in (sy, sy + sh))
+        if not inside_it and not grabs:
+            return press, release
+    raise AppError(f"every corner of {want} is on the selection {selection}")
+
+
+def decoded_picture(picture):
+    """The guest's picture as (width, height, rgb)."""
+    width, height = picture["size"]
+    return width, height, zlib.decompress(base64.b64decode(picture["rgb"]))
+
+
+def colour_problem(image, point, wanted):
+    seen = ppm_pixel(*image, *point)
+    if any(abs(a - b) > SAME_TOLERANCE for a, b in zip(seen, wanted)):
+        return f"the picture has {seen} at {point}, the window has {wanted}"
+    return None
+
+
+def area_screenshot_problems(answer, picture, screen, area, marker):
+    """A captured area: `area` of `screen` in pixels, with the window's colour
+    at `marker`, a point of the picture."""
+    if answer["response"] != 0 or not answer.get("uri"):
+        return [f"Capture answered {answer['response']} with URI {answer.get('uri')}"]
+    size = list(area[2:])
+    if picture["size"] != size or not picture.get("rgb"):
+        return [f"the picture is {picture['size']}, the selected area {size}"]
+    image = decoded_picture(picture)
+    try:
+        check_area(image, screen, area)
+    except ValueError as error:
+        return [str(error)]
+    problem = colour_problem(image, marker, SHOT_HALVES[0])
+    return [problem] if problem else []
+
+
+def window_screenshot_problems(answer, picture, size):
+    """A captured window: its own size and both of its halves."""
+    if answer["response"] != 0 or not answer.get("uri"):
+        return [f"Capture answered {answer['response']} with URI {answer.get('uri')}"]
+    if picture["size"] != size or not picture.get("rgb"):
+        return [f"the picture is {picture['size']}, the window {size}"]
+    image = decoded_picture(picture)
+    points = [(size[0] * quarter // 4, size[1] // 2) for quarter in (1, 3)]
+    return [problem for point, colour in zip(points, SHOT_HALVES)
+            if (problem := colour_problem(image, point, colour))]
 
 
 def capture_problems(cases, names=CAPTURE_CASES):
@@ -2418,7 +2488,8 @@ class Lane:
         installed portal, answered in the shell's screenshot UI with real
         keys (docs/portal-screenshot-consent.md, "Interactive requests")."""
         return self.run_lock_cases("capture-screenshot", SCREENSHOT_CASES, (
-            self.screenshot_escape, self.screenshot_screen, self.screenshot_lock_closes, self.screenshot_locked),
+            self.screenshot_escape, self.screenshot_screen, self.screenshot_area, self.screenshot_window,
+            self.screenshot_lock_closes, self.screenshot_locked),
             cleanup_with=self.screenshot_cleanup)
 
     def screenshot_cleanup(self, shared):
@@ -2442,7 +2513,115 @@ class Lane:
         for key in list(shared["clients"]):
             attempt(lambda key=key: self.screenshot_end(key, shared))
         attempt(forget_pictures)
+        for kind in list(shared.get("shot_windows", ())):
+            attempt(lambda kind=kind: self.shot_window_stop(kind, shared))
         return failures
+
+    def shot_window_start(self, kind, shared):
+        shared.setdefault("shot_windows", []).append(kind)
+        return self.app("app-shot-window-start", kind, shared["key"])["window"]
+
+    def shot_window_stop(self, kind, shared):
+        self.app("app-shot-window-stop", kind, shared["key"])
+        shared["shot_windows"].remove(kind)
+
+    def screenshot_nodes(self):
+        """The screenshot UI's accessible nodes, none while it cannot be read."""
+        try:
+            return self.app("app-screenshot-request-tree")["nodes"]
+        except AppError:
+            return []
+
+    def screenshot_selection(self):
+        for node in self.screenshot_nodes():
+            if found := SELECTION_LABEL.fullmatch(node["name"]):
+                return [int(value) for value in found.groups()]
+        return None
+
+    def screenshot_drag(self, press, release, stage):
+        def button(down):
+            self.qmp.cmd("input-send-event", events=[{"type": "btn", "data": {"down": down, "button": "left"}}])
+            time.sleep(0.1)
+        self.tablet_move(*press, stage)
+        try:
+            button(True)
+            for step in (4, 2, 1):
+                self.tablet_move(*(a + (b - a) / step for a, b in zip(press, release)), stage)
+        finally:
+            button(False)
+
+    def screenshot_scale(self):
+        """The primary logical monitor's scale."""
+        return next(row for row in self.app("app-display")["logical"] if row["primary"])["scale"]
+
+    def screenshot_captured(self, shared, key, detail):
+        """Return, and the picture the app was given."""
+        self.qmp.keys("ret")
+        answer = self.screenshot_answer(key, detail)
+        picture = (self.app("app-screenshot-request-pixels", key)
+                   if answer["response"] == 0 and answer.get("uri") else None)
+        detail["picture"] = picture and {name: value for name, value in picture.items() if name != "rgb"}
+        wait_for(lambda: not self.screenshot_mapped(), 10, "the screenshot UI stayed open after Capture")
+        self.screenshot_end(key, shared)
+        return answer, picture
+
+    def screenshot_area(self, shared, detail):
+        """A dragged rectangle across the window's left edge."""
+        rect = self.shot_window_start("target", shared)["rect"]
+        stage = stage_extents(self.app("app-scene"))
+        scale = self.screenshot_scale()
+        want = detail["area"] = [rect[0] - 100, rect[1] + 40, 320, 160]
+        if not (want[0] >= 0 and want[1] >= 0 and want[0] + want[2] + 60 < stage[0]
+                and want[1] + want[3] + 60 < stage[1]):
+            return [f"the window at {rect} leaves no room for the area {want} on {stage}"]
+        key = self.screenshot_open(shared, detail)
+        # Both, so that one of them changes the mode and proves the keyboard.
+        self.screenshot_mode("c", "Screen")
+        self.screenshot_mode("s", "Selection")
+        initial = detail["initial"] = wait_for(self.screenshot_selection, 20, "the UI showed no selection")
+        self.screenshot_drag(*drag_corners(want, initial), stage)
+        wait_for(lambda: self.screenshot_selection() == want, 20, f"the drag never selected {want}")
+        # The pointer out of the compared area.
+        self.tablet_move(want[0] + want[2] + 60, want[1] + want[3] + 60, stage)
+        time.sleep(0.5)
+        screen = read_ppm(self.head_frame(0, "capture-screenshot-area-screen.ppm"))
+        answer, picture = self.screenshot_captured(shared, key, detail)
+        area = [round(value * scale) for value in want]
+        # 20 px inside the window's left edge, halfway down the area.
+        marker = (round(120 * scale), area[3] // 2)
+        problems = area_screenshot_problems(answer, picture, screen, area, marker)
+        self.shot_window_stop("target", shared)
+        return problems
+
+    def screenshot_window(self, shared, detail):
+        """Window mode: the window clicked, not the focused one."""
+        target = self.shot_window_start("target", shared)
+        front = self.shot_window_start("front", shared)
+        stage = stage_extents(self.app("app-scene"))
+        scale = self.screenshot_scale()
+        focused = self.app("app-scene").get("focused")
+        if focused != front["id"]:
+            return [f"the window to capture is not unfocused: {focused} has the focus, not {front['id']}"]
+        size = detail["window_size"] = [round(value * scale) for value in target["rect"][2:]]
+        key = self.screenshot_open(shared, detail)
+        self.screenshot_mode("w", "Window")
+
+        def node():
+            return next((n for n in self.screenshot_nodes() if n["name"] == SHOT_TITLES["target"]), None)
+
+        def checked():
+            found = node()
+            if found and found.get("checked"):
+                return found
+            if found:
+                self.tablet_click(*center(found["extents"]), stage)
+            return None
+        detail["selector"] = wait_for(checked, 20, "the window's selector was never checked", interval=1)
+        answer, picture = self.screenshot_captured(shared, key, detail)
+        problems = window_screenshot_problems(answer, picture, size)
+        for kind in ("front", "target"):
+            self.shot_window_stop(kind, shared)
+        return problems
 
     def screenshot_files(self):
         return set(self.app("app-screenshots-list")["names"])
@@ -4949,8 +5128,10 @@ def run(qmp, connect, out, record, display_bus):
                "; ".join(screenshot)[:900] if screenshot else
                "an ordinary app's interactive Screenshot request through the installed portal opens the shell's "
                "screenshot UI: real Escape returns no URI and saves nothing; Screen mode and Return give a PNG of "
-               "the output's pixel size that is not one flat colour; loginctl lock-session closes the open UI without "
-               "a picture, and a request while locked shows no UI and returns nothing "
+               "the output's pixel size that is not one flat colour; a real pointer drag and Return give a PNG of the "
+               "dragged area's pixel size with the screen's pixels there; Window mode, a real click on the unfocused "
+               "window and Return give that window's picture at its own size; loginctl lock-session closes the open "
+               "UI without a picture, and a request while locked shows no UI and returns nothing "
                "(app-integration/capture-screenshot.json)")
         remote = lane.run_remote_lock()
         record("V-REMOTE-LOCK", not remote,

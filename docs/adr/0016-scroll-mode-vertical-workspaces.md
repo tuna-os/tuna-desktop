@@ -4,9 +4,10 @@
   implemented (#2003). The vertical slide (slice 1) and the 300-unit swipe
   (slice 2) are accepted and implemented (#1669), ruled by hive-lite's
   decider under the maintainer's delegation, and revisable. Per-output
-  strips are proposed (#1669); owner decision pending
+  strips (#1669) follow [ADR 0019](0019-scroll-mode-output-model.md),
+  accepted the same way; only its first slice is implemented
 - Date: 2026-12-21
-- Owner: project (decision pending)
+- Owner: project
 - Related: [scroll mode and niri](../niri-parity.md), ledger rows
   [P-WM-07](../parity/P-WM-07.md) and
   [P-WM-17](../parity/P-WM-17.md), #1648 (touchpad
@@ -168,10 +169,9 @@ renumbers the rest:
 ### Per-output strips stay separate
 
 Strip geometry uses the primary output only, and all outputs share one
-workspace list. Independent strips and workspaces per output, as in niri,
-first need an output model in `crates/compositor/src/windows.rs`: which
-output owns a workspace, its strip and its offset, and what happens on
-unplug. Until then the vertical stack is one shared list. GNOME's
+workspace list. [ADR 0019](0019-scroll-mode-output-model.md) is the output
+model: it keeps the shared list and gives each output its own strip. It
+does not give each output its own workspaces, as niri does. GNOME's
 `workspaces-only-on-primary` still decides which outputs slide.
 
 ## Alternatives
@@ -215,7 +215,7 @@ unplug. Until then the vertical stack is one shared list. GNOME's
 ## Implementation slices
 
 In order, one pull request each, tracked in #1669. Slices 1 to 4 are
-implemented; 5 remains. Test and assertion names are proposals. Each slice
+implemented; 5 remains, and is carried out through ADR 0019's slices. Test and assertion names are proposals. Each slice
 cites its own in row P-WM-17 when it lands.
 
 1. **Vertical slide drawing.** Implemented.
@@ -270,8 +270,11 @@ cites its own in row P-WM-17 when it lands.
    - Lane: `gtk-shell`, `G-SCROLL-MOVE-WORKSPACE`, with the shell's
      accelerators grabbed, checking that the shell does not also move the
      window, and that Super+Shift+Alt+Right moves the window alone.
-5. **Per-output strips.** Starts with the output model described above,
-   which needs its own design before code.
+5. **Per-output strips.** Carried out through
+   [ADR 0019's slices](0019-scroll-mode-output-model.md#implementation-slices),
+   which narrow the test below: switching workspace on one output leaves the
+   other alone only while `workspaces-only-on-primary` is on, and an unplug
+   moves columns, not workspaces, to the primary.
    - Acceptance test: in `crates/compositor/tests/windows.rs`, two outputs
      hold separate strips and offsets, scrolling or switching workspace on
      one leaves the other alone, and unplugging an output moves its
@@ -323,5 +326,4 @@ started from:
 - Per-workspace offsets: `scroll_view_offset_is_restored_per_workspace` in
   `crates/compositor/tests/windows.rs`, reported as
   `G-SCROLL-WORKSPACE-VIEW`.
-- Open: the owner decision on per-output strips, then slice 5 with the test
-  and proof it names.
+- Open: slice 5, through ADR 0019's slices 2 to 8.

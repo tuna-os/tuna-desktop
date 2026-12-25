@@ -17,18 +17,18 @@ scrolling until one was used. The shell keeps that layout in
 `last-selected-layout-mode` (#2016).
 
 `scrolling-tour-offer` and `mosaic-tour-offer` remember whether that
-layout's tour was offered, and the answer (#2015). Mosaic's tour is not offered yet;
-starting it records `tour`.
+layout's tour was offered, and the answer (#2015).
 
-The first time Scrolling is turned on while the session runs, from the menu,
-the tile, Super+Shift+T or Settings, a small card offers its tour: *Take the
-tour* or *Skip*. The offer is made once, and not at all after you have
-started the tour yourself. Nothing is offered when Scrolling is
-already on at login, while the session is locked or while the welcome dialog
-is up; the offer then waits for a later switch. Locking or leaving Scrolling
-closes the card without an answer. The card takes the keyboard only when
-pressed, so its buttons cannot be reached by keyboard alone; the menu item
-and the shortcuts overlay below are the keyboard ways to the tour.
+The first time Scrolling or Mosaic is turned on while the session runs, from
+the menu, the tile, Super+Shift+T or Settings, a small card offers that
+layout's tour: *Take the tour* or *Skip*. Each offer is made once, and not at
+all after you have started that tour yourself. Nothing is offered when the
+layout is already on at login, while the session is locked or while the
+welcome dialog is up; the offer then waits for a later switch. Locking or
+leaving the offered layout closes the card without an answer. The card takes
+the keyboard only when pressed, so its buttons cannot be reached by keyboard
+alone; the menu items and the shortcuts overlay are the keyboard ways to the
+tours.
 
 *Take the Scrolling Tour* in the same menu starts the Scrolling tour, and
 turns Scrolling on if it is off. A small card at the screen's edge
@@ -39,7 +39,8 @@ named feature `layout_event`).
 
 The keyboard shortcuts overlay (Super+?) starts it too, with *Take the
 Scrolling Tour* at its foot: click it, or press Shift+Tab from the search and
-then Enter. The overlay closes first. The button stays up through any search.
+then Enter. The overlay closes first. *Take the Mosaic Tour* beside it starts
+Mosaic's (Shift+Tab twice). Both buttons stay up through any search.
 
 The tour practises on windows of its own, *Practice Window 1* and *Practice
 Window 2*, which it opens on an empty workspace. Opening them and switching
@@ -62,8 +63,7 @@ it and keeps the layout chosen.
 five steps: open a window, close one, open windows until one does not fit,
 drag one and let go, and turn Mosaic off. Super+Return opens windows while it
 runs. The drag step takes a pointer or a finger; by keyboard, press *Skip* or
-leave Mosaic. Mosaic's tour is not offered and is not in the shortcuts
-overlay yet (#2015).
+leave Mosaic.
 
 Super+Shift+T switches to scrolling, and from it back to the layout before
 it, which can be Mosaic. The compositor keeps that layout in

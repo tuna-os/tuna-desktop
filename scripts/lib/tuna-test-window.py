@@ -14,7 +14,9 @@ fixed (not resizable). TUNA_TEST_SOLID_BACKGROUND=1 leaves the list out,
 so COLOR fills everything below the header bar. TUNA_TEST_LIST_HEIGHT=N
 replaces the list's 150px minimum height, for a window that must shrink
 further than that allows. TUNA_TEST_SCROLL_LOG=FILE appends
-"scroll DX DY" for every scroll the window receives. With TUNA_TEST_DRAG=LOG
+"scroll DX DY" for every scroll the window receives.
+TUNA_TEST_CLICK_LOG=FILE appends "click" for every button press it
+receives. With TUNA_TEST_DRAG=LOG
 the big label starts a real GTK drag of its text and takes a drop of it,
 each step (drag-begin, drag-end, drag-cancel, drop) appended to LOG.
 TUNA_TEST_REQUESTS=FILE polls FILE for {"generation": N, "request": R}
@@ -233,6 +235,16 @@ def build(loop):
 
         scrolls.connect("scroll", scrolled)
         win.add_controller(scrolls)
+    if click_log := os.environ.get("TUNA_TEST_CLICK_LOG"):
+        clicks = Gtk.GestureClick(button=0)
+        clicks.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+
+        def clicked(*_):
+            with open(click_log, "a") as log:
+                log.write("click\n")
+
+        clicks.connect("pressed", clicked)
+        win.add_controller(clicks)
     win.present()
     if request_path := os.environ.get("TUNA_TEST_REQUESTS"):
         handled = [-1]

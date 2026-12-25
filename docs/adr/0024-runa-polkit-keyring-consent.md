@@ -1,11 +1,12 @@
 # ADR 0024: polkit, keyring, network password and consent dialogs in Runa
 
-- Status: Accepted as the design (#2568); revisable by a maintainer and by the security review. The
+- Status: Accepted as the design (#2568); revisable by a maintainer and by a security review. The
   ruling was made by hive-lite, the delegated decision agent, on the maintainer's behalf. A first
-  version is built on the Runa branch. The owner reports that it passed a security review
-  (2026-12-24); the reviewed commit and the answer for each dialog are still to be recorded in
-  #2642, and until they are, the limits below stay. The gaps in #2643 remain. That Runa goes on,
-  which the text below leaves to #2569, is decided in [ADR 0027](0027-rune-shell.md).
+  version is built on the Runa branch. The owner's security review of it is done (2026-12-25,
+  [#2642](https://github.com/tuna-os/tuna-desktop/issues/2642)): all five dialogs stay, and real
+  login sessions and real credentials are not approved
+  ([outcome](#security-review-outcome)). That Runa goes on, which the text below leaves to #2569,
+  is decided in [ADR 0027](0027-rune-shell.md).
 - Date: 2026-12-23
 - Owner: project
 - Related: [#2568](https://github.com/tuna-os/tuna-desktop/issues/2568),
@@ -26,6 +27,37 @@ Status says where the review stands. It does not bring Runa or Rune to `main`, a
 Statements about the branch are from reading it at `4ee14466`, not from running it. Statements about
 other projects are from reading their source on 2026-12-23: GeoClue `d76cf14`, polkit `d19a62d`,
 gcr `f54fba9` and its 3.41 branch, NetworkManager `main`, and Rune at the revision Runa pins.
+
+## Security review outcome
+
+The review is the owner's, dated 2026-12-25, and recorded in
+[#2642](https://github.com/tuna-os/tuna-desktop/issues/2642). It covers these revisions:
+
+| Repository | Revision |
+|---|---|
+| tuna-desktop | `14e72f09d9958a8774a2f4d28e3998dc6da3d6ef` |
+| rune-adwaita | `373d8276ac1349c71d9e0c5ea3ee3091b91d1608` |
+| Rune, with rune-adwaita's `patches/` | `6e57ad774e94b3409cd24ba138678b43e7e9ff5a` |
+
+| Dialog | Outcome |
+|---|---|
+| polkit | stays |
+| Network password | stays |
+| Keyring | stays |
+| Location | stays |
+| Shortcuts | stays |
+
+| Session | May passwords be typed into Rune? |
+|---|---|
+| Nested or headless, with test credentials | Yes |
+| Real login session, or real credentials in any session | No, not approved |
+
+The sign-off does not cover:
+
+- the lock screen, which has its own review in
+  [#2567](https://github.com/tuna-os/tuna-desktop/issues/2567);
+- later changes to the shared dialog code or the rune-adwaita pin
+  ([ADR 0027](0027-rune-shell.md)).
 
 ## Context
 
@@ -95,7 +127,8 @@ Each refusal writes one line to the log with the kind of request, without the ap
 
 ### 3. A password has one way through, and it isn't `Session`
 
-These are the rules. The branch follows some of them; the table after them says where it does not.
+These are the rules. The table after them describes the branch at `4ee14466`, and where that commit
+did not follow them. It is kept as history and does not describe later commits.
 
 1. **Its own type.** The shared crate has a secret type that is wiped when dropped, prints as
    redacted, and is not `Clone`, `PartialEq` or serialisable. `Secret` in `tuna-shell-control` is
@@ -163,8 +196,9 @@ these dialogs quotes the output of `runa/prompts`.
 
 ## Consequences
 
-- Until the review is done, passwords are typed into Runa only on its branch, in nested and headless
-  sessions, and only test credentials. That includes its lock screen, until its own review in #2567.
+- The review of the dialogs is done and did not approve wider use: passwords are still typed into
+  Runa only in nested and headless sessions, and only test credentials. Any wider use needs a new
+  sign-off. The same limit applies to its lock screen, until its own review in #2567.
 - If the review rejects Rune for passwords, the separate GTK program is considered again.
 - If the review takes a dialog out, its refusal comes back: without polkit's, actions that need it
   fail except from a terminal; without the keyring's, a locked keyring stays locked; without
@@ -209,7 +243,7 @@ tree. These rulings, made as the Status says, settle what the proposal left open
 2. **Where a dialog is missing or taken out, does Runa refuse at once?** Yes. Without the location
    dialog, Runa refuses location altogether, also for the desktop's own use. It never saves a verdict.
 3. **May a password be typed into Rune at all?** Only on the Runa proof-of-concept branch, in nested
-   and headless sessions, with test credentials and not real ones. Any wider use waits for the
-   security review, which may reject Rune for passwords; the separate GTK program under
-   [Alternatives](#alternatives) then comes back. The same limit applies to the lock screen until
-   its own review in [#2567](https://github.com/tuna-os/tuna-desktop/issues/2567).
+   and headless sessions, with test credentials and not real ones. The
+   [security review](#security-review-outcome) of the dialogs is done and did not approve wider use,
+   which needs a new sign-off. The same limit applies to the lock screen until its own review in
+   [#2567](https://github.com/tuna-os/tuna-desktop/issues/2567).
