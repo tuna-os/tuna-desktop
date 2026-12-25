@@ -39,7 +39,9 @@ impl Drop for Following {
 
 /// Serves a drive for each account that [`open`](super::open) would open one
 /// for, on a `connection` that [serves](crate::service::serve) no folders yet,
-/// and adds and removes folders as the accounts change. Goes on until the
+/// and adds and removes folders as the accounts change. A folder closed because
+/// its account is removed or has Files switched off has its unsynced files
+/// counted and signalled (`UnsyncedCounted`). Goes on until the
 /// result is dropped or the connection closes. Call it once for a service: two
 /// drives must not share a folder.
 ///
@@ -182,6 +184,9 @@ impl Signals {
 struct Slot {
     /// The account in the last listing, if it can be used.
     wanted: Option<Usable>,
+    /// The last listing does not have it with Files on: it was removed, or
+    /// Files was switched off.
+    gone: bool,
     /// The last listing was not acted upon yet: one try for each.
     due: bool,
     asking: Option<Asking>,
@@ -257,8 +262,10 @@ impl Follower {
     }
 
     fn want(&mut self, accounts: Vec<Account>) {
-        for slot in self.slots.values_mut() {
+        for (id, slot) in &mut self.slots {
             slot.wanted = None;
+            // Also one that cannot be used, such as one that needs attention.
+            slot.gone = !accounts.iter().any(|a| a.id.as_ref() == Some(id));
         }
         for account in usable(accounts)
             .into_iter()
@@ -266,6 +273,7 @@ impl Follower {
         {
             let slot = self.slots.entry(account.id.clone()).or_default();
             slot.wanted = Some(account);
+            slot.gone = false;
             slot.due = true;
         }
     }
@@ -276,6 +284,9 @@ impl Follower {
         let is_wanted = |of: &String| Some(of) == identity.as_ref();
         if let Some(open) = slot.open.take_if(|open| !is_wanted(&open.identity)) {
             self.service.remove(&open.served);
+            if slot.gone {
+                self.service.count_unsynced(open.served);
+            }
         }
         // Dropping the question ends the wait for its answer.
         slot.asking.take_if(|asking| !is_wanted(&asking.identity));

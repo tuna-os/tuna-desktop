@@ -226,6 +226,43 @@ fn an_account_removed_during_a_transfer_keeps_its_files_and_signals_no_more() {
 }
 
 #[test]
+fn unsynced_files_are_counted_after_the_running_transfer() {
+    let machine = Machine::new();
+    let servers = [DavServer::with(&[]), DavServer::with(&[])];
+    let goa = machine.goa(&[Account::nextcloud("a", &servers[0])]);
+    let _running = machine.run(FAST, SHORT);
+    machine.wait_for_folders(&["Nextcloud"]);
+    let mut signals = machine.signals("UnsyncedCounted");
+    let (uploading, finish) = hold_next_upload(&servers[0]);
+    call::<_, ()>(&machine.client, "SetPaused", &(true,)).unwrap();
+    machine.write("Nextcloud/a.txt", "one");
+    machine.write("Nextcloud/b.txt", "two");
+    call::<_, ()>(&machine.client, "SetPaused", &(false,)).unwrap();
+    uploading.recv_timeout(LIMIT).unwrap();
+    goa.remove("a");
+    machine.wait_for_folders(&[]);
+
+    // The count does not hold up another account.
+    goa.add(&Account::nextcloud("b", &servers[1]));
+    machine.wait_for_folders(&["Nextcloud 2"]);
+    machine.write("Nextcloud 2/c.txt", "three");
+    wait_for_upload(&servers[1], "c.txt", "three");
+    assert_eq!(drain(&mut signals), 0);
+
+    finish.send(()).unwrap();
+    let mut message = None;
+    wait_until("the count", || {
+        message = zbus::block_on(future::poll_once(signals.next()));
+        message.is_some()
+    });
+    let message = message.flatten().unwrap().unwrap();
+    let (root, files): (String, i64) = message.body().deserialize().unwrap();
+    let expected = machine.home.join("Nextcloud");
+    assert_eq!((root.as_str(), files), (expected.to_str().unwrap(), 1));
+    assert_eq!(machine.names("Nextcloud"), ["a.txt", "b.txt"]);
+}
+
+#[test]
 fn an_account_that_needs_attention_is_closed_until_it_does_not() {
     let machine = Machine::new();
     let server = DavServer::with(&[]);
