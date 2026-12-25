@@ -31,8 +31,8 @@
 #   --shortcuts-overlay-only runs panel readiness and G-SHORTCUTS-OVERLAY
 #   (Tuna's Super+? keyboard shortcuts overlay, live bindings) only.
 #   --welcome-only runs panel readiness, G-WELCOME-DIALOG, G-WELCOME-ONCE,
-#   G-WELCOME-TOUR, G-WELCOME-NO-TOUR, G-SHELL-RESTART-IN-PLACE and
-#   G-SHELL-STABLE only (#1196).
+#   G-WELCOME-TOUR, G-TUNA-TOUR, G-WELCOME-OFFERS, G-WELCOME-NO-TOUR,
+#   G-SHELL-RESTART-IN-PLACE and G-SHELL-STABLE only (#1196).
 #   --keyboard-routes-only runs panel readiness and the P-A11Y-02 keyboard
 #   route gates (G-PANEL-MENU-KEYS, G-CTRL-ALT-TAB, G-APP-GRID-HOME-END,
 #   G-NOTIFICATION-KEYS, G-SCREENSHOT-CTRL-C) only.

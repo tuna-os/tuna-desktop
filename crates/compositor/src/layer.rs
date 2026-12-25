@@ -917,14 +917,12 @@ impl State {
 
     /// Whether GNOME's welcome dialog is on screen. It is modal over the
     /// overview a login opens, so Escape is its Skip button and not the
-    /// overview's close (#2530). Once an offer is opened the dialog waits
-    /// on the desktop without the exclusive keyboard, and is not modal.
+    /// overview's close (#2530).
     pub fn welcome_dialog_open(&self) -> bool {
         layer_layout(self).iter().any(|(surface, _, _)| {
             self.panel_surfaces.iter().any(|record| {
                 &record.surface == surface
                     && record.namespace == tuna_shell_control::WELCOME_NAMESPACE
-                    && wants_exclusive_keyboard(surface)
             })
         })
     }

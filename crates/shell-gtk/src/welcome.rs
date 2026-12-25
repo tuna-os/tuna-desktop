@@ -8,10 +8,10 @@
 //! the installer is what belongs on screen there.
 //!
 //! GNOME offers only its tour, and nothing without `org.gnome.Tour.desktop`.
-//! Tuna offers what is present (#3057): a tour (GNOME's, else the Scrolling
-//! layout's), online accounts, and AI agent setup. Opening one sets the
-//! dialog aside, under windows, so the others stay reachable until Skip or
-//! Escape. It handles no credentials and chooses no agent.
+//! Tuna offers what is present (#3057): its own hands-on tour in place of
+//! GNOME's (`layout_tour`), online accounts, and AI agent setup. Opening one turns
+//! the dialog into an ordinary window, so the others stay reachable until
+//! Skip or Escape without covering what was opened. It handles no credentials and chooses no agent.
 
 use std::cmp::Ordering;
 use std::ffi::OsString;
@@ -22,15 +22,12 @@ use gio::prelude::*;
 use gtk4 as gtk;
 use gtk4::prelude::*;
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
-use tuna_shell_host::apps::AppEntry;
 
 /// `org.gnome.shell`'s key for the last version the dialog was shown for.
 pub const KEY: &str = "welcome-dialog-last-shown-version";
 /// `WELCOME_DIALOG_LAST_TOUR_CHANGE`: shown again for any version of the
 /// tour older than this.
 pub const LAST_TOUR_CHANGE: &str = "40.beta";
-/// gnome-tour's desktop entry, as `WelcomeDialog._init` looks it up.
-pub const TOUR_DESKTOP_ID: &str = "org.gnome.Tour.desktop";
 /// Dialog description.
 pub const DESCRIPTION: &str = "Start with any of these, or skip them all";
 /// The AI agent app, which `--setup` opens on choosing an agent.
@@ -123,10 +120,8 @@ pub fn os_name(os_release: &str, shell_version: &str) -> String {
 /// One thing the welcome offers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Offer {
-    /// GNOME Tour.
+    /// Tuna's tour: the desktop, Scrolling and Mosaic.
     Tour,
-    /// The Scrolling layout's tour (#2015), where GNOME Tour is absent.
-    ScrollingTour,
     /// Settings > Online Accounts.
     Accounts,
     /// `agents --setup`.
@@ -136,8 +131,7 @@ pub enum Offer {
 /// What this session has of the things the welcome can open.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Presence<'a> {
-    pub gnome_tour: bool,
-    pub scrolling_tour: bool,
+    pub tour: bool,
     pub settings: bool,
     pub agents: bool,
     pub omp: bool,
@@ -148,15 +142,13 @@ pub struct Presence<'a> {
 
 /// The offers to show, in order (#3057).
 pub fn offers(present: Presence) -> Vec<Offer> {
-    let tour = if present.gnome_tour {
-        Some(Offer::Tour)
-    } else {
-        present.scrolling_tour.then_some(Offer::ScrollingTour)
-    };
     // Never over a choice already made (Initial Setup's, on Ohio).
     let agent =
         present.agents && present.omp && present.flatpak && present.default_agent == Some("");
-    tour.into_iter()
+    present
+        .tour
+        .then_some(Offer::Tour)
+        .into_iter()
         .chain(present.settings.then_some(Offer::Accounts))
         .chain(agent.then_some(Offer::Agent))
         .collect()
@@ -165,7 +157,7 @@ pub fn offers(present: Presence) -> Vec<Offer> {
 impl Offer {
     fn label(self) -> &'static str {
         match self {
-            Self::Tour | Self::ScrollingTour => "Take Tour",
+            Self::Tour => "Take Tour",
             Self::Accounts => "Connect Your Accounts",
             Self::Agent => "Set Up an AI Agent",
         }
@@ -174,7 +166,7 @@ impl Offer {
     /// The program and arguments of an offer that runs one.
     fn command(self) -> Option<&'static [&'static str]> {
         match self {
-            Self::Tour | Self::ScrollingTour => None,
+            Self::Tour => None,
             Self::Accounts => Some(&["gnome-control-center", "online-accounts"]),
             Self::Agent => Some(&["flatpak", "run", AGENTS_APP_ID, "--setup"]),
         }
@@ -211,13 +203,6 @@ fn installed_desktop_file(id: &str) -> Option<PathBuf> {
         .find(|path| path.is_file())
 }
 
-/// `appSystem.lookup_app('org.gnome.Tour.desktop')`: the tour's entry,
-/// NoDisplay included.
-pub fn tour_entry() -> Option<AppEntry> {
-    installed_desktop_file(TOUR_DESKTOP_ID)
-        .and_then(|path| tuna_shell_host::apps::handler_entry_from_file(&path))
-}
-
 /// `org.tuna.shell default-agent`, when the schema has it.
 fn default_agent() -> Option<String> {
     gio::SettingsSchemaSource::default()?
@@ -228,13 +213,12 @@ fn default_agent() -> Option<String> {
 }
 
 /// The offers this session can make.
-fn session_offers(scrolling_tour: bool) -> Vec<Offer> {
+fn session_offers(tour: bool) -> Vec<Offer> {
     let path = crate::default_agent::launch_path();
     let on_path = |program| tuna_agent::find_on_path(program, path.as_deref()).is_some();
     let default_agent = default_agent();
     offers(Presence {
-        gnome_tour: tour_entry().is_some(),
-        scrolling_tour,
+        tour,
         settings: on_path("gnome-control-center"),
         agents: installed_desktop_file(&format!("{AGENTS_APP_ID}.desktop")).is_some(),
         omp: on_path("omp"),
@@ -247,8 +231,8 @@ fn session_offers(scrolling_tour: bool) -> Vec<Offer> {
 struct Actions {
     /// `Main.overview.hide()`, before an offer opens.
     hide_overview: Rc<dyn Fn()>,
-    /// Starts the Scrolling tour, where it can run.
-    scrolling_tour: Option<Rc<dyn Fn()>>,
+    /// Starts the tour, where it can run.
+    tour: Option<Rc<dyn Fn()>>,
 }
 
 impl Actions {
@@ -257,12 +241,8 @@ impl Actions {
         let result = if let Some(command) = offer.command() {
             let argv: Vec<OsString> = command.iter().map(OsString::from).collect();
             crate::default_agent::spawn(&argv)
-        } else if offer == Offer::Tour {
-            tour_entry().map_or(Ok(()), |tour| {
-                tuna_shell_host::apps::launch(&tour).map(drop)
-            })
         } else {
-            if let Some(start) = &self.scrolling_tour {
+            if let Some(start) = &self.tour {
                 start();
             }
             Ok(())
@@ -281,7 +261,7 @@ pub fn handle_startup(
     settings: Option<&gio::Settings>,
     shell_version: &str,
     hide_overview: Rc<dyn Fn()>,
-    scrolling_tour: Option<Rc<dyn Fn()>>,
+    tour: Option<Rc<dyn Fn()>>,
 ) {
     let Some(settings) = settings else { return };
     // GNOME shows a privileged-user warning instead of the welcome.
@@ -303,7 +283,7 @@ pub fn handle_startup(
     }
     // Open first, as GNOME does: the key is written whether or not the
     // dialog could open.
-    let offers = session_offers(scrolling_tour.is_some());
+    let offers = session_offers(tour.is_some());
     if !offers.is_empty() {
         WelcomeDialog {
             app: app.clone(),
@@ -311,7 +291,7 @@ pub fn handle_startup(
             offers,
             actions: Actions {
                 hide_overview,
-                scrolling_tour,
+                tour,
             },
         }
         .into_window(true);
@@ -341,9 +321,9 @@ struct WelcomeDialog {
 }
 
 impl WelcomeDialog {
-    /// Show the dialog: `modal` over everything, else set aside on the
-    /// desktop under windows. A layer surface is placed once, so setting
-    /// the dialog aside is a new window.
+    /// Show the dialog: `modal` over everything, else as an ordinary window.
+    /// The compositor draws every layer surface over windows, so only that
+    /// can wait behind what an offer opened.
     fn into_window(self, modal: bool) {
         Rc::new(self).present(modal);
     }
@@ -352,22 +332,21 @@ impl WelcomeDialog {
         let window = gtk::Window::new();
         window.set_application(Some(&self.app));
         window.set_title(Some("Welcome"));
+        window.add_css_class("tuna-end-session");
         if modal {
             window.set_widget_name(WINDOW_NAME);
-        }
-        window.add_css_class("tuna-end-session");
-        window.init_layer_shell();
-        window.set_layer(if modal { Layer::Overlay } else { Layer::Bottom });
-        window.set_namespace(Some(tuna_shell_control::WELCOME_NAMESPACE));
-        for edge in [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right] {
-            window.set_anchor(edge, true);
-        }
-        window.set_exclusive_zone(-1);
-        window.set_keyboard_mode(if modal {
-            KeyboardMode::Exclusive
+            window.init_layer_shell();
+            window.set_layer(Layer::Overlay);
+            window.set_namespace(Some(tuna_shell_control::WELCOME_NAMESPACE));
+            for edge in [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right] {
+                window.set_anchor(edge, true);
+            }
+            window.set_exclusive_zone(-1);
+            window.set_keyboard_mode(KeyboardMode::Exclusive);
         } else {
-            KeyboardMode::OnDemand
-        });
+            window.add_css_class("tuna-welcome-window");
+            window.set_resizable(false);
+        }
         let card = gtk::Box::new(gtk::Orientation::Vertical, 18);
         card.add_css_class("modal-dialog");
         card.set_halign(gtk::Align::Center);
@@ -375,8 +354,8 @@ impl WelcomeDialog {
         card.set_size_request(400, -1);
         let content = gtk::Box::new(gtk::Orientation::Vertical, 18);
         content.add_css_class("modal-dialog-content-box");
-        // `.welcome-dialog-image` leads the content.
-        if let Some(icon) = logo_icon() {
+        // `.welcome-dialog-image` leads the content; the window is smaller.
+        if let Some(icon) = logo_icon().filter(|_| modal) {
             let image = gtk::Image::from_icon_name(&icon);
             image.add_css_class("welcome-dialog-image");
             image.set_pixel_size(IMAGE_SIZE);
@@ -489,8 +468,7 @@ mod tests {
 
     fn everything() -> Presence<'static> {
         Presence {
-            gnome_tour: true,
-            scrolling_tour: true,
+            tour: true,
             settings: true,
             agents: true,
             omp: true,
@@ -503,12 +481,6 @@ mod tests {
     fn welcome_offers_only_what_is_present() {
         use Offer::*;
         assert_eq!(offers(everything()), [Tour, Accounts, Agent]);
-        // Without gnome-tour, the Scrolling tour takes its place.
-        let no_gnome_tour = Presence {
-            gnome_tour: false,
-            ..everything()
-        };
-        assert_eq!(offers(no_gnome_tour), [ScrollingTour, Accounts, Agent]);
         assert_eq!(offers(Presence::default()), []);
         let no_settings = Presence {
             settings: false,

@@ -1,10 +1,10 @@
 # P-PN-07
 
-**Behavior:** First login shows the "Welcome to <OS>" dialog (Take Tour, Skip) once, gated by `org.gnome.shell welcome-dialog-last-shown-version` predating `40.beta`; Take Tour launches gnome-tour; without gnome-tour nothing opens but the version is recorded
+**Behavior:** First login shows the "Welcome to <OS>" dialog (Take Tour, Skip) once, gated by `org.gnome.shell welcome-dialog-last-shown-version` predating `40.beta`; GNOME's Take Tour launches gnome-tour, and without it nothing opens but the version is recorded
 
 **Status:** partial
 
-**Owner:** Deliberate (#3057): the dialog also offers Online Accounts and AI agent setup, opens without gnome-tour (Take Tour then starts the Scrolling tour), stays on the desktop after an offer is opened, and stays off a live medium. The dialog shows the OS logo named by os-release `LOGO` (hidden when the icon theme lacks it) instead of GNOME's `gnome-shell-start.svg` illustration, which Tuna does not bundle; owner: shell. Not shown to root, where GNOME shows a privileged-user notice instead (not implemented).
+**Owner:** Deliberate (#3057): the dialog also offers Online Accounts and AI agent setup, opens without gnome-tour, and its Take Tour starts Tuna's own hands-on tour (P-WM-27) and never gnome-tour, turns into an ordinary window after an offer is opened, and stays off a live medium. The dialog shows the OS logo named by os-release `LOGO` (hidden when the icon theme lacks it) instead of GNOME's `gnome-shell-start.svg` illustration, which Tuna does not bundle; owner: shell. Not shown to root, where GNOME shows a privileged-user notice instead (not implemented).
 
 **Tests:**
 
@@ -19,11 +19,10 @@
 - cargo:welcome_offers_only_what_is_present
 - cargo:welcome_offers_an_agent_only_when_none_is_chosen
 - cargo:welcome_stays_off_a_live_medium
-- cargo:a_welcome_dialog_set_aside_is_not_modal
 - cargo:os_name_follows_os_info
 
 **Evidence:**
 
 Implemented in #1196 (`crates/shell-gtk/src/welcome.rs`, `scripts/lib/tuna-welcome-proof.sh`, `--welcome-only`) following gnome-shell 51 `js/ui/welcomeDialog.js:18-69` and `main.js:362,379-385`.
-The nested proof restarts the shell under the supervisor for each case against stubs of gnome-tour, Settings, Agents, omp and flatpak.
+The nested proof restarts the shell under the supervisor for each case against stubs of gnome-tour (which must not run), Settings, Agents, omp and flatpak.
 The fresh session starts in the overview, as a login does: the dialog holds the keyboard over it and Escape is its Skip (#2530).

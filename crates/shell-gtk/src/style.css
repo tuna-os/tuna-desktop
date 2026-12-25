@@ -1290,6 +1290,12 @@ window.tuna-audio-device-selection {
   background-image: radial-gradient(ellipse farthest-corner at center, rgba(0, 0, 0, 0.5) 0%, rgba(0, 0, 0, 0.85) 100%);
 }
 
+/* The welcome dialog once an offer was opened: no lightbox of its own. */
+window.tuna-end-session.tuna-welcome-window {
+  background-color: #36363a;
+  background-image: none;
+}
+
 .tuna-end-session .modal-dialog,
 .tuna-audio-device-selection .modal-dialog,
 .tuna-close-dialog .modal-dialog {
