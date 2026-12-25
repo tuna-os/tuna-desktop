@@ -21,6 +21,7 @@ pub use edge_preview::EdgePreviewSettings;
 mod modifiers;
 mod mosaic;
 pub(crate) mod mosaic_order;
+mod remote_keymap;
 mod resize_popup;
 pub use mosaic::stash_buffer;
 mod strip_keys;
@@ -1470,6 +1471,7 @@ pub struct WindowManager {
     repeat: (i32, i32),
     a11y_shadow: crate::a11y_shadow::Shadow,
     keymap_generation: u64,
+    remote_keymap: remote_keymap::RemoteKeymap,
     /// Built-in source changes are deferred until runtime releases old-map aids.
     input_source_switches: Vec<bool>,
     /// The locked layout the shell knows of: the one it last set, a keymap
@@ -1799,6 +1801,19 @@ impl WindowManager {
     /// its output while a per-monitor slide runs.
     pub fn window_clip(&self, id: u64) -> Option<Rectangle<i32, Logical>> {
         self.strip_clip(id).or_else(|| self.slide_output_rect(id))
+    }
+
+    /// What of `rect`, window `id`'s visual bell flash, is drawn: `None`
+    /// when [`window_clip`](Self::window_clip) leaves nothing.
+    pub fn flash_rect(
+        &self,
+        id: u64,
+        rect: Rectangle<i32, Logical>,
+    ) -> Option<Rectangle<i32, Logical>> {
+        match self.window_clip(id) {
+            Some(clip) => rect.intersection(clip),
+            None => Some(rect),
+        }
     }
 
     /// Whether `id` is a strip column or a dialog of one. Such a window is
@@ -2219,6 +2234,7 @@ impl WindowManager {
             repeat: (200, 200),
             a11y_shadow: Default::default(),
             keymap_generation: 1,
+            remote_keymap: Default::default(),
             input_source_switches: Vec::new(),
             shell_layout: 0,
             overview_open: false,
@@ -16040,6 +16056,11 @@ impl<'a> KeymapView<'a> {
         Self(unsafe { xkb.keymap() })
     }
 
+    /// The keymap as XKB_TEXT_V1: an owned copy of its text.
+    fn text(&self) -> String {
+        self.0.get_as_string(xkb::KEYMAP_FORMAT_TEXT_V1)
+    }
+
     /// The keymap's lowest and highest raw keycodes.
     fn keycode_range(&self) -> (u32, u32) {
         (self.0.min_keycode().raw(), self.0.max_keycode().raw())
@@ -16570,6 +16591,19 @@ impl WindowManager {
         let Some(keyboard) = self.keyboard.clone() else {
             return;
         };
+        self.remote_keymap.user = Some(settings.clone());
+        // A remote session's `lock-keymap` holds the seat: the settings
+        // wait for it to be released.
+        if self
+            .remote_keymap
+            .held
+            .as_ref()
+            .is_some_and(|held| held.locked)
+        {
+            self.apply_keyboard_repeat(settings);
+            return;
+        }
+        let remote_layout = self.remote_keymap.held.as_ref().map(|held| held.layout);
         let config = XkbConfig {
             layout: &settings.xkb_layout,
             variant: &settings.xkb_variant,
@@ -16578,9 +16612,10 @@ impl WindowManager {
             ..XkbConfig::default()
         };
         // A toggle the shell has not heard of stays to be reported.
-        let toggled = self
-            .locked_layout(state)
-            .is_some_and(|(locked, _)| locked != self.shell_layout);
+        let toggled = remote_layout.is_none()
+            && self
+                .locked_layout(state)
+                .is_some_and(|(locked, _)| locked != self.shell_layout);
         // Num Lock, Caps Lock and the active input source survive the new
         // keymap, as mutter keeps them; the shell's input-source manager
         // relies on the layout staying put (#346).
@@ -16607,7 +16642,11 @@ impl WindowManager {
             );
         } else {
             self.keymap_generation = self.keymap_generation.wrapping_add(1);
-            if !toggled {
+            // An unlocked remote keymap gives way to the user's settings.
+            self.remote_keymap.held = None;
+            if let Some(layout) = remote_layout {
+                self.restore_keymap_layout(state, layout);
+            } else if !toggled {
                 if let Some((locked, _)) = self.locked_layout(state) {
                     self.shell_layout = locked;
                 }
@@ -16647,6 +16686,14 @@ impl WindowManager {
     /// The next (or previous) input source, as the shell's rebindable
     /// `switch-input-source` keys ask.
     pub fn switch_input_source(&mut self, state: &mut State, backward: bool) {
+        // The user takes the keymap back from a remote session, unless it
+        // holds `lock-keymap`.
+        if let Some(held) = &self.remote_keymap.held {
+            if held.locked {
+                return;
+            }
+            self.release_remote_keymap(state, None);
+        }
         if let Some(keyboard) = self.keyboard.clone() {
             keyboard.with_xkb_state(state, |mut context| {
                 if backward {
@@ -16670,6 +16717,9 @@ impl WindowManager {
 
     /// Whether [`Self::set_input_source`] would lock another layout.
     pub fn input_source_differs(&self, state: &mut State, index: u32) -> bool {
+        if let Some(held) = &self.remote_keymap.held {
+            return !held.locked && index != held.layout;
+        }
         self.locked_layout(state)
             .is_some_and(|(locked, layouts)| index < layouts && index != locked)
     }
@@ -16677,6 +16727,18 @@ impl WindowManager {
     /// Lock layout `index`, as the shell's `SetInputSource` asks. One the
     /// keymap does not have changes nothing.
     pub fn set_input_source(&mut self, state: &mut State, index: u32) {
+        // Under a remote keymap this names one of the user's sources. The
+        // shell repeats its current one freely; another takes the keymap
+        // back, or waits for `lock-keymap` to be released.
+        if let Some(held) = &mut self.remote_keymap.held {
+            if index != held.layout {
+                held.layout = index;
+                if !held.locked {
+                    self.release_remote_keymap(state, None);
+                }
+            }
+            return;
+        }
         let Some((_, layouts)) = self.locked_layout(state) else {
             return;
         };
@@ -16695,6 +16757,10 @@ impl WindowManager {
     /// or a keymap reload changed it: an XKB group toggle such as
     /// `grp:caps_toggle`, or the built-in Super+Space.
     pub fn take_input_source_change(&mut self, state: &mut State) -> Option<u32> {
+        // A remote keymap's layouts are not the user's input sources.
+        if self.remote_keymap.held.is_some() {
+            return None;
+        }
         let (locked, _) = self.locked_layout(state)?;
         (std::mem::replace(&mut self.shell_layout, locked) != locked).then_some(locked)
     }

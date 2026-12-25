@@ -161,6 +161,9 @@ class ControlledGuest:
         self.budgets = []
         self.order = []
         self.overview_open = True
+        # A fresh Tuna profile shows the welcome dialog over the overview; it
+        # holds the keyboard until its own Escape.
+        self.welcome_open = profile == 'tuna'
         self.active, self.action, self.stamp = 'settings', 0, 0
         self.frame_count, self.stopped, self.capture_changed = 0, False, False
         self.stop_value = None
@@ -296,7 +299,10 @@ class ControlledGuest:
             key, down = event['data']['key']['data'], event['data']['down']
             self.order.append(('input', key, down))
             if key == 'esc' and down:
-                self.overview_open = False
+                if self.welcome_open:
+                    self.welcome_open = False
+                else:
+                    self.overview_open = False
             if down:
                 self.keys.add(key)
                 if key in ('tab', 'f6'):
