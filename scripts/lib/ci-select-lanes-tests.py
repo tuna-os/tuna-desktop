@@ -126,6 +126,10 @@ class Selection(unittest.TestCase):
                      "scripts/tuna-overview-transitions-reference",
                      "scripts/lib/tuna-overview-transitions-reference-tests.py",
                      "tests/gnome-reference/overview-transitions.js",
+                     "scripts/tuna-overview-hover-panel-reference",
+                     "scripts/lib/tuna-overview-hover-panel-reference-tests.py",
+                     "scripts/lib/tuna-overview-hover-panel-tests.mjs",
+                     "tests/gnome-reference/overview-hover-panel.js",
                      "scripts/tuna-pointer-a11y-reference",
                      "scripts/lib/tuna-pointer-a11y-reference-tests.py",
                      "tests/gnome-reference/pointer-a11y.js",
@@ -378,6 +382,9 @@ class Selection(unittest.TestCase):
             self.assertIn("desktop-proofs", pr(path), path)
         # Its nested proof (G-MOSAIC-FLOAT and the other gates) runs there.
         self.assertIn("gtk-shell", pr("crates/compositor/src/windows/mosaic.rs"))
+        # The slide's axis is proven by gtk-shell's G-SCROLL-VERTICAL-SLIDE:
+        # its own mapping, whatever CORE holds.
+        self.assertIn("gtk-shell", dict(m.CODE_OWNED)["crates/compositor/src/workspace_slide.rs"])
         # So does the strip's D-Bus interface's (G-SCROLL-SCRIPTING).
         self.assertIn("gtk-shell", pr("crates/compositor/src/strip_dbus.rs"))
         # The vkms gates (D-*) live in the DRM smoke; its qualification
@@ -466,11 +473,15 @@ class Selection(unittest.TestCase):
         for path in ("scripts/tuna-magnifier-proof", "scripts/lib/tuna-magnifier-probe.py",
                      "scripts/lib/tuna-magnifier-pixels.py", "scripts/lib/tuna-caret-probe.py"):
             self.assertEqual(pr(path), ["gtk-shell"], path)
+        # G-SWITCH-USER-LOCK is in the lock proof, whatever the rotation picks.
+        for run in range(len(m.ROTATION)):
+            self.assertIn("gtk-shell", pr("crates/shell-gtk/src/user_switch.rs", run=run))
         self.assertEqual(pr("scripts/lib/vm_unlock_wake.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_notify_lock.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_notify_app.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_notify_persist.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_notify_sound.py"), ["arch-package", "marlin-vm"])
+        self.assertEqual(pr("scripts/lib/vm_notify_settings.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_usb_protection.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_removable_media.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_mount_handler.py"), ["arch-package", "marlin-vm"])
@@ -650,8 +661,8 @@ class Selection(unittest.TestCase):
                 with self.subTest(path=path, run=run):
                     lanes = pr(path, run=run)
                     self.assertTrue({"portal-security", "gtk-shell", "arch-package"} <= set(lanes))
-        # R-EIS-REFRESH (#590): only remote-security drives a genuine
-        # portal's libei connection through a keymap change.
+        # R-EIS-REFRESH, R-EIS-MODIFIERS (#590): only remote-security drives a
+        # genuine portal's libei connection through a keymap or lock change.
         for run in range(len(m.ROTATION)):
             with self.subTest(run=run):
                 lanes = pr("crates/compositor/src/mutter/remote_eis.rs", run=run)

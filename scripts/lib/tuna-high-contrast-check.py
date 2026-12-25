@@ -4,6 +4,7 @@
 Usage:
   tuna-high-contrast-check.py controls DUMP.json STATE.json ON_DUMP.json ON_STATE.json OFF ON AGAIN NAME...
   tuna-high-contrast-check.py text DUMP.json OFF ON AGAIN NAME
+  tuna-high-contrast-check.py dash STATE.json OFF ON AGAIN
 
 OFF, ON and AGAIN are frames (PNG) of one open surface with
 org.gnome.desktop.a11y.interface high-contrast off, on, and off again.
@@ -21,7 +22,11 @@ darker menu.
 screen's. Its text must stand out from the dialog's card more in ON than
 in OFF.
 
-Both must be in AGAIN as they were in OFF. Only the named nodes' own
+`dash` takes the open overview. The compositor's state places the dash's
+layer, and its top padding is read: no edge in OFF, one well above its
+fill in ON.
+
+Each must be in AGAIN as they were in OFF. Only the named nodes' own
 rectangles are read, so a clock or a status that changes by itself does
 not count.
 """
@@ -112,6 +117,36 @@ def control_problem(off, on, again, rect, rect_on=None):
     return None if restored(off, again, rect) else "it did not return to its look with high contrast off"
 
 
+def dash_rect(state):
+    """The rectangle of the dash's layer surface, on the screen."""
+    found = [layer["rect"] for layer in state["layers"]
+             if layer.get("namespace") == "tuna-shell-dash"]
+    if len(found) != 1:
+        raise ValueError(f"{len(found)} dash layers, not one")
+    return found[0]
+
+
+def dash_problem(off, on, again, rect):
+    """Why the dash at RECT did not gain and lose its edge, or None."""
+    x, y, width, _ = rect
+    middle = x + width // 2
+
+    def look(pixel):
+        # Down from the surface's top, short of the icons 12px below it.
+        column = [luminance(pixel(middle, y + row)) for row in range(8)]
+        return column[-1], max(column)
+
+    (fill, peak), (fill_on, peak_on) = look(off), look(on)
+    print(f"  fill {fill:.0f} -> {fill_on:.0f}, outline {peak:.0f} -> {peak_on:.0f}")
+    if peak - fill > FLAT:
+        return "it is outlined with high contrast off"
+    if peak_on - fill_on < OUTLINE:
+        return "high contrast gave it no outline"
+    # `restored` reads 4px around what it is given.
+    strip = [middle - 16, y + 4, 32, 4]
+    return None if restored(off, again, strip) else "it did not return to its look with high contrast off"
+
+
 def text_problem(off, on, again, rect):
     """Why the text in RECT did not gain contrast and lose it again, or None."""
     (back, text), (back_on, text_on) = text_look(off, rect), text_look(on, rect)
@@ -142,6 +177,9 @@ def main(argv):
     elif argv[:1] == ["text"] and len(argv) == 6:
         dumps = [(load(argv[1]), None)]
         paths, names, check = argv[2:5], argv[5:], text_problem
+    elif argv[:1] == ["dash"] and len(argv) == 5:
+        dumps = [(None, load(argv[1]))]
+        paths, names, check = argv[2:5], ["dash"], dash_problem
     else:
         print(__doc__, file=sys.stderr)
         return 2
@@ -150,7 +188,8 @@ def main(argv):
     for name in names:
         print(f"tuna-high-contrast-check: {name}")
         try:
-            rects = [bounds(nodes, name) if state is None else
+            rects = [dash_rect(state) if nodes is None else
+                     bounds(nodes, name) if state is None else
                      in_popup(nodes, state, bounds(nodes, name, ("button", "push button", "toggle button")))
                      for nodes, state in dumps]
             problem = check(*pixels, *rects)

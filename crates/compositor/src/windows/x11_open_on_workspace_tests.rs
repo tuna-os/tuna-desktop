@@ -32,7 +32,7 @@ impl Desktop {
         manager.reconcile_dynamic_workspaces(
             false,
             Duration::ZERO,
-            800,
+            (1280, 800),
             tuna_shell_control::motion::MotionPolicy::default(),
         );
         assert_eq!(manager.model.workspaces(), &[0, 1, 2]);

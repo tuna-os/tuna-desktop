@@ -10,12 +10,12 @@ use std::collections::BTreeSet;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::OnceLock;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use tuna_extension::broker::{Contribution, Outcome, Session};
-use tuna_extension::protocol::{write_frame, FrameReader};
+use tuna_extension::protocol::{write_frame, Event, FrameReader, IconTone};
 use tuna_extension::supervisor::launch;
 use tuna_extension::Manifest;
 
@@ -90,6 +90,17 @@ fn manifest(id: &str, bin: &str, dir: &Path) -> Manifest {
 
 /// Launch `m` and wait until its contribution `key` satisfies `want`.
 fn shows(m: &Manifest, key: &str, want: impl Fn(&Contribution) -> bool) -> bool {
+    shows_after(m, &[], key, want).is_some()
+}
+
+/// As [`shows`], sending `events` once the extension subscribes to a
+/// topic. Returns the session, to see what else it holds.
+fn shows_after(
+    m: &Manifest,
+    events: &[Event],
+    key: &str,
+    want: impl Fn(&Contribution) -> bool,
+) -> Option<Session> {
     let mut launched = launch(m).expect("launch");
     assert!(launched.sandbox.filesystem, "confined");
     launched
@@ -100,21 +111,88 @@ fn shows(m: &Manifest, key: &str, want: impl Fn(&Contribution) -> bool) -> bool 
     let mut session = Session::new(m, &BTreeSet::new(), start);
     let mut frames = FrameReader::new();
     let mut found = false;
+    let mut sent = false;
     while !found && start.elapsed() < Duration::from_secs(15) {
         let Ok(frame) = frames.read_frame(&mut launched.socket) else {
             break;
         };
         let Some(frame) = frame else { continue };
-        if let Outcome::Welcome(event) | Outcome::Reply(event) =
-            session.handle_frame(&frame, Instant::now()).unwrap()
-        {
-            write_frame(&mut launched.socket, &event).unwrap();
+        match session.handle_frame(&frame, Instant::now()).unwrap() {
+            Outcome::Welcome(event) | Outcome::Reply(event) => {
+                write_frame(&mut launched.socket, &event).unwrap();
+            }
+            Outcome::Subscribed if !sent => {
+                sent = true;
+                for event in events {
+                    write_frame(&mut launched.socket, event).unwrap();
+                }
+            }
+            _ => {}
         }
         found = session.contribution(key).is_some_and(&want);
     }
     let _ = launched.child.kill();
     let _ = launched.child.wait();
-    found
+    found.then_some(session)
+}
+
+fn status(topic: &str, value: serde_json::Value) -> Event {
+    Event::Status {
+        topic: topic.to_owned(),
+        value,
+    }
+}
+
+/// A machine up for an hour whose update was staged `days` days ago.
+fn staged(days: u64) -> [Event; 2] {
+    let now = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    [
+        status("uptime", serde_json::json!({ "seconds": 3600 })),
+        status(
+            "restart-pending",
+            serde_json::json!({
+                "pending": true, "since": now - days * 86_400, "source": "ostree"
+            }),
+        ),
+    ]
+}
+
+/// The shipped Power Status manifest, with its settings in a keyfile under
+/// `dir` whose `power-button` is `power_button`.
+fn power_status(dir: &Path, power_button: bool) -> Manifest {
+    let shipped = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../share/tuna/extensions/schemas/org.tuna.extensions.power-status.gschema.xml");
+    std::fs::copy(shipped, dir.join("power-status.gschema.xml")).unwrap();
+    assert!(std::process::Command::new("glib-compile-schemas")
+        .arg(dir)
+        .status()
+        .unwrap()
+        .success());
+    let keyfile = dir.join("config/glib-2.0/settings");
+    std::fs::create_dir_all(&keyfile).unwrap();
+    std::fs::write(
+        keyfile.join("keyfile"),
+        format!("[org/tuna/extensions/power-status]\npower-button={power_button}\n"),
+    )
+    .unwrap();
+    let mut m = manifest(
+        "org.tuna.extensions.PowerStatus",
+        env!("CARGO_BIN_EXE_tuna-ext-power-status"),
+        dir,
+    );
+    m.exec = dir.join("configured");
+    script(
+        &m.exec,
+        &format!(
+            "export TUNA_EXTENSION_SCHEMA_DIR=\"{0}\" GSETTINGS_BACKEND=keyfile \
+             XDG_CONFIG_HOME=\"{0}/config\"\nexec \"{0}/wrapper\"",
+            dir.display()
+        ),
+    );
+    m
 }
 
 #[test]
@@ -122,30 +200,18 @@ fn power_status_reports_a_staged_update_under_its_sandbox() {
     if skip_without_landlock(1) {
         return;
     }
-    let secret: PathBuf = home().join("secret");
+    home();
     let dir = tempfile::tempdir().unwrap();
-    // Reports a staged image only when the user's files are out of reach.
-    script(
-        &dir.path().join("bootc"),
-        &format!(
-            "cat \"{}\" >/dev/null 2>&1 && exit 1\necho '{{\"status\":{{\"staged\":{{}}}}}}'",
-            secret.display()
-        ),
-    );
-    let m = manifest(
-        "org.tuna.extensions.PowerStatus",
-        env!("CARGO_BIN_EXE_tuna-ext-power-status"),
-        dir.path(),
-    );
-    // A machine up for 30 days says so instead: either is the menu.
-    assert!(shows(&m, "status", |c| matches!(
+    let m = power_status(dir.path(), false);
+    assert!(shows_after(&m, &staged(0), "status", |c| matches!(
         c,
-        Contribution::PanelMenu { tooltip, .. } if tooltip.starts_with("Restart ")
-    )));
+        Contribution::PanelMenu { tooltip, .. } if tooltip == "Restart to finish updating"
+    ))
+    .is_some());
 }
 
-/// The tooltip and the power button's tone for an update marker written
-/// `days` ago on a machine up for an hour, from the real binary.
+/// The top-bar icon's tone, or with `power-button` the power button's, for
+/// an update staged `days` ago, from the real binary.
 #[test]
 fn power_status_turns_red_once_an_update_has_waited_a_week() {
     if skip_without_landlock(1) {
@@ -153,47 +219,36 @@ fn power_status_turns_red_once_an_update_has_waited_a_week() {
     }
     home();
     for (days, tone, tooltip) in [
-        (0, "warning", "Restart to finish updating"),
-        (8, "error", "Restart recommended: update waiting 8 days"),
+        (0, IconTone::Warning, "Restart to finish updating"),
+        (
+            8,
+            IconTone::Error,
+            "Restart recommended: update waiting 8 days",
+        ),
     ] {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().join("root");
-        std::fs::create_dir_all(root.join("proc")).unwrap();
-        std::fs::create_dir_all(root.join("run/ostree")).unwrap();
-        std::fs::write(root.join("proc/uptime"), "3600.00 3600.00\n").unwrap();
-        let marker = std::fs::File::create(root.join("run/ostree/staged-deployment")).unwrap();
-        marker
-            .set_modified(std::time::SystemTime::now() - Duration::from_secs(days * 86_400))
-            .unwrap();
-        script(&dir.path().join("bootc"), "exit 1");
-        let mut m = manifest(
-            "org.tuna.extensions.PowerStatus",
-            env!("CARGO_BIN_EXE_tuna-ext-power-status"),
-            dir.path(),
-        );
-        m.exec = dir.path().join("rooted");
-        script(
-            &m.exec,
-            &format!(
-                "export TUNA_POWER_STATUS_ROOT=\"{}\"\nexec \"{}\"",
-                root.display(),
-                dir.path().join("wrapper").display()
-            ),
-        );
-        assert!(
-            shows(&m, "status", |c| matches!(
+        let m = power_status(dir.path(), false);
+        let session = shows_after(&m, &staged(days), "status", |c| {
+            matches!(
                 c,
-                Contribution::PanelMenu { tooltip: shown, .. } if shown == tooltip
-            )),
-            "{days} days: {tooltip}"
-        );
-        assert!(
-            shows(&m, "power", |c| matches!(
+                Contribution::PanelMenu { tooltip: shown, icon, tone: toned, .. }
+                    if shown == tooltip && icon == "system-reboot-symbolic" && *toned == tone
+            )
+        })
+        .unwrap_or_else(|| panic!("{days} days: {tooltip}"));
+        assert!(session.contribution("power").is_none(), "{days} days");
+
+        let dir = tempfile::tempdir().unwrap();
+        let m = power_status(dir.path(), true);
+        let session = shows_after(&m, &staged(days), "power", |c| {
+            matches!(
                 c,
-                Contribution::Decoration { tone: shown, .. } if shown.as_str() == tone
-            )),
-            "{days} days: {tone}"
-        );
+                Contribution::Decoration { tone: shown, .. }
+                    if Some(shown.as_str()) == tone.name()
+            )
+        })
+        .unwrap_or_else(|| panic!("{days} days: {tone:?}"));
+        assert!(session.contribution("status").is_none(), "{days} days");
     }
 }
 

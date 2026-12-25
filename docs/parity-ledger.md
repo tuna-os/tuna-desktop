@@ -46,7 +46,8 @@ those still require a native seat/DRM proof. No row status is upgraded.
 GNOME 51 takes no typed reply in a notification. Tuna advertises the
 freedesktop `inline-reply` extension and answers with `NotificationReplied`,
 and takes a reply for `org.gtk.Notifications` buttons with the purpose
-`im.reply-with-text`, though not yet from sandboxed apps through the portal
+`im.reply-with-text`; from sandboxed apps, the portal path needs the patched
+xdg-desktop-portal-gnome
 ([P-EX-18](parity/P-EX-18.md), [notifications.md](notifications.md#inline-reply)).
 It is a deliberate addition, not a parity claim.
 

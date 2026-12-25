@@ -1,0 +1,226 @@
+#!/usr/bin/python3
+"""Distil a GNOME 51 preview hover capture into tests/gnome-reference/overview-hover-panel-reference.json.
+
+Usage: tuna-overview-hover-panel-reference [--capture DIR] [--out FILE] [--publish]
+
+DIR is the output of `scripts/tuna-gnome-reference --overview-hover-panel`
+(overview-hover-panel.json, its frames and image.txt; default
+target/gnome-reference-overview-hover-panel). For each direction (pointer onto
+a window preview and off it) the reference keeps the transitions GNOME ran and,
+as one list per value with an entry per sample time, the preview's window,
+title and close button. The panel background is not captured;
+overview-hover-panel.js says why. A capture that failed, lacks a direction,
+sample, frame or field, has a direction without transitions, or one whose
+sampled values never move is rejected, so a partial capture cannot become the
+measured reference.
+
+--publish also prints the reference as one compact JSON line, the last line of
+stdout, prefixed OVERVIEW-HOVER-PANEL-REFERENCE, and appends it to the step
+summary. In GitHub Actions it adds a notice for the identity and one for each
+direction; a direction too long for one notice continues in further ones, whose
+texts join to its JSON. A rejected capture still fails, after its raw
+measurements are printed on a line prefixed OVERVIEW-HOVER-PANEL-RAW, and emits
+no notice.
+"""
+import argparse
+import hashlib
+import json
+import math
+import os
+import sys
+from pathlib import Path
+
+root = Path(__file__).resolve().parent.parent
+SCRIPT = root / "tests/gnome-reference/overview-hover-panel.js"
+TIMES = [0, 50, 100, 150, 200, 250]
+PARTS = ("window", "title", "close_button")
+# Direction: whether the overlay is shown once settled.
+DIRECTIONS = {"hover-enter": True, "hover-leave": False}
+# The values hovering animates.
+MOVING = (("window", "scale"), ("title", "opacity"), ("close_button", "opacity"))
+NOTICE_LIMIT = 4096  # GitHub cuts a longer notice
+TITLE = "GNOME 51 overview hover"
+
+
+def fail(message):
+    raise SystemExit(f"tuna-overview-hover-panel-reference: {message}")
+
+
+def is_number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def number(where, record, name):
+    if not is_number(record.get(name)):
+        fail(f"{where}: missing {name}")
+    return record[name]
+
+
+def text(where, record, name):
+    if not isinstance(record.get(name), str) or not record[name]:
+        fail(f"{where}: missing {name}")
+    return record[name]
+
+
+def pair(where, record, name, length):
+    value = record.get(name)
+    if not isinstance(value, list) or len(value) != length or not all(map(is_number, value)):
+        fail(f"{where}: missing {name}")
+    return value
+
+
+def distil_part(where, record, name):
+    if not isinstance(record.get(name), dict):
+        fail(f"{where}: missing {name}")
+    actor, where = record[name], f"{where}: {name}"
+    if not isinstance(actor.get("visible"), bool):
+        fail(f"{where}: missing visible")
+    # An actor that is hidden may never have been laid out.
+    rect = actor.get("rect")
+    if actor["visible"] or (isinstance(rect, list) and all(map(is_number, rect))):
+        rect = pair(where, actor, "rect", 4)
+    else:
+        rect = None
+    return {
+        "visible": actor["visible"],
+        "opacity": number(where, actor, "opacity"),
+        "paint_opacity": number(where, actor, "paint_opacity"),
+        "scale": pair(where, actor, "scale", 2),
+        "rect": rect,
+    }
+
+
+def distil_record(where, record, directory):
+    path = directory / text(where, record, "png")
+    if not path.is_file() or not path.stat().st_size:
+        fail(f"{where}: frame {record['png']} is missing")
+    return {name: distil_part(where, record, name) for name in PARTS}
+
+
+def columns(records):
+    """One list per value instead of one record per sample, to fit a notice."""
+    return {name: {field: [r[name][field] for r in records] for field in records[0][name]}
+            for name in PARTS}
+
+
+def distil_direction(direction, directory):
+    name = direction["name"]
+    if not direction["transitions"]:
+        fail(f"{name}: GNOME ran no transition")
+    transitions = []
+    for t in direction["transitions"]:
+        where = f"{name}: transition"
+        transitions.append({k: text(where, t, k) for k in ("part", "target", "property", "mode")}
+                           | {k: number(where, t, k) for k in ("duration_ms", "delay_ms", "since_ms")})
+        if not t["duration_ms"] > 0:
+            fail(f"{where} of {t['property']} has no duration")
+
+    sampled = [s.get("t_ms") for s in direction["samples"]]
+    if sampled != TIMES:
+        fail(f"{name}: samples at {sampled}, expected {TIMES}")
+    samples = [distil_record(f"{name} at {s['t_ms']} ms", s, directory) for s in direction["samples"]]
+    for part, field in MOVING:
+        if all(s[part][field] == samples[0][part][field] for s in samples):
+            fail(f"{name}: {part} {field} never moves")
+
+    if not direction.get("settled"):
+        fail(f"{name}: missing settled")
+    settled = distil_record(f"{name} settled", direction["settled"], directory)
+    shown = DIRECTIONS[name]
+    if any(settled[part]["visible"] is not shown for part in ("title", "close_button")):
+        fail(f"{name}: settled with the overlay {'hidden' if shown else 'shown'}")
+    return {"name": name, "transitions": transitions, "t_ms": TIMES, **columns(samples), "settled": settled}
+
+
+def distil(capture, image, directory):
+    if capture.get("error"):
+        fail(f"capture failed in {capture.get('stage')}: {capture['error']}")
+    for field in ("gnome_shell", "monitor", "directions"):
+        if capture.get(field) is None:
+            fail(f"capture is missing {field}")
+    identity = image.split()
+    if len(identity) < 2 or identity[0] != "image":
+        fail("image.txt has no image identity")
+    names = [d.get("name") for d in capture["directions"]]
+    if names != list(DIRECTIONS):
+        fail(f"directions are {names}, expected {list(DIRECTIONS)}")
+    return rounded({
+        "gnome": {
+            "gnome_shell": capture["gnome_shell"],
+            "monitor": capture["monitor"],
+            "image": identity,
+            "overview_hover_panel_js_sha256": hashlib.sha256(SCRIPT.read_bytes()).hexdigest(),
+            "source": "https://gitlab.gnome.org/GNOME/gnome-shell/-/blob/51.0/js/ui/windowPreview.js",
+        },
+        "directions": [distil_direction(d, directory) for d in capture["directions"]],
+    })
+
+
+def rounded(value):
+    if isinstance(value, float):
+        return round(value, 4)
+    if isinstance(value, list):
+        return [rounded(v) for v in value]
+    if isinstance(value, dict):
+        return {k: rounded(v) for k, v in value.items()}
+    return value
+
+
+def compact(value):
+    return json.dumps(value, separators=(",", ":"))
+
+
+def messages(value):
+    """The value's JSON, escaped for a workflow command, in parts under the limit."""
+    parts = [""]
+    for char in compact(value):  # its line breaks are already \\n
+        char = "%25" if char == "%" else char
+        if len(parts[-1]) + len(char) >= NOTICE_LIMIT:
+            parts.append("")
+        parts[-1] += char
+    return parts
+
+
+def publish(reference):
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        identity = {k: v for k, v in reference.items() if k != "directions"}
+        for title, value in ((TITLE, identity), *((f"{TITLE}: {d['name']}", d) for d in reference["directions"])):
+            parts = messages(value)
+            for i, part in enumerate(parts, 1):
+                suffix = f" ({i} of {len(parts)})" if len(parts) > 1 else ""
+                print(f"::notice title={title}{suffix}::{part}")
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with open(summary, "a") as f:
+            f.write(f"### {TITLE}\n\n```json\n{json.dumps(reference, indent=1)}\n```\n")
+    print(f"OVERVIEW-HOVER-PANEL-REFERENCE {compact(reference)}")
+
+
+def main(argv):
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--capture", type=Path, default=root / "target/gnome-reference-overview-hover-panel")
+    p.add_argument("--out", type=Path, default=root / "tests/gnome-reference/overview-hover-panel-reference.json")
+    p.add_argument("--publish", action="store_true",
+                   help="print the reference, or a rejected capture's raw measurements, for the job log")
+    a = p.parse_args(argv)
+    try:
+        capture = json.loads((a.capture / "overview-hover-panel.json").read_text())
+        image = (a.capture / "image.txt").read_text()
+    except (OSError, ValueError) as e:
+        fail(f"cannot read the capture in {a.capture}: {e}")
+    try:
+        reference = distil(capture, image, a.capture)
+    except (SystemExit, AttributeError, KeyError, TypeError) as e:
+        if a.publish:
+            print(f"OVERVIEW-HOVER-PANEL-RAW {compact(capture)}", flush=True)
+        if isinstance(e, SystemExit):
+            raise
+        fail(f"capture is malformed: {e!r}")
+    a.out.parent.mkdir(parents=True, exist_ok=True)
+    a.out.write_text(json.dumps(reference, indent=1) + "\n")
+    print(f"tuna-overview-hover-panel-reference: GNOME {capture['gnome_shell']} preview hover -> {a.out}")
+    if a.publish:
+        publish(reference)
+
+
+main(sys.argv[1:])

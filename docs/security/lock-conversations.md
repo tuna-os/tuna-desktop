@@ -471,6 +471,8 @@ idle or sleep lock), origin loss or unlock cancels the conversation.
   background method only while its reader waits, and G-LOCK-OTHER-USER that
   "Log in as another user" switches to GDM's login session (a mocked logind
   seat, `scripts/lib/tuna-seat-mock.py`) and leaves this one locked.
+  G-SWITCH-USER-LOCK checks that Switch User… in the power menu switches
+  only after the compositor's lock, and not at all when that is late.
   `scripts/tests/test_tuna_lock_auth_fixtures.py` proves the fixtures.
 - `scripts/tuna-vm-lane` V-SLEEP-AUTH-FAIL-CLOSED and V-AUTH-FAIL-CLOSED
   (marlin-vm, KVM, CI only): a real delayed PAM helper of an open

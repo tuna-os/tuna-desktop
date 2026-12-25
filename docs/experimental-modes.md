@@ -78,6 +78,10 @@ Choose *Mosaic* in the Window Layout tile's menu, or:
 gsettings set org.tuna.shell.wm layout-mode mosaic
 ```
 
+Mosaic has no tour yet (#2015). The compositor already reports what such a
+tour would wait for, as the named feature `mosaic_event`
+(`crates/compositor/src/mosaic_events.rs`).
+
 The compositor reads the key live. Going back to `windowed` leaves every
 window where it is, floating.
 

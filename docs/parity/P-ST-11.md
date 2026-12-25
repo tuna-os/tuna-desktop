@@ -4,7 +4,7 @@
 
 **Status:** partial
 
-**Owner:** Remaining under [#365](https://github.com/tuna-os/tuna-desktop/issues/365): V-LOCK-POWER-MENU reads `differs` from GNOME 51. Decided, not a remaining gap and not a parity pass: V-LOCK-BACKGROUND-COLORS also reads `differs`, a deliberate deviation, kept by owner decision (#365). Tracked elsewhere: the 11 `observable proof pending` keys in [#1049](https://github.com/tuna-os/tuna-desktop/issues/1049) (4 keyboard beeps, moved to the post-v1 hardware matrix), [#361](https://github.com/tuna-os/tuna-desktop/issues/361) (4 autorun keys) and [#356](https://github.com/tuna-os/tuna-desktop/issues/356) (3 privacy keys), and the 2 unimplemented keys in [#356](https://github.com/tuna-os/tuna-desktop/issues/356) and [#347](https://github.com/tuna-os/tuna-desktop/issues/347).
+**Owner:** No gate remains under [#365](https://github.com/tuna-os/tuna-desktop/issues/365). Decided, not a remaining gap and not a parity pass: V-LOCK-BACKGROUND-COLORS also reads `differs`, a deliberate deviation, kept by owner decision (#365). Tracked elsewhere: the 11 `observable proof pending` keys in [#1049](https://github.com/tuna-os/tuna-desktop/issues/1049) (4 keyboard beeps, moved to the post-v1 hardware matrix), [#361](https://github.com/tuna-os/tuna-desktop/issues/361) (4 autorun keys) and [#356](https://github.com/tuna-os/tuna-desktop/issues/356) (3 privacy keys), and the 2 unimplemented keys in [#356](https://github.com/tuna-os/tuna-desktop/issues/356) and [#347](https://github.com/tuna-os/tuna-desktop/issues/347).
 
 **Tests:**
 
@@ -39,8 +39,9 @@ Every one of the 428 desktop keys names its GNOME 51 enforcing owner in the [inv
 `scripts/tuna-settings-inventory-check` and `scripts/lib/settings-inventory-check-tests.py` enforce categories, citations, id existence and that keys gnome-control-center 51.0 writes carry an observable gate or an open issue.
 Stale `Ignored` and `observable proof pending` rows corrected (locate-pointer, switch-panels, bells, per-app notifications, tablets, background gradients, document/monospace/font-rendering, WM keybindings, `user-switch-enabled`, unlock-dialog `disable-user-switching`, `screen-reader-enabled`, pointer `natural-scroll`/`disable-while-typing`/`left-handed`, `search-providers disabled`, `visual-bell`/`visual-bell-type`), and `Via GTK` rows that the compositor or shell also reads live (`cursor-theme`, `cursor-size`, `event-sounds`, `theme-name`).
 The lock-screen power rows that follow `restart-enabled` have nested gates (`proof:G-LOCK-POWER-MENU`, `proof:G-LOCK-POWER-UNLOCK`);
-V-LOCK-POWER-MENU (`scripts/lib/vm_lockdown_gates.py`) checks on the installed Marlin image that `Power` is absent at the default and follows the key live, that a click opens `Restart…` and `Power Off…` and Escape closes them, and that the countdown `Restart…` shows on the lock surface goes away on Cancel, the session locked throughout.
-It confirms no restart or power-off from the lock screen.
+The lock screen offers Suspend whatever `restart-enabled` says, as GNOME 51 does, and `proof:G-LOCK-POWER-MENU` presses it: logind is asked through the session manager, with no confirmation and the session still locked.
+V-LOCK-POWER-MENU (`scripts/lib/vm_lockdown_gates.py`) checks on the installed Marlin image that `Power` offers `Suspend` alone at the default and adds `Restart…` and `Power Off…` live with the key, that Escape closes the rows, and that the countdown `Restart…` shows on the lock surface goes away on Cancel, the session locked throughout.
+It never presses Suspend and confirms no restart or power-off from the lock screen.
 The desktop background's `primary-color`, `secondary-color` and `color-shading-type` have nested gates too (`proof:G-WALLPAPER-COLORS`, `proof:G-WALLPAPER-COLORS-RESTART`);
 V-BACKGROUND-COLORS (`scripts/lib/vm_desktop_gates.py`) proves all three on the installed Marlin image's framebuffer, live, on one output at scale 1.
 Nested gates also cover `accent-color`, on the compositor's tile preview (`proof:G-ACCENT-COLOR`; `proof:G-ACCENT-COLOR-RESTART` proves republication only), and `icon-theme`, on an overview search result (`proof:G-ICON-THEME`, `proof:G-ICON-THEME-RESTART`);
@@ -61,7 +62,7 @@ The GNOME 51 side of the eight pairs (V-BACKGROUND-COLORS, V-ACCENT-COLOR, V-LOC
 It ran in [run 51665468205](https://github.com/tuna-os/tuna-desktop/actions/runs/51665468205) on image `7d76afe8f1a5fedede6f224843decf91772604b3eb0fe67cb6775913319879d1` (`gnome-shell-51.2-1.fc45`, `mutter-51.2-1.fc45`, `gtk4-4.24.2-2.fc45`, `mesa-dri-drivers-26.3.3-1.fc45`).
 The verdicts below are the judge's on that run's artifact.
 Another capture, [run 51663535308](https://github.com/tuna-os/tuna-desktop/actions/runs/51663535308), ran on image `87728d7ffca23b1ee9fc1a2f53be8d759d2dfaccb1d140f61f02bd6845d07a7f` (`gnome-shell-51.2-1.fc45`, `mutter-51.2-1.fc45`, `gtk4-4.24.2-2.fc45`, `mesa-dri-drivers-26.3.3-1.fc45`).
-Every scene was conclusive, and its `settings-scenes-reference.json` (artifact `gnome51-settings-scenes`) gives the same eight verdicts as the table below.
+Every scene was conclusive, and its `settings-scenes-reference.json` (artifact `gnome51-settings-scenes`) gives the same eight verdicts as run 51665468205 did with the judge of that time.
 
 An earlier capture, [run 51652681713](https://github.com/tuna-os/tuna-desktop/actions/runs/51652681713), ran before a fix to the fixture's session manager, on GNOME Shell 51.2 (`gnome-shell-51.2-1.fc45`, `mutter-51.2-1.fc45`, `gtk4-4.24.2-2.fc45`; `image.txt` image `8fccfcb9308d133564fb625511cc2c13c2539487a4ac8c3900dd611d5cfd1c9d`), headless at 1280x800.
 It gave the same verdicts for the other seven pairs; V-LOCK-POWER-MENU was inconclusive there.
@@ -71,7 +72,7 @@ It gave the same verdicts for the other seven pairs; V-LOCK-POWER-MENU was incon
 | V-BACKGROUND-COLORS | same | |
 | V-ACCENT-COLOR | same | |
 | V-LOCK-BACKGROUND-COLORS | differs | In all five states the lock screen showed `(166, 0, 166)`, the magenta desktop dimmed, and none of the `org.gnome.desktop.screensaver` colours or shadings |
-| V-LOCK-POWER-MENU | differs | The Power button was shown on the lock screen with `restart-enabled` at its default and again after reset; its menu then held `Suspend`, with no `Restart…` or `Power Off…`. In run 51663535308 that menu's `Suspend` row sat under its `Power Off` header, and with `restart-enabled` true the rows were `Suspend`, `Restart…` and `Power Off…` |
+| V-LOCK-POWER-MENU | same | |
 | V-ICON-THEME | same | |
 | V-SEARCH-DISABLE-EXTERNAL | same | |
 | V-SEARCH-ENABLED | same | |
@@ -93,7 +94,9 @@ Tuna Desktop keeps drawing its lock-screen background from `org.gnome.desktop.sc
 It preserves working, tested behaviour; the inventory marks these keys as exposed by GNOME Settings' background panel; and the choice can be reversed later.
 This is not GNOME parity.
 
-The likely cause of the V-LOCK-POWER-MENU difference, from GNOME Shell 51.2's source rather than from the capture, is that it offers Suspend on the lock screen whatever `restart-enabled` says (`js/misc/systemActions.js`).
+The V-LOCK-POWER-MENU verdict is the updated judge applied to the existing capture of run 51665468205, not a new capture: the judge as it first ran read `differs`, because it expected no Power button at the default.
+GNOME showed the button there and after reset, with `Suspend` alone under its `Power Off` header, and `Suspend`, `Restart…` and `Power Off…` with `restart-enabled` true.
+Run 51663535308 recorded the old judge's verdicts.
 The capture's accent scene opens GNOME's tile preview directly, not by a held drag.
 The capture's V-LOCK-POWER-MENU verdict covers the Power button and its rows only, not the gate's Escape, confirmation and Cancel steps.
 Key-count coverage is not behaviour coverage: 11 GNOME-Settings-exposed implemented keys still have only consumer tests (listed as `observable proof pending`), and 2 keys are unimplemented ([#356](https://github.com/tuna-os/tuna-desktop/issues/356) and [#347](https://github.com/tuna-os/tuna-desktop/issues/347))

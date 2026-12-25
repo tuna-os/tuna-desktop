@@ -84,6 +84,14 @@
 #                   seat); a click activates GDM's login session on the
 #                   seat, brings the clock back, which has no button, and
 #                   stays locked
+#   G-SWITCH-USER-LOCK
+#     R-MENU-ROW    Switch User… in the power menu locks the session, then
+#                   activates GDM's login session, once
+#     R-NO-LOCK     while the compositor is stopped the row switches nothing
+#                   and gives up; the lock that comes once it runs again
+#                   switches nothing either
+#     R-POLICY      with disable-lock-screen set the row switches without
+#                   locking, as GNOME does
 #   G-LOCK-AUTH-CHOICE-LIST
 #     L-CHOICE-LIST (emulated GDM and card, a second nested session without
 #                   pam_wrapper) in a session GDM started, a card with two
@@ -229,6 +237,7 @@ ledger_id() {
         P-*) echo G-LOCK-AUTH-SSSD-SMARTCARD ;;
         M-*) echo G-LOCK-AUTH-METHOD ;;
         U-*) echo G-LOCK-OTHER-USER ;;
+        R-*) echo G-SWITCH-USER-LOCK ;;
         Z-*) echo G-LOCK-AUTH-HYGIENE ;;
         *) echo "G-LOCK-AUTH-$1" ;;
     esac
@@ -275,6 +284,8 @@ finish() {
         echo "$(ledger_id "$CURRENT_CASE") fail [$CURRENT_CASE] exited with status $status" >>"$ASSERTIONS"
     fi
     [ -s "$CSTATE" ] && snapshot_state "$CSTATE" "$ARTIFACTS/final-state.json"
+    # R-NO-LOCK stops the compositor: it has to run to end.
+    [ -z "$COMPOSITOR_PID" ] || kill -CONT "$COMPOSITOR_PID" 2>/dev/null
     # The compositor first, so its shell and conversations retire while
     # their buses are still there; then the buses and services.
     stop_pid "$COMPOSITOR_PID"
@@ -1259,6 +1270,101 @@ lift
 to_code_step
 unlock_with_code
 pass U-OTHER-USER "'$OTHER_USER' appears bottom right beside the prompt with the second user, and is absent without a seat and on the clock; a click calls logind ActivateSessionOnSeat(c5, seat0) for GDM's login session, cancels the prompt and stays locked; password and code then unlock"
+
+# --- R: Switch User… in the power menu ------------------------------------
+# systemActions.js activateSwitchUser: lock, then the login screen. Same
+# session and seat, now unlocked.
+SWITCH_ROW="Switch User…"
+switches() { jq -s '[.[] | select(.member == "ActivateSessionOnSeat")] | length' "$SEAT_LOG"; }
+# press_row NAME WHAT: AT-SPI's click on a showing control.
+press_row() {
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-$2.json" 20 --press "$1" \
+        >/dev/null 2>"$ARTIFACTS/a11y-$2.err" || fail "$CURRENT_CASE" "'$1' could not be pressed"
+    sleep 1
+}
+open_power_menu() {
+    press_row System "$1-system"
+    press_row "Power Off Menu" "$1-power"
+}
+unlock_again() {
+    sleep 1.5
+    lift
+    to_code_step
+    unlock_with_code
+    sleep 1
+}
+
+CURRENT_CASE=R-MENU-ROW
+sleep 1
+before="$(switches)"
+m="$(mark)"
+open_power_menu R-0
+shot R-0-menu
+press_row "$SWITCH_ROW" R-1-row
+twait_with -Fx "$m" "tuna-shell-gtk: switch user: activated login session c5" 10 >/dev/null ||
+    fail R-MENU-ROW "the row did not go to the login screen"
+still_locked 0 || fail R-MENU-ROW "the session is not locked after the switch"
+still_locked 1 || fail R-MENU-ROW "the session did not stay locked"
+[ "$(switches)" = $((before + 1)) ] || fail R-MENU-ROW "one press did not switch exactly once"
+unlock_again
+[ "$(switches)" = $((before + 1)) ] || fail R-MENU-ROW "unlocking switched again"
+pass R-MENU-ROW "'$SWITCH_ROW' locked the session and activated GDM's login session on seat0, once; password and code then unlock"
+
+CURRENT_CASE=R-NO-LOCK
+before="$(switches)"
+open_power_menu R-2
+m="$(mark)"
+# The row is found while the compositor runs, and pressed once it does not.
+"$PY" - "$COMPOSITOR_PID" "$SWITCH_ROW" <<'PRESS' || fail R-NO-LOCK "the row could not be pressed"
+import os
+import signal
+import sys
+
+import pyatspi
+
+
+def find(node, name):
+    if (node.name == name and node.getRoleName() != "label"
+            and node.getState().contains(pyatspi.STATE_SHOWING)):
+        return node
+    for child in node:
+        found = child and find(child, name)
+        if found:
+            return found
+    return None
+
+
+shells = [app for app in pyatspi.Registry.getDesktop(0) if app and app.name == "tuna-shell-gtk"]
+row = next(filter(None, (find(app, sys.argv[2]) for app in shells)))
+action = row.queryAction()
+os.kill(int(sys.argv[1]), signal.SIGSTOP)
+sys.exit(not action.doAction(0))
+PRESS
+twait_with -Fx "$m" "tuna-shell-gtk: switch user: the session was not locked in time; not switching" 15 >/dev/null ||
+    fail R-NO-LOCK "the shell did not give up on a compositor that cannot lock"
+[ "$(switches)" = "$before" ] || fail R-NO-LOCK "the seat was switched without a lock"
+kill -CONT "$COMPOSITOR_PID"
+cstate '.locked == true' 15 || fail R-NO-LOCK "the late lock was lost"
+still_locked 2 || fail R-NO-LOCK "the late lock did not hold"
+[ "$(switches)" = "$before" ] || fail R-NO-LOCK "the late lock switched the seat"
+unlock_again
+pass R-NO-LOCK "with the compositor stopped '$SWITCH_ROW' gave up without switching the seat; the late lock held and did not switch either"
+
+CURRENT_CASE=R-POLICY
+before="$(switches)"
+gsettings set org.gnome.desktop.lockdown disable-lock-screen true || fail R-POLICY "the policy was not set"
+sleep 1
+m="$(mark)"
+open_power_menu R-3
+press_row "$SWITCH_ROW" R-4-row
+twait_with -Fx "$m" "tuna-shell-gtk: switch user: activated login session c5" 10 >/dev/null ||
+    fail R-POLICY "the row did not go to the login screen"
+[ "$(switches)" = $((before + 1)) ] || fail R-POLICY "one press did not switch exactly once"
+sleep 1
+jq -e '.locked == false' "$CSTATE" >/dev/null || fail R-POLICY "the session locked against the policy"
+gsettings set org.gnome.desktop.lockdown disable-lock-screen false || fail R-POLICY "the policy was not lifted"
+sleep 1
+pass R-POLICY "with disable-lock-screen set '$SWITCH_ROW' activated GDM's login session without locking"
 
 # The running session's compositor ends, and its shell with it.
 stop_session() {

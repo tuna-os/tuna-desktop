@@ -196,8 +196,8 @@ a11y_high_contrast_qs_on() {
 
 # high-contrast restyles the shell's open surfaces live and reversibly, read
 # from pixels inside the accessible tree's rectangles: quick settings' system
-# buttons gain an outline on a darker menu, and the Run a Command dialog's
-# hint gains contrast on a darker card.
+# buttons gain an outline on a darker menu, the Run a Command dialog's hint
+# gains contrast on a darker card, and the overview's dash gains an outline.
 a11y_high_contrast_proof() {
     tuna_gsettings_reset "$A11Y_INTERFACE" high-contrast
     # The pointer rests on the system indicators throughout, outside the
@@ -238,9 +238,24 @@ a11y_high_contrast_proof() {
         fail G-A11Y-HIGH-CONTRAST "high-contrast did not raise the Run a Command dialog's contrast live, or did not go away again"
     xdotool key Escape
     a11y_layer "$RUN_DIALOG_LAYER" " | not" || fail G-A11Y-HIGH-CONTRAST "Escape did not close the dialog"
+
+    xdotool key Super_L
+    cstate '.overview_open and .overview_progress == 1' "overview for high contrast" 10 ||
+        fail G-A11Y-HIGH-CONTRAST "Super opened no overview"
+    sleep 1.5
+    cp "$CSTATE" "$ARTIFACTS/high-contrast-overview-state.json"
+    a11y_high_contrast_frames overview
+    "$PY" "$ROOT/scripts/lib/tuna-high-contrast-check.py" dash \
+        "$ARTIFACTS/high-contrast-overview-state.json" \
+        "$ARTIFACTS/high-contrast-overview-off.png" "$ARTIFACTS/high-contrast-overview-on.png" \
+        "$ARTIFACTS/high-contrast-overview-again.png" >&2 ||
+        fail G-A11Y-HIGH-CONTRAST "high-contrast did not outline the overview's dash live, or did not go away again"
+    xdotool key Super_L
+    cstate '(.overview_open | not) and .overview_progress == 0' "overview closed after high contrast" 10 ||
+        fail G-A11Y-HIGH-CONTRAST "Super did not close the overview"
     [ "$(a11y_shell_pid || true)" = "$hc_shell" ] ||
         fail G-A11Y-HIGH-CONTRAST "the shell restarted while high-contrast was switched"
-    pass G-A11Y-HIGH-CONTRAST "high-contrast live outlines quick settings' buttons on a darker menu and raises the Run a Command dialog's text contrast; off again, both look as before"
+    pass G-A11Y-HIGH-CONTRAST "high-contrast live outlines quick settings' buttons on a darker menu, raises the Run a Command dialog's text contrast and outlines the overview's dash; off again, all look as before"
 }
 
 # The accessibility menu across one deliberate shell restart: a row

@@ -515,6 +515,10 @@ mod tests {
         use tuna_shell_control::MotionPolicy;
 
         const WIDTH: i32 = 1280;
+        const ROW: crate::workspace_slide::SlidePath = crate::workspace_slide::SlidePath {
+            output: (WIDTH, 800),
+            axis: crate::workspace_slide::Axis::Horizontal,
+        };
         let reference: serde_json::Value = serde_json::from_str(include_str!(
             "../../../tests/gnome-reference/swipe-motion-reference.json"
         ))
@@ -590,9 +594,7 @@ mod tests {
                                 );
                             } else {
                                 if begin {
-                                    replay
-                                        .slide
-                                        .begin_swipe(0, &[0, 1], WIDTH, policy, time, t0);
+                                    replay.slide.begin_swipe(0, &[0, 1], ROW, policy, time, t0);
                                 }
                                 replay.slide.update_swipe(-delta, time);
                             }
@@ -625,7 +627,7 @@ mod tests {
                             1.0,
                         );
                         // GNOME's dark gap between the two workspaces.
-                        let pages = replay.slide.pages_on(WIDTH, t0).unwrap();
+                        let pages = replay.slide.pages_on(ROW.output, t0).unwrap();
                         let gaps = crate::workspace_slide::gaps(WIDTH, &pages);
                         let gnome = f64::from(WIDTH) + number(&hold["container_x"]);
                         assert_eq!(gaps.len(), 1, "{what}: {gaps:?}");

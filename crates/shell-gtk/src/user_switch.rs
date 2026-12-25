@@ -34,13 +34,12 @@
 //!
 //! Recorded divergences:
 //! - GNOME switches from a post-paint repaint callback once the shield
-//!   is drawn; Tuna starts the switch right after the lock command is on
-//!   the control socket. The compositor engages its lock on receipt,
-//!   before the first of the switch's D-Bus round trips returns.
-//! - A lock request that cannot reach the compositor cancels the switch
-//!   (GNOME's shield cannot fail that way), so the seat never changes
-//!   hands with this session unlocked by accident. A lock declined by
-//!   `disable-lock-screen` still switches, as in GNOME.
+//!   is drawn; Tuna switches once the compositor reports the session
+//!   locked ([`LockWait`]).
+//! - A lock request that cannot reach the compositor, is refused or is
+//!   not confirmed within [`LOCK_PATIENCE`] cancels the switch (GNOME's
+//!   shield cannot fail that way); a later lock does not bring it back.
+//!   A lock declined by `disable-lock-screen` still switches, as in GNOME.
 //! - The shell has no greeter mode; only the locked state hides the row.
 //! - libsystemd's `sd_*` reads are logind D-Bus properties here: a
 //!   session that vanished between the list and the read (`-ENXIO`)
@@ -48,6 +47,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::time::Duration;
 
 use gio::prelude::*;
 
@@ -565,6 +565,49 @@ pub fn goto_login_session() {
     });
 }
 
+/// How long the compositor may take to lock before the switch is off.
+const LOCK_PATIENCE: Duration = Duration::from_secs(5);
+
+/// The switch that waits for the compositor to report the session locked.
+#[derive(Default)]
+pub struct LockWait {
+    /// The lock request that came first.
+    request: Cell<Option<u64>>,
+}
+
+impl LockWait {
+    /// Wait for the lock that `request` asked for, [`LOCK_PATIENCE`] long.
+    pub fn start(self: &Rc<Self>, request: u64) {
+        self.request.set(Some(request));
+        let wait = self.clone();
+        glib::timeout_add_local_once(LOCK_PATIENCE, move || {
+            wait.give_up(request, "the session was not locked in time");
+        });
+    }
+
+    /// The compositor answered a request. `Applied` is not yet a lock:
+    /// [`LockWait::confirmed`] is.
+    pub fn answered(&self, request: u64, applied: bool) {
+        if !applied {
+            self.give_up(request, "the compositor refused to lock");
+        }
+    }
+
+    /// Hears the session's lock state from the compositor. True, once,
+    /// when that is the lock the switch waited for.
+    pub fn confirmed(&self, locked: bool) -> bool {
+        locked && self.request.take().is_some()
+    }
+
+    /// End the wait for `request`, unless a newer one replaced it.
+    fn give_up(&self, request: u64, why: &str) {
+        if self.request.get() == Some(request) {
+            self.request.set(None);
+            eprintln!("tuna-shell-gtk: switch user: {why}; not switching");
+        }
+    }
+}
+
 /// The user manager's live facts for the row, re-read as the daemon
 /// changes; `connect_changed` hears each change.
 pub struct Availability {
@@ -690,6 +733,34 @@ mod tests {
 
     fn greeter(id: &str, state: &str) -> SessionProbe {
         session(id, "greeter", state, "gdm-launch-environment", "wayland")
+    }
+
+    #[test]
+    fn the_login_screen_waits_for_the_lock_and_comes_once() {
+        let wait = LockWait::default();
+        assert!(!wait.confirmed(true), "a lock nobody switched for");
+        wait.request.set(Some(7));
+        assert!(!wait.confirmed(false));
+        wait.answered(7, true);
+        assert!(!wait.confirmed(false), "an answer is not yet a lock");
+        assert!(wait.confirmed(true));
+        assert!(!wait.confirmed(true), "once");
+    }
+
+    #[test]
+    fn a_refused_or_late_lock_does_not_switch() {
+        let wait = LockWait::default();
+        wait.request.set(Some(7));
+        wait.answered(7, false);
+        assert!(!wait.confirmed(true), "refused");
+        wait.request.set(Some(8));
+        wait.give_up(8, "too late");
+        assert!(!wait.confirmed(true), "given up");
+        // What an older request comes to says nothing of the newer one.
+        wait.request.set(Some(9));
+        wait.answered(8, false);
+        wait.give_up(8, "too late");
+        assert!(wait.confirmed(true));
     }
 
     #[test]

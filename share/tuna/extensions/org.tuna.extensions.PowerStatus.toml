@@ -2,26 +2,35 @@
 # (docs/extension-ports.md).
 id = "org.tuna.extensions.PowerStatus"
 name = "Power Status"
-description = "Colours the power button and shows why when a restart finishes an update, or is overdue: an update waiting 7 days, or 30 days up"
+description = "A yellow restart icon while an update waits, red when it has waited 7 days or after 30 days up; optionally on the power button instead"
 exec = "/usr/libexec/tuna-extensions/tuna-ext-power-status"
 api = 1
-capabilities = ["add-panel-menu", "decorate-shell"]
+capabilities = ["add-panel-menu", "decorate-shell", "read-system-status"]
 license = "GPL-3.0-or-later"
 gnome-uuid = ["power-status-color@projectbluefin.io"]
 
-# No files or ports beyond the default (docs/extensions.md, "Sandbox"): the
-# restart markers under /run are only checked for existence and
-# age, which Landlock does not filter; `bootc status` needs root to read a
-# deployment, so no grant would help it. The reboot asks the session manager.
+# The Extensions window's settings page (docs/extensions.md).
+[settings]
+schema = "org.tuna.extensions.power-status"
+
+[[settings.row]]
+key = "power-button"
+title = "Mark the Power Button"
+subtitle = "Colour the Quick Settings power button instead of adding a top-bar icon"
+
+# The OS sandbox (docs/extensions.md, "Sandbox"): dconf for the setting
+# above. The shell detects the restart and uptime; the reboot asks the
+# session manager.
 [sandbox]
-fs-read = []
+fs-read = ["~/.config/dconf"]
+fs-write = ["$XDG_RUNTIME_DIR/dconf"]
 dbus-talk = ["org.gnome.SessionManager"]
 
 # Listing pictures, taken by CI (scripts/tuna-extension-screenshots).
 [[screenshot]]
 file = "org.tuna.extensions.PowerStatus/menu.png"
-caption = "A restart reminder once an update is staged"
+caption = "A yellow restart icon once an update is staged"
 
 [[screenshot]]
 file = "org.tuna.extensions.PowerStatus/power-button.png"
-caption = "The power button turns yellow, or red when overdue"
+caption = "Optionally the power button turns yellow, or red when overdue"

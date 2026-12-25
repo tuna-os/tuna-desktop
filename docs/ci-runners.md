@@ -418,6 +418,9 @@ and quick settings and unlocks through PAM (`G-LOCK-WITH-MENU-OPEN`),
 then `G-SHELL-STABLE`. It restores the `gtk-shell` job's cargo cache and
 uses its apt steps (YAML anchors), so it builds only the workspace crates.
 
+Outside `ci`, `actions-security.yml` reports `lockfile` and `zizmor` on
+each group and each pull request, on GitHub-hosted runners.
+
 A group therefore takes about as long as `check` (10 to 20 minutes) and
 holds no self-hosted slot instead of about twenty jobs. Every other lane
 runs on the push to `main` the group becomes, and nightly; push, schedule
