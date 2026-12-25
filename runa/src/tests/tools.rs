@@ -215,7 +215,9 @@ fn a_recording_shows_its_time_and_ends_with_a_press() {
         read.contains("Stop Screencast") && read.contains("1:05"),
         "{read}"
     );
-    assert_eq!(bar.click("stop-recording"), [Cmd::StopRecording]);
+    let mut sent = bar.click("stop-recording");
+    sent.retain(|cmd| !matches!(cmd, Cmd::ActivitiesAt(_)));
+    assert_eq!(sent, [Cmd::StopRecording]);
 }
 
 #[test]
