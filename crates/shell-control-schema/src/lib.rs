@@ -68,6 +68,15 @@ pub use layer_namespaces::{
 /// across both implementations.
 pub const PANEL_HEIGHT: u32 = 32;
 
+/// `-arrow-rise` of the on-screen keyboard's extended-key popup: GNOME
+/// 51.2 moved it 10 px, not a panel menu's 6
+/// (`tests/gnome-reference/message-motion-reference.json`).
+pub const SUBKEYS_RISE: f64 = 10.0;
+/// The offset the keyboard gives that popup's xdg positioner. Neither it nor
+/// the language popup takes a grab, so this is how the compositor, which
+/// draws their close, tells them apart.
+pub const SUBKEYS_OFFSET: (i32, i32) = (0, -1);
+
 /// The shell's exit status asking the compositor to start it again at
 /// once: GNOME's Alt+F2 `r` / `restart`. The compositor respawns it with
 /// no backoff and without spending the crash budget, so windows and the

@@ -204,6 +204,14 @@ class Selection(unittest.TestCase):
             self.assertEqual(pr("tests/gnome-reference/transient-motion-reference.json", run=run),
                              ["desktop-proofs", "gtk-shell"])
 
+    def test_the_measured_message_motion_reference_runs_what_reads_it(self):
+        # The distiller's lane, and the message and keyboard popup gates. The
+        # shell's and compositor's unit tests embed it and run in check.
+        self.assertIn("check", m.WORKFLOW_ALWAYS_ON_JOBS)
+        for run in (0, 4):
+            self.assertEqual(pr("tests/gnome-reference/message-motion-reference.json", run=run),
+                             ["desktop-proofs", "gtk-shell"])
+
     def test_the_measured_desktop_motion_reference_runs_what_reads_it(self):
         # The distiller's lane, and G-SCREENSHOT-FLASH-CLOCK's opacities.
         for run in (0, 4):
@@ -222,14 +230,6 @@ class Selection(unittest.TestCase):
         self.assertIn("check", m.WORKFLOW_ALWAYS_ON_JOBS)
         for run in (0, 4):
             self.assertEqual(pr("tests/gnome-reference/overview-transitions-reference.json", run=run),
-                             ["desktop-proofs"])
-
-    def test_the_measured_message_motion_reference_runs_what_reads_it(self):
-        # The distiller's lane. The compositor and shell-gtk tests that embed
-        # it (P-AN-09) run in check, on every pull request.
-        self.assertIn("check", m.WORKFLOW_ALWAYS_ON_JOBS)
-        for run in (0, 4):
-            self.assertEqual(pr("tests/gnome-reference/message-motion-reference.json", run=run),
                              ["desktop-proofs"])
 
     def test_shared_inputs_run_every_lane(self):

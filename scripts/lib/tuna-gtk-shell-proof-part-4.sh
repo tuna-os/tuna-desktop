@@ -272,10 +272,10 @@ cstate '.animation_clock_manual' "message frozen clock" ||
     { real_clock; fail G-TRANSIENT-MESSAGE-CLOCK "clock did not freeze"; }
 notify "Message Clock 1" "Zoom in on open empty list" ||
     { real_clock; fail G-TRANSIENT-MESSAGE-CLOCK "Notify 1 failed"; }
-wait_log "$msg_mark" '^tuna-shell-gtk: transient message frame opacity=0\.0000 dy=0\.00 scale=0\.0000 extent=0\.0000$' 5 ||
+wait_log "$msg_mark" '^tuna-shell-gtk: transient message frame opacity=1\.0000 dy=0\.00 scale=0\.0000 extent=0\.0000$' 5 ||
     { real_clock; fail G-TRANSIENT-MESSAGE-CLOCK "new list item did not start at 0"; }
 anim_clock 50
-wait_log "$msg_mark" '^tuna-shell-gtk: transient message frame opacity=0\.7500 dy=0\.00 scale=0\.7500 extent=0\.7500$' 5 ||
+wait_log "$msg_mark" '^tuna-shell-gtk: transient message frame opacity=1\.0000 dy=0\.00 scale=0\.7500 extent=0\.7500$' 5 ||
     { real_clock; fail G-TRANSIENT-MESSAGE-CLOCK "new list item was not 0.75 at 50 ms (100 ms ease-out-quad)"; }
 anim_clock 100
 wait_log "$msg_mark" '^tuna-shell-gtk: transient message settled after 100 ms of 100 ms$' 5 ||
@@ -328,7 +328,7 @@ close_mark=$(($(wc -l < "$LOG") + 1))
 wait_log "$close_mark" '^tuna-shell-gtk: transient message frame opacity=1\.0000 dy=0\.00 scale=1\.0000 extent=1\.0000$' 5 ||
     { real_clock; fail G-TRANSIENT-MESSAGE-CLOCK "closing item did not start at 1.0"; }
 anim_clock 650
-wait_log "$close_mark" '^tuna-shell-gtk: transient message frame opacity=0\.2500 dy=0\.00 scale=0\.2500 extent=0\.2500$' 5 ||
+wait_log "$close_mark" '^tuna-shell-gtk: transient message frame opacity=1\.0000 dy=0\.00 scale=0\.2500 extent=0\.2500$' 5 ||
     { real_clock; fail G-TRANSIENT-MESSAGE-CLOCK "closing item was not 0.25 at 50 ms"; }
 anim_clock 700
 wait_log "$close_mark" '^tuna-shell-gtk: transient message settled after 100 ms of 100 ms$' 5 ||
@@ -358,7 +358,7 @@ until "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11
     showing "$ARTIFACTS/a11y-msg-expand-empty.json" "No Notifications" || [ "$(date +%s)" -gt "$end" ]; do sleep 0.1; done
 showing "$ARTIFACTS/a11y-msg-expand-empty.json" "No Notifications" ||
     fail G-TRANSIENT-SETTLE "list did not empty after the card expand"
-# Reduced Motion keeps item fades and drops zoom/group height motion.
+# Reduced Motion drops the item zoom (GNOME fades no item) and group height motion.
 tuna_gsettings_set org.gnome.desktop.a11y.interface reduced-motion 'reduce'
 cstate '.motion_policy == "fade-only"' "reduced message policy" 5 ||
     fail G-TRANSIENT-MESSAGE-CLOCK "reduced motion did not apply"
@@ -366,14 +366,11 @@ anim_clock 0
 msg_red_mark=$(($(wc -l < "$LOG") + 1))
 notify "Message Reduced 1" "Fade only" ||
     { real_clock; fail G-TRANSIENT-MESSAGE-CLOCK "Notify reduced 1 failed"; }
-wait_log "$msg_red_mark" '^tuna-shell-gtk: transient message frame opacity=0\.0000 dy=0\.00 scale=1\.0000 extent=1\.0000$' 5 ||
-    { real_clock; fail G-TRANSIENT-MESSAGE-CLOCK "reduced motion did not keep item fade without zoom"; }
-anim_clock 50
-wait_log "$msg_red_mark" '^tuna-shell-gtk: transient message frame opacity=0\.7500 dy=0\.00 scale=1\.0000 extent=1\.0000$' 5 ||
-    { real_clock; fail G-TRANSIENT-MESSAGE-CLOCK "reduced motion item was not 0.75 opaque at 50 ms"; }
+wait_log "$msg_red_mark" '^tuna-shell-gtk: transient message frame opacity=1\.0000 dy=0\.00 scale=1\.0000 extent=1\.0000$' 5 ||
+    { real_clock; fail G-TRANSIENT-MESSAGE-CLOCK "reduced motion did not show the item whole, without zoom"; }
 anim_clock 100
 wait_log "$msg_red_mark" '^tuna-shell-gtk: transient message settled after 100 ms of 100 ms$' 5 ||
-    { real_clock; fail G-TRANSIENT-MESSAGE-CLOCK "reduced motion item fade did not settle"; }
+    { real_clock; fail G-TRANSIENT-MESSAGE-CLOCK "reduced motion item did not settle"; }
 notify "Message Reduced 2" "Group snap" ||
     { real_clock; fail G-TRANSIENT-MESSAGE-CLOCK "Notify reduced 2 failed"; }
 end=$(($(date +%s) + 10))
@@ -405,7 +402,7 @@ xdotool key Escape
 tuna_gsettings_set org.gnome.desktop.interface enable-animations true
 cstate '.motion_policy == "full"' "restored full message policy" 5 ||
     fail G-TRANSIENT-MESSAGE-CLOCK "full policy did not return"
-pass G-TRANSIENT-MESSAGE-CLOCK "message list items zoom in/out over 100 ms ease-out-quad and groups expand/collapse over 200 ms on the proof clock; Reduced Motion keeps item fades and snaps group height; animations off are instant"
+pass G-TRANSIENT-MESSAGE-CLOCK "message list items zoom in/out over 100 ms ease-out-quad and groups expand/collapse over 200 ms on the proof clock; Reduced Motion drops the item zoom and snaps group height; animations off are instant"
 open_power_menu() {
     open_qs
     "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-$1.json" 20 --press "Power Off Menu"
@@ -2531,6 +2528,7 @@ pass G-TRANSIENT-SETTLE "OSD, banners, panel menus (fade, rise and growth), quic
 a11y_focus_ring_proof
 if [ "$INSTALLED_PACKAGE" = 0 ]; then a11y_transient_stable_proof; fi
 if [ "$INSTALLED_PACKAGE" = 0 ]; then a11y_high_contrast_proof; fi
+if [ "$INSTALLED_PACKAGE" = 0 ]; then a11y_text_size_proof; fi
 if [ "$INSTALLED_PACKAGE" = 0 ]; then a11y_menu_restart_proof; fi
 
 grep -q panicked "$LOG" && fail G-NOPANIC "panic in nested log"
