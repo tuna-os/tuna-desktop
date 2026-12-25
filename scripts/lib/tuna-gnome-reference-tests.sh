@@ -1413,7 +1413,8 @@ steps="overview dash-enter dash-first dash-second dash-close app-grid app-grid-c
     qs qs-next qs-next-2 qs-close
     switcher switcher-next switcher-release
     notify notify-focus notify-close
-    run-dialog run-dialog-close lock lock-prompt lock-type lock-leave"
+    run-dialog run-dialog-close
+    logout-dialog logout-tab logout-tab-2 logout-close lock lock-prompt lock-type lock-leave"
 mkdir -p "$TMP/orca-complete" "$TMP/orca-missing" "$TMP/orca-local"
 {
     echo 'fake startup speech'
@@ -1448,11 +1449,16 @@ if grep -E '^[[:space:]]*::' "$TMP/orca-complete.stdout" | grep -v '^::notice ti
     exit 1
 fi
 [ "$(grep -c '^::notice title=' "$TMP/orca-complete.stdout")" = 10 ] # GitHub shows ten a step
+# A comma or colon ends a workflow command's property, cutting the title short.
+if grep '^::notice ' "$TMP/orca-complete.stdout" | sed 's/^::notice title=//; s/::.*//' | grep '[,:]'; then
+    echo 'a notice title holds a property separator' >&2
+    exit 1
+fi
 grep -Fxq '::notice title=GNOME 51 Orca group switcher::=== group-switcher%0A  | fake group-switcher%0A=== group-switcher-overview%0A  | fake group-switcher-overview' \
     "$TMP/orca-complete.stdout"
 grep -Fxq '::notice title=GNOME 51 Orca notification::=== notify%0A  | fake notify%0A=== notify-focus%0A  | fake notify-focus%0A=== notify-close%0A  | fake notify-close' \
     "$TMP/orca-complete.stdout"
-grep -Fxq '::notice title=GNOME 51 Orca run dialog and lock screen::=== run-dialog%0A  | fake run-dialog%0A=== run-dialog-close%0A  | fake run-dialog-close%0A=== lock%0A  | fake lock%0A=== lock-prompt%0A  | fake lock-prompt%0A=== lock-type%0A  | fake lock-type%0A=== lock-leave%0A  | fake lock-leave' \
+grep -Fxq '::notice title=GNOME 51 Orca run and log out dialogs and lock screen::=== run-dialog%0A  | fake run-dialog%0A=== run-dialog-close%0A  | fake run-dialog-close%0A=== logout-dialog%0A  | fake logout-dialog%0A=== logout-tab%0A  | fake logout-tab%0A=== logout-tab-2%0A  | fake logout-tab-2%0A=== logout-close%0A  | fake logout-close%0A=== lock%0A  | fake lock%0A=== lock-prompt%0A  | fake lock-prompt%0A=== lock-type%0A  | fake lock-type%0A=== lock-leave%0A  | fake lock-leave' \
     "$TMP/orca-complete.stdout"
 grep -Fxq '::notice title=GNOME 51 Orca calendar::=== calendar%0A  | 100%25 fake%0A  | ::error::fake speech%0A=== calendar-tab%0A  | fake calendar-tab%0A=== calendar-tab-2%0A  | fake calendar-tab-2%0A=== calendar-tab-3%0A  | fake calendar-tab-3%0A=== calendar-tab-4%0A  | fake calendar-tab-4%0A=== calendar-tab-5%0A  | fake calendar-tab-5%0A=== calendar-day%0A  | fake calendar-day%0A=== calendar-arrow%0A  | fake calendar-arrow%0A=== calendar-close%0A  | fake calendar-close' \
     "$TMP/orca-complete.stdout"
@@ -1544,7 +1550,8 @@ const source = readFileSync(process.argv[2], 'utf8')
 // failAt: the step whose mark throws. unmapped: a probe that never maps.
 // shield: whether GNOME has a screen shield; prompts: whether Return raises
 // the unlock prompt; cancels: whether Escape cancels it.
-function load({failAt = null, unmapped = null, shield = true, prompts = true, cancels = true} = {}) {
+function load({failAt = null, unmapped = null, shield = true, prompts = true, cancels = true,
+    logoutOpens = true, logoutCloses = true} = {}) {
     const events = [], windows = [], running = new Set(), held = new Set(), steps = new Map(), pages = new Map();
     let keys = null;
     // UnlockDialog, as far as the script sees it. _fail shows the curtain.
@@ -1554,6 +1561,8 @@ function load({failAt = null, unmapped = null, shield = true, prompts = true, ca
     }};
     dialog._activePage = dialog._clock;
     let onFailed = null, onCancelled = null;
+    // EndSessionDialog, opened over D-Bus and closed by Escape.
+    const endSessionDialog = {state: 'closed'};
     const up = () => dialog._activePage === dialog._promptBox;
     const screenShield = {
         _dialog: dialog,
@@ -1588,6 +1597,12 @@ function load({failAt = null, unmapped = null, shield = true, prompts = true, ca
             SubprocessFlags: {NONE: 0},
             Settings: class { set_boolean() {} },
             DBus: {session: {call: async (_name, _path, _iface, method, args) => {
+                if (method === 'Open') {
+                    if (!logoutOpens)
+                        throw new Error('fake Open refusal');
+                    endSessionDialog.state = 'opened';
+                    events.push(`${_path} ${method} ${args.type} ${JSON.stringify(args.value)}`);
+                }
                 if (method === 'Notify')
                     keys.push(args.value);
                 return {deepUnpack: () => [true]};
@@ -1618,7 +1633,9 @@ function load({failAt = null, unmapped = null, shield = true, prompts = true, ca
             get_monotonic_time: () => 0,
             Variant: class { constructor(type, value) { Object.assign(this, {type, value}); } },
         },
-        Main: {overview: {visible: false, hide() {}}, screenShield: shield ? screenShield : null},
+        Main: {overview: {visible: false, hide() {}}, screenShield: shield ? screenShield : null,
+            endSessionDialog},
+        ModalDialog: {State: {CLOSED: 'closed'}},
         Scripting: {sleep: async () => {}, disableHelperAutoExit: async () => {}},
         global: {
             display: {focus_window: null},
@@ -1632,7 +1649,10 @@ function load({failAt = null, unmapped = null, shield = true, prompts = true, ca
                         return;
                     if (key === 'Return' && prompts)
                         raisePrompt();
-                    else if (key === 'Escape') {
+                    else if (key === 'Escape' && endSessionDialog.state === 'opened') {
+                        if (logoutCloses)
+                            endSessionDialog.state = 'closed';
+                    } else if (key === 'Escape') {
                         if (up() && cancels)
                             onCancelled();
                     } else if (up()) {
@@ -1674,12 +1694,36 @@ const tests = {
         assert.deepEqual(Object.fromEntries(Object.keys(want).map(name => [name, pressed[name]])), want);
         assert.equal(fake.events.at(-1), 'GREF orca done');
     },
-    async 'the run dialog and the lock screen come last'() {
+    async 'the Log Out dialog is opened, walked with Tab and left with Escape'() {
         const fake = load();
         await fake.run();
-        const pressed = [...fake.steps].slice(-6).map(([name, keys]) => [name, keys.join(' ')]);
+        const pressed = [...fake.steps]
+            .filter(([name]) => name.startsWith('logout-'))
+            .map(([name, keys]) => [name, keys.join(' ')]);
+        assert.deepEqual(pressed, [
+            ['logout-dialog', ''], ['logout-tab', tap('Tab')], ['logout-tab-2', tap('Tab')],
+            ['logout-close', tap('Escape')],
+        ]);
+        // Type 0 is Log Out; gnome-session gives it 60 seconds.
+        assert(fake.events.includes(
+            '/org/gnome/SessionManager/EndSessionDialog Open (uuuao) [0,0,60,[]]'));
+    },
+    async 'a Log Out dialog that does not open or close is named'() {
+        const refused = load({logoutOpens: false});
+        await assert.rejects(refused.run(), {message: 'fake Open refusal'});
+        assert(refused.steps.has('run-dialog-close') && !refused.steps.has('logout-tab'));
+        const stuck = load({logoutCloses: false});
+        await assert.rejects(stuck.run(), {message: 'Escape left the Log Out dialog up'});
+        assert(!stuck.steps.has('lock'));
+    },
+    async 'the run dialog, Log Out and the lock screen come last'() {
+        const fake = load();
+        await fake.run();
+        const pressed = [...fake.steps].slice(-10).map(([name, keys]) => [name, keys.join(' ')]);
         assert.deepEqual(pressed, [
             ['run-dialog', combo('Alt_L', 'F2')], ['run-dialog-close', tap('Escape')],
+            ['logout-dialog', ''], ['logout-tab', tap('Tab')], ['logout-tab-2', tap('Tab')],
+            ['logout-close', tap('Escape')],
             ['lock', ''], ['lock-prompt', tap('Return')],
             ['lock-type', [...'tunaspeak'].map(tap).join(' ')], ['lock-leave', tap('Escape')],
         ]);
