@@ -489,7 +489,10 @@ idle or sleep lock), origin loss or unlock cancels the conversation.
   worker, not the compositor or the private helper, holds the reader; a finger
   that does not match stays locked and is asked again, a finger that matches
   unlocks with no password typed, and without enrolled prints nothing claims
-  the reader and the password unlocks.
+  the reader and the password unlocks. An fprintd that vanishes mid-scan (the
+  mock stopped, the real service still masked) leaves the session locked and
+  the password unlocks; the returned mock is verified against on the next
+  lock. That is not a USB reader unplugged.
 - `scripts/tuna-vm-lane` V-LOCK-SMARTCARD-MISSING (marlin-vm, KVM, CI only,
   source-built image; `scripts/lib/vm_lock_smartcard.py`): the `gdm-smartcard`
   service of the GDM installed in the VM is GDM's Arch file, which runs

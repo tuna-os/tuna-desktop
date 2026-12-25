@@ -737,6 +737,7 @@ class World:
         self.profile_tree = sorted(self.profiles, key=lambda p: p["name"], reverse=True) \
             if "profile-tree-order" in self.quirks else self.profiles
         self.arrows, self.arrows_due, self.focus_blink, self.profile_picks = [], [], False, []
+        self.plugs = 0
         self.sound_menu = False
         self.apps, self.page, self.launch_name = [f"Base App {i:02d}" for i in range(10)], 0, None
         self.connectivity, self.portal_requests, self.portal_win = 4, [], None
@@ -988,9 +989,11 @@ class World:
     def profile(self, sub, *args):
         if sub == "stored":
             assert self.card is None and args == (CARD,), "read before the card is back, by its name"
+            if "diagnosis-fails" in self.quirks:
+                return {"gates_error": "RuntimeError: no state file"}
             if "profile-lost" in self.quirks:
                 self.stored = None
-            return {"stored": self.stored}
+            return {"stored": STEREO["name"] if "profile-store-changed" in self.quirks else self.stored}
         if sub in ("settings-log", "journal", "boot-journal"):
             assert sub != "boot-journal" or self.card is not None, "read before the card is unplugged"
             if "diagnosis-fails" in self.quirks:
@@ -1017,13 +1020,25 @@ class World:
             self.close_settings()
             return {"released": True}
         assert sub in ("read", "attach", "await")
+        unread = self.quirks & {"profile-await-fails", "profile-card-gone", "profile-inactive", "profile-unread"}
+        if unread and self.plugs > 1:  # after the reboot
+            if sub == "await":
+                return {"gates_error": "RuntimeError: the USB sound card never came up in PipeWire"}
+            if "profile-unread" in unread:
+                return {"gates_error": "RuntimeError: pw-dump failed"}
+            if "profile-card-gone" in unread:
+                return {"card": None, "default": SINK, "default_device": 40, "stored": None, "outputs": [HDA_OUTPUT]}
+            if "profile-inactive" in unread:
+                return {"card": {"id": 70, "name": CARD, "active": None, "profiles": list(self.profiles)},
+                        "default": SINK, "default_device": 40, "stored": self.stored, "outputs": [HDA_OUTPUT]}
         if sub == "await" and "profile-no-output" in self.quirks:
             self.card = {"name": "off", "description": "Off"}
             return {"gates_error": "RuntimeError: the USB sound card never came up in PipeWire"}
         if self.card is None:
             return {"card": None, "default": SINK, "default_device": 40, "stored": self.stored, "outputs": [HDA_OUTPUT]}
         outputs = [HDA_OUTPUT, "Analog Output \u2013 QEMU USB Audio " + self.card["description"]]
-        return {"card": {"id": 70, "name": CARD, "active": self.card, "profiles": list(self.profiles)},
+        name = CARD + ".2" if "profile-renamed" in self.quirks and self.plugs > 1 else CARD
+        return {"card": {"id": 70, "name": name, "active": self.card, "profiles": list(self.profiles)},
                 "default": "usb", "default_device": 70, "stored": self.stored, "outputs": outputs}
 
     def logical_width(self):
@@ -1678,7 +1693,9 @@ class FakeQmp:
                     for index, mouse in ((2, "QEMU HID Tablet"), (3, "QEMU Virtio Mouse"))]
         if name == "device_add":
             assert args == {"driver": "usb-audio", "id": "tuna-vm-surround", "audiodev": "tuna-audio", "multi": True}
-            forgot = "profile-forgotten" in self.world.quirks
+            self.world.plugs += 1
+            forgot = self.world.plugs > 1 and self.world.quirks & {
+                "profile-forgotten", "profile-store-changed", "profile-renamed"}
             self.world.card = next((p for p in self.world.profiles if p["name"] == self.world.stored and not forgot),
                                    STEREO)
             return {}
@@ -1990,6 +2007,76 @@ class EndToEnd(unittest.TestCase):
                 self.assertEqual(tuple(r["passed"] for r in results), passed, results)
                 self.assertIn(message, next(r["detail"] for r in results if not r["passed"]))
 
+    def restart_outcome(self, *quirks):
+        """The restart result file, and the guest actions from the restart half on."""
+        world, clock = World(quirks), Clock()
+        with tempfile.TemporaryDirectory() as out, mock.patch("time.sleep", clock.sleep), \
+                mock.patch("time.monotonic", clock.monotonic):
+            qmp, agent = FakeQmp(world), FakeAgent(world)
+            shell.run(qmp, agent, out, lambda *_: None, lambda _path: accent(world))
+            start = len(agent.calls)
+            passed = shell.run_sound_profile_restart(qmp, agent, out)
+            text = Path(out, "shell-gates", "sound-profile-restart-result.json").read_text()
+        result = json.loads(text)
+        self.assertIs(result["passed"], passed)
+        self.assertLess(len(text), 8192, "the report prints the whole file")
+        self.assertIsNone(world.card, "the card is unplugged")
+        return result, [(args[0], args[2:]) for action, args in agent.calls[start:] if action == "gates-profile"]
+
+    def test_a_restart_failure_starts_with_what_happened_to_the_stored_choice(self):
+        for quirk, fact in (
+                ("profile-forgotten", "the stored entry was right before the plug and WirePlumber did not apply it"),
+                ("profile-lost", "the stored entry was already missing before the plug"),
+                ("profile-store-changed",
+                 f"the stored entry was already {STEREO['name']!r} before the plug"),
+                ("profile-renamed", f"the card name is {CARD + '.2'!r}, not {CARD!r} as before the reboot")):
+            with self.subTest(quirk):
+                result, actions = self.restart_outcome(quirk)
+                self.assertIs(result["passed"], False)
+                self.assertTrue(result["detail"].startswith(f"GateError: {fact}"), result["detail"])
+                self.assertIn(f"runs {STEREO['name']}, not the chosen {SURROUND['name']}", result["detail"])
+                self.assertEqual(result["card"], CARD + ".2" if quirk == "profile-renamed" else CARD)
+                self.assertEqual((result["card_before_reboot"], result["chosen"], result["active"]),
+                                 (CARD, SURROUND["name"], STEREO["name"]))
+                self.assertEqual(result["stored_before_plug"],
+                                 {"profile-lost": None, "profile-store-changed": STEREO["name"]}
+                                 .get(quirk, SURROUND["name"]))
+                self.assertIn("stored", result)
+                self.assertTrue(result["journal"])
+                # The state file is read before the plug.
+                self.assertEqual(actions[0][0], "stored")
+
+    def test_a_restart_failure_blames_wireplumber_only_for_a_card_read_with_another_profile(self):
+        right = "GateError: the stored entry was right before the plug and "
+        for quirk, fact, active in (
+                ("profile-card-gone", "the card was not in PipeWire when last read", None),
+                ("profile-unread", "the card could not be read", None),
+                ("profile-inactive", "no active profile was read from the card", None),
+                ("profile-await-fails", "the card ran the chosen profile, so the failure is something else",
+                 SURROUND["name"])):
+            with self.subTest(quirk):
+                result, _ = self.restart_outcome(quirk)
+                self.assertIs(result["passed"], False)
+                self.assertTrue(result["detail"].startswith(right + fact), result["detail"])
+                self.assertNotIn("WirePlumber did not apply", result["detail"])
+                self.assertIn("never came up", result["detail"])
+                self.assertEqual(result.get("active"), active)
+
+    def test_a_restart_pass_records_the_card_and_no_journal(self):
+        result, _ = self.restart_outcome()
+        self.assertIs(result["passed"], True, result)
+        self.assertEqual((result["card"], result["active"], result["stored"], result["stored_before_plug"]),
+                         (CARD, SURROUND["name"], SURROUND["name"], SURROUND["name"]))
+        self.assertNotIn("journal", result)
+
+    def test_failing_restart_diagnostics_neither_raise_nor_change_the_verdict(self):
+        result, _ = self.restart_outcome("diagnosis-fails")
+        self.assertIs(result["passed"], True, result)
+        result, _ = self.restart_outcome("diagnosis-fails", "profile-forgotten")
+        self.assertTrue(result["detail"].startswith("GateError: the stored entry could not be read before the plug"),
+                        result["detail"])
+        self.assertIn("no boot-journal", result["journal_error"])
+
     def test_the_restart_evidence_tells_the_causes_of_a_lost_profile_apart(self):
         """Not stored or lost over the reboot, or stored and not applied; a pass saves the same reading."""
         for quirks, passed, stored, active in (((), True, SURROUND, SURROUND),
@@ -2042,6 +2129,7 @@ class EndToEnd(unittest.TestCase):
             _, restart, _ = self.profile_outcome()
         self.assertIs(restart["passed"], False)
         self.assertIn("still present", restart["detail"])
+        self.assertNotIn("WirePlumber did not apply", restart["detail"])
         self.assertEqual(self.restarted["after"]["card"]["active"], SURROUND)
 
     def test_the_configuration_target_is_surround_51_or_else_the_first_other_profile(self):

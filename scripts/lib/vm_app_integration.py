@@ -1,7 +1,7 @@
 """Host side of the marlin-vm app-integration boot (V-PICKER, V-INTROSPECT,
 V-XWAYLAND, V-X11-RESIZE/DIALOG/CLIPBOARD/CAPTURE, V-MULTI-OUTPUT, V-GLOBAL-SHORTCUTS, V-SWITCH-MONITOR,
 V-SCALE-MIXED, V-BACKGROUND-OUTPUTS, V-BACKGROUND-STOCK, V-PICKER-OUTPUTS, V-PICKER-FLATPAK, V-PICKER-TEARDOWN, V-CAPTURE-LOCK,
-V-WORKSPACES-SETTINGS, V-REMOTE-LOCK, V-REMOVABLE-MEDIA, V-MOUNT-HANDLER, V-ENCRYPTED-MEDIA, V-IME,
+V-CAPTURE-SCREENSHOT, V-WORKSPACES-SETTINGS, V-REMOTE-LOCK, V-REMOVABLE-MEDIA, V-MOUNT-HANDLER, V-ENCRYPTED-MEDIA, V-IME,
 V-SHORTCUT-INHIBIT, V-VIEWPORTER, V-PROTOCOL-CLIENTS).
 
 Drives real QEMU input and display changes against the guest fixtures in
@@ -142,6 +142,11 @@ CAPTURE_CASES = ("granted", "lock-revokes", "stays-revoked", "asks-again")
 REVOKE_SECONDS, SILENT_SECONDS = 15, 2
 PORTAL_GONE = tuple("org.freedesktop.DBus.Error." + name for name in (
     "Disconnected", "NameHasNoOwner", "NoReply", "NoServer", "ServiceUnknown", "Timeout", "TimedOut"))
+
+# V-CAPTURE-SCREENSHOT: its cases in order; the shell's screenshot UI by its
+# layer namespace (tuna_shell_control::SCREENSHOT_NAMESPACE).
+SCREENSHOT_CASES = ("escape", "screen", "lock-closes", "locked")
+SCREENSHOT_UI = "tuna-screenshot-ui"
 
 # V-REMOTE-LOCK: the same four cases for two RemoteDesktop grants, one used by
 # Notify* and one by EIS; the switch in GNOME's consent dialog; the evdev keys
@@ -658,11 +663,46 @@ def route_problems(attempt, when):
     return problems
 
 
-def capture_problems(cases):
-    """V-CAPTURE-LOCK's and V-REMOTE-LOCK's verdict: every case ran and passed."""
+def screenshot_ui_shown(scene):
+    return any(layer.get("namespace") == SCREENSHOT_UI for layer in scene.get("layers") or [])
+
+
+def output_pixels(display):
+    """The primary logical monitor's size in pixels."""
+    connector = next(row for row in display["logical"] if row["primary"])["monitors"][0]
+    return next(row["current"] for row in display["monitors"] if row["connector"] == connector)
+
+
+def refused_screenshot_problems(answer, new_files):
+    """A request that must give the app nothing."""
+    problems = []
+    if answer["response"] == 0:
+        problems.append("the request answered 0")
+    if answer.get("uri"):
+        problems.append(f"the request returned the URI {answer['uri']}")
+    if new_files:
+        problems.append(f"new pictures were saved: {sorted(new_files)}")
+    return problems
+
+
+def granted_screenshot_problems(answer, picture, size):
+    """A captured screen: `picture` is the returned file as decoded."""
+    if answer["response"] != 0 or not answer.get("uri"):
+        return [f"Capture answered {answer['response']} with URI {answer.get('uri')}"]
+    problems = []
+    if picture["size"] != size:
+        problems.append(f"the picture is {picture['size']}, the output {size}")
+    if picture["colors"] < 2:
+        problems.append("the picture is a single flat colour")
+    return problems
+
+
+def capture_problems(cases, names=CAPTURE_CASES):
+    """V-CAPTURE-LOCK's, V-REMOTE-LOCK's and V-CAPTURE-SCREENSHOT's verdict:
+    every case ran and passed."""
     rows = {row["case"]: row for row in cases}
     problems = []
-    for case in CAPTURE_CASES:
+    for case in names:
         row = rows.get(case) or {"result": "unmeasured", "reason": "not recorded"}
         if row["result"] != "passed":
             problems.append(f"{case}: {row['result']} ({row.get('reason')})")
@@ -2194,7 +2234,7 @@ class Lane:
         return self.run_lock_cases("capture-lock", CAPTURE_CASES, (
             self.capture_granted, self.capture_revoked, self.capture_stays_revoked, self.capture_asks_again))
 
-    def run_lock_cases(self, gate, names, steps):
+    def run_lock_cases(self, gate, names, steps, cleanup_with=None):
         """Run the cases of a lock-revocation gate in order, up to the first
         that fails, then clean up and save `gate`.json."""
         cases = [{"case": case, "result": "unmeasured", "reason": "never reached"} for case in names]
@@ -2220,9 +2260,9 @@ class Lane:
                     evidence["frame_error"] = str(failed)
                 break
         finally:
-            cleanup = evidence["cleanup"] = self.capture_cleanup(shared)
+            cleanup = evidence["cleanup"] = (cleanup_with or self.capture_cleanup)(shared)
             self.save(f"{gate}.json", evidence)
-        return capture_problems(cases) + cleanup
+        return capture_problems(cases, names) + cleanup
 
     def capture_cleanup(self, shared):
         """Leave the next gate an unlocked session without this gate's
@@ -2368,6 +2408,154 @@ class Lane:
         if answer["response"] == 0 or answer["streams"]:
             return [f"Start answered {answer['response']} with streams {answer['streams']} after Escape"]
         return []
+
+    # ---- V-CAPTURE-SCREENSHOT -------------------------------------------
+    def run_capture_screenshot(self):
+        """An ordinary app's interactive Screenshot request through the
+        installed portal, answered in the shell's screenshot UI with real
+        keys (docs/portal-screenshot-consent.md, "Interactive requests")."""
+        return self.run_lock_cases("capture-screenshot", SCREENSHOT_CASES, (
+            self.screenshot_escape, self.screenshot_screen, self.screenshot_lock_closes, self.screenshot_locked),
+            cleanup_with=self.screenshot_cleanup)
+
+    def screenshot_cleanup(self, shared):
+        """Leave the next gate an unlocked session without this gate's
+        callers, screenshot UI or pictures."""
+        failures = []
+
+        def attempt(step):
+            try:
+                step()
+            except (RuntimeError, KeyError, OSError) as error:
+                failures.append(f"cleanup: {error}")
+
+        def forget_pictures():
+            if "pictures" in shared:
+                for name in self.screenshot_files() - shared["pictures"]:
+                    self.app("app-screenshots-take", name)
+        if shared["locked"]:
+            attempt(lambda: self.capture_unlock(shared))
+        attempt(self.screenshot_escape_ui)
+        for key in list(shared["clients"]):
+            attempt(lambda key=key: self.screenshot_end(key, shared))
+        attempt(forget_pictures)
+        return failures
+
+    def screenshot_files(self):
+        return set(self.app("app-screenshots-list")["names"])
+
+    def screenshot_mapped(self):
+        return screenshot_ui_shown(self.app("app-scene"))
+
+    def screenshot_escape_ui(self):
+        """Escape until the UI is gone: one sent before it had the keyboard
+        is lost."""
+        def gone():
+            if not self.screenshot_mapped():
+                return True
+            self.qmp.keys("esc")
+            return False
+        wait_for(gone, 15, "the screenshot UI never closed on Escape", interval=1)
+
+    def screenshot_state(self, key):
+        state = self.app("app-screenshot-request-state", key)
+        if state["error"]:
+            raise AppError(f"the screenshot caller failed: {state['error']}")
+        return state
+
+    def screenshot_ask(self, shared, detail):
+        """A new request; `shared["before"]` is the pictures saved until now."""
+        key = secrets.token_hex(8)
+        shared["before"] = self.screenshot_files()
+        shared.setdefault("pictures", shared["before"])
+        shared["clients"].append(key)
+        detail["request"] = self.app("app-screenshot-request-start", key)
+        return key
+
+    def screenshot_open(self, shared, detail):
+        key = self.screenshot_ask(shared, detail)
+
+        def mapped():
+            state = self.screenshot_state(key)
+            if state["response"] is not None:
+                raise AppError(f"the request answered {state['response']} before the screenshot UI mapped")
+            return self.screenshot_mapped()
+        wait_for(mapped, 20, "the screenshot UI never mapped")
+        return key
+
+    def screenshot_answer(self, key, detail):
+        def answered():
+            state = self.screenshot_state(key)
+            return state if state["response"] is not None else None
+        answer = detail["answer"] = wait_for(answered, 20, "the request was never answered")
+        return answer
+
+    def screenshot_end(self, key, shared):
+        self.app("app-screenshot-request-stop", key)
+        shared["clients"].remove(key)
+
+    def screenshot_refused(self, shared, key, detail):
+        answer = self.screenshot_answer(key, detail)
+        new = detail["new_pictures"] = sorted(self.screenshot_files() - shared["before"])
+        self.screenshot_end(key, shared)
+        return refused_screenshot_problems(answer, new)
+
+    def screenshot_mode(self, letter, name):
+        """Press the mode's key until the UI shows its button checked."""
+        def checked():
+            try:
+                nodes = self.app("app-screenshot-request-tree")["nodes"]
+            except AppError:
+                nodes = []
+            if any(node["name"] == name and node.get("checked") for node in nodes):
+                return True
+            self.qmp.keys(letter)
+            return False
+        wait_for(checked, 30, f"the {name} mode was never chosen", interval=1)
+
+    def screenshot_escape(self, shared, detail):
+        key = self.screenshot_open(shared, detail)
+        self.screenshot_escape_ui()
+        return self.screenshot_refused(shared, key, detail)
+
+    def screenshot_screen(self, shared, detail):
+        size = detail["output"] = output_pixels(self.app("app-display"))
+        key = self.screenshot_open(shared, detail)
+        # Both, so that one of them changes the mode and proves the keyboard.
+        self.screenshot_mode("s", "Selection")
+        self.screenshot_mode("c", "Screen")
+        self.qmp.keys("ret")
+        answer = self.screenshot_answer(key, detail)
+        picture = detail["picture"] = (self.app("app-screenshot-request-picture", key)
+                                       if answer["response"] == 0 and answer.get("uri") else None)
+        wait_for(lambda: not self.screenshot_mapped(), 10, "the screenshot UI stayed open after Capture")
+        self.screenshot_end(key, shared)
+        return granted_screenshot_problems(answer, picture, size)
+
+    def screenshot_lock_closes(self, shared, detail):
+        key = self.screenshot_open(shared, detail)
+        shared["locked"] = True
+        self.app("lock-session")
+        wait_for(lambda: self.app("app-scene").get("locked") is True, 15, "session never locked")
+        wait_for(lambda: not self.screenshot_mapped(), 15, "the lock left the screenshot UI open")
+        return self.screenshot_refused(shared, key, detail)
+
+    def screenshot_locked(self, shared, detail):
+        # Still locked by the case before.
+        if self.app("app-scene").get("locked") is not True:
+            return ["the session is not locked"]
+        key = self.screenshot_ask(shared, detail)
+        shown = []
+
+        def answered():
+            shown.append(self.screenshot_mapped())
+            return self.screenshot_state(key)["response"] is not None
+        wait_for(answered, 20, "the locked request was never answered")
+        problems = self.screenshot_refused(shared, key, detail)
+        shown.append(self.screenshot_mapped())
+        if any(shown):
+            problems.append("a locked session showed the screenshot UI")
+        return problems
 
     # ---- V-REMOTE-LOCK --------------------------------------------------
     def run_remote_lock(self):
@@ -4381,7 +4569,8 @@ X11_APP_GATES = {
 }
 GATES = ("V-XWAYLAND", *X11_APP_GATES, "V-PICKER", "V-PICKER-LOCKED", "V-INTROSPECT-SCREEN", "V-MULTI-OUTPUT",
          "V-INTROSPECT-SANDBOX", "V-INTROSPECT-TRANSIENT", "V-INTROSPECT-PICK", "V-INTROSPECT-X11",
-         "V-SERVICE-BOUNDARY", "V-PICKER-FLATPAK", "V-PICKER-TEARDOWN", "V-CAPTURE-LOCK", "V-REMOTE-LOCK",
+         "V-SERVICE-BOUNDARY", "V-PICKER-FLATPAK", "V-PICKER-TEARDOWN", "V-CAPTURE-LOCK", "V-CAPTURE-SCREENSHOT",
+         "V-REMOTE-LOCK",
          "V-GLOBAL-SHORTCUTS",
          "V-SWITCH-MONITOR", "V-SCALE-MIXED", "V-BACKGROUND-OUTPUTS", "V-BACKGROUND-STOCK",
          "V-PICKER-OUTPUTS", SETTINGS_GATE, "V-REMOVABLE-MEDIA", "V-MOUNT-HANDLER", "V-ENCRYPTED-MEDIA", "V-IME",
@@ -4600,6 +4789,14 @@ def run(qmp, connect, out, record, display_bus):
                "closes the caller's portal session and removes its PipeWire node, and no frame arrives while locked; "
                "after unlock-session neither node nor frames return, the old session opens no PipeWire remote and a new "
                "request shows the share dialog again (app-integration/capture-lock.json)")
+        screenshot = lane.run_capture_screenshot()
+        record("V-CAPTURE-SCREENSHOT", not screenshot,
+               "; ".join(screenshot)[:900] if screenshot else
+               "an ordinary app's interactive Screenshot request through the installed portal opens the shell's "
+               "screenshot UI: real Escape returns no URI and saves nothing; Screen mode and Return give a PNG of "
+               "the output's pixel size that is not one flat colour; loginctl lock-session closes the open UI without "
+               "a picture, and a request while locked shows no UI and returns nothing "
+               "(app-integration/capture-screenshot.json)")
         remote = lane.run_remote_lock()
         record("V-REMOTE-LOCK", not remote,
                "; ".join(remote)[:900] if remote else
