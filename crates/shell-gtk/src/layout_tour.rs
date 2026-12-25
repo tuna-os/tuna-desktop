@@ -8,10 +8,9 @@
 //! its steps need not touch the user's windows. With no empty workspace it
 //! runs on the open windows.
 //!
-//! Only Scrolling has steps so far; Mosaic has its offer key alone. The user
-//! starts the Scrolling tour from the Window Layout menu or the keyboard
-//! shortcuts overlay, or takes it from the one offer made when they first turn
-//! Scrolling on.
+//! Scrolling and Mosaic have a tour each. The user starts one from the Window
+//! Layout menu; the Scrolling one also from the keyboard shortcuts overlay, or
+//! from the one offer made when they first turn Scrolling on.
 
 use std::cell::{Cell, RefCell};
 
@@ -87,20 +86,57 @@ pub fn may_offer(welcome_up: bool, session_class: Option<&str>) -> bool {
     !welcome_up && session_class.is_none_or(|class| class.starts_with("user"))
 }
 
-/// Something the compositor reports the user did, as the named feature
-/// `layout_event` in `Handled::Feature`. `LayoutLeft` is what the last step
-/// asks for, and it ends the tour at any other.
+/// Something the compositor reports the user did, as the named features
+/// `layout_event` (scroll mode) and `mosaic_event` in `Handled::Feature`.
+/// `LayoutLeft` is what the last step asks for, and it ends the tour of that
+/// layout at any other.
 pub use tuna_shell_control::features::layout_event::LayoutEvent as Event;
+pub use tuna_shell_control::features::mosaic_event::MosaicEvent;
+
+/// An event of either layout; each tour takes only its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reported {
+    Scrolling(Event),
+    Mosaic(MosaicEvent),
+}
+
+impl From<Event> for Reported {
+    fn from(event: Event) -> Self {
+        Self::Scrolling(event)
+    }
+}
+
+impl From<MosaicEvent> for Reported {
+    fn from(event: MosaicEvent) -> Self {
+        Self::Mosaic(event)
+    }
+}
+
+impl Reported {
+    /// Whether this says `layout` was left.
+    fn left(self, layout: Layout) -> bool {
+        match layout {
+            Layout::Windowed => false,
+            Layout::Mosaic => self == MosaicEvent::LayoutLeft.into(),
+            Layout::Scrolling => self == Event::LayoutLeft.into(),
+        }
+    }
+}
 
 /// The event in a named feature's frame; `None` for another feature, and for
 /// a body that cannot be decoded, which is logged.
-pub fn event(name: &str, body: &FeatureBody) -> Option<Event> {
-    if name != Event::NAME {
-        return None;
+pub fn event(name: &str, body: &FeatureBody) -> Option<Reported> {
+    fn decode<F: Feature + Into<Reported>>(body: &FeatureBody) -> Option<Reported> {
+        features::decode::<F>(body)
+            .inspect_err(|error| eprintln!("tuna-shell-gtk: {} not understood: {error}", F::NAME))
+            .ok()
+            .map(Into::into)
     }
-    features::decode(body)
-        .inspect_err(|error| eprintln!("tuna-shell-gtk: {name} not understood: {error}"))
-        .ok()
+    match name {
+        Event::NAME => decode::<Event>(body),
+        MosaicEvent::NAME => decode::<MosaicEvent>(body),
+        _ => None,
+    }
 }
 
 /// Scroll mode's touchpad swipes, as `org.tuna.shell.strip` sets them. The
@@ -147,7 +183,10 @@ impl Swipes {
 
     /// The swipe that makes `event` happen, if one does. A swipe scroll mode
     /// does not take is GNOME's: sideways for workspaces, up for the overview.
-    fn hint(self, event: Event) -> Option<String> {
+    fn hint(self, event: Reported) -> Option<String> {
+        let Reported::Scrolling(event) = event else {
+            return None;
+        };
         let (way, fingers) = match event {
             Event::ViewMoved => ("sideways", self.strip?),
             Event::WorkspaceSwitched => match self.workspace {
@@ -181,7 +220,7 @@ struct Step {
     /// How to do it with a pointer alone.
     pointer: &'static str,
     /// What the compositor reports once it is done.
-    done: Event,
+    done: Reported,
 }
 
 const SCROLLING: [Step; 12] = [
@@ -189,7 +228,7 @@ const SCROLLING: [Step; 12] = [
         ask: "Open a window",
         rows: &["Open a new window of the app"],
         pointer: "click an app in the overview",
-        done: Event::WindowOpened,
+        done: Reported::Scrolling(Event::WindowOpened),
     },
     Step {
         ask: "Focus the column to the left or right",
@@ -198,25 +237,25 @@ const SCROLLING: [Step; 12] = [
             "Focus the column on the right",
         ],
         pointer: "click a window in it",
-        done: Event::ColumnFocused,
+        done: Reported::Scrolling(Event::ColumnFocused),
     },
     Step {
         ask: "Move the column left or right",
         rows: &["Move the column left", "Move the column right"],
         pointer: "drag its window's title bar to another gap between columns",
-        done: Event::ColumnMoved,
+        done: Reported::Scrolling(Event::ColumnMoved),
     },
     Step {
         ask: "Step the column through its widths",
         rows: &["Cycle the column width"],
         pointer: "double-click its window's left or right edge",
-        done: Event::ColumnWidthCycled,
+        done: Reported::Scrolling(Event::ColumnWidthCycled),
     },
     Step {
         ask: "Make the column a little wider or narrower",
         rows: &["Grow the column", "Shrink the column"],
         pointer: "drag its window's left or right edge",
-        done: Event::ColumnWidthAdjusted,
+        done: Reported::Scrolling(Event::ColumnWidthAdjusted),
     },
     Step {
         ask: "Put two windows in one column",
@@ -225,13 +264,13 @@ const SCROLLING: [Step; 12] = [
             "Move the window into or out of the column on the left",
         ],
         pointer: "drag one's title bar to the other's top or bottom edge",
-        done: Event::WindowJoinedColumn,
+        done: Reported::Scrolling(Event::WindowJoinedColumn),
     },
     Step {
         ask: "Take a window out of the column",
         rows: &["Move the column's bottom window out"],
         pointer: "drag its title bar to a gap between columns",
-        done: Event::WindowLeftColumn,
+        done: Reported::Scrolling(Event::WindowLeftColumn),
     },
     Step {
         ask: "Slide the view along the strip",
@@ -240,7 +279,7 @@ const SCROLLING: [Step; 12] = [
             "Slide the view right without moving focus",
         ],
         pointer: "drag a window's title bar to the left or right edge of the screen",
-        done: Event::ViewMoved,
+        done: Reported::Scrolling(Event::ViewMoved),
     },
     Step {
         ask: "Switch to another workspace",
@@ -249,7 +288,7 @@ const SCROLLING: [Step; 12] = [
             "Move to workspace on the right",
         ],
         pointer: "click one in the overview",
-        done: Event::WorkspaceSwitched,
+        done: Reported::Scrolling(Event::WorkspaceSwitched),
     },
     Step {
         ask: "Move the window to another workspace",
@@ -258,25 +297,64 @@ const SCROLLING: [Step; 12] = [
             "Move window one workspace to the right",
         ],
         pointer: "drag it there in the overview",
-        done: Event::WindowMovedToWorkspace,
+        done: Reported::Scrolling(Event::WindowMovedToWorkspace),
     },
     Step {
         ask: "Open the overview",
         rows: &["Show the overview"],
         pointer: "click Activities in the top bar",
-        done: Event::OverviewOpened,
+        done: Reported::Scrolling(Event::OverviewOpened),
     },
     Step {
         ask: "Turn Scrolling off",
         rows: &["Switch between floating and scroll mode"],
         pointer: "choose another layout in Quick Settings, Window Layout",
-        done: Event::LayoutLeft,
+        done: Reported::Scrolling(Event::LayoutLeft),
+    },
+];
+
+const MOSAIC: [Step; 5] = [
+    Step {
+        ask: "Open a window and watch the windows arrange",
+        rows: &["Open a new window of the app"],
+        pointer: "click an app in the overview",
+        done: Reported::Mosaic(MosaicEvent::WindowOpened),
+    },
+    Step {
+        ask: "Close a window",
+        rows: &["Close window"],
+        pointer: "click the close button in its title bar",
+        done: Reported::Mosaic(MosaicEvent::WindowClosed),
+    },
+    Step {
+        ask: "Keep opening windows until one does not fit: it floats over the others, \
+              or goes to a workspace of its own",
+        rows: &["Open a new window of the app"],
+        pointer: "open more apps from the overview",
+        done: Reported::Mosaic(MosaicEvent::WindowOverflowed),
+    },
+    // Only a pointer's or a finger's drag is reported.
+    Step {
+        ask: "Drag a window and let go",
+        rows: &[],
+        pointer: "drag its title bar",
+        done: Reported::Mosaic(MosaicEvent::WindowDropped),
+    },
+    Step {
+        ask: "Turn Mosaic off (the keys switch to Scrolling)",
+        rows: &["Switch between floating and scroll mode"],
+        pointer: "choose Windowed in Quick Settings, Window Layout",
+        done: Reported::Mosaic(MosaicEvent::LayoutLeft),
     },
 ];
 
 /// A tour under way.
 #[derive(Debug)]
 pub struct Tour {
+    /// The layout it is of.
+    layout: Layout,
+    /// How many steps it has.
+    total: usize,
     /// The steps left, the current one first.
     left: &'static [Step],
 }
@@ -284,22 +362,29 @@ pub struct Tour {
 impl Tour {
     /// `layout`'s tour from its first step; `None` when it has none.
     pub fn new(layout: Layout) -> Option<Self> {
-        match layout {
-            Layout::Scrolling => Some(Self { left: &SCROLLING }),
-            Layout::Windowed | Layout::Mosaic => None,
-        }
+        let steps: &'static [Step] = match layout {
+            Layout::Scrolling => &SCROLLING,
+            Layout::Mosaic => &MOSAIC,
+            Layout::Windowed => return None,
+        };
+        Some(Self {
+            layout,
+            total: steps.len(),
+            left: steps,
+        })
     }
 
     /// Take a compositor event: true when the tour went on to its next step
     /// or ended. It goes on when the event is what the current step waits
     /// for. Leaving the layout ends it at any step: the rest cannot be done.
-    pub fn handle(&mut self, event: Event) -> bool {
+    pub fn handle(&mut self, event: impl Into<Reported>) -> bool {
+        let event = event.into();
         match self.left.split_first() {
             Some((step, rest)) if step.done == event => {
                 self.left = rest;
                 true
             }
-            Some(_) if event == Event::LayoutLeft => {
+            Some(_) if event.left(self.layout) => {
                 self.left = &[];
                 true
             }
@@ -309,7 +394,7 @@ impl Tour {
 
     /// The current step's number, from 1, and how many there are.
     pub fn step(&self) -> (usize, usize) {
-        let total = SCROLLING.len();
+        let total = self.total;
         ((total - self.left.len() + 1).min(total), total)
     }
 
@@ -327,7 +412,7 @@ impl Tour {
         let chords: Vec<String> = step
             .rows
             .iter()
-            .filter_map(|row| chord(entries, row))
+            .filter_map(|row| chord(entries, row, self.layout))
             .collect();
         let ways: Vec<String> = [
             (!chords.is_empty()).then(|| chords.join(" or ")),
@@ -505,8 +590,8 @@ struct Running {
     before: Option<Layout>,
 }
 
-/// Runs the Scrolling tour and its offer: at most one of the two, with the
-/// layout on, in an unlocked session. It changes the layout and calls its
+/// Runs a layout's tour, or the Scrolling offer: at most one of the two, with
+/// its layout on, in an unlocked session. It changes the layout and calls its
 /// host, so it borrows nothing of its own while either runs.
 pub struct Guide {
     settings: gio::Settings,
@@ -738,36 +823,51 @@ impl Guide {
         }
     }
 
-    /// Start the tour from its first step, also when one is under way, and
-    /// turn Scrolling on for it. It answers an offer that is up.
-    pub fn start(&self) {
+    /// Start `layout`'s tour from its first step, also when a tour is under
+    /// way, and turn that layout on for it. It closes an offer that is up,
+    /// and answers it when it is that layout's.
+    pub fn start(&self, layout: Layout) {
         if self.locked.get() {
             return;
         }
+        let Some(tour) = Tour::new(layout) else {
+            return;
+        };
         self.offering.set(false);
         let now = layout_mode::current(&self.settings);
-        // A tour that starts over stays in place until replaced, so that
-        // the setting's handlers below leave its practice windows alone.
-        let before = if now == Layout::Scrolling {
-            self.running.borrow().as_ref().and_then(|r| r.before)
-        } else {
-            Some(now)
-        };
+        let before = self
+            .running
+            .borrow()
+            .as_ref()
+            .and_then(|running| running.before)
+            .or_else(|| (now != layout).then_some(now));
+        let mut next = Some(Running { tour, before });
+        // One that replaces a tour is in place before the setting changes,
+        // so that its handlers leave the practice windows alone.
+        if self.running.borrow().is_some() {
+            self.running.replace(next.take());
+        }
         // Not the user's switch, so nothing to offer, whether the setting's
         // handlers run now or later.
-        self.last.set(Layout::Scrolling);
-        layout_mode::set(&self.settings, Layout::Scrolling);
+        self.last.set(layout);
+        layout_mode::set(&self.settings, layout);
         self.last.set(layout_mode::current(&self.settings));
-        if layout_mode::scrolling(&self.settings) {
+        if layout_mode::current(&self.settings) == layout {
             // Taken, whether or not it was offered first.
-            remember_answer(&self.settings, Layout::Scrolling, Answer::Tour);
-            let running = Tour::new(Layout::Scrolling).map(|tour| Running { tour, before });
-            self.running.replace(running);
+            remember_answer(&self.settings, layout, Answer::Tour);
+            if next.is_some() {
+                self.running.replace(next);
+            }
             self.begin_practice();
         } else {
             self.running.take();
             self.end_practice();
         }
+    }
+
+    /// The layout of the tour under way.
+    pub fn tour_layout(&self) -> Option<Layout> {
+        Some(self.running.borrow().as_ref()?.tour.layout)
     }
 
     /// The user asked for a new window of the focused one's app. A practice
@@ -791,7 +891,11 @@ impl Guide {
     }
 
     /// Take a compositor event: true when the tour went on or ended.
-    pub fn handle(&self, event: Event) -> bool {
+    pub fn handle(&self, event: impl Into<Reported>) -> bool {
+        let event = event.into();
+        let Some(layout) = self.tour_layout() else {
+            return false;
+        };
         // What the practice windows and the switch to them did is not the
         // user's doing.
         let preparing = self
@@ -799,7 +903,7 @@ impl Guide {
             .borrow()
             .as_ref()
             .is_some_and(|practice| !matches!(practice.stage, Stage::Ready));
-        if preparing && event != Event::LayoutLeft {
+        if preparing && !event.left(layout) {
             return false;
         }
         let mut running = self.running.borrow_mut();
@@ -815,26 +919,35 @@ impl Guide {
         moved
     }
 
-    /// End the tour, and turn Scrolling off again if the tour turned it on.
+    /// End the tour, and turn its layout off again if the tour turned it on.
     pub fn skip(&self) {
-        let before = self.running.take().and_then(|running| running.before);
-        if let Some(before) = before.filter(|_| layout_mode::scrolling(&self.settings)) {
+        let running = self.running.take();
+        let now = layout_mode::current(&self.settings);
+        let before = running
+            .filter(|running| running.tour.layout == now)
+            .and_then(|running| running.before);
+        if let Some(before) = before {
+            // The tour's doing, so nothing to offer.
+            self.last.set(before);
             layout_mode::set(&self.settings, before);
         }
         self.end_practice();
     }
 
-    /// The layout setting changed. The tour and the offer are over once it is
-    /// not Scrolling, whose steps cannot be done then. A switch to Scrolling
+    /// The layout setting changed. A tour is over once it is not the tour's
+    /// layout, and the offer once it is not Scrolling: the steps cannot be
+    /// done then. A switch to Scrolling
     /// makes the offer, unless a tour runs, the session is locked or
     /// `may_offer` says no; an offer held back stays to be made later.
     pub fn layout_changed(&self, may_offer: bool) {
         let now = layout_mode::current(&self.settings);
         let was = self.last.replace(now);
-        if now != Layout::Scrolling {
+        if self.tour_layout().is_some_and(|layout| layout != now) {
             self.running.take();
-            self.offering.set(false);
             self.end_practice();
+        }
+        if now != Layout::Scrolling {
+            self.offering.set(false);
         } else if was != now
             && may_offer
             && !self.locked.get()
@@ -881,18 +994,25 @@ impl Guide {
     }
 }
 
-/// The first chord bound to the overlay's row `title` that works in scroll
-/// mode, as its key caps; a keypad key only when there is no other. Scroll
-/// mode's own chords win over GNOME's, so one they take is left out of a
+/// The first chord bound to the overlay's row `title` that works in `layout`,
+/// as its key caps; a keypad key only when there is no other. In scroll
+/// mode, scroll mode's own chords win over GNOME's, so one they take is left out of a
 /// GNOME row. The user names custom shortcuts, so one of those is never the
 /// row.
-fn chord(entries: &[Entry], title: &str) -> Option<String> {
-    let row = entries
-        .iter()
-        .find(|entry| entry.category != Category::Custom && entry.title == title)?;
+fn chord(entries: &[Entry], title: &str, layout: Layout) -> Option<String> {
+    let rows = || {
+        entries
+            .iter()
+            .filter(|entry| entry.category != Category::Custom && entry.title == title)
+    };
+    // Elsewhere a row of scroll mode's own is the last resort: the one a
+    // Mosaic step names, new window, the shell grabs while that tour runs.
+    let row = rows()
+        .find(|entry| layout == Layout::Scrolling || !entry.scroll_mode)
+        .or_else(|| rows().next())?;
     let taken: Vec<_> = entries
         .iter()
-        .filter(|entry| entry.scroll_mode && !row.scroll_mode)
+        .filter(|entry| layout == Layout::Scrolling && entry.scroll_mode && !row.scroll_mode)
         .flat_map(|entry| &entry.accels)
         .filter_map(|accel| parse_accelerator(accel))
         .collect();
@@ -935,7 +1055,8 @@ mod tests {
     }
 
     /// Scrolling's tour at the step that waits for `event`.
-    fn tour_at(event: Event) -> Tour {
+    fn tour_at(event: impl Into<Reported>) -> Tour {
+        let event = event.into();
         let mut tour = Tour::new(Layout::Scrolling).unwrap();
         while tour.left[0].done != event {
             assert!(tour.handle(tour.left[0].done));
@@ -1012,7 +1133,7 @@ mod tests {
             let guide = guide(&fixture, before);
             let layout = || layout_mode::current(&guide.settings);
             assert_eq!(guide.step(), None);
-            guide.start();
+            guide.start(Layout::Scrolling);
             assert_eq!(layout(), Layout::Scrolling, "from {before:?}");
             assert_eq!(guide.step(), Some((1, 12)));
             assert!(guide.handle(Event::WindowOpened));
@@ -1038,7 +1159,7 @@ mod tests {
             // The compositor's report and the setting come in either order.
             for reported_first in [true, false] {
                 let guide = guide(&fixture, Layout::Windowed);
-                guide.start();
+                guide.start(Layout::Scrolling);
                 guide.layout_changed(true);
                 assert!(guide.step().is_some(), "Scrolling is still on");
                 if reported_first {
@@ -1060,7 +1181,7 @@ mod tests {
         let _guard = crate::test_dispatch_guard();
         let fixture = wm_fixture();
         let guide = guide(&fixture, Layout::Windowed);
-        guide.start();
+        guide.start(Layout::Scrolling);
         assert!(!guide.handle(Event::ColumnMoved));
         assert_eq!(guide.step(), Some((1, 12)));
         // The last step's own event ends it.
@@ -1076,9 +1197,9 @@ mod tests {
         let _guard = crate::test_dispatch_guard();
         let fixture = wm_fixture();
         let guide = guide(&fixture, Layout::Mosaic);
-        guide.start();
+        guide.start(Layout::Scrolling);
         assert!(guide.handle(Event::WindowOpened));
-        guide.start();
+        guide.start(Layout::Scrolling);
         assert_eq!(guide.step(), Some((1, 12)));
         // Scrolling was the first start's doing, not the user's.
         guide.skip();
@@ -1090,15 +1211,15 @@ mod tests {
         let _guard = crate::test_dispatch_guard();
         let fixture = wm_fixture();
         let guide = guide(&fixture, Layout::Windowed);
-        guide.start();
+        guide.start(Layout::Scrolling);
         guide.set_locked(true);
         assert_eq!(guide.step(), None);
-        guide.start();
+        guide.start(Layout::Scrolling);
         assert_eq!(guide.step(), None);
         assert_eq!(layout_mode::current(&guide.settings), Layout::Windowed);
         guide.set_locked(false);
         assert_eq!(guide.step(), None, "an unlock brings no tour back");
-        guide.start();
+        guide.start(Layout::Scrolling);
         assert_eq!(guide.step(), Some((1, 12)));
     }
 
@@ -1153,7 +1274,7 @@ mod tests {
         // "Take the tour", and the menu item while the offer is up.
         let guide = unoffered(&fixture, Layout::Windowed);
         switch(&guide, Layout::Scrolling, true);
-        guide.start();
+        guide.start(Layout::Scrolling);
         assert!(!guide.offering());
         assert_eq!(offer_value(&guide), "tour");
         assert_eq!(guide.step(), Some((1, 12)));
@@ -1166,7 +1287,7 @@ mod tests {
 
         let guide = unoffered(&fixture, Layout::Windowed);
         switch(&guide, Layout::Scrolling, true);
-        guide.start();
+        guide.start(Layout::Scrolling);
         guide.set_locked(true);
         assert_eq!(layout_mode::current(&guide.settings), Layout::Scrolling);
     }
@@ -1185,7 +1306,7 @@ mod tests {
         kept(&guide, "startup");
         // The tour turned it on, whether the setting's handler runs after.
         let guide = unoffered(&fixture, Layout::Windowed);
-        guide.start();
+        guide.start(Layout::Scrolling);
         guide.settings.reset("scrolling-tour-offer");
         guide.layout_changed(true);
         kept(&guide, "the tour's own switch");
@@ -1303,7 +1424,7 @@ mod tests {
         let guide = guide(fixture, layout);
         let asked = hosted(&guide);
         guide.observe(desktop());
-        guide.start();
+        guide.start(Layout::Scrolling);
         assert_eq!(take(&asked), [Request::Focus(1)]);
         let mut there = desktop();
         there.active = 1;
@@ -1347,7 +1468,7 @@ mod tests {
         full.windows.push(window(3, 1, false));
         guide.observe(full);
         assert!(!guide.uses_practice_windows());
-        guide.start();
+        guide.start(Layout::Scrolling);
         assert!(!guide.uses_practice_windows());
         assert!(guide.handle(Event::WindowOpened));
         guide.skip();
@@ -1362,7 +1483,7 @@ mod tests {
         let asked = hosted(&guide);
         guide.observe(desktop());
         assert!(guide.uses_practice_windows(), "the offer says so");
-        guide.start();
+        guide.start(Layout::Scrolling);
         let ignored = || {
             assert!(!guide.handle(Event::WorkspaceSwitched));
             assert!(!guide.handle(Event::WindowOpened));
@@ -1489,7 +1610,7 @@ mod tests {
         home.active = 0;
         guide.observe(home);
         assert!(guide.handle(Event::WindowOpened));
-        guide.start();
+        guide.start(Layout::Scrolling);
         guide.layout_changed(true);
         assert_eq!(guide.step(), Some((1, 12)));
         assert_eq!(take(&asked), [Request::Activate(3)]);
@@ -1541,7 +1662,7 @@ mod tests {
         let _guard = crate::test_dispatch_guard();
         let fixture = wm_fixture();
         let guide = unoffered(&fixture, Layout::Windowed);
-        guide.start();
+        guide.start(Layout::Scrolling);
         assert_eq!(offer_value(&guide), "tour");
         guide.skip();
         switch(&guide, Layout::Scrolling, true);
@@ -1549,7 +1670,7 @@ mod tests {
         // One that does not start answers nothing.
         let guide = unoffered(&fixture, Layout::Windowed);
         guide.set_locked(true);
-        guide.start();
+        guide.start(Layout::Scrolling);
         assert_eq!(offer_value(&guide), "not-offered");
     }
 
@@ -1562,7 +1683,7 @@ mod tests {
         let mut moved = practising_desktop();
         moved.windows[2].workspace = 0;
         guide.observe(moved);
-        guide.start();
+        guide.start(Layout::Scrolling);
         assert_eq!(guide.step(), Some((1, 12)));
         assert_eq!(take(&asked), []);
     }
@@ -1575,7 +1696,7 @@ mod tests {
         let mut closed = practising_desktop();
         closed.windows.truncate(2);
         guide.observe(closed.clone());
-        guide.start();
+        guide.start(Layout::Scrolling);
         assert_eq!(take(&asked), [Request::Close, Request::Open]);
         assert!(!guide.handle(Event::WindowOpened), "the tour's own");
         let mut again = practising_desktop();
@@ -1593,7 +1714,7 @@ mod tests {
         let (guide, asked) = practising(&fixture, Layout::Windowed);
         closed.windows.push(window(7, 1, true));
         guide.observe(closed);
-        guide.start();
+        guide.start(Layout::Scrolling);
         assert_eq!(take(&asked), [Request::Close, Request::Activate(2)]);
         assert!(!guide.uses_practice_windows());
         assert!(guide.handle(Event::WindowOpened));
@@ -1606,7 +1727,7 @@ mod tests {
         let guide = guide(&fixture, Layout::Windowed);
         let asked = hosted(&guide);
         guide.observe(desktop());
-        guide.start();
+        guide.start(Layout::Scrolling);
         guide.command_result(1, false);
         assert!(!guide.uses_practice_windows());
         assert!(guide.handle(Event::WindowOpened));
@@ -1620,7 +1741,7 @@ mod tests {
         let guide = guide(&fixture, Layout::Windowed);
         let asked = hosted(&guide);
         guide.observe(desktop());
-        guide.start();
+        guide.start(Layout::Scrolling);
         assert!(guide.handle(Event::LayoutLeft));
         assert_eq!(guide.step(), None);
         assert_eq!(take(&asked), [Request::Focus(1), Request::Activate(2)]);
@@ -1629,7 +1750,10 @@ mod tests {
     #[test]
     fn only_a_whole_layout_event_is_taken_from_a_feature() {
         let body = features::encode(&Event::ColumnMoved).unwrap();
-        assert_eq!(event("layout_event", &body), Some(Event::ColumnMoved));
+        assert_eq!(
+            event("layout_event", &body),
+            Some(Event::ColumnMoved.into())
+        );
         assert_eq!(event("another_feature", &body), None);
         for malformed in [vec![], vec![255], vec![0, 0]] {
             assert_eq!(event("layout_event", &FeatureBody::new(malformed)), None);
@@ -1637,16 +1761,143 @@ mod tests {
     }
 
     #[test]
-    fn only_scrolling_has_steps_so_far() {
+    fn windowed_has_no_tour() {
         assert!(Tour::new(Layout::Windowed).is_none());
-        assert!(Tour::new(Layout::Mosaic).is_none());
+    }
+
+    const MOSAIC_EVENTS: [MosaicEvent; 5] = [
+        MosaicEvent::WindowOpened,
+        MosaicEvent::WindowClosed,
+        MosaicEvent::WindowOverflowed,
+        MosaicEvent::WindowDropped,
+        MosaicEvent::LayoutLeft,
+    ];
+
+    #[test]
+    fn each_mosaic_step_advances_only_on_its_own_event() {
+        let _guard = crate::test_dispatch_guard();
+        let fixture = wm_fixture();
+        let guide = guide(&fixture, Layout::Windowed);
+        guide.start(Layout::Mosaic);
+        assert_eq!(layout_mode::current(&guide.settings), Layout::Mosaic);
+        for (number, expected) in (1..).zip(MOSAIC_EVENTS) {
+            assert_eq!(guide.step(), Some((number, 5)));
+            for other in MOSAIC_EVENTS
+                .into_iter()
+                .filter(|event| ![expected, MosaicEvent::LayoutLeft].contains(event))
+            {
+                assert!(!guide.handle(other), "{other:?} at {expected:?}");
+            }
+            assert!(guide.handle(expected));
+        }
+        assert_eq!(guide.step(), None);
+    }
+
+    #[test]
+    fn a_tour_takes_no_event_of_the_other_layout() {
+        let _guard = crate::test_dispatch_guard();
+        let fixture = wm_fixture();
+        let guide = guide(&fixture, Layout::Windowed);
+        guide.start(Layout::Mosaic);
+        assert!(!guide.handle(Event::WindowOpened));
+        assert!(!guide.handle(Event::LayoutLeft));
+        assert_eq!(guide.step(), Some((1, 5)));
+        guide.start(Layout::Scrolling);
+        assert!(!guide.handle(MosaicEvent::WindowOpened));
+        assert!(!guide.handle(MosaicEvent::LayoutLeft));
+        assert_eq!(guide.step(), Some((1, 12)));
+    }
+
+    #[test]
+    fn skipping_the_mosaic_tour_restores_the_layout_and_offers_nothing() {
+        let _guard = crate::test_dispatch_guard();
+        let fixture = wm_fixture();
+        for before in Layout::ALL {
+            let guide = unoffered(&fixture, before);
+            guide.settings.reset("mosaic-tour-offer");
+            guide.start(Layout::Mosaic);
+            guide.layout_changed(true);
+            assert_eq!(guide.tour_layout(), Some(Layout::Mosaic));
+            assert_eq!(guide.settings.string("mosaic-tour-offer"), "tour");
+            guide.skip();
+            guide.layout_changed(true);
+            assert_eq!(layout_mode::current(&guide.settings), before);
+            assert!(!guide.offering(), "from {before:?}");
+            assert_eq!(offer_value(&guide), "not-offered", "from {before:?}");
+        }
+    }
+
+    #[test]
+    fn switching_layouts_or_locking_ends_the_mosaic_tour() {
+        let _guard = crate::test_dispatch_guard();
+        let fixture = wm_fixture();
+        for chosen in [Layout::Windowed, Layout::Scrolling] {
+            let (guide, asked) = practising(&fixture, Layout::Windowed);
+            guide.start(Layout::Mosaic);
+            take(&asked);
+            switch(&guide, chosen, true);
+            assert_eq!(guide.step(), None, "{chosen:?}");
+            assert_eq!(take(&asked), [Request::Activate(2), Request::Close]);
+            assert_eq!(layout_mode::current(&guide.settings), chosen);
+        }
+        let guide = guide(&fixture, Layout::Windowed);
+        guide.start(Layout::Mosaic);
+        guide.set_locked(true);
+        assert_eq!(guide.step(), None);
+        assert_eq!(layout_mode::current(&guide.settings), Layout::Windowed);
+    }
+
+    #[test]
+    fn the_other_tour_replaces_one_under_way_and_keeps_the_way_back() {
+        let _guard = crate::test_dispatch_guard();
+        let fixture = wm_fixture();
+        let (guide, asked) = practising(&fixture, Layout::Windowed);
+        guide.start(Layout::Mosaic);
+        guide.layout_changed(true);
+        assert_eq!(guide.step(), Some((1, 5)));
+        assert_eq!(take(&asked), [], "the same practice windows");
+        guide.skip();
+        assert_eq!(layout_mode::current(&guide.settings), Layout::Windowed);
+        assert_eq!(take(&asked), [Request::Activate(2), Request::Close]);
+    }
+
+    #[test]
+    fn a_mosaic_prompt_names_keys_that_work_in_mosaic() {
+        let all = entries(&defaults());
+        let mut tour = Tour::new(Layout::Mosaic).unwrap();
+        let mut prompts = Vec::new();
+        for event in MOSAIC_EVENTS {
+            let step = &tour.left[0];
+            assert!(!step.pointer.is_empty());
+            for row in step.rows {
+                assert!(chord(&all, row, Layout::Mosaic).is_some(), "{row}");
+            }
+            prompts.push(tour.prompt(&all, swipes()).unwrap());
+            assert!(tour.handle(event));
+        }
+        assert!(prompts[0].starts_with("Open a window and watch"));
+        assert!(prompts[0].contains(": Super+Enter; or "), "{}", prompts[0]);
+        assert!(prompts[1].contains("Alt+F4"), "{}", prompts[1]);
+        assert!(prompts[2].contains("workspace of its own"));
+        assert!(prompts[3].starts_with("Drag a window and let go: drag"));
+        assert!(prompts[4].contains("Super+Shift+T"), "{}", prompts[4]);
+    }
+
+    #[test]
+    fn only_a_whole_mosaic_event_is_taken_from_a_feature() {
+        let body = features::encode(&MosaicEvent::WindowDropped).unwrap();
+        assert_eq!(
+            event("mosaic_event", &body),
+            Some(MosaicEvent::WindowDropped.into())
+        );
+        assert_eq!(event("mosaic_event", &FeatureBody::new(vec![255])), None);
     }
 
     #[test]
     fn every_row_a_step_names_is_bound_by_default() {
         let all = entries(&defaults());
         for row in SCROLLING.iter().flat_map(|step| step.rows) {
-            assert!(chord(&all, row).is_some(), "{row}");
+            assert!(chord(&all, row, Layout::Scrolling).is_some(), "{row}");
         }
         let prompt = |event| keys(tour_at(event).prompt(&all, swipes()));
         assert_eq!(

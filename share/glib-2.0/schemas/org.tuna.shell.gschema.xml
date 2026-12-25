@@ -169,7 +169,7 @@
       <description>
         The tour of the Mosaic layout is offered once. "offered" is an
         offer without an answer; "tour" and "skip" are the answers. The
-        shell writes it. Nothing offers the tour yet (#2015).
+        shell writes it when the tour is started. Nothing offers it yet (#2015).
       </description>
     </key>
     <key name="corner-tiling" type="b">

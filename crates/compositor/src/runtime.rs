@@ -9819,6 +9819,9 @@ impl Runtime {
             }
             #[cfg(feature = "xwayland")]
             self.state
+                .set_xwayland_allow_grabs(raw.xwayland_allow_grabs.unwrap_or(false));
+            #[cfg(feature = "xwayland")]
+            self.state
                 .set_xwayland_grab_access_rules(crate::xwayland_grab::AccessRules::new(
                     raw.xwayland_grab_access_rules
                         .as_deref()

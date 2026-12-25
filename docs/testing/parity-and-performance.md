@@ -160,7 +160,7 @@ what Tuna draws, and tests in `switcher.rs` compare the two Alt+Tab fades. They
 pair values and timing, not pixels
 ([P-AN-09](../parity/P-AN-09.md)).
 
-`scripts/tuna-gnome-reference --message-motion` is scripted to capture three
+`scripts/tuna-gnome-reference --message-motion` captures three
 more (`tests/gnome-reference/message-motion.js`): a message added to and removed
 from the date menu's list (0/25/50/75/100 ms), a notification card expanding and
 collapsing (0/50/100/150/200 ms), and the on-screen keyboard's extended-key
@@ -169,9 +169,13 @@ notifications, acknowledged so that no banner covers the list, and expands the
 card and shows the popup with the methods GNOME's expand button and long press
 call, not with pointer input. `scripts/tuna-message-motion-reference` distils
 `message-motion.json` under the same rules, and the `gnome-motion-reference`
-workflow runs both. **It has not been recorded yet**: no reference is committed,
-and no Tuna test compares these surfaces with GNOME
-([#2994](https://github.com/tuna-os/tuna-desktop/issues/2994)).
+workflow runs both. The
+recorded reference is `tests/gnome-reference/message-motion-reference.json`:
+GNOME Shell 51.2 in image `0b8d9a0bebf1` (`gnome-shell-51.2-1.fc45`,
+`mutter-51.2-1.fc45`), from run 51721747047. Tests in `transient.rs`,
+`card_expand.rs` and the compositor's `menu_close.rs` compare it with what Tuna
+computes. It differs in places, listed in
+[P-AN-09](../parity/P-AN-09.md).
 
 `scripts/tuna-gnome-reference --ibus-candidates` records GNOME 51's own IBus
 candidate popup under a GTK 4 entry, and `scripts/tuna-ibus-candidates-reference`
@@ -207,8 +211,11 @@ The panel background is not captured: St runs that CSS transition on a timeline
 private to `StWidget`, which a script cannot pause or seek. Where the pointer
 starts no transition, the sampler calls the preview's `showOverlay` or
 `hideOverlay`, and the reference records `input` as `signal`, not `pointer`. The
-first run (51712503001) timed out before any transition; no reference is
-committed yet.
+first run (51712503001) timed out before any transition. Run 51723243515
+(GNOME 51.2) succeeded; its values are written into
+`hover_matches_the_gnome_51_capture` and
+`the_hover_overlay_matches_the_gnome_51_capture`, and no reference file is
+committed.
 
 The committed reference,
 `tests/gnome-reference/overview-transitions-reference.json`, is run 51590356307
