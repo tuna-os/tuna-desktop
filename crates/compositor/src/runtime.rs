@@ -3949,6 +3949,8 @@ impl Runtime {
         let thumbnails: Vec<serde_json::Value> = transition_scene
             .iter()
             .flat_map(|l| l.thumbnails.iter())
+            // A leaving one is no click target, and its number is stale.
+            .filter(|t| !t.leaving)
             .map(|t| {
                 serde_json::json!({
                     "workspace": t.workspace,

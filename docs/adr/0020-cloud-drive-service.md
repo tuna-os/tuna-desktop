@@ -700,8 +700,8 @@ Later slices of #1979:
 
 **Share (#1979).** Only listing is implemented. **Creating, changing and
 removing shares are not implemented**. The design of their confirmation passed
-a [security review](#security-review) with required changes; the code needs its
-own. The design is for Nextcloud's OCS Share API, at
+two [security reviews](#security-review) with required changes; the code needs
+its own. The design is for Nextcloud's OCS Share API, at
 `<server>/ocs/v2.php/apps/files_sharing/api/v1/shares`, the only service with an
 engine. Every request there has the header `OCS-APIRequest: true`.
 
@@ -715,7 +715,9 @@ engine. Every request there has the header `OCS-APIRequest: true`.
 
 - *People.* A recipient is a person or a group of the server, found by the
   server's sharee search (`GET .../sharees`, not implemented) and chosen from its
-  answer, so that a typed name never picks somebody by accident. Sharing with a
+  answer, so that a typed name never picks somebody by accident. The search asks
+  only for `shareType` 0 and 1, with `lookup=false`, and a recipient is accepted
+  only when both its kind and its id equal those of the request. Sharing with a
   person on another server and by mail are out of scope at first.
 - *Link scope.* Either named people and groups only, or anybody with the link (a
   public link). The first is the default.
@@ -735,7 +737,9 @@ Security rules, for every slice:
 - A public link is view-only by default.
 - Link tokens, share URLs and recipient names are never logged or put in errors.
   Listing gives no token or URL.
-- Answers of the server are untrusted. No request goes to an address from one.
+- Answers of the server are untrusted. No request goes to an address from one,
+  and the person is never offered one: the service builds a public link itself
+  (*The link*, below).
 
 *A caller on the session bus.* The service **cannot** tell a person's click from
 any other program that may call it, so no method can prevent silent sharing by
@@ -746,8 +750,8 @@ change or remove shares. This protects the service's interface only: a program
 that is not sandboxed can ask GOA for the account's password and call Nextcloud
 itself. A sandboxed app must not be given this bus name.
 
-**Confirming a share change (#3088).** A design that **passed its
-[security review](#security-review) with required changes**, which are in the
+**Confirming a share change (#3088).** A design that **passed two
+[security reviews](#security-review) with required changes**, which are in the
 text below. Nothing in it is implemented. Code that creates, changes or removes a
 share needs its own security review, and must meet the review's
 [conditions](#conditions), before it merges.
@@ -772,8 +776,9 @@ confirmation, and no other member or signal does.
   shared is the server's content; otherwise `UnsyncedChanges`.
 - `FindRecipients` tells names from the server's directory to any program that
   may call the service, and `ListShareIds` tells it share ids, names, labels and
-  times. It takes at least 2 characters and gives at most 20, only people and
-  groups of this server, and never asks a global lookup server (`lookup` off).
+  times. `FindRecipients` takes at least 2 characters and gives at most 20, only
+  people and groups of this server (the search asks only for `shareType` 0 and
+  1), and never asks a global lookup server (`lookup=false`).
   Neither member gives a link, a token or a share's address.
 - A share id is 1 to 20 ASCII digits; anything else from a caller or the server
   is refused before it can reach an address. A change or removal takes only a
@@ -791,6 +796,13 @@ confirmation, and no other member or signal does.
   cannot be learned. Nextcloud answers the `DELETE` of a group share by a member
   of the group who is neither by removing only that member's own access: the
   group keeps the share, and the answer is a success.
+- A removal also requires the server's `can_delete` on the share, and a change
+  its `can_edit`. A share with a person whose id is the account's own user id is
+  refused. A missing or false field, or such a recipient, is `UnsupportedShare`,
+  without a dialog: deleting a group share that the person received only removes
+  their own access. These rules are for `RequestShareChange` and
+  `RequestShareRemoval`; the removal of a new share after a `POST` follows the
+  rule for new shares, below.
 - New errors: `Declined`, `Busy`, `NoConfirmation`, `Changed`,
   `UnsupportedShare` and `CheckShare`. `CheckShare` means a request may have
   reached the server and what the server holds is not known to be what was
@@ -803,11 +815,15 @@ service could be covered or imitated. The shell would serve
 
 | Member | Signature | Meaning |
 | --- | --- | --- |
-| `Confirm` | `a{sv} → b` | Show the request. `true` only if the person pressed the confirming button. A `Busy` error while a link offer is open |
+| `Confirm` | `a{sv} → b` | Show the request. `true` only if the person pressed the confirming button. A `Busy` error while a link offer is open or during a pause (below) |
 | `Cancel` | `() → ()` | Close the open dialog; `Confirm` returns `false` |
 | `ShowLink` | `s → ()` | Offer to copy a new public link, naming its file and drive; returns once the offer is shown. Fails while the session is locked |
 | `Warn` | `a{sv} → ()` | Say, in fixed text with the file's name, that the person must check its shares on the server. While the session is locked, accepted and held until unlock |
 
+- **`Confirm` fails closed.** The shell refuses a request with a missing, unknown
+  or wrongly typed field, with an error other than `Busy` and without a dialog.
+  The fields carry only values, such as names and ids: the shell writes all
+  fixed text itself.
 - **The answer is the reply to the service's own call.** There is nothing for a
   bus caller to call or emit to answer it. The service accepts a reply only to
   its pending call and only from the unique name it sent that call to, and checks
@@ -832,8 +848,9 @@ service could be covered or imitated. The shell would serve
   own, which would take the name, start the genuine shell and feed it input, and
   every check would pass. So a nested developer session cannot change shares.
   This is not proof against a native program: the compositor takes its devices
-  from whatever seat service libseat's environment names (`SEATD_SOCK`), so
-  assume that one can run it on the DRM backend without the real seat.
+  from whatever seat service libseat's environment names (`SEATD_SOCK`), and
+  `LIBSEAT_BACKEND=noop` skips the seat daemon (not tried), so do not rely on
+  its being unable to run on the DRM backend without the real seat.
 - *Executables.* The service checks the compositor and the prompter, and the
   shell checks that the caller of its four members runs the installed
   `tuna-clouddrive` and owns `org.tuna.CloudDrive`. Installed means the same
@@ -844,7 +861,7 @@ service could be covered or imitated. The shell would serve
   through the
   `ProcessFD` of `GetConnectionCredentials`: it must name the reported PID, and
   be alive before and after `/proc/<pid>/exe` is read. A bus without
-  `ProcessFD` (dbus-daemon before 1.15.8) gives only a PID that may have been
+  `ProcessFD` (dbus-daemon before 1.15.8, dbus-broker before 34) gives only a PID that may have been
   reused, so there the check fails and no share can be changed. (The capture
   check, `installed_executable`, compares paths and falls back to the PID, so it
   cannot be used as it is.)
@@ -882,28 +899,39 @@ change access, remove access), with:
 - the file's name and its path in the drive, the drive's name and the server's
   host name;
 - who gets or loses access: whether it is a person or a group, its display name
-  **and** server id, as two people can have one display name, or "Anyone with the
-  link". Name and id are separate, labelled lines, as a name can be written to
-  look like an id;
+  **and** server id, as two people can have one display name and a group can be
+  named like a person, or "Anyone with the link". Name and id are separate,
+  labelled lines, as a name can be written to look like an id. An id, here and
+  below, is always shown in full, never shortened or scrolled out of view. If it
+  does not fit, the request is refused: the shell shows no dialog and answers
+  with an error;
 - for a change or a removal, who made the share (display name and id), as one
   person can have several shares of a file. For a public link also its label, or
   that it has none, and when it was made, to the second. If another link of the
   file has the same label, creator and time, as the dialog would show them, the
   request is `UnsupportedShare`;
 - for a change or a removal, in fixed text, that those named may still have
-  access, or edit access, another way: another share, a shared folder, or a link
-  or share they made. For a removal of a share with a person or a group, also
-  that public links they made through it may be removed with it, and that what
-  they shared on may stay. The server does both, and the service cannot tell in
-  advance which are affected;
+  access, or edit access, another way: a group, a link, a shared folder, another
+  share, or a link or share they made. A removal dialog says that this share
+  ends, and never that access ends. For a removal of a share with a person or a
+  group, it also says that links and shares they made of the file may stay or be
+  removed, depending on the server. The second review read that Nextcloud keeps
+  them and moves them to the person who made the removed share
+  (`promoteReshares`); finding 17 of the first says that public links made
+  through the share are deleted. Which holds depends on the server and is **not
+  verified**, so the dialog promises neither, and condition 4 measures it;
 - the access, "can view" or "can edit"; for a change, both before and after. A
-  share with a person or group that also lets them share the file on says so;
+  share with a person or group that also lets them share the file on says so.
+  A change (`PUT` with 1 or 3) takes that right (16) away, and then the "after"
+  text says so;
 - that the program asking is unknown, so to confirm only what they just asked
   for;
 - Cancel, which has the focus and is what Escape does, and Share, Change Access
-  or Remove Access. The second button works only after the dialog has been shown
-  for 1 second, so that typing or a click meant for something else does not
-  confirm. The second starts again whenever the dialog was covered or hidden.
+  or Remove Access. The second button works only once the dialog has been
+  actually on screen with focus for 1 second, so that typing or a click meant for
+  something else does not confirm. The second starts again whenever the dialog
+  was covered or hidden or lost focus. A click or key press that began before the
+  delay ended does not count.
 
 The confirming button has no accelerator and is not an action exported on D-Bus
 (`org.gtk.Actions`), and no bus member, control command, variable or option
@@ -915,7 +943,8 @@ from the caller's text. The service looks up the recipient id and the share id o
 the server and refuses one it does not find. Names are plain text, never markup,
 at most 1024 bytes; a control character or a line or paragraph separator (U+2028,
 U+2029) refuses the request, and characters that reorder text or are invisible
-(Unicode format and default-ignorable characters) show as `�`. An id with any of
+(Unicode format and default-ignorable characters, such as zero-width ones) show
+as `�`. An id with any of
 these refuses the request. A path with such characters shows them as `�`. The
 host name is shown in its ASCII (punycode) form.
 
@@ -929,7 +958,7 @@ host name is shown in its ASCII (punycode) form.
 | No prompter, one that fails a check, or no dialog can be shown (another desktop, Runa today) | `NoConfirmation`. There is no fallback to a notification, a terminal or a window of the service |
 | The prompter leaves the bus or replies with another type or an error other than `Busy` | `NoConfirmation` |
 | The caller leaves the bus, or the drive is closed, before the request is sent | `Cancel`; nothing is sent |
-| Another request is unfinished, a link offer is open, or a dialog closed in the last 10 seconds | `Busy`, without a dialog |
+| Another request is unfinished, a link offer is open, a dialog closed in the last 10 seconds, or the 10 minute pause (below) is running | `Busy`, without a dialog |
 
 A request is unfinished from the moment the service accepts a `Request…` until
 everything it leads to has ended: the dialog, the server call, the checks, any
@@ -944,6 +973,12 @@ once put a dialog for another in the same place, or follow a confirmed request
 with a look-alike. The shell keeps the same pause itself, so restarting the
 service does not end it.
 
+After 3 dialogs in a row close without a confirmation, both the service and the
+shell answer `Busy` for 10 minutes, so that a program cannot keep asking until
+the person gives in. A confirmation resets the count, and it starts again at 0
+when the 10 minutes end. Each keeps its own count and pause, in memory only, so
+a restart of one does not end the other's.
+
 *After a yes.* Just before sending, the service reads the file's id, that it is
 still a file, and the share again, and applies the rules for which shares it
 takes again. Before a `POST` it also lists all the
@@ -951,6 +986,9 @@ account's shares (`GET shares` without a path) and keeps their ids. If it cannot
 nothing: `Offline` or `Failed`. If the file, or anything the dialog showed of
 the share or the recipient, is different, it sends nothing and the call is
 `Changed`. Otherwise it sends one request with exactly the confirmed values.
+It sends no `expireDate`, `password` or `attributes`, so that the server's
+defaults for links apply. A server that requires a password refuses the request,
+which is `Failed`.
 Nothing is queued, retried or stored, so a restart or being offline loses the
 request, never repeats it. A confirmation is used once.
 
@@ -958,7 +996,8 @@ request, never repeats it. A confirmation is used once.
 confirmed. After a `POST` or a `PUT` the service reads the share by its id and
 compares the file (by file id, not path), the kind, the recipient and the
 permissions (view is 1, edit is 3; the right to share on, which the server may
-give a public link, is not compared for a link). After a `DELETE` it asks for the
+give a public link, is not compared for a link). Nothing else is compared: an
+expiry date that the server added is not a difference. After a `DELETE` it asks for the
 share by its id, and only the API's own "no such share" counts as gone. A list by
 path would not do: the file may have been renamed meanwhile.
 
@@ -975,9 +1014,9 @@ was never shown, or offer its link.
 | The server refused it | `Failed` if reading again shows no change, else `CheckShare` |
 | The answer to a `POST` names a share that is not new | `CheckShare`. Nothing is removed and no link is offered |
 | A new share grants more than was confirmed: another file, kind or recipient, or a permission that was not confirmed | Removes that share: `Failed`. If removing fails or is unclear, `CheckShare` |
-| A new share differs in any other way, or a changed one differs at all | `CheckShare`. It changes nothing more, as that change was not confirmed |
+| A new share differs in its permissions in any other way, or a changed one differs in file, kind, recipient or permissions | `CheckShare`. It changes nothing more, as that change was not confirmed |
 | No clear answer (timeout, lost connection, server error, unreadable answer), or the check after it cannot be made | `CheckShare`. The request is not sent again |
-| A new public link has no usable address, or `ShowLink` fails or does not reply in 10 seconds | Removes the link, as nobody has been given it: `Failed`. If removing fails or is unclear, `CheckShare` |
+| A new public link has no usable token or address, or `ShowLink` fails or does not reply in 10 seconds | Removes the link, as nobody has been given it: `Failed`. If removing fails or is unclear, `CheckShare` |
 
 Once a request is sent, the caller leaving or the drive closing does not stop
 these checks. For every `CheckShare` the service also calls `Warn`, so that the
@@ -992,8 +1031,12 @@ or told. It shows in Sharing and on the server's own page. Likewise, a warning
 held for a locked session is lost if the shell exits before unlock.
 
 *The link.* A new public link is never returned to the caller, logged or stored.
-The service gives it only to `ShowLink` of the prompter that confirmed it, and
-only if it passes the checks of `GetWebUrl`, which the shell repeats. Once the
+The service does not use the server's `url`. It reads only `token`, requires 1
+to 32 ASCII letters, digits or hyphens, and builds
+`<account's address>/index.php/s/<token>`, where the account's address is taken,
+as by `GetWebUrl` for `/f/<id>`, up to `remote.php`. It gives the link only to
+`ShowLink` of the prompter that confirmed it, and only if it passes the checks
+of `GetWebUrl`, which the shell repeats. Once the
 offer is shown, the link stays on the server, also if the person closes it
 without copying or its 2 minutes end.
 
@@ -1003,7 +1046,11 @@ dialog (GOA's password). It can also get around or forge it:
 - by injecting code into the shell, the service or the compositor
   (`LD_PRELOAD`, or `ptrace` where allowed);
 - by pressing the button over AT-SPI;
-- by running the genuine compositor on a seat service of its own (above);
+- by running the genuine compositor on a seat service of its own, or with none:
+  `libseat` follows `SEATD_SOCK`, and `LIBSEAT_BACKEND=noop` skips the seat
+  daemon (not tried). The rule against nested and greeter compositors stays;
+- by giving a private file a harmless name before asking to share it, which the
+  dialog cannot detect;
 - by passing an executable check: it connects to the bus, hands the connection
   to a child, and replaces itself with the genuine binary, which `ProcessFD`
   then truthfully names. While the service is not running, which is the default
@@ -1020,11 +1067,13 @@ dialog (GOA's password). It can also get around or forge it:
   a dialog says something false.
 
 [ADR 0010](0010-same-uid-trusted-identity.md), still Proposed, puts such
-programs out of scope. The [security review](#security-review) accepts that for
-this design. A program that controls remote input with the person's consent can
+programs out of scope. The [security reviews](#security-review) accept that for
+this design. Such programs include coding agents that run as the user.
+`tuna-mcp` must not get a tool that requests or confirms shares. A program that controls remote input with the person's consent can
 press the button too. The server can lie about names, ids, labels and what a
 share grants. A program that may call the service can put up a dialog again
-after each pause; it gets nothing without a yes. Names that only look alike
+after each pause, at most 3 in a row before the 10 minute pause; it gets nothing
+without a yes. Names that only look alike
 (homoglyphs) are not detected. A copied link is on the clipboard like any other
 text.
 
@@ -1047,17 +1096,17 @@ compositor and a stand-in prompter:
   leaving and the timeout, the next request is `Busy` for 10 seconds, in the
   service and in the shell;
 - a share id of another file, or one that is not digits, is refused without a
-  dialog; `ListShareIds` gives no link or token; the sharee search has `lookup`
-  off;
+  dialog; `ListShareIds` gives no link or token;
 - a group share of another person's file that a third person made, with the
   account in the group, is refused without a dialog and sends no `DELETE` or
   `PUT`; so is any other share that the account did not make of a file it does
   not own, and every share when the user id cannot be learned. A share it made,
   or one of its own file, is accepted, also with a sign-in name that differs from
   the user id;
-- the dialog of a change or removal says that access may remain another way, and
-  that of a removal for a person or group also what happens to what they shared
-  on;
+- the dialog of a change or removal says that access may remain another way; that
+  of a removal says that this share ends and never that access ends, and for a
+  person or group promises neither that their links and shares stay nor that they
+  are removed;
 - a file replaced by another or by a folder after the yes sends nothing, and one
   replaced after the last read gets its new share removed;
 - a removal is confirmed by the share's id, also when the file was renamed;
@@ -1079,6 +1128,22 @@ compositor and a stand-in prompter:
 - a second request is `Busy` while the first is unfinished, and the shell refuses
   `Confirm` while a link offer is open, also for a restarted service;
 - the link offer names the confirmed file;
+- a removal of a share without `can_delete`, a change of one without `can_edit`
+  (each missing or false) and either of a share whose recipient is the account
+  are `UnsupportedShare`, without a dialog or a request;
+- a public link is built from the account's address and `token`, whatever `url`
+  says, also for a server below a path; a missing token, an empty one, one of 33
+  characters or one with another character removes the new link;
+- no request holds `expireDate`, `password` or `attributes`; a link to which the
+  server added an expiry succeeds, and a server that requires a password gives
+  `Failed`;
+- the sharee search asks only for `shareType` 0 and 1, with `lookup=false`, and a
+  recipient found with another kind or only a similar id is refused;
+- after 3 dialogs in a row without a confirmation, the service and, separately,
+  the shell answer `Busy` for 10 minutes and not after; a confirmation between
+  them resets the count;
+- a `Confirm` with a missing, unknown or wrongly typed field shows no dialog;
+- `tuna-mcp` has no tool that requests or confirms a share;
 - on a locked session `ShowLink` fails and the link is removed, and `Warn` is
   accepted and shown after unlock; a lock while an offer is open hides it until
   unlock. Nothing of these is drawn on the lock screen.
@@ -1088,6 +1153,12 @@ names of the live supervised shell, that `org.tuna.Shell.Identity` cannot be
 replaced, and that a nested or greeter compositor does not take it. The shell's
 dialog needs tests for what it shows, the focus, Escape, the delay, the timeout
 and the lock, and its link offer for the 2 minute limit. It also needs them for:
+the dialog saying whether the recipient is a person or a group; an id shown in
+full, and one that does not fit refused; a zero-width character shown as `�`; the
+"after" text of a change that takes away the right to share on; the delay
+counting only while the dialog is on screen with focus, starting again after
+focus is lost, and ignoring a click or key press that began before it ended;
+all fixed text being the shell's own;
 the delay starting again after the dialog was covered, long names leaving every
 field and both buttons visible, an inactive session, no exported action that
 presses the button, and a compositor on the headless backend not taking the name.
@@ -1826,7 +1897,10 @@ For the service itself:
 
 ## Security review
 
-An AI agent (Claude) did this review on 2026-12-25, on the maintainer's delegated
+The design had two reviews, both by an AI agent. The first is below, the second
+under [Second review](#second-review).
+
+An AI agent (Claude) did the first review on 2026-12-25, on the maintainer's delegated
 authority. It is **not an independent audit by a person**. It reviewed the design
 under *Confirming a share change (#3088)* as merged at
 [`88e1358d4`](https://github.com/tuna-os/tuna-desktop/commit/88e1358d409c199dc7282a92be548728d701dbea),
@@ -1889,9 +1963,9 @@ whole session bus or with GOA counts as a native program.
 | 12 | `FindRecipients` and `ListShareIds` disclose directory and share data to any caller | Accepted: the bus name is not given to sandboxed apps. The search is limited to this server |
 | 13 | A file replaced between the last read and the `POST` is shared until the check removes it, and the server may already have notified the recipient | Accepted: the API has no condition to send. A public link is not offered |
 | 14 | A service that exits after sending leaves the checks, a removal or `Warn` undone | Accepted as the stated limit: a link nobody was given stays visible in Sharing |
-| 15 | A program may repeat dialogs after each pause | Accepted: nothing is shared without a yes |
+| 15 | A program may repeat dialogs after each pause | Accepted: nothing is shared without a yes. The second review added a 10 minute pause after 3 in a row |
 | 16 | A member of a group who neither made its share nor owns the file could confirm "remove access: group", and Nextcloud would remove only the member's own access | Fixed: only shares the account made or of its own files are changed or removed |
-| 17 | Removing a share with a person or a group also deletes public links made through it, and keeps what they shared with people or groups, which the dialog did not say | Fixed: said in the dialog. Accepted: the service cannot tell which are affected |
+| 17 | Removing a share with a person or a group also deletes public links made through it, and keeps what they shared with people or groups, which the dialog did not say | Fixed: said in the dialog. Accepted: the service cannot tell which are affected. The second review read the server differently, so the dialog now promises neither |
 
 No change was needed for these:
 
@@ -1913,7 +1987,8 @@ No change was needed for these:
   already leaves out of the comparison. For a person or group share the
   controller forces read and adds no share bit. It adds no password or
   expiry; what the share manager adds is **not verified**. The design fails closed
-  if the server does otherwise (condition 4).
+  if the server does otherwise (condition 4), except that an added expiry is
+  accepted (second review).
 - **The race** between the last read and the request cannot be closed with this
   API. Finding 13; a permission change replaces only the permissions, with the
   confirmed value.
@@ -1937,5 +2012,21 @@ be met, the code must refuse the change.
    someone else's file, with the account in the group (no `DELETE` is sent and
    the account keeps its access), and the removal of a share whose recipient made
    a public link and a further share. Any difference from the design ends in no
-   share, a removed share or `CheckShare`, never in success.
+   share, a removed share or `CheckShare`, never in success. Also a server with a
+   default link expiry and one that requires link passwords, each run for create,
+   change and remove before share changes are turned on for people; the added
+   expiry is not a difference. Record what removing a share does to the links and
+   shares its recipient made.
 5. Its own security review of the code.
+
+### Second review
+
+Claude did this review on 2026-12-25 at the request of the repository owner. It
+is **not an independent audit by a person**. It checked the design as it was at
+[`c196ff3cf`](https://github.com/tuna-os/tuna-desktop/commit/c196ff3cf), and is
+recorded on [#3088](https://github.com/tuna-os/tuna-desktop/issues/3088). It read
+Nextcloud's source (`master`), Flatpak's accessibility bus filter, `dbus-broker`
+and `libseat`; no real Nextcloud server was used.
+
+**Outcome: passed with required changes**, which are now in the design above.
+The conditions above stay, and ADR 0010 stays Proposed.

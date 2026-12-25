@@ -703,7 +703,8 @@
 #                  confirming carries through to logind; disable-log-out
 #                  hides Power (#365)
 #   G-LOCK-POWER-UNLOCK an open end-session dialog moves from its overlay
-#                  to the lock screen on lock and back on a PAM unlock (#365)
+#                  to the lock screen on lock, only with restart-enabled,
+#                  and back on a PAM unlock (#365)
 #   G-LOCKDOWN-LOG-OUT disable-log-out flipped live removes Log Out…,
 #                  Restart… and Power Off… from the open power menu,
 #                  keeps Suspend, and restores them (#357)
@@ -1099,6 +1100,8 @@
 #                    user's windows where they were (#2015)
 #   G-MOSAIC-TOUR-POINTER the pointer alone takes the Mosaic tour from the
 #                    Window Layout menu through all 5 steps (#2015)
+#   G-SCROLL-TOUR-POINTER the pointer alone takes the Scrolling tour from
+#                    the Window Layout menu through all 12 steps (#2015)
 #   G-SCROLL-WS-NAME the panel shows the active workspace's GNOME
 #                    workspace-names entry after Activities, in scroll
 #                    mode only, and follows a workspace switch (#2006)

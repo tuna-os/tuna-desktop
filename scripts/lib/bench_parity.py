@@ -9,6 +9,7 @@ result is readable from a job log. Exit 0 within budget, 1 over budget,
 2 when a variant or metric is missing.
 """
 import importlib.util
+import statistics
 import sys
 from pathlib import Path
 
@@ -33,6 +34,31 @@ def _report():
 def median(br, runs, variant, path):
     st = br.stat(br.get(s, path) for s in runs.get(variant, []))
     return None if st is None else st["median"]
+
+
+def top_lines(runs, count=3):
+    """Per budgeted phase, Tuna's largest processes and threads by CPU and by
+    wakeups (median over runs, absent from a run counting as 0). Runs
+    recorded without the attribution give no lines."""
+    lines = []
+    for name in ("idle1", "overview", "appgrid"):
+        for kind, key, fields in (("processes", "by_process", ("process",)),
+                                  ("threads", "by_thread", ("process", "thread"))):
+            tables = []
+            for run in runs.get(TUNA, []):
+                entries = next((p["desktop"].get(key) for p in run["phases"] if p["name"] == name), None)
+                if entries:
+                    tables.append({"/".join(e[f] for f in fields): e for e in entries})
+            if not tables:
+                continue
+            parts = []
+            for figure, digits in (("cpu_s", 2), ("wakeups", 0)):
+                totals = {who: statistics.median(t.get(who, {}).get(figure, 0) for t in tables)
+                          for who in set().union(*tables)}
+                top = sorted(totals, key=lambda who: (-totals[who], who))[:count]
+                parts.append(f"{figure} " + " ".join(f"{who}={totals[who]:.{digits}f}" for who in top))
+            lines.append(f"TOP {name} {kind}: " + " | ".join(parts))
+    return lines
 
 
 def digests(bench_dir):
@@ -98,6 +124,8 @@ def main(argv=None):
         if f is not None:
             print(f"overview flips per transition (median), {label}: {f:.0f}")
     flips = {label: median(br, runs, v, FLIPS) for v, label in ((GNOME, "gnome"), (TUNA, "tuna"))}
+    for line in top_lines(runs):
+        print(line)
     print(summary(figures, flips, digests(argv[0])))
     if absent:
         print(f"parity: metric missing: {', '.join(absent)}", file=sys.stderr)

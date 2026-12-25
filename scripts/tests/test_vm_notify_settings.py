@@ -386,6 +386,40 @@ class Rows(unittest.TestCase):
         with self.assertRaisesRegex(gate.GateError, "2 switches are called"):
             gate.switch_row(nodes + rows[0], gate.SWITCHES["enable"])
 
+    def test_an_adw_switch_row_is_one_switch_on_the_real_app_page(self):
+        nodes = app_page()
+        for subtitle in gate.SWITCHES.values():
+            with self.subTest(subtitle):
+                row = next(i for i, node in enumerate(nodes) if node["name"] == subtitle)
+                # The row, which is a switch too, not the control inside it.
+                wanted = next(node for node in reversed(nodes[:row]) if node["role"] == "switch")
+                self.assertIs(gate.switch_row(nodes, subtitle), wanted)
+
+    def test_a_second_real_row_with_the_same_subtitle_is_ambiguous(self):
+        subtitle = gate.SWITCHES["enable"]
+        with self.assertRaisesRegex(gate.GateError, f"2 switches are called '{subtitle}'"):
+            gate.switch_row(app_page() + app_page()[1:], subtitle)
+
+
+def app_page():
+    """The switch lists of GNOME Settings 51.0's page of an app, trimmed from
+    the failed_tree of marlin-vm run 51774460971: each AdwSwitchRow is a
+    `switch` holding its two labels and, beside them, the `switch` control."""
+    def node(role, name, depth):
+        return {"role": role, "name": name, "depth": depth, "description": ""}
+    groups = ((("Notifications", "enable"), ("Sound", "enable-sound-alerts")),
+              (("Show Banners", "show-banners"), ("Show Content", "force-expanded")),
+              (("Show Banners", "show-in-lock-screen"), ("Show Content", None)))
+    nodes = []
+    for rows in groups:
+        nodes.append(node("list", "", 0))
+        for title, key in rows:
+            subtitle = gate.SWITCHES[key] if key else "Include message details on lock screen"
+            nodes += [node("switch", title, 1), node("panel", "", 2), node("panel", "", 3),
+                      node("label", title, 4), node("label", subtitle, 4), node("panel", "", 3),
+                      node("switch", title, 4)]
+    return nodes
+
 
 class Guest(app_tests.Guest):
     """gates-notify-panel on real files; V-NOTIFY-APP's cases run again on the

@@ -212,7 +212,9 @@ from the completion of the one before, so the sampler completes a held
 transition once the sample time reaches its end and holds the next one from
 there. `scripts/tuna-overview-thumbnails-reference` distils it, and the
 `gnome-reference-capture` workflow runs both with mode `overview-thumbnails`.
-No reference has been taken or compared yet.
+The sampled values from run 51787792910 are written into
+`thumbnail_add_and_collapse_match_the_gnome_51_capture`
+(`crates/compositor/src/overview.rs`); no reference file is committed.
 
 `scripts/tuna-gnome-reference --overview-hover-panel`
 (`tests/gnome-reference/overview-hover-panel.js`) moves a virtual pointer onto a

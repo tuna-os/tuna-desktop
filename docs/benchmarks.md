@@ -70,6 +70,7 @@ Per phase, in `summary.json`:
 | Desktop CPU-seconds (utime + stime) and context switches | `/proc/PID/stat` and `status`, every second; a process that exits counts up to its last sample |
 | Session memory: PSS of every process of the user | `smaps_rollup` |
 | System: MemAvailable, used memory (MemTotal − MemAvailable), busy CPU-seconds and utilisation, interrupts and context switches per second | `/proc/meminfo`, `/proc/stat` |
+| Per-process and per-thread attribution | CPU time and voluntary switches by desktop process and thread name in idle1, overview and appgrid (`summary.json`); `bench_parity.py` prints Tuna's largest as `TOP` lines |
 | Desktop wakeups per second | voluntary context switches summed over every thread (`/proc/PID/task/*/status`): each voluntary sleep ends in one wakeup. Works on any kernel; GNOME OS has no tracefs hist triggers and no `perf` |
 | powertop wakeups per second, desktop and whole system | `powertop --csv` over the middle of each idle phase where powertop is installed (GNOME OS has it), saved as `powertop-idle*.csv` |
 | Presented frames (page flips) per overview transition and per phase | the kernel's `drm_vblank_event_delivered` tracepoint, read from the tracefs trace buffer: one event per completed page flip on any driver (virtio-gpu included), so GNOME and Tuna are counted the same way and a desktop that renders faster than the display rate shows it (#1542). `None` in `summary.json` where tracefs or the event is unavailable |
@@ -321,6 +322,35 @@ phase started with the overview closed.
 
 The full report, with system CPU per phase and wakeups in every phase, is in
 that run's job summary.
+
+### VM, 2026-12-25
+
+Run [51767084603](https://github.com/tuna-os/tuna-desktop/actions/runs/51767084603)
+(artifact `bench-vs-gnome-51767084603`), the same setup as above. Images
+`ghcr.io/projectbluefin/dakota@sha256:bd4383ec1da5…` and
+`ghcr.io/tuna-os/ohio@sha256:10300bc3a55a…`. Median; Tuna is over the 1.5x
+budget of #1542 on all four budgeted figures.
+
+| | Dakota GNOME (default extensions) | Dakota GNOME (no extensions) | Ohio Tuna |
+|---|---|---|---|
+| Desktop CPU-s, idle1 (300 s) | 0.17 | 0.12 | 1.67 |
+| Desktop wakeups/s, idle1 | 1.89 | 1.65 | 25.39 |
+| Desktop CPU-s, overview (50 cycles) | 13.61 | 8.09 | 135.41 |
+| Desktop CPU-s, app grid (5 cycles) | 1.29 | 1.35 | 16.29 |
+| Flips per overview transition | 2 | 2 | 9 |
+
+What the artifact shows about Tuna:
+
+- `tuna-compositor` uses nearly all the overview CPU (about 133 of 135 s,
+  from each phase's cumulative figures in `processes.json`); the shell about
+  2 s. No desktop process restarted.
+- At idle powertop ranks `tuna-ext-tailscale` (2.9/s) and `tuna-ext-valent`
+  (1.4/s) above the compositor and shell (0.4/s each). Their loops polled
+  every 100 ms and 250 ms; both now sleep until there is work.
+- Rendering is llvmpipe (LLVM 22.1.8), and the image enables Blur my Shell,
+  whose panel, dash and overview blur Tuna draws. Whether the blur is what
+  made the overview dearer than on 2026-12-05 is not established.
+- The artifact does not name the tuna-desktop commit in the image.
 
 The latest VM results are in the job summary of the most recent
 [bench-vs-gnome run](https://github.com/tuna-os/tuna-desktop/actions/workflows/bench-vs-gnome.yml);

@@ -1,8 +1,8 @@
 # ADR 0019: Scroll mode keeps a strip per output on one shared workspace list
 
 - Status: Accepted (#1669), ruled by hive-lite's decider under the
-  maintainer's delegation, and revisable. Slices 1 and 2 are implemented;
-  slices 3 to 8 remain
+  maintainer's delegation, and revisable. Slices 1 and 2 are implemented,
+  and the view per strip from slice 3; the rest of 3 and slices 4 to 8 remain
 - Date: 2026-12-23
 - Owner: project
 - Related: #1669 (per-output strips), #2005 (monitor chords),
@@ -264,7 +264,7 @@ do. Neither chord moves the pointer.
 
 ## Implementation slices
 
-In order, one pull request each. Slices 1 and 2 are implemented; 3 to 8 remain. Each names
+In order, one pull request each. Slices 1 and 2 are implemented; 3, in part, to 8 remain. Each names
 its acceptance test in `crates/compositor/tests/windows.rs` and an assertion
 that `scripts/tuna-hotplug-stress` adds to the `hotplug` lane, which already
 runs for changes to `windows.rs` (`scripts/ci-select-lanes`). Test and
@@ -328,6 +328,8 @@ assertion in ledger row P-WM-17 and updates `docs/niri-parity.md`.
      offset, drawn position and animation. Entering scroll mode and opening
      a window choose the output. An unplug moves columns to the primary.
      The active strip is the focused window's, else the primary's.
+   - Implemented so far: the view per strip (offset, drawn position and
+     animation), still on the primary's strips only. The rest remains.
    - Acceptance test: `each_output_keeps_its_own_strip_and_offset`.
      Scrolling one strip leaves the other alone. Switching workspace leaves
      the secondary's alone while `workspaces-only-on-primary` is on, and
@@ -398,7 +400,10 @@ Slice 2 is implemented:
   `crates/compositor/tests/windows.rs`.
 - `H-SCROLL-CLIP` in `scripts/tuna-hotplug-stress`.
 
-Slices 3 to 8 are not implemented, so no test or proof covers them yet. What
+Of slice 3, only the view per strip is implemented:
+`each_workspace_strip_keeps_its_own_drawn_view` in
+`crates/compositor/tests/windows.rs`. The rest of slice 3 and slices 4 to 8
+are not implemented, so no test or proof covers them yet. What
 the decision started from:
 
 - The code before slice 1, as named above. The two inherited problems were reproduced
@@ -420,4 +425,4 @@ the decision started from:
   `move_column_to_output` in `src/layout/mod.rs`; the swipe's output under
   the cursor and `focus_output` on a press in `src/input/mod.rs`; the
   monitor binds in `resources/default-config.kdl`.
-- Open: slices 3 to 8 with the tests and proofs they name.
+- Open: the rest of slice 3 and slices 4 to 8, with the tests and proofs they name.

@@ -312,8 +312,8 @@ fn loop_keeps_the_bookmark_shares_public_and_cleans_up() {
     let (shell, ext_end) = UnixStream::pair().unwrap();
     let port_desktop = desktop.clone();
     let port = std::thread::spawn(move || {
-        let mut ext = Extension::over(ext_end, super::super::ID).unwrap();
-        run(&mut ext, &api, "user", &port_desktop)
+        let ext = Extension::over(ext_end, super::super::ID).unwrap();
+        run(ext, &api, "user", &port_desktop)
     });
     let mut s = Session::new(&manifest(), &BTreeSet::new(), Instant::now());
     let mut frames = FrameReader::new();
