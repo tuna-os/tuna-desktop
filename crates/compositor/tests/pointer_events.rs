@@ -12,6 +12,7 @@ use std::os::unix::net::UnixStream;
 use std::time::Instant;
 
 use smithay::input::pointer::CursorIcon;
+use smithay::output::{Mode, Output, PhysicalProperties, Subpixel};
 use smithay::utils::{Logical, Point};
 use tuna_compositor::a11y_keyboard::Under;
 use tuna_compositor::cursor::Pointer;
@@ -25,8 +26,12 @@ use wayland_client::{
         wl_buffer::WlBuffer,
         wl_callback::WlCallback,
         wl_compositor::WlCompositor,
+        wl_data_device::WlDataDevice,
+        wl_data_device_manager::WlDataDeviceManager,
+        wl_data_offer::WlDataOffer,
         wl_display::WlDisplay,
         wl_keyboard::{Event as KeyEvent, WlKeyboard},
+        wl_output::WlOutput,
         wl_pointer::{Event as PointerEvent, WlPointer},
         wl_registry::WlRegistry,
         wl_seat::WlSeat,
@@ -37,6 +42,10 @@ use wayland_client::{
         wl_surface::WlSurface,
     },
     Connection, Dispatch, EventQueue, Proxy, QueueHandle,
+};
+use wayland_protocols::ext::session_lock::v1::client::{
+    ext_session_lock_manager_v1::ExtSessionLockManagerV1,
+    ext_session_lock_surface_v1::ExtSessionLockSurfaceV1, ext_session_lock_v1::ExtSessionLockV1,
 };
 use wayland_protocols::wp::cursor_shape::v1::client::{
     wp_cursor_shape_device_v1::{Shape, WpCursorShapeDeviceV1},
@@ -70,6 +79,12 @@ struct Client {
     shm: Option<WlShm>,
     subcompositor: Option<WlSubcompositor>,
     cursor_shape_manager: Option<WpCursorShapeManagerV1>,
+    data_device_manager: Option<WlDataDeviceManager>,
+    /// Only the shell's connection is offered it.
+    lock_manager: Option<ExtSessionLockManagerV1>,
+    output: Option<WlOutput>,
+    /// Serial of the latest button press.
+    press_serial: u32,
     keyboard: Option<WlKeyboard>,
     pointer: Option<WlPointer>,
     synced: bool,
@@ -167,10 +182,40 @@ impl Dispatch<WlRegistry, ()> for Client {
                 "wp_cursor_shape_manager_v1" => {
                     state.cursor_shape_manager = Some(registry.bind(name, version.min(2), qh, ()));
                 }
+                "wl_data_device_manager" => {
+                    state.data_device_manager = Some(registry.bind(name, version.min(3), qh, ()));
+                }
+                "ext_session_lock_manager_v1" => {
+                    state.lock_manager = Some(registry.bind(name, 1, qh, ()));
+                }
+                "wl_output" => state.output = Some(registry.bind(name, version.min(4), qh, ())),
                 _ => {}
             }
         }
     }
+}
+
+wayland_client::delegate_noop!(Client: ignore WlDataDeviceManager);
+wayland_client::delegate_noop!(Client: ignore WlDataOffer);
+wayland_client::delegate_noop!(Client: ignore WlOutput);
+wayland_client::delegate_noop!(Client: ignore ExtSessionLockManagerV1);
+wayland_client::delegate_noop!(Client: ignore ExtSessionLockV1);
+wayland_client::delegate_noop!(Client: ignore ExtSessionLockSurfaceV1);
+
+impl Dispatch<WlDataDevice, ()> for Client {
+    fn event(
+        _: &mut Self,
+        _: &WlDataDevice,
+        _: <WlDataDevice as Proxy>::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+
+    wayland_client::event_created_child!(Client, WlDataDevice, [
+        wayland_client::protocol::wl_data_device::EVT_DATA_OFFER_OPCODE => (WlDataOffer, ()),
+    ]);
 }
 
 impl Dispatch<WlCallback, ()> for Client {
@@ -307,12 +352,14 @@ impl Dispatch<WlPointer, ()> for Client {
                 state.directions.push((axis, direction));
             }
             PointerEvent::Button {
+                serial,
                 state: wayland_client::WEnum::Value(s),
                 ..
             } => {
                 let pressed = s == wayland_client::protocol::wl_pointer::ButtonState::Pressed;
                 state.wire.push(Wire::Button(pressed));
                 if pressed {
+                    state.press_serial = serial;
                     state.presses += 1;
                 } else {
                     state.releases += 1;
@@ -1045,6 +1092,128 @@ fn pointer_locator_has_no_pid_for_an_unidentified_client() {
             pid: None,
             x: 20.0,
             y: 20.0
+        }
+    );
+}
+
+/// A point over the bare desktop: past every window of the fixture.
+const EMPTY: (f64, f64) = (5000.0, 5000.0);
+
+/// Mutter's current surface is the one under the pointer; a held button
+/// pins only its focus.
+#[test]
+fn pointer_locator_follows_the_pointer_while_a_button_is_held() {
+    let mut f = fixture();
+    let pos = inside(&f);
+    f.manager.pointer_motion(&mut f.comp.state, pos, 1);
+    f.manager
+        .pointer_button(&mut f.comp.state, BTN_LEFT, true, 2);
+    f.manager.pointer_motion(&mut f.comp.state, EMPTY.into(), 3);
+    assert_eq!(
+        f.manager.pointer_under(&f.comp.state, false),
+        Under::Desktop
+    );
+    // Back over the window, still held.
+    f.manager.pointer_motion(&mut f.comp.state, pos, 4);
+    assert_eq!(
+        f.manager.pointer_under(&f.comp.state, false),
+        Under::Client {
+            pid: None,
+            x: 20.0,
+            y: 20.0
+        }
+    );
+}
+
+/// A drag-and-drop clears the pointer focus, not what is under the pointer.
+#[test]
+fn pointer_locator_describes_the_surface_under_a_drag() {
+    let mut f = fixture();
+    let qh = f.queue.handle();
+    let device = f
+        .client
+        .data_device_manager
+        .as_ref()
+        .unwrap()
+        .get_data_device(f.client.seat.as_ref().unwrap(), &qh, ());
+    let pos = inside(&f);
+    f.manager.pointer_motion(&mut f.comp.state, pos, 1);
+    f.manager
+        .pointer_button(&mut f.comp.state, BTN_LEFT, true, 2);
+    sync(&mut f);
+    device.start_drag(None, &f._toplevel_surface, None, f.client.press_serial);
+    sync(&mut f);
+    assert!(f.comp.state.client_dnd_pointer(), "the drag started");
+    f.manager.pointer_motion(&mut f.comp.state, pos, 3);
+    assert_eq!(
+        f.manager.pointer_under(&f.comp.state, false),
+        Under::Client {
+            pid: None,
+            x: 20.0,
+            y: 20.0
+        }
+    );
+}
+
+#[test]
+fn pointer_locator_describes_the_lock_surface_while_locked() {
+    // Only the shell's connection may lock, and it is the one pinned.
+    let mut f = fixture_with(|comp, server| {
+        comp.add_shell_client(server);
+    });
+    // Two outputs, the locked one not at the origin.
+    f.comp.state.add_output("left", None, 800, 600);
+    let output = Output::new(
+        "right".into(),
+        PhysicalProperties {
+            size: (0, 0).into(),
+            subpixel: Subpixel::Unknown,
+            make: "Tuna Desktop".into(),
+            model: "Test".into(),
+        },
+    );
+    output.change_current_state(
+        Some(Mode {
+            size: (800, 600).into(),
+            refresh: 60_000,
+        }),
+        None,
+        None,
+        Some((800, 0).into()),
+    );
+    output.create_global::<tuna_compositor::State>(&f.comp.display.handle());
+    f.comp.state.add_output("right", Some(output), 800, 600);
+    sync(&mut f);
+    let qh = f.queue.handle();
+    let lock = f.client.lock_manager.as_ref().unwrap().lock(&qh, ());
+    sync(&mut f);
+    let (pending, _) = f.comp.state.take_lock_request().unwrap();
+    f.comp.state.resolve_lock_request(pending, true);
+    let surface = f
+        .client
+        .compositor
+        .as_ref()
+        .unwrap()
+        .create_surface(&qh, ());
+    let _role = lock.get_lock_surface(&surface, f.client.output.as_ref().unwrap(), &qh, ());
+    sync(&mut f);
+    let locked = f.comp.state.lock_surface_for("right").unwrap();
+    let origin = f.comp.state.lock_surface_origin(&locked);
+    assert_eq!(origin, (800.0, 0.0).into());
+    f.manager.lock_input(
+        &mut f.comp.state,
+        &locked,
+        ManagerInput::Motion {
+            pos: (830.5, 40.25).into(),
+            time: 1,
+        },
+    );
+    assert_eq!(
+        f.manager.pointer_under(&f.comp.state, true),
+        Under::Client {
+            pid: Some(std::process::id()),
+            x: 30.0,
+            y: 40.0
         }
     );
 }
