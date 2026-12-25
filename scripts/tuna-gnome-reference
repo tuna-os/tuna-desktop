@@ -121,7 +121,7 @@
 # --orca runs orca.js instead: GNOME 51's own Orca (screen reader) driven
 # through the dash, app grid, calendar and the Ctrl+Alt+Tab group switcher,
 # then the top bar, search, window previews, app grid tiles, quick settings,
-# Alt+Tab, a notification, the Run and Log Out dialogs and the lock screen,
+# Alt+Tab, a notification, the Run, Log Out and keyring dialogs and the lock screen,
 # with everything it says recorded in
 # DIR/spoken.log (default DIR target/gnome-reference-orca); the reference for
 # G-ORCA-SPEECH gates. It prints what Orca said at each step, keeps that as
@@ -348,6 +348,7 @@ ORCA_STEPS=(overview dash-enter dash-first dash-second dash-close
     switcher switcher-next switcher-release
     notify notify-focus notify-close
     run-dialog run-dialog-close logout-dialog logout-tab logout-tab-2 logout-close
+    keyring-dialog keyring-tab keyring-tab-2 keyring-close
     lock lock-prompt lock-type lock-leave)
 # One GitHub notice from stdin: `notice TITLE`.
 notice() {

@@ -1219,6 +1219,8 @@ WORKFLOW_JOB_LANE = {
     "gtk-shell-shard": "gtk-shell",
     # The comparison needs check's result; the lane's other proofs do not.
     "grid-cancel-comparison": "desktop-proofs",
+    # Real FUSE mounts, on a hosted runner (G-CLOUDDRIVE-MOUNT).
+    "clouddrive-mount": "desktop-proofs",
     "journey-package": "journey",
     "journey-shard": "journey",
     "gdm51-native-package": "marlin-vm",
