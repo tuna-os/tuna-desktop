@@ -47,7 +47,7 @@ tuna_gsettings_reset() { :; }
 sleep() { :; }
 cstate() { :; }
 a11y_focus_timeline() { :; }
-a11y_focus_dump() { :; }
+a11y_focus_dump() { echo "dump $1"; }
 a11y_focus_rect() { echo 0,0,100,28; }
 focused() {
     case "$1:$2" in *-two.json:Activities) return 1 ;; esac
@@ -178,6 +178,19 @@ class HighContrastFrames(unittest.TestCase):
         self.assertIn("outlined with high contrast off", self.control(off=self.button(55, 72, 145)))
         self.assertIn("no button", self.control(off=self.button(55, 55)))
 
+    def test_a_button_that_high_contrast_moves_is_read_where_it_went(self):
+        def button(menu, fill, top, outline=None):
+            def pixel(x, y):
+                if not (20 <= x < 58 and top <= y < top + 38):
+                    return grey(menu)
+                return grey(outline if outline is not None and y == top else fill)
+            return pixel
+        # The wider high-contrast menu puts Lock Screen 4 rows higher (#2980).
+        off, on = button(55, 72, 20), button(26, 72, 16, 145)
+        moved = [20, 16, 38, 38]
+        self.assertIsNone(CHECK.control_problem(off, on, off, self.RECT, moved))
+        self.assertIn("did not darken", CHECK.control_problem(off, on, off, self.RECT))
+
     def text(self, on, again=None):
         def label(card, ink):
             return lambda x, y: grey(ink if 30 <= x < 34 else card)
@@ -210,7 +223,7 @@ class HighContrastGate(unittest.TestCase):
 set -eu
 . "$1"
 ARTIFACTS="$2" ROOT=/r PY=check CSTATE=/dev/null WIDTH=1280 HEIGHT=800 WID=1 FAILING="$3"
-check() { echo "check $2"; [ "$2" != "$FAILING" ]; }
+check() { echo "check $2"; mode=$2; shift 2; for path; do echo "arg ${path##*/}"; done; [ "$mode" != "$FAILING" ]; }
 xdotool() { echo "xdotool $*"; }
 scrot() { echo "scrot ${2##*/}" >&3; }
 tuna_gsettings_set() { echo "set $2 $3"; }
@@ -218,7 +231,7 @@ tuna_gsettings_reset() { echo "reset $2"; }
 sleep() { :; }
 cstate() { :; }
 a11y_layer() { :; }
-a11y_focus_dump() { :; }
+a11y_focus_dump() { echo "dump $1"; }
 a11y_shell_pid() { echo 7; }
 pass() { echo "PASS $1"; }
 fail() { echo "FAIL $1"; exit 1; }
@@ -230,11 +243,21 @@ a11y_high_contrast_proof 3>&1 2>&1
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         lines = result.stdout.splitlines()
         for surface in ("qs", "dialog"):
-            start = lines.index(f"scrot high-contrast-{surface}-off.png")
-            self.assertEqual(lines[start:start + 5], [
+            steps = [line for line in lines if not line.startswith("dump ")]
+            start = steps.index(f"scrot high-contrast-{surface}-off.png")
+            self.assertEqual(steps[start:start + 5], [
                 f"scrot high-contrast-{surface}-off.png", "set high-contrast true",
                 f"scrot high-contrast-{surface}-on.png", "reset high-contrast",
                 f"scrot high-contrast-{surface}-again.png"])
+        # The open menu is dumped again while the key is on, and both dumps
+        # and states reach the check.
+        on = lines.index("set high-contrast true")
+        self.assertLess(on, lines.index("dump high-contrast-qs-on"))
+        self.assertLess(lines.index("dump high-contrast-qs-on"), lines.index("reset high-contrast", on))
+        start = lines.index("check controls")
+        self.assertEqual(lines[start + 1:start + 5], [
+            "arg a11y-focus-high-contrast-qs.json", "arg high-contrast-qs-state.json",
+            "arg a11y-focus-high-contrast-qs-on.json", "arg high-contrast-qs-on-state.json"])
         self.assertEqual(lines.count("xdotool key Escape"), 2)
         self.assertEqual(lines[-1], "PASS G-A11Y-HIGH-CONTRAST")
 

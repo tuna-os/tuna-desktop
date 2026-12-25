@@ -2,12 +2,14 @@
 """G-A11Y-HIGH-CONTRAST's frame check (tuna-a11y-focus-proof.sh, #351).
 
 Usage:
-  tuna-high-contrast-check.py controls DUMP.json STATE.json OFF ON AGAIN NAME...
+  tuna-high-contrast-check.py controls DUMP.json STATE.json ON_DUMP.json ON_STATE.json OFF ON AGAIN NAME...
   tuna-high-contrast-check.py text DUMP.json OFF ON AGAIN NAME
 
 OFF, ON and AGAIN are frames (PNG) of one open surface with
 org.gnome.desktop.a11y.interface high-contrast off, on, and off again.
-DUMP is the shell's accessible tree with that surface open.
+DUMP is the shell's accessible tree with that surface open; ON_DUMP and
+ON_STATE are taken again with high contrast on, as the menu then changes
+size and its buttons move (#2980).
 
 `controls` takes unchecked buttons of the open panel menu. STATE is the
 compositor's state: GTK reports a popover's bounds in its own frame, so
@@ -92,10 +94,11 @@ def restored(off, again, rect):
                for a, b in zip(off(i, j), again(i, j)))
 
 
-def control_problem(off, on, again, rect):
-    """Why the button at RECT did not turn high contrast and back, or None."""
+def control_problem(off, on, again, rect, rect_on=None):
+    """Why the button at RECT (at RECT_ON with high contrast on) did not turn
+    high contrast and back, or None."""
     menu, fill, peak = button_look(off, rect)
-    menu_on, fill_on, peak_on = button_look(on, rect)
+    menu_on, fill_on, peak_on = button_look(on, rect_on or rect)
     print(f"  menu {menu:.0f} -> {menu_on:.0f}, fill {fill:.0f} -> {fill_on:.0f}, "
           f"outline {peak:.0f} -> {peak_on:.0f}")
     if fill - menu < FLAT:
@@ -133,11 +136,11 @@ def main(argv):
     def frame(path):
         return Image.open(path).convert("RGB")
 
-    if argv[:1] == ["controls"] and len(argv) >= 7:
-        nodes, state = load(argv[1]), load(argv[2])
-        paths, names, check = argv[3:6], argv[6:], control_problem
+    if argv[:1] == ["controls"] and len(argv) >= 9:
+        dumps = [(load(argv[1]), load(argv[2])), (load(argv[3]), load(argv[4]))]
+        paths, names, check = argv[5:8], argv[8:], control_problem
     elif argv[:1] == ["text"] and len(argv) == 6:
-        nodes, state = load(argv[1]), None
+        dumps = [(load(argv[1]), None)]
         paths, names, check = argv[2:5], argv[5:], text_problem
     else:
         print(__doc__, file=sys.stderr)
@@ -147,11 +150,10 @@ def main(argv):
     for name in names:
         print(f"tuna-high-contrast-check: {name}")
         try:
-            if state is None:
-                rect = bounds(nodes, name)
-            else:
-                rect = in_popup(nodes, state, bounds(nodes, name, ("button", "push button", "toggle button")))
-            problem = check(*pixels, rect)
+            rects = [bounds(nodes, name) if state is None else
+                     in_popup(nodes, state, bounds(nodes, name, ("button", "push button", "toggle button")))
+                     for nodes, state in dumps]
+            problem = check(*pixels, *rects)
         except (ValueError, IndexError) as error:
             problem = str(error)
         if problem:

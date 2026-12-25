@@ -576,6 +576,10 @@ class SuiteSearch(SearchGates):
         self.guest("suite-open", app, secret)
         self.await_document(app, 60, f"{APPS[app]} never opened its document again")
         self.copy(app)
+        # Compass asks for the window list once a search starts it, and the
+        # shell's prompt is modal: Super opens nothing under it. Allow it, so
+        # Compass can list windows and still must show none.
+        evidence["windows_grant"] = self.guest("suite-allow-windows")
         evidence["enabled"] = value = self.guest("suite-enable", COMPASS)
         self.enabled = value["after"]["enabled"]
         if f"{app_id(COMPASS)}.desktop" in value["before"]["enabled"]:
