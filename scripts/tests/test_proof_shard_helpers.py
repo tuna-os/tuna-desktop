@@ -155,6 +155,7 @@ fail() {{ echo "$1: $2"; exit 1; }}
 pass() {{ echo "$1 pass"; }}
 pc_glide() {{ :; }}
 pc_log_wait() {{ :; }}
+cstate() {{ :; }}
 xdotool() {{ printf '%s' '{shell_says}' >>"$LOG"; }}
 pc_hover_fade 4
 """
