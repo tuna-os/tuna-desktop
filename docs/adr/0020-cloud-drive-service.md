@@ -340,8 +340,9 @@ at all.
   - A folder added while the service is paused starts paused. The pause is kept
     without any folder too.
 - Limits:
-  - Nothing asks about unsynced changes when an account is disabled or removed. The
-    service signals their number, nothing listens yet, and they stay on disk.
+  - Nothing asks what to do with unsynced changes when an account is disabled or
+    removed. The shell tells their number (Shell integration, below), and they stay
+    on disk.
   - Nothing is signalled for an account that changed while the service was not
     running, or whose drive was already closed, for example because it needed
     attention, when it was removed. The signal is sent once and not kept.
@@ -753,12 +754,21 @@ search and, for the service only, Recent:
    opens and, while it knows of none, at each `StatusChanged`. Proved in the
    nested shell against a stub service.
 2. Done, except Sign in again, which waits for the next account slice:
-   notifications for conflicts, with Show Conflict, and for errors. Conflicts share one
+   notifications for conflicts, with Show Conflict, for errors and for what was
+   left unsynced. Conflicts share one
    notification that counts the files until the user closes or uses it. The shell
    reads the folders again first and ignores a conflict that is not below one of
    them. An error is told once, until everything is up to date or the service
    leaves. Limits: a conflict signalled while the shell is not running is not
    shown, and an error names no file or drive. Proved like the tile.
+   - *Left unsynced.* For `UnsyncedCounted`, a notification gives the number, or
+     says for -1 that it could not be checked, and says that the files stay in
+     the folder on this device. It names the folder by the last part of its
+     root, shown like a held path, because the drive is no longer listed. It
+     shows without a tile and stays when the service leaves. A new signal for
+     the same root replaces it, and 0 only takes it back. It has no action.
+     Limit: a count signalled while the shell is not running is not shown.
+     Proved like the tile (`G-CLOUD-DRIVES-UNSYNCED`, `cloud_drives_unsynced_*`).
 3. Done: automatic pause on metered connections and in power-saver mode. The
    service has it, with an override and the reason over D-Bus (Overall status and
    pause, above). The unchecked tile shows the reason ("Metered",
@@ -843,12 +853,11 @@ open call, not a file on disk.
 
 **Next slices**, in order:
 
-1. A shell notification for `UnsyncedCounted`.
-2. The choice to remove the folder of an account that was disabled or removed.
-3. A file watch that wakes the timer, so that a local change syncs soon.
-4. Placeholders on disk, and the document portal.
-5. Emblems and conflict notifications in Files.
-6. OneDrive and Google Drive. rclone is still the candidate, and its open
+1. The choice to remove the folder of an account that was disabled or removed.
+2. A file watch that wakes the timer, so that a local change syncs soon.
+3. Placeholders on disk, and the document portal.
+4. Emblems and conflict notifications in Files.
+5. OneDrive and Google Drive. rclone is still the candidate, and its open
    questions below come first.
 
 ## Alternatives
