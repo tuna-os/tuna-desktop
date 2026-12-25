@@ -64,7 +64,10 @@ class PersistDesktop(PictureDesktop):
             return {"boot_id": boot, "compositors": [{"pid": 900, "start_ticks": self.started}],
                     "settings": {key: self.settings[key] for key in persist.KEYS}, "files": files}
         if operation == "restore":
-            if self.quirk != "not-restored":
+            if self.files is None:
+                raise RuntimeError("originals.json: FileNotFoundError")
+            self.restores = getattr(self, "restores", 0) + 1
+            if self.quirk != "not-restored" and not (self.quirk == "restored-second" and self.restores == 1):
                 self.settings = dict(self.saved)
             return {key: self.settings[key] for key in persist.KEYS}
         if operation == "stop":
@@ -158,6 +161,20 @@ class BackgroundPersist(unittest.TestCase):
         _, _, ok, detail = self.run_gate("not-restored")
         self.assertFalse(ok)
         self.assertIn("not restored", detail)
+
+    def test_a_restore_that_did_not_take_keeps_the_originals_for_the_next_try(self):
+        desktop, records = PersistDesktop([0.0], "restored-second"), []
+        with tempfile.TemporaryDirectory() as out, mock.patch("time.sleep", lambda _seconds: None):
+            subject = persist.BackgroundPersist(
+                desktop, out, lambda *verdict: records.append(verdict), desktop.read_ppm)
+            subject.before(desktop)
+            subject.recover(desktop)
+            self.assertIsNot(subject.report["restored"], True)
+            self.assertIsNotNone(desktop.files)
+            subject.recover(desktop)
+        self.assertIs(subject.report["restored"], True, subject.report["errors"])
+        self.assertEqual(desktop.settings, desktop.ORIGINAL)
+        self.assertIsNone(desktop.files)
 
     def test_a_reboot_that_never_happened_fails_the_gate(self):
         _, _, ok, detail = self.run_gate(reboot=False)

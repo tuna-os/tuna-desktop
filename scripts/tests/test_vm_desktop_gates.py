@@ -1073,6 +1073,8 @@ class ClockStepDesktop(PictureDesktop):
             self.start = int(self.clock())
             if self.quirk == "boundary-near":
                 self.start -= gates.STEP_STATIC_SECONDS - 3
+            if (self.quirk or "").startswith("age-"):
+                self.start -= int(self.quirk.removeprefix("age-"))
             return {"uri": "file:///run/fixture/step.xml", "start": self.start}
         if action != "gates-clock":
             return super().run(action, *args, timeout=timeout)
@@ -1161,6 +1163,16 @@ class BackgroundClockStepGate(unittest.TestCase):
                 # Too near the boundary the clock is never touched; else it is put back.
                 self.assertEqual("restore" in desktop.steps, quirk != "boundary-near")
 
+    def test_a_step_is_refused_once_it_could_reach_the_blend_back_to_day(self):
+        limit = (2 * gates.STEP_STATIC_SECONDS + gates.BLEND_SECONDS - gates.STEP_SECONDS
+                 - gates.STEP_DEADLINE_SECONDS)
+        desktop, ok, detail = self.run_gate(f"age-{limit - 15}")
+        self.assertTrue(ok, detail)
+        desktop, ok, detail = self.run_gate(f"age-{limit + 1}")
+        self.assertFalse(ok)
+        self.assertIn("slide boundary", detail)
+        self.assertNotIn("step", desktop.steps)
+
     def test_the_step_lands_in_the_night_slide_and_outlasts_the_deadline(self):
         static, blend = gates.STEP_STATIC_SECONDS, gates.BLEND_SECONDS
         self.assertGreater(gates.STEP_SECONDS, static + blend)
@@ -1187,12 +1199,16 @@ class GuestClockStep(unittest.TestCase):
         self.wall, self.calls = 10_000.0, []
         self.active = {"chronyd.service"}
 
+        self.broken = set()
+
         def run(argv, **kwargs):
             self.assertEqual(argv[0], "systemctl")
             verb, unit = argv[1], argv[-1]
             if verb == "is-active":
                 return subprocess.CompletedProcess(argv, 0 if unit in self.active else 3)
             self.calls.append((verb, unit))
+            if (verb, unit) in self.broken:
+                raise subprocess.CalledProcessError(1, argv)
             (self.active.add if verb == "start" else self.active.discard)(unit)
             return subprocess.CompletedProcess(argv, 0)
 
@@ -1218,6 +1234,47 @@ class GuestClockStep(unittest.TestCase):
         # A second restore changes nothing.
         self.wall = 20_000.0
         self.assertEqual(self.guest.clock_step("restore"), {"before": 20_000.0, "now": 20_000.0})
+
+    def test_a_unit_that_fails_to_start_does_not_keep_the_others_stopped(self):
+        self.active = {"chronyd.service", "systemd-timesyncd.service"}
+        self.guest.clock_step("step", "400")
+        self.broken = {("start", "chronyd.service")}
+        with self.assertRaisesRegex(RuntimeError, "chronyd.service"):
+            self.guest.clock_step("restore")
+        self.assertEqual(self.active, {"systemd-timesyncd.service"})
+        self.assertEqual(self.wall, 10_000.0)
+        # What is left to do is kept for the next try.
+        self.broken = set()
+        self.guest.clock_step("restore")
+        self.assertEqual(self.active, {"chronyd.service", "systemd-timesyncd.service"})
+        self.assertFalse(self.guest.CLOCK_SAVED.exists())
+
+    def test_a_refused_clock_still_starts_time_sync_again(self):
+        self.guest.clock_step("step", "400")
+        with mock.patch.object(self.guest.time, "clock_settime", side_effect=PermissionError("clock_settime")), \
+                self.assertRaisesRegex(RuntimeError, "clock_settime"):
+            self.guest.clock_step("restore")
+        self.assertEqual(self.active, {"chronyd.service"})
+        self.assertTrue(self.guest.CLOCK_SAVED.exists())
+
+    def test_stop_cleans_up_although_the_clock_cannot_be_restored(self):
+        done, absent = [], Path(self.guest.RUNTIME, "absent")
+        fakes = {"fixtures": lambda key: {}, "tray": lambda *a: {"stopped": []},
+                 "notify": lambda *a: {"stopped": []}, "portal_dir": lambda key: absent,
+                 "sound_release": lambda key: {"errors": []},
+                 "search": lambda *a: done.append("search"), "apps": lambda *a: {"removed": []},
+                 "wallpaper": lambda *a: done.append("wallpaper"), "settings_log": lambda key: absent,
+                 "scene": lambda: {"windows": []}, "wait_for": lambda probe, *a: self.assertTrue(probe())}
+        for name, fake in fakes.items():
+            setattr(self.guest, name, fake)
+        for broken in ("{", '{"offset": 0, "units": ["chronyd.service"]}'):
+            with self.subTest(broken):
+                done.clear()
+                self.guest.CLOCK_SAVED.write_text(broken)
+                self.broken = {("start", "chronyd.service")}
+                with self.assertRaisesRegex(RuntimeError, "clock not restored"):
+                    self.guest.stop(self.KEY)
+                self.assertEqual(done, ["search", "wallpaper"])
 
     def test_bad_steps_are_refused(self):
         for args in (("step", "0"), ("step", "3601"), ("step", "-400"), ("step",), ("sleep",)):

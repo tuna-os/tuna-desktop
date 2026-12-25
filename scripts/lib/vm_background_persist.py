@@ -169,7 +169,8 @@ class BackgroundPersist:
 
     def _restore(self):
         self.report["restored"] = self._probe("restore") == self.report["originals"]
-        self._probe("stop")
+        if self.report["restored"]:  # stop removes originals.json, which a retry needs
+            self._probe("stop")
 
     def recover(self, agent):
         """Put back what `before` changed and remove the files, if not done."""
