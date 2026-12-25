@@ -4650,6 +4650,10 @@ impl Runtime {
             let pos = self.manager.pointer_pos();
             [pos.x, pos.y]
         }));
+        // The layer surface the pointer is on (null: a window or nothing).
+        doc["pointer_focus"] = serde_json::json!((!self.is_locked())
+            .then(|| crate::layer::pointer_focus_namespace(&self.state))
+            .flatten());
         doc["interactive_move_window"] = serde_json::json!(if self.is_locked() {
             None
         } else {
