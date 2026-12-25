@@ -504,6 +504,40 @@ fn right_and_left_go_through_submenus() {
 }
 
 #[test]
+fn a_submenu_unfolds_below_its_row() {
+    let s = Session {
+        tray: vec![tray_item()],
+        ..session()
+    };
+    let mut menu = menu(tray_view::view, s);
+    menu.runtime.update(|m, _| m.tray = Some(9));
+    menu.settle();
+    // How far down the row after the submenu is.
+    let quit = |menu: &Surface<MenuState>| menu.runtime.find("row-3").expect("it is there").rect[1];
+    let closed = quit(&menu);
+    let toggle = |menu: &mut Surface<MenuState>, to: Option<&str>| {
+        let to = to.map(str::to_owned);
+        menu.runtime.update(|m, tx| {
+            m.unfolded = to;
+            tx.animated();
+        });
+        menu.runtime.frame(0.0);
+        assert!(menu.runtime.frame(0.05), "it doesn't move");
+        let between = quit(menu);
+        menu.settle();
+        between
+    };
+    let between = toggle(&mut menu, Some("1"));
+    let open = quit(&menu);
+    assert!(open > closed + 20.0, "{closed} to {open}");
+    assert!(closed < between && between < open, "{between}");
+    let between = toggle(&mut menu, None);
+    assert_eq!(quit(&menu), closed);
+    assert!(closed < between && between < open, "{between}");
+    assert!(!menu.read().contains("Away"));
+}
+
+#[test]
 fn an_area_is_drawn_moved_and_resized() {
     let mut tool = tool();
     let mut drag = |from: (f32, f32), to: (f32, f32)| {

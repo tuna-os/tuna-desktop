@@ -139,6 +139,7 @@ mod compass;
 mod core;
 mod dash;
 mod dash_name;
+mod dash_places;
 mod dates;
 mod device_dialog;
 mod dialogs;

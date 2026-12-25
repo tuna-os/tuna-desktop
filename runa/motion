@@ -7,7 +7,7 @@ A headless session in which everything is eight times slower than usual, by the
 variable that GNOME has for that. A motion counts when there is a picture that
 is neither the one before nor the one after it, and when nothing is drawn any
 more once it is over. Takes about three minutes. DIR gets the pictures. PART is
-one of grid, folder, launch, menus, messages, minimize, dots, overview and start.
+one of grid, folder, launch, menus, tray, messages, dash, minimize, dots, overview and start.
 """
 import argparse
 import json
@@ -26,7 +26,7 @@ from tuna_agent.session import Session  # noqa: E402
 SLOWER = 8
 SCREEN = (1280, 800)
 # The first ones want a desktop without windows.
-PARTS = ("grid", "folder", "launch", "menus", "messages", "minimize", "dots", "overview")
+PARTS = ("grid", "folder", "launch", "menus", "tray", "messages", "dash", "minimize", "dots", "overview")
 
 
 def main():
@@ -309,6 +309,21 @@ class Check:
         print(f"ok: the pill follows the fingers: {left}, {seen}, {going}, {there}")
         self.moves("the pill goes with a key", (0, 0, 100, 32),
                    lambda: self.key("super+Prior"), 0.25)
+        # Past a workspace: its dot swells meanwhile.
+        self.key("super+Next")
+        self.window("Three", "300x200")
+        self.key("super+End")
+        self.rests("the last workspace")
+        last = self.pill()
+        self.key("super+Home")
+        passing, end = [], time.monotonic() + 0.25 * SLOWER + 0.5
+        while time.monotonic() < end:
+            passing.append(self.pill())
+        self.rests("the first workspace")
+        first = self.pill()
+        assert any(first[0] + 8 < a and b < last[1] - 8 and b - a > 8 for a, b in passing), \
+            f"the dot between doesn't swell: {last}, {passing}, {first}"
+        print(f"ok: the dot of a workspace in between swells: {last}, {passing}, {first}", flush=True)
 
     def overview(self):
         bar = (300, 4, 200, 24)
@@ -359,10 +374,17 @@ class Check:
             f"[Desktop Entry]\nType=Application\nName={title}\nExec={command}\n"
             "Icon=org.gnome.Calculator\n")
 
-    def press(self, target):
+    def agent(self, *asked):
+        return [self.python, str(ROOT / "scripts/tuna-agent"), *asked, "--name", self.session.dir.name]
+
+    def finds(self, name):
+        """Whether the shell has a control of this name."""
+        seen = subprocess.run(self.agent("snapshot"), capture_output=True, text=True, timeout=30)
+        return name in seen.stdout
+
+    def press(self, target, *how):
         """Presses a control of the shell by its name, without waiting for what that does."""
-        argv = [self.python, str(ROOT / "scripts/tuna-agent"), "click", target,
-                "--name", self.session.dir.name]
+        argv = self.agent("click", target, *how)
         self.pressing = target, subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
 
     def pressed(self):
@@ -394,7 +416,17 @@ class Check:
         self.key("super+a")
         time.sleep(0.5 * SLOWER)
         self.rests("the grid")
-        self.press("button:Motion 2")
+        self.grows("an app that starts", lambda: self.press("button:Motion 2"))
+        # The window that one was to open never came, so it can still be started.
+        self.key("super+a")
+        self.rests("the grid again")
+        self.press("button:Motion 1", "--button", "right")
+        self.pressed()
+        self.rests("the menu of an app")
+        self.grows("a new window from that menu", lambda: self.press("New Window"))
+
+    def grows(self, what, act):
+        act()
         zoom = lambda: [layer["rect"] for layer in self.state()["layers"]  # noqa: E731
                         if layer["namespace"] == "tuna-shell-launch-zoom"]
         x, y, width, height = self.wait("it grows on a surface of its own", zoom)[0]
@@ -406,9 +438,9 @@ class Check:
             more = ImageChops.subtract(red, blue).histogram()
             orange.append(sum(more[40:]))
         self.pressed()
-        assert max(orange) > 2 * orange[0], f"it doesn't grow: {orange}"
-        assert any(orange[0] < n < max(orange) for n in orange), f"it jumps: {orange}"
-        print(f"ok: an app that starts grows and fades: {orange}", flush=True)
+        assert max(orange) > 2 * orange[0], f"{what} doesn't grow: {orange}"
+        assert any(orange[0] < n < max(orange) for n in orange), f"{what} jumps: {orange}"
+        print(f"ok: {what} grows and fades: {orange}", flush=True)
         self.rests("the launch")
 
     def menus(self):
@@ -422,6 +454,38 @@ class Check:
         assert opening[-1][0] - opening[0][0] > 0.5, "it opens faster than GNOME's"
         self.moves("they fold up with the button", corner,
                    lambda: self.pointer(*system, "click", "1"), 0.15)
+
+    def tray(self):
+        self.session.launch([self.python, str(ROOT / "scripts/lib/tuna-tray-item-stub.py"),
+                             str(self.files / "tray"), "submenu"])
+        probe = "Tuna Desktop Tray Probe"
+        self.wait("the program is in the tray", lambda: self.finds(probe))
+        self.press(probe)
+        self.pressed()
+        self.rests("its menu")
+        below = (880, 32, 400, 300)
+        more = lambda: self.press("More Probes")  # noqa: E731
+        self.moves("a submenu of a program opens", below, more, 0.25)
+        self.moves("and closes", below, more, 0.25)
+        self.key("Escape")
+
+    def dash(self):
+        """Apps of the dash make room for one that comes, and close the gap of one that goes."""
+        self.apps()
+        pin = lambda *which: self.setting("org.gnome.shell", "favorite-apps",  # noqa: E731
+                                          str([f"org.tunaos.Motion{i}.desktop" for i in which]))
+        pin(0, 1)
+        self.key("super")
+        self.wait("the dash has them", lambda: self.finds("Motion 0") and self.finds("Motion 1"))
+        time.sleep(0.4 * SLOWER)
+        dash = (300, 690, 680, 100)
+        ground = lambda p: [x for x in range(p.width) if p.convert("L").getpixel((x, 20)) > 45]  # noqa: E731
+        for what, which in (("an app comes into the dash", (0, 1, 2)), ("and goes", (0, 1))):
+            between = self.moves(what, dash, lambda which=which: pin(*which), 0.2)
+            lit = [ground(p) for _, p in between]
+            # Its ground stays in the middle of the screen all the way.
+            middles = {round((l[0] + l[-1]) / 2) for l in lit if l}
+            assert middles and max(middles) - min(middles) <= 2, f"the dash isn't in the middle: {middles}"
 
     def messages(self):
         def send(app, title):

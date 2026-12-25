@@ -2,6 +2,7 @@
 //! These are the rules of `crates/shell-gtk/src/app_menu.rs`, whose file needs GTK.
 
 use crate::words::tr;
+use crate::zoom::What;
 
 /// What choosing a row does.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -20,6 +21,17 @@ pub enum Command {
     /// Asks first.
     Uninstall,
     Quit,
+}
+
+impl Command {
+    /// It starts the app or opens a window of it, which GNOME shows at its icon.
+    pub fn starts(&self) -> bool {
+        match self {
+            Self::NewWindow | Self::OtherGpu { .. } => true,
+            Self::Action(id) => id == "new-window",
+            _ => false,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -54,6 +66,8 @@ pub enum Side {
 pub struct Anchor {
     /// The icon on the screen: x, y, width and height.
     pub icon: [f32; 4],
+    /// What of it grows when the menu starts the app.
+    pub what: What,
     pub side: Side,
     /// It was asked for with a key: the first row gets the keyboard.
     pub keyboard: bool,

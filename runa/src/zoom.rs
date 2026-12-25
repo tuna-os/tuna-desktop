@@ -78,7 +78,30 @@ pub fn launch<S: 'static>(
             what,
             from: [origin[0] + x, origin[1] + y, width, height],
         };
-        let [x, y, width, height] = covered(launch.from, launch.session.screen);
+        launch.start(&surface);
+    });
+}
+
+/// A row of its menu opens another window of an app, or starts it: the icon that has the menu is
+/// `from` on the screen.
+pub fn from_menu(session: &Arc<Session>, app: &str, what: What, from: [f32; 4]) {
+    let Some(surface) = SURFACE.with(|s| s.get().cloned()) else {
+        return;
+    };
+    if !session.look.still {
+        let launch = Launch {
+            session: session.clone(),
+            app: app.to_owned(),
+            what,
+            from,
+        };
+        launch.start(&surface);
+    }
+}
+
+impl Launch {
+    fn start(self, surface: &OverlayHandle<Zoom>) {
+        let [x, y, width, height] = covered(self.from, self.session.screen);
         surface.resize((width, height));
         surface.set_placement(Some(OverlayPlacement::Rect {
             x,
@@ -87,7 +110,7 @@ pub fn launch<S: 'static>(
             height,
         }));
         surface.update(move |z: &mut Zoom, tx| {
-            (z.launch, z.gone) = (Some(launch), false);
+            (z.launch, z.gone) = (Some(self), false);
             z.leaving.stop();
             tx.instant();
         });
@@ -98,7 +121,7 @@ pub fn launch<S: 'static>(
             tx.animated();
             z.leaving.start(shell::time(LAUNCH), tx);
         });
-    });
+    }
 }
 
 /// How far the middle goes, so that all of it stays on the screen.

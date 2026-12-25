@@ -1,8 +1,10 @@
 //! Where the pill among the Activities button's dots is: at the active workspace, or where a swipe
 //! between workspaces has it.
 
+use std::time::Duration;
+
 use adw::shell;
-use rune::Curve;
+use rune::{Curve, Easing, Tx};
 
 /// Where a swipe has the workspaces, counted from the first one, and how many seconds they take to
 /// get there: none while the fingers hold them.
@@ -14,7 +16,13 @@ pub struct Dots {
     /// What it follows already.
     active: Option<usize>,
     swiped: Option<Swiped>,
+    /// Where it came from, and when, on the way to a workspace that isn't the next one. The dots
+    /// between them swell as it passes, which no motion from here to there does.
+    passing: Option<(f32, f64)>,
 }
+
+/// How many steps such a way has.
+const STEPS: f32 = 8.0;
 
 impl Default for Dots {
     fn default() -> Self {
@@ -23,17 +31,19 @@ impl Default for Dots {
             motion: Curve::Instant,
             active: None,
             swiped: None,
+            passing: None,
         }
     }
 }
 
 impl Dots {
     /// Whether they are elsewhere now.
-    pub fn follow(&mut self, active: usize, swiped: Option<Swiped>) -> bool {
+    pub fn follow(&mut self, active: usize, swiped: Option<Swiped>, tx: &mut Tx) -> bool {
         if self.swiped != swiped {
             self.swiped = swiped;
             if let Some((at, seconds)) = swiped {
                 (self.at, self.motion) = (at, shell::settling(seconds));
+                self.passing = None;
                 return true;
             }
         }
@@ -42,12 +52,35 @@ impl Dots {
         if was == Some(active) || self.at == active as f32 {
             return false;
         }
+        self.passing = None;
+        if was.is_some() && (self.at - active as f32).abs() > 1.0 && !shell::look().still {
+            self.passing = Some((self.at, tx.clock()));
+            return self.pass(tx);
+        }
         self.at = active as f32;
         // The first ones seen are simply there.
         self.motion = match was {
             Some(_) => shell::tween(shell::DOTS_MOVE, shell::EASE_OUT_CUBIC),
             None => Curve::Instant,
         };
+        true
+    }
+
+    /// Goes a step further. True while there was one to go.
+    pub fn pass(&mut self, tx: &mut Tx) -> bool {
+        let (Some((from, since)), Some(to)) = (self.passing, self.active) else {
+            return false;
+        };
+        let step = shell::time(shell::DOTS_MOVE) / STEPS;
+        // Where it is at the end of this step.
+        let gone = ((tx.clock() - since) as f32 / step).round() + 1.0;
+        let part = (gone / STEPS).min(1.0);
+        self.at = from + (to as f32 - from) * (1.0 - (1.0 - part).powi(3));
+        self.motion = Curve::tween(step, Easing::LINEAR);
+        match part < 1.0 {
+            true => tx.wake_after(Duration::from_secs_f32(step)),
+            false => self.passing = None,
+        }
         true
     }
 
@@ -66,15 +99,14 @@ mod tests {
 
     fn bar() -> Bar {
         let view = |d: &Dots, _: &mut Cx<Dots>| d.view(3);
-        let mut dots = Dots::default();
-        dots.follow(0, None);
-        let mut rt = Runtime::new(dots, view, (100.0, 20.0), Env::new(true, 1.0));
+        let mut rt = Runtime::new(Dots::default(), view, (100.0, 20.0), Env::new(true, 1.0));
+        rt.update(|d, tx| _ = d.follow(0, None, tx));
         rt.frame(0.0);
         rt
     }
 
     fn follow(rt: &mut Bar, active: usize, swiped: Option<Swiped>) {
-        rt.update(|d, _| _ = d.follow(active, swiped));
+        rt.update(|d, tx| _ = d.follow(active, swiped, tx));
         rt.frame(0.0);
     }
 
@@ -105,6 +137,28 @@ mod tests {
         rt.frame(0.03);
         assert!(!rt.frame(0.02), "it is drawn after its end");
         assert_eq!(widths(&rt)[1], rest[0]);
+    }
+
+    #[test]
+    fn it_passes_the_dots_between() {
+        let mut rt = bar();
+        let rest = widths(&rt);
+        follow(&mut rt, 2, None);
+        let mut middle = Vec::new();
+        for _ in 0..30 {
+            rt.frame(0.01);
+            rt.update(|d, tx| _ = d.pass(tx));
+            middle.push(widths(&rt)[1]);
+        }
+        let most = middle.iter().copied().fold(0.0, f32::max);
+        assert!(
+            most > 0.8 * rest[0],
+            "the one between has {most} of {}",
+            rest[0]
+        );
+        let end = widths(&rt);
+        assert_eq!(end, [rest[1], rest[1], rest[0]]);
+        assert!(!rt.frame(0.02), "it is drawn after its end");
     }
 
     #[test]

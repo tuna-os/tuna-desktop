@@ -6,7 +6,7 @@ use std::sync::Arc;
 use adw::shell::{self, FOLDER_CARD};
 use rune::*;
 
-use crate::app_menu::{Menu, Row, Side};
+use crate::app_menu::{Command, Menu, Row, Side};
 use crate::drag::{self, Dragging, Links, Target};
 use crate::grid;
 use crate::keynav::{self, Step};
@@ -120,6 +120,20 @@ impl Sheet {
             zoom::launch::<Sheet>(&key, [0.0; 2], &self.session, (id, new), what, tx);
         }
         self.cmds.send(cmd);
+    }
+
+    /// A row of the menu was picked.
+    fn choose(&self, command: &Command) {
+        if let Some(menu) = self
+            .session
+            .launcher
+            .menu
+            .as_ref()
+            .filter(|_| command.starts())
+        {
+            zoom::from_menu(&self.session, &menu.app, menu.at.what, menu.at.icon);
+        }
+        self.send(Do::Choose(command.clone()));
     }
 
     /// Where the open folder's icon is in the grid behind it: how far from the card, and how big
@@ -366,7 +380,8 @@ fn app(s: &Sheet, id: &str) -> El {
     }
     let (open, new) = (Cmd::OpenApp(id.to_owned()), Cmd::LaunchApp(id.to_owned()));
     let app = id.to_owned();
-    grid::menu(tile, id, |_: &Sheet| ([0.0; 2], Side::Beside), |s| &s.cmds)
+    let place = |_: &Sheet| ([0.0; 2], Side::Beside, zoom::What::Tile(ICON));
+    grid::menu(tile, id, place, |s| &s.cmds)
         .click_slop(drag::FAR)
         .on_drag(move |s: &mut Sheet, d, tx| s.dragged(&app, d, tx))
         .on_press(move |s: &mut Sheet, tx: &mut Tx| {
@@ -428,7 +443,7 @@ fn menu_view(menu: &Menu, screen: (f32, f32)) -> El {
         Row::Item(label, command) => {
             let command = command.clone();
             shell::app_menu_row(&format!("menu-{i}"), label)
-                .on_press(move |s: &mut Sheet| s.send(Do::Choose(command.clone())))
+                .on_press(move |s: &mut Sheet| s.choose(&command))
         }
     });
     let (x, y) = menu_at(menu, screen);
@@ -443,7 +458,7 @@ fn menu_view(menu: &Menu, screen: (f32, f32)) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app_menu::{Anchor, Command};
+    use crate::app_menu::Anchor;
 
     #[test]
     fn the_menu_stays_on_the_screen() {
@@ -452,6 +467,7 @@ mod tests {
             rows: vec![Row::Item("Quit".into(), Command::Quit)],
             at: Anchor {
                 icon,
+                what: zoom::What::Icon(64.0),
                 side,
                 keyboard: false,
             },

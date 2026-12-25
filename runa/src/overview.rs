@@ -10,6 +10,7 @@ use rune::*;
 
 use crate::app_menu::Side;
 use crate::dash::{self, Names};
+use crate::dash_places::Places;
 use crate::dock::{self, Scroll};
 use crate::drag::{Dragging, Links, Target};
 use crate::keynav::{self, At, Keys, Place, Step};
@@ -264,7 +265,10 @@ pub fn search(s: &Search, cx: &mut Cx<Search>) -> El {
         grid::menu(
             tile,
             &app.id,
-            |s: &Search| (Search::origin(&s.session), Side::Beside),
+            |s: &Search| {
+                let origin = Search::origin(&s.session);
+                (origin, Side::Beside, zoom::What::Tile(96.0))
+            },
             |s: &Search| &s.cmds,
         )
         .on_press(move |s: &mut Search, tx: &mut Tx| s.open(&id, tx))
@@ -425,6 +429,9 @@ pub struct Dash {
     pub scrolled: f32,
     /// False before it comes in when the session starts.
     pub here: bool,
+    pub places: Places,
+    /// Its surface.
+    pub own: Option<OverlayHandle<Dash>>,
 }
 
 impl Dash {
@@ -440,6 +447,8 @@ impl Dash {
             fades: false,
             scrolled: 0.0,
             here: true,
+            places: Places::default(),
+            own: None,
         }
     }
 }
@@ -468,7 +477,22 @@ pub fn dash_view(d: &Dash, cx: &mut Cx<Dash>) -> El {
     let items = s.dash();
     let count = items.len();
     let mut all = Vec::new();
+    let going = |at: usize| {
+        d.places.going(at).map(|app| {
+            let picture = shell::app_icon(s.icon(s.app(app)), look.icon);
+            let item = shell::dash_item(
+                look,
+                &format!("dash-{app}"),
+                "",
+                picture,
+                (Mark::Dot, 0),
+                false,
+            );
+            shell::dash_place(item.a11y_hidden(), look, false).key(format!("place-of-{app}"))
+        })
+    };
     for (i, item) in items.into_iter().enumerate() {
+        all.extend(going(i));
         if room == Some(i) {
             all.push(shell::dash_room(look));
         }
@@ -504,8 +528,10 @@ pub fn dash_view(d: &Dash, cx: &mut Cx<Dash>) -> El {
             icon = icon.on_wheel(move |d: &mut Dash, w, tx| d.wheel(Some(&over), w, tx));
         }
         let icon = dash::item(icon, &item.app, name, i, d);
-        all.push(shell::dash_item_coming(icon));
+        let there = d.places.there(&item.app);
+        all.push(shell::dash_place(icon, look, there).key(format!("place-of-{}", item.app)));
     }
+    all.extend(going(count));
     if room.is_some_and(|slot| slot >= count) {
         all.push(shell::dash_room(look));
     }
@@ -542,6 +568,14 @@ pub fn dash_view(d: &Dash, cx: &mut Cx<Dash>) -> El {
             true => bar.h(height).scroll(ScrollSpec::default()),
             false => bar.w(width).scroll_x().scroll_x_wheel(true),
         };
+    } else if d.places.moving() && dock.is_none_or(|d| !d.prefs.extended) {
+        // It is as long as what is in it, in the middle of its surface.
+        let line = if look.vertical() { col() } else { row() };
+        bar = line
+            .size(width, height)
+            .items_center()
+            .justify_center()
+            .child(bar);
     } else {
         bar = bar.size(width, height);
     }

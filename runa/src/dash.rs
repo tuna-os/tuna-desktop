@@ -48,6 +48,11 @@ pub struct Layout {
 
 /// `room` makes room for one more app, which is dragged over it.
 pub fn layout(s: &Session, room: bool) -> Layout {
+    layout_with(s, usize::from(room))
+}
+
+/// The same with `more` things in it than there are.
+fn layout_with(s: &Session, more: usize) -> Layout {
     let items = s.dash();
     let pinned = items.iter().filter(|i| i.favorite).count();
     let apps = items.len();
@@ -56,7 +61,6 @@ pub fn layout(s: &Session, room: bool) -> Layout {
     let (width, height) = s.screen;
     let show_apps = s.dock.as_ref().is_none_or(|d| d.prefs.show_apps);
     let count = apps + places + usize::from(show_apps);
-    let more = usize::from(room);
     let Some(prefs) = s.dock.as_ref().map(|d| d.prefs) else {
         let look = DashLook::default();
         let (length, thick) = look.size(count + more, line.is_some());
@@ -217,8 +221,21 @@ fn menu_side(s: &Session) -> Side {
 }
 
 impl Dash {
-    pub fn set(&mut self, session: Arc<Session>) {
+    /// True when an app comes, which moves in once it was drawn: see [`Places::follow`].
+    ///
+    /// [`Places::follow`]: crate::dash_places::Places::follow
+    pub fn set(&mut self, session: Arc<Session>, tx: &mut Tx) -> bool {
         self.session = session;
+        let l = layout(&self.session, false);
+        // One that scrolls has no room to move in.
+        let long = if l.look.vertical() {
+            l.bar[3]
+        } else {
+            l.bar[2]
+        };
+        let seen = self.shown && l.length <= long;
+        let apps = self.session.dash().into_iter().map(|i| i.app).collect();
+        self.places.follow(apps, seen, tx)
     }
 
     /// Makes room for an app that is dragged over it.
@@ -230,7 +247,8 @@ impl Dash {
     }
 
     pub fn layout(&self) -> Layout {
-        layout(&self.session, self.room().is_some())
+        let room = usize::from(self.room().is_some());
+        layout_with(&self.session, room + self.places.more())
     }
 
     /// How big the surface has to be now.
@@ -337,7 +355,8 @@ pub fn item(tile: El, id: &str, name: &str, at: usize, d: &Dash) -> El {
     }
     let place = |d: &Dash| {
         let [x, y, ..] = layout(&d.session, false).at;
-        ([x, y], menu_side(&d.session))
+        let what = zoom::What::Icon(d.layout().look.icon);
+        ([x, y], menu_side(&d.session), what)
     };
     let menu = grid::menu(tile, id, place, |d| &d.cmds)
         .click_slop(drag::FAR)
@@ -369,6 +388,15 @@ pub fn named(item: El, name: &str, at: Option<usize>) -> El {
             };
             d.names.show(shown.then_some(named));
         })
+}
+
+/// Gives back the room of the apps that have gone.
+pub fn poll(d: &mut Dash, _: f64, tx: &mut Tx) -> bool {
+    let done = d.places.done(tx);
+    if done && let Some(own) = &d.own {
+        own.resize(d.size());
+    }
+    done
 }
 
 pub fn key(d: &mut Dash, key: &KeyEvent, tx: &mut Tx) -> bool {

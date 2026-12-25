@@ -393,6 +393,7 @@ pub fn run() {
                 overview::dash_view,
             )
             .options(held())
+            .poll(dash::poll)
             .on_key(dash::key),
             Dash::new(cmds.clone(), nav.clone(), names.clone(), links.clone()),
         ),
@@ -636,6 +637,9 @@ pub fn run() {
         });
     }
 
+    let own = dash.handle.clone();
+    dash.handle.update(move |d: &mut Dash, _| d.own = Some(own));
+
     a11y::name(&bar, trs("Top Bar"));
     a11y::name(&search.handle, trs("Search"));
     a11y::name(&grid.handle, trs_or("App grid", "App Grid"));
@@ -873,7 +877,9 @@ pub fn run() {
         let next = s.clone();
         let handle = dash.handle.clone();
         dash.handle.update(move |v: &mut Dash, tx| {
-            v.set(next);
+            if v.set(next, tx) {
+                handle.after_presented(|d: &mut Dash, _, tx| d.places.come(tx));
+            }
             v.fades = fades;
             if fades {
                 tx.animated();

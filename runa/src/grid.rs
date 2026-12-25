@@ -508,7 +508,10 @@ fn cell(g: &Grid, item: &Item, held: Option<&drag::Held>) -> El {
             menu(
                 tile,
                 id,
-                |g: &Grid| ([0.0, top(g.session.screen)], app_menu::Side::Beside),
+                |g: &Grid| {
+                    let origin = [0.0, top(g.session.screen)];
+                    (origin, app_menu::Side::Beside, zoom::What::Tile(ICON))
+                },
                 |g| &g.cmds,
             )
             .on_press(launching(id, open, false))
@@ -545,16 +548,17 @@ fn launching(id: &str, cmd: Cmd, new: bool) -> impl Fn(&mut Grid, &mut Tx) + 'st
 pub fn menu<S: 'static>(
     tile: El,
     id: &str,
-    place: fn(&S) -> ([f32; 2], app_menu::Side),
+    place: fn(&S) -> ([f32; 2], app_menu::Side, zoom::What),
     cmds: fn(&S) -> &Cmds,
 ) -> El {
     let open = {
         let id = id.to_owned();
         move |s: &mut S, p: PointerEvent, tx: &mut Tx| {
-            let ([left, top], side) = place(s);
+            let ([left, top], side, what) = place(s);
             let icon = [p.window_x - p.x + left, p.window_y - p.y + top, p.w, p.h];
             let at = Anchor {
                 icon,
+                what,
                 side,
                 keyboard: tx.focus_visible(),
             };

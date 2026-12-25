@@ -31,7 +31,7 @@ pub fn dash(s: Session) -> Surface<Dash> {
     let size = overview::dash_size(&s);
     let make = |session, cmds| {
         let mut dash = Dash::new(cmds, Keys::default(), Names::default(), Links::default());
-        dash.set(session);
+        dash.session = session;
         dash
     };
     Surface::new(make, overview::dash_view, size, s)
@@ -729,4 +729,65 @@ fn a_folder_starts_at_its_icon() {
         card.rect
     );
     assert!((card.rect[1] - y - app_grid::top(screen)).abs() < 1.0);
+}
+
+#[test]
+fn apps_make_room_in_the_dash_and_close_the_gap() {
+    let with = |favorites: &[&str]| {
+        let favorites = favorites.iter().map(|f| f.to_string()).collect();
+        Arc::new(Session {
+            favorites,
+            ..session()
+        })
+    };
+    let both = with(&["calc", "editor"]);
+    let mut dash = dash((*both).clone());
+    dash.runtime
+        .update(|d, tx| assert!(!d.set(both.clone(), tx)));
+    let set = |dash: &mut Surface<Dash>, s: Arc<Session>| {
+        dash.runtime.update(|d, tx| {
+            d.set(s, tx);
+        });
+        dash.runtime.frame(0.0);
+        dash.runtime.update(|d, tx| d.places.come(tx));
+        dash.runtime.frame(0.0);
+        assert!(dash.runtime.frame(0.05), "nothing moves");
+    };
+    let at = |dash: &Surface<Dash>, key: &str| dash.runtime.find(key).map(|e| e.rect[0]);
+    // How far Show Apps is from the first one: it doesn't matter where the surface is.
+    let long =
+        |dash: &Surface<Dash>, first| at(dash, "show-apps").unwrap() - at(dash, first).unwrap();
+    let rest = |dash: &mut Surface<Dash>| {
+        for _ in 0..30 {
+            dash.runtime.frame(0.01);
+        }
+        dash.runtime.update(|d, tx| {
+            let done = d.places.done(tx);
+            assert!(done || !d.places.moving(), "it doesn't end");
+        });
+        dash.settle();
+    };
+    let two = long(&dash, "dash-editor");
+    let whole = long(&dash, "dash-calc");
+    set(&mut dash, with(&["editor"]));
+    let between = long(&dash, "dash-calc");
+    assert!(dash.runtime.find("dash-calc").is_some());
+    rest(&mut dash);
+    assert!(dash.runtime.find("dash-calc").is_none());
+    assert_eq!(long(&dash, "dash-editor"), two);
+    let part = |between: f32| (between - two) / (whole - two);
+    // Ease-out-quad is at 44% after a quarter of the time.
+    assert!(
+        (0.4..0.7).contains(&part(between)),
+        "{two}, {between}, {whole}"
+    );
+    // And back.
+    set(&mut dash, with(&["calc", "editor"]));
+    let between = long(&dash, "dash-calc");
+    rest(&mut dash);
+    assert_eq!(long(&dash, "dash-calc"), whole);
+    assert!(
+        (0.3..0.6).contains(&part(between)),
+        "{two}, {between}, {whole}"
+    );
 }

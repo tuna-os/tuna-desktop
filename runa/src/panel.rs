@@ -120,7 +120,7 @@ impl Panel {
     pub fn swipe(&mut self, s: &Session, tx: &mut Tx) {
         let mut all = s.workspaces.iter();
         let active = all.position(|id| *id == s.active_workspace);
-        if active.is_some_and(|a| self.dots.follow(a, s.swipe.workspace)) {
+        if active.is_some_and(|a| self.dots.follow(a, s.swipe.workspace, tx)) {
             tx.animated();
         }
     }
@@ -210,7 +210,7 @@ impl Panel {
             self.unfold_tray(id, next.clone());
             self.host
                 .update_popup_state(popup, |m: &mut MenuState| m.unfolded = next);
-            return self.fit();
+            return self.resize(tx);
         }
         let same = self.unfolded.as_deref() == Some(key);
         self.unfolded = (!same).then(|| key.to_owned());
@@ -239,7 +239,12 @@ impl Panel {
     fn resize(&mut self, tx: &mut Tx) {
         let Some((menu, _)) = self.open else { return };
         let (width, height) = self.room(menu).1;
-        let moves = menu == Menu::System && !shell::look().still;
+        let takes = match menu {
+            Menu::System => shell::SUBMENU,
+            Menu::Tray(_) => shell::FOLD,
+            _ => 0.0,
+        };
+        let moves = takes > 0.0 && !shell::look().still;
         let same_width = width == self.size.0;
         if height == self.size.1 && same_width {
             self.shrinking.stop();
@@ -247,7 +252,7 @@ impl Panel {
             self.shrinking.stop();
             self.fit();
         } else if !self.shrinking.under_way() {
-            self.shrinking.start(shell::time(shell::SUBMENU), tx);
+            self.shrinking.start(shell::time(takes), tx);
         }
     }
 
@@ -556,6 +561,10 @@ pub fn poll(panel: &mut Panel, _: f64, tx: &mut Tx) -> bool {
     }
     if panel.shrinking.done(tx) {
         panel.fit();
+    }
+    if panel.dots.pass(tx) {
+        tx.animated();
+        changed = true;
     }
     for note in notes {
         if let PopupNotification::Placed { id, .. } = note {
