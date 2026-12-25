@@ -28,6 +28,7 @@ use wayland_client::{
         wl_seat::WlSeat,
         wl_subcompositor::WlSubcompositor,
         wl_surface::WlSurface,
+        wl_touch::{self, WlTouch},
     },
     Connection, Dispatch, EventQueue, QueueHandle,
 };
@@ -2650,6 +2651,8 @@ const BUTTON_LEFT: u32 = 0x110;
 struct DragLog {
     /// Serials of wl_pointer button presses.
     presses: Vec<u32>,
+    /// Serials of wl_touch downs.
+    touch_downs: Vec<u32>,
     /// wl_data_source terminal events, in order.
     source: Vec<&'static str>,
     /// wl_data_device enters: surface, serial and offer.
@@ -2673,6 +2676,21 @@ impl Dispatch<WlPointer, ()> for Client {
         } = event
         {
             state.drag.presses.push(serial);
+        }
+    }
+}
+
+impl Dispatch<WlTouch, ()> for Client {
+    fn event(
+        state: &mut Self,
+        _: &WlTouch,
+        event: wl_touch::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_touch::Event::Down { serial, .. } = event {
+            state.drag.touch_downs.push(serial);
         }
     }
 }
@@ -2807,6 +2825,67 @@ fn button(manager: &mut WindowManager, comp: &mut TestCompositor, pressed: bool)
     );
 }
 
+const FINGER: u32 = 0;
+
+fn touch(manager: &mut WindowManager, comp: &mut TestCompositor, input: ManagerInput) {
+    manager.on_input(&mut comp.state, input);
+    manager.on_input(&mut comp.state, ManagerInput::TouchFrame { time: 22 });
+}
+
+fn finger_down(manager: &mut WindowManager, comp: &mut TestCompositor, x: f64, y: f64) {
+    let input = ManagerInput::TouchDown {
+        slot: FINGER,
+        pos: (x, y).into(),
+        time: 22,
+    };
+    touch(manager, comp, input);
+}
+
+fn finger_to(manager: &mut WindowManager, comp: &mut TestCompositor, x: f64, y: f64) {
+    let input = ManagerInput::TouchMotion {
+        slot: FINGER,
+        pos: (x, y).into(),
+        time: 22,
+    };
+    touch(manager, comp, input);
+}
+
+fn finger_up(manager: &mut WindowManager, comp: &mut TestCompositor) {
+    let input = ManagerInput::TouchUp {
+        slot: FINGER,
+        time: 22,
+    };
+    touch(manager, comp, input);
+}
+
+/// Touch `origin` at (x, y), the mouse left resting at (3, 400), and start
+/// a drag from it as [`start_drag`] does.
+fn start_touch_drag(
+    comp: &mut TestCompositor,
+    manager: &mut WindowManager,
+    d: &mut Dragger,
+    origin: &WlSurface,
+    x: f64,
+    y: f64,
+) -> (WlDataSource, XdgToplevelDragV1) {
+    motion(manager, comp, 3.0, 400.0);
+    manager.set_touch_capability(&mut comp.state, true);
+    let qh = d.peer.qh();
+    let seat: WlSeat = d.peer.bind(5);
+    let _touch = seat.get_touch(&qh, ());
+    pump(comp, manager, &mut [&mut d.peer]);
+    finger_down(manager, comp, x, y);
+    pump(comp, manager, &mut [&mut d.peer]);
+    let serial = *d
+        .peer
+        .client
+        .drag
+        .touch_downs
+        .last()
+        .expect("touch delivered");
+    start_drag_with(comp, manager, d, origin, serial)
+}
+
 fn loc_of(manager: &WindowManager, id: u64) -> (i32, i32) {
     let loc = manager.geometry(id).expect("window managed").loc;
     (loc.x, loc.y)
@@ -2827,6 +2906,17 @@ fn start_drag(
     button(manager, comp, true);
     pump(comp, manager, &mut [&mut d.peer]);
     let serial = *d.peer.client.drag.presses.last().expect("press delivered");
+    start_drag_with(comp, manager, d, origin, serial)
+}
+
+/// [`start_drag`] for the press or touch down that had `serial`.
+fn start_drag_with(
+    comp: &mut TestCompositor,
+    manager: &mut WindowManager,
+    d: &mut Dragger,
+    origin: &WlSurface,
+    serial: u32,
+) -> (WlDataSource, XdgToplevelDragV1) {
     let qh = d.peer.qh();
     let source = d.data.create_data_source(&qh, ());
     source.offer("text/plain".into());
@@ -4117,6 +4207,15 @@ fn toplevel_drag_end_notes_the_output_the_window_is_left_on() {
     case.assert_stays_on("tuna-0", "Escape");
 }
 
+type BeginDrag = fn(
+    &mut TestCompositor,
+    &mut WindowManager,
+    &mut Dragger,
+    &WlSurface,
+    f64,
+    f64,
+) -> (WlDataSource, XdgToplevelDragV1);
+
 /// Scroll mode with two columns, "first" then "tabs" (focused), and a
 /// drag from "tabs" pressed 100, 20 inside it.
 struct StripDrag {
@@ -4138,9 +4237,18 @@ impl StripDrag {
         Self::start_with(&[], false)
     }
 
+    /// The drag is made by a finger, the mouse resting at the left edge.
+    fn touched() -> Self {
+        Self::start_from(&[], false, start_touch_drag)
+    }
+
     /// With `between` columns after "first", and "tabs" (and them) on the
     /// second workspace with `below`.
     fn start_with(between: &[&str], below: bool) -> Self {
+        Self::start_from(between, below, start_drag)
+    }
+
+    fn start_from(between: &[&str], below: bool, begin: BeginDrag) -> Self {
         let (mut comp, mut manager) = compositor();
         manager.set_layout_mode(&mut comp.state, LayoutMode::Scrolling);
         assert_eq!(manager.layout_mode(), LayoutMode::Scrolling);
@@ -4159,7 +4267,7 @@ impl StripDrag {
         pump(&mut comp, &mut manager, &mut [&mut d.peer]);
         assert_eq!(manager.window_layout(tabs_id), Some(WindowLayout::Strip));
         let (x, y) = loc_of(&manager, tabs_id);
-        let (source, drag) = start_drag(
+        let (source, drag) = begin(
             &mut comp,
             &mut manager,
             &mut d,
@@ -4198,6 +4306,17 @@ impl StripDrag {
 
     fn release(&mut self) {
         button(&mut self.manager, &mut self.comp, false);
+        self.pump();
+        assert!(!self.comp.client_dnd_active());
+    }
+
+    fn finger(&mut self, x: i32, y: i32) {
+        finger_to(&mut self.manager, &mut self.comp, x.into(), y.into());
+        self.pump();
+    }
+
+    fn lift_finger(&mut self) {
+        finger_up(&mut self.manager, &mut self.comp);
         self.pump();
         assert!(!self.comp.client_dnd_active());
     }
@@ -4323,6 +4442,94 @@ fn toplevel_drag_in_scroll_mode_moves_a_floating_layer_window_like_gnome() {
         case.manager.window_layout(case.tabs_id),
         Some(WindowLayout::Floating)
     );
+}
+
+#[test]
+fn toplevel_drag_in_scroll_mode_follows_the_finger_of_a_touch_drag() {
+    let mut case = StripDrag::touched();
+    case.drag.attach(&case.tabs_role, 100, 20);
+    case.pump();
+    case.finger(900, 500);
+    assert_eq!(loc_of(&case.manager, case.tabs_id), (800, 480), "follows");
+    // The mouse does not take the window over.
+    case.motion(3, 300);
+    assert_eq!(loc_of(&case.manager, case.tabs_id), (800, 480));
+    case.lift_finger();
+    case.assert_two_columns();
+}
+
+#[test]
+fn toplevel_drag_in_scroll_mode_drops_a_detached_window_where_the_finger_lifts() {
+    let mut case = StripDrag::touched();
+    case.finger(900, 500);
+    let (_surface, _role, id) = case.detach();
+    assert_eq!(loc_of(&case.manager, id), (860, 490), "under the finger");
+    case.finger(1270, 400);
+    assert_eq!(loc_of(&case.manager, id), (1230, 390), "follows");
+    case.lift_finger();
+    assert!(
+        case.rect(id).loc.x > case.rect(case.tabs_id).loc.x,
+        "{:?}",
+        case.rect(id)
+    );
+    assert_eq!(case.manager.window_layout(id), Some(WindowLayout::Strip));
+}
+
+#[test]
+fn toplevel_drag_moves_a_floating_window_with_the_finger() {
+    for scrolling in [true, false] {
+        let mut case = StripDrag::touched();
+        if scrolling {
+            assert!(case
+                .manager
+                .toggle_strip_float(&mut case.comp.state, case.tabs_id));
+        } else {
+            case.manager
+                .set_layout_mode(&mut case.comp.state, LayoutMode::Windowed);
+        }
+        case.pump();
+        show(&mut case.d, &case.tabs, 400, 300);
+        case.pump();
+        case.drag.attach(&case.tabs_role, 100, 20);
+        case.pump();
+        case.finger(900, 500);
+        assert_eq!(loc_of(&case.manager, case.tabs_id), (800, 480));
+        case.motion(3, 300);
+        assert_eq!(loc_of(&case.manager, case.tabs_id), (800, 480));
+        case.lift_finger();
+        assert_eq!(loc_of(&case.manager, case.tabs_id), (800, 480));
+        assert_eq!(
+            case.manager.window_layout(case.tabs_id),
+            Some(WindowLayout::Floating),
+            "the resting mouse, on the left edge, tiles nothing"
+        );
+    }
+}
+
+/// A drop at the screen edge tiles where the finger lifts.
+#[test]
+fn toplevel_drag_tiles_a_window_dropped_at_the_edge_by_a_finger() {
+    let mut case = StripDrag::touched();
+    case.manager
+        .set_layout_mode(&mut case.comp.state, LayoutMode::Windowed);
+    case.manager.apply_workspace_policy(
+        &mut case.comp.state,
+        tuna_shell_control::WorkspacePolicy {
+            edge_tiling: true,
+            ..Default::default()
+        },
+    );
+    case.pump();
+    show(&mut case.d, &case.tabs, 400, 300);
+    case.pump();
+    case.drag.attach(&case.tabs_role, 100, 20);
+    case.pump();
+    case.finger(1279, 400);
+    case.lift_finger();
+    assert!(matches!(
+        case.manager.window_layout(case.tabs_id),
+        Some(WindowLayout::Tiled(_))
+    ));
 }
 
 #[test]

@@ -3,6 +3,9 @@
 //! (`start_window_drag` in `meta-wayland-toplevel-drag.c`, an unconstrained
 //! move under the drag grab's pointer).
 //!
+//! "The pointer" below is what drives the drag: the finger of a touch
+//! drag, else the mouse ([`WindowManager::client_dnd_pos`]).
+//!
 //! - A shown window attached during its source's drag starts moving at
 //!   once; one attached before it is shown is placed with the pointer at
 //!   its offset when it is (`calc_origin_for_dragged_window`) and moves
@@ -90,6 +93,9 @@ pub(super) struct ToplevelWindowDrag {
     /// The floating rectangle and the layout it had when the drag began.
     start: Rectangle<i32, Logical>,
     layout: WindowLayout,
+    /// Where the drag last was. A lifted finger is gone by the time its
+    /// drop is handled.
+    pos: Point<f64, Logical>,
     /// Pointer when the drag began, and the furthest it went on either
     /// axis since (Mutter's drag threshold for raising at the end).
     pointer_start: Point<f64, Logical>,
@@ -153,7 +159,7 @@ impl WindowManager {
         {
             return None;
         }
-        Some(self.pointer_hotspot(offset))
+        Some(hotspot(self.client_dnd_pos(state), offset))
     }
 
     /// Begin the window drag of `id` once it is placed.
@@ -165,12 +171,14 @@ impl WindowManager {
         }
     }
 
-    /// Pointer motion: the window follows at its offset, once loose.
-    pub(super) fn toplevel_drag_motion(&mut self, state: &mut State, pos: Point<f64, Logical>) {
+    /// The drag moved: the window follows at its offset, once loose.
+    pub(super) fn toplevel_drag_motion(&mut self, state: &mut State) {
         self.end_finished_toplevel_drag(state);
+        let pos = self.client_dnd_pos(state);
         let Some(drag) = self.toplevel_drag.as_mut() else {
             return;
         };
+        drag.pos = pos;
         drag.distance = drag
             .distance
             .max((pos.x - drag.pointer_start.x).abs())
@@ -203,7 +211,7 @@ impl WindowManager {
         } else if self.move_held_to_pointer_output(state, id) {
             return;
         }
-        let pointer = self.pointer_hotspot((0, 0).into());
+        let pointer = hotspot(pos, (0, 0).into());
         if let Some(window) = self.windows.get_mut(&id) {
             let offset = match frame {
                 Some(frame) => scaled_hotspot(offset, frame, window.geometry.size),
@@ -223,7 +231,10 @@ impl WindowManager {
     /// Whether the window `id` floats, restoring a maximized or tiled one
     /// if the pointer is far enough from `anchor` (Mutter's `update_move`).
     fn shake_loose(&mut self, id: u64, anchor: Point<i32, Logical>) -> bool {
-        let travel = self.pointer_hotspot(anchor);
+        let Some(pos) = self.toplevel_drag.map(|drag| drag.pos) else {
+            return false;
+        };
+        let travel = hotspot(pos, anchor);
         let travel = match self.window_layout(id) {
             Some(WindowLayout::Floating) => return true,
             Some(WindowLayout::Maximized) => travel.y.unsigned_abs(),
@@ -239,9 +250,10 @@ impl WindowManager {
     /// the travel and the attach point count from here on. Returns whether
     /// the window stays where it is rather than follow the pointer.
     fn move_held_to_pointer_output(&mut self, state: &State, id: u64) -> bool {
-        let (shaken, maximized_on) = self
-            .toplevel_drag
-            .map_or((false, None), |drag| (drag.shaken_loose, drag.maximized_on));
+        let Some(drag) = self.toplevel_drag else {
+            return false;
+        };
+        let (shaken, maximized_on) = (drag.shaken_loose, drag.maximized_on);
         let Some(window) = self.windows.get(&id).filter(|window| {
             window.layout == WindowLayout::Maximized
                 || (shaken && window.layout == WindowLayout::Floating)
@@ -251,7 +263,7 @@ impl WindowManager {
         let loose = window.layout == WindowLayout::Floating;
         let old = window.geometry;
         let restore = floating_rect(window);
-        let pointer = self.pointer_hotspot((0, 0).into());
+        let pointer = hotspot(drag.pos, (0, 0).into());
         let outputs = state.output_slices();
         let Some((name, output, work)) = outputs.iter().find_map(|(name, output)| {
             let work = Self::placement_work_area(state, Some(*output));
@@ -338,7 +350,7 @@ impl WindowManager {
                     && !self.is_launcher(drag.id) =>
             {
                 match snap_target_for_outputs_with_corners(
-                    self.pointer_pos,
+                    drag.pos,
                     &state.output_slices(),
                     state.primary_size().w,
                     self.workspace_policy.corner_tiling,
@@ -388,9 +400,9 @@ impl WindowManager {
     /// Let go of a strip window: with `drop`, into the strip where the
     /// pointer is; else back into the column it is still a member of.
     pub(super) fn end_strip_toplevel_drag(&mut self, state: &mut State, drop: bool) {
-        let Some((id, lift)) = self
+        let Some((id, lift, pos)) = self
             .toplevel_drag
-            .and_then(|drag| Some((drag.id, drag.strip?)))
+            .and_then(|drag| Some((drag.id, drag.strip?, drag.pos)))
         else {
             return;
         };
@@ -404,7 +416,7 @@ impl WindowManager {
                 work: Self::primary_work_area(state),
                 offset: lift.offset,
             };
-            self.commit_strip_move(state, owner, self.pointer_pos, true);
+            self.commit_strip_move(state, owner, pos, true);
         } else if self.mode == SessionMode::Scroll {
             if lift.shown
                 && self.windows.contains_key(&id)
@@ -436,6 +448,7 @@ impl WindowManager {
             return;
         };
         let (geometry, layout) = (window.geometry, window.layout);
+        let pos = self.client_dnd_pos(state);
         let drag = ToplevelWindowDrag {
             id,
             offset,
@@ -447,7 +460,8 @@ impl WindowManager {
             maximized_on: None,
             start: geometry,
             layout,
-            pointer_start: self.pointer_pos,
+            pos,
+            pointer_start: pos,
             distance: 0.0,
             strip: Some(StripLift {
                 workspace: self.model.active_workspace(),
@@ -469,7 +483,10 @@ impl WindowManager {
 
     /// Put the lifted strip window, and its dialogs, at the pointer.
     fn follow_lifted(&mut self, state: &State, id: u64, offset: Point<i32, Logical>) {
-        let loc = self.pointer_hotspot(offset);
+        let Some(pos) = self.toplevel_drag.map(|drag| drag.pos) else {
+            return;
+        };
+        let loc = hotspot(pos, offset);
         if let Some(window) = self.windows.get_mut(&id) {
             window.geometry.loc = loc;
         }
@@ -545,6 +562,7 @@ impl WindowManager {
         let Some(start) = self.windows.get(&id).map(floating_rect) else {
             return;
         };
+        let pos = self.client_dnd_pos(state);
         self.toplevel_drag = Some(ToplevelWindowDrag {
             id,
             offset,
@@ -561,7 +579,8 @@ impl WindowManager {
             maximized_on: None,
             start,
             layout,
-            pointer_start: self.pointer_pos,
+            pos,
+            pointer_start: pos,
             distance: 0.0,
             strip: None,
         });
@@ -574,16 +593,16 @@ impl WindowManager {
     fn stays_put_in_scroll_mode(&self, id: u64) -> bool {
         self.mode == SessionMode::Scroll && (self.is_launcher(id) || self.scroll_attached(id))
     }
+}
 
-    /// Window geometry origin with the pointer at `offset` inside it
-    /// (Mutter truncates the pointer position).
-    fn pointer_hotspot(&self, offset: Point<i32, Logical>) -> Point<i32, Logical> {
-        (
-            (self.pointer_pos.x as i32).saturating_sub(offset.x),
-            (self.pointer_pos.y as i32).saturating_sub(offset.y),
-        )
-            .into()
-    }
+/// Window geometry origin with the pointer at `pos` being `offset` inside
+/// it (Mutter truncates the pointer position).
+fn hotspot(pos: Point<f64, Logical>, offset: Point<i32, Logical>) -> Point<i32, Logical> {
+    (
+        (pos.x as i32).saturating_sub(offset.x),
+        (pos.y as i32).saturating_sub(offset.y),
+    )
+        .into()
 }
 
 /// The hotspot `offset` of a frame of size `from`, at the same proportion

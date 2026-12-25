@@ -8116,7 +8116,7 @@ impl WindowManager {
         self.background.motion(pos);
         // A window attached to the drag follows before the drag finds its
         // target (the toplevel drag's handler sees motion first).
-        self.toplevel_drag_motion(state, pos);
+        self.toplevel_drag_motion(state);
         // An interactive move/resize owns the pointer until release
         // (unless a touch point drives it).
         if self.touch_grab.is_none() && self.grab_motion(state, pos) {
@@ -9316,6 +9316,8 @@ impl WindowManager {
             // The sequence stays with the surface it began on; the surface
             // under the point is for a touch drag-and-drop, whose target
             // follows the finger (`meta_wayland_drag_grab` on touch).
+            // A window attached to that drag follows first.
+            self.toplevel_drag_motion(state);
             let under = self.touch_target(state, pos);
             state.held_focus = state
                 .touch_presses
@@ -9368,6 +9370,8 @@ impl WindowManager {
                 },
             );
         }
+        // A finger that dropped its drag ends the window drag too.
+        self.end_finished_toplevel_drag(state);
     }
 
     /// One hardware frame of touch events ended (`wl_touch.frame`).
