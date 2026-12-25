@@ -53,6 +53,7 @@ fn idle_timeout_ms() -> u64 {
 }
 use crate::extension_broker::{ExtensionBroker, RECONNECT_SOCKET_ENV};
 use crate::overlay::{overlay_key_for_keycode, Overlay, OverlayWindow};
+use crate::overview_card::{BackdropElement, Tinted};
 use crate::state::TokenStore;
 use crate::supervise::{RecoveryAction, RestartPolicy, ShellDriver, ShellStatus};
 use crate::wallpaper::Wallpaper;
@@ -4583,6 +4584,23 @@ impl Runtime {
         doc["animation_clock_ms"] =
             serde_json::json!(manual.then(|| self.animation_clock.now().as_millis() as u64));
         doc["overview_motion"] = self.overview_motion.diagnostics();
+        // The active card's clip radius in output pixels, from the
+        // function the frame is drawn with; null while the overview is
+        // not drawn or the cards fall back to their baked pictures.
+        doc["overview_motion"]["card_radius"] =
+            serde_json::json!((self.overview_motion.progress() > 0.0
+                && self.wallpaper.clips_cards())
+            .then(|| {
+                let scale = match &self.backend {
+                    Backend::Winit(_) => self.scale,
+                    #[cfg(feature = "drm")]
+                    Backend::Drm(_) => self
+                        .state
+                        .scale_for(Rectangle::from_size(self.state.primary_size()))
+                        .fractional_scale(),
+                };
+                crate::overview::card_style(self.overview_layout().look, true, scale).radius
+            }));
         // Pending app launches behind the busy cursor (#1193).
         doc["startup"] = self.state.startup.snapshot(Instant::now());
         doc["cursor"] = self
@@ -11678,7 +11696,11 @@ impl Runtime {
                                 expected: cards.map(|layout| layout.cards.len()).or_else(|| {
                                     (!overview_requested && overview.is_none()).then_some(0)
                                 }),
-                                rendered: if cards.is_some() { paper.len() } else { 0 },
+                                rendered: if cards.is_some() {
+                                    paper.iter().filter(|e| !e.is_shadow()).count()
+                                } else {
+                                    0
+                                },
                                 cached: self.wallpaper.card_counts().0,
                                 pending: self.wallpaper.card_counts().1,
                             },
@@ -14522,8 +14544,7 @@ fn backdrop(
     curtain: Option<crate::transitions::CurtainFrame>,
     lock_blur: Option<(f32, f32)>,
     overview_blur: Option<(OverviewBlur, f32)>,
-) -> Vec<smithay::backend::renderer::element::memory::MemoryRenderBufferRenderElement<GlesRenderer>>
-{
+) -> Vec<BackdropElement> {
     let size = smithay::utils::Size::<i32, smithay::utils::Physical>::from((
         geometry.physical[0] as i32,
         geometry.physical[1] as i32,
@@ -14540,10 +14561,15 @@ fn backdrop(
                 curtain.alpha,
             )
             .into_iter()
+            .map(BackdropElement::from)
             .collect();
     }
     if show_paper {
-        return wallpaper.element(renderer, size.w, size.h, geometry, paper_at);
+        return wallpaper
+            .element(renderer, size.w, size.h, geometry, paper_at)
+            .into_iter()
+            .map(BackdropElement::from)
+            .collect();
     }
     // Under the cards (front to back: last), Blur my Shell's overview
     // backdrop, fading in with the overview over its flat grey.
@@ -14558,14 +14584,14 @@ fn backdrop(
         )
     });
     let Some(layout) = cards else {
-        return blurred.into_iter().collect();
+        return blurred.into_iter().map(BackdropElement::from).collect();
     };
     let output = (size.w, size.h).into();
     let work_top = (f64::from(crate::windows::WORK_AREA_TOP) * view.scale).round() as i32;
     layout
         .cards
         .iter()
-        .filter_map(|card| {
+        .flat_map(|card| {
             let r = card.rect;
             let loc = view.physical(f64::from(r.loc.x), f64::from(r.loc.y));
             let end = view.physical(f64::from(r.loc.x + r.size.w), f64::from(r.loc.y + r.size.h));
@@ -14580,11 +14606,12 @@ fn backdrop(
                 )
                     .into()
             };
+            let style = crate::overview::card_style(layout.look, card.active, view.scale);
             wallpaper.card_element(
-                renderer, output, work_top, rect, settled, card.alpha, geometry,
+                renderer, output, work_top, rect, settled, card.alpha, style, geometry,
             )
         })
-        .chain(blurred)
+        .chain(blurred.map(BackdropElement::from))
         .collect()
 }
 
@@ -14706,9 +14733,7 @@ fn draw_clones(
 fn draw_scene(
     frame: &mut smithay::backend::renderer::gles::GlesFrame<'_, '_>,
     background: Color32F,
-    paper: &[smithay::backend::renderer::element::memory::MemoryRenderBufferRenderElement<
-        GlesRenderer,
-    >],
+    paper: &[BackdropElement],
     scene: &Scene,
     target: Target<'_>,
     decor: &[(Color32F, Vec<Rectangle<i32, smithay::utils::Physical>>)],
@@ -14804,7 +14829,11 @@ fn draw_scene(
         frame.clear(background, &clear).map_err(error)?;
     }
     set_tint(frame, 1.0);
-    draw_planned::<GlesRenderer, _>(frame, 1.0, paper, &paper_plan, opaque).map_err(error)?;
+    let tinted: Vec<_> = paper
+        .iter()
+        .map(|element| Tinted { element, tint })
+        .collect();
+    draw_planned::<GlesRenderer, _>(frame, 1.0, &tinted, &paper_plan, opaque).map_err(error)?;
     frame.clear_tex_program_override();
     for ((color, _), rects) in decor.iter().zip(decor_plan.iter().rev()) {
         if !rects.is_empty() {

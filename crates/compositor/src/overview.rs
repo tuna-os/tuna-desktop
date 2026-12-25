@@ -133,6 +133,62 @@ pub struct Preview {
     pub clip: Option<Rectangle<i32, Logical>>,
 }
 
+/// GNOME's `.workspace-background` corner radius and `box-shadow`
+/// (`_window-picker.scss:56-61`), in logical pixels.
+const CARD_RADIUS: f64 = 30.0;
+const CARD_SHADOW_Y: f64 = 4.0;
+const CARD_SHADOW_BLUR: f64 = 16.0;
+const CARD_SHADOW_SPREAD: f64 = 4.0;
+const CARD_SHADOW_ALPHA: f64 = 0.2;
+
+/// What decides how a scene's workspace cards are rounded and shadowed.
+/// The default is the settled window picker.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct CardLook {
+    /// How far toward the desktop the overview is drawn: `1 - progress`.
+    pub closed: f64,
+    /// How far from the window picker toward the app grid.
+    pub grid: f64,
+    /// The app grid's active card width over the output's width (0 in
+    /// a scene that never reaches the grid).
+    pub grid_scale: f64,
+}
+
+/// How one frame draws a workspace card, in output pixels.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CardStyle {
+    /// The clip radius of the card's picture.
+    pub radius: f64,
+    /// Output pixels to a logical pixel of the shadow and its corners.
+    pub factor: f64,
+    /// The corner radius of the shadow's shape.
+    pub corner_radius: f64,
+    pub shadow_y: f64,
+    pub shadow_blur: f64,
+    pub shadow_spread: f64,
+    pub shadow_alpha: f64,
+}
+
+/// GNOME 51's card at `look` on an output of `scale`. The clip radius
+/// grows with the overview, `lerp(0, 30 * scale, state)`
+/// (`workspace.js:1002-1021`), and neither it nor the shadow scales with
+/// the card. The app grid keeps Tuna's card-scaled corner and shadow:
+/// GNOME 51's radius there is not measured.
+pub fn card_style(look: CardLook, active: bool, scale: f64) -> CardStyle {
+    let k = if active { 1.0 } else { INACTIVE_SCALE };
+    let grid = look.grid.clamp(0.0, 1.0);
+    let factor = scale + (look.grid_scale * k - scale) * grid;
+    CardStyle {
+        radius: CARD_RADIUS * factor * (1.0 - look.closed.clamp(0.0, 1.0)),
+        factor,
+        corner_radius: CARD_RADIUS * factor,
+        shadow_y: CARD_SHADOW_Y * factor,
+        shadow_blur: CARD_SHADOW_BLUR * factor,
+        shadow_spread: CARD_SHADOW_SPREAD * factor,
+        shadow_alpha: CARD_SHADOW_ALPHA,
+    }
+}
+
 /// The whole overview scene for one output.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct OverviewLayout {
@@ -148,6 +204,8 @@ pub struct OverviewLayout {
     /// The new-workspace drop slot, visible only during a window drag.
     pub placeholder: Option<(u32, Rectangle<i32, Logical>)>,
     pub allow_workspace_insertion: bool,
+    /// How the cards are rounded and shadowed.
+    pub look: CardLook,
     /// The way `cards` and `thumbnails` run.
     pub axis: WorkspaceAxis,
 }
@@ -740,6 +798,11 @@ pub fn blend(from: &OverviewLayout, to: &OverviewLayout, p: f64) -> OverviewLayo
         placeholder: to.placeholder,
         allow_workspace_insertion: to.allow_workspace_insertion,
         axis: to.axis,
+        look: CardLook {
+            closed: from.look.closed + (to.look.closed - from.look.closed) * p,
+            grid: from.look.grid + (to.look.grid - from.look.grid) * p,
+            grid_scale: from.look.grid_scale.max(to.look.grid_scale),
+        },
         ..Default::default()
     };
     for c in &to.cards {
@@ -1842,6 +1905,10 @@ pub fn transition(
     let mut out = OverviewLayout {
         allow_workspace_insertion: layout.allow_workspace_insertion,
         axis: layout.axis,
+        look: CardLook {
+            closed: 1.0 - (1.0 - layout.look.closed) * p,
+            ..layout.look
+        },
         cards: layout
             .cards
             .iter()
@@ -2852,6 +2919,11 @@ pub fn app_grid_layout_directed(
     };
     let work_h = workarea.size.h;
     let w = (f64::from(output.size.w) * THUMBNAIL_SCALE).round();
+    out.look = CardLook {
+        closed: 0.0,
+        grid: 1.0,
+        grid_scale: w / f64::from(output.size.w.max(1)),
+    };
     // The strip sits a fixed band below the work area's top, as GNOME's
     // workspaces box does; the shell places the icon grid below it with
     // the same numbers (`tuna_shell_control::app_grid`).
@@ -3329,6 +3401,32 @@ mod tests {
             for sample in samples {
                 let t = number(&sample["t_ms"]);
                 motion.step_progress(t - at, opening, FULL);
+                // The corner and shadow the frame is drawn with.
+                let progress = motion.progress().max(1e-9);
+                let style = card_style(
+                    transition(&open, progress, output(), 32, &[]).look,
+                    false,
+                    1.0,
+                );
+                assert!(
+                    (style.radius - number(&sample["clip_radius"])).abs() <= 0.05,
+                    "{name} {t} ms: radius {}, GNOME {}",
+                    style.radius,
+                    sample["clip_radius"]
+                );
+                for corner in sample["corner_radius"].as_array().unwrap() {
+                    assert_eq!(style.corner_radius, number(corner), "{name} {t} ms");
+                }
+                let shadow = &sample["box_shadow"];
+                assert_eq!(number(&shadow["x"]), 0.0);
+                assert_eq!(shadow["inset"], false);
+                assert_eq!(style.shadow_y, number(&shadow["y"]));
+                assert_eq!(style.shadow_blur, number(&shadow["blur"]));
+                assert_eq!(style.shadow_spread, number(&shadow["spread"]));
+                assert_eq!(
+                    (style.shadow_alpha * 255.0).round(),
+                    number(&shadow["color"][3])
+                );
                 at = t;
                 // Closed, the card is off the output and not drawn.
                 let progress = motion.progress().max(1e-9);
@@ -3352,6 +3450,48 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The shadow and corners follow the output's scale and never the
+    /// card's size, which the transition changes.
+    #[test]
+    fn card_shadows_do_not_scale_with_the_card() {
+        let open = layout(output(), 32, &[0], 0, &[]);
+        for scale in [1.0, 1.25, 2.0] {
+            let settled = card_style(open.look, true, scale);
+            assert_eq!(settled.radius, 30.0 * scale);
+            for p in [0.0, 0.25, 0.5, 1.0] {
+                let frame = transition(&open, p, output(), 32, &[]);
+                for card in &frame.cards {
+                    let style = card_style(frame.look, card.active, scale);
+                    assert_eq!(
+                        CardStyle {
+                            radius: settled.radius,
+                            ..style
+                        },
+                        settled
+                    );
+                    assert!((style.radius - 30.0 * scale * p).abs() < 1e-9);
+                }
+            }
+        }
+    }
+
+    /// The app grid keeps its card-scaled corner and shadow, and the
+    /// morph to it runs between the two rests.
+    #[test]
+    fn app_grid_cards_keep_their_card_scaled_corners() {
+        let picker = layout(output(), 32, &[0], 0, &[]);
+        let grid = app_grid_layout(output(), 32, &[0], 0, &[]);
+        let width = f64::from(grid.cards[0].rect.size.w);
+        let rest = card_style(grid.look, true, 2.0);
+        assert!((rest.radius - 30.0 * width / 1280.0).abs() < 1e-9);
+        assert!((rest.shadow_blur - 16.0 * width / 1280.0).abs() < 1e-9);
+        let half = card_style(blend(&picker, &grid, 0.5).look, true, 1.0);
+        assert!((half.radius - (30.0 + 30.0 * width / 1280.0) / 2.0).abs() < 1e-9);
+        // Closing from the grid still unrounds to nothing.
+        let closed = transition(&grid, 0.0, output(), 32, &[]);
+        assert_eq!(card_style(closed.look, true, 1.0).radius, 0.0);
     }
 
     /// GNOME 51's `direction` of
