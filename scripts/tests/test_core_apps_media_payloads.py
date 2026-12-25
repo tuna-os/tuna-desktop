@@ -1,6 +1,8 @@
 """Validator controls only: these tests do not qualify an app, portal or device."""
 import importlib.util
 import json
+from types import SimpleNamespace
+import itertools
 import math
 import os
 from pathlib import Path
@@ -151,7 +153,7 @@ class MediaFileBoundaryControls(unittest.TestCase):
         self.state["audio_stopped"] = True
         self.state["audio_before"] = [
             {"Id": unit, "ActiveState": "active", "UnitFileState": "enabled"}
-            for unit in ("pipewire-pulse.socket", "pipewire-pulse.service")]
+            for unit in guest.AUDIO_UNITS]
         guest._save(self.c, self.state)
         forged = self.c.fixture / "media/control-state.json"
         guest._owned(self.c, forged, '{"audio_stopped":false,"restored":true}')
@@ -201,6 +203,63 @@ class MediaFileBoundaryControls(unittest.TestCase):
         self.control.chmod(0o644)
         with self.assertRaises(RuntimeError):
             guest._cleanup(self.c)
+
+
+class AudioOutage(unittest.TestCase):
+    """Run 51756905775: with only pipewire-pulse stopped, Decibels kept playing
+    through ALSA on the still-running PipeWire."""
+
+    def context(self, pipewire_up=False):
+        calls = []
+
+        def user(args, check=True, timeout=None):
+            calls.append(args)
+            code = 0 if args[0] == "systemctl" or (args[0] == "pw-dump" and pipewire_up) else 1
+            return SimpleNamespace(returncode=code, stdout="[]", stderr="refused")
+        return SimpleNamespace(user=user, uid=os.getuid()), calls
+
+    def observe(self, c, devices):
+        stat = Path("/proc/self/stat").read_text().rsplit(")", 1)[1].split()
+        with mock.patch.object(guest, "_state", return_value={"audio_stopped": True}), \
+                mock.patch.object(guest, "_playback_devices", side_effect=devices), \
+                mock.patch.object(guest.time, "sleep"), \
+                mock.patch.object(guest.time, "monotonic", side_effect=itertools.count(step=2)):
+            return guest._audio_service_observe(
+                c, {"app": "org.gnome.Decibels", "pid": os.getpid(), "start_ticks": stat[19]})
+
+    def test_the_outage_stops_the_whole_audio_stack(self):
+        c, calls = self.context()
+        state = {"audio_stopped": False}
+        with mock.patch.object(guest, "_state", return_value=state), \
+                mock.patch.object(guest, "_save"), \
+                mock.patch.object(guest, "_unit_states", return_value=[]), \
+                mock.patch.object(guest, "_service_process", return_value={}):
+            guest._audio_service(c, "stop")
+        stopped = next(args for args in calls if args[:3] == ["systemctl", "--user", "stop"])
+        self.assertTrue({"pipewire.socket", "pipewire.service", "wireplumber.service",
+                         "pipewire-pulse.socket", "pipewire-pulse.service"} <= set(stopped))
+
+    def test_no_output_needs_no_graph_and_no_open_playback_device(self):
+        c, _ = self.context()
+        released = self.observe(c, [["/dev/snd/pcmC0D0p"], []])
+        self.assertTrue(released["no_running_original_audio_stream"])
+        held = self.observe(c, lambda pid: ["/dev/snd/pcmC0D0p"])
+        self.assertFalse(held["no_running_original_audio_stream"])
+        self.assertEqual(held["open_playback_devices"], ["/dev/snd/pcmC0D0p"])
+
+    def test_a_reachable_pipewire_is_not_an_outage(self):
+        c, _ = self.context(pipewire_up=True)
+        with self.assertRaisesRegex(RuntimeError, "PipeWire outage"):
+            self.observe(c, lambda pid: [])
+
+    def test_only_playback_devices_count(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fds = Path(tmp) / "7" / "fd"
+            fds.mkdir(parents=True)
+            for number, target in enumerate(("/dev/snd/pcmC0D0p", "/dev/snd/pcmC0D0c",
+                                             "/dev/snd/controlC0", "/dev/null")):
+                (fds / str(number)).symlink_to(target)
+            self.assertEqual(guest._playback_devices(7, Path(tmp)), ["/dev/snd/pcmC0D0p"])
 
 
 @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "needs ffmpeg and ffprobe")

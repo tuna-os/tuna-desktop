@@ -813,7 +813,7 @@ class AlarmConfigFailure(unittest.TestCase):
             n('Delete', 'button', [0, 1, 0, 0, 1, 1])]}
 
     def expire(self, alarms, observation, guest_error=None, remapped=False, press_error=None,
-               remap_error=None):
+               remap_error=None, restarted=False, restart_error=None):
         from core_apps_web import alarm_config_content
         from vm_native_desktop import NativeDesktop
         expired = TimeoutError(self.EXPIRED)
@@ -821,6 +821,9 @@ class AlarmConfigFailure(unittest.TestCase):
         reads = []
         self.pressed = []
         pressed = self.pressed
+        self.restarted = []
+        restarts = self.restarted
+        label_after_restart = [self.row_node('core-alarm-x', 'label', [0])] if restarted else []
         tabs = [self.row_node(tab, 'page tab', [0, index]) | {'sensitive': True}
                 for index, tab in enumerate(('World', 'Alarms'))]
 
@@ -832,7 +835,7 @@ class AlarmConfigFailure(unittest.TestCase):
             _deadline = _uncertain = None
 
             def await_state(self, label, read, predicate, timeout=10):
-                if not label.endswith('-remapped'):
+                if not label.endswith(('-remapped', '-restarted')):
                     raise expired
                 if remap_error is not None:
                     raise remap_error
@@ -854,7 +857,15 @@ class AlarmConfigFailure(unittest.TestCase):
                 pressed.append((name, role))
 
             def observe(self, label, actor):
+                if label.endswith('-restarted'):
+                    return {'nodes': label_after_restart}
                 return {'nodes': reported}
+
+            def restart(self, actor, search_name):
+                if restart_error is not None:
+                    raise restart_error
+                restarts.append(search_name)
+                return actor
 
             def guest(self, domain, operation, **arguments):
                 reads.append((domain, operation, arguments))
@@ -870,7 +881,8 @@ class AlarmConfigFailure(unittest.TestCase):
         tree = self.tree()
         _, failure = self.expire([self.SAVED], tree)
         self.assertEqual(str(failure), self.EXPIRED + '; alarm persisted: yes; '
-                         'after remapping the Alarms page: name still not reported; alarm row: '
+                         'after remapping the Alarms page: name still not reported; '
+                         'after restarting Clocks: name still not reported; alarm row: '
                          'row [9,8,700,90], frame [0,0,870,690]; '
                          'label "" text shown [1,2,3,4], label "" no-text hidden no-bounds, '
                          'list item "" no-text shown [9,8,700,90], '
@@ -908,7 +920,8 @@ class AlarmConfigFailure(unittest.TestCase):
         for observation in (None, {'nodes': self.tree()['nodes'][:9]}):
             _, failure = self.expire([], observation)
             self.assertEqual(str(failure), self.EXPIRED + '; alarm persisted: no; '
-                             'after remapping the Alarms page: name still not reported; alarm row: not found')
+                             'after remapping the Alarms page: name still not reported; '
+                             'after restarting Clocks: name still not reported; alarm row: not found')
 
     def test_a_timeout_reports_whether_remapping_the_page_exposes_the_name(self):
         """Run 51628235206, 01946-clocks-real-alarm-config.png draws the
@@ -926,11 +939,26 @@ class AlarmConfigFailure(unittest.TestCase):
         for remapped, result in ((True, 'name reported'), (False, 'name still not reported')):
             with self.subTest(result):
                 _, failure = self.expire([self.SAVED], tree, remapped=remapped)
-                self.assertIn('; after remapping the Alarms page: ' + result + '; alarm row: ', str(failure))
-                self.assertEqual(self.pressed, [('World', 'page tab'), ('Alarms', 'page tab')])
+                self.assertIn('; after remapping the Alarms page: ' + result + ';', str(failure))
+                restart = [] if remapped else [('Alarms', 'page tab')]
+                self.assertEqual(self.pressed, [('World', 'page tab'), ('Alarms', 'page tab')] + restart)
                 # The diagnostic never turns the failure into a pass, nor
                 # replaces what the step last saw.
                 self.assertIs(failure.last_observation, tree)
+
+    def test_a_name_still_missing_after_remapping_is_checked_after_a_restart(self):
+        """A restarted Clocks builds the alarm row at startup, which tells a
+        row added at run time from a row that never exposes its labels."""
+        for restarted, result in ((True, 'name reported'), (False, 'name still not reported')):
+            with self.subTest(result):
+                _, failure = self.expire([self.SAVED], self.tree(), restarted=restarted)
+                self.assertIn('; after restarting Clocks: ' + result + '; alarm row: ', str(failure))
+                self.assertEqual(self.restarted, ['Clocks'])
+        _, failure = self.expire([self.SAVED], self.tree(), remapped=True)
+        self.assertNotIn('after restarting', str(failure))
+        self.assertEqual(self.restarted, [])
+        _, failure = self.expire([self.SAVED], self.tree(), restart_error=RuntimeError('stayed'))
+        self.assertIn('; after restarting Clocks: not tried (RuntimeError); alarm row: row ', str(failure))
 
     def test_a_remap_that_cannot_be_tried_keeps_the_rest_of_the_report(self):
         _, failure = self.expire([self.SAVED], self.tree(), press_error=RuntimeError('rejected'))

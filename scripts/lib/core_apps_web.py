@@ -202,10 +202,31 @@ def _alarm_after_remap(desktop, actor, name):
     return "name reported"
 
 
+def _alarm_after_restart(desktop, actor, name):
+    """Whether a restarted Clocks, which builds the alarm row at startup,
+    reports `name`. It only describes a failure that stands either way.
+
+    Run 51756905775 drew the name and time, also after remapping the page, with
+    neither label in the tree, while timer and world-clock rows reported theirs.
+    """
+    try:
+        actor = desktop.restart(actor, "Clocks")
+        press(desktop, actor, "Alarms", ("page tab",))
+        try:
+            content(desktop, actor, "clocks-real-alarm-config-restarted", name)
+        except TimeoutError as expired:
+            if isinstance(expired, LegBudgetExhausted) or getattr(expired, "last_observation", None) is None:
+                raise
+            return "name still not reported"
+    except Exception as error:
+        return "not tried (" + type(error).__name__ + ")"
+    return "name reported"
+
+
 def alarm_config_content(desktop, actor, name, hour, minute):
     """Wait for the new alarm's visible name; a timeout stays a failure and
-    adds whether the alarm was persisted, whether remapping the page exposes
-    the name, and what its row held.
+    adds whether the alarm was persisted, whether remapping the page or else
+    restarting Clocks exposes the name, and what its row held.
 
     Run 51315164782 last saw the row's Enable Alarm switch and Delete button
     but no named title or time. The persisted alarm never stands in for the
@@ -221,8 +242,11 @@ def alarm_config_content(desktop, actor, name, hour, minute):
             persisted = any((alarm.get("name"), alarm.get("hour"), alarm.get("minute")) == (name, hour, minute)
                             for alarm in alarms)
             row = _alarm_row_summary(observation, name)
+            remapped = _alarm_after_remap(desktop, actor, name)
+            restarted = ("" if remapped != "name still not reported" else
+                         f"; after restarting Clocks: {_alarm_after_restart(desktop, actor, name)}")
             detail = (f"; alarm persisted: {'yes' if persisted else 'no'}"
-                      f"; after remapping the Alarms page: {_alarm_after_remap(desktop, actor, name)}"
+                      f"; after remapping the Alarms page: {remapped}{restarted}"
                       f"; alarm row: {row}")
         except Exception:
             detail = None
