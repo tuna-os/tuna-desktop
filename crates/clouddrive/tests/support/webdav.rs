@@ -467,6 +467,8 @@ fn sharees(request: &Received, query: &str, state: &State) -> Vec<u8> {
         return ocs("400 Bad Request", 400, "");
     };
     let search = percent_decode_str(search).decode_utf8().unwrap();
+    // As Nextcloud, which trims what it searches for, like PHP's `trim`.
+    let search = search.trim_matches([' ', '\t', '\n', '\r', '\0', '\u{b}']);
     let search = search.to_lowercase();
     let (mut exact, mut users, mut groups) =
         ([String::new(), String::new()], "".to_owned(), "".to_owned());

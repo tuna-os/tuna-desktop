@@ -798,7 +798,9 @@ confirmation, and no other member or signal does.
   shared is the server's content; otherwise `UnsyncedChanges`.
 - `FindRecipients` tells names from the server's directory to any program that
   may call the service, and `ListShareIds` tells it share ids, names, labels and
-  times. `FindRecipients` takes at least 2 characters and gives at most 20, only
+  times. `FindRecipients` takes at least 2 characters, not counting spaces
+  around them, which the server drops, or control, invisible and combining
+  characters, and gives at most 20, only
   people and groups of this server (the search asks only for `shareType` 0 and
   1), and never asks a global lookup server (`lookup=false`).
   Neither member gives a link, a token or a share's address.

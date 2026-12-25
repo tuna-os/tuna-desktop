@@ -43,6 +43,22 @@ fn is_invisible(c: char) -> bool {
         | 0x1D173..=0x1D17A | 0xE0000..=0xE0FFF)
 }
 
+/// How many characters of `query` are searched for and seen. Spaces around it
+/// are not searched for, and combining marks only change another character.
+fn searched_length(query: &str) -> usize {
+    let seen: String = query
+        .chars()
+        .filter(|&c| !c.is_control() && !is_invisible(c) && !is_combining_mark(c))
+        .collect();
+    seen.trim().chars().count()
+}
+
+/// The blocks of marks that accent a character.
+fn is_combining_mark(c: char) -> bool {
+    matches!(u32::from(c),
+        0x0300..=0x036F | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x20D0..=0x20FF | 0xFE20..=0xFE2F)
+}
+
 /// `text` as it would be shown to a person.
 fn shown(text: &str) -> String {
     text.chars()
@@ -58,7 +74,7 @@ fn is_plain(text: &str) -> bool {
 
 /// Whether an id of a person or group can be shown exactly as it is.
 fn is_clean_id(id: &str) -> bool {
-    !id.is_empty() && is_plain(id) && !id.contains(is_invisible)
+    !id.trim().is_empty() && is_plain(id) && !id.contains(is_invisible)
 }
 
 fn unusable() -> DriveError {
@@ -71,13 +87,14 @@ impl Drive {
     /// their names as they would be shown.
     pub fn find_recipients(&self, path: &str, query: &str) -> Result<Vec<Sharee>, DriveError> {
         let path = self.shareable(path)?;
-        if query.chars().count() < MIN_SEARCH {
+        if searched_length(query) < MIN_SEARCH {
             return Err(DriveError::InvalidRequest);
         }
         if self.state(path.as_str())? == ItemState::Folder {
             return Err(DriveError::NotFound);
         }
-        let mut found = self.sharees(query)?;
+        // The server trims it too, so this is what was counted.
+        let mut found = self.sharees(query.trim())?;
         found.truncate(MAX_RECIPIENTS);
         for sharee in &mut found {
             sharee.name = shown(&sharee.name);
@@ -186,9 +203,12 @@ impl Drive {
             // A link is told apart only by what the dialog shows of it.
             3 => {
                 let seen = |share: &ShareDetails| {
-                    let label = share.listed.label.as_deref().map(shown);
-                    let creator = shown(&share.listed.creator);
-                    (label, creator, share.owner.clone(), share.listed.created)
+                    // Spaces around a text are not seen.
+                    let text = |text: &str| shown(text).trim().to_owned();
+                    let label = text(share.listed.label.as_deref().unwrap_or_default());
+                    let creator = text(&share.listed.creator);
+                    let owner = share.owner.as_deref().map(text);
+                    (label, creator, owner, share.listed.created)
                 };
                 let twin =
                     |other: &&ShareDetails| other.share_type == 3 && seen(other) == seen(share);

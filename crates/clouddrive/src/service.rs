@@ -808,7 +808,8 @@ impl CloudDrive {
     }
 
     /// People and groups of the file's server that match `query`: (`person` or
-    /// `group`, id, display name). At least 2 characters, at most 20 matches.
+    /// `group`, id, display name). At least 2 characters, not counting spaces
+    /// around them or characters that are not seen; at most 20 matches.
     async fn find_recipients(
         &self,
         path: String,

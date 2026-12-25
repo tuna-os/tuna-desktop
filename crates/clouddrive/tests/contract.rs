@@ -2307,6 +2307,23 @@ fn recipients_of_a_webdav_file_are_found_over_the_bus() {
     let before = server.requests().len();
     refused_as(find("b"), "Failed");
     refused_as(find("é"), "Failed");
+    // Only what is really searched for counts: the server trims the text, and
+    // some characters are not seen or only mark another one.
+    for query in [
+        "  ",
+        "\t\r\n\u{b}",
+        "\u{3000}\u{a0}",
+        "b ",
+        " b",
+        "b\n",
+        "\u{200b}b",
+        "\u{200b} ",
+        "b \u{200b}",
+        "\u{1}b",
+        "e\u{301}",
+    ] {
+        refused_as(find(query), "Failed");
+    }
     assert_eq!(server.requests().len(), before);
 
     assert_eq!(find("bo").unwrap(), [row("person", "bob", "Bob")]);
@@ -2318,6 +2335,12 @@ fn recipients_of_a_webdav_file_are_found_over_the_bus() {
     );
     assert!(asked.contains("&lookup=false"), "{asked}");
     assert_eq!(find("staff").unwrap(), [row("group", "staff", "Staff")]);
+    // What is searched for has no spaces around it, but keeps those inside.
+    for (query, sent) in [(" bo\n", "bo"), ("a b", "a%20b")] {
+        find(query).unwrap();
+        let asked = server.requests().pop().unwrap();
+        assert!(asked.contains(&format!("?search={sent}&")), "{asked}");
+    }
     // The search text cannot add to the address.
     assert_eq!(find("a&lookup=true").unwrap(), []);
     let asked = server.requests().pop().unwrap();
@@ -2496,6 +2519,11 @@ fn share_requests_that_break_a_rule_are_refused_over_the_bus() {
         "UnsupportedShare",
     );
     refused_as(share(&path, "person", "b\nob", "view"), "UnsupportedShare");
+    // A blank id would be an empty search, which the server answers with anyone.
+    for id in [" ", "  ", "\u{3000}"] {
+        refused_as(share(&path, "person", id, "view"), "UnsupportedShare");
+        refused_as(share(&path, "group", id, "view"), "UnsupportedShare");
+    }
     refused_as(
         session.call::<_, ()>("RequestShareChange", &(&path, "7", "none")),
         "Failed",
@@ -2636,7 +2664,12 @@ fn share_requests_that_break_a_rule_are_refused_over_the_bus() {
     server.answer_normally();
 
     // Links that the dialog could not tell apart.
-    for (first, second) in [("same", "same"), ("x\u{200b}", "x\u{200c}")] {
+    for (first, second) in [
+        ("same", "same"),
+        ("x\u{200b}", "x\u{200c}"),
+        ("same", " same "),
+        ("", "  "),
+    ] {
         server.set_shares("docs/a.txt", &[(3, 1, ""), (3, 1, "")]);
         server.edit_shares("docs/a.txt", "for 7", first);
         server.edit_shares("docs/a.txt", "for 8", second);
