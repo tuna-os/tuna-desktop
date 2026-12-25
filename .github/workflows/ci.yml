@@ -505,6 +505,7 @@ jobs:
       - run: scripts/rename-to-tuna --check --no-cargo
       # The crate layering checker's self-test (its run is above, #784).
       - run: python3 scripts/tests/test_crate_boundaries.py
+      - run: python3 scripts/tests/test_assist_net_capture.py
       # One pinned Rust release for every lane and the runner image (#2859).
       - run: python3 scripts/tests/test_rust_toolchain.py
       # The agent-driven session's targets, geometry and MCP server; the
@@ -673,6 +674,8 @@ jobs:
       - run: python3 scripts/lib/ledger-tests.py
       # A proof step compares only frames an earlier step saved (#1946).
       - run: python3 scripts/lib/tuna-blur-apps-proof-tests.py
+      # The Scrolling tour gate says which step was lost (#2980).
+      - run: python3 scripts/lib/tour-overlay-proof-tests.py
       - run: python3 scripts/lib/tuna-beta-plan-tests.py
       - run: python3 scripts/lib/ci-select-lanes-tests.py
       - run: python3 scripts/lib/ci-select-workflows-tests.py
@@ -2256,6 +2259,31 @@ jobs:
             cat "$RUNNER_TEMP"/assist/*.log
             exit 1
           fi
+      # The same pairing by two built tuna-assisted binaries on an isolated
+      # network with a packet capture (#1825, ADR 0023 step 3c-i). Root makes
+      # the namespaces; on a runner pod, whose root has no NET_ADMIN, the proof
+      # returns to the runner's user and makes a user namespace. Neither has a
+      # link to the runner's network.
+      - name: Verify attended-help pairing on an isolated network
+        if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
+        timeout-minutes: 15
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
+        run: |
+          mkdir -p "$RUNNER_TEMP/assist/net"
+          scripts/ci-apt-get install -y tcpdump dbus-daemon iproute2
+          python3 scripts/tests/test_assist_net_capture.py
+          cargo build --locked -p tuna-assisted --bins --examples
+          sudo /usr/bin/python3 -B scripts/tuna-assist-net-proof \
+            --bin-dir "$CARGO_TARGET_DIR/debug" --artifacts "$RUNNER_TEMP/assist/net"
+          {
+            printf '%s\n' 'G-ASSIST-NET-PAIR pass Two built tuna-assisted binaries in their own network namespaces pair with the right code over a bridge, and each side gets the identity key of the other'
+            printf '%s\n' 'G-ASSIST-NET-WRONG-CODE pass On that network a wrong code does not pair and the invitation still waits'
+            printf '%s\n' 'G-ASSIST-NET-NO-EGRESS pass The capture of the isolated network holds no relay, unicast DNS or gateway traffic'
+            printf '%s\n' 'G-ASSIST-NET-RECORDS pass The mDNS records of the host carry only the invitation identifier, its endpoint key and its addresses: no user name, host name, Matrix ID or identity key'
+            printf '%s\n' 'G-ASSIST-NET-STOPPED pass The capture holds no host record after the invitation stopped waiting, while the helper still queried'
+            printf '%s\n' 'G-ASSIST-NET-QUERIES pass The mDNS traffic of the helper is queries only'
+          } >> "$RUNNER_TEMP/assist/assertions.txt"
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:

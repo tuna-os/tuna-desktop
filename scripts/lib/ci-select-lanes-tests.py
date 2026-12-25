@@ -1011,6 +1011,16 @@ class Selection(unittest.TestCase):
         # Control: the session target beside it still rotates journey.
         self.assertNotIn('journey', pr("share/systemd/user/tuna-session.target", run=1))
 
+    def test_the_attended_help_network_proof_runs_desktop_proofs(self):
+        # #1825: G-ASSIST-NET-* run in desktop-proofs.
+        for path in ("scripts/tuna-assist-net-proof",
+                     "scripts/lib/tuna_assist_net_capture.py",
+                     "scripts/tests/test_assist_net_capture.py",
+                     "crates/assisted/examples/assist-net-proof-side.rs"):
+            for run in range(len(m.ROTATION)):
+                with self.subTest(path=path, run=run):
+                    self.assertIn("desktop-proofs", pr(path, run=run))
+
     def test_clouddrive_runs_the_lanes_that_prove_its_contract_and_package(self):
         # #1977: G-CLOUDDRIVE-* run in desktop-proofs; the packages ship the
         # binary and its user unit, which journey and arch-package check
