@@ -686,6 +686,25 @@ fn held_files_of_the_last_sync_are_accepted_only_as_listed() {
     assert!(f.drive().held_files().unwrap().is_empty());
 }
 
+#[test]
+fn only_local_regular_files_that_failed_are_held() {
+    // A local file where the remote has a folder, and a local folder where
+    // the remote has a file.
+    let mut f = Fixture::new(&[("x/y.txt", "theirs"), ("d.txt", "theirs")]);
+    f.write("x", "mine");
+    fs::create_dir(f.local("d.txt")).unwrap();
+    f.write("d.txt/inner", "mine");
+    f.stop();
+    fs::remove_file(f.store()).unwrap();
+    f.start();
+    let report = f.drive().sync(&|_| {}).unwrap();
+    assert!(!report.failed.is_empty());
+    let held = ["d.txt/inner".to_owned(), "x".to_owned()];
+    assert_eq!(f.drive().held_files().unwrap(), held);
+    f.drive().accept_held_files(&held).unwrap();
+    assert!(!f.drive().local_files_held());
+}
+
 /// A restarted drive that lost its store, so that it holds `files`.
 fn held(remote: &[(&str, &str)], files: &[(&str, &str)]) -> Fixture {
     let mut f = Fixture::new(remote);
