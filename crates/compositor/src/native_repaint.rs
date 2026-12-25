@@ -212,10 +212,8 @@ impl FrameSignature {
             .map(|pass| {
                 pass.iter()
                     .filter(|tracked| {
-                        tracked
-                            .element
-                            .geometry(tracked.scale.into())
-                            .overlaps(frame)
+                        let geometry = tracked.element.geometry(tracked.scale.into());
+                        !geometry.is_empty() && geometry.overlaps(frame)
                     })
                     .map(ElementSignature::capture)
                     .collect()

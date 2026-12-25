@@ -73,7 +73,7 @@ pub(crate) fn sole_window<E: Element>(
     let mut showing = vec![frame];
     for (element, owner) in elements.iter().zip(owners) {
         let geometry = element.geometry(scale.into());
-        if !showing.iter().any(|rect| rect.overlaps(geometry)) {
+        if geometry.is_empty() || !showing.iter().any(|rect| rect.overlaps(geometry)) {
             continue;
         }
         let owner = (*owner)?;
@@ -376,6 +376,21 @@ mod tests {
             Color32F::new(alpha, 0.0, 0.0, alpha),
             Kind::Unspecified,
         )
+    }
+
+    /// #3144: an element clipped to nothing shows no window and covers
+    /// nothing, so it neither takes VRR from the fullscreen one below nor
+    /// counts as drawn over the scene.
+    #[test]
+    fn a_fully_clipped_element_leaves_vrr_to_the_window_below() {
+        let output = Rectangle::from_size(SIZE.into());
+        let scene = [element(100, 0, 1.0), element(0, SIZE.0, 1.0)];
+        assert_eq!(
+            sole_window(&scene, &[Some(9), Some(GAME)], 1.0, output),
+            Some(GAME)
+        );
+        let signature = frame(&[element(100, 0, 1.0)]);
+        assert_eq!(plan(LIT, &signature, 0, Some(GAME)), Ok(GAME));
     }
 
     fn frame(over: &[SolidColorRenderElement]) -> FrameSignature {
