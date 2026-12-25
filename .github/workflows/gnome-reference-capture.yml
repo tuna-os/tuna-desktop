@@ -18,7 +18,10 @@ name: gnome-reference-capture
 # gnome51-overview-transitions artifact. overview-thumbnails takes a workspace
 # thumbnail's add and collapse in GNOME 51's overview for P-AN-07 (#499),
 # publishes the distilled reference the same way, and uploads it with its frames
-# as the gnome51-overview-thumbnails artifact. overview-hover-panel takes GNOME 51's
+# as the gnome51-overview-thumbnails artifact. overview-drag takes a window
+# preview's drag and snap-back in GNOME 51's overview for P-AN-07 (#499),
+# publishes the distilled reference the same way, and uploads it with its frames
+# as the gnome51-overview-drag artifact. overview-hover-panel takes GNOME 51's
 # window preview hover for P-AN-07 (#499), publishes the distilled reference the
 # same way, and uploads it with its frames as the gnome51-overview-hover-panel
 # artifact. keyring-prompt takes the keyring dialog
@@ -43,6 +46,7 @@ on:
           - ibus-candidates
           - overview-transitions
           - overview-thumbnails
+          - overview-drag
           - overview-hover-panel
           - keyring-prompt
           - settings-scenes
@@ -199,6 +203,26 @@ jobs:
         with:
           name: gnome51-overview-thumbnails
           path: ${{ runner.temp }}/overview-thumbnails/
+          retention-days: 90
+      - name: Capture the GNOME 51 overview window drag
+        if: inputs.mode == 'overview-drag'
+        env:
+          OUT: ${{ runner.temp }}/overview-drag
+        run: |
+          status=0
+          PODMAN='sudo -n podman' scripts/tuna-gnome-reference --overview-drag --out "$OUT" || status=$?
+          sudo chown -R "$(id -u):$(id -g)" "$OUT"
+          exit "$status"
+      - name: Validate the drag capture and publish its reference
+        if: inputs.mode == 'overview-drag'
+        env:
+          OUT: ${{ runner.temp }}/overview-drag
+        run: scripts/tuna-overview-drag-reference --publish --capture "$OUT" --out "$OUT/overview-drag-reference.json"
+      - uses: actions/upload-artifact@v7.0.2
+        if: always() && inputs.mode == 'overview-drag'
+        with:
+          name: gnome51-overview-drag
+          path: ${{ runner.temp }}/overview-drag/
           retention-days: 90
       - name: Capture the GNOME 51 window preview hover
         if: inputs.mode == 'overview-hover-panel'
