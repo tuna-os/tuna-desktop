@@ -4248,7 +4248,7 @@ impl WindowManager {
         // left hears the leave (a panel button drops its hover).
         if (popup_refocus || unlock_refocus) && self.pointer.is_some() {
             let pos = self.pointer_pos;
-            let time = (crate::state::system_millis() & u64::from(u32::MAX)) as u32;
+            let time = state.input_time_ms();
             self.pointer_motion(state, pos, time);
         }
         let live: Vec<ToplevelSurface> = state.toplevels();
@@ -8655,7 +8655,7 @@ impl WindowManager {
         self.pointer_scene_dirty.set(false);
         state.pointer_scene_dirty = false;
         self.pointer_scene_revision = self.model.revision();
-        let time = std::time::Duration::from(state.presentation_now()).as_millis() as u32;
+        let time = state.input_time_ms();
         if let Some((slot, start)) = touch_drag {
             if let Some(touch) = self.touch.clone() {
                 let pos = self.touch_point_for(slot).unwrap_or(start);
@@ -17647,7 +17647,7 @@ impl WindowManager {
             let Some(pos) = pos else {
                 continue;
             };
-            let time = (crate::state::system_millis() & u64::from(u32::MAX)) as u32;
+            let time = state.input_time_ms();
             self.pointer_motion(state, pos, time);
         }
     }
