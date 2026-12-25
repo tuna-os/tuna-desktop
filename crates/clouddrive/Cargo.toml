@@ -9,6 +9,9 @@ description = "org.tuna.CloudDrive: the cloud drive contract and sync core, with
 base64 = "0.23"
 blocking = "1"
 futures-lite = "2"
+# The read-only mount. No default features: it speaks the protocol in Rust,
+# links no libfuse and mounts through fusermount3 (ADR 0020).
+fuser = { version = "0.23.0", default-features = false }
 percent-encoding = "2"
 roxmltree = "0.21"
 rustix.workspace = true

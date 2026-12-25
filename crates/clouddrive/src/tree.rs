@@ -1,7 +1,7 @@
 //! File access below a drive's root that never follows a symlink and never
 //! overwrites content it has not looked at.
 
-use std::ffi::OsStr;
+use std::ffi::{CString, OsStr};
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::fd::OwnedFd;
@@ -11,8 +11,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use rustix::fs::{
-    fchmod, fstat, fsync, mkdirat, open, openat, renameat_with, statat, unlinkat, AtFlags, Dir,
-    FileType, Mode, OFlags, RenameFlags,
+    fchmod, fstat, fsync, mkdirat, open, openat, readlinkat, renameat_with, statat, unlinkat,
+    AtFlags, Dir, FileType, Mode, OFlags, RenameFlags, Stat,
 };
 use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
@@ -42,7 +42,7 @@ pub fn stand_in_digest() -> Digest {
 
 /// A checked path below the root: no empty, `.` or `..` component, no NUL,
 /// not absolute.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String")]
 pub struct RelPath(String);
 
@@ -259,9 +259,13 @@ pub struct Scan {
 /// Other hidden files are ordinary files.
 pub(crate) fn left_out(name: &[u8], kind: FileType) -> bool {
     !matches!(kind, FileType::RegularFile | FileType::Directory)
-        || name.starts_with(TEMPORARY_PREFIX.as_bytes())
-            && name.ends_with(TEMPORARY_SUFFIX.as_bytes())
+        || is_temporary(name)
         || name.starts_with(b".goutputstream-")
+}
+
+/// Whether the name is that of one of our temporary files.
+pub(crate) fn is_temporary(name: &[u8]) -> bool {
+    name.starts_with(TEMPORARY_PREFIX.as_bytes()) && name.ends_with(TEMPORARY_SUFFIX.as_bytes())
 }
 
 /// Whether an entry seen a moment ago is gone, or no longer a folder.
@@ -484,6 +488,52 @@ impl Tree {
             return Err(io::Error::other("the folder is on another file system"));
         }
         Ok(folder)
+    }
+
+    /// What is at `path`, without following a symlink; `None` when there is
+    /// nothing. Opens folders only.
+    pub(crate) fn stat(&self, path: &RelPath) -> io::Result<Option<Stat>> {
+        let stat = self
+            .folder(path, false)
+            .and_then(|folder| Ok(statat(&folder, path.split().1, AtFlags::SYMLINK_NOFOLLOW)?));
+        match stat {
+            Ok(stat) => Ok(Some(stat)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// The entries of the folder at `path` (`None` for the root), if a scan
+    /// would enter it: none if it is not there. A name that is not UTF-8 is
+    /// left out.
+    pub(crate) fn list(&self, path: Option<&RelPath>) -> io::Result<Vec<(String, Stat)>> {
+        let folder = match self.folder_to_watch(path) {
+            Ok(folder) => folder,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(error),
+        };
+        let mut entries = Vec::new();
+        for entry in Dir::read_from(&folder)? {
+            let entry = entry?;
+            let Ok(name) = entry.file_name().to_str() else {
+                continue;
+            };
+            if matches!(name, "." | "..") {
+                continue;
+            }
+            match statat(&folder, name, AtFlags::SYMLINK_NOFOLLOW) {
+                Ok(stat) => entries.push((name.to_owned(), stat)),
+                Err(Errno::NOENT) => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Ok(entries)
+    }
+
+    /// Where the symlink at `path` points.
+    pub(crate) fn read_link(&self, path: &RelPath) -> io::Result<CString> {
+        let folder = self.folder(path, false)?;
+        Ok(readlinkat(&folder, path.split().1, Vec::new())?)
     }
 
     /// The folder holding `path`.

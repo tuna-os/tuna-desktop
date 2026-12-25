@@ -1,5 +1,6 @@
 //! What a listing told about each item, kept in memory: what a mount of the
-//! drive needs to list its folders without a download. Nothing mounts it yet.
+//! drive needs to list its folders without a download. [`crate::mount`] shows
+//! it.
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -9,6 +10,11 @@ use crate::tree::RelPath;
 /// 1 is the root's in a FUSE file system. Shared by all drives, so that a
 /// drive opened again does not reuse a number.
 static NEXT_INODE: AtomicU64 = AtomicU64::new(2);
+
+/// A number that no item of the catalogue has or will have.
+pub(crate) fn new_inode() -> u64 {
+    NEXT_INODE.fetch_add(1, Ordering::Relaxed)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CatalogueKind {
@@ -49,7 +55,7 @@ impl Catalogue {
             let inode = before
                 .remove(&path)
                 .filter(|old| old.kind == item.kind)
-                .map_or_else(|| NEXT_INODE.fetch_add(1, Ordering::Relaxed), |e| e.inode);
+                .map_or_else(new_inode, |e| e.inode);
             let entry = CatalogueEntry {
                 path: path.as_str().to_owned(),
                 kind: item.kind,
@@ -59,6 +65,22 @@ impl Catalogue {
             };
             self.0.insert(path, entry);
         }
+    }
+
+    pub fn get(&self, path: &RelPath) -> Option<CatalogueEntry> {
+        self.0.get(path).cloned()
+    }
+
+    /// The items directly in `folder` (`None` for the root), by name.
+    pub fn children(&self, folder: Option<&RelPath>) -> Vec<(String, CatalogueEntry)> {
+        let prefix = folder.map_or_else(String::new, |folder| format!("{}/", folder.as_str()));
+        self.0
+            .iter()
+            .filter_map(|(path, entry)| {
+                let name = path.as_str().strip_prefix(&prefix)?;
+                (!name.contains('/')).then(|| (name.to_owned(), entry.clone()))
+            })
+            .collect()
     }
 
     /// Sorted by path, so a folder comes before what is in it.

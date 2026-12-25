@@ -2,7 +2,8 @@
 //!
 //! The drive's [root](Drive::root) is the path that names it. Its files are in
 //! its [content folder](Drive::content_folder), which is the root itself unless
-//! [`Drive::with_content_folder`] set them apart, as a mount at the root will.
+//! [`Drive::with_content_folder`] set them apart, as a
+//! [mount](crate::mount) at the root needs.
 //!
 //! Pins and bases are kept in a file ([`Drive::with_store`]), or only in memory
 //! ([`Drive::new`]). A local file without a record is new: [`Drive::sync`]
@@ -483,6 +484,19 @@ impl Drive {
     /// asks the engine nothing and does not wait for a running operation.
     pub fn catalogue(&self) -> Vec<CatalogueEntry> {
         lock(&self.catalogue).entries()
+    }
+
+    /// The files of the content folder, for a mount.
+    pub(crate) fn tree(&self) -> &Tree {
+        &self.tree
+    }
+
+    pub(crate) fn listed(&self, path: &RelPath) -> Option<CatalogueEntry> {
+        lock(&self.catalogue).get(path)
+    }
+
+    pub(crate) fn listed_in(&self, folder: Option<&RelPath>) -> Vec<(String, CatalogueEntry)> {
+        lock(&self.catalogue).children(folder)
     }
 
     /// For a search, which must not keep the drive, and with it its folder,
