@@ -1552,6 +1552,32 @@ def fprint_state():
             "processes": fprint_processes()}
 
 
+def fprint_max_tries(service):
+    """The max-tries of the service's first pam_fprintd.so line, includes
+    resolved; the module's default of 3 without one."""
+    seen = set()
+
+    def first(name):
+        path = pam_service_file(name)
+        if name in seen or path is None:
+            return None
+        seen.add(name)
+        for raw in path.read_text().splitlines():
+            words = raw.split("#", 1)[0].split()
+            found = None
+            if len(words) > 1 and words[0] == "@include":
+                found = first(words[1])
+            elif len(words) > 2 and words[1] in ("include", "substack"):
+                found = first(words[2])
+            elif any(pathlib.Path(word).name == FPRINT_MODULE.name for word in words):
+                found = next((int(word.partition("=")[2]) for word in words if word.startswith("max-tries=")), 3)
+            if found is not None:
+                return found
+        return None
+    found = first(service)
+    return 3 if found is None else found
+
+
 def fprint_start():
     """Put the mock, with one enrolled finger, in fprintd's place."""
     service = pam_service_file(FPRINT_SERVICE)
@@ -1569,6 +1595,7 @@ def fprint_start():
     result = {"package": call("pacman", "-Q", "fprintd"),
               "shipped": any(line.split(" ")[0] == "fprintd" for line in shipped),
               "pam_service": str(service), "pam_modules": pam_stack_modules(FPRINT_SERVICE),
+              "max_tries": fprint_max_tries(FPRINT_SERVICE),
               "pam_service_sha256": hashlib.sha256(service.read_bytes()).hexdigest(),
               "pam_service_owner": call("pacman", "-Q", owner),
               "active_before": call("systemctl", "is-active", FPRINTD_UNIT, check=False) == "active"}
