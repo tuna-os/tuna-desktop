@@ -292,6 +292,12 @@ Read the numbers with these in mind:
 
 ## Results
 
+The runs of 2026-12-25 and earlier compared an animating Tuna with a GNOME
+whose animations were inhibited: GNOME Shell turns them off under software
+rendering, which both VM guests use. A Tuna DRM session now does the same
+unless `TUNA_FORCE_ANIMATIONS=1` is set, which the bench does not set (#1542).
+No run has measured this yet.
+
 ### VM, 2026-12-05
 
 Run [47489491938](https://github.com/tuna-os/tuna-desktop/actions/runs/47489491938)

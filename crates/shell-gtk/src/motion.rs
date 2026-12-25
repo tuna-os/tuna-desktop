@@ -11,7 +11,7 @@ use tuna_shell_control::MotionPolicy;
 const QS_DIM_MS: f64 = 400.0;
 
 thread_local! {
-    static CURRENT: Cell<MotionPolicy> = Cell::new(MotionPolicy::default());
+    static CURRENT: Cell<Option<MotionPolicy>> = const { Cell::new(None) };
     static TIMING: std::cell::OnceCell<gtk::CssProvider> = const { std::cell::OnceCell::new() };
 }
 
@@ -26,14 +26,18 @@ fn timing_css(policy: MotionPolicy) -> String {
 
 /// The policy most recently derived from GNOME's settings.
 pub fn current() -> MotionPolicy {
-    CURRENT.with(Cell::get)
+    CURRENT.with(Cell::get).unwrap_or_default()
 }
 
 /// Install a freshly derived policy; GTK's own transitions follow it.
 /// GTK has no fade-only mode, so its transitions run only at full motion
 /// (they slide as often as they fade).
 pub fn set(policy: MotionPolicy) {
-    CURRENT.with(|c| c.set(policy));
+    let previous = CURRENT.with(|c| c.replace(Some(policy)));
+    // Read by D-ANIMATIONS-SOFTWARE: what the shell itself animates by.
+    if previous.map(|p| p.level) != Some(policy.level) {
+        eprintln!("tuna-shell-gtk: motion={}", policy.level.as_str());
+    }
     if let Some(gtk_settings) = gtk::Settings::default() {
         if gtk_settings.is_gtk_enable_animations() != policy.allows_motion() {
             gtk_settings.set_gtk_enable_animations(policy.allows_motion());
@@ -80,10 +84,10 @@ mod tests {
     fn the_current_policy_updates_live() {
         assert_eq!(current(), MotionPolicy::default());
         let reduced = derive_motion(Some(true), Some("reduce"), Some("3"));
-        CURRENT.with(|c| c.set(reduced));
+        CURRENT.with(|c| c.set(Some(reduced)));
         assert_eq!(current(), reduced);
         assert!(!current().allows_motion() && current().allows_fades());
-        CURRENT.with(|c| c.set(MotionPolicy::default()));
+        CURRENT.with(|c| c.set(None));
         assert!(current().allows_motion());
     }
 }

@@ -57,6 +57,14 @@ def pr(*changed, run=0, size=2):
 
 
 class Selection(unittest.TestCase):
+    def test_the_animation_policys_files_run_their_drm_gate(self):
+        # D-ANIMATIONS-SOFTWARE (#1542), whatever the rotation picked.
+        for path in ("crates/shell-control-schema/src/motion.rs",
+                     "crates/shell-control-schema/src/gsettings.rs",
+                     "crates/shell-gtk/src/motion.rs"):
+            for run in range(8):
+                self.assertIn("drm-smoke", pr(path, run=run), path)
+
     def test_main_schedule_and_dispatch_run_every_lane_but_the_queue_smoke(self):
         # Their full gtk-shell job proves every gate the smoke does.
         battery = [lane for lane in m.LANES if lane != "gtk-shell-smoke"]
