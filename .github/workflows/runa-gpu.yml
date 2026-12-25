@@ -16,7 +16,7 @@ name: Runa on a GPU
 on:
   push:
     branches: [claude/upbeat-dirac-m6jn8d]
-    paths: ['runa/**', 'crates/**', 'Cargo.lock', '.github/workflows/runa-gpu.yml']
+    paths: ['runa/**', '!runa/vm/**', 'crates/**', 'Cargo.lock', '.github/workflows/runa-gpu.yml']
   # Pull requests: ci.yml calls this workflow as a job behind ci-gate when the
   # change touches the paths scripts/ci-select-workflows lists for it.
   workflow_call:
