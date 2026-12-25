@@ -4113,6 +4113,86 @@ tuna_gsettings_reset org.tuna.shell.wm last-selected-layout-mode
 pass G-MOSAIC-TOUR-OFFER "the first switch to Mosaic offers its tour on one card without taking focus; Skip is remembered, leaves Mosaic on, and the next switch offers nothing; the tour taken from the card grabs Super+Return, which opens a window, and Skip gives it back; the shortcuts overlay's button, reached by keyboard, closes the overlay and starts the Mosaic tour"
 sleep 1
 
+# The whole Mosaic tour (#2015) by keyboard alone, from the shortcuts overlay
+# to its last step. Each key is a default of the row the card names (MOSAIC in
+# layout_tour.rs). A step is pressed only once the card shows it.
+mosaic_step() {
+    a11y_until "$ARTIFACTS/a11y-mosaic-tour-end-$1.json" \
+        "any(.[]; .showing and .name == \"Step $1 of 5\") and any(.[]; .showing and (.name | startswith(\"$2\")))" ||
+        fail G-MOSAIC-TOUR-END "the card does not show step $1, \"$2\""
+}
+tour_count="$(jq '.windows | length' "$CSTATE")"
+tour_window="$(jq -r .focused "$CSTATE")"
+tour_ws="$(jq -r .active_workspace "$CSTATE")"
+tour_places="$(jq -c '[.windows[] | {id, workspace, rect}] | sort_by(.id)' "$CSTATE")"
+tour_grabs="$(grep -o 'tuna-shell-gtk: keybindings: [0-9]* grabs' "$LOG" | tail -1 | tr -dc '0-9')"
+tour_mark="$(log_mark)"
+xdotool key super+question
+a11y_until "$ARTIFACTS/a11y-mosaic-tour-end-shortcuts.json" \
+    'any(.[]; .showing and .name == "Keyboard Shortcuts") and any(.[]; .showing and .name == "Take the Mosaic Tour")' ||
+    fail G-MOSAIC-TOUR-END "the shortcuts overlay does not show Take the Mosaic Tour"
+xdotool key shift+Tab shift+Tab
+a11y_until "$ARTIFACTS/a11y-mosaic-tour-end-focus.json" \
+    'any(.[]; .name == "Take the Mosaic Tour" and .focused)' ||
+    fail G-MOSAIC-TOUR-END "Shift+Tab twice did not focus the overlay's Take the Mosaic Tour"
+xdotool key Return
+cstate ".mosaic.active and .active_workspace != $tour_ws and (.windows | length) == $((tour_count + 2))" "whole Mosaic tour started" ||
+    fail G-MOSAIC-TOUR-END "the overlay's button did not start the Mosaic tour"
+mosaic_step 1 "Open a window and watch the windows arrange: Super+Enter"
+log_wait "$tour_mark" "tuna-shell-gtk: keybindings: $((tour_grabs + 1)) grabs" 10 ||
+    fail G-MOSAIC-TOUR-END "the tour did not grab Super+Return"
+sleep 1
+xdotool key super+Return
+cstate "(.windows | length) == $((tour_count + 3))" "third window for the whole Mosaic tour" ||
+    fail G-MOSAIC-TOUR-END "Super+Return opened no window"
+mosaic_step 2 "Close a window"
+xdotool key alt+F4
+cstate "(.windows | length) == $((tour_count + 2))" "practice window closed" ||
+    fail G-MOSAIC-TOUR-END "Alt+F4 closed no window"
+mosaic_step 3 "Keep opening windows"
+# How many it takes depends on the screen: open until the card goes on.
+tour_opened=0
+until a11y_until "$ARTIFACTS/a11y-mosaic-tour-end-4.json" 'any(.[]; .showing and .name == "Step 4 of 5")' 3; do
+    [ "$tour_opened" -lt 30 ] ||
+        fail G-MOSAIC-TOUR-END "$tour_opened more windows all fit"
+    tour_opened=$((tour_opened + 1))
+    xdotool key super+Return
+    cstate "(.windows | length) == $((tour_count + 2 + tour_opened))" "window $tour_opened to overflow" ||
+        fail G-MOSAIC-TOUR-END "Super+Return opened no window $tour_opened"
+done
+mosaic_step 4 "Drag or swap a window to a new place: Super+Ctrl+Shift+"
+scrot -o "$ARTIFACTS/24o-mosaic-tour-swap.png" >/dev/null
+# The focus is on the window that did not fit, which has no place to swap:
+# move to a tiled one, then swap it with whichever neighbour it has.
+MOSAIC_TILED='([.mosaic.outputs[].tiled[]])'
+for tour_arrow in Left Up Right Down; do
+    jq -e ".focused as \$f | $MOSAIC_TILED | index(\$f)" "$CSTATE" >/dev/null && break
+    xdotool key "super+ctrl+$tour_arrow"
+    cstate ".focused as \$f | $MOSAIC_TILED | index(\$f)" "a tiled window $tour_arrow" 3 && break
+done
+cstate ".focused as \$f | $MOSAIC_TILED | index(\$f)" "a tiled window focused" ||
+    fail G-MOSAIC-TOUR-END "Super+Ctrl+arrows focused no tiled window"
+tour_order="$(jq -c "$MOSAIC_TILED" "$CSTATE")"
+for tour_arrow in Left Right Up Down; do
+    xdotool key "super+ctrl+shift+$tour_arrow"
+    # No window that way changes nothing: try the next.
+    cstate "$MOSAIC_TILED != $tour_order" "a swap $tour_arrow" 3 && break
+done
+cstate "$MOSAIC_TILED != $tour_order" "windows swapped" ||
+    fail G-MOSAIC-TOUR-END "Super+Ctrl+Shift+arrows swapped no windows: $tour_order"
+mosaic_step 5 "Turn Mosaic off"
+xdotool key super+shift+t
+cstate '(.mosaic.active | not) and .session_mode == "gnome" and all(.layers[]; .namespace != "tuna-layout-tour")' "whole Mosaic tour closed" ||
+    fail G-MOSAIC-TOUR-END "the last step did not close the card and restore the layout"
+layout_key windowed || fail G-MOSAIC-TOUR-END "the last step did not set the layout back to Windowed"
+cstate "(.windows | length) == $tour_count and .active_workspace == $tour_ws and .focused == $tour_window" "back after the whole Mosaic tour" ||
+    fail G-MOSAIC-TOUR-END "the last step did not close the practice windows and go back to window $tour_window"
+cstate "([.windows[] | {id, workspace, rect}] | sort_by(.id)) == $tour_places" "user windows in place" ||
+    fail G-MOSAIC-TOUR-END "the whole tour moved a user window: $tour_places then $(jq -c '[.windows[] | {id, workspace, rect}]' "$CSTATE")"
+tuna_gsettings_reset org.tuna.shell.wm last-selected-layout-mode
+pass G-MOSAIC-TOUR-END "from the shortcuts overlay, by keyboard alone, all 5 steps of the Mosaic tour go on in turn, the drag step with a keyboard swap; the end closes the card and every practice window, restores Windowed and leaves the user's windows where they were"
+sleep 1
+
 # Scroll mode's workspace name (#2006): GNOME's workspace-names, by
 # position, shown after Activities for the active workspace in scroll mode
 # only. The names start at the current workspace's position.

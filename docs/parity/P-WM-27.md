@@ -4,7 +4,7 @@
 
 **Status:** partial
 
-**Owner:** The user takes a layout's tour from the offer made when they first turn that layout on, or starts it from the Window Layout menu or the keyboard shortcuts overlay. It practises on two windows of its own on an empty workspace, or on the open windows when no workspace is empty. Remaining in #2015: a proof that drives the Mosaic tour to its end, pointer-only completion proofs for both tours, keyboard access to the offer's buttons, and a keyboard way to finish Mosaic's drag step.
+**Owner:** The user takes a layout's tour from the offer made when they first turn that layout on, or starts it from the Window Layout menu or the keyboard shortcuts overlay. It practises on two windows of its own on an empty workspace, or on the open windows when no workspace is empty. Remaining in #2015: pointer-only completion proofs for both tours.
 
 **Tests:**
 
@@ -13,6 +13,10 @@
 - proof:G-SCROLL-TOUR-OFFER
 - proof:G-MOSAIC-TOUR
 - proof:G-MOSAIC-TOUR-OFFER
+- proof:G-MOSAIC-TOUR-END
+- cargo:mosaic_events_report_a_keyboard_swap_as_a_drop
+- cargo:a_mosaic_prompt_leaves_out_a_swap_chord_bound_elsewhere
+- cargo:finishing_a_tour_restores_the_layout_and_offers_nothing
 - cargo:turning_mosaic_on_offers_its_tour_once
 - cargo:both_answers_to_the_mosaic_offer_are_remembered
 - cargo:a_direct_switch_or_a_lock_closes_the_offer_unanswered
@@ -109,7 +113,9 @@
 Compositor tests with real Wayland clients prove it in the desktop-proofs lane.
 `crates/compositor/src/mosaic_events.rs` does the same for Mosaic and sends `mosaic_event`: a window opened, closed, did not fit or was dropped after a drag, and Mosaic was left; G-MOSAIC-TOUR-EVENTS proves it. The Mosaic tour has five steps on the same card, practice windows and way back; the shell grabs Super+Return while it runs.
 G-MOSAIC-TOUR in the gtk-shell lane starts it from the menu, takes its first step with Super+Return and leaves it with Skip.
-Its drag step is done with a pointer or a finger only, because a keyboard move is not reported as a drop.
+Its drag step is done with a pointer or finger drag, or with a keyboard swap (Super+Ctrl+Shift+arrows), which is reported as a drop; the card names those chords, leaving out one the user bound to something else.
+Finishing a tour's last step turns the layout from before the tour back on, also when the step's keys switch to another; leaving the layout at an earlier step keeps the one chosen.
+G-MOSAIC-TOUR-END starts the Mosaic tour from the shortcuts overlay and takes all 5 steps with default keys alone, checking at each that the card shows the step; after the last, the card and every practice window are gone, the layout is Windowed again and no user window has moved.
 The shell has the steps (`crates/shell-gtk/src/layout_tour.rs`) and shows them on a card (`crates/shell-gtk/src/layout_tour_window.rs`) that the Window Layout menu opens.
 A workspace switched back to in scroll mode focuses the column it was left on, which step 10 relies on.
 G-SCROLL-TOUR in the gtk-shell lane starts it, finds its practice windows on another workspace, takes its first two steps (the first with Super+Return on a practice window), and leaves it with Skip and with Super+Shift+T, after which the practice windows are gone and the user's workspace and focus are back.
@@ -118,4 +124,4 @@ Finally it starts the tour there again and takes all 12 steps with default keys 
 Where scroll mode takes a GNOME chord for itself (Super+Shift+Page Up and Down move the whole workspace), the card names the next chord bound to the action.
 The same card offers each layout's tour once, on the first switch to that layout; G-SCROLL-TOUR-OFFER turns Scrolling on, finds both buttons, sees the note follow the workspaces, presses Skip and sees no second offer.
 G-MOSAIC-TOUR-OFFER does the same for Mosaic, without the workspace check. It then takes the tour from the card, with Mosaic already on, opens a window with Super+Return and sees Skip give the key back. Last, it starts the Mosaic tour from the shortcuts overlay by keyboard and leaves it with Skip.
-The offer's buttons cannot be reached by keyboard alone, since the card takes the keyboard only when pressed; the menu item and the shortcuts overlay are the keyboard routes to the tour.
+The offer card does not take the keyboard as it appears, by decision, so that it never interrupts typing: the Window Layout menu and the shortcuts overlay are the keyboard routes to each tour, and no keyboard access to the offer's buttons is added.

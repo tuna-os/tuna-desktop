@@ -24,7 +24,7 @@ pub struct Snapshot {
     pub workspace: u32,
     /// The arranged windows that are on all workspaces.
     pub everywhere: BTreeSet<u64>,
-    /// How often the user let go of a dragged window.
+    /// How often the user let go of a dragged window or swapped two by key.
     pub drops: u64,
     /// A window is being moved or resized: the layout waits for it.
     pub grabbed: bool,
