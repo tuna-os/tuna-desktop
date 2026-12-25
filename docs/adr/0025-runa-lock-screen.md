@@ -166,10 +166,12 @@ the lock screen in a real session needs the review first, so making the review
 wait could block both. The cost is that the review is wasted if either issue
 rules Rune out.
 
-A maintainer other than the author of the code does the review, on a fixed
-commit, and records the findings in the security review's own tracking issue,
-linked from #2567, each with a disposition as in ADR 0010. **That issue is not
-filed yet.** #2567 stays open and holds the review until it is filed and linked.
+Anyone may do the review, an agent included; it does not take a maintainer
+other than the author of the code, and nobody has to review the review. (The
+owner removed that rule on 2026-12-25: agents write all of this code.) It looks
+at a fixed commit and records its findings in
+[#2671](https://github.com/tuna-os/tuna-desktop/issues/2671), each with a
+disposition as in ADR 0010, and says who or what did it.
 
 The review must cover:
 
