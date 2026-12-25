@@ -34,6 +34,7 @@ use gtk4::gio;
 use gtk4::glib;
 use gtk4::prelude::*;
 
+pub use tuna_shell_agents::clipboard_consent::update_client_lists;
 use tuna_shell_control::introspect::{CALLER_APP_ID_FOR, FORWARDED_INTERFACE};
 
 pub const PATH: &str = "/org/tunaos/compass/Shell/Windows";
@@ -41,7 +42,7 @@ pub const INTERFACE: &str = "org.tunaos.compass.Shell.Windows";
 /// The contract version served: Compass's `CONTRACT_VERSION`.
 pub const VERSION: u32 = 4;
 /// The GSettings schema holding the grant.
-pub const SCHEMA: &str = "org.tuna.shell.launcher";
+pub use tuna_shell_agents::clipboard_consent::SCHEMA;
 pub const ALLOWED_KEY: &str = "list-windows-allowed-clients";
 pub const DENIED_KEY: &str = "list-windows-denied-clients";
 
@@ -128,26 +129,6 @@ pub fn decide(app_id: &str, allowed: &[String], denied: &[String]) -> Grant {
     } else {
         Grant::Ask
     }
-}
-
-/// Record a verdict for `app_id` in the two lists, without duplicates
-/// (the clipboard prompt's `update_client_lists`).
-pub fn update_client_lists(
-    allowed: &[String],
-    denied: &[String],
-    app_id: &str,
-    allow: bool,
-) -> (Vec<String>, Vec<String>) {
-    let keep = |list: &[String]| -> Vec<String> {
-        list.iter().filter(|id| *id != app_id).cloned().collect()
-    };
-    let (mut allowed, mut denied) = (keep(allowed), keep(denied));
-    if allow {
-        allowed.push(app_id.to_owned());
-    } else {
-        denied.push(app_id.to_owned());
-    }
-    (allowed, denied)
 }
 
 /// The shell model's view as the contract's lists. Windows come most

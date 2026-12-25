@@ -26,10 +26,13 @@ that come before the days. Down then moves to the first day under that heading
 (`calendar-day`), and Down again to the day a week later (`calendar-arrow`).
 The script then opens the speech proof's two windows and walks the top bar,
 overview search, window previews, app grid tiles, quick settings, Alt+Tab and a
-notification with that proof's keys, for comparison with its gates. It ends with
-Run a Command and the lock screen up to typing in the unlock prompt. The
-container's GDM is a stub, so the script sets the prompt's question and records
-no unlock. The job log says
+notification with that proof's keys, for comparison with its gates. It then
+opens and closes Run a Command and opens the Log Out dialog through the shell's
+own `EndSessionDialog.Open`, since the container has no gnome-session, moves
+through its buttons with Tab and leaves it with Escape, pressing none of them.
+It ends with the lock screen up to typing in the unlock prompt. The container's
+GDM is a stub, so the script sets the prompt's question and records no unlock.
+The job log says
 whether the overview was open and which window had the focus as each step started.
 `target/gnome-reference-orca/spoken.log` holds what it
 said, one `=== <step>` mark per step, and `image.txt` the package versions. The
