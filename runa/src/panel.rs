@@ -1179,10 +1179,16 @@ fn beside(line: El, m: &MenuState, key: &'static str, label: &str, menu: bool) -
 fn first_row(m: &MenuState) -> El {
     let s = &*m.session;
     let mut first = row().w_full().h(shell::ROUND_BUTTON).gap(shell::QUICK_GAP);
-    let (mark, accent) = (s.extensions.power.as_ref(), hex(s.accent));
+    let claim = s.extensions.power.as_ref();
+    let mark = claim.map(|claim| ext_view::Mark::of(claim, hex(s.accent)));
+    let color = |m: Option<&ext_view::Mark>| m.map_or(shell::tint(1.0), |m| m.text);
     if let Some(b) = &s.battery {
         let label = format!("Battery {}", b.title);
-        first = first.child(ext_view::marked(gauge::pill(b, &label), mark, accent));
+        let pill = gauge::pill(b, &label, color(mark.as_ref()));
+        first = first.child(match &mark {
+            Some(mark) => mark.on_pill(pill),
+            None => pill,
+        });
         first = first.child(el().grow(1.0));
     }
     let take = shell::round_button(
@@ -1212,14 +1218,18 @@ fn first_row(m: &MenuState) -> El {
         first = first.child(lock);
     }
     if has_power_menu(s) {
-        let power = shell::round_button(
+        let mark = mark.filter(|_| s.battery.is_none());
+        let power = shell::round_button_in(
             POWER_MENU,
             &tr("Power Off Menu"),
             "system-shutdown-symbolic",
+            color(mark.as_ref()),
         )
         .expanded(m.unfolded.as_deref() == Some(POWER_MENU));
-        let mark = mark.filter(|_| s.battery.is_none());
-        let power = ext_view::marked(power, mark, accent);
+        let power = match &mark {
+            Some(mark) => mark.on_round(power),
+            None => power,
+        };
         first = first.child(m.unfolds(power, POWER_MENU));
     }
     first

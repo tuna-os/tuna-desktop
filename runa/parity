@@ -516,6 +516,17 @@ time.sleep(60)
         self.run("gsettings", "set", *external, "true")
         self.run("gsettings", "reset", "org.tuna.shell.extensions", "enabled-extensions")
         time.sleep(1)
+        # The same one marks the power button.
+        program.write_text(program.read_text().replace(" show ", " mark-warning-none "))
+        manifest = folder / "org.tuna.extensions.Peer.toml"
+        manifest.write_text(manifest.read_text().replace('["add-indicator"', '["decorate-shell", "add-indicator"'))
+        self.run("gsettings", "set", "org.tuna.shell.extensions", "enabled-extensions", "['org.tuna.extensions.Peer']")
+        time.sleep(3)
+        self.click(SYSTEM)
+        self.shot("99-extension-mark")
+        self.key("Escape")
+        self.run("gsettings", "reset", "org.tuna.shell.extensions", "enabled-extensions")
+        time.sleep(1)
 
     def tools(self):
         """A program in the tray, the screenshot tool, and what was plugged in."""

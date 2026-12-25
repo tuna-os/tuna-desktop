@@ -63,6 +63,8 @@ runa/programs target/debug runa/target/debug/runa-tuna    # org.gnome.Shell, and
 runa/defaults target/debug runa/target/debug/runa-tuna    # with what Ohio switches on for everybody
 runa/effects target/debug runa/target/debug/runa-tuna     # what settings and keys have the compositor do
 runa/aids target/debug runa/target/debug/runa-tuna        # hover click, keyboard aids, sensors, the gauge, an IBus engine
+runa/marks target/debug runa/target/debug/runa-tuna target/debug       # what extensions hear and mark, and their window
+runa/dictation target/debug runa/target/debug/runa-tuna target/debug/tuna-dictation-engine  # types what was said
 runa/locks target/debug runa/target/debug/runa-tuna       # tries to get past the lock screen
 runa/prompts target/debug runa/target/debug/runa-tuna     # passwords and permission
 runa/policy target/debug runa/target/debug/runa-tuna      # when it locks, and what an administrator allows

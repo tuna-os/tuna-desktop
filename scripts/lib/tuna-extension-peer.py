@@ -5,6 +5,7 @@ Tuna's shells start it like any other (docs/extensions.md). MODE is one of
 
 - good: a panel button named after the second argument, and nothing bad;
 - show: also a menu in the panel, a toggle with one, and an answer to every search;
+- mark-TONE-BADGE: marks the power button, with a badge that is "none", "dot" or a number;
 - hang: draws, then never answers again;
 - flood: sends thousands of messages at once;
 - crash: draws, then exits;
@@ -83,6 +84,10 @@ def main():
                          placement={"box": "left", "position": 1})
                     send("set-toggle", key="toggle", title=LABEL, subtitle="Connected", icon=ICON, active=True,
                          items=[*ROWS[:4], {"kind": "separator"}, *ROWS[4:]])
+                if MODE.startswith("mark-"):
+                    _, tone, badge = MODE.split("-")
+                    badge = {"badge": int(badge) if badge.isdigit() else badge} if badge != "none" else {}
+                    send("set-decoration", key="mark", anchor="quick-settings-power", tone=tone, **badge)
                 if MODE == "hang":
                     time.sleep(3600)
                 elif MODE == "flood":
