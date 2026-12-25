@@ -793,3 +793,6 @@ fn apps_make_room_in_the_dash_and_close_the_gap() {
         "{two}, {between}, {whole}"
     );
 }
+
+#[path = "mirrored.rs"]
+mod mirrored;

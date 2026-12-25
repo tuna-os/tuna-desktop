@@ -317,6 +317,12 @@ impl Manager {
         Some(current.map_or_else(|| XKB_ENGINE.to_owned(), |s| s.id.clone()))
     }
 
+    /// The engine of the source in use, when it isn't a plain layout.
+    pub fn current_engine(&self) -> Option<&str> {
+        let current = self.current_source().filter(|s| s.is_ibus());
+        current.map(|s| s.id.as_str())
+    }
+
     fn current_source(&self) -> Option<&Source> {
         self.sources.get(self.current?)
     }

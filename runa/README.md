@@ -65,6 +65,10 @@ runa/effects target/debug runa/target/debug/runa-tuna     # what settings and ke
 runa/aids target/debug runa/target/debug/runa-tuna        # hover click, keyboard aids, sensors, the gauge, an IBus engine
 runa/marks target/debug runa/target/debug/runa-tuna target/debug       # what extensions hear and mark, and their window
 runa/dictation target/debug runa/target/debug/runa-tuna target/debug/tuna-dictation-engine  # types what was said
+runa/tree target/debug runa/target/debug/runa-tuna        # its accessible tree beside GNOME's
+runa/looks target/debug runa/target/debug/runa-tuna       # fonts, icon theme and colours of the settings
+runa/mirrored target/debug runa/target/debug/runa-tuna    # for languages read from right to left
+runa/suggestions target/debug runa/target/debug/runa-tuna # words over the on-screen keyboard, never of a password
 runa/locks target/debug runa/target/debug/runa-tuna       # tries to get past the lock screen
 runa/prompts target/debug runa/target/debug/runa-tuna     # passwords and permission
 runa/policy target/debug runa/target/debug/runa-tuna      # when it locks, and what an administrator allows
@@ -74,7 +78,7 @@ runa/scrolling target/debug runa/target/debug/runa-tuna   # the scrolling layout
 runa/methods target/debug runa/target/debug/runa-tuna     # passwords beside an input method
 runa/settings target/debug runa/target/debug/runa-tuna    # with Tuna Settings
 runa/fallback target/debug runa/target/debug/runa-tuna    # a computer without Vulkan
-runa/monitors runa/target/debug/runa-tuna                 # unplugs a monitor, under sway
+runa/monitors runa/target/debug/runa-tuna runa/target/debug/examples/lock-says       # unplugs monitors, under sway
 runa/lock-monitors runa/target/debug/runa-tuna runa/target/debug/examples/lock-says  # locks several
 runa/gpu target/release runa/target/release/runa-tuna     # costs on a real GPU
 runa/card target/release runa/target/release/runa-tuna    # on a virtual card (CI: loads a kernel module)

@@ -1382,6 +1382,7 @@ fn start_extras(core: &Shared) {
                 label: label.into(),
                 level: None,
                 limit: 1.0,
+                monitor: None,
             };
             let core = core.clone();
             glib::idle_add_local_once(move || {
@@ -1956,13 +1957,18 @@ fn handle(core: &Shared, message: Handled) {
             let primary = outputs.iter().find(|o| o.primary).or(outputs.first());
             c.dock.pushed(&output, primary.map(|o| o.name.as_str()));
         }
-        Handled::ShowOsd { icon, label, .. } => {
+        Handled::ShowOsd {
+            connector,
+            icon,
+            label,
+        } => {
             let osd = Osd {
                 icon,
                 spoken: label.clone(),
                 label,
                 level: None,
                 limit: 1.0,
+                monitor: connector,
             };
             show_osd(core, &mut core.borrow_mut(), osd);
         }
@@ -2995,6 +3001,7 @@ fn show_level(core: &Shared, c: &mut Core, label: &str, level: Level) {
         spoken: label.into(),
         level: Some((level.percent / 100.0) as f32),
         limit: (level.limit / 100.0) as f32,
+        monitor: None,
     };
     show_osd(core, c, osd);
 }
@@ -3582,6 +3589,8 @@ fn watch_apps(core: &Shared) {
             let _ = found.send_blocking((provider, entries, classes, shown, no_icon));
         });
     };
+    // The theme comes first, for the icons are its.
+    let theme = crate::icon_theme::follow(load.clone());
     load();
     // `AppInfoMonitor` says it once, and then waits for GIO's own list to be read again.
     let later = Rc::new(Cell::new(false));
@@ -3608,7 +3617,7 @@ fn watch_apps(core: &Shared) {
         .collect();
     let core = core.clone();
     glib::spawn_future_local(async move {
-        let _keep = monitors;
+        let _keep = (monitors, theme);
         while let Ok((provider, entries, classes, shown, no_icon)) = list.recv().await {
             let c = &mut *core.borrow_mut();
             c.launcher.set_apps(entries.clone(), classes);

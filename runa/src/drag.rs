@@ -10,6 +10,7 @@ use rune::*;
 
 use crate::app_favorites::{beside_itself, desktop_id, drop_position, placeholder_slot};
 use crate::dash;
+use crate::direction;
 use crate::grid;
 use crate::launcher::{Do, Item, Side};
 use crate::logic::{DropEdge, drop_edge};
@@ -230,7 +231,7 @@ pub fn grid_at(
     item: &Item,
     at: [f32; 2],
 ) -> Option<Target> {
-    let [x, y] = at;
+    let (x, y) = (direction::place(at[0], 0.0, s.screen.0), at[1]);
     let top = grid::top(s.screen);
     if y < top || y >= top + grid::height(s.screen) {
         return None;
@@ -279,7 +280,7 @@ pub fn grid_at(
 pub fn carried(c: &Option<Carried>, _: &mut Cx<Option<Carried>>) -> El {
     let Some(c) = c else { return el() };
     let half = grid::ICON / 2.0;
-    let icon = grid::picture(&c.session, &c.item, grid::ICON);
+    let icon = direction::read(grid::picture(&c.session, &c.item, grid::ICON));
     el().w_full()
         .h_full()
         .a11y_hidden()

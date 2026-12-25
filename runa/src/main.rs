@@ -179,6 +179,7 @@ mod guard;
 mod ibus;
 #[allow(dead_code, clippy::collapsible_if)]
 mod ibus_daemon;
+mod icon_theme;
 /// What counts as a picture for `hotplug_sniffer`: gdk-pixbuf says it in the GTK shell.
 mod image_types {
     pub fn image_types() -> std::collections::HashSet<String> {
@@ -364,6 +365,7 @@ mod sharing;
 mod sheet;
 mod shortcuts;
 mod strip;
+mod suggestions;
 mod surfaces;
 mod switch_user;
 mod switcher;

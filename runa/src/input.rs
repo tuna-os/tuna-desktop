@@ -27,6 +27,7 @@ use crate::input_source_policy::{
     self as policy, Activation, Holder, Manager, NO_MODS_TIMEOUT, POPUP_DELAY, PanelEntry, Source,
 };
 use crate::session::Session;
+use crate::suggestions::{self, Completion};
 
 /// The layout viewer that "Show Keyboard Layout" opens.
 const VIEWER: &str = "org.gnome.Tecla.desktop";
@@ -84,6 +85,8 @@ pub struct Board {
     pub field: (u32, u32, u32),
     /// Whether the next letter is a capital, and how often that was said.
     pub shift: (u32, Option<bool>),
+    /// The words over the keys, where there can be any.
+    pub words: Option<Vec<String>>,
 }
 
 /// What the surfaces ask for.
@@ -159,7 +162,7 @@ pub struct Input {
     accessibility: Option<gio::Settings>,
     ibus: Option<Rc<Ibus>>,
     /// The engines IBus was last asked about.
-    asked: RefCell<Vec<String>>,
+    asked: RefCell<Option<Vec<String>>>,
     /// The connection to the compositor that knows the source in use.
     connection: Cell<Option<u64>>,
     layout: Cell<Option<u32>>,
@@ -183,6 +186,7 @@ pub struct Input {
     pulled: Cell<Option<f64>>,
     field: Cell<(u32, u32, u32)>,
     shift: Cell<(u32, Option<bool>)>,
+    completion: Completion,
     since: Instant,
     due: Timer,
 }
@@ -232,6 +236,7 @@ impl Input {
                 pulled: Cell::default(),
                 field: Cell::default(),
                 shift: Cell::default(),
+                completion: Completion::default(),
                 since: Instant::now(),
                 due: Timer::default(),
             }
@@ -274,10 +279,10 @@ impl Input {
             // The last IBus source went without having been usable.
             self.drive_engine();
         }
-        if *self.asked.borrow() != ids {
-            self.asked.replace(ids.clone());
+        if self.asked.borrow().as_ref() != Some(&ids) {
+            self.asked.replace(Some(ids.clone()));
             if let Some(ibus) = &self.ibus {
-                ibus.find_engines(ids);
+                ibus.find_engines([ids, vec![suggestions::ENGINE.into()]].concat());
             }
         }
         (self.changed)();
@@ -347,8 +352,19 @@ impl Input {
         }
     }
 
-    fn engines_changed(&self, engines: Option<policy::Engines>) {
+    fn engines_changed(&self, mut engines: Option<policy::Engines>) {
         let ready = engines.is_some();
+        // A daemon that came back has its own engine set.
+        self.completion.replaced();
+        // It is no source, unless the user made it one.
+        let words = match &mut engines {
+            Some(all) if self.is_source(suggestions::ENGINE) => {
+                all.get(suggestions::ENGINE).cloned().flatten()
+            }
+            Some(all) => all.remove(suggestions::ENGINE).flatten(),
+            None => None,
+        };
+        self.completion.known.set(words.is_some());
         if let Some(manager) = &mut *self.aside.borrow_mut() {
             manager.set_engines(engines);
             // A daemon that came back has its own engine set.
@@ -369,6 +385,7 @@ impl Input {
         let Some(ibus) = &self.ibus else { return };
         let engine = self.manager.borrow_mut().engine_request();
         if let Some(engine) = engine {
+            self.completion.replaced();
             ibus.set_engine(&engine);
         }
     }
@@ -559,6 +576,31 @@ impl Input {
         (self.changed)();
     }
 
+    // Word suggestions.
+
+    fn is_source(&self, engine: &str) -> bool {
+        let asked = self.asked.borrow();
+        asked.iter().flatten().any(|id| id == engine)
+    }
+
+    /// Where the on-screen keyboard would type.
+    fn place(&self) -> suggestions::Place {
+        let (purpose, hints, _) = self.field.get();
+        suggestions::Place {
+            visible: self.presence.borrow().visible(),
+            secret: self.locked.get() || self.private.get() || self.password.get(),
+            purpose,
+            hints,
+        }
+    }
+
+    /// Has words suggested where that may be, with a plain layout in use.
+    fn complete(&self) {
+        let layout = self.manager.borrow().current_engine().is_none();
+        let on = layout && self.place().allows();
+        self.completion.follow(on, self.ibus.as_deref());
+    }
+
     // The core.
 
     /// Takes what the compositor says about input.
@@ -585,6 +627,9 @@ impl Input {
                 if let Some(field) = focus {
                     let count = self.field.get().2.wrapping_add(1);
                     self.field.set((field.purpose, field.hints, count));
+                }
+                if !self.place().allows() {
+                    self.completion.follow(false, self.ibus.as_deref());
                 }
                 let hints = focus.map_or(0, |f| f.hints);
                 self.presence(|p, now| p.focus(focus.is_some(), show, hints, now));
@@ -676,6 +721,7 @@ impl Input {
         };
         let activation = self.manager.borrow_mut().focus(holder);
         activation.into_iter().for_each(|a| self.apply(a));
+        self.complete();
         if let Some(control) = control {
             let now = Some(control.connection_generation());
             let before = self.connection.replace(now);
@@ -685,7 +731,9 @@ impl Input {
             if let Some(index) = self.layout.take() {
                 report(control.set_input_source(index).map(drop));
             }
-            for key in self.typed.take() {
+            let waits = self.completion.holds(self.ibus.as_deref());
+            let typed = if waits { Vec::new() } else { self.typed.take() };
+            for key in typed {
                 report(control.osk_input(key).map(drop));
             }
         }
@@ -708,18 +756,25 @@ impl Input {
             shown: c.shown,
             number: c.number,
         });
-        let candidates = self.ibus.as_ref().filter(|_| !self.private.get());
+        let ibus = self.ibus.as_ref().filter(|_| !self.private.get());
+        let candidates = ibus.and_then(|i| i.candidates());
+        let suggests = self.completion.is_on() || manager.current_engine().is_some();
+        let words = (suggests && self.place().allows()).then(|| {
+            let page = candidates.as_ref().and_then(|c| c.page.as_ref());
+            page.map(|p| p.candidates.clone()).unwrap_or_default()
+        });
         InputState {
             sources,
             switcher,
-            engine: candidates.map(|i| i.rows()).unwrap_or_default(),
-            candidates: candidates.and_then(|i| i.candidates()),
+            engine: ibus.map(|i| i.rows()).unwrap_or_default(),
+            candidates,
             keyboard: Board {
                 visible: self.presence.borrow().visible(),
                 pulled: self.pulled.get(),
                 group: manager.current_xkb_id(),
                 field: self.field.get(),
                 shift: self.shift.get(),
+                words,
             },
         }
     }

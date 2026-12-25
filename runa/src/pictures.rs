@@ -2,7 +2,7 @@
 //! huge, broken or never end, and a server may never answer. They are read and decoded off the
 //! session's thread, with limits, and an icon is missing until then.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
@@ -38,6 +38,8 @@ struct Entry {
 pub struct Pictures {
     all: RefCell<HashMap<Want, Entry>>,
     changed: RefCell<Option<Rc<dyn Fn()>>>,
+    /// The icon theme these are from.
+    theme: Cell<u64>,
 }
 
 impl Pictures {
@@ -84,6 +86,10 @@ impl Pictures {
     where
         F: Future<Output = Option<Pixels>>,
     {
+        let theme = adw::icon::generation();
+        if self.theme.replace(theme) != theme {
+            self.all.borrow_mut().clear();
+        }
         let want = (name.to_owned(), points);
         if let Some(entry) = self.all.borrow_mut().get_mut(&want) {
             entry.used = true;

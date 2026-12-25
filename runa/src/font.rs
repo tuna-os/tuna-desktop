@@ -1,6 +1,6 @@
 //! The user's font for interfaces (`org.gnome.desktop.interface font-name`), a description of
-//! Pango's such as `Adwaita Sans Bold 11`. Its family and size are used: Runa's texts have weights
-//! of their own.
+//! Pango's such as `Adwaita Sans Bold 11`. Its weight is for ordinary text: titles and the
+//! like have weights of their own, as in GNOME's style.
 
 /// The size that GNOME's look is made for.
 const POINTS: f32 = 11.0;
@@ -17,11 +17,25 @@ const STYLES: [&str; 46] = [
     "upside-down", "north", "rotated-left", "east", "rotated-right", "west",
 ];
 
+/// The weights among them, without their dashes, as Pango has them.
+#[rustfmt::skip]
+const WEIGHTS: [(&str, f32); 21] = [
+    ("thin", 100.0), ("ultralight", 200.0), ("extralight", 200.0), ("light", 300.0),
+    ("semilight", 350.0), ("demilight", 350.0), ("book", 380.0), ("normal", 400.0),
+    ("regular", 400.0), ("medium", 500.0), ("semibold", 600.0), ("demibold", 600.0),
+    ("bold", 700.0), ("ultrabold", 800.0), ("extrabold", 800.0), ("heavy", 900.0),
+    ("black", 900.0), ("ultraheavy", 1000.0), ("extraheavy", 1000.0), ("ultrablack", 1000.0),
+    ("extrablack", 1000.0),
+];
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Font {
     /// Empty for GNOME's own.
     family: String,
     size: Size,
+    /// Of ordinary text.
+    pub weight: f32,
+    pub italic: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -39,13 +53,20 @@ impl Font {
             words.pop();
         }
         // A comma ends the families: what is before it is no style.
-        while words.last().is_some_and(|word| is_style(word)) {
+        let (mut weight, mut italic) = (400.0, false);
+        while let Some(style) = words.last().and_then(|word| style(word)) {
             words.pop();
+            italic |= matches!(style.as_str(), "italic" | "oblique");
+            if let Some((_, w)) = WEIGHTS.iter().find(|(name, _)| *name == style) {
+                weight = *w;
+            }
         }
         let family = words.join(" ").trim_end_matches(',').to_owned();
         Self {
             family,
             size: size.unwrap_or(Size::Points(POINTS)),
+            weight,
+            italic,
         }
     }
 
@@ -75,9 +96,11 @@ fn size(word: &str) -> Option<Size> {
     (number > 0.0 && f32::is_finite(number)).then(|| size(number))
 }
 
-fn is_style(word: &str) -> bool {
+/// The style that a word is, without its dashes.
+fn style(word: &str) -> Option<String> {
     let plain = |word: &str| word.replace('-', "").to_ascii_lowercase();
-    STYLES.iter().any(|style| plain(style) == plain(word))
+    let word = plain(word);
+    STYLES.iter().any(|s| plain(s) == word).then_some(word)
 }
 
 #[cfg(test)]
@@ -103,6 +126,21 @@ mod tests {
         assert_eq!(read("Inter, Cantarell 11").0, "Inter, Cantarell");
         assert_eq!(read(""), (String::new(), 1.0));
         assert_eq!(read("Inter 0"), ("Inter 0".into(), 1.0));
+    }
+
+    #[test]
+    fn a_description_says_how_heavy_and_slanted_it_is() {
+        let style = |description| {
+            let font = Font::read(description);
+            (font.weight, font.italic)
+        };
+        assert_eq!(style("Adwaita Sans 11"), (400.0, false));
+        assert_eq!(style("Adwaita Sans Regular 11"), (400.0, false));
+        assert_eq!(style("Adwaita Sans Bold 11"), (700.0, false));
+        assert_eq!(style("Inter Semi-Bold Italic 11"), (600.0, true));
+        assert_eq!(style("Inter ExtraLight Oblique"), (200.0, true));
+        assert_eq!(style("Archivo Black, 11"), (400.0, false));
+        assert_eq!(style(""), (400.0, false));
     }
 
     #[test]

@@ -63,6 +63,7 @@ fn hooks(own: Rc<NotifyUi>, means: Means, pressed: Pressed) -> ShellHooks {
                 label,
                 level: Some(progress.clamp(0.0, 1.0) as f32),
                 limit: 1.0,
+                monitor: None,
             });
         }),
         hide_countdown: Rc::new(means.countdown_ends),
