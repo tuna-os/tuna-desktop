@@ -258,6 +258,10 @@ switched off, Runa does what the GTK shell does, with its files (`privacy.rs`, `
 microphones or sound outputs and mutes them again when a program turns them on. Turning the switch back
 unmutes only what it had muted.
 
+What it muted is also written to `runa-tuna-muted` in the session's runtime folder, so that a Runa that
+crashed and started again still unmutes exactly that. After such a restart the GTK shell leaves it
+muted.
+
 A muted microphone goes on giving silence to who listens. For a moment between a program's turning it
 on and Runa's muting it again, it can be heard. Not muted at all are sources that programs make up
 (`Audio/Source/Virtual`), what a sound output plays when it is recorded, and a program that uses ALSA

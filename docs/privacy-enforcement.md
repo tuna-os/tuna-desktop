@@ -133,6 +133,10 @@ fails, re-plans on the next tick instead of being forgotten. Each
 tick dispatches at most 64 steps; the bounded queue drains the
 rest on later ticks, and failed steps schedule a bounded retry.
 
+What was muted is in the memory of the shell. After a restart with a switch on, the
+GTK shell takes the nodes for muted by the user, and leaves them so when the switch is
+turned back. Runa Tuna gives `privacy_enforcer.rs` a file for it and unmutes them.
+
 Deliberate deltas from GNOME: Tuna kills existing camera nodes
 where GNOME denies new portal sessions only, and Tuna mutes
 microphone/sound output where GNOME has no enforcer at all. The

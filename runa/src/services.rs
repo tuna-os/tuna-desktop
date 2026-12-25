@@ -186,7 +186,9 @@ impl Services {
         });
         services.privacy.get_or_init(|| {
             let s = Rc::downgrade(&services);
-            Enforcer::start(move |policy| match s.upgrade() {
+            // One session's: PipeWire goes with it.
+            let memory = glib::user_runtime_dir().join("runa-tuna-muted");
+            Enforcer::start(Some(memory), move |policy| match s.upgrade() {
                 Some(s) => s.state.borrow().audio.privacy_scan(policy),
                 None => Default::default(),
             })

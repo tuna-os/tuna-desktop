@@ -3,6 +3,9 @@
 //! logged. Whoever follows the graph calls [`Enforcer::enforce`] after a change.
 
 use std::cell::{Cell, RefCell};
+use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gio::prelude::*;
@@ -52,7 +55,41 @@ fn privacy_policy(settings: Option<&gio::Settings>) -> PrivacyPolicy {
 /// Folds the latest graph against a policy (`AudioState::privacy_scan`).
 type Scan = Box<dyn Fn(&PrivacyPolicy) -> PrivacyScan>;
 
+/// What a tracker owns, as [`Tracker::owned`] gives it.
+type Owned = Option<(u32, Vec<(u64, u64)>)>;
+
+/// The instance of PipeWire, then a line with id and serial for each node.
+fn read_owned(path: &Path) -> Owned {
+    let text = std::fs::read_to_string(path).ok()?;
+    let mut lines = text.lines();
+    let cookie = lines.next()?.parse().ok()?;
+    let node = |line: &str| {
+        let (id, serial) = line.split_once(' ')?;
+        Some((id.parse().ok()?, serial.parse().ok()?))
+    };
+    Some((cookie, lines.map(node).collect::<Option<_>>()?))
+}
+
+fn write_owned(path: &Path, (cookie, nodes): &(u32, Vec<(u64, u64)>)) -> std::io::Result<()> {
+    let new = path.with_extension("new");
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&new)?;
+    writeln!(file, "{cookie}")?;
+    for (id, serial) in nodes {
+        writeln!(file, "{id} {serial}")?;
+    }
+    drop(file);
+    std::fs::rename(new, path)
+}
+
 pub struct Enforcer {
+    /// Where it writes down what it muted, for after a restart of the shell.
+    memory: Option<PathBuf>,
+    remembered: RefCell<Owned>,
     settings: Option<gio::Settings>,
     scan: Scan,
     tracker: RefCell<Tracker>,
@@ -64,12 +101,23 @@ pub struct Enforcer {
 
 impl Enforcer {
     /// Follows the kill-switches from now on. `scan` may be called at any
-    /// time from the main loop.
-    pub fn start(scan: impl Fn(&PrivacyPolicy) -> PrivacyScan + 'static) -> Rc<Self> {
+    /// time from the main loop. With a file for its `memory`, a shell that
+    /// starts again still unmutes what the one before it had muted; without,
+    /// that stays muted.
+    pub fn start(
+        memory: Option<PathBuf>,
+        scan: impl Fn(&PrivacyPolicy) -> PrivacyScan + 'static,
+    ) -> Rc<Self> {
+        let remembered = memory.as_deref().and_then(read_owned);
+        let tracker = remembered
+            .clone()
+            .map(|(c, nodes)| Tracker::resumed(c, nodes));
         let enforcer = Rc::new(Self {
+            memory,
+            remembered: RefCell::new(remembered),
             settings: privacy_settings(),
             scan: Box::new(scan),
-            tracker: RefCell::default(),
+            tracker: RefCell::new(tracker.unwrap_or_default()),
             last_actions: RefCell::default(),
             last_unclassified_video_sources: RefCell::default(),
             queue: RefCell::default(),
@@ -88,6 +136,20 @@ impl Enforcer {
 
     fn scanned(&self) -> PrivacyScan {
         (self.scan)(&privacy_policy(self.settings.as_ref()))
+    }
+
+    /// Writes down what is muted by now, when that is something else.
+    fn remember(&self) {
+        let (Some(path), owned) = (&self.memory, self.tracker.borrow().owned()) else {
+            return;
+        };
+        if owned == *self.remembered.borrow() {
+            return;
+        }
+        if let Some(Err(e)) = owned.as_ref().map(|owned| write_owned(path, owned)) {
+            eprintln!("{NAME}: privacy: {}: {e}", path.display());
+        }
+        *self.remembered.borrow_mut() = owned;
     }
 
     /// Enforce the privacy kill-switches against the latest graph:
@@ -128,8 +190,12 @@ impl Enforcer {
             queue.offer(planned);
             queue.take(MAX_PRIVACY_ACTIONS)
         };
+        // Before any of it happens, so that none is forgotten.
+        for action in &batch {
+            self.tracker.borrow_mut().dispatched(action);
+        }
+        self.remember();
         for action in batch {
-            self.tracker.borrow_mut().dispatched(&action);
             let Some(serial) = scan.serials.get(&action.node()).copied() else {
                 self.queue.borrow_mut().report(&action, false);
                 continue;
@@ -169,5 +235,50 @@ impl Enforcer {
                 enforcer.enforce();
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scan(cookie: u32, serial: u64, required: bool) -> PrivacyScan {
+        PrivacyScan {
+            authoritative: true,
+            cookie: Some(cookie),
+            serials: [(7, serial), (8, 80)].into(),
+            audio_present: [7, 8].into(),
+            muted_now: [7, 8].into(),
+            mute_required: if required { [7, 8].into() } else { [].into() },
+            ..PrivacyScan::default()
+        }
+    }
+
+    #[test]
+    fn a_restarted_shell_unmutes_only_what_the_switch_had_muted() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("muted");
+        assert_eq!(read_owned(&path), None);
+        write_owned(&path, &(5, vec![(7, 70)])).unwrap();
+        let after = || {
+            let (cookie, nodes) = read_owned(&path).unwrap();
+            Tracker::resumed(cookie, nodes)
+        };
+        // 8 was muted already: by the user, who keeps it so.
+        let mut tracker = after();
+        assert_eq!(tracker.plan(&scan(5, 70, true)), []);
+        assert_eq!(tracker.owned(), Some((5, vec![(7, 70)])));
+        let unmute = Action::SetMute {
+            node: 7,
+            muted: false,
+        };
+        assert_eq!(tracker.plan(&scan(5, 70, false)), [unmute]);
+        // The switch was turned off while no shell ran.
+        assert_eq!(after().plan(&scan(5, 70, false)), [unmute]);
+        // Another device with the same id, and another PipeWire.
+        assert_eq!(after().plan(&scan(5, 71, false)), []);
+        assert_eq!(after().plan(&scan(6, 70, false)), []);
+        std::fs::write(&path, "5\nnonsense").unwrap();
+        assert_eq!(read_owned(&path), None);
     }
 }

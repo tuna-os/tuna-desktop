@@ -1652,7 +1652,7 @@ fn audio(w: &Rc<Widgets>) {
     {
         let weak = Rc::downgrade(&ui);
         ui.privacy.get_or_init(|| {
-            Enforcer::start(move |policy| match weak.upgrade() {
+            Enforcer::start(None, move |policy| match weak.upgrade() {
                 Some(ui) => ui.state.borrow().privacy_scan(policy),
                 None => Default::default(),
             })

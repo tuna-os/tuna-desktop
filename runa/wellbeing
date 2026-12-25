@@ -68,6 +68,10 @@ unharmed() {
     agent logs --problems | grep -q "no crashes" || { agent logs --problems >&2; fail "a clean log"; }
     echo "ok: nothing crashed"
 }
+# Of the shell that starts after the one this ends.
+second=
+shell() { pgrep -f "^$dir/bin/tuna-shell-gtk" | head -1; }
+restarted() { local now; now=$(shell) && [ -n "$now" ] && [ "$now" != "$old" ]; }
 gray() {
     agent screenshot "$dir/shot.png" >/dev/null
     "$python" -c "import sys
@@ -212,6 +216,15 @@ print(*{o['id'] for o in all if ((o.get('info') or {}).get('props') or {}).get('
     check "it can't be turned on again elsewhere" muted proof-mic
     loud proof-speaker || fail "the sound stays"
     echo "ok: the sound stays"
+    # The compositor starts the shell again.
+    unharmed
+    old=$(shell)
+    kill -9 "$old"
+    check "a crashed shell starts again" restarted
+    check "with its bar" shows 'menu "Date and Time"'
+    second=$(shell)
+    muted proof-mic || fail "it is still muted"
+    echo "ok: it is still muted"
     set_ $privacy disable-microphone false
     check "it is back with the switch" loud proof-mic
     muted proof-other-mic || fail "the other one was muted by the user, and stays so"
@@ -244,4 +257,9 @@ within 20 "a break is due" used shows "Time for an Eyesight Break"
 press Take
 check "it locks, where that is wanted" locked
 
-unharmed
+if [ -n "$second" ]; then
+    [ "$(shell)" = "$second" ] || fail "the shell went on"
+    echo "ok: the shell went on"
+else
+    unharmed
+fi
