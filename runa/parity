@@ -449,7 +449,7 @@ class Capture:
                  "{'icon': <'audio-volume-overamplified-symbolic'>, 'level': <1.25>, 'max_level': <1.5>}"),
                 ("12d-osd-label-level", "{'icon': <'audio-volume-high-symbolic'>, 'label': <'Speakers'>, 'level': <0.8>}")):
             self.shell("ShowOSD", request)
-            self.shot(state, 0.6)
+            self.shot(state, 0.6, still=False)
         time.sleep(1.8)
         # They go with the program that asked for them.
         output = self.session.state()["outputs"][0]["name"]
