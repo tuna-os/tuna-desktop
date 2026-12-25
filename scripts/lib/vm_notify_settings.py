@@ -20,8 +20,15 @@ and the stored key is read back:
 - the panel's "Do Not Disturb" on stores the global show-banners=false: neither
   app banners, both are listed; off, a banner shows again;
 - "Show notifications above apps" off lists it without a banner;
+- the lock screen's "Show Content" on (details-in-lock-screen), while its
+  "Show Banners" is on, puts the app's title and body in the locked shell's
+  accessible tree, and not the control's;
 - "Show notifications on lock screen" off keeps its name, title and body out of
-  the locked shell's accessible tree, while the control's source shows.
+  the locked shell's accessible tree, while the control's source shows;
+- the panel's "Lock Screen Notifications" off stores the global
+  show-in-lock-screen=false: neither app's name, title or body is in the tree of
+  a locked screen that is there, after both sends were answered; on again, the
+  control's source shows.
 """
 import json
 import os
@@ -52,15 +59,23 @@ SWITCHES = {"enable": "Show in notifications list",
             "enable-sound-alerts": "Allow notification sounds from app",
             "show-banners": "Show notifications above apps",
             "force-expanded": "Include message details in notification banners",
-            "show-in-lock-screen": "Show notifications on lock screen"}
+            "show-in-lock-screen": "Show notifications on lock screen",
+            "details-in-lock-screen": "Include message details on lock screen"}
 # The panel's own row, without a subtitle: on stores the global
 # show-banners=false.
 DND, DND_LABEL = "do-not-disturb", "Do Not Disturb"
+# And its other one, which stores the global show-in-lock-screen.
+LOCK_ALL, LOCK_LABEL = "lock-screen-notifications", "Lock Screen Notifications"
 WORDS = {"first": "Earlier", "kept": "Keptbefore", "control-off": "Keptoff", "off-normal": "Offnormal",
          "off-critical": "Offcritical", "again": "Backagain", "control-quiet": "Keptquiet", "quiet": "Unbannered",
          "sound": "Soundless", "content": "Opened", "content-control": "Stillfolded", "dnd": "Heldback",
          "dnd-control": "Heldtoo", "dnd-off": "Released",
-         "locked": "Lockhidden", "locked-control": "Lockshown"}
+         "locked-content": "Detailshown", "locked-content-control": "Detailfolded",
+         "locked": "Lockhidden", "locked-control": "Lockshown",
+         "locked-all": "Globalhidden", "locked-all-control": "Globalheld",
+         "locked-back": "Laterhidden", "locked-back-control": "Globalback"}
+# Each time the session is locked: both apps send, the app first.
+LOCKS = ("locked-content", "locked", "locked-all", "locked-back")
 # Long enough to wrap, so an expanded banner's body is the taller one.
 LONG = ("content", "content-control")
 FILLER = " with words enough to run well past one banner line" * 2
@@ -77,6 +92,8 @@ UNREGISTERED = "the application's accessibility root is not unique"
 TAB_LIMIT = 120
 LOCK_TIMEOUT = 15
 LOCK_SHOW_TIMEOUT = 30
+# How long the lock screen gets to show what it must not.
+LOCK_WATCH = 6
 POLL = 0.25
 SETTLE = 0.6
 
@@ -196,22 +213,38 @@ def dnd_problems(report):
     return found
 
 
-def lock_problems(report):
-    tree = report["trees"].get("locked")
+def holds(nodes, secret):
+    return any(secret in (node.get(field) or "") for node in nodes for field in ("name", "description", "text"))
+
+
+def lock_problems(report, stage):
+    """A locked screen's tree. It shows the control app's source unless the
+    global key is off, and the app's text only with its details on."""
+    tree, handled = report["trees"].get(stage), report["handled"].get(stage)
     if tree is None:
-        return ["locked: the lock screen's tree was never read"]
+        return [f"{stage}: the lock screen's tree was never read"]
     found, names, sent = [], report["names"], report["texts"]
+    shown = listed(tree["nodes"])
     if tree["lost"]:
-        found.append(f"locked: {len(tree['lost'])} nodes could not be read, so nothing is proved absent")
+        found.append(f"{stage}: {len(tree['lost'])} nodes could not be read, so nothing is proved absent")
     if tree["scene"]["locked"] is not True:
-        found.append("locked: the session was not locked")
-    if names[CONTROL] not in [node["name"] for node in listed(tree["nodes"])]:
-        found.append("locked: the control app's source does not show, so the absence proves nothing")
-    for secret in (names[APP], *sent["locked"]):
-        if any(secret in (node.get(field) or "") for node in tree["nodes"]
-               for field in ("name", "description", "text")):
-            found.append(f"locked: {secret!r} of the app switched off the lock screen is in the accessible tree")
-    return found
+        found.append(f"{stage}: the session was not locked")
+    if not shown:
+        found.append(f"{stage}: the lock screen showed nothing, so the absence proves nothing")
+    if handled is None or len(handled) != 2:
+        found.append(f"{stage}: the two sends were not both answered: {handled}")
+    if stage != "locked-all" and names[CONTROL] not in [node["name"] for node in shown]:
+        found.append(f"{stage}: the control app's source does not show")
+    absent = [(CONTROL, secret) for secret in sent[f"{stage}-control"]]
+    if stage == "locked-content":
+        if not all(holds(shown, secret) for secret in sent[stage]):
+            found.append(f"{stage}: the app's title and body are not on the lock screen")
+    else:
+        absent += [(APP, secret) for secret in (names[APP], *sent[stage])]
+    if stage == "locked-all":
+        absent.append((CONTROL, names[CONTROL]))
+    return found + [f"{stage}: {secret!r} of the {role} app is in the accessible tree"
+                    for role, secret in absent if holds(tree["nodes"], secret)]
 
 
 def problems(report):
@@ -222,14 +255,17 @@ def problems(report):
                                    ("sound-off", "enable-sound-alerts", "false", "true"),
                                    ("content-on", "force-expanded", "true", "false"),
                                    ("banners-off", "show-banners", "false", "true"),
+                                   ("lock-content-on", "details-in-lock-screen", "true", "false"),
                                    ("lock-off", "show-in-lock-screen", "false", "true")):
         stored = report["written"].get(step)
         if stored is None or stored[APP][key] != value or stored[CONTROL][key] != kept:
             found.append(f"{step}: Settings' switch did not store {key}={value} for the one app: {stored}")
-    for step, value in (("dnd-on", "false"), ("dnd-off", "true")):
+    for step, key, value in (("dnd-on", "show-banners", "false"), ("dnd-off", "show-banners", "true"),
+                             ("lock-all-off", "show-in-lock-screen", "false"),
+                             ("lock-all-on", "show-in-lock-screen", "true")):
         stored = report["written"].get(step)
-        if stored is None or stored["global"]["show-banners"] != value:
-            found.append(f"{step}: Do Not Disturb did not store the global show-banners={value}: {stored}")
+        if stored is None or stored["global"][key] != value:
+            found.append(f"{step}: the panel's switch did not store the global {key}={value}: {stored}")
     found += menu_problems(report, "before", (), ("first", "kept"))
     found += menu_problems(report, "removed", ("first",), ("kept",))
     found += watch_problems(report, "disabled", "control-off", ("off-normal", "off-critical"))
@@ -244,7 +280,8 @@ def problems(report):
     found += dnd_problems(report)
     found += watch_problems(report, "quiet", "control-quiet", ("quiet",))
     found += menu_problems(report, "quiet", (), ("quiet", "control-quiet"))
-    found += lock_problems(report)
+    for stage in LOCKS:
+        found += lock_problems(report, stage)
     if report["stop"] is None or not report["stop"]["restored"]:
         found.append(f"the fixtures were not restored: {(report['stop'] or {}).get('errors')}")
     return found
@@ -330,20 +367,21 @@ class Panel(Banners):
             time.sleep(POLL)
 
     def toggle(self, step, key, wanted):
-        """Click the switch for `key`, on the app's page or the panel's Do Not
-        Disturb, and record what is stored."""
-        label = DND_LABEL if key == DND else SWITCHES[key]
+        """Click the switch for `key`, on the app's page or the panel, and
+        record what is stored."""
+        label = {DND: DND_LABEL, LOCK_ALL: LOCK_LABEL}.get(key) or SWITCHES[key]
         point, node = self.bring(lambda nodes: switch_row(nodes, label), label, f"the {label!r} switch")
         if node["checked"] is wanted:
             raise GateError(f"the {label!r} switch already reads {'on' if wanted else 'off'}")
         self.qmp.click(*point)
         # Do Not Disturb is bound inverted to show-banners.
-        name, value = ("show-banners", not wanted) if key == DND else (key, wanted)
+        name, value = {DND: ("show-banners", not wanted), LOCK_ALL: ("show-in-lock-screen", wanted)}.get(
+            key, (key, wanted))
         value, deadline = "true" if value else "false", time.monotonic() + WRITE_TIMEOUT
         while True:
             observed = self.fixture("observe")
             stored = self.report["written"][step] = {**observed["settings"], "global": observed["global"]}
-            row = stored["global" if key == DND else APP]
+            row = stored["global" if key in (DND, LOCK_ALL) else APP]
             if row[name] == value:
                 break
             if time.monotonic() > deadline:
@@ -442,12 +480,25 @@ class Panel(Banners):
         self.watched("quiet", "control-quiet", (("quiet", "normal"),))
         wanted = {sent["quiet"][0], sent["control-quiet"][0]}
         self.date_menu("quiet", lambda shown: wanted <= shown)
-        self.toggle("lock-off", "show-in-lock-screen", False)
+        # While the lock screen's Show Banners is still on: the row is
+        # insensitive after.
+        self.toggle("lock-content-on", "details-in-lock-screen", True)
         self.fixture("close")
 
-    def prove_lock(self):
+    def switch_in_settings(self, step, key, wanted):
+        """Start Settings again, click one switch and close it."""
+        self.fixture("settings")
+        if key != LOCK_ALL:
+            self.open_app(self.report["names"][APP])
+        else:
+            self.tree()  # the wait for the bus is not part of bring's deadline
+        self.toggle(step, key, wanted)
+        self.fixture("close")
+
+    def prove_lock(self, stage):
         """Lock, send from both apps and read the whole tree once the control
-        shows. The app's goes first, so the shell has handled it by then."""
+        shows, or, with every app kept off, after a while. The app's goes
+        first, so the shell has handled it by then."""
         # The closed date menu would keep what it lists, app name and all.
         self.fixture("clear")
         self.qmp.keys("meta_l", "l")
@@ -456,22 +507,44 @@ class Panel(Banners):
             if time.monotonic() > deadline:
                 raise GateError("Super+L never locked the session")
             time.sleep(POLL)
-        self.notify(APP, "locked")
-        self.notify(CONTROL, "locked-control")
-        control, deadline = self.report["names"][CONTROL], time.monotonic() + LOCK_SHOW_TIMEOUT
+        self.report["handled"][stage] = [self.notify(APP, stage)["id"],
+                                         self.notify(CONTROL, f"{stage}-control")["id"]]
+        control = self.report["names"][CONTROL]
+        watched, deadline = time.monotonic() + LOCK_WATCH, time.monotonic() + LOCK_SHOW_TIMEOUT
         while True:
             self.relight()
             tree = self.guest("gates-a11y", FRAME, timeout=TREE_TIMEOUT)
-            if control in [node["name"] for node in listed(tree["nodes"])]:
+            if stage == "locked-all":
+                if time.monotonic() >= watched:
+                    break
+            elif control in [node["name"] for node in listed(tree["nodes"])]:
                 break
-            if time.monotonic() > deadline:
-                raise GateError("the lock screen never showed the control app's source")
+            elif time.monotonic() > deadline:
+                raise GateError(f"{stage}: the lock screen never showed the control app's source")
             time.sleep(POLL)
         for _ in range(TREE_TRIES):
             self.relight()
-            self.report["trees"]["locked"] = self.guest("gates-a11y-whole", timeout=TREE_TIMEOUT)
-            if not self.report["trees"]["locked"]["lost"]:
+            self.report["trees"][stage] = self.guest("gates-a11y-whole", timeout=TREE_TIMEOUT)
+            if not self.report["trees"][stage]["lost"]:
                 break
+
+    def unlock(self, password_unlock):
+        # While still locked, or what is listed would banner after the unlock.
+        self.fixture("clear")
+        vm_notify_app.recover(self.qmp, self.agent, password_unlock, GATE)
+
+    def prove_locks(self, password_unlock):
+        """The lock screen under each of its switches, unlocking between."""
+        self.prove_lock("locked-content")
+        self.unlock(password_unlock)
+        self.switch_in_settings("lock-off", "show-in-lock-screen", False)
+        self.prove_lock("locked")
+        self.unlock(password_unlock)
+        self.switch_in_settings("lock-all-off", LOCK_ALL, False)
+        self.prove_lock("locked-all")
+        self.unlock(password_unlock)
+        self.switch_in_settings("lock-all-on", LOCK_ALL, True)
+        self.prove_lock("locked-back")
 
     def relight(self):
         """A blanked shell draws nothing, and on the clock any key but Shift
@@ -487,14 +560,14 @@ def run(qmp, agent, evidence, record, password_unlock):
     Raises only when the fixtures' cleanup or the session's recovery fails.
     """
     key = os.urandom(8).hex()
-    report = {"names": {}, "texts": texts(key[:8]), "trees": {}, "watched": {}, "written": {}, "stop": None,
-              "error": None}
+    report = {"names": {}, "texts": texts(key[:8]), "trees": {}, "watched": {}, "written": {},
+              "handled": {}, "stop": None, "error": None}
     panel = Panel(qmp, agent, report, "gates-notify-panel", key)
     failures = (OSError, RuntimeError, ValueError, KeyError, GateError)
     try:
         report["names"] = panel.fixture("start")["names"]
         panel.prove_panel()
-        panel.prove_lock()
+        panel.prove_locks(password_unlock)
     except failures as caught:
         report["error"] = f"{type(caught).__name__}: {caught}"
         report["failed_tree"] = panel.settings_nodes
@@ -524,10 +597,11 @@ def run(qmp, agent, evidence, record, password_unlock):
                "out of the date menu and its normal and critical notifications give no banner or card; on again, it "
                "banners; Sound off stores enable-sound-alerts=false and it still banners; Show Content on opens its "
                "banner expanded, not the control's; the panel's Do Not Disturb holds both apps' banners back, lists "
-               "both, and off banners again; Show Banners off lists it without one; the lock-screen switch off keeps "
-               "its name and text "
-               "out of the locked shell's accessible tree while a second app's source shows "
-               "(lifecycle/notify-settings.json)")
+               "both, and off banners again; Show Banners off lists it without one; the lock screen's Show Content on "
+               "puts its title and body, not the second app's, in the locked shell's accessible tree; its "
+               "lock-screen Show Banners off keeps its name and text out while the second app's source shows; the "
+               "panel's Lock Screen Notifications off keeps both apps' names and text out, and on again the second "
+               "app's source shows (lifecycle/notify-settings.json)")
 
     vm_notify_app.recover(qmp, agent, password_unlock, GATE)
     if not report["stop"]["restored"]:

@@ -19,28 +19,32 @@ import vm_notify_app as app
 import vm_notify_settings as gate
 
 FAST = {"POLL": 0, "SETTLE": 0, "WRITE_TIMEOUT": 0.05, "SWITCH_TIMEOUT": 0.05, "LOCK_TIMEOUT": 0.05,
-        "LOCK_SHOW_TIMEOUT": 0.05, "TAB_LIMIT": 5, "DND_WATCH": 0.01, "REGISTER_TIMEOUT": 0.5}
+        "LOCK_SHOW_TIMEOUT": 0.05, "LOCK_WATCH": 0.01, "TAB_LIMIT": 5, "DND_WATCH": 0.01, "REGISTER_TIMEOUT": 0.5}
 APP_FAST = {"POLL": 0, "SETTLE": 0, "SHOW_TIMEOUT": 0.05, "GONE_TIMEOUT": 0.05, "WATCH": 0.01,
             "MENU_TIMEOUT": 0.05, "RECOVER_TIMEOUT": 0.05}
 WINDOW = [100, 50, 900, 600]
 PROBE = app_tests.load_guest()
 # The probe's error for a tree read before the application is on the bus.
 UNREGISTERED = "RuntimeError: RuntimeError: the application's accessibility root is not unique"
-KEYS = ("enable", "enable-sound-alerts", "show-banners", "force-expanded", "show-in-lock-screen")
+KEYS = ("enable", "enable-sound-alerts", "show-banners", "force-expanded", "show-in-lock-screen",
+        "details-in-lock-screen")
 
 
 class Session:
     """An installed session: stock Settings' Notifications panel, and the
     shell's banners, date menu and lock screen under the stored keys. `fault`
-    breaks one link. The lock-screen switch starts scrolled out of view."""
+    breaks one link. The lock-screen switches start scrolled out of view."""
 
     def __init__(self, fault=None):
         self.fault = fault
         self.locked, self.mode, self.menu = False, 0, False
         self.settings, self.page, self.scrolled, self.focus = False, False, False, None
-        self.policy = {role: {**dict.fromkeys(KEYS, "true"), "force-expanded": "false"}
+        self.policy = {role: {**dict.fromkeys(KEYS, "true"), "force-expanded": "false",
+                              "details-in-lock-screen": "false"}
                        for role in ("plain", "control")}
         self.banners = "true"  # the global show-banners
+        self.lock_all = "true"  # the global show-in-lock-screen
+        self.unlocks = 0
         self.inputs, self.queue, self.listed, self.locked_sources = [], [], [], {}
         self.dumps, self.stopped, self.key = 0, 0, None
         self.tree_reads = 0
@@ -79,7 +83,8 @@ class Session:
             self.mode = 0
 
     def password_unlock(self):
-        self.locked, self.mode = False, 0
+        self.locked, self.mode, self.locked_sources = False, 0, {}
+        self.unlocks += 1
 
     def click(self, x, y):
         for node in self.settings_nodes():
@@ -91,12 +96,16 @@ class Session:
                 self.page = True
                 return
             if node["role"] == "switch" and not self.page:
-                if self.fault != "dnd-dead":
+                if box[1] == 240:
+                    if self.fault != "lock-all-dead":
+                        self.lock_all = "false" if self.lock_all == "true" else "true"
+                elif self.fault != "dnd-dead":
                     self.banners = "false" if self.banners == "true" else "true"
                 return
             if node["role"] == "switch":
                 key = next(k for k, subtitle in gate.SWITCHES.items() if subtitle == node["description"])
-                dead = {"sound-dead": "enable-sound-alerts", "content-dead": "force-expanded"}.get(self.fault)
+                dead = {"sound-dead": "enable-sound-alerts", "content-dead": "force-expanded",
+                        "details-dead": "details-in-lock-screen"}.get(self.fault)
                 if self.fault != "switch-dead" and key != dead:
                     role = "control" if self.fault == "wrong-app" else "plain"
                     self.policy[role][key] = "false" if self.policy[role][key] == "true" else "true"
@@ -110,14 +119,17 @@ class Session:
             return [node("list item", "", 3, 100), node("label", self.name("plain"), 4, 100),
                     node("list item", "", 3, 140), node("label", self.name("control"), 4, 140),
                     node("list item", "", 3, 200), node("label", gate.DND_LABEL, 4, 200),
-                    node("switch", "", 4, 200, checked=self.banners == "false")]
+                    node("switch", "", 4, 200, checked=self.banners == "false"),
+                    node("list item", "", 3, 240), node("label", gate.LOCK_LABEL, 4, 240),
+                    node("switch", "", 4, 240, checked=self.lock_all == "true")]
         nodes = []
         for index, (key, subtitle) in enumerate(gate.SWITCHES.items()):
-            top = 100 + 100 * index
-            if key == "show-in-lock-screen" and not self.scrolled:
-                top = 700
+            top = 80 + 80 * index
+            if key.endswith("in-lock-screen") and not self.scrolled:
+                top = 700 + index
             title = {"enable": "Notifications", "enable-sound-alerts": "Sound",
-                     "force-expanded": "Show Content"}.get(key, "Show Banners")
+                     "force-expanded": "Show Content",
+                     "details-in-lock-screen": "Show Content"}.get(key, "Show Banners")
             nodes += [node("list item", title, 3, top, focused=self.focus == subtitle),
                       node("label", title, 4, top), node("label", subtitle, 4, top),
                       node("switch", title, 4, top, description=subtitle, checked=self.policy["plain"][key] == "true")]
@@ -146,7 +158,7 @@ class Session:
         if operation == "settings":
             if self.settings:  # as the probe's start_settings
                 return {"gates_error": "RuntimeError: Settings is already running"}
-            self.settings = True
+            self.settings, self.page, self.scrolled, self.focus = True, False, False, None
             return {"pid": 7}
         if operation == "tree":
             assert self.settings
@@ -162,9 +174,9 @@ class Session:
                     "scene": {"focused": 3, "windows": [{"id": 3, "app_id": "org.gnome.Settings", "rect": WINDOW}]}}
         if operation == "observe":
             return {"settings": {role: dict(keys) for role, keys in self.policy.items()},
-                    "global": {"show-banners": self.banners}}
+                    "global": {"show-banners": self.banners, "show-in-lock-screen": self.lock_all}}
         if operation == "clear":
-            self.listed, self.queue = [], []
+            self.listed, self.queue, self.locked_sources = [], [], {}
             return {"closed": 0}
         if operation == "close":
             if self.fault == "close-fails":
@@ -179,7 +191,8 @@ class Session:
 
     def send(self, role, title, body, _urgency):
         if self.locked:
-            if self.on(role, "enable") and self.on(role, "show-in-lock-screen"):
+            everywhere = self.lock_all == "true" or self.fault == "lock-all-ignored"
+            if everywhere and self.on(role, "enable") and self.on(role, "show-in-lock-screen"):
                 self.locked_sources[role] = (title, body)
             return
         if not self.on(role, "enable"):
@@ -198,7 +211,13 @@ class Session:
                     "extents": [10, 10, 100, 20], **({"showing": showing} if whole else {})}
         nodes = []
         if self.locked:
-            nodes += [node(self.name(role), "Lock Screen") for role in self.locked_sources]
+            if not (self.fault == "no-frame" and self.lock_all == "false"):
+                nodes.append(node("12:00", "Lock Screen"))
+            for role, (title, body) in self.locked_sources.items():
+                nodes.append(node(self.name(role), "Lock Screen"))
+                detailed = self.policy[role]["details-in-lock-screen"] == "true" and self.fault != "details-ignored"
+                if detailed or self.fault == "details-always":
+                    nodes.append(node(f"{title} {body}", "Lock Screen"))
             if whole and self.fault == "hidden-node":
                 nodes.append(node(self.name("plain"), "App Grid", showing=False))
             if whole:  # the closed date menu keeps what it still lists
@@ -254,6 +273,7 @@ class Drive(unittest.TestCase):
         self.assertEqual(gate.problems(written), [])
         self.assertIn(("tab",), session.inputs)
         self.assertEqual((session.stopped, session.settings, session.locked, session.menu), (1, False, False, False))
+        self.assertEqual((session.lock_all, session.unlocks), ("true", 4))
 
     def test_settings_late_on_the_accessibility_bus_is_waited_for(self):
         session = Session("registers-late")
@@ -313,6 +333,22 @@ class Drive(unittest.TestCase):
     def test_a_shell_that_ignores_the_lock_screen_switch_fails(self):
         self.fails("lock-ignored", "is in the accessible tree")
 
+    def test_a_lock_screen_content_switch_that_stores_nothing_fails(self):
+        self.fails("details-dead", "never stored details-in-lock-screen=true")
+
+    def test_a_shell_that_ignores_details_in_lock_screen_fails(self):
+        self.fails("details-ignored", "locked-content: the app's title and body are not")
+        self.fails("details-always", "locked-content: ", "of the control app is in the accessible tree")
+
+    def test_a_global_lock_screen_switch_that_stores_nothing_fails(self):
+        self.fails("lock-all-dead", "never stored show-in-lock-screen=false")
+
+    def test_a_shell_that_ignores_the_global_lock_screen_key_fails(self):
+        self.fails("lock-all-ignored", "locked-all: ", "is in the accessible tree")
+
+    def test_an_absent_lock_screen_proves_no_absence(self):
+        self.fails("no-frame", "locked-all: the lock screen showed nothing")
+
     def test_the_apps_name_in_a_hidden_node_fails(self):
         self.fails("hidden-node", "is in the accessible tree")
 
@@ -343,12 +379,15 @@ class Problems(unittest.TestCase):
             stored = broken["written"][step]
             stored["global" if step == "dnd-on" else "plain"][key] = wrong
             self.assertIn(f"{step}: ", "; ".join(gate.problems(broken)))
-        for field in ("trees", "watched", "written"):
+        for field in ("trees", "watched", "written", "handled"):
             for name in report[field]:
                 broken = copy.deepcopy(report)
                 del broken[field][name]
                 self.assertTrue(gate.problems(broken), (field, name))
         self.assertTrue(gate.problems({**report, "stop": None}))
+        broken = copy.deepcopy(report)
+        broken["handled"]["locked-all"] = [1]
+        self.assertIn("locked-all: ", "; ".join(gate.problems(broken)))
 
 
 class Rows(unittest.TestCase):
@@ -409,12 +448,12 @@ def app_page():
         return {"role": role, "name": name, "depth": depth, "description": ""}
     groups = ((("Notifications", "enable"), ("Sound", "enable-sound-alerts")),
               (("Show Banners", "show-banners"), ("Show Content", "force-expanded")),
-              (("Show Banners", "show-in-lock-screen"), ("Show Content", None)))
+              (("Show Banners", "show-in-lock-screen"), ("Show Content", "details-in-lock-screen")))
     nodes = []
     for rows in groups:
         nodes.append(node("list", "", 0))
         for title, key in rows:
-            subtitle = gate.SWITCHES[key] if key else "Include message details on lock screen"
+            subtitle = gate.SWITCHES[key]
             nodes += [node("switch", title, 1), node("panel", "", 2), node("panel", "", 3),
                       node("label", title, 4), node("label", subtitle, 4), node("panel", "", 3),
                       node("switch", title, 4)]
@@ -430,13 +469,15 @@ class Guest(app_tests.Guest):
 
     def test_the_two_apps_are_read_and_everything_goes_back(self):
         self.assertEqual(set(self.panel("start")["names"]), {"plain", "control"})
-        entry = self.guest.APPS_DIR / f"tuna-vm-gates-{app_tests.KEY}-panel-plain.desktop"
-        self.assertIn("NoDisplay=true", entry.read_text())
+        for role in ("plain", "control"):  # or the app grid holds its name
+            entry = self.guest.APPS_DIR / f"tuna-vm-gates-{app_tests.KEY}-panel-{role}.desktop"
+            self.assertIn("NoDisplay=true", entry.read_text())
         observed = self.panel("observe")
         self.assertEqual(set(observed["settings"]["plain"]), set(KEYS))
-        self.assertEqual(set(observed["global"]), {"show-banners"})
-        # As Do Not Disturb leaves it: `stop` puts the user's value back.
-        self.guest.call_user("gsettings", "set", "org.gnome.desktop.notifications", "show-banners", "false")
+        self.assertEqual(set(observed["global"]), {"show-banners", "show-in-lock-screen"})
+        # As the panel's switches leave them: `stop` puts the user's values back.
+        for name in ("show-banners", "show-in-lock-screen"):
+            self.guest.call_user("gsettings", "set", "org.gnome.desktop.notifications", name, "false")
         opened = []
         self.guest.start_settings = lambda key, panel: opened.append(panel) or {"pid": 7}
         self.guest.settings_pid = lambda: 7
