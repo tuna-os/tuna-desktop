@@ -2,6 +2,8 @@
 
 use std::time::{Duration, Instant};
 
+use url::Url;
+
 /// The offer closes after this long.
 pub const OFFER_TIMEOUT: Duration = Duration::from_secs(2 * 60);
 
@@ -24,35 +26,26 @@ pub struct LinkOffer {
     pub(super) expires: Instant,
 }
 
-/// An absolute `https` address with a host, no user name or password, and no
-/// whitespace or control characters. Only ASCII, and no `\`, which URL
-/// parsers read as `/`.
+/// An address that `GetWebUrl` would give: an absolute `https` address with a
+/// host, no user name or password, and no whitespace or control characters.
+/// Stricter here: only ASCII, no `\`, which URL parsers read as `/`, and the
+/// host must be written after `//`, without any `@`.
 pub(super) fn is_link_address(address: &str) -> bool {
-    if !address.chars().all(|c| c.is_ascii_graphic() && c != '\\') {
-        return false;
-    }
-    let Some((scheme, rest)) = address.split_once("://") else {
-        return false;
-    };
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    let (host_ok, port) = match authority.strip_prefix('[') {
-        Some(v6) => match v6.split_once(']') {
-            Some((host, port)) => (host.parse::<std::net::Ipv6Addr>().is_ok(), port),
-            None => return false,
-        },
-        None => {
-            let end = authority.find(':').unwrap_or(authority.len());
-            let (host, port) = authority.split_at(end);
-            // No `@`, so no user name, and no percent-encoding.
-            let host_char = |c: char| c.is_ascii_alphanumeric() || "-._".contains(c);
-            (!host.is_empty() && host.chars().all(host_char), port)
-        }
-    };
-    let port_ok = port.is_empty()
-        || port.strip_prefix(':').is_some_and(|number| {
-            number.chars().all(|c| c.is_ascii_digit()) && number.parse::<u16>().is_ok()
-        });
-    scheme.eq_ignore_ascii_case("https") && host_ok && port_ok
+    // No whitespace or control characters, which the parser would drop.
+    let plain = address.chars().all(|c| c.is_ascii_graphic() && c != '\\');
+    // The parser would also find a host in `https:host` and `https:///host`.
+    let written_host = address.split_once("://").is_some_and(|(_, rest)| {
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+        !authority.is_empty() && !authority.contains('@')
+    });
+    plain
+        && written_host
+        && Url::parse(address).is_ok_and(|url| {
+            url.scheme() == "https"
+                && url.has_host()
+                && url.username().is_empty()
+                && url.password().is_none()
+        })
 }
 
 #[cfg(test)]
@@ -119,6 +112,41 @@ mod tests {
         let mut gate = confirmed(now);
         gate.caller_left(SERVICE, now);
         assert!(gate.show_link(SERVICE, URL, now).is_err());
+        let mut gate = confirmed(now);
+        gate.caller_left(":1.8", now);
+        assert_eq!(gate.show_link(SERVICE, URL, now), Ok(()), "another left");
+    }
+
+    #[test]
+    fn share_prompt_links_only_what_the_open_dialog_asked_for() {
+        let now = Instant::now();
+        let link = request("share", "public-link");
+        let person = request("share", "person");
+        for (open, refused, offered) in [(&link, &person, true), (&person, &link, false)] {
+            let mut gate = unlocked(now);
+            gate.confirm(SERVICE, open, now).unwrap();
+            assert_eq!(
+                gate.confirm(SERVICE, refused, now),
+                Err(ConfirmError::Refused(Refusal::Busy))
+            );
+            assert!(gate.close(true, now));
+            assert_eq!(gate.show_link(SERVICE, URL, now).is_ok(), offered);
+        }
+    }
+
+    #[test]
+    fn share_prompt_refuses_an_invalid_request_without_busy_or_a_dialog() {
+        let now = Instant::now();
+        let bad = values(&[]);
+        let good = request("share", "person");
+        let invalid = |result| matches!(result, Err(ConfirmError::Invalid(_)));
+        let mut gate = unlocked(now);
+        assert!(invalid(gate.confirm(SERVICE, &bad, now)));
+        assert!(
+            gate.confirm(SERVICE, &good, now).is_ok(),
+            "no dialog, no pause"
+        );
+        assert!(invalid(gate.confirm(SERVICE, &bad, now)), "not Busy");
     }
 
     #[test]
@@ -150,6 +178,15 @@ mod tests {
             " https://cloud.example/",
             "https://bücher.example/",
             "https://a%40b/",
+            "https://@cloud.example/",
+            "https://cloud.example\\s\\a",
+            // Allowed characters, but no host that `GetWebUrl` parses.
+            "https://999.999.999.999/s/a",
+            "https://1.2.3.4.5/",
+            "https://cloud.1/",
+            "https://0x100000000/",
+            "https://xn--a/",
+            "https://xn--zzzzzz99999/",
         ] {
             let mut gate = confirmed(now);
             assert_eq!(
@@ -158,6 +195,11 @@ mod tests {
                 "{bad:?}"
             );
             assert!(gate.link_offer(now).is_none());
+            // A failed `ShowLink` was the one try.
+            assert_eq!(
+                gate.show_link(SERVICE, URL, now),
+                Err(ShowLinkError::NotAllowed)
+            );
         }
     }
 

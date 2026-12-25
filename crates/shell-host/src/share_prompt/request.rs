@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 
+use jiff::tz::TimeZone;
 use zbus::{OwnedVariant as OwnedValue, Variant as Value};
 
 /// The `a{sv}` argument of `Confirm` and `Warn`.
@@ -191,10 +192,10 @@ pub struct Request {
     operation: Operation,
 }
 
-/// `seconds` since the Unix epoch in local time, to the second.
-fn time_text(seconds: i64) -> Option<String> {
+/// `seconds` since the Unix epoch in `zone`, to the second.
+fn time_text(seconds: i64, zone: TimeZone) -> Option<String> {
     let time = jiff::Timestamp::from_second(seconds).ok()?;
-    let local = time.to_zoned_datetime(jiff::tz::TimeZone::system());
+    let local = time.to_zoned_datetime(zone);
     Some(local.strftime("%Y-%m-%d %H:%M:%S %:z").to_string())
 }
 
@@ -208,7 +209,9 @@ fn existing(fields: &mut Fields<'_>, recipient: &Recipient) -> Result<Existing, 
     if *recipient == Recipient::PublicLink {
         let label = fields.name_or_empty("link-label")?;
         let created = match fields.take("created")? {
-            Value::I64(seconds) => time_text(*seconds).ok_or(Invalid::Value("created"))?,
+            Value::I64(seconds) => {
+                time_text(*seconds, TimeZone::system()).ok_or(Invalid::Value("created"))?
+            }
             _ => return Err(Invalid::WrongType("created")),
         };
         link = Some((label, created));
@@ -450,6 +453,26 @@ pub(super) mod tests {
     const OPERATIONS: [&str; 3] = ["share", "change", "remove"];
     const KINDS: [&str; 3] = ["person", "group", "public-link"];
 
+    /// Every key of any request, and one of none.
+    const KEYS: [&str; 16] = [
+        "operation",
+        "recipient-kind",
+        "file-name",
+        "path",
+        "drive",
+        "host",
+        "recipient-name",
+        "recipient-id",
+        "new-access",
+        "access",
+        "creator-name",
+        "creator-id",
+        "can-share-on",
+        "link-label",
+        "created",
+        "title",
+    ];
+
     #[test]
     fn share_prompt_refuses_missing_unknown_and_wrongly_typed_fields() {
         for operation in OPERATIONS {
@@ -464,7 +487,7 @@ pub(super) mod tests {
                     set(&mut bad, key, 7u32);
                     assert!(Request::parse(&bad).is_err(), "typed {key}");
                 }
-                for key in ["title", "can-share-on", "link-label", "access"] {
+                for key in KEYS {
                     if !good.contains_key(key) {
                         let mut bad = good.clone();
                         set(&mut bad, key, true);
@@ -478,6 +501,24 @@ pub(super) mod tests {
             set(&mut bad, key, "other");
             assert!(Request::parse(&bad).is_err(), "{key}");
         }
+    }
+
+    #[test]
+    fn share_prompt_refuses_empty_values_but_a_link_label() {
+        for kind in ["person", "public-link"] {
+            let good = request("change", kind);
+            for key in good.keys() {
+                let mut bad = good.clone();
+                set(&mut bad, key, "");
+                let labelled = key == "link-label";
+                if good[key].downcast_ref::<&str>().is_ok() {
+                    assert_eq!(Request::parse(&bad).is_ok(), labelled, "{key}");
+                }
+            }
+        }
+        let mut late = request("change", "public-link");
+        set(&mut late, "created", i64::MAX);
+        assert_eq!(Request::parse(&late), Err(Invalid::Value("created")));
     }
 
     #[test]
@@ -500,9 +541,11 @@ pub(super) mod tests {
             set(&mut long, key, "a".repeat(1025));
             assert!(Request::parse(&long).is_err(), "1025 bytes: {key}");
         }
-        let mut long = request("change", "public-link");
-        set(&mut long, "link-label", "a".repeat(1025));
-        assert!(Request::parse(&long).is_err());
+        for label in ["a".repeat(1025), "a\nb".into(), "a\u{2028}b".into()] {
+            let mut bad = request("change", "public-link");
+            set(&mut bad, "link-label", label);
+            assert!(Request::parse(&bad).is_err());
+        }
         assert!(Request::warning(&values(&[("file-name", "a\nb".into())])).is_err());
     }
 
@@ -517,13 +560,22 @@ pub(super) mod tests {
             '\u{e0041}',
         ] {
             let mut values_ = request("change", "person");
-            for key in ["file-name", "path", "recipient-name"] {
+            for key in [
+                "file-name",
+                "path",
+                "drive",
+                "recipient-name",
+                "creator-name",
+            ] {
                 set(&mut values_, key, format!("a{c}b"));
             }
             let shown = content(&values_);
-            for label in ["File", "Path", "Person"] {
+            for label in ["File", "Path", "Drive", "Person", "Shared by"] {
                 assert_eq!(field(&shown, label), Some("a\u{fffd}b"), "{label} {c:?}");
             }
+            let mut link = request("remove", "public-link");
+            set(&mut link, "link-label", format!("a{c}b"));
+            assert_eq!(field(&content(&link), "Link label"), Some("a\u{fffd}b"));
             for key in ["recipient-id", "creator-id"] {
                 let mut bad = values_.clone();
                 set(&mut bad, key, format!("a{c}b"));
@@ -548,8 +600,10 @@ pub(super) mod tests {
             assert!(Request::parse(&bad).is_err(), "{host}");
         }
         let mut good = request("share", "person");
-        set(&mut good, "host", "xn--bcher-kva.example:8443");
-        assert!(Request::parse(&good).is_ok());
+        for host in ["xn--bcher-kva.example:8443", "[::1]:443"] {
+            set(&mut good, "host", host);
+            assert!(Request::parse(&good).is_ok(), "{host}");
+        }
     }
 
     #[test]
@@ -582,7 +636,6 @@ pub(super) mod tests {
         let link = content(&request("change", "public-link"));
         assert!(texts(&link).contains("Anyone with the link"));
         assert!(texts(&link).contains("no label"));
-        assert!(field(&link, "Created").unwrap().contains(":00"));
         assert_eq!(field(&link, "Access after"), Some("can edit"));
     }
 
@@ -599,6 +652,169 @@ pub(super) mod tests {
                 text.contains("may stay or be removed, depending on the server"),
                 kind != "public-link"
             );
+        }
+    }
+
+    #[test]
+    fn share_prompt_tells_links_apart_by_label_and_time_to_the_second() {
+        assert_eq!(
+            time_text(90_061, TimeZone::UTC).as_deref(),
+            Some("1970-01-02 01:01:01 +00:00")
+        );
+        let mut link = request("remove", "public-link");
+        set(&mut link, "link-label", "For Sam");
+        set(&mut link, "created", 90_061i64);
+        let shown = content(&link);
+        assert_eq!(field(&shown, "Link label"), Some("For Sam"));
+        assert!(!texts(&shown).contains("no label"));
+        let local = time_text(90_061, TimeZone::system()).unwrap();
+        assert_eq!(field(&shown, "Created"), Some(&*local));
+    }
+
+    /// The lines every dialog starts with, then `rest`, then the last one.
+    fn lines(rest: Vec<Line>) -> Vec<Line> {
+        let mut lines = vec![
+            Line::Field("File", "plan.odt".into()),
+            Line::Field("Path", "work/plan.odt".into()),
+            Line::Field("Drive", "Nextcloud".into()),
+            Line::Field("Server", "cloud.example".into()),
+        ];
+        lines.extend(rest);
+        lines.push(Line::Text(
+            "The program asking is unknown. Confirm only what you just asked for.",
+        ));
+        lines
+    }
+
+    const ANOTHER_WAY: Line = Line::Text(
+        "Those named may still have access, or edit access, another way: a group, \
+         a link, a shared folder, another share, or a link or share they made.",
+    );
+    const THEIR_SHARES: Line = Line::Text(
+        "Links and shares they made of this file may stay or be removed, \
+         depending on the server.",
+    );
+
+    fn party(kind: &'static str, id: &'static str) -> [Line; 2] {
+        [
+            Line::Field(kind, "Sam".into()),
+            Line::Field(id, "sam7".into()),
+        ]
+    }
+
+    fn creator() -> [Line; 2] {
+        [
+            Line::Field("Shared by", "Alex".into()),
+            Line::Field("Shared by ID", "alex".into()),
+        ]
+    }
+
+    #[test]
+    fn share_prompt_writes_each_dialog_line_for_line() {
+        use Line::{Field, Text};
+        let person = || party("Person", "Person ID");
+        let group = || party("Group", "Group ID");
+
+        let mut view = request("share", "person");
+        set(&mut view, "new-access", "view");
+        let mut expected = vec![Text("Gets access:")];
+        expected.extend(person());
+        expected.push(Field("Access", "can view".into()));
+        assert_eq!(content(&view).lines, lines(expected));
+
+        for (can_share_on, before, after) in [
+            (
+                true,
+                "can view, and can share it on",
+                "can edit, and can no longer share it on",
+            ),
+            (false, "can view", "can edit"),
+        ] {
+            let mut change = request("change", "group");
+            set(&mut change, "can-share-on", can_share_on);
+            let shown = content(&change);
+            assert_eq!(
+                (shown.title, shown.confirm),
+                ("Change Access", "Change Access")
+            );
+            let mut expected = vec![Text("Access changes for:")];
+            expected.extend(group());
+            expected.extend(creator());
+            expected.push(Field("Access before", before.into()));
+            expected.push(Field("Access after", after.into()));
+            expected.push(ANOTHER_WAY);
+            assert_eq!(shown.lines, lines(expected));
+        }
+
+        for (kind, who) in [("person", person()), ("group", group())] {
+            for (can_share_on, access) in
+                [(true, "can view, and can share it on"), (false, "can view")]
+            {
+                let mut removal = request("remove", kind);
+                set(&mut removal, "can-share-on", can_share_on);
+                let shown = content(&removal);
+                assert_eq!(
+                    (shown.title, shown.confirm),
+                    ("Remove Access", "Remove Access")
+                );
+                let mut expected = vec![Text("This share is with:")];
+                expected.extend(who.iter().map(|line| match line {
+                    Field(label, value) => Field(label, value.clone()),
+                    Text(text) => Text(text),
+                }));
+                expected.extend(creator());
+                expected.push(Field("Access", access.into()));
+                expected.push(Text("This share ends."));
+                expected.push(ANOTHER_WAY);
+                expected.push(THEIR_SHARES);
+                assert_eq!(shown.lines, lines(expected), "{kind}");
+            }
+        }
+
+        let mut expected = vec![Text("This share is with:"), Text("Anyone with the link")];
+        expected.extend(creator());
+        expected.push(Text("This link has no label."));
+        let created = time_text(0, TimeZone::system()).unwrap();
+        expected.push(Field("Created", created));
+        expected.push(Field("Access", "can view".into()));
+        expected.push(Text("This share ends."));
+        expected.push(ANOTHER_WAY);
+        assert_eq!(
+            content(&request("remove", "public-link")).lines,
+            lines(expected)
+        );
+    }
+
+    #[test]
+    fn share_prompt_warns_in_the_shells_words() {
+        let warning = values(&[("file-name", "plan.odt".into())]);
+        assert_eq!(
+            Request::warning(&warning),
+            Ok(DialogContent {
+                title: "Check Shares on the Server",
+                confirm: "",
+                lines: vec![
+                    Line::Field("File", "plan.odt".into()),
+                    Line::Text("Check the shares of this file on the server."),
+                ],
+            })
+        );
+        for (bad, why) in [
+            (values(&[]), Invalid::Missing("file-name")),
+            (
+                values(&[("file-name", 7u32.into())]),
+                Invalid::WrongType("file-name"),
+            ),
+            (
+                values(&[("file-name", "".into())]),
+                Invalid::Value("file-name"),
+            ),
+            (
+                values(&[("file-name", "a".into()), ("title", "b".into())]),
+                Invalid::Unknown,
+            ),
+        ] {
+            assert_eq!(Request::warning(&bad), Err(why));
         }
     }
 }

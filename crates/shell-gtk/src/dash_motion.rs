@@ -39,7 +39,8 @@ pub const HOVER_TIMEOUT_MS: u64 = 300;
 /// widgets/_dash.scss:105): the label's gap above the item.
 pub const LABEL_Y_OFFSET: i32 = 8;
 
-/// One ease-out-quad value on the animation clock.
+/// One eased value on the animation clock, ease-out-quad unless said
+/// otherwise.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Tween {
     pub from: f64,
@@ -47,6 +48,7 @@ pub struct Tween {
     pub start: Duration,
     /// After the slow-down factor; 0 lands at once.
     pub duration_ms: f64,
+    pub curve: Curve,
 }
 
 impl Tween {
@@ -69,6 +71,7 @@ impl Tween {
             } else {
                 0.0
             },
+            curve: Curve::OutQuad,
         }
     }
 
@@ -82,7 +85,7 @@ impl Tween {
         if t >= 1.0 {
             (self.to, true)
         } else {
-            (lerp(self.from, self.to, Curve::OutQuad.at(t)), false)
+            (lerp(self.from, self.to, self.curve.at(t)), false)
         }
     }
 }
@@ -134,8 +137,8 @@ pub fn label_tween(drawn: f64, shown: bool, start: Duration, policy: Motion) -> 
 }
 
 /// The dash's fade while a window preview is dragged in the overview
-/// (`_onWindowDragBegin`/`_onWindowDragEnd`, dash.js): 125 ms
-/// ease-out-quad to opacity 128 of 255 and back to 255.
+/// (`_onWindowDragBegin`/`_onWindowDragEnd`, dash.js): 125 ms to opacity
+/// 128 of 255 ease-out-quad, and back to 255 ease-in-quad.
 pub const DRAG_FADE_MS: f64 = 125.0;
 pub const DRAG_OPACITY: f64 = 128.0 / 255.0;
 
@@ -144,14 +147,22 @@ pub const DRAG_OPACITY: f64 = 128.0 / 255.0;
 /// land it at once.
 pub fn drag_fade_tween(drawn: f64, dragging: bool, start: Duration, policy: Motion) -> Tween {
     let to = if dragging { DRAG_OPACITY } else { 1.0 };
-    Tween::new(
+    let tween = Tween::new(
         drawn,
         to,
         start,
         DRAG_FADE_MS,
         policy.allows_fades(),
         policy,
-    )
+    );
+    Tween {
+        curve: if dragging {
+            Curve::OutQuad
+        } else {
+            Curve::InQuad
+        },
+        ..tween
+    }
 }
 
 /// Drives a widget's opacity through [`drag_fade_tween`].
@@ -940,6 +951,28 @@ mod tests {
         let again = label_tween(0.25, true, ms(50), FULL);
         assert_eq!(again.at(ms(50)), (0.25, false));
         assert!(close(again.at(ms(125)).0, 0.25 + 0.75 * 0.75));
+    }
+
+    /// GNOME 51.2's dash during a window drag (run 51813661867, artifact
+    /// gnome51-overview-drag): 125 ms with no delay, `EASE_OUT_QUAD` to
+    /// dim and `EASE_IN_QUAD` to restore, and the opacity sampled at
+    /// these times.
+    #[test]
+    fn the_window_drag_dash_fade_matches_the_gnome_51_capture() {
+        const TIMES: [u64; 8] = [0, 50, 100, 125, 150, 200, 250, 300];
+        const DIM: [f64; 8] = [255.0, 173.0, 133.0, 128.0, 128.0, 128.0, 128.0, 128.0];
+        const RESTORE: [f64; 8] = [128.0, 148.0, 209.0, 255.0, 255.0, 255.0, 255.0, 255.0];
+        for (dragging, from, gnome) in [(true, 1.0, DIM), (false, DRAG_OPACITY, RESTORE)] {
+            let tween = drag_fade_tween(from, dragging, ms(0), FULL);
+            assert_eq!(tween.duration_ms, 125.0);
+            for (t, gnome) in TIMES.into_iter().zip(gnome) {
+                let ours = tween.at(ms(t)).0 * 255.0;
+                assert!(
+                    (ours - gnome).abs() <= 1.0,
+                    "dragging {dragging}, {t} ms: {ours}, GNOME {gnome}"
+                );
+            }
+        }
     }
 
     #[test]

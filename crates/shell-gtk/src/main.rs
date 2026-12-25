@@ -205,6 +205,7 @@ mod privacy;
 mod privacy_portal;
 mod providers;
 mod public_search_diagnostic;
+mod qs_trace;
 mod remote_access;
 mod removable_media;
 mod renderer;
@@ -1445,6 +1446,9 @@ fn qs_menu_tile(icon: &str, title: &str, subtitle: Option<&str>, menu: &QsMenu) 
     arrow.add_css_class("qs-menu-button");
     arrow.update_property(&[gtk::accessible::Property::Label(&format!("{title} Menu"))]);
     outer.append(&arrow);
+    if title == layout_mode::TITLE {
+        qs_trace::menu_button(&arrow, &format!("{title} Menu"));
+    }
     // QuickMenuToggle: `popup-menu` on the toggle or its arrow opens the
     // menu while it is enabled (quickSettings.js).
     {
@@ -2149,6 +2153,7 @@ fn quick_settings_popover(
     popover.add_css_class("tuna-shell-popover");
     popover.add_css_class("tuna-qs");
     popover.set_has_arrow(false);
+    qs_trace::presses(&popover);
     let col = gtk::Box::new(gtk::Orientation::Vertical, 12);
 
     // Top row (GNOME 51 `SystemItem`): with a battery, its pill leads and
@@ -7493,6 +7498,15 @@ mod qs_grid_tests {
         assert!(!panel.has_css_class(QS_DIMMED));
         the_dim_follows_the_slow_down_factor();
         println!("QS-DIM pass every quick-settings toggle the grid holds (Printers, Auto Rotate and extensions' included) carries the dim class, and any of its menus dims the panel until it closes or the panel does, over 400 ms times the slow-down factor");
+    }
+
+    /// glib-build-tools registers the manifest as a build-script input, so one
+    /// the script has just written makes the next cargo command rebuild (#3190).
+    #[test]
+    fn shell_resource_manifest_leaves_the_build_fresh() {
+        let path = std::path::Path::new(env!("OUT_DIR")).join("icons.gresource.xml");
+        let modified = std::fs::metadata(path).unwrap().modified().unwrap();
+        assert_eq!(modified, std::time::UNIX_EPOCH);
     }
 }
 

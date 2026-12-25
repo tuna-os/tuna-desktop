@@ -30,3 +30,5 @@ xkbcommon.workspace = true
 zbus.workspace = true
 futures-lite = "2.6.1"
 png = "0.18"
+# The parser that `GetWebUrl` uses, for the address of a link offer.
+url = "2.5"

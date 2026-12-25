@@ -229,13 +229,20 @@ mod tests {
     #[test]
     fn share_prompt_pauses_after_every_way_of_closing() {
         let start = Instant::now();
-        for way in ["yes", "no", "cancel", "lock", "timeout"] {
+        for way in ["yes", "no", "cancel", "left", "lock", "timeout"] {
             let mut gate = unlocked(start);
             assert_eq!(gate.open(SERVICE, start), Ok(()));
             assert_eq!(gate.open(":1.8", start), Err(Refusal::Busy), "one dialog");
             let closed = match way {
                 "cancel" => {
                     assert!(gate.cancel(SERVICE, start));
+                    start
+                }
+                "left" => {
+                    gate.caller_left(":1.8", start);
+                    assert!(gate.dialog.is_some(), "another connection left");
+                    gate.caller_left(SERVICE, start);
+                    assert!(!gate.close(true, start), "the dialog closed");
                     start
                 }
                 "lock" => {

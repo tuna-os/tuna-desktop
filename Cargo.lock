@@ -7843,6 +7843,7 @@ dependencies = [
  "tuna-ibus",
  "tuna-output",
  "tuna-shell-control",
+ "url",
  "wayland-client",
  "wayland-protocols-misc",
  "wayland-scanner",

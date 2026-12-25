@@ -17,6 +17,8 @@
 - proof:G-CLOUDDRIVE-GVFS-URL
 - proof:G-CLOUDDRIVE-VERSIONS
 - proof:G-CLOUDDRIVE-SHARES
+- proof:G-CLOUDDRIVE-SHARE-IDS
+- cargo:a_share_with_an_unusable_id_or_name_fails_the_list_of_share_ids
 - proof:G-CLOUDDRIVE-WEB-ONLY
 - proof:G-CLOUDDRIVE-WEB-OPEN
 - proof:G-CLOUDDRIVE-FILES-MENU
@@ -351,6 +353,12 @@
 - cargo:share_prompt_takes_only_an_ascii_host
 - cargo:share_prompt_shows_who_and_what_access_in_the_shells_words
 - cargo:share_prompt_words_a_removal_as_the_end_of_one_share
+- cargo:share_prompt_links_only_what_the_open_dialog_asked_for
+- cargo:share_prompt_refuses_an_invalid_request_without_busy_or_a_dialog
+- cargo:share_prompt_refuses_empty_values_but_a_link_label
+- cargo:share_prompt_tells_links_apart_by_label_and_time_to_the_second
+- cargo:share_prompt_writes_each_dialog_line_for_line
+- cargo:share_prompt_warns_in_the_shells_words
 
 **Evidence:**
 
