@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Capture GNOME 51 itself in the states Tuna Desktop recreates, for pixel parity.
 #
-# Usage: tuna-gnome-reference [--motion | --overview-motion | --workspace-motion | --workspace-swipe | --swipe-motion | --desktop-motion | --transient-motion | --popup-motion | --shield-motion | --overview-transitions | --pointer-a11y | --ibus-candidates | --close-dialog | --keyring-prompt | --settings-scenes | --orca] [--out DIR]
+# Usage: tuna-gnome-reference [--message-motion | --motion | --overview-motion | --workspace-motion | --workspace-swipe | --swipe-motion | --desktop-motion | --transient-motion | --popup-motion | --shield-motion | --overview-transitions | --pointer-a11y | --ibus-candidates | --close-dialog | --keyring-prompt | --settings-scenes | --orca] [--out DIR]
 #
 # Builds tests/gnome-reference/Containerfile (Fedora 45, GNOME Shell
 # 51) with podman, runs gnome-shell headless at 1280x800 with
@@ -51,6 +51,13 @@
 # (default DIR target/gnome-reference-popup-motion);
 # scripts/tuna-popup-motion-reference turns them into
 # tests/gnome-reference/popup-motion-reference.json.
+# --message-motion runs message-motion.js: a message added to and removed from
+# the date menu's list, a notification card expanding and collapsing, and the
+# on-screen keyboard's extended-key popup opening and closing, sampled at fixed
+# animation times into DIR/message-motion.json and frames (default DIR
+# target/gnome-reference-message-motion);
+# scripts/tuna-message-motion-reference turns them into
+# tests/gnome-reference/message-motion-reference.json.
 # --shield-motion runs shield-motion.js: the screen transition and the lock
 # curtain coming down and lifting, sampled at fixed animation times into
 # DIR/shield-motion.json and frames (default DIR
@@ -116,6 +123,7 @@ while [ $# -gt 0 ]; do
         --desktop-motion) SCRIPT=desktop-motion.js; DONE='GREF desktop motion done'; shift ;;
         --transient-motion) SCRIPT=transient-motion.js; DONE='GREF transient motion done'; shift ;;
         --popup-motion) SCRIPT=popup-motion.js; DONE='GREF popup motion done'; shift ;;
+        --message-motion) SCRIPT=message-motion.js; DONE='GREF message motion done'; shift ;;
         --shield-motion) SCRIPT=shield-motion.js; DONE='GREF shield motion done'; shift ;;
         --overview-transitions) SCRIPT=overview-transitions.js; DONE='GREF overview transitions done'; shift ;;
         --pointer-a11y) SCRIPT=pointer-a11y.js; DONE='GREF pointer a11y done'; shift ;;
@@ -124,7 +132,7 @@ while [ $# -gt 0 ]; do
         --keyring-prompt) SCRIPT=keyring-prompt.js; DONE='GREF keyring prompt done'; shift ;;
         --settings-scenes) SCRIPT=settings-scenes.js; DONE='GREF settings scenes done'; shift ;;
         --orca) SCRIPT=orca.js; DONE='GREF orca done'; shift ;;
-        --help|-h) sed -n '2,102p' "$0"; exit 0 ;;
+        --help|-h) sed -n '2,109p' "$0"; exit 0 ;;
         *) echo "tuna-gnome-reference: unknown argument $1" >&2; exit 1 ;;
     esac
 done
@@ -138,6 +146,7 @@ if [ -z "$OUT" ]; then
         desktop-motion.js) OUT="$ROOT/target/gnome-reference-desktop-motion" ;;
         transient-motion.js) OUT="$ROOT/target/gnome-reference-transient-motion" ;;
         popup-motion.js) OUT="$ROOT/target/gnome-reference-popup-motion" ;;
+        message-motion.js) OUT="$ROOT/target/gnome-reference-message-motion" ;;
         shield-motion.js) OUT="$ROOT/target/gnome-reference-shield-motion" ;;
         overview-transitions.js) OUT="$ROOT/target/gnome-reference-overview-transitions" ;;
         pointer-a11y.js) OUT="$ROOT/target/gnome-reference-pointer-a11y" ;;

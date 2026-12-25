@@ -160,6 +160,19 @@ what Tuna draws, and tests in `switcher.rs` compare the two Alt+Tab fades. They
 pair values and timing, not pixels
 ([P-AN-09](../parity/P-AN-09.md)).
 
+`scripts/tuna-gnome-reference --message-motion` is scripted to capture three
+more (`tests/gnome-reference/message-motion.js`): a message added to and removed
+from the date menu's list (0/25/50/75/100 ms), a notification card expanding and
+collapsing (0/50/100/150/200 ms), and the on-screen keyboard's extended-key
+popup opening and closing (0/50/75/100/150 ms). The script adds its own
+notifications, acknowledged so that no banner covers the list, and expands the
+card and shows the popup with the methods GNOME's expand button and long press
+call, not with pointer input. `scripts/tuna-message-motion-reference` distils
+`message-motion.json` under the same rules, and the `gnome-motion-reference`
+workflow runs both. **It has not been recorded yet**: no reference is committed,
+and no Tuna test compares these surfaces with GNOME
+([#2994](https://github.com/tuna-os/tuna-desktop/issues/2994)).
+
 `scripts/tuna-gnome-reference --ibus-candidates` records GNOME 51's own IBus
 candidate popup under a GTK 4 entry, and `scripts/tuna-ibus-candidates-reference`
 validates and distils it

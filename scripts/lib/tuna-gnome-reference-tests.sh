@@ -155,6 +155,18 @@ case "$1" in
                     done
                     exit 1
                 fi
+                if [ "$TUNA_GREF_TEST_MODE" = message-motion ]; then
+                    printf 'script %s\nGREF message motion done\n' "$(printf '%s\n' "$@" | grep '^GREF_SCRIPT=')"
+                    exit 0
+                fi
+                if [ "$TUNA_GREF_TEST_MODE" = message-motion-error ]; then
+                    for arg in "$@"; do
+                        case "$arg" in
+                            *:/out:Z) printf '{"stage":"card-expand","error":"fake card boom"}\n' >"${arg%:/out:Z}/message-motion.json" ;;
+                        esac
+                    done
+                    exit 1
+                fi
                 if [ "$TUNA_GREF_TEST_MODE" = shield-motion ]; then
                     printf 'script %s\nGREF shield motion done\n' "$(printf '%s\n' "$@" | grep '^GREF_SCRIPT=')"
                     exit 0
@@ -570,6 +582,22 @@ printf 'image synthetic\n' >"$TMP/fake-popup-motion/image.txt"
 python3 "$ROOT/scripts/tuna-popup-motion-reference" --capture "$TMP/fake-popup-motion" \
     --out "$TMP/fake-popup-motion-reference.json" >/dev/null
 
+# --message-motion likewise.
+mkdir -p "$TMP/message-motion"
+TUNA_GREF_TEST_MODE=message-motion TUNA_GREF_TEST_DIR="$TMP/message-motion" \
+    PODMAN="$TMP/podman" "$ROOT/scripts/tuna-gnome-reference" \
+        --message-motion --out "$TMP/out-message-motion" >"$TMP/message-motion.stdout" 2>"$TMP/message-motion.stderr"
+grep -Fxq 'script GREF_SCRIPT=message-motion.js' "$TMP/out-message-motion/gnome-shell.log"
+check_failure_log transient-motion 'GREF transient motion done' --message-motion
+grep -Fq "capture incomplete (no 'GREF message motion done')" "$TMP/transient-motion.stderr"
+check_failure_log message-motion-error 'message-motion.json: stage=card-expand error=fake card boom' --message-motion
+check_annotation message-motion-error 'message-motion.js stage=card-expand: fake card boom'
+[ "$(grep -c 'message-motion\.js' "$ROOT/tests/gnome-reference/run.sh")" = 2 ]
+node "$ROOT/scripts/lib/tuna-message-motion-tests.mjs" "$TMP/fake-message-motion"
+printf 'image synthetic\n' >"$TMP/fake-message-motion/image.txt"
+python3 "$ROOT/scripts/tuna-message-motion-reference" --capture "$TMP/fake-message-motion" \
+    --out "$TMP/fake-message-motion-reference.json" >/dev/null
+
 # --shield-motion likewise.
 mkdir -p "$TMP/shield-motion"
 TUNA_GREF_TEST_MODE=shield-motion TUNA_GREF_TEST_DIR="$TMP/shield-motion" \
@@ -594,6 +622,7 @@ grep -Fq -- '# --desktop-motion runs desktop-motion.js' "$TMP/help"
 grep -Fq -- '# --transient-motion runs transient-motion.js' "$TMP/help"
 grep -Fq -- '# --popup-motion runs popup-motion.js' "$TMP/help"
 grep -Fq -- '# --shield-motion runs shield-motion.js' "$TMP/help"
+grep -Fq -- '# --message-motion runs message-motion.js' "$TMP/help"
 [ "$(tail -n 1 "$TMP/help")" = '# PODMAN overrides the podman command (e.g. PODMAN="sudo -n podman").' ]
 TUNA_PARITY_PRIVATE_BUS=1 "$ROOT/scripts/tuna-parity-capture" --help >"$TMP/capture-help"
 grep -Fq -- '# --keyring-prompt-only writes just 25-keyring-unlock' "$TMP/capture-help"
@@ -1805,6 +1834,7 @@ python3 "$ROOT/scripts/lib/tuna-swipe-motion-reference-tests.py"
 python3 "$ROOT/scripts/lib/tuna-desktop-motion-reference-tests.py"
 python3 "$ROOT/scripts/lib/tuna-transient-motion-reference-tests.py"
 python3 "$ROOT/scripts/lib/tuna-popup-motion-reference-tests.py"
+python3 "$ROOT/scripts/lib/tuna-message-motion-reference-tests.py"
 python3 "$ROOT/scripts/lib/tuna-shield-motion-reference-tests.py"
 python3 "$ROOT/scripts/lib/tuna-overview-transitions-reference-tests.py"
 python3 "$ROOT/scripts/lib/tuna-pointer-a11y-reference-tests.py"

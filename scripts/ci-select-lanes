@@ -469,10 +469,10 @@ OWNED = [
     ("crates/extension/tests/broker.rs", ["gtk-shell"]),
     # GNOME 51 reference capture diagnostics, its workspace-motion,
     # workspace-swipe, swipe-motion, desktop-motion, transient-motion,
-    # popup-motion, shield-motion, overview-transitions, pointer-a11y, ibus-candidates, close-dialog and
+    # popup-motion, message-motion, shield-motion, overview-transitions, pointer-a11y, ibus-candidates, close-dialog and
     # keyring-prompt scripts and the workspace-motion, swipe-motion,
-    # desktop-motion, transient-motion, popup-motion, shield-motion, overview-transitions,
-    # pointer-a11y and ibus-candidates distillers are tested without the container in
+    # desktop-motion, transient-motion, popup-motion, message-motion, shield-motion,
+    # overview-transitions, pointer-a11y and ibus-candidates distillers are tested without the container in
     # desktop-proofs.
     ("scripts/tuna-gnome-reference", ["desktop-proofs"]),
     ("scripts/lib/tuna-gnome-reference-tests.sh", ["desktop-proofs"]),
@@ -509,6 +509,10 @@ OWNED = [
     ("tests/gnome-reference/popup-motion.js", ["desktop-proofs"]),
     # What GNOME 51 drew of those popup surfaces; no Tuna test reads it yet (#501).
     ("tests/gnome-reference/popup-motion-reference.json", ["desktop-proofs"]),
+    ("scripts/tuna-message-motion-reference", ["desktop-proofs"]),
+    ("scripts/lib/tuna-message-motion-reference-tests.py", ["desktop-proofs"]),
+    ("scripts/lib/tuna-message-motion-tests.mjs", ["desktop-proofs"]),
+    ("tests/gnome-reference/message-motion.js", ["desktop-proofs"]),
     ("scripts/tuna-shield-motion-reference", ["desktop-proofs"]),
     ("scripts/lib/tuna-shield-motion-reference-tests.py", ["desktop-proofs"]),
     ("scripts/lib/tuna-shield-motion-tests.mjs", ["desktop-proofs"]),
@@ -1120,6 +1124,7 @@ NO_LANE = [
     "tests/gnome-reference/desktop-motion.js",
     "tests/gnome-reference/transient-motion.js",
     "tests/gnome-reference/popup-motion.js",
+    "tests/gnome-reference/message-motion.js",
     "tests/gnome-reference/shield-motion.js",
     "tests/gnome-reference/overview-transitions.js",
     ".github/workflows/gnome-motion-reference.yml",
