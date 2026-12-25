@@ -18,6 +18,8 @@ name: gnome-motion-reference
 # scripts/tuna-message-motion-reference and
 # scripts/tuna-shield-motion-reference and print the distilled references
 # in the job log, ready to commit; a rejected capture fails the job.
+# scripts/lib/tuna-menu-close-pixels.py check-gnome also holds GNOME's
+# date-menu frames to Tuna's pixel checks; a mismatch fails the job.
 # Manual, and gates no pull request.
 on:
   workflow_dispatch:
@@ -160,6 +162,14 @@ jobs:
       - name: Distil and publish the GNOME 51 lock curtain and screen transition
         if: always() && steps.shield-motion.outcome != 'skipped'
         run: scripts/tuna-shield-motion-reference --capture "$PWD/gnome-reference-shield-motion" --out "$RUNNER_TEMP/shield-motion-reference.json" --publish
+      # P-AN-09: GNOME's own date-menu frames against the pixel checks Tuna's
+      # pass. Before the workspace steps, which keep the end of the log.
+      - name: Check GNOME 51's date menu in pixels
+        if: always()
+        run: |
+          scripts/ci-apt-get update
+          scripts/ci-apt-get install -y --no-install-recommends python3-pil
+          /usr/bin/python3 scripts/lib/tuna-menu-close-pixels.py check-gnome "$PWD/gnome-reference-transient-motion"
       - name: Distil and publish the GNOME 51 workspace switch
         if: always() && steps.workspace-switch.outcome == 'success'
         run: scripts/tuna-workspace-motion-reference --capture "$PWD/gnome-reference-workspace-motion" --out "$RUNNER_TEMP/workspace-motion-reference.json" --publish
