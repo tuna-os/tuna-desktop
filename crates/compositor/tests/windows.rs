@@ -9275,6 +9275,146 @@ fn strip_tab_indicators_stay_off_the_neighbouring_output() {
     assert_eq!(f.manager.tab_indicators(), []);
 }
 
+/// ADR 0019 slice 3: a column and its dialog have one owner, the primary,
+/// which a newly opened window joins. The columns follow a change of primary,
+/// and survive every output being unplugged.
+#[test]
+fn strip_columns_keep_one_owner_and_follow_the_primary() {
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(false);
+    f.comp.state.add_output("secondary", None, 1024, 768);
+    f.comp.state.set_output_location("secondary", (1280, 0));
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    // The first column takes in the second, and is tabbed.
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, HOME_KEYCODE]);
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, I_KEYCODE]);
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, W_KEYCODE]);
+
+    // A dialog over alpha, and a window opened in scroll mode.
+    let known: Vec<u64> = f.manager.window_ids().collect();
+    let qh = f.queue_a.handle();
+    let compositor = f.client_a.compositor.as_ref().unwrap();
+    let surface = compositor.create_surface(&qh, ());
+    let base = f.client_a.xdg_base.as_ref().unwrap();
+    let xdg = base.get_xdg_surface(&surface, &qh, ());
+    xdg.get_toplevel(&qh, ())
+        .set_parent(f.client_a.toplevel.as_ref());
+    surface.commit();
+    sync_client(&mut f.comp, &f.conn_a, &mut f.queue_a, &mut f.client_a);
+    f.manager.reconcile(&mut f.comp.state);
+    let dialog = f
+        .manager
+        .window_ids()
+        .find(|id| !known.contains(id))
+        .unwrap();
+    let (conn_d, mut queue_d, mut client_d) = connect(&mut f.comp);
+    map_toplevel(&mut f.comp, &conn_d, &mut queue_d, &mut client_d, "delta");
+    f.manager.reconcile(&mut f.comp.state);
+    let opened = f
+        .manager
+        .model()
+        .windows()
+        .find(|w| w.title == "delta")
+        .unwrap()
+        .id;
+    let columns = [f.id_a, f.id_b, f.id_c, opened];
+
+    // Every column window is listed once, under `output`, and it and the
+    // dialog are shown on that output only.
+    let check = |f: &ThreeFixture, output: &str, at: (i32, i32), size: (i32, i32)| {
+        let strips = f.manager.strips_summary();
+        let mut listed = Vec::new();
+        let mut shared = false;
+        for strip in strips.as_array().unwrap() {
+            for column in strip["columns"].as_array().unwrap() {
+                assert_eq!(strip["output"], output, "{strips}");
+                let members: Vec<u64> = column
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|id| id.as_u64().unwrap())
+                    .collect();
+                shared |= members.contains(&f.id_a) && members.contains(&f.id_b);
+                listed.extend(members);
+            }
+        }
+        listed.sort_unstable();
+        let mut expected = columns.to_vec();
+        expected.sort_unstable();
+        assert_eq!(listed, expected, "{strips}");
+        assert!(shared, "the tabbed column is kept: {strips}");
+        let rect = Rectangle::new(at.into(), size.into());
+        for id in columns.into_iter().chain([dialog]) {
+            assert_eq!(f.manager.window_clip(id), Some(rect), "window {id}");
+        }
+    };
+    check(&f, "tuna-0", (0, 0), (1280, 800));
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_c)));
+    let offset = f.manager.strip_offset();
+    assert!(offset > 0.0);
+
+    assert!(f.comp.state.set_primary("secondary"));
+    f.manager.reapply_derived_layouts(&mut f.comp.state);
+    f.manager.reconcile(&mut f.comp.state);
+    check(&f, "secondary", (1280, 0), (1024, 768));
+    let offset = f.manager.strip_offset();
+    assert!(offset > 0.0);
+
+    assert!(f.comp.state.remove_output("tuna-0"));
+    assert!(f.comp.state.remove_output("secondary"));
+    f.manager.reapply_derived_layouts(&mut f.comp.state);
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(f.manager.strip_offset(), offset);
+    f.comp.state.add_output("returned", None, 1024, 768);
+    f.manager.reapply_derived_layouts(&mut f.comp.state);
+    f.manager.reconcile(&mut f.comp.state);
+    check(&f, "returned", (0, 0), (1024, 768));
+    assert_eq!(f.manager.strip_offset(), offset);
+}
+
+/// A column on every workspace belongs to its home strip: the view of the
+/// strip it is shown over, switched to or scrolled, does not move it.
+#[test]
+fn strip_sticky_column_stays_put_while_another_strip_shows_and_scrolls() {
+    use tuna_shell_control::WindowAction;
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(true);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    assert!(f
+        .manager
+        .window_action(&mut f.comp.state, f.id_a, WindowAction::ToggleSticky));
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_c)));
+    while f.manager.step_strip_view(1.0 / 60.0) {}
+    let at = |f: &ThreeFixture| strip_drawn_geometry(&f.manager, f.id_a).unwrap().loc.x;
+    let rest = at(&f);
+    assert!(f.manager.strip_offset() > 0.0);
+
+    let stays = |f: &mut ThreeFixture, what: &str| {
+        for step in 0..60 {
+            assert_eq!(at(f), rest, "{what}, frame {step}");
+            f.manager.step_strip_view(1.0 / 60.0);
+        }
+    };
+    assert!(f.manager.switch_relative(&mut f.comp.state, 1));
+    stays(&mut f, "switching workspace");
+
+    // Enough columns on this workspace for its view to scroll.
+    let mut clients = Vec::new();
+    for title in ["delta", "epsilon", "zeta"] {
+        let (conn, mut queue, mut client) = connect(&mut f.comp);
+        map_toplevel(&mut f.comp, &conn, &mut queue, &mut client, title);
+        f.manager.reconcile(&mut f.comp.state);
+        clients.push((conn, queue, client));
+        stays(&mut f, "opening a window");
+    }
+    let before = f.manager.strip_offset();
+    assert!(before > 0.0);
+    assert!(f.manager.scroll_strip_view(&mut f.comp.state, -100.0));
+    assert!(f.manager.strip_offset() < before);
+    stays(&mut f, "scrolling this strip");
+    assert_eq!(f.manager.geometry(f.id_a).unwrap().loc.x, rest);
+}
+
 /// The overview's miniatures show a strip on a primary away from the
 /// origin as they do one at it (ADR 0019 slice 1): its windows and their
 /// dialogs are measured from the primary, not from the global origin.

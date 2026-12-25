@@ -75,10 +75,11 @@ checking the same user-visible claim on the real Marlin session:
                                  It applies at the next login and the shell
                                  does not read it (app-owned)
   V-SETTINGS-PRINTER-ADD P-ST-10 (report-only) stock Settings' Printers panel
-                                 is unlocked through the shell's polkit dialog
-                                 and Add Printer is clicked. Its dialog was
-                                 never recorded, so the gate dumps it and fails
-                                 there: adding a queue is still to do
+                                 is unlocked through the shell's polkit dialog;
+                                 its Add Printer dialog is given the address of
+                                 a print server on the guest's loopback and adds
+                                 that queue. CUPS has it, the shell's Printers
+                                 tile names it, and it is removed
   V-SETTINGS-NETWORK  P-ST-10    (report-only) real clicks on the Wired switch
                                  of stock Settings' Network panel take the
                                  VM's virtio-net device down and up again:
@@ -188,6 +189,13 @@ USERS_EVIDENCE_BYTES = 6000
 # Formats; the password is the lane's tuna-test account's (Containerfile).
 FORMAT_LABEL, FORMAT_REGION, FORMAT_CLICKS = "Germany (German)", "de_DE.UTF-8", 3
 UNLOCK_BUTTON, ADD_PRINTER_BUTTON, ADMIN_PASSWORD = "Unlock\u2026", "Add Printer\u2026", "tuna"
+# The dialog's frame and empty page as ci run 51782434998 dumped them. The
+# searching page's title is pp-new-printer-dialog.ui's: it was not recorded.
+ADD_DIALOG, NO_PRINTERS, SEARCHING = "Add Printer", "No Printers Found", "Searching for Printers"
+# How far into that page the first row of the device list is: GtkTreeView rows
+# are not in the accessibility tree.
+FIRST_ROW_Y = 24
+QMP_KEYS = {".": ("dot",), ":": ("shift", "semicolon")}
 PANEL_EVIDENCE_BYTES = 6000
 # Signed 16-bit PCM levels of the sink's monitor. The lane's sink is digital
 # (QEMU's `none` audio backend), so silence is zeros but for rounding; a theme
@@ -2043,11 +2051,20 @@ class ShellGates(Gates):
             time.sleep(0.6)
 
     # ---- V-SETTINGS-REGION and V-SETTINGS-PRINTER-ADD ---------------------
-    def settled_settings_node(self, role, name, timeout=20):
+    def settled_settings_node(self, role, name, timeout=20, toplevel=None):
         """Settings' `role` called `name`, once two reads in a row have it at the same place."""
         deadline, extents = time.monotonic() + timeout, None
         while True:
-            found, before = named_node(self.settings_tree(), role, name), extents
+            try:
+                nodes = self.settings_tree()
+            except GateError as error:
+                # Settings has its window before it is on the accessibility bus.
+                if "accessibility root is not unique" not in str(error) or time.monotonic() > deadline:
+                    raise
+                nodes = []
+            if toplevel:
+                nodes = [n for n in nodes if n.get("toplevel") == toplevel]
+            found, before = named_node(nodes, role, name), extents
             extents = found["extents"] if found else None
             if extents is not None and extents == before:
                 return found
@@ -2055,9 +2072,12 @@ class ShellGates(Gates):
                 raise GateError(f"Settings never showed a settled {role} {name!r}")
             time.sleep(0.5)
 
-    def click_settings(self, role, name):
+    def click_settings(self, role, name, toplevel=None):
         self.settings_focused()
-        extents = self.settled_settings_node(role, name)["extents"]
+        self.click_extents(self.settled_settings_node(role, name, toplevel=toplevel)["extents"], name or role)
+
+    def click_extents(self, extents, name):
+        """Click the middle of `extents` in Settings' focused window."""
         scene = self.state()["scene"]
         window = window_of(scene, scene["focused"])
         if window is None or window.get("app_id") != SETTINGS_APP_ID:
@@ -2154,34 +2174,75 @@ class ShellGates(Gates):
     def settings_printer_add(self):
         def release(evidence):
             evidence["released"] = self.printers("release")
+            if evidence["released"]["queues_left"]:
+                raise GateError(f"the queue was not removed: {evidence['released']['queues_left']}")
         return self.panel_gate("settings-printer-add", self.printer_added, release)
+
+    def authenticate(self, prompt):
+        """The shell's polkit dialog, raised by `prompt`, answered with the password."""
+        self.see(lambda n: has(n, AUTHENTICATION), f"{prompt}: the shell showed no {AUTHENTICATION} dialog")
+        self.frame("settings-printer-add-polkit")
+        self.see(lambda n: has(n, "Password"), "the polkit dialog showed no Password entry")
+        time.sleep(1.0)  # the entry takes keys once polkit's helper has asked
+        self.type_name(ADMIN_PASSWORD)
+        self.see(lambda n: not has(n, AUTHENTICATION), "the polkit dialog stayed up after the password")
+
+    def find_printer(self, address):
+        """Give the Add Printer dialog a print server's address and add the
+        one queue it then lists."""
+        self.settings_until(lambda n: any(node.get("toplevel") == ADD_DIALOG for node in n),
+                            "Add Printer opened no dialog")
+        page = self.settled_settings_node("grouping", NO_PRINTERS, toplevel=ADD_DIALOG)["extents"]
+        self.click_settings("entry", "", toplevel=ADD_DIALOG)
+        for char in address:  # no Return: the entry searches as it changes
+            self.qmp.keys(*QMP_KEYS.get(char, (char,)))
+        self.settings_until(lambda n: not any(node["name"] in (NO_PRINTERS, SEARCHING) for node in n),
+                            f"the Add Printer dialog showed no printer at {address}", timeout=30)
+        time.sleep(2.0)  # the other searches of that address may still add rows
+        x, y, width, _ = page
+        self.click_extents([x, y, width, 2 * FIRST_ROW_Y], "the first printer")
+        self.frame("settings-printer-add-found")
+        self.click_settings("button", "Add", toplevel=ADD_DIALOG)
+
+    def await_queue(self, evidence):
+        """CUPS' new queue, by name; polkit may ask once more on the way."""
+        deadline, asked = time.monotonic() + 30, False
+        while True:
+            queues = evidence["added"] = self.printers("queue")["queues"]
+            if queues:
+                return next(iter(queues))
+            if not asked and has(self.dump()["nodes"], AUTHENTICATION):
+                asked = evidence["asked_again"] = True
+                self.authenticate("Add")
+            if time.monotonic() > deadline:
+                raise GateError("Settings' Add Printer dialog added it, but CUPS has no queue for it")
+            time.sleep(0.5)
 
     def printer_added(self, evidence):
         self.idle_desktop()
-        self.printers("start")
+        address = self.printers("start")["address"]
         try:
             self.printers("settings")
             self.click_settings("button", UNLOCK_BUTTON)
-            self.see(lambda n: has(n, AUTHENTICATION), f"Unlock: the shell showed no {AUTHENTICATION} dialog")
-            self.frame("settings-printer-add-polkit")
-            self.see(lambda n: has(n, "Password"), "the polkit dialog showed no Password entry")
-            time.sleep(1.0)  # the entry takes keys once polkit's helper has asked
-            self.type_name(ADMIN_PASSWORD)
-            self.see(lambda n: not has(n, AUTHENTICATION), "the polkit dialog stayed up after the password")
+            self.authenticate("Unlock")
             self.settings_until(lambda n: not named_node(n, "button", UNLOCK_BUTTON),
                                 "Settings stayed locked after the authentication")
             evidence["unlocked"] = True
             self.click_settings("button", ADD_PRINTER_BUTTON)
-            self.settings_until(lambda n: any(canonical_role(node["role"]) == "dialog" for node in n),
-                                "Add Printer opened no dialog")
-            time.sleep(2.0)  # its device list fills after it shows
-            # Nothing has recorded this dialog's names, so it is dumped, not driven.
-            raise GateError("Settings unlocked through the shell's polkit dialog and opened Add Printer; the add step "
-                            "is still to do, as the dialog's names are unrecorded "
-                            "(shell-gates/settings-printer-add-tree.json)")
+            self.find_printer(address)
+            queue = self.await_queue(evidence)
+            self.qmp.keys("meta_l", "s")
+            try:
+                self.see(lambda n: has(n, queue), f"the shell's Printers tile never named {queue}")
+                self.frame("settings-printer-add-shell")
+            finally:
+                self.close_quick_settings("Do Not Disturb")
         except GateError:
             evidence["journal"] = self.attempt(lambda: self.printers("journal"))
             raise
+        return (f"stock Settings' Add Printer dialog, unlocked through the shell's polkit dialog, added the queue "
+                f"{queue} from a print server on the guest's loopback; CUPS had it, the shell's Printers tile named "
+                "it, and it was removed (shell-gates/settings-printer-add.json)")
 
     # ---- V-TILING-KEYS ----------------------------------------------------
     def tiling(self):

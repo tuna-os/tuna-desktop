@@ -752,9 +752,10 @@ itself. A sandboxed app must not be given this bus name.
 
 **Confirming a share change (#3088).** A design that **passed two
 [security reviews](#security-review) with required changes**, which are in the
-text below. Only the shell's rules for when a dialog may show and count as a
-yes are implemented (`crates/shell-host/src/share_prompt.rs`); nothing calls
-them yet. Code that creates, changes or removes a
+text below. Only the compositor's `org.tuna.Shell.Identity` and the shell's rules
+for when a dialog may show and count as a yes
+(`crates/shell-host/src/share_prompt.rs`) are implemented; nothing calls either
+yet. Code that creates, changes or removes a
 share needs its own security review, and must meet the review's
 [conditions](#conditions), before it merges.
 
@@ -838,10 +839,11 @@ service could be covered or imitated. The shell would serve
   `tuna-shell-gtk` that a program started on a compositor of its own, to press
   the button there, is not accepted: it declared nothing to the compositor that
   owns `org.tuna.Shell.Identity`.
-- The compositor does not give these names to other programs today. It would
-  serve `org.tuna.Shell.Identity1.ListShellNames` (`() → as`) under the name
-  `org.tuna.Shell.Identity`, held from session start and not replaceable. The
-  service calls the unique name that owns it, after checking that it runs the
+- The compositor serves `org.tuna.Shell.Identity1.ListShellNames` (`() → as`,
+  at `/org/tuna/Shell/Identity`) under the name `org.tuna.Shell.Identity`, held
+  from session start and not replaceable
+  ([#3174](https://github.com/tuna-os/tuna-desktop/issues/3174)). The
+  service would call the unique name that owns it, after checking that it runs the
   installed `tuna-compositor`.
 - *Only the hardware session.* A compositor takes `org.tuna.Shell.Identity` only
   when it runs a person's session on its DRM backend: never nested (winit), and
@@ -917,11 +919,10 @@ change access, remove access), with:
   share, or a link or share they made. A removal dialog says that this share
   ends, and never that access ends. For a removal of a share with a person or a
   group, it also says that links and shares they made of the file may stay or be
-  removed, depending on the server. The second review read that Nextcloud keeps
-  them and moves them to the person who made the removed share
-  (`promoteReshares`); finding 17 of the first says that public links made
-  through the share are deleted. Which holds depends on the server and is **not
-  verified**, so the dialog promises neither, and condition 4 measures it;
+  removed, depending on the server. Nextcloud 35.0.4 deletes their public links
+  and keeps their further shares
+  ([measured](#measured-against-nextcloud-3504)). Other versions may differ, so
+  the dialog promises neither;
 - the access, "can view" or "can edit"; for a change, both before and after. A
   share with a person or group that also lets them share the file on says so.
   A change (`PUT` with 1 or 3) takes that right (16) away, and then the "after"
@@ -989,8 +990,9 @@ nothing: `Offline` or `Failed`. If the file, or anything the dialog showed of
 the share or the recipient, is different, it sends nothing and the call is
 `Changed`. Otherwise it sends one request with exactly the confirmed values.
 It sends no `expireDate`, `password` or `attributes`, so that the server's
-defaults for links apply. A server that requires a password refuses the request,
-which is `Failed`.
+defaults for links apply. A server that requires a password refuses a new link,
+which is `Failed`. It does not refuse a change of an older link without one
+([measured](#measured-against-nextcloud-3504)).
 Nothing is queued, retried or stored, so a restart or being offline loses the
 request, never repeats it. A confirmation is used once.
 
@@ -2075,6 +2077,40 @@ be met, the code must refuse the change.
    expiry is not a difference. Record what removing a share does to the links and
    shares its recipient made.
 5. Its own security review of the code.
+
+### Measured against Nextcloud 35.0.4
+
+`scripts/tuna-nextcloud-share-probe` sends the requests of condition 4 to a real
+Nextcloud **35.0.4** (SQLite, default apps) and fails if an answer differs from
+the ones below. CI runs it on the official `nextcloud:35.0.4-apache` image,
+pinned by digest (`G-CLOUDDRIVE-NEXTCLOUD-SHARES`). It measures the server
+only: there is no share code yet, so what the service does with these answers is
+still untested, and condition 4 is **not yet met**.
+
+| Case | Answer |
+| --- | --- |
+| Person and group share at view (1) and edit (3), changed to the other | As requested; no password or expiry |
+| Public link at view and edit, changed to the other | 17 and 19: the server adds the right to share on (16) |
+| A removed share id, or one that never existed | `GET` and `DELETE`: 404, `Wrong share ID, share does not exist` |
+| Signed in with the e-mail address | `uid_owner`, `uid_file_owner` and the principal give the user id, not the address |
+| A group share a third person made of another's file, seen by a member | `can_edit` and `can_delete` false |
+| That member's `DELETE` | Success. The member loses the share and the file (404); the group share stays |
+| Removing a person or group share whose recipient made a public link and a further share | The link is deleted; the further share stays and its `uid_owner` becomes the file's owner |
+| Default or enforced link expiry: new link | The server adds an expiry, about 7 days ahead |
+| Enforced link password: new link without one | 403, `Passwords are enforced for link and mail shares` |
+| Enforced link password: new link with one | `share_with` is `redacted`, not empty |
+| Any of the three policies: person share | Unaffected |
+| Any of the three policies: an older link without expiry or password, changed to edit | **Success, and it still has neither** |
+| Any of the three policies: change or removal of a link | Succeeds |
+| More than 20 new shares by one account in 10 minutes | 429 with an empty body, not an OCS answer |
+
+For the code that changes shares:
+
+- Widening an older link on a server that enforces passwords or expiry is a
+  **difference from the design**, which expects such a server to refuse. By
+  condition 4 it must not end in success, so that code has to refuse the change.
+- It must not compare `share_with` of a public link.
+- It must take a 429 without a body as a refusal.
 
 ### Second review
 

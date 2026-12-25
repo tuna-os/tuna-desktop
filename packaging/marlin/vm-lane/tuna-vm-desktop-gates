@@ -37,6 +37,8 @@ session-user GTK fixtures it launches from this same file:
   --screensaver-user-keys    which gates-screensaver keys the user has set
   --notify-monitor NONCE     the session bus's NotificationClosed and
                              ActionInvoked signals, one JSON line each
+  --fake-cups NONCE          loopback print server for V-SETTINGS-PRINTER-ADD:
+                             one queue over IPP, and its PPD
   --portal-server NONCE      local HTTP server for V-CAPTIVE-PORTAL: redirects
                              /nm-check in portal mode or answers online
   --portal-session OP [ARG]  session-bus helper for V-CAPTIVE-PORTAL
@@ -74,6 +76,7 @@ import pwd
 import re
 import shutil
 import signal
+import socket
 import struct
 import subprocess
 import sys
@@ -678,7 +681,7 @@ def a11y_dump(everything=False, whole=False):
     apps = [desktop.get_child_at_index(i) for i in range(min(desktop.get_child_count(), 64))]
     apps = [a for a in apps if a is not None and a.get_process_id() == shell]
     if len(apps) != 1:
-        raise RuntimeError("the application's accessibility root is not unique")
+        raise RuntimeError(f"the application's accessibility root is not unique ({len(apps)} roots)")
     nodes, lost, visited = [], [], 0
     pending = [(apps[0], None, 0, True)]
     while pending:
@@ -3816,24 +3819,165 @@ def region(action, key):
 
 # ---- V-SETTINGS-PRINTER-ADD ------------------------------------------------
 
+FAKE_CUPS_PORT, FAKE_QUEUE = 8631, "tuna-loopback"
+# The least a queue's driver description needs: one page size and font.
+FAKE_PPD = """*PPD-Adobe: "4.3"
+*FormatVersion: "4.3"
+*FileVersion: "1.0"
+*LanguageVersion: English
+*LanguageEncoding: ISOLatin1
+*PCFileName: "TUNA.PPD"
+*Manufacturer: "Tuna"
+*Product: "(Tuna Loopback)"
+*ModelName: "Tuna Loopback"
+*ShortNickName: "Tuna Loopback"
+*NickName: "Tuna Loopback"
+*PSVersion: "(3010.000) 0"
+*LanguageLevel: "3"
+*ColorDevice: False
+*DefaultColorSpace: Gray
+*FileSystem: False
+*Throughput: "1"
+*LandscapeOrientation: Plus90
+*TTRasterizer: Type42
+*cupsFilter: "application/vnd.cups-pdf 0 -"
+*OpenUI *PageSize/Media Size: PickOne
+*OrderDependency: 10 AnySetup *PageSize
+*DefaultPageSize: A4
+*PageSize A4/A4: "<</PageSize[595 842]>>setpagedevice"
+*CloseUI: *PageSize
+*OpenUI *PageRegion: PickOne
+*OrderDependency: 10 AnySetup *PageRegion
+*DefaultPageRegion: A4
+*PageRegion A4/A4: "<</PageSize[595 842]>>setpagedevice"
+*CloseUI: *PageRegion
+*DefaultImageableArea: A4
+*ImageableArea A4/A4: "0 0 595 842"
+*DefaultPaperDimension: A4
+*PaperDimension A4/A4: "595 842"
+*DefaultFont: Courier
+*Font Courier: Standard "(001.000)" Standard ROM
+"""
+
+
+def ipp_attribute(tag, name, value):
+    data = value.to_bytes(1 if tag == 0x22 else 4, "big") if isinstance(value, int) else value.encode()
+    return (bytes([tag]) + len(name).to_bytes(2, "big") + name.encode()
+            + len(data).to_bytes(2, "big") + data)
+
+
+def ipp_reply(request, port):
+    """The answer of a CUPS server with one queue and no default to an IPP
+    request: CUPS-Get-Printers and Get-Printer-Attributes describe the queue,
+    CUPS-Get-Default finds nothing, and anything else succeeds empty."""
+    operation = int.from_bytes(request[2:4], "big")
+    status = 0x0406 if operation == 0x4001 else 0  # client-error-not-found
+    reply = (request[:2] + status.to_bytes(2, "big") + request[4:8] + b"\x01"
+             + ipp_attribute(0x47, "attributes-charset", "utf-8")
+             + ipp_attribute(0x48, "attributes-natural-language", "en"))
+    if operation in (0x4002, 0x000B):
+        reply += b"\x04" + b"".join(ipp_attribute(*attribute) for attribute in (
+            (0x42, "printer-name", FAKE_QUEUE),
+            (0x45, "printer-uri-supported", f"ipp://127.0.0.1:{port}/printers/{FAKE_QUEUE}"),
+            (0x41, "printer-location", "VM loopback"),
+            (0x23, "printer-state", 3), (0x22, "printer-is-accepting-jobs", 1)))
+    return reply + b"\x03"
+
+
+def fake_cups_server():
+    """A print server on loopback only, for Settings' Add Printer dialog to
+    find by address: IPP over POST, and the queue's PPD over GET."""
+    import http.server
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def answer(self, status, kind, body):
+            self.send_response(status)
+            self.send_header("Content-Type", kind)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_POST(self):
+            request = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            if len(request) < 8:
+                return self.answer(400, "text/plain", b"")
+            self.answer(200, "application/ipp", ipp_reply(request, self.server.server_address[1]))
+
+        def do_GET(self):
+            if self.path != f"/printers/{FAKE_QUEUE}.ppd":
+                return self.answer(404, "text/plain", b"")
+            self.answer(200, "application/vnd.cups-ppd", FAKE_PPD.encode())
+
+    return http.server.ThreadingHTTPServer(("127.0.0.1", FAKE_CUPS_PORT), Handler)
+
+
+def fake_cups_pids(key):
+    pids = []
+    for proc in pathlib.Path("/proc").glob("[0-9]*"):
+        try:
+            cmdline = (proc / "cmdline").read_bytes().split(b"\0")
+        except (FileNotFoundError, ProcessLookupError, PermissionError):
+            continue
+        if b"--fake-cups" in cmdline and key.encode() in cmdline:
+            pids.append(int(proc.name))
+    return pids
+
+
+def loopback_queues():
+    """CUPS' queues whose device is the loopback server, as name: URI."""
+    # lpstat exits nonzero when there is no queue at all.
+    listed = subprocess.run(["lpstat", "-v"], capture_output=True, text=True, timeout=15, check=False,
+                            env={**os.environ, "LC_ALL": "C"}).stdout
+    found = re.findall(r"^device for ([^:]+): (\S+)$", listed, re.MULTILINE)
+    return {name: uri for name, uri in found if f"127.0.0.1:{FAKE_CUPS_PORT}/" in uri}
+
+
 def printers(action, key):
-    """V-SETTINGS-PRINTER-ADD: stock Settings on its Printers panel. `journal`
-    only explains a step that failed. No queue is added yet."""
+    """V-SETTINGS-PRINTER-ADD: stock Settings on its Printers panel, beside a
+    loopback print server for it to find. No action adds a queue: only
+    Settings may, and `release` removes what it added. `journal` only explains
+    a step that failed."""
     saved = pathlib.Path(f"/run/tuna-vm-printers-{key}.json")
     if action == "start":
+        if saved.exists() or loopback_queues():
+            raise RuntimeError("a printer case already exists")
         saved.write_text(json.dumps({"since": int(time.time())}))
-        return {"started": True}
+        subprocess.Popen([sys.executable, SELF, "--fake-cups", key], stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+
+        def listening():
+            try:
+                socket.create_connection(("127.0.0.1", FAKE_CUPS_PORT), 1).close()
+                return True
+            except OSError:
+                return False
+        wait_for(listening, 10, "the loopback print server did not start")
+        return {"started": True, "address": f"127.0.0.1:{FAKE_CUPS_PORT}"}
     if action == "settings":
         return start_unit_settings(key, "printers")
+    if action == "queue":
+        return {"queues": loopback_queues()}
     if action == "journal":
         return {"lines": journal_lines(json.loads(saved.read_text())["since"], "_SYSTEMD_UNIT=cups.service",
-                                       "_SYSTEMD_UNIT=polkit.service", width=320)}
+                                       "_SYSTEMD_UNIT=polkit.service", "+",
+                                       f"_SYSTEMD_USER_UNIT={settings_unit(key)}", width=320)}
     if action != "release":
         raise ValueError("unknown printers action")
+    left = []
     if saved.exists():
-        close_unit_settings(key)
+        try:
+            close_unit_settings(key)
+        finally:
+            try:
+                for name in loopback_queues():
+                    subprocess.run(["lpadmin", "-x", name], timeout=15, check=True)
+                left = sorted(loopback_queues())
+            finally:
+                terminate(fake_cups_pids(key), "loopback print server")
         saved.unlink()
-    return {"released": True}
+    return {"released": True, "queues_left": left}
 
 
 # ---- V-TOUCHPAD-SWIPE ------------------------------------------------------
@@ -4002,6 +4146,10 @@ def main():
         return
     if len(sys.argv) == 3 and sys.argv[1] == "--notify-monitor":
         notify_monitor(nonce(sys.argv[2]))
+        return
+    if len(sys.argv) == 3 and sys.argv[1] == "--fake-cups":
+        nonce(sys.argv[2])
+        fake_cups_server().serve_forever()
         return
     if len(sys.argv) == 3 and sys.argv[1] == "--portal-server":
         portal_server(nonce(sys.argv[2]))

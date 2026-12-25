@@ -664,7 +664,7 @@ class Wiring(unittest.TestCase):
         self.assertNotIn("tuna-vm-a11y-prefs", (GUEST.parent / "Containerfile").read_text())
         self.assertTrue(os.access(GUEST, os.X_OK))
         ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
-        self.assertIn("- run: python3 scripts/tests/test_vm_a11y_prefs.py\n", ci)
+        self.assertIn(" python3 scripts/tests/test_vm_a11y_prefs.py\n", ci)
         self.assertRegex(ci, r"if: \$\{\{ !cancelled\(\) \}\}\n\s+run: >-\n\s+"
                              r"python3 scripts/lib/vm_a11y_prefs\.py compare --report-only\s+"
                              r"--gnome native-reference-in/gnome/a11y-prefs/member\.json\s+"

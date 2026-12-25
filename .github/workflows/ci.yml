@@ -517,8 +517,6 @@ jobs:
       # `dash -n` on every `sh` script and every file one sources: one that only
       # bash can parse stops a lane midway (dash is /bin/sh here). It also
       # shellchecks each scripts/lib/*.sh without a bash shebang as sh (#2293).
-      - run: python3 scripts/tests/test_sh_syntax.py
-      - run: python3 scripts/tests/test_proof_shard_helpers.py
       - run: python3 scripts/tests/test_mosaic_tour_menu_click.py
       # G-SEARCH-PROVIDER-SETTINGS's second stub identity and order check (#365).
       - run: python3 scripts/tests/test_search_provider_settings.py
@@ -554,7 +552,6 @@ jobs:
         run: scripts/tuna-doc-refs --base "$DOC_REFS_BASE"
       - run: python3 scripts/lib/tuna-soak-tests.py
       - run: python3 scripts/lib/tuna-resource-sample-tests.py
-      - run: python3 scripts/lib/vm-boot-tests.py
       - run: python3 scripts/lib/try-tuna-desktop-tests.py
       - run: python3 scripts/lib/ci-runner-guard-tests.py
       - run: python3 scripts/lib/ci-artifact-compression-tests.py
@@ -564,12 +561,12 @@ jobs:
       # The one automatic rerun of ci and its quarantine list (#2112).
       - run: python3 scripts/tests/test_ci_rerun.py
       - run: python3 scripts/tests/test_ci_apt_get.py
+      - run: python3 scripts/tests/test_ci_side_by_side.py
       - run: shellcheck scripts/ci-apt-get
       - run: python3 scripts/tests/test_ci_prepare_artifacts.py
       # The runner of ci.yml jobs on Pipelines-as-Code (.tekton/).
       - run: python3 scripts/tests/test_ci_pac_job.py
       - run: python3 scripts/tests/test_vm_guest_agent_deadline.py
-      - run: python3 scripts/tests/test_vm_native_await.py
       # The native Core-app host driver and guest observers (#1004). The
       # desktop and media payload tests need the system PIL and PyYAML.
       - run: /usr/bin/python3 scripts/tests/test_core_apps_desktop.py
@@ -603,23 +600,17 @@ jobs:
       - run: python3 scripts/tests/test_vm_notify_sound.py
       - run: python3 scripts/tests/test_vm_notify_settings.py
       - run: python3 scripts/tests/test_vm_usb_protection.py
-      - run: python3 scripts/tests/test_vm_lock_fprint.py
       - run: python3 scripts/tests/test_vm_lock_smartcard.py
       - run: python3 scripts/tests/test_vm_lock_keyring.py
       - run: python3 scripts/tests/test_vm_lock_user_switch.py
       - run: python3 scripts/tests/test_vm_lock_second_user.py
-      - run: python3 scripts/tests/test_vm_retention.py
       - run: python3 scripts/tests/test_vm_multitasking.py
-      - run: python3 scripts/tests/test_vm_app_integration.py
       - run: python3 scripts/tests/test_vm_removable_media.py
       - run: python3 scripts/tests/test_vm_mount_handler.py
       - run: python3 scripts/tests/test_vm_encrypted_media.py
       - run: python3 scripts/tests/test_gnome_reference_guest.py
       - run: python3 scripts/tests/test_colour_registry_retry.py
       - run: python3 scripts/tests/test_native_switcher_reference.py
-      - run: python3 scripts/tests/test_overview_recording.py
-      - run: python3 scripts/lib/maintained-media-tests.py
-      - run: python3 scripts/lib/tuna-walkthrough-freshness-tests.py
       - run: python3 scripts/tests/test_native_product.py
       - run: python3 scripts/tests/test_maintained_media_refresh.py
       - name: Reject stale proposed canonical media against actual main source inputs
@@ -628,26 +619,20 @@ jobs:
           MEDIA_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
         run: python3 scripts/tuna-maintained-media-refresh --verify-if-changed "$MEDIA_BASE_SHA"
       - run: python3 scripts/tests/test_disk_guard.py
-      - run: python3 scripts/tests/test_reaper.py
       # Nested proofs end every process they start, on pass, fail and signal (#1082).
-      - run: python3 scripts/tests/test_proof_session.py
       - run: python3 scripts/tests/test_process_metrics.py
       - run: python3 scripts/tests/test_local_timeout.py
       - run: /usr/bin/python3 scripts/tests/test_vm_strip_acceptance.py
       - run: python3 scripts/tests/test_vm_strip_fixture_owner.py
       - run: python3 scripts/tests/test_vm_strip_image.py
       - run: python3 scripts/tests/test_vm_strip_stationary_edge.py
-      - run: python3 scripts/tests/test_vm_desktop_gates.py
       - run: python3 scripts/tests/test_vm_background_persist.py
       - run: python3 scripts/tests/test_vm_background_suspend.py
-      - run: python3 scripts/tests/test_vm_wm_gates.py
       - run: python3 scripts/tests/test_vm_custom_shortcuts.py
-      - run: python3 scripts/tests/test_vm_shell_gates.py
       - run: python3 scripts/tests/test_vm_search_gates.py
       - run: python3 scripts/tests/test_vm_suite_search.py
       - run: python3 scripts/tests/test_vm_lockdown_gates.py
       - run: python3 scripts/tests/test_vm_input_aids.py
-      - run: python3 scripts/tests/test_vm_a11y_prefs.py
       - run: python3 scripts/tests/test_vm_settings_probe.py
       # The service-identity probe must compile under the strict -std=c11
       # -Werror flags the image build uses (#1793 merge groups).
@@ -680,16 +665,13 @@ jobs:
       # The Scrolling tour gate says which step was lost (#2980).
       - run: python3 scripts/lib/tour-overlay-proof-tests.py
       - run: python3 scripts/lib/tuna-beta-plan-tests.py
-      - run: python3 scripts/lib/ci-select-lanes-tests.py
       - run: python3 scripts/lib/ci-select-workflows-tests.py
       - run: python3 scripts/lib/tuna-aur-recipe-tests.py
       - run: python3 scripts/lib/tuna-copr-srpm-tests.py
-      - run: python3 scripts/lib/tuna-orca-speech-tests.py
       - run: python3 scripts/tests/test_identity_live_proof.py
       - run: python3 scripts/lib/marlin-kernel-tests.py
       - run: python3 scripts/lib/gnome-drained-tests.py
       - run: python3 scripts/lib/mutter-profiler-integrity-tests.py
-      - run: python3 scripts/lib/tuna-perf-payload-tests.py
       - run: python3 scripts/lib/tuna-perf-reference-tests.py
       - run: python3 scripts/lib/tuna-overview-receipt-tests.py
       - run: python3 scripts/ibus-property-proof-tests.py
@@ -715,8 +697,6 @@ jobs:
           python3 scripts/tests/test_auth_proof_process.py
       - run: python3 scripts/tests/test_minimize_ci_freeze.py
       - run: python3 scripts/tests/test_minimize_brightness_controls.py
-      - run: python3 scripts/tests/test_wb_shell_contract.py
-      - run: python3 scripts/tests/test_state_snapshot.py
       - run: python3 scripts/lib/window-lifecycle-proof-tests.py
       # Gate proofs and contract suites omitted from CI (#737).
       - run: python3 scripts/tests/test_wb_notice_button_mapping.py
@@ -725,7 +705,6 @@ jobs:
       - run: python3 scripts/lib/tuna-wellbeing-action-proof-tests.py
       - run: python3 scripts/lib/tuna-wellbeing-probe-bind-tests.py
       - run: python3 scripts/lib/night-light-pixels-tests.py
-      - run: python3 scripts/lib/menu-close-pixels-tests.py
       - run: python3 scripts/lib/xkeycode-tap-tests.py
       - run: /usr/bin/python3 scripts/tests/test_night_light_reader_contract.py
       - name: Check benchmark export provenance and owned resource cleanup
@@ -778,6 +757,34 @@ jobs:
           command -v glib-compile-schemas
           command -v timeout
       - run: /usr/bin/python3 scripts/tests/test_stock_slideshow_proof.py
+      # The slowest suites, longest first, on all cores: one after another they
+      # took 9 of this job's 13 min, and every merge waits for this job.
+      - name: Run the slow script tests side by side
+        run: |
+          scripts/ci-side-by-side <<'TESTS'
+          python3 scripts/lib/vm-boot-tests.py
+          python3 scripts/lib/maintained-media-tests.py
+          python3 scripts/lib/menu-close-pixels-tests.py
+          python3 scripts/tests/test_sh_syntax.py
+          python3 scripts/tests/test_proof_shard_helpers.py
+          python3 scripts/tests/test_vm_native_await.py
+          python3 scripts/tests/test_vm_lock_fprint.py
+          python3 scripts/tests/test_vm_retention.py
+          python3 scripts/tests/test_vm_app_integration.py
+          python3 scripts/tests/test_overview_recording.py
+          python3 scripts/lib/tuna-walkthrough-freshness-tests.py
+          python3 scripts/tests/test_reaper.py
+          python3 scripts/tests/test_proof_session.py
+          python3 scripts/tests/test_vm_desktop_gates.py
+          python3 scripts/tests/test_vm_wm_gates.py
+          python3 scripts/tests/test_vm_shell_gates.py
+          python3 scripts/tests/test_vm_a11y_prefs.py
+          python3 scripts/lib/ci-select-lanes-tests.py
+          python3 scripts/lib/tuna-orca-speech-tests.py
+          python3 scripts/lib/tuna-perf-payload-tests.py
+          python3 scripts/tests/test_wb_shell_contract.py
+          python3 scripts/tests/test_state_snapshot.py
+          TESTS
       - name: Test polkit helper stub protocol
         run: python3 scripts/tests/test_tuna_polkit_helper_stub.py
 
@@ -2106,6 +2113,28 @@ jobs:
             cat "$RUNNER_TEMP/clouddrive/catalogue.log"
             exit 1
           fi
+      # Which compositor tells the service the shell's bus names (#3174,
+      # ADR 0020 condition 3): the interface and its DRM and greeter gate on
+      # a private dbus-daemon, and the real nested compositor. Appends to the
+      # assertions of the step above.
+      - name: Verify the shell identity for share confirmation
+        if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
+          TUNA_REQUIRE_SHELL_IDENTITY_RUNTIME: "1"
+        run: |
+          mkdir -p "$RUNNER_TEMP/clouddrive"
+          if cargo test --locked -p tuna-compositor --lib shell_identity_dbus::tests:: > "$RUNNER_TEMP/clouddrive/shell-identity.log" 2>&1 \
+            && grep -q '^test result: ok. 4 passed' "$RUNNER_TEMP/clouddrive/shell-identity.log" \
+            && env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET xvfb-run -a cargo test --locked -p tuna-compositor --test shell_identity_runtime > "$RUNNER_TEMP/clouddrive/shell-identity-runtime.log" 2>&1 \
+            && grep -q '^test result: ok. 1 passed' "$RUNNER_TEMP/clouddrive/shell-identity-runtime.log"; then
+            cat "$RUNNER_TEMP/clouddrive/shell-identity.log" "$RUNNER_TEMP/clouddrive/shell-identity-runtime.log"
+            printf '%s\n' 'G-CLOUDDRIVE-SHELL-IDENTITY pass org.tuna.Shell.Identity lists only the declared names of the supervised shell and cannot be replaced; only the DRM backend outside greeter mode takes it, and the real compositor run nested, as the greeter or for initial setup leaves it free' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+          else
+            cat "$RUNNER_TEMP/clouddrive/shell-identity.log"
+            cat "$RUNNER_TEMP/clouddrive/shell-identity-runtime.log" || true
+            exit 1
+          fi
       # The service's search for the shell's overview (#1978), on the same
       # stand-ins, and the shipped provider files as the shell reads them.
       # Appends to the assertions of the step above.
@@ -2164,6 +2193,37 @@ jobs:
           else
             cat "$RUNNER_TEMP/clouddrive/recent.log"
             cat "$RUNNER_TEMP/clouddrive/privacy.log" || true
+            exit 1
+          fi
+      # The server behaviour ADR 0020's share conditions rest on (#3088),
+      # against a real Nextcloud of the recorded version. No share code runs.
+      - name: Measure Nextcloud's share behaviour
+        if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
+        env:
+          NEXTCLOUD_IMAGE: docker.io/library/nextcloud:35.0.4-apache@sha256:8c1f902eaa3790823facb734357a6697d606ef483a19a9db2b4999635085cfe1
+        run: |
+          mkdir -p "$RUNNER_TEMP/clouddrive"
+          TUNA_NC_ADMIN_PASSWORD="Pr0be!$(openssl rand -hex 16)"
+          export TUNA_NC_ADMIN_PASSWORD
+          container=$(NEXTCLOUD_ADMIN_PASSWORD="$TUNA_NC_ADMIN_PASSWORD" docker run -d -p 127.0.0.1:8099:80 \
+            -e SQLITE_DATABASE=nextcloud -e NEXTCLOUD_ADMIN_USER=admin -e NEXTCLOUD_ADMIN_PASSWORD \
+            -e NEXTCLOUD_TRUSTED_DOMAINS=127.0.0.1 "$NEXTCLOUD_IMAGE")
+          trap 'docker rm -f "$container" >/dev/null' EXIT
+          installed=
+          for _ in $(seq 120); do
+            if curl -fsS http://127.0.0.1:8099/status.php 2>/dev/null | grep -q '"installed":true'; then
+              installed=1
+              break
+            fi
+            sleep 2
+          done
+          if [[ -n "$installed" ]] \
+            && timeout 600 python3 scripts/tuna-nextcloud-share-probe http://127.0.0.1:8099 > "$RUNNER_TEMP/clouddrive/nextcloud.log" 2>&1; then
+            cat "$RUNNER_TEMP/clouddrive/nextcloud.log"
+            printf '%s\n' 'G-CLOUDDRIVE-NEXTCLOUD-SHARES pass A real Nextcloud 35.0.4 answers the share requests of ADR 0020 as recorded there: each kind at view and edit, a removed share id, the user id of another sign-in name, a third person group share, removal of a reshared share, link expiry and password policies and the share rate limit' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+          else
+            cat "$RUNNER_TEMP/clouddrive/nextcloud.log" || true
+            docker logs "$container" | tail -50
             exit 1
           fi
       - uses: actions/upload-artifact@v7.0.2

@@ -208,6 +208,7 @@ pub mod session_manager;
 pub mod session_services;
 pub mod session_system_inhibitor;
 pub mod shake;
+pub(crate) mod shell_identity_dbus;
 pub mod size_change;
 #[cfg(feature = "drm")]
 pub mod sleep;

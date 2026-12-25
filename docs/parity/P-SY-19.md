@@ -47,9 +47,9 @@
 
 **Evidence:**
 
-`crates/shell-gtk/src/keyring_prompter.rs` owns `org.gnome.keyring.SystemPrompter`, serves `org.gnome.keyring.internal.Prompter` and calls each client's `.Callback`.
-`keyring_dialog.rs` is the polkit dialog's modal: message, description, password and confirmation entries, Caps Lock warning, warning, choice and the client's button labels.
-`keyring_exchange.rs` is gcr's `sx-aes-1` secret exchange (RFC 3526 group 5, HKDF-SHA256, AES-128-CBC), with known answers from an independent Python implementation (`scripts/lib/keyring_sx_aes.py`) that its tests also run against libgcr where it is installed.
+`crates/shell-agents/src/keyring_prompter.rs` owns `org.gnome.keyring.SystemPrompter`, serves `org.gnome.keyring.internal.Prompter` and calls each client's `.Callback`.
+`crates/shell-gtk/src/keyring_dialog.rs` is the polkit dialog's modal: message, description, password and confirmation entries, Caps Lock warning, warning, choice and the client's button labels.
+`crates/shell-agents/src/keyring_exchange.rs` is gcr's `sx-aes-1` secret exchange (RFC 3526 group 5, HKDF-SHA256, AES-128-CBC), with known answers from an independent Python implementation (`scripts/lib/keyring_sx_aes.py`) that its tests also run against libgcr where it is installed.
 The entries of the shell's prompts give assistive technology one dot for each character while their text is hidden, whatever GTK's version does (`crates/auth-prompt/src/secret_buffer.rs`; `scripts/tuna-prompt-entries-proof`).
 The trust model is in [security-model.md](../security-model.md#keyring-system-prompter-orggnomekeyringsystemprompter).
 The nested proof drives a fixture that speaks the protocol (`scripts/lib/tuna-keyring-prompter-probe.py`) through the real dialog, then has a second client try to perform, stop and take over the first's prompt while `dbus-monitor` watches.
