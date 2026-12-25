@@ -39,8 +39,9 @@ talks to a storage service sits behind a Rust trait and can be replaced.
   conflict copy is signalled and uploaded by the next sync, unless it is held
   (below).
 - Disabling an account must never discard unsynced local changes without
-  asking. So far nothing is discarded at all: the files stay where they are,
-  and the service only says how many were left unsynced (Accounts, below).
+  asking. Nothing is discarded by itself: the files stay where they are, and
+  the folder goes to the Trash only on request, with unsynced files only if
+  the caller lists them (Accounts, below).
 - Remote names are untrusted. Absolute paths, `..`, empty components and NUL
   are rejected, and no symlink below the root is followed.
 
@@ -62,6 +63,8 @@ interface `org.tuna.CloudDrive1`. Paths are absolute local paths in UTF-8.
 | `SetPaused` | `b → ()` | Pause or resume syncing on all drives |
 | `ListHeld` | `s → as` | The held files (Held local files, below) of the folder with this root, sorted, as its last completed sync found them; empty before one |
 | `AcceptLocalFiles` | `sas → ()` | Lift the hold of the folder with this root, if the paths are exactly what `ListHeld` returns now, in any order |
+| `ListUnsynced` | `s → as` | The files not known to be on the server, sorted, of the folder with this root, closed for a removed or switched-off account (Accounts, below) |
+| `RemoveFolder` | `sas → ()` | Move that folder to the Trash, if the paths are exactly what `ListUnsynced` returns now, in any order |
 | `HeldFilesChanged` (signal) | `s` | `ListHeld` of the folder with this root would now return something else than before |
 | `UnsyncedCounted` (signal) | `sx` | The folder with this root was closed because its account was removed or has Files switched off; how many of its files are not known to be on the server, or -1 if that cannot be told (Accounts, below) |
 | `GetPauseReason` | `() → s` | `user`, `metered` or `power-saver`, or empty if not paused |
@@ -72,10 +75,13 @@ interface `org.tuna.CloudDrive1`. Paths are absolute local paths in UTF-8.
 
 Errors are `org.tuna.CloudDrive.Error.` followed by `InvalidPath`, `NotFound`,
 `UnsyncedChanges`, `NoWebUrl`, `NoVersions`, `NoSharing`, `WebOnly`, `Offline`,
-`HeldChanged` or `Failed`. `ListHeld` and `AcceptLocalFiles` take a root that `ListFolders`
+`HeldChanged`, `UnsyncedChanged` or `Failed`. `ListHeld` and `AcceptLocalFiles` take a root that `ListFolders`
 returns; any other, such as that of a closed drive, is `InvalidPath`.
 `HeldChanged` is for `AcceptLocalFiles` alone: no sync has completed yet, or the
-paths are not the held files. `Pin`,
+paths are not the held files. `ListUnsynced` and `RemoveFolder` take only the
+root of a folder that can be removed; any other is `InvalidPath`.
+`UnsyncedChanged` is for `RemoveFolder` alone: the paths are not the unsynced
+files, and nothing was moved. `Pin`,
 `FreeUpSpace`, `GetWebUrl`, `ListVersions`, `RestoreVersion` and `ListShares`
 take files, not folders (`ListShares` has one exception, under Share). A file
 changed on one side and waiting for a sync is `syncing`.
@@ -317,6 +323,26 @@ at all.
   - A drive closed for another reason (the account needs attention or accepts
     any certificate, its address or user name changed) signals nothing, and
     neither does a restart of GOA or the end of the service.
+- *Removing the folder.* A folder that was closed as under *Left unsynced* can
+  be moved to the Trash with `RemoveFolder`. Nothing does so on its own.
+  - Only those folders can: not one of an open drive, not one closed for another
+    reason, and no other path. The list of them is in memory, so a restart of
+    the service forgets it. So does the end of following.
+  - The unsynced files are those that `UnsyncedCounted` counts. `ListUnsynced`
+    gives them, and `RemoveFolder` takes that list back and compares it with a
+    new one, after the drive's running operation. A difference is
+    `UnsyncedChanged`. If they cannot be told (the cases of -1), both calls are
+    `Failed`.
+  - The folder is moved by `gio trash`, which renames or fails. There is no
+    permanent delete and no copy. If it fails, the call is `Failed`, and the
+    folder, store and remembered name stay. So does a damaged `folders.json`.
+  - After the move the drive's store is deleted and the name forgotten, so the
+    account gets a new, empty drive when it is enabled again, and nothing is
+    deleted on the server. The removal does not call the engine. If forgetting
+    fails, the call is `Failed` although the folder is in the Trash, and the
+    account is skipped as its folder is missing, or gets a new one.
+  - As soon as a listing has the account with Files on, its folder cannot be
+    removed any more. Its new drive waits for a removal that is under way.
 - *Changes.* `follow` subscribes to GOA's signals, then lists the accounts. A signal
   that an object, a property or the owner of GOA's name changed only leads to a new
   listing, half a second later for all signals up to then. What it says about an
@@ -344,7 +370,13 @@ at all.
 - Limits:
   - Nothing asks what to do with unsynced changes when an account is disabled or
     removed. The shell tells their number (Shell integration, below), and they stay
-    on disk.
+    on disk. Nothing calls `RemoveFolder` yet.
+  - The list to remove a folder with does not show what the scan leaves out
+    (symlinks, special and temporary files) or empty folders, which go to the
+    Trash with it. So does a file saved between the comparison and the move.
+    All of it can be restored from the Trash, until that is emptied.
+  - A folder that can be removed keeps its drive, and so the app password, in
+    memory until it is removed, the account is back or the service ends.
   - Nothing is signalled for an account that changed while the service was not
     running, or whose drive was already closed, for example because it needed
     attention, when it was removed. The signal is sent once and not kept.
@@ -905,6 +937,8 @@ open call, not a file on disk.
 **Next slices**, in order:
 
 1. The choice to remove the folder of an account that was disabled or removed.
+   The service part is done (`ListUnsynced`, `RemoveFolder`). Next is the shell
+   dialog that lists the unsynced files and asks for a clear yes.
 2. A file watch that wakes the timer, so that a local change syncs soon.
 3. Placeholders on disk, and the document portal.
 4. Emblems and conflict notifications in Files.
