@@ -65,7 +65,7 @@ impl Hover {
             thumbnail: layout
                 .thumbnails
                 .iter()
-                .find(|t| t.rect.to_f64().contains(pos))
+                .find(|t| t.alpha > 0.0 && t.rect.to_f64().contains(pos))
                 .map(|t| t.workspace),
             window: layout
                 .previews
