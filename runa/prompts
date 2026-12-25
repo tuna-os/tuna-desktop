@@ -90,10 +90,14 @@ clean() {
     grep -aqF -f "$work/typed" "$TUNA_AGENT_HOME/$name/session.log" || found=$?
     [ "$found" != 0 ] || fail "a password is in the log $1"
     [ "$found" = 1 ] || fail "the log can't be searched $1"
-    tree=$("$python" "$root/runa/words" "$name") || fail "the accessibility tree can't be read $1"
-    # Without a single button nobody answered.
+    # What just changed, such as the lock screen, may still be on its way to the tree.
+    for _ in {1..20}; do
+        tree=$("$python" "$root/runa/words" "$name") || fail "the accessibility tree can't be read $1"
+        ! grep -qF -f "$work/typed" <<<"$tree" || fail "a password is in the accessibility tree $1"
+        grep -q 'button' <<<"$tree" && break
+        sleep 0.2
+    done
     grep -q 'button' <<<"$tree" || fail "the accessibility tree is empty $1"
-    ! grep -qF -f "$work/typed" <<<"$tree" || fail "a password is in the accessibility tree $1"
     echo "ok: no password is in the log or the accessibility tree $1"
 }
 # revealed: shows what is typed, and searches again.
