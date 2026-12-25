@@ -562,6 +562,23 @@ pub fn layer_layout(state: &State) -> Vec<(WlSurface, (i32, i32), Layer)> {
         .collect()
 }
 
+/// The namespace of the layer surface the pointer is on, itself or one of
+/// its popups or subsurfaces. None while it is on nothing or on a window.
+pub fn pointer_focus_namespace(state: &State) -> Option<String> {
+    let mut surface = state.seat.get_pointer()?.current_focus()?;
+    while let Some(parent) = smithay::wayland::compositor::get_parent(&surface) {
+        surface = parent;
+    }
+    if let Some(popup) = state.popups.find_popup(&surface) {
+        surface = smithay::desktop::find_popup_root_surface(&popup).ok()?;
+    }
+    state
+        .panel_surfaces
+        .iter()
+        .find(|record| record.surface == surface)
+        .map(|record| record.namespace.clone())
+}
+
 /// Whether a menu is open on `surface`: a popup holding the grab. An
 /// input method's candidate popup stays tracked on a surface while it
 /// shows nothing, and neither it nor a tooltip takes a grab (#3073).
