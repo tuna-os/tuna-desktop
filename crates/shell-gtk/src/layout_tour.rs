@@ -69,7 +69,7 @@ pub fn take_offer(settings: &gio::Settings, layout: Layout) -> bool {
 pub fn remember_answer(settings: &gio::Settings, layout: Layout, answer: Answer) {
     if let Some(key) = installed_key(settings, layout) {
         if let Err(error) = settings.set_string(key, answer.nick()) {
-            eprintln!("tuna-shell-gtk: saving {key} failed: {error}");
+            eprintln!("{}: saving {key} failed: {error}", crate::NAME);
         }
     }
 }
@@ -92,7 +92,7 @@ pub fn event(name: &str, body: &FeatureBody) -> Option<Event> {
         return None;
     }
     features::decode(body)
-        .inspect_err(|error| eprintln!("tuna-shell-gtk: {name} not understood: {error}"))
+        .inspect_err(|error| eprintln!("{}: {name} not understood: {error}", crate::NAME))
         .ok()
 }
 

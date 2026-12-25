@@ -1027,9 +1027,9 @@ fn gauge(item: &MenuItem) -> gtk::Box {
 /// workspace name, its colour swatch and the position bar.
 fn belongs_to_item_before(has_class: impl Fn(&str) -> bool) -> bool {
     [
-        crate::workspace_names::LABEL_CLASS,
-        crate::workspace_names::SWATCH_CLASS,
-        crate::strip_view::CLASS,
+        crate::workspace_label::LABEL_CLASS,
+        crate::workspace_label::SWATCH_CLASS,
+        crate::strip_view_bar::CLASS,
     ]
     .into_iter()
     .any(has_class)
@@ -1247,9 +1247,9 @@ mod tests {
     fn placement_does_not_count_the_workspace_swatch_as_an_item() {
         let labels = [
             "panel-button",
-            crate::workspace_names::SWATCH_CLASS,
-            crate::workspace_names::LABEL_CLASS,
-            crate::strip_view::CLASS,
+            crate::workspace_label::SWATCH_CLASS,
+            crate::workspace_label::LABEL_CLASS,
+            crate::strip_view_bar::CLASS,
             "panel-button",
         ]
         .map(|own| belongs_to_item_before(|class| class == own));
