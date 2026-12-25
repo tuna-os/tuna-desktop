@@ -91,6 +91,7 @@
 - cargo:mosaic_events_report_no_overflow_for_a_window_that_finds_room_elsewhere
 - cargo:mosaic_events_report_a_window_on_all_workspaces_overflowing_once
 - cargo:mosaic_events_report_leaving_mosaic_once_and_nothing_in_scroll_mode
+- cargo:mosaic_events_report_no_opening_for_a_window_back_from_scroll_mode
 - cargo:mosaic_events_leave_out_what_happens_while_locked
 - cargo:a_mosaic_event_is_one_byte_that_never_changes
 - cargo:a_window_that_is_still_opening_joins_later
@@ -116,5 +117,5 @@ It then starts the tour from the shortcuts overlay by keyboard, sees the overlay
 Finally it starts the tour there again and takes all 12 steps with default keys alone, checking at each that the card shows the step; after the last, the card and every practice window are gone, also the one moved to another workspace, and no user window has moved.
 Where scroll mode takes a GNOME chord for itself (Super+Shift+Page Up and Down move the whole workspace), the card names the next chord bound to the action.
 The same card offers each layout's tour once, on the first switch to that layout; G-SCROLL-TOUR-OFFER turns Scrolling on, finds both buttons, sees the note follow the workspaces, presses Skip and sees no second offer.
-G-MOSAIC-TOUR-OFFER does the same for Mosaic, without the workspace check, then starts the Mosaic tour from the shortcuts overlay by keyboard and leaves it with Skip.
+G-MOSAIC-TOUR-OFFER does the same for Mosaic, without the workspace check. It then takes the tour from the card, with Mosaic already on, opens a window with Super+Return and sees Skip give the key back. Last, it starts the Mosaic tour from the shortcuts overlay by keyboard and leaves it with Skip.
 The offer's buttons cannot be reached by keyboard alone, since the card takes the keyboard only when pressed; the menu item and the shortcuts overlay are the keyboard routes to the tour.

@@ -1075,8 +1075,9 @@
 #                    goes back to Windowed and the user's window (#2015)
 #   G-MOSAIC-TOUR-OFFER the first switch to Mosaic offers its tour on such a
 #                    card; Skip is remembered and the next switch offers
-#                    nothing; the shortcuts overlay's button starts the tour
-#                    by keyboard (#2015)
+#                    nothing; the tour taken from the card has Super+Return
+#                    until it ends; the shortcuts overlay's button starts the
+#                    tour by keyboard (#2015)
 #   G-SCROLL-WS-NAME the panel shows the active workspace's GNOME
 #                    workspace-names entry after Activities, in scroll
 #                    mode only, and follows a workspace switch (#2006)

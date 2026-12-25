@@ -4052,6 +4052,37 @@ sleep 2
 cstate 'all(.layers[]; .namespace != "tuna-layout-tour")' "no second Mosaic offer" ||
     fail G-MOSAIC-TOUR-OFFER "the tour was offered a second time"
 tour_offer_mosaic windowed false
+# Taken from the card, with Mosaic already on: no setting changes, and the
+# tour still grabs Super+Return, and gives it back when it ends.
+tuna_gsettings_reset org.tuna.shell.wm mosaic-tour-offer
+tour_offer_mosaic mosaic true
+a11y_until "$ARTIFACTS/a11y-mosaic-tour-offer-again.json" 'any(.[]; .showing and .name == "Start the Mosaic Tour")' ||
+    fail G-MOSAIC-TOUR-OFFER "the reset offer was not made again"
+tour_grabs="$(grep -o 'tuna-shell-gtk: keybindings: [0-9]* grabs' "$LOG" | tail -1 | tr -dc '0-9')"
+tour_mark="$(log_mark)"
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-mosaic-tour-offer-take.json" 20 --press "Start the Mosaic Tour" ||
+    fail G-MOSAIC-TOUR-OFFER "could not press Start the Mosaic Tour"
+cstate ".mosaic.active and .active_workspace != $tour_ws and (.windows | length) == $((tour_count + 2))" "Mosaic tour from the offer" ||
+    fail G-MOSAIC-TOUR-OFFER "Take the tour did not open two practice windows on an empty workspace"
+a11y_until "$ARTIFACTS/a11y-mosaic-tour-taken.json" \
+    'any(.[]; .showing and .name == "Step 1 of 5") and
+        any(.[]; .showing and .name == "Practice Window 1") and any(.[]; .showing and .name == "Practice Window 2")' ||
+    fail G-MOSAIC-TOUR-OFFER "the card from the offer does not show the Mosaic tour's first step"
+log_wait "$tour_mark" "tuna-shell-gtk: keybindings: $((tour_grabs + 1)) grabs" 10 ||
+    fail G-MOSAIC-TOUR-OFFER "the tour taken from the offer did not grab Super+Return"
+sleep 1
+xdotool key super+Return
+cstate "(.windows | length) == $((tour_count + 3))" "third practice window from the offer" ||
+    fail G-MOSAIC-TOUR-OFFER "Super+Return in the tour taken from the offer opened no window"
+tour_mark="$(log_mark)"
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-mosaic-tour.json" 20 --press "Skip the Mosaic Tour" ||
+    fail G-MOSAIC-TOUR-OFFER "could not press Skip in the tour taken from the offer"
+cstate ".mosaic.active and all(.layers[]; .namespace != \"tuna-layout-tour\") and
+    (.windows | length) == $tour_count and .active_workspace == $tour_ws and .focused == $tour_window" "tour from the offer closed" ||
+    fail G-MOSAIC-TOUR-OFFER "Skip did not close the tour taken from the offer and leave Mosaic on"
+log_wait "$tour_mark" "tuna-shell-gtk: keybindings: $tour_grabs grabs" 10 ||
+    fail G-MOSAIC-TOUR-OFFER "Skip did not give Super+Return back"
+tour_offer_mosaic windowed false
 # From the shortcuts overlay, by keyboard alone: Shift+Tab goes from the
 # search entry to Scrolling's footer button, then to Mosaic's.
 xdotool key super+question
@@ -4079,7 +4110,7 @@ cstate "(.windows | length) == $tour_count and .active_workspace == $tour_ws and
     fail G-MOSAIC-TOUR-OFFER "Skip did not close the practice windows and go back to window $tour_window"
 tuna_gsettings_set org.tuna.shell.wm mosaic-tour-offer skip
 tuna_gsettings_reset org.tuna.shell.wm last-selected-layout-mode
-pass G-MOSAIC-TOUR-OFFER "the first switch to Mosaic offers its tour on one card without taking focus; Skip is remembered, leaves Mosaic on, and the next switch offers nothing; the shortcuts overlay's button, reached by keyboard, closes the overlay and starts the Mosaic tour"
+pass G-MOSAIC-TOUR-OFFER "the first switch to Mosaic offers its tour on one card without taking focus; Skip is remembered, leaves Mosaic on, and the next switch offers nothing; the tour taken from the card grabs Super+Return, which opens a window, and Skip gives it back; the shortcuts overlay's button, reached by keyboard, closes the overlay and starts the Mosaic tour"
 sleep 1
 
 # Scroll mode's workspace name (#2006): GNOME's workspace-names, by
