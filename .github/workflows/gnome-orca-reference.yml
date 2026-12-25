@@ -2,8 +2,8 @@ name: gnome-orca-reference
 
 # Records one real GNOME 51 Orca session (dash, app grid, calendar, the
 # Ctrl+Alt+Tab group switcher, top bar, search, window previews, app grid
-# tiles, quick settings, Alt+Tab, a notification, the Run dialog and the
-# lock screen: lock, unlock prompt, typing, back to the curtain) with
+# tiles, quick settings, Alt+Tab, a notification, the Run dialog, the Log
+# Out dialog and the lock screen: lock, unlock prompt, typing, back to the curtain) with
 # scripts/tuna-gnome-reference --orca and uploads spoken.log. Non-gating: it
 # asserts nothing. It runs on manual dispatch and on pull requests that touch the recorder itself. The
 # G-ORCA-SPEECH gate strings in scripts/tuna-orca-speech-proof are taken
