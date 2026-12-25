@@ -49,6 +49,7 @@ pub fn motion() -> Motion {
 pub enum Curve {
     InQuad,
     OutQuad,
+    OutSine,
     OutCubic,
     OutExpo,
 }
@@ -59,6 +60,7 @@ impl Curve {
         match self {
             Curve::InQuad => p * p,
             Curve::OutQuad => 1.0 - (1.0 - p).powi(2),
+            Curve::OutSine => (p * std::f64::consts::FRAC_PI_2).sin(),
             Curve::OutCubic => 1.0 - (1.0 - p).powi(3),
             Curve::OutExpo => {
                 if p >= 1.0 {
@@ -147,6 +149,14 @@ pub const LAUNCH_SCALE: f64 = 3.0;
 /// fading in on the switch from the window picker, and out on the way back.
 pub const GRID_FADE_IN: Timing = Timing::new(400.0, Curve::OutQuad, Part::Fade).delayed(100.0);
 pub const GRID_FADE_OUT: Timing = Timing::new(400.0, Curve::OutQuad, Part::Fade);
+/// `SIDE_CONTROLS_ANIMATION_TIME`, ease-out-sine: the app display rising
+/// from below the monitor on Show Apps and going back (overviewControls.js
+/// `_getAppDisplayBoxForState`).
+pub const GRID_SLIDE: Timing = Timing::new(250.0, Curve::OutSine, Part::Motion);
+/// How far down the app grid is drawn `elapsed_ms` into Show Apps or back.
+pub fn grid_slide_at(from_dy: f64, to_dy: f64, elapsed_ms: f64, motion: Motion) -> f64 {
+    lerp(from_dy, to_dy, GRID_SLIDE.at(elapsed_ms, motion))
+}
 /// `PAGE_SWITCH_TIME`: goToPage eases out-cubic over 300 ms from wherever
 /// the pages are drawn, even part of the way there.
 pub const PAGE_SWITCH: Timing = Timing::new(300.0, Curve::OutCubic, Part::Motion);
@@ -687,6 +697,19 @@ impl Slot {
         self.tick.borrow().is_some()
     }
 
+    /// `start`, timed on [`crate::anim_clock`] so a frozen-clock proof
+    /// samples it at exact delays.
+    pub fn start_clocked(
+        self: &Rc<Self>,
+        widget: &impl IsA<gtk::Widget>,
+        name: &'static str,
+        total_ms: f64,
+        step: impl Fn(f64) + 'static,
+        done: impl FnOnce() + 'static,
+    ) {
+        self.run(widget, name, total_ms, true, step, done);
+    }
+
     /// Run `step` with the elapsed milliseconds on `widget`'s frames for
     /// `total_ms` (from `parts` under `motion`), then `done`. With
     /// nothing to animate, one final step and `done` happen at once.
@@ -695,6 +718,18 @@ impl Slot {
         widget: &impl IsA<gtk::Widget>,
         name: &'static str,
         total_ms: f64,
+        step: impl Fn(f64) + 'static,
+        done: impl FnOnce() + 'static,
+    ) {
+        self.run(widget, name, total_ms, false, step, done);
+    }
+
+    fn run(
+        self: &Rc<Self>,
+        widget: &impl IsA<gtk::Widget>,
+        name: &'static str,
+        total_ms: f64,
+        clocked: bool,
         step: impl Fn(f64) + 'static,
         done: impl FnOnce() + 'static,
     ) {
@@ -709,17 +744,23 @@ impl Slot {
             return;
         }
         step(0.0);
+        // Clocked time counts from the start, not from the first frame.
+        let origin = clocked.then(|| crate::anim_clock::now().as_micros() as i64);
         trace(
             name,
             format_args!("start ms={total_ms:.0} motion={}", motion().level.as_str()),
         );
-        let started = Cell::new(None::<i64>);
+        let started = Cell::new(origin);
         let observe_ticks = name == "page-switch" && tracing();
         let previous_tick = Cell::new(None);
         let done = RefCell::new(Some(done));
         let weak = Rc::downgrade(self);
         let id = widget.add_tick_callback(move |_, clock| {
-            let now = clock.frame_time();
+            let now = if clocked {
+                crate::anim_clock::now().as_micros() as i64
+            } else {
+                clock.frame_time()
+            };
             let start = *started.get().get_or_insert(now);
             started.set(Some(start));
             let elapsed = (now - start) as f64 / 1000.0;
@@ -1255,6 +1296,45 @@ mod tests {
 
     fn close(a: f64, b: f64) -> bool {
         (a - b).abs() < 1e-9
+    }
+
+    #[test]
+    fn show_apps_slides_the_grid_like_the_gnome_51_capture() {
+        let capture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../tests/gnome-reference/overview-transitions-reference.json"
+        ))
+        .unwrap();
+        // The app display's y at the two rests on the 1280x800 monitor.
+        let (shown, hidden) = (232.0, 800.0);
+        let travel = hidden - shown;
+        assert_eq!(crate::overview::grid_travel(800), travel);
+        for (direction, from, to) in [
+            ("app-grid-show", travel, 0.0),
+            ("app-grid-hide", 0.0, travel),
+        ] {
+            let gnome = capture["directions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|d| d["name"] == direction)
+                .unwrap();
+            let mut sampled = 0;
+            for (i, t) in gnome["t_ms"].as_array().unwrap().iter().enumerate() {
+                let t = t.as_f64().unwrap();
+                // Not yet visible at the start of the way in: no rect.
+                let Some(y) = gnome["app_display"]["rect"][i][1].as_f64() else {
+                    continue;
+                };
+                let ours = grid_slide_at(from, to, t, Motion::default()) / travel;
+                let theirs = (y - shown) / travel;
+                assert!(
+                    (ours - theirs).abs() * travel <= 2.0,
+                    "{direction} {t} ms: {ours}, GNOME {theirs}"
+                );
+                sampled += 1;
+            }
+            assert!(sampled >= 8, "{direction}: {sampled} samples");
+        }
     }
 
     #[test]
