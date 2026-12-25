@@ -51,6 +51,8 @@ interface `org.tuna.CloudDrive1`. Paths are absolute local paths in UTF-8.
 | Member | Signature | Meaning |
 | --- | --- | --- |
 | `ListFolders` | `() → a(ss)` | Each drive's name and local root |
+| `ListLocations` | `() → as` | The GVfs URI of each drive's account, ending in `/` (GVFS locations, below) |
+| `GetLocationWebUrl` | `s → s` | `GetWebUrl` of the file at a GVfs URI below one of them |
 | `GetState` | `s → s` | `online-only`, `syncing`, `synced`, `web-only` or `error` of a file; `folder` for a folder of the last listing that is not on disk |
 | `Pin` | `s → ()` | Sync the file now and keep it on this device |
 | `FreeUpSpace` | `s → ()` | Drop the pin and the local content |
@@ -437,8 +439,35 @@ link.
   host, no user name or password, and no whitespace or control characters is
   returned. Anything else is `Failed`, and the address is not in the error or
   logged.
-- GVFS locations are not covered yet: the method takes local paths below a
-  cloud folder.
+- The method takes local paths below a cloud folder. A GVFS location has
+  `GetLocationWebUrl` instead.
+
+**GVFS locations (#3089).** A location is mapped only if the service knows the
+drive of the same account and the same item. The service maps it at the time of
+the call, against the drives open then, so a caller keeps no mapping that an
+account change could turn to another account.
+
+| GVFS location | Mapped |
+| --- | --- |
+| Nextcloud: `davs://` below the address of an account in GOA with its user (`dav://` for a loopback address) | Yes: the path below the address is the path in the account's drive |
+| The same files at another address, such as `remote.php/dav/files/<user id>` when GOA gives `remote.php/webdav` | No: it would need the user id, and the address is not the account's own |
+| A mount without a user in the URI, or with another user, server, port or scheme | No: it may be another account |
+| Nextcloud accounts without a drive: Files switched off, needing attention, accepting any certificate or otherwise skipped | No |
+| Other WebDAV servers, public link mounts | No: there is no account for them |
+| `google-drive://`, `onedrive://` | No: there is no engine for the provider |
+| `smb://`, `sftp://`, `ftp://` and all other schemes | No: there is no engine or account |
+
+- The URI's path is decoded one part at a time. A part that is empty, `.`, `..`,
+  holds an encoded slash or is not UTF-8 is refused, as are a query, a
+  fragment, a password, a backslash and whitespace. A refused or unmapped URI
+  is `InvalidPath`, and is not in the error or logged.
+- `ListLocations` tells the server's address and the user name to any program
+  that may call the service. GOA already tells them to such a program.
+- Only the address of the file's page is offered. Nothing creates, changes or
+  removes a share.
+- Limits: the Files plugin does not use these methods yet, so Files offers
+  nothing on a GVFS location. Tested only against the mock remote and the
+  stand-in for GOA, **not against a real GVfs mount**.
 
 **Web-only items (#1979).** Native Google Docs, Sheets and Slides have no bytes.
 The engine says which items are like that; the core knows no provider's types.
@@ -1025,7 +1054,7 @@ For the service itself:
 - `crates/clouddrive/tests/contract.rs`: the interface on a private bus.
   CI records it as `G-CLOUDDRIVE-PLACEHOLDER`, `G-CLOUDDRIVE-PIN`,
   `G-CLOUDDRIVE-CONFLICT`, `G-CLOUDDRIVE-RESTART`, `G-CLOUDDRIVE-NEWFILE`,
-  `G-CLOUDDRIVE-WEB-URL`, `G-CLOUDDRIVE-VERSIONS`, `G-CLOUDDRIVE-SHARES`,
+  `G-CLOUDDRIVE-WEB-URL`, `G-CLOUDDRIVE-GVFS-URL`, `G-CLOUDDRIVE-VERSIONS`, `G-CLOUDDRIVE-SHARES`,
   `G-CLOUDDRIVE-WEB-ONLY`, `G-CLOUDDRIVE-WEB-OPEN`,
   `G-CLOUDDRIVE-FILES-MENU`, `G-CLOUDDRIVE-FILES-VERSIONS`,
   `G-CLOUDDRIVE-FILES-SHARES`, `G-CLOUDDRIVE-FILES-SEND`, `G-CLOUDDRIVE-WEBDAV`,

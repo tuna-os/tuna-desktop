@@ -1560,6 +1560,21 @@ def public_speech_tokens(entries):
     return sorted(found)
 
 
+def password_typing_speech(entries, secret):
+    """What typing a password spoke, as a bullet count and a plaintext flag."""
+    bullets, plaintext = 0, False
+    for entry in entries:
+        if not isinstance(entry, dict):
+            raise RuntimeError("actual presenter entry is malformed")
+        if not isinstance(entry.get("text"), str):
+            continue
+        if entry.get("kind") == "speech":
+            bullets += entry["text"].count("\u25cf")
+        spoken = entry["text"].casefold().strip(" \t\r\n.,")
+        plaintext = plaintext or secret.casefold() in spoken or spoken in set(secret.casefold())
+    return {"bullet_characters": bullets, "plaintext_spoken": plaintext}
+
+
 def await_orca_keyboard(reader, read, observations, timeout=20):
     """Wait for actual grants without accepting a replacement reader/connection."""
     fields = ("pid", "start_ticks", "owner", "uid", "bus_pid", "bus_uid",
@@ -2472,11 +2487,11 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
                 disks_base = agent.run("orca-disks-focus", disks_principal["pid"], disks_principal["start_ticks"])
                 navigation = []
 
-                def public_focus(label=None, controlled=False, timeout=8):
+                def public_focus(label=None, controlled=False, timeout=8, locked=False):
                     deadline = time.monotonic() + timeout
                     while time.monotonic() < deadline:
                         actual = (agent.run("orca-shell-focus", "controlled-overview", shell_identity["pid"], shell_identity["start_ticks"])
-                                  if controlled else agent.run("orca-shell-focus"))
+                                  if controlled else agent.run("orca-unlock-focus" if locked else "orca-shell-focus"))
                         focus = actual["focus"]
                         navigation.append(actual)
                         if (not same_reader(actual["orca"]) or focus["principal"] != shell_identity
@@ -2492,7 +2507,9 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
                         time.sleep(0.1)
                     raise RuntimeError("original public shell control did not receive physical keyboard focus")
 
-                def public_capture(label, expected, action, *also):
+                def public_capture(label, expected, action, *also, derive=None):
+                    # With derive, only its values are kept from the speech and
+                    # no audio is written: the capture is of a password.
                     start = agent.run("orca-speech-start", "public-navigation")
                     before_trigger = None
                     after_trigger = None
@@ -2526,22 +2543,25 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
                         raise primary or cleanup_error
                     import base64, array, wave
                     pcm = base64.b64decode(end.pop("pcm"), validate=True)
-                    tokens = public_speech_tokens(end.pop("speech"))
-                    with wave.open(os.path.join(evidence, label + ".wav"), "wb") as stream:
-                        stream.setnchannels(1); stream.setsampwidth(2); stream.setframerate(24000); stream.writeframes(pcm)
+                    speech = end.pop("speech")
+                    tokens = public_speech_tokens(speech)
+                    derived = None if derive is None else derive(speech)
+                    if derive is None:
+                        with wave.open(os.path.join(evidence, label + ".wav"), "wb") as stream:
+                            stream.setnchannels(1); stream.setsampwidth(2); stream.setframerate(24000); stream.writeframes(pcm)
                     with open(os.path.join(evidence, label + ".json"), "w") as stream:
                         json.dump({"start": start, "trigger_before": before_trigger, "action": action_receipt,
                                    "trigger_after": after_trigger, "end": end, "public_speech_tokens": tokens,
-                                   "mixed_sink": True, "exclusive_pcm": False}, stream, indent=2)
+                                   "derived": derived, "mixed_sink": True, "exclusive_pcm": False}, stream, indent=2)
                     samples = array.array("h"); samples.frombytes(pcm)
                     require_public_speech_window(start, end, before_trigger, after_trigger, len(samples))
-                    if (any(word not in tokens for word in (expected, *also)) or len(samples) < 24000
+                    if (any(word not in tokens for word in (expected, *also) if word is not None) or len(samples) < 24000
                             or max((abs(value) for value in samples), default=0) <= 32):
                         raise RuntimeError("public focus lacked actual presenter label and fresh mixed-sink PCM")
                     for actual in (start["orca"], end["orca"], before_trigger["selection"]["orca"], after_trigger["selection"]["orca"]):
                         if not same_reader(actual):
                             raise RuntimeError("public speech capture changed the original genuine reader")
-                    return action_receipt
+                    return action_receipt if derive is None else derived
 
                 def restore_input():
                     for _ in range(8):
@@ -2871,6 +2891,57 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
                     raise RuntimeError("active-reader physical lock/PAM cycle stopped native frames")
                 record("V-ORCA-LOCK-SHORTCUT", True,
                        "physical Super+L with the same genuine active reader and no custom hold locks; real PAM unlocks without replacing the reader")
+
+                # Unlock prompt speech (#352), in its own lock cycle. The
+                # fixture's password is "tuna".
+                def prove_unlock_speech():
+                    def raise_prompt():
+                        qmp.keys("ret")
+                        return public_focus("Password", locked=True)
+
+                    def type_password():
+                        for character in "tuna":
+                            qmp.type_text(character)
+                            time.sleep(0.7)
+
+                    session = running_session()
+                    before = agent.run("orca-read")
+                    try:
+                        qmp.keys("meta_l", "l")
+                        await_state(lambda state: state["state"]["locked"])
+                        await_keyboard("unlock-speech-locked", lambda keyboard: keyboard["locked"])
+                        public_capture("orca-unlock-prompt", "password", raise_prompt)
+                        # Let the prompt's own speech finish before typing.
+                        time.sleep(2)
+                        typed = public_capture("orca-unlock-typing", None, type_password,
+                                               derive=lambda entries: password_typing_speech(entries, "tuna"))
+                        if typed["bullet_characters"] != len("tuna"):
+                            raise RuntimeError(f"{typed['bullet_characters']} bullet characters spoken "
+                                               "for a 4-character password")
+                        if typed["plaintext_spoken"]:
+                            raise RuntimeError("Orca spoke plaintext while the password was typed")
+                        qmp.keys("ret")
+                        await_state(lambda state: not state["state"]["locked"], timeout=15)
+                        unlocked = await_keyboard("unlock-speech-authenticated", lambda keyboard:
+                            not keyboard["locked"] and keyboard["resume_state"] == "ready")
+                        if unlocked["frames"] <= before["frames"]:
+                            raise RuntimeError("unlock prompt speech cycle stopped native frames")
+                        if running_session() != session or not same_reader(agent.run("orca-read")):
+                            raise RuntimeError("unlock prompt speech cycle disturbed the session or reader")
+                    finally:
+                        if agent.run("inventory")["state"]["locked"]:
+                            # Escape drops a half-typed prompt, so the cleanup
+                            # does not submit it as a wrong password.
+                            qmp.keys("esc")
+                            time.sleep(1)
+                            pam_unlock()
+                    restore_input()
+                    record("V-ORCA-SHELL-UNLOCK", True,
+                           "physical Super+L, then Return focuses the Password entry, spoken by the original reader; "
+                           "typing 4 characters speaks 4 bullets and no plaintext; Enter unlocks through PAM; "
+                           "same session, shell and reader")
+
+                prove_unlock_speech()
 
                 held = set()
 

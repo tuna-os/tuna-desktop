@@ -667,6 +667,8 @@ jobs:
           fi
       - run: python3 scripts/tests/test_fresh_accounts.py
       - run: python3 scripts/tests/test_try_tuna_signature_gate.py
+      # Every `cosign-release` is the one the verifier requires (#366).
+      - run: python3 scripts/tests/test_cosign_pin.py
       - run: python3 scripts/lib/keyring-owner-proof-tests.py
       - run: python3 scripts/lib/keyring-sx-aes-tests.py
       - run: python3 scripts/lib/tray-absence-proof-tests.py
@@ -2009,6 +2011,7 @@ jobs:
             a_pin_survives_a_service_restart_over_the_bus \
             a_new_local_file_is_uploaded_and_synced_over_the_bus \
             a_web_address_is_returned_without_a_download_over_the_bus \
+            a_gvfs_location_of_the_account_has_the_web_address_over_the_bus \
             the_versions_of_a_file_are_listed_without_a_download_over_the_bus \
             a_web_only_item_opens_in_the_browser_and_is_never_downloaded_over_the_bus \
             the_files_menu_opens_and_copies_the_web_address_over_the_bus \
@@ -2036,7 +2039,7 @@ jobs:
             held_files_are_listed_and_upload_once_accepted_over_the_bus \
             a_refused_acceptance_of_held_files_uploads_nothing_over_the_bus \
             an_account_switched_off_or_removed_tells_what_was_left_unsynced_over_the_bus > "$RUNNER_TEMP/clouddrive/test.log" 2>&1 \
-            && grep -q '^test result: ok. 33 passed' "$RUNNER_TEMP/clouddrive/test.log"; then
+            && grep -q '^test result: ok. 34 passed' "$RUNNER_TEMP/clouddrive/test.log"; then
             cat "$RUNNER_TEMP/clouddrive/test.log"
             printf '%s\n' 'G-CLOUDDRIVE-PLACEHOLDER pass A listed cloud item is online-only over D-Bus and has no local content' > "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-PIN pass Pin keeps content readable offline; free up space drops it, but never unsynced changes' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
@@ -2044,6 +2047,7 @@ jobs:
             printf '%s\n' 'G-CLOUDDRIVE-RESTART pass A pin survives a service restart and follows a remote update without a conflict copy' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-NEWFILE pass A new file saved in the drive folder is uploaded by a sync and is synced over D-Bus' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-WEB-URL pass GetWebUrl returns the web address of an online-only item without downloading it, and names each refusal' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+            printf '%s\n' 'G-CLOUDDRIVE-GVFS-URL pass GetLocationWebUrl returns the web address of a file at the GVfs URI of the drive account, without a download, and refuses another account, server or provider and unsafe paths' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-VERSIONS pass ListVersions returns the earlier versions of an online-only item, newest first, without downloading it, and names each refusal' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-SHARES pass ListShares returns the shares of a file on a WebDAV test server shaped like Nextcloud with one GET and without a link or token, downloads nothing, and names each refusal' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-WEB-ONLY pass An item without bytes is web-only, has a web address, and Pin refuses it without downloading it; only its stand-in is on disk' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
@@ -4750,7 +4754,7 @@ jobs:
           test -r /dev/dri/renderD128 && test -w /dev/dri/renderD128
       - uses: sigstore/cosign-installer@v4.1.4
         with:
-          cosign-release: v3.1.7
+          cosign-release: v3.1.6
       - name: Resolve and verify the current native media base before product selection
         id: native-base
         if: matrix.profile == 'lifecycle' || matrix.profile == 'integration' || matrix.profile == 'autotz' || matrix.profile == 'suite-search' || matrix.profile == 'colour' || matrix.profile == 'explicit-sync'
@@ -5369,7 +5373,7 @@ jobs:
       - run: scripts/ci-apt-get update -qq && scripts/ci-apt-get install -y --no-install-recommends zstd
       - uses: sigstore/cosign-installer@v4.1.4
         with:
-          cosign-release: v3.1.7
+          cosign-release: v3.1.6
       - name: Resolve and verify the current native media base
         run: *vm-native-base
       - name: Build the Marlin Tuna Desktop image and the VM test layer

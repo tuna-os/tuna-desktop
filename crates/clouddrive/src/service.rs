@@ -28,6 +28,7 @@ use crate::engine::{Access, EngineError, Share, ShareKind, Version};
 use crate::pause::{Conditions, Pause, Reason};
 use crate::schedule::{Alarm, Schedule, Woken};
 
+mod location;
 mod recent;
 mod removal;
 mod search;
@@ -43,6 +44,8 @@ pub struct Folder {
     name: String,
     root: String,
     drive: Drive,
+    /// That of the account, if the drive is of one.
+    location: Option<location::Location>,
 }
 
 impl Folder {
@@ -51,7 +54,16 @@ impl Folder {
             name: name.into(),
             root: drive.root().to_string_lossy().into_owned(),
             drive,
+            location: None,
         }
+    }
+
+    /// The drive is of the account of `user` at the collection `address`, an
+    /// `https` address without a user, so its GVfs location maps to it.
+    #[must_use]
+    pub fn with_location(mut self, address: &str, user: &str) -> Self {
+        self.location = location::Location::new(address, user);
+        self
     }
 
     pub fn name(&self) -> &str {
@@ -321,6 +333,14 @@ impl Shared {
         })
     }
 
+    /// The drive and the path in it of a GVfs URI.
+    fn locate(&self, uri: &str) -> Option<(Arc<Served>, String)> {
+        lock(&self.state).entries.iter().find_map(|entry| {
+            let relative = entry.served.folder.location.as_ref()?.relative(uri)?;
+            Some((entry.served.clone(), relative))
+        })
+    }
+
     /// The folder with exactly this root.
     fn folder(&self, root: &str) -> Option<Arc<Served>> {
         let state = lock(&self.state);
@@ -552,10 +572,21 @@ impl CloudDrive {
         emitter: SignalEmitter<'_>,
         work: impl FnOnce(&Drive, &str, Sink) -> Result<R, DriveError> + Send + 'static,
     ) -> Result<R, Error> {
+        self.on_found(move |shared| shared.find(&path), emitter, work)
+            .await
+    }
+
+    /// As `on_drive`, for the drive and path that `find` gives.
+    async fn on_found<R: Send + 'static>(
+        &self,
+        find: impl FnOnce(&Shared) -> Option<(Arc<Served>, String)> + Send + 'static,
+        emitter: SignalEmitter<'_>,
+        work: impl FnOnce(&Drive, &str, Sink) -> Result<R, DriveError> + Send + 'static,
+    ) -> Result<R, Error> {
         let shared = self.0.clone();
         let emitter = emitter.into_owned();
         let result = blocking::unblock(move || {
-            let (served, relative) = shared.find(&path).ok_or(DriveError::InvalidPath)?;
+            let (served, relative) = find(&shared).ok_or(DriveError::InvalidPath)?;
             shared.signalling(&served, &emitter, |drive, sink| {
                 work(drive, &relative, sink)
             })
@@ -585,6 +616,27 @@ impl CloudDrive {
         folders
             .map(|folder| (folder.name.clone(), folder.root.clone()))
             .collect()
+    }
+
+    /// The GVfs URI of each drive's account, ending in `/`.
+    async fn list_locations(&self) -> Vec<String> {
+        let state = lock(&self.0.state);
+        let folders = state.entries.iter().map(|entry| &entry.served.folder);
+        folders
+            .filter_map(|folder| Some(folder.location.as_ref()?.uri()))
+            .collect()
+    }
+
+    /// `GetWebUrl` of the file at a GVfs URI below one of `ListLocations`. Any
+    /// other URI is `InvalidPath`.
+    async fn get_location_web_url(
+        &self,
+        uri: String,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+    ) -> Result<String, Error> {
+        let find = move |shared: &Shared| shared.locate(&uri);
+        self.on_found(find, emitter, |drive, path, _| drive.web_url(path))
+            .await
     }
 
     /// The files of the folder `root` that are held because they may belong to

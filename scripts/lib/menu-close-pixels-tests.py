@@ -46,7 +46,18 @@ def menu_surface():
     return surface
 
 
-def frame(alpha=1.0, dy=0.0, scale=1.0):
+def windows():
+    """The background with a window full of text behind the menu."""
+    image = background()
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((100, 60, 900, 700), fill=(30, 30, 30))
+    for y in range(80, 690, 20):
+        for x in range(116, 880, 14):
+            draw.rectangle((x, y, x + 6, y + 9), fill=(220, 220, 220))
+    return image
+
+
+def frame(alpha=1.0, dy=0.0, scale=1.0, under=background):
     """The screen with the menu drawn as the compositor draws its ghost:
     scaled about the top centre and moved, on whole pixels."""
     surface = menu_surface()
@@ -58,7 +69,7 @@ def frame(alpha=1.0, dy=0.0, scale=1.0):
     left, top, right, bottom = (int(v + 0.5) for v in (x0, y0, x1, y1))
     surface = surface.resize((right - left, bottom - top), Image.Resampling.BILINEAR)
     surface.putalpha(surface.getchannel("A").point(lambda a: round(a * alpha)))
-    screen = background().convert("RGBA")
+    screen = under().convert("RGBA")
     screen.alpha_composite(surface, (left, top))
     screen = screen.convert("RGB")
     # The top bar is drawn over nothing the close touches.
@@ -90,6 +101,17 @@ class Check(unittest.TestCase):
         self.assertLess(report["mean"], MOD.MAX_MEAN)
         for name, ratio in report["ratios"].items():
             self.assertLess(ratio, MOD.MAX_RATIO, name)
+
+    def test_names_a_background_the_prediction_cannot_use(self):
+        # The prediction moves the background with the menu: over a detailed
+        # one a correct frame reads as a wrong rise and scale (#3112).
+        under = windows()
+        with self.assertRaisesRegex(MOD.Mismatch, "background .* is not flat"):
+            MOD.check(under, frame(under=windows), frame(**CLOSE, under=windows),
+                      under, TOP)
+        with self.assertRaisesRegex(MOD.Mismatch, "background .* is not flat"):
+            MOD.check_open(under, frame(**OPEN, under=windows),
+                           frame(under=windows), TOP)
 
     def test_ignores_the_top_bar(self):
         closed = background()
