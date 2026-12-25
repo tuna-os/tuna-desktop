@@ -8951,6 +8951,170 @@ fn strip_columns_do_not_cover_windows_on_the_neighbouring_output() {
     assert_eq!(f.manager.stacking_order().first(), Some(&f.id_b));
 }
 
+/// A strip on the primary with a secondary to its right. The first column
+/// is at full width, so the third window's column lies wholly on the
+/// secondary, and the second window floats.
+fn strip_overflowing_right(secondary: (i32, i32)) -> ThreeFixture {
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(false);
+    f.comp
+        .state
+        .add_output("secondary", None, secondary.0, secondary.1);
+    f.comp.state.set_output_location("secondary", (1280, 0));
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    assert!(f.manager.toggle_strip_float(&mut f.comp.state, f.id_b));
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_c)));
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, F_KEYCODE]);
+    f.manager.reconcile(&mut f.comp.state);
+    assert!(!f.manager.step_strip_view(0.0));
+    let column = f.manager.geometry(f.id_c).unwrap();
+    assert!(column.loc.x >= 1280, "{column:?}");
+    f
+}
+
+/// A floating window moved on the neighbouring output does not snap to the
+/// edges of a column that is not drawn there (ADR 0019 slice 2).
+#[test]
+fn strip_column_edges_do_not_catch_windows_on_the_neighbouring_output() {
+    use tuna_shell_control::WindowAction;
+    let snapped = |column_shown: bool| {
+        let mut f = strip_overflowing_right((2560, 800));
+        let column = f.manager.geometry(f.id_c).unwrap();
+        if !column_shown {
+            assert!(f.manager.minimize(&mut f.comp.state, f.id_c));
+        }
+        let floating = f.manager.geometry(f.id_b).unwrap();
+        assert!(f.manager.move_window(
+            f.id_b,
+            column.loc.x + column.size.w + 40 - floating.loc.x,
+            column.loc.y + 40 - floating.loc.y
+        ));
+        assert!(f
+            .manager
+            .window_action(&mut f.comp.state, f.id_b, WindowAction::Move));
+        chord3(&mut f, &[SHIFT_LEFT_KEYCODE, ARROW_LEFT_KEYCODE]);
+        f.manager.geometry(f.id_b).unwrap().loc
+    };
+    assert_eq!(snapped(true), snapped(false));
+}
+
+/// A window opening on the neighbouring output is not placed around a
+/// column that is not drawn there (ADR 0019 slice 2).
+#[test]
+fn strip_columns_take_no_placement_room_on_the_neighbouring_output() {
+    let placed = |column_shown: bool| {
+        let mut f = strip_overflowing_right((2560, 800));
+        if !column_shown {
+            assert!(f.manager.minimize(&mut f.comp.state, f.id_c));
+        }
+        let rules = gio::glib::VariantTy::new("aa{sv}").unwrap();
+        let value = gio::glib::Variant::parse(
+            Some(rules),
+            "[{'title': <'delta'>, 'open-floating': <true>}]",
+        )
+        .unwrap();
+        let (rules, _) =
+            tuna_compositor::window_rules::WindowRules::from_raw(&value.get::<Vec<_>>().unwrap());
+        f.manager.set_window_rules(rules);
+        f.manager.set_window_placement(false, false);
+        f.manager
+            .pointer_motion(&mut f.comp.state, (2200.0, 700.0).into(), 1);
+        let (conn, mut queue, mut client) = connect(&mut f.comp);
+        map_toplevel(&mut f.comp, &conn, &mut queue, &mut client, "delta");
+        f.manager.reconcile(&mut f.comp.state);
+        let id = f
+            .manager
+            .model()
+            .windows()
+            .find(|w| w.title == "delta")
+            .unwrap()
+            .id;
+        assert_eq!(f.manager.window_layout(id), Some(WindowLayout::Floating));
+        f.manager.geometry(id).unwrap()
+    };
+    let rect = placed(true);
+    assert!(rect.loc.x >= 1280, "{rect:?}");
+    assert_eq!(rect, placed(false));
+}
+
+/// A column lying on the neighbouring output neither reaches a panel
+/// there nor covers that output (ADR 0019 slice 2).
+#[test]
+fn strip_columns_do_not_reach_the_neighbouring_outputs_panel_or_cover_it() {
+    let mut f = strip_overflowing_right((1024, 768));
+    assert!(f.manager.toggle_strip_float(&mut f.comp.state, f.id_b));
+    assert!(f.manager.minimize(&mut f.comp.state, f.id_b));
+    f.manager.reconcile(&mut f.comp.state);
+    let column = f.manager.geometry(f.id_c).unwrap();
+    assert!(column.loc.x >= 1280, "{column:?}");
+    let panel = Rectangle::new((1280, 0).into(), (1024, column.loc.y + 1).into());
+    assert!(!f.manager.window_near_panel(panel));
+
+    // An output small enough to lie inside the column's rectangle.
+    let small = Rectangle::new(column.loc + Point::from((10, 10)), (200, 200).into());
+    let outputs = [
+        (
+            "tuna-0".to_owned(),
+            Rectangle::new((0, 0).into(), (1280, 800).into()),
+        ),
+        ("secondary".to_owned(), small),
+    ];
+    let surface = f.manager.surface_of(f.id_c).unwrap();
+    assert!(!f.manager.is_fullscreen_on(&surface, "secondary", &outputs));
+}
+
+/// A column lying on the neighbouring output is paced by the strip's
+/// output, where it is drawn (ADR 0019 slice 2).
+#[test]
+fn strip_columns_are_paced_by_the_strips_output() {
+    let f = strip_overflowing_right((1024, 768));
+    let surface = f.manager.surface_of(f.id_c).unwrap();
+    let roots = tuna_compositor::frame_timing::drawn_roots(&f.comp.state, &f.manager, false);
+    let (_, at) = roots.iter().find(|(root, _)| *root == surface).unwrap();
+    assert!(at.x < 1280, "{at:?}");
+}
+
+/// Maximizing a column that lies on the neighbouring output keeps it on the
+/// strip's output, which it is on (ADR 0019 slice 2).
+#[test]
+fn strip_columns_maximize_on_the_strips_output() {
+    let mut f = strip_overflowing_right((1024, 768));
+    assert!(f.manager.set_maximized(&mut f.comp.state, f.id_c, true));
+    let maximized = f.manager.geometry(f.id_c).unwrap();
+    assert!(maximized.loc.x + maximized.size.w <= 1280, "{maximized:?}");
+}
+
+/// The close dialog of a column lying on the neighbouring output belongs
+/// to the strip's output, where the column is drawn (ADR 0019 slice 2).
+#[test]
+fn strip_close_dialogs_belong_to_the_strips_output() {
+    use tuna_shell_control::Message;
+    let mut f = strip_overflowing_right((1024, 768));
+    f.manager.set_check_alive_timeout(5000);
+    f.client_c.frozen = true;
+    let start = std::time::Instant::now();
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_c)));
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, HOME_KEYCODE]);
+    f.manager.reconcile(&mut f.comp.state);
+    assert!(!f.manager.step_strip_view(0.0));
+    assert!(f.manager.geometry(f.id_c).unwrap().loc.x >= 1280);
+    sync_three(&mut f);
+    f.manager.run_alive_checks(
+        &mut f.comp.state,
+        start + std::time::Duration::from_secs(60),
+        false,
+    );
+    let dialogs = f.manager.take_close_dialogs();
+    let connector = dialogs.iter().find_map(|message| match message {
+        Message::ShowCloseDialog {
+            window, connector, ..
+        } if *window == f.id_c => connector.as_deref(),
+        _ => None,
+    });
+    assert_eq!(connector, Some("tuna-0"), "{dialogs:?}");
+}
+
 /// The tab indicator of a column scrolled past the strip's output is not
 /// drawn on the neighbouring one (ADR 0019 slice 2).
 #[test]

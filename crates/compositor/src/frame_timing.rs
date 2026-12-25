@@ -472,7 +472,7 @@ pub fn drawn_roots(
     }
     let mut roots = Vec::new();
     let mut parents = Vec::new();
-    for (window, geometry) in manager.visible_windows() {
+    for (window, geometry) in manager.scale_targets() {
         if let Some(surface) = window.wl_surface() {
             let center = smithay::utils::Point::from((
                 geometry.loc.x + geometry.size.w / 2,

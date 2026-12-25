@@ -1327,8 +1327,9 @@ impl State {
     /// Fit a popup onto the output under its parent using the client's
     /// positioner constraint adjustments (flip, slide, resize in protocol
     /// order). Parents are toplevels (positioned relative to their window
-    /// geometry) or layer surfaces (relative to the surface); nested
-    /// popups keep their positioner geometry.
+    /// geometry) or layer surfaces (relative to the surface). Nested
+    /// popups keep their positioner geometry, except a strip window's:
+    /// those are fitted to the primary too, measured from the toplevel.
     pub(crate) fn unconstrain_popup(&self, popup: &PopupSurface) {
         use smithay::utils::{Logical, Point, Rectangle};
         let Some(parent) = popup.get_parent_surface() else {

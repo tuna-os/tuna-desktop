@@ -1789,9 +1789,23 @@ impl WindowManager {
         }
     }
 
+    /// The output of `outputs` window `id`, at `rect`, is on: the strip's
+    /// for a column or its dialog, else the one `rect` overlaps most.
+    fn output_on<'a>(
+        &self,
+        id: u64,
+        rect: Rectangle<i32, Logical>,
+        outputs: &'a [(String, Rectangle<i32, Logical>)],
+    ) -> Option<&'a (String, Rectangle<i32, Logical>)> {
+        match self.strip_home_output(id) {
+            Some(home) => outputs.iter().find(|(name, _)| *name == home),
+            None => Self::output_of(rect, outputs),
+        }
+    }
+
     /// The visible windows, each with the rectangle whose output gives it
-    /// its surface scale: the strip's output for a column or its dialog,
-    /// wherever it is scrolled.
+    /// its surface scale and frame pacing: the strip's output for a column
+    /// or its dialog, wherever it is scrolled.
     pub fn scale_targets(&self) -> Vec<(Window, Rectangle<i32, Logical>)> {
         self.visible_entries()
             .into_iter()
@@ -3275,10 +3289,11 @@ impl WindowManager {
             .iter()
             .filter(|(_, window)| window.surface.wl_surface().is_some_and(|s| *s == root))
             .any(|(id, window)| {
-                Self::output_of(window.geometry, outputs).is_some_and(|(output, rect)| {
-                    output == name
-                        && (self.is_fullscreen(*id) || window.geometry.contains_rect(*rect))
-                })
+                self.output_on(*id, window.geometry, outputs)
+                    .is_some_and(|(output, rect)| {
+                        output == name
+                            && (self.is_fullscreen(*id) || window.geometry.contains_rect(*rect))
+                    })
             })
     }
 
@@ -3941,7 +3956,9 @@ impl WindowManager {
         self.presented_entries().iter().any(|(id, _, frame)| {
             !self.is_launcher(*id)
                 && self.lifecycle_kind(*id).is_some()
-                && reaches_panel(panel, *frame)
+                && self
+                    .shown_in(*id, *frame)
+                    .is_some_and(|shown| reaches_panel(panel, shown))
         })
     }
 
@@ -4914,6 +4931,11 @@ impl WindowManager {
                     .window(**id)
                     .is_some_and(|m| m.workspace == active)
                     && (centered || self.transient_parent(**id).is_none())
+            })
+            // A strip window takes no room off the strip's output.
+            .filter(|id| {
+                self.strip_clip(**id)
+                    .is_none_or(|clip| clip.contains(work.loc))
             })
             .filter_map(|id| self.windows.get(id))
             .filter(|w| !w.unplaced && !w.minimized && work.contains(w.geometry.loc))
@@ -7241,7 +7263,7 @@ impl WindowManager {
             .presented_entries()
             .into_iter()
             .filter(|(other, _, _)| *other != id)
-            .map(|(other, _, geometry)| self.shifted(other, geometry))
+            .filter_map(|(other, _, geometry)| self.shown_in(other, self.shifted(other, geometry)))
             .collect();
         crate::edge_resistance::EdgeData::new(&outputs, &struts, &windows)
     }
@@ -10589,7 +10611,9 @@ impl WindowManager {
     fn window_work_area(&self, state: &State, id: u64) -> Option<Rectangle<i32, Logical>> {
         let window = self.windows.get(&id)?;
         let outputs = state.output_slices();
-        let output = Self::output_of(floating_rect(window), &outputs).map(|(_, rect)| *rect);
+        let output = self
+            .output_on(id, floating_rect(window), &outputs)
+            .map(|(_, rect)| *rect);
         Some(Self::placement_work_area(state, output))
     }
 
