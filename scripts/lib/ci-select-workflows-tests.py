@@ -4,6 +4,7 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import tempfile
 import unittest
@@ -280,6 +281,14 @@ class RunaSpeech(unittest.TestCase):
 
         gtk = install(load("ci.yml")["jobs"]["orca-speech"]["steps"])
         self.assertEqual(install(self.steps), gtk.replace("orca-speech-artifacts", "speech-report"))
+
+    def test_a_moved_toggle_is_counted_among_all_of_its_group(self):
+        """Orca says "Bluetooth, 2 of N": N is every toggle of its group that Runa has."""
+        root = Path(__file__).resolve().parents[2]
+        tiles = (root / "runa/src/tiles.rs").read_text()
+        group = len(re.findall(r'^    tile\("[^"]+", "[^"]+", CONNECTIVITY\),$', tiles, re.M))
+        expected = re.findall(r'"Bluetooth, \d+ of (\d+)"', (root / "runa/speech").read_text())
+        self.assertEqual(expected, [str(group)] * 2)
 
 
 if __name__ == "__main__":

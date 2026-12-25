@@ -300,13 +300,15 @@ pub fn accessible_name(name: &str, count: i64) -> String {
     }
 }
 
+/// Who is told the app whose entry changed.
+type Told = Rc<dyn Fn(&str)>;
+
 /// The shell's launcher entries.
 #[derive(Default)]
 struct Entries {
     model: RefCell<Model>,
     /// Told the app whose shown entry changed.
-    #[allow(clippy::type_complexity)]
-    changed: RefCell<Option<Rc<dyn Fn(&str)>>>,
+    changed: RefCell<Option<Told>>,
     /// The (sender, path) pairs already asked with `Query`.
     queried: RefCell<HashSet<(String, String)>>,
     attached: Cell<bool>,
