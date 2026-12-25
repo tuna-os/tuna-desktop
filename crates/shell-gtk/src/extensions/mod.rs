@@ -1195,7 +1195,7 @@ fn set_tone(image: &gtk::Image, described: &impl IsA<gtk::Accessible>, tone: Ico
 #[cfg(test)]
 mod tests {
     use super::host::{builtin_argv, Conn, *};
-    use super::registry::{Action, Settings};
+    use super::registry::{Action, Settings, State};
     use super::remote::LinkEvent;
     use super::*;
     use std::cell::Cell;
@@ -1203,7 +1203,7 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::time::Instant;
 
-    use tuna_extension::broker::{Outcome, Session};
+    use tuna_extension::broker::{Fault, Outcome, Session};
     use tuna_extension::discovery::{Found, Installed, Origin};
     use tuna_extension::limits::{MAX_CONTRIBUTIONS, MAX_MENU_ITEMS, MAX_TEXT};
     use tuna_extension::link::{FromShell, ToShell};

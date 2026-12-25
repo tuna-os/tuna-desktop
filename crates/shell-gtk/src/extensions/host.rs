@@ -44,7 +44,7 @@ pub const BUS_PATH: &str = "/org/tuna/Shell/Extensions";
 
 pub const NOTICE_ICON: &str = "application-x-addon-symbolic";
 
-const WATCH_QUIET: Duration = Duration::from_millis(150);
+pub(super) const WATCH_QUIET: Duration = Duration::from_millis(150);
 
 /// The Quick Settings layout id of an extension's toggle: contributions
 /// are keyed, so one extension can hold several toggles.
@@ -143,8 +143,8 @@ pub struct Core {
     /// those under development ([`Core::remote_for`]).
     pub(super) remote: Option<RefCell<Remote>>,
     discovery_watches: RefCell<Vec<watch::Watch>>,
-    binary_watches: RefCell<BTreeMap<String, watch::Binary>>,
-    dev_dir: RefCell<Option<PathBuf>>,
+    pub(super) binary_watches: RefCell<BTreeMap<String, watch::Binary>>,
+    pub(super) dev_dir: RefCell<Option<PathBuf>>,
     pub(super) development: RefCell<BTreeMap<String, Development>>,
     watch_timeout: Cell<Option<glib::SourceId>>,
     rescan_pending: Cell<bool>,
@@ -493,7 +493,7 @@ impl Core {
     }
 
     /// Take the extensions' states and contributions from the broker's link.
-    fn follow_broker(self: &Rc<Self>) {
+    pub(super) fn follow_broker(self: &Rc<Self>) {
         let Some(remote) = self.remote.as_ref() else {
             return;
         };
@@ -656,7 +656,7 @@ impl Core {
     /// Tell the extension broker, if there is one, what to run, and watch
     /// the executables of just those extensions and, as [`Self::launch`] left
     /// them, of those under development.
-    fn send_settings(self: &Rc<Self>) {
+    pub(super) fn send_settings(self: &Rc<Self>) {
         let Some(remote) = self.remote.as_ref() else {
             return;
         };
@@ -701,7 +701,11 @@ impl Core {
         self.changed();
     }
 
-    fn load_development(self: &Rc<Self>, found: &mut discovery::Found, settings: &mut Settings) {
+    pub(super) fn load_development(
+        self: &Rc<Self>,
+        found: &mut discovery::Found,
+        settings: &mut Settings,
+    ) {
         let mut sessions = self.development.borrow_mut();
         sessions.retain(|id, _| {
             !settings.disable_user_extensions && !found.extensions.contains_key(id)
@@ -1041,7 +1045,7 @@ impl Core {
         self.changed();
     }
 
-    fn fault(self: &Rc<Self>, id: &str, generation: u64, fault: Fault) {
+    pub(super) fn fault(self: &Rc<Self>, id: &str, generation: u64, fault: Fault) {
         let sandbox = self
             .conns
             .borrow()
