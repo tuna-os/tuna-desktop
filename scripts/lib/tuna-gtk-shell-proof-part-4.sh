@@ -2528,6 +2528,7 @@ pass G-TRANSIENT-SETTLE "OSD, banners, panel menus (fade, rise and growth), quic
 a11y_focus_ring_proof
 if [ "$INSTALLED_PACKAGE" = 0 ]; then a11y_transient_stable_proof; fi
 if [ "$INSTALLED_PACKAGE" = 0 ]; then a11y_high_contrast_proof; fi
+if [ "$INSTALLED_PACKAGE" = 0 ]; then a11y_text_size_proof; fi
 if [ "$INSTALLED_PACKAGE" = 0 ]; then a11y_menu_restart_proof; fi
 
 grep -q panicked "$LOG" && fail G-NOPANIC "panic in nested log"
