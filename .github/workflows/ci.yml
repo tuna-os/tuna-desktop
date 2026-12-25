@@ -1533,6 +1533,7 @@ jobs:
       - run: python3 -m py_compile scripts/tuna-hotplug-stress scripts/tuna-dock-monitors-proof scripts/lib/tuna_process_metrics.py scripts/lib/tuna_display_state_watch.py scripts/lib/tuna_tablet_cycle.py scripts/lib/tuna-uinput-tablet.py
       - run: python3 scripts/tests/test_display_state_watch.py
       - run: python3 scripts/tests/test_tablet_cycle.py
+      - run: python3 scripts/tests/test_dock_monitors_welcome.py
       - run: scripts/ci-install-vkms
       - run: cargo build -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-gtk
       # D-TOPLEVEL-DRAG-MONITOR's client (tuna-dock-monitors-proof).
@@ -2084,6 +2085,23 @@ jobs:
           else
             cat "$RUNNER_TEMP/clouddrive/search.log"
             cat "$RUNNER_TEMP/clouddrive/provider.log" || true
+            exit 1
+          fi
+      # RemoveFolder (#1977), on the stand-in for Online Accounts, the WebDAV
+      # test server and a trash of the test's own. Appends to the assertions of
+      # the steps above.
+      - name: Verify the removal of a cloud drive folder
+        if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
+        run: |
+          mkdir -p "$RUNNER_TEMP/clouddrive"
+          if cargo test --locked -p tuna-clouddrive --test follow removal_ > "$RUNNER_TEMP/clouddrive/removal.log" 2>&1 \
+            && grep -q '^test result: ok. 7 passed' "$RUNNER_TEMP/clouddrive/removal.log"; then
+            cat "$RUNNER_TEMP/clouddrive/removal.log"
+            printf '%s\n' 'G-CLOUDDRIVE-REMOVE-FOLDER pass RemoveFolder moves the folder of a removed or switched-off account to the trash, with unsynced files only as ListUnsynced gave them, changes nothing if it is refused or the trash fails, and the account starts over with nothing changed on the server' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+          else
+            cat "$RUNNER_TEMP/clouddrive/removal.log"
             exit 1
           fi
       # ListRecent (#2940), on the same stand-ins, and the reading of the
