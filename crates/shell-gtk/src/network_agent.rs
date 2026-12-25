@@ -421,6 +421,11 @@ impl NetworkAgent {
         }) else {
             return;
         };
+        self.add_fields(fields);
+    }
+
+    /// An entry for each field, then the dialog on screen.
+    fn add_fields(self: &Rc<Self>, fields: Vec<Field>) {
         let mut entries = vec![];
         for field in fields {
             let entry = gtk::Entry::new();
@@ -481,6 +486,14 @@ impl NetworkAgent {
         if let Some(entry) = self.entries.borrow().iter().find(|e| e.is_editable()) {
             entry.grab_focus();
         }
+    }
+    /// The dialog on screen with no NetworkManager request behind it.
+    #[cfg(test)]
+    pub(crate) fn preview(app: &gtk::Application, message: &str, fields: Vec<Field>) -> Rc<Self> {
+        let agent = Self::new(app);
+        agent.message.set_text(message);
+        agent.add_fields(fields);
+        agent
     }
     fn validate(&self) {
         let pending = self.pending.borrow();
