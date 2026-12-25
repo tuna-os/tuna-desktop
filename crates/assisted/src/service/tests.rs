@@ -169,6 +169,7 @@ impl Mdns {
         let browser = self.clone();
         Lan {
             answer: ANSWER,
+            timing: Timing::default(),
             browse: Box::new(move |subnets| {
                 let (send, mut events) = mpsc::unbounded_channel();
                 *browser.events.lock().unwrap() = Some(send);
@@ -245,10 +246,19 @@ async fn pair_with(
     mdns: &Mdns,
     code: &str,
 ) -> Result<(SigningKey, VerifyingKey, Session), RunError> {
+    pair_from(Ipv4Addr::LOCALHOST, mdns, code).await
+}
+
+/// [`pair_with`], the helper bound on `address`.
+async fn pair_from(
+    address: Ipv4Addr,
+    mdns: &Mdns,
+    code: &str,
+) -> Result<(SigningKey, VerifyingKey, Session), RunError> {
     let key = SigningKey::generate();
     let (host, _) = mdns.found();
     let code: InvitationCode = code.parse().unwrap();
-    let bind = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
+    let bind = SocketAddr::new(IpAddr::V4(address), 0);
     let signer = Helper(key.clone());
     let timing = Timing::default();
     let (paired, session) = pair_session(&host, code, &signer, Some(bind), timing).await?;
@@ -261,6 +271,8 @@ struct Desktop {
     fake: Fake,
     mdns: Mdns,
     service: JoinHandle<Result<(), ServeError>>,
+    /// The service's own connection, which owns its name.
+    served: zbus::Connection,
     _identity: zbus::Connection,
 }
 
@@ -286,6 +298,10 @@ impl Desktop {
     }
 
     async fn made(addresses: Vec<Subnet>, answer: Duration) -> Self {
+        Self::timed(addresses, answer, Timing::default()).await
+    }
+
+    async fn timed(addresses: Vec<Subnet>, answer: Duration, timing: Timing) -> Self {
         let mut bus = Command::new("dbus-daemon")
             .args(["--session", "--nofork", "--print-address"])
             .stdout(Stdio::piped())
@@ -316,6 +332,8 @@ impl Desktop {
         let service = connect(&address).await;
         let mut lan = mdns.lan(addresses);
         lan.answer = answer;
+        lan.timing = timing;
+        let served = service.clone();
         let service = tokio::spawn(serve_on(service, lan));
         let desktop = Self {
             bus: Process(bus),
@@ -323,6 +341,7 @@ impl Desktop {
             fake,
             mdns,
             service,
+            served,
             _identity: identity,
         };
         let client = connect(&desktop.address).await;
@@ -1466,5 +1485,124 @@ async fn the_hosts_end_is_told_to_the_helper() {
     let host = Hosting::start().await;
     let (_, session) = helping(&mut caller, &desktop, host).await;
     session.end();
+    assert_eq!(caller.session_ended().await, why("helper", "ended-by-peer"));
+}
+
+/// What the tests with their own values stand in for.
+#[test]
+fn the_installed_service_has_the_adrs_answer_time_and_session_timing() {
+    let lan = Lan::installed();
+    assert_eq!(lan.answer, Duration::from_secs(60));
+    assert_eq!(lan.timing, Timing::default());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn both_sides_give_their_sessions_the_services_timing() {
+    let timing = Timing {
+        lifetime: Duration::from_secs(2),
+        ..Timing::default()
+    };
+    let desktop = Desktop::timed(vec![loopback()], ANSWER, timing).await;
+    let mut caller = desktop.client().await;
+    let (_, mut session) = claimed(&desktop, &caller).await;
+    assert_eq!(caller.signal().await.0, "paired");
+    assert_eq!(caller.session_ended().await, why("host", "lifetime"));
+    let there = SessionEnd::There(Cause::Lifetime);
+    assert_eq!(ended(&mut session).await, there);
+
+    let mut helper = desktop.client().await;
+    let host = Hosting::start().await;
+    let (_, _session) = helping(&mut helper, &desktop, host).await;
+    assert_eq!(helper.session_ended().await, why("helper", "lifetime"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_hosts_session_ends_on_a_path_outside_the_subnets_it_is_bound_on() {
+    let desktop = Desktop::with(vec![only(1)]).await;
+    let mut caller = desktop.client().await;
+    let (code, _) = caller.start().await.unwrap();
+    // The helper's address is outside the host's one subnet. The host may
+    // close before its last message arrives, so the helper's result is open.
+    let _helper = pair_from(Ipv4Addr::new(127, 0, 0, 2), &desktop.mdns, &code).await;
+    assert_eq!(caller.signal().await.0, "paired");
+    assert_eq!(caller.session_ended().await, why("host", "off-subnet"));
+}
+
+/// No path of the helper's can be put outside its subnets here, as it takes no
+/// migration: this looks at what its session was given.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_helpers_session_checks_the_subnets_it_is_bound_on() {
+    let desktop = Desktop::start().await;
+    let host = Hosting::start().await;
+    let mut hosts = HostList::new(vec![loopback()]);
+    let address = EndpointAddr::from_parts(
+        host.endpoint,
+        host.sockets.iter().copied().map(TransportAddr::Ip),
+    );
+    hosts.add(host.invitation, &address);
+    // The host is on the first of these only.
+    let shared = Shared {
+        connection: desktop.served.clone(),
+        runtime: Handle::current(),
+        lan: desktop.mdns.lan(vec![only(1), only(3)]),
+        slots: tokio::sync::Mutex::default(),
+    };
+    let found = hosts.hosts()[0].clone();
+    let code = host.code.parse().unwrap();
+    let (_say, mut said) = watch::channel(Say::Nothing);
+    let (session, _) = dialled(&shared, found, code, &mut said).await.unwrap();
+    assert_eq!(session.local(), Some(&[only(1)][..]));
+}
+
+#[test]
+fn every_way_a_session_ends_has_its_documented_reason() {
+    for (cause, name) in [
+        (Cause::Silence, "silence"),
+        (Cause::Lifetime, "lifetime"),
+        (Cause::Protocol, "protocol"),
+        (Cause::Flood, "flood"),
+        (Cause::Lost, "lost"),
+        (Cause::OffSubnet, "off-subnet"),
+    ] {
+        assert_eq!(reason(SessionEnd::Here(cause)), name);
+        assert_eq!(reason(SessionEnd::There(cause)), name);
+    }
+    assert_eq!(reason(SessionEnd::Here(Cause::Stopped)), "ended");
+    assert_eq!(reason(SessionEnd::There(Cause::Stopped)), "ended-by-peer");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_peer_ending_it_does_not_wait_for_the_hosts_lookup() {
+    let desktop = Desktop::start().await;
+    let mut caller = desktop.client().await;
+    let _held = desktop.fake.hold_resolve.lock().await;
+    let (helper, session) = claimed(&desktop, &caller).await;
+    until(&desktop.fake.resolving, 1).await;
+    session.end();
+    // Well before the lookup gives up by itself.
+    let key = helper.verifying_key().to_hex();
+    let told = timeout(PROMPT, caller.signal()).await.unwrap();
+    assert_eq!(told, ("paired".into(), key, String::new()));
+    assert_eq!(caller.session_ended().await, why("host", "ended-by-peer"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_peer_ending_it_does_not_wait_for_the_helpers_lookup() {
+    let desktop = Desktop::start().await;
+    let mut caller = desktop.client().await;
+    let host = Hosting::start().await;
+    let (id, ..) = looking(&mut caller, &desktop, &host).await;
+    let _held = desktop.fake.hold_resolve.lock().await;
+    let pairing = caller.pair(&id, &host.code);
+    let meanwhile = async {
+        let (_, session) = host.waiting.await.unwrap().unwrap();
+        until(&desktop.fake.resolving, 1).await;
+        session.end();
+        session
+    };
+    let (paired, _session) = timeout(PROMPT, async { tokio::join!(pairing, meanwhile) })
+        .await
+        .expect("the lookup is cut short");
+    assert_eq!(paired.unwrap().1, "");
     assert_eq!(caller.session_ended().await, why("helper", "ended-by-peer"));
 }

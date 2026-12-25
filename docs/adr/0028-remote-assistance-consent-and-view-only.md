@@ -2,9 +2,9 @@
 
 - Status: Accepted. Delivery steps 1 and 2 are built; nothing is visible to a user and nothing is
   shared. The acceptance is an agent's ruling on the maintainer's behalf on #1825, not an
-  independent audit by a person. It does not settle the long-lived off-subnet exposure
-  ([Threats](#threats)): the security review of step 2 has to accept or refuse it, and step 2's path
-  check does **not** see a helper that migrates its path
+  independent audit by a person. Step 2's path check does **not** see a helper that migrates its
+  path ([Threats](#threats)): the security review of step 2 accepted that for step 2 only, and not
+  for step 4
 - Date: 2026-12-25
 - Owner: project
 - Related: [#1825](https://github.com/tuna-os/tuna-desktop/issues/1825),
@@ -195,7 +195,11 @@ selected.
 - **Also not covered:** replies to a datagram with a routed or spoofed source address, as in ADR
   0023; IPv6, which no test reaches; and probes of addresses on the local subnets.
 
-The security review of step 2 must accept or refuse this. Closing it needs iroh to report a
+**Ruling of the security review of step 2** (the automated review of pull request
+[#3255](https://github.com/tuna-os/tuna-desktop/pull/3255), not an audit by a person): the gap is
+**accepted for step 2 only**, because the traffic is `alive` messages and QUIC's own frames. It is
+**not accepted for step 4**, where the traffic would be the screen: step 4 must close it or bring a
+new decision. Closing it needs iroh to report a
 migration or to let a server refuse it, or another way to hold the socket to the subnet; none was
 established here.
 
@@ -213,7 +217,8 @@ established here.
 As built (step 2), both sides of the service pair on the session ALPN and keep the session.
 `Allow` only records the answer: it sends no `viewing`, as there are no frames. The 60 s run from
 the claim; the Matrix ID lookup does not extend them, and `Allow` is refused until the pairing has
-been reported. The helper's session lives in its search, so `StopBrowsing` ends it too. The owning
+been reported. A session that ends first cuts that lookup short, and the pairing is reported with
+no Matrix ID. The helper's session lives in its search, so `StopBrowsing` ends it too. The owning
 caller is told how it ended by the `SessionEnded` signal
 ([`service.rs`](../../crates/assisted/src/service.rs) documents the interface). The network proof
 cuts the helper's link: both built sides ended the session 1.50 s later in one local run.

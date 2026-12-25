@@ -34,6 +34,8 @@ pub const SESSION_ALPN: &[u8] = b"org.tunaos.assist.session/1";
 /// A peer that sends more messages than this within one second ends the
 /// session.
 const MAX_PER_SECOND: usize = 20;
+/// The "second" of that limit.
+const FLOOD_WINDOW: Duration = Duration::from_secs(1);
 /// How long an `end` or `ended` message is given to arrive before the
 /// connection closes. The close says the same, so it need not.
 const FAREWELL: Duration = Duration::from_millis(100);
@@ -161,6 +163,8 @@ pub struct Session {
     events: mpsc::UnboundedReceiver<SessionEvent>,
     ended: Option<SessionEnd>,
     started: Instant,
+    #[cfg(test)]
+    local: Option<Vec<Subnet>>,
 }
 
 impl Session {
@@ -177,6 +181,8 @@ impl Session {
         let (report, events) = mpsc::unbounded_channel();
         let endpoint = link.endpoint.clone();
         let connection = link.connection.clone();
+        #[cfg(test)]
+        let checked_against = local.clone();
         tokio::spawn(drive(role, link, timing, local, queued, stopped, report));
         Self {
             role,
@@ -187,7 +193,15 @@ impl Session {
             events,
             ended: None,
             started: Instant::now(),
+            #[cfg(test)]
+            local: checked_against,
         }
+    }
+
+    /// The subnets it was given to check its paths against.
+    #[cfg(test)]
+    pub(crate) fn local(&self) -> Option<&[Subnet]> {
+        self.local.as_deref()
     }
 
     /// The next thing the peer says, or the end.
@@ -390,7 +404,7 @@ async fn read(
         if recent.len() == MAX_PER_SECOND
             && recent
                 .pop_front()
-                .is_some_and(|first| now - first < Duration::from_secs(1))
+                .is_some_and(|first| now - first < FLOOD_WINDOW)
         {
             return SessionEnd::Here(Cause::Flood);
         }
@@ -445,7 +459,7 @@ async fn refuse_others(endpoint: &Endpoint) {
 mod tests {
     use std::net::{Ipv4Addr, SocketAddr};
 
-    use iroh::endpoint::{ConnectOptions, ConnectionError, QuicTransportConfig, VarInt};
+    use iroh::endpoint::{ConnectOptions, QuicTransportConfig, VarInt};
     use iroh::EndpointAddr;
     use tokio::net::UdpSocket;
     use tokio::time::timeout;
@@ -549,13 +563,16 @@ mod tests {
         .expect("the session to end")
     }
 
-    async fn closes(session: &Session, peer: &Peer) {
-        timeout(WAIT, async {
-            peer.connection.closed().await;
+    /// The connection and the endpoint close, and the peer is told `cause`.
+    async fn closes(session: &Session, peer: &Peer, cause: Cause) {
+        let told = timeout(WAIT, async {
+            let closed = peer.connection.closed().await;
             session.endpoint.closed().await;
+            closed
         })
         .await
         .expect("the connection and the endpoint to close");
+        assert_eq!(closed_by(told), SessionEnd::There(cause));
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -564,6 +581,9 @@ mod tests {
         assert_eq!(timing.alive, Duration::from_millis(500));
         assert_eq!(timing.silence, Duration::from_millis(1500));
         assert_eq!(timing.lifetime, Duration::from_secs(60 * 60));
+        // And the rate limit.
+        assert_eq!(MAX_PER_SECOND, 20);
+        assert_eq!(FLOOD_WINDOW, Duration::from_secs(1));
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -580,7 +600,7 @@ mod tests {
         });
         assert_eq!(ended(&mut session).await, SessionEnd::Here(Cause::Silence));
         assert!(began.elapsed() < Duration::from_secs(2));
-        closes(&session, &chatter.await.unwrap()).await;
+        closes(&session, &chatter.await.unwrap(), Cause::Silence).await;
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -600,23 +620,23 @@ mod tests {
             peer.send.write_all(bytes).await.unwrap();
             let end = ended(&mut session).await;
             assert_eq!(end, SessionEnd::Here(Cause::Protocol), "{bytes:?}");
-            closes(&session, &peer).await;
+            closes(&session, &peer, Cause::Protocol).await;
         }
     }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn more_than_twenty_messages_in_a_second_end_it() {
         let (mut session, mut peer) = linked(Role::Host, QUICK, 1 << 16).await;
-        for _ in 0..MAX_PER_SECOND {
+        for _ in 0..20 {
             peer.frame(&[KEYFRAME]).await;
         }
-        for _ in 0..MAX_PER_SECOND {
+        for _ in 0..20 {
             let event = timeout(WAIT, session.event()).await.unwrap();
             assert_eq!(event, SessionEvent::Keyframe);
         }
         peer.frame(&[KEYFRAME]).await;
         assert_eq!(ended(&mut session).await, SessionEnd::Here(Cause::Flood));
-        closes(&session, &peer).await;
+        closes(&session, &peer, Cause::Flood).await;
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -624,7 +644,7 @@ mod tests {
         // The peer takes nothing, so the first `alive` never leaves.
         let (mut session, peer) = linked(Role::Host, QUICK, 0).await;
         assert_eq!(ended(&mut session).await, SessionEnd::Here(Cause::Silence));
-        closes(&session, &peer).await;
+        closes(&session, &peer, Cause::Silence).await;
 
         let (mut session, peer) = linked(Role::Host, Timing::default(), 0).await;
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -632,7 +652,7 @@ mod tests {
         session.end();
         assert_eq!(ended(&mut session).await, SessionEnd::Here(Cause::Stopped));
         assert!(began.elapsed() < Duration::from_millis(500));
-        closes(&session, &peer).await;
+        closes(&session, &peer, Cause::Stopped).await;
     }
 
     fn only(last: u8) -> Vec<Subnet> {
@@ -672,11 +692,7 @@ mod tests {
             ended(&mut session).await,
             SessionEnd::Here(Cause::OffSubnet)
         );
-        closes(&session, &peer).await;
-        let ConnectionError::ApplicationClosed(close) = peer.connection.closed().await else {
-            panic!("the peer was not told");
-        };
-        assert_eq!(Cause::of(close.error_code), Cause::OffSubnet);
+        closes(&session, &peer, Cause::OffSubnet).await;
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -787,7 +803,7 @@ mod tests {
             let (mut session, mut peer) = linked(role, Timing::default(), 1 << 16).await;
             peer.frame(&[message]).await;
             assert_eq!(ended(&mut session).await, SessionEnd::There(Cause::Stopped));
-            closes(&session, &peer).await;
+            closes(&session, &peer, Cause::Stopped).await;
         }
     }
 }

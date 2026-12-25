@@ -23,7 +23,9 @@
 //! - `Allow()`: records the person's yes to the paired helper. It grants
 //!   nothing yet: there are no frames, so the helper is not told that it is
 //!   viewing. It fails with `…Error.Failed` until `paired` has been reported,
-//!   after an earlier answer, and once the session is over.
+//!   after an earlier answer, and once the session is over. A session that
+//!   ends first cuts the Matrix ID lookup short, on both sides: `paired` and
+//!   `Pair` then come with no `user_id`.
 //! - `Refuse()`: ends the session. It may come before `paired` is reported.
 //!   It fails with `…Error.Failed` with no session that waits for an answer.
 //!
@@ -136,6 +138,8 @@ const ANSWER: Duration = Duration::from_secs(60);
 /// have their own.
 struct Lan {
     answer: Duration,
+    /// The limits of each session.
+    timing: Timing,
     addresses: Box<dyn Fn() -> Vec<Subnet> + Send + Sync>,
     announce: Box<Announce>,
     browse: Box<Browse>,
@@ -153,6 +157,7 @@ impl Lan {
     fn installed() -> Self {
         Self {
             answer: ANSWER,
+            timing: Timing::default(),
             addresses: Box::new(lan_subnets),
             announce: Box::new(|endpoint, invitation| {
                 Ok(Box::new(crate::mdns::announce(endpoint, invitation)?))
@@ -819,7 +824,7 @@ async fn invitation(
             let _ = reply.send(Ok((code, label)));
             // What goes wrong with one helper's run is not reported: the
             // invitation goes on waiting.
-            let timing = Timing::default();
+            let timing = shared.lan.timing;
             let status = match host.run_session_until(stop, timing, |_| {}).await {
                 Ok((paired, session)) => {
                     let peer = paired.peer().to_hex();
@@ -900,13 +905,16 @@ impl Caller<'_> {
         mut gone: watch::Receiver<bool>,
     ) {
         let answer = Some(session.started() + self.shared.lan.answer);
-        // The lookup neither holds up the session nor extends the deadline.
+        // The lookup neither holds up the session nor extends the deadline,
+        // and is given up when the session is over, whoever ended it.
+        let (over, cut) = oneshot::channel::<()>();
         let mut lookup_said = said.clone();
         let mut lookup_gone = gone.clone();
         let report = async {
             let user_id = tokio::select! {
                 found = verified_user(&self.shared.connection, &peer) => found,
                 // The session is over, or nobody is left to tell.
+                _ = cut => String::new(),
                 _ = ending(&mut lookup_said) => String::new(),
                 _ = lookup_gone.wait_for(|gone| *gone) => String::new(),
             };
@@ -922,11 +930,13 @@ impl Caller<'_> {
             drop(lookup_said);
         };
         let kept = async {
-            tokio::select! {
+            let why = tokio::select! {
                 biased;
                 _ = gone.wait_for(|gone| *gone) => None,
                 why = keep(&mut session, &mut said, answer) => Some(why),
-            }
+            };
+            drop(over);
+            why
         };
         // The end is told after the pairing it ends.
         match together(kept, report).await {
@@ -1066,16 +1076,24 @@ async fn one_run(
     // The host has claimed: stopping now only cuts the lookup short. A stop
     // that came after the last message is still there to be seen.
     let mut lookup_said = said.clone();
+    // Given up also when the session is over before it answers.
+    let (over, cut) = oneshot::channel::<()>();
     let report = async {
         let user_id = tokio::select! {
             biased;
+            _ = cut => String::new(),
             _ = ending(&mut lookup_said) => String::new(),
             user_id = verified_user(&shared.connection, &peer) => user_id,
         };
         drop(lookup_said);
         let _ = reply.send(Ok((peer.clone(), user_id)));
     };
-    let why = together(keep(&mut session, &mut said, None), report).await;
+    let kept = async {
+        let why = keep(&mut session, &mut said, None).await;
+        drop(over);
+        why
+    };
+    let why = together(kept, report).await;
     tell_ended(&shared.connection, &owner, "helper", why).await;
     session.closed().await;
 }
@@ -1102,7 +1120,7 @@ async fn dialled(
     };
     // Why it failed is not passed on: a wrong code and any other refusal look
     // alike.
-    let timing = Timing::default();
+    let timing = shared.lan.timing;
     let local = Some(subnets);
     let (paired, session) =
         pair_session_until(&host, code, &signer, endpoint, &mut stop, timing, local)
