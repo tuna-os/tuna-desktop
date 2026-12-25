@@ -5,8 +5,9 @@
 //! (D-Bus and HTTP). desktop-proofs runs these by name and records
 //! G-IDENTITY-*.
 //!
-//! The ignored test at the end runs the installed daemon and the installed
-//! `tuna-assisted` instead (G-ASSIST-INSTALLED-SIGN).
+//! The test at the end runs the installed daemon and the installed
+//! `tuna-assisted` instead (G-ASSIST-INSTALLED-SIGN). It does nothing unless
+//! `TUNA_ASSIST_INSTALLED` is set.
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -1050,9 +1051,14 @@ fn eventually<T>(what: &str, mut probe: impl FnMut() -> Option<T>) -> T {
 /// Both binaries as installed, the daemon with its shipped caller policy:
 /// the two pair through `org.tunaos.Assist1`, which needs a signature from
 /// each daemon. `scripts/tuna-assist-installed-netns` gives them a network.
+/// It needs both, so it returns at once without `TUNA_ASSIST_INSTALLED`;
+/// desktop-proofs sets that and looks for the line printed at the end.
 #[test]
-#[ignore = "needs both binaries installed in /usr/bin and a local network: see desktop-proofs"]
 fn the_installed_identity_service_signs_a_pairing_for_the_installed_assist_service() {
+    if std::env::var_os("TUNA_ASSIST_INSTALLED").is_none() {
+        eprintln!("skipped: TUNA_ASSIST_INSTALLED is not set");
+        return;
+    }
     for path in [INSTALLED_IDENTITYD, INSTALLED_ASSISTED] {
         let metadata = std::fs::metadata(path).unwrap_or_else(|error| panic!("{path}: {error}"));
         assert_eq!(
@@ -1123,4 +1129,5 @@ fn the_installed_identity_service_signs_a_pairing_for_the_installed_assist_servi
         seen_by_host,
         ("paired".to_owned(), helper_key, BOB.to_owned())
     );
+    println!("the installed services paired");
 }

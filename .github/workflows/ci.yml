@@ -2347,7 +2347,7 @@ jobs:
           } >> "$RUNNER_TEMP/assist/assertions.txt"
       # The real tuna-identityd signs for the real tuna-assisted (#1825,
       # ADR 0023): both built, installed root-owned in /usr/bin, and run in a
-      # network namespace of their own by an ignored contract test. Root makes
+      # network namespace of their own by a contract test. Root makes
       # the namespace and returns to the runner's user. It needs real root: a
       # user namespace would not show the installed files as root's.
       - name: Verify the installed identity service signs for attended help
@@ -2361,11 +2361,12 @@ jobs:
           cargo build --locked -p tuna-identityd -p tuna-assisted --bins
           sudo install -o root -g root -m 0755 "$CARGO_TARGET_DIR/debug/tuna-identityd" \
             "$CARGO_TARGET_DIR/debug/tuna-assisted" /usr/bin/
-          if CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="sudo $PWD/scripts/tuna-assist-installed-netns" \
-            cargo test --locked -p tuna-identityd --test contract -- --ignored --exact \
+          if CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER="sudo env TUNA_ASSIST_INSTALLED=1 $PWD/scripts/tuna-assist-installed-netns" \
+            cargo test --locked -p tuna-identityd --test contract -- --exact --nocapture \
             the_installed_identity_service_signs_a_pairing_for_the_installed_assist_service \
             > "$RUNNER_TEMP/assist/installed.log" 2>&1 \
-            && grep -q '^test result: ok. 1 passed' "$RUNNER_TEMP/assist/installed.log"; then
+            && grep -q '^test result: ok. 1 passed' "$RUNNER_TEMP/assist/installed.log" \
+            && grep -q 'the installed services paired' "$RUNNER_TEMP/assist/installed.log"; then
             cat "$RUNNER_TEMP/assist/installed.log"
             printf '%s\n' 'G-ASSIST-INSTALLED-SIGN pass The built tuna-identityd and tuna-assisted, installed root-owned in /usr/bin and run with the shipped caller policy, pair a host and a helper through org.tunaos.Assist1, each getting the identity key and Matrix ID of the other, and another executable is refused a pairing signature' >> "$RUNNER_TEMP/assist/assertions.txt"
           else

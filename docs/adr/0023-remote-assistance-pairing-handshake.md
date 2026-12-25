@@ -357,8 +357,8 @@ configuration.
        traversal against a malicious peer, is in `scripts/tuna-assist-net-proof` (IPv4), and what
        it measured is [accepted for LAN use only](#limits-of-step-3a).
 
-       `G-ASSIST-INSTALLED-SIGN`, an ignored test in `crates/identityd/tests/contract.rs`,
-       installs the built `tuna-identityd` and `tuna-assisted` root-owned with mode 0755 in
+       `G-ASSIST-INSTALLED-SIGN`, a test in `crates/identityd/tests/contract.rs` that only that gate
+       turns on, installs the built `tuna-identityd` and `tuna-assisted` root-owned with mode 0755 in
        `/usr/bin`. With the shipped caller policy, a host and a helper, each with its own session
        bus and Matrix account, pair through `org.tunaos.Assist1`, and each gets the other's
        identity key and Matrix ID; a direct `SignAssistPairing` call from the test process is
