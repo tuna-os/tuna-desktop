@@ -126,7 +126,7 @@ pub fn size(s: &Session, id: u64, open: Option<&str>) -> (f32, f32) {
         widest = (52.0 + width(&r.label) + more).max(widest);
     }
     let (width, height) = shell::menu_size((widest.min(WIDEST), height), PADDING);
-    (width, height.min(s.screen.1 - shell::panel_height()))
+    (width, height.min(s.screen.1 - crate::panel::panel_height()))
 }
 
 /// What a program hears of the wheel: whole steps, or of a touchpad 10 points for each, as from GTK.
@@ -143,7 +143,7 @@ pub fn buttons(p: &Panel) -> impl Iterator<Item = El> {
     p.session.tray.iter().map(|item| {
         let id = item.id;
         let open = p.tray_open(id);
-        let mut button = shell::panel_button(&format!("tray-{id}"), &item.name, 12.0, open)
+        let mut button = crate::panel::bar_button(&format!("tray-{id}"), &item.name, 12.0, open)
             .mr(7.0)
             .on_layout(move |p: &mut Panel, at| p.tray_moved(id, at))
             .on_press(move |p: &mut Panel, tx: &mut Tx| p.tray_pressed(id, tx))

@@ -174,7 +174,7 @@ pub fn size(s: &Session, shape: &Shape) -> (f32, f32) {
     };
     let width = WIDTH * s.look.text_scale.max(1.0);
     let (width, height) = shell::menu_size((width, height), MARGIN);
-    (width, height.min(s.screen.1 - shell::panel_height()))
+    (width, height.min(s.screen.1 - crate::panel::panel_height()))
 }
 
 /// The button in the top bar, while there is something on the clipboard or the menu is open.
@@ -188,7 +188,7 @@ pub fn button(p: &Panel) -> Option<El> {
     let icon = el()
         .child(shell::panel_icon(ICON))
         .child(shell::panel_badge(lit));
-    let button = shell::panel_button("clipboard", "Clipboard", 9.0, open || lit)
+    let button = crate::panel::bar_button("clipboard", "Clipboard", 9.0, open || lit)
         .role("menu")
         .expanded(open)
         .on_layout(|p: &mut Panel, at| p.clipboard_moved(at))

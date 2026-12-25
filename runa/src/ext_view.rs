@@ -126,7 +126,7 @@ pub fn button(p: &Panel, n: u64) -> Option<El> {
     let name = [label, tooltip, &item.extension];
     let name = name.into_iter().find(|n| !n.is_empty())?;
     let open = p.is_open(Menu::Extension(n));
-    let mut button = shell::panel_button(&format!("extension-{n}"), name, 9.0, open)
+    let mut button = crate::panel::bar_button(&format!("extension-{n}"), name, 9.0, open)
         .on_layout(move |p: &mut Panel, at| _ = p.ext.at.insert(n, at))
         .child(match tint(tone, hex(p.session.accent)) {
             Some(tint) => shell::panel_tinted(icon, tint),
@@ -315,7 +315,7 @@ pub fn size(s: &Session, n: u64, open: &Open) -> (f32, f32) {
         widest = (line.width() + depth as f32 * WITHIN).max(widest);
     }
     let (width, height) = shell::menu_size((widest.min(WIDEST), height), PADDING);
-    (width, height.min(s.screen.1 - shell::panel_height()))
+    (width, height.min(s.screen.1 - crate::panel::panel_height()))
 }
 
 /// How high a toggle's menu is in quick settings.

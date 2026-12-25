@@ -41,7 +41,7 @@ const ABOVE: f32 = 24.0;
 
 /// Where the folder is on the screen.
 fn card_at(screen: (f32, f32)) -> [f32; 4] {
-    let top = shell::panel_height() + ABOVE;
+    let top = crate::panel::panel_height() + ABOVE;
     let height = FOLDER_CARD.1.min(screen.1 - top - ABOVE);
     let left = ((screen.0 - FOLDER_CARD.0) / 2.0).floor();
     [left, top, FOLDER_CARD.0, height]
@@ -386,8 +386,8 @@ fn folder_view(s: &Sheet, folder: &Folder) -> El {
     };
     let close = |s: &mut Sheet| s.send(Do::CloseFolder);
     let shade = el()
-        .absolute(0.0, shell::panel_height())
-        .size(width, height - shell::panel_height())
+        .absolute(0.0, crate::panel::panel_height())
+        .size(width, height - crate::panel::panel_height())
         .fill(Color::BLACK.alpha(0.8));
     // The wheel and the keys are for it only while it is open.
     let card = if s.shown {

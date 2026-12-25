@@ -4,8 +4,8 @@
 # Usage: runa/looks GTK_BIN_DIR RUNA_BINARY
 #
 # The weight and slant of the interface font, the icon theme for the pictures of apps, the
-# accent colour, and the colours of a background without a picture. Each is changed while Runa runs
-# and set back. Needs PIL and the font Inter. Takes half a minute.
+# accent colour, the colours of a background without a picture, high contrast and large text. Each
+# is changed while Runa runs and set back. Needs PIL and the font Inter. Takes a minute.
 set -euo pipefail
 [ $# = 2 ] || { sed -n '4p' "$0" | cut -c3-; exit 2; }
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -139,4 +139,108 @@ interface icon-theme RunaLooks
 check "the app has the icon of another theme" sees 'count(255, 0, 255) > 3000'
 interface icon-theme Adwaita
 check "and its own again" sees 'count(255, 0, 255) == 0'
+# Out of the app grid, and then out of the overview.
+agent key Escape >/dev/null
+agent key Escape >/dev/null
+closed() { "$python" -c 'import json, sys; sys.exit(json.load(open(sys.argv[1]))["overview_open"])' "$state"; }
+check "the overview closes" closed
+
+# The accessibility menu is there all along, so that it coming changes nothing in the bar.
+agent run gsettings set org.gnome.desktop.a11y always-show-universal-access-status true >/dev/null
+# A colour that no menu has.
+background primary-color '#00ff00'
+check "the background is the new one" sees 'count(0, 255, 0) > 500000'
+
+# right_end FILE: a picture of the end of the top bar, where the button of Quick Settings is.
+right_end() {
+    agent screenshot "$bins/shot.png" >/dev/null
+    "$python" -c 'import sys; from PIL import Image
+Image.open(sys.argv[1]).convert("RGB").crop((1080, 0, 1280, 32)).save(sys.argv[2])' "$bins/shot.png" "$1"
+}
+# differs EXPRESSION: of `changed`, how many pixels of it are not as they were in usual.png.
+differs() {
+    right_end "$bins/now.png"
+    "$python" - "$bins/usual.png" "$bins/now.png" "$1" <<'EOF2'
+import sys
+from PIL import Image, ImageChops
+was, now = (Image.open(path) for path in sys.argv[1:3])
+changed = sum(max(p) > 40 for p in ImageChops.difference(was, now).getdata())
+print(f"changed {changed}")
+sys.exit(not eval(sys.argv[3]))
+EOF2
+}
+contrast() { agent run gsettings "$1" org.gnome.desktop.a11y.interface high-contrast "${@:2}" >/dev/null; }
+
+agent click menu:System >/dev/null
+check "Quick Settings open again" shows 'button "Lock Screen"'
+# GNOME's card is #36363a, and #1a1a1a with high contrast.
+check "their card has its usual colour" sees 'count(0x36, 0x36, 0x3a) > 10000'
+sleep 1
+right_end "$bins/usual.png"
+contrast set true
+check "high contrast darkens the card" \
+    sees 'count(0x1a, 0x1a, 0x1a) > 10000 and count(0x36, 0x36, 0x3a) < 1000'
+check "and outlines the open button of the top bar" differs 'changed > 60'
+contrast reset
+check "the card is as before" sees 'count(0x36, 0x36, 0x3a) > 10000'
+check "and so is the top bar" differs 'changed < 10'
+agent key Escape >/dev/null
+check "Quick Settings close" sees 'count(0x36, 0x36, 0x3a) < 1000'
+
+# bar_height EXPRESSION: of `height`, that of the top bar.
+bar_height() {
+    "$python" -c 'import json, sys
+layers = json.load(open(sys.argv[1]))["layers"]
+height = next(l["rect"][3] for l in layers if l["namespace"] == "tuna-panel")
+print(height)
+sys.exit(not eval(sys.argv[2]))' "$state" "$1"
+}
+# row_text: how wide the words "Screen Reader" are drawn in the open accessibility menu.
+row_text() {
+    local at
+    agent run "$python" "$root/scripts/lib/tuna-a11y-dump.py" runa-tuna "$bins/tree.json" 5 >/dev/null 2>&1
+    at=$("$python" "$root/runa/data/where.py" "$bins/tree.json" "$state" "Screen Reader") || return 1
+    agent screenshot "$bins/shot.png" >/dev/null
+    # shellcheck disable=SC2086
+    "$python" - "$bins/shot.png" $at <<'EOF2'
+import sys
+from PIL import Image, ImageChops
+shot = Image.open(sys.argv[1]).convert("RGB")
+x, y = map(int, sys.argv[2:4])
+# Only the words are white there: the row's tick is off.
+red, green, blue = shot.crop((x - 180, y - 12, x + 180, y + 12)).split()
+box = ImageChops.darker(ImageChops.darker(red, green), blue).point(lambda v: 255 * (v > 180)).getbbox()
+if not box:
+    sys.exit(1)
+print(box[2] - box[0])
+EOF2
+}
+# wider EXPRESSION: the words are now `wide`, which was `usual` at first.
+wider() {
+    local wide
+    # shellcheck disable=SC2034 # in the expression
+    wide=$(row_text) || return 1
+    (($1))
+}
+open_access() {
+    agent click menu:Accessibility >/dev/null
+    check "the accessibility menu opens" shows '"Screen Reader"'
+    sleep 1
+}
+
+check "the bar is 32 points high" bar_height 'height == 32'
+open_access
+# shellcheck disable=SC2034 # in the expressions of `wider`
+usual=$(row_text) || fail "the words of the menu are found"
+agent key Escape >/dev/null
+interface text-scaling-factor 1.25
+check "large text makes the top bar higher" bar_height 'height > 32'
+open_access
+check "and the words of a menu larger" wider "wide * 100 > usual * 115"
+agent key Escape >/dev/null
+agent run gsettings reset org.gnome.desktop.interface text-scaling-factor >/dev/null
+check "the top bar is as before" bar_height 'height == 32'
+open_access
+check "and so are the words" wider "wide <= usual + 1 && wide >= usual - 1"
+agent key Escape >/dev/null
 echo "the settings are followed"
