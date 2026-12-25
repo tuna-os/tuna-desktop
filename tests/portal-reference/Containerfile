@@ -5,3 +5,9 @@ RUN dnf -y --setopt=install_weak_deps=False install libseat libinput libxkbcommo
 RUN dnf -y --setopt=install_weak_deps=False install orca speech-dispatcher procps-ng && dnf clean all
 
 RUN useradd --uid 1000 --create-home --user-group tuna-proof
+
+# The proof session is not a first login. The check fails the build if the
+# override does not take.
+COPY 99_tuna-portal-proof.gschema.override /usr/share/glib-2.0/schemas/
+RUN glib-compile-schemas /usr/share/glib-2.0/schemas && \
+    test "$(GSETTINGS_BACKEND=memory gsettings get org.gnome.shell welcome-dialog-last-shown-version)" = "'99999'"
