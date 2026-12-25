@@ -134,7 +134,7 @@ mod tests {
     use crate::kbd_backlight::LEVELS;
     use crate::{
         end_session, input_aid_rules, kbd_backlight, logic, monitor_switch_rules,
-        remote_access_rules, rfkill, user_switch,
+        remote_access_rules, rfkill, screen_time, user_switch,
     };
     use tuna_shell_control::KeyboardAid;
 
@@ -219,7 +219,8 @@ mod tests {
             let one = ["tr(", "trs(", "later(", "tr_or(", "trs_or(", "fill("];
             let one = one.iter().flat_map(|call| texts_after(&code, call));
             let one = one.filter_map(|t| Some(msgid(t.first()?, "", "")));
-            let counted = texts_after(&code, "ntr(").into_iter();
+            let counted = ["ntr(", "spans("].iter();
+            let counted = counted.flat_map(|call| texts_after(&code, call));
             let counted = counted
                 .filter(|t| t.len() == 2)
                 .map(|t| msgid(&t[0], &t[1], ""));
@@ -252,6 +253,7 @@ mod tests {
         let known: BTreeSet<_> = msgids().into_iter().map(|(text, ..)| text).collect();
         let calls = [
             "tr(", "trs(", "later(", "tr_or(", "trs_or(", "ptr(", "ptrs(", "ntr(", "fill(",
+            "spans(",
         ];
         for (file, code) in sources() {
             if REVIEWED.contains(&&*file) {
@@ -310,6 +312,10 @@ mod tests {
                 let (title, body, keep, drop) = input_aid_rules::dialog_text(aid, on);
                 [title, body, keep, drop].into_iter().for_each(says);
             }
+        }
+        for (one, many) in screen_time::tests::msgids() {
+            let id = msgid(&one, &many, "");
+            assert!(known.contains(&id), "{id:?}");
         }
         let monitors = monitor_switch_rules::items(true);
         monitors.iter().for_each(|item| says(item.label));

@@ -1,5 +1,7 @@
 //! The icons of the top bar's system button.
 
+use tuna_extension::protocol::IconTone;
+
 /// Where an icon goes: GNOME's order, which is the order of these.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Place {
@@ -9,6 +11,8 @@ pub enum Place {
     Network,
     Location,
     Thunderbolt,
+    /// Those of extensions, where GNOME puts others than its own.
+    Extension,
     NightLight,
     Airplane,
     Caffeine,
@@ -27,6 +31,8 @@ pub struct Status {
     pub label: String,
     /// Something watches or listens: it has the colour of the privacy indicators.
     pub alert: bool,
+    /// How much attention an extension's asks for.
+    pub tone: IconTone,
 }
 
 impl Status {
@@ -36,6 +42,7 @@ impl Status {
             icon: icon.into(),
             label: label.into(),
             alert: false,
+            tone: IconTone::Normal,
         }
     }
 

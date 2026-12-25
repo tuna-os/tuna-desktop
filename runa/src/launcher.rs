@@ -18,7 +18,7 @@ use crate::folders::{self, FolderWatch};
 use crate::live_apps::LiveApps;
 use crate::logic;
 use crate::removal::Removal;
-use crate::results::{Finder, Section};
+use crate::results::{Finder, Program, Section};
 use crate::session::{Same, Session, match_app};
 use crate::store::{is_flatpak, open_store_page, store_app, store_pages_enabled};
 use crate::switcheroo::Switcheroo;
@@ -110,7 +110,7 @@ pub enum Do {
     /// What is typed in the search entry.
     Find(String),
     /// Opens something that a program found: the program and its result.
-    Result(usize, String),
+    Result(Program, String),
     /// Goes on searching in the program itself.
     More(usize),
 }
@@ -408,7 +408,9 @@ impl Launcher {
             Do::Out(folder, app) => folders::remove_app(&folder, &desktop_id(&app)),
             Do::Find(text) => self.finder.find(&text),
             Do::Result(program, id) => {
-                self.finder.open(program, &id);
+                if let Program::App(program) = program {
+                    self.finder.open(program, &id);
+                }
                 return true;
             }
             Do::More(program) => {

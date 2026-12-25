@@ -1698,6 +1698,7 @@ dependencies = [
  "tuna-auth-prompt",
  "tuna-background",
  "tuna-backlight",
+ "tuna-extension",
  "tuna-ibus",
  "tuna-ipp",
  "tuna-magnifier",
@@ -2906,6 +2907,17 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "tuna-output",
+]
+
+[[package]]
+name = "tuna-extension"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "rustix",
+ "serde",
+ "serde_json",
+ "toml",
 ]
 
 [[package]]

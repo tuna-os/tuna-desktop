@@ -69,6 +69,8 @@ use std::time::Duration;
 
 use gio::prelude::*;
 
+use crate::NAME;
+
 // ---------------------------------------------------------------------------
 // Schemas, paths and GNOME constants
 // ---------------------------------------------------------------------------
@@ -858,7 +860,7 @@ impl ParentalLimitSource {
             self.fallback_logged = false;
         } else if self.snapshot.session_limits_enabled && !self.fallback_logged {
             eprintln!(
-                "tuna-shell-gtk: wellbeing: malcontent-timerd is unavailable while session limits are enabled; keeping a reached parental limit, otherwise using wellbeing limits only"
+                "{NAME}: wellbeing: malcontent-timerd is unavailable while session limits are enabled; keeping a reached parental limit, otherwise using wellbeing limits only"
             );
             self.fallback_logged = true;
         }
@@ -2564,7 +2566,7 @@ pub fn countdown_progress(due_in_secs: i64) -> f64 {
 
 fn log_effect(effect: EffectState) {
     eprintln!(
-        "tuna-shell-gtk: wellbeing: effect grayscale={} fade={} (gray fades {}s to {}; break fades {}s to {}; compositor Applied correlation active)",
+        "{NAME}: wellbeing: effect grayscale={} fade={} (gray fades {}s to {}; break fades {}s to {}; compositor Applied correlation active)",
         effect.grayscale,
         effect.fade,
         GRAYSCALE_FADE_SECONDS,
@@ -2590,7 +2592,7 @@ pub fn dispatch_screen_time(
     for event in events {
         let notice = match event {
             ScreenTimeEvent::StateChanged(state) => {
-                eprintln!("tuna-shell-gtk: wellbeing: screen-time state {state:?}");
+                eprintln!("{NAME}: wellbeing: screen-time state {state:?}");
                 continue;
             }
             ScreenTimeEvent::LimitUpcoming { .. } => limit_upcoming_notice(),
@@ -2599,7 +2601,7 @@ pub fn dispatch_screen_time(
             ScreenTimeEvent::BedtimeReached => bedtime_reached_notice(),
             ScreenTimeEvent::LimitNoticeCleared => {
                 if let Some(id) = resident.take() {
-                    eprintln!("tuna-shell-gtk: wellbeing: limit notice {id} removed");
+                    eprintln!("{NAME}: wellbeing: limit notice {id} removed");
                     (hooks.remove_notice)(id);
                 }
                 continue;
@@ -2664,7 +2666,7 @@ fn dispatch_parental_limit(
             },
             ParentalLimitEvent::NoticeCleared => {
                 if let Some(id) = resident.take() {
-                    eprintln!("tuna-shell-gtk: wellbeing: parental notice {id} removed");
+                    eprintln!("{NAME}: wellbeing: parental notice {id} removed");
                     (hooks.remove_notice)(id);
                 }
                 continue;
@@ -2679,7 +2681,7 @@ fn dispatch_parental_limit(
         );
         log_notice("parental-limit", &notice, replaces, *resident);
         if *event == ParentalLimitEvent::ParentalLimitReached {
-            eprintln!("tuna-shell-gtk: wellbeing: parental limit locks the screen");
+            eprintln!("{NAME}: wellbeing: parental limit locks the screen");
             (hooks.lock)();
         }
     }
@@ -2696,7 +2698,7 @@ fn log_notice(kind: &str, notice: &Notice, replaces: Option<u64>, posted: Option
     };
     if let Some(id) = posted {
         eprintln!(
-            "tuna-shell-gtk: wellbeing: {kind} notice {id} {how} urgency={urgency}: {}",
+            "{NAME}: wellbeing: {kind} notice {id} {how} urgency={urgency}: {}",
             notice.title
         );
     }
@@ -2720,7 +2722,7 @@ pub fn dispatch_break_ui(
     for event in events {
         match event {
             BreakUiEvent::StateChanged(state) => {
-                eprintln!("tuna-shell-gtk: wellbeing: break state {state:?}");
+                eprintln!("{NAME}: wellbeing: break state {state:?}");
             }
             BreakUiEvent::Notify(notice) => {
                 let replaces = resident.take();
@@ -2750,7 +2752,7 @@ pub fn dispatch_break_ui(
             BreakUiEvent::DismissNotice => {
                 if let Some(id) = resident.take() {
                     (hooks.drop_notice_actions)(id);
-                    eprintln!("tuna-shell-gtk: wellbeing: break notice {id} removed");
+                    eprintln!("{NAME}: wellbeing: break notice {id} removed");
                     (hooks.remove_notice)(id);
                 }
             }
@@ -2774,7 +2776,7 @@ pub fn dispatch_break_ui(
             }
             BreakUiEvent::LockScreen => (hooks.lock)(),
             BreakUiEvent::PlayCompleteSound => {
-                eprintln!("tuna-shell-gtk: wellbeing: break complete sound");
+                eprintln!("{NAME}: wellbeing: break complete sound");
                 play_complete_sound();
             }
         }
@@ -2884,10 +2886,10 @@ fn screen_tick(rt: &Rc<RefCell<Runtime>>) {
         let active = is_user_active(idle_time(), session_idle_delay());
         let poll = r.tracker.poll(now, active);
         if let Err(e) = &poll.stored {
-            eprintln!("tuna-shell-gtk: wellbeing: history store failed: {e}");
+            eprintln!("{NAME}: wellbeing: history store failed: {e}");
         }
         if let Some(Err(e)) = &poll.loaded {
-            eprintln!("tuna-shell-gtk: wellbeing: {e}");
+            eprintln!("{NAME}: wellbeing: {e}");
         }
         if let Some(feed) = &r.parental_feed {
             feed.usage_polled(now, active);
@@ -2906,7 +2908,7 @@ fn screen_tick(rt: &Rc<RefCell<Runtime>>) {
         if parental_state != r.parental_logged {
             r.parental_logged = parental_state;
             eprintln!(
-                "tuna-shell-gtk: wellbeing: parental state {parental_state:?} unlock_allowed={}",
+                "{NAME}: wellbeing: parental state {parental_state:?} unlock_allowed={}",
                 r.parental.unlock_allowed()
             );
         }
@@ -3074,6 +3076,8 @@ pub struct ParentalControls {
     pub request_extension: Rc<dyn Fn()>,
     /// Whether a parent has set session limits, reached or not.
     pub session_limits_enabled: Rc<dyn Fn() -> bool>,
+    /// The session ends: stop, and write down until when it was used.
+    pub shutdown: Rc<dyn Fn()>,
 }
 
 /// Start the live runtime: an immediate first poll, then screen-time boundary
@@ -3082,11 +3086,7 @@ pub struct ParentalControls {
 /// GNOME's changed handlers re-evaluate instead of waiting for the next
 /// tick), and a shutdown flush of the closing history edge.
 #[cfg(not(test))]
-pub fn start(
-    app: &gio::Application,
-    hooks: ShellHooks,
-    actions: Rc<RefCell<Vec<BreakActionKind>>>,
-) -> ParentalControls {
+pub fn start(hooks: ShellHooks, actions: Rc<RefCell<Vec<BreakActionKind>>>) -> ParentalControls {
     let tracker = ScreenTimeTracker::new(
         read_screen_time_settings(),
         HistoryStore::new(history_path()),
@@ -3210,29 +3210,26 @@ pub fn start(
     // due break apply immediately instead of a tick late.
     screen_tick(&rt);
     break_tick(&rt);
-    {
-        let rt = rt.clone();
-        app.connect_shutdown(move |_| {
-            let mut r = rt.borrow_mut();
-            r.stopped = true;
-            if let Some(source) = r.screen_timer.take() {
-                source.remove();
-            }
-            if let Some(source) = r.break_timer.take() {
-                source.remove();
-            }
-            if let Some(monitor) = r.clock_monitor.take() {
-                monitor.cancel();
-            }
-            let now = r.clock.sample();
-            if let Some(feed) = &r.parental_feed {
-                feed.shutdown(now);
-            }
-            if let Err(e) = r.tracker.shutdown(now.wall_secs()) {
-                eprintln!("tuna-shell-gtk: wellbeing: shutdown flush failed: {e}");
-            }
-        });
-    }
+    let shutdown = move || {
+        let mut r = rt.borrow_mut();
+        r.stopped = true;
+        if let Some(source) = r.screen_timer.take() {
+            source.remove();
+        }
+        if let Some(source) = r.break_timer.take() {
+            source.remove();
+        }
+        if let Some(monitor) = r.clock_monitor.take() {
+            monitor.cancel();
+        }
+        let now = r.clock.sample();
+        if let Some(feed) = &r.parental_feed {
+            feed.shutdown(now);
+        }
+        if let Err(e) = r.tracker.shutdown(now.wall_secs()) {
+            eprintln!("{NAME}: wellbeing: shutdown flush failed: {e}");
+        }
+    };
     ParentalControls {
         request_extension: Rc::new(move || {
             if let Some(feed) = extension_feed.upgrade() {
@@ -3240,6 +3237,7 @@ pub fn start(
             }
         }),
         session_limits_enabled: Rc::new(move || policy_feed.session_limits_enabled()),
+        shutdown: Rc::new(shutdown),
     }
 }
 

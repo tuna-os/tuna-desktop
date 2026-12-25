@@ -15,6 +15,15 @@ use crate::overview::Search;
 use crate::providers::{self, Coalesce, ProviderSettings, Remote, ResultMeta};
 use crate::session::{Cmd, Same, Session};
 
+/// Who found something.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Program {
+    /// Another program, by its place among those that are asked.
+    App(usize),
+    /// An extension, which only `ext.rs` asks.
+    Extension(String),
+}
+
 /// Something a program found.
 #[derive(Clone, Debug)]
 pub struct Hit {
@@ -27,10 +36,11 @@ pub struct Hit {
 /// What one program found.
 #[derive(Clone, Debug)]
 pub struct Section {
-    /// Which program, for [`Do::Result`] and [`Do::More`].
-    pub program: usize,
-    /// Its app.
+    pub program: Program,
+    /// Its app, or what an extension is called.
     pub app: String,
+    /// An extension's. The app has its own.
+    pub icon: Option<Pixels>,
     pub hits: Vec<Hit>,
 }
 
@@ -130,8 +140,15 @@ impl State {
             return;
         }
         let mut found: Vec<Section> = self.found.borrow().to_vec();
-        let at = found.partition_point(|s| s.program < program);
-        found.insert(at, Section { program, app, hits });
+        let before = |s: &Section| matches!(s.program, Program::App(other) if other < program);
+        let at = found.partition_point(before);
+        let section = Section {
+            program: Program::App(program),
+            app,
+            icon: None,
+            hits,
+        };
+        found.insert(at, section);
         *self.found.borrow_mut() = Same::new(found);
         (self.changed)();
     }
@@ -251,9 +268,9 @@ pub fn height(sections: &[Section]) -> f32 {
 }
 
 /// The results as one list, for the keyboard: program and result.
-pub fn listed(s: &Session) -> impl Iterator<Item = (usize, &Hit)> {
+pub fn listed(s: &Session) -> impl Iterator<Item = (&Program, &Hit)> {
     let sections = s.launcher.results.iter();
-    sections.flat_map(|s| s.hits.iter().map(|h| (s.program, h)))
+    sections.flat_map(|s| s.hits.iter().map(|h| (&s.program, h)))
 }
 
 /// All of it. `selected` is the result that Enter opens, by its place in [`listed`].
@@ -261,17 +278,22 @@ pub fn view(s: &Session, selected: Option<usize>, room: f32) -> El {
     let mut at = 0;
     let mut list = col().gap(PADDING);
     for section in s.launcher.results.iter() {
-        let program = section.program;
-        let app = s.app(&section.app);
-        let name = app.map_or(section.app.as_str(), |a| &a.name);
-        let more = shell::app_tile(
-            &format!("more-{program}"),
-            name,
-            s.icon(app),
-            APP_ICON,
-            false,
-        )
-        .on_press(move |s: &mut Search| s.cmds.send(Cmd::Launcher(Do::More(program))));
+        let program = &section.program;
+        let more = match *program {
+            Program::App(program) => {
+                let app = s.app(&section.app);
+                let name = app.map_or(section.app.as_str(), |a| &a.name);
+                let key = format!("more-{program}");
+                shell::app_tile(&key, name, s.icon(app), APP_ICON, false)
+                    .on_press(move |s: &mut Search| s.cmds.send(Cmd::Launcher(Do::More(program))))
+            }
+            // It only says whose results these are.
+            Program::Extension(ref id) => {
+                let (key, icon) = (format!("from-{id}"), section.icon.as_ref());
+                let tile = shell::app_tile(&key, &section.app, icon, APP_ICON, false);
+                tile.role("heading").focusable(false)
+            }
+        };
         let mut rows = col().gap(ROW_GAP);
         for hit in &section.hits {
             rows = rows.child(result(program, at, hit, selected == Some(at)));
@@ -293,7 +315,7 @@ pub fn view(s: &Session, selected: Option<usize>, room: f32) -> El {
         .child(list)
 }
 
-fn result(program: usize, at: usize, hit: &Hit, selected: bool) -> El {
+fn result(program: &Program, at: usize, hit: &Hit, selected: bool) -> El {
     let color = shell::overview_text();
     let mut words = col().grow(1.0).justify_center().child(
         shell::line(&hit.name, shell::type_scale(1.0, 700.0))
@@ -307,7 +329,7 @@ fn result(program: usize, at: usize, hit: &Hit, selected: bool) -> El {
                 .a11y_hidden(),
         );
     }
-    let id = hit.id.clone();
+    let (program, id) = (program.clone(), hit.id.clone());
     row()
         .key(format!("result-{at}"))
         .role("button")
@@ -324,6 +346,7 @@ fn result(program: usize, at: usize, hit: &Hit, selected: bool) -> El {
         .child(shell::app_icon(hit.icon.as_ref(), ICON))
         .child(words)
         .on_press(move |s: &mut Search| {
-            s.cmds.send(Cmd::Launcher(Do::Result(program, id.clone())));
+            s.cmds
+                .send(Cmd::Launcher(Do::Result(program.clone(), id.clone())));
         })
 }
