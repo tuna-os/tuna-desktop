@@ -550,7 +550,7 @@ mod tests {
         assert_eq!(l.at, [529.0, 708.0, 221.0, 92.0]);
         assert_eq!(l.bar, [0.0, 0.0, 221.0, 84.0]);
         let l = at(ScreenEdge::Left);
-        let bar = shell::panel_height();
+        let bar = crate::panel::panel_height();
         let top = bar + ((800.0 - bar - 221.0) / 2.0).floor();
         assert_eq!(l.at, [0.0, top, 92.0, 221.0]);
         assert_eq!(l.bar, [8.0, 0.0, 84.0, 221.0]);

@@ -147,7 +147,7 @@ impl Panel {
 
 /// How far the map is from the top of the screen.
 pub fn map_top() -> f32 {
-    shell::panel_height() + MAP_MARGIN
+    crate::panel::panel_height() + MAP_MARGIN
 }
 
 fn laid_out(s: &Session, map: &StripMinimap) -> map_layout::Layout {

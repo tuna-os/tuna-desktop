@@ -230,6 +230,53 @@ fn menus_grow_with_the_text() {
     assert_eq!(shell::panel_height(), 32.0);
 }
 
+/// The top bar over the overview, where Activities is the button that is open.
+fn bar_with(look: Look) -> Runtime<Panel> {
+    shell::set_look(look);
+    let make = |cmds| {
+        let mut panel = Panel::new(cmds);
+        panel.session = Arc::new(Session {
+            overview: true,
+            ..session()
+        });
+        panel
+    };
+    surface(make, panel::view, (1280.0, 64.0)).0
+}
+
+/// Its black and white are those of high contrast already, as in GNOME. The GTK shell outlines
+/// what is open.
+#[test]
+fn high_contrast_outlines_what_is_open_in_the_top_bar() {
+    let high = Look {
+        high_contrast: true,
+        ..Look::default()
+    };
+    let bar = bar_with(high);
+    assert!(bar.find("outline-activities").is_some());
+    assert!(bar.find("outline-clock").is_none(), "it isn't open");
+    let bar = bar_with(Look::default());
+    assert!(bar.find("outline-activities").is_none());
+}
+
+#[test]
+fn the_top_bar_grows_with_large_text() {
+    let large = Look {
+        text_scale: 1.25,
+        ..Look::default()
+    };
+    // Its surface is as high as `panel_height` says, and its buttons fill that.
+    let heights = |look| {
+        let parts = bar_with(look).elements().into_iter();
+        let mut clock = parts.filter(|e| e.key.as_deref() == Some("clock"));
+        let clock = clock.next().expect("the clock").rect[3];
+        (panel::panel_height(), clock)
+    };
+    let (usual, big) = (heights(Look::default()), heights(large));
+    shell::set_look(Look::default());
+    assert_eq!((usual, big), ((32.0, 26.0), (40.0, 34.0)));
+}
+
 #[test]
 fn a_search_says_which_result_is_chosen() {
     let app = |name: &str| App {

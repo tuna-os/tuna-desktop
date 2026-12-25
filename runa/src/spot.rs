@@ -49,7 +49,7 @@ impl Spot {
     pub fn top(&self) -> f32 {
         match self.bare {
             true => 0.0,
-            false => adw::shell::panel_height(),
+            false => crate::panel::panel_height(),
         }
     }
 

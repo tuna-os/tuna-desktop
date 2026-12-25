@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
-use adw::shell::{self, Day, panel_height};
+use adw::shell::{self, Day};
 use jiff::ToSpan;
 use jiff::civil::Date;
 use rune::edit::Key;
@@ -589,13 +589,49 @@ pub fn poll(panel: &mut Panel, _: f64, tx: &mut Tx) -> bool {
     changed
 }
 
+/// How high the top bar is: as much higher as the text is larger. rune-adwaita's stays at 32 points
+/// until its text needs more, which it doesn't at GNOME's Large Text.
+pub fn panel_height() -> f32 {
+    let scaled = (32.0 * shell::look().text_scale).round();
+    shell::panel_height().max(scaled)
+}
+
+/// Something of rune-adwaita's in the top bar, made as high as this one needs it.
+fn fitted(part: El) -> El {
+    let height = panel_height() - 6.0;
+    let part = part.h(height).radius(height / 2.0);
+    match panel_height() > shell::panel_height() {
+        // What it lights up with is as round as in the lower bar.
+        true => part.clip_rounded(height / 2.0),
+        false => part,
+    }
+}
+
+/// `shell::panel_button`. With high contrast what is open has the outline that the GTK shell gives
+/// it, as the white behind it alone is a faint sign.
+pub fn bar_button(key: &str, label: &str, padding: f32, open: bool) -> El {
+    let button = fitted(shell::panel_button(key, label, padding, open));
+    if !open || !shell::look().high_contrast {
+        return button;
+    }
+    button.child(
+        el().key(format!("outline-{key}"))
+            .absolute(0.0, 0.0)
+            .w_full()
+            .h_full()
+            .radius((panel_height() - 6.0) / 2.0)
+            .border(1.0, shell::tint(0.4))
+            .a11y_hidden(),
+    )
+}
+
 pub fn view(p: &Panel, cx: &mut Cx<Panel>) -> El {
     shell::focus_ring(cx);
     let s = &*p.session;
     if s.locked {
         return el();
     }
-    let activities = shell::panel_button("activities", &tr("Activities"), 12.0, s.overview)
+    let activities = bar_button("activities", &tr("Activities"), 12.0, s.overview)
         .checked(s.overview)
         .on_layout(Panel::activities_moved)
         .on_wheel(|_: &mut Panel, _, _| true)
@@ -617,7 +653,7 @@ pub fn view(p: &Panel, cx: &mut Cx<Panel>) -> El {
         );
 
     let open = p.is_open(Menu::Date);
-    let clock = shell::panel_button("clock", DATE, 12.0, open)
+    let clock = bar_button("clock", DATE, 12.0, open)
         .role("menu")
         .description(s.clock.clone())
         .expanded(open)
@@ -631,7 +667,7 @@ pub fn view(p: &Panel, cx: &mut Cx<Panel>) -> El {
 
     let input = s.input.current().map(|short| {
         let open = p.is_open(Menu::Input);
-        shell::panel_button("input", *KEYBOARD, 9.0, open)
+        bar_button("input", *KEYBOARD, 9.0, open)
             .role("menu")
             .mr(7.0)
             .expanded(open)
@@ -642,7 +678,7 @@ pub fn view(p: &Panel, cx: &mut Cx<Panel>) -> El {
     });
 
     let open = p.is_open(Menu::System);
-    let mut system = shell::panel_button(
+    let mut system = bar_button(
         "system",
         &ptr("System menu in the top bar", "System"),
         9.0,
@@ -675,18 +711,22 @@ pub fn view(p: &Panel, cx: &mut Cx<Panel>) -> El {
     }
 
     let record = s.recording.map(|seconds| {
-        shell::panel_stop_recording("stop-recording", &tr("Stop Screencast"), &elapsed(seconds))
-            .a11y_value(elapsed(seconds))
-            .on_press(|p: &mut Panel| p.cmds.send(Cmd::StopRecording))
+        fitted(shell::panel_stop_recording(
+            "stop-recording",
+            &tr("Stop Screencast"),
+            &elapsed(seconds),
+        ))
+        .a11y_value(elapsed(seconds))
+        .on_press(|p: &mut Panel| p.cmds.send(Cmd::StopRecording))
     });
     let stop = s.shared.then(|| {
-        shell::panel_stop_sharing("stop-sharing", &tr(STOP_SHARING))
+        fitted(shell::panel_stop_sharing("stop-sharing", &tr(STOP_SHARING)))
             .on_press(|p: &mut Panel| p.cmds.send(Cmd::StopSharing))
     });
 
     let access = s.access_shown.then(|| {
         let open = p.is_open(Menu::Access);
-        shell::panel_button("access", *ACCESS, 9.0, open)
+        bar_button("access", *ACCESS, 9.0, open)
             .role("menu")
             .expanded(open)
             .on_layout(|p: &mut Panel, at| p.access_at = at)
@@ -697,7 +737,7 @@ pub fn view(p: &Panel, cx: &mut Cx<Panel>) -> El {
     let click = s.click.map(|click| {
         let open = p.is_open(Menu::Click);
         // GNOME gives this one more room.
-        shell::panel_button("click", *CLICK, 15.0, open)
+        bar_button("click", *CLICK, 15.0, open)
             .role("menu")
             .mr(7.0)
             .expanded(open)
@@ -707,6 +747,7 @@ pub fn view(p: &Panel, cx: &mut Cx<Panel>) -> El {
     });
 
     let bar = shell::panel()
+        .h(panel_height())
         .key("bar")
         .focusable(true)
         .on_key(|p: &mut Panel, key, tx| match p.open {

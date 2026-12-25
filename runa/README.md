@@ -68,7 +68,7 @@ runa/aids target/debug runa/target/debug/runa-tuna        # hover click, keyboar
 runa/marks target/debug runa/target/debug/runa-tuna target/debug       # what extensions hear and mark, and their window
 runa/dictation target/debug runa/target/debug/runa-tuna target/debug/tuna-dictation-engine  # types what was said
 runa/tree target/debug runa/target/debug/runa-tuna        # its accessible tree beside GNOME's
-runa/looks target/debug runa/target/debug/runa-tuna       # fonts, icon theme and colours of the settings
+runa/looks target/debug runa/target/debug/runa-tuna       # fonts, icons, colours, high contrast, large text
 runa/mirrored target/debug runa/target/debug/runa-tuna    # for languages read from right to left
 runa/suggestions target/debug runa/target/debug/runa-tuna # words over the on-screen keyboard, never of a password
 runa/locks target/debug runa/target/debug/runa-tuna       # tries to get past the lock screen
