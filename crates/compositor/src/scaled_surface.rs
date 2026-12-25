@@ -103,6 +103,11 @@ impl ScaledSurface {
         self
     }
 
+    /// Where this surface's tree is drawn: one per clone of a window.
+    pub(crate) fn placement(&self) -> Placement {
+        self.placement
+    }
+
     pub fn brightness(&self) -> f32 {
         self.brightness
     }
