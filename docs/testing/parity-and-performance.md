@@ -141,10 +141,11 @@ compare Tuna Desktop's motion with every sample, except the banner going out,
 and `G-TRANSIENT-CLOSE-CLOCK` compares the running compositor's menu close at
 75 ms. It also checks that the date menu's rendered 75 ms frame follows that
 curve from Tuna's own 0 and 150 ms frames, and `G-TRANSIENT-OPEN-CLOCK` the
-same of its open from the closed screen and the 150 ms frame; no pixels are
-compared with GNOME's.
-[P-AN-09](../parity/P-AN-09.md) records what differs or is not compared
-([#3021](https://github.com/tuna-os/tuna-desktop/issues/3021)).
+same of its open from the closed screen and the 150 ms frame.
+`gnome-motion-reference.yml` holds GNOME's own date-menu frames to the same
+open and close checks, so the two shells' pixels are compared indirectly, never
+diffed frame to frame.
+[P-AN-09](../parity/P-AN-09.md) records what differs or is not compared.
 
 `scripts/tuna-gnome-reference --popup-motion` scripts the capture of two more
 surfaces (`tests/gnome-reference/popup-motion.js`): a quick-settings submenu

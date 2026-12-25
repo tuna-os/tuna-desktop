@@ -7494,6 +7494,15 @@ mod qs_grid_tests {
         the_dim_follows_the_slow_down_factor();
         println!("QS-DIM pass every quick-settings toggle the grid holds (Printers, Auto Rotate and extensions' included) carries the dim class, and any of its menus dims the panel until it closes or the panel does, over 400 ms times the slow-down factor");
     }
+
+    /// glib-build-tools registers the manifest as a build-script input, so one
+    /// the script has just written makes the next cargo command rebuild (#3190).
+    #[test]
+    fn shell_resource_manifest_leaves_the_build_fresh() {
+        let path = std::path::Path::new(env!("OUT_DIR")).join("icons.gresource.xml");
+        let modified = std::fs::metadata(path).unwrap().modified().unwrap();
+        assert_eq!(modified, std::time::UNIX_EPOCH);
+    }
 }
 
 #[cfg(test)]

@@ -250,16 +250,21 @@ impl DavServer {
             true => "file",
             false => "folder",
         };
-        let elements = shares.iter().map(|(kind, permissions, name)| {
-            format!(
-                "<element><id>7</id><share_type>{kind}</share_type>\
+        let elements = shares
+            .iter()
+            .zip(7..)
+            .map(|((kind, permissions, name), id)| {
+                format!(
+                    "<element><id>{id}</id><share_type>{kind}</share_type>\
+                 <stime>784111777</stime><displayname_owner>Alice</displayname_owner>\
+                 <label>for {id}</label>\
                  <permissions>{permissions}</permissions><item_type>{item}</item_type>\
                  <share_with>s3cret-id</share_with>\
                  <share_with_displayname>{name}</share_with_displayname>\
                  <token>s3cret-token</token>\
                  <url>https://cloud.example/s/s3cret-token</url></element>"
-            )
-        });
+                )
+            });
         let elements = elements.collect();
         let all = state.shares.get_or_insert_with(BTreeMap::new);
         all.insert(path.to_owned(), elements);

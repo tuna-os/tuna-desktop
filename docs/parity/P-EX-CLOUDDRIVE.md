@@ -17,6 +17,8 @@
 - proof:G-CLOUDDRIVE-GVFS-URL
 - proof:G-CLOUDDRIVE-VERSIONS
 - proof:G-CLOUDDRIVE-SHARES
+- proof:G-CLOUDDRIVE-SHARE-IDS
+- cargo:a_share_with_an_unusable_id_or_name_fails_the_list_of_share_ids
 - proof:G-CLOUDDRIVE-WEB-ONLY
 - proof:G-CLOUDDRIVE-WEB-OPEN
 - proof:G-CLOUDDRIVE-FILES-MENU
