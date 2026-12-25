@@ -5,14 +5,16 @@ words        Every role, name, description and text a screen reader could get, o
 press NAME   Does what a click on the control of that name does
 lid          As root: a laptop's lid, which "open" and "close" on its input move
 displays TURN SCALE   Turns and rescales the first monitor, as the settings do
-app FILE     A red app over the whole screen that writes what is typed into it to FILE
+app FILE [max]   A red app over the whole screen, or under the bar, that writes what is typed into it to FILE
 """
 import sys
 
+import gi
+
+gi.require_version("Atspi", "2.0")
+
 
 def nodes():
-    import gi
-    gi.require_version("Atspi", "2.0")
     from gi.repository import Atspi, GLib
     Atspi.set_timeout(2000, 5000)
 
@@ -84,9 +86,9 @@ def displays(turn, scale):
     print([(entry[2], entry[3], [m[0] for m in entry[5]]) for entry in logical])
 
 
-def app(file):
-    import gi
+def app(file, size="full"):
     gi.require_version("Gtk", "4.0")
+    gi.require_version("Gdk", "4.0")
     from gi.repository import Gdk, Gtk
     css = Gtk.CssProvider()
     css.load_from_string("window, entry { background: #ff0000; }")
@@ -96,7 +98,7 @@ def app(file):
         entry = Gtk.Entry()
         entry.connect("changed", lambda e: open(file, "w").write(e.get_text()))
         window = Gtk.ApplicationWindow(application=application, title="Typed", child=entry)
-        window.fullscreen()
+        window.maximize() if size == "max" else window.fullscreen()
         window.present()
     application = Gtk.Application(application_id="org.tuna.VmTyped")
     application.connect("activate", start)

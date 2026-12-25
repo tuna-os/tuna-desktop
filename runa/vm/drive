@@ -255,8 +255,9 @@ def enter(first=False):
     raise last
 
 
-def app():
-    guest.start("runa-vm-app", f"exec /usr/libexec/runa-vm app /run/user/{guest.uid}/typed")
+def app(size="full"):
+    guest.start("runa-vm-app", f"exec /usr/libexec/runa-vm app /run/user/{guest.uid}/typed {size}")
+    time.sleep(2)
     until("the red app covers the screen", lambda: red(picture("app")), 30, 1)
 
 
@@ -311,11 +312,20 @@ def no_app_while(asleep, wake):
 
 
 def suspend_by_menu():
-    app()
-    # The full screen covers the bar, but not for a screen reader.
-    guest.start("runa-vm-suspend", "sleep 1; /usr/libexec/runa-vm press System; sleep 2; "
-                "/usr/libexec/runa-vm press \"Power Off Menu\"; sleep 2; /usr/libexec/runa-vm press Suspend")
+    app("max")
+    guest.press("System")
+    guest.press("Power Off Menu")
+    until("the menu has Suspend", lambda: guest.shows("Suspend"))
+    guest.start("runa-vm-suspend", "sleep 1; /usr/libexec/runa-vm press Suspend")
     return no_app_while(lambda: None, lambda: qmp.cmd("system_wakeup"))
+
+
+def menu_over_full_screen():
+    app()
+    qmp.keys("meta_l", "s")
+    until("Super+S opens quick settings over a full-screen app", lambda: guest.shows("Power Off Menu"), 10)
+    picture("menu-over-full-screen")
+    qmp.keys("esc")
 
 
 def suspend_by_lid():
@@ -346,7 +356,22 @@ def displays():
     return guest.user("/usr/libexec/runa-vm displays show 1")
 
 
+def awake():
+    """A locked session switches its monitors off after a while."""
+    qmp.keys("shift")
+    time.sleep(2)
+
+
 def monitors():
+    try:
+        return monitors_while_locked()
+    finally:
+        head(1, 0, 0)
+        time.sleep(2)
+        guest.user("/usr/libexec/runa-vm displays 0 1")
+
+
+def monitors_while_locked():
     app()
     lock()
     said = []
@@ -356,7 +381,8 @@ def monitors():
     said.append("plugged in")
     for turn, scale in ((1, 1), (0, 1.25), (0, 1)):
         now = guest.user(f"/usr/libexec/runa-vm displays {turn} {scale}").strip()
-        time.sleep(3)
+        time.sleep(2)
+        awake()
         for number in (0, 1):
             image = picture(f"turned-{turn}-{scale}-{number}", number)
             if red(image) or not drawn(image):
@@ -475,6 +501,9 @@ def attempt_step(does):
 
 
 def switch_user():
+    # The button is there with more than one account only.
+    guest.sh("useradd -m zz-other && busctl call org.freedesktop.Accounts /org/freedesktop/Accounts "
+             "org.freedesktop.Accounts CacheUser s zz-other")
     app()
     lock()
     question()
@@ -507,7 +536,11 @@ def flatpak():
                    "/org/freedesktop/impl/portal/PermissionStore org.freedesktop.impl.portal.PermissionStore "
                    "Delete ss gnome geolocation", check=False)
         guest.start("runa-vm-location", f"flatpak run org.tuna.VmLocation >{result} 2>&1")
-        until("Runa asks for the location", lambda: guest.shows("Runa location test", button), 40)
+        try:
+            until("Runa asks for the location", lambda: guest.shows("Runa location test", button), 40)
+        except Failed as error:
+            raise Failed(f"{error}; the app: {guest.sh(f'cat {result}', check=False)!r}; "
+                         + guest.sh("flatpak list; journalctl -b --no-pager -u geoclue | tail -8", check=False)) from None
         picture(f"location-{button}")
         guest.press(button)
         return until("the app hears", lambda: guest.sh(f"cat {result}").strip(), 30)
@@ -529,9 +562,12 @@ def screen_time():
     now = int(guest.sh("date +%s -d \"1970-01-01 $(date +%T) UTC\""))
     guest.sh(f"p='{set_limit.format(uid=guest.uid)}'; $p DailySchedule '(uu)' 0 {now + 60} && $p LimitType u 1")
     until("the time is up and the session locks", guest.locked, 180, 1)
-    until("the shield says so", lambda: guest.shows("Screen Time Limit Reached"), 20)
-    qmp.click(lane.WIDTH // 2, lane.HEIGHT // 3)
-    time.sleep(2)
+    awake()
+
+    def shield():
+        qmp.click(lane.WIDTH // 2, lane.HEIGHT // 3)
+        return guest.shows("Screen Time Limit Reached")
+    until("the shield says so", shield, 20, 2)
     qmp.type_text(right)
     qmp.keys("ret")
     holds("the child's password does nothing", guest.locked, 6)
@@ -570,7 +606,7 @@ def logs():
     return "no password in the journal, nor in any program's arguments"
 
 
-STEPS = (password, polkit, crashed, suspend_by_menu, suspend_by_lid, monitors, orca, fingerprint, switch_user,
+STEPS = (password, polkit, crashed, menu_over_full_screen, suspend_by_menu, suspend_by_lid, monitors, orca, fingerprint, switch_user,
          flatpak, screen_time, logs)
 scratch = tempfile.mkdtemp(prefix="runa-vm-")
 bus = f"unix:path={scratch}/bus"
