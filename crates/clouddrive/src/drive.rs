@@ -141,8 +141,9 @@ pub enum DriveError {
     NoVersions,
     /// The storage service offers no sharing for the file.
     NoSharing,
-    /// A search for recipients of fewer than 2 characters.
-    ShortQuery,
+    /// A search for recipients with a control character or line or paragraph
+    /// separator, or of fewer than 2 visible characters.
+    BadQuery,
     /// The item has no bytes and opens only in the browser.
     WebOnly,
     Local(io::Error),
@@ -160,7 +161,9 @@ impl fmt::Display for DriveError {
             Self::NoWebUrl => f.write_str("the file has no web address"),
             Self::NoVersions => f.write_str("the file has no version history"),
             Self::NoSharing => f.write_str("the file cannot be shared"),
-            Self::ShortQuery => f.write_str("the search needs at least 2 characters"),
+            Self::BadQuery => f.write_str(
+                "the search needs at least 2 visible characters and no control characters",
+            ),
             Self::WebOnly => EngineError::WebOnly.fmt(f),
             Self::Local(error) => write!(f, "local file: {error}"),
             Self::Engine(error) => error.fmt(f),
@@ -674,8 +677,14 @@ impl Drive {
         if !lock(&self.records).contains_key(&path) {
             return Err(DriveError::NotFound);
         }
-        if query.chars().count() < 2 {
-            return Err(DriveError::ShortQuery);
+        // The server trims the query before it searches, so what surrounds it
+        // neither counts nor is sent. It also trims NUL, a control character,
+        // which is refused below. An invisible character must not keep a space
+        // next to it from being trimmed.
+        let query = query.trim_matches(|c: char| c.is_whitespace() || is_invisible(c));
+        let visible = query.chars().filter(|&c| !is_invisible(c)).count();
+        if visible < 2 || query.contains(breaks_text) {
+            return Err(DriveError::BadQuery);
         }
         let mut found = self
             .contact(self.engine.find_recipients(query))?

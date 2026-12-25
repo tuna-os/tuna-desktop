@@ -113,7 +113,7 @@ impl From<DriveError> for Error {
             DriveError::HeldChanged => Self::HeldChanged(text),
             DriveError::Engine(EngineError::Offline) => Self::Offline(text),
             DriveError::Held
-            | DriveError::ShortQuery
+            | DriveError::BadQuery
             | DriveError::Engine(_)
             | DriveError::Local(_) => Self::Failed(text),
         }
@@ -758,9 +758,10 @@ impl CloudDrive {
         Ok(shares.into_iter().map(wire_share).collect())
     }
 
-    /// People and groups of the server of the file's drive that match `query`,
-    /// which has at least 2 characters: (`person` or `group`, id, display
-    /// name), at most 20, exact matches first. Changes nothing.
+    /// People and groups of the server of the file's drive that match `query`:
+    /// (`person` or `group`, id, display name), at most 20, exact matches
+    /// first. Surrounding whitespace and invisible characters are
+    /// dropped; the rest has at least 2 visible characters and no control characters. Changes nothing.
     async fn find_recipients(
         &self,
         path: String,

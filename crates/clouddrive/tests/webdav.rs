@@ -1568,7 +1568,7 @@ fn a_recipient_search_needs_two_characters_and_a_file() {
     let before = server.requests().len();
     for query in ["", "a", "é"] {
         let error = drive.recipients("a.txt", query).unwrap_err();
-        assert!(matches!(error, DriveError::ShortQuery), "{error:?}");
+        assert!(matches!(error, DriveError::BadQuery), "{error:?}");
     }
     for path in ["docs", "missing"] {
         let error = drive.recipients(path, "bo").unwrap_err();
@@ -1578,6 +1578,27 @@ fn a_recipient_search_needs_two_characters_and_a_file() {
     assert!(matches!(error, DriveError::InvalidPath), "{error:?}");
     assert_eq!(server.requests().len(), before);
     assert_eq!(drive.recipients("a.txt", "éé").unwrap().len(), 1);
+}
+
+#[test]
+fn a_recipient_search_does_not_count_what_the_server_or_the_eye_drops() {
+    let (_dir, server, drive) = searching(&[]);
+    let before = server.requests().len();
+    // Nextcloud trims the query before it searches, NUL included.
+    let padded = [
+        "  ", "a ", " a", "\t\n", "\u{a0}a", "a\0", "\0\0", "bo\0", "a\tb",
+    ];
+    let unseen = ["a\u{200b}", "\u{200b}\u{200b}", "a\u{fe0f}", "a \u{feff}"];
+    for query in padded.into_iter().chain(unseen) {
+        let result = drive.recipients("a.txt", query);
+        assert!(matches!(result, Err(DriveError::BadQuery)), "{query:?}");
+    }
+    assert_eq!(server.requests().len(), before);
+    // What is around a long enough query is not sent.
+    drive.recipients("a.txt", " bo\n").unwrap();
+    let sent = server.requests().split_off(before);
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert!(sent[0].contains("?search=bo&"), "{sent:?}");
 }
 
 #[test]

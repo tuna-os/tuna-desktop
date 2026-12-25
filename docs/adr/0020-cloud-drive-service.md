@@ -61,7 +61,7 @@ interface `org.tuna.CloudDrive1`. Paths are absolute local paths in UTF-8.
 | `RestoreVersion` | `ss → ()` | Make the earlier version with this id the file's content |
 | `ListShares` | `s → a(sss)` | The file's shares (Share, below): kind (`person`, `group`, `public-link` or `other`), access (`view` or `edit`), recipient's name or empty |
 | `ListShareIds` | `s → a(ssssssx)` | `ListShares` with what tells the shares apart: id, kind, access, recipient's name, then the label, the creator's display name and the creation time in Unix seconds. An id is not a link token (Share, below) |
-| `FindRecipients` | `ss → a(sss)` | People and groups of the server that the file's drive is on which match the second argument (at least 2 characters): kind (`person` or `group`), id, display name; at most 20, exact matches first (Share, below) |
+| `FindRecipients` | `ss → a(sss)` | People and groups of the server that the file's drive is on which match the second argument (at least 2 characters, Share, below): kind (`person` or `group`), id, display name; at most 20, exact matches first (Share, below) |
 | `ListRecent` | `() → a(sx)` | The files modified last on the open drives (Recent, below): path, modified in Unix seconds |
 | `GetStatus` | `() → su` | The state over all drives, and how many files are syncing or waiting for a sync |
 | `SetPaused` | `b → ()` | Pause or resume syncing on all drives |
@@ -87,8 +87,7 @@ root of a folder that can be removed; any other is `InvalidPath`.
 `UnsyncedChanged` is for `RemoveFolder` alone: the paths are not the unsynced
 files, and nothing was moved. `Pin`,
 `FreeUpSpace`, `GetWebUrl`, `ListVersions`, `RestoreVersion`, `ListShareIds`,
-`FindRecipients` and `ListShares`
-take files, not folders (`ListShares` has one exception, under Share). A file
+`FindRecipients` and `ListShares` take files, not folders (`ListShares` has one exception, under Share). A file
 changed on one side and waiting for a sync is `syncing`.
 
 **Data safety in the sync core.**
@@ -701,7 +700,8 @@ Later slices of #1979:
    now send into a drive folder. This repository has no share portal; other apps
    can save into the drive folder with their file chooser.
 
-**Share (#1979).** Only reading is implemented (`ListShares`, `ListShareIds` and `FindRecipients`). **Creating, changing and
+**Share (#1979).** Only reading is implemented (`ListShares`, `ListShareIds`
+and `FindRecipients`). **Creating, changing and
 removing shares are not implemented**. The design of their confirmation passed
 two [security reviews](#security-review) with required changes; the code needs
 its own. The design is for Nextcloud's OCS Share API, at
@@ -755,9 +755,8 @@ itself. A sandboxed app must not be given this bus name.
 
 **Confirming a share change (#3088).** A design that **passed two
 [security reviews](#security-review) with required changes**, which are in the
-text below. Of it, only `ListShareIds` and `FindRecipients`, which change nothing,
-the compositor's
-`org.tuna.Shell.Identity`, the shell's logic
+text below. Of it, only `ListShareIds` and `FindRecipients`, which change
+nothing, the compositor's `org.tuna.Shell.Identity`, the shell's logic
 (`crates/shell-host/src/share_prompt.rs`) and the shell's check of its caller
 (`share_prompt/caller.rs`) are implemented. That logic is when a
 dialog may show and count as a yes, the checks of a request, the dialog's content
@@ -795,7 +794,13 @@ confirmation, and no other member or signal does.
   matches first, without duplicates. A name over 1024 bytes or with a control
   character or line or paragraph separator fails the whole call, as does an id
   that is empty, over 1024 bytes or holds one of these or a format or
-  default-ignorable character. A shorter query is `Failed` and nothing is sent.
+  default-ignorable character.
+  Whitespace and format and default-ignorable characters around the query do
+  not count and are not sent, as the server trims whitespace before it
+  searches. Such characters inside it do not count either. A query with fewer
+  than 2 characters that count, or with a
+  control character or line or paragraph separator (NUL included, which the
+  server also trims), is `Failed` and nothing is sent.
   A file that cannot be shared is refused as by `ListShares`; as the request
   does not name the file, one that the drive does not know is `NotFound`.
   Neither member gives a link, a token or a share's address.

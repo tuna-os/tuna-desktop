@@ -970,13 +970,15 @@ fn recipients_of_a_webdav_drive_are_found_over_the_bus() {
     assert_eq!(sent.len(), 1, "{sent:?}");
     assert!(sent[0].starts_with("GET "), "{sent:?}");
 
-    let error = session
-        .call::<_, Shares>("FindRecipients", &(path, "b"))
-        .unwrap_err();
-    assert!(
-        error.starts_with("org.tuna.CloudDrive.Error.Failed: "),
-        "{error}"
-    );
+    for query in ["b", "b "] {
+        let error = session
+            .call::<_, Shares>("FindRecipients", &(path.clone(), query))
+            .unwrap_err();
+        assert!(
+            error.starts_with("org.tuna.CloudDrive.Error.Failed: "),
+            "{error}"
+        );
+    }
     assert_eq!(server.requests().len(), before + 1);
 }
 
