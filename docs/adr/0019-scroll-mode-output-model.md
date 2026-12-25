@@ -1,10 +1,8 @@
 # ADR 0019: Scroll mode keeps a strip per output on one shared workspace list
 
 - Status: Accepted (#1669), ruled by hive-lite's decider under the
-  maintainer's delegation, and revisable. Slices 1 and 2 are implemented,
-  and from slice 3 the view per strip and, with
-  `workspaces-only-on-primary` off, a strip per output; the rest of 3 and
-  slices 4 to 8 remain
+  maintainer's delegation, and revisable. Slices 1 to 3 are implemented,
+  but for edge previews on a secondary output; slices 4 to 8 remain
 - Date: 2026-12-23
 - Owner: project
 - Related: #1669 (per-output strips), #2005 (monitor chords),
@@ -14,9 +12,9 @@
   [P-SY-02](../parity/P-SY-02.md)
 
 This ADR supplies the output model that ADR 0016 asks for, and carries out
-that ADR's slice 5 in slices of its own. The first two are implemented:
-views are keyed by output, and the one strip is on the primary wherever the
-primary is, clipped to it.
+that ADR's slice 5 in slices of its own. The first three are implemented,
+but for edge previews on a secondary output: views are keyed by output and
+workspace, and every output has a strip, clipped to it.
 
 ## Context
 
@@ -266,7 +264,7 @@ do. Neither chord moves the pointer.
 
 ## Implementation slices
 
-In order, one pull request each. Slices 1 and 2 are implemented; 3, in part, to 8 remain. Each names
+In order, one pull request each. Slices 1 and 2 are implemented, and 3 but for secondary edge previews; 4 to 8 remain. Each names
 its acceptance test in `crates/compositor/tests/windows.rs` and an assertion
 that `scripts/tuna-hotplug-stress` adds to the `hotplug` lane, which already
 runs for changes to `windows.rs` (`scripts/ci-select-lanes`). Test and
@@ -330,12 +328,11 @@ assertion in ledger row P-WM-17 and updates `docs/niri-parity.md`.
      offset, drawn position and animation. Entering scroll mode and opening
      a window choose the output. An unplug moves columns to the primary.
      The active strip is the focused window's, else the primary's.
-   - Implemented so far: the view per strip (offset, drawn position and
-     animation), stored `strip_output`, and secondary strips **only while
-     `workspaces-only-on-primary` is off**, where every key has a workspace
-     number. With the setting on, every column is still the primary's. The
-     `None` workspace key remains, as do edge previews on a secondary: they
-     show only at the primary's edges, for its own strip.
+   - Implemented: the view per strip (offset, drawn position and
+     animation), stored `strip_output`, a strip on every output and the
+     `None` workspace key for a secondary while
+     `workspaces-only-on-primary` is on. Edge previews on a secondary
+     remain: they show only at the primary's edges, for its own strip.
    - Acceptance test: `each_output_keeps_its_own_strip_and_offset`.
      Scrolling one strip leaves the other alone. Switching workspace leaves
      the secondary's alone while `workspaces-only-on-primary` is on, and
@@ -406,15 +403,18 @@ Slice 2 is implemented:
   `crates/compositor/tests/windows.rs`.
 - `H-SCROLL-CLIP` in `scripts/tuna-hotplug-stress`.
 
-Of slice 3, implemented are the view per strip, stored column ownership and,
-with `workspaces-only-on-primary` off only, a strip on every output:
+Of slice 3, implemented are the view per strip, stored column ownership and
+a strip on every output:
+`a_secondary_strip_is_on_every_workspace_by_default`,
+`default_setting_strips_survive_primary_setting_and_output_changes`,
+`unplugging_the_primary_keeps_its_columns_on_their_workspaces`,
+`a_window_of_a_secondary_column_goes_to_no_other_workspace`,
 `each_workspace_strip_keeps_its_own_drawn_view`,
 `strip_columns_keep_one_owner_and_follow_the_primary` and
 `each_output_keeps_its_own_strip_and_offset` in
 `crates/compositor/tests/windows.rs`, and `H-SCROLL-OUTPUTS` in
-`scripts/tuna-hotplug-stress`. With the setting on, every column is the
-primary's. The rest of slice 3 and slices 4 to 8 are not
-implemented, so no test or proof covers them yet. What
+`scripts/tuna-hotplug-stress`. Edge previews on a secondary and slices 4 to
+8 are not implemented, so no test or proof covers them yet. What
 the decision started from:
 
 - The code before slice 1, as named above. The two inherited problems were reproduced
@@ -436,4 +436,4 @@ the decision started from:
   `move_column_to_output` in `src/layout/mod.rs`; the swipe's output under
   the cursor and `focus_output` on a press in `src/input/mod.rs`; the
   monitor binds in `resources/default-config.kdl`.
-- Open: the rest of slice 3 and slices 4 to 8, with the tests and proofs they name.
+- Open: secondary edge previews and slices 4 to 8, with the tests and proofs they name.

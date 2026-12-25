@@ -1008,11 +1008,13 @@ enum PointerGrab {
 }
 
 /// Whose strip view an offset is (ADR 0019): one output's, on one
-/// workspace.
+/// workspace, or on all of them (`None`: a secondary output while
+/// `workspaces-only-on-primary` is on). Built by
+/// [`WindowManager::key_for`].
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct StripKey {
     output: String,
-    workspace: u32,
+    workspace: Option<u32>,
 }
 
 /// One strip's own view (ADR 0019).
@@ -1867,7 +1869,7 @@ impl WindowManager {
         let Some(window) = self.windows.get(&root) else {
             return &self.strip_primary;
         };
-        if window.strip_floating && self.separate_strips() {
+        if window.strip_floating {
             if let Some((name, _)) = Self::output_of(window.geometry, &self.strip_output_rects) {
                 return name;
             }
@@ -1962,9 +1964,46 @@ impl WindowManager {
         })
     }
 
+    /// Whether `id` is a column, or a dialog of one, in a strip shown on
+    /// every workspace: by its owner, wherever its rectangle is.
+    fn on_sticky_strip(&self, id: u64) -> bool {
+        self.workspace_policy.only_on_primary
+            && self.on_strip(id)
+            && self.strip_owner(id) != self.strip_primary
+    }
+
+    /// Keep the columns of strips shown on every workspace on the active
+    /// one in the model, so that whatever asks a window's workspace finds
+    /// them there, and they land on it when they stop being secondary.
+    fn follow_sticky_strips(&mut self) {
+        let active = self.model.active_workspace();
+        let ids: Vec<u64> = self
+            .windows
+            .keys()
+            .copied()
+            .filter(|id| {
+                self.on_sticky_strip(*id)
+                    && self
+                        .model
+                        .window(*id)
+                        .is_some_and(|entry| entry.workspace != active)
+            })
+            .collect();
+        for id in ids {
+            self.model.update(
+                id,
+                crate::state::WindowUpdate {
+                    workspace: Some(active),
+                    ..Default::default()
+                },
+            );
+        }
+    }
+
     fn on_all_workspaces(&self, id: u64) -> bool {
         self.windows.get(&id).is_some_and(|window| {
             window.sticky
+                || self.on_sticky_strip(id)
                 || (self.workspace_policy.only_on_primary
                     && !self.on_strip(id)
                     && crate::workspace_policy::on_secondary(
@@ -2063,6 +2102,7 @@ impl WindowManager {
                 },
             );
         }
+        self.follow_sticky_strips();
     }
 
     pub fn apply_workspace_policy(
@@ -4800,9 +4840,15 @@ impl WindowManager {
     }
 
     /// Whether `id` may open on a named workspace: in scroll mode, and not
-    /// a launcher, a dialog or a window on all workspaces.
+    /// a launcher, a dialog or a window on all workspaces, or bound for a
+    /// strip shown on all of them (an X11 window is asked before it has its
+    /// column).
     fn may_open_on_named_workspace(&self, id: u64) -> bool {
+        let for_every_workspace = self.workspace_policy.only_on_primary
+            && self.takes_column(id)
+            && self.strip_owner(id) != self.strip_primary;
         self.mode == SessionMode::Scroll
+            && !for_every_workspace
             && !self.is_launcher(id)
             && !self.on_all_workspaces(id)
             && self.transient_parent(id).is_none()
@@ -7237,7 +7283,7 @@ impl WindowManager {
             self.follow_focus(state);
             // The focus may be on another output's strip by now.
             let key = self.strip_key_of(touch.owner.id);
-            if self.separate_strips() && key.output != self.active_strip_output() {
+            if key.output != self.active_strip_output() {
                 if let Some(home) = self.last_strip_window(&key) {
                     self.follow_strip_column(state, home);
                 }
@@ -11403,11 +11449,7 @@ impl WindowManager {
 
     /// [`Self::strip_view_size`] of the strip of `output`.
     fn strip_view_size_on(&self, state: &State, output: &str) -> Size<i32, Logical> {
-        let work = if self.separate_strips() {
-            Self::output_work_area(state, output)
-        } else {
-            Self::work_area(state)
-        };
+        let work = Self::output_work_area(state, output);
         self.strip_view_area(work).size
     }
 
@@ -11662,10 +11704,10 @@ impl WindowManager {
         if self.grab.and_then(Self::strip_grab_owner).is_some() {
             return;
         }
-        let key = StripKey {
-            output: self.strip_output_for(Some(&before.output)),
-            workspace: before.workspace,
-        };
+        let key = self.key_for(
+            &self.strip_output_for(Some(&before.output)),
+            before.workspace,
+        );
         self.strip_views.entry(key.clone()).or_default().offset = before.offset;
         // Another window was focused in the strip since, which scrolled the
         // view to it.
@@ -12065,11 +12107,10 @@ impl WindowManager {
         let mut columns: Vec<(u64, Vec<u64>)> = Vec::new();
         let mut index: HashMap<u64, usize> = HashMap::new();
         for id in &self.stacking {
-            if !self
-                .model
-                .window(*id)
-                .is_some_and(|entry| entry.workspace == key.workspace)
-                || self.scroll_attached(*id)
+            if !self.model.window(*id).is_some_and(|entry| {
+                key.workspace
+                    .is_none_or(|workspace| entry.workspace == workspace)
+            }) || self.scroll_attached(*id)
                 || self.is_launcher(*id)
             {
                 continue;
@@ -12417,7 +12458,9 @@ impl WindowManager {
     /// workspace switch restores a view that hides it.
     fn refit_strip_view(&mut self, state: &State, key: &StripKey) {
         // Direct manipulation owns the view it is in.
-        let held = key.workspace == self.model.active_workspace()
+        let held = key
+            .workspace
+            .is_none_or(|workspace| workspace == self.model.active_workspace())
             && (self.grab.and_then(Self::strip_grab_owner).is_some()
                 || self.toplevel_strip_dragged().is_some());
         if self.mode != SessionMode::Scroll || held {
@@ -12442,17 +12485,18 @@ impl WindowManager {
         }
     }
 
-    fn strip_key(&self, workspace: u32) -> StripKey {
+    /// The key of `output`'s strip on `workspace`.
+    fn key_for(&self, output: &str, workspace: u32) -> StripKey {
+        let every = self.workspace_policy.only_on_primary && output != self.strip_primary;
         StripKey {
-            output: self.active_strip_output().to_owned(),
-            workspace,
+            output: output.to_owned(),
+            workspace: (!every).then_some(workspace),
         }
     }
 
-    /// Whether every output has a strip of its own (ADR 0019 slice 3):
-    /// only while `workspaces-only-on-primary` is off.
-    fn separate_strips(&self) -> bool {
-        !self.workspace_policy.only_on_primary
+    /// The active output's strip on `workspace`.
+    fn strip_key(&self, workspace: u32) -> StripKey {
+        self.key_for(self.active_strip_output(), workspace)
     }
 
     fn strip_output_connected(&self, name: &str) -> bool {
@@ -12464,9 +12508,6 @@ impl WindowManager {
     /// The output of the active strip: the one of the window a strip drag
     /// holds, else of the focused window, else the primary.
     fn active_strip_output(&self) -> &str {
-        if !self.separate_strips() {
-            return &self.strip_primary;
-        }
         self.grab
             .and_then(Self::strip_grab_owner)
             .or(self.strip_touch.map(|touch| touch.owner))
@@ -12479,56 +12520,61 @@ impl WindowManager {
 
     /// The strip window `id` belongs to, on `workspace`.
     fn strip_key_on(&self, id: u64, workspace: u32) -> StripKey {
-        StripKey {
-            workspace,
-            ..self.strip_key_of(id)
-        }
+        self.key_for(self.strip_owner(id), workspace)
     }
 
     /// Every output's strip on `workspace`.
     fn strips_on(&self, workspace: u32) -> Vec<StripKey> {
-        if !self.separate_strips() {
+        if self.strip_output_rects.is_empty() {
             return vec![self.strip_key(workspace)];
         }
         self.strip_output_rects
             .iter()
-            .map(|(output, _)| StripKey {
-                output: output.clone(),
-                workspace,
-            })
+            .map(|(output, _)| self.key_for(output, workspace))
+            .collect()
+    }
+
+    /// Every strip of every workspace, each once.
+    fn all_strips(&self) -> Vec<StripKey> {
+        let mut seen = HashSet::new();
+        self.model
+            .workspaces()
+            .iter()
+            .flat_map(|&workspace| self.strips_on(workspace))
+            .filter(|key| seen.insert(key.clone()))
             .collect()
     }
 
     /// The strip a window opening now, or entering at `rect`, goes to.
     fn strip_output_for(&self, name: Option<&str>) -> String {
-        name.filter(|name| self.separate_strips() && self.strip_output_connected(name))
+        name.filter(|name| self.strip_output_connected(name))
             .unwrap_or(&self.strip_primary)
             .to_owned()
     }
 
-    /// Append the columns of `output`, on every workspace and in their
-    /// order, to the primary's strip.
+    /// Append the columns of `output`, in their order, to the primary's
+    /// strip on the workspace each window is on: the active one for those
+    /// of a strip shown on every workspace.
     fn gather_strip(&mut self, output: &str) {
         // Outside scroll mode the stacking order is GNOME's: leave it.
-        let strips = match self.mode {
-            SessionMode::Scroll => self.model.workspaces().to_vec(),
-            SessionMode::Gnome => Vec::new(),
-        };
-        for workspace in strips {
-            let from = StripKey {
-                output: output.to_owned(),
-                workspace,
-            };
-            let to = StripKey {
-                output: self.strip_primary.clone(),
-                workspace,
-            };
-            let moving: Vec<u64> = self
-                .strip_columns_on(&from)
-                .into_iter()
-                .flat_map(|(_, members)| members)
-                .collect();
-            self.append_to_strip(&moving, &to);
+        if self.mode == SessionMode::Scroll {
+            let mut moving: BTreeMap<u32, Vec<u64>> = BTreeMap::new();
+            for id in &self.stacking {
+                let owned = self
+                    .windows
+                    .get(id)
+                    .is_some_and(|w| w.strip_output == output && !w.strip_floating)
+                    && !self.scroll_attached(*id)
+                    && !self.is_launcher(*id);
+                if let Some(entry) = self.model.window(*id).filter(|_| owned) {
+                    moving.entry(entry.workspace).or_default().push(*id);
+                }
+            }
+            let primary = self.strip_primary.clone();
+            for (workspace, ids) in moving {
+                let to = self.key_for(&primary, workspace);
+                self.append_to_strip(&ids, &to);
+            }
         }
         for window in self.windows.values_mut() {
             if window.strip_output == output {
@@ -12579,26 +12625,23 @@ impl WindowManager {
         }
     }
 
-    /// `workspaces-only-on-primary` changed under the strip: gather every
-    /// column on the primary, or give each back to its home output.
+    /// `workspaces-only-on-primary` changed under the strip: no column
+    /// changes output, but the secondaries' strips go to every workspace,
+    /// keeping the view shown, or back to the active one.
     fn regroup_strips(&mut self, state: &mut State) {
         self.cancel_strip_pointer(state);
         self.strip_gesture = None;
-        if self.separate_strips() {
-            self.assign_strip_outputs(|window| window.preferred_output.clone());
-        } else {
-            let others: BTreeSet<String> = self
-                .windows
-                .values()
-                .map(|window| window.strip_output.clone())
-                .filter(|output| *output != self.strip_primary)
-                .collect();
-            for output in others {
-                self.gather_strip(&output);
+        let active = self.model.active_workspace();
+        for (mut key, view) in std::mem::take(&mut self.strip_views) {
+            if key.output != self.strip_primary {
+                if key.workspace.is_some_and(|workspace| workspace != active) {
+                    continue;
+                }
+                key = self.key_for(&key.output, active);
             }
-            let primary = self.strip_primary.clone();
-            self.strip_views.retain(|key, _| key.output == primary);
+            self.strip_views.insert(key, view);
         }
+        self.follow_sticky_strips();
         let mut ids: Vec<u64> = self.windows.keys().copied().collect();
         ids.sort_unstable();
         for id in ids {
@@ -12616,8 +12659,7 @@ impl WindowManager {
     /// Move `id`'s column, or `id` alone out of a shared one, to the strip
     /// of the connected output `name`, for a client's fullscreen request.
     fn move_to_strip(&mut self, state: &mut State, id: u64, name: &str) {
-        if !self.separate_strips()
-            || !self.takes_column(id)
+        if !self.takes_column(id)
             || !self.strip_output_connected(name)
             || self.strip_owner(id) == name
         {
@@ -12639,11 +12681,12 @@ impl WindowManager {
         }
         let from = self.strip_key_of(id);
         self.move_to_output(state, id, name);
-        let to = StripKey {
-            output: name.to_owned(),
-            workspace: from.workspace,
+        let Some(workspace) = self.model.window(id).map(|entry| entry.workspace) else {
+            return;
         };
+        let to = self.key_for(name, workspace);
         self.append_to_strip(&[id], &to);
+        self.follow_sticky_strips();
         self.refit_strip_view(state, &from);
         // The moved column is what its new strip shows, unless that strip
         // holds the focus, or its workspace is away and another window of
@@ -12651,7 +12694,10 @@ impl WindowManager {
         let focused_there = self
             .strip_selected()
             .is_some_and(|focused| self.strip_key_of(focused) == to);
-        if to.workspace == self.model.active_workspace() && !focused_there {
+        let shown = to
+            .workspace
+            .is_none_or(|workspace| workspace == self.model.active_workspace());
+        if shown && !focused_there {
             self.follow_strip_column(state, id);
         } else {
             self.refit_strip_view(state, &to);
@@ -12664,11 +12710,9 @@ impl WindowManager {
     /// ADR 0019 slice 6).
     fn strip_drag_left_output(&self, id: u64, at: Point<f64, Logical>) -> bool {
         let owner = self.strip_owner(id);
-        self.separate_strips()
-            && self
-                .strip_output_rects
-                .iter()
-                .any(|(name, rect)| name != owner && contains(*rect, at))
+        self.strip_output_rects
+            .iter()
+            .any(|(name, rect)| name != owner && contains(*rect, at))
     }
 
     /// The strip that keys, swipes and new windows act on: the focused
@@ -12679,17 +12723,16 @@ impl WindowManager {
 
     /// The strip window `id` belongs to.
     fn strip_key_of(&self, id: u64) -> StripKey {
-        StripKey {
-            output: self.strip_owner(id).to_owned(),
-            workspace: self
-                .model
-                .window(id)
-                .map_or_else(|| self.model.active_workspace(), |entry| entry.workspace),
-        }
+        let workspace = self
+            .model
+            .window(id)
+            .map_or_else(|| self.model.active_workspace(), |entry| entry.workspace);
+        self.strip_key_on(id, workspace)
     }
 
-    /// Follow a change of primary output: the columns and their views move
-    /// to the new one.
+    /// Follow the outputs and a change of primary. A column stays on its
+    /// owner's output, and only the views are keyed anew; a disconnected
+    /// output's columns are gathered on the primary.
     fn refresh_strip_primary(&mut self, state: &State) {
         let rects = || {
             state.outputs.iter().map(|entry| {
@@ -12708,50 +12751,98 @@ impl WindowManager {
         let Some(name) = state.primary_output_name() else {
             return;
         };
-        if self.separate_strips() {
-            // No column changes output with the primary; an unplugged
-            // output's are appended to the primary's strip.
-            let before = std::mem::replace(&mut self.strip_primary, name);
-            let primary_used = self
-                .windows
-                .values()
-                .any(|window| window.strip_output == self.strip_primary);
-            let mut moved = false;
-            if !before.is_empty() && !self.strip_output_connected(&before) && !primary_used {
-                self.rename_strip(&before);
+        // No column changes output with the primary; an unplugged
+        // output's are appended to the primary's strip.
+        let before = std::mem::replace(&mut self.strip_primary, name);
+        let changed = !before.is_empty() && before != self.strip_primary;
+        let primary_used = self
+            .windows
+            .values()
+            .any(|window| window.strip_output == self.strip_primary);
+        let unplugged = !before.is_empty() && !self.strip_output_connected(&before);
+        let mut moved = false;
+        if unplugged && !primary_used {
+            self.rename_strip(&before);
+            // The primary's one strip changed name: its view stays.
+            moved = !self.workspace_policy.only_on_primary;
+        } else {
+            if changed && self.workspace_policy.only_on_primary {
+                self.rekey_strip_views(&before);
+            }
+            // The old primary's columns keep their workspaces (ADR 0019):
+            // gathered before they can pass for a secondary's.
+            if unplugged {
+                self.gather_strip(&before);
                 moved = true;
             }
-            while let Some(gone) = self
-                .windows
-                .values()
-                .map(|window| &window.strip_output)
-                .find(|output| !self.strip_output_connected(output))
-                .filter(|output| **output != self.strip_primary)
-                .cloned()
-            {
-                self.gather_strip(&gone);
-                moved = true;
-            }
-            // A gone output's views must not come back with it.
-            let rects = &self.strip_output_rects;
+        }
+        self.follow_sticky_strips();
+        while let Some(gone) = self
+            .windows
+            .values()
+            .map(|window| &window.strip_output)
+            .find(|output| !self.strip_output_connected(output))
+            .filter(|output| **output != self.strip_primary)
+            .cloned()
+        {
+            self.gather_strip(&gone);
+            moved = true;
+        }
+        // A gone output's views must not come back with it.
+        let rects = &self.strip_output_rects;
+        if !rects.is_empty() {
             self.strip_views
                 .retain(|key, _| rects.iter().any(|(name, _)| *name == key.output));
-            if moved {
-                for workspace in self.model.workspaces().to_vec() {
-                    let key = StripKey {
-                        output: self.strip_primary.clone(),
-                        workspace,
-                    };
-                    self.refit_strip_view(state, &key);
+        }
+        if moved {
+            for workspace in self.model.workspaces().to_vec() {
+                let primary = self.key_for(&self.strip_primary, workspace);
+                self.refit_strip_view(state, &primary);
+            }
+        }
+        if changed && self.workspace_policy.only_on_primary {
+            let active = self.model.active_workspace();
+            for output in [before, self.strip_primary.clone()] {
+                if self.strip_output_connected(&output) {
+                    let key = self.key_for(&output, active);
+                    let max = self.strip_max_offset_of(state, &key);
+                    let view = self.strip_view_mut(key);
+                    view.offset = view.offset.min(max);
                 }
             }
-            return;
         }
-        if name == self.strip_primary {
-            return;
+    }
+
+    /// The primary changed from `before` while `workspaces-only-on-primary`
+    /// is on, so both strips' keys do too: the new primary's view becomes its
+    /// active workspace's, and the old primary's strip keeps the one it was
+    /// showing, or, gone, hands those of the other workspaces on.
+    fn rekey_strip_views(&mut self, before: &str) {
+        let active = self.model.active_workspace();
+        let primary = self.strip_primary.clone();
+        let key = |output: &str, workspace| StripKey {
+            output: output.to_owned(),
+            workspace,
+        };
+        let new = self.strip_views.remove(&key(&primary, None));
+        if self.strip_output_connected(before) {
+            let old = self.strip_view_state(&key(before, Some(active)));
+            self.strip_views.retain(|key, _| key.output != before);
+            self.strip_views.insert(key(before, None), old);
+        } else {
+            for workspace in self.model.workspaces().to_vec() {
+                let from = key(before, Some(workspace));
+                if let Some(view) = self.strip_views.get(&from).copied() {
+                    if workspace != active {
+                        self.strip_views
+                            .insert(key(&primary, Some(workspace)), view);
+                    }
+                }
+            }
         }
-        let before = std::mem::replace(&mut self.strip_primary, name);
-        self.rename_strip(&before);
+        if let Some(view) = new {
+            self.strip_views.insert(key(&primary, Some(active)), view);
+        }
     }
 
     /// Hand the columns and views of the strip `before` to the primary.
@@ -12804,7 +12895,9 @@ impl WindowManager {
         self.strip_views = std::mem::take(&mut self.strip_views)
             .into_iter()
             .filter_map(|(mut key, view)| {
-                key.workspace = *remap.get(&key.workspace)?;
+                if let Some(workspace) = key.workspace {
+                    key.workspace = Some(*remap.get(&workspace)?);
+                }
                 Some((key, view))
             })
             .collect();
@@ -12846,10 +12939,8 @@ impl WindowManager {
         if self.mode != SessionMode::Scroll {
             return serde_json::json!([]);
         }
-        self.model
-            .workspaces()
-            .iter()
-            .flat_map(|&workspace| self.strips_on(workspace))
+        self.all_strips()
+            .into_iter()
             .map(|key| {
                 let columns: Vec<Vec<u64>> = self
                     .strip_columns_on(&key)
@@ -13492,10 +13583,10 @@ impl WindowManager {
         });
     }
 
-    /// The output whose strip is at `pos`: with one strip, the primary's
-    /// from anywhere.
+    /// The output whose strip is at `pos`, if any; the primary while no
+    /// output is known.
     fn strip_output_at(&self, pos: Point<f64, Logical>) -> Option<&str> {
-        if !self.separate_strips() {
+        if self.strip_output_rects.is_empty() {
             return Some(&self.strip_primary);
         }
         self.strip_output_rects
@@ -13587,7 +13678,7 @@ impl WindowManager {
         } else {
             0.0
         };
-        let key = StripKey { output, workspace };
+        let key = self.key_for(&output, workspace);
         let offset = self.strip_offset_of(&key);
         if (pressure < 0.0 && offset <= 0.0)
             || (pressure > 0.0 && offset >= self.strip_edge_max(&key, work))
@@ -13646,7 +13737,7 @@ impl WindowManager {
             speed,
             ..
         } = source;
-        let key = StripKey { output, workspace };
+        let key = self.key_for(&output, workspace);
         let next = (self.strip_offset_of(&key) + pressure * speed * moving_dt)
             .clamp(0.0, self.strip_edge_max(&key, work));
         self.slide_strip_view(&key, next);
@@ -13664,41 +13755,61 @@ impl WindowManager {
         }
     }
 
+    /// The columns of the strips on `workspace`, for
+    /// [`Self::layout_snapshot`]: of those shown on every workspace, or of
+    /// those of `workspace` alone.
+    fn snapshot_columns(
+        &self,
+        workspace: u32,
+        everywhere: bool,
+    ) -> Vec<crate::layout_events::Column> {
+        use crate::layout_events::{Column, Width};
+        self.strips_on(workspace)
+            .iter()
+            .filter(|key| key.workspace.is_none() == everywhere)
+            .flat_map(|key| self.strip_columns_on(key))
+            .filter_map(|(id, mut windows)| {
+                // One the user put on every workspace moves with the view.
+                windows.retain(|id| {
+                    self.windows.get(id).is_some_and(|w| {
+                        !w.minimized
+                            && !w.sticky
+                            && (self.on_sticky_strip(*id) || !self.on_all_workspaces(*id))
+                    })
+                });
+                let width = self.strip_column_width(*windows.first()?);
+                Some(Column {
+                    id,
+                    windows,
+                    width: Width {
+                        preset: width.preset,
+                        fixed: width.fixed,
+                        full: width.full,
+                        awaits_client: width.awaits_client,
+                        own_sets: width.own_sets,
+                    },
+                })
+            })
+            .collect()
+    }
+
     /// Scroll mode's layout now, for [`crate::layout_events`]; `None`
     /// outside scroll mode.
     pub fn layout_snapshot(&mut self) -> Option<crate::layout_events::Snapshot> {
-        use crate::layout_events::{Column, Snapshot, Width};
+        use crate::layout_events::Snapshot;
         if self.mode != SessionMode::Scroll {
             return None;
         }
         let active = self.model.active_workspace();
         let mut workspaces = BTreeMap::new();
         for workspace in self.model.workspaces().to_vec() {
-            let columns = self
-                .strips_on(workspace)
-                .iter()
-                .flat_map(|key| self.strip_columns_on(key))
-                .filter_map(|(id, mut windows)| {
-                    // One on every workspace moves with the view.
-                    windows.retain(|id| {
-                        !self.on_all_workspaces(*id)
-                            && self.windows.get(id).is_some_and(|w| !w.minimized)
-                    });
-                    let width = self.strip_column_width(*windows.first()?);
-                    Some(Column {
-                        id,
-                        windows,
-                        width: Width {
-                            preset: width.preset,
-                            fixed: width.fixed,
-                            full: width.full,
-                            awaits_client: width.awaits_client,
-                            own_sets: width.own_sets,
-                        },
-                    })
-                })
-                .collect();
+            let columns = self.snapshot_columns(workspace, false);
             workspaces.insert(self.workspace_keys.key(workspace), columns);
+        }
+        // Under a key of their own, which a workspace switch leaves alone.
+        let everywhere = self.snapshot_columns(active, true);
+        if !everywhere.is_empty() {
+            workspaces.insert(crate::layout_events::EVERY_WORKSPACE, everywhere);
         }
         Some(Snapshot {
             active: self.workspace_keys.key(active),
@@ -13741,7 +13852,7 @@ impl WindowManager {
                     && self
                         .model
                         .window(**id)
-                        .is_some_and(|entry| entry.workspace == key.workspace)
+                        .is_some_and(|entry| key.workspace.is_none_or(|w| entry.workspace == w))
             })
             .map(|(id, _)| (*id, self.strip_column_layout_offset(*id)))
             .collect();
@@ -13969,7 +14080,7 @@ impl WindowManager {
     /// Let go of a swipe whose strip is no longer the active one: it must
     /// not move another output's view.
     fn drop_stray_strip_swipe(&mut self) {
-        if self.separate_strips() && self.strip_gesture_output != self.active_strip_output() {
+        if self.strip_gesture_output != self.active_strip_output() {
             self.strip_gesture = None;
         }
     }
@@ -14934,6 +15045,10 @@ impl WindowManager {
         if self.strip_floated(focused) == Some(true) {
             return self.move_and_follow(state, focused, target);
         }
+        // A strip shown on every workspace has no other to go to.
+        if self.on_sticky_strip(focused) {
+            return false;
+        }
         let Some(column) = self.focused_column() else {
             return false;
         };
@@ -14966,6 +15081,9 @@ impl WindowManager {
         let Some(column) = self.focused_column() else {
             return false;
         };
+        if self.on_sticky_strip(column.focused) {
+            return false;
+        }
         let current = self.model.active_workspace();
         if !self.model.windows().any(|entry| {
             entry.workspace == current
@@ -15096,7 +15214,7 @@ impl WindowManager {
             .copied()
             .chain(occupying)
             .chain(self.workspace_tracker.retained_workspaces(now))
-            .chain(self.strip_views.keys().map(|key| key.workspace))
+            .chain(self.strip_views.keys().filter_map(|key| key.workspace))
             .chain(self.showing_desktop.keys().copied())
             .chain(self.departed_workspace)
             .chain([active, target])
@@ -15119,6 +15237,7 @@ impl WindowManager {
             .into_iter()
             .map(|(workspace, hidden)| (swapped(workspace), hidden))
             .collect();
+        self.follow_sticky_strips();
         self.workspace_slide.renumbered(target);
         self.last_active_workspace = Some(target);
         true
@@ -15221,6 +15340,7 @@ impl WindowManager {
                     self.open_strip_column(state, id);
                 }
             }
+            self.follow_sticky_strips();
             self.strip_views.clear();
             for workspace in self.model.workspaces().to_vec() {
                 for key in self.strips_on(workspace) {
@@ -15800,7 +15920,7 @@ impl WindowManager {
             }
         }
         // An unplugged output's columns moved: keep a focused one in view.
-        if self.separate_strips() && self.mode == SessionMode::Scroll {
+        if !self.workspace_policy.only_on_primary && self.mode == SessionMode::Scroll {
             self.follow_focus(state);
             self.relayout_strip(state);
         }
@@ -15811,7 +15931,8 @@ impl WindowManager {
     /// follows the window when it leaves the active workspace.
     pub fn move_to_workspace(&mut self, state: &mut State, id: u64, workspace: u32) -> bool {
         self.cancel_strip_pointer(state);
-        if !self.windows.contains_key(&id) {
+        // A strip shown on every workspace has no other to go to.
+        if !self.windows.contains_key(&id) || self.on_sticky_strip(id) {
             return false;
         }
         let from = self.model.window(id).map(|entry| entry.workspace);
@@ -15852,7 +15973,10 @@ impl WindowManager {
     /// Insert a workspace before `at` holding window `id`, leaving focus
     /// to the caller.
     fn insert_workspace_with(&mut self, id: u64, at: u32) -> bool {
-        if !self.windows.contains_key(&id) || !self.insert_workspace_holding(&[id], at) {
+        if !self.windows.contains_key(&id)
+            || self.on_sticky_strip(id)
+            || !self.insert_workspace_holding(&[id], at)
+        {
             return false;
         }
         self.detach_strip_column(id);
@@ -15994,6 +16118,7 @@ impl WindowManager {
                 .offset = previous_offset;
             self.keep_departed_workspace_alive(previous);
         }
+        self.follow_sticky_strips();
         true
     }
 
@@ -18772,8 +18897,8 @@ impl WindowManager {
             .map(|(id, window, rect)| (id, (window, rect)))
             .collect();
         let mut tabs = Vec::new();
-        for workspace in self.model.workspaces() {
-            let strips = self.strips_on(*workspace);
+        {
+            let strips = self.all_strips();
             for (column, members) in strips
                 .iter()
                 .flat_map(|key| self.strip_laid_out_columns(key))
