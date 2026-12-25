@@ -19,6 +19,11 @@ its finger.
   pam_fprintd begins another verification;
 - a finger that matches: the session unlocks and the claim is released, with
   no password typed;
+- fprintd vanishes mid-scan (the mock leaves the bus while fprintd.service
+  stays masked, so nothing takes its place): the session stays locked in the
+  same compositor and lock screen processes, and the password unlocks. Once
+  the mock is back the next lock verifies again and a finger unlocks. This
+  stands for a vanished fprintd service, not a USB reader unplugged;
 - the control, with no enrolled prints: the compositor asks for the prints,
   nothing claims the reader, and the password still unlocks.
 
@@ -46,18 +51,25 @@ WAKE_INTERVAL = 1
 POLL = 0.3
 # Stopping and masking fprintd.service, the mock's start and its bus name.
 ACTION_TIMEOUT = 90
-STEPS = ("before", "claimed", "no-match", "match", "no-prints-before", "no-prints", "password")
+STEPS = ("before", "claimed", "no-match", "match", "vanish-claimed", "vanished", "vanish-password",
+         "return-claimed", "return-match", "no-prints-before", "no-prints", "password")
+# Observed while the mock is off the bus, so without a reader.
+GONE_STEPS = ("vanished", "vanish-password")
 CAUGHT = (OSError, RuntimeError, ValueError, KeyError, TypeError)
 
 
 def sample(value, step, elapsed):
-    """One guest observation, narrowed to the lock and the reader."""
+    """One guest observation, narrowed to the lock, the reader and the
+    compositor and lock screen processes."""
+    if step in GONE_STEPS:
+        return {"step": step, "elapsed": round(elapsed, 2)} | {
+            key: value[key] for key in ("locked", "masked", "bus_owner", "processes")}
     state = value["state"]
     return {"step": step, "elapsed": round(elapsed, 2), "locked": value["locked"],
             "claimed": state["claimed"], "verifying": state["action"] == "verify" and not state["verify_done"],
             "claims": state["counts"].get("Claim", 0), "verify_starts": state["counts"].get("VerifyStart", 0),
             "print_queries": state["counts"].get("ListEnrolledFingers", 0),
-            "enrolled": bool(state["enrolled"]), "claimant": value["claimant"]}
+            "enrolled": bool(state["enrolled"]), "claimant": value["claimant"], "processes": value["processes"]}
 
 
 def by_worker(claimant):
@@ -117,6 +129,35 @@ def judge(report):
             found.append(f"a finger that matches did not unlock the session within {UNLOCK_TIMEOUT} s")
         if last["match"]["claimed"] is not False:
             found.append("the reader was still claimed after the finger that matches")
+    if "vanish-claimed" in last:
+        scan = last["vanish-claimed"]
+        if (scan["locked"] is not True or scan["claimed"] is not True or scan["verifying"] is not True
+                or not by_worker(scan["claimant"])):
+            found.append(f"GDM's worker was not scanning when fprintd vanished: {scan}")
+    if "vanished" in last and (not held("vanished")
+                               or any(value["locked"] is not True for value in steps["vanished"])):
+        found.append(f"the session did not stay locked after fprintd vanished for {MIN_HOLD} s")
+    if any(value["masked"] is not True or value["bus_owner"] is not None
+           for step in GONE_STEPS for value in steps[step]):
+        found.append("fprintd was not kept off the bus while it was meant to be gone")
+    if "vanish-password" in last and last["vanish-password"]["locked"] is not False:
+        found.append("the password did not unlock the session after fprintd vanished")
+    if "return-claimed" in last:
+        again = last["return-claimed"]
+        if (again["locked"] is not True or again["claimed"] is not True or again["verifying"] is not True
+                or not by_worker(again["claimant"])):
+            found.append(f"no new verification began once fprintd returned: {again}")
+    if "return-match" in last and (last["return-match"]["locked"] is not False
+                                   or last["return-match"]["claimed"] is not False):
+        found.append("a finger that matches did not unlock the session after fprintd returned "
+                     "and release the reader")
+    if "before" in last:
+        # A helper may come and go; none of the first processes may be replaced.
+        first = last["before"]["processes"]
+        if not all(first[name] and all(set(first[name]) <= set(value["processes"][name])
+                                       for values in steps.values() for value in values)
+                   for name in ("compositor", "shell")):
+            found.append("the compositor and lock screen did not stay the same process")
     if "no-prints-before" in last and "no-prints" in last:
         before, after = last["no-prints-before"], last["no-prints"]
         if before["enrolled"] is not False or after["print_queries"] <= before["print_queries"]:
@@ -128,8 +169,8 @@ def judge(report):
             found.append("the reader was claimed without enrolled prints")
     if "password" in last and last["password"]["locked"] is not False:
         found.append("the password did not unlock the session without enrolled prints")
-    if [row["step"] for row in report["inputs"] if row["sent"] == "password"] != ["password"]:
-        found.append(f"a password was typed outside the control's unlock: {report['inputs']}")
+    if [row["step"] for row in report["inputs"] if row["sent"] == "password"] != ["vanish-password", "password"]:
+        found.append(f"a password was typed outside its two unlocks: {report['inputs']}")
     if report["stop"] is None or report["stop"]["restored"] is not True:
         found.append(f"the guest was not restored: {(report['stop'] or {}).get('errors')}")
     return found
@@ -158,7 +199,8 @@ def run(qmp, agent, evidence, record, serial_mark, answer_password, password_unl
         return result
 
     def observe(step):
-        value = sample(guest("fprint-state"), step, time.monotonic() - begun)
+        action = "fprint-gone" if step in GONE_STEPS else "fprint-state"
+        value = sample(guest(action), step, time.monotonic() - begun)
         report["samples"].append(value)
         return value
 
@@ -186,20 +228,49 @@ def run(qmp, agent, evidence, record, serial_mark, answer_password, password_unl
         sent(step, "escape")
         qmp.keys("esc")
 
+    def password(step):
+        sent(step, "password")
+        answer_password(marks[-1])
+        return until(step, lambda value: value["locked"] is False, UNLOCK_TIMEOUT)
+
+    def scan(step):
+        return until(step, lambda value: value["claimed"] and value["verifying"], CLAIM_TIMEOUT)
+
+    def match(step):
+        guest("fprint-press", "verify-match")
+        return until(step, lambda value: value["locked"] is False and value["claimed"] is False, UNLOCK_TIMEOUT)
+
+    def vanish():
+        """fprintd leaves the bus mid-scan, then returns for the next lock."""
+        lock("vanish-lock")
+        if not scan("vanish-claimed"):
+            raise RuntimeError("no fingerprint verification began before fprintd was to vanish")
+        guest("fprint-vanish", timeout=ACTION_TIMEOUT)
+        until("vanished", lambda value: True, RESTART_TIMEOUT, HOLD)
+        if any(value["locked"] is not True for value in report["samples"] if value["step"] == "vanished"):
+            raise RuntimeError("the session did not stay locked after fprintd vanished")
+        if not password("vanish-password"):
+            raise RuntimeError("the password did not unlock the session after fprintd vanished")
+        guest("fprint-return", timeout=ACTION_TIMEOUT)
+        lock("return-lock")
+        if not scan("return-claimed"):
+            raise RuntimeError("no new verification began once fprintd returned")
+        if not match("return-match"):
+            raise RuntimeError("a finger that matches did not unlock the session after fprintd returned")
+
     def drive():
         observe("before")
         lock("lock")
-        if not until("claimed", lambda value: value["claimed"] and value["verifying"], CLAIM_TIMEOUT):
+        if not scan("claimed"):
             raise RuntimeError("no fingerprint verification began on the locked session")
         starts = report["samples"][-1]["verify_starts"]
         guest("fprint-press", "verify-no-match")
         if not until("no-match", lambda value: value["verify_starts"] > starts and value["verifying"],
                      RESTART_TIMEOUT, HOLD):
             raise RuntimeError("no further verification began after a finger that does not match")
-        guest("fprint-press", "verify-match")
-        if not until("match", lambda value: value["locked"] is False and value["claimed"] is False,
-                     UNLOCK_TIMEOUT):
+        if not match("match"):
             raise RuntimeError("a finger that matches did not unlock the session and release the reader")
+        vanish()
 
         guest("fprint-enrolled", "false")
         queries = observe("no-prints-before")["print_queries"]
@@ -208,9 +279,7 @@ def run(qmp, agent, evidence, record, serial_mark, answer_password, password_unl
         if not until("no-prints-asked", lambda value: value["print_queries"] > queries, CLAIM_TIMEOUT):
             raise RuntimeError("the lock never asked for the enrolled prints")
         until("no-prints", lambda value: True, RESTART_TIMEOUT, HOLD)
-        sent("password", "password")
-        answer_password(marks[-1])
-        until("password", lambda value: value["locked"] is False, UNLOCK_TIMEOUT)
+        password("password")
 
     def recover():
         """Leave the session unlocked and lit, by password if it is locked."""
@@ -262,7 +331,8 @@ def run(qmp, agent, evidence, record, serial_mark, answer_password, password_unl
                f"pam_fprintd.so ({start['package']}, "
                f"{'also' if start['shipped'] else 'not'} in the shipped image) against an emulated fprintd and "
                "reader: a finger that does not match stays locked and is asked again, a finger that matches unlocks "
-               "with no password typed and releases the reader; without enrolled prints nothing claims it and the "
+               "with no password typed and releases the reader; with fprintd gone mid-scan the session stays locked, "
+               "the password unlocks and the returned fprintd is verified against again; without enrolled prints nothing claims it and the "
                "password unlocks (lifecycle/lock-fprint.json)")
 
     # Whatever the verdict, the tour goes on from an unlocked session.
