@@ -589,10 +589,19 @@ pub fn poll(panel: &mut Panel, _: f64, tx: &mut Tx) -> bool {
     changed
 }
 
-/// How high the top bar is: as much higher as the text is larger. rune-adwaita's stays at 32 points
-/// until its text needs more, which it doesn't at GNOME's Large Text.
+thread_local! {
+    static TEXT_SCALING: std::cell::Cell<f32> = const { std::cell::Cell::new(1.0) };
+}
+
+/// Sets the `text-scaling-factor` for [`panel_height`] on this thread, as `shell::set_look` does.
+pub fn set_text_scaling(scaling: f32) {
+    TEXT_SCALING.set(scaling);
+}
+
+/// How high the top bar is: as much higher as GNOME's Large Text makes texts larger. A larger font
+/// alone doesn't change it, as in the GTK shell, until the bar's text needs more.
 pub fn panel_height() -> f32 {
-    let scaled = (32.0 * shell::look().text_scale).round();
+    let scaled = (32.0 * TEXT_SCALING.get()).round();
     shell::panel_height().max(scaled)
 }
 

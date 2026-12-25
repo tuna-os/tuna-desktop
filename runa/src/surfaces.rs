@@ -920,7 +920,7 @@ pub fn run() {
     // Runs on the session thread, after every change.
     let asked = RefCell::new(None);
     let asked_aid = RefCell::new(None);
-    let looked = Cell::new(shell::Look::default());
+    let looked = Cell::new((shell::Look::default(), 1.0));
     let glazed = Cell::new(shell::Glass::NONE);
     // The monitor that the on-screen display was last put on, if not on the primary one.
     let osd_monitor = RefCell::new(None);
@@ -938,11 +938,15 @@ pub fn run() {
     let pulling = Cell::new(None::<(f32, Option<f32>)>);
     let recorded = Cell::new(false);
     let show = move |s: Arc<Session>, redraw: Redraw| {
-        if looked.replace(s.look) != s.look {
+        if looked.replace((s.look, s.text_scaling)) != (s.look, s.text_scaling) {
             // Sizes are asked for on this thread, and everything is drawn on the other.
-            let look = s.look;
-            shell::set_look(look);
-            bar.update(move |_, _| shell::set_look(look));
+            let (look, scaling) = (s.look, s.text_scaling);
+            let set = move || {
+                shell::set_look(look);
+                crate::panel::set_text_scaling(scaling);
+            };
+            set();
+            bar.update(move |_, _| set());
             bar.resize((s.screen.0, panel_height()));
             search.handle.place(ScreenEdge::Top, panel_height());
             bar.set_exclusive_zone(ExclusiveZone::Reserve(panel_height() as u32));

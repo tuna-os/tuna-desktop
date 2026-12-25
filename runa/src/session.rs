@@ -470,6 +470,8 @@ pub struct Session {
     pub clipboard: crate::clipboard::Clip,
     /// How the user wants everything to look.
     pub look: adw::shell::Look,
+    /// The `text-scaling-factor` alone, without the size of the user's font.
+    pub text_scaling: f32,
     /// Which parts are over a blur, and their colours then.
     pub glass: adw::shell::Glass,
     /// The fonts to look for, best first.

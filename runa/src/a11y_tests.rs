@@ -266,15 +266,22 @@ fn the_top_bar_grows_with_large_text() {
         ..Look::default()
     };
     // Its surface is as high as `panel_height` says, and its buttons fill that.
-    let heights = |look| {
+    let heights = |look, scaling| {
+        panel::set_text_scaling(scaling);
         let parts = bar_with(look).elements().into_iter();
         let mut clock = parts.filter(|e| e.key.as_deref() == Some("clock"));
         let clock = clock.next().expect("the clock").rect[3];
         (panel::panel_height(), clock)
     };
-    let (usual, big) = (heights(Look::default()), heights(large));
+    let (usual, big) = (heights(Look::default(), 1.0), heights(large, 1.25));
+    // A larger font without Large Text leaves it, as in the GTK shell.
+    let font = heights(large, 1.0);
     shell::set_look(Look::default());
-    assert_eq!((usual, big), ((32.0, 26.0), (40.0, 34.0)));
+    panel::set_text_scaling(1.0);
+    assert_eq!(
+        (usual, big, font),
+        ((32.0, 26.0), (40.0, 34.0), (32.0, 26.0))
+    );
 }
 
 #[test]

@@ -213,8 +213,9 @@ in a slowed down session, and checks that nothing is drawn once they are over.
 - Text follows `text-scaling-factor` and `font-name`, and what holds it grows. The weight is for
   ordinary text: titles keep theirs, as in the GTK shell. A font lighter than regular shows only
   where the family is one variable font, as Adwaita Sans: Rune finds no light one among several files.
-- The top bar is 32 points high times the text's scale (`panel::panel_height`), and higher where its
-  text needs that.
+- The top bar is 32 points high times `text-scaling-factor` (`panel::panel_height`), and higher
+  where its text needs that. The size of the interface font alone doesn't change it, as in the GTK
+  shell.
 - Icons come from `icon-theme` and the themes it inherits, then from Adwaita (`icon_theme.rs`), and
   change with the setting. `runa/looks` checks that and the font in a session. It also turns high
   contrast and `text-scaling-factor` 1.25 on and off again, and checks by pixels that the card of

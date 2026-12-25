@@ -113,9 +113,11 @@ pub fn read(session: &mut Session) {
         let font = Font::read(&font);
         session.fonts = font.families();
         session.icons = adw::icon::generation();
+        let scaling = interface.map_or(1.0, |s| s.double(SCALE)) as f32;
+        session.text_scaling = scaling;
         session.look = Look {
             high_contrast: on("High Contrast"),
-            text_scale: font.scale(interface.map_or(1.0, |s| s.double(SCALE)) as f32),
+            text_scale: font.scale(scaling),
             still: !motion.allows_fades(),
             fades_only: motion.allows_fades() && !motion.allows_motion(),
             weight: font.weight,
