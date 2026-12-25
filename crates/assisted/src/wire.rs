@@ -32,6 +32,8 @@ pub enum RunError {
     Endpoint(String),
     /// The connection could not be made, or broke off.
     Connection(String),
+    /// This side gave the run up: browsing was stopped.
+    Stopped,
 }
 
 impl RunError {
@@ -47,6 +49,7 @@ impl fmt::Display for RunError {
             Self::Signer(SignError) => f.write_str("the pairing could not be signed"),
             Self::Endpoint(error) => write!(f, "the endpoint could not be set up: {error}"),
             Self::Connection(error) => write!(f, "the connection failed: {error}"),
+            Self::Stopped => f.write_str("the run was stopped"),
         }
     }
 }
@@ -166,4 +169,24 @@ pub(crate) async fn finish(connection: &Connection, send: &mut SendStream, messa
         }
     })
     .await;
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::Ipv4Addr;
+
+    use super::*;
+
+    /// The host's endpoint, and the helper's, is made this way: a socket on
+    /// any other interface would answer from beyond the local network.
+    #[tokio::test]
+    async fn an_endpoint_on_subnets_listens_on_their_addresses_and_nowhere_else() {
+        let loopback = Ipv4Addr::LOCALHOST.into();
+        let endpoint = endpoint_on(&[Subnet::new(loopback, 8)], Vec::new())
+            .await
+            .unwrap();
+        let bound: Vec<_> = endpoint.bound_sockets().iter().map(|s| s.ip()).collect();
+        assert_eq!(bound, [loopback]);
+        endpoint.close().await;
+    }
 }

@@ -2,8 +2,8 @@
 
 Status: **accepted as the base**, 2026-12-23; written 2026-12-13. Built so far:
 the invitation and pairing handshake (`crates/assist`), and its LAN transport,
-mDNS discovery and the host side of the `tuna-assisted` service
-(`crates/assisted`, steps 3a to 3b-ii-a of slice 1b): no app, consent dialog or
+mDNS discovery and both sides of the `tuna-assisted` service
+(`crates/assisted`, steps 3a and 3b of slice 1b): no app, consent dialog or
 media, and nothing is installed. The decisions are in
 [ADR 0022](../adr/0022-attended-remote-assistance.md) and, for the handshake,
 [ADR 0023](../adr/0023-remote-assistance-pairing-handshake.md). Tracking: #1825.
@@ -251,7 +251,8 @@ requires.
           - **3b-ii-a** (built): the host side. It reports the helper's
             verified Matrix ID when one exists, tested with a fake
             `org.tunaos.Identity1`. Its gate is `G-ASSIST-SERVICE`.
-          - **3b-ii-b**: the helper side: browse, choose and pair.
+          - **3b-ii-b** (built): the helper side: browse, choose and pair. Its
+            gate is `G-ASSIST-SERVICE-HELPER`.
         - **3c**: installation and the capture proof on an isolated network:
           two instances pair, a wrong code does not, and no relay is
           contacted.

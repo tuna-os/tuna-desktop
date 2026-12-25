@@ -395,7 +395,7 @@ Design proposals, not yet decisions:
 - [design/remote-assist.md](design/remote-assist.md) — Quick Assist-style
   attended help over p2panda: invitations, verified identity and consent on
   the existing portal path (#1825). Only the pairing library, the LAN
-  transport and the host side of the service exist, none installed;
+  transport and the service exist, none installed;
   [ADR 0022](adr/0022-attended-remote-assistance.md) has the decisions.
 - [design/extensions-marketplace.md](design/extensions-marketplace.md) —
   finding, installing and updating Tuna extensions from a signed

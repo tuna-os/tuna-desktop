@@ -1,6 +1,7 @@
 use std::fmt;
-use std::future::Future;
+use std::future::{pending, Future};
 use std::net::SocketAddr;
+use std::pin::pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -61,8 +62,9 @@ struct Shared<S> {
     invitation: Mutex<Invitation>,
     signer: S,
     events: mpsc::UnboundedSender<HostEvent>,
-    /// Set once a run has claimed the invitation: the others are to stop.
-    claimed: watch::Sender<bool>,
+    /// Set once the invitation is claimed or cancelled: the runs still in
+    /// progress are to refuse their peers.
+    over: watch::Sender<bool>,
 }
 
 impl<S> Shared<S> {
@@ -127,7 +129,7 @@ impl<S: IdentitySigner + 'static> PairingHost<S> {
                 invitation: Mutex::new(invitation),
                 signer,
                 events: send,
-                claimed: watch::Sender::new(false),
+                over: watch::Sender::new(false),
             },
             events,
             announcer: None,
@@ -171,7 +173,18 @@ impl<S: IdentitySigner + 'static> PairingHost<S> {
     }
 
     /// Serves helpers until one claims the invitation or it ends.
-    pub async fn run(self, mut report: impl FnMut(HostEvent) + Send) -> Result<Paired, HostError> {
+    pub async fn run(self, report: impl FnMut(HostEvent) + Send) -> Result<Paired, HostError> {
+        self.run_until(pending(), report).await
+    }
+
+    /// [`run`](Self::run), cancelling the invitation when `stop` resolves:
+    /// helpers in a run are sent the refusal before the endpoint closes. It
+    /// does nothing to an invitation already claimed, which is returned.
+    pub(crate) async fn run_until(
+        self,
+        stop: impl Future<Output = ()> + Send,
+        mut report: impl FnMut(HostEvent) + Send,
+    ) -> Result<Paired, HostError> {
         let Self {
             shared,
             mut events,
@@ -195,6 +208,8 @@ impl<S: IdentitySigner + 'static> PairingHost<S> {
         let unstarted = Arc::new(Semaphore::new(MAX_UNSTARTED));
         let mut runs = JoinSet::new();
         let mut check = tokio::time::interval(CHECK);
+        let mut stop = pin!(stop);
+        let mut stopped = false;
         let result = loop {
             let state = shared.invitation().state(Instant::now());
             if state != State::Waiting {
@@ -206,12 +221,27 @@ impl<S: IdentitySigner + 'static> PairingHost<S> {
                 State::Waiting | State::Claimed(_) => None,
             };
             if let Some(reason) = ended {
-                // Let the runs in progress tell their peers.
-                while runs.join_next().await.is_some() {}
+                // Let the runs in progress end by themselves and tell their
+                // peers, unless the invitation is cancelled.
+                if reason != EndReason::Cancelled && !stopped {
+                    tokio::select! {
+                        () = async { while runs.join_next().await.is_some() {} } => {}
+                        () = &mut stop => {}
+                    }
+                }
                 break Err(HostError::Ended(reason));
             }
             tokio::select! {
                 biased;
+                () = &mut stop, if !stopped => {
+                    stopped = true;
+                    // Under one lock, so that no claim falls in between.
+                    let mut invitation = shared.invitation();
+                    let now = Instant::now();
+                    if !matches!(invitation.state(now), State::Claimed(_)) {
+                        invitation.cancel(now);
+                    }
+                }
                 Some(event) = events.recv() => report(event),
                 Some(run) = runs.join_next() => {
                     if let Ok(Some(paired)) = run {
@@ -235,15 +265,13 @@ impl<S: IdentitySigner + 'static> PairingHost<S> {
         };
         // Before the endpoint closes.
         drop(announcement);
-        if result.is_ok() {
-            // Each helper that lost gets its refusal. A stalled one is not
-            // waited for longer than a delivery takes.
-            shared.claimed.send_replace(true);
-            let _ = timeout(wire::DELIVERY, async {
-                while runs.join_next().await.is_some() {}
-            })
-            .await;
-        }
+        // Each helper still in a run gets its refusal. A stalled one is not
+        // waited for longer than a delivery takes.
+        shared.over.send_replace(true);
+        let _ = timeout(wire::DELIVERY, async {
+            while runs.join_next().await.is_some() {}
+        })
+        .await;
         runs.shutdown().await;
         while let Ok(event) = events.try_recv() {
             report(event);
@@ -275,8 +303,14 @@ async fn connection<S: IdentitySigner>(
 ) -> Result<Paired, RunError> {
     let deadline = Deadline::now() + RUN_LIMIT;
     let timed_out = |_| RunError::Pairing(PairingError::TimedOut);
-    let lost = || RunError::Pairing(PairingError::Claim(ClaimError::AlreadyClaimed));
-    let mut claimed = shared.claimed.subscribe();
+    let lost = || {
+        let lost = match shared.invitation().state(Instant::now()) {
+            State::Ended(reason) => ClaimError::Ended(reason),
+            State::Waiting | State::Claimed(_) => ClaimError::AlreadyClaimed,
+        };
+        RunError::Pairing(PairingError::Claim(lost))
+    };
+    let mut over = shared.over.subscribe();
     // Kept until a run starts, or else for as long as the connection is held.
     let mut place = Some(place);
     let opening = async {
@@ -293,12 +327,12 @@ async fn connection<S: IdentitySigner>(
     let (connection, mut send, mut recv) = tokio::select! {
         opened = timeout_at(deadline, opening) => opened.map_err(timed_out)??,
         // No stream yet, so there is nothing to send a refusal on.
-        () = until_claimed(&mut claimed) => return Err(lost()),
+        () = until_over(&mut over) => return Err(lost()),
     };
     let exchange = exchange(shared, &connection, &mut send, &mut recv, &mut place);
     let result = tokio::select! {
         result = timeout_at(deadline, exchange) => result.map_err(timed_out).and_then(|r| r),
-        () = until_claimed(&mut claimed) => Err(lost()),
+        () = until_over(&mut over) => Err(lost()),
     };
     match result {
         Ok((paired, last)) => {
@@ -315,10 +349,10 @@ async fn connection<S: IdentitySigner>(
     }
 }
 
-/// Returns once a run has claimed the invitation.
-async fn until_claimed(claimed: &mut watch::Receiver<bool>) {
+/// Returns once the invitation is claimed or cancelled.
+async fn until_over(over: &mut watch::Receiver<bool>) {
     // It fails only if the sender is gone, and the sender outlives every run.
-    let _ = claimed.wait_for(|claimed| *claimed).await;
+    let _ = over.wait_for(|over| *over).await;
 }
 
 /// The handshake up to the claim. Returns message 6, still to be sent.
