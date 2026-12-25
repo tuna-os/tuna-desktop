@@ -598,28 +598,30 @@ def await_shell_controls(agent, predicate, timeout, what):
         time.sleep(0.25)
 
 
-def press_shell_control(qmp, agent, label, limit=32):
+def press_shell_control(qmp, agent, label, limit=32, press=True):
     """Physical Tab until the shell's own tree has `label` focused, then
-    physical Return: no guessed focus order."""
+    physical Return unless `press` is false: no guessed focus order."""
     for _ in range(limit):
         node = shell_control(agent.run("shell-controls")["public_controls"], label)
         if node is not None and node["focused"]:
-            qmp.keys("ret")
+            if press:
+                qmp.keys("ret")
             return
         qmp.keys("tab")
     raise RuntimeError(f"bounded physical Tab did not focus {label}")
 
 
-def open_power_menu_row(qmp, agent, row):
+def open_power_menu_row(qmp, agent, row, press=True):
     """Super+S opens quick settings, Return on its Power Off Menu button
-    opens the power menu and Return on `row` chooses it."""
+    opens the power menu and Return on `row` chooses it; with `press` false
+    the row is left focused."""
     qmp.keys("meta_l", "s")
     await_shell_controls(agent, lambda controls: shell_control(controls, "Power Off Menu") is not None,
                          10, "quick settings")
     press_shell_control(qmp, agent, "Power Off Menu")
     await_shell_controls(agent, lambda controls: all(shell_control(controls, label) for label in END_SESSION_ROWS),
                          10, "the power menu's rows")
-    press_shell_control(qmp, agent, row)
+    press_shell_control(qmp, agent, row, press=press)
 
 
 def countdown_showing(controls, case, seconds):
@@ -1546,7 +1548,7 @@ def require_public_speech_window(start, end, before, after, samples):
 def public_speech_tokens(entries):
     # Preserve only fixed public fixture labels, never arbitrary presenter text.
     labels = {"search", "disks", "take screenshot", "volume", "tuna orca notify",
-              "run a command"}
+              "run a command", "log out", "cancel"}
     import re
     found = set()
     for entry in entries:
@@ -2482,14 +2484,15 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
                             raise RuntimeError("public navigation changed the original reader/shell authority")
                         roles = {"Search": {"entry", "text"}, "Disks": {"push button"},
                                  "Take Screenshot": {"push button"}, "Volume": {"slider"},
-                                 "Run a Command": {"entry", "text"}}
+                                 "Run a Command": {"entry", "text"}, "Cancel": {"push button"},
+                                 "Log Out": {"push button"}}
                         if label is None or any(node["label"] == label and node["role"] in roles[label] and node["focused"]
                                                 for node in focus["public_controls"]):
                             return actual
                         time.sleep(0.1)
                     raise RuntimeError("original public shell control did not receive physical keyboard focus")
 
-                def public_capture(label, expected, action):
+                def public_capture(label, expected, action, *also):
                     start = agent.run("orca-speech-start", "public-navigation")
                     before_trigger = None
                     after_trigger = None
@@ -2532,7 +2535,7 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
                                    "mixed_sink": True, "exclusive_pcm": False}, stream, indent=2)
                     samples = array.array("h"); samples.frombytes(pcm)
                     require_public_speech_window(start, end, before_trigger, after_trigger, len(samples))
-                    if (expected not in tokens or len(samples) < 24000
+                    if (any(word not in tokens for word in (expected, *also)) or len(samples) < 24000
                             or max((abs(value) for value in samples), default=0) <= 32):
                         raise RuntimeError("public focus lacked actual presenter label and fresh mixed-sink PCM")
                     for actual in (start["orca"], end["orca"], before_trigger["selection"]["orca"], after_trigger["selection"]["orca"]):
@@ -2703,6 +2706,51 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
                     restore_input()
                     record("V-ORCA-SHELL-DIALOG", True,
                            "physical Alt+F2 focuses the Run a Command entry, its fixed title in the original Orca presenter with fresh mixed-sink PCM; no command typed; Escape closes it and client input restored")
+
+                    # The Log Out dialog (#352). The menu row is focused and
+                    # left to finish speaking before the capture, or its name
+                    # would pass for the dialog's title. Nothing is pressed in
+                    # the dialog: the second capture leaves the confirm button
+                    # focused, and the 60 s countdown would end the session.
+                    def running_session():
+                        value = agent.run("inventory")
+                        return (value["session"]["Id"],
+                                [(p["executable"], p["pid"], p["start_ticks"]) for p in value["processes"]
+                                 if p["executable"] in ("tuna-compositor", "tuna-shell-gtk")])
+
+                    def open_logout_dialog():
+                        qmp.keys("ret")
+                        return public_focus("Cancel")
+
+                    def focus_logout_confirm():
+                        qmp.keys("tab")
+                        return public_focus("Log Out")
+
+                    def close_logout_dialog():
+                        qmp.keys("esc")
+                        deadline = time.monotonic() + 8
+                        while time.monotonic() < deadline:
+                            controls = public_focus()["focus"]["public_controls"]
+                            if (shell_control(controls, "Cancel") is None
+                                    and shell_control(controls, "Log Out") is None
+                                    and not agent.run("end-session-layer")["showing"]):
+                                return
+                            time.sleep(0.1)
+                        raise RuntimeError("physical Escape did not close the Log Out dialog")
+
+                    logout_session = running_session()
+                    open_power_menu_row(qmp, agent, END_SESSION_CASES["log-out"]["row"], press=False)
+                    time.sleep(2)
+                    try:
+                        public_capture("orca-logout-dialog", "log out", open_logout_dialog, "cancel")
+                        public_capture("orca-logout-confirm", "log out", focus_logout_confirm)
+                    finally:
+                        close_logout_dialog()
+                    if running_session() != logout_session or not same_reader(agent.run("orca-read")):
+                        raise RuntimeError("cancelling the Log Out dialog disturbed the session or reader")
+                    restore_input()
+                    record("V-ORCA-SHELL-LOGOUT", True,
+                           "physical Super+s/Tab/Return opens the Log Out dialog: its fixed title and Cancel, then the Log Out button after Tab, in the original Orca presenter with fresh mixed-sink PCM; Escape cancels, same session, shell and reader")
                 finally:
                     with open(os.path.join(evidence, "orca-shell-navigation-observations.json"), "w") as stream:
                         json.dump({"shell": shell_identity, "shell_owner": shell_owner, "observations": navigation}, stream, indent=2)

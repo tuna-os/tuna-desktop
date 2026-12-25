@@ -1789,6 +1789,13 @@ def keyring_client(operation, secret=""):
     return json.loads(run.stdout)
 
 
+def end_session_layer():
+    """Whether the shell's end-session layer is mapped. A snapshot without
+    layers is an error, never an absent dialog."""
+    layers = json.loads(STATE.read_text())["layers"]
+    return {"showing": any(layer.get("namespace") == "tuna-shell-end-session" for layer in layers)}
+
+
 def keyring_state():
     """The process that owns the secrets service, the login collection's own
     Locked property, and whether the shell shows a keyring prompt. It never
@@ -5443,6 +5450,8 @@ print(json.dumps(result))
         result = {"requested": "session manager logout" if owned else "terminate session"}
     elif action == "shell-controls":
         result = shell_controls()
+    elif action == "end-session-layer":
+        result = end_session_layer()
     elif action == "tour-public-ui":
         if len(sys.argv) != 2:
             raise ValueError("tour public observation takes no arguments")
