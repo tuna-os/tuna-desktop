@@ -3,21 +3,29 @@
 //! What is typed is only here, masked, until it is moved out as the [`Answer`] with the question's
 //! number. It is in no [`Session`], [`Cmd`], log or accessibility tree, and is wiped when the
 //! question changes.
+//!
+//! [`crate::shield`] shows the same dialog on the lock screen, so it is drawn for any surface that
+//! has a [`PromptUi`].
 
 use std::sync::Arc;
 
+use adw::icon::symbolic;
 use adw::shell;
 use rune::edit::{Key, KeyEvent};
 use rune::*;
 
+use crate::mount_rules::BAD_PIM;
 use crate::secret::Entry;
-use crate::session::{Answer, Cmd, Cmds, FieldKind, Prompt, PromptField, Session};
+use crate::session::{Answer, Cmd, Cmds, FieldKind, Needs, Prompt, PromptField, Session};
+use crate::words::tr;
 
 /// Inside the card.
 const WIDTH: f32 = 363.0;
 /// With a check box, whose label is long.
 const WIDE: f32 = 434.0;
 const FIELD: f32 = 293.0;
+/// The icons of the apps a question is about.
+const APP: f32 = 48.0;
 
 pub struct PromptUi {
     session: Arc<Session>,
@@ -27,6 +35,9 @@ pub struct PromptUi {
     prompt: Prompt,
     edits: Vec<Entry>,
     check: bool,
+    options: Vec<bool>,
+    /// The PIM was no number.
+    bad_pim: bool,
     /// It was answered, and nothing has come of it yet.
     sent: bool,
 }
@@ -47,14 +58,22 @@ impl PromptUi {
             prompt: Prompt::default(),
             edits: Vec::new(),
             check: false,
+            options: Vec::new(),
+            bad_pim: false,
             sent: false,
         }
     }
 
     /// Follows the session. True when the keys are to go to the first field, or the button.
     pub fn set(&mut self, session: Arc<Session>) -> bool {
+        let asked = session.prompt.clone();
+        self.ask(session, asked)
+    }
+
+    /// The same with another question than the session's own.
+    pub fn ask(&mut self, session: Arc<Session>, asked: Option<Prompt>) -> bool {
         self.session = session;
-        let Some(new) = self.session.prompt.clone() else {
+        let Some(new) = asked else {
             // The question is over, or something more urgent is before it.
             return false;
         };
@@ -65,11 +84,14 @@ impl PromptUi {
         if other || old.clears != new.clears {
             self.edits = new.fields.iter().map(edit).collect();
         }
+        self.bad_pim &= old == *new;
         if other {
+            self.options = vec![false; new.options.len()];
             self.check = new.check.as_ref().is_some_and(|(_, on)| *on);
         }
         let wrong = old.wiggles != new.wiggles;
-        let focus = new.open && (other || !old.open || wrong || old.clears != new.clears);
+        let changed = !old.open || wrong || old.clears != new.clears || old.choices != new.choices;
+        let focus = new.open && (other || changed);
         if !self.session.reveal {
             self.edits.iter_mut().for_each(|e| e.set_revealed(false));
         }
@@ -89,16 +111,29 @@ impl PromptUi {
 
     /// Where the keys go first.
     pub fn first(&self) -> String {
-        match self.prompt.fields.iter().position(|f| !f.fixed) {
+        let types = |f: &PromptField| !f.fixed && f.needs != Needs::Pim;
+        match self.prompt.fields.iter().position(types) {
             Some(i) => format!("field-{i}"),
-            None => "ok".into(),
+            None => match self.prompt.choices.first() {
+                Some((choice, _)) => format!("choice-{choice}"),
+                None => "ok".into(),
+            },
         }
+    }
+
+    /// There is nothing to type here with the last option checked.
+    fn elsewhere(&self) -> Option<&(String, Option<String>)> {
+        let last = self.options.last() == Some(&true);
+        self.prompt.instead.as_ref().filter(|_| last)
     }
 
     fn ready(&self) -> bool {
         let p = &self.prompt;
         let mut fields = p.fields.iter().zip(&self.edits);
-        p.open && (p.retry || fields.all(|(f, e)| e.expose(|text| f.takes(text))))
+        // The PIM says what is wrong with it.
+        let good =
+            |(f, e): (&PromptField, &Entry)| f.needs == Needs::Pim || e.expose(|t| f.takes(t));
+        p.open && !p.choosing && self.elsewhere().is_none() && (p.retry || fields.all(good))
     }
 
     fn submit(&mut self) {
@@ -107,15 +142,24 @@ impl PromptUi {
         if !self.ready() || self.sent && gone() {
             return;
         }
+        let fields = self.prompt.fields.iter().zip(&mut self.edits);
+        let mut pims = fields.filter(|(f, _)| f.needs == Needs::Pim);
+        let bad = pims.find(|(f, e)| !e.expose(|text| f.takes(text)));
+        self.bad_pim = bad.is_some();
+        if let Some((_, pim)) = bad {
+            *pim = Entry::default();
+            return;
+        }
         self.sent = true;
         self.cmds.answer(Answer::Prompt {
             id: self.prompt.id,
             values: self.edits.iter_mut().map(Entry::answer).collect(),
             check: self.check,
+            options: self.options.clone(),
         });
     }
 
-    fn refuse(&self) {
+    pub fn refuse(&self) {
         self.cmds.send(Cmd::Refuse(self.prompt.id));
     }
 
@@ -129,7 +173,13 @@ impl PromptUi {
     }
 }
 
-fn field(p: &PromptUi, i: usize, f: &PromptField) -> El {
+impl AsMut<PromptUi> for PromptUi {
+    fn as_mut(&mut self) -> &mut PromptUi {
+        self
+    }
+}
+
+fn field<S: AsMut<PromptUi> + 'static>(p: &PromptUi, i: usize, f: &PromptField) -> El {
     let Some(edit) = p.edits.get(i) else {
         return el();
     };
@@ -139,7 +189,7 @@ fn field(p: &PromptUi, i: usize, f: &PromptField) -> El {
         false => shell::body(),
     };
     let input = edit
-        .input(font, move |p: &mut PromptUi| p.edits.get_mut(i))
+        .input(font, move |s: &mut S| s.as_mut().edits.get_mut(i))
         .key(format!("field-{i}"))
         .label(&*f.label)
         .placeholder(&*f.label, shell::tint(0.55))
@@ -149,29 +199,28 @@ fn field(p: &PromptUi, i: usize, f: &PromptField) -> El {
         })
         .grow(1.0)
         .color(shell::tint(0.98))
-        .disabled(!p.prompt.open || f.fixed)
+        .disabled(!p.prompt.open || f.fixed || p.elsewhere().is_some())
         // The field would only let go of the keys.
-        .on_input_key(|p: &mut PromptUi, key, _| {
+        .on_input_key(|s: &mut S, key, _| {
             let close = key.key == Key::Escape;
             if close {
-                p.refuse();
+                s.as_mut().refuse();
             }
             close
         })
-        .on_submit(move |p: &mut PromptUi, tx| p.enter(i, tx));
+        .on_submit(move |s: &mut S, tx| s.as_mut().enter(i, tx));
     let (icon, label) = match hidden {
         true => ("view-reveal-symbolic", "Show Text"),
         false => ("view-conceal-symbolic", "Hide Text"),
     };
     let eye = || {
-        shell::quick_flat(&format!("eye-{i}"), label, icon, 0.0).on_press(
-            move |p: &mut PromptUi| {
-                let allowed = p.session.reveal;
-                if let Some(e) = p.edits.get_mut(i) {
-                    e.set_revealed(allowed && e.is_hidden());
-                }
-            },
-        )
+        shell::quick_flat(&format!("eye-{i}"), label, icon, 0.0).on_press(move |s: &mut S| {
+            let p = s.as_mut();
+            let allowed = p.session.reveal;
+            if let Some(e) = p.edits.get_mut(i) {
+                e.set_revealed(allowed && e.is_hidden());
+            }
+        })
     };
     let eye = (edit.is_secret() && p.session.reveal).then(eye);
     shell::modal_entry()
@@ -180,13 +229,39 @@ fn field(p: &PromptUi, i: usize, f: &PromptField) -> El {
         .children(eye.map(|e| e.opacity(0.7)))
 }
 
+/// The apps a question is about.
+fn apps(p: &PromptUi) -> El {
+    let rows = p.prompt.apps.iter().map(|(id, name)| {
+        let app = p.session.app(id);
+        let icon = match p.session.icon(app) {
+            Some(icon) => el().size(APP, APP).pixels(icon),
+            None => symbolic("application-x-executable-symbolic", APP, shell::tint(1.0)),
+        };
+        let name = shell::line(name, shell::bold());
+        row()
+            .w_full()
+            .gap(12.0)
+            .items_center()
+            .child(icon)
+            .child(name)
+    });
+    let list = col().w_full().mt(18.0).gap(6.0).children(rows);
+    list.max_h(200.0).scroll(ScrollSpec::default())
+}
+
 pub fn view(p: &PromptUi, cx: &mut Cx<PromptUi>) -> El {
     shell::focus_ring(cx);
     if !p.shown {
         return el();
     }
+    dialog::<PromptUi>(p, p.session.screen)
+}
+
+/// The question over a surface of this size.
+pub fn dialog<S: AsMut<PromptUi> + 'static>(p: &PromptUi, (w, h): (f32, f32)) -> El {
     let q = &p.prompt;
-    let width = if q.check.is_some() { WIDE } else { WIDTH };
+    let wide = q.check.is_some() || !q.options.is_empty();
+    let width = if wide { WIDE } else { WIDTH };
     let mut card = shell::modal_card(&q.title, width).description(q.body.clone());
     if !q.title.is_empty() {
         card = card.child(shell::modal_title(&q.title));
@@ -197,12 +272,33 @@ pub fn view(p: &PromptUi, cx: &mut Cx<PromptUi>) -> El {
     if let Some((name, administrator)) = &q.user {
         card = card.child(shell::modal_user(name, *administrator));
     }
+    if !q.apps.is_empty() {
+        card = card.child(apps(p));
+    }
+    if !q.options.is_empty() {
+        let options = q.options.iter().enumerate().map(|(i, label)| {
+            let on = p.options.get(i) == Some(&true);
+            shell::modal_check(&format!("option-{i}"), label, on).on_press(move |s: &mut S| {
+                let mut options = s.as_mut().options.iter_mut();
+                options.nth(i).into_iter().for_each(|on| *on = !*on);
+            })
+        });
+        card = card.child(col().w_full().mt(18.0).gap(12.0).children(options));
+    }
+    if let Some((text, _)) = p.elsewhere() {
+        card = card.child(shell::modal_text(text, shell::body()).px(0.0));
+    }
     if !q.fields.is_empty() {
         let fields = col().w_full().mt(18.0).gap(6.0).items_center();
-        let fields = fields.children(q.fields.iter().enumerate().map(|(i, f)| field(p, i, f)));
+        let all = q.fields.iter().enumerate();
+        let fields = fields.children(all.map(|(i, f)| field::<S>(p, i, f)));
         card = card.child(shell::wiggling(fields, q.wiggles));
     }
-    let notes = [(&q.error, true), (&q.info, false)];
+    let bad_pim = p.bad_pim.then(|| tr(BAD_PIM));
+    let notes = [
+        (bad_pim.as_ref().or(q.error.as_ref()), true),
+        (q.info.as_ref(), false),
+    ];
     for (note, problem) in notes {
         if let Some(note) = note {
             card = card.child(
@@ -213,17 +309,40 @@ pub fn view(p: &PromptUi, cx: &mut Cx<PromptUi>) -> El {
             );
         }
     }
-    if let Some((label, _)) = &q.check {
-        let check = shell::modal_check("check", label, p.check)
-            .on_press(|p: &mut PromptUi| p.check = !p.check);
+    if let Some((label, _)) = q.check.as_ref().filter(|_| p.elsewhere().is_none()) {
+        let check = shell::modal_check("check", label, p.check).on_press(|s: &mut S| {
+            let p = s.as_mut();
+            p.check = !p.check;
+        });
         card = card.child(row().w_full().mt(13.0).justify_center().child(check));
     }
-    let cancel = shell::modal_button("cancel", &q.cancel).on_press(|p: &mut PromptUi| p.refuse());
-    let ok = shell::modal_button_if(p.ready(), "ok", &q.ok).on_press(|p: &mut PromptUi| p.submit());
+    let refuse = |s: &mut S| s.as_mut().refuse();
+    let cancel = || shell::modal_button("cancel", &q.cancel).on_press(refuse);
+    let buttons = match (q.choosing, p.elsewhere()) {
+        (true, _) => {
+            let button = |(choice, label): &(i32, String)| {
+                let (id, choice) = (q.id, *choice);
+                shell::modal_button(&format!("choice-{choice}"), label)
+                    .focus_ring_always()
+                    .on_press(move |s: &mut S| s.as_mut().cmds.send(Cmd::Pick(id, choice)))
+            };
+            q.choices.iter().map(button).collect()
+        }
+        (false, Some((_, None))) => vec![cancel()],
+        (false, Some((_, Some(there)))) => {
+            let id = q.id;
+            let there = shell::modal_button("instead", there)
+                .on_press(move |s: &mut S| s.as_mut().cmds.send(Cmd::Instead(id)));
+            vec![cancel(), there]
+        }
+        (false, None) => {
+            let ok = shell::modal_button_if(p.ready(), "ok", &q.ok);
+            vec![cancel(), ok.on_press(|s: &mut S| s.as_mut().submit())]
+        }
+    };
     let card = card
-        .child(shell::modal_buttons([cancel, ok]))
-        .modal(false, |p: &mut PromptUi| p.refuse());
-    let (w, h) = p.session.screen;
+        .child(shell::modal_buttons(buttons))
+        .modal(false, refuse);
     crate::dialogs::over((w, h), shell::modal_shade(w, h), card)
 }
 

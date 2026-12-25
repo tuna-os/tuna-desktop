@@ -32,13 +32,14 @@ fn remembered(mut history: Vec<String>, line: &str) -> Vec<String> {
     history.split_off(history.len().saturating_sub(HISTORY))
 }
 
-/// Runs a command, or opens the file of that name. The error is for the user.
-pub fn run(line: &str, terminal: bool) -> Result<(), String> {
+/// Runs a command, or opens the file of that name. The error is for the user. `internal`: the
+/// shell's own words count.
+pub fn run(line: &str, terminal: bool, internal: bool) -> Result<(), String> {
     if let Some(s) = settings("org.gnome.shell").filter(|s| super::core::has(s, HISTORY_KEY)) {
         let lines = remembered(history(), line);
         let _ = s.set_strv(HISTORY_KEY, lines.as_slice());
     }
-    if crate::restart::wanted(line) {
+    if internal && crate::restart::wanted(line) {
         crate::restart::now();
     }
     let command = match terminal {

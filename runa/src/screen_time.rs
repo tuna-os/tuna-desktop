@@ -25,18 +25,23 @@ pub struct Means {
     pub lock: Box<dyn Fn()>,
     /// Without colour, and darker. True once the compositor has done it.
     pub effects: Box<dyn Fn(bool, bool) -> bool>,
+    /// The time a parent allows is up, or not: the compositor is not to unlock then. True once it
+    /// has heard.
+    pub limit: Box<dyn Fn(bool) -> bool>,
+    /// The same for the lock screen. Called again and again.
+    pub shield: Box<dyn Fn(bool)>,
 }
 
 /// The presses of a break's buttons, which wait for the next tick.
 type Pressed = Rc<RefCell<Vec<BreakActionKind>>>;
 
-/// Starts all of it. Calling what this returns ends it, and writes down until when the session was
-/// used.
+/// Starts all of it. The `shutdown` of what this returns ends it, and writes down until when the
+/// session was used.
 #[cfg(not(test))]
-pub fn start(own: Rc<NotifyUi>, means: Means) -> Rc<dyn Fn()> {
+pub fn start(own: Rc<NotifyUi>, means: Means) -> crate::wellbeing::ParentalControls {
     let pressed = Pressed::default();
     let hooks = hooks(own, means, pressed.clone());
-    crate::wellbeing::start(hooks, pressed).shutdown
+    crate::wellbeing::start(hooks, pressed)
 }
 
 fn hooks(own: Rc<NotifyUi>, means: Means, pressed: Pressed) -> ShellHooks {
@@ -78,9 +83,8 @@ fn hooks(own: Rc<NotifyUi>, means: Means, pressed: Pressed) -> ShellHooks {
         drop_notice_actions: Rc::new(move |id| drops.drop_notification_actions(id)),
         break_action: Rc::new(move |kind| pressed.borrow_mut().push(kind)),
         effect_hook: Rc::new(means.effects),
-        // A parent's limit needs the lock screen to say so. `malcontent` in main.rs knows of none.
-        parental_lock: Rc::new(|_| true),
-        parental_shield: Rc::new(|_| {}),
+        parental_lock: Rc::new(means.limit),
+        parental_shield: Rc::new(means.shield),
     }
 }
 
@@ -247,11 +251,13 @@ pub mod tests {
         ended: Cell<u32>,
         locked: Cell<u32>,
         effects: Cell<(bool, bool)>,
+        limits: RefCell<Vec<bool>>,
+        shields: RefCell<Vec<bool>>,
     }
 
     impl Asked {
         fn means(self: &Rc<Self>) -> Means {
-            let [a, b, c, d] = [0; 4].map(|_| self.clone());
+            let [a, b, c, d, e, f] = [0; 6].map(|_| self.clone());
             Means {
                 countdown: Box::new(move |osd| a.shown.borrow_mut().push(osd)),
                 countdown_ends: Box::new(move || b.ended.set(b.ended.get() + 1)),
@@ -260,6 +266,11 @@ pub mod tests {
                     d.effects.set((gray, dark));
                     true
                 }),
+                limit: Box::new(move |reached| {
+                    e.limits.borrow_mut().push(reached);
+                    true
+                }),
+                shield: Box::new(move |reached| f.shields.borrow_mut().push(reached)),
             }
         }
     }
