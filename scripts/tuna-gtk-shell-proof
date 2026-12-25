@@ -781,9 +781,9 @@
 #                  the busy apps by name, an update in the same dialog that
 #                  answers the call before it unhandled, a choice, a wrong
 #                  passphrase asked again, Escape and Close (#361)
-#   G-POLKIT-LOCKED while locked, only the screen-time extension's request
-#                  shows its dialog, on the lock screen, and answering it
-#                  unlocks nothing; other requests wait for the unlock
+#   G-POLKIT-LOCKED while locked with no time limit reached, no request
+#                  shows its dialog, the screen-time extension's included:
+#                  each waits for the unlock and is asked for in turn
 #                  (#1637)
 #   G-WINDOW-MENU  GNOME's window menu: Always on Top, Hide, and the
 #                  overview brings the hidden window back
@@ -2143,6 +2143,10 @@ sleep 1.5
 CSTATE="$ARTIFACTS/compositor-state.json"
 TUNA_COMPOSITOR_STATE="$CSTATE"
 export TUNA_COMPOSITOR_STATE
+# The shell logs presses on Quick Settings and the Window Layout menu
+# button's toggles, for G-MOSAIC-TOUR-POINTER's failure (#3164).
+TUNA_QS_TRACE=1
+export TUNA_QS_TRACE
 # Super/Shift transitions are traced only on request (they are per
 # keypress); G-INPUT-SOURCE-MRU counts the Super releases.
 TUNA_MODIFIER_TRACE=1

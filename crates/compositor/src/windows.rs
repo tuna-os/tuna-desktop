@@ -13,6 +13,7 @@
 //! insertion order with focus raising to top. All code here is original.
 
 mod accelerators;
+pub(crate) use accelerators::key_syms;
 mod alive;
 mod attention;
 mod capture_exclusion;
@@ -9928,6 +9929,10 @@ impl WindowManager {
     ) {
         self.session_locked = true;
         self.strip_drift = None;
+        // Nor does an application go on hearing of the clipboard, and the lock
+        // screen has no use for what the session copied. Reconciling a layer
+        // surface behind the lock may have given it the clipboard this tick.
+        state.sync_selection_focus(None);
         state.lock_focus_surface = surface.cloned();
         if let Some(keyboard) = self.keyboard.clone() {
             if keyboard.current_focus().as_ref() != surface {
@@ -11057,6 +11062,31 @@ impl WindowManager {
     /// for the shell.
     pub fn set_lock_keys(&mut self, keys: Vec<(u32, u32)>) {
         self.accelerators.set_lock_keys(keys);
+    }
+
+    /// Whether `input` presses a key that locks the session, for while the
+    /// recovery overlay takes the keys and no grab fires.
+    pub fn lock_key_pressed(&self, state: &mut State, input: &ManagerInput) -> bool {
+        let ManagerInput::Key {
+            keycode,
+            pressed: true,
+            ..
+        } = input
+        else {
+            return false;
+        };
+        let Some(keyboard) = self.keyboard.clone() else {
+            return false;
+        };
+        let mods = accelerator_mods(&keyboard.modifier_state());
+        let code = keycode.saturating_add(XKB_X11_OFFSET).into();
+        let (raw, modified) = keyboard.with_xkb_state(state, |context| {
+            let Ok(xkb) = context.xkb().lock() else {
+                return (Vec::new(), 0);
+            };
+            key_syms(&xkb, code)
+        });
+        self.accelerators.locks(&raw, modified, mods)
     }
 
     /// Whether a key that locks the session was pressed since the last call.

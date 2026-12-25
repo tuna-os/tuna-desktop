@@ -33,6 +33,7 @@
 - proof:G-ASSIST-NET-HOSTILE-HELPER
 - proof:G-ASSIST-NET-HOSTILE-HOST
 - proof:G-ASSIST-INSTALL
+- proof:G-ASSIST-INSTALLED-SIGN
 - proof:G-IDENTITY-ASSIST-SIGN
 - proof:G-IDENTITY-ASSIST-REFUSED
 - cargo:the_assist_signed_bytes_match_the_pairing_library
@@ -167,7 +168,8 @@
 
 The packages install `tuna-assisted` (ADR 0023 step 3c-ii), with no app to use it. `crates/assist` has the invitation (the code, its single use, expiry, cancelling, the limit on attempts, and the binding to one helper key) and the pairing handshake as a state machine over byte messages.
 The handshake uses CPace over the code, key confirmation both ways and a signature by each identity key, so a claim needs a helper key that was proved. The CPace crates are unaudited and accepted for LAN use only.
-`tuna-identityd` can sign one pairing transcript with the p2panda key (`SignAssistPairing`), only for the installed, root-owned `tuna-assisted` that owns `org.tunaos.Assist1`. The accepted path is tested with a policy that admits the test process. No test yet shows the real installed `tuna-identityd` signing for the installed `tuna-assisted`.
+`tuna-identityd` can sign one pairing transcript with the p2panda key (`SignAssistPairing`), only for the installed, root-owned `tuna-assisted` that owns `org.tunaos.Assist1`. `G-IDENTITY-ASSIST-SIGN` tests the accepted path with a policy that admits the test process.
+`G-ASSIST-INSTALLED-SIGN` tests it with the shipped policy: the built `tuna-identityd` and `tuna-assisted`, installed root-owned with mode 0755 in `/usr/bin`, pair a host and a helper through `org.tunaos.Assist1`, each with its own session bus and Matrix account, and each gets the other's identity key and Matrix ID. A direct `SignAssistPairing` call from the test process is refused. Online Accounts, the Secret Service and the homeserver are stand-ins, and the test makes the cross-signing keys a Matrix client would. Both run on one machine in one network namespace, so this shows nothing about traffic between machines. It installs the built binaries, not a package (`G-ASSIST-INSTALL` covers the package), and starts them directly, not through D-Bus activation or the systemd units.
 The Arch package, the Fedora RPM and the `.deb` install `/usr/bin/tuna-assisted` with a D-Bus activation file for `org.tunaos.Assist1` and a systemd user unit; nothing enables it, so it runs only when a client calls it. `G-ASSIST-INSTALL` checks a clean Ubuntu install of the `.deb`: owner and mode, both files, nothing enabling it, and activation on a private bus with no UDP socket open afterwards. `scripts/check-assist-install` runs in the Arch and Fedora package lanes too, which record no gate. The activation is by `dbus-daemon`, not through the systemd unit.
 The `tuna-assisted` binary (step 3b-ii) serves both sides of `org.tunaos.Assist1`. The host starts, cancels and reports one invitation; the helper browses, lists the hosts and pairs with the one the person chose. Both use local-network addresses only. Its cargo tests use a private bus, a stand-in `org.tunaos.Identity1` and stand-ins for mDNS, so they show neither network behaviour nor a signature from the real daemon.
 `crates/assisted` (ADR 0023 step 3a) runs the handshake between two iroh endpoints with direct addresses, no relay or port mapper, and filters announced addresses. Its cargo tests use loopback, so they do not prove what reaches a network or that no relay is contacted; iroh's own NAT traversal can probe addresses a peer gives it (see the network proof below).

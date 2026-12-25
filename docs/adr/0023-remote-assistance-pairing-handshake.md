@@ -17,8 +17,9 @@ Delivery step 1, the handshake library in `crates/assist`, and step 2, the signi
 transport (3a), mDNS discovery (3b-i), both sides of the service (3b-ii) and the proof on an
 isolated network (3c-i) are built, as is the check of NAT traversal against a hostile peer that
 installation waited for, and installation (3c-ii): the packages install `tuna-assisted`, for LAN use
-only. There is no app, so nothing is visible to a user. No test yet shows the installed
-`tuna-identityd` signing for the installed `tuna-assisted`. The
+only. There is no app, so nothing is visible to a user. A test of the installed `tuna-identityd`
+signing for the installed `tuna-assisted` is in place (`G-ASSIST-INSTALLED-SIGN`, under 3c-ii
+below). The
 review was done by Claude at the maintainer's request; it is [not an independent audit by a
 person](#security-review). Facts about crates and specifications were read on 2026-12-23 from
 crates.io, the published crate source, the RFC Editor, the IETF datatracker and the Arch, Fedora and
@@ -356,13 +357,24 @@ configuration.
        traversal against a malicious peer, is in `scripts/tuna-assist-net-proof` (IPv4), and what
        it measured is [accepted for LAN use only](#limits-of-step-3a).
 
+       `G-ASSIST-INSTALLED-SIGN`, a test in `crates/identityd/tests/contract.rs` that only that gate
+       turns on, installs the built `tuna-identityd` and `tuna-assisted` root-owned with mode 0755 in
+       `/usr/bin`. With the shipped caller policy, a host and a helper, each with its own session
+       bus and Matrix account, pair through `org.tunaos.Assist1`, and each gets the other's
+       identity key and Matrix ID; a direct `SignAssistPairing` call from the test process is
+       refused. Online Accounts, the Secret Service and the homeserver are stand-ins, and both
+       sides share one machine and one network namespace. The test installs built binaries, not
+       a package (`G-ASSIST-INSTALL` covers the package), and does not run them through D-Bus
+       activation or the systemd units.
+
 ### Limits of step 3c-i
 
 - **One run with honest peers, on IPv4.** In this case no peer offers further addresses to probe;
   the hostile cases under "Limits of step 3a" do. The links have no IPv6 address: the mDNS crate also joins
   the IPv6 group, and the proof does not show what it would send there.
 - **A stand-in identity service.** The signature does not come from the real `tuna-identityd`, which
-  admits only the installed binary.
+  admits only the installed binary. `G-ASSIST-INSTALLED-SIGN` (3c-ii) covers that signature, on
+  one machine.
 - **One ending.** The invitation stops waiting because a helper claimed it. Cancelling, expiry and
   spent attempts are covered by unit tests with a stand-in for mDNS.
 - **The pairing traffic is not decrypted.** The capture is searched for names and identity keys, but

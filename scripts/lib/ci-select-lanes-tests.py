@@ -1106,6 +1106,11 @@ class Selection(unittest.TestCase):
                     self.assertIn('desktop-proofs', pr(path, run=run))
                     self.assertNotIn('gtk-shell', pr(path, run=run))
 
+    def test_the_installed_services_network_runs_the_lane_that_uses_it(self):
+        # #1825: G-ASSIST-INSTALLED-SIGN runs in desktop-proofs; its test is
+        # in crates/identityd/tests, which selects that lane too.
+        self.assertEqual(pr("scripts/tuna-assist-installed-netns"), ["desktop-proofs"])
+
     def test_installing_tuna_assisted_runs_the_lanes_that_check_the_packages(self):
         # #1825, ADR 0023 step 3c-ii: the .deb's gate is G-ASSIST-INSTALL in
         # journey; arch-package and fedora-package run the same check.
