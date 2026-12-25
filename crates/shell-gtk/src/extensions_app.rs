@@ -1113,6 +1113,46 @@ mod tests {
         }
     }
 
+    fn settle() {
+        let end = std::time::Instant::now() + std::time::Duration::from_millis(500);
+        while std::time::Instant::now() < end {
+            while glib::MainContext::default().iteration(false) {}
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    /// Every overflowing scroller's bar, with overlay scrolling on and then
+    /// off. Returns how many there are.
+    fn check_overflowing(window: &gtk::Window) -> usize {
+        let settings = gtk::Settings::default().unwrap();
+        let mut checked = 0;
+        for overlay in [true, false] {
+            settings.set_gtk_overlay_scrolling(overlay);
+            settle();
+            let mut scrollers = Vec::new();
+            scrolled_windows(window.upcast_ref(), &mut scrollers);
+            scrollers.retain(|s| {
+                let a = s.vadjustment();
+                s.is_mapped() && a.upper() > a.page_size() + 1.0
+            });
+            checked = scrollers.len();
+            for scroller in scrollers {
+                let bar = scroller.vscrollbar();
+                assert_eq!(bar.has_css_class("overlay-indicator"), overlay);
+                if !overlay {
+                    assert!(bar.is_mapped() && bar.width() > 0);
+                    assert!(scroller.child().unwrap().width() < scroller.width());
+                }
+            }
+        }
+        settings.set_gtk_overlay_scrolling(true);
+        checked
+    }
+
+    fn check_scrollbars(window: &gtk::Window, page: &str) {
+        assert!(check_overflowing(window) > 0, "{page}: nothing overflows");
+    }
+
     /// P-A11Y-05 (#351): the window's page shows a bar of its own with
     /// overlay scrolling off. CI runs it alone under Xvfb; else it skips.
     #[test]
@@ -1130,32 +1170,46 @@ mod tests {
         let window = build(&app);
         window.set_default_size(360, 294);
         window.present();
-        let settings = gtk::Settings::default().unwrap();
-        for overlay in [true, false] {
-            settings.set_gtk_overlay_scrolling(overlay);
-            let end = std::time::Instant::now() + std::time::Duration::from_millis(500);
-            while std::time::Instant::now() < end {
-                while glib::MainContext::default().iteration(false) {}
-                std::thread::sleep(std::time::Duration::from_millis(5));
-            }
-            let mut scrollers = Vec::new();
-            scrolled_windows(window.upcast_ref(), &mut scrollers);
-            scrollers.retain(|s| {
-                let a = s.vadjustment();
-                s.is_mapped() && a.upper() > a.page_size() + 1.0
-            });
-            assert!(!scrollers.is_empty(), "nothing overflows");
-            for scroller in scrollers {
-                let bar = scroller.vscrollbar();
-                assert_eq!(bar.has_css_class("overlay-indicator"), overlay);
-                if !overlay {
-                    assert!(bar.is_mapped() && bar.width() > 0);
-                    assert!(scroller.child().unwrap().width() < scroller.width());
-                }
-            }
+        check_scrollbars(&window, "the list page");
+        // Each built-in feature's settings page, then a log page.
+        let nav = NAV.with(|n| n.borrow().clone()).expect("a navigation view");
+        let mut settings_pages = 0;
+        for builtin in extension_settings::builtins() {
+            let key = Page::Builtin(builtin.id.to_owned()).key();
+            let Some(open) = OPENERS.with(|o| o.borrow().get(&key).cloned()) else {
+                continue;
+            };
+            open();
+            settings_pages += usize::from(check_overflowing(&window) > 0);
+            nav.pop_to_tag("extensions");
+            settle();
         }
+        assert!(settings_pages > 0, "no settings page overflows");
+        let logs = logs_page("demo", "Demo");
+        nav.push(&logs);
+        let mut widgets = Vec::new();
+        scrolled_windows(logs.upcast_ref(), &mut widgets);
+        let buffer = widgets
+            .iter()
+            .find_map(|s| s.child().and_downcast::<gtk::TextView>())
+            .expect("the log view")
+            .buffer();
+        // A later answer from the journal would replace the lines below.
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while buffer
+            .text(&buffer.start_iter(), &buffer.end_iter(), false)
+            .starts_with("Reading the journal")
+        {
+            assert!(
+                std::time::Instant::now() < end,
+                "the journal did not answer"
+            );
+            settle();
+        }
+        buffer.set_text(&"a line of the log\n".repeat(200));
+        check_scrollbars(&window, "the log page");
         window.destroy();
-        println!("EXTENSIONS-SCROLLBAR pass the Extensions window's page shows a bar beside overflowing content with overlay scrolling off");
+        println!("EXTENSIONS-SCROLLBAR pass the Extensions window's list, log and {settings_pages} overflowing settings pages show a bar beside overflowing content with overlay scrolling off");
     }
 
     #[test]

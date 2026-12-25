@@ -149,6 +149,19 @@ impl Dialog {
 /// Build the dialog and own `org.gnome.Shell.AudioDeviceSelection`
 /// (GNOME replaces an earlier owner).
 pub fn start(app: &gtk::Application, leave_overview: Rc<dyn Fn()>) {
+    let dialog = build(app, leave_overview);
+    own_name(dialog);
+}
+
+/// The dialog on screen with no D-Bus caller; dropping the value keeps it.
+#[cfg(test)]
+pub(crate) fn preview(app: &gtk::Application, devices: &[Device]) -> Box<dyn std::any::Any> {
+    let dialog = build(app, Rc::new(|| {}));
+    dialog.open(devices, ":1.0".to_owned());
+    Box::new(dialog)
+}
+
+fn build(app: &gtk::Application, leave_overview: Rc<dyn Fn()>) -> Rc<Dialog> {
     let window = gtk::ApplicationWindow::new(app);
     window.add_css_class("tuna-audio-device-selection");
     window.init_layer_shell();
@@ -229,7 +242,11 @@ pub fn start(app: &gtk::Application, leave_overview: Rc<dyn Fn()>) {
         });
         dialog.window.add_controller(keys);
     }
+    dialog
+}
 
+/// Serve `dialog` on the session bus.
+fn own_name(dialog: Rc<Dialog>) {
     let Some(info) = gio::DBusNodeInfo::for_xml(XML)
         .ok()
         .and_then(|node| node.lookup_interface(NAME))
