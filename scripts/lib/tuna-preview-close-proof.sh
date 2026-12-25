@@ -31,6 +31,35 @@ pc_glide() {
     PC_Y="$2"
 }
 
+# Wait for TEXT in the shell's log after byte offset MARK.
+pc_log_wait() {
+    pc_log_end=$(($(date +%s) + 6))
+    until tail -c +"$(($1 + 1))" "$LOG" | grep -q -- "$2"; do
+        [ "$(date +%s)" -le "$pc_log_end" ] || return 1
+        sleep 0.2
+    done
+}
+
+# Hover window ID's preview and leave it: GNOME 51 fades the caption and
+# close button in and out over 200 ms (windowPreview.js showOverlay,
+# hideOverlay).
+pc_hover_fade() {
+    pc_centre="$(jq -r --argjson id "$1" \
+        '[.previews[] | select(.id == $id)][0].rect // empty | "\(.[0] + .[2] / 2 | floor) \(.[1] + .[3] / 2 | floor)"' "$CSTATE")"
+    [ -n "$pc_centre" ] || fail G-OVERVIEW-HOVER-FADE "no preview to hover"
+    pc_mark="$(wc -c <"$LOG")"
+    pc_glide "${pc_centre% *}" "${pc_centre#* }"
+    { pc_log_wait "$pc_mark" "grid-anim preview-overlay in start from=0.0000 ms=200" &&
+        pc_log_wait "$pc_mark" "grid-anim preview-overlay in done"; } ||
+        fail G-OVERVIEW-HOVER-FADE "hovering a preview did not fade its overlay in over 200 ms"
+    pc_mark="$(wc -c <"$LOG")"
+    pc_glide "$((WIDTH / 2))" "$((HEIGHT - 20))"
+    { pc_log_wait "$pc_mark" "grid-anim preview-overlay out start from=1.0000 ms=200" &&
+        pc_log_wait "$pc_mark" "grid-anim preview-overlay out done"; } ||
+        fail G-OVERVIEW-HOVER-FADE "leaving a preview did not fade its overlay out over 200 ms"
+    pass G-OVERVIEW-HOVER-FADE "a preview's caption and close button fade in on hover and out on leave over 200 ms"
+}
+
 # Hover window ID's preview, then move onto its close button and click it.
 # NAME labels the artifacts.
 pc_click_close() {
@@ -94,6 +123,8 @@ preview_close_proof() {
         fail G-OV-CLOSE "Super did not open the overview with the three windows' previews"
     sleep 0.5
     scrot "$ARTIFACTS/preview-close-overview.png" >/dev/null 2>&1 || true
+
+    pc_hover_fade "$native_id"
 
     # --- A Wayland window: xdg_toplevel.close, and it goes. ---------------
     pc_click_close "$native_id" native

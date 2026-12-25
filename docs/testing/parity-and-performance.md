@@ -207,8 +207,11 @@ The panel background is not captured: St runs that CSS transition on a timeline
 private to `StWidget`, which a script cannot pause or seek. Where the pointer
 starts no transition, the sampler calls the preview's `showOverlay` or
 `hideOverlay`, and the reference records `input` as `signal`, not `pointer`. The
-first run (51712503001) timed out before any transition; no reference is
-committed yet.
+first run (51712503001) timed out before any transition. Run 51723243515
+(GNOME 51.2) succeeded; its values are written into
+`hover_matches_the_gnome_51_capture` and
+`the_hover_overlay_matches_the_gnome_51_capture`, and no reference file is
+committed.
 
 The committed reference,
 `tests/gnome-reference/overview-transitions-reference.json`, is run 51590356307
