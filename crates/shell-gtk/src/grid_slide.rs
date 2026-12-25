@@ -5,8 +5,9 @@
 //!
 //! It is motion, and takes the place of the content's fade: under Reduced
 //! Motion and with animations off the overview fades the grid (or shows it
-//! at once) instead, and the slow-down factor stretches the slide. Time comes from [`crate::anim_clock`] so frozen-clock proofs sample
-//! exact delays.
+//! at once) instead, and the slow-down factor stretches the slide. Time
+//! comes from [`crate::anim_clock`] so frozen-clock proofs sample exact
+//! delays.
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
@@ -62,10 +63,17 @@ impl Slide {
         self.from_opacity < 1.0
     }
 
-    /// The opacity `t` of the way through: full from the start, unless it
-    /// reverses a fade.
+    /// The opacity `t` of the way through: full from the start, unless the
+    /// grid is part-faded then. A part-faded grid comes back to full on the
+    /// way in and goes on to nothing on the way out, so that a hide never
+    /// brightens it (over search results, say).
     pub fn opacity(&self, t: f64) -> f64 {
-        lerp(self.from_opacity, 1.0, t)
+        let to = if self.fades() && self.to_dy > 0.0 {
+            0.0
+        } else {
+            1.0
+        };
+        lerp(self.from_opacity, to, t)
     }
 }
 
@@ -309,6 +317,23 @@ mod tests {
         assert_eq!(back.opacity(0.0), 0.4);
         assert_eq!(back.opacity(0.5), 0.7);
         assert_eq!(back.opacity(1.0), 1.0);
+    }
+
+    #[test]
+    fn a_hide_never_raises_the_opacity() {
+        let hide = |drawn| plan(false, Motion::default(), true, Some(drawn), 568.0).unwrap();
+        // A grid part-faded for a search, or part way through a reversal,
+        // goes on fading as it leaves.
+        let faded = hide((0.4, 0.0));
+        assert!(faded.fades());
+        assert_eq!(faded.opacity(0.0), 0.4);
+        assert_eq!(faded.opacity(0.5), 0.2);
+        assert_eq!(faded.opacity(1.0), 0.0);
+        // A whole one leaves at full opacity.
+        let whole = hide((1.0, 0.0));
+        for t in [0.0, 0.5, 1.0] {
+            assert_eq!(whole.opacity(t), 1.0);
+        }
     }
 
     #[test]

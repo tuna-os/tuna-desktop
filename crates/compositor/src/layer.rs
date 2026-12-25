@@ -513,8 +513,9 @@ fn layer_order(layer: Layer) -> u8 {
 /// first: by layer, and within its layer the dash above the rest and the
 /// top bar above that. GNOME adds its app display to the overview's
 /// controls before the dash (overviewControls.js), so the app grid slides
-/// up from below the monitor behind the dash. The grid's menus draw with
-/// the grid's surface, so while it `has_popup` it goes above the dash.
+/// up from below the monitor behind the dash. Menus draw with their
+/// surface (the grid's, or a search result's), so while a surface
+/// `has_popup` it goes above the dash.
 /// GNOME Shell keeps the panel and its menus above the overview
 /// (layout.js puts the panel box in the chrome over the overview
 /// group), but on the Top layer the overview's surfaces (search, dash,
@@ -525,7 +526,7 @@ fn layer_order(layer: Layer) -> u8 {
 fn stack_rank(layer: Layer, namespace: &str, has_popup: bool) -> (u8, u8) {
     let within = match namespace {
         _ if is_top_bar_namespace(namespace) => 3,
-        tuna_shell_control::APP_GRID_NAMESPACE if has_popup => 2,
+        _ if has_popup => 2,
         tuna_shell_control::DASH_NAMESPACE => 1,
         _ => 0,
     };
@@ -1128,15 +1129,21 @@ mod tests {
     }
 
     #[test]
-    fn an_app_grid_with_an_open_menu_stacks_above_the_dash() {
-        // The menu draws with the grid's surface and may reach the dash.
+    fn a_surface_with_an_open_menu_stacks_above_the_dash() {
+        // The menu draws with its surface and may reach the dash (or the
+        // dock): an app's in the grid or on a search result, say.
         let rank = |namespace, popup| stack_rank(Layer::Top, namespace, popup);
-        let grid = tuna_shell_control::APP_GRID_NAMESPACE;
         let dash = tuna_shell_control::DASH_NAMESPACE;
         let bar = tuna_shell_control::GTK_PANEL_NAMESPACE;
-        assert!(rank(grid, false) < rank(dash, false));
-        assert!(rank(grid, true) > rank(dash, false));
-        assert!(rank(grid, true) < rank(bar, false));
+        for surface in [
+            tuna_shell_control::APP_GRID_NAMESPACE,
+            tuna_shell_control::OVERVIEW_NAMESPACE,
+            tuna_shell_control::PREVIEW_CHROME_NAMESPACE,
+        ] {
+            assert!(rank(surface, false) < rank(dash, false), "{surface}");
+            assert!(rank(surface, true) > rank(dash, false), "{surface}");
+            assert!(rank(surface, true) < rank(bar, false), "{surface}");
+        }
     }
 
     #[test]
