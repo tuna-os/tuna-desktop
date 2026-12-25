@@ -26,7 +26,10 @@ the service would on its own, but not the pause reason, which
 SetPauseReason(REASON) sets alone. Conflict(FILE, COPY) sends
 ConflictCreated, Hold(ROOT, PATHS) sets the held files of a folder,
 Unsynced(ROOT, FILES) sends UnsyncedCounted, and SetUnsynced(ROOT, PATHS)
-sets what ListUnsynced gives. All are logged as "fixture".
+sets what ListUnsynced gives. CallPrompter(MEMBER) calls that member of the
+shell's share prompter from this connection, the owner of org.tuna.CloudDrive,
+and returns the D-Bus error name, or "" for a reply. All are logged as
+"fixture".
 """
 import sys
 import time
@@ -82,6 +85,9 @@ XML = """
     </method>
     <method name="SetUnsynced">
       <arg type="s" direction="in"/><arg type="as" direction="in"/>
+    </method>
+    <method name="CallPrompter">
+      <arg type="s" direction="in"/><arg type="s" direction="out"/>
     </method>
     <method name="Conflict">
       <arg type="s" direction="in"/><arg type="s" direction="in"/>
@@ -181,8 +187,34 @@ def cloud_call(c, sender, path, iface, method, params, invocation):
         invocation.return_value(None)
 
 
+def call_prompter(member, invocation):
+    values = {key: GLib.Variant("s", value) for key, value in (
+        ("operation", "share"), ("recipient-kind", "public-link"),
+        ("file-name", "plan.odt"), ("path", "plan.odt"), ("drive", "Proof Drive"),
+        ("host", "cloud.example"), ("new-access", "view"))}
+    args = {"Confirm": GLib.Variant("(a{sv})", (values,)),
+            "Cancel": None,
+            "ShowLink": GLib.Variant("(s)", ("https://cloud.example/s/proof",)),
+            "Warn": GLib.Variant("(a{sv})", ({"file-name": values["file-name"]},))}[member]
+
+    def done(bus, result):
+        try:
+            bus.call_finish(result)
+            error = ""
+        except GLib.Error as e:
+            error = Gio.DBusError.get_remote_error(e) or e.message
+        invocation.return_value(GLib.Variant("(s)", (error,)))
+
+    session.call("org.tuna.Shell.SharePrompter", "/org/tuna/Shell/SharePrompter",
+                 "org.tuna.Shell.SharePrompter1", member, args, None,
+                 Gio.DBusCallFlags.NONE, 10000, None, done)
+
+
 def fixture_call(c, sender, path, iface, method, params, invocation):
     log(f"fixture {params.print_(False)}")
+    if method == "CallPrompter":
+        call_prompter(params.unpack()[0], invocation)
+        return
     if method == "Hold":
         set_held(*params.unpack())
     elif method == "SetUnsynced":

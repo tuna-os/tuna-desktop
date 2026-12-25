@@ -755,12 +755,18 @@ itself. A sandboxed app must not be given this bus name.
 [security reviews](#security-review) with required changes**, which are in the
 text below. Of it, only `ListShareIds`, which changes nothing, the compositor's
 `org.tuna.Shell.Identity`, the shell's logic
-(`crates/shell-host/src/share_prompt.rs`) and the shell's check of its caller
-(`share_prompt/caller.rs`) are implemented. That logic is when a
-dialog may show and count as a yes, the checks of a request, the dialog's content
-as data, the link offer's state and the delay. Nothing calls the logic, the check
-or the identity interface yet. Nothing serves `org.tuna.Shell.SharePrompter1`,
-and there is no dialog or link offer on screen. Code that creates, changes or
+(`crates/shell-host/src/share_prompt.rs`), the shell's check of its caller
+(`share_prompt/caller.rs`) and, in the GTK shell, `Confirm` and `Cancel` with
+their dialog (`crates/shell-gtk/src/share_prompter.rs`) are implemented.
+`ShowLink` and `Warn` pass the caller check and then fail as not supported:
+there is no link offer and no warning on screen. Nothing in the service calls
+the prompter or the identity interface yet. Limits of the dialog as it is:
+the accept path is tested only with stand-ins, not in a nested shell; there is
+no test yet for the second [condition](#conditions) (accessibility through
+`xdg-dbus-proxy`, XTEST); a dialog that does not fit on the smallest screen is
+refused rather than scrolled; and being covered by a surface that does not take
+the keyboard focus does not restart the delay.
+Code that creates, changes or
 removes a share needs its own security review, and must meet the review's
 [conditions](#conditions), before it merges.
 
@@ -818,8 +824,10 @@ confirmation, and no other member or signal does.
 
 *The path to the person.* The shell, not the service, shows the dialog. It can
 draw above every client and knows whether the session is locked; a window of the
-service could be covered or imitated. The shell would serve
-`org.tuna.Shell.SharePrompter1` under the name `org.tuna.Shell.SharePrompter`:
+service could be covered or imitated. The shell serves (`Confirm` and
+`Cancel` so far)
+`org.tuna.Shell.SharePrompter1` at `/org/tuna/Shell/SharePrompter` under the
+name `org.tuna.Shell.SharePrompter`:
 
 | Member | Signature | Meaning |
 | --- | --- | --- |

@@ -1,8 +1,9 @@
 //! The logic of the shell's share confirmation prompter (ADR 0020, "The path
 //! to the person"): when it may show a dialog, what the dialog says, when its
-//! answer is a yes, and the link offer. Nothing serves
-//! `org.tuna.Shell.SharePrompter1` or calls this yet. Whatever will must
-//! refuse every member to a caller that [`may_call`] does not accept.
+//! answer is a yes, and the link offer. The GTK shell serves `Confirm` and
+//! `Cancel` of `org.tuna.Shell.SharePrompter1` with it (`share_prompter.rs`);
+//! nothing draws the link offer or a warning yet. Whatever serves a member
+//! must refuse it to a caller that [`may_call`] does not accept.
 
 mod caller;
 mod delay;
