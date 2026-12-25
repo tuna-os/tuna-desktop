@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Measure Runa and Tuna Desktop's GTK shell on a real GPU.
 
-Usage: runa/gpu GTK_BIN_DIR RUNA_BINARY [--out DIR] [--scales 1,2] [--allow-software]
+Usage: runa/gpu GTK_BIN_DIR RUNA_BINARY [--out DIR] [--scales 1,2] [--pacing] [--allow-software]
 
 The other checks draw with the CPU, under Xvfb. Here tuna-agent's X server is an
 Xwayland inside a headless sway on the GPU, so the compositor and both shells use
@@ -40,6 +40,8 @@ ROUNDS = 10
 LATE = 25
 REST = 250
 FRAME = re.compile(r"^\[ *([\d.,]+)\].*-> wl_surface[#@](\d+)\.(attach|commit)\(", re.M)
+CALLBACK = re.compile(r"^\[ *([\d.,]+)\].*?(?:wl_surface[#@](\d+)\.(attach|commit)\("
+                      r"|wl_surface[#@](\d+)\.frame\(new id wl_callback[#@](\d+)|wl_callback[#@](\d+)\.(done)\()", re.M)
 TICK = os.sysconf("SC_CLK_TCK")
 
 # tuna-agent takes its programs from one directory, and asks Mesa for software
@@ -164,10 +166,48 @@ def between(log):
     return found
 
 
-def frames(name, compositor, shell, scale):
+def turns(log):
+    """How long the compositor takes to ask for another frame after one, and the shell to hand it over."""
+    asked, waiting, drawn, answers, draws = {}, {}, set(), [], []
+    for time_, surface, what, framed, new, callback, done in CALLBACK.findall(log):
+        now = float(time_.replace(",", "."))
+        if framed:
+            asked[new] = framed
+        elif what == "attach":
+            drawn.add(surface)
+        elif what == "commit" and surface in drawn:
+            drawn.discard(surface)
+            told = waiting.get(surface)
+            if told and told[0] == "done" and now - told[1] < REST:
+                draws.append(now - told[1])
+            waiting[surface] = ("commit", now)
+        elif done and (surface := asked.pop(callback, None)):
+            told = waiting.get(surface)
+            if told and told[0] == "commit":
+                answers.append(now - told[1])
+                waiting[surface] = ("done", now)
+
+    def middle(found):
+        found.sort()
+        return [round(found[len(found) * part // 100], 1) for part in (10, 50, 90)] if found else None
+    return {"asked_after": middle(answers), "drawn_after": middle(draws)}
+
+
+def sample(log):
+    """What the shell and the compositor say to each other about the surface that draws most, in one motion."""
+    surfaces = [m.group(2) for m in FRAME.finditer(log) if m.group(3) == "attach"]
+    if not surfaces:
+        return ""
+    most = max(set(surfaces), key=surfaces.count)
+    said = re.compile(rf"wl_surface[#@]{most}\.|wl_callback[#@]\d+\.done|syncobj|fifo|wl_buffer[#@]\d+\.release|presentation")
+    lines = [line[:150] for line in log.splitlines() if said.search(line)]
+    return "\n".join(lines[len(lines) // 2:][:90])
+
+
+def frames(name, compositor, shell, scale, settings=""):
     with tempfile.TemporaryDirectory() as folder:
         log = Path(folder) / "frames"
-        told = f"export WAYLAND_DEBUG=client\nexec 2>{shlex.quote(str(log))}"
+        told = f"{settings}\nexport WAYLAND_DEBUG=client\nexec 2>{shlex.quote(str(log))}"
         with started(name, compositor, shell, scale, told) as session:
             time.sleep(5)
             for _ in range(2 * ROUNDS):
@@ -176,10 +216,14 @@ def frames(name, compositor, shell, scale):
                 time.sleep(1)
             if log.stat().st_size == before:
                 raise RuntimeError("the shell drew nothing")
-        apart = sorted(between(log.read_text(errors="replace")))
+        text = log.read_text(errors="replace")
+        apart = sorted(between(text))
     if len(apart) < 20:
         raise RuntimeError(f"only {len(apart)} frames")
-    return {"count": len(apart), "median": round(apart[len(apart) // 2], 1),
+    slots = [0] * 11
+    for a in apart:
+        slots[min(int(a / 5), 10)] += 1
+    return {**turns(text), "sample": sample(text), "slots": slots, "count": len(apart), "median": round(apart[len(apart) // 2], 1),
             "p95": round(apart[len(apart) * 95 // 100], 1),
             "late": round(100 * sum(a > LATE for a in apart) / len(apart), 1)}
 
@@ -267,6 +311,12 @@ def table(devices, results):
     for r in results:
         if f := r.get("frames"):
             lines.append(f"| {r['shell']} | {r['scale']} | {f['count']} | {f['median']} | {f['p95']} | {f['late']} % |")
+    lines += ["", "In detail: frames by the time since the last one, in steps of 5 ms, and the 10th, 50th and 90th "
+              "percentile of how soon the compositor asks for the next one and how soon it is there.", ""]
+    for r in results:
+        if f := r.get("frames"):
+            lines.append(f"- {r['shell']} at {r['scale']}: {f['slots']}, asked after {f['asked_after']}, "
+                         f"there after {f['drawn_after']}")
     return "\n".join(lines) + "\n"
 
 
@@ -276,6 +326,7 @@ def main():
     parser.add_argument("runa", type=Path)
     parser.add_argument("--out", type=Path, default=Path(__file__).resolve().parent / "target/gpu")
     parser.add_argument("--scales", default="1,2")
+    parser.add_argument("--pacing", action="store_true", help="print how each way to present paces the frames")
     parser.add_argument("--allow-software", action="store_true")
     args = parser.parse_args()
     devices = list(vulkan_devices())
@@ -300,9 +351,23 @@ def main():
             if not args.allow_software and result["shell_driver"] in ("software", "lavapipe"):
                 if name == "runa":
                     failures.append(f"runa at {scale} drew with the CPU")
+    for result in results:
+        result["frames"].pop("sample")
     (out / "report.json").write_text(json.dumps({"devices": devices, "results": results}, indent=1))
     (out / "report.md").write_text(table(devices, results))
     print(table(devices, results))
+    if args.pacing:
+        for mode in ("", "fifo", "immediate"):
+            for name, shell in shells.items():
+                if name == "gtk" and mode:
+                    continue
+                try:
+                    found = frames(name, compositor, shell, 1.0, f"export RUNE_PRESENT_MODE={mode}" if mode else "")
+                except Exception as error:
+                    print(f"{name} {mode}: {error!r}")
+                    continue
+                said = found.pop("sample")
+                print(f"## {name} {mode or 'as it is'}: {found}\n{said if mode != 'immediate' else ''}")
     for failure in failures:
         print(f"gpu: {failure}", file=sys.stderr)
     return bool(failures)

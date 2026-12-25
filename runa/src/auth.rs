@@ -69,7 +69,9 @@ fn enabled(key: &str) -> Option<bool> {
 /// Says what the questions do, without what is asked or answered, to who tries them.
 fn trace(line: &str) {
     if std::env::var_os("TUNA_LOCK_TRACE").is_some() {
-        eprintln!("runa-tuna: {line}");
+        // In one piece: the compositor writes to the same log.
+        let line = format!("runa-tuna: {line}\n");
+        let _ = std::io::Write::write_all(&mut std::io::stderr(), line.as_bytes());
     }
 }
 

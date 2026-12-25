@@ -45,7 +45,7 @@ about its type.
 | 5. It works with a screen reader, the on-screen keyboard and other keyboard layouts | Names and roles are there. `runa/methods` types a password with another layout, and with an [input method](prompts.md#input-methods) that is not to get it. Orca was not tried, and `runa/lock-parts` types the password on the on-screen keyboard |
 | 6. While the time a parent allows is up, nothing unlocks: no password leaves the lock screen, and the compositor would refuse the right one | `runa/parent`; `auth.rs`'s and `tests.rs`'s tests; for the compositor, `auth_owner_runtime.rs` |
 | 7. Only what the settings allow shows of notifications and players | `runa/lock-parts` switches each setting while locked. The session thread takes `NotificationCenter::lock_screen` and nothing else, and a notification prints as redacted |
-| 8. Without the password one can only do what the settings allow: suspend, use a player that shows, change the layout or an accessibility switch, and restart or power off with `restart-enabled` | `may_while_locked` in `core.rs` checks what ends the session or reaches a player again when it is chosen; `runa/lock-parts` takes the permission away while the question is up |
+| 8. Without the password one can only do what the settings allow: suspend, use a player that shows, change the layout or an accessibility switch, and restart or power off with `restart-enabled` | `may_while_locked` in `core.rs` names what may happen, and checks what ends the session or reaches a player again when it is chosen; everything else waits; `runa/lock-parts` takes the permission away while the question is up |
 
 `runa/lock-options` goes through every other way to log in, each right, wrong and cancelled: a second
 step, a fingerprint, a smart card with its list, web login, a passkey. They are the GTK shell's cases
@@ -108,7 +108,8 @@ under two minutes, and no password could unlock the session.
   nothing more. Clicking one only brings the question, as a click beside it. A new one lights a dark
   screen, unless `show-banners` is off. They push the clock up as far as GNOME does, then scroll.
 - **Players** that may show there, with Previous, Play and Next.
-- **The bar** with the accessibility menu, the keyboard layout, network, airplane mode, volume,
+- **The bar** with the accessibility menu, the keyboard layout, network, airplane mode, volume, what
+  records the screen or uses the microphone or camera,
   battery and the power button, which has Suspend, and Restart… and Power Off… by `restart-enabled`
   and `disable-log-out`.
 - **The clock** goes with a key, a click, the wheel, a touchpad or a finger, and comes back the same
@@ -125,12 +126,12 @@ Where it differs from the GTK shell:
   screen where one may end the session from there. Its countdown waits until it can be seen.
 - That question names neither the apps that are open nor who else is signed in.
 - The hint comes four seconds after the clock, however the pointer moves.
-- The bar has no names of networks, and no icons of what records the screen or uses the microphone.
+- The bar has no names of networks.
 - A touchpad pulls with two fingers, not with three: layer surfaces get no gestures of three.
 
 ## Not there
 
-- Texts that GNOME doesn't have, and those of `lock.rs`, are in English
+- Texts that GNOME doesn't have are in English
 
 ## To decide
 

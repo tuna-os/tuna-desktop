@@ -760,13 +760,23 @@ fn lock_power(c: &Core) -> Vec<PowerAction> {
     c.power.iter().copied().filter(may).collect()
 }
 
-/// Whether whoever is at a locked screen may ask for this. What they saw may be older than the
-/// lock, or than a setting.
+/// Whether this may happen while the session is locked. What was pressed may be older than the lock,
+/// or than a setting. Only what is named here does: a new command waits for the unlock.
 fn may_while_locked(c: &Core, cmd: &Cmd) -> bool {
+    use Cmd::*;
     match cmd {
-        Cmd::Power(action) | Cmd::EndSession(Some(action)) => lock_power(c).contains(action),
-        Cmd::Media(player, _) => c.session.lock.players.iter().any(|p| p.id == *player),
-        _ => true,
+        Power(action) | EndSession(Some(action)) => lock_power(c).contains(action),
+        Media(player, _) => c.session.lock.players.iter().any(|p| p.id == *player),
+        // What the lock screen offers, and a parent's approval.
+        EndSession(None) | OtherUser | FlipAccess(_) | Input(_) | MoreTime => true,
+        Refuse(_) | Pick(..) => true,
+        // What the surfaces say by themselves.
+        LockAgain | Displays | Screens(_) | Alive | ActivitiesAt(..) | RecordingShown => true,
+        // What was open closes.
+        CloseOverview | CloseShortcuts | CloseRun | CloseWindowMenu(None) | QuickClosed => true,
+        AppGrid(on) | Searching(on) | ListOpen(on) => !on,
+        HideBanner(_) | KeepBanner(_) | LeaveBanner => true,
+        _ => false,
     }
 }
 

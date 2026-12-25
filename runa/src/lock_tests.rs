@@ -7,6 +7,7 @@ use rune::edit::{Key, KeyEvent};
 use tuna_auth_prompt::{Ask, Choice};
 use tuna_shell_control::AuthService;
 
+use crate::indicators::{Place, Status};
 use crate::lock::LockScreen;
 use crate::lock_notices::{LockNotice, wakes};
 use crate::lock_notifications::MediaAction;
@@ -84,6 +85,25 @@ fn the_shield_leaves_no_other_way() {
     assert_eq!(s.press(Key::Escape), []);
     assert!(!s.read().contains("Suspend"));
     assert_eq!(s.press(Key::Escape), [Cmd::ClosePrompt]);
+}
+
+#[test]
+fn the_bar_says_what_listens_and_not_what_is_set() {
+    let mut s = locked(LockView::default());
+    s.status = crate::indicators::arranged([
+        Status::private(Place::Microphone, "m", "Microphone in use"),
+        Status::private(Place::Recording, "r", "Screen is being recorded"),
+        Status::new(Place::Network, "n", "Wired"),
+        Status::new(Place::NightLight, "l", "Night Light"),
+        Status::private(Place::Location, "p", "Location in use"),
+    ]);
+    let mut screen = lock_screen(LockView::default());
+    screen.turn(s);
+    let read = screen.read();
+    for there in ["Microphone in use", "Screen is being recorded", "Wired"] {
+        assert!(read.contains(there), "{there}");
+    }
+    assert!(!read.contains("Night Light") && !read.contains("Location in use"));
 }
 
 #[test]

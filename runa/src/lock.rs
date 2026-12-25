@@ -22,6 +22,7 @@ use crate::prompt::PromptUi;
 use crate::secret::Entry;
 use crate::session::{Answer, Cmd, Cmds, LockView, Session};
 use crate::user_switch::{LABEL, OTHER_USER_LABEL};
+use crate::words::tr;
 use crate::{a11y, lock_bar, lock_keys, lock_notices, lock_options, lock_swipe, logic, shield};
 
 /// As many monitors as can have a lock screen. Any more stay dark, and locked.
@@ -381,8 +382,8 @@ fn clock(v: &LockView) -> El {
         features: "'tnum' 1",
         ..shell::type_scale(6.546, 800.0)
     };
-    let words = hint_text(v.hint_text, v.touch);
-    let hint = shell::line(words, shell::bold())
+    let words = tr(hint_text(v.hint_text, v.touch));
+    let hint = shell::line(&*words, shell::bold())
         .a11y_hidden()
         .opacity(if v.hint { 1.0 } else { 0.0 })
         .opacity_motion(shell::tween(shell::CURTAIN, shell::EASE_OUT_CUBIC));
@@ -398,7 +399,7 @@ fn clock(v: &LockView) -> El {
 fn corner(l: &LockScreen, width: f32, bottom: f32) -> Option<El> {
     let v = l.view();
     let other = v.other_user.then(|| {
-        shell::lock_button_text("other-user", OTHER_USER_LABEL, LABEL)
+        shell::lock_button_text("other-user", &tr(OTHER_USER_LABEL), &tr(LABEL))
             .on_press(|l: &mut LockScreen| l.cmds.send(Cmd::OtherUser))
     });
     let ways = lock_options::any(v).then(|| lock_options::button(l));
@@ -467,7 +468,8 @@ fn question(l: &LockScreen, room: f32) -> El {
     };
     // Only where what is typed can't be seen, and there is a field for it.
     let caps = l.caps && v.ask.is_none() && l.answer.is_hidden();
-    let caps = caps.then(|| shell::lock_warning("Caps lock is on.").role("status"));
+    let caps =
+        caps.then(|| shell::lock_warning(&format!("{}.", tr("Caps lock is on"))).role("status"));
     let message = text(said.to_owned())
         .font(shell::body())
         .color(match problem {
