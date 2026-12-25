@@ -2,7 +2,8 @@
 """What runa/vm/drive needs from inside the VM, whose accounts and image are thrown away.
 
 words        Every role, name, description and text a screen reader could get, one a line
-press NAME   Does what a click on the control of that name does
+press NAME [THEN]   Does what a click on the control of that name does; THEN: says when that is there and when not
+apps ID      Whether the running shell's own environment knows an app
 lid          As root: a laptop's lid, which "open" and "close" on its input move
 displays TURN SCALE   Turns and rescales the first monitor, as the settings do
 app FILE [max]   A red app over the whole screen, or under the bar, that writes what is typed into it to FILE
@@ -46,16 +47,43 @@ def words():
             pass
 
 
-def press(name):
+def press(name, then=None):
+    import time
+
     from gi.repository import Atspi, GLib
     for node in nodes():
         try:
             if node.get_name() == name and node.is_action() and Atspi.Action.get_n_actions(node):
                 print("pressed", Atspi.Action.do_action(node, 0))
+                start, last = time.monotonic(), None
+                while then and time.monotonic() - start < 6:
+                    now = [n.get_name() for n in nodes() if n.get_name() in (then, "Quick Settings")]
+                    if now != last:
+                        print(f"after {time.monotonic() - start:.2f} s:", now)
+                    last = now
                 return
         except GLib.Error:
             pass
     sys.exit(f"no control is called {name}")
+
+
+def apps(ident):
+    import glob
+    import os
+    import subprocess
+    for path in glob.glob("/proc/[0-9]*/exe"):
+        try:
+            if os.path.basename(os.readlink(path)) != "runa-tuna":
+                continue
+            with open(os.path.join(os.path.dirname(path), "environ"), "rb") as file:
+                env = dict(line.split(b"=", 1) for line in file.read().split(b"\0") if b"=" in line)
+        except OSError:
+            continue
+        print({k: v for k, v in env.items() if k in (b"XDG_DATA_DIRS", b"PATH", b"XDG_DATA_HOME", b"HOME")})
+        subprocess.run([sys.executable, "-c", "import sys\nfrom gi.repository import Gio\n"
+                        "print([a.get_id() for a in Gio.AppInfo.get_all() if sys.argv[1] in (a.get_id() or '')])",
+                        ident], env=env, check=False)
+        return
 
 
 def lid():
@@ -105,5 +133,5 @@ def app(file, size="full"):
     application.run([])
 
 
-commands = {"words": words, "press": press, "lid": lid, "displays": displays, "app": app}
+commands = {"words": words, "press": press, "apps": apps, "lid": lid, "displays": displays, "app": app}
 commands[sys.argv[1]](*sys.argv[2:])

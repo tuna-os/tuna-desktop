@@ -313,7 +313,10 @@ def no_app_while(asleep, wake):
 
 def suspend_by_menu():
     app("max")
-    guest.press("System")
+    print(guest.user("/usr/libexec/runa-vm press System 'Power Off Menu'", check=False))
+    print("another login, then:", "Power Off Menu" in guest.words(), flush=True)
+    if not guest.shows("Power Off Menu"):
+        guest.press("System")
     guest.press("Power Off Menu")
     until("the menu has Suspend", lambda: guest.shows("Suspend"))
     guest.start("runa-vm-suspend", "sleep 1; /usr/libexec/runa-vm press Suspend")
@@ -460,7 +463,8 @@ def orca():
         guest.user("gsettings set org.gnome.desktop.a11y.applications screen-reader-enabled false")
         time.sleep(2)
         accessible()  # it goes with Orca
-        until("Runa can be read again", lambda: guest.shows("Activities"), 20, 1)
+        # Of a bar under a full-screen window there is only the frame.
+        until("Runa can be read again", lambda: guest.shows("Top Bar"), 20, 1)
 
 
 def fingerprint():
@@ -534,11 +538,16 @@ def flatpak():
         guest.sh(f"rm -f {result}")
         guest.user("busctl --user call org.freedesktop.impl.portal.PermissionStore "
                    "/org/freedesktop/impl/portal/PermissionStore org.freedesktop.impl.portal.PermissionStore "
-                   "Delete ss gnome geolocation", check=False)
+                   "Delete ss location location", check=False)
         guest.start("runa-vm-location", f"flatpak run org.tuna.VmLocation >{result} 2>&1")
         try:
-            until("Runa asks for the location", lambda: guest.shows("Runa location test", button), 40)
+            until("Runa asks for the location", lambda: guest.shows("access your location", button), 40)
         except Failed as error:
+            print(guest.user("/usr/libexec/runa-vm apps VmLocation; ls -lL /var/lib/flatpak/exports/share/applications; "
+                             "cat /var/lib/flatpak/exports/share/applications/org.tuna.VmLocation.desktop; "
+                             "busctl --user call org.freedesktop.impl.portal.PermissionStore "
+                             "/org/freedesktop/impl/portal/PermissionStore org.freedesktop.impl.portal.PermissionStore "
+                             "Lookup ss location location 2>&1", check=False), flush=True)
             raise Failed(f"{error}; the app: {guest.sh(f'cat {result}', check=False)!r}; "
                          + guest.sh("flatpak list; journalctl -b --no-pager -u geoclue | tail -8", check=False)) from None
         picture(f"location-{button}")
