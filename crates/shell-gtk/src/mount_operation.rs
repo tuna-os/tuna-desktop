@@ -18,7 +18,7 @@ use gtk4::{self as gtk, gio, glib};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use tuna_auth_prompt::secret_buffer;
 
-use crate::network_secrets::Secret;
+use tuna_shell_agents::Secret;
 
 /// `REMEMBER_MOUNT_PASSWORD_KEY` in `org.gnome.shell`.
 const REMEMBER_KEY: &str = "remember-mount-password";

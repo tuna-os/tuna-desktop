@@ -172,7 +172,14 @@ Transient surfaces within this row's behavior that are not paired with a capture
 | App (xdg) popovers | GNOME applies no transition | `meta-wayland-xdg-shell.c`, `windowManager.js` (above) |
 | Banner sliding out | Deliberate difference (captured, not paired) | above |
 
-`tuna-menu-close-pixels.py check-gnome` holds GNOME 51's own date-menu frames to the same open and close checks, with the same tolerances, over a solid wallpaper that `tests/gnome-reference/run.sh` sets for `--transient-motion`; `gnome-motion-reference.yml` runs it and prints the errors. GNOME 51's frames from `gnome-motion-reference.yml` run 51817522380 pass both: the open's 75 ms mean error is 1.021 levels of 255 (max 3.0) with error ratios of at most 0.268 (max 0.75), and the close's is 0.525 (max 2.0) with error ratios of at most 0.148 (max 0.5); 150 ms into the close the region is unchanged from before the menu opened (mean error 0.000).
+`tuna-menu-close-pixels.py check-gnome` holds GNOME 51's own date-menu frames to the same open and close checks, with the same tolerances, over a solid wallpaper that `tests/gnome-reference/run.sh` sets for `--transient-motion`; `gnome-motion-reference.yml` runs it and prints the errors. Measured on real GNOME frames, both pass: the `gnome-reference-transient-motion` artifact of run 51814563962 (GNOME Shell `gnome-shell-51.2-1.fc45`, mutter `mutter-51.2-1.fc45`, 1280x800, image id `6d8ff020c77396c5ae1e9c26a7988f85913c9d80c15314547d36d659ec7c8c48`). That run as a whole concluded failure because its workspace-switch step could not download Fedora updates-testing metadata, which is separate from these frames. `check-gnome` on that artifact printed:
+
+```text
+GNOME menu open: pass: menu (259, 36, 1021, 541); 75 ms mean error 1.021 (max 3.0); error ratios (max 0.75): full opacity 0.055 (372132 px, mean error 1.13 vs 20.44), half opacity 0.054 (372132 px, mean error 1.13 vs 20.90), not drawn 0.019 (376135 px, mean error 1.13 vs 60.42), no rise 0.268 (23137 px, mean error 8.02 vs 29.97), no scale 0.147 (39463 px, mean error 5.09 vs 34.64)
+GNOME menu close: pass: menu (259, 36, 1021, 541); 150 ms against before it opened: mean error 0.000 (max 1.0), 0.00% of pixels changed (max 1%); 75 ms mean error 0.525 (max 2.0); error ratios (max 0.5): full opacity 0.010 (361041 px, mean error 0.60 vs 60.37), half opacity 0.030 (356919 px, mean error 0.61 vs 20.40), not drawn 0.030 (356919 px, mean error 0.61 vs 20.26), no rise 0.148 (25572 px, mean error 2.37 vs 15.99), no scale 0.079 (49540 px, mean error 1.33 vs 16.84)
+```
+
+GNOME 51's frames from `gnome-motion-reference.yml` run 51817522380 on `main`, which succeeded, pass both too: `check-gnome` on that run's artifact printed the same two lines.
 
 The date menu's open and close are thus compared with GNOME's in pixels indirectly: both shells' frames are held to the same predicted-curve checks, and no Tuna frame is diffed directly against a GNOME frame.
 A direct diff, and checks on GNOME's frames for other surfaces, are scoped out because themes, fonts and contents differ; those surfaces keep the value, timing and Tuna-pixel checks they have.

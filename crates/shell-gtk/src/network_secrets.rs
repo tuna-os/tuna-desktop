@@ -7,27 +7,8 @@ use std::path::Path;
 
 use crate::network_agent::WifiSecret;
 use gio::prelude::*;
+use tuna_shell_agents::Secret;
 use zeroize::Zeroizing;
-
-/// A stored or typed secret: wiped when dropped and redacted when printed.
-/// It is deliberately not `Clone`, `PartialEq`, `Display` or `Deref`, so each
-/// copy has to go through [`Secret::expose`]. Copies made by GLib (entries,
-/// variants, key files, D-Bus messages) are outside its reach.
-#[derive(Default)]
-pub struct Secret(Zeroizing<String>);
-impl Secret {
-    pub fn new(value: String) -> Self {
-        Self(Zeroizing::new(value))
-    }
-    pub fn expose(&self) -> &str {
-        &self.0
-    }
-}
-impl std::fmt::Debug for Secret {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Secret(<redacted>)")
-    }
-}
 
 #[derive(Debug)]
 pub struct Field {
@@ -260,7 +241,7 @@ async fn tool(args: &[String], input: Option<Secret>, missing_ok: bool) -> Resul
     ));
     let stdin = process.stdin_pipe().unwrap();
     let write = async {
-        let Secret(bytes) = input.unwrap_or_default();
+        let bytes = input.unwrap_or_default().into_inner();
         if bytes.len() > HELPER_OUTPUT_LIMIT {
             return Err("secret helper input is too large".to_owned());
         }
