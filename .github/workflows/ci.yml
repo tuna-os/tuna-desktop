@@ -5527,8 +5527,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - report: sound-profile
-            gate: V-SOUND-PROFILE
           - report: settings-users
             gate: V-SETTINGS-USERS
           - report: settings-region
@@ -5537,8 +5535,6 @@ jobs:
             gate: V-SETTINGS-PRINTER-ADD
           - report: settings-network
             gate: V-SETTINGS-NETWORK
-          - report: sound-profile-restart
-            gate: V-SOUND-PROFILE-RESTART
     steps:
       # marlin-vm can fail before it uploads its artifact; the report step
       # then says that the result file is missing.

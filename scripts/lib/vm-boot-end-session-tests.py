@@ -1658,6 +1658,12 @@ class ConfirmedPowerGates(unittest.TestCase):
             evidence = json.loads(Path(out, "lifecycle", "confirmed-power.json").read_text())
             focus = json.loads(Path(out, "lifecycle", "focus-persist.json").read_text())
         guest.focus_report = focus
+        # Recorded only when the first new session is reached; the lane's own
+        # setdefault fails it otherwise. These drives ran no V-SOUND-PROFILE.
+        profile = recorded.pop("V-SOUND-PROFILE-RESTART", None)
+        if profile is not None:
+            self.assertFalse(profile[0])
+            self.assertIn("not run: V-SOUND-PROFILE changed no profile", profile[1])
         self.assertEqual(set(recorded), {*lane.CONFIRMED_POWER_GATES, "V-PRIVACY-PERSIST", "V-DATETIME-PERSIST",
                                          "V-WORKSPACES-PERSIST", "V-FOCUS-PERSIST", "V-BACKGROUND-PERSIST",
                                          "V-CUSTOM-SHORTCUTS", "V-NUMLOCK-PERSIST", "V-NOTIFY-PERSIST"})

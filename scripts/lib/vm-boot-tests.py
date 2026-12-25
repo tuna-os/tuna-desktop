@@ -515,12 +515,12 @@ class ReportOnlyVerdicts(unittest.TestCase):
 
     def test_a_failed_verdict_is_an_error_that_leaves_the_status_alone(self):
         self.verdicts.update({gate: (True, "heard") for gate in self.gates})
-        self.verdicts["V-SOUND-PROFILE"] = (False, "50% off\r\n::error::x" + " y" * 2000)
+        self.verdicts["V-SETTINGS-USERS"] = (False, "50% off\r\n::error::x" + " y" * 2000)
         status, out, _ = self.finish({"V-PANEL": (True, "drawn")})
         self.assertIsNone(status, "a report-only FAIL never fails the lane")
         annotation, = (line for line in out if line.startswith("::"))
         self.assertTrue(annotation.startswith("::error title=Report-only sound gates::"))
-        self.assertIn("V-SOUND-PROFILE (report-only): FAIL 50%25 off ::error::x y", annotation)
+        self.assertIn("V-SETTINGS-USERS (report-only): FAIL 50%25 off ::error::x y", annotation)
         self.assertLess(len(annotation), 4000)
 
     def test_gates_that_never_ran_are_not_reached_on_a_failed_lane_too(self):
