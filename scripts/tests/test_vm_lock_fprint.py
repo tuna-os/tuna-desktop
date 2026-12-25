@@ -40,6 +40,7 @@ class Session:
         self.enrolled, self.counts, self.actions = True, {}, []
         self.passwords, self.keyed, self.serial = [], [], 0
         self.power_save_mode = 3 if fault == "dark" else 0
+        self.gone = self.returned = False
 
     # The machine's keyboard.
     def keys(self, *keys):
@@ -56,9 +57,11 @@ class Session:
         self.counts[member] = self.counts.get(member, 0) + 1
 
     def begin(self):
+        if self.gone:
+            return
         if self.fault != "never-asks":
             self.count("ListEnrolledFingers")
-        if self.fault == "never-claims" or not (self.enrolled or self.fault == "claims-without-prints"):
+        if self.fault == "never-claims" or (self.returned and self.fault == "no-reclaim") or not (self.enrolled or self.fault == "claims-without-prints"):
             return
         self.count("Claim")
         self.count("VerifyStart")
@@ -77,7 +80,7 @@ class Session:
         self.passwords.append(("question", mark))
         if self.curtain or self.fault == "no-question":
             return None
-        if self.fault != "password-refused":
+        if not (self.fault == "password-refused" or (self.gone and self.fault == "vanish-password-refused")):
             self.unlock()
         return 7
 
@@ -111,11 +114,25 @@ class Session:
             return {"restored": restored, "errors": [] if restored else ["fprintd.service is still masked"]}
         if not self.running:
             return {"fixture_error": "FileNotFoundError: control"}
+        processes = {"compositor": [900], "shell": [901]}
+        if action == "fprint-vanish":
+            self.gone, self.claimed, self.verifying = True, False, False
+            if self.fault == "vanish-unlocks":
+                self.unlock()
+        if action in ("fprint-vanish", "fprint-gone"):
+            assert self.gone, action
+            if self.fault in ("compositor-restarts", "shell-restarts"):
+                processes[self.fault.split("-")[0]] = [999]
+            return {"locked": self.locked, "masked": self.fault != "unmasked",
+                    "bus_owner": 555 if self.fault == "fprintd-returns" else None, "processes": processes}
+        if action == "fprint-return":
+            self.gone, self.returned, self.counts = False, True, {}
         if action == "fprint-press":
             if not self.verifying:
                 return {"fixture_error": "RuntimeError: NotVerifying"}
             if arguments == ("verify-match",):
-                if self.fault != "match-stays-locked":
+                if not (self.fault == "match-stays-locked"
+                        or (self.returned and self.fault == "return-stays-locked")):
                     self.unlock()
             elif self.fault == "no-match-unlocks":
                 self.unlock()
@@ -126,11 +143,11 @@ class Session:
         elif action == "fprint-enrolled":
             self.enrolled = arguments == ("true",)
         else:
-            assert action == "fprint-state", action
+            assert action in ("fprint-state", "fprint-return"), action
         return {"state": {"claimed": self.claimed, "action": "verify" if self.verifying else None,
                           "verify_done": False, "counts": dict(self.counts),
                           "enrolled": ["right-index-finger"] if self.enrolled else []},
-                "claimant": self.claimant(), "locked": self.locked,
+                "claimant": self.claimant(), "locked": self.locked, "processes": processes,
                 "log": [{"kind": "call", "member": "Claim"}]}
 
 
@@ -165,13 +182,15 @@ class Drive(unittest.TestCase):
         self.assertIn(f"/usr/lib/pam.d/gdm-fingerprint of {OWNER}", detail)
         self.assertIn("emulated fprintd", detail)
         self.assertIn("not in the shipped image", detail)
-        # Both locks by Super+L, both curtains by Escape alone; one password,
-        # for the question of the second lock's own conversation.
-        self.assertEqual(session.keyed, [("meta_l", "l"), ("esc",)] * 2)
-        self.assertEqual(session.passwords, [("question", 200)])
+        # Every lock by Super+L, every curtain by Escape alone; one password
+        # after fprintd vanished and one for the control, each for the
+        # question of its own lock's conversation.
+        self.assertEqual(session.keyed, [("meta_l", "l"), ("esc",)] * 4)
+        self.assertEqual(session.passwords, [("question", 200), ("question", 400)])
+        self.assertLess(session.actions.index("fprint-vanish"), session.actions.index("fprint-return"))
         self.assertEqual(session.counts["Claim"], 1)
         self.assertEqual({value["step"] for value in written["samples"]} - set(gate.STEPS),
-                         {"lock", "no-prints-lock", "no-prints-asked"})
+                         {"lock", "vanish-lock", "return-lock", "no-prints-lock", "no-prints-asked"})
         self.assertEqual(written["log"], [{"kind": "call", "member": "Claim"}])
         self.assertEqual(gate.problems(written | {"samples": []})[0][:14], "never observed")
 
@@ -191,6 +210,30 @@ class Drive(unittest.TestCase):
         session, _, error = self.fails("match-stays-locked", "did not unlock the session")
         self.assertIsNone(error)
         self.assertEqual(session.passwords, [("question", 100)])
+
+    def test_an_fprintd_that_vanishes_mid_scan_must_not_unlock(self):
+        session, _, error = self.fails("vanish-unlocks", "did not stay locked after fprintd vanished")
+        self.assertIsNone(error)
+        self.assertNotIn("fprint-return", session.actions)
+
+    def test_a_password_that_does_not_unlock_after_fprintd_vanished_fails(self):
+        self.fails("vanish-password-refused", "the password did not unlock the session after fprintd vanished")
+
+    def test_a_returned_fprintd_that_is_not_claimed_again_fails(self):
+        self.fails("no-reclaim", "no new verification began once fprintd returned")
+
+    def test_a_finger_that_does_not_unlock_after_fprintd_returned_fails(self):
+        self.fails("return-stays-locked", "did not unlock the session after fprintd returned")
+
+    def test_a_vanish_that_leaves_or_revives_fprintd_proves_nothing(self):
+        for fault in ("unmasked", "fprintd-returns"):
+            with self.subTest(fault):
+                self.fails(fault, "fprintd was not kept off the bus")
+
+    def test_a_restarted_compositor_or_lock_screen_fails(self):
+        for fault in ("compositor-restarts", "shell-restarts"):
+            with self.subTest(fault):
+                self.fails(fault, "did not stay the same process")
 
     def test_a_reader_that_stays_claimed_after_the_unlock_fails(self):
         self.fails("keeps-claim", "still claimed")
@@ -266,7 +309,12 @@ class Problems(unittest.TestCase):
                 ("match", {"claimed": True}, "still claimed"),
                 ("no-prints", {"claims": 2}, "without enrolled prints"),
                 ("password", {"claims": 2}, "without enrolled prints"),
-                ("password", {"locked": True}, "the password did not unlock")):
+                ("password", {"locked": True}, "the password did not unlock"),
+                ("vanish-claimed", {"verifying": False}, "was not scanning when fprintd vanished"),
+                ("vanish-password", {"locked": True}, "after fprintd vanished"),
+                ("vanished", {"processes": {"compositor": [900], "shell": []}}, "the same process"),
+                ("return-claimed", {"claimed": False}, "no new verification began"),
+                ("return-match", {"claimed": True}, "after fprintd returned")):
             with self.subTest(step=step, changes=changes):
                 self.assertIn(text, self.broken(step, **changes))
 
@@ -287,10 +335,10 @@ class Problems(unittest.TestCase):
                 with self.subTest(key=key, value=value):
                     self.assertTrue(gate.problems(self.report | {key: value}))
             self.assertTrue(gate.problems({name: self.report[name] for name in self.report if name != key}))
-        for key in ("locked", "claimed", "claims", "claimant", "elapsed"):
+        for key in ("locked", "claimed", "claims", "claimant", "elapsed", "processes", "masked", "bus_owner"):
             report = copy.deepcopy(self.report)
             for value in report["samples"]:
-                del value[key]
+                value.pop(key, None)
             self.assertIn("malformed", "; ".join(gate.problems(report)), key)
 
     def test_an_unrecorded_pam_service_file_never_passes(self):
@@ -345,7 +393,8 @@ class Guest(unittest.TestCase):
     scripted."""
 
     NAMES = ("fprint_control", "fprint_claimant", "fprint_log", "fprint_state", "fprint_start", "fprint_press",
-             "fprint_enrolled", "fprint_stop", "await_fixture")
+             "fprint_enrolled", "fprint_stop", "await_fixture", "fprint_serve", "fprint_processes",
+             "fprint_gone", "fprint_vanish", "fprint_return")
 
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -363,7 +412,8 @@ class Guest(unittest.TestCase):
         self.scope = {
             "pathlib": SimpleNamespace(Path=self.path), "os": os, "json": json, "hashlib": hashlib, "time": __import__("time"),
             "subprocess": subprocess, "shutil": shutil, "socket": socket, "call": self.call,
-            "OWNER": SimpleNamespace(pw_name="tuna-test"), "STATE": root / "state.json",
+            "OWNER": SimpleNamespace(pw_name="tuna-test", pw_uid=1000), "COMPOSITOR_COMM": "tuna-compositor",
+            "SHELL_GTK": "tuna-shell-gtk", "STATE": root / "state.json",
             "FPRINT_SERVICE": "gdm-fingerprint", "FPRINT_MODULE": self.module, "FPRINT_DIR": self.dir,
             "FPRINT_BUS": "net.reactivated.Fprint", "FPRINTD_UNIT": "fprintd.service", "FPRINTD_MASK": self.mask,
             "FPRINT_MOCK": "/usr/libexec/tuna-fprintd-mock", "FPRINT_MOCK_UNIT": "mock.service",
@@ -398,6 +448,9 @@ class Guest(unittest.TestCase):
             Path(args[args.index("--log") + 1]).write_text(
                 '{"kind": "property", "member": "scan-type"}\n'
                 '{"kind": "call", "member": "Claim", "args": ["tuna-test"], "mono": 1.0}\n')
+        if args[0] == "pgrep":
+            self.assertEqual(args[1:4], ("-u", "1000", "-x"))
+            return {"tuna-compositor": "900", "tuna-shell-gtk": "901"}[args[4]]
         if args[:2] == ("pacman", "-Qqo"):
             if self.fault == "unowned":
                 raise subprocess.CalledProcessError(1, args, stderr=f"error: No package owns {args[2]}")
@@ -449,6 +502,19 @@ class Guest(unittest.TestCase):
         for _ in range(2):
             self.assertEqual(self.scope["fprint_stop"](), {"restored": True, "errors": []})
             self.assertFalse(self.dir.exists() or self.mask.is_symlink() or self.active)
+
+    def test_the_mock_vanishes_with_fprintd_still_masked_and_returns(self):
+        with self.assertRaisesRegex(RuntimeError, "not masked"):
+            self.scope["fprint_vanish"]()
+        self.scope["fprint_start"]()
+        gone = self.scope["fprint_vanish"]()
+        self.assertEqual(gone, {"locked": True, "masked": True, "bus_owner": None,
+                                "processes": {"compositor": [900], "shell": [901]}})
+        self.assertNotIn(("systemctl", "unmask", "--runtime", "fprintd.service"), self.calls)
+        returned = self.scope["fprint_return"]()
+        self.assertEqual((returned["locked"], returned["processes"]["shell"], self.active), (True, [901], True))
+        self.assertEqual(sum(args[0] == "systemd-run" for args in self.calls), 2)
+        self.assertEqual(self.scope["fprint_stop"](), {"restored": True, "errors": []})
 
     def test_only_known_fingers_and_enrolments_are_sent(self):
         for action, value in (("fprint_press", "verify-disconnected"), ("fprint_enrolled", "yes")):
