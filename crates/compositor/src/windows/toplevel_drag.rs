@@ -45,7 +45,7 @@
 //! there, as a strip move does, and Escape returns one that was shown to
 //! its column and view. A strip command, a workspace change or leaving
 //! scroll mode lets go of it. Launchers, dialogs on their parent and
-//! fullscreen windows stay put.
+//! fullscreen columns stay put.
 
 use smithay::utils::{Logical, Point, Rectangle, Size};
 
@@ -147,7 +147,10 @@ impl WindowManager {
         id: u64,
     ) -> Option<Point<i32, Logical>> {
         let (surface, offset) = state.protocols.toplevel_drag.target()?;
-        if self.toplevel_drag.is_some() || self.surface_of(id).as_ref() != Some(&surface) {
+        if self.toplevel_drag.is_some()
+            || self.surface_of(id).as_ref() != Some(&surface)
+            || self.stays_put_in_scroll_mode(id)
+        {
             return None;
         }
         Some(self.pointer_hotspot(offset))
@@ -367,7 +370,8 @@ impl WindowManager {
     fn toplevel_drag_valid(&self, state: &State, drag: ToplevelWindowDrag) -> bool {
         let Some(lift) = drag.strip else {
             // Scroll mode moves only its floating layer like this.
-            return self.mode != SessionMode::Scroll || self.floats_over_strip(drag.id);
+            return self.mode != SessionMode::Scroll
+                || (self.floats_over_strip(drag.id) && !self.stays_put_in_scroll_mode(drag.id));
         };
         self.mode == SessionMode::Scroll
             && !self.overview_open
@@ -522,6 +526,9 @@ impl WindowManager {
         offset: Point<i32, Logical>,
         shown: bool,
     ) {
+        if self.stays_put_in_scroll_mode(id) {
+            return;
+        }
         if self.mode == SessionMode::Scroll && !self.floats_over_strip(id) {
             self.start_strip_toplevel_drag(state, id, offset, shown);
             return;
@@ -560,6 +567,12 @@ impl WindowManager {
         });
         let raise = self.focus_policy.grab_raises_at_start();
         self.apply_focus_raise(state, Some(id), raise);
+    }
+
+    /// Whether scroll mode keeps `id` where it is during its drag: a
+    /// launcher, or a dialog on its parent, floated or not.
+    fn stays_put_in_scroll_mode(&self, id: u64) -> bool {
+        self.mode == SessionMode::Scroll && (self.is_launcher(id) || self.scroll_attached(id))
     }
 
     /// Window geometry origin with the pointer at `offset` inside it

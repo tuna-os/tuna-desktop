@@ -3397,7 +3397,7 @@ impl WindowManager {
         let now = std::time::Instant::now();
         let keep_alive = self.occupying_workspaces(now);
         let retained = self.workspace_tracker.retained_workspaces(now);
-        if self.grab.is_some() || overview_dragging {
+        if self.grab.is_some() || self.toplevel_strip_dragged().is_some() || overview_dragging {
             return;
         }
         let previous_active = self.model.active_workspace();
@@ -7994,8 +7994,10 @@ impl WindowManager {
         let active = self.model.active_workspace();
         let order = self.presentation_order();
         let hidden = self.mosaic_hidden_dialogs();
+        let lifted = self.toplevel_strip_dragged();
         let eligible = |id: &u64| {
             !self.toplevel_dragged(*id)
+                && lifted != Some(self.strip_anchor(*id))
                 && !hidden.contains(id)
                 && self.model.window(*id).is_some_and(|entry| {
                     (entry.workspace == active || self.on_all_workspaces(*id))
@@ -12855,12 +12857,15 @@ impl WindowManager {
         // to real active-workspace strip actors and preserve their restores.
         // Move them as a relayout would, in its own rounding: otherwise their
         // place in the strip flips by a pixel and restarts their easing.
+        // A window a client drag holds, and its dialogs, stay at the pointer.
+        let lifted = self.toplevel_strip_dragged();
         let actors: Vec<(u64, i32)> = self
             .windows
             .iter()
             .filter(|(id, window)| {
                 (window.layout == WindowLayout::Strip
                     || (self.scroll_dialogs.contains(id) && !self.floats_over_strip(**id)))
+                    && lifted != Some(self.strip_anchor(**id))
                     && self
                         .model
                         .window(**id)
