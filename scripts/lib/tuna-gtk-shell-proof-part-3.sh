@@ -2006,10 +2006,10 @@ ROW
     env -u DISPLAY -u IBUS_ADDRESS -u WAYLAND_SOCKET WAYLAND_DISPLAY="$SOCKET_NAME" \
         TUNA_PROOF_SOURCE_SHA="$(git -C "$ROOT" rev-parse HEAD)" timeout --kill-after=2s 40s "$PY" "$ROOT/scripts/lib/tuna-ibus-properties-proof.py" \
         "$property_shell_pid" "$ENGINE_LOG" "$ARTIFACTS/ibus-properties-receipt.json" \
-        "$privacy_expected_shell" "${IME_PIDS%% *}" \
+        "$privacy_expected_shell" "${IME_PIDS%% *}" "" "$LOG" \
         >"$ARTIFACTS/ibus-properties-proof.log" 2>&1 || fail G-IME-PROPERTIES "live properties proof failed"
     scrot "$ARTIFACTS/24p-ime-properties.png" >/dev/null
-    pass G-IME-PROPERTIES "real daemon toggle/radio/submenu/action traffic; hidden/disabled and forged-peer denials"
+    pass G-IME-PROPERTIES "real daemon toggle/radio/submenu/action traffic; the submenu's 250 ms motion settles; hidden/disabled and forged-peer denials"
     # Separate lifecycle proof: preserve the original 40s property gate above.
     # Two real nested lock cycles use the existing private PAM fixture. No
     # password enters the observer, phase file, trace, or receipt.
