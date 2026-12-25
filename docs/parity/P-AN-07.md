@@ -24,6 +24,7 @@
 - cargo:overview::tests::app_grid_cards_keep_their_card_scaled_corners
 - cargo:overview_card::tests::shadow_geometry_does_not_change_with_the_cards_size
 - cargo:the_app_grid_swap_matches_the_gnome_51_capture
+- cargo:app_grid_swap_keeps_clipped_windows_in_place_on_their_cards
 - cargo:search_fades_match_the_gnome_51_capture
 - cargo:neighbouring_cards_carry_their_windows_through_the_transition
 - cargo:a_swipe_matches_the_gnome_51_capture
@@ -116,19 +117,22 @@ The open and close of the overview are measured on GNOME 51.2 at fixed delays: t
 The row's pitch is GNOME's: the work area's aspect of the card plus its 12 px margins, floored to whole pixels, plus 24 px (985 px at 1280x800, 912 px under the thumbnails strip; it was 1 px wider).
 Part way, the window picker's row at rest on a workspace is derived as GNOME derives it, not blended between the two rests:
 the workspace box is interpolated at a whole pixel height, its width is the work area's aspect of that rounded up, the row is placed with the unrounded width and floored, and the card sits inside 12 px x progress margins (`CardRow`).
-The app grid morph, a workspace scroll held part way and the scroll-mode column still blend the two rests.
+A workspace scroll held part way and the scroll-mode column still blend the two rests.
+The morph to the app grid derives its cards from GNOME's boxes (below).
 A neighbouring card starts one workspace pitch from the active one at 0.94 of the whole work area and shrinks with it, opaque, its windows in place on it (workspacesView.js `_updateWorkspacesState`, `vfunc_allocate`); G-SWIPE-PROGRESS checks it at a held half swipe.
 The card's corner clip radius and `box-shadow` follow the same capture ([#1111](https://github.com/tuna-os/tuna-desktop/issues/1111)): the radius is 30 px x output scale x overview progress, and the shadow (`0 4px 16px 4px`, alpha 0.2, 30 px corners) scales with the output only, never with the card.
 That test compares the computed radius and shadow parameters at every sample, both ways (radius within 0.05 px);
 G-OVERVIEW-EASING checks the radius the compositor reports at rest and at a held half swipe.
 No pixels are compared with GNOME.
-The app grid's card keeps its corner and shadow scaled with the card, and the morph to it blends between the two rests: GNOME 51's clip radius there, and during the search fade, is not measured.
+The app grid's card keeps its corner and shadow scaled with the card, and they blend between the two rests during the morph: GNOME 51's clip radius there, and during the search fade, is not measured.
 If the clip shader does not compile, the card is drawn as before, corner and shadow baked into one scaled picture.
 The gesture release is paired with GNOME 51's own swipe trackers (`tests/gnome-reference/swipe-motion-reference.json`): G-SWIPE-GNOME51 and `a_swipe_matches_the_gnome_51_capture` compare held progress, release target and duration on synthetic events, not pixels or a physical touchpad.
 GNOME 51's picker/app-grid swap and search fade are captured (`scripts/tuna-gnome-reference --overview-transitions`; `.github/workflows/gnome-reference-capture.yml`, mode `overview-transitions`) in `tests/gnome-reference/overview-transitions-reference.json` (run 51590356307, GNOME 51.2), and the compositor's share is compared with it at every sampled time, both ways:
-`the_app_grid_swap_matches_the_gnome_51_capture` holds duration, delay, easing, controls state and the active workspace card (within 2 px, two whole-pixel roundings).
-Between the picker and the grid GNOME's card is up to 6 px taller and 10 px wider than a straight blend of its rests, because GNOME blends the workspace boxes while the card's 12 px margin shrinks as `(1 - p)^2` (`shell-workspace-background.c`, workspacesView.js);
-Tuna draws the same, for the morph and for a held swipe.
+`the_app_grid_swap_matches_the_gnome_51_capture` holds duration, delay, easing, controls state and the active workspace card, on x, y, width and height within 0.9 px at every sample both ways (the worst measured is 0.86 px, on y; x, width and height stay under 0.5 px).
+Between the picker and the grid GNOME's card is up to 6 px taller and 10 px wider than a straight blend of its rests, because GNOME blends the workspace boxes while the card's 12 px margin shrinks as `(1 - p)^2` (`shell-workspace-background.c`, workspacesView.js).
+Tuna derives the card the same way, for the morph and for a held swipe (`shape_app_grid`): the blended box at whole pixels (origin floored, size rounded up, as Clutter's `allocate_align_fill`), the margin inside it, one rounding at the end, and windows on the card carried with it.
+The top is rounded down: GNOME floors a box that is at rest in its parent, and float noise puts it on either of two pixels from frame to frame.
+Cards that are not in both rests, a morph reversed part way and the scroll-mode column keep the straight blend with the margin added about its center.
 `search_fades_match_the_gnome_51_capture` holds duration, delay, easing, the card's rectangle and its paint opacity (within one byte level): GNOME paints the workspaces with the search fade twice over, and Tuna now does too, while the thumbnails strip fades once.
 Neither test compares pixels.
 The GTK shell's share of the search fade (`crates/shell-gtk/src/search_fade.rs`, `overviewControls.js` `_onSearchChanged`) fades the search results in as a search starts and out as it is cleared, and the app grid under it the other way, over 250 ms ease-out-quad on `crate::anim_clock`;

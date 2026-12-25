@@ -237,6 +237,9 @@ pub struct OverviewLayout {
     pub axis: WorkspaceAxis,
     /// The width of the output the thumbnails strip is centered on.
     pub output_width: i32,
+    /// The output and its work area, for the shapes GNOME derives from
+    /// them (see [`shape_app_grid`]).
+    pub area: Option<(Rectangle<i32, Logical>, Rectangle<i32, Logical>)>,
 }
 
 /// GNOME shows the thumbnails strip once dynamic workspaces number more
@@ -1131,33 +1134,87 @@ fn blend_beside_strip(from: &OverviewLayout, to: &OverviewLayout, p: f64) -> Ove
 /// window picker's card leaves free above and below in its workspace box.
 const BACKGROUND_MARGIN: f64 = 12.0;
 
-/// Shape the cards of a `scene` blended straight between the window picker
-/// and the app grid, `p` of the way (from either end), as GNOME draws them.
-/// GNOME blends the workspace boxes, not the cards: a card is its box less
-/// the margin times `(1 - fit mode) * picker mode`, `(1 - p)^2` from the
-/// picker (workspacesView.js `vfunc_allocate`, `_updateWorkspacesState`),
-/// so it runs `2 * margin * p * (1 - p)` taller than the straight blend,
-/// wider in proportion, about the same center.
-fn bulge_app_grid(scene: &mut OverviewLayout, p: f64) {
-    let p = p.clamp(0.0, 1.0);
-    let grow = 2.0 * BACKGROUND_MARGIN * p * (1.0 - p);
-    for card in &mut scene.cards {
-        let old = card.rect;
+/// Shape the cards of a `scene` [`blend`]ed `p` of the way from `from` to
+/// `to`, the window picker and the app grid in either order, as GNOME 51
+/// draws them.
+///
+/// GNOME blends the workspace boxes, not the cards
+/// (workspacesView.js `vfunc_allocate`). Each workspace is allocated in
+/// its blended box at whole pixels, the origin floored and the size
+/// rounded up (Clutter `allocate_align_fill`), and its card is that less
+/// a margin of [`BACKGROUND_MARGIN`] times `(1 - fit mode) * picker mode`
+/// (`shell-workspace-background.c`, `_updateWorkspacesState`), `(1 - q)^2`
+/// for `q` of the way to the grid. The card is rounded once, its top down:
+/// GNOME's own floor of a box at rest in its parent lands there or a pixel
+/// above, by float noise.
+///
+/// Cards that are not in both rests, and blends that do not start from
+/// both (a reversed morph, the scroll-mode column), keep the straight
+/// blend with the margin added back about its center.
+fn shape_app_grid(scene: &mut OverviewLayout, from: &OverviewLayout, to: &OverviewLayout, p: f64) {
+    if p <= 0.0 || p >= 1.0 {
+        return;
+    }
+    let (picker, grid, q) = if from.look.grid <= 0.0 {
+        (from, to, p)
+    } else {
+        (to, from, 1.0 - p)
+    };
+    let rests = picker
+        .area
+        .filter(|_| grid.look.grid >= 1.0)
+        .and_then(|(output, work_area)| {
+            let row = CardRow::new(picker, 1.0, output, work_area)?;
+            let active = grid.cards.iter().find(|c| c.active)?.rect.to_f64();
+            Some((row, active))
+        });
+    for i in 0..scene.cards.len() {
+        let old = scene.cards[i].rect;
         if old.size.h <= 0 {
             continue;
         }
-        let k = if card.active { 1.0 } else { INACTIVE_SCALE };
-        let size = old.size.to_f64();
-        let (dw, dh) = (grow * k * size.w / size.h, grow * k);
-        card.rect = Rectangle::new(
-            (old.loc.to_f64().x - dw / 2.0, old.loc.to_f64().y - dh / 2.0).into(),
-            (size.w + dw, size.h + dh).into(),
-        )
-        .to_i32_round();
-        for preview in &mut scene.previews {
-            if preview.clip == Some(old) {
-                preview.clip = Some(card.rect);
+        let workspace = scene.cards[i].workspace;
+        let k = if scene.cards[i].active {
+            1.0
+        } else {
+            INACTIVE_SCALE
+        };
+        let ends = rests.as_ref().and_then(|(row, active)| {
+            let find = |l: &OverviewLayout| {
+                let card = l.cards.iter().find(|c| c.workspace == workspace)?;
+                Some(card.rect)
+            };
+            Some((row, active, find(picker)?, find(grid)?))
+        });
+        let rect = match ends {
+            Some((row, active, at_picker, at_grid)) => row
+                .toward_grid(at_picker, at_grid.to_f64(), *active, q, k)
+                .to_i32_round(),
+            None => {
+                let grow = 2.0 * BACKGROUND_MARGIN * p * (1.0 - p);
+                let old = old.to_f64();
+                let (dw, dh) = (grow * k * old.size.w / old.size.h, grow * k);
+                Rectangle::<f64, Logical>::new(
+                    (old.loc.x - dw / 2.0, old.loc.y - dh / 2.0).into(),
+                    (old.size.w + dw, old.size.h + dh).into(),
+                )
+                .to_i32_round()
             }
+        };
+        scene.cards[i].rect = rect;
+        // What the card clips stays in place on it.
+        let k = f64::from(rect.size.w) / f64::from(old.size.w.max(1));
+        let carry = |r: Rectangle<f64, Logical>| {
+            Rectangle::new(
+                rect.loc.to_f64() + (r.loc - old.loc.to_f64()).upscale(k),
+                r.size.upscale(k),
+            )
+        };
+        for preview in scene.previews.iter_mut().filter(|v| v.clip == Some(old)) {
+            preview.rect = carry(preview.rect.to_f64()).to_i32_round();
+            preview.exact = carry(preview.exact);
+            preview.scale *= k;
+            preview.clip = Some(rect);
         }
     }
 }
@@ -1177,6 +1234,7 @@ pub fn blend(from: &OverviewLayout, to: &OverviewLayout, p: f64) -> OverviewLayo
     let mix = |x: f32, y: f32| x + (y - x) * a;
     let mut out = OverviewLayout {
         output_width: to.output_width,
+        area: to.area,
         hovered: to.hovered,
         placeholder: to.placeholder,
         allow_workspace_insertion: to.allow_workspace_insertion,
@@ -1626,7 +1684,12 @@ impl OverviewMotion {
             Some(p) if p >= 1.0 => layout(workspace, true),
             Some(p) => {
                 let mut scene = blend(&layout(workspace, false), &layout(workspace, true), p);
-                bulge_app_grid(&mut scene, p);
+                shape_app_grid(
+                    &mut scene,
+                    &layout(workspace, false),
+                    &layout(workspace, true),
+                    p,
+                );
                 scene
             }
         };
@@ -2180,14 +2243,15 @@ impl OverviewMotion {
                 MorphCause::ThumbnailChange => ease_out_quad(tween.value() * 2.0),
                 _ => tween.value(),
             };
-            scene = if strip.is_some() {
+            let mut drawn = if strip.is_some() {
                 blend_beside_strip(from, &scene, p)
             } else {
                 blend(from, &scene, p)
             };
             if *cause == MorphCause::AppGrid {
-                bulge_app_grid(&mut scene, p);
+                shape_app_grid(&mut drawn, from, &scene, p);
             }
+            scene = drawn;
         } else if strip.is_some() {
             // At 1, `blend` returns its target: only the strip is taken out.
             scene = blend_beside_strip(&scene, &scene, 1.0);
@@ -2368,8 +2432,8 @@ struct CardRow {
 
 impl CardRow {
     /// `None` unless `layout` is a window picker row at rest on a
-    /// workspace: the app grid morph and a workspace scroll blend the
-    /// cards between their two rests instead.
+    /// workspace: a workspace scroll blends the cards between their two
+    /// rests instead.
     fn new(
         layout: &OverviewLayout,
         p: f64,
@@ -2407,10 +2471,61 @@ impl CardRow {
         })
     }
 
+    /// The card resting at `rest` in the window picker and at `grid` in
+    /// the app grid, `q` of the way to the grid ([`shape_app_grid`]), at
+    /// workspace scale `k`, unrounded but for the top. `self` is the
+    /// picker's row (`p` 1); `active` is the grid's active card.
+    fn toward_grid(
+        &self,
+        rest: Rectangle<i32, Logical>,
+        grid: Rectangle<f64, Logical>,
+        active: Rectangle<f64, Logical>,
+        q: f64,
+        k: f64,
+    ) -> Rectangle<f64, Logical> {
+        let lerp = |a: f64, b: f64| a + (b - a) * q;
+        let aspect = self.aspect.0 / self.aspect.1;
+        let origin = f64::from(self.output.loc.x);
+        let picker_x = (f64::from(self.output.size.w) - self.height * aspect) / 2.0
+            + self.slot(rest) * (self.height * aspect + f64::from(WORKSPACE_SPACING));
+        // GNOME centres the grid's row on the output with unrounded
+        // widths (`_getFirstFitAllWorkspaceBox`); slots lie half pitches
+        // apart from its middle.
+        let middle = f64::from(self.output.size.w) / 2.0;
+        let pitch = active.size.w + f64::from(WORKSPACE_SPACING);
+        let slot = (2.0 * (grid.loc.x + grid.size.w / 2.0 - origin - middle) / pitch).round() / 2.0;
+        let grid_w = active.size.h * aspect;
+        let grid_x = middle - grid_w / 2.0 + slot * (grid_w + f64::from(WORKSPACE_SPACING));
+        let box_h = lerp(self.height, active.size.h);
+        let height = box_h.ceil();
+        let width = (box_h * aspect).ceil();
+        let margin = BACKGROUND_MARGIN * (1.0 - q) * (1.0 - q);
+        let card_h = height - 2.0 * margin;
+        let card_w = width * card_h / height;
+        let x = lerp(picker_x, grid_x).floor() + origin;
+        let card = Rectangle::new(
+            (
+                x + (width - card_w) / 2.0,
+                lerp(self.top, active.loc.y) + margin,
+            )
+                .into(),
+            (card_w, card_h).into(),
+        );
+        let mut card = scale_exact_about_center(card, k);
+        card.loc.y = card.loc.y.floor();
+        card
+    }
+
+    /// How many workspace pitches the card resting at `rest` is from the
+    /// active one.
+    fn slot(&self, rest: Rectangle<i32, Logical>) -> f64 {
+        let dx = f64::from(rest.loc.x) + f64::from(rest.size.w) / 2.0 - self.centre;
+        (dx / self.pitch).round()
+    }
+
     /// The card resting at `rest`, as drawn now.
     fn card(&self, rest: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
-        let dx = f64::from(rest.loc.x) + f64::from(rest.size.w) / 2.0 - self.centre;
-        let slot = (dx / self.pitch).round();
+        let slot = self.slot(rest);
         // The workspace's preferred width is rounded up, but the row is
         // placed with the unrounded one (workspacesView.js
         // `_getFirstFitSingleWorkspaceBox`), then floored.
@@ -2516,6 +2631,7 @@ pub fn transition(
     };
     let mut out = OverviewLayout {
         output_width: layout.output_width,
+        area: layout.area,
         allow_workspace_insertion: layout.allow_workspace_insertion,
         axis: layout.axis,
         look: CardLook {
@@ -3074,6 +3190,7 @@ pub fn layout_directed(
     let Some(workarea) = work_area(output, work_top) else {
         return out;
     };
+    out.area = Some((output, workarea));
     let work_h = workarea.size.h;
     let strip = workspaces.len() >= THUMBNAILS_MIN_WORKSPACES;
     // A row of thumbnails takes its height off the card; a column stands
@@ -3568,6 +3685,7 @@ pub fn app_grid_layout_directed(
     let Some(workarea) = work_area(output, work_top) else {
         return out;
     };
+    out.area = Some((output, workarea));
     let work_h = workarea.size.h;
     let w = (f64::from(output.size.w) * THUMBNAIL_SCALE).round();
     out.look = CardLook {
@@ -4220,12 +4338,56 @@ mod tests {
                 ];
                 let rect = gnome["card"]["rect"][i].as_array().unwrap();
                 for (ours, gnome) in drawn.into_iter().zip(rect) {
-                    // Whole pixels here (each of two roundings can cost
-                    // one), scaled actor transforms in GNOME.
+                    // One rounding here: 0.86 px at worst, where
+                    // GNOME's float noise floors the card's top a pixel
+                    // apart between frames (docs/parity/P-AN-07.md).
                     assert!(
-                        (f64::from(ours) - number(gnome)).abs() <= 2.0,
+                        (f64::from(ours) - number(gnome)).abs() <= 0.9,
                         "{name} {t} ms: {drawn:?}, GNOME {rect:?}"
                     );
+                }
+            }
+        }
+    }
+
+    /// Part way between the picker and the grid, a neighbouring card's
+    /// window keeps its place on the card, either direction, right to left
+    /// too.
+    #[test]
+    fn app_grid_swap_keeps_clipped_windows_in_place_on_their_cards() {
+        let windows = [win(1, 1, 320, 182, 640, 420)];
+        for rtl in [false, true] {
+            let arrangement = Arrangement {
+                rtl,
+                ..Default::default()
+            };
+            let picker = layout_directed(output(), 32, &[0, 1], 0, &windows, true, arrangement);
+            let grid = app_grid_layout_directed(output(), 32, &[0, 1], 0, &windows, true, rtl);
+            // Where the window sits on its card, in the card's widths.
+            let placed = |scene: &OverviewLayout| {
+                let card = scene.cards.iter().find(|c| c.workspace == 1).unwrap().rect;
+                let preview = scene
+                    .previews
+                    .iter()
+                    .find(|p| p.id == 1 && !in_thumbnail(scene, p))
+                    .unwrap();
+                assert_eq!(preview.clip, Some(card), "rtl {rtl}");
+                let at = preview.exact.loc - card.loc.to_f64();
+                (
+                    at.x / f64::from(card.size.w),
+                    at.y / f64::from(card.size.w),
+                    preview.exact.size.w / f64::from(card.size.w),
+                )
+            };
+            let rest = placed(&picker);
+            for (from, to) in [(&picker, &grid), (&grid, &picker)] {
+                for p in [0.25, 0.5, 0.75] {
+                    let mut scene = blend(from, to, p);
+                    shape_app_grid(&mut scene, from, to, p);
+                    let got = placed(&scene);
+                    for (got, rest) in [(got.0, rest.0), (got.1, rest.1), (got.2, rest.2)] {
+                        assert!((got - rest).abs() <= 0.01, "rtl {rtl} {p}: {got} {rest}");
+                    }
                 }
             }
         }
@@ -5333,7 +5495,7 @@ mod tests {
         motion.swipe_update(10, 75.0, 300.0);
         let held = resting(&motion, false);
         let mut expect = blend(&picker, &grid, 0.25);
-        bulge_app_grid(&mut expect, 0.25);
+        shape_app_grid(&mut expect, &picker, &grid, 0.25);
         assert_eq!(held, expect);
         motion.step_scene(16.0, &held, cues(false, false), None, AWAY);
         // The release sets the app grid at once; the swipe draws the way
@@ -5532,7 +5694,7 @@ mod tests {
         let mid = motion.scene(&grid, None, AWAY, output(), 32, &windows);
         let p = ease_out_sine(0.5);
         let mut expect = blend(&picker, &grid, p);
-        bulge_app_grid(&mut expect, p);
+        shape_app_grid(&mut expect, &picker, &grid, p);
         assert_eq!(mid.cards[0].rect, expect.cards[0].rect);
         let from = picker.previews.iter().find(|p| p.active).unwrap();
         let to = grid.previews.iter().find(|p| p.id == 1).unwrap();
