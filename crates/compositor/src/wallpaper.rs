@@ -9,6 +9,8 @@
 //! failure — missing file, unparsable URI, undecodable image,
 //! oversized output — degrades to the solid clear, never an error.
 
+use crate::overview::CardStyle;
+use crate::overview_card::{BackdropElement, Clip, ShadowBuffer};
 use crate::slideshow::{Sample, Timeline, MAX_XML_BYTES};
 use sha2::{Digest, Sha256};
 use std::ffi::OsString;
@@ -121,6 +123,8 @@ struct CardCache {
     key: CardKey,
     buffer: MemoryRenderBuffer,
     margin: i32,
+    /// The picture alone, for a frame that rounds and shadows it.
+    content: MemoryRenderBuffer,
 }
 
 impl CardCache {
@@ -145,12 +149,46 @@ impl CardCache {
                 Some(opaque),
             ),
             margin: card.margin as i32,
+            content: MemoryRenderBuffer::from_slice(
+                &card.content,
+                Fourcc::Argb8888,
+                (
+                    (card.width - 2 * card.margin) as i32,
+                    (card.height - 2 * card.margin) as i32,
+                ),
+                1,
+                Transform::Normal,
+                None,
+            ),
         }
     }
 
     /// The size of the content this card was rendered with.
     fn rendered(&self) -> Size<i32, Physical> {
         (self.key.2, self.key.3).into()
+    }
+
+    /// The picture alone over `card`, clipped by `clip`.
+    fn picture(
+        &self,
+        renderer: &mut GlesRenderer,
+        card: Rectangle<i32, Physical>,
+        clip: Clip,
+    ) -> Option<BackdropElement> {
+        let rendered = self.rendered();
+        // The whole picture, scaled into the card (#1106).
+        let whole = Rectangle::from_size((f64::from(rendered.w), f64::from(rendered.h)).into());
+        let element = MemoryRenderBufferRenderElement::from_buffer(
+            renderer,
+            card.loc.to_f64(),
+            &self.content,
+            Some(clip.alpha),
+            Some(whole),
+            Some((card.size.w, card.size.h).into()),
+            Kind::Unspecified,
+        )
+        .ok()?;
+        Some(BackdropElement::clipped(element, clip))
     }
 
     /// The card drawn with its content over `card`.
@@ -270,6 +308,10 @@ pub struct Wallpaper {
     accent: Option<[f32; 3]>,
     /// Overview cards.
     cards: Vec<CardCache>,
+    /// The cards' shadow template.
+    card_shadow: Option<ShadowBuffer>,
+    /// Whether the last card was drawn with a live clip and shadow.
+    card_clipped: bool,
     /// Keep unfinished jobs counted across wallpaper/layout changes.
     card_pending: Vec<PendingCard>,
     /// The lock screen's blurred, dimmed copy, by URI and output size.
@@ -2105,10 +2147,11 @@ impl Wallpaper {
         card: Rectangle<i32, Physical>,
         settled: Size<i32, Physical>,
         alpha: f32,
+        style: CardStyle,
         geometry: Geometry,
-    ) -> Option<MemoryRenderBufferRenderElement<GlesRenderer>> {
+    ) -> Vec<BackdropElement> {
         if card.size.w <= 0 || card.size.h <= 0 {
-            return None;
+            return Vec::new();
         }
         let rendered = if settled.w > 0 && settled.h > 0 {
             settled
@@ -2116,14 +2159,47 @@ impl Wallpaper {
             card.size
         };
         let uri = self.refresh(output, geometry).unwrap_or_default();
-        let key = self.request_card(&uri, output, work_top, rendered)?;
+        let Some(key) = self.request_card(&uri, output, work_top, rendered) else {
+            return Vec::new();
+        };
         let index = if card.size == rendered {
-            self.cards.iter().position(|c| c.key == key)?
+            self.cards.iter().position(|c| c.key == key)
         } else {
-            largest_render(&self.cards, &key)?
+            largest_render(&self.cards, &key)
+        };
+        let Some(index) = index else {
+            return Vec::new();
         };
         let index = touch(&mut self.cards, index);
-        self.cards[index].element(renderer, card, alpha)
+        let program = crate::overview_card::program(renderer);
+        self.card_clipped = program.is_some();
+        let Some(program) = program else {
+            // No shader: the baked card, its corner and shadow scaled
+            // with it.
+            return self.cards[index]
+                .element(renderer, card, alpha)
+                .map(BackdropElement::from)
+                .into_iter()
+                .collect();
+        };
+        let clip = Clip {
+            program,
+            radius: style.radius as f32,
+            alpha,
+        };
+        let Some(picture) = self.cards[index].picture(renderer, card, clip) else {
+            return Vec::new();
+        };
+        let scale = f64::from_bits(geometry.scale_bits);
+        let shadow = ShadowBuffer::at(&mut self.card_shadow, scale);
+        std::iter::once(picture)
+            .chain(shadow.elements(renderer, card, style.factor, alpha))
+            .collect()
+    }
+
+    /// Whether cards are drawn with a live clip radius and shadow.
+    pub(crate) fn clips_cards(&self) -> bool {
+        self.card_clipped
     }
 
     /// Prepare the common two-workspace picker during desktop painting, before
@@ -2136,6 +2212,8 @@ impl Wallpaper {
             return;
         }
         let top = (f64::from(crate::windows::WORK_AREA_TOP) * scale).round() as i32;
+        // Blurred here, once a scale, not on the first overview frame.
+        ShadowBuffer::at(&mut self.card_shadow, scale);
         for rendered in picker_card_sizes(output, scale) {
             self.request_card(uri, output, top, rendered);
         }
@@ -3901,10 +3979,10 @@ mod tests {
     /// painted everywhere and every card blended over it. The target
     /// starts green, as a last frame nothing may show through.
     #[cfg(feature = "drm")]
-    fn paint(
+    fn paint<E: smithay::backend::renderer::element::RenderElement<GlesRenderer>>(
         renderer: &mut GlesRenderer,
         size: Size<i32, Physical>,
-        cards: &[MemoryRenderBufferRenderElement<GlesRenderer>],
+        cards: &[E],
         culled: bool,
     ) -> Vec<u8> {
         use crate::occlusion::{draw_planned, Occlusion};
@@ -4112,6 +4190,69 @@ mod tests {
                 );
             }
             assert_eq!(cards[0].src(), whole, "{card:?} samples the whole buffer");
+        }
+    }
+
+    /// #1111: the card's corner is clipped to the frame's radius, in
+    /// output pixels whatever size the card is drawn, over a shadow of
+    /// its own size, and what it names opaque hides only what it covers.
+    #[cfg(feature = "drm")]
+    #[test]
+    fn cards_clip_to_the_frames_radius_over_an_unscaled_shadow() {
+        let Some(mut renderer) = headless_renderer() else {
+            eprintln!("card GL test skipped: no surfaceless EGL");
+            return;
+        };
+        let program = crate::overview_card::program(&mut renderer).expect("clip shader compiles");
+        let gains = crate::night_light::ColorGains {
+            red: 1.0,
+            green: 1.0,
+            blue: 1.0,
+        };
+        let tint = crate::wellbeing_effects::FrameColor::night_light(&mut renderer, Some(gains))
+            .expect("tint");
+        assert!(tint.clip_program.is_some(), "tinted clip shader compiles");
+        let frame = Size::<i32, Physical>::from((400, 300));
+        let cache = quartered_card((400, 240), (240, 144).into());
+        let mut shadow = None;
+        for (w, h) in [(240, 144), (320, 192)] {
+            let card = Rectangle::new((40, 50).into(), (w, h).into());
+            for radius in [0.0, 30.0] {
+                let clip = Clip {
+                    program: program.clone(),
+                    radius,
+                    alpha: 1.0,
+                };
+                let mut elements = vec![cache.picture(&mut renderer, card, clip).unwrap()];
+                let template = ShadowBuffer::at(&mut shadow, 1.0);
+                elements.extend(template.elements(&mut renderer, card, 1.0, 1.0));
+                let culled = paint(&mut renderer, frame, &elements, true);
+                let blended = paint(&mut renderer, frame, &elements, false);
+                assert!(
+                    culled == blended,
+                    "{card:?} radius {radius}: opaque regions"
+                );
+                let at = |x: i32, y: i32| {
+                    let i = ((y * frame.w + x) * 4) as usize;
+                    [culled[i], culled[i + 1], culled[i + 2]]
+                };
+                // 5 px in from the corner: the picture square, the
+                // shadowed backdrop rounded by 30.
+                let corner = at(45, 55);
+                if radius == 0.0 {
+                    assert_eq!(corner, QUARTERS[0], "{card:?}");
+                } else {
+                    assert!(corner[0] < BACKDROP[0], "{card:?}: {corner:?}");
+                }
+                // 9 px in from the corner along the diagonal is inside
+                // a 30 px arc.
+                assert_eq!(at(40 + 10, 50 + 10), QUARTERS[0], "{card:?}");
+                // The shadow darkens 10 px below the card and is gone
+                // past its 25 px margin, at either size.
+                assert!(at(40 + w / 2, 50 + h + 10)[0] < BACKDROP[0], "{card:?}");
+                assert_eq!(at(40 + w / 2, 50 + h + 26), BACKDROP, "{card:?}");
+                assert_eq!(at(40 - 27, 50 + h / 2), BACKDROP, "{card:?}");
+            }
         }
     }
 

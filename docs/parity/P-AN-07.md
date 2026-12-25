@@ -19,6 +19,9 @@
 - proof:G-SWIPE-PROGRESS
 - proof:G-SWIPE-GNOME51
 - cargo:opening_and_closing_match_the_gnome_51_capture
+- cargo:overview::tests::card_shadows_do_not_scale_with_the_card
+- cargo:overview::tests::app_grid_cards_keep_their_card_scaled_corners
+- cargo:overview_card::tests::shadow_geometry_does_not_change_with_the_cards_size
 - cargo:the_app_grid_swap_matches_the_gnome_51_capture
 - cargo:search_fades_match_the_gnome_51_capture
 - cargo:neighbouring_cards_carry_their_windows_through_the_transition
@@ -74,7 +77,12 @@ The window-drag dash fade follows `dash.js` `_onWindowDragBegin`/`_onWindowDragE
 The open and close of the overview are measured on GNOME 51.2 at fixed delays: transition durations and easing, and the workspace card's rectangle, corner clip radius and `box-shadow` (`tests/gnome-reference/overview-motion-reference.json`, taken with `scripts/tuna-gnome-reference --overview-motion`, [#1748](https://github.com/tuna-os/tuna-desktop/issues/1748));
 `opening_and_closing_match_the_gnome_51_capture` holds Tuna to that capture at every sampled delay, both ways: duration, easing and the measured card, which is the neighbouring workspace's, within 2.25 px (the settled card is itself 1.4 px off).
 A neighbouring card starts one workspace pitch from the active one at 0.94 of the whole work area and shrinks with it, opaque, its windows in place on it (workspacesView.js `_updateWorkspacesState`, `vfunc_allocate`); G-SWIPE-PROGRESS checks it at a held half swipe.
-[#1111](https://github.com/tuna-os/tuna-desktop/issues/1111) matches the card's corner radius and shadow to it, which that test does not compare.
+The card's corner clip radius and `box-shadow` follow the same capture ([#1111](https://github.com/tuna-os/tuna-desktop/issues/1111)): the radius is 30 px x output scale x overview progress, and the shadow (`0 4px 16px 4px`, alpha 0.2, 30 px corners) scales with the output only, never with the card.
+That test compares the computed radius and shadow parameters at every sample, both ways (radius within 0.05 px);
+G-OVERVIEW-EASING checks the radius the compositor reports at rest and at a held half swipe.
+No pixels are compared with GNOME.
+The app grid's card keeps its corner and shadow scaled with the card, and the morph to it blends between the two rests: GNOME 51's clip radius there, and during the search fade, is not measured.
+If the clip shader does not compile, the card is drawn as before, corner and shadow baked into one scaled picture.
 The gesture release is paired with GNOME 51's own swipe trackers (`tests/gnome-reference/swipe-motion-reference.json`): G-SWIPE-GNOME51 and `a_swipe_matches_the_gnome_51_capture` compare held progress, release target and duration on synthetic events, not pixels or a physical touchpad.
 GNOME 51's picker/app-grid swap and search fade are captured (`scripts/tuna-gnome-reference --overview-transitions`; `.github/workflows/gnome-reference-capture.yml`, mode `overview-transitions`) in `tests/gnome-reference/overview-transitions-reference.json` (run 51590356307, GNOME 51.2), and the compositor's share is compared with it at every sampled time, both ways:
 `the_app_grid_swap_matches_the_gnome_51_capture` holds duration, delay, easing, controls state and the active workspace card (within 2 px, two whole-pixel roundings).

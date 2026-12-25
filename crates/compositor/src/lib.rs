@@ -176,6 +176,7 @@ pub mod osk_text;
 mod output_constraints;
 pub mod overlay;
 pub mod overview;
+mod overview_card;
 pub mod pam;
 pub mod pam_backend;
 pub mod pam_cancel;

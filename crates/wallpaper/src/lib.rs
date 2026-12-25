@@ -464,6 +464,99 @@ pub struct Card {
     /// (x, y, w, h) in the buffer: the rows between the rounded corners,
     /// and over and under them the columns between the corners.
     pub opaque: Vec<[u32; 4]>,
+    /// The card's picture alone, `width - 2 * margin` x `height - 2 *
+    /// margin` opaque ARGB8888: no rounding and no shadow, for a frame
+    /// that rounds and shadows it itself.
+    pub content: Vec<u8>,
+}
+
+impl Shadow {
+    /// How far the shadow can reach past the card's edges.
+    fn margin(&self) -> u32 {
+        (self.blur + self.spread + self.dy.abs()).ceil() as u32 + 1
+    }
+}
+
+/// The columns (and rows) between a [`ShadowSlices`] template's corners:
+/// all alike, so they stretch along a card of any size.
+pub const SHADOW_STRETCH: u32 = 8;
+
+/// A card's shadow alone, to draw nine-sliced around a card of any size:
+/// premultiplied black ARGB8888, `size` x `size`, of a square card
+/// `margin` pixels in from each edge. A corner slice is `margin + inner`
+/// pixels a side, `inner` of them over the card; [`SHADOW_STRETCH`]
+/// pixels between the corners stretch along the edges. Fully covered
+/// card pixels are left clear.
+#[derive(Debug, Clone)]
+pub struct ShadowSlices {
+    pub pixels: Vec<u8>,
+    pub size: u32,
+    pub margin: u32,
+    pub inner: u32,
+}
+
+/// The [`ShadowSlices`] of a card rounded to `radius` under `shadow`.
+pub fn card_shadow(radius: f32, shadow: Shadow) -> ShadowSlices {
+    let margin = shadow.margin();
+    // Past the corner's arc and the blur, an edge's profile is constant.
+    let inner = (radius + shadow.dy.abs() + 1.5 * shadow.blur).ceil() as u32 + 1;
+    let card = 2 * inner + SHADOW_STRETCH;
+    let size = card + 2 * margin;
+    let mask = shadow_mask(card, card, margin, radius, shadow);
+    let mut pixels = vec![0u8; (size * size * 4) as usize];
+    for y in 0..size {
+        for x in 0..size {
+            let (cx, cy) = (x as i64 - margin as i64, y as i64 - margin as i64);
+            let covered = cx >= 0
+                && cy >= 0
+                && (cx as u32) < card
+                && (cy as u32) < card
+                && coverage(
+                    cx as f32 + 0.5,
+                    cy as f32 + 0.5,
+                    card as f32,
+                    card as f32,
+                    radius,
+                ) >= 1.0;
+            if !covered {
+                let alpha = f32::from(mask.get_pixel(x, y)[0]) * shadow.alpha;
+                pixels[((y * size + x) * 4 + 3) as usize] = alpha.round() as u8;
+            }
+        }
+    }
+    ShadowSlices {
+        pixels,
+        size,
+        margin,
+        inner,
+    }
+}
+
+/// The coverage mask of a `w` x `h` card's shadow, `margin` around it:
+/// the card's rounded shape grown by `spread`, moved by `dy`, blurred
+/// (CSS blur radius is twice the Gaussian sigma).
+fn shadow_mask(w: u32, h: u32, margin: u32, radius: f32, shadow: Shadow) -> image::GrayImage {
+    let (cw, ch) = (w + 2 * margin, h + 2 * margin);
+    let mut mask = image::GrayImage::new(cw, ch);
+    let grow = shadow.spread;
+    for y in 0..ch {
+        for x in 0..cw {
+            let px = x as f32 + 0.5 - margin as f32;
+            let py = y as f32 + 0.5 - margin as f32 - shadow.dy;
+            let cov = coverage(
+                px + grow,
+                py + grow,
+                w as f32 + 2.0 * grow,
+                h as f32 + 2.0 * grow,
+                radius + grow,
+            );
+            mask.put_pixel(x, y, image::Luma([(cov * 255.0).round() as u8]));
+        }
+    }
+    if shadow.blur > 0.0 {
+        mask = image::imageops::blur(&mask, shadow.blur / 2.0);
+    }
+    mask
 }
 
 /// GNOME's overview workspace card (`.workspace-background`): the part
@@ -501,29 +594,9 @@ pub fn card(
         }
         _ => image::RgbaImage::from_pixel(w, h, image::Rgba([color[0], color[1], color[2], 255])),
     };
-    let margin = (shadow.blur + shadow.spread + shadow.dy.abs()).ceil() as u32 + 1;
+    let margin = shadow.margin();
     let (cw, ch) = (w + 2 * margin, h + 2 * margin);
-    // Shadow: the card's rounded shape grown by `spread`, moved by `dy`,
-    // blurred (CSS blur radius is twice the Gaussian sigma).
-    let mut mask = image::GrayImage::new(cw, ch);
-    let grow = shadow.spread;
-    for y in 0..ch {
-        for x in 0..cw {
-            let px = x as f32 + 0.5 - margin as f32;
-            let py = y as f32 + 0.5 - margin as f32 - shadow.dy;
-            let cov = coverage(
-                px + grow,
-                py + grow,
-                w as f32 + 2.0 * grow,
-                h as f32 + 2.0 * grow,
-                radius + grow,
-            );
-            mask.put_pixel(x, y, image::Luma([(cov * 255.0).round() as u8]));
-        }
-    }
-    if shadow.blur > 0.0 {
-        mask = image::imageops::blur(&mask, shadow.blur / 2.0);
-    }
+    let mask = shadow_mask(w, h, margin, radius, shadow);
     let mut out = vec![0u8; (cw * ch * 4) as usize];
     for y in 0..ch {
         for x in 0..cw {
@@ -555,6 +628,10 @@ pub fn card(
         height: ch,
         margin,
         opaque,
+        content: content
+            .pixels()
+            .flat_map(|p| [p[2], p[1], p[0], 255])
+            .collect(),
     })
 }
 
@@ -926,6 +1003,48 @@ mod tests {
         // small for the margin neither.
         assert!(opaque_rects(&[0, 0, 0, 254], 1, 1, 0).is_empty());
         assert!(opaque_rects(&[0, 0, 0, 255], 1, 1, 1).is_empty());
+    }
+
+    #[test]
+    fn card_shadows_slice_around_any_card() {
+        let shadow = Shadow {
+            dy: 4.0,
+            blur: 16.0,
+            spread: 4.0,
+            alpha: 0.2,
+        };
+        let s = card_shadow(30.0, shadow);
+        assert_eq!(s.margin, 25);
+        assert_eq!(s.size, 2 * (s.margin + s.inner) + SHADOW_STRETCH);
+        let alpha = |x: u32, y: u32| s.pixels[((y * s.size + x) * 4 + 3) as usize];
+        // Clear over the card, and black: only alpha is set.
+        assert_eq!(alpha(s.size / 2, s.size / 2), 0);
+        assert!(s.pixels.chunks(4).all(|p| p[..3] == [0, 0, 0]));
+        // The columns between the corners are alike, so they stretch.
+        let first = s.margin + s.inner;
+        for y in 0..s.size {
+            for x in first..first + SHADOW_STRETCH {
+                assert!(alpha(x, y).abs_diff(alpha(first, y)) <= 1, "{x},{y}");
+            }
+        }
+        // Darker below the card than above it (dy), at most 0.2.
+        let below = alpha(first, s.size - s.margin);
+        assert!(below > alpha(first, s.margin - 1) && below <= 51);
+        // Beside a corner the card's rounding lets the shadow in.
+        assert!(alpha(s.margin, s.margin) > 0);
+    }
+
+    #[test]
+    fn cards_keep_their_picture_apart_from_rounding_and_shadow() {
+        let shadow = Shadow {
+            dy: 4.0,
+            blur: 16.0,
+            spread: 4.0,
+            alpha: 0.2,
+        };
+        let c = card(None, (0, 0, 0, 0), [10, 20, 30], 100, 60, 20.0, shadow).unwrap();
+        assert_eq!(c.content.len(), 100 * 60 * 4);
+        assert!(c.content.chunks(4).all(|p| p == [30, 20, 10, 255]));
     }
 
     #[test]
