@@ -23,7 +23,7 @@ shortcuts. "Missing" is against `tuna-shell-gtk`.
 | Buttons of a tablet | The picture of its pad with what each button does, and choosing that, from Settings and from the pad (`runa/src/pad_osd.rs`) | Not tried with a tablet |
 | Input source switcher | Super+Space and Shift+Super+Space, with each source's short name | |
 | Input methods | IBus engines as sources, candidates with paging, at the text cursor, what the engine offers in the input source menu and its mode in the top bar | |
-| On-screen keyboard | GNOME's layouts, shift and its lock, more characters, emoji, input sources, the edge swipe | On the lock screen; word suggestions, which the GTK shell doesn't have either |
+| On-screen keyboard | GNOME's layouts, shift and its lock, more characters, emoji, input sources, the edge swipe; [word suggestions](#word-suggestions), which the GTK shell doesn't have | On the lock screen |
 | Lock screen | Clock, password, messages, one per monitor | [Security review](lock-screen.md), power menu, login options, notifications |
 | Passwords and permission | polkit, networks, keyrings, location, shortcuts | [Security review](prompts.md), the user's picture |
 
@@ -293,6 +293,23 @@ part of the submenu.
 
 The user's locale says the direction, as in GTK (`runa/src/direction.rs`), and the compositor hears
 of it for the hot corner and workspaces. The top bar, its menus, banners, the on-screen display, the
+## Word suggestions
+
+As with GNOME 51, the row over the keys of the on-screen keyboard has the candidates of the input
+method in use. With a plain layout that is ibus-typing-booster where it is installed: it is IBus's
+engine for as long as the keyboard shows, and the layout's is back afterwards
+(`runa/src/suggestions.rs`). The row keeps its place while there are no words, so that the keys stay
+where they are.
+
+That engine learns from what it gets, so unlike GNOME, which leaves this to the engine, Runa takes it
+away where a secret may be typed: in fields for passwords, PINs, numbers and dates, in those that hide
+their text or call it sensitive, in terminals, while the shell asks for a password, and on the lock
+screen. What is typed on the on-screen keyboard waits until IBus has taken it away. Runa itself keeps
+no words. The keys of a real keyboard don't wait, so the first of them can come before that; the
+engine knows what the field is for by then and leaves passwords out itself. Neither can tell a field
+that its app doesn't call secret: GTK 4.14 says nothing of a plain entry that hides its text.
+`runa/suggestions` types passwords and PINs beside an engine that takes everything.
+
 window menu, dialogs and the list of shortcuts are mirrored, with the icons that point somewhere. So
 are the app grid with its pages, its folders and where an app is dropped, the dash, search, the
 window switcher, and the menus of extensions, of the clipboard and of apps with a status icon.

@@ -378,6 +378,7 @@ mod sharing;
 mod sheet;
 mod shortcuts;
 mod surfaces;
+mod suggestions;
 mod switch_user;
 mod switcher;
 #[cfg(test)]

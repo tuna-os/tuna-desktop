@@ -185,6 +185,10 @@ jobs:
         if: '!cancelled()'
         env: *programs
         run: runa/mirrored bin bin/runa-tuna
+      - name: Words suggested on the on-screen keyboard, and where not
+        if: '!cancelled()'
+        env: *programs
+        run: runa/suggestions bin bin/runa-tuna
       - name: What settings, keys and clicks do
         if: '!cancelled()'
         env: *programs

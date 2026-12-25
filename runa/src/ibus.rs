@@ -573,6 +573,7 @@ impl Ibus {
         bus.owner.replace(None);
         bus.engine.replace(None);
         self.engine.forget();
+        self.activations.borrow_mut().give_up();
         self.hide();
         // An answer to an older question is none any more.
         self.question.set(self.question.get().wrapping_add(1));
@@ -663,7 +664,7 @@ impl Ibus {
         let (own, name) = (self.own.clone(), engine.to_owned());
         let args = (engine,).to_variant();
         let time = ACTIVATION_TIMEOUT;
-        self.call(IBUS, "SetGlobalEngine", &args, "()", time, move |reply| {
+        let sent = self.call(IBUS, "SetGlobalEngine", &args, "()", time, move |reply| {
             let Some(ibus) = own.upgrade() else { return };
             let last = ibus.activations.borrow().sent == id;
             if let Err(e) = &reply
@@ -677,10 +678,20 @@ impl Ibus {
                 Settled::FallBack => ibus.set_engine(XKB_ENGINE),
                 Settled::Again(wanted) => ibus.set_engine(&wanted),
             }
+            (ibus.changed)();
         });
+        if !sent {
+            self.activations.borrow_mut().give_up();
+        }
     }
 
-    /// Calls the daemon, and passes on its answer while it is still the same one.
+    /// Whether the engine asked for last is in use, or there is no daemon to use it.
+    pub fn settled(&self) -> bool {
+        self.activations.borrow().settled()
+    }
+
+    /// Calls the daemon, and passes on its answer while it is still the same one. False when there
+    /// is none to call.
     fn call(
         &self,
         interface: &str,
@@ -689,12 +700,12 @@ impl Ibus {
         reply: &str,
         timeout: i32,
         done: impl FnOnce(Result<glib::Variant, glib::Error>) + 'static,
-    ) {
+    ) -> bool {
         let bus = self.bus.borrow().clone();
         let live = bus.filter(|b| b.peer.as_ref().is_some_and(Peer::live));
-        let Some(bus) = live else { return };
+        let Some(bus) = live else { return false };
         let Some(owner) = bus.owner.borrow().clone() else {
-            return;
+            return false;
         };
         let (own, on, asked) = (self.own.clone(), Rc::downgrade(&bus), owner.clone());
         bus.conn.call(
@@ -716,6 +727,7 @@ impl Ibus {
                 }
             },
         );
+        true
     }
 }
 

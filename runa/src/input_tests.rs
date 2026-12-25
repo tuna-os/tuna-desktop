@@ -245,6 +245,36 @@ fn the_keyboard_follows_the_layout() {
 }
 
 #[test]
+fn words_are_picked_over_the_keys() {
+    let with_words = |words| Board {
+        words,
+        ..board("us")
+    };
+    let mut osk = keyboard(with_words(Some(vec!["hello".into(), "help".into()])));
+    let picked = Cmd::Input(Request::Candidate(1, 1, 0));
+    assert_eq!(osk.click("suggestion-1"), [picked]);
+    let read = osk.read();
+    assert!(read.contains("\"help\"") && read.contains("\"Suggestions\""));
+    // The keys are under them, and still type.
+    let q = key(&osk, "q");
+    let top = |osk: &Surface<Osk>, key: &str| osk.runtime.presented(key).expect(key).0;
+    let word = top(&osk, "suggestion-1");
+    assert!(top(&osk, &q)[1] >= word[1] + word[3]);
+    assert_eq!(osk.click(&q), typed(&[letter("q")]));
+    let hide = top(&osk, &key(&osk, "Hide Keyboard"));
+    assert!(hide[1] + hide[3] <= 266.0);
+
+    // While there are none the keys stay where they are.
+    let before = top(&osk, &q);
+    let empty = keyboard(with_words(Some(Vec::new())));
+    assert_eq!(top(&empty, &q), before);
+    // And where there can't be any, they have all the room.
+    let plain = keyboard(with_words(None));
+    assert!(plain.runtime.find("suggestions").is_none());
+    assert!(top(&plain, &q)[1] < before[1]);
+}
+
+#[test]
 fn a_held_backspace_ends_when_it_is_let_go() {
     let mut osk = keyboard(board("us"));
     let id = key(&osk, "Backspace");

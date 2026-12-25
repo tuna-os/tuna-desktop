@@ -99,6 +99,14 @@ impl Activations {
         self.settled = false;
         self.sent
     }
+    /// Nobody will answer.
+    pub fn give_up(&mut self) {
+        self.settled = true;
+    }
+    /// Whether none is on its way.
+    pub fn settled(&self) -> bool {
+        self.sent == 0 || self.settled
+    }
     pub fn reply(&mut self, id: u64, ok: bool) -> Settled {
         if id != self.sent {
             // IBus cancels the older call when both are for one input
