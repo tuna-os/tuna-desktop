@@ -922,6 +922,37 @@ fn the_shares_of_a_webdav_file_are_listed_over_the_bus() {
     assert_eq!(server.requests().len(), before);
 }
 
+type ShareIds = Vec<(String, String, String, String, String, String, i64)>;
+
+#[test]
+fn the_share_ids_of_a_webdav_file_are_listed_over_the_bus() {
+    let server = DavServer::with(&[("docs/a.txt", "current")]);
+    server.set_shares("docs/a.txt", &[(1, 3, "Staff"), (3, 1, "s3cret")]);
+    let session = Session::over(Arc::new(server.account_engine()));
+    let path = session.path("docs/a.txt");
+
+    let shares: ShareIds = session.call("ListShareIds", &(path,)).unwrap();
+    let row = |id: &str, kind: &str, access: &str, name: &str, label: &str| {
+        let text = |text: &str| text.to_owned();
+        (
+            text(id),
+            text(kind),
+            text(access),
+            text(name),
+            text(label),
+            text("Alice"),
+            784_111_777,
+        )
+    };
+    let expected = [
+        row("7", "group", "edit", "Staff", "for 7"),
+        row("8", "public-link", "view", "", "for 8"),
+    ];
+    assert_eq!(shares, expected);
+    assert!(!format!("{shares:?}").contains("s3cret"));
+    server.each_request(|request| assert!(matches!(&*request.method, "GET" | "PROPFIND")));
+}
+
 #[test]
 fn a_refused_listing_of_shares_is_named_over_the_bus() {
     let session = Session::start(&[("docs/a.txt", "one"), ("b.txt", "two")]);

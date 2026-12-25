@@ -18,7 +18,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use url::Url;
 
-use crate::engine::{Engine, EngineError, ItemKind, Revision, Share, ShareKind, Version};
+use crate::engine::{
+    Engine, EngineError, ItemKind, ListedShare, Revision, Share, ShareKind, Version,
+};
 use crate::store::{Base, Entries, Entry, Store};
 use crate::tree::{stand_in_digest, Digest, Exactly, Hashing, RelPath, Removal, Tree, MAX_DEPTH};
 
@@ -28,6 +30,8 @@ const ATTEMPTS: usize = 4;
 const MAX_VERSION_ID: usize = 1024;
 /// The longest name of a share's recipient, in bytes.
 const MAX_SHARE_NAME: usize = 1024;
+/// The most digits of a share's id.
+const MAX_SHARE_ID: usize = 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ItemState {
@@ -84,6 +88,13 @@ pub enum Event {
         path: String,
         copy: String,
     },
+}
+
+/// A link has no recipient, and what stands there may be a secret.
+fn clear_link_name(share: &mut Share) {
+    if share.kind == ShareKind::PublicLink {
+        share.name = None;
+    }
 }
 
 #[derive(Debug)]
@@ -535,21 +546,12 @@ impl Drive {
     /// records nothing, and does not wait for a running operation. A folder
     /// that the drive knows to hold files is [`DriveError::NotFound`].
     pub fn shares(&self, path: &str) -> Result<Vec<Share>, DriveError> {
-        let path = parse(path)?;
-        let folder = lock(&self.records)
-            .keys()
-            .any(|file| file.parents().any(|parent| parent == path));
-        if folder {
-            return Err(DriveError::NotFound);
-        }
+        let path = self.shareable(path)?;
         let mut shares = self
             .contact(self.engine.shares(path.as_str()))?
             .ok_or(DriveError::NoSharing)?;
         for share in &mut shares {
-            // A link has no recipient, and what stands there may be a secret.
-            if share.kind == ShareKind::PublicLink {
-                share.name = None;
-            }
+            clear_link_name(share);
             let name = share.name.as_deref().unwrap_or_default();
             if name.len() > MAX_SHARE_NAME || name.contains(char::is_control) {
                 // The error does not repeat the name.
@@ -557,6 +559,48 @@ impl Drive {
             }
         }
         Ok(shares)
+    }
+
+    /// As [`shares`](Self::shares), with each share's id, label, creator and
+    /// creation time.
+    pub fn share_ids(&self, path: &str) -> Result<Vec<ListedShare>, DriveError> {
+        let path = self.shareable(path)?;
+        let mut shares = self
+            .contact(self.engine.listed_shares(path.as_str()))?
+            .ok_or(DriveError::NoSharing)?;
+        for listed in &mut shares {
+            clear_link_name(&mut listed.share);
+            let id = &listed.id;
+            let usable_id = (1..=MAX_SHARE_ID).contains(&id.len())
+                && id.bytes().all(|byte| byte.is_ascii_digit());
+            let texts = [
+                listed.share.name.as_deref(),
+                listed.label.as_deref(),
+                Some(listed.creator.as_str()),
+            ];
+            let usable_texts = texts.into_iter().flatten().all(|text| {
+                text.len() <= MAX_SHARE_NAME
+                    && !text
+                        .contains(|c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+            });
+            if !usable_id || !usable_texts || listed.creator.is_empty() {
+                // The error repeats none of them.
+                return Err(EngineError::Other("a share has an unusable id or name".into()).into());
+            }
+        }
+        Ok(shares)
+    }
+
+    /// The path of a file whose shares can be asked for.
+    fn shareable(&self, path: &str) -> Result<RelPath, DriveError> {
+        let path = parse(path)?;
+        let folder = lock(&self.records)
+            .keys()
+            .any(|file| file.parents().any(|parent| parent == path));
+        if folder {
+            return Err(DriveError::NotFound);
+        }
+        Ok(path)
     }
 
     /// Makes an earlier version of a file, named by an id from
