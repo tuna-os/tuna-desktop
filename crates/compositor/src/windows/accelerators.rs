@@ -134,6 +134,12 @@ impl Accelerators {
         self.lock_keys = keys;
     }
 
+    /// Whether the key with these keysyms, the last one with the modifiers applied, locks the session.
+    pub(super) fn locks(&self, raw: &[u32], modified: u32, mods: u32) -> bool {
+        let mut keys = self.lock_keys.iter();
+        keys.any(|&(keysym, of)| accelerator_matches(keysym, of, raw, modified, mods))
+    }
+
     /// Record a press that fired `grab`, and queue its action, or that
     /// the session is to lock.
     pub(super) fn fire(&mut self, keycode: u32, grab: AdmittedGrab, time: u32, mode: u32) {

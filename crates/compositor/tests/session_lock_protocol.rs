@@ -197,7 +197,7 @@ fn compositor() -> TestCompositor {
         Some((0, 0).into()),
     );
     output.create_global::<tuna_compositor::State>(&comp.display.handle());
-    comp.state.add_output("fixture", Some(output), 1500, 900);
+    comp.state.add_output("fixture", Some(output), 1000, 600);
     comp
 }
 
@@ -286,7 +286,7 @@ fn a_hostile_client_spamming_lock_cannot_cancel_the_shells_lock() {
         comp.state.take_lock_request().is_none(),
         "nothing else waits for a verdict"
     );
-    let verdict = lock_request_verdict(pid, Some(std::process::id()), true);
+    let verdict = lock_request_verdict(pid, Some(std::process::id()), true, false);
     assert_eq!(verdict, LockVerdict::Approved);
     comp.state.resolve_lock_request(locker, true);
     pump(&mut comp, &mut shell);
@@ -804,6 +804,35 @@ fn every_output_gets_its_own_curtain_sized_to_that_output() {
     assert!(ids.contains(&fixture.id().protocol_id()));
     assert!(ids.contains(&second.id().protocol_id()));
     assert_eq!(comp.state.lock_surfaces().len(), 2);
+
+    // The second one is turned: only its surface follows, and only once.
+    peer.client.configured.clear();
+    comp.state.resize_lock_surfaces();
+    pump(&mut comp, &mut peer);
+    assert_eq!(peer.client.configured, []);
+    // After a reset of the graphics card it draws again.
+    comp.state
+        .reconfigure_lock_surfaces(std::slice::from_ref(&second));
+    pump(&mut comp, &mut peer);
+    assert_eq!(peer.client.configured.last(), Some(&(1920, 1080)));
+    peer.client.configured.clear();
+    let mut entries = comp.state.output_entries().into_iter();
+    let output = entries.find(|(name, ..)| name == "second").map(|e| e.1);
+    comp.state.add_output("second", output, 1080, 1920);
+    comp.state.resize_lock_surfaces();
+    comp.state.resize_lock_surfaces();
+    pump(&mut comp, &mut peer);
+    assert_eq!(peer.client.configured, [(1080, 1920)]);
+
+    // The primary output's lock screen hears the input, and the other one
+    // while that is gone.
+    assert_eq!(comp.state.lock_input_surface(), Some(fixture.clone()));
+    let first = surfaces
+        .iter()
+        .find(|s| s.id().protocol_id() == fixture.id().protocol_id());
+    first.unwrap().destroy();
+    pump(&mut comp, &mut peer);
+    assert_eq!(comp.state.lock_input_surface(), Some(second));
 }
 
 #[test]
