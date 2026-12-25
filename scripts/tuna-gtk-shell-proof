@@ -31,8 +31,8 @@
 #   --shortcuts-overlay-only runs panel readiness and G-SHORTCUTS-OVERLAY
 #   (Tuna's Super+? keyboard shortcuts overlay, live bindings) only.
 #   --welcome-only runs panel readiness, G-WELCOME-DIALOG, G-WELCOME-ONCE,
-#   G-WELCOME-TOUR, G-WELCOME-NO-TOUR, G-SHELL-RESTART-IN-PLACE and
-#   G-SHELL-STABLE only (#1196).
+#   G-WELCOME-TOUR, G-WELCOME-OFFERS, G-WELCOME-NO-TOUR,
+#   G-SHELL-RESTART-IN-PLACE and G-SHELL-STABLE only (#1196, #3057).
 #   --keyboard-routes-only runs panel readiness and the P-A11Y-02 keyboard
 #   route gates (G-PANEL-MENU-KEYS, G-CTRL-ALT-TAB, G-APP-GRID-HOME-END,
 #   G-NOTIFICATION-KEYS, G-SCREENSHOT-CTRL-C) only.
@@ -155,7 +155,8 @@
 #   #1038; scripts/lib/tuna-airplane-kbd-proof.sh) and G-SHELL-STABLE only.
 #   --cloud-drives-only runs panel readiness, G-QS-CLOUD-DRIVES,
 #   G-QS-CLOUD-DRIVES-REASON, G-QS-CLOUD-DRIVES-ABSENT,
-#   G-CLOUD-DRIVES-NOTIFY and G-CLOUD-DRIVES-HELD (Tuna's Cloud Drives
+#   G-CLOUD-DRIVES-NOTIFY, G-CLOUD-DRIVES-HELD and
+#   G-CLOUD-DRIVES-UNSYNCED (Tuna's Cloud Drives
 #   tile, notifications and held files dialog,
 #   clicked with real input against an emulated cloud drive service,
 #   P-EX-CLOUDDRIVE, #1978;
@@ -394,6 +395,9 @@
 #               dialog from a banner or the menu, and only a click on
 #               Upload accepts them, with exactly the listed paths
 #               (emulated service and file manager)
+#   G-CLOUD-DRIVES-UNSYNCED (--cloud-drives-only) a notification tells what
+#               a switched off or removed account left unsynced, without a
+#               tile and after the service leaves (emulated service)
 #   G-GL-WINDOW      a GTK window on the GL renderer maps and paints
 #                    (linux-dmabuf, #89)
 #   G-WAYLAND-INFO   wayland-info lists every global GNOME 51's Mutter
@@ -2471,7 +2475,8 @@ tuna_gsettings_reset org.gnome.desktop.calendar show-weekdate
 tuna_gsettings_set org.gnome.settings-daemon.plugins.color night-light-enabled false
 # GNOME's welcome dialog (#1196) opens on a fresh session; every other
 # slice starts as if it had been shown, and --welcome-only starts fresh
-# with gnome-tour (a stub that records its launch) installed.
+# with everything it offers (#3057) installed, as stubs that record their
+# launch: gnome-tour, Settings, Agents, omp and flatpak.
 if [ "$WELCOME_ONLY" = 1 ]; then
     tour_share="$ARTIFACTS/tour-share"
     mkdir -p "$tour_share/applications"
@@ -2487,6 +2492,34 @@ Name=Tour
 Exec=$tour_share/gnome-tour-stub
 NoDisplay=true
 DESKTOP
+    cat >"$tour_share/applications/org.tunaos.Agents.desktop" <<DESKTOP
+[Desktop Entry]
+Type=Application
+Name=Agents
+Exec=true
+NoDisplay=true
+DESKTOP
+    mkdir -p "$tour_share/bin"
+    for stub in gnome-control-center flatpak omp; do
+        cat >"$tour_share/bin/$stub" <<STUB
+#!/bin/sh
+# The shell runs flatpak for its own update checks; record only Agents.
+case "$stub \$*" in flatpak\ *org.tunaos.Agents* | gnome-control-center\ * | omp\ *) ;; *) exit 0 ;; esac
+echo "\$*" >>"$ARTIFACTS/$stub-launched"
+STUB
+        # Settings opens a real window, for the click that has to reach it.
+        if [ "$stub" = gnome-control-center ]; then
+            cat >>"$tour_share/bin/$stub" <<STUB
+echo \$\$ >"$ARTIFACTS/settings-window.pid"
+TUNA_TEST_APP_ID=tuna-welcome-settings TUNA_TEST_CLICK_LOG="$ARTIFACTS/settings-clicks" \\
+    exec "$PY" "$ROOT/scripts/lib/tuna-test-window.py" "Settings Stub"
+STUB
+        fi
+        chmod +x "$tour_share/bin/$stub"
+    done
+    PATH="$tour_share/bin:$PATH"
+    export PATH
+    tuna_gsettings_reset org.tuna.shell default-agent
     XDG_DATA_DIRS="$tour_share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
     export XDG_DATA_DIRS
     tuna_gsettings_reset org.gnome.shell welcome-dialog-last-shown-version

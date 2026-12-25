@@ -593,6 +593,9 @@ class SendTest(PluginTest):
             self.assertGreater(timeout, 0)
             [path] = params
             self.asked_state.append(path)
+            # As the service: what is there and is no file is an error.
+            if os.path.lexists(path) and (os.path.islink(path) or not os.path.isfile(path)):
+                raise RemoteError(ERROR + "Failed")
             answer = self.known.get(path, RemoteError(ERROR + "NotFound"))
             if isinstance(answer, Exception):
                 raise answer
@@ -690,7 +693,43 @@ class SendTest(PluginTest):
         self.assertEqual((self.drive / "s3cret.txt").read_text(), "mine")
         self.assertEqual((self.source.read_text(), other.read_text()), ("mine", "b"))
         self.assertIn("2 files were copied to the drive folder", body)
-        self.assertIn("will upload at a later sync", body)
+        self.assertIn("They upload at a later sync unless the drive is holding "
+                      "local files", body)
+
+    def test_one_copy_is_promised_no_upload_while_files_are_held(self):
+        self.assertIn("It uploads at a later sync unless the drive is holding local files",
+                      self.send())
+
+    def test_what_a_drive_never_uploads_is_not_copied(self):
+        stand_in = "Tuna Cloud Drives: this item opens in a web browser.\n"
+        for name, content in (("a.gdoc.tuna-web", stand_in),
+                              (".goutputstream-ABC123", "half"),
+                              (".tuna-clouddrive-1-2.tmp", "half")):
+            with self.subTest(name):
+                body = self.send(self.file(f"home/{name}", content))
+                self.assertIn("1 file could not be copied", body)
+                self.assertNotIn("upload", body)
+                self.assertEqual(self.left_in(self.drive / "docs"), [])
+                self.assertEqual(self.asked_state, [])
+
+    def test_other_files_with_those_endings_are_copied(self):
+        others = [self.file("home/notes.tuna-web", "mine"),
+                  self.file("home/.tuna-clouddrive-notes", "mine"),
+                  self.file("home/x.tmp", "mine")]
+        self.assertIn("3 files were copied", self.send(*others))
+
+    def test_a_local_folder_or_pipe_takes_the_name(self):
+        target = self.drive / "docs" / "s3cret.txt"
+        for make in (Path.mkdir, os.mkfifo):
+            make(target)
+            body = self.send()
+            self.assertIn("1 file was not copied because the name is already taken", body)
+            self.assertNotIn("could not", body)
+            target.rmdir() if target.is_dir() else target.unlink()
+
+    def test_the_stand_in_is_the_one_the_service_writes(self):
+        tree = (ROOT / "crates/clouddrive/src/tree.rs").read_text()
+        self.assertIn(f'const STAND_IN: &[u8] = b"{P.STAND_IN.decode()[:-1]}\\n";', tree)
 
     def test_the_copy_is_made_under_a_name_the_drive_leaves_alone(self):
         links = []
@@ -740,7 +779,7 @@ class SendTest(PluginTest):
         self.assertFalse((self.dir / "nowhere").exists())
 
     def test_a_name_that_is_only_online_is_taken_too(self):
-        for state in ("online-only", "web-only"):
+        for state in ("online-only", "web-only", "folder"):
             self.known = {str(self.drive / "docs" / "s3cret.txt"): state}
             self.assertIn("already taken", self.send())
             self.assertEqual(self.left_in(self.drive / "docs"), [])

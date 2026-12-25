@@ -959,11 +959,215 @@ fn listing_shares_does_not_wait_for_a_transfer() {
     assert_eq!(answer.recv().unwrap().unwrap().unwrap(), 1);
 }
 
-/// Asserts that `a.gdoc` is web-only and that nothing is on disk, not even a
-/// temporary file.
+/// What a stand-in holds.
+const STAND_IN: &str = "Tuna Cloud Drives: this item opens in a web browser.\n";
+const BESIDE: &str = "a.gdoc.tuna-web";
+
+/// Asserts that `a.gdoc` is web-only and that nothing is on disk for it but its
+/// stand-in, if a listing has made one: not even a temporary file.
 fn assert_only_on_the_web(f: &Fixture) {
     assert_eq!(f.state("a.gdoc"), ItemState::WebOnly);
+    assert!(
+        f.names().iter().all(|name| name == BESIDE),
+        "{:?}",
+        f.names()
+    );
+}
+
+/// A drive with the web-only item `a.gdoc`, listed once.
+fn web_only() -> Fixture {
+    let f = Fixture::new(&[("a.gdoc", "bytes")]);
+    f.remote.set_web_only("a.gdoc");
+    f.remote.set_web_url("a.gdoc", "https://drive.example/a");
+    f.refresh();
+    f
+}
+
+#[test]
+fn a_listing_puts_a_stand_in_beside_a_web_only_item() {
+    let f = Fixture::new(&[("docs/a.gdoc", "bytes")]);
+    f.remote.set_web_only("docs/a.gdoc");
+    f.remote
+        .set_web_url("docs/a.gdoc", "https://drive.example/a");
+    f.refresh();
+    assert_eq!(f.read("docs/a.gdoc.tuna-web"), STAND_IN);
+    assert!(!f.local("docs/a.gdoc").exists());
+    assert_eq!(f.state("docs/a.gdoc.tuna-web"), ItemState::WebOnly);
+    assert_eq!(
+        f.drive.web_url("docs/a.gdoc.tuna-web").unwrap(),
+        "https://drive.example/a"
+    );
+}
+
+#[test]
+fn a_stand_in_is_never_uploaded_and_neither_pinned_nor_freed() {
+    let f = web_only();
+    for _ in 0..2 {
+        f.sync();
+    }
+    assert!(matches!(f.pin(BESIDE), Err(DriveError::WebOnly)));
+    assert!(matches!(f.free(BESIDE), Err(DriveError::WebOnly)));
+    f.sync();
+    assert_eq!(f.remote.paths(), ["a.gdoc"]);
+    assert_eq!(f.remote.fetches(), 0);
+    assert_eq!(f.names(), [BESIDE]);
+    assert_eq!(f.read(BESIDE), STAND_IN);
+    assert_eq!(f.status(), (Overall::UpToDate, 0));
+}
+
+#[test]
+fn a_stand_in_is_not_counted_as_unsynced() {
+    let f = web_only();
+    assert_eq!(f.drive.unsynced_files(), Some(0));
+    // Edited, it is an ordinary file of the user's.
+    fs::write(f.local(BESIDE), "my notes").unwrap();
+    assert_eq!(f.drive.unsynced_files(), Some(1));
+}
+
+#[test]
+fn what_is_already_at_the_name_of_a_stand_in_is_left_alone() {
+    // A local file, which syncs as any other.
+    let f = Fixture::new(&[("a.gdoc", "bytes")]);
+    f.remote.set_web_only("a.gdoc");
+    f.write(BESIDE, "mine");
+    f.sync();
+    assert_eq!(f.read(BESIDE), "mine");
+    assert_eq!(f.remote.read(BESIDE).unwrap(), "mine");
+
+    // A symlink, which is not followed.
+    let f = Fixture::new(&[("a.gdoc", "bytes")]);
+    f.remote.set_web_only("a.gdoc");
+    let outside = f.dir.path().join("outside");
+    symlink(&outside, f.local(BESIDE)).unwrap();
+    f.sync();
+    assert!(!outside.exists());
+    assert!(f.local(BESIDE).is_symlink());
+
+    // A file or folder of the remote.
+    for theirs in [BESIDE.to_owned(), format!("{BESIDE}/b.txt")] {
+        let f = Fixture::new(&[("a.gdoc", "bytes"), (&theirs, "theirs")]);
+        f.remote.set_web_only("a.gdoc");
+        f.sync();
+        assert!(!f.local(BESIDE).is_file(), "{theirs}");
+        f.pin(&theirs).unwrap();
+        assert_eq!(f.read(&theirs), "theirs");
+    }
+
+    // A name too long for the suffix.
+    let long = "x".repeat(250);
+    let f = Fixture::new(&[(&long, "bytes")]);
+    f.remote.set_web_only(&long);
+    f.sync();
     assert!(f.names().is_empty(), "{:?}", f.names());
+}
+
+#[test]
+fn a_stand_in_gives_way_to_a_remote_file_of_its_name_without_a_conflict() {
+    let f = web_only();
+    f.remote.write(BESIDE, "theirs");
+    f.events();
+    f.sync();
+    assert!(f.names().is_empty(), "{:?}", f.names());
+    assert!(!f
+        .events()
+        .iter()
+        .any(|event| matches!(event, Event::Conflict { .. })));
+    f.pin(BESIDE).unwrap();
+    assert_eq!(f.read(BESIDE), "theirs");
+    assert_eq!(f.remote.read(BESIDE).unwrap(), "theirs");
+}
+
+#[test]
+fn a_stand_in_goes_when_its_item_goes_or_becomes_a_file() {
+    for gone in [true, false] {
+        let f = web_only();
+        if gone {
+            f.remote.remove("a.gdoc");
+        } else {
+            f.remote.write("a.gdoc", "bytes");
+        }
+        f.sync();
+        assert!(f.names().is_empty(), "{gone}: {:?}", f.names());
+        assert!(!f.remote.paths().contains(&BESIDE.to_owned()));
+    }
+}
+
+#[test]
+fn a_folder_made_for_a_stand_in_does_not_block_a_later_remote_file() {
+    for item in ["docs/a.gdoc", "docs/old/a.gdoc"] {
+        let f = Fixture::new(&[(item, "bytes")]);
+        f.remote.set_web_only(item);
+        f.sync();
+        f.remote.remove(item);
+        f.remote.write("docs", "theirs");
+        f.sync();
+        f.pin("docs").unwrap();
+        assert_eq!(f.read("docs"), "theirs", "{item}");
+    }
+}
+
+#[test]
+fn a_folder_of_stand_ins_goes_with_its_remote_folder() {
+    let f = Fixture::new(&[("docs/old/a.gdoc", "bytes"), ("keep/b.gdoc", "bytes")]);
+    for item in ["docs/old/a.gdoc", "keep/b.gdoc"] {
+        f.remote.set_web_only(item);
+    }
+    f.sync();
+    f.write("keep/mine.txt", "mine");
+    f.remote.remove("docs/old/a.gdoc");
+    f.remote.remove("keep/b.gdoc");
+    f.sync();
+    assert_eq!(f.names(), ["keep"]);
+    assert_eq!(f.read("keep/mine.txt"), "mine");
+}
+
+/// The stand-in may be gone before its folder is: an empty folder where the
+/// remote has a file goes too.
+#[test]
+fn an_empty_folder_in_the_place_of_a_remote_file_is_removed() {
+    let f = Fixture::new(&[("docs/old/a.gdoc", "bytes")]);
+    f.remote.set_web_only("docs/old/a.gdoc");
+    f.sync();
+    fs::remove_file(f.local("docs/old/a.gdoc.tuna-web")).unwrap();
+    f.remote.remove("docs/old/a.gdoc");
+    f.remote.write("docs", "theirs");
+    f.sync();
+    f.pin("docs").unwrap();
+    assert_eq!(f.read("docs"), "theirs");
+}
+
+#[test]
+fn a_stand_in_stays_while_the_listing_fails() {
+    let f = web_only();
+    f.remote.remove("a.gdoc");
+    f.remote.set_offline(true);
+    assert!(f.drive.sync(&|_| {}).is_err());
+    f.remote.set_offline(false);
+    f.remote.set_failure(Some("broken"));
+    assert!(f.drive.sync(&|_| {}).is_err());
+    assert_eq!(f.names(), [BESIDE]);
+}
+
+#[test]
+fn an_edited_stand_in_is_kept_as_an_ordinary_file() {
+    let f = web_only();
+    f.write(BESIDE, "my notes");
+    f.sync();
+    assert_eq!(f.remote.read(BESIDE).unwrap(), "my notes");
+    f.remote.write("a.gdoc", "bytes");
+    f.sync();
+    assert_eq!(f.read(BESIDE), "my notes");
+    assert_eq!(f.state(BESIDE), ItemState::Synced);
+}
+
+/// Other suffixes and contents are none of ours.
+#[test]
+fn only_the_marker_under_the_suffix_is_a_stand_in() {
+    let f = Fixture::new(&[]);
+    f.write("a.txt", STAND_IN);
+    f.write("b.tuna-web", "not the marker");
+    f.sync();
+    assert_eq!(f.remote.paths(), ["a.txt", "b.tuna-web"]);
 }
 
 #[test]
@@ -1083,7 +1287,7 @@ fn a_local_file_in_the_place_of_a_web_only_item_is_kept() {
                 assert!(matches!(f.pin("a.gdoc"), Err(DriveError::WebOnly)));
                 assert!(f.free("a.gdoc").is_err(), "{case}");
                 assert_eq!(f.state("a.gdoc"), ItemState::Error, "{case}");
-                assert_eq!(f.names(), ["a.gdoc"], "{case}");
+                assert_eq!(f.names(), ["a.gdoc", BESIDE], "{case}");
                 assert_eq!(f.read("a.gdoc"), content, "{case}");
                 assert_eq!(f.remote.read("a.gdoc").unwrap(), "bytes", "{case}");
             }

@@ -523,6 +523,7 @@ gtk-shell	clipboard/assertions.txt	G-SHELL-STABLE
 gtk-shell	close-dialog-scale-in/assertions.txt	CLOSE-DIALOG-SCALE-IN
 gtk-shell	close-dialog-scale-out/assertions.txt	CLOSE-DIALOG-SCALE-OUT
 gtk-shell	cloud-drives/assertions.txt	G-CLOUD-DRIVES-NOTIFY
+gtk-shell	cloud-drives/assertions.txt	G-CLOUD-DRIVES-UNSYNCED
 gtk-shell	cloud-drives/assertions.txt	G-QS-CLOUD-DRIVES
 gtk-shell	cloud-drives/assertions.txt	G-QS-CLOUD-DRIVES-ABSENT
 gtk-shell	cloud-drives/assertions.txt	G-QS-CLOUD-DRIVES-REASON

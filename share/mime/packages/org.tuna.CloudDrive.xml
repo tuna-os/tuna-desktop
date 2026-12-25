@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- The stand-in of a web-only item, such as a Google Doc, in a cloud drive
+     folder (ADR 0020). -->
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-tuna-web-item">
+    <comment>Web document</comment>
+    <icon name="folder-remote"/>
+    <generic-icon name="x-office-document"/>
+    <glob pattern="*.tuna-web"/>
+  </mime-type>
+</mime-info>

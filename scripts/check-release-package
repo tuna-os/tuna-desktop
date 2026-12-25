@@ -41,6 +41,8 @@ for path in \
     usr/bin/tuna-clouddrive \
     usr/lib/systemd/user/tuna-clouddrive.service \
     usr/share/applications/org.tuna.CloudDrive.desktop \
+    usr/share/applications/org.tuna.CloudDrive.Open.desktop \
+    usr/share/mime/packages/org.tuna.CloudDrive.xml \
     usr/share/gnome-shell/search-providers/org.tuna.CloudDrive.search-provider.ini \
     usr/share/wayland-sessions/tuna.desktop \
     usr/lib/systemd/user/tuna-session.target \

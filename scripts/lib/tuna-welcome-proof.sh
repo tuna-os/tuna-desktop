@@ -6,16 +6,25 @@
 # The dialog only exists at startup, so every case restarts the shell
 # under the compositor's supervision, as G-A11Y-MENU-RESTART does.
 #
-#   G-WELCOME-DIALOG   a fresh session with gnome-tour installed shows
-#                      "Welcome to <OS>" with Skip and Take Tour, records
+#   G-WELCOME-DIALOG   a fresh session with everything to offer shows
+#                      "Welcome to <OS>" with Take Tour, Connect Your
+#                      Accounts, Set Up an AI Agent and Skip (#3057), records
 #                      the shell's version, holds the keyboard over the
 #                      overview a login opens (Take Tour focused), and Escape
 #                      is Skip: the overview stays open (#2530)
 #   G-WELCOME-ONCE     a recorded version is never shown again; a version
 #                      before 40.beta is, and 40.0 is not
-#   G-WELCOME-TOUR     Take Tour launches gnome-tour and closes the dialog
-#   G-WELCOME-NO-TOUR  without gnome-tour no dialog opens, but the version
-#                      is still recorded, as in GNOME
+#   G-WELCOME-TOUR     Take Tour launches gnome-tour and sets the dialog
+#                      aside as an ordinary window (no layer surface), its
+#                      other offers still there
+#   G-WELCOME-OFFERS   the accounts offer opens Settings > Online Accounts,
+#                      whose window a pointer click reaches; the agent offer
+#                      runs `agents --setup`; the welcome chooses no agent;
+#                      choosing one takes the agent offer off the open
+#                      window; Skip closes the dialog
+#   G-WELCOME-NO-TOUR  without gnome-tour the dialog still opens, records
+#                      the version, and Take Tour starts the Scrolling tour;
+#                      the dialog is off screen for the tour and then back
 #   G-SHELL-RESTART-IN-PLACE  Alt+F2 `r` (GNOME's internal restart, which
 #                      GNOME on Wayland refuses) restarts the shell under the
 #                      same compositor at once, without spending the crash
@@ -54,6 +63,22 @@ welcome_dump() {
     "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-welcome-$1.json" 20 ${2:+--press "$2"}
 }
 
+# Wait until the accessibility tree has (true) or lacks (false) an offer: by
+# default the accounts one, which the dialog shows both modal and set aside.
+welcome_offered() {
+    a11y_until "$ARTIFACTS/a11y-welcome-offered.json" \
+        "any(.[]; .name == \"${2:-Connect Your Accounts}\" and .showing) == $1" 10
+}
+
+# Wait for the offer stub NAME to have been run with exactly ARGS.
+welcome_ran() {
+    end=$(($(date +%s) + 10))
+    until [ "$(cat "$ARTIFACTS/$1-launched" 2>/dev/null)" = "$2" ]; do
+        [ "$(date +%s)" -le "$end" ] || return 1
+        sleep 0.2
+    done
+}
+
 welcome_proof() {
     cstate '.active_workspace != null and .locked == false' "welcome desktop ready" ||
         fail G-WELCOME-DIALOG "desktop never became ready"
@@ -68,10 +93,12 @@ welcome_proof() {
     os_title="Welcome to $(sed -n 's/^PRETTY_NAME=//p' /etc/os-release | head -1 | tr -d "\"'")"
     showing "$ARTIFACTS/a11y-welcome-fresh.json" "$os_title" ||
         fail G-WELCOME-DIALOG "no '$os_title' title"
-    showing "$ARTIFACTS/a11y-welcome-fresh.json" "If you want to learn your way around, check out the tour" ||
+    showing "$ARTIFACTS/a11y-welcome-fresh.json" "Start with any of these, or skip them all" ||
         fail G-WELCOME-DIALOG "no description"
-    showing "$ARTIFACTS/a11y-welcome-fresh.json" "Skip" || fail G-WELCOME-DIALOG "no Skip button"
-    showing "$ARTIFACTS/a11y-welcome-fresh.json" "Take Tour" || fail G-WELCOME-DIALOG "no Take Tour button"
+    for offer in "Take Tour" "Connect Your Accounts" "Set Up an AI Agent" "Skip"; do
+        showing "$ARTIFACTS/a11y-welcome-fresh.json" "$offer" ||
+            fail G-WELCOME-DIALOG "no '$offer' button"
+    done
     [ "$(welcome_key)" = "'51.0'" ] ||
         fail G-WELCOME-DIALOG "the key is $(welcome_key), not the shell's version '51.0'"
     [ ! -e "$tour_marker" ] || fail G-WELCOME-DIALOG "the tour launched before it was asked for"
@@ -81,7 +108,12 @@ welcome_proof() {
     cstate '.overview_open' "overview after the dialog" 2 ||
         fail G-WELCOME-DIALOG "Escape closed the overview under the dialog"
     [ ! -e "$tour_marker" ] || fail G-WELCOME-DIALOG "Escape launched the tour"
-    pass G-WELCOME-DIALOG "a fresh session with gnome-tour installed shows the welcome dialog with the OS name, the tour description, Skip and Take Tour, records version 51.0, focuses Take Tour over the startup overview, and Escape skips it and leaves the overview open"
+    [ "$(gsettings get org.tuna.shell default-agent)" = "''" ] ||
+        fail G-WELCOME-DIALOG "skipping chose an agent"
+    for stub in gnome-control-center flatpak omp; do
+        [ ! -e "$ARTIFACTS/$stub-launched" ] || fail G-WELCOME-DIALOG "$stub ran without being asked"
+    done
+    pass G-WELCOME-DIALOG "a fresh session shows the welcome dialog with the OS name, the tour, accounts and agent offers and Skip, records version 51.0, focuses Take Tour over the startup overview, and Escape skips it and leaves the overview open"
     # The keyboard is the overview's again; the other cases use the desktop.
     xdotool key Escape
     cstate '.overview_open | not' "desktop after the overview" 10 ||
@@ -106,17 +138,64 @@ welcome_proof() {
     end=$(($(date +%s) + 10))
     while [ ! -e "$tour_marker" ] && [ "$(date +%s)" -le "$end" ]; do sleep 0.2; done
     [ -e "$tour_marker" ] || fail G-WELCOME-TOUR "gnome-tour was not launched"
-    welcome_layer_is false || fail G-WELCOME-TOUR "the dialog stayed after Take Tour"
-    pass G-WELCOME-TOUR "Take Tour launches org.gnome.Tour.desktop and closes the dialog"
+    welcome_layer_is false || fail G-WELCOME-TOUR "a layer surface still covers the windows"
+    welcome_offered true || fail G-WELCOME-TOUR "the other offers went with the tour"
+    pass G-WELCOME-TOUR "Take Tour launches org.gnome.Tour.desktop and leaves the other offers in an ordinary window"
 
-    # No gnome-tour: nothing opens, yet GNOME still records the version.
+    welcome_dump accounts "Connect Your Accounts" ||
+        fail G-WELCOME-OFFERS "could not press Connect Your Accounts"
+    welcome_ran gnome-control-center "online-accounts" ||
+        fail G-WELCOME-OFFERS "Settings > Online Accounts was not opened"
+    settings_window='.windows[] | select(.app_id == "tuna-welcome-settings")'
+    cstate "any($settings_window; .rect[2] > 0) and .focused == ([$settings_window | .id][0])" \
+        "the Settings window" 20 || fail G-WELCOME-OFFERS "no focused Settings window"
+    sleep 1
+    settings_xy="$(jq -r "$settings_window | .rect | \"\(.[0] + .[2] / 2 | floor) \(.[1] + .[3] / 2 | floor)\"" "$CSTATE")"
+    xdotool mousemove --window "$WID" "${settings_xy% *}" "${settings_xy#* }" click 1
+    end=$(($(date +%s) + 10))
+    until [ -s "$ARTIFACTS/settings-clicks" ]; do
+        [ "$(date +%s)" -le "$end" ] ||
+            fail G-WELCOME-OFFERS "a click on the Settings window did not reach it"
+        sleep 0.2
+    done
+    welcome_dump agent "Set Up an AI Agent" || fail G-WELCOME-OFFERS "could not press Set Up an AI Agent"
+    welcome_ran flatpak "run org.tunaos.Agents --setup" ||
+        fail G-WELCOME-OFFERS "agents --setup was not run"
+    [ "$(gsettings get org.tuna.shell default-agent)" = "''" ] ||
+        fail G-WELCOME-OFFERS "the welcome chose an agent"
+    # As `agents --setup` would: the open window drops the offer.
+    welcome_offered true "Set Up an AI Agent" ||
+        fail G-WELCOME-OFFERS "the agent offer left before an agent was chosen"
+    tuna_gsettings_set org.tuna.shell default-agent "'omp'"
+    welcome_offered false "Set Up an AI Agent" ||
+        fail G-WELCOME-OFFERS "an agent is chosen and still offered"
+    welcome_offered true || fail G-WELCOME-OFFERS "the other offers went with the agent's"
+    tuna_gsettings_reset org.tuna.shell default-agent
+    welcome_dump skip "Skip" || fail G-WELCOME-OFFERS "could not press Skip"
+    welcome_offered false || fail G-WELCOME-OFFERS "Skip did not close the dialog"
+    kill "$(cat "$ARTIFACTS/settings-window.pid")" 2>/dev/null || true
+    cstate "all(.windows[]; .app_id != \"tuna-welcome-settings\")" "Settings stub closed" ||
+        fail G-WELCOME-OFFERS "the Settings stub did not close"
+    pass G-WELCOME-OFFERS "after one offer the others stay: Settings opens at online-accounts, its window takes a pointer click, Agents runs with --setup, the welcome leaves default-agent empty, choosing an agent drops its offer, and Skip closes the dialog"
+
+    # No gnome-tour: the Scrolling tour takes its place.
     rm -f "$tour_marker" "$ARTIFACTS/tour-share/applications/org.gnome.Tour.desktop"
     tuna_gsettings_reset org.gnome.shell "$WELCOME_KEY"
     welcome_restart G-WELCOME-NO-TOUR
-    welcome_layer_is false 5 || fail G-WELCOME-NO-TOUR "the dialog opened without gnome-tour"
+    welcome_layer_is true 10 || fail G-WELCOME-NO-TOUR "no dialog without gnome-tour"
     [ "$(welcome_key)" = "'51.0'" ] ||
         fail G-WELCOME-NO-TOUR "the version was not recorded without gnome-tour: $(welcome_key)"
-    pass G-WELCOME-NO-TOUR "without gnome-tour no dialog opens and the shell's version is still recorded"
+    welcome_dump scrolling "Take Tour" || fail G-WELCOME-NO-TOUR "could not press Take Tour"
+    cstate '.layers | any(.namespace == "tuna-layout-tour")' "Scrolling tour card" 10 ||
+        fail G-WELCOME-NO-TOUR "Take Tour did not start the Scrolling tour"
+    [ ! -e "$tour_marker" ] || fail G-WELCOME-NO-TOUR "a removed gnome-tour was launched"
+    welcome_offered false || fail G-WELCOME-NO-TOUR "the dialog stayed over the Scrolling tour"
+    welcome_dump scrolling-skip "Skip the Scrolling Tour" ||
+        fail G-WELCOME-NO-TOUR "could not skip the Scrolling tour"
+    welcome_offered true || fail G-WELCOME-NO-TOUR "the other offers did not come back after the tour"
+    welcome_dump no-tour-skip "Skip" || fail G-WELCOME-NO-TOUR "could not press Skip"
+    welcome_offered false || fail G-WELCOME-NO-TOUR "Skip did not close the dialog"
+    pass G-WELCOME-NO-TOUR "without gnome-tour the dialog still opens and records the version, Take Tour starts the Scrolling tour, and the other offers come back after it"
 
     # Restart in place: past the supervisor's 10 s uptime guard, Alt+F2 r.
     sleep 11
