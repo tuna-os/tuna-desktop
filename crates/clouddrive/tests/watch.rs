@@ -31,13 +31,22 @@ struct Session {
 
 impl Session {
     fn start(files: &[(&str, &str)]) -> Self {
+        Self::start_in(files, "root")
+    }
+
+    /// A drive whose files are in the folder `content`, apart from its public
+    /// root unless that is its name too.
+    fn start_in(files: &[(&str, &str)], content: &str) -> Self {
         let bus = Bus::start();
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("root");
         std::fs::create_dir(&root).unwrap();
+        let content = dir.path().join(content);
+        std::fs::create_dir_all(&content).unwrap();
         let remote = MockRemote::with(files);
         let store = dir.path().join("store.json");
-        let drive = Drive::with_store(&root, remote.clone(), &store, "mock").unwrap();
+        let drive =
+            Drive::with_content_folder(&root, &content, remote.clone(), &store, "mock").unwrap();
         drive.refresh(&|_| {}).unwrap();
         let folders = vec![Folder::new("Mock Drive", drive)];
         let server = service::serve(connect(&bus.address), folders);
@@ -167,6 +176,19 @@ fn what_is_left_out_of_a_sync_or_deleted_starts_none() {
     std::os::unix::fs::symlink("first.txt", session.root().join("link")).unwrap();
     std::fs::remove_file(session.root().join("first.txt")).unwrap();
     assert_eq!(session.settled_listings(), before);
+}
+
+#[test]
+fn the_content_folder_is_watched_and_not_the_public_root() {
+    let session = Session::start_in(&[], "content");
+    let content = session.dir.path().join("content").canonicalize().unwrap();
+    std::fs::write(content.join("first.txt"), "first").unwrap();
+    let syncing = zbus::block_on(service::start_syncing(&session.server, WATCHED)).unwrap();
+    session.wait_for_upload("first.txt", "first");
+    assert!(watched(&content) && !watched(&session.root()));
+    std::fs::write(content.join("a.txt"), "one").unwrap();
+    session.wait_for_upload("a.txt", "one");
+    drop(syncing);
 }
 
 /// Whether this process has an inotify watch on `folder`.

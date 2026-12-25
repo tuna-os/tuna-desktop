@@ -19,6 +19,8 @@
 //     SNAP_BACK_ANIMATION_TIME (250 ms) EASE_OUT_QUAD; then the actor returns
 //     to its parent. REVERT_ANIMATION_TIME (750 ms) is for an accepted drop,
 //     which is not sampled.
+//   src/st/st-dnd-start-gesture.c: the drag starts when a motion it was given
+//     is past StSettings:drag-threshold from the press it was given.
 //   windowPreview.js: dragActorMaxSize WINDOW_DND_SIZE (256), dragActorOpacity
 //     DRAGGING_WINDOW_OPACITY (100); _onDragBegin sets inDrag and hides the
 //     overlay without animation.
@@ -129,6 +131,8 @@ async function release() {
 }
 
 // ---- Input -------------------------------------------------------------------
+// Each step waits for GNOME to paint, which it does after processing queued
+// input, so a slow frame cannot merge a press or motion with the next step.
 let pointer = null;
 let pressed = false;
 
@@ -137,6 +141,7 @@ async function move(x, y) {
         .create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
     pointer.notify_absolute_motion(GLib.get_monotonic_time(), x, y);
     await Scripting.sleep(20);
+    await paintTwice();
 }
 
 async function button(down) {
@@ -144,6 +149,33 @@ async function button(down) {
         down ? Clutter.ButtonState.PRESSED : Clutter.ButtonState.RELEASED);
     pressed = down;
     await Scripting.sleep(20);
+    await paintTwice();
+}
+
+// Observes, without handling, what reaches the stage and what the gestures on
+// the preview and its ancestors make of it, into `seen`. Returns the undo.
+function watchInput(preview, seen) {
+    const types = new Map([
+        [Clutter.EventType.BUTTON_PRESS, 'button-press'],
+        [Clutter.EventType.BUTTON_RELEASE, 'button-release'],
+        [Clutter.EventType.MOTION, 'motion'],
+    ]);
+    const connected = [[global.stage, global.stage.connect('captured-event', (_stage, event) => {
+        const type = types.get(event.type());
+        if (type)
+            seen.events.push({type, at: [...event.get_coords()]});
+        return Clutter.EVENT_PROPAGATE;
+    })]];
+    for (let actor = preview; actor; actor = actor.get_parent()) {
+        const owner = actor.constructor.$gtype.name;
+        for (const action of actor.get_actions().filter(a => a.state !== undefined)) {
+            connected.push([action, action.connect('notify::state', () => seen.gestureStates.push(
+                // ClutterGestureState: 0 waiting, 1 possible, 2 recognizing,
+                // 3 completed, 4 cancelled.
+                {actor: owner, gesture: action.constructor.$gtype.name, state: action.state}))]);
+        }
+    }
+    return () => connected.forEach(([object, id]) => object.disconnect(id));
 }
 
 // ---- Records ---------------------------------------------------------------
@@ -242,6 +274,10 @@ function diagnose(preview, seen) {
         preview: {position: preview.get_transformed_position(), size: preview.get_transformed_size()},
         eases: armed.eases.map(({target, type, properties}) =>
             ({type, on_preview: target === preview, properties})),
+        drag_threshold: St.Settings.get().drag_threshold,
+        steps: seen.steps,
+        events: seen.events,
+        gesture_states: seen.gestureStates,
     };
 }
 
@@ -303,7 +339,7 @@ export async function run() {
         directions: [],
     };
     const save = () => GLib.file_set_contents(`${OUT}/overview-drag.json`, JSON.stringify(reference, null, 1));
-    const seen = {press: null, windowDragBegin: false};
+    const seen = {press: null, windowDragBegin: false, steps: [], events: [], gestureStates: []};
     try {
         enter('fixture');
         await Scripting.disableHelperAutoExit();
@@ -330,9 +366,18 @@ export async function run() {
         const directions = [
             ['drag-begin', async () => {
                 seen.press = start;
-                await button(true);
-                for (let step = 1; step <= 6; step++)
-                    await move(start[0] + 10 * step, start[1] + 10 * step);
+                const unwatch = watchInput(preview, seen);
+                const sent = what => seen.steps.push({sent: what, pointer: [...global.get_pointer()]});
+                try {
+                    await button(true);
+                    sent('press');
+                    for (let step = 1; step <= 6; step++) {
+                        await move(start[0] + 10 * step, start[1] + 10 * step);
+                        sent('motion');
+                    }
+                } finally {
+                    unwatch();
+                }
             }],
             ['drag-cancel', async () => button(false)],
         ];

@@ -974,7 +974,7 @@ fn keep_syncing(
     // Before this, changes do not start a sync.
     let mut earliest = due;
     // Before the first sync, which so finds what was there before.
-    crate::watch::start(drive.root(), alarm);
+    crate::watch::start(drive.content_folder(), alarm);
     loop {
         // Also asks to be woken when it closes.
         if closed

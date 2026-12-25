@@ -31,6 +31,11 @@ pub enum ItemKind {
 pub struct RemoteItem {
     pub name: String,
     pub kind: ItemKind,
+    /// A file's size in bytes, `None` if the service does not tell.
+    pub size: Option<u64>,
+    /// When a file was last modified, in seconds since the Unix epoch, `None`
+    /// if the service does not tell.
+    pub modified: Option<i64>,
 }
 
 /// A file that a search found. Both are untrusted: the caller checks them.
