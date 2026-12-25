@@ -3002,7 +3002,7 @@ impl Runtime {
         // it cancelled, so its overview or workspace slide never resumes
         // (GNOME's trackers interrupt outside their allowed action modes,
         // swipeTracker.js `_updateTouchpadGesture`/`_endTouchpadGesture`).
-        self.interrupt_shell_swipe(crate::state::system_millis() as u32);
+        self.interrupt_shell_swipe(self.state.input_time_ms());
         self.control.set_overview(false);
         // GNOME's lock closes its own shell menus and their grabs: a
         // shell menu left open behind the lock kept the lock screen's
@@ -3010,8 +3010,7 @@ impl Runtime {
         self.state.dismiss_shell_popup_grab_for_lock();
         // A client drag ends cancelled: its icon would draw above the
         // lock, as nothing else may.
-        self.state
-            .cancel_client_dnd(crate::state::system_millis() as u32);
+        self.state.cancel_client_dnd(self.state.input_time_ms());
         // The shield covers GNOME's switcher popup and its window clones;
         // no window image may draw over the lock.
         self.switcher_thumbnails.clear();
@@ -5232,7 +5231,7 @@ impl Runtime {
         // Proofs may stamp phases to shape the release velocity.
         let time = value["time"]
             .as_u64()
-            .map_or(crate::state::system_millis() as u32, |t| t as u32);
+            .map_or(self.state.input_time_ms(), |t| t as u32);
         let mut touch_frame = false;
         let touch_slot = || value["slot"].as_u64().map_or(0, |s| s as u32);
         let touch_pos = || -> Point<f64, Logical> {
@@ -6963,7 +6962,7 @@ impl Runtime {
         };
         self.flush_motion();
         held.grant.store(true, std::sync::atomic::Ordering::SeqCst);
-        let time = self.lock_now_ms() as u32;
+        let time = self.state.input_time_ms();
         // Cleanup must reach the seat even while the lock shield has no
         // surface or idle blank would consume a wake event. These are only
         // releases for presses delivered by this grant, never new input.
@@ -7060,7 +7059,7 @@ impl Runtime {
         if self.is_locked() || grant.load(std::sync::atomic::Ordering::SeqCst) {
             return;
         }
-        let time = self.lock_now_ms() as u32;
+        let time = self.state.input_time_ms();
         use crate::mutter::RemoteInput;
         if let RemoteInput::Keysym { keysym, pressed } = input {
             self.remote_keysym(session_id, grant, keysym, pressed);
@@ -7477,7 +7476,7 @@ impl Runtime {
         let ime_grab = keyboard
             .with_grab(|_, grab| grab.downcast_ref::<InputMethodKeyboardGrab>().is_some())
             .unwrap_or(false);
-        let time = self.lock_now_ms() as u32;
+        let time = self.state.input_time_ms();
 
         let mut sequence: Vec<(Keycode, KeyState)> = Vec::with_capacity(6);
         if press_ctrl {
@@ -7749,7 +7748,7 @@ impl Runtime {
             f64::from(origin.0) + f64::from(x),
             f64::from(origin.1) + f64::from(y),
         );
-        let time = (crate::state::system_millis() & u64::from(u32::MAX)) as u32;
+        let time = self.state.input_time_ms();
         self.manager
             .pointer_motion(&mut self.state, pos.into(), time);
         let applied = self.manager.pointer_pos();
