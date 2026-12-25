@@ -26190,6 +26190,43 @@ fn mosaic_events_report_leaving_mosaic_once_and_nothing_in_scroll_mode() {
 }
 
 #[test]
+fn mosaic_events_report_no_opening_for_a_window_back_from_scroll_mode() {
+    let mut o = MosaicObserved::new();
+    assert!(o.f.manager.set_scroll(&mut o.f.comp.state, true));
+    assert_eq!(o.tick(), [MosaicEvent::LayoutLeft]);
+    // Opened in the strip before it drew, so it never had a floating size.
+    let f = &mut o.f;
+    let qh = f.queue_a.handle();
+    let surface = f
+        .client_a
+        .compositor
+        .as_ref()
+        .unwrap()
+        .create_surface(&qh, ());
+    let base = f.client_a.xdg_base.as_ref().unwrap();
+    let xdg = base.get_xdg_surface(&surface, &qh, ());
+    let _top = xdg.get_toplevel(&qh, ());
+    surface.commit();
+    let draw = |f: &mut Fixture| {
+        f.manager.reconcile(&mut f.comp.state);
+        sync_client(&mut f.comp, &f.conn_a, &mut f.queue_a, &mut f.client_a);
+        attach_buffer(&f.client_a, &f.queue_a.handle(), &surface, (200, 200));
+        surface.commit();
+        sync_client(&mut f.comp, &f.conn_a, &mut f.queue_a, &mut f.client_a);
+    };
+    sync_client(&mut f.comp, &f.conn_a, &mut f.queue_a, &mut f.client_a);
+    draw(f);
+    assert_eq!(o.tick(), []);
+    assert!(o.f.manager.set_scroll(&mut o.f.comp.state, false));
+    assert_eq!(o.tick(), [], "it has yet to choose its own size");
+    let arranged = |o: &MosaicObserved| o.f.manager.mosaic_snapshot().unwrap().arranged.len();
+    assert_eq!(arranged(&o), 2);
+    draw(&mut o.f);
+    assert_eq!(o.tick(), []);
+    assert_eq!(arranged(&o), 3, "it joined the arrangement");
+}
+
+#[test]
 fn mosaic_events_leave_out_what_happens_while_locked() {
     let mut o = MosaicObserved::new();
     o.locked = true;

@@ -1145,7 +1145,12 @@ impl WindowManager {
             .flat_map(|last| last.overflow.iter().copied())
             .filter(here)
             .collect();
-        let unplaced = self.windows.iter().filter(|(_, window)| window.unplaced);
+        // Not one back from scroll mode that is only choosing its size
+        // again: it opened before.
+        let unplaced = self
+            .windows
+            .iter()
+            .filter(|(_, window)| window.unplaced && !window.awaits_own_size);
         Some(crate::mosaic_events::Snapshot {
             windows: self.windows.keys().copied().collect(),
             opening: unplaced

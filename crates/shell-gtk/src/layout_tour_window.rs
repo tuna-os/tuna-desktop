@@ -1,7 +1,6 @@
 //! A layout tour's card (#2015): a small layer surface at the screen's
-//! start edge, with either the offer of the Scrolling tour ("Take the tour"
-//! or "Skip")
-//! or the current step, how to do it, and a Skip button. It covers little of
+//! start edge, with either the offer of a layout's tour ("Take the tour" or
+//! "Skip") or the current step, how to do it, and a Skip button. It covers little of
 //! the screen, reserves none of it, and takes the keyboard only when pressed.
 //! The user tries each step on two practice windows opened here, or on their
 //! own when no workspace is empty. `layout_tour` decides what the card shows,
@@ -20,24 +19,45 @@ use crate::layout_tour::{
 };
 use crate::shortcuts_overlay::{entries, Watched};
 
-/// What a tour's card calls it: the heading, which is also the surface's
-/// accessible name, and the Skip button's accessible name.
-fn names(layout: Layout) -> (&'static str, &'static str) {
+/// What a layout's tour and its offer say.
+struct Words {
+    /// The heading, which is also the surface's accessible name.
+    title: &'static str,
+    /// The Skip button's accessible name.
+    skip: &'static str,
+    /// What the offer asks.
+    offer: &'static str,
+    /// The accessible name of the offer's "Take the tour" button.
+    take: &'static str,
+    /// The note with no empty workspace to practise on.
+    own_windows: &'static str,
+    /// The note otherwise.
+    practice_windows: &'static str,
+}
+
+fn words(layout: Layout) -> Words {
     match layout {
-        Layout::Mosaic => ("Mosaic Tour", "Skip the Mosaic Tour"),
-        Layout::Windowed | Layout::Scrolling => ("Scrolling Tour", "Skip the Scrolling Tour"),
+        Layout::Mosaic => Words {
+            title: "Mosaic Tour",
+            skip: "Skip the Mosaic Tour",
+            offer: "Would you like a short tour of Mosaic?",
+            take: "Start the Mosaic Tour",
+            own_windows: "The Mosaic tour uses your own open windows.",
+            practice_windows: "The Mosaic tour opens two practice windows on an empty workspace.",
+        },
+        Layout::Windowed | Layout::Scrolling => Words {
+            title: "Scrolling Tour",
+            skip: "Skip the Scrolling Tour",
+            offer: "Would you like a short tour of Scrolling?",
+            take: "Start the Scrolling Tour",
+            own_windows: "This tour uses your own open windows.",
+            practice_windows: "This tour opens two practice windows on an empty workspace.",
+        },
     }
 }
-/// With no empty workspace to practise on.
-const OWN_WINDOWS: &str = "This tour uses your own open windows.";
-/// Otherwise.
-const PRACTICE_WINDOWS: &str = "This tour opens two practice windows on an empty workspace.";
+
 /// What a practice window says.
 const PRACTICE_TEXT: &str = "A window to practise on. It closes when the tour ends.";
-/// What the offer asks.
-const OFFER: &str = "Would you like a short tour of Scrolling?";
-/// The accessible name of the offer's "Take the tour" button.
-const TAKE_NAME: &str = "Start the Scrolling Tour";
 const WIDTH: i32 = 300;
 /// Between the card and the screen's edge.
 const MARGIN: i32 = 12;
@@ -75,12 +95,12 @@ impl Card {
     }
 }
 
-/// Which windows a tour uses, for its card.
-fn windows_note(guide: &Guide) -> &'static str {
+/// Which windows `layout`'s tour uses, for its card.
+fn windows_note(guide: &Guide, layout: Layout) -> &'static str {
     if guide.uses_practice_windows() {
-        PRACTICE_WINDOWS
+        words(layout).practice_windows
     } else {
-        OWN_WINDOWS
+        words(layout).own_windows
     }
 }
 
@@ -268,7 +288,7 @@ impl LayoutTourWindow {
         // The offer and a tour have a card each: the one there goes when the
         // other, or nothing, is due.
         let stale = self.card.borrow().as_ref().is_some_and(|card| {
-            (card.steps.is_none() && !offering)
+            (card.steps.is_none() && offering != Some(card.layout))
                 || (card.steps.is_some() && layout != Some(card.layout))
         });
         if stale {
@@ -277,8 +297,8 @@ impl LayoutTourWindow {
             }
         }
         if self.card.borrow().is_none() {
-            if offering {
-                let card = self.build_offer();
+            if let Some(offered) = offering {
+                let card = self.build_offer(offered);
                 card.present();
                 self.card.replace(Some(card));
                 self.announce_offer();
@@ -298,9 +318,9 @@ impl LayoutTourWindow {
             return;
         };
         if let Some(card) = card.as_ref() {
-            let note = windows_note(guide);
-            let (title, _) = names(card.layout);
-            let text = format!("{title}. {OFFER} {note}");
+            let note = windows_note(guide, card.layout);
+            let Words { title, offer, .. } = words(card.layout);
+            let text = format!("{title}. {offer} {note}");
             crate::accessibility::announce(&card.window, &text);
         }
     }
@@ -312,7 +332,7 @@ impl LayoutTourWindow {
         let (Some(card), Some(guide)) = (card.as_ref(), self.guide.as_ref()) else {
             return;
         };
-        let note = windows_note(guide);
+        let note = windows_note(guide, card.layout);
         let noted = card.note.text() != note;
         let Some(steps) = card.steps.as_ref() else {
             if noted {
@@ -340,7 +360,7 @@ impl LayoutTourWindow {
         let mut text = format!("{step}. {prompt}");
         // The first showing says it too, after the tour's name.
         if noted {
-            let (title, _) = names(card.layout);
+            let title = words(card.layout).title;
             text = format!("{title}. {text}. {note}");
         }
         crate::accessibility::announce(&card.window, &text);
@@ -348,7 +368,7 @@ impl LayoutTourWindow {
 
     /// The layer surface both cards are, with their heading.
     fn build(&self, layout: Layout) -> (gtk::Window, gtk::Box) {
-        let (title, _) = names(layout);
+        let title = words(layout).title;
         let window = gtk::Window::new();
         window.set_application(Some(&self.app));
         window.set_title(Some(title));
@@ -401,18 +421,21 @@ impl LayoutTourWindow {
         button
     }
 
-    fn build_offer(self: &Rc<Self>) -> Card {
-        let layout = Layout::Scrolling;
+    fn build_offer(self: &Rc<Self>, layout: Layout) -> Card {
         let (window, body) = self.build(layout);
-        body.append(&label(OFFER, "layout-tour-prompt"));
-        let note = self.guide.as_ref().map_or(OWN_WINDOWS, windows_note);
+        let words = words(layout);
+        body.append(&label(words.offer, "layout-tour-prompt"));
+        let note = self
+            .guide
+            .as_ref()
+            .map_or(words.own_windows, |guide| windows_note(guide, layout));
         let note = label(note, "layout-tour-note");
         body.append(&note);
         let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         buttons.set_halign(gtk::Align::End);
-        buttons.append(&self.button("Skip", names(layout).1, Guide::decline));
-        buttons.append(&self.button("Take the tour", TAKE_NAME, |guide| {
-            guide.start(Layout::Scrolling)
+        buttons.append(&self.button("Skip", words.skip, Guide::decline));
+        buttons.append(&self.button("Take the tour", words.take, move |guide| {
+            guide.start(layout)
         }));
         body.append(&buttons);
         Card {
@@ -432,7 +455,7 @@ impl LayoutTourWindow {
         for child in [&step, &prompt, &note] {
             body.append(child);
         }
-        let skip = self.button("Skip", names(layout).1, Guide::skip);
+        let skip = self.button("Skip", words(layout).skip, Guide::skip);
         skip.set_halign(gtk::Align::End);
         body.append(&skip);
 

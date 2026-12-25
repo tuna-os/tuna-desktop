@@ -4504,10 +4504,6 @@ fn build(app: &adw::Application) {
             })
         };
         apply();
-        layout_tour.connect_mosaic_tour({
-            let apply = apply.clone();
-            move || apply()
-        });
         for settings in [app_settings, window_settings].into_iter().flatten() {
             let apply = apply.clone();
             settings.connect_changed(Some("current-workspace-only"), move |_, _| apply());
@@ -4836,7 +4832,7 @@ fn build(app: &adw::Application) {
     let shortcuts_overlay = shortcuts_overlay::ShortcutsOverlay::new(app.upcast_ref());
     if layout_tour.available() {
         let layout_tour = layout_tour.clone();
-        shortcuts_overlay.set_tour(move || layout_tour.start(layout_mode::Layout::Scrolling));
+        shortcuts_overlay.set_tour(move |layout| layout_tour.start(layout));
     }
 
     // GNOME's on-screen keyboard (#349): typed through the compositor,
@@ -5500,6 +5496,12 @@ fn build(app: &adw::Application) {
             settings.connect_changed(None, move |_, _| apply());
             std::mem::forget(settings);
         }
+        // The Mosaic tour takes and gives back its key with no setting
+        // changed: it can start and end with Mosaic already on.
+        layout_tour.connect_mosaic_tour({
+            let apply = apply.clone();
+            move || apply()
+        });
         // Scroll mode's own bindings come and go with it, and the up and
         // down workspace keys act only there.
         if let Some(layout) = layout_settings {

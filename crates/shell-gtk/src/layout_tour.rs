@@ -9,8 +9,8 @@
 //! runs on the open windows.
 //!
 //! Scrolling and Mosaic have a tour each. The user starts one from the Window
-//! Layout menu; the Scrolling one also from the keyboard shortcuts overlay, or
-//! from the one offer made when they first turn Scrolling on.
+//! Layout menu, from the keyboard shortcuts overlay, or from the one offer
+//! made when they first turn that layout on.
 
 use std::cell::{Cell, RefCell};
 
@@ -600,7 +600,7 @@ pub struct Guide {
     /// The layout when last looked at, to tell a switch from a rewrite.
     last: Cell<Layout>,
     /// Whether the offer waits for its answer.
-    offering: Cell<bool>,
+    offering: Cell<Option<Layout>>,
     /// Without one the tour runs on the open windows.
     host: RefCell<Option<Host>>,
     desktop: RefCell<Desktop>,
@@ -833,7 +833,7 @@ impl Guide {
         let Some(tour) = Tour::new(layout) else {
             return;
         };
-        self.offering.set(false);
+        self.offering.set(None);
         let now = layout_mode::current(&self.settings);
         let before = self
             .running
@@ -935,10 +935,10 @@ impl Guide {
     }
 
     /// The layout setting changed. A tour is over once it is not the tour's
-    /// layout, and the offer once it is not Scrolling: the steps cannot be
-    /// done then. A switch to Scrolling
-    /// makes the offer, unless a tour runs, the session is locked or
-    /// `may_offer` says no; an offer held back stays to be made later.
+    /// layout, and an offer once it is not the offered one: the steps cannot
+    /// be done then. A switch to Scrolling or Mosaic makes that layout's
+    /// offer, unless a tour runs, the session is locked or `may_offer` says
+    /// no; an offer held back stays to be made later.
     pub fn layout_changed(&self, may_offer: bool) {
         let now = layout_mode::current(&self.settings);
         let was = self.last.replace(now);
@@ -946,27 +946,28 @@ impl Guide {
             self.running.take();
             self.end_practice();
         }
-        if now != Layout::Scrolling {
-            self.offering.set(false);
-        } else if was != now
+        if self.offering.get().is_some_and(|layout| layout != now) {
+            self.offering.set(None);
+        }
+        if was != now
             && may_offer
             && !self.locked.get()
             && self.running.borrow().is_none()
             && take_offer(&self.settings, now)
         {
-            self.offering.set(true);
+            self.offering.set(Some(now));
         }
     }
 
-    /// Whether the offer is to be shown.
-    pub fn offering(&self) -> bool {
+    /// The layout whose tour is offered, while the offer is to be shown.
+    pub fn offering(&self) -> Option<Layout> {
         self.offering.get()
     }
 
-    /// The offer's Skip: remember it, and leave Scrolling on.
+    /// The offer's Skip: remember it, and leave the layout on.
     pub fn decline(&self) {
-        if self.offering.replace(false) {
-            remember_answer(&self.settings, Layout::Scrolling, Answer::Skip);
+        if let Some(layout) = self.offering.take() {
+            remember_answer(&self.settings, layout, Answer::Skip);
         }
     }
 
@@ -976,7 +977,7 @@ impl Guide {
     pub fn set_locked(&self, locked: bool) {
         self.locked.set(locked);
         if locked {
-            self.offering.set(false);
+            self.offering.set(None);
             self.skip();
         } else {
             self.go_back();
@@ -1247,15 +1248,15 @@ mod tests {
         for before in [Layout::Windowed, Layout::Mosaic] {
             let guide = unoffered(&fixture, before);
             switch(&guide, Layout::Scrolling, true);
-            assert!(guide.offering(), "from {before:?}");
+            assert!(guide.offering().is_some(), "from {before:?}");
             assert_eq!(offer_value(&guide), "offered");
             assert_eq!(guide.step(), None, "no tour until it is taken");
             // The same value written again changes nothing.
             guide.layout_changed(true);
-            assert!(guide.offering());
+            assert!(guide.offering().is_some());
             switch(&guide, before, true);
             switch(&guide, Layout::Scrolling, true);
-            assert!(!guide.offering(), "offered once");
+            assert!(guide.offering().is_none(), "offered once");
         }
     }
 
@@ -1266,7 +1267,7 @@ mod tests {
         let guide = unoffered(&fixture, Layout::Windowed);
         switch(&guide, Layout::Scrolling, true);
         guide.decline();
-        assert!(!guide.offering());
+        assert!(guide.offering().is_none());
         assert_eq!(offer_value(&guide), "skip");
         assert_eq!(layout_mode::current(&guide.settings), Layout::Scrolling);
         assert_eq!(guide.step(), None);
@@ -1275,7 +1276,7 @@ mod tests {
         let guide = unoffered(&fixture, Layout::Windowed);
         switch(&guide, Layout::Scrolling, true);
         guide.start(Layout::Scrolling);
-        assert!(!guide.offering());
+        assert!(guide.offering().is_none());
         assert_eq!(offer_value(&guide), "tour");
         assert_eq!(guide.step(), Some((1, 12)));
         // The user chose Scrolling before the tour: it stays on.
@@ -1283,7 +1284,7 @@ mod tests {
         assert_eq!(layout_mode::current(&guide.settings), Layout::Scrolling);
         switch(&guide, Layout::Windowed, true);
         switch(&guide, Layout::Scrolling, true);
-        assert!(!guide.offering());
+        assert!(guide.offering().is_none());
 
         let guide = unoffered(&fixture, Layout::Windowed);
         switch(&guide, Layout::Scrolling, true);
@@ -1297,7 +1298,7 @@ mod tests {
         let _guard = crate::test_dispatch_guard();
         let fixture = wm_fixture();
         let kept = |guide: &Guide, case: &str| {
-            assert!(!guide.offering(), "{case}");
+            assert!(guide.offering().is_none(), "{case}");
             assert_eq!(offer_value(guide), "not-offered", "{case}");
         };
         // On already when the shell starts.
@@ -1329,7 +1330,103 @@ mod tests {
         // The next switch offers it.
         switch(&guide, Layout::Windowed, true);
         switch(&guide, Layout::Scrolling, true);
-        assert!(guide.offering());
+        assert!(guide.offering().is_some());
+    }
+
+    /// A guide over settings where Mosaic's tour was not offered.
+    fn unoffered_mosaic(fixture: &SettingsFixture, layout: Layout) -> Guide {
+        let guide = guide(fixture, layout);
+        guide.settings.reset("mosaic-tour-offer");
+        guide
+    }
+
+    fn mosaic_offer_value(guide: &Guide) -> String {
+        guide.settings.string("mosaic-tour-offer").into()
+    }
+
+    #[test]
+    fn turning_mosaic_on_offers_its_tour_once() {
+        let _guard = crate::test_dispatch_guard();
+        let fixture = wm_fixture();
+        for before in [Layout::Windowed, Layout::Scrolling] {
+            let guide = unoffered_mosaic(&fixture, before);
+            switch(&guide, Layout::Mosaic, true);
+            assert_eq!(guide.offering(), Some(Layout::Mosaic), "from {before:?}");
+            assert_eq!(mosaic_offer_value(&guide), "offered");
+            assert_eq!(guide.step(), None, "no tour until it is taken");
+            switch(&guide, before, true);
+            assert_ne!(guide.offering(), Some(Layout::Mosaic), "closed on leaving");
+            assert_eq!(mosaic_offer_value(&guide), "offered", "unanswered");
+            switch(&guide, Layout::Mosaic, true);
+            assert!(guide.offering().is_none(), "offered once");
+        }
+    }
+
+    #[test]
+    fn both_answers_to_the_mosaic_offer_are_remembered() {
+        let _guard = crate::test_dispatch_guard();
+        let fixture = wm_fixture();
+        let guide = unoffered_mosaic(&fixture, Layout::Windowed);
+        guide.settings.reset("scrolling-tour-offer");
+        switch(&guide, Layout::Mosaic, true);
+        guide.decline();
+        assert!(guide.offering().is_none());
+        assert_eq!(mosaic_offer_value(&guide), "skip");
+        assert_eq!(offer_value(&guide), "not-offered");
+        assert_eq!(layout_mode::current(&guide.settings), Layout::Mosaic);
+
+        let guide = unoffered_mosaic(&fixture, Layout::Windowed);
+        switch(&guide, Layout::Mosaic, true);
+        guide.start(Layout::Mosaic);
+        assert!(guide.offering().is_none());
+        assert_eq!(mosaic_offer_value(&guide), "tour");
+        assert_eq!(guide.step(), Some((1, 5)));
+        guide.skip();
+        assert_eq!(layout_mode::current(&guide.settings), Layout::Mosaic);
+    }
+
+    #[test]
+    fn a_direct_switch_or_a_lock_closes_the_offer_unanswered() {
+        let _guard = crate::test_dispatch_guard();
+        let fixture = wm_fixture();
+        let guide = unoffered_mosaic(&fixture, Layout::Windowed);
+        guide.settings.reset("scrolling-tour-offer");
+        switch(&guide, Layout::Mosaic, true);
+        // Straight to Scrolling: its offer replaces Mosaic's.
+        switch(&guide, Layout::Scrolling, true);
+        assert_eq!(guide.offering(), Some(Layout::Scrolling));
+        guide.decline();
+        assert_eq!(offer_value(&guide), "skip");
+        assert_eq!(mosaic_offer_value(&guide), "offered");
+
+        let guide = unoffered_mosaic(&fixture, Layout::Windowed);
+        switch(&guide, Layout::Mosaic, true);
+        guide.set_locked(true);
+        assert!(guide.offering().is_none());
+        guide.decline();
+        assert_eq!(mosaic_offer_value(&guide), "offered");
+    }
+
+    #[test]
+    fn a_suppressed_mosaic_offer_is_kept_for_later() {
+        let _guard = crate::test_dispatch_guard();
+        let fixture = wm_fixture();
+        // On already when the shell starts.
+        let guide = unoffered_mosaic(&fixture, Layout::Mosaic);
+        guide.layout_changed(true);
+        assert!(guide.offering().is_none());
+        // May not offer, then locked.
+        switch(&guide, Layout::Windowed, true);
+        switch(&guide, Layout::Mosaic, false);
+        guide.set_locked(true);
+        switch(&guide, Layout::Windowed, true);
+        switch(&guide, Layout::Mosaic, true);
+        assert!(guide.offering().is_none());
+        assert_eq!(mosaic_offer_value(&guide), "not-offered");
+        guide.set_locked(false);
+        switch(&guide, Layout::Windowed, true);
+        switch(&guide, Layout::Mosaic, true);
+        assert!(guide.offering().is_some());
     }
 
     #[test]
@@ -1349,9 +1446,9 @@ mod tests {
         let guide = unoffered(&fixture, Layout::Windowed);
         switch(&guide, Layout::Scrolling, true);
         guide.set_locked(true);
-        assert!(!guide.offering());
+        assert!(guide.offering().is_none());
         guide.set_locked(false);
-        assert!(!guide.offering(), "an unlock brings no offer back");
+        assert!(guide.offering().is_none(), "an unlock brings no offer back");
         assert_eq!(offer_value(&guide), "offered");
         assert_eq!(layout_mode::current(&guide.settings), Layout::Scrolling);
 
@@ -1359,7 +1456,8 @@ mod tests {
             let guide = unoffered(&fixture, Layout::Windowed);
             switch(&guide, Layout::Scrolling, true);
             switch(&guide, chosen, true);
-            assert!(!guide.offering(), "{chosen:?}");
+            // Mosaic may make its own offer in its place.
+            assert_ne!(guide.offering(), Some(Layout::Scrolling), "{chosen:?}");
             assert_eq!(offer_value(&guide), "offered");
             guide.decline();
             assert_eq!(offer_value(&guide), "offered", "no card, no answer");
@@ -1666,7 +1764,7 @@ mod tests {
         assert_eq!(offer_value(&guide), "tour");
         guide.skip();
         switch(&guide, Layout::Scrolling, true);
-        assert!(!guide.offering(), "the tour just taken");
+        assert!(guide.offering().is_none(), "the tour just taken");
         // One that does not start answers nothing.
         let guide = unoffered(&fixture, Layout::Windowed);
         guide.set_locked(true);
@@ -1822,7 +1920,7 @@ mod tests {
             guide.skip();
             guide.layout_changed(true);
             assert_eq!(layout_mode::current(&guide.settings), before);
-            assert!(!guide.offering(), "from {before:?}");
+            assert!(guide.offering().is_none(), "from {before:?}");
             assert_eq!(offer_value(&guide), "not-offered", "from {before:?}");
         }
     }
