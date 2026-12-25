@@ -434,6 +434,13 @@ jobs:
         run: env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET xvfb-run -a cargo test --locked -p tuna-compositor --test session_lock_runtime -- --exact actual_runtime_grants_only_the_shell_lock_and_input_reaches_only_its_curtain --nocapture
         env:
           TUNA_REQUIRE_SESSION_LOCK_RUNTIME: "1"
+      # A revoked remote grant's touch contact in the actual runtime loop
+      # (#2922): the client gets wl_touch.cancel while it still has its
+      # wl_touch, and the loop wakes itself to retire the capability.
+      - name: Remote touch retirement runtime proof
+        run: env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET xvfb-run -a cargo test --locked -p tuna-compositor --test remote_touch_runtime
+        env:
+          TUNA_REQUIRE_REMOTE_TOUCH_RUNTIME: "1"
       # A real click on a text field that clipboard reads just gave focus
       # back to (#1288): the nested runtime and its supervised input method
       # keep the field focused, and the focus trace names who dropped it.

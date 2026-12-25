@@ -11,12 +11,13 @@
 //! Conventions follow `pointer_events.rs`.
 
 use std::os::unix::net::UnixStream;
+use std::time::Instant;
 
 use smithay::utils::{Logical, Point, Rectangle};
 use smithay::wayland::seat::WaylandFocus;
 use tuna_compositor::strip_swipe::SwipeTuning;
 use tuna_compositor::touch_gesture::{Allowed, Gesture, Output, TouchGestures};
-use tuna_compositor::windows::{ManagerInput, WindowManager};
+use tuna_compositor::windows::{ManagerInput, WindowManager, TOUCH_RETIRE_GRACE};
 use tuna_compositor::TestCompositor;
 use wayland_client::{
     protocol::{
@@ -597,6 +598,69 @@ fn a_compositor_claim_cancels_and_silences_the_fingers() {
     f.frame();
     sync(&mut f);
     assert_eq!(f.client.downs().last().map(|d| d.1), Some(2));
+}
+
+/// A revoked remote grant cancels its held contact and then takes its
+/// touchscreen along. GTK drops a `wl_touch.cancel` it has not processed
+/// when the touch capability goes, so the capability outlasts the cancel.
+#[test]
+fn a_retired_touchscreen_outlasts_the_cancel_of_its_contact() {
+    let mut f = fixture();
+    f.down(0, alpha());
+    f.frame();
+    sync(&mut f);
+    f.manager.claim_touches(&mut f.comp.state);
+    let retired = Instant::now();
+    f.manager.retire_touch_capability(retired);
+    f.manager
+        .retire_due_touch_capability(&mut f.comp.state, retired);
+    sync(&mut f);
+    sync(&mut f);
+    assert_eq!(f.client.count(&Seen::Cancel), 1);
+    assert!(f.client.touch.is_some(), "the cancel is not overtaken");
+    f.manager
+        .retire_due_touch_capability(&mut f.comp.state, retired + TOUCH_RETIRE_GRACE);
+    sync(&mut f);
+    sync(&mut f);
+    assert!(f.client.touch.is_none(), "then the capability goes");
+}
+
+/// A touchscreen that appears meanwhile keeps the capability.
+#[test]
+fn a_new_touchscreen_calls_off_a_pending_retirement() {
+    let mut f = fixture();
+    let retired = Instant::now();
+    f.manager.retire_touch_capability(retired);
+    f.manager.set_touch_capability(&mut f.comp.state, true);
+    f.manager
+        .retire_due_touch_capability(&mut f.comp.state, retired + TOUCH_RETIRE_GRACE);
+    sync(&mut f);
+    sync(&mut f);
+    assert!(f.client.touch.is_some());
+}
+
+/// The seat sync after an input dispatch keeps a pending retirement, and
+/// still drops an unplugged physical touchscreen at once.
+#[test]
+fn a_seat_sync_drops_touch_at_once_only_with_no_retirement_pending() {
+    let mut f = fixture();
+    let retired = Instant::now();
+    f.manager.retire_touch_capability(retired);
+    f.manager.sync_touch_capability(&mut f.comp.state, false);
+    sync(&mut f);
+    sync(&mut f);
+    assert!(f.client.touch.is_some(), "the grace period still runs");
+    assert_eq!(
+        f.manager.touch_retire_deadline(),
+        Some(retired + TOUCH_RETIRE_GRACE)
+    );
+    // A touchscreen plugged meanwhile, then unplugged.
+    f.manager.sync_touch_capability(&mut f.comp.state, true);
+    assert_eq!(f.manager.touch_retire_deadline(), None);
+    f.manager.sync_touch_capability(&mut f.comp.state, false);
+    sync(&mut f);
+    sync(&mut f);
+    assert!(f.client.touch.is_none(), "an unplug is not delayed");
 }
 
 #[test]
