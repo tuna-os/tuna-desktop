@@ -72,8 +72,10 @@ it and keeps the layout chosen.
 *Take the Mosaic Tour*, beside it in the menu, does the same for Mosaic in
 five steps: open a window, close one, open windows until one does not fit,
 drag one and let go, and turn Mosaic off. Super+Return opens windows while it
-runs. The drag step takes a pointer or a finger, or by keyboard a swap with
-Super+Ctrl+Shift and an arrow key.
+runs. The drag step takes a pointer or a finger, or by keyboard: focus a tiled
+window with Super+Ctrl and an arrow key, then swap it with Super+Ctrl+Shift and
+an arrow key. If the window that did not fit took you to another workspace, go
+back before that with Super+Page Up.
 
 Super+Shift+T switches to scrolling, and from it back to the layout before
 it, which can be Mosaic. The compositor keeps that layout in
