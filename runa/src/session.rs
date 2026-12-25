@@ -613,6 +613,8 @@ pub struct Ending {
     pub install: Option<bool>,
     /// The battery may not last for them.
     pub low_battery: bool,
+    /// The computer can restart into its boot menu, which Alt offers.
+    pub boot_menu: bool,
     /// Who else is signed in, with a picture.
     pub people: Vec<(String, Icon)>,
 }
@@ -900,6 +902,8 @@ pub enum Cmd {
     SwitchUser,
     /// The answer to the end-session dialog. `None` is Cancel.
     EndSession(Option<PowerAction>),
+    /// Restarts into the boot menu, from that dialog.
+    BootOptions,
     /// The check box of that dialog.
     InstallUpdates(bool),
     KeepDisplays(bool),

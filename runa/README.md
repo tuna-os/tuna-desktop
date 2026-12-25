@@ -77,6 +77,7 @@ runa/wellbeing target/debug runa/target/debug/runa-tuna   # screen time, breaks,
 runa/parent target/debug runa/target/debug/runa-tuna      # the time a parent allows, and tries to get past it
 runa/scrolling target/debug runa/target/debug/runa-tuna   # the scrolling layout, its tour, the coding agent's key
 runa/methods target/debug runa/target/debug/runa-tuna     # passwords beside an input method
+runa/touch target/debug runa/target/debug/runa-tuna       # a finger on the app grid and a folder
 runa/settings target/debug runa/target/debug/runa-tuna    # with Tuna Settings
 runa/fallback target/debug runa/target/debug/runa-tuna    # a computer without Vulkan
 runa/monitors runa/target/debug/runa-tuna runa/target/debug/examples/lock-says       # unplugs monitors, under sway

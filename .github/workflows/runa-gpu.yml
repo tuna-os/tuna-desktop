@@ -236,6 +236,10 @@ jobs:
         if: '!cancelled()'
         env: *programs
         run: runa/scrolling bin bin/runa-tuna
+      - name: A finger on the app grid
+        if: '!cancelled()'
+        env: *programs
+        run: runa/touch bin bin/runa-tuna
 
   gpu:
     needs: build

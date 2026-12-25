@@ -276,6 +276,7 @@ fn popup(view: fn(&Popup, &mut Cx<Popup>) -> El, s: Session) -> Surface<Popup> {
             session,
             cmds,
             shown: true,
+            alt: false,
         },
         view,
         (600.0, 260.0),
@@ -660,6 +661,7 @@ pub fn over_the_screen(view: fn(&Popup, &mut Cx<Popup>) -> El, s: Session) -> Su
         session,
         cmds,
         shown: true,
+        alt: false,
     };
     Surface::new(make, view, (1280.0, 800.0), s)
 }
@@ -689,6 +691,7 @@ fn a_restart_says_who_is_signed_in_and_offers_updates() {
         let ending = Ending {
             install,
             low_battery,
+            boot_menu: false,
             people: people.map(|(name, icon)| (name.into(), icon)).into(),
         };
         let session = Session {
@@ -716,6 +719,36 @@ fn a_restart_says_who_is_signed_in_and_offers_updates() {
         !read.contains("Install") && !read.contains("battery"),
         "{read}"
     );
+}
+
+#[test]
+fn alt_offers_the_boot_menu_of_a_restart() {
+    let with = |boot_menu| {
+        let mut asks = log_out();
+        let restart = Cmd::EndSession(Some(PowerAction::Restart));
+        asks.buttons[1] = ("Restart", restart);
+        let session = Session {
+            dialog: Some(asks),
+            ending: Some(Ending {
+                boot_menu,
+                ..Ending::default()
+            }),
+            ..session()
+        };
+        over_the_screen(dialogs::dialog, session)
+    };
+    let alt = |dialog: &mut Surface<Popup>, on| {
+        dialog.runtime.update(move |p, _| p.alt = on);
+        dialog.settle();
+        let read = dialog.read();
+        (read.contains("Boot Options"), read.contains("answer-1"))
+    };
+    let mut dialog = with(true);
+    assert_eq!(alt(&mut dialog, false), (false, true));
+    assert_eq!(alt(&mut dialog, true), (true, false));
+    assert_eq!(dialog.click("boot-options"), [Cmd::BootOptions]);
+    assert_eq!(alt(&mut dialog, false), (false, true));
+    assert_eq!(alt(&mut with(false), true), (false, true));
 }
 
 #[test]

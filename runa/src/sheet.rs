@@ -14,7 +14,7 @@ use crate::keynav::{self, Step};
 use crate::launcher::{Do, Folder, Item, View};
 use crate::session::{Cmd, Cmds, Session};
 use crate::spot::Spot;
-use crate::turning::{Turn, Turning};
+use crate::turning::Turning;
 use crate::words::tr_or;
 use crate::zoom;
 
@@ -184,7 +184,22 @@ impl Sheet {
         }
     }
 
+    /// As the grid's.
+    fn swiped(&mut self, d: &Drag, carried: bool, tx: &mut Tx) -> bool {
+        if self.drag.held.is_some() || !self.turning.takes(d, carried) {
+            return false;
+        }
+        let pages = self.folder().map_or(0, |f| f.apps.len().div_ceil(PAGE));
+        let width = card_at(self.session.screen)[2];
+        let turn = self.turning.finger(d, self.page, pages, width, tx.clock());
+        turn.apply(&mut self.page, tx);
+        true
+    }
+
     fn dragged(&mut self, app: &str, d: &mut Drag, tx: &mut Tx) {
+        if self.swiped(d, true, tx) {
+            return;
+        }
         let session = self.session.clone();
         let folder = self.folder().map(|f| f.id.clone());
         let [left, top, width, height] = card_at(session.screen);
@@ -357,17 +372,18 @@ fn folder_view(s: &Sheet, folder: &Folder) -> El {
         ))
         .child(grid::dots(count, s.page, &s.turning, Sheet::turn_to))
         .on_wheel(move |s: &mut Sheet, w, tx| {
-            let now = tx.clock();
-            match s.turning.wheel(&w, s.page, count, card_width, now) {
-                Turn::Nothing => tx.live_only(),
-                Turn::Moved => tx.instant(),
-                Turn::To(page) => {
-                    s.page = page;
-                    tx.animated();
-                }
-            }
+            let turn = s.turning.wheel(&w, s.page, count, card_width, tx.clock());
+            turn.apply(&mut s.page, tx);
             true
         });
+    // A finger in the name selects.
+    let card = match s.name {
+        Some(_) => card,
+        None => card
+            .on_drag(|s: &mut Sheet, d, tx| _ = s.swiped(d, false, tx))
+            .claims_drag_axis(true)
+            .drag_threshold(grid::FINGERS_ONLY),
+    };
     let close = |s: &mut Sheet| s.send(Do::CloseFolder);
     let shade = el()
         .absolute(0.0, shell::panel_height())
