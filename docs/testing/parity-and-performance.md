@@ -216,6 +216,14 @@ The sampled values from run 51787792910 are written into
 `thumbnail_add_and_collapse_match_the_gnome_51_capture`
 (`crates/compositor/src/overview.rs`); no reference file is committed.
 
+`scripts/tuna-gnome-reference --overview-drag`
+(`tests/gnome-reference/overview-drag.js`) presses a window preview with a
+virtual pointer, drags it, and releases it over the wallpaper, sampling the
+preview, the dash and the thumbnails strip the same way.
+`scripts/tuna-overview-drag-reference` distils it, and the
+`gnome-reference-capture` workflow runs both with mode `overview-drag`. The
+capture mode exists, but no reference has been taken or compared yet.
+
 `scripts/tuna-gnome-reference --overview-hover-panel`
 (`tests/gnome-reference/overview-hover-panel.js`) moves a virtual pointer onto a
 window preview in the window picker and off it again, and samples the preview's
