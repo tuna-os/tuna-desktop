@@ -27,6 +27,7 @@
 - cargo:mosaic_events_report_a_keyboard_swap_as_a_drop
 - cargo:a_mosaic_prompt_leaves_out_a_swap_chord_bound_elsewhere
 - cargo:finishing_a_tour_restores_the_layout_and_offers_nothing
+- cargo:finishing_a_tour_started_with_its_layout_on_stays_in_it
 - cargo:the_mosaic_swap_step_says_how_to_reach_a_tiled_window
 - cargo:a_layout_read_is_stale_only_when_taken_before_the_write
 - cargo:turning_mosaic_on_offers_its_tour_once
@@ -129,7 +130,7 @@ Compositor tests with real Wayland clients prove it in the desktop-proofs lane.
 `crates/compositor/src/mosaic_events.rs` does the same for Mosaic and sends `mosaic_event`: a window opened, closed, did not fit or was dropped after a drag, and Mosaic was left; G-MOSAIC-TOUR-EVENTS proves it. The Mosaic tour has five steps on the same card, practice windows and way back; the shell grabs Super+Return while it runs.
 G-MOSAIC-TOUR in the gtk-shell lane starts it from the menu, takes its first step with Super+Return and leaves it with Skip.
 Its drag step is done with a pointer or finger drag, or with a keyboard swap (Super+Ctrl+Shift+arrows), which is reported as a drop; the card names those chords, leaving out one the user bound to something else. The window that did not fit has the focus and no place to swap, so the card also names the chords that focus a tiled window, and the one back from the workspace `new-workspace` overflow takes the view to.
-Finishing a tour's last step turns the layout from before the tour back on, also when the step's keys switch to another; leaving the layout at an earlier step keeps the one chosen. At that last step the shell waits for the setting to change, not only for the compositor's report, and the compositor ignores only a read taken before its own write of the setting ran, so the restore cannot be lost under that write.
+Finishing a tour's last step turns the layout from before the tour back on, also when the step's keys switch to another, so a tour taken with its layout already on, as from the offer card, ends in that layout; leaving the layout at an earlier step keeps the one chosen. At that last step the shell waits for the setting to change, not only for the compositor's report, and the compositor ignores only a read taken before its own write of the setting ran, so the restore cannot be lost under that write.
 G-MOSAIC-TOUR-END starts the Mosaic tour from the shortcuts overlay and takes all 5 steps with default keys alone, checking at each that the card shows the step; after the last, the card and every practice window are gone, the layout is Windowed again and no user window has moved.
 The shell has the steps (`crates/shell-gtk/src/layout_tour.rs`) and shows them on a card (`crates/shell-gtk/src/layout_tour_window.rs`) that the Window Layout menu opens.
 A workspace switched back to in scroll mode focuses the column it was left on, which step 10 relies on.

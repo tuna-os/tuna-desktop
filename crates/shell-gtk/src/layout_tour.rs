@@ -699,8 +699,9 @@ type Host = Box<dyn Fn(Request) -> Option<u64>>;
 /// A [`Tour`] under way.
 struct Running {
     tour: Tour,
-    /// The layout to go back to, when the tour turned its own on.
-    before: Option<Layout>,
+    /// The layout that was on as the tour started, to go back to: its own,
+    /// when that was on already.
+    before: Layout,
     /// The parts still to come in the whole tour; `None` for one on its own.
     rest: Option<&'static [Layout]>,
     /// A window was reported open with none of the user's listed: a
@@ -1000,13 +1001,11 @@ impl Guide {
         }
         let tour = Tour::new(layout);
         self.offering.set(None);
-        let now = layout_mode::current(&self.settings);
         let before = self
             .running
             .borrow()
             .as_ref()
-            .and_then(|running| running.before)
-            .or_else(|| (now != layout).then_some(now));
+            .map_or_else(|| layout_mode::current(&self.settings), |r| r.before);
         let mut next = Some(Running {
             tour,
             before,
@@ -1049,8 +1048,8 @@ impl Guide {
         match rest {
             Some([next, rest @ ..]) => self.begin(*next, Some(rest)),
             Some([]) | None => {
-                if let Some(before) = self.running.take().and_then(|r| r.before) {
-                    self.restore(before);
+                if let Some(running) = self.running.take() {
+                    self.restore(running.before);
                 }
                 self.end_practice();
             }
@@ -1166,7 +1165,7 @@ impl Guide {
         let now = layout_mode::current(&self.settings);
         let before = running
             .filter(|running| running.tour.layout == now)
-            .and_then(|running| running.before);
+            .map(|running| running.before);
         if let Some(before) = before {
             self.restore(before);
         }
@@ -2568,6 +2567,33 @@ mod tests {
             assert!(!guide.handle(MosaicEvent::LayoutLeft));
             guide.layout_changed(true);
             assert_eq!(guide.offering(), None, "{reported_first}");
+        }
+    }
+
+    #[test]
+    fn finishing_a_tour_started_with_its_layout_on_stays_in_it() {
+        let _guard = crate::test_dispatch_guard();
+        let fixture = wm_fixture();
+        let scrolling = SCROLLING.map(|step| step.done);
+        let mosaic = MOSAIC_EVENTS.map(Reported::from);
+        // The offer card's way in: the user turned the layout on, then took
+        // the tour. The last step's keys leave it.
+        for (layout, events) in [
+            (Layout::Scrolling, &scrolling[..]),
+            (Layout::Mosaic, &mosaic[..]),
+        ] {
+            for key in ["scrolling-tour-offer", "mosaic-tour-offer"] {
+                fixture.settings("org.tuna.shell.wm").reset(key);
+            }
+            let guide = guide(&fixture, layout);
+            guide.start(layout);
+            for event in events {
+                assert!(report(&guide, *event), "{event:?}");
+            }
+            assert_eq!(guide.step(), None);
+            assert_eq!(layout_mode::current(&guide.settings), layout);
+            guide.layout_changed(true);
+            assert_eq!(guide.offering(), None, "{layout:?}");
         }
     }
 
