@@ -26,7 +26,7 @@ use crate::conditions::Watch;
 use crate::drive::{Drive, DriveError, Event, ItemState, Overall, Sink};
 use crate::engine::{Access, EngineError, Share, ShareKind, Version};
 use crate::pause::{Conditions, Pause, Reason};
-use crate::schedule::{Alarm, Schedule, Woken};
+use crate::schedule::{Alarm, Quiet, Schedule, Woken};
 
 mod location;
 mod recent;
@@ -909,8 +909,8 @@ fn stop_workers(state: &mut State) {
 }
 
 /// Syncs the drives that `connection` [serves](serve): each at once, and again
-/// after each delay of the `schedule`, until the result is dropped or the
-/// connection closes. Each drive has a thread of its own, so a slow one does
+/// after each delay of the `schedule`, or sooner after a local change, until
+/// the result is dropped or the connection closes. Each drive has a thread of its own, so a slow one does
 /// not delay the others, and one that is added later gets its own too. While
 /// paused no sync starts, and the end of the pause starts one. A second call
 /// replaces the first.
@@ -951,6 +951,10 @@ fn keep_syncing(
     let mut delay = Duration::ZERO;
     // `None` is never, for a delay beyond what the clock can tell.
     let mut due = Some(Instant::now());
+    // Before this, changes do not start a sync.
+    let mut earliest = due;
+    // Before the first sync, which so finds what was there before.
+    crate::watch::start(drive.root(), alarm);
     loop {
         // Also asks to be woken when it closes.
         if closed
@@ -958,19 +962,31 @@ fn keep_syncing(
             .poll(&mut Context::from_waker(&waker))
             .is_ready()
         {
-            return;
+            break;
         }
         // The end of a pause wakes, so there is nothing to wait for before.
-        match alarm.wait(due.filter(|_| !drive.paused())) {
-            Woken::Stopped => return,
+        let running = !drive.paused();
+        let quiet = earliest.filter(|_| running).map(|earliest| Quiet {
+            period: schedule.quiet,
+            earliest,
+        });
+        match alarm.wait(due.filter(|_| running), quiet) {
+            Woken::Stopped => break,
             Woken::Watched => continue,
             Woken::Resumed => {
                 delay = Duration::ZERO;
                 due = Some(Instant::now());
             }
-            Woken::Due => {}
+            Woken::Changed | Woken::Due => {}
         }
         if drive.paused() {
+            continue;
+        }
+        // What changed until now, this sync sees.
+        let changes = alarm.take_changes();
+        let timed = due.is_some_and(|due| due <= Instant::now());
+        let files = changes.files.iter().map(|path| path.as_str());
+        if !timed && !changes.unknown && !drive.has_changes(files) {
             continue;
         }
         let started = Instant::now();
@@ -979,7 +995,10 @@ fn keep_syncing(
         let failed = result.map_or(true, |report| !report.failed.is_empty());
         delay = schedule.delay(delay, ended - started, failed);
         due = ended.checked_add(delay);
+        earliest = ended.checked_add(schedule.rest(delay, ended - started, failed));
     }
+    // Ends the watch too.
+    alarm.stop();
 }
 
 /// Automatic pausing of a service. Dropping it stops following the conditions
@@ -1054,7 +1073,7 @@ fn keep_following(
         if watch.step(alarm) {
             shared.set_conditions(alarm, watch.conditions());
             shared.signal_pause(emitter);
-        } else if alarm.wait(None) == Woken::Stopped {
+        } else if alarm.wait(None, None) == Woken::Stopped {
             break;
         }
     }

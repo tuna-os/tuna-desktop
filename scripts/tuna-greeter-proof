@@ -1648,7 +1648,7 @@ sleep 0.2
 xdotool mousemove --window "$WID" $((ax + aw / 2)) $((ay + ah / 2))
 # GTK waits 500 ms of hover, then a loaded host takes its time to map it.
 cstate "($tip_count) == 1" 20 ||
-    fail G-GREETER-TOOLTIP-CLOSE "the tooltip surface never mapped: $(jq -c '[.layers[] | {namespace, popups: [.popups[].rect]}]' "$CSTATE"); the greeter saw:$(hover_seen)"
+    fail G-GREETER-TOOLTIP-CLOSE "the tooltip surface never mapped: $(jq -c '[.layers[] | {namespace, popups: [.popups[].rect]}]' "$CSTATE"); pointer $(jq -c '[.pointer_position, .pointer_focus]' "$CSTATE"); the greeter saw:$(hover_seen)"
 twait "$m" "greeter a11y tooltip query" 5 >/dev/null ||
     fail G-GREETER-TOOLTIP-CLOSE "the tooltip mapped with no traced query; the greeter saw:$(hover_seen)"
 tip_shot F-tip-shown 100 $((80 * 14 + 1)) || fail G-GREETER-TOOLTIP-CLOSE "no tooltip appeared below the button ($tip_px pixels changed)"

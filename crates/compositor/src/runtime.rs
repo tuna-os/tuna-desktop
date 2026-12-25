@@ -3949,6 +3949,8 @@ impl Runtime {
         let thumbnails: Vec<serde_json::Value> = transition_scene
             .iter()
             .flat_map(|l| l.thumbnails.iter())
+            // A leaving one is no click target, and its number is stale.
+            .filter(|t| !t.leaving)
             .map(|t| {
                 serde_json::json!({
                     "workspace": t.workspace,
@@ -4650,6 +4652,10 @@ impl Runtime {
             let pos = self.manager.pointer_pos();
             [pos.x, pos.y]
         }));
+        // The layer surface the pointer is on (null: a window or nothing).
+        doc["pointer_focus"] = serde_json::json!((!self.is_locked())
+            .then(|| crate::layer::pointer_focus_namespace(&self.state))
+            .flatten());
         doc["interactive_move_window"] = serde_json::json!(if self.is_locked() {
             None
         } else {

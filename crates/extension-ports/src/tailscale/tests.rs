@@ -635,8 +635,8 @@ fn loop_publishes_patches_and_republishes() {
         open_folders: false,
     };
     let port = std::thread::spawn(move || {
-        let mut ext = Extension::over(ext_end, ID).unwrap();
-        run(&mut ext, &api, "user", &desktop)
+        let ext = Extension::over(ext_end, ID).unwrap();
+        run(ext, &api, "user", &desktop)
     });
     let mut s = Session::new(&manifest(), &BTreeSet::new(), Instant::now());
     let mut frames = FrameReader::new();
@@ -724,8 +724,8 @@ fn a_wedged_daemon_does_not_stop_the_heartbeat() {
     };
     let (shell, ext_end) = UnixStream::pair().unwrap();
     std::thread::spawn(move || {
-        let mut ext = Extension::over(ext_end, ID).unwrap();
-        let _ = run(&mut ext, &api, "user", &desktop);
+        let ext = Extension::over(ext_end, ID).unwrap();
+        let _ = run(ext, &api, "user", &desktop);
     });
     let mut s = Session::new(&manifest(), &BTreeSet::new(), Instant::now());
     let mut frames = FrameReader::new();

@@ -751,6 +751,13 @@ impl Drive {
         Some(unsynced)
     }
 
+    /// Whether a sync would upload one of the files at `paths`: not so for
+    /// what a sync wrote itself.
+    pub(crate) fn has_changes<'a>(&self, paths: impl IntoIterator<Item = &'a str>) -> bool {
+        let mut paths = paths.into_iter().filter_map(RelPath::new);
+        paths.any(|path| self.would_upload(&path))
+    }
+
     /// Whether a file that is not on the remote has content to upload. One
     /// that cannot be read has not: syncing it gives the error.
     fn would_upload(&self, path: &RelPath) -> bool {

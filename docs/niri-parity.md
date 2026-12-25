@@ -550,7 +550,8 @@ in [#2005](https://github.com/tuna-os/tuna-desktop/issues/2005). Until then
 the "In the strip" table [above](#turning-it-on) is what the keys do.
 [ADR 0019](adr/0019-scroll-mode-output-model.md) is the output model:
 the outputs keep sharing one workspace list, and each gets its own strip and
-view offset. Only its first two slices are implemented: the one strip follows
+view offset. Only its first two slices, and the view per strip from its third,
+are implemented: the one strip follows
 the primary, and its columns are not drawn and take no input on other outputs.
 
 The chords are decided, for scroll mode only; GNOME mode keeps every GNOME 51

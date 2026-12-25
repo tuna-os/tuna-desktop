@@ -229,6 +229,27 @@ def thread_switches(pid):
     return vol, invol
 
 
+def thread_stats(pid):
+    """{tid: (name, CPU ticks, voluntary switches)} of PID's live threads."""
+    out = {}
+    try:
+        tids = os.listdir(f"/proc/{pid}/task")
+    except OSError:
+        return out
+    for tid in tids:
+        stat = read(f"/proc/{pid}/task/{tid}/stat")
+        if not stat:
+            continue
+        rest = stat[stat.rfind(")") + 2:].split()
+        name = stat[stat.find("(") + 1:stat.rfind(")")]
+        vol = 0
+        for line in read(f"/proc/{pid}/task/{tid}/status").splitlines():
+            if line.startswith("voluntary_ctxt_switches:"):
+                vol = int(line.split()[1])
+        out[tid] = (name, int(rest[11]) + int(rest[12]), vol)
+    return out
+
+
 def proc_status(pid):
     out = {}
     for line in read(f"/proc/{pid}/status").splitlines():
@@ -505,6 +526,9 @@ class Sampler(threading.Thread):
                 if sw:
                     info["vol"] = max(info.get("vol", 0), sw[0])
                     info["invol"] = max(info.get("invol", 0), sw[1])
+                # A new dict each time, so snapshots keep theirs; exited
+                # threads keep their last figures.
+                info["threads"] = {**info.get("threads", {}), **thread_stats(pid)}
             info.setdefault("vol", 0)
             info.setdefault("invol", 0)
             info["alive"] = True
@@ -1081,6 +1105,33 @@ def group_delta(a, b, group, seconds):
             "wakeups": vol, "wakeups_per_s": round(vol / seconds, 2)}
 
 
+def attribution(a, b, group):
+    """The group's CPU and wakeups between two snapshots, by process name
+    and by thread name (a pool's "-N" suffix dropped), most CPU first. A
+    process's CPU includes its exited threads'."""
+    processes, threads = {}, {}
+    for key, info in b["procs"].items():
+        if info["group"] != group:
+            continue
+        base = a["procs"].get(key, {})
+        total = processes.setdefault(info["name"], [0, 0])
+        total[0] += info["cpu"] - base.get("cpu", 0)
+        total[1] += info["vol"] - base.get("vol", 0)
+        for tid, (name, cpu, vol) in info.get("threads", {}).items():
+            _, cpu0, vol0 = base.get("threads", {}).get(tid, (name, 0, 0))
+            total = threads.setdefault((info["name"], re.sub(r"-\d+$", "", name)), [0, 0])
+            total[0] += cpu - cpu0
+            total[1] += vol - vol0
+
+    def ranked(totals):
+        return sorted(totals.items(), key=lambda item: (-item[1][0], -item[1][1], item[0]))
+
+    return {"by_process": [{"process": name, "cpu_s": round(cpu / HZ, 3), "wakeups": vol}
+                           for name, (cpu, vol) in ranked(processes)],
+            "by_thread": [{"process": process, "thread": thread, "cpu_s": round(cpu / HZ, 3), "wakeups": vol}
+                          for (process, thread), (cpu, vol) in ranked(threads)]}
+
+
 def group_memory(snap, group):
     tot = {"pss": 0, "rss": 0, "uss": 0, "swap_pss": 0}
     for key, m in snap["smaps"].items():
@@ -1101,10 +1152,16 @@ def process_table(snap):
     return sorted(rows, key=lambda r: -r["pss_mib"])
 
 
+# The phases of the parity budget (bench_parity.py).
+ATTRIBUTED = ("idle1", "overview", "appgrid")
+
+
 def summarise(name, a, b, rows, extra, sampler):
     seconds = (b["t"] - a["t"]) / 1e6
     desktop = group_delta(a, b, "desktop", seconds)
     desktop.update(group_memory(b, "desktop"))
+    if name in ATTRIBUTED:
+        desktop.update(attribution(a, b, "desktop"))
     samples = [r for r in rows if r["phase"] == name]
     peaks = [r["desktop_pss_kib"] for r in samples if r.get("desktop_pss_kib") is not None]
     desktop["pss_mib_max"] = mib(max(peaks)) if peaks else desktop["pss_mib"]

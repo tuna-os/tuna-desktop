@@ -73,6 +73,8 @@ pub struct AuthPort {
     /// Whether web login may run (`org.gnome.login-screen
     /// enable-switchable-authentication`).
     pub web_login_enabled: Rc<dyn Fn() -> bool>,
+    /// `org.gnome.desktop.screensaver restart-enabled`.
+    pub restart_enabled: Rc<dyn Fn() -> bool>,
 }
 
 impl Host for AuthPort {
@@ -586,7 +588,7 @@ impl LockUi {
             let weak = Rc::downgrade(&ui);
             settings.connect_changed(Some(crate::power::KEY_RESTART_ENABLED), move |_, _| {
                 if let Some(ui) = weak.upgrade() {
-                    ui.sync_power_menu();
+                    ui.power_rule_changed();
                 }
             });
             std::mem::forget(settings);
@@ -596,7 +598,7 @@ impl LockUi {
             let weak = Rc::downgrade(&ui);
             lockdown.connect_changed(Some("disable-log-out"), move |_, _| {
                 if let Some(ui) = weak.upgrade() {
-                    ui.sync_power_menu();
+                    ui.power_rule_changed();
                 }
             });
             std::mem::forget(lockdown);
@@ -1132,18 +1134,39 @@ impl LockUi {
         self.sync_power_menu();
     }
 
+    /// A key that decides what the lock screen offers has changed: its rows
+    /// and an open confirmation follow.
+    fn power_rule_changed(&self) {
+        self.sync_power_menu();
+        let power = self.power_ui.borrow().clone();
+        if let Some(power) = power {
+            power.lock_rule_changed();
+        }
+    }
+
+    /// [`crate::power::lock_card_allowed`], read live.
+    fn card_allowed(&self, action: crate::power::Action) -> bool {
+        crate::power::lock_card_allowed(
+            action,
+            (self.port.restart_enabled)(),
+            crate::lockdown::read().entry_visibility().log_out,
+        )
+    }
+
     /// Show, refresh or hide the end-session confirmation on every lock
-    /// surface, and say where it is seen.
+    /// surface, and say where it is seen. One the lock screen may not show
+    /// waits for the unlock.
     fn set_card(&self, card: Option<crate::power::LockCard>) -> DialogPlace {
         let screens = self.screens.borrow();
-        let place = if !screens.is_empty() {
+        let allowed = card.as_ref().is_none_or(|c| self.card_allowed(c.action));
+        let place = if !screens.is_empty() && allowed {
             DialogPlace::LockScreen
-        } else if self.wants_lock.get() {
+        } else if !screens.is_empty() || self.wants_lock.get() {
             DialogPlace::Nowhere
         } else {
             DialogPlace::Overlay
         };
-        *self.open_card.borrow_mut() = card.filter(|_| place != DialogPlace::Overlay);
+        *self.open_card.borrow_mut() = card.filter(|_| allowed && place != DialogPlace::Overlay);
         let card = self.open_card.borrow();
         let was_open = self.card_open();
         if card.is_some() && !was_open {
@@ -1337,7 +1360,7 @@ impl LockUi {
         self.power_ui.borrow().as_ref().is_some_and(|ui| {
             crate::power::lock_power_action_visible(
                 action,
-                crate::power::restart_enabled(),
+                (self.port.restart_enabled)(),
                 ui.actions(),
                 crate::lockdown::read().entry_visibility().log_out,
             )
@@ -1347,7 +1370,7 @@ impl LockUi {
     fn sync_power_menu(&self) {
         let visible = self.power_ui.borrow().as_ref().is_some_and(|ui| {
             crate::power::lock_power_actions_visible(
-                crate::power::restart_enabled(),
+                (self.port.restart_enabled)(),
                 ui.actions(),
                 crate::lockdown::read().entry_visibility().log_out,
             )
@@ -1903,8 +1926,12 @@ impl LockUi {
             card_confirm.connect_clicked(move |_| {
                 if let Some(ui) = weak.upgrade() {
                     let power = ui.power_ui.borrow().clone();
-                    if let Some(power) = power {
+                    let Some(power) = power else { return };
+                    // Read again: a stale card must not end the session.
+                    if power.asks_for().is_some_and(|a| ui.card_allowed(a)) {
                         power.confirm_from_lock();
+                    } else {
+                        power.lock_rule_changed();
                     }
                 }
             });
@@ -2582,6 +2609,7 @@ mod auth_transport_ui_tests {
         unlocks: Cell<u32>,
         smartcard: Cell<bool>,
         web_login: Cell<bool>,
+        restart: Cell<bool>,
         /// The id the next `Unlock` gets, `None` = unsendable.
         unlock_next: Cell<Option<u64>>,
     }
@@ -2629,6 +2657,10 @@ mod auth_transport_ui_tests {
             web_login_enabled: {
                 let calls = calls.clone();
                 Rc::new(move || calls.web_login.get())
+            },
+            restart_enabled: {
+                let calls = calls.clone();
+                Rc::new(move || calls.restart.get())
             },
         }
     }
@@ -3765,8 +3797,9 @@ mod auth_transport_ui_tests {
     /// The end-session confirmation on the lock screen (#365), with the
     /// production dialog behind it: modal for keys, clicks and the wheel;
     /// its countdown never runs unseen while the lock surfaces are gone;
-    /// and it moves to and from the overlay window as the session is
-    /// unlocked and locked.
+    /// it moves to and from the overlay window as the session is unlocked
+    /// and locked; and what the lock screen doesn't offer waits for the
+    /// unlock, unseen and unanswered.
     ///
     /// GTK runs on one thread of a process, so this runs only where the
     /// gtk-shell job admits it, alone; the job requires the pass marker,
@@ -3813,6 +3846,7 @@ mod auth_transport_ui_tests {
         };
 
         // Modal: only the card's own keys do anything.
+        calls.restart.set(true);
         power.open_restart(60);
         let (card, cancel, confirm, curtain) = parts();
         assert!(card.is_visible() && cancel.is_focus());
@@ -3982,13 +4016,55 @@ mod auth_transport_ui_tests {
         ui.wants_lock.set(true);
         let window = ui.screen(None, None);
         window.present();
-        let (card, _, confirm, curtain) = parts();
+        let (card, _, confirm, _) = parts();
         assert!(pump_until(Duration::from_secs(3), || card.is_visible()));
         assert!(!power.open_state().1, "the overlay stayed behind the lock");
         assert!(power.open_state().0.is_some());
         confirm.emit_clicked();
         assert!(!card.is_visible());
         assert_eq!(power.open_state().0, None, "confirmed");
+
+        // Opened before the lock, and not to be had from the lock screen:
+        // it isn't shown there, its countdown waits, and it is back after.
+        calls.restart.set(false);
+        ui.release_screens();
+        ui.wants_lock.set(false);
+        for action in [crate::power::Action::Restart, crate::power::Action::LogOut] {
+            power.open_action(action, 2);
+            assert!(power.open_state().1);
+            ui.wants_lock.set(true);
+            let window = ui.screen(None, None);
+            window.present();
+            let (card, ..) = parts();
+            pump(3500);
+            assert!(!card.is_visible(), "{action:?} is on the lock screen");
+            assert_eq!(power.open_state(), (Some(2), false), "{action:?} ran out");
+            ui.release_screens();
+            ui.wants_lock.set(false);
+            assert!(
+                pump_until(Duration::from_secs(3), || power.open_state().1),
+                "{action:?} is gone after the unlock"
+            );
+            power.cancel_from_lock();
+        }
+
+        // The setting is followed while the card is up, and a card it no
+        // longer allows can't be confirmed.
+        ui.wants_lock.set(true);
+        let window = ui.screen(None, None);
+        window.present();
+        calls.restart.set(true);
+        power.open_restart(60);
+        let (card, _, confirm, curtain) = parts();
+        assert!(card.is_visible());
+        calls.restart.set(false);
+        confirm.emit_clicked();
+        assert!(!card.is_visible(), "the card stayed up");
+        assert!(power.open_state().0.is_some(), "a stale card was confirmed");
+        calls.restart.set(true);
+        power.lock_rule_changed();
+        assert!(card.is_visible(), "the setting is back, the card isn't");
+        power.cancel_from_lock();
 
         // Control: without the card the same input lifts the curtain.
         assert_eq!(curtain.active(), Page::Clock);
@@ -4001,7 +4077,7 @@ mod auth_transport_ui_tests {
         assert!(press(&window, Key::a));
         assert_eq!(curtain.active(), Page::Prompt);
         println!(
-            "LOCK-POWER-CARD pass the lock screen's confirmation keeps keys, clicks and the wheel from the prompt; a newer Open takes it away at once; its countdown waits while no lock surface shows it; it moves to the overlay on unlock and back on lock"
+            "LOCK-POWER-CARD pass the lock screen's confirmation keeps keys, clicks and the wheel from the prompt; a newer Open takes it away at once; its countdown waits while no lock surface shows it; it moves to the overlay on unlock and back on lock; without restart-enabled it waits for the unlock instead"
         );
     }
 
