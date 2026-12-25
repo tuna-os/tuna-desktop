@@ -150,5 +150,7 @@ The close button's input region and the compositor's hold region (`PreviewInfo::
 The compositor grows the window as GNOME does, so that its longer side gains 5 px a side (windowPreview.js `showOverlay`, `WINDOW_ACTIVE_SIZE_INC`); the published rectangle grows each side by its share, rounded to whole pixels (`preview_hover_growth`, which the shell inverts to find the resting preview), and the close button's hold region follows.
 The capture sampled only a 608x456 preview, so the portrait and square cases rest on the windowPreview.js formula, not on a measured frame.
 
+A capture mode for the thumbnails strip's add and collapse exists (`scripts/tuna-gnome-reference --overview-thumbnails`, `tests/gnome-reference/overview-thumbnails.js`; `gnome-reference-capture` mode `overview-thumbnails`), but no reference has been taken or compared yet.
+
 Paired GNOME 51 captures of thumbnails, drag, dash and panel transitions remain missing for the capture lane ([#499](https://github.com/tuna-os/tuna-desktop/issues/499)).
 The panel cannot be sampled this way: GNOME fades its background with a CSS transition whose timeline a script cannot reach (`tests/gnome-reference/overview-hover-panel.js`).

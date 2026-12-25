@@ -205,6 +205,15 @@ incomplete capture and a direction that never moved. The
 and publishes the distilled JSON in its log, one job notice per direction and
 the step summary.
 
+`scripts/tuna-gnome-reference --overview-thumbnails`
+(`tests/gnome-reference/overview-thumbnails.js`) samples a workspace thumbnail
+being added to the overview's strip and one collapsing. GNOME issues each step
+from the completion of the one before, so the sampler completes a held
+transition once the sample time reaches its end and holds the next one from
+there. `scripts/tuna-overview-thumbnails-reference` distils it, and the
+`gnome-reference-capture` workflow runs both with mode `overview-thumbnails`.
+No reference has been taken or compared yet.
+
 `scripts/tuna-gnome-reference --overview-hover-panel`
 (`tests/gnome-reference/overview-hover-panel.js`) moves a virtual pointer onto a
 window preview in the window picker and off it again, and samples the preview's

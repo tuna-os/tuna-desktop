@@ -191,6 +191,18 @@ case "$1" in
                     done
                     exit 1
                 fi
+                if [ "$TUNA_GREF_TEST_MODE" = overview-thumbnails ]; then
+                    printf 'script %s\nGREF overview thumbnails done\n' "$(printf '%s\n' "$@" | grep '^GREF_SCRIPT=')"
+                    exit 0
+                fi
+                if [ "$TUNA_GREF_TEST_MODE" = overview-thumbnails-error ]; then
+                    for arg in "$@"; do
+                        case "$arg" in
+                            *:/out:Z) printf '{"stage":"thumbnail-add","error":"fake thumbnail boom"}\n' >"${arg%:/out:Z}/overview-thumbnails.json" ;;
+                        esac
+                    done
+                    exit 1
+                fi
                 if [ "$TUNA_GREF_TEST_MODE" = overview-hover-panel ]; then
                     printf 'script %s\nGREF overview hover panel done\n' "$(printf '%s\n' "$@" | grep '^GREF_SCRIPT=')"
                     exit 0
@@ -854,6 +866,29 @@ node "$TMP/overview-transitions-tests.mjs" "$ROOT/tests/gnome-reference/overview
 echo 'image fake' >"$TMP/fake-transitions/image.txt"
 "$ROOT/scripts/tuna-overview-transitions-reference" --capture "$TMP/fake-transitions" \
     --out "$TMP/fake-transitions/reference.json" >/dev/null
+
+# --overview-thumbnails likewise.
+mkdir -p "$TMP/overview-thumbnails"
+TUNA_GREF_TEST_MODE=overview-thumbnails TUNA_GREF_TEST_DIR="$TMP/overview-thumbnails" \
+    PODMAN="$TMP/podman" "$ROOT/scripts/tuna-gnome-reference" \
+        --overview-thumbnails --out "$TMP/out-overview-thumbnails" >"$TMP/overview-thumbnails.stdout"
+grep -Fxq 'script GREF_SCRIPT=overview-thumbnails.js' "$TMP/out-overview-thumbnails/gnome-shell.log"
+check_failure_log swipe-motion 'GREF swipe motion done' --overview-thumbnails
+grep -Fq "capture incomplete (no 'GREF overview thumbnails done')" "$TMP/swipe-motion.stderr"
+check_failure_log overview-thumbnails-error \
+    'overview-thumbnails.json: stage=thumbnail-add error=fake thumbnail boom' --overview-thumbnails
+check_annotation overview-thumbnails-error 'overview-thumbnails.js stage=thumbnail-add: fake thumbnail boom'
+[ "$(grep -c 'overview-thumbnails\.js' "$ROOT/tests/gnome-reference/run.sh")" = 2 ]
+grep -Fq -- '# --overview-thumbnails runs overview-thumbnails.js' "$TMP/help"
+
+# overview-thumbnails.js itself, against a fake GNOME; the record it saves must
+# satisfy the distiller.
+mkdir "$TMP/fake-thumbnails"
+node "$ROOT/scripts/lib/tuna-overview-thumbnails-tests.mjs" \
+    "$ROOT/tests/gnome-reference/overview-thumbnails.js" "$TMP/fake-thumbnails"
+echo 'image fake' >"$TMP/fake-thumbnails/image.txt"
+"$ROOT/scripts/tuna-overview-thumbnails-reference" --capture "$TMP/fake-thumbnails" \
+    --out "$TMP/fake-thumbnails/reference.json" >/dev/null
 
 # --overview-hover-panel likewise.
 mkdir -p "$TMP/overview-hover-panel"
@@ -1869,6 +1904,7 @@ python3 "$ROOT/scripts/lib/tuna-popup-motion-reference-tests.py"
 python3 "$ROOT/scripts/lib/tuna-message-motion-reference-tests.py"
 python3 "$ROOT/scripts/lib/tuna-shield-motion-reference-tests.py"
 python3 "$ROOT/scripts/lib/tuna-overview-transitions-reference-tests.py"
+python3 "$ROOT/scripts/lib/tuna-overview-thumbnails-reference-tests.py"
 python3 "$ROOT/scripts/lib/tuna-overview-hover-panel-reference-tests.py"
 python3 "$ROOT/scripts/lib/tuna-pointer-a11y-reference-tests.py"
 python3 "$ROOT/scripts/lib/tuna-ibus-candidates-reference-tests.py"
