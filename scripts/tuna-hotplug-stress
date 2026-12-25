@@ -108,6 +108,14 @@ SYSTEM_BUS_CONF = """<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus C
 """
 
 
+def session_keyfile():
+    """The session's settings before the shell starts. A keyfile without the
+    welcome key is a first login, and GNOME's welcome dialog is modal: it
+    holds the Super key H-INPUT presses (#2922)."""
+    return (f"[{STYLUS_PATH.strip('/')}]\nsecondary-button-action='switch-monitor'\n"
+            "[org/gnome/shell]\nwelcome-dialog-last-shown-version='99999'\n")
+
+
 def client_worker(name):
     """A real GTK 4 window that animates every frame and reports, four
     times a second, how many frames it drew and the monitor GDK places
@@ -304,7 +312,7 @@ def run(args):
     subprocess.run(["glib-compile-schemas", "--strict", str(schemas)], check=True)
     keyfile = config / "glib-2.0/settings/keyfile"
     keyfile.parent.mkdir(parents=True)
-    keyfile.write_text(f"[{STYLUS_PATH.strip('/')}]\nsecondary-button-action='switch-monitor'\n")
+    keyfile.write_text(session_keyfile())
     state_path = out / "state.json"
     shell_bin = ROOT / "target/debug/tuna-shell-gtk"
     heaptrack, heaptrack_env, names = None, {}, {}
