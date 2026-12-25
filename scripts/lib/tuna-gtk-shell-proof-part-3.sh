@@ -4215,6 +4215,195 @@ tuna_gsettings_reset org.tuna.shell.wm last-selected-layout-mode
 pass G-MOSAIC-TOUR-END "from the shortcuts overlay, by keyboard alone, all 5 steps of the Mosaic tour go on in turn, the drag step with a keyboard swap; the end closes the card and every practice window, restores Windowed and leaves the user's windows where they were"
 sleep 1
 
+# The whole Mosaic tour (#2015) with the pointer alone, from the Window
+# Layout menu to its last step: no key or chord is sent. Each step is done
+# the way the card's pointer text says (MOSAIC in layout_tour.rs).
+mtp_fail() { fail G-MOSAIC-TOUR-POINTER "$1"; }
+mtp_step() {
+    a11y_until "$ARTIFACTS/a11y-mosaic-tour-pointer-$1.json" \
+        "any(.[]; .showing and .name == \"Step $1 of 5\") and any(.[]; .showing and (.name | startswith(\"$2\")))" ||
+        mtp_fail "the card does not show step $1, \"$2\""
+}
+# Click the button named $2 on the shell's layer surface $1, at its
+# accessibility bounds in the compositor's place for that surface.
+mtp_layer_click() {
+    mtp_dump="$ARTIFACTS/a11y-mosaic-tour-pointer-click.json"
+    a11y_until "$mtp_dump" "any(.[]; .showing and .name == \"$2\" and (.role | test(\"button\")) and .bounds[2] > 0)" ||
+        mtp_fail "no $2 button on screen"
+    cstate ".layers | any(.namespace == \"$1\")" "$1 surface" || mtp_fail "no $1 surface for $2"
+    mtp_point="$(jq -er --arg name "$2" --arg ns "$1" --slurpfile state "$CSTATE" '
+        ([$state[0].layers[] | select(.namespace == $ns) | .rect][0]) as $at
+        | [.[] | select(.showing and .name == $name and (.role | test("button")) and .bounds[2] > 0)][0].bounds
+        | "\($at[0] + .[0] + .[2] / 2 | floor) \($at[1] + .[1] + .[3] / 2 | floor)"' "$mtp_dump")" ||
+        mtp_fail "$2 has no place on screen"
+    xdotool mousemove --window "$WID" "${mtp_point% *}" "${mtp_point#* }" click 1
+}
+# Click the button named $1 in Quick Settings, a popover of the panel. GTK
+# reports a popover's bounds in its own frame: the nearest ancestor about as
+# large as a mapped popup is the popover, its shadow margin included. The
+# menu scrolls with the wheel when the button is below it.
+mtp_menu_click() {
+    mtp_dump="$ARTIFACTS/a11y-mosaic-tour-pointer-menu.json"
+    a11y_until "$mtp_dump" "any(.[]; .showing and .name == \"$1\" and (.role | test(\"button\")) and .bounds[2] > 0)" ||
+        mtp_fail "Quick Settings does not show $1"
+    # Time for the menu to finish unfolding.
+    sleep 1
+    mtp_scrolls=0
+    while :; do
+        "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$mtp_dump" 20 >/dev/null ||
+            mtp_fail "accessibility dump failed"
+        mtp_point="$(jq -er --arg name "$1" --slurpfile state "$CSTATE" '
+            . as $all
+            | [$state[0].layers[] | select(.namespace == "tuna-panel") | .popups[].rect] as $popups
+            | ([range(length) | select($all[.] | .showing and .name == $name and (.role | test("button")) and .bounds[2] > 0)][0]) as $i
+            | $all[$i] as $button
+            | (reduce range($i - 1; -1; -1) as $j ({depth: $button.depth, up: []};
+                if $all[$j].depth < .depth then .depth = $all[$j].depth | .up += [$all[$j]] else . end) | .up) as $up
+            | [$up[] | .bounds | select(. != null) as $box | $popups[] as $popup
+                | [$box[2] - $popup[2], $box[3] - $popup[3]] as $margin
+                | select($margin | all(. >= 0 and . <= 64))
+                | {$popup, x: ($popup[0] - $margin[0] / 2 + $button.bounds[0] - $box[0] + $button.bounds[2] / 2 | floor),
+                   y: ($popup[1] - $margin[1] / 2 + $button.bounds[1] - $box[1] + $button.bounds[3] / 2 | floor)}][0]
+            | select(. != null)
+            | "\(.x) \(.y) \(if .y < .popup[1] + .popup[3] then "in" else "below" end) \(.popup[0] + .popup[2] / 2 | floor) \(.popup[1] + .popup[3] / 2 | floor)"' \
+            "$mtp_dump")" || mtp_fail "$1 has no place on screen"
+        read -r mtp_x mtp_y mtp_where mtp_mid_x mtp_mid_y <<PLACE
+$mtp_point
+PLACE
+        [ "$mtp_where" = below ] || break
+        [ "$mtp_scrolls" -lt 10 ] || mtp_fail "could not scroll to $1"
+        mtp_scrolls=$((mtp_scrolls + 1))
+        xdotool mousemove --window "$WID" "$mtp_mid_x" "$mtp_mid_y" click 5
+        sleep 0.5
+    done
+    xdotool mousemove --window "$WID" "$mtp_x" "$mtp_y" click 1
+}
+# Open the app $1 as the card says: Activities, then its icon in the dash.
+mtp_open_app() {
+    mtp_windows="$(jq '.windows | length' "$CSTATE")"
+    mtp_layer_click tuna-panel Activities
+    cstate '.overview_open' "overview for $1" || mtp_fail "clicking Activities did not open the overview"
+    # Time for the dash to slide into place.
+    sleep 1
+    mtp_layer_click tuna-shell-dash "$1"
+    cstate "(.windows | length) == $((mtp_windows + 1)) and (.overview_open | not)" "$1 opened" ||
+        mtp_fail "clicking $1 in the dash did not open its window"
+    sleep 1
+}
+# Apps of the gate's own: one that fits beside the practice windows, and
+# fixed-size ones too large to, so that the overflow comes soon.
+mtp_favorites="$(gsettings get org.gnome.shell favorite-apps)"
+: >"$ARTIFACTS/tour-app-pids"
+for mtp_n in 1 2 3 4; do
+    mtp_size="TUNA_TEST_SIZE=640x420"
+    [ "$mtp_n" = 1 ] || mtp_size="TUNA_TEST_SIZE=600x660 TUNA_TEST_FIXED=1"
+    cat >"$ARTIFACTS/bin/tuna-tour-app-$mtp_n" <<APP
+#!/bin/sh
+echo \$\$ >>"$ARTIFACTS/tour-app-pids"
+TUNA_TEST_APP_ID=tuna-tour-app-$mtp_n $mtp_size exec "$PY" "$ROOT/scripts/lib/tuna-test-window.py" "Tour Window $mtp_n"
+APP
+    chmod +x "$ARTIFACTS/bin/tuna-tour-app-$mtp_n"
+    printf '[Desktop Entry]\nName=Tour App %s\nExec=%s\nType=Application\n' "$mtp_n" "$ARTIFACTS/bin/tuna-tour-app-$mtp_n" \
+        >"$XDG_DATA_HOME/applications/tuna-tour-app-$mtp_n.desktop"
+done
+tuna_gsettings_set org.gnome.shell favorite-apps \
+    "['tuna-tour-app-1.desktop', 'tuna-tour-app-2.desktop', 'tuna-tour-app-3.desktop', 'tuna-tour-app-4.desktop']"
+tour_count="$(jq '.windows | length' "$CSTATE")"
+tour_window="$(jq -r .focused "$CSTATE")"
+tour_ws="$(jq -r .active_workspace "$CSTATE")"
+tour_ids="$(jq -c '[.windows[].id]' "$CSTATE")"
+tour_places="$(jq -c '[.windows[] | {id, workspace, rect}] | sort_by(.id)' "$CSTATE")"
+mtp_layer_click tuna-panel System
+mtp_menu_click "Window Layout Menu"
+mtp_menu_click "Take the Mosaic Tour"
+cstate ".mosaic.active and .active_workspace != $tour_ws and (.windows | length) == $((tour_count + 2))" "pointer Mosaic tour started" ||
+    mtp_fail "the menu item did not start the Mosaic tour"
+
+mtp_step 1 "Open a window and watch the windows arrange"
+mtp_open_app "Tour App 1"
+
+mtp_step 2 "Close a window"
+# A practice window: the one furthest right, clear of the card. A click
+# gives it the focus, which tells its title bar apart from the other's.
+MTP_PRACTICE="[.windows[] | select((.id as \$id | $tour_ids | index(\$id) | not) and ((.app_id // \"\") | startswith(\"tuna-tour-app-\") | not))]"
+read -r mtp_id mtp_x mtp_y <<EOF2
+$(jq -r "$MTP_PRACTICE | max_by(.rect[0]) | \"\\(.id) \\(.rect[0] + .rect[2] / 2 | floor) \\(.rect[1] + .rect[3] / 2 | floor)\"" "$CSTATE")
+EOF2
+xdotool mousemove --window "$WID" "$mtp_x" "$mtp_y" click 1
+cstate ".focused == $mtp_id" "practice window focused" || mtp_fail "clicking a practice window did not focus it"
+MTP_CLOSE='. as $all
+    | ([range(length) | select($all[.] | .showing and .active and (.name | startswith("Practice Window")))][0]) as $i
+    | $all[$i] as $frame
+    | ([range($i + 1; length) | select($all[.].depth <= $frame.depth)][0] // length) as $end
+    | [$all[$i + 1:$end][] | select(.showing and .name == "Close" and (.role | test("button")) and .bounds[2] > 0)][0].bounds
+    | select(. != null)'
+a11y_until "$ARTIFACTS/a11y-mosaic-tour-pointer-close.json" "$MTP_CLOSE" ||
+    mtp_fail "the focused practice window has no close button in its title bar"
+# A window's bounds are relative to its window geometry.
+mtp_point="$(jq -r --argjson id "$mtp_id" --slurpfile state "$CSTATE" "([\$state[0].windows[] | select(.id == \$id) | .rect][0]) as \$at
+    | $MTP_CLOSE | \"\\(\$at[0] + .[0] + .[2] / 2 | floor) \\(\$at[1] + .[1] + .[3] / 2 | floor)\"" \
+    "$ARTIFACTS/a11y-mosaic-tour-pointer-close.json")"
+xdotool mousemove --window "$WID" "${mtp_point% *}" "${mtp_point#* }" click 1
+cstate "all(.windows[]; .id != $mtp_id)" "practice window closed by its button" ||
+    mtp_fail "clicking the close button did not close the practice window"
+
+mtp_step 3 "Keep opening windows"
+mtp_n=1
+until a11y_until "$ARTIFACTS/a11y-mosaic-tour-pointer-4.json" 'any(.[]; .showing and .name == "Step 4 of 5")' 3; do
+    [ "$mtp_n" -lt 4 ] || mtp_fail "$mtp_n apps all fit"
+    mtp_n=$((mtp_n + 1))
+    mtp_open_app "Tour App $mtp_n"
+done
+
+mtp_step 4 "Drag or swap a window to a new place"
+scrot -o "$ARTIFACTS/24o-mosaic-tour-pointer-drag.png" >/dev/null
+MOSAIC_TILED='([.mosaic.outputs[].tiled[]])'
+tour_order="$(jq -c "$MOSAIC_TILED" "$CSTATE")"
+# Each tiled window's title bar, where neither the floating window nor the
+# card covers it, onto the middle of each other tile, until one drop moves.
+jq -r "$MOSAIC_TILED as \$tiled | .active_workspace as \$here
+    | [.windows[] | select(.workspace == \$here)] as \$windows
+    | ([\$windows[] | select(.id as \$id | \$tiled | index(\$id) | not) | .rect]
+        + [.layers[] | select(.namespace == \"tuna-layout-tour\") | .rect]) as \$covers
+    | \$windows[] | select(.id as \$id | \$tiled | index(\$id)) | . as \$from
+    | ([(\$from.rect[0] + 90), (\$from.rect[0] + \$from.rect[2] - 110)]
+        | map([., \$from.rect[1] + 18])
+        | map(select(. as \$p | all(\$covers[];
+            \$p[0] < .[0] or \$p[0] >= .[0] + .[2] or \$p[1] < .[1] or \$p[1] >= .[1] + .[3])))
+        | .[0] // empty) as \$grab
+    | \$windows[] | select(.id != \$from.id and (.id as \$id | \$tiled | index(\$id)))
+    | \"\\(\$grab[0]) \\(\$grab[1]) \\(.rect[0] + .rect[2] / 2 | floor) \\(.rect[1] + .rect[3] / 2 | floor)\"" \
+    "$CSTATE" >"$ARTIFACTS/mosaic-tour-pointer-drags"
+[ -s "$ARTIFACTS/mosaic-tour-pointer-drags" ] ||
+    mtp_fail "no tiled window's title bar is clear to drag: $(jq -c '{mosaic, windows: [.windows[] | {id, rect}]}' "$CSTATE")"
+while read -r mtp_x mtp_y mtp_to_x mtp_to_y; do
+    drag "$mtp_x" "$mtp_y" "$mtp_to_x" "$mtp_to_y"
+    cstate "$MOSAIC_TILED != $tour_order" "a tile dragged" 3 && break
+done <"$ARTIFACTS/mosaic-tour-pointer-drags"
+cstate "$MOSAIC_TILED != $tour_order" "tiles rearranged" ||
+    mtp_fail "dragging a title bar onto another tile moved no window: $tour_order"
+
+mtp_step 5 "Turn Mosaic off"
+mtp_layer_click tuna-panel System
+mtp_menu_click "Window Layout Menu"
+mtp_menu_click "Windowed"
+cstate '(.mosaic.active | not) and .session_mode == "gnome" and all(.layers[]; .namespace != "tuna-layout-tour")' "pointer Mosaic tour closed" ||
+    mtp_fail "the last step did not close the card and restore the layout"
+layout_key windowed || mtp_fail "the last step did not set the layout back to Windowed"
+# Only the apps the gate opened are left beside the user's windows.
+cstate "all(.windows[]; (.id as \$id | $tour_ids | index(\$id)) or ((.app_id // \"\") | startswith(\"tuna-tour-app-\"))) and .active_workspace == $tour_ws and .focused == $tour_window" "back after the pointer Mosaic tour" ||
+    mtp_fail "the last step did not close the practice windows and go back to window $tour_window"
+cstate "([.windows[] | select(.id as \$id | $tour_ids | index(\$id)) | {id, workspace, rect}] | sort_by(.id)) == $tour_places" "user windows in place after the pointer tour" ||
+    mtp_fail "the whole tour moved a user window: $tour_places then $(jq -c '[.windows[] | {id, workspace, rect}]' "$CSTATE")"
+while read -r mtp_pid; do kill "$mtp_pid" 2>/dev/null || true; done <"$ARTIFACTS/tour-app-pids"
+cstate "(.windows | length) == $tour_count and .active_workspace == $tour_ws and .focused == $tour_window" "the gate's apps closed" ||
+    mtp_fail "the gate's apps did not close"
+tuna_gsettings_set org.gnome.shell favorite-apps "$mtp_favorites"
+rm -f "$XDG_DATA_HOME"/applications/tuna-tour-app-*.desktop "$ARTIFACTS"/bin/tuna-tour-app-*
+tuna_gsettings_reset org.tuna.shell.wm last-selected-layout-mode
+pass G-MOSAIC-TOUR-POINTER "from the Window Layout menu, with the pointer alone, all 5 steps of the Mosaic tour go on in turn: an app clicked in the overview, a title bar's close button, more apps until one overflows, a title bar dragged to another tile and Windowed in Quick Settings; the end closes the card and every practice window and leaves the user's windows where they were"
+sleep 1
+
 # Scroll mode's workspace name (#2006): GNOME's workspace-names, by
 # position, shown after Activities for the active workspace in scroll mode
 # only. The names start at the current workspace's position.
