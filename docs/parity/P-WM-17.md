@@ -25,6 +25,7 @@
 - proof:H-SCROLL-CLIP
 - cargo:each_output_keeps_its_own_strip_and_offset
 - cargo:a_secondary_strip_is_on_every_workspace_by_default
+- cargo:layout_events_see_secondary_columns_by_default
 - cargo:default_setting_strips_survive_primary_setting_and_output_changes
 - cargo:unplugging_the_primary_keeps_its_columns_on_their_workspaces
 - cargo:a_window_of_a_secondary_column_goes_to_no_other_workspace

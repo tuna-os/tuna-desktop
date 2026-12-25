@@ -27768,6 +27768,63 @@ fn layout_events_see_the_columns_of_every_output() {
     assert_eq!(observe(&mut f), [LayoutEvent::ColumnFocused]);
 }
 
+/// With the default `workspaces-only-on-primary`, a secondary output's
+/// columns are on every workspace, and what the user does to them is
+/// still reported.
+#[test]
+fn layout_events_see_secondary_columns_by_default() {
+    let mut f = two_output_windows();
+    let (a, b, c) = (f.id_a, f.id_b, f.id_c);
+    move_right(&mut f, b);
+    move_right(&mut f, c);
+    f.manager
+        .apply_workspace_policy(&mut f.comp.state, Default::default());
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    assert!(f.manager.focus(&mut f.comp.state, Some(a)));
+    let mut events = tuna_compositor::layout_events::LayoutEvents::default();
+    let mut observe = |f: &mut ThreeFixture| {
+        f.manager.reconcile(&mut f.comp.state);
+        f.manager.step_strip_view(0.0);
+        tick_compaction(&mut f.manager);
+        events.observe(f.manager.layout_snapshot())
+    };
+    assert_eq!(observe(&mut f), []);
+
+    // Both are the first column of their strip.
+    let first = output_columns(&f, "secondary")[0][0];
+    assert!(f.manager.focus(&mut f.comp.state, Some(first)));
+    assert_eq!(observe(&mut f), [LayoutEvent::ColumnFocused]);
+    let second = output_columns(&f, "secondary")[1][0];
+    assert!(f.manager.focus(&mut f.comp.state, Some(second)));
+    assert_eq!(observe(&mut f), [LayoutEvent::ColumnFocused]);
+
+    for (keys, event) in [
+        (
+            &[CTRL_LEFT_KEYCODE, ARROW_LEFT_KEYCODE][..],
+            LayoutEvent::ColumnMoved,
+        ),
+        (&[F_KEYCODE], LayoutEvent::ColumnWidthCycled),
+        (&[EQUAL_KEYCODE], LayoutEvent::ColumnWidthAdjusted),
+        (&[I_KEYCODE], LayoutEvent::WindowJoinedColumn),
+        (&[O_KEYCODE], LayoutEvent::WindowLeftColumn),
+    ] {
+        let keys = [&[SUPER_LEFT_KEYCODE][..], keys].concat();
+        for key in &keys {
+            press(&mut f.manager, &mut f.comp, *key);
+        }
+        for key in keys.iter().rev() {
+            release(&mut f.manager, &mut f.comp, *key);
+        }
+        assert_eq!(observe(&mut f), [event]);
+    }
+
+    let from = f.manager.model().active_workspace();
+    super_tap(&mut f, PAGE_DOWN_KEYCODE);
+    assert_ne!(f.manager.model().active_workspace(), from);
+    assert_eq!(observe(&mut f), [LayoutEvent::WorkspaceSwitched]);
+    assert_eq!(observe(&mut f), []);
+}
+
 #[test]
 fn a_fullscreen_request_for_another_output_moves_the_column_there() {
     let mut f = two_output_windows();

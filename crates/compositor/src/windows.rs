@@ -13552,8 +13552,8 @@ impl WindowManager {
         });
     }
 
-    /// The output whose strip is at `pos`: with one strip, the primary's
-    /// from anywhere.
+    /// The output whose strip is at `pos`, if any; the primary while no
+    /// output is known.
     fn strip_output_at(&self, pos: Point<f64, Logical>) -> Option<&str> {
         if self.strip_output_rects.is_empty() {
             return Some(&self.strip_primary);
@@ -13724,41 +13724,61 @@ impl WindowManager {
         }
     }
 
+    /// The columns of the strips on `workspace`, for
+    /// [`Self::layout_snapshot`]: of those shown on every workspace, or of
+    /// those of `workspace` alone.
+    fn snapshot_columns(
+        &self,
+        workspace: u32,
+        everywhere: bool,
+    ) -> Vec<crate::layout_events::Column> {
+        use crate::layout_events::{Column, Width};
+        self.strips_on(workspace)
+            .iter()
+            .filter(|key| key.workspace.is_none() == everywhere)
+            .flat_map(|key| self.strip_columns_on(key))
+            .filter_map(|(id, mut windows)| {
+                // One the user put on every workspace moves with the view.
+                windows.retain(|id| {
+                    self.windows.get(id).is_some_and(|w| {
+                        !w.minimized
+                            && !w.sticky
+                            && (self.on_sticky_strip(*id) || !self.on_all_workspaces(*id))
+                    })
+                });
+                let width = self.strip_column_width(*windows.first()?);
+                Some(Column {
+                    id,
+                    windows,
+                    width: Width {
+                        preset: width.preset,
+                        fixed: width.fixed,
+                        full: width.full,
+                        awaits_client: width.awaits_client,
+                        own_sets: width.own_sets,
+                    },
+                })
+            })
+            .collect()
+    }
+
     /// Scroll mode's layout now, for [`crate::layout_events`]; `None`
     /// outside scroll mode.
     pub fn layout_snapshot(&mut self) -> Option<crate::layout_events::Snapshot> {
-        use crate::layout_events::{Column, Snapshot, Width};
+        use crate::layout_events::Snapshot;
         if self.mode != SessionMode::Scroll {
             return None;
         }
         let active = self.model.active_workspace();
         let mut workspaces = BTreeMap::new();
         for workspace in self.model.workspaces().to_vec() {
-            let columns = self
-                .strips_on(workspace)
-                .iter()
-                .flat_map(|key| self.strip_columns_on(key))
-                .filter_map(|(id, mut windows)| {
-                    // One on every workspace moves with the view.
-                    windows.retain(|id| {
-                        !self.on_all_workspaces(*id)
-                            && self.windows.get(id).is_some_and(|w| !w.minimized)
-                    });
-                    let width = self.strip_column_width(*windows.first()?);
-                    Some(Column {
-                        id,
-                        windows,
-                        width: Width {
-                            preset: width.preset,
-                            fixed: width.fixed,
-                            full: width.full,
-                            awaits_client: width.awaits_client,
-                            own_sets: width.own_sets,
-                        },
-                    })
-                })
-                .collect();
+            let columns = self.snapshot_columns(workspace, false);
             workspaces.insert(self.workspace_keys.key(workspace), columns);
+        }
+        // Under a key of their own, which a workspace switch leaves alone.
+        let everywhere = self.snapshot_columns(active, true);
+        if !everywhere.is_empty() {
+            workspaces.insert(crate::layout_events::EVERY_WORKSPACE, everywhere);
         }
         Some(Snapshot {
             active: self.workspace_keys.key(active),
