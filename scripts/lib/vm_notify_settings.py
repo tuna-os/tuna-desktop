@@ -49,6 +49,9 @@ WORDS = {"first": "Earlier", "kept": "Keptbefore", "control-off": "Keptoff", "of
 DISABLED = ("first", "off-normal", "off-critical")
 WRITE_TIMEOUT = 15
 SWITCH_TIMEOUT = 30
+# How long Settings, once started, may take to be on the accessibility bus.
+REGISTER_TIMEOUT = 30
+UNREGISTERED = "the application's accessibility root is not unique"
 TAB_LIMIT = 120
 LOCK_TIMEOUT = 15
 LOCK_SHOW_TIMEOUT = 30
@@ -176,7 +179,18 @@ class Panel(Banners):
     """The fixtures, and stock Settings on its Notifications panel."""
 
     def tree(self):
-        return self.fixture("tree")
+        """Settings' tree and the scene, waiting while Settings is not on the
+        accessibility bus yet. Any other error is raised at once."""
+        deadline = time.monotonic() + REGISTER_TIMEOUT
+        while True:
+            try:
+                return self.fixture("tree")
+            except RuntimeError as error:
+                if UNREGISTERED not in str(error):
+                    raise
+                if time.monotonic() > deadline:
+                    raise GateError(f"Settings never registered on the accessibility bus: {error}") from error
+            time.sleep(POLL)
 
     def settings_window(self, tree):
         scene = tree["scene"]
@@ -214,6 +228,7 @@ class Panel(Banners):
     def open_app(self, name):
         """Open the app's page from the panel's list."""
         self.fixture("settings")
+        self.tree()  # the wait for the bus is not part of bring's deadline
         point, _ = self.bring(lambda nodes: labelled(nodes, name), name, f"the row of {name!r}")
         self.qmp.click(*point)
         deadline = time.monotonic() + SWITCH_TIMEOUT
