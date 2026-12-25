@@ -540,6 +540,53 @@ fn the_files_menu_lists_shares_over_the_bus() {
 }
 
 #[test]
+fn the_files_menu_sends_a_file_into_a_drive_over_the_bus() {
+    let session = Session::start(&[("taken.txt", "theirs")]);
+    let outside = tempfile::tempdir().unwrap();
+    let manifest = env!("CARGO_MANIFEST_DIR");
+    let send = |name: &str| {
+        let source = outside.path().join(name);
+        std::fs::write(&source, "mine").unwrap();
+        let output = Command::new("/usr/bin/python3")
+            .arg(format!("{manifest}/tests/send.py"))
+            .arg(format!(
+                "{manifest}/../../share/nautilus-python/extensions/tuna-clouddrive.py"
+            ))
+            .arg(&source)
+            .arg(&session.root)
+            .env("DBUS_SESSION_BUS_ADDRESS", &session.bus.address)
+            .env("PYTHONDONTWRITEBYTECODE", "1")
+            .output()
+            .unwrap();
+        let errors = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "needs PyGObject: {errors}");
+        assert_eq!(errors, "");
+        assert_eq!(std::fs::read_to_string(&source).unwrap(), "mine");
+        let seen: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(
+            seen["labels"],
+            serde_json::json!(["Send to Cloud Drive…"]),
+            "{seen}"
+        );
+        seen["said"].as_str().unwrap().to_owned()
+    };
+
+    // Only on the remote, so no file in the folder shows that the name is used.
+    let refused = send("taken.txt");
+    assert!(refused.contains("already taken"), "{refused}");
+    assert_eq!(entries(Path::new(&session.root)), 0);
+
+    let said = send("new.txt");
+    assert!(said.contains("will upload at a later sync"), "{said}");
+    assert_eq!(session.remote.read("new.txt"), None);
+    assert_eq!(entries(Path::new(&session.root)), 1);
+
+    let _syncing = session.start_syncing(FAST);
+    session.wait_for_upload("new.txt", "mine");
+    assert_eq!(session.remote.read("taken.txt").unwrap(), "theirs");
+}
+
+#[test]
 fn a_webdav_drive_syncs_over_the_bus() {
     let server = DavServer::with(&[("docs/a.txt", "one")]);
     let session = Session::over(Arc::new(server.engine()));

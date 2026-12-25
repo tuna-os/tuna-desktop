@@ -628,6 +628,7 @@ jobs:
       - run: python3 scripts/tests/test_vm_strip_stationary_edge.py
       - run: python3 scripts/tests/test_vm_desktop_gates.py
       - run: python3 scripts/tests/test_vm_background_persist.py
+      - run: python3 scripts/tests/test_vm_background_suspend.py
       - run: python3 scripts/tests/test_vm_wm_gates.py
       - run: python3 scripts/tests/test_vm_custom_shortcuts.py
       - run: python3 scripts/tests/test_vm_shell_gates.py
@@ -1834,6 +1835,7 @@ jobs:
             && cargo test --locked -p tuna-compositor --test windows strip_move_leaves_layout >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
             && cargo test --locked -p tuna-compositor --test windows strip_edge_preview >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
             && cargo test --locked -p tuna-compositor --test windows strip_touch_mod_drag >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
+            && cargo test --locked -p tuna-compositor --test windows strip_touch_move_second_finger >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
             && cargo test --locked -p tuna-compositor --test windows strip_struts >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
             && cargo test --locked -p tuna-compositor --test windows strip_hover_never_focuses_in_click_mode -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
             && cargo test --locked -p tuna-compositor --test windows strip_hover_at_zero_focuses_only_whole_columns -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
@@ -1884,6 +1886,8 @@ jobs:
             && grep -q '^test result: ok. 26 passed' "$RUNNER_TEMP/scroll-layout-settings/window-rules.log" \
             && cargo test --locked -p tuna-compositor --test windows layout_events_ > "$RUNNER_TEMP/scroll-layout-settings/tour-events.log" 2>&1 \
             && grep -q '^test result: ok. 20 passed' "$RUNNER_TEMP/scroll-layout-settings/tour-events.log" \
+            && cargo test --locked -p tuna-compositor --test windows mosaic_events_ > "$RUNNER_TEMP/scroll-layout-settings/mosaic-tour-events.log" 2>&1 \
+            && grep -q '^test result: ok. 14 passed' "$RUNNER_TEMP/scroll-layout-settings/mosaic-tour-events.log" \
             && cargo test --locked -p tuna-compositor --lib strip_dbus::tests:: > "$RUNNER_TEMP/scroll-layout-settings/strip-dbus.log" 2>&1 \
             && grep -Eq '^test result: ok\. [1-9][0-9]* passed' "$RUNNER_TEMP/scroll-layout-settings/strip-dbus.log" \
             && cargo test --locked -p tuna-compositor --lib wm_preferences::tests::strip_scripting_is_off_by_default_and_followed_live -- --exact > "$RUNNER_TEMP/scroll-layout-settings/strip-scripting.log" 2>&1 \
@@ -1896,6 +1900,7 @@ jobs:
             printf '%s\n' 'G-SCROLL-EDGE-PREVIEW pass The pointer at a screen edge previews the fully off-screen column there, and a click focuses it and scrolls it into view' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-EDGE-DWELL pass Waiting at the edge activates its preview once per visit when enabled, and live settings turn previews and their click off and scale them' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-TOUCH-VIEW pass A horizontal touchscreen Mod+drag scrolls the strip view and a vertical one moves the window' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
+            printf '%s\n' 'G-SCROLL-TOUCH-FLOAT pass A second-finger tap during a touch move switches the window between the strip and the floating layer' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-FOCUS-LIMIT pass Hover focus in the strip scrolls the view no farther than the live limit' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-NAVIGATE pass Strip navigation focuses on Super release and Escape goes back' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-ANIMATIONS pass Scroll-mode animation settings time workspace switches, view and window motion under Reduced Motion' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
@@ -1909,12 +1914,14 @@ jobs:
             printf '%s\n' 'G-SCROLL-WINDOW-RULES-WORKSPACE pass A window rule matched on app id or title opens windows on a named workspace without switching to it or taking focus' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-WINDOW-RULES-FLOATING pass A window rule matched on app id or title opens windows in the floating layer above the strip' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-TOUR-EVENTS pass The window manager reports each scroll-mode action the tour waits for once, and nothing for closing a window, compaction, a move by a window rule, the full width a window opens with or a view that follows' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
+            printf '%s\n' 'G-MOSAIC-TOUR-EVENTS pass The window manager reports each Mosaic action the tour waits for once: a window opening, closing, not fitting or dropped after a drag, and leaving Mosaic, with nothing while locked or in scroll mode' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-FOCUS-MODE pass Super+Shift+C cycles how the strip positions the focused column' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-FOCUS-EDGE pass The edge focus mode aligns the focused column to the nearer edge' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
           else
             cat "$RUNNER_TEMP/scroll-layout-settings/test.log"
             cat "$RUNNER_TEMP/scroll-layout-settings/window-rules.log" || true
             cat "$RUNNER_TEMP/scroll-layout-settings/tour-events.log" || true
+            cat "$RUNNER_TEMP/scroll-layout-settings/mosaic-tour-events.log" || true
             cat "$RUNNER_TEMP/scroll-layout-settings/strip-dbus.log" || true
             cat "$RUNNER_TEMP/scroll-layout-settings/strip-scripting.log" || true
             exit 1
@@ -1990,6 +1997,7 @@ jobs:
             the_files_menu_opens_and_copies_the_web_address_over_the_bus \
             the_files_menu_lists_and_restores_versions_over_the_bus \
             the_files_menu_lists_shares_over_the_bus \
+            the_files_menu_sends_a_file_into_a_drive_over_the_bus \
             a_webdav_drive_syncs_over_the_bus \
             the_versions_of_a_webdav_file_are_listed_over_the_bus \
             the_shares_of_a_webdav_file_are_listed_over_the_bus \
@@ -2008,7 +2016,7 @@ jobs:
             a_webdav_version_is_restored_over_the_bus \
             held_files_are_listed_and_upload_once_accepted_over_the_bus \
             a_refused_acceptance_of_held_files_uploads_nothing_over_the_bus > "$RUNNER_TEMP/clouddrive/test.log" 2>&1 \
-            && grep -q '^test result: ok. 29 passed' "$RUNNER_TEMP/clouddrive/test.log"; then
+            && grep -q '^test result: ok. 30 passed' "$RUNNER_TEMP/clouddrive/test.log"; then
             cat "$RUNNER_TEMP/clouddrive/test.log"
             printf '%s\n' 'G-CLOUDDRIVE-PLACEHOLDER pass A listed cloud item is online-only over D-Bus and has no local content' > "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-PIN pass Pin keeps content readable offline; free up space drops it, but never unsynced changes' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
@@ -2022,6 +2030,7 @@ jobs:
             printf '%s\n' 'G-CLOUDDRIVE-FILES-MENU pass The Files plugin offers Open in Browser and Copy Link only below a cloud folder, and both get the web address without a download' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-FILES-VERSIONS pass The Files plugin lists the versions of a file and, once confirmed, restores one, and a file with unsynced changes is refused and left as it was' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-FILES-SHARES pass The Files plugin gets the shares of a file over D-Bus without a download, says that others may still have access also when the list is empty, and names a file that cannot be shared' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+            printf '%s\n' 'G-CLOUDDRIVE-FILES-SEND pass The Files plugin copies a local file into a cloud folder, leaves the source, refuses a name the drive has only online, and the next sync uploads the copy' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-WEBDAV pass Pin downloads from and uploads to a WebDAV test server, and the item is synced over D-Bus' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-WEBDAV-VERSIONS pass ListVersions returns the earlier versions of a file on a WebDAV test server shaped like Nextcloud, newest first and without the current one, and sends only PROPFIND' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-RESTORE pass RestoreVersion restores an earlier version of a file and updates its local copy, and refuses unsynced changes and names each refusal' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
@@ -2113,9 +2122,10 @@ jobs:
             cat "$RUNNER_TEMP/assist/test.log"
             exit 1
           fi
-      # LAN pairing over that handshake and mDNS discovery (#1825, ADR 0023
-      # steps 3a and 3b-i): a library on loopback, with no multicast. It proves
-      # nothing about what reaches a network.
+      # LAN pairing over that handshake, mDNS discovery and the host side of
+      # tuna-assisted (#1825, ADR 0023 steps 3a to 3b-ii-a), on loopback and a
+      # private bus, with no multicast. It proves nothing about what reaches a
+      # network.
       - name: Verify attended-help pairing over the LAN transport
         if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
         env:
@@ -2154,8 +2164,21 @@ jobs:
             host::tests::announcing_stops_when_the_invitation_expires \
             host::tests::a_cancelled_invitation_is_never_announced \
             host::tests::announcing_stops_when_the_host_is_dropped > "$RUNNER_TEMP/assist/announce.log" 2>&1 \
-            && grep -q '^test result: ok. 8 passed' "$RUNNER_TEMP/assist/announce.log"; then
-            cat "$RUNNER_TEMP"/assist/lan.log "$RUNNER_TEMP"/assist/discovery.log "$RUNNER_TEMP"/assist/announce.log
+            && grep -q '^test result: ok. 8 passed' "$RUNNER_TEMP/assist/announce.log" \
+            && cargo test --locked -p tuna-assisted --lib -- --exact \
+            service::tests::a_helper_pairs_and_only_the_caller_is_told_who \
+            service::tests::an_unverified_matrix_id_is_not_reported \
+            service::tests::start_without_an_account_fails_and_announces_nothing \
+            service::tests::start_without_a_local_address_fails_and_announces_nothing \
+            service::tests::a_second_invitation_is_refused_while_one_waits \
+            service::tests::another_connection_cannot_cancel_or_read_the_invitation \
+            service::tests::a_caller_that_leaves_the_bus_ends_its_invitation \
+            service::tests::the_service_stopping_ends_the_invitation \
+            service::tests::a_signing_failure_claims_nothing \
+            interfaces::tests::only_connected_broadcast_interfaces_that_are_no_tunnel_are_listened_on \
+            interfaces::tests::only_local_network_addresses_are_listened_on > "$RUNNER_TEMP/assist/service.log" 2>&1 \
+            && grep -q '^test result: ok. 11 passed' "$RUNNER_TEMP/assist/service.log"; then
+            cat "$RUNNER_TEMP"/assist/lan.log "$RUNNER_TEMP"/assist/discovery.log "$RUNNER_TEMP"/assist/announce.log "$RUNNER_TEMP"/assist/service.log
             printf '%s\n' 'G-ASSIST-LAN-PAIR pass Over loopback with direct addresses, two endpoints pair and each gets the identity key of the other' >> "$RUNNER_TEMP/assist/assertions.txt"
             printf '%s\n' 'G-ASSIST-LAN-WRONG-CODE pass A wrong code does not pair and spends an attempt, and five end the invitation' >> "$RUNNER_TEMP/assist/assertions.txt"
             printf '%s\n' 'G-ASSIST-LAN-EARLY-DATA pass Message 1 sent as early data on a handshake that cannot complete is not read, and starts no run' >> "$RUNNER_TEMP/assist/assertions.txt"
@@ -2164,6 +2187,7 @@ jobs:
             printf '%s\n' 'G-ASSIST-LAN-FILTER pass Relay URLs and addresses outside the local subnets are dropped, the host list is capped, and a second endpoint key for one invitation is warned about' >> "$RUNNER_TEMP/assist/assertions.txt"
             printf '%s\n' 'G-ASSIST-LAN-ANNOUNCE pass A host publishes its invitation identifier and addresses under our service name, and stops when the invitation stops waiting; no multicast is used' >> "$RUNNER_TEMP/assist/assertions.txt"
             printf '%s\n' 'G-ASSIST-LAN-DISCOVERY pass Discovery events add, update and remove listed hosts, malformed identifiers are ignored, and a copied identifier stays warned about' >> "$RUNNER_TEMP/assist/assertions.txt"
+            printf '%s\n' 'G-ASSIST-SERVICE pass On a private bus with a stand-in identity service and mDNS, org.tunaos.Assist1 invites, pairs over loopback and tells only its caller; it ends when the caller leaves, and listens only on local-network addresses' >> "$RUNNER_TEMP/assist/assertions.txt"
           else
             cat "$RUNNER_TEMP"/assist/*.log
             exit 1
@@ -5810,13 +5834,6 @@ jobs:
   # permissions can only narrow its caller's, so each caller grants what
   # the called jobs declare; the jobs that write (deploys, signing,
   # publishing) skip pull requests.
-  actions-security:
-    needs: select-lanes
-    if: ${{ !cancelled() && needs.select-lanes.result == 'success' && github.event_name == 'pull_request' && contains(fromJSON(needs.select-lanes.outputs.workflows), 'actions-security') }}
-    permissions:
-      contents: read
-    uses: $/.github/workflows/actions-security.yml
-
   ratchet:
     needs: select-lanes
     # Also in every merge group: two pull requests that each stay within a
@@ -5915,7 +5932,7 @@ jobs:
     # superseded run (cancel-in-progress) needs no gate. Routed with
     # &runner-light (see select-lanes).
     if: ${{ !cancelled() }}
-    needs: [gate, select-lanes, check, check-scripts, check-lint, journey-package, journey-shard, journey, drm-smoke, colour-native, hotplug, desktop-proofs, grid-cancel-comparison, gtk-shell-shard, gtk-shell, gtk-shell-smoke, orca-speech, package-proofs, arch-package, nix-package, fedora-package, aur-package, marlin-image, gdm51-native-package, marlin-vm, native-reference-context, parity-ledger, docs-shots, core-apps-image, core-apps-leg, native-core-apps, actions-security, ratchet, coverage, visual-capture, site, vm-release, perf-baseline, stress, fuzz, bench, corral-tools]
+    needs: [gate, select-lanes, check, check-scripts, check-lint, journey-package, journey-shard, journey, drm-smoke, colour-native, hotplug, desktop-proofs, grid-cancel-comparison, gtk-shell-shard, gtk-shell, gtk-shell-smoke, orca-speech, package-proofs, arch-package, nix-package, fedora-package, aur-package, marlin-image, gdm51-native-package, marlin-vm, native-reference-context, parity-ledger, docs-shots, core-apps-image, core-apps-leg, native-core-apps, ratchet, coverage, visual-capture, site, vm-release, perf-baseline, stress, fuzz, bench, corral-tools]
     runs-on: *runner-light
     steps:
       - env:

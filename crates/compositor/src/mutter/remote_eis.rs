@@ -1,13 +1,14 @@
 //! EIS file descriptors are delivered only to an authenticated, started remote grant.
 use super::{
     remote_desktop::{self, Input, RemoteGrant},
-    Keymap, Outputs, ToLoop,
+    Keymap, Modifiers, Outputs, ToLoop,
 };
 use reis::{
     calloop::{EisRequestSource, EisRequestSourceEvent},
     eis,
     request::{Connection, DeviceCapability, EisRequest},
 };
+use smithay::input::keyboard::SerializedMods;
 use std::{
     collections::{HashMap, HashSet},
     io::{self, Write},
@@ -83,6 +84,10 @@ struct Worker {
     /// The text `keymap` holds, and where the runtime publishes the next.
     keymap_text: Arc<str>,
     seat_keymap: Keymap,
+    /// Where the runtime publishes the seat's xkb state.
+    modifiers: Modifiers,
+    /// The xkb state the current keyboard was last told.
+    sent_modifiers: SerializedMods,
     outputs: Outputs,
     regions: Vec<Region>,
     origin: (i32, i32),
@@ -202,6 +207,53 @@ impl Worker {
         true
     }
 
+    fn seat_modifiers(&self) -> SerializedMods {
+        self.modifiers
+            .lock()
+            .map_or(self.sent_modifiers, |mods| *mods)
+    }
+
+    /// Tells the current keyboard `mods` (mutter's
+    /// `send_keyboard_modifiers`). Nothing without a keyboard, or once the
+    /// grant is revoked.
+    fn send_modifiers(&mut self, mods: SerializedMods) {
+        if self.grant.stopped.load(Ordering::SeqCst) {
+            return;
+        }
+        let keyboard = self
+            .device
+            .as_ref()
+            .and_then(|device| device.interface::<eis::Keyboard>());
+        let Some((keyboard, connection)) = keyboard.zip(self.connection.as_ref()) else {
+            return;
+        };
+        // The wire order is depressed, locked, latched.
+        connection.with_next_serial(|serial| {
+            keyboard.modifiers(
+                serial,
+                mods.depressed,
+                mods.locked,
+                mods.latched,
+                mods.layout_effective,
+            );
+        });
+        self.sent_modifiers = mods;
+    }
+
+    /// Reports a changed xkb state on the live keyboard. It replaces no
+    /// device, so neither coalescing nor the rebind limit applies. False
+    /// ends the connection.
+    fn report_modifiers(&mut self) -> bool {
+        let latest = self.seat_modifiers();
+        if latest == self.sent_modifiers {
+            return true;
+        }
+        self.send_modifiers(latest);
+        self.connection
+            .as_ref()
+            .is_none_or(|connection| connection.flush().is_ok())
+    }
+
     /// Removes the device, if any, and adds one for what the client has
     /// bound. False ends the connection.
     fn replace_device(&mut self) -> bool {
@@ -258,6 +310,8 @@ impl Worker {
         );
         device.resumed();
         self.device = Some(device);
+        // Every new keyboard is told, changed or not.
+        self.send_modifiers(self.seat_modifiers());
         true
     }
 
@@ -472,6 +526,7 @@ pub(crate) fn start(
     grant: RemoteGrant,
     types: u32,
     seat_keymap: Keymap,
+    modifiers: Modifiers,
     outputs: Outputs,
     to_loop: calloop::channel::Sender<ToLoop>,
 ) -> io::Result<()> {
@@ -520,6 +575,8 @@ pub(crate) fn start(
                 keymap_len,
                 keymap_text: text,
                 seat_keymap,
+                modifiers,
+                sent_modifiers: SerializedMods::default(),
                 outputs,
                 origin: origin(&initial),
                 regions: initial,
@@ -564,7 +621,7 @@ pub(crate) fn start(
                 }
                 if !thread_grant.stopped.load(Ordering::SeqCst)
                     && !worker.disconnected
-                    && !worker.refresh()
+                    && !(worker.refresh() && worker.report_modifiers())
                 {
                     break;
                 }
@@ -619,6 +676,7 @@ mod tests {
             grant.clone(),
             3,
             keymap("xkb_keymap { };"),
+            Default::default(),
             outputs,
             to_loop,
         )
@@ -730,6 +788,7 @@ mod tests {
             grant.clone(),
             types,
             keymap("xkb_keymap { };"),
+            Default::default(),
             outputs,
             to_loop,
         )
@@ -918,7 +977,11 @@ mod tests {
         grant: RemoteGrant,
         outputs: Outputs,
         keymap: Keymap,
+        modifiers: Modifiers,
         devices: mpsc::Receiver<Seen>,
+        /// Every `ei_keyboard.modifiers` as (depressed, locked, latched,
+        /// group).
+        reported: mpsc::Receiver<(u32, u32, u32, u32)>,
         inputs: calloop::EventLoop<'static, Vec<String>>,
         queued: Vec<String>,
     }
@@ -931,6 +994,11 @@ mod tests {
 
     impl Live {
         fn new() -> Self {
+            Self::with(7, SerializedMods::default())
+        }
+
+        fn with(types: u32, initial: SerializedMods) -> Self {
+            let modifiers: Modifiers = Arc::new(Mutex::new(initial));
             let (server, client) = UnixStream::pair().unwrap();
             let grant = RemoteGrant::new(
                 11,
@@ -944,14 +1012,16 @@ mod tests {
             start(
                 server,
                 grant.clone(),
-                7,
+                types,
                 keymap.clone(),
+                modifiers.clone(),
                 outputs.clone(),
                 to_loop,
             )
             .unwrap();
             let (tx, devices) = mpsc::channel();
-            std::thread::spawn(move || scripted_sender(client, &tx));
+            let (state, reported) = mpsc::channel();
+            std::thread::spawn(move || scripted_sender(client, &tx, &state));
             let inputs = calloop::EventLoop::<Vec<String>>::try_new().unwrap();
             inputs
                 .handle()
@@ -965,7 +1035,9 @@ mod tests {
                 grant,
                 outputs,
                 keymap,
+                modifiers,
                 devices,
+                reported,
                 inputs,
                 queued: Vec::new(),
             }
@@ -1003,7 +1075,11 @@ mod tests {
         }
     }
 
-    fn scripted_sender(client: UnixStream, tx: &mpsc::Sender<Seen>) {
+    fn scripted_sender(
+        client: UnixStream,
+        tx: &mpsc::Sender<Seen>,
+        state: &mpsc::Sender<(u32, u32, u32, u32)>,
+    ) {
         use std::io::{Read, Seek};
         let context = reis::ei::Context::new(client).unwrap();
         let (_connection, iterator) = context
@@ -1045,11 +1121,10 @@ mod tests {
                             .map(|r| (r.x, r.y, r.width, r.height))
                             .collect(),
                     };
-                    if !std::mem::replace(&mut held, true) {
+                    if let Some(keyboard) = keyboard.filter(|_| !std::mem::replace(&mut held, true))
+                    {
                         device.device().start_emulating(resumed.serial, 1);
-                        keyboard
-                            .expect("keyboard")
-                            .key(30, reis::ei::keyboard::KeyState::Press);
+                        keyboard.key(30, reis::ei::keyboard::KeyState::Press);
                         button
                             .expect("button")
                             .button(0x110, reis::ei::button::ButtonState::Press);
@@ -1059,6 +1134,9 @@ mod tests {
                     if tx.send(seen).is_err() {
                         return;
                     }
+                }
+                Ok(EiEvent::KeyboardModifiers(mods)) => {
+                    let _ = state.send((mods.depressed, mods.locked, mods.latched, mods.group));
                 }
                 Ok(_) => {}
                 Err(_) => break,
@@ -1157,6 +1235,117 @@ mod tests {
             assert!(back.absolute && back.touch, "{back:?}");
             assert_eq!(back.regions, vec![(0, 0, 640, 600)]);
         }
+    }
+
+    impl Live {
+        fn reported(&self) -> (u32, u32, u32, u32) {
+            self.reported
+                .recv_timeout(Duration::from_secs(5))
+                .expect("ei_keyboard.modifiers")
+        }
+
+        fn nothing_reported(&self) {
+            let seen = self.reported.recv_timeout(Duration::from_millis(400));
+            assert!(
+                matches!(seen, Err(mpsc::RecvTimeoutError::Timeout)),
+                "{seen:?}"
+            );
+        }
+
+        fn set_modifiers(&self, mods: SerializedMods) {
+            *self.modifiers.lock().unwrap() = mods;
+        }
+    }
+
+    /// The core Lock and Mod2 (Num Lock) masks.
+    const CAPS: u32 = 1 << 1;
+    const NUM: u32 = 1 << 4;
+
+    fn locked(locked: u32) -> SerializedMods {
+        SerializedMods {
+            locked,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_new_eis_keyboard_reports_the_locks_already_on() {
+        for mask in [0, CAPS, NUM, CAPS | NUM] {
+            let live = Live::with(7, locked(mask));
+            assert!(live.device().keyboard);
+            assert_eq!(live.reported(), (0, mask, 0, 0));
+        }
+    }
+
+    /// Every field has its own place on the wire.
+    #[test]
+    fn eis_modifiers_are_sent_in_the_wire_order() {
+        let live = Live::with(
+            7,
+            SerializedMods {
+                depressed: 1,
+                latched: 4,
+                locked: CAPS,
+                layout_effective: 3,
+            },
+        );
+        assert_eq!(live.reported(), (1, CAPS, 4, 3));
+    }
+
+    #[test]
+    fn eis_lock_and_layout_changes_are_reported_on_the_live_keyboard() {
+        let (live, _) = holding();
+        assert_eq!(live.reported(), (0, 0, 0, 0));
+        live.set_modifiers(locked(CAPS));
+        assert_eq!(live.reported(), (0, CAPS, 0, 0));
+        live.set_modifiers(locked(0));
+        assert_eq!(live.reported(), (0, 0, 0, 0));
+        live.set_modifiers(SerializedMods {
+            layout_effective: 1,
+            ..Default::default()
+        });
+        assert_eq!(live.reported(), (0, 0, 0, 1));
+        live.no_new_device();
+    }
+
+    #[test]
+    fn unchanged_eis_modifiers_send_nothing() {
+        let (live, _) = holding();
+        live.reported();
+        live.set_modifiers(SerializedMods::default());
+        live.nothing_reported();
+    }
+
+    #[test]
+    fn eis_modifier_changes_do_not_use_up_the_clients_rebinds() {
+        let (live, _) = holding();
+        live.reported();
+        for round in 0..40 {
+            let mask = if round % 2 == 0 { CAPS } else { 0 };
+            live.set_modifiers(locked(mask));
+            assert_eq!(live.reported(), (0, mask, 0, 0));
+        }
+        live.no_new_device();
+        assert!(!live.grant.stopped.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn a_replaced_eis_keyboard_is_told_the_modifiers_again() {
+        let live = Live::with(7, locked(NUM));
+        live.device();
+        assert_eq!(live.reported(), (0, NUM, 0, 0));
+        *live.keymap.lock().unwrap() = "xkb_keymap { two };".into();
+        live.device();
+        assert_eq!(live.reported(), (0, NUM, 0, 0));
+    }
+
+    #[test]
+    fn an_eis_client_without_a_keyboard_is_told_no_modifiers() {
+        let live = Live::with(2, locked(CAPS));
+        assert!(!live.device().keyboard);
+        live.set_modifiers(locked(NUM));
+        live.nothing_reported();
+        assert!(!live.grant.stopped.load(Ordering::SeqCst));
     }
 
     #[test]

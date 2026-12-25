@@ -406,11 +406,15 @@ effect's parameters it reads, with the extension's defaults and bounds:
 |---|---|---|
 | `strength` | 0 to 1 (1) | how far the lens bends; 0 draws no lens |
 | `edge_size` | 1 to 500 logical px (32) | the lens's width, at most half the shape's shorter side |
+| `refraction_style` | 0 to 1 (0) | above 0, blends the bend toward one that fades by four times `falloff`'s power, so it gathers at the edge |
+| `rim_width` | 1 to 6.5 (4.8) | how far the bend eases inward: the lens's width is `edge_size` times `rim_width` / 4.8, at most half the shape's shorter side |
+| `reach` | 0 to 500 logical px (0) | the least width of the bend, past the rim where it is larger, at most half the shape's shorter side; a wider bend is deeper too |
+| `texture_repeat` | 0 or 1 (0) | lookups outside what the blur sampled stop at its edge (0) or are mirrored back (1) |
 | `blur_radius` | 0 to 48 (3) | added to the pipeline's blur: the root of the sum of the squared radii, at most 100 |
 | `tint`, `tint_color` | 0 to 1 (0.1), RGBA (0.71373 grey) | a colour over the whole shape, at `tint` times the colour's alpha |
 | `falloff` | 0.25 to 20 (1.25) | the power by which the bend fades across the lens |
 | `rgb_fringing` | 0 to 1 (0.13) | inside the lens, red bends further and blue less, each by a quarter of this share of the bend |
-| `backdrop_zoom` | 0.1 to 4 (1) | magnifies the backdrop about the shape's centre, with or without a lens; lookups stop at the edge of what the blur sampled |
+| `backdrop_zoom` | 0.1 to 4 (1) | magnifies the backdrop about the shape's centre, with or without a lens; lookups past what the blur sampled follow `texture_repeat` |
 | `gloss` | 0 to 1 (1) | white glare in a ring on the rim, on the edges facing the light |
 | `fresnel_angle` | -180 to 180 degrees (0) | where the light comes from: 0 is the top, positive is clockwise |
 | `fresnel_width` | 0.5 to 6 (1.5) | the glare ring's thickness, in logical px per unit |
@@ -426,6 +430,11 @@ compositor without it draws the 0.91 lens: a square falloff, no fringing
 and no zoom. A `backdrop_zoom` other than 1 keeps the blur live, as other
 effects do.
 
+`refraction_style`, `rim_width`, `reach` and `texture_repeat` travel the
+same way, as the `refraction_shape` control feature; a compositor without
+it draws the lens at their defaults. They only change a lens or a zoom that
+is drawn: alone they draw nothing and keep a static blur.
+
 The lighting (`gloss` down to `shadow`) travels as the `refraction_lighting`
 control feature (a value for each part); a compositor without it lights
 nothing. It is Tuna's own maths on the same shape, and draws with or without
@@ -435,15 +444,14 @@ within 6 logical px of the edge and nothing changes further in than 8, so
 the lighting stays in the padding around the shell's text and does not
 lower its contrast. A lit part keeps the blur live, as other effects do.
 
-Ignored, not drawn: `refraction_style`, `rim_width`, `reach` and
-`texture_repeat`.
 A refraction tint that lightens a dimmed backdrop is not counted in the
 shell's own tints, as a `color` effect is not. The overview's and the lock
 screen's pipelines take the refraction's `blur_radius` alone. The maths is
 unit-tested (`the_lens_bends_inward_most_at_the_edge_and_nothing_past_its_band`)
 and checked on the GPU (`refraction_bends_the_edge_band_and_nothing_else`,
 `refraction_samples_follow_falloff_fringing_and_zoom`,
-`refraction_lighting_lights_the_rim_and_leaves_the_centre`).
+`refraction_lighting_lights_the_rim_and_leaves_the_centre`,
+`refraction_shape_changes_the_lens_and_the_neutral_shape_does_not`).
 
 #### `wave` is not drawn, by decision
 
@@ -474,4 +482,4 @@ bounded.
 
 #### Not yet
 
-Refraction's other glass parameters.
+The window switcher's full-screen vignette.

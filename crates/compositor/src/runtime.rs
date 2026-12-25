@@ -1178,6 +1178,11 @@ pub struct Runtime {
             Option<tuna_shell_control::features::refraction_sampling::RefractionSampling>,
         >,
     >,
+    /// The `refraction_shape` feature the shell sent, until the next tick
+    /// takes it.
+    refraction_shape_asked: std::rc::Rc<
+        std::cell::Cell<Option<tuna_shell_control::features::refraction_shape::RefractionShape>>,
+    >,
     /// The `static_blur` feature the shell sent, until the next tick
     /// applies it.
     static_blur_asked:
@@ -1361,6 +1366,8 @@ pub struct Runtime {
     cast_outputs: crate::mutter::Outputs,
     /// The keymap EIS connections read (`publish_keymap`).
     remote_keymap: crate::mutter::Keymap,
+    /// The xkb state EIS connections report (`publish_modifiers`).
+    remote_modifiers: crate::mutter::Modifiers,
     /// Orientation lock plus the latest accelerometer sample (#345).
     orientation: crate::orientation::OrientationPolicy,
     /// Flags shared with the Mutter D-Bus thread (managed property,
@@ -1467,6 +1474,7 @@ pub struct Runtime {
     tile_animation: Option<(u64, crate::animation::EaseRect, Duration)>,
     /// What the user did in scroll mode since the last tick (#2015).
     layout_events: crate::layout_events::LayoutEvents,
+    mosaic_events: crate::mosaic_events::MosaicEvents,
     /// Last strip-view spring step, for the per-frame time delta.
     strip_view_at: Duration,
     /// Time base for the animations above: real, or manual for proofs.
@@ -1864,6 +1872,7 @@ impl Runtime {
                         // Lock keys pressed in this dispatch light their
                         // LEDs now, and a keyboard it added takes them.
                         rt.sync_keyboard_leds();
+                        rt.publish_modifiers();
                         // Touch mode follows hotplug and the tablet-mode
                         // switch; Mutter's managed panel follows it.
                         rt.sync_orientation_seat();
@@ -1978,6 +1987,12 @@ impl Runtime {
         let asked = refraction_lighting_asked.clone();
         control.on_feature(move |lighting, _locked| {
             asked.set(Some(lighting));
+            tuna_shell_control::CommandStatus::Applied
+        });
+        let refraction_shape_asked = std::rc::Rc::new(std::cell::Cell::new(None));
+        let asked = refraction_shape_asked.clone();
+        control.on_feature(move |shape, _locked| {
+            asked.set(Some(shape));
             tuna_shell_control::CommandStatus::Applied
         });
         let lock_effects_asked = std::rc::Rc::new(std::cell::Cell::new(None));
@@ -2345,6 +2360,7 @@ impl Runtime {
             overview_window_blur_asked,
             refraction_sampling_asked,
             refraction_lighting_asked,
+            refraction_shape_asked,
             lock_effects_asked,
             blur_sources: BlurSources::default(),
             overview_blur: None,
@@ -2472,6 +2488,7 @@ impl Runtime {
             overview_progress_at: Duration::ZERO,
             tile_animation: None,
             layout_events: Default::default(),
+            mosaic_events: Default::default(),
             strip_view_at: Duration::ZERO,
             animation_clock: crate::animation_clock::AnimationClock::real(),
             scale: clamp_scale(session.scale),
@@ -2492,6 +2509,7 @@ impl Runtime {
             capture_hdr: Default::default(),
             cast_outputs,
             remote_keymap: Default::default(),
+            remote_modifiers: Default::default(),
             orientation: Default::default(),
             orientation_share,
             power_save: Default::default(),
@@ -7390,7 +7408,8 @@ impl Runtime {
             }
             crate::mutter::ToLoop::RemoteKeymap { reply } => {
                 self.publish_keymap();
-                let _ = reply.send(self.remote_keymap.clone());
+                self.publish_modifiers();
+                let _ = reply.send((self.remote_keymap.clone(), self.remote_modifiers.clone()));
             }
             crate::mutter::ToLoop::StartCast {
                 session_id,
@@ -7827,6 +7846,18 @@ impl Runtime {
         }
     }
 
+    /// What the user did in Mosaic mode since the last tick
+    /// (`MosaicEvent`), for its tour (#2015).
+    fn publish_mosaic_events(&mut self) {
+        let locked = self.is_locked();
+        let snapshot = self.manager.mosaic_snapshot();
+        for event in self.mosaic_events.observe(locked, snapshot) {
+            if let Err(error) = self.control.send_feature(&event) {
+                eprintln!("tuna-compositor: mosaic event not sent: {error}");
+            }
+        }
+    }
+
     /// The size of an X11 window being resized, for gnome-shell's resize
     /// popup (`ResizePopup`); never while locked.
     fn publish_resize_popup(&mut self) {
@@ -7952,6 +7983,21 @@ impl Runtime {
             if **current != *keymap {
                 *current = keymap.into();
             }
+        }
+    }
+
+    /// Keep the xkb state live EIS connections report current. Nothing
+    /// typed at the lock screen reaches them.
+    fn publish_modifiers(&mut self) {
+        if self.is_locked() {
+            return;
+        }
+        let Some(keyboard) = self.state.seat.get_keyboard() else {
+            return;
+        };
+        let latest = keyboard.modifier_state().serialized;
+        if let Ok(mut current) = self.remote_modifiers.lock() {
+            *current = latest;
         }
     }
 
@@ -8678,6 +8724,12 @@ impl Runtime {
             // Repaint an idle desktop.
             self.active_at = Instant::now();
         }
+        if let Some(shape) = self.refraction_shape_asked.take() {
+            eprintln!("tuna-compositor: refraction shape: {shape:?}");
+            self.state.protocols.background_effects.set_shape(shape);
+            // Repaint an idle desktop.
+            self.active_at = Instant::now();
+        }
         if let Some(still) = self.static_blur_asked.take() {
             eprintln!("tuna-compositor: static blur: {still:?}");
             self.state.protocols.background_effects.set_static(still);
@@ -8873,6 +8925,7 @@ impl Runtime {
         // Every other XKB state change (Num Lock restored, virtual and
         // on-screen keyboards, a new keymap) reaches the keyboard LEDs.
         self.sync_keyboard_leds();
+        self.publish_modifiers();
         // GNOME's idle and lock settings, from the shell (#63).
         if let Some(ms) = outcome.idle_timeout {
             self.lock.set_timeout(if ms == 0 { u64::MAX } else { ms });
@@ -9231,6 +9284,7 @@ impl Runtime {
         self.publish_strip_view();
         self.publish_strip_minimap();
         self.publish_layout_events();
+        self.publish_mosaic_events();
         self.publish_panel_proximity();
         crate::grid_trace::stage(&self.state, "publish_panel_proximity");
         self.publish_resize_popup();

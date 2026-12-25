@@ -156,6 +156,9 @@ NIGHT = ("#0000ff", "#ffff00", "#ff0000", "#00ff00", "#000000")
 STATIC_SECONDS, BLEND_SECONDS = 15, 20
 # V-BACKGROUND-CLOCK-STEP: slides so long that no slide ends while it looks.
 STEP_STATIC_SECONDS = 300
+# V-BACKGROUND-SUSPEND: two stills, the first ending this soon after they are
+# written (scripts/lib/vm_background_suspend.py has the same).
+SUSPEND_LEAD_SECONDS, SUSPEND_HOLD_SECONDS = 120, 1800
 CLOCK_SAVED = pathlib.Path("/run/tuna-vm-clock-step.json")
 TIME_SYNC_UNITS = ("chronyd.service", "systemd-timesyncd.service")
 # V-BACKGROUND-PERSIST: its dark-style SVG, the keys it keeps over a reboot and
@@ -169,7 +172,7 @@ PERSIST_KEYS = ("picture-uri", "picture-uri-dark", "picture-options", "primary-c
 # picture URI otherwise takes only the fixture's own files and installed backgrounds.
 COLOR = re.compile(r"#[0-9a-f]{6}")
 PICTURE_URI = re.compile(r"file:///\S+/tuna-vm-gates-[0-9a-f]{16,32}-wallpaper/"
-                         r"(?:day\.png|night\.svg|dark\.svg|cut\.xml|slideshow\.xml|step\.xml)"
+                         r"(?:day\.png|night\.svg|dark\.svg|cut\.xml|slideshow\.xml|step\.xml|suspend\.xml)"
                          r"|file:///usr/share/backgrounds/(?:[\w-][\w.-]*/)*[\w-][\w.-]*", re.ASCII)
 APPEARANCE_SAVED = pathlib.Path("/run/tuna-vm-appearance.json")
 APPEARANCE = {
@@ -1311,15 +1314,17 @@ def svg(rects):
             f'viewBox="0 0 {PICTURE_SIZE} {PICTURE_SIZE}">{shapes}</svg>\n')
 
 
-def slideshow_xml(day, night, start, static=STATIC_SECONDS):
+def slideshow_xml(day, night, start, static=STATIC_SECONDS, blend=BLEND_SECONDS):
     """GNOME's timed slideshow, as gnome-backgrounds writes it: day, an
-    overlay to night, night and an overlay back, from `start` in local time."""
+    overlay to night, night and an overlay back, from `start` in local time.
+    With no `blend`, the two stills alone."""
     when = time.localtime(start)
     fields = zip(("year", "month", "day", "hour", "minute", "second"), when[:6])
     slides = "".join(
         f"<static><duration>{static}.0</duration><file>{shown}</file></static>"
-        f'<transition type="overlay"><duration>{BLEND_SECONDS}.0</duration><from>{shown}</from><to>{then}</to>'
-        "</transition>" for shown, then in ((day, night), (night, day)))
+        + (f'<transition type="overlay"><duration>{blend}.0</duration><from>{shown}</from><to>{then}</to>'
+           "</transition>" if blend else "")
+        for shown, then in ((day, night), (night, day)))
     return (f"<background><starttime>{''.join(f'<{name}>{value}</{name}>' for name, value in fields)}</starttime>"
             f"{slides}</background>\n")
 
@@ -1347,6 +1352,11 @@ def wallpaper(action, key, parent=None):
         show.write_text(slideshow_xml(day, night, start, static))
         show.chmod(0o644)
         return {"uri": show.as_uri(), "start": start}
+    if action == "suspend-slideshow":
+        show, start = directory / "suspend.xml", int(time.time()) - (SUSPEND_HOLD_SECONDS - SUSPEND_LEAD_SECONDS)
+        show.write_text(slideshow_xml(day, night, start, SUSPEND_HOLD_SECONDS, blend=0))
+        show.chmod(0o644)
+        return {"uri": show.as_uri(), "start": start, "boundary": start + SUSPEND_HOLD_SECONDS}
     if action == "clock":
         return {"now": time.time()}
     if action == "stop":

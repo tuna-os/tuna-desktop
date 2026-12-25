@@ -402,10 +402,10 @@ The engine says which items are like that; the core knows no provider's types.
 
 **Files menu (#1979).** `share/nautilus-python/extensions/tuna-clouddrive.py`, a
 nautilus-python plugin, adds Open in Browser, Copy Link, Version History and
-Sharing to Files. The first two use `GetWebUrl`, so neither creates a sharing
-link.
+Sharing to Files, and Send to Cloud Drive for local files. The first two use
+`GetWebUrl`, so neither creates a sharing link.
 
-- All four show for exactly one local file strictly below a root from `ListFolders`,
+- The first four show for exactly one local file strictly below a root from `ListFolders`,
   compared by whole path components. Several items, a folder, an address that
   is not `file:` and a path that is not UTF-8 have none.
 - Building the menu makes no call, as it would hold up Files. The plugin watches
@@ -436,6 +436,22 @@ link.
 - A failure of the first two, or to list or show the versions, is one
   notification with a fixed text, chosen by the name of the D-Bus error. An address, a version id and the error's own text are never shown
   or logged.
+- Send to Cloud Drive shows when every selected item is a local regular file, not
+  a symlink, outside all roots, and there is a root. Building the menu takes one
+  `lstat` for each such file, as Nautilus does not tell an extension what is a
+  symlink. With several drives, the item has one child for each. It opens a GTK 4
+  folder chooser at the drive's root. A folder that, with symlinks resolved, is
+  not a root or below one is refused.
+- The files are copied in a thread. Each is written to a new `.goutputstream-*`
+  file in the folder, which the drive's scan leaves out, and then hard-linked to
+  its name, which never replaces a file; the temporary name is removed, also
+  after a failure. A name is taken if there is a local entry, or if `GetState`
+  knows a file there, as a file that is only online has no local entry. If
+  `GetState` fails otherwise, the file is not copied. Sources are only read.
+  Nothing is shared.
+- One notification counts the files copied, those whose name is taken and those
+  that failed, and says that the copied ones will upload at a later sync. No file
+  name or path is in it or in the log.
 - The .deb, Arch and Fedora packages install the plugin, in
   `/usr/share/nautilus-python/extensions/`; nautilus-python stays optional.
   Nothing starts the service yet, so the items appear only while someone runs
@@ -445,8 +461,10 @@ link.
   covered. The roots have symlinks resolved, so a folder opened through one, such
   as `/home` where it links to `/var/home`, gets no items. The folders are read
   once each time the service appears. The dialog does not list the versions
-  again after a restore. Neither dialog is tied to the Files window. The plugin
-  and its dialogs have not been tested inside a running Nautilus.
+  again after a restore. No dialog is tied to the Files window. Send to Cloud
+  Drive needs a file system with hard links, cannot send folders, and the chooser
+  shows only folders that are on disk. The plugin, its dialogs and the chooser
+  have not been tested inside a running Nautilus.
 
 **Version history (#1979).** `ListVersions` lists the earlier versions of a file,
 and `RestoreVersion` restores one.
@@ -536,7 +554,9 @@ Later slices of #1979:
 2. Share: creating, changing and removing shares (Share, below). Listing them
    is done. The rest changes who can see a file, so it needs its own security
    review.
-3. Send to a cloud folder from the share portal.
+3. A Send to target that other apps can use through a share portal. Files can
+   now send into a drive folder. This repository has no share portal; other apps
+   can save into the drive folder with their file chooser.
 
 **Share (#1979).** Only listing is implemented. **Creating, changing and
 removing shares are not implemented**, and need a security review first. The
@@ -891,7 +911,7 @@ For the service itself:
   `G-CLOUDDRIVE-WEB-URL`, `G-CLOUDDRIVE-VERSIONS`, `G-CLOUDDRIVE-SHARES`,
   `G-CLOUDDRIVE-WEB-ONLY`,
   `G-CLOUDDRIVE-FILES-MENU`, `G-CLOUDDRIVE-FILES-VERSIONS`,
-  `G-CLOUDDRIVE-FILES-SHARES`, `G-CLOUDDRIVE-WEBDAV`,
+  `G-CLOUDDRIVE-FILES-SHARES`, `G-CLOUDDRIVE-FILES-SEND`, `G-CLOUDDRIVE-WEBDAV`,
   `G-CLOUDDRIVE-WEBDAV-VERSIONS`, `G-CLOUDDRIVE-RESTORE`,
   `G-CLOUDDRIVE-WEBDAV-RESTORE`, `G-CLOUDDRIVE-STATUS`,
   `G-CLOUDDRIVE-SCHEDULE`, `G-CLOUDDRIVE-AUTO-PAUSE`, `G-CLOUDDRIVE-ACCOUNT`,
@@ -899,7 +919,9 @@ For the service itself:
   (listing and accepting held files) for ledger row
   [P-EX-CLOUDDRIVE](../parity/P-EX-CLOUDDRIVE.md). The Files menu tests run the
   plugin's own functions with PyGObject; only the launcher, the clipboard, the two
-  dialogs and, for Sharing, the notification are stand-ins.
+  dialogs, the folder chooser and, for Sharing and Send to Cloud Drive, the
+  notification are stand-ins. `the_files_menu_sends_a_file_into_a_drive_over_the_bus`
+  sends a file and syncs it to the mock remote.
 - `crates/clouddrive/src/process.rs`: which folders the process uses, and the checks of
   its state folder.
 - `crates/clouddrive/tests/process.rs`: the arguments, failed starts, and that the unit
@@ -910,7 +932,8 @@ For the service itself:
   `G-CLOUD-DRIVES-NOTIFY`.
 - `scripts/tests/test_nautilus_clouddrive.py`: when the menu items show, that
   building the menu calls nothing, refused addresses, each failure message, the
-  rows and caveat of Sharing, and its dialog's widgets with a stand-in for GTK.
+  rows and caveat of Sharing, its dialog's widgets with a stand-in for GTK, and
+  what Send to Cloud Drive copies, refuses and leaves behind.
 - `crates/clouddrive/tests/accounts.rs`: which accounts are used, their folders
   across restarts, refusals and failures, and that nothing private is told,
   against the stand-in for GOA in

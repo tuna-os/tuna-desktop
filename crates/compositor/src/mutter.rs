@@ -65,6 +65,10 @@ pub type Outputs = Arc<Mutex<Vec<OutputSnapshot>>>;
 /// keymap changes; live EIS connections compare it.
 pub type Keymap = Arc<Mutex<Arc<str>>>;
 
+/// The seat's xkb modifier, lock and layout state. The runtime keeps it
+/// current while unlocked; live EIS connections report it.
+pub type Modifiers = Arc<Mutex<smithay::input::keyboard::SerializedMods>>;
+
 /// What one stream shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CastTarget {
@@ -206,7 +210,7 @@ pub enum ToLoop {
         grant: Arc<AtomicBool>,
     },
     RemoteKeymap {
-        reply: std::sync::mpsc::Sender<Keymap>,
+        reply: std::sync::mpsc::Sender<(Keymap, Modifiers)>,
     },
     /// A RemoteDesktop session's clipboard request (mutter's
     /// MetaClipboardSession); the loop owns the seat's selection.

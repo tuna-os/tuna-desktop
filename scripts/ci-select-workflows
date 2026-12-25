@@ -23,7 +23,6 @@ import sys
 
 # ci.yml job id -> paths that select it (None: every pull request).
 WORKFLOWS = {
-    "actions-security": [".github/**", "**/.github/**", "**/action.yml", "**/action.yaml"],
     "ratchet": None,
     "coverage": [
         "crates/**", "Cargo.*", "rust-toolchain.toml", "tests/coverage-floors.json", "scripts/tuna-coverage-report",

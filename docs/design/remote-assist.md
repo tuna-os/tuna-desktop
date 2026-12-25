@@ -1,9 +1,10 @@
 # Remote assistance over p2panda
 
-Status: **accepted as the base**, 2026-12-23; written 2026-12-13. Only two
-libraries exist, the invitation and pairing handshake (`crates/assist`) and its
-LAN transport and mDNS discovery (`crates/assisted`, steps 3a and 3b-i of slice
-1b): no service, app, consent dialog or media, and nothing is installed. The decisions are in
+Status: **accepted as the base**, 2026-12-23; written 2026-12-13. Built so far:
+the invitation and pairing handshake (`crates/assist`), and its LAN transport,
+mDNS discovery and the host side of the `tuna-assisted` service
+(`crates/assisted`, steps 3a to 3b-ii-a of slice 1b): no app, consent dialog or
+media, and nothing is installed. The decisions are in
 [ADR 0022](../adr/0022-attended-remote-assistance.md) and, for the handshake,
 [ADR 0023](../adr/0023-remote-assistance-pairing-handshake.md). Tracking: #1825.
 
@@ -117,7 +118,7 @@ compromise of a helper's session does not reach the key store. It will ask
 the identity service for a signature through a narrow D-Bus method
 rather than reading the key. `org.tunaos.Identity1.SignAssistPairing` is that
 method: it signs only a pairing transcript, only for the installed
-`tuna-assisted`, so it refuses every caller until that service exists
+`tuna-assisted`, so it refuses every caller until that service is installed
 ([ADR 0023](../adr/0023-remote-assistance-pairing-handshake.md#orgtunaosidentity1-signs-nothing)).
 
 ```text
@@ -246,9 +247,11 @@ requires.
           Its gate is `G-ASSIST-LAN-ANNOUNCE` and `G-ASSIST-LAN-DISCOVERY`,
           with no multicast, so it does not show what reaches a network.
         - **3b-ii**: the service, with `org.tunaos.Assist1` and
-          signing through `tuna-identityd`. It reports the helper's verified
-          Matrix ID when one exists, tested with a fake
-          `org.tunaos.Identity1`.
+          signing through `tuna-identityd`, in two pull requests:
+          - **3b-ii-a** (built): the host side. It reports the helper's
+            verified Matrix ID when one exists, tested with a fake
+            `org.tunaos.Identity1`. Its gate is `G-ASSIST-SERVICE`.
+          - **3b-ii-b**: the helper side: browse, choose and pair.
         - **3c**: installation and the capture proof on an isolated network:
           two instances pair, a wrong code does not, and no relay is
           contacted.

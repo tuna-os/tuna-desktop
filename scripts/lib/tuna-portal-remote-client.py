@@ -232,6 +232,30 @@ elif mode == 'refresh':
         process.stdin.close()
         process.stdout.close()
         layout('us')
+elif mode == 'modifiers':
+    # R-EIS-MODIFIERS: the sender learns Caps Lock only from
+    # ei_keyboard.modifiers: off at first, then on, then off.
+    reply, fds = bus.call_with_unix_fd_list_sync('org.freedesktop.portal.Desktop', '/org/freedesktop/portal/desktop',
+        interface, 'ConnectToEIS', GLib.Variant('(oa{sv})', (session, {})), None,
+        Gio.DBusCallFlags.NONE, 30000, None, None)
+    fd = fds.get(reply.unpack()[0])
+    try:
+        process = subprocess.Popen(['/out/remote-ei', str(fd), 'modifiers'], pass_fds=(fd,),
+                                   stdout=subprocess.PIPE, bufsize=0)
+    finally: os.close(fd)
+    try:
+        for state in (b'off', b'on', b'off again'):
+            if not select.select([process.stdout], [], [], 20)[0]:
+                raise RuntimeError('libei never saw Caps Lock ' + repr(state))
+            line = process.stdout.readline()
+            if line != b'libei modifiers: Caps Lock ' + state + b'\n':
+                raise RuntimeError('expected Caps Lock ' + repr(state) + ', got ' + repr(line) + ', exit ' + str(process.poll()))
+            print(line.decode(), end='', flush=True)
+        if process.wait(timeout=5) != 0: raise RuntimeError('libei modifiers sender exited ' + str(process.returncode))
+    finally:
+        if process.poll() is None: process.kill()
+        process.wait()
+        process.stdout.close()
 elif mode in ('revoke', 'backend-disconnect'):
     # Require a clean seat baseline; expose only the aggregate count.
     # Legacy notify calls queue input; GTK's key-down delivery can be

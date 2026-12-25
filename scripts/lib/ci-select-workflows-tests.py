@@ -82,7 +82,6 @@ class Selection(unittest.TestCase):
         for path in ("scripts/tuna-corral-identity-journey", "scripts/lib/identity_guest.py"):
             with self.subTest(path=path):
                 self.assertIn("corral-tools", m.select([path]))
-        self.assertIn("actions-security", m.select([".github/workflows/fuzz.yml"]))
         self.assertIn("fuzz", m.select([".github/workflows/fuzz.yml"]))
         self.assertIn("fuzz", m.select(["crates/ipp/src/lib.rs"]))
 
@@ -176,9 +175,10 @@ class WorkflowSync(unittest.TestCase):
                         self.assertGreaterEqual(rank[granted.get(scope, "none")], rank[level])
 
     def test_no_other_workflow_triggers_on_pull_requests(self):
-        # One workflow run, one required check: ci.yml.
+        # One workflow run, one gate: ci.yml.
         for path in sorted((ROOT / ".github/workflows").glob("*.yml")):
-            if path.name == "ci.yml":
+            # actions-security's checks are required by name (#2983).
+            if path.name in ("ci.yml", "actions-security.yml"):
                 continue
             if path.name == "gnome-orca-reference.yml":
                 # The non-gating GNOME 51 Orca recorder re-records on pull
@@ -192,6 +192,23 @@ class WorkflowSync(unittest.TestCase):
                 if isinstance(on, (str, list)):
                     on = {key: None for key in ([on] if isinstance(on, str) else on)}
                 self.assertNotIn("pull_request", on)
+
+    def test_lockfile_and_zizmor_report_on_every_pull_request_and_merge_group(self):
+        # The organization ruleset requires checks named exactly `lockfile`
+        # and `zizmor` (#2983): no filter, no caller prefix, no skip.
+        workflow = load("actions-security.yml")
+        on = triggers(workflow)
+        for event in ("pull_request", "merge_group"):
+            with self.subTest(event=event):
+                self.assertIn(event, on)
+                self.assertIsNone(on[event])
+        self.assertNotIn("workflow_call", on)
+        for name in ("lockfile", "zizmor"):
+            with self.subTest(job=name):
+                job = workflow["jobs"][name]
+                self.assertFalse({"name", "if", "needs", "strategy"} & set(job))
+        group = workflow["concurrency"]["group"]
+        self.assertTrue(group.startswith("actions-security-"), group)
 
     def test_only_the_schedule_gate_call_needs_no_lock_entry(self):
         name, job, ref = UNLOCKED

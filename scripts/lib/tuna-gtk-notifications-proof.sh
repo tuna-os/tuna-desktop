@@ -36,7 +36,8 @@
 #                        ActionInvoked with [target, platform data, text], the
 #                        portal's documented order. The client calls
 #                        org.gtk.Notifications itself: xdg-desktop-portal
-#                        drops the purpose with xdg-desktop-portal-gnome 51.
+#                        drops the purpose with a stock backend, such as the
+#                        one in the Ubuntu proof image.
 #   G-GTK-NOTIFY-NO-OWNER-OPEN
 #                        an app. action whose app owns no bus name and has no
 #                        .service file fails with ServiceUnknown and falls back
