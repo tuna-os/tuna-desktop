@@ -351,7 +351,10 @@ wire test checks that surviving columns resize for the new primary output
 without losing focus or workspace membership. Current differences remain
 explicit: fullscreen requests and Super+Shift+F cover the whole output and
 hide the panel, restoring the column's width on exit; maximize requests make
-the column full width, as Super+F does, and unmaximize restores its width;
+the column full width, as Super+F does, and unmaximize restores its width.
+A full-width column's client is told it is maximized and draws no resize
+border, so the compositor takes a drag or double click within 12 px beside the
+column as one on its left or right edge;
 edge tiling requests still keep the column's current width. There is one
 strip using the primary output area, rather than niri's independent layout
 on every output.

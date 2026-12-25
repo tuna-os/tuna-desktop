@@ -1218,6 +1218,10 @@ const TAB_INDICATOR_MARGIN: i32 = 5;
 /// Space between two tabs of an indicator.
 const TAB_INDICATOR_SPACING: i32 = 4;
 
+/// How far beside a full-width strip column its resize border reaches, in
+/// logical pixels: about as far as GTK's own.
+const FULL_WIDTH_BORDER: f64 = 12.0;
+
 /// xdg_toplevel ResizeEdge bits.
 const EDGE_TOP: u32 = 1;
 const EDGE_BOTTOM: u32 = 2;
@@ -7753,6 +7757,62 @@ impl WindowManager {
         }
     }
 
+    /// The cursor the compositor puts up: a grab's, or that of the resize
+    /// border it stands in for beside a full-width column.
+    pub fn hover_cursor(&self, state: &State) -> Option<smithay::input::pointer::CursorIcon> {
+        self.grab_cursor().or_else(|| {
+            self.full_width_border_at(state, self.pointer_pos)
+                .map(|(_, edge)| crate::cursor::grab_icon(Some(edge)))
+        })
+    }
+
+    /// The full-width column whose side border is at `pos`, and which side.
+    /// Its client is told it is maximized and so draws no resize border
+    /// (GTK drops its shadow), which would leave no edge to drag or double
+    /// click (#3242): the gap beside the column stands in for it.
+    fn full_width_border_at(&self, state: &State, pos: Point<f64, Logical>) -> Option<(u64, u32)> {
+        if self.mode != SessionMode::Scroll
+            || self.overview_open
+            || self.lock_input_active
+            || self.workspace_slide.running()
+            || self.input_owned(state)
+            || state.popup_grab_active()
+            || self.popup_at(state, pos).is_some()
+            || self.chrome_at(state, pos).is_some()
+            || self.window_at(pos).is_some()
+            || self.tab_at(state, pos).is_some()
+            || self.edge_preview_takes_press(state, pos)
+        {
+            return None;
+        }
+        self.strip_active_columns()
+            .into_iter()
+            .flat_map(|(_, members)| members)
+            .find_map(|id| {
+                let window = self.windows.get(&id)?;
+                let (min, max) = self.size_hints(id);
+                if window.layout != WindowLayout::Strip
+                    || window.windowed_fullscreen
+                    || window.minimized
+                    || !self.strip_column_width(id).full
+                    || (max.w > 0 && min.w == max.w)
+                {
+                    return None;
+                }
+                let frame = self.drawn(id, window.geometry).to_f64();
+                let (left, right) = (frame.loc.x, frame.loc.x + frame.size.w);
+                if pos.y < frame.loc.y || pos.y >= frame.loc.y + frame.size.h {
+                    None
+                } else if (left - FULL_WIDTH_BORDER..left).contains(&pos.x) {
+                    Some((id, EDGE_LEFT))
+                } else if (right..right + FULL_WIDTH_BORDER).contains(&pos.x) {
+                    Some((id, EDGE_RIGHT))
+                } else {
+                    None
+                }
+            })
+    }
+
     /// Follow the pointer during a grab. Returns whether a grab ate it.
     fn grab_motion(&mut self, state: &mut State, pos: Point<f64, Logical>) -> bool {
         let Some(grab) = self.grab else {
@@ -7807,7 +7867,9 @@ impl WindowManager {
                     // A press that has not moved leaves a full or preset
                     // width as it is, for a double click to toggle.
                     let unmoved = delta == 0 && current == width_before;
-                    if !unmoved && current.fixed != Some(width) {
+                    // Full width covers the width underneath, which the drag
+                    // may land on exactly.
+                    if !unmoved && (current.full || current.fixed != Some(width)) {
                         self.strip_widths.insert(
                             column,
                             ColumnWidth {
@@ -9089,6 +9151,14 @@ impl WindowManager {
                         }
                     }
                 }
+            }
+        }
+        if pressed && button == crate::focus_policy::BUTTON_LEFT {
+            if let Some((id, edge)) = self.full_width_border_at(state, self.pointer_pos) {
+                self.apply_focus_raise(state, Some(id), false);
+                self.begin_resize_owned(state, id, edge, self.pointer_pos, Some(button));
+                self.swallowed_button = Some(button);
+                return;
             }
         }
         let on_popup = self.popup_at(state, self.pointer_pos).is_some();

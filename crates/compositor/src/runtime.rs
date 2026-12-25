@@ -5910,7 +5910,7 @@ impl Runtime {
     fn session_pointer(&self) -> crate::cursor::Pointer {
         crate::cursor::Pointer::resolve(
             &self.state.cursor_image,
-            self.manager.grab_cursor(),
+            self.manager.hover_cursor(&self.state),
             self.state.pointer_focused(),
         )
         .busy(self.state.startup.pending(Instant::now()))
@@ -10634,7 +10634,7 @@ impl Runtime {
         } else if cursor_shown {
             crate::cursor::Pointer::resolve(
                 &self.state.cursor_image,
-                self.manager.grab_cursor(),
+                self.manager.hover_cursor(&self.state),
                 self.state.pointer_focused(),
             )
             .busy(busy)

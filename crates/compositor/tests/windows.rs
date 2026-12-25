@@ -14053,6 +14053,59 @@ fn strip_drop_joins_a_column_near_a_window_edge_and_a_gap_near_a_column_edge() {
     assert_eq!((a.loc.y, a.size.h), (48, 736));
 }
 
+fn left_button(f: &mut ThreeFixture, pressed: bool, time: u32) {
+    f.manager.on_input(
+        &mut f.comp.state,
+        ManagerInput::Button {
+            button: BTN_LEFT,
+            pressed,
+            time,
+        },
+    );
+}
+
+/// A full-width column is told it is maximized, so its client draws no
+/// resize border: the gap beside it is its border instead (#3242).
+#[test]
+fn full_width_strip_column_is_resized_by_the_gap_beside_it() {
+    let mut f = edge_preview_strip();
+    let a = f.id_a;
+    let width = |f: &ThreeFixture| f.manager.geometry(f.id_a).unwrap().size.w;
+    assert!(f.manager.set_maximized(&mut f.comp.state, a, true));
+    assert_eq!(width(&f), 1248);
+
+    for (x, sign, time) in [(1267.0, -1.0, 1_000), (13.0, 1.0, 5_000)] {
+        assert!(f.manager.set_maximized(&mut f.comp.state, a, true));
+        f.manager.step_strip_view(0.0);
+        f.manager
+            .pointer_motion(&mut f.comp.state, (x, 416.0).into(), time);
+        assert!(f.manager.hover_cursor(&f.comp.state).is_some(), "at {x}");
+        left_button(&mut f, true, time + 1);
+        let to = (x + sign * 200.0, 416.0);
+        f.manager
+            .pointer_motion(&mut f.comp.state, to.into(), time + 2);
+        left_button(&mut f, false, time + 3);
+        assert_eq!(width(&f), 1048, "dragged from {x}");
+        assert!(!f.manager.is_maximized(a));
+    }
+
+    // A double click there gives the column back the width it had.
+    assert!(f.manager.set_maximized(&mut f.comp.state, a, true));
+    f.manager.step_strip_view(0.0);
+    f.manager
+        .pointer_motion(&mut f.comp.state, (1267.0, 416.0).into(), 9_000);
+    for (pressed, time) in [(true, 9_001), (false, 9_002), (true, 9_100), (false, 9_101)] {
+        left_button(&mut f, pressed, time);
+    }
+    f.manager.step_strip_view(0.0);
+    assert!(!f.manager.is_maximized(a));
+    assert_eq!(width(&f), 1048);
+    // A column that is not full width keeps its client's own border.
+    f.manager
+        .pointer_motion(&mut f.comp.state, (1067.0, 416.0).into(), 9_200);
+    assert_eq!(f.manager.hover_cursor(&f.comp.state), None);
+}
+
 /// Three half-width columns, the view at the strip's start: A and B are
 /// whole on screen and C is just past the right edge.
 fn edge_preview_strip() -> ThreeFixture {
