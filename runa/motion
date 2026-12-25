@@ -410,6 +410,8 @@ class Check:
         self.moves("a folder grows out of its icon", whole,
                    lambda: self.press("button:Moving"), 0.2)
         self.moves("and goes back into it", whole, lambda: self.key("Escape"), 0.2)
+        # The others look for its apps in the grid.
+        self.setting(folders, "folder-children", "[]")
 
     def launch(self):
         self.apps()
