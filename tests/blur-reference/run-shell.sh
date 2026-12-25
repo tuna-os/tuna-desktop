@@ -28,6 +28,9 @@
 #   resize        an X11 window with resize increments being resized, its
 #                 size popup blurring the window under it
 #   resize-off    still being resized, blur-resize-popups false
+#   switcher      the window switcher (switch-windows) held open over a
+#                 maximized striped window, its list blurring what is behind
+#   switcher-off  still open, blur-switchers false
 #   static-plain  the bar's blur static, the default, no window open, sigma 30
 #   live-plain    the same with panel static-blur false
 #   live-window   still live, a white maximized window at the bar
@@ -306,6 +309,30 @@ xdotool windowfocus --sync "$wid"
 xdotool key --clearmodifiers Escape
 wait_for "[$SHOT] | length == 0" "screenshot-off: Escape closes the screenshot UI"
 gsettings reset org.tuna.shell.blur-my-shell.popup blur-screenshot
+# The window switcher. GNOME binds no key to switch-windows, so bind one,
+# and hold Control while its list shows, over a maximized striped window.
+SWITCHER='.layers[] | select(.namespace == "tuna-shell-switcher")'
+ICONS='.layers[] | select(.namespace == "tuna-shell-switcher-icons")'
+gsettings set org.gnome.desktop.wm.keybindings switch-windows "['<Control>Tab']"
+WAYLAND_DISPLAY=tuna-shell-blur python3 "$BREF/blur-client.py" stripes >"$OUT/shell-switched.log" 2>&1 &
+client=$!
+pids="$pids $client"
+wait_for "(.focused as \$f | [.windows[] | select(.app_id == \"org.tuna.BlurProbe.Stripes\" and .id == \$f)] | length == 1)" "switcher: the striped window maps with the focus"
+sleep 1
+xdotool windowfocus --sync "$wid"
+xdotool keydown Control_L
+xdotool key Tab
+wait_for "([$SWITCHER | select(.blur_region != null)] | length == 1) and ([$ICONS] | length == 1)" "switcher: Control+Tab opens the window switcher, its list commits a region"
+capture switcher
+gsettings set org.tuna.shell.blur-my-shell.popup blur-switchers false
+wait_for "[$SWITCHER | .blur_region] == [null]" "switcher-off: the switch removes the region, the list stays"
+capture switcher-off
+gsettings reset org.tuna.shell.blur-my-shell.popup blur-switchers
+xdotool keyup Control_L
+wait_for "[$SWITCHER] | length == 0" "switcher: releasing Control closes the switcher"
+gsettings reset org.gnome.desktop.wm.keybindings switch-windows
+kill "$client"
+wait_for ".windows | length == 0" "switcher: the striped window is gone"
 # The resize popup: gnome-shell shows it only for an X11 window with resize
 # increments. Alt+F8 resizes the focused window from its bottom right corner
 # as the pointer moves, with no button held, until a click.

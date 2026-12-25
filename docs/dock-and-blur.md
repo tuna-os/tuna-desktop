@@ -245,7 +245,7 @@ windows, Tuna's turns opaque), so Tuna keeps its own schema,
 | `panel unblur-in-overview` | Always: the bar is see-through in the overview, as GNOME draws it |
 | `dash-to-dock blur` | `dash`: the overview's dash and the dock outside the overview |
 | `popup blur-quick-settings` | `quick-settings` (and `popup blur`) |
-| `popup blur`, `blur-menus`, `blur-calendar`, `blur-notifications`, `blur-osds`, `blur-switchers`, `blur-dialogs`, `blur-behind-dialogs`, `blur-candidates`, `blur-keyboard`, `blur-screenshot`, `blur-resize-popups` | `popups`: each pop-up is blurred while `popups`, the extension's `popup blur` and its own `blur-*` switch are all on. Includes the IBus candidate popup, on-screen keyboard, the screenshot UI's panel and the resize popup (a window's columns and rows while it is resized; as in GNOME only an X11 window with resize increments, such as xterm's, has one). `blur-behind-dialogs` blurs the whole dimmed screen behind the shell's modal dialogs, `blur-dialogs` their cards, each with the other off too; Tuna has no separate `pipeline_backdrop`, so the backdrop is blurred with the pop-ups' own look (the popup pipeline, or the root `sigma` and `brightness`). Not yet: the window switcher's full-screen vignette |
+| `popup blur`, `blur-menus`, `blur-calendar`, `blur-notifications`, `blur-osds`, `blur-switchers`, `blur-dialogs`, `blur-behind-dialogs`, `blur-candidates`, `blur-keyboard`, `blur-screenshot`, `blur-resize-popups` | `popups`: each pop-up is blurred while `popups`, the extension's `popup blur` and its own `blur-*` switch are all on. Includes the IBus candidate popup, on-screen keyboard, the screenshot UI's panel and the resize popup (a window's columns and rows while it is resized; as in GNOME only an X11 window with resize increments, such as xterm's, has one). `blur-behind-dialogs` blurs the whole dimmed screen behind the shell's modal dialogs, `blur-dialogs` their cards, each with the other off too; Tuna has no separate `pipeline_backdrop`, so the backdrop is blurred with the pop-ups' own look (the popup pipeline, or the root `sigma` and `brightness`). `blur-switchers` covers every switcher list, the window switcher's included (Blur my Shell has no separate switcher vignette to draw) |
 | `popup screenshot-corner-radius` | The corner radius of the screenshot UI's panel while it is blurred, 32 by default and drawn between 0 and 84 (half its height); unblurred, the panel keeps GNOME's 32. Except in screencast mode the screenshot UI paints the frozen screen in its own window, so GTK blurs that picture there, not the compositor: the panel's look does not follow the popup pipeline (nor the root `sigma` and `brightness`), and its tint stays at 80% whatever the brightness, to keep white text at 4.5:1 |
 | `panel blur`, `dash-to-dock blur`, `appfolder blur`, `overview blur` | Read at the extension's paths with Tuna's keys: a part is blurred when both are on (`crates/shell-gtk/src/blur_my_shell.rs`) |
 | `dash-to-dock style-dash-to-dock` | 0 (transparent): the dock keeps only the tint its running dots need for 3:1. Other styles keep the dash's tint |
@@ -317,6 +317,10 @@ G-SHELL-BLUR-RESIZE (resizing an X11 window with resize increments shows its
 columns and rows in the middle of it, the popup's layer commits a region,
 white text keeps 4.5:1, and `blur-my-shell/popup blur-resize-popups false`
 removes the region),
+G-SHELL-BLUR-SWITCHER (the window switcher's list commits a region and its
+icons' surface none, the stripes behind the list are smooth, white text
+keeps 4.5:1, and `blur-my-shell/popup blur-switchers false` removes the
+region),
 G-SHELL-BLUR-STATIC (a white maximized window lightens the bar's lowest rows
 through the live blur, with `blur-my-shell/panel static-blur false`, and not
 through the static one; the stripes are smooth in both),
@@ -479,7 +483,3 @@ it would not look like the extension's default. If this is ever
 reconsidered, the flow must stop under `reduced-motion`, with
 `enable-animations` off and in power saver, and its frame rate must be
 bounded.
-
-#### Not yet
-
-The window switcher's full-screen vignette.

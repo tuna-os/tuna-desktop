@@ -415,7 +415,9 @@ popover.tuna-qs.tuna-blur.qs-dimmed > contents {{ background-color: {qs_dimmed};
     );
     rule(
         popups.switchers,
-        ".tuna-switcher .switcher-list:not(.window-switcher)",
+        // Every list, the window switcher's too; not its icons' twin,
+        // which lies over the window images and stays unpainted.
+        ".tuna-switcher .switcher-list:not(.switcher-icons)",
         OSD_TINT.over_brightness(look.popup),
     );
     rule(
@@ -2179,6 +2181,22 @@ mod tests {
     }
 
     #[test]
+    fn the_switcher_rule_blurs_the_window_list_but_not_its_icons() {
+        let all = css_for(&ALL, Look::default());
+        let rules: Vec<&str> = all
+            .lines()
+            .filter(|line| line.starts_with(".tuna-switcher "))
+            .collect();
+        assert_eq!(rules.len(), 1, "{rules:?}");
+        let selector = rules[0].split(" {").next().unwrap();
+        // The icons' twin lies over the window images: it stays unpainted.
+        assert_eq!(
+            selector,
+            ".tuna-switcher .switcher-list:not(.switcher-icons)"
+        );
+    }
+
+    #[test]
     fn the_rules_blur_the_popups_blur_my_shell_blurs() {
         let none = css_for(
             &Blurred {
@@ -2195,7 +2213,7 @@ mod tests {
             "popover.tuna-cal > contents {",
             "window.tuna-banners .message.banner {",
             "window.tuna-osd .osd-window {",
-            ".tuna-switcher .switcher-list:not(.window-switcher) {",
+            ".tuna-switcher .switcher-list:not(.switcher-icons) {",
             ".tuna-close-dialog .modal-dialog {",
             "window.tuna-folder-dialog .app-folder-dialog {",
             "window.tuna-ibus-candidates .candidate-popup-content {",
@@ -2471,7 +2489,7 @@ mod tests {
                         OSD_TINT.over_brightness(popup),
                     ),
                     (
-                        ".tuna-switcher .switcher-list:not(.window-switcher)",
+                        ".tuna-switcher .switcher-list:not(.switcher-icons)",
                         OSD_TINT.over_brightness(popup),
                     ),
                     (
