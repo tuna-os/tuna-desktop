@@ -40,7 +40,7 @@ impl Subnet {
     }
 
     /// A prefix of 0, or one too long for the address, contains nothing.
-    fn contains(&self, other: IpAddr) -> bool {
+    pub(crate) fn contains(&self, other: IpAddr) -> bool {
         let (own, other, width) = match (self.address, other) {
             (IpAddr::V4(own), IpAddr::V4(other)) => {
                 (u128::from(own.to_bits()), u128::from(other.to_bits()), 32)

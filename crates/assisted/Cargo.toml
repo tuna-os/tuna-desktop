@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 rust-version = "1.91"
 license.workspace = true
-description = "Attended remote help pairing over the LAN: the transport, mDNS discovery and the host side of org.tunaos.Assist1. Not installed, and no consent (ADR 0023 steps 3a to 3b-ii-a, #1825)"
+description = "Attended remote help pairing over the LAN: the transport, mDNS discovery and org.tunaos.Assist1. Not installed, and no consent (ADR 0023 steps 3a and 3b, #1825)"
 
 [dependencies]
 # No default features: that leaves the port mapper (UPnP, PCP, NAT-PMP) out of

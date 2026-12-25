@@ -1,5 +1,7 @@
-//! `org.tunaos.Assist1` on the session bus: the host side of attended remote
-//! help (ADR 0023, step 3b-ii-a). `tuna-assisted` serves it.
+//! `org.tunaos.Assist1` on the session bus: both sides of attended remote
+//! help pairing (ADR 0023, step 3b-ii). `tuna-assisted` serves it.
+//!
+//! The person who wants help uses these:
 //!
 //! - `StartInvitation() -> (s code, s label)`: makes an invitation for the
 //!   person's p2panda identity, listens on the local network and announces it
@@ -19,35 +21,59 @@
 //! other connection. An invitation also ends when its caller leaves the bus or
 //! the service stops.
 //!
+//! The helper uses these:
+//!
+//! - `StartBrowsing()`: looks for waiting invitations on the local network,
+//!   for the caller, and announces nothing. Fails with `…Error.NoAccount` or
+//!   `…Error.NoNetwork` as `StartInvitation` does, `…Error.Busy` while anyone
+//!   browses, and `…Error.Failed` otherwise.
+//! - `StopBrowsing()`: ends that, and a pairing in progress.
+//! - `ListHosts() -> a(ssb)`: each host's id (its endpoint key in hex), its
+//!   label, and whether it is contested: another key announces the same
+//!   invitation, so the person is to be warned.
+//! - `HostsChanged(a(ssb))`: that list, sent to the browsing caller alone.
+//! - `Pair(s id, s code) -> (s peer_key, s user_id)`: one run against the host
+//!   the person chose, with the code they typed; the service never chooses
+//!   and never retries. Fails with `…Error.Busy` while a pairing runs,
+//!   `…Error.UnknownHost` or `…Error.InvalidCode` before anything is sent, and
+//!   `…Error.Failed`, with no detail, when the run does not pair.
+//!
+//! `StopBrowsing`, `ListHosts` and `Pair` fail with `…Error.AccessDenied` for
+//! any other connection. Browsing and pairing also end when their caller
+//! leaves the bus or the service stops.
+//!
 //! A pairing is not consent: nothing is shared or controlled. The code is not
 //! logged, kept or put in an error. It is wiped from the service's own
-//! buffers; the D-Bus library's copy of the reply is not.
+//! buffers; the D-Bus library's copies of the messages are not.
 
 use std::collections::HashMap;
 use std::fmt;
 use std::future::Future;
-use std::pin::pin;
+use std::net::SocketAddr;
+use std::pin::{pin, Pin};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use iroh::Endpoint;
 use n0_future::StreamExt;
 use p2panda_core::{Signature, VerifyingKey};
-use serde::{Serialize, Serializer};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use tokio::runtime::Handle;
 use tokio::sync::{oneshot, Mutex};
-use tokio::task::JoinHandle;
+use tokio::task::{AbortHandle, JoinHandle};
 use tokio::time::timeout;
-use tuna_assist::{EndReason, Invitation, SigningRequest};
+use tuna_assist::{EndReason, Invitation, InvitationCode, SigningRequest};
 use zbus::fdo::{RequestNameFlags, RequestNameReply};
 use zbus::message::Header;
 use zbus::names::{BusName, OwnedUniqueName};
 use zbus::object_server::SignalEmitter;
 use zeroize::Zeroizing;
 
-use crate::discovery::{label, Subnet};
+use crate::discovery::{label, FoundHost, Subnet};
+use crate::helper::pair;
 use crate::host::{HostError, PairingHost};
 use crate::interfaces::lan_subnets;
+use crate::mdns::LanBrowser;
 use crate::signer::{IdentitySigner, SignError};
 use crate::wire::RunError;
 
@@ -62,15 +88,22 @@ const IDENTITY_PATH: &str = "/org/tunaos/Identity1";
 /// reported without one.
 const RESOLVE: Duration = Duration::from_secs(10);
 
-/// Where the service listens and how it announces. The shipped binary has
+/// Where the service listens and how it announces and browses. The shipped
+/// binary has
 /// only [`Lan::installed`]; tests have their own.
 struct Lan {
     addresses: Box<dyn Fn() -> Vec<Subnet> + Send + Sync>,
     announce: Box<Announce>,
+    browse: Box<Browse>,
 }
 
 type Announce =
     dyn Fn(&Endpoint, [u8; 16]) -> Result<Box<dyn Send>, RunError> + Send + Sync + 'static;
+
+type Browse = dyn Fn(Vec<Subnet>) -> Pin<Box<dyn Future<Output = Result<LanBrowser, RunError>> + Send>>
+    + Send
+    + Sync
+    + 'static;
 
 impl Lan {
     fn installed() -> Self {
@@ -79,6 +112,7 @@ impl Lan {
             announce: Box::new(|endpoint, invitation| {
                 Ok(Box::new(crate::mdns::announce(endpoint, invitation)?))
             }),
+            browse: Box::new(|subnets| Box::pin(LanBrowser::start(subnets))),
         }
     }
 }
@@ -92,6 +126,8 @@ enum Error {
     Busy(String),
     NoNetwork(String),
     AccessDenied(String),
+    UnknownHost(String),
+    InvalidCode(String),
     Failed(String),
 }
 
@@ -138,10 +174,40 @@ impl Slot {
     }
 }
 
+/// A search for hosts and whose it is.
+struct Browsing {
+    id: u64,
+    owner: OwnedUniqueName,
+    hosts: Vec<FoundHost>,
+    /// Reads discovery's events, then waits for the owner to leave.
+    task: Option<JoinHandle<()>>,
+    /// The latest pairing.
+    run: Option<AbortHandle>,
+}
+
+impl Browsing {
+    async fn stop(mut self) {
+        if let Some(task) = self.task.take() {
+            task.abort();
+            let _ = task.await;
+        }
+    }
+}
+
+impl Drop for Browsing {
+    /// Browsing that ends takes its pairing with it.
+    fn drop(&mut self) {
+        if let Some(run) = &self.run {
+            run.abort();
+        }
+    }
+}
+
 #[derive(Default)]
 struct Slots {
     last: u64,
     slot: Option<Slot>,
+    browsing: Option<Browsing>,
 }
 
 impl Slots {
@@ -155,6 +221,24 @@ impl Slots {
             .as_mut()
             .filter(|slot| header.sender().is_some_and(|s| *s == slot.owner.as_ref()))
             .ok_or_else(|| Error::AccessDenied("you have no invitation".into()))
+    }
+
+    /// Browsing number `id`, if it has not ended.
+    fn browsing_of(&mut self, id: u64) -> Option<&mut Browsing> {
+        self.browsing.as_mut().filter(|browsing| browsing.id == id)
+    }
+
+    fn end_browsing(&mut self, id: u64) {
+        if self.browsing_of(id).is_some() {
+            self.browsing = None;
+        }
+    }
+
+    fn browsed_by(&mut self, header: &Header<'_>) -> Result<&mut Browsing, Error> {
+        self.browsing
+            .as_mut()
+            .filter(|b| header.sender().is_some_and(|s| *s == b.owner.as_ref()))
+            .ok_or_else(|| Error::AccessDenied("you are not browsing".into()))
     }
 }
 
@@ -179,7 +263,44 @@ impl zbus::zvariant::Type for Code {
     const SIGNATURE: &'static zbus::Signature = <str as zbus::zvariant::Type>::SIGNATURE;
 }
 
+/// The code as the helper typed it, wiped when dropped.
+struct TypedCode(Zeroizing<String>);
+
+impl<'de> Deserialize<'de> for TypedCode {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        String::deserialize(deserializer).map(|text| Self(Zeroizing::new(text)))
+    }
+}
+
+impl zbus::zvariant::Type for TypedCode {
+    const SIGNATURE: &'static zbus::Signature = <str as zbus::zvariant::Type>::SIGNATURE;
+}
+
 type Started = Result<(Code, String), Error>;
+
+/// A host's id, label and contested flag, as D-Bus gives them.
+type Listed = (String, String, bool);
+
+fn host_id(host: &FoundHost) -> String {
+    host.endpoint_key()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn listed(hosts: &[FoundHost]) -> Vec<Listed> {
+    hosts
+        .iter()
+        .map(|host| (host_id(host), host.label(), host.is_contested()))
+        .collect()
+}
+
+fn caller(header: &Header<'_>) -> Result<OwnedUniqueName, Error> {
+    let sender = header
+        .sender()
+        .ok_or_else(|| Error::AccessDenied("the caller has no name".into()))?;
+    Ok(sender.to_owned().into())
+}
 
 struct Assist1 {
     shared: Arc<Shared>,
@@ -191,11 +312,7 @@ impl Assist1 {
         &self,
         #[zbus(header)] header: Header<'_>,
     ) -> Result<(Code, String), Error> {
-        let owner: OwnedUniqueName = header
-            .sender()
-            .ok_or_else(|| Error::AccessDenied("the caller has no name".into()))?
-            .to_owned()
-            .into();
+        let owner = caller(&header)?;
         let (reply, started) = oneshot::channel();
         {
             let mut slots = self.shared.slots.lock().await;
@@ -250,6 +367,82 @@ impl Assist1 {
         Ok((state.into(), peer.into(), user_id.into()))
     }
 
+    async fn start_browsing(&self, #[zbus(header)] header: Header<'_>) -> Result<(), Error> {
+        let owner = caller(&header)?;
+        let (reply, started) = oneshot::channel();
+        {
+            let mut slots = self.shared.slots.lock().await;
+            if slots.browsing.is_some() {
+                return Err(Error::Busy("a search is already on".into()));
+            }
+            slots.last += 1;
+            let id = slots.last;
+            let task = browsing(Arc::clone(&self.shared), id, owner.clone(), reply);
+            slots.browsing = Some(Browsing {
+                id,
+                owner,
+                hosts: Vec::new(),
+                task: Some(self.shared.runtime.spawn(task)),
+                run: None,
+            });
+        }
+        started
+            .await
+            .unwrap_or_else(|_| Err(Error::Failed("the search was stopped".into())))
+    }
+
+    async fn stop_browsing(&self, #[zbus(header)] header: Header<'_>) -> Result<(), Error> {
+        let mut slots = self.shared.slots.lock().await;
+        slots.browsed_by(&header)?;
+        // Stopped before the lock is given up, so that no other search runs
+        // beside this one.
+        if let Some(browsing) = slots.browsing.take() {
+            browsing.stop().await;
+        }
+        Ok(())
+    }
+
+    async fn list_hosts(&self, #[zbus(header)] header: Header<'_>) -> Result<Vec<Listed>, Error> {
+        let mut slots = self.shared.slots.lock().await;
+        Ok(listed(&slots.browsed_by(&header)?.hosts))
+    }
+
+    async fn pair(
+        &self,
+        id: String,
+        code: TypedCode,
+        #[zbus(header)] header: Header<'_>,
+    ) -> Result<(String, String), Error> {
+        let run = {
+            let mut slots = self.shared.slots.lock().await;
+            let browsing = slots.browsed_by(&header)?;
+            if browsing.run.as_ref().is_some_and(|run| !run.is_finished()) {
+                return Err(Error::Busy("a pairing is already running".into()));
+            }
+            let host = browsing
+                .hosts
+                .iter()
+                .find(|host| host_id(host) == id)
+                .cloned()
+                .ok_or_else(|| Error::UnknownHost("no listed host has this id".into()))?;
+            let code: InvitationCode = code
+                .0
+                .parse()
+                .map_err(|_| Error::InvalidCode("this is not an invitation code".into()))?;
+            let run = self
+                .shared
+                .runtime
+                .spawn(one_run(Arc::clone(&self.shared), host, code));
+            browsing.run = Some(run.abort_handle());
+            run
+        };
+        run.await
+            .unwrap_or_else(|_| Err(Error::Failed("the pairing was stopped".into())))
+    }
+
+    #[zbus(signal)]
+    async fn hosts_changed(emitter: &SignalEmitter<'_>, hosts: &[Listed]) -> zbus::Result<()>;
+
     #[zbus(signal)]
     async fn state_changed(
         emitter: &SignalEmitter<'_>,
@@ -259,13 +452,21 @@ impl Assist1 {
     ) -> zbus::Result<()>;
 }
 
+/// Signals to `owner` alone.
+fn to<'a>(
+    connection: &'a zbus::Connection,
+    owner: &'a OwnedUniqueName,
+) -> Option<SignalEmitter<'a>> {
+    let emitter = SignalEmitter::new(connection, OBJECT_PATH).ok()?;
+    Some(emitter.set_destination(BusName::Unique(owner.as_ref())))
+}
+
 /// Sends `StateChanged` to `owner` alone.
 async fn tell(connection: &zbus::Connection, owner: &OwnedUniqueName, status: &Status) {
     let (state, peer, user_id) = status.fields();
-    let Ok(emitter) = SignalEmitter::new(connection, OBJECT_PATH) else {
+    let Some(emitter) = to(connection, owner) else {
         return;
     };
-    let emitter = emitter.set_destination(BusName::Unique(owner.as_ref()));
     // It fails only when the connection is gone, and the service with it.
     let _ = Assist1::state_changed(&emitter, state, peer, user_id).await;
 }
@@ -332,16 +533,113 @@ async fn invitation(
     }
 }
 
+/// One search, from its start until its caller stops it or leaves the bus.
+async fn browsing(
+    shared: Arc<Shared>,
+    id: u64,
+    owner: OwnedUniqueName,
+    reply: oneshot::Sender<Result<(), Error>>,
+) {
+    {
+        let mut left = pin!(left(&shared.connection, &owner));
+        // Whether the search is still on when it returns.
+        let mut serve = pin!(async {
+            let mut browser = match look(&shared).await {
+                Ok(browser) => browser,
+                Err(error) => {
+                    // Freed before the answer, as for an invitation.
+                    shared.slots.lock().await.end_browsing(id);
+                    let _ = reply.send(Err(error));
+                    return false;
+                }
+            };
+            let _ = reply.send(Ok(()));
+            // Read for as long as the search is on: the mDNS crate drops
+            // events that are not.
+            loop {
+                let changed = browser.changed().await.map(<[FoundHost]>::to_vec);
+                let stopped = changed.is_none();
+                let hosts = changed.unwrap_or_default();
+                let list = listed(&hosts);
+                match shared.slots.lock().await.browsing_of(id) {
+                    Some(browsing) => browsing.hosts = hosts,
+                    None => return false,
+                }
+                if let Some(emitter) = to(&shared.connection, &owner) {
+                    // It fails only when the connection is gone.
+                    let _ = Assist1::hosts_changed(&emitter, &list).await;
+                }
+                if stopped {
+                    return true;
+                }
+            }
+        });
+        tokio::select! {
+            biased;
+            () = &mut left => {}
+            on = &mut serve => if on {
+                left.await;
+            },
+        }
+    }
+    shared.slots.lock().await.end_browsing(id);
+}
+
+/// Starts to listen for hosts, if this person can pair with one.
+async fn look(shared: &Shared) -> Result<LanBrowser, Error> {
+    who_am_i(&shared.connection).await?;
+    let subnets = local_network(shared)?;
+    (shared.lan.browse)(subnets)
+        .await
+        .map_err(|error| Error::Failed(error.to_string()))
+}
+
+fn local_network(shared: &Shared) -> Result<Vec<Subnet>, Error> {
+    let subnets = (shared.lan.addresses)();
+    if subnets.is_empty() {
+        return Err(no_network());
+    }
+    Ok(subnets)
+}
+
+fn no_network() -> Error {
+    Error::NoNetwork("there is no local network to listen on".into())
+}
+
+/// One run against `host`. Returns the host's key and its Matrix ID.
+async fn one_run(
+    shared: Arc<Shared>,
+    host: FoundHost,
+    code: InvitationCode,
+) -> Result<(String, String), Error> {
+    let identity = who_am_i(&shared.connection).await?;
+    // Only the local address on the host's subnet: not every interface.
+    let subnets = local_network(&shared)?;
+    let bind = host
+        .addresses()
+        .iter()
+        .find_map(|address| subnets.iter().find(|s| s.contains(address.ip())))
+        .map(|subnet| SocketAddr::new(subnet.address(), 0))
+        .ok_or_else(no_network)?;
+    let signer = BusSigner {
+        connection: shared.connection.clone(),
+        identity,
+    };
+    // Why it failed is not passed on: a wrong code and any other refusal look
+    // alike.
+    let paired = pair(&host, code, &signer, Some(bind))
+        .await
+        .map_err(|_| Error::Failed("the pairing did not succeed".into()))?;
+    let peer = paired.peer().to_hex();
+    let user_id = verified_user(&shared.connection, &peer).await;
+    Ok((peer, user_id))
+}
+
 /// Makes, binds and announces an invitation. Returns its code, its label and
 /// the wait for a helper.
 async fn open(shared: &Shared) -> Result<(Code, String, impl Future<Output = Status> + '_), Error> {
     let identity = who_am_i(&shared.connection).await?;
-    let addresses = (shared.lan.addresses)();
-    if addresses.is_empty() {
-        return Err(Error::NoNetwork(
-            "there is no local network to listen on".into(),
-        ));
-    }
+    let addresses = local_network(shared)?;
     let failed = |error: &dyn fmt::Display| Error::Failed(error.to_string());
     let now = Instant::now();
     let mut invitation = Invitation::new(identity, now).map_err(|e| failed(&e))?;
@@ -524,9 +822,14 @@ async fn serve_on(connection: zbus::Connection, lan: Lan) -> Result<(), ServeErr
         Err(error) => return Err(error.into()),
     }
     while changes.next().await.is_some() {}
-    if let Some(slot) = &mut shared.slots.lock().await.slot {
+    let mut slots = shared.slots.lock().await;
+    if let Some(slot) = &mut slots.slot {
         slot.stop().await;
     }
+    if let Some(browsing) = slots.browsing.take() {
+        browsing.stop().await;
+    }
+    drop(slots);
     Ok(())
 }
 
