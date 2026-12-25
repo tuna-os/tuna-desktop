@@ -182,6 +182,7 @@ step quick-next Tab
 # Orca drops the role when it echoes the key late.
 said "Tab goes on" quick-next "Lock Screen"
 # go_to NAME LINE KEY: KEY is pressed until Orca says LINE; what it said of the last one is NAME's.
+# If it never does, what it said on each press is printed: the step that fails after it has none.
 go_to() {
     for _ in $(seq 15); do
         step "$1" "$3"
@@ -192,6 +193,8 @@ go_to() {
         # The same name once more would be what the next one said, too.
         sed -i "s/^=== $1\$/=== before-$1/" "$SPOKEN"
     done
+    echo "$1: $3 never reached \"$2\"; Orca said on the way:" >&2
+    sed -n "/^=== before-$1\$/,\$p" "$SPOKEN" >&2
     step "$1"
 }
 tab_to() { go_to "$1" "$2" Tab; }

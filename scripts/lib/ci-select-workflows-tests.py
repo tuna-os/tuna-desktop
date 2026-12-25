@@ -290,6 +290,22 @@ class RunaSpeech(unittest.TestCase):
         expected = re.findall(r'"Bluetooth, \d+ of (\d+)"', (root / "runa/speech").read_text())
         self.assertEqual(expected, [str(group)] * 2)
 
+    def test_a_line_never_reached_reports_what_was_said_on_the_way(self):
+        script = (Path(__file__).resolve().parents[2] / "runa/speech").read_text()
+        go_to = re.search(r"^go_to\(\) \{\n.*?^\}$", script, re.M | re.S).group(0)
+        with tempfile.TemporaryDirectory() as tmp:
+            stubs = (
+                'sleep() { :; }\n'
+                'step() { echo "=== $1" >>"$SPOKEN"; [ $# = 1 ] || echo "Open button" >>"$SPOKEN"; }\n'
+            )
+            done = subprocess.run(
+                ["sh", "-euc", stubs + go_to + '\ngo_to reply-button Answer Tab'],
+                env={**os.environ, "SPOKEN": f"{tmp}/spoken.log", "PY": "python3",
+                     "LIB": str(ROOT / "scripts/lib/tuna-orca-speech.py")},
+                capture_output=True, text=True, check=True)
+        self.assertIn('never reached "Answer"', done.stderr)
+        self.assertEqual(done.stderr.count("Open button"), 15)
+
 
 if __name__ == "__main__":
     unittest.main()
