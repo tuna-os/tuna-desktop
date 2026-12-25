@@ -150,6 +150,11 @@ fn ease_progress(elapsed_ms: f64, duration_ms: f64) -> f64 {
     1.0 - (1.0 - p).powi(2)
 }
 
+/// A fade's opacity `elapsed_ms` into it.
+fn fade_at(from: f64, to: f64, elapsed_ms: f64, duration_ms: f64) -> f64 {
+    from + (to - from) * ease_progress(elapsed_ms, duration_ms)
+}
+
 /// A fade's length under the motion policy: GNOME's 100 ms times the
 /// slow-down factor, kept under Reduced Motion, zero with animations off.
 fn fade_ms(policy: tuna_shell_control::MotionPolicy) -> f64 {
@@ -251,8 +256,9 @@ fn fade(
             .saturating_sub(started)
             .as_secs_f64()
             * 1000.0;
-        let t = ease_progress(elapsed, duration.min(fade_ms(crate::motion::current())));
-        widget.set_opacity(from + (to - from) * t);
+        let duration = duration.min(fade_ms(crate::motion::current()));
+        widget.set_opacity(fade_at(from, to, elapsed, duration));
+        let t = ease_progress(elapsed, duration);
         if t < 1.0 {
             if let Some(step) = &step {
                 step();
@@ -1060,6 +1066,50 @@ fn arrow(shown: bool, highlighted: bool) -> gtk::DrawingArea {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// GNOME eased only the opacity of `actor`, at once, over 100 ms
+    /// ease-out-quad; Tuna's fade from `from` to `to` draws what it drew.
+    fn fades_as_captured(name: &str, actor: &str, from: f64, to: f64) {
+        let reference: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../tests/gnome-reference/popup-motion-reference.json"
+        ))
+        .unwrap();
+        let family = &reference["families"][name];
+        let transitions = family["transitions"].as_array().unwrap();
+        assert_eq!(transitions.len(), 1, "{name}");
+        let eased = &transitions[0];
+        assert_eq!(eased["actor"], actor, "{name}");
+        assert_eq!(eased["property"], "opacity", "{name}");
+        assert_eq!(eased["mode"], "EASE_OUT_QUAD", "{name}");
+        assert_eq!(eased["duration_ms"], FADE_MS, "{name}");
+        assert_eq!(eased["start_ms"], 0, "{name}");
+        assert_eq!(eased["delay_ms"], 0, "{name}");
+        let samples = family["samples"].as_array().unwrap();
+        let times: Vec<_> = samples
+            .iter()
+            .map(|s| s["t_ms"].as_f64().unwrap())
+            .collect();
+        assert_eq!(times, [0.0, 25.0, 50.0, 75.0, 100.0], "{name}");
+        for (ms, sample) in times.into_iter().zip(samples) {
+            let tuna = fade_at(from, to, ms, FADE_MS);
+            let gnome = sample[actor]["opacity"].as_f64().unwrap();
+            // GNOME cuts its 0-255 opacity short, the wire rounds.
+            assert!(
+                (f64::from(wire_opacity(tuna)) - gnome).abs() <= 1.0,
+                "{name} at {ms} ms: opacity {tuna}, GNOME {gnome}/255"
+            );
+        }
+    }
+
+    #[test]
+    fn switcher_thumbnails_fade_in_as_in_the_gnome_51_capture() {
+        fades_as_captured("switcher-thumbnails-in", "thumbnails", 0.0, 1.0);
+    }
+
+    #[test]
+    fn the_switcher_popup_fades_out_as_in_the_gnome_51_capture() {
+        fades_as_captured("switcher-popup-out", "popup", 1.0, 0.0);
+    }
 
     #[test]
     fn fade_diagnostics_are_complete_single_line_records() {

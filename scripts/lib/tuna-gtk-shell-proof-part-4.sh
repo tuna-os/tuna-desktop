@@ -338,9 +338,28 @@ until "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11
     showing "$ARTIFACTS/a11y-msg-empty.json" "No Notifications" || [ "$(date +%s)" -gt "$end" ]; do sleep 0.1; done
 showing "$ARTIFACTS/a11y-msg-empty.json" "No Notifications" ||
     { real_clock; fail G-TRANSIENT-MESSAGE-CLOCK "list did not empty after close zoom-out"; }
+# A card expands in the running shell (#501), on the real clock and before
+# Reduced Motion, which would land it at once; G-TRANSIENT-SETTLE below
+# requires its 200 ms to have played.
+real_clock || fail G-TRANSIENT-MESSAGE-CLOCK "could not resume real clock"
+card_mark=$(($(wc -l < "$LOG") + 1))
+notify "Card Expand" "$(printf 'A body that runs on past one line. %.0s' 1 2 3 4 5 6 7 8)" ||
+    fail G-TRANSIENT-SETTLE "Notify for the card expand failed"
+wait_log "$card_mark" '^tuna-shell-gtk: transient message settled after [0-9]* ms of 100 ms$' 5 ||
+    fail G-TRANSIENT-SETTLE "the card to expand did not arrive"
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-msg-expand.json" 20 --press "Expand" ||
+    fail G-TRANSIENT-SETTLE "could not expand the notification card"
+wait_log "$card_mark" '^tuna-shell-gtk: transient card-expand settled after [0-9]* ms of 200 ms$' 5 ||
+    fail G-TRANSIENT-SETTLE "the card did not expand over 200 ms"
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-msg-expand-clear.json" 20 --press "Clear" ||
+    fail G-TRANSIENT-SETTLE "could not clear the expanded card"
+end=$(($(date +%s) + 5))
+until "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-msg-expand-empty.json" 5 >/dev/null 2>&1 &&
+    showing "$ARTIFACTS/a11y-msg-expand-empty.json" "No Notifications" || [ "$(date +%s)" -gt "$end" ]; do sleep 0.1; done
+showing "$ARTIFACTS/a11y-msg-expand-empty.json" "No Notifications" ||
+    fail G-TRANSIENT-SETTLE "list did not empty after the card expand"
 # Reduced Motion keeps item fades and drops zoom/group height motion.
 tuna_gsettings_set org.gnome.desktop.a11y.interface reduced-motion 'reduce'
-real_clock || fail G-TRANSIENT-MESSAGE-CLOCK "could not resume real clock"
 cstate '.motion_policy == "fade-only"' "reduced message policy" 5 ||
     fail G-TRANSIENT-MESSAGE-CLOCK "reduced motion did not apply"
 anim_clock 0
@@ -1015,8 +1034,9 @@ showing "$ARTIFACTS/a11y-lockdown-lock.json" "Power Off Menu" ||
 open_qs
 lockdown_mark=$(log_mark)
 xdotool key super+l
-log_wait "$lockdown_mark" "lock refused by administrator policy" 10 ||
-    fail G-LOCKDOWN-LOCK "Super+L was not refused by the shell"
+# The compositor takes the lock keys itself (lock_shortcut.rs) and refuses them.
+log_wait "$lockdown_mark" "lock shortcut refused by administrator policy" 10 ||
+    fail G-LOCKDOWN-LOCK "Super+L was not refused by the compositor"
 if gdbus call --session --dest org.gnome.ScreenSaver --object-path /org/gnome/ScreenSaver \
     --method org.gnome.ScreenSaver.Lock >"$ARTIFACTS/lockdown-screensaver-lock.log" 2>&1; then
     fail G-LOCKDOWN-LOCK "org.gnome.ScreenSaver.Lock succeeded with disable-lock-screen"
@@ -1357,31 +1377,59 @@ done
 tuna_gsettings_reset org.tuna.shell.strip scripting
 pass G-SCROLL-SCRIPTING-LOCKED "org.tuna.Shell.Strip answers Locked on the lock screen with scripting on"
 
-# Lock-screen power rows follow org.gnome.desktop.screensaver restart-enabled
-# (gnome-shell 51 systemActions.js, #365). Drawn inside the lock surface: the
-# compositor shows only lock surfaces while locked. Still locked here.
+# Lock-screen power rows (gnome-shell 51 systemActions.js, #365): Suspend
+# always, Restart… and Power Off… with org.gnome.desktop.screensaver
+# restart-enabled. Drawn inside the lock surface: the compositor shows only
+# lock surfaces while locked. Still locked here.
 lockpow_dump() {
     lockpow_name=$1
     shift
     "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-lock-power-$lockpow_name.json" 20 "$@"
 }
+lockpow_suspend_only='any(.[]; .showing and .name == "Suspend") and (any(.[]; .showing and (.name == "Restart…" or .name == "Power Off…")) | not)'
+lockpow_all_rows='any(.[]; .showing and .name == "Suspend") and any(.[]; .showing and .name == "Restart…") and any(.[]; .showing and .name == "Power Off…")'
+lockpow_no_rows='any(.[]; .showing and (.name == "Suspend" or .name == "Restart…" or .name == "Power Off…")) | not'
+# $1 tag, $2 the rows expected: open the rows, check them, close them by Escape.
+lockpow_rows() {
+    lockpow_dump "$1-power" --press "Power" || fail G-LOCK-POWER-MENU "$1: could not press Power"
+    end_dump_until "lock-power-$1-rows" "$2" 10 || fail G-LOCK-POWER-MENU "$1: the power rows are wrong"
+    xdotool key Escape
+    end_dump_until "lock-power-$1-esc" "$lockpow_no_rows" 5 ||
+        fail G-LOCK-POWER-MENU "$1: Escape left the power rows showing"
+    cstate '.locked' "locked after Escape" 5 || fail G-LOCK-POWER-MENU "$1: Escape unlocked the session"
+}
 lockpow_log_lines=$(wc -l <"$POWER_LOG")
-lockpow_dump default || fail G-LOCK-POWER-MENU "accessibility dump failed"
-hidden "$ARTIFACTS/a11y-lock-power-default.json" "Power" ||
-    fail G-LOCK-POWER-MENU "the Power toggle showed with restart-enabled at its default"
+end_dump_until lock-power-default 'any(.[]; .showing and .name == "Power")' 10 ||
+    fail G-LOCK-POWER-MENU "no Power toggle with restart-enabled at its default"
+jq -e "$lockpow_no_rows" "$ARTIFACTS/a11y-lock-power-default.json" >/dev/null ||
+    fail G-LOCK-POWER-MENU "the rows were open before Power was pressed"
+lockpow_dump default-power --press "Power" || fail G-LOCK-POWER-MENU "could not press Power on the lock screen"
+end_dump_until lock-power-default-rows "$lockpow_suspend_only" 10 ||
+    fail G-LOCK-POWER-MENU "with restart-enabled at its default the rows are not Suspend alone"
+lockpow_dump suspend --press "Suspend" || fail G-LOCK-POWER-MENU "could not press Suspend"
+end=$(($(date +%s) + 10))
+until tail -n +$((lockpow_log_lines + 1)) "$POWER_LOG" | grep -q "^SuspendWithFlags 16 pid=$MANAGER_PID$"; do
+    [ "$(date +%s)" -le "$end" ] ||
+        fail G-LOCK-POWER-MENU "Suspend did not reach logind: $(tail -n +$((lockpow_log_lines + 1)) "$POWER_LOG")"
+    sleep 0.3
+done
+end_dump_until lock-power-suspended "$lockpow_no_rows" 5 ||
+    fail G-LOCK-POWER-MENU "Suspend left the power rows showing"
+sleep 1
+lockpow_dump suspend-after || fail G-LOCK-POWER-MENU "accessibility dump failed"
+jq -e 'any(.[]; .showing and (.name | test("automatically in"))) | not' "$ARTIFACTS/a11y-lock-power-suspend-after.json" >/dev/null ||
+    fail G-LOCK-POWER-MENU "Suspend showed a confirmation"
+cstate '.locked' "locked after Suspend" 5 || fail G-LOCK-POWER-MENU "Suspend unlocked the session"
+lockpow_log_lines=$(wc -l <"$POWER_LOG")
 # The schema setup overlays GNOME 51's restart-enabled onto older hosts,
 # so this gate runs everywhere instead of skipping where the key is absent.
 tuna_gsettings_set org.gnome.desktop.screensaver restart-enabled true
-end_dump_until lock-power-on 'any(.[]; .showing and .name == "Power")' 10 ||
-    fail G-LOCK-POWER-MENU "restart-enabled true did not show Power on the lock screen"
-hidden "$ARTIFACTS/a11y-lock-power-on.json" "Restart…" ||
-    fail G-LOCK-POWER-MENU "the rows were open before Power was pressed"
 lockpow_dump open --press "Power" || fail G-LOCK-POWER-MENU "could not press Power on the lock screen"
-end_dump_until lock-power-open 'any(.[]; .showing and .name == "Restart…") and any(.[]; .showing and .name == "Power Off…")' 10 ||
-    fail G-LOCK-POWER-MENU "the Restart… and Power Off… rows did not show on the lock screen"
+end_dump_until lock-power-open "$lockpow_all_rows" 10 ||
+    fail G-LOCK-POWER-MENU "restart-enabled true did not show Suspend, Restart… and Power Off… on the lock screen"
 scrot "$ARTIFACTS/23c-lock-power-rows.png" >/dev/null
 xdotool key Escape
-end_dump_until lock-power-esc '(any(.[]; .showing and (.name == "Restart…" or .name == "Power Off…")) | not)' 5 ||
+end_dump_until lock-power-esc "$lockpow_no_rows" 5 ||
     fail G-LOCK-POWER-MENU "Escape left the power rows showing"
 cstate '.locked' "locked after Escape" 5 || fail G-LOCK-POWER-MENU "Escape unlocked the session"
 lockpow_dump reopen --press "Power" || fail G-LOCK-POWER-MENU "could not reopen the power rows"
@@ -1475,17 +1523,16 @@ lockpow_cancelled refused "a newer Open that was refused"
 : >"$SOFTWARE_DELAY"
 kill "$SOFTWARE_PID" 2>/dev/null || true
 tuna_gsettings_reset org.gnome.desktop.lockdown disable-log-out
-end_dump_until lock-power-allowed 'any(.[]; .showing and .name == "Power")' 10 ||
-    fail G-LOCK-POWER-MENU "Power did not return once disable-log-out was reset"
-# disable-log-out hides Power live.
+lockpow_rows allowed "$lockpow_all_rows"
+# disable-log-out hides Restart… and Power Off… live, never Suspend.
 tuna_gsettings_set org.gnome.desktop.lockdown disable-log-out true
-end_dump_until lock-power-lockdown '(any(.[]; .showing and .name == "Power") | not)' 10 ||
-    fail G-LOCK-POWER-MENU "Power still showed with disable-log-out"
+sleep 1.5
+lockpow_rows lockdown "$lockpow_suspend_only"
 tuna_gsettings_reset org.gnome.desktop.lockdown disable-log-out
 tuna_gsettings_reset org.gnome.desktop.screensaver restart-enabled
-end_dump_until lock-power-restored '(any(.[]; .showing and .name == "Power") | not)' 10 ||
-    fail G-LOCK-POWER-MENU "Power stayed after restart-enabled was reset"
-pass G-LOCK-POWER-MENU "restart-enabled shows Power on the lock screen live; its Restart… and Power Off… rows open and Escape closes them; each shows its own lock-surface countdown; the card is modal and Return, Cancel and Escape dismiss it without reaching logind; a newer Open takes it away even when policy then refuses that Open; Tab and Return confirm Restart and Power Off confirms itself, through the session manager to logind; disable-log-out hides Power, and resetting restores"
+sleep 1.5
+lockpow_rows restored "$lockpow_suspend_only"
+pass G-LOCK-POWER-MENU "the lock screen offers Suspend at the default, which reaches logind with the session still locked and no confirmation; restart-enabled adds Restart… and Power Off… live; the rows open and Escape closes them; each shows its own lock-surface countdown; the card is modal and Return, Cancel and Escape dismiss it without reaching logind; a newer Open takes it away even when policy then refuses that Open; Tab and Return confirm Restart and Power Off confirms itself, through the session manager to logind; disable-log-out leaves only Suspend, and resetting restart-enabled does too"
 
 # GNOME's lock screen (ext-session-lock): a click lifts the curtain, a
 # wrong password is refused and the session stays locked, the right one
@@ -1675,16 +1722,16 @@ EOF
     xdotool type --delay 30 "$UNLOCK_PASSWORD"
     xdotool key Return
     cstate '(.locked | not)' "shortcut lock unlocked through PAM" 15 || fail G-LOCK-KEY "shortcut lock did not unlock"
-    # Only after PAM: the curtain lifts off the session over 300 ms, from
+    # Only after PAM: the curtain lifts off the session over 250 ms, from
     # the frozen clock where the unlock happened (850 ms after the lock
     # landed, once the manual lock's fade has run its course).
     cstate ".transitions.lock_curtain.started > $curtain_started" "curtain lifting" 10 ||
         fail G-LOCK-SLIDE "the curtain did not start lifting after unlocking"
     tvalue lock_curtain 0 || fail G-LOCK-SLIDE "the lift did not start from the covering curtain"
-    anim_clock 1000
-    tvalue lock_curtain 0.75 || fail G-LOCK-SLIDE "the curtain was not at ease-out-quad 75% up 150 ms into the lift"
-    scrot "$ARTIFACTS/25b-unlock-curtain-150ms.png" >/dev/null
-    anim_clock 1150
+    anim_clock 975
+    tvalue lock_curtain 0.75 || fail G-LOCK-SLIDE "the curtain was not at ease-out-quad 75% up 125 ms into the lift"
+    scrot "$ARTIFACTS/25b-unlock-curtain-125ms.png" >/dev/null
+    anim_clock 1100
     tsettled lock_curtain "$curtain_started" "$curtain_frames" ||
         fail G-LOCK-SLIDE "the curtain did not lift and settle after unlocking"
     cstate '.transitions.lock_curtain.value == null' "curtain gone" 5 ||
@@ -2465,7 +2512,7 @@ sound_alerts_proof
 # banners, the panel menus, the quick-settings submenus, the popup
 # submenus, the modals, the message list items/groups and the window
 # menu (BoxPointer fade in, full close; windowMenu.js:239).
-for spec in osd:100 osd-level:100 banner:200 menu:150 submenu:400 popup-submenu:250 modal:100 window-menu:150 message:100 message-group:200; do
+for spec in osd:100 osd-level:100 banner:200 menu:150 submenu:400 popup-submenu:250 modal:100 window-menu:150 message:100 message-group:200 card-expand:200; do
     name="${spec%%:*}"
     grep -q "tuna-shell-gtk: transient $name settled after [0-9]* ms of ${spec#*:} ms" "$LOG" ||
         fail G-TRANSIENT-SETTLE "no $name animation settled over ${spec#*:} ms"
@@ -2473,7 +2520,7 @@ done
 # Panel menus open as BoxPointer does: rising 6px and growing from 96%.
 grep -q "tuna-shell-gtk: transient menu open motion=true rise=6 scale=0.96" "$LOG" ||
     fail G-TRANSIENT-SETTLE "no panel menu opened with BoxPointer's 6px rise and 96% growth"
-pass G-TRANSIENT-SETTLE "OSD, banners, panel menus (fade, rise and growth), quick-settings submenus, popup submenus, modals, message list items/groups and the window menu animate over GNOME's durations and settle"
+pass G-TRANSIENT-SETTLE "OSD, banners, panel menus (fade, rise and growth), quick-settings submenus, popup submenus, modals, message list items/groups, expanding cards and the window menu animate over GNOME's durations and settle"
 
 # Part 1 wrote the dumps A11Y-GOLDEN checks: run alone, it checks them.
 [ -n "$PROOF_SHARD" ] || a11y_golden_gate

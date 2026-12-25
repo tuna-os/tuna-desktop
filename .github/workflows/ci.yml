@@ -339,11 +339,10 @@ jobs:
       # test list after the workspace tests pass.
       - name: Validate test strategy structure
         run: scripts/tuna-test-strategy --report "$RUNNER_TEMP/test-strategy-static-report.md"
+      # rust-toolchain.toml names the release and its components.
       - &check-toolchain
-        uses: dtolnay/rust-toolchain@v1
-        with:
-          toolchain: stable
-          components: rustfmt, clippy
+        name: Install the pinned Rust toolchain
+        run: rustup toolchain install --no-self-update
       # Jobs building the same target set (the workspace's debug profile, no
       # CARGO_* overrides, `. -> target`) share one dependency cache per
       # toolchain and native distro, rust-stable-<distro>; a job with another
@@ -457,6 +456,8 @@ jobs:
       - id: test-strategy
         run: scripts/tuna-test-strategy --test-list test-list.txt --report test-strategy-report.md
       - run: python3 scripts/lib/victory-signal-tests.py
+      # G-SWIPE-GNOME51's frame check (P-IN-02).
+      - run: python3 scripts/lib/tuna-swipe-frames-tests.py
       - uses: actions/upload-artifact@v7.0.2
         if: ${{ !cancelled() && steps.test-strategy.outcome != 'skipped' }}
         with:
@@ -497,9 +498,14 @@ jobs:
       - run: scripts/rename-to-tuna --check --no-cargo
       # The crate layering checker's self-test (its run is above, #784).
       - run: python3 scripts/tests/test_crate_boundaries.py
+      # One pinned Rust release for every lane and the runner image (#2859).
+      - run: python3 scripts/tests/test_rust_toolchain.py
       # The agent-driven session's targets, geometry and MCP server; the
       # desktop-proofs job drives a live one.
       - run: python3 scripts/tests/test_tuna_agent.py
+      - run: python3 scripts/tests/test_tuna_redraws.py
+      # tuna-package-sleep's parsing, deltas and comparison, on fixture files.
+      - run: python3 scripts/tests/test_package_sleep.py
       # `dash -n` on every `sh` script and every file one sources: one that only
       # bash can parse stops a lane midway (dash is /bin/sh here). It also
       # shellchecks each scripts/lib/*.sh without a bash shebang as sh (#2293).
@@ -510,6 +516,8 @@ jobs:
       # The screensaver fixture adds only GNOME 51's `restart-enabled`
       # (G-LOCK-POWER-MENU, #365).
       - run: python3 scripts/tests/test_screensaver_schema.py
+      # R-EIS-TOUCH's GTK client records its touches (#2922).
+      - run: python3 scripts/tests/test_remote_input_window.py
       # gtk-shell lints each of these just before its proof, which merges do not wait for.
       - run: shellcheck -x scripts/tuna-lock-auth-proof scripts/tuna-magnifier-proof scripts/tuna-osk-proof scripts/tuna-greeter-proof
       # The locked wayland-protocols XML stager's integrity checks (#1744).
@@ -579,12 +587,22 @@ jobs:
       # package database (#1498); the pacman controls skip without root.
       - run: python3 scripts/tests/test_geoclue_agent_policy.py
       - run: python3 scripts/tests/test_vm_unlock_wake.py
+      - run: python3 scripts/tests/test_vm_notify_lock.py
+      - run: python3 scripts/tests/test_vm_notify_app.py
+      - run: python3 scripts/tests/test_vm_notify_persist.py
+      - run: python3 scripts/tests/test_vm_notify_sound.py
       - run: python3 scripts/tests/test_vm_usb_protection.py
       - run: python3 scripts/tests/test_vm_lock_fprint.py
       - run: python3 scripts/tests/test_vm_lock_smartcard.py
+      - run: python3 scripts/tests/test_vm_lock_keyring.py
+      - run: python3 scripts/tests/test_vm_lock_user_switch.py
+      - run: python3 scripts/tests/test_vm_lock_second_user.py
       - run: python3 scripts/tests/test_vm_retention.py
+      - run: python3 scripts/tests/test_vm_multitasking.py
       - run: python3 scripts/tests/test_vm_app_integration.py
       - run: python3 scripts/tests/test_vm_removable_media.py
+      - run: python3 scripts/tests/test_vm_mount_handler.py
+      - run: python3 scripts/tests/test_vm_encrypted_media.py
       - run: python3 scripts/tests/test_gnome_reference_guest.py
       - run: python3 scripts/tests/test_colour_registry_retry.py
       - run: python3 scripts/tests/test_native_switcher_reference.py
@@ -609,7 +627,10 @@ jobs:
       - run: python3 scripts/tests/test_vm_strip_image.py
       - run: python3 scripts/tests/test_vm_strip_stationary_edge.py
       - run: python3 scripts/tests/test_vm_desktop_gates.py
+      - run: python3 scripts/tests/test_vm_background_persist.py
+      - run: python3 scripts/tests/test_vm_background_suspend.py
       - run: python3 scripts/tests/test_vm_wm_gates.py
+      - run: python3 scripts/tests/test_vm_custom_shortcuts.py
       - run: python3 scripts/tests/test_vm_shell_gates.py
       - run: python3 scripts/tests/test_vm_search_gates.py
       - run: python3 scripts/tests/test_vm_suite_search.py
@@ -834,9 +855,7 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@v1
-        with:
-          toolchain: stable
+      - run: rustup toolchain install --no-self-update
       - name: Identify native cache platform
         id: cache-platform
         run: |
@@ -893,7 +912,8 @@ jobs:
       # development libraries must not conceal missing package dependencies.
       # Its last check starts tuna-identityd from the packaged D-Bus
       # activation file (P-EX-IDENTITY, #1547). The gate is recorded only
-      # when the whole check passed and printed that check's line.
+      # when the whole check passed and printed that check's line. The cloud
+      # drive service's gate (P-EX-CLOUDDRIVE, #1977) is recorded the same way.
       - name: Install the package on a clean Ubuntu image
         run: |
           set -o pipefail
@@ -901,6 +921,17 @@ jobs:
           scripts/check-deb-clean-install package-artifacts/*.deb ubuntu:26.04 | tee "$RUNNER_TEMP/identity-deb/clean-install.log"
           grep -Fxq 'identity service: packaged D-Bus activation OK (WhoAmI answers NoAccount)' "$RUNNER_TEMP/identity-deb/clean-install.log"
           printf '%s\n' 'G-IDENTITY-DEB pass On a clean Ubuntu 26.04 install of the .deb, the packaged D-Bus activation file starts tuna-identityd, and WhoAmI answers NoAccount without Online Accounts' > "$RUNNER_TEMP/identity-deb/assertions.txt"
+          grep -Fxq 'cloud drive service: installed, not enabled' "$RUNNER_TEMP/identity-deb/clean-install.log"
+          printf '%s\n' 'G-CLOUDDRIVE-DEB pass On a clean Ubuntu 26.04 install of the .deb, tuna-clouddrive and its user unit are installed, and nothing enables or starts the service' >> "$RUNNER_TEMP/identity-deb/assertions.txt"
+      # The cloud drive's Files plugin as the .deb installs it, on a stand-in
+      # bus (#1979). After the step above, which starts the assertions file.
+      - name: Test the packaged Nautilus cloud drive plugin
+        run: |
+          plugin_root="$(mktemp -d)"
+          dpkg-deb -x package-artifacts/*.deb "$plugin_root"
+          TUNA_NAUTILUS_CLOUDDRIVE_PLUGIN="$plugin_root/usr/share/nautilus-python/extensions/tuna-clouddrive.py" \
+            /usr/bin/python3 scripts/tests/test_nautilus_clouddrive.py
+          printf '%s\n' 'G-CLOUDDRIVE-FILES-DEB pass The cloud drive Files plugin that the .deb installs passes its unit tests on a stand-in bus, outside Nautilus' >> "$RUNNER_TEMP/identity-deb/assertions.txt"
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
@@ -1143,7 +1174,7 @@ jobs:
     runs-on: ubuntu-26.04
     needs: [select-lanes]
     if: ${{ !cancelled() && needs.select-lanes.result == 'success' && contains(fromJSON(needs.select-lanes.outputs.lanes), 'drm-smoke') }}
-    timeout-minutes: 40
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -1151,9 +1182,7 @@ jobs:
       # Keep helper tests with this merge-ref checkout. The check job uses
       # the PR head, which may predate this helper on an older open PR.
       - run: /usr/bin/python3 scripts/tests/test_ci_install_vkms.py
-      - uses: dtolnay/rust-toolchain@v1
-        with:
-          toolchain: stable
+      - run: rustup toolchain install --no-self-update
       - name: Identify native cache platform
         id: cache-platform
         run: |
@@ -1197,12 +1226,14 @@ jobs:
           version: 948622589fbfc8cb6bf1f436ba06592d5802e255
       - name: Install real colour capture consumers
         run: apt=scripts/ci-apt-get; [ -x "$apt" ] || apt='sudo apt-get -o Acquire::Retries=3'; $apt install -y libegl-dev libgles-dev gdb xvfb xdotool scrot pipewire wireplumber gstreamer1.0-pipewire gstreamer1.0-tools gstreamer1.0-plugins-good python3-pil gir1.2-gstreamer-1.0 gir1.2-gst-plugins-base-1.0
-      - run: shellcheck -x scripts/ci-install-vkms scripts/tuna-drm-smoke scripts/tuna-idle-wakeups-proof scripts/tuna-extension-memory-proof scripts/lib/colord-startup.sh scripts/tuna-frame-pacer-build
+      - run: shellcheck -x scripts/ci-install-vkms scripts/tuna-drm-smoke scripts/tuna-idle-wakeups-proof scripts/tuna-extension-memory-proof scripts/lib/colord-startup.sh scripts/tuna-frame-pacer-build scripts/tuna-drm-cost
       - run: bash -n scripts/tuna-drm-smoke scripts/lib/colord-startup.sh
       - run: python3 scripts/tests/test_colord_startup.py
-      - run: python3 -m py_compile scripts/tuna-drm-dual scripts/lib/drm_dual.py scripts/lib/drm_kms_readback.py scripts/tuna-scroll-parity-proof scripts/lib/tuna-uinput-scroll.py tests/gnome-reference/scroll-logind.py
+      - run: python3 -m py_compile scripts/tuna-drm-dual scripts/lib/drm_dual.py scripts/lib/drm_hw_cursor.py scripts/lib/drm_kms_readback.py scripts/tuna-scroll-parity-proof scripts/lib/tuna-uinput-scroll.py tests/gnome-reference/scroll-logind.py
       - run: python3 scripts/tests/test_drm_dual.py
+      - run: python3 scripts/tests/test_drm_hw_cursor.py
       - run: python3 scripts/tests/test_drm_frame_cost.py
+      - run: python3 scripts/tests/test_drm_small_damage.py
       - run: python3 scripts/tests/test_drm_input_startup.py
       - run: scripts/ci-install-vkms
       # Installer/helper qualification above deliberately uses the merge ref.
@@ -1224,11 +1255,18 @@ jobs:
       - run: /usr/bin/python3 scripts/tuna-scroll-parity-proof --artifacts drm-smoke-artifacts/scroll-parity --assertions drm-smoke-artifacts/assertions.txt
       # D-MIRROR-DISABLE, D-LAYOUT-KEEP, D-WORKSPACES-PRIMARY,
       # D-WORKSPACE-SLIDE-MULTI, D-SWIPE-MULTI, D-SWIPE-RTL, D-SCALE-MIXED,
-      # D-SCREENSHOT-KEYS-MULTI, D-MAGNIFIER-MULTI, D-LID-DOCKED,
-      # D-A11Y-DWELL-OUTPUT:
+      # D-SCREENSHOT-KEYS-MULTI, D-SCREENSHOT-WINDOWS-MULTI,
+      # D-MAGNIFIER-MULTI, D-LID-DOCKED, D-A11Y-DWELL-OUTPUT:
       # two connectors of a vkms configfs device; the lines join drm-smoke's
       # assertions.txt, the parity ledger's input.
       - run: scripts/tuna-drm-dual --artifacts drm-smoke-artifacts/dual --assertions drm-smoke-artifacts/assertions.txt
+      # The same leg with the pointer on KMS cursor planes (#1931, ADR 0015
+      # slice (d)(ii)). Its lines stay in its own assertions.txt, whose ids
+      # repeat the run above; parity-ledger makes D-CURSOR-PLANE-LANES of it.
+      - name: Two-output leg with TUNA_HW_CURSOR=1
+        env:
+          TUNA_HW_CURSOR: "1"
+        run: scripts/tuna-drm-dual --artifacts drm-smoke-artifacts/dual-hw-cursor
       # D-COLOR-YUV, D-COLOR-YUV-CAPTURE (P-DS-03): actual system DMA-heap
       # buffers, foreign to every GPU, imported by this runner's llvmpipe
       # (no render node, so Mesa maps the dma-buf itself) in the all-format
@@ -1327,9 +1365,7 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
-      - uses: dtolnay/rust-toolchain@v1
-        with:
-          toolchain: stable
+      - run: rustup toolchain install --no-self-update
       - uses: sigstore/cosign-installer@v4.1.4
       # Its own key: built without debuginfo (the CARGO_PROFILE_* above).
       - uses: Swatinem/rust-cache@v2.9.3
@@ -1395,7 +1431,7 @@ jobs:
         id: hdr-guest
         run: |
           mkdir -p "$RUNNER_TEMP/colour-apt-cache"
-          python3 scripts/ci-hdr-vkms-guest --work-dir "$RUNNER_TEMP/colour-hdr-vm" --artifacts "$(pwd)/colour-native-artifacts/hdr" --payload-tar "$RUNNER_TEMP/colour-payload.tar" --accel kvm --apt-cache "$RUNNER_TEMP/colour-apt-cache" --prepare-command "$COLOUR_GUEST_PREPARE" --guest-command 'python3 scripts/tuna-color-capture-proof --backend drm --hdr --cast-consumer target/debug/examples/tuna-color-cast-client --compositor target/debug/tuna-compositor --color-client target/debug/examples/tuna-color-pixel-client --source-receipt source.json --artifacts "$ARTIFACTS/colour-hdr"' --negative-command 'python3 scripts/tuna-color-capture-proof --backend drm --expect-unsupported-hdr --compositor target/debug/tuna-compositor --color-client target/debug/examples/tuna-color-pixel-client --source-receipt source.json --artifacts "$ARTIFACTS/colour-unsupported"'
+          python3 scripts/ci-hdr-vkms-guest --work-dir "$RUNNER_TEMP/colour-hdr-vm" --artifacts "$(pwd)/colour-native-artifacts/hdr" --payload-tar "$RUNNER_TEMP/colour-payload.tar" --accel kvm --apt-cache "$RUNNER_TEMP/colour-apt-cache" --prepare-command "$COLOUR_GUEST_PREPARE" --guest-command 'python3 scripts/tuna-color-capture-proof --backend drm --hdr --cast-consumer target/debug/examples/tuna-color-cast-client --compositor target/debug/tuna-compositor --color-client target/debug/examples/tuna-color-pixel-client --source-receipt source.json --artifacts "$ARTIFACTS/colour-hdr" && TUNA_SDR_SCANOUT=1 python3 scripts/tuna-color-capture-proof --backend drm --expect-sdr-scanout --cast-consumer target/debug/examples/tuna-color-cast-client --compositor target/debug/tuna-compositor --color-client target/debug/examples/tuna-color-pixel-client --source-receipt source.json --artifacts "$ARTIFACTS/colour-sdr-scanout"' --negative-command 'python3 scripts/tuna-color-capture-proof --backend drm --expect-unsupported-hdr --compositor target/debug/tuna-compositor --color-client target/debug/examples/tuna-color-pixel-client --source-receipt source.json --artifacts "$ARTIFACTS/colour-unsupported"'
       # Save whatever this run newly fetched, even when a later guest phase
       # failed: files are written only complete and size/by-hash checked,
       # so a slow-snapshot miss still makes the next run's progress stick.
@@ -1423,7 +1459,7 @@ jobs:
           import pathlib, tarfile
           root = pathlib.Path("colour-native-artifacts/hdr")
           with tarfile.open(root / "guest-artifacts.tar.gz") as archive:
-              for name, target in [("artifacts/colour-hdr/assertions.txt", "capture-assertions.txt"), ("artifacts/colour-unsupported/assertions.txt", "unsupported-assertions.txt")]:
+              for name, target in [("artifacts/colour-hdr/assertions.txt", "capture-assertions.txt"), ("artifacts/colour-unsupported/assertions.txt", "unsupported-assertions.txt"), ("artifacts/colour-sdr-scanout/assertions.txt", "sdr-scanout-assertions.txt")]:
                   member = archive.getmember(name)
                   assert member.isfile() and member.size <= 1048576, name
                   (root / target).write_bytes(archive.extractfile(member).read())
@@ -1456,9 +1492,7 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@v1
-        with:
-          toolchain: stable
+      - run: rustup toolchain install --no-self-update
       - name: Identify native cache platform
         id: cache-platform
         run: |
@@ -1501,6 +1535,13 @@ jobs:
       - name: Dash to Dock on several outputs and its pressure barrier
         if: ${{ !cancelled() }}
         run: scripts/tuna-dock-monitors-proof --out hotplug-artifacts/dock-monitors
+      # Again with the pointer on KMS cursor planes (#1931, ADR 0015 slice
+      # (d)(ii)); parity-ledger makes D-CURSOR-PLANE-LANES of it.
+      - name: Dash to Dock proof with TUNA_HW_CURSOR=1
+        if: ${{ !cancelled() }}
+        env:
+          TUNA_HW_CURSOR: "1"
+        run: scripts/tuna-dock-monitors-proof --out hotplug-artifacts/dock-monitors-hw-cursor
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
@@ -1541,15 +1582,16 @@ jobs:
           node --input-type=module --check < tests/gnome-reference/swipe-motion.js
           node --input-type=module --check < tests/gnome-reference/desktop-motion.js
           node --input-type=module --check < tests/gnome-reference/transient-motion.js
+          node --input-type=module --check < tests/gnome-reference/popup-motion.js
           node --input-type=module --check < tests/gnome-reference/shield-motion.js
           node --input-type=module --check < tests/gnome-reference/overview-transitions.js
           node --input-type=module --check < tests/gnome-reference/close-dialog.js
           node --input-type=module --check < tests/gnome-reference/pointer-a11y.js
           node --input-type=module --check < tests/gnome-reference/ibus-candidates.js
           python3 -m py_compile tests/gnome-reference/ibus-client.py
-      - uses: dtolnay/rust-toolchain@v1
-        with:
-          toolchain: stable
+          node --input-type=module --check < tests/gnome-reference/settings-scenes.js
+          python3 -m py_compile tests/gnome-reference/settings-fixtures.py
+      - run: rustup toolchain install --no-self-update
       - name: Identify native cache platform
         id: cache-platform
         run: |
@@ -1640,6 +1682,23 @@ jobs:
           name: agent-proof
           path: ${{ runner.temp }}/agent-proof/
           retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
+      # Every password prompt of the shell in live sessions, on stand-in
+      # services and a pam_wrapper stack.
+      - name: Password prompts in live sessions
+        if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
+        timeout-minutes: 15
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
+        run: |
+          cargo build --locked -p tuna-compositor -p tuna-shell-gtk
+          /usr/bin/python3 scripts/tuna-prompt-entries-proof --bin-dir "$CARGO_TARGET_DIR/debug" \
+            --artifacts "$RUNNER_TEMP/prompt-entries"
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: prompt-entries
+          path: ${{ runner.temp }}/prompt-entries/
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
       # A sandboxed app against the Accounts portal (P-EX-ACCOUNTS, #1548),
       # on a private bus without a display. bubblewrap makes the sandbox;
       # flatpak brings the AppArmor profile that may create user namespaces,
@@ -1684,6 +1743,39 @@ jobs:
             printf '%s\n' 'G-IDENTITY-ACCOUNT pass With two Matrix accounts, SetAccount binds the chosen one to the same p2panda key, a restart keeps it, and an unknown ID is refused' >> "$RUNNER_TEMP/identity/assertions.txt"
           else
             cat "$RUNNER_TEMP/identity/test.log"
+            exit 1
+          fi
+      # The one signature the identity service gives another process
+      # (P-EX-ASSIST, ADR 0023 step 2): a pairing transcript for the installed
+      # tuna-assisted, which nothing installs yet.
+      - name: Verify the pairing signature and who may ask for it
+        if: ${{ !cancelled() && steps.accounts-deps.outcome == 'success' }}
+        timeout-minutes: 15
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
+        run: |
+          mkdir -p "$RUNNER_TEMP/identity"
+          if cargo test --locked -p tuna-identityd --lib -- --exact \
+            assist::tests::the_assist_signed_bytes_match_the_pairing_library \
+            assist::tests::a_pairing_signature_is_no_binding_or_operation_signature \
+            assist::tests::bad_pairing_fields_are_refused \
+            assist::tests::only_the_unwritable_executable_of_the_required_owner_is_admitted \
+            assist::tests::another_file_named_by_the_admitted_path_is_refused \
+            assist::tests::the_shipped_policy_is_the_root_owned_installed_assist_service \
+            service::tests::no_pairing_is_signed_while_the_key_awaits_a_restore_or_cannot_be_read \
+            > "$RUNNER_TEMP/identity/assist-unit.log" 2>&1 \
+            && grep -q '^test result: ok. 7 passed' "$RUNNER_TEMP/identity/assist-unit.log" \
+            && cargo test --locked -p tuna-identityd --test contract -- --exact \
+            the_identity_service_signs_a_pairing_for_the_admitted_assist_service \
+            the_built_daemon_refuses_to_sign_a_pairing_for_another_executable \
+            no_pairing_is_signed_without_a_bound_identity \
+            > "$RUNNER_TEMP/identity/assist.log" 2>&1 \
+            && grep -q '^test result: ok. 3 passed' "$RUNNER_TEMP/identity/assist.log"; then
+            cat "$RUNNER_TEMP/identity/assist-unit.log" "$RUNNER_TEMP/identity/assist.log"
+            printf '%s\n' 'G-IDENTITY-ASSIST-SIGN pass With a test policy admitting the caller, SignAssistPairing signs the fixed pairing bytes of either role with the p2panda key, which are no binding or operation message' >> "$RUNNER_TEMP/identity/assertions.txt"
+            printf '%s\n' 'G-IDENTITY-ASSIST-REFUSED pass The built daemon refuses a caller that does not own org.tunaos.Assist1 or owns it from another executable; bad fields, our own key as peer, another file under the admitted path, a writable or wrong-owner executable and an unbound identity are refused' >> "$RUNNER_TEMP/identity/assertions.txt"
+          else
+            cat "$RUNNER_TEMP"/identity/assist*.log
             exit 1
           fi
       # #1547's exit scenario with two accounts and three machines on a real
@@ -1743,6 +1835,7 @@ jobs:
             && cargo test --locked -p tuna-compositor --test windows strip_move_leaves_layout >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
             && cargo test --locked -p tuna-compositor --test windows strip_edge_preview >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
             && cargo test --locked -p tuna-compositor --test windows strip_touch_mod_drag >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
+            && cargo test --locked -p tuna-compositor --test windows strip_touch_move_second_finger >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
             && cargo test --locked -p tuna-compositor --test windows strip_struts >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
             && cargo test --locked -p tuna-compositor --test windows strip_hover_never_focuses_in_click_mode -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
             && cargo test --locked -p tuna-compositor --test windows strip_hover_at_zero_focuses_only_whole_columns -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
@@ -1793,6 +1886,8 @@ jobs:
             && grep -q '^test result: ok. 26 passed' "$RUNNER_TEMP/scroll-layout-settings/window-rules.log" \
             && cargo test --locked -p tuna-compositor --test windows layout_events_ > "$RUNNER_TEMP/scroll-layout-settings/tour-events.log" 2>&1 \
             && grep -q '^test result: ok. 20 passed' "$RUNNER_TEMP/scroll-layout-settings/tour-events.log" \
+            && cargo test --locked -p tuna-compositor --test windows mosaic_events_ > "$RUNNER_TEMP/scroll-layout-settings/mosaic-tour-events.log" 2>&1 \
+            && grep -q '^test result: ok. 14 passed' "$RUNNER_TEMP/scroll-layout-settings/mosaic-tour-events.log" \
             && cargo test --locked -p tuna-compositor --lib strip_dbus::tests:: > "$RUNNER_TEMP/scroll-layout-settings/strip-dbus.log" 2>&1 \
             && grep -Eq '^test result: ok\. [1-9][0-9]* passed' "$RUNNER_TEMP/scroll-layout-settings/strip-dbus.log" \
             && cargo test --locked -p tuna-compositor --lib wm_preferences::tests::strip_scripting_is_off_by_default_and_followed_live -- --exact > "$RUNNER_TEMP/scroll-layout-settings/strip-scripting.log" 2>&1 \
@@ -1805,6 +1900,7 @@ jobs:
             printf '%s\n' 'G-SCROLL-EDGE-PREVIEW pass The pointer at a screen edge previews the fully off-screen column there, and a click focuses it and scrolls it into view' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-EDGE-DWELL pass Waiting at the edge activates its preview once per visit when enabled, and live settings turn previews and their click off and scale them' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-TOUCH-VIEW pass A horizontal touchscreen Mod+drag scrolls the strip view and a vertical one moves the window' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
+            printf '%s\n' 'G-SCROLL-TOUCH-FLOAT pass A second-finger tap during a touch move switches the window between the strip and the floating layer' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-FOCUS-LIMIT pass Hover focus in the strip scrolls the view no farther than the live limit' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-NAVIGATE pass Strip navigation focuses on Super release and Escape goes back' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-ANIMATIONS pass Scroll-mode animation settings time workspace switches, view and window motion under Reduced Motion' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
@@ -1818,12 +1914,14 @@ jobs:
             printf '%s\n' 'G-SCROLL-WINDOW-RULES-WORKSPACE pass A window rule matched on app id or title opens windows on a named workspace without switching to it or taking focus' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-WINDOW-RULES-FLOATING pass A window rule matched on app id or title opens windows in the floating layer above the strip' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-TOUR-EVENTS pass The window manager reports each scroll-mode action the tour waits for once, and nothing for closing a window, compaction, a move by a window rule, the full width a window opens with or a view that follows' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
+            printf '%s\n' 'G-MOSAIC-TOUR-EVENTS pass The window manager reports each Mosaic action the tour waits for once: a window opening, closing, not fitting or dropped after a drag, and leaving Mosaic, with nothing while locked or in scroll mode' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-FOCUS-MODE pass Super+Shift+C cycles how the strip positions the focused column' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-FOCUS-EDGE pass The edge focus mode aligns the focused column to the nearer edge' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
           else
             cat "$RUNNER_TEMP/scroll-layout-settings/test.log"
             cat "$RUNNER_TEMP/scroll-layout-settings/window-rules.log" || true
             cat "$RUNNER_TEMP/scroll-layout-settings/tour-events.log" || true
+            cat "$RUNNER_TEMP/scroll-layout-settings/mosaic-tour-events.log" || true
             cat "$RUNNER_TEMP/scroll-layout-settings/strip-dbus.log" || true
             cat "$RUNNER_TEMP/scroll-layout-settings/strip-scripting.log" || true
             exit 1
@@ -1897,15 +1995,28 @@ jobs:
             the_versions_of_a_file_are_listed_without_a_download_over_the_bus \
             a_web_only_item_opens_in_the_browser_and_is_never_downloaded_over_the_bus \
             the_files_menu_opens_and_copies_the_web_address_over_the_bus \
+            the_files_menu_lists_and_restores_versions_over_the_bus \
+            the_files_menu_lists_shares_over_the_bus \
+            the_files_menu_sends_a_file_into_a_drive_over_the_bus \
             a_webdav_drive_syncs_over_the_bus \
             the_versions_of_a_webdav_file_are_listed_over_the_bus \
+            the_shares_of_a_webdav_file_are_listed_over_the_bus \
+            a_refused_listing_of_shares_is_named_over_the_bus \
             the_overall_status_and_pause_are_served_over_the_bus \
             a_scheduled_sync_runs_without_a_call_over_the_bus \
             syncing_pauses_by_itself_on_a_metered_connection_and_in_power_saver_mode_over_the_bus \
             a_nextcloud_account_gets_a_synced_folder_over_the_bus \
             an_account_switched_off_and_on_is_followed_without_a_restart_over_the_bus \
-            an_engine_error_text_never_reaches_the_bus > "$RUNNER_TEMP/clouddrive/test.log" 2>&1 \
-            && grep -q '^test result: ok. 17 passed' "$RUNNER_TEMP/clouddrive/test.log"; then
+            the_service_process_syncs_an_account_and_goes_on_after_a_restart_over_the_bus \
+            a_second_service_process_fails_before_it_reads_an_account_or_makes_a_folder \
+            the_service_process_ends_successfully_with_the_session_bus \
+            the_service_process_pauses_by_itself_if_there_is_a_system_bus \
+            an_engine_error_text_never_reaches_the_bus \
+            a_version_is_restored_over_the_bus \
+            a_webdav_version_is_restored_over_the_bus \
+            held_files_are_listed_and_upload_once_accepted_over_the_bus \
+            a_refused_acceptance_of_held_files_uploads_nothing_over_the_bus > "$RUNNER_TEMP/clouddrive/test.log" 2>&1 \
+            && grep -q '^test result: ok. 30 passed' "$RUNNER_TEMP/clouddrive/test.log"; then
             cat "$RUNNER_TEMP/clouddrive/test.log"
             printf '%s\n' 'G-CLOUDDRIVE-PLACEHOLDER pass A listed cloud item is online-only over D-Bus and has no local content' > "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-PIN pass Pin keeps content readable offline; free up space drops it, but never unsynced changes' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
@@ -1914,17 +2025,68 @@ jobs:
             printf '%s\n' 'G-CLOUDDRIVE-NEWFILE pass A new file saved in the drive folder is uploaded by a sync and is synced over D-Bus' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-WEB-URL pass GetWebUrl returns the web address of an online-only item without downloading it, and names each refusal' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-VERSIONS pass ListVersions returns the earlier versions of an online-only item, newest first, without downloading it, and names each refusal' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+            printf '%s\n' 'G-CLOUDDRIVE-SHARES pass ListShares returns the shares of a file on a WebDAV test server shaped like Nextcloud with one GET and without a link or token, downloads nothing, and names each refusal' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-WEB-ONLY pass An item without bytes is web-only, has a web address, and Pin refuses it without creating a file' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-FILES-MENU pass The Files plugin offers Open in Browser and Copy Link only below a cloud folder, and both get the web address without a download' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+            printf '%s\n' 'G-CLOUDDRIVE-FILES-VERSIONS pass The Files plugin lists the versions of a file and, once confirmed, restores one, and a file with unsynced changes is refused and left as it was' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+            printf '%s\n' 'G-CLOUDDRIVE-FILES-SHARES pass The Files plugin gets the shares of a file over D-Bus without a download, says that others may still have access also when the list is empty, and names a file that cannot be shared' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+            printf '%s\n' 'G-CLOUDDRIVE-FILES-SEND pass The Files plugin copies a local file into a cloud folder, leaves the source, refuses a name the drive has only online, and the next sync uploads the copy' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-WEBDAV pass Pin downloads from and uploads to a WebDAV test server, and the item is synced over D-Bus' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-WEBDAV-VERSIONS pass ListVersions returns the earlier versions of a file on a WebDAV test server shaped like Nextcloud, newest first and without the current one, and sends only PROPFIND' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+            printf '%s\n' 'G-CLOUDDRIVE-RESTORE pass RestoreVersion restores an earlier version of a file and updates its local copy, and refuses unsynced changes and names each refusal' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+            printf '%s\n' 'G-CLOUDDRIVE-WEBDAV-RESTORE pass RestoreVersion restores a version on a WebDAV test server shaped like Nextcloud, and the local copy follows' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-STATUS pass GetStatus and SetPaused answer during a transfer, and StatusChanged tells each change once' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-SCHEDULE pass The service uploads a new file by itself and signals it as synced, syncs nothing while paused, and syncs when resumed' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-AUTO-PAUSE pass The service pauses by itself on a metered connection and in power-saver mode, gives the reason, can be overridden until the reason ends, and syncs again without a call' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-ACCOUNT pass A Nextcloud account in a stand-in for Online Accounts gets a synced folder, which keeps an unsynced edit while Files is switched off and uploads it afterwards' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-ACCOUNT-LIVE pass Without a service restart, an account switched on in a stand-in for Online Accounts gets a synced folder, which is not listed while Files is switched off, keeps an edit made then, and uploads it once Files is on again' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+            printf '%s\n' 'G-CLOUDDRIVE-SERVICE pass The built service process gives an account in a stand-in for Online Accounts a folder synced with a WebDAV test server, goes on with it after a restart, pauses on a metered connection, ends with the session bus, and refuses to run twice' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+            printf '%s\n' 'G-CLOUDDRIVE-HELD pass ListHeld lists the held files after a sync, AcceptLocalFiles uploads them and keeps both versions of a differing one, and a refused call uploads nothing' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
           else
             cat "$RUNNER_TEMP/clouddrive/test.log"
+            exit 1
+          fi
+      # The service's search for the shell's overview (#1978), on the same
+      # stand-ins, and the shipped provider files as the shell reads them.
+      # Appends to the assertions of the step above.
+      - name: Verify the cloud drive search
+        if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
+        run: |
+          mkdir -p "$RUNNER_TEMP/clouddrive"
+          if cargo test --locked -p tuna-clouddrive --test search > "$RUNNER_TEMP/clouddrive/search.log" 2>&1 \
+            && grep -q '^test result: ok. 18 passed' "$RUNNER_TEMP/clouddrive/search.log" \
+            && cargo test --locked -p tuna-shell-gtk --bin tuna-shell-gtk -- --exact \
+              providers::tests::the_shipped_cloud_drive_provider_is_selected_and_matches_the_service \
+              > "$RUNNER_TEMP/clouddrive/provider.log" 2>&1 \
+            && grep -q '^test result: ok. 1 passed' "$RUNNER_TEMP/clouddrive/provider.log"; then
+            cat "$RUNNER_TEMP/clouddrive/search.log" "$RUNNER_TEMP/clouddrive/provider.log"
+            printf '%s\n' 'G-CLOUDDRIVE-SEARCH pass The service answers the shell search interface with files from a WebDAV test server shaped like Nextcloud, labelled with the drive and within the deadline, and sends nothing for a drive whose account has Files switched off, and the shipped provider files are selected by the shell and name what the service serves' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+          else
+            cat "$RUNNER_TEMP/clouddrive/search.log"
+            cat "$RUNNER_TEMP/clouddrive/provider.log" || true
+            exit 1
+          fi
+      # ListRecent (#2940), on the same stand-ins, and the reading of the
+      # privacy setting. Appends to the assertions of the steps above.
+      - name: Verify the cloud drive recent files
+        if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
+        run: |
+          mkdir -p "$RUNNER_TEMP/clouddrive"
+          if cargo test --locked -p tuna-clouddrive --test recent > "$RUNNER_TEMP/clouddrive/recent.log" 2>&1 \
+            && grep -q '^test result: ok. 6 passed' "$RUNNER_TEMP/clouddrive/recent.log" \
+            && cargo test --locked -p tuna-clouddrive --lib -- --exact \
+              service::recent::tests::only_a_clear_yes_lets_recent_files_be_listed \
+              > "$RUNNER_TEMP/clouddrive/privacy.log" 2>&1 \
+            && grep -q '^test result: ok. 1 passed' "$RUNNER_TEMP/clouddrive/privacy.log"; then
+            cat "$RUNNER_TEMP/clouddrive/recent.log" "$RUNNER_TEMP/clouddrive/privacy.log"
+            printf '%s\n' 'G-CLOUDDRIVE-RECENT pass ListRecent returns the files modified last on a WebDAV test server shaped like Nextcloud, newest first and capped per drive, and sends nothing for a drive whose account has Files switched off or while remember-recent-files is not on' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+          else
+            cat "$RUNNER_TEMP/clouddrive/recent.log"
+            cat "$RUNNER_TEMP/clouddrive/privacy.log" || true
             exit 1
           fi
       - uses: actions/upload-artifact@v7.0.2
@@ -1958,6 +2120,76 @@ jobs:
             printf '%s\n' 'G-ASSIST-CPACE pass The CPace crate matches the ristretto255 vectors of draft 21 and refuses its invalid points' >> "$RUNNER_TEMP/assist/assertions.txt"
           else
             cat "$RUNNER_TEMP/assist/test.log"
+            exit 1
+          fi
+      # LAN pairing over that handshake, mDNS discovery and the host side of
+      # tuna-assisted (#1825, ADR 0023 steps 3a to 3b-ii-a), on loopback and a
+      # private bus, with no multicast. It proves nothing about what reaches a
+      # network.
+      - name: Verify attended-help pairing over the LAN transport
+        if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
+        run: |
+          mkdir -p "$RUNNER_TEMP/assist"
+          if cargo test --locked -p tuna-assisted --test contract -- --exact \
+            two_endpoints_pair_and_each_gets_the_others_identity_key \
+            a_wrong_code_does_not_pair_and_spends_an_attempt \
+            each_run_has_a_new_helper_endpoint_key_and_each_invitation_a_new_host_key \
+            message_one_sent_as_early_data_is_not_read \
+            an_oversized_message_is_refused_before_it_is_read \
+            connections_that_send_nothing_are_capped_and_time_out \
+            a_stalled_run_times_out \
+            the_third_concurrent_run_is_refused > "$RUNNER_TEMP/assist/lan.log" 2>&1 \
+            && grep -q '^test result: ok. 8 passed' "$RUNNER_TEMP/assist/lan.log" \
+            && cargo test --locked -p tuna-assisted --test discovery -- --exact \
+            relay_urls_and_addresses_outside_the_local_subnets_are_dropped \
+            an_empty_or_boundless_subnet_admits_nothing \
+            the_hosts_and_their_addresses_are_capped \
+            a_host_with_no_local_address_is_not_listed \
+            the_label_comes_from_the_invitation_and_the_endpoint_key \
+            one_identifier_with_two_endpoint_keys_is_warned_about_and_not_chosen \
+            a_full_list_still_warns_about_a_second_endpoint_key \
+            a_discovery_event_lists_updates_and_removes_a_host \
+            malformed_or_over_long_user_data_is_not_listed \
+            a_copied_identifier_stays_warned_about_while_a_copy_is_announced \
+            a_host_heard_beyond_the_cap_still_counts_and_moves_up > "$RUNNER_TEMP/assist/discovery.log" 2>&1 \
+            && grep -q '^test result: ok. 11 passed' "$RUNNER_TEMP/assist/discovery.log" \
+            && cargo test --locked -p tuna-assisted --lib -- --exact \
+            mdns::tests::the_invitation_identifier_is_announced_as_hex_and_read_strictly \
+            mdns::tests::both_sides_use_our_service_name_and_only_the_host_advertises \
+            mdns::tests::an_announcement_holds_the_identifier_and_addresses_and_ends_when_dropped \
+            host::tests::announcing_stops_when_the_invitation_is_claimed \
+            host::tests::announcing_stops_when_the_attempts_are_spent \
+            host::tests::announcing_stops_when_the_invitation_expires \
+            host::tests::a_cancelled_invitation_is_never_announced \
+            host::tests::announcing_stops_when_the_host_is_dropped > "$RUNNER_TEMP/assist/announce.log" 2>&1 \
+            && grep -q '^test result: ok. 8 passed' "$RUNNER_TEMP/assist/announce.log" \
+            && cargo test --locked -p tuna-assisted --lib -- --exact \
+            service::tests::a_helper_pairs_and_only_the_caller_is_told_who \
+            service::tests::an_unverified_matrix_id_is_not_reported \
+            service::tests::start_without_an_account_fails_and_announces_nothing \
+            service::tests::start_without_a_local_address_fails_and_announces_nothing \
+            service::tests::a_second_invitation_is_refused_while_one_waits \
+            service::tests::another_connection_cannot_cancel_or_read_the_invitation \
+            service::tests::a_caller_that_leaves_the_bus_ends_its_invitation \
+            service::tests::the_service_stopping_ends_the_invitation \
+            service::tests::a_signing_failure_claims_nothing \
+            interfaces::tests::only_connected_broadcast_interfaces_that_are_no_tunnel_are_listened_on \
+            interfaces::tests::only_local_network_addresses_are_listened_on > "$RUNNER_TEMP/assist/service.log" 2>&1 \
+            && grep -q '^test result: ok. 11 passed' "$RUNNER_TEMP/assist/service.log"; then
+            cat "$RUNNER_TEMP"/assist/lan.log "$RUNNER_TEMP"/assist/discovery.log "$RUNNER_TEMP"/assist/announce.log "$RUNNER_TEMP"/assist/service.log
+            printf '%s\n' 'G-ASSIST-LAN-PAIR pass Over loopback with direct addresses, two endpoints pair and each gets the identity key of the other' >> "$RUNNER_TEMP/assist/assertions.txt"
+            printf '%s\n' 'G-ASSIST-LAN-WRONG-CODE pass A wrong code does not pair and spends an attempt, and five end the invitation' >> "$RUNNER_TEMP/assist/assertions.txt"
+            printf '%s\n' 'G-ASSIST-LAN-EARLY-DATA pass Message 1 sent as early data on a handshake that cannot complete is not read, and starts no run' >> "$RUNNER_TEMP/assist/assertions.txt"
+            printf '%s\n' 'G-ASSIST-LAN-LIMITS pass An over-long message is refused from its length, a stalled run times out, a third concurrent run and a fifth silent connection are refused' >> "$RUNNER_TEMP/assist/assertions.txt"
+            printf '%s\n' 'G-ASSIST-LAN-KEYS pass Each run has a new helper endpoint key, and each invitation a new host endpoint key' >> "$RUNNER_TEMP/assist/assertions.txt"
+            printf '%s\n' 'G-ASSIST-LAN-FILTER pass Relay URLs and addresses outside the local subnets are dropped, the host list is capped, and a second endpoint key for one invitation is warned about' >> "$RUNNER_TEMP/assist/assertions.txt"
+            printf '%s\n' 'G-ASSIST-LAN-ANNOUNCE pass A host publishes its invitation identifier and addresses under our service name, and stops when the invitation stops waiting; no multicast is used' >> "$RUNNER_TEMP/assist/assertions.txt"
+            printf '%s\n' 'G-ASSIST-LAN-DISCOVERY pass Discovery events add, update and remove listed hosts, malformed identifiers are ignored, and a copied identifier stays warned about' >> "$RUNNER_TEMP/assist/assertions.txt"
+            printf '%s\n' 'G-ASSIST-SERVICE pass On a private bus with a stand-in identity service and mDNS, org.tunaos.Assist1 invites, pairs over loopback and tells only its caller; it ends when the caller leaves, and listens only on local-network addresses' >> "$RUNNER_TEMP/assist/assertions.txt"
+          else
+            cat "$RUNNER_TEMP"/assist/*.log
             exit 1
           fi
       - uses: actions/upload-artifact@v7.0.2
@@ -2033,9 +2265,7 @@ jobs:
           persist-credentials: false
           ref: ${{ github.sha }}
           fetch-depth: 0
-      - uses: dtolnay/rust-toolchain@v1
-        with:
-          toolchain: stable
+      - run: rustup toolchain install --no-self-update
       - name: Identify native cache platform
         id: cache-platform
         run: |
@@ -2136,9 +2366,7 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ github.sha }}
-      - uses: dtolnay/rust-toolchain@v1
-        with:
-          toolchain: stable
+      - run: rustup toolchain install --no-self-update
       - name: Identify native cache platform
         id: cache-platform
         run: |
@@ -2490,6 +2718,14 @@ jobs:
         run: |
           cargo test --locked -p tuna-shell-gtk --test high_contrast --no-run
           env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET dbus-run-session -- xvfb-run -a env GDK_BACKEND=x11 TUNA_REQUIRE_DISPLAY=1 cargo test --locked -p tuna-shell-gtk --test high_contrast -- --test-threads=1 --nocapture
+      # Status shapes (P-A11Y-05, #351): show-status-shapes puts the on and
+      # off shapes on the shell's menu switches and takes them away again,
+      # read from the pixels of real GTK widgets without resizing them.
+      - name: Prove status shapes on the shell's menu switches
+        if: matrix.shard == 1
+        run: |
+          cargo test --locked -p tuna-shell-gtk --test status_shapes --no-run
+          env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET dbus-run-session -- xvfb-run -a env GDK_BACKEND=x11 TUNA_REQUIRE_DISPLAY=1 cargo test --locked -p tuna-shell-gtk --test status_shapes -- --test-threads=1 --nocapture
       # Multi-step, fingerprint and smart-card lock authentication (#366,
       # P-LK-02): the nested session with a pam_wrapper password + OTP stack,
       # a mock fprintd on a private system bus and an emulated pam_sss and
@@ -2621,6 +2857,12 @@ jobs:
       - name: Prove ICC descriptions and surface feedback on real capture consumers
         if: ${{ matrix.shard == 4 && !cancelled() }}
         run: /usr/bin/python3 scripts/tuna-color-capture-proof --mode icc --compositor target/debug/tuna-compositor --color-client target/debug/examples/tuna-color-pixel-client --artifacts gtk-shell-artifacts/colour-icc
+      # G-SCREENCAST-CURSOR-METADATA and -WINDOW (#590): ScreenCast cursor
+      # modes read by a real PipeWire consumer while the pointer moves.
+      - name: Prove screen-cast cursor metadata on real capture consumers
+        if: ${{ matrix.shard == 4 && !cancelled() }}
+        timeout-minutes: 5
+        run: /usr/bin/python3 scripts/tuna-color-capture-proof --mode cursor --compositor target/debug/tuna-compositor --color-client target/debug/examples/tuna-color-pixel-client --artifacts gtk-shell-artifacts/screencast-cursor
       # GNOME 51's Flashspot (#492): the fade sampled on the frozen clock by
       # output pixels, with the compositor and wire codec the colour step
       # above builds.
@@ -3061,9 +3303,7 @@ jobs:
             python3 scripts/lib/gtk_media_source.py merge "$PWD" gtk-shell-artifacts \
               shards/gtk-shell-shard-1 shards/gtk-shell-shard-2 shards/gtk-shell-shard-3 shards/gtk-shell-shard-4
           fi
-      - uses: dtolnay/rust-toolchain@v1
-        with:
-          toolchain: stable
+      - run: rustup toolchain install --no-self-update
       - name: Identify native cache platform
         id: cache-platform
         run: |
@@ -3166,7 +3406,7 @@ jobs:
           PY
       # Each proof's marker line is its assertions.txt ("<ID> pass <desc>"):
       # the parity ledger reads lock-idle-frames' (#1122).
-      - name: Prove real GTK OSD fade-out, panel menu close/switch (#501), lock curtain (#502), a settled lock screen's idle frame clock (#1122), the lock screen's end-session card (#365) and polkit dialog (#1637), the busy-volume prompt (#361), remote access indicator (#1162 F2), quick-settings dimming (#1615), the end-session dialog's other users (#1210), the close dialog's scale-in (#2498) and scale-out (#2623), the keyring dialog's entries (#2673), the background menu's rows (#1184), the IBus candidate popup's rows (#592) and the shortcuts card's fit (#2245)
+      - name: Prove real GTK OSD fade-out, panel menu close/switch (#501), lock curtain (#502), a settled lock screen's idle frame clock (#1122), the lock screen's end-session card (#365) and polkit dialog (#1637), the busy-volume prompt (#361), remote access indicator (#1162 F2), quick-settings dimming (#1615), the end-session dialog's other users (#1210), the close dialog's scale-in (#2498) and scale-out (#2623), the keyring dialog's entries (#2673), a reopened quick-settings submenu and a notification card expanding (#501), the background menu's rows (#1184), the IBus candidate popup's rows (#592) and the shortcuts card's fit (#2245)
         run: |
           /usr/bin/python3 - <<'PY'
           import hashlib, json, os, pathlib, signal, subprocess
@@ -3184,6 +3424,8 @@ jobs:
               ('close-dialog-scale-out', 'TUNA_REQUIRE_CLOSE_DIALOG_GTK=1', 'close_dialog::tests::actual_gtk_card_fades_and_scales_out_unless_animations_are_off', 'CLOSE-DIALOG-SCALE-OUT pass ', 'actual GTK dialog, style sheet, frame clock and timers under private X11 (#2623); that the compositor gives a hiding dialog no input is tested in crates/compositor/tests/windows.rs'),
               ('keyring-dialog-entries', 'TUNA_REQUIRE_KEYRING_DIALOG_GTK=1', 'keyring_dialog::tests::actual_gtk_entries_show_what_gnomes_do', 'KEYRING-DIALOG-ENTRIES pass ', 'actual GTK keyring dialog and style sheet under private X11 (#2673); the dialog of the running shell is proven by G-KEYRING-PROMPTER'),
               ('popup-submenu', 'TUNA_REQUIRE_MENU_MOTION=1', 'transient::gtk_menu_tests::actual_gtk_popup_submenus_ease_open_and_closed', 'POPUP-SUBMENU pass ', 'actual GTK widgets, frame clock and GLib timers under private X11 (PopupSubMenu height and arrow, #501); the NetworkManager and IBus menus holding them are not driven by a proof'),
+              ('submenu-reopen', 'TUNA_REQUIRE_SUBMENU_REOPEN=1', 'transient::gtk_menu_tests::actual_gtk_quick_submenus_reopen_from_where_they_stand', 'SUBMENU-REOPEN pass ', 'actual GTK quick-settings submenu, frame clock and GLib timers under private X11 (QuickToggleMenu reopened while closing, #501); no proof reverses one in the running shell'),
+              ('card-expand', 'TUNA_REQUIRE_CARD_EXPAND=1', 'notify::gtk_action_lifecycle_tests::actual_gtk_cards_expand_and_collapse_with_motion', 'CARD-EXPAND pass ', 'actual GTK message-list cards under private X11 (Message.expand/unexpand, #501); that the running shell plays it is checked by G-TRANSIENT-SETTLE, and it is not paired with a GNOME capture'),
               ('background-menu-rows', 'TUNA_REQUIRE_BACKGROUND_MENU=1', 'background_menu::tests::actual_gtk_background_menu_lists_gnomes_rows_and_opens_their_panels', 'BACKGROUND-MENU pass ', 'actual GTK popup rows and buttons under private X11 (#1184); the compositor gestures, the layer surface and the real click are proven by G-BACKGROUND-MENU'),
               ('ibus-candidate-rows', 'TUNA_REQUIRE_IBUS_CANDIDATES_GTK=1', 'ibus_panel::tests::actual_gtk_candidate_rows_are_laid_out_like_gnome_51s', 'IBUS-CANDIDATE-ROWS pass ', 'actual GTK candidate popup and style sheet under private X11 (#592); the popup of the running shell is proven by G-IME-CANDIDATES'),
               ('lock-curtain', 'TUNA_REQUIRE_LOCK_CURTAIN=1', 'lock_curtain::gtk_curtain_tests::actual_gtk_curtain_pages_follow_progress_and_policy', 'LOCK-CURTAIN pass ', 'actual GTK widget allocation, focus and frame clock under private X11; the session-lock surface, real input and frozen-clock frames are proven by G-LOCK-CURTAIN-CLOCK, G-LOCK-CURTAIN-POLICY and G-LOCK-CURTAIN-DRAG'),
@@ -3194,8 +3436,11 @@ jobs:
               ('lock-power-card', 'TUNA_REQUIRE_LOCK_POWER_CARD=1', 'lock::auth_transport_ui_tests::actual_gtk_power_card_is_modal_and_follows_the_lock', 'LOCK-POWER-CARD pass ', 'actual GTK lock window and end-session dialog with their production controllers and timers under private X11 (#365); the session-lock surface, real input and the PAM unlock are proven by G-LOCK-POWER-MENU and G-LOCK-POWER-UNLOCK'),
               ('lock-polkit', 'TUNA_REQUIRE_LOCK_POLKIT=1', 'lock::auth_transport_ui_tests::actual_gtk_polkit_dialog_on_the_lock_screen', 'LOCK-POLKIT pass ', 'actual GTK lock windows and polkit agent under private X11, asked over a private D-Bus connection with a stand-in helper (#1637); the session-lock surface, real input and the PAM unlock are proven by G-POLKIT-LOCKED'),
               ('mount-processes', 'TUNA_REQUIRE_MOUNT_DIALOG=1', 'mount_operation::tests::actual_gtk_processes_card_updates_in_place', 'MOUNT-PROCESSES pass ', 'actual GTK busy-volume card under private X11 (#361); the dialog of the running shell, its keys and its D-Bus answers are proven by G-MOUNT-HANDLER'),
+              ('mount-buttons', 'TUNA_REQUIRE_MOUNT_DIALOG=1', 'mount_operation::tests::actual_gtk_mount_dialog_buttons_are_hit_by_their_accessible_extents', 'MOUNT-BUTTON-EXTENTS pass ', 'actual GTK mount dialog card and style sheet under private X11 (#361): where AT-SPI bounds put a click on each button; the real clicks are V-ENCRYPTED-MEDIA and V-MOUNT-HANDLER'),
               ('qs-dim', 'TUNA_REQUIRE_QS_DIM=1', 'qs_grid_tests::actual_gtk_every_grid_toggle_dims_under_any_open_menu', 'QS-DIM pass ', 'actual GTK quick-settings grid, toggles and menus under private X11 (#1615); the drawn dimming of the real panel is proven by G-QS-DIM-ALL'),
               ('end-session-users', 'TUNA_REQUIRE_END_SESSION_UI=1', 'power::tests::actual_gtk_other_users_show_before_accountsservice_answers', 'END-SESSION-USERS-PROMPT pass ', 'actual GTK end-session dialog widgets under private X11 with logind and AccountsService stand-ins on a private bus (#1210); the dialog of the running shell is proven by G-END-SESSION-USERS and G-END-SESSION-ACCOUNT-LIVE'),
+              ('end-session-dialog-name', 'TUNA_REQUIRE_END_SESSION_UI=1', 'power::tests::actual_gtk_other_users_show_before_accountsservice_answers', 'END-SESSION-DIALOG-NAME pass ', 'actual GTK end-session card role and relations under private X11 (#352); what Orca says of the running shell is proven by G-ORCA-SPEECH-DIALOG'),
+              ('run-dialog-role', 'TUNA_REQUIRE_RUN_DIALOG_GTK=1', 'run_dialog::tests::actual_gtk_card_is_a_dialog_to_assistive_technology', 'RUN-DIALOG-ROLE pass ', 'actual GTK Run a Command card role under private X11 (#352); what Orca says of the running shell is proven by G-ORCA-SPEECH-DIALOG'),
               ('notify-stack', 'TUNA_REQUIRE_NOTIFY_UI=1', 'notify::gtk_action_lifecycle_tests::actual_gtk_captured_actions_obey_resident_lifecycle', 'NOTIFY-STACK pass ', 'actual GTK calendar message list layout under private X11 (#1561): an overflowing list keeps every message at its natural height without overlap; the layer-shell date menu on hardware was checked by hand'),
               ('shortcuts-layout', 'TUNA_REQUIRE_SHORTCUTS_LAYOUT=1', 'shortcuts_overlay::gtk_layout_tests::actual_gtk_card_fits_small_outputs_and_large_text', 'SHORTCUTS-LAYOUT pass ', 'actual GTK shortcuts overlay card laid out in windows of 1920x1080, 1280x800 and 1024x768 at text scale 1, and of the two smaller sizes at 1.5, under a private 1920x1080 X11 screen (#2245); the layer surface with Large Text is proven by G-SHORTCUTS-OVERLAY'),
               ('remote-access-indicator', 'TUNA_REQUIRE_REMOTE_ACCESS_INDICATOR=1', 'remote_access::tests::actual_gtk_indicator_shows_stops_and_hides', 'REMOTE-ACCESS-INDICATOR pass ', 'actual GTK button and icon visibility, Stop clicks and the five-second GLib hold under private X11; the compositor grants and the real Stop are proven by G-REMOTE-ACCESS-INDICATOR and R-REMOTE-INDICATOR'),
@@ -3307,9 +3552,7 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@v1
-        with:
-          toolchain: stable
+      - run: rustup toolchain install --no-self-update
       - name: Identify native cache platform
         id: cache-platform
         run: |
@@ -3357,9 +3600,7 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
-      - uses: dtolnay/rust-toolchain@v1
-        with:
-          toolchain: stable
+      - run: rustup toolchain install --no-self-update
       - name: Identify native cache platform
         id: cache-platform
         run: |
@@ -3378,7 +3619,9 @@ jobs:
       # python3-pil: the greeter proof run below (scripts/tuna-greeter-proof
       # --orca-only) draws its avatar fixture with PIL and fails SETUP with
       # ModuleNotFoundError without it.
-      - run: apt=scripts/ci-apt-get; [ -x "$apt" ] || apt='sudo apt-get -o Acquire::Retries=3'; $apt update && $apt install -y --no-install-recommends libseat-dev libinput-dev libudev-dev libgbm-dev libdrm-dev libxkbcommon-dev libxkbcommon-x11-dev libegl1 libgl1-mesa-dri libgbm1 pkg-config xvfb xdotool jq dbus dbus-x11 libglib2.0-bin xwayland at-spi2-core python3-gi python3-pyatspi python3-pil python3-yaml gir1.2-gtk-4.0 libnotify-bin fonts-cantarell shellcheck libglib2.0-dev libgtk-4-dev libfontconfig1-dev librsvg2-common libpipewire-0.3-dev libadwaita-1-dev libgweather-4-dev libwayland-dev wayland-protocols libpam-wrapper libpam0g-dev libgtk4-layer-shell-dev gsettings-desktop-schemas libclang-dev speech-dispatcher speech-dispatcher-espeak-ng
+      # gnome-keyring, libsecret-tools: the real unlock prompt of
+      # G-ORCA-SPEECH-DIALOG-SECRET.
+      - run: apt=scripts/ci-apt-get; [ -x "$apt" ] || apt='sudo apt-get -o Acquire::Retries=3'; $apt update && $apt install -y --no-install-recommends libseat-dev libinput-dev libudev-dev libgbm-dev libdrm-dev libxkbcommon-dev libxkbcommon-x11-dev libegl1 libgl1-mesa-dri libgbm1 pkg-config xvfb xdotool jq dbus dbus-x11 libglib2.0-bin xwayland at-spi2-core python3-gi python3-pyatspi python3-pil python3-yaml gir1.2-gtk-4.0 libnotify-bin fonts-cantarell shellcheck libglib2.0-dev libgtk-4-dev libfontconfig1-dev librsvg2-common libpipewire-0.3-dev libadwaita-1-dev libgweather-4-dev libwayland-dev wayland-protocols libpam-wrapper libpam0g-dev libgtk4-layer-shell-dev gsettings-desktop-schemas libclang-dev speech-dispatcher speech-dispatcher-espeak-ng gnome-keyring libsecret-tools
 
       - name: Build and install pinned native Orca
         shell: bash
@@ -3633,8 +3876,6 @@ jobs:
     if: ${{ !cancelled() && needs.select-lanes.result == 'success' && contains(fromJSON(needs.select-lanes.outputs.lanes), 'arch-package') }}
     timeout-minutes: 40
     container: archlinux:latest # zizmor: ignore[unpinned-images] lane tests the current rolling Arch release on purpose
-    env:
-      RUSTUP_TOOLCHAIN: stable
     steps:
       - run: pacman -Syu --noconfirm --needed base-devel git rust python pkgconf clang pipewire gtk4 gtk4-layer-shell libadwaita libgweather-4 libsecret libcanberra sound-theme-freedesktop libxkbcommon libxkbcommon-x11 mesa wayland dbus glib2 gnome-settings-daemon gnome-session colord gnome-color-manager seatd libinput systemd-libs libdrm librsvg glycin gdk-pixbuf2 fontconfig adwaita-fonts xdg-dbus-proxy namcap
       - uses: actions/checkout@v7.0.1
@@ -3668,7 +3909,7 @@ jobs:
           if [[ "$NATIVE_COLOUR_OVERLAY" == true ]]; then
             colour_out="$GITHUB_WORKSPACE/native-colour-overlay"
           fi
-          su builder -c "cd '$GITHUB_WORKSPACE/packaging/arch' && CARGO_HOME='$CARGO_HOME' CARGO_TARGET_DIR='$CARGO_TARGET_DIR' RUSTUP_TOOLCHAIN=stable TUNA_LOCAL_SRC='$GITHUB_WORKSPACE' TUNA_NATIVE_COLOUR_OUT='$colour_out' makepkg -f --noconfirm"
+          su builder -c "cd '$GITHUB_WORKSPACE/packaging/arch' && CARGO_HOME='$CARGO_HOME' CARGO_TARGET_DIR='$CARGO_TARGET_DIR' TUNA_LOCAL_SRC='$GITHUB_WORKSPACE' TUNA_NATIVE_COLOUR_OUT='$colour_out' makepkg -f --noconfirm"
       - name: Install and smoke the Arch package
         timeout-minutes: 10
         run: |
@@ -3730,24 +3971,27 @@ jobs:
           path: native-colour-overlay.tar
           if-no-files-found: error
           retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
-      # V-PROTOCOL-CLIENTS' client, a CI fixture for the marlin-vm integration
-      # leg: its own artifact, never in the package or tuna-arch. Built with
+      # The Wayland clients of V-PROTOCOL-CLIENTS, V-VIEWPORTER and
+      # V-SHORTCUT-INHIBIT, CI fixtures for the marlin-vm integration leg:
+      # their own artifact, never in the package or tuna-arch. Built with
       # makepkg's profile, version and compiler flags, so the dependencies it
       # compiled are reused.
-      - name: Build the installed-session protocol client
+      - name: Build the installed-session protocol clients
         if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'marlin-vm')
         run: |
           su builder -c "cd '$GITHUB_WORKSPACE' && . /etc/makepkg.conf \
             && for conf in /etc/makepkg.conf.d/*.conf; do if [ -r \"\$conf\" ]; then . \"\$conf\"; fi; done \
             && export CFLAGS CXXFLAGS LDFLAGS RUSTFLAGS \
             && export TUNA_VERSION=\"v\$(sed -n 's/^_semver=//p' packaging/arch/PKGBUILD)\" \
-            && CARGO_HOME='$CARGO_HOME' CARGO_TARGET_DIR='$CARGO_TARGET_DIR' RUSTUP_TOOLCHAIN=stable \
-               cargo build --locked --release -p tuna-compositor --example protocol-probe"
+            && CARGO_HOME='$CARGO_HOME' CARGO_TARGET_DIR='$CARGO_TARGET_DIR' \
+               cargo build --locked --release -p tuna-compositor --example protocol-probe --example shortcut-inhibit-client"
       - uses: actions/upload-artifact@v7.0.2
         if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'marlin-vm')
         with:
           name: native-protocol-probe
-          path: target/ci-arch/release/examples/protocol-probe
+          path: |
+            target/ci-arch/release/examples/protocol-probe
+            target/ci-arch/release/examples/shortcut-inhibit-client
           if-no-files-found: error
           retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
       - name: Fetch locked workspace inputs for offline protocol metadata
@@ -3756,7 +4000,7 @@ jobs:
           # Native makepkg need not fetch other-target workspace dependencies.
           # Offline cargo metadata still resolves them; hydrate the same cache
           # explicitly without a target filter before immutable XML admission.
-          su builder -c "cd '$GITHUB_WORKSPACE' && CARGO_HOME='$CARGO_HOME' RUSTUP_TOOLCHAIN=stable cargo fetch --locked"
+          su builder -c "cd '$GITHUB_WORKSPACE' && CARGO_HOME='$CARGO_HOME' cargo fetch --locked"
       - name: Stage the exact locked native protocol XML
         if: contains(fromJSON(needs.select-lanes.outputs.lanes), 'marlin-vm')
         run: python3 scripts/tuna-protocol-xml-stage protocol-xml/wayland-protocols
@@ -4080,6 +4324,15 @@ jobs:
           df -h /
       - name: Install native factory host tools
         run: sudo apt-get -o Acquire::Retries=3 update -qq && sudo apt-get install -y --no-install-recommends python3-yaml zstd libarchive-tools
+      - name: Pull Docker Hub images through Google's mirror first
+        # Docker Hub limits anonymous pulls per address, and hosted runners share
+        # theirs. The image is pinned by digest, so the source cannot change it.
+        run: |
+          [ -s /etc/docker/daemon.json ] || echo '{}' | sudo tee /etc/docker/daemon.json >/dev/null
+          jq '."registry-mirrors" = ["https://mirror.gcr.io"]' /etc/docker/daemon.json > "$RUNNER_TEMP/daemon.json"
+          sudo cp "$RUNNER_TEMP/daemon.json" /etc/docker/daemon.json
+          sudo systemctl reload docker
+          docker info --format '{{json .RegistryConfig.Mirrors}}'
       - name: Build once and stage-verify with the existing pinned package factory
         shell: bash
         run: |
@@ -4361,8 +4614,9 @@ jobs:
           df -h / /mnt
       # qemu-system-modules-opengl holds QEMU's D-Bus display (ui-dbus.so),
       # which the app-integration boot uses for virtio-gpu output hotplug;
-      # dosfstools and mtools make its V-REMOVABLE-MEDIA sticks.
-      - run: scripts/ci-apt-get update -qq && scripts/ci-apt-get install -y --no-install-recommends qemu-system-x86 qemu-system-modules-opengl qemu-utils ovmf ffmpeg python3-pil fonts-dejavu-core zstd dbus-daemon libglib2.0-bin dosfstools mtools
+      # dosfstools and mtools make its V-REMOVABLE-MEDIA and V-MOUNT-HANDLER sticks,
+      # and with cryptsetup-bin its V-ENCRYPTED-MEDIA ones.
+      - run: scripts/ci-apt-get update -qq && scripts/ci-apt-get install -y --no-install-recommends qemu-system-x86 qemu-system-modules-opengl qemu-utils ovmf ffmpeg python3-pil fonts-dejavu-core zstd dbus-daemon libglib2.0-bin dosfstools mtools cryptsetup-bin
       - name: Install the owned virgl DEV launcher
         if: matrix.profile == 'colour'
         # libegl-mesa0 is only the Mesa vendor ICD; QEMU's gtk,gl=on display
@@ -4434,7 +4688,7 @@ jobs:
       # never a retained product: their admission binds the extra installed
       # observers, so they are always built fresh from this run's package and
       # checkout. The integration leg boots the ordinary lifecycle fixture
-      # image plus V-PROTOCOL-CLIENTS' client, also built fresh: product
+      # image plus the protocol clients, also built fresh: product
       # selection and retention stay with the lifecycle leg.
       - name: Use this run's package for the fresh integration, automatic-timezone, suite-search, colour or explicit-sync image
         id: fresh-product
@@ -4760,8 +5014,14 @@ jobs:
       # sandbox identity through xdg-desktop-portal-gnome, a Flatpak caller's
       # file chooser and its document grants (V-PICKER-FLATPAK),
       # V-SWITCH-MONITOR: the Super+P popup mirroring and joining the two heads,
-      # and V-REMOVABLE-MEDIA: hotplugged USB sticks through automount and autorun
-      # (their FAT images need the runner's own mkfs.vfat and mcopy);
+      # V-WORKSPACES-SETTINGS: GNOME Settings' Multitasking page worked by keys,
+      # V-REMOVABLE-MEDIA: hotplugged USB sticks through automount and autorun
+      # and V-MOUNT-HANDLER: a GTK app unmounting a busy one through gvfs and the
+      # shell's dialog (their FAT images need the runner's own mkfs.vfat and mcopy);
+      # V-ENCRYPTED-MEDIA: LUKS2 sticks unlocked through the shell's passphrase
+      # dialog (the runner's cryptsetup encrypts their images, without root);
+      # V-SHORTCUT-INHIBIT answers the shortcut-inhibit question with real
+      # keys, V-VIEWPORTER reads a viewport's pixels from the scanout and
       # V-PROTOCOL-CLIENTS runs protocol-probe as a client of that session.
       - name: App-integration boot (file chooser, Introspect display size and sandbox identity)
         if: ${{ !cancelled() && matrix.profile == 'integration' }}
@@ -4857,6 +5117,8 @@ jobs:
         include:
           - report: sound-profile
             gate: V-SOUND-PROFILE
+          - report: settings-users
+            gate: V-SETTINGS-USERS
           - report: settings-network
             gate: V-SETTINGS-NETWORK
           - report: sound-profile-restart
@@ -5321,6 +5583,10 @@ jobs:
           path: ledger-in/agent-proof
       - uses: actions/download-artifact@v8.0.2
         with:
+          name: prompt-entries
+          path: ledger-in/prompt-entries
+      - uses: actions/download-artifact@v8.0.2
+        with:
           name: accounts-portal
           path: ledger-in/accounts-portal
       - uses: actions/download-artifact@v8.0.2
@@ -5403,6 +5669,13 @@ jobs:
           name: session-restore-gtk
           path: ledger-in/session-restore-gtk
 
+      # D-CURSOR-PLANE-LANES: one gate for the flag-on passes of two lanes
+      # (#1931), written only when all of their gates passed.
+      - run: >-
+          python3 scripts/lib/drm_hw_cursor.py combine ledger-in/hw-cursor-lanes/assertions.txt
+          ledger-in/drm-smoke/dual-hw-cursor/assertions.txt
+          ledger-in/hotplug/dock-monitors-hw-cursor/assertions.txt
+          ledger-in/drm-smoke/hw-cursor/assertions.txt
       - env:
           CORE_APPS: ${{ needs.select-lanes.outputs.core_apps }}
         run: |
@@ -5420,6 +5693,7 @@ jobs:
             --assertions ledger-in/assist/assertions.txt \
             --assertions ledger-in/scroll-client-dnd/assertions.txt \
             --assertions ledger-in/agent-proof/assertions.txt \
+            --assertions ledger-in/prompt-entries/assertions.txt \
             --assertions ledger-in/accounts-portal/assertions.txt \
             --assertions ledger-in/accounts-flatpak/assertions.txt \
             --assertions ledger-in/identity/assertions.txt \
@@ -5441,6 +5715,8 @@ jobs:
             --assertions ledger-in/gtk-shell/x11-icon-geometry/assertions.txt \
             --assertions ledger-in/gtk-shell/mosaic/assertions.txt \
             --assertions ledger-in/gtk-shell/osk/assertions.txt \
+            --assertions ledger-in/gtk-shell/end-session-dialog-name/assertions.txt \
+            --assertions ledger-in/gtk-shell/run-dialog-role/assertions.txt \
             --assertions ledger-in/gtk-shell/end-session-users/assertions.txt \
             --assertions ledger-in/gtk-shell/auto-brightness/assertions.txt \
             --assertions ledger-in/gtk-shell/startup-animation/assertions.txt \
@@ -5453,6 +5729,7 @@ jobs:
             --assertions ledger-in/gtk-shell/lock-auth/assertions.txt \
             --assertions ledger-in/gtk-shell/colour/assertions.txt \
             --assertions ledger-in/gtk-shell/colour-icc/assertions.txt \
+            --assertions ledger-in/gtk-shell/screencast-cursor/assertions.txt \
             --assertions ledger-in/gtk-shell/panel-dash/assertions.txt \
             --assertions ledger-in/gtk-shell/dock/assertions.txt \
             --assertions ledger-in/gtk-shell/blur-apps/assertions.txt \
@@ -5476,6 +5753,7 @@ jobs:
             --assertions ledger-in/gtk-shell/lock-idle-frames/assertions.txt \
             --assertions ledger-in/gtk-shell/lock-polkit/assertions.txt \
             --assertions ledger-in/gtk-shell/mount-processes/assertions.txt \
+            --assertions ledger-in/gtk-shell/mount-buttons/assertions.txt \
             --assertions ledger-in/gtk-shell/lock-power-card/assertions.txt \
             --assertions ledger-in/gtk-shell/close-dialog-scale-in/assertions.txt \
             --assertions ledger-in/gtk-shell/close-dialog-scale-out/assertions.txt \
@@ -5491,10 +5769,12 @@ jobs:
             --assertions ledger-in/drm-smoke/assertions.txt \
             --assertions ledger-in/hotplug/assertions.txt \
             --assertions ledger-in/hotplug/dock-monitors/assertions.txt \
+            --assertions ledger-in/hw-cursor-lanes/assertions.txt \
             --assertions ledger-in/marlin-vm/assertions.txt \
             --assertions ledger-in/colour-native/hdr/assertions.txt \
             --assertions ledger-in/colour-native/hdr/capture-assertions.txt \
             --assertions ledger-in/colour-native/hdr/unsupported-assertions.txt \
+            --assertions ledger-in/colour-native/hdr/sdr-scanout-assertions.txt \
             --assertions ledger-in/colour-native/gnome/assertions.txt \
             --assertions ledger-in/native-colour/colour/native-colour-capture/assertions.txt \
             --assertions ledger-in/marlin-vm-integration/app-integration/assertions.txt \
@@ -5554,13 +5834,6 @@ jobs:
   # permissions can only narrow its caller's, so each caller grants what
   # the called jobs declare; the jobs that write (deploys, signing,
   # publishing) skip pull requests.
-  actions-security:
-    needs: select-lanes
-    if: ${{ !cancelled() && needs.select-lanes.result == 'success' && github.event_name == 'pull_request' && contains(fromJSON(needs.select-lanes.outputs.workflows), 'actions-security') }}
-    permissions:
-      contents: read
-    uses: $/.github/workflows/actions-security.yml
-
   ratchet:
     needs: select-lanes
     # Also in every merge group: two pull requests that each stay within a
@@ -5659,7 +5932,7 @@ jobs:
     # superseded run (cancel-in-progress) needs no gate. Routed with
     # &runner-light (see select-lanes).
     if: ${{ !cancelled() }}
-    needs: [gate, select-lanes, check, check-scripts, check-lint, journey-package, journey-shard, journey, drm-smoke, colour-native, hotplug, desktop-proofs, grid-cancel-comparison, gtk-shell-shard, gtk-shell, gtk-shell-smoke, orca-speech, package-proofs, arch-package, nix-package, fedora-package, aur-package, marlin-image, gdm51-native-package, marlin-vm, native-reference-context, parity-ledger, docs-shots, core-apps-image, core-apps-leg, native-core-apps, actions-security, ratchet, coverage, visual-capture, site, vm-release, perf-baseline, stress, fuzz, bench, corral-tools]
+    needs: [gate, select-lanes, check, check-scripts, check-lint, journey-package, journey-shard, journey, drm-smoke, colour-native, hotplug, desktop-proofs, grid-cancel-comparison, gtk-shell-shard, gtk-shell, gtk-shell-smoke, orca-speech, package-proofs, arch-package, nix-package, fedora-package, aur-package, marlin-image, gdm51-native-package, marlin-vm, native-reference-context, parity-ledger, docs-shots, core-apps-image, core-apps-leg, native-core-apps, ratchet, coverage, visual-capture, site, vm-release, perf-baseline, stress, fuzz, bench, corral-tools]
     runs-on: *runner-light
     steps:
       - env:

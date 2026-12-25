@@ -26,6 +26,8 @@ session-user GTK fixtures it launches from this same file:
   --tray-observe             the shell's own AT-SPI tree, fixed tray labels only
   --a11y-dump PID [FRAMES]   the shell's showing, named AT-SPI nodes in tree
                              order, with role, state and window extents
+  --a11y-dump-whole PID      every node of that tree with a name, description
+                             or text of its own, showing or not
   --a11y-client NONCE 4.0|3.0
                              an external client of that GTK outside the shell:
                              prints the toolkit's gtk-enable-animations now and
@@ -152,12 +154,25 @@ PICTURE_SIZE, PICTURE_BORDER = 320, 40
 DAY = ("#ff0000", "#00ff00", "#0000ff", "#ffff00", "#ffffff")
 NIGHT = ("#0000ff", "#ffff00", "#ff0000", "#00ff00", "#000000")
 STATIC_SECONDS, BLEND_SECONDS = 15, 20
+# V-BACKGROUND-CLOCK-STEP: slides so long that no slide ends while it looks.
+STEP_STATIC_SECONDS = 300
+# V-BACKGROUND-SUSPEND: two stills, the first ending this soon after they are
+# written (scripts/lib/vm_background_suspend.py has the same).
+SUSPEND_LEAD_SECONDS, SUSPEND_HOLD_SECONDS = 120, 1800
+CLOCK_SAVED = pathlib.Path("/run/tuna-vm-clock-step.json")
+TIME_SYNC_UNITS = ("chronyd.service", "systemd-timesyncd.service")
+# V-BACKGROUND-PERSIST: its dark-style SVG, the keys it keeps over a reboot and
+# where its files live, which unlike RUNTIME outlives the session.
+DARK = ("#ffff00", "#ff0000", "#00ff00", "#0000ff", "#000000")
+PERSIST_PARENT = pathlib.Path("/var/tmp")
+PERSIST_KEYS = ("picture-uri", "picture-uri-dark", "picture-options", "primary-color", "secondary-color",
+                "color-shading-type", "color-scheme")
 # V-BACKGROUND-* and V-ACCENT-COLOR: each key's schema and the new values it
 # accepts. The first `get` keeps the originals, which `set` always accepts; a
 # picture URI otherwise takes only the fixture's own files and installed backgrounds.
 COLOR = re.compile(r"#[0-9a-f]{6}")
 PICTURE_URI = re.compile(r"file:///\S+/tuna-vm-gates-[0-9a-f]{16,32}-wallpaper/"
-                         r"(?:day\.png|night\.svg|cut\.xml|slideshow\.xml)"
+                         r"(?:day\.png|night\.svg|dark\.svg|cut\.xml|slideshow\.xml|step\.xml|suspend\.xml)"
                          r"|file:///usr/share/backgrounds/(?:[\w-][\w.-]*/)*[\w-][\w.-]*", re.ASCII)
 APPEARANCE_SAVED = pathlib.Path("/run/tuna-vm-appearance.json")
 APPEARANCE = {
@@ -196,6 +211,23 @@ SOUND_PACKAGES = ("libcanberra", "gtk3", "tuna-desktop")
 SHIPPED_PACKAGES = pathlib.Path("/usr/share/tuna-vm/shipped-packages.txt")
 SOUND_RATE, SOUND_SECONDS = 24000, 8
 SOUND_CASE_SECONDS = 60
+# V-NOTIFY-SOUND: one capture per notification, started before its Notify call,
+# and the freedesktop theme sound the calls name.
+NOTIFY_SOUND_SECONDS, NOTIFY_SOUND_NAME = 15, "complete"
+SOUND_SCHEMA = "org.gnome.desktop.sound"
+# V-NOTIFY-LOCK: the fixture apps and the one policy key each differs by.
+NOTIFY_SCHEMA = "org.gnome.desktop.notifications"
+NOTIFY_LOCK_ROLES = {"private": None, "detailed": ("details-in-lock-screen", "true"),
+                     "hidden": ("show-in-lock-screen", "false"), "off": ("enable", "false")}
+NOTIFY_LOCK_GLOBALS = ("show-banners", "show-in-lock-screen")
+NOTIFY_LOCK_RUN = pathlib.Path("/run")
+# V-NOTIFY-APP: its own four apps. Their bodies are long enough to wrap.
+NOTIFY_APP_ROLES = {"plain": None, "quiet": ("show-banners", "false"), "off": ("enable", "false"),
+                    "forced": ("force-expanded", "true")}
+# V-NOTIFY-PERSIST: V-NOTIFY-APP's apps, and a record of the user's values
+# that V-RESTART's reboot keeps.
+NOTIFY_PERSIST_DIR = pathlib.Path("/var/lib")
+NOTIFY_APP_BODY = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._-]{0,191}")
 # J-SEARCH-COMPOSE-*: the providers, by desktop id in alphabetical order.
 # `zlate` heads sort-order; `shadow` is a second .ini for burst's desktop id;
 # `optin` alone is DefaultDisabled, so off until `enabled` names it.
@@ -623,32 +655,36 @@ def password_entry_observe():
             "text_chars": text_chars, "text_masked": text_masked, "text_revealed": text_revealed}
 
 
-def a11y_dump(everything=False):
+def a11y_dump(everything=False, whole=False):
     """The shell's showing, named AT-SPI nodes in tree order: the vocabulary of
     tests/a11y/*.txt (scripts/tuna-a11y-golden), plus the state flags and
     window-relative extents the lane clicks by. A node that is not showing
     hides its subtree, which keeps the walk to what is on screen. FRAMES
     (comma separated) limits it to those top-level windows. `everything`
-    keeps unnamed nodes too, for rows known only by the labels in them."""
+    keeps unnamed nodes too, for rows known only by the labels in them.
+    `whole` walks what is not showing as well, with untruncated descriptions
+    and any text a node exposes beyond its name, and lists in `lost` what it
+    could not read, so that a caller can prove a text absent."""
     import gi
     gi.require_version("Atspi", "2.0")
     from gi.repository import Atspi, GLib
     shell = int(sys.argv[2])
     only = set(sys.argv[3].split(",")) if len(sys.argv) > 3 else None
     Atspi.set_timeout(1000, 1000)
-    deadline = time.monotonic() + 25
+    deadline = time.monotonic() + (60 if whole else 25)
     desktop = Atspi.get_desktop(0)
     apps = [desktop.get_child_at_index(i) for i in range(min(desktop.get_child_count(), 64))]
     apps = [a for a in apps if a is not None and a.get_process_id() == shell]
     if len(apps) != 1:
         raise RuntimeError("the application's accessibility root is not unique")
-    nodes, visited = [], 0
-    pending = [(apps[0], None, 0)]
+    nodes, lost, visited = [], [], 0
+    pending = [(apps[0], None, 0, True)]
     while pending:
-        node, toplevel, depth = pending.pop()
+        node, toplevel, depth, inside = pending.pop()
         visited += 1
-        if visited > 6000 or time.monotonic() > deadline:
+        if visited > (20000 if whole else 6000) or time.monotonic() > deadline:
             raise RuntimeError("shell accessibility walk exceeded its bound")
+        name = ""
         try:
             name = node.get_name() or ""
             if depth == 1:
@@ -656,9 +692,23 @@ def a11y_dump(everything=False):
                 if only is not None and name not in only:
                     continue
             states = node.get_state_set()
-            if depth >= 1 and not states.contains(Atspi.StateType.SHOWING):
+            showing = depth == 0 or (inside and states.contains(Atspi.StateType.SHOWING))
+            if whole and depth >= 1:
+                row = {"role": node.get_role_name(), "name": name, "toplevel": toplevel, "depth": depth,
+                       "showing": showing, "description": node.get_description() or "", "extents": None}
+                exposed = node.get_text_iface()
+                if exposed is not None:
+                    text = Atspi.Text.get_text(exposed, 0, Atspi.Text.get_character_count(exposed))
+                    if text and text != name:
+                        row["text"] = text
+                if showing:
+                    extents = node.get_extents(Atspi.CoordType.WINDOW)
+                    row["extents"] = [extents.x, extents.y, extents.width, extents.height]
+                if name or row["description"] or "text" in row:
+                    nodes.append(row)
+            elif depth >= 1 and not showing:
                 continue
-            if depth >= 1 and (name or everything):
+            elif depth >= 1 and (name or everything):
                 extents = node.get_extents(Atspi.CoordType.WINDOW)
                 nodes.append({"role": node.get_role_name(), "name": name, "toplevel": toplevel, "depth": depth,
                               "description": (node.get_description() or "")[:80],
@@ -666,11 +716,15 @@ def a11y_dump(everything=False):
                               or states.contains(Atspi.StateType.PRESSED),
                               "focused": states.contains(Atspi.StateType.FOCUSED),
                               "extents": [extents.x, extents.y, extents.width, extents.height]})
-            children = [node.get_child_at_index(i) for i in range(min(node.get_child_count(), 256))]
-        except GLib.Error:
+            count = node.get_child_count()
+            children = [node.get_child_at_index(i) for i in range(count if whole else min(count, 256))]
+        except GLib.Error as error:
+            lost.append({"name": name, "toplevel": toplevel, "depth": depth, "error": str(error)[:120]})
             continue  # a node that went away mid-walk (a closing banner or menu row)
-        pending.extend((child, toplevel, depth + 1) for child in reversed(children) if child is not None)
-    return {"nodes": nodes, "visited": visited, "time": time.monotonic()}
+        lost += [{"name": name, "toplevel": toplevel, "depth": depth, "error": "a child it counts is missing"}
+                 for child in children if child is None]
+        pending.extend((child, toplevel, depth + 1, showing) for child in reversed(children) if child is not None)
+    return {"nodes": nodes, "visited": visited, "time": time.monotonic(), **({"lost": lost} if whole else {})}
 
 
 def a11y_client(version):
@@ -1175,11 +1229,14 @@ def motion_settings(action, *values):
     return {name: call_user("gsettings", "get", schema, name).strip("'") for schema, name, _ in keys}
 
 
+def read_appearance(name):
+    return ast.literal_eval(call_user("gsettings", "get", APPEARANCE[name][0], name))
+
+
 def appearance(action, key=None, value=None):
     """The desktop background's keys, accent-color and color-scheme, as plain values:
     gsettings prints and takes strings and enums as quoted GVariant text."""
-    def read(name):
-        return ast.literal_eval(call_user("gsettings", "get", APPEARANCE[name][0], name))
+    read = read_appearance
     if action == "get" and key is None:
         values = {name: read(name) for name in APPEARANCE}
         if not APPEARANCE_SAVED.exists():
@@ -1257,23 +1314,26 @@ def svg(rects):
             f'viewBox="0 0 {PICTURE_SIZE} {PICTURE_SIZE}">{shapes}</svg>\n')
 
 
-def slideshow_xml(day, night, start):
+def slideshow_xml(day, night, start, static=STATIC_SECONDS, blend=BLEND_SECONDS):
     """GNOME's timed slideshow, as gnome-backgrounds writes it: day, an
-    overlay to night, night and an overlay back, from `start` in local time."""
+    overlay to night, night and an overlay back, from `start` in local time.
+    With no `blend`, the two stills alone."""
     when = time.localtime(start)
     fields = zip(("year", "month", "day", "hour", "minute", "second"), when[:6])
     slides = "".join(
-        f"<static><duration>{STATIC_SECONDS}.0</duration><file>{shown}</file></static>"
-        f'<transition type="overlay"><duration>{BLEND_SECONDS}.0</duration><from>{shown}</from><to>{then}</to>'
-        "</transition>" for shown, then in ((day, night), (night, day)))
+        f"<static><duration>{static}.0</duration><file>{shown}</file></static>"
+        + (f'<transition type="overlay"><duration>{blend}.0</duration><from>{shown}</from><to>{then}</to>'
+           "</transition>" if blend else "")
+        for shown, then in ((day, night), (night, day)))
     return (f"<background><starttime>{''.join(f'<{name}>{value}</{name}>' for name, value in fields)}</starttime>"
             f"{slides}</background>\n")
 
 
-def wallpaper(action, key):
-    """The V-BACKGROUND-PLACEMENT and V-BACKGROUND-SLIDESHOW files, which the
-    session user can read, and the clock the slideshow runs on."""
-    directory = RUNTIME / f"tuna-vm-gates-{key}-wallpaper"
+def wallpaper(action, key, parent=None):
+    """The V-BACKGROUND-PLACEMENT, V-BACKGROUND-SLIDESHOW and
+    V-BACKGROUND-CLOCK-STEP files, which the session user can read, and the
+    clock the slideshow runs on."""
+    directory = (parent or RUNTIME) / f"tuna-vm-gates-{key}-wallpaper"
     day, night = directory / "day.png", directory / "night.svg"
     if action == "start":
         directory.mkdir()
@@ -1285,11 +1345,18 @@ def wallpaper(action, key):
         for path in (day, night, cut):
             path.chmod(0o644)
         return {"uris": {path.name: path.as_uri() for path in (day, night, cut)}}
-    if action == "slideshow":
-        show, start = directory / "slideshow.xml", int(time.time())
-        show.write_text(slideshow_xml(day, night, start))
+    if action in ("slideshow", "step-slideshow"):
+        name, static = (("slideshow.xml", STATIC_SECONDS) if action == "slideshow"
+                        else ("step.xml", STEP_STATIC_SECONDS))
+        show, start = directory / name, int(time.time())
+        show.write_text(slideshow_xml(day, night, start, static))
         show.chmod(0o644)
         return {"uri": show.as_uri(), "start": start}
+    if action == "suspend-slideshow":
+        show, start = directory / "suspend.xml", int(time.time()) - (SUSPEND_HOLD_SECONDS - SUSPEND_LEAD_SECONDS)
+        show.write_text(slideshow_xml(day, night, start, SUSPEND_HOLD_SECONDS, blend=0))
+        show.chmod(0o644)
+        return {"uri": show.as_uri(), "start": start, "boundary": start + SUSPEND_HOLD_SECONDS}
     if action == "clock":
         return {"now": time.time()}
     if action == "stop":
@@ -1298,6 +1365,81 @@ def wallpaper(action, key):
             shutil.rmtree(directory)
         return {"removed": present}
     raise ValueError("unknown wallpaper action")
+
+
+def clock_step(operation, seconds=None):
+    """V-BACKGROUND-CLOCK-STEP: step the guest's wall clock forward with time
+    synchronization held off, and put both back. What the clock should read is
+    kept as its offset from CLOCK_BOOTTIME, which no step moves."""
+    def systemctl(*args, check=True):
+        return subprocess.run(["systemctl", *args], capture_output=True, text=True, timeout=15, check=check)
+    before = time.time()
+    if operation == "step":
+        if not 0 < int(seconds) <= 3600:
+            raise ValueError("the clock steps forward by at most an hour")
+        if CLOCK_SAVED.exists():
+            raise RuntimeError("the wall clock is already stepped")
+        units = [unit for unit in TIME_SYNC_UNITS
+                 if systemctl("is-active", "--quiet", unit, check=False).returncode == 0]
+        CLOCK_SAVED.write_text(json.dumps({"offset": before - time.clock_gettime(time.CLOCK_BOOTTIME),
+                                           "units": units}))
+        for unit in units:
+            systemctl("stop", unit)
+        before = time.time()
+        time.clock_settime(time.CLOCK_REALTIME, before + int(seconds))
+    elif operation == "restore":
+        if CLOCK_SAVED.exists():
+            saved, failed = json.loads(CLOCK_SAVED.read_text()), []
+            try:
+                time.clock_settime(time.CLOCK_REALTIME, time.clock_gettime(time.CLOCK_BOOTTIME) + saved["offset"])
+            except OSError as error:
+                failed.append(f"clock_settime: {error}")
+            for unit in saved["units"]:
+                try:
+                    systemctl("start", unit)
+                except (OSError, subprocess.SubprocessError) as error:
+                    failed.append(f"{unit}: {error}")
+            if failed:  # the saved state stays for another try
+                raise RuntimeError("; ".join(failed))
+            CLOCK_SAVED.unlink()
+    else:
+        raise ValueError("unknown clock action")
+    return {"before": before, "now": time.time()}
+
+
+def background_persist(action, key):
+    """V-BACKGROUND-PERSIST (#360): wallpaper()'s files and the user's own
+    values on storage a reboot keeps, and what one boot's session holds."""
+    directory = PERSIST_PARENT / f"tuna-vm-gates-{key}-wallpaper"
+    originals = directory / "originals.json"
+
+    def settings():
+        return {name: read_appearance(name) for name in PERSIST_KEYS}
+    if action == "start":
+        values = settings()
+        result = wallpaper("start", key, PERSIST_PARENT)
+        dark = directory / "dark.svg"
+        dark.write_text(svg(picture_rects(DARK)))
+        dark.chmod(0o644)
+        originals.write_text(json.dumps(values))
+        result["uris"][dark.name] = dark.as_uri()
+        result["originals"] = values
+        return result
+    if action in ("slideshow", "clock", "stop"):
+        return wallpaper(action, key, PERSIST_PARENT)
+    if action == "observe":
+        compositors = []
+        for pid in owned_processes("tuna-compositor"):
+            stat = pathlib.Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+            compositors.append({"pid": pid, "start_ticks": int(stat[19])})
+        return {"boot_id": pathlib.Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
+                "compositors": compositors, "settings": settings(),
+                "files": sorted(path.name for path in directory.glob("*"))}
+    if action == "restore":
+        for name, value in json.loads(originals.read_text()).items():
+            call_user("gsettings", "set", APPEARANCE[name][0], name, repr(value))
+        return settings()
+    raise ValueError("unknown background-persist action")
 
 
 def installed_package(name):
@@ -1601,6 +1743,12 @@ def a11y(frames):
     return {**json.loads(call_user(*argv, timeout=40)), "scene": scene()}
 
 
+def a11y_whole():
+    """The shell's whole tree, showing or not (V-NOTIFY-LOCK's absences)."""
+    argv = [sys.executable, SELF, "--a11y-dump-whole", str(session_shell())]
+    return {**json.loads(call_user(*argv, timeout=70)), "scene": scene()}
+
+
 def ensure_user_dir(path):
     missing = []
     while not path.exists():
@@ -1862,6 +2010,162 @@ def notify(action, key, *args):
         log.unlink(missing_ok=True)
         return {"stopped": stopped}
     raise ValueError("unknown notify action")
+
+
+def notify_app(action, key, *args):
+    """V-NOTIFY-APP's four apps, each with its own unlocked policy."""
+    return notify_lock(action, key, *args, kind="app")
+
+
+def notify_persist(action, key, *args):
+    """V-NOTIFY-PERSIST's four apps: V-NOTIFY-APP's, kept over a reboot."""
+    return notify_lock(action, key, *args, kind="persist")
+
+
+def notify_lock(action, key, *args, kind="lock"):
+    """V-NOTIFY-LOCK's four apps, each with its own lock-screen policy (or
+    V-NOTIFY-APP's, or V-NOTIFY-PERSIST's), and their notifications through the real Notify call.
+    `stop` undoes it all."""
+    roles, unnamed, body_text, actions = {
+        # Listed, the names that must be nowhere would label the app grid.
+        "lock": (NOTIFY_LOCK_ROLES, ("hidden", "off"), TEXT, "[]"),
+        "app": (NOTIFY_APP_ROLES, ("off",), NOTIFY_APP_BODY, "['reply', 'Reply']"),
+        "persist": (NOTIFY_APP_ROLES, ("off",), NOTIFY_APP_BODY, "['reply', 'Reply']"),
+    }[kind]
+    saved = (NOTIFY_PERSIST_DIR if kind == "persist" else NOTIFY_LOCK_RUN) / f"tuna-vm-notify-{kind}-{key}.json"
+    ids = {role: f"tuna-vm-gates-{key}-{kind}-{role}" for role in roles}
+    names = {role: f"Tuna VM {kind.title()} {role.title()} {key[:8]}" for role in roles}
+    entries = {role: APPS_DIR / f"{ident}.desktop" for role, ident in ids.items()}
+    # The ids are canonical already (notification_policy.rs canonical_app_id).
+    paths = {role: f"{NOTIFY_SCHEMA}.application:/org/gnome/desktop/notifications/application/{ident}/"
+             for role, ident in ids.items()}
+
+    def setting(operation, *arguments):
+        return call_user("gsettings", operation, *arguments)
+
+    def bus(method, *arguments):
+        return call_user("gdbus", "call", "--session", "--dest", "org.freedesktop.Notifications", "--object-path",
+                         "/org/freedesktop/Notifications", "--method", f"org.freedesktop.Notifications.{method}",
+                         "--", *arguments)
+
+    def children():
+        return ast.literal_eval(setting("get", NOTIFY_SCHEMA, "application-children").removeprefix("@as "))
+
+    if action == "start" and not args:
+        if saved.exists():
+            raise RuntimeError("the lock notification fixtures already exist")
+        original = {name: setting("get", NOTIFY_SCHEMA, name) for name in NOTIFY_LOCK_GLOBALS}
+        saved.write_text(json.dumps({"globals": original, "sent": []}))
+        ensure_user_dir(APPS_DIR)
+        for role, path in entries.items():
+            # The shell reads a NoDisplay app's policy all the same.
+            unlisted = "NoDisplay=true\n" if role in unnamed else ""
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+            with os.fdopen(fd, "w") as stream:
+                stream.write(f"[Desktop Entry]\nType=Application\nName={names[role]}\nExec=true\n{unlisted}")
+            os.chown(path, OWNER.pw_uid, OWNER.pw_gid)
+        for role, policy in roles.items():
+            if policy is not None:
+                setting("set", paths[role], *policy)
+        for name in NOTIFY_LOCK_GLOBALS:
+            setting("set", NOTIFY_SCHEMA, name, "true")
+        return {"names": names}
+    chime = action == "chime" and kind == "app" and len(args) == 4
+    if chime or (action == "send" and len(args) in (4, 5)):
+        role, title, body, urgency, replaces = (*args, "0")[:5]
+        if not (role in ids and TEXT.fullmatch(title) and body_text.fullmatch(body)
+                and urgency in ("normal", "critical")):
+            raise ValueError("invalid lock notification")
+        state = json.loads(saved.read_text()) if saved.exists() else None
+        if state is None:
+            raise RuntimeError("the lock notification fixtures were not started")
+        if replaces not in ("0", *map(str, state["sent"])):
+            raise ValueError("only this fixture's own notifications may be replaced")
+        # The sender's name is the app's, so a leak is one name to look for.
+        sound = f", 'sound-name': <'{NOTIFY_SOUND_NAME}'>" if chime else ""
+        reply = bus("Notify", names[role], replaces, "", title, body, actions,
+                    f"{{'desktop-entry': <'{ids[role]}'>, "
+                    f"'urgency': <byte {2 if urgency == 'critical' else 1}>{sound}}}", "-1")
+        ident = int(re.fullmatch(r"\(uint32 ([0-9]+),\)", reply)[1])
+        state["sent"] = sorted({*state["sent"], ident})
+        saved.write_text(json.dumps(state))
+        if not chime:
+            return {"id": ident}
+        # How far into the running capture the call had returned (V-NOTIFY-SOUND).
+        listening = sound_dir(key) / "listening.json"
+        since = json.loads(listening.read_text())["since"] if listening.exists() else None
+        return {"id": ident, "into_capture": None if since is None else round(time.monotonic() - since, 2)}
+    if action == "sound-alerts" and kind == "app" and len(args) == 1 and args[0] in ("true", "false"):
+        if not saved.exists():
+            raise RuntimeError("the lock notification fixtures were not started")
+        setting("set", paths["plain"], "enable-sound-alerts", args[0])
+        return {"enable-sound-alerts": args[0]}
+    if action == "event-sounds" and kind == "app" and len(args) == 1 and args[0] in ("true", "false"):
+        if not saved.exists():
+            raise RuntimeError("the lock notification fixtures were not started")
+        state = json.loads(saved.read_text())
+        if "event-sounds" not in state:
+            state["event-sounds"] = setting("get", SOUND_SCHEMA, "event-sounds")
+            saved.write_text(json.dumps(state))
+        setting("set", SOUND_SCHEMA, "event-sounds", args[0])
+        return {"event-sounds": args[0]}
+    if action == "observe" and kind == "persist" and not args:
+        if not saved.exists():
+            raise RuntimeError("the lock notification fixtures were not started")
+        return {"boot_id": pathlib.Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
+                "settings": {role: {name: setting("get", paths[role], name)
+                                    for name in ("enable", "show-banners", "force-expanded")} for role in roles}}
+    if action == "enable" and kind == "app" and len(args) == 2 and args[0] == "plain" and args[1] in ("true", "false"):
+        if not saved.exists():
+            raise RuntimeError("the lock notification fixtures were not started")
+        setting("set", paths["plain"], "enable", args[1])
+        return {"enable": args[1]}
+    if action == "details" and kind == "lock" and len(args) == 1 and args[0] in ("true", "false"):
+        if not saved.exists():
+            raise RuntimeError("the lock notification fixtures were not started")
+        setting("set", paths["private"], "details-in-lock-screen", args[0])
+        return {"details-in-lock-screen": args[0]}
+    if action == "stop" and not args:
+        if not saved.exists():
+            return {"restored": True, "errors": []}
+        state, errors = json.loads(saved.read_text()), []
+
+        def step(what, act):
+            try:
+                act()
+            except Exception as error:  # noqa: BLE001 - reported; the other steps still run
+                errors.append(f"{what}: {type(error).__name__}: {error}"[:200])
+
+        def forget():
+            # Only our own registrations go: another app's may be new.
+            kept = [child for child in children() if child not in ids.values()]
+            setting("set", NOTIFY_SCHEMA, "application-children", repr(kept))
+
+        def confirm():
+            now = {name: setting("get", NOTIFY_SCHEMA, name) for name in NOTIFY_LOCK_GLOBALS}
+            if now != state["globals"] or set(children()) & set(ids.values()) \
+                    or any(path.exists() for path in entries.values()):
+                raise RuntimeError(f"left behind: {now}, {children()}")
+            if "event-sounds" in state and setting("get", SOUND_SCHEMA, "event-sounds") != state["event-sounds"]:
+                raise RuntimeError("event-sounds was not restored")
+        # Closed before any policy changes: an app switched on again gets
+        # back what it filed.
+        for ident in state["sent"]:
+            step(f"close {ident}", lambda ident=ident: bus("CloseNotification", str(ident)))
+        for role in ids:
+            step(f"entry {role}", lambda role=role: entries[role].unlink(missing_ok=True))
+            step(f"policy {role}", lambda role=role: setting("reset-recursively", paths[role]))
+        step("application-children", forget)
+        for name, value in state["globals"].items():
+            step(name, lambda name=name, value=value: setting("set", NOTIFY_SCHEMA, name, value))
+        if "event-sounds" in state:
+            step("event-sounds",
+                 lambda: setting("set", SOUND_SCHEMA, "event-sounds", state["event-sounds"]))
+        step("confirm", confirm)
+        if not errors:
+            saved.unlink()
+        return {"restored": not errors, "errors": errors}
+    raise ValueError("invalid lock notification request")
 
 
 def banners(action, value=None):
@@ -2803,10 +3107,10 @@ def sound_windows(key):
     return [w for w in scene()["windows"] or [] if w.get("app_id") == app_id("sound", key)]
 
 
-def sound_capture(key, module_case, backend, processes):
-    module = sound_module()
-    state, pcm, directory = state_path("sound", key), sound_pcm(key), sound_dir(key)
-    if state.exists() or pcm.exists() or directory.exists():
+def sound_prepare(key):
+    """The default sink at full level, its volume saved for sound_release."""
+    pcm, directory = sound_pcm(key), sound_dir(key)
+    if state_path("sound", key).exists() or pcm.exists() or directory.exists():
         raise RuntimeError("a sound case already exists")
     sink = one_sink(pw_objects())
     volume = sink["info"]["params"]["Props"][0]
@@ -2814,10 +3118,47 @@ def sound_capture(key, module_case, backend, processes):
     if max(levels) - min(levels) > 1e-4:
         raise RuntimeError("the sink's channels are unbalanced; wpctl could not restore them")
     directory.mkdir(mode=0o700)
-    (directory / "empty").mkdir(mode=0o755)
     (directory / "volume.json").write_text(json.dumps(
         {"level": levels[0] ** (1 / 3), "muted": bool(volume.get("mute", False))}))  # wpctl's cubic scale
     set_sink_volume(1.0, False)
+    return sink
+
+
+def sound_record(key, sink, seconds, spawn):
+    """A recorder of `seconds` of the sink's monitor, linked and running."""
+    pcm, name, samples = sound_pcm(key), f"tuna-vm-sound-{key}", SOUND_RATE * seconds
+    os.close(os.open(pcm, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600))
+    os.chown(pcm, OWNER.pw_uid, OWNER.pw_gid)
+    recorder = spawn(["runuser", "-u", OWNER.pw_name, "--", "env", *session_env(), "pw-record",
+                      f"--target={sink['info']['props']['node.name']}",
+                      "--properties=" + json.dumps({"stream.capture.sink": True, "node.name": name}),
+                      "--raw", "--format=s16", f"--rate={SOUND_RATE}", "--channels=1",
+                      f"--sample-count={samples}", str(pcm)])
+    wait_for(lambda: recorder_linked(pw_objects(), name, sink["id"]), 6, "the recorder never linked to the sink")
+    return recorder
+
+
+def stop_recorder(key):
+    """A recorder still at work flushes its file when asked to stop."""
+    for pid in user_pids(str(sound_pcm(key))):
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+
+
+def sound_levels(key, seconds):
+    samples = SOUND_RATE * seconds
+    with os.fdopen(os.open(sound_pcm(key), os.O_RDONLY | os.O_NOFOLLOW), "rb") as stream:
+        data = stream.read(samples * 4)
+    return {**pcm_levels(data), "expected_bytes": samples * 2}
+
+
+def sound_capture(key, module_case, backend, processes):
+    module = sound_module()
+    state, pcm = state_path("sound", key), sound_pcm(key)
+    sink = sound_prepare(key)
+    (sound_dir(key) / "empty").mkdir(mode=0o755)
 
     def spawn(argv):
         processes.append(subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -2834,15 +3175,8 @@ def sound_capture(key, module_case, backend, processes):
         raise RuntimeError("the sound client's pid is not its own process")
     wait_for(lambda: not playing_streams(pw_objects()), 5, "another output stream is already playing")
 
-    os.close(os.open(pcm, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600))
-    os.chown(pcm, OWNER.pw_uid, OWNER.pw_gid)
-    name, samples = f"tuna-vm-sound-{key}", SOUND_RATE * SOUND_SECONDS
-    recorder = spawn(["runuser", "-u", OWNER.pw_name, "--", "env", *session_env(), "pw-record",
-                      f"--target={sink['info']['props']['node.name']}",
-                      "--properties=" + json.dumps({"stream.capture.sink": True, "node.name": name}),
-                      "--raw", "--format=s16", f"--rate={SOUND_RATE}", "--channels=1",
-                      f"--sample-count={samples}", str(pcm)])
-    wait_for(lambda: recorder_linked(pw_objects(), name, sink["id"]), 6, "the recorder never linked to the sink")
+    samples = SOUND_RATE * SOUND_SECONDS
+    recorder = sound_record(key, sink, SOUND_SECONDS, spawn)
     os.kill(client["pid"], signal.SIGUSR1)
     windows, shown, streams = [], False, {}
     deadline = time.monotonic() + SOUND_SECONDS + 4
@@ -2854,19 +3188,62 @@ def sound_capture(key, module_case, backend, processes):
             shown = len(windows) == 1 and owned_json(state)["mapped"]
         time.sleep(0.1)
     maps = module_maps(pathlib.Path(f"/proc/{client['pid']}/maps").read_text(), module)
-    # A recorder still at work flushes its file when asked to stop.
-    for pid in user_pids(str(pcm)):
-        try:
-            os.kill(pid, signal.SIGTERM)
-        except ProcessLookupError:
-            pass
+    stop_recorder(key)
     recorder.wait(timeout=5)
-    with os.fdopen(os.open(pcm, os.O_RDONLY | os.O_NOFOLLOW), "rb") as stream:
-        data = stream.read(samples * 4)
     return {"module": module_case, "backend": backend, "display": client["display"], "client_pid": client["pid"],
             "settings": client["settings"], "module_maps": maps, "shown": shown, "windows": windows,
             "sink": sink["info"]["props"]["node.name"],
-            "streams": list(streams.values()), "pcm": {**pcm_levels(data), "expected_bytes": samples * 2}}
+            "streams": list(streams.values()), "pcm": sound_levels(key, SOUND_SECONDS)}
+
+
+def sound_output():
+    """What V-NOTIFY-SOUND requires of the output before it listens: the default
+    sink, its device's active profile and channel levels, and any USB card."""
+    objects = pw_objects()
+    node = one_sink(objects)
+    props = node["info"]["props"]
+    profiles = [entry.get("name") for obj in objects if str(obj["id"]) == str(props.get("device.id"))
+                for entry in ((obj.get("info") or {}).get("params") or {}).get("Profile") or []]
+    card = usb_card(objects)
+    return {"sink": {"defaults": [props["node.name"]], "sinks": [sink_receipt(node)]},
+            "profile": profiles[0] if len(profiles) == 1 else None,
+            "channels": node["info"]["params"]["Props"][0]["channelVolumes"],
+            "usb_card": card["info"]["props"].get("device.description", card["id"]) if card else None}
+
+
+def sound_listen(key):
+    """Start one capture of the default sink and return while it runs: the
+    lane's next calls send the notification and watch its banner."""
+    try:
+        sink = sound_prepare(key)
+        wait_for(lambda: not playing_streams(pw_objects()), 10, "another output stream is already playing")
+        sound_record(key, sink, NOTIFY_SOUND_SECONDS, lambda argv: subprocess.Popen(
+            argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            start_new_session=True))
+        (sound_dir(key) / "listening.json").write_text(json.dumps(
+            {"sink": sink["info"]["props"]["node.name"], "since": time.monotonic()}))
+    except Exception:
+        sound_release(key)
+        raise
+    return {"sink": sink["info"]["props"]["node.name"], "seconds": NOTIFY_SOUND_SECONDS}
+
+
+def sound_heard(key):
+    """What the monitor heard over sound_listen's capture, which this ends and
+    cleans up after."""
+    try:
+        listening = json.loads((sound_dir(key) / "listening.json").read_text())
+        deadline = time.monotonic() + NOTIFY_SOUND_SECONDS + 4
+        while user_pids(str(sound_pcm(key))) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        stop_recorder(key)
+        wait_for(lambda: not user_pids(str(sound_pcm(key))), 5, "the recorder did not exit")
+        result = {"sink": listening["sink"], "pcm": sound_levels(key, NOTIFY_SOUND_SECONDS)}
+    finally:
+        released = sound_release(key)
+    if released["errors"]:
+        raise RuntimeError("; ".join(released["errors"]))
+    return result
 
 
 def sound(action, key, *args):
@@ -2874,6 +3251,12 @@ def sound(action, key, *args):
     default sink's monitor hears of one dialog with and without it."""
     if action == "identity":
         return sound_identity()
+    if action == "output":
+        return sound_output()
+    if action == "listen":
+        return sound_listen(key)
+    if action == "heard":
+        return sound_heard(key)
     if action == "stop":
         return sound_release(key)
     if action != "play":
@@ -3183,22 +3566,29 @@ def wired_up(bus, uuid=None):
     return now if up else None
 
 
-def network_unit(key):
+def settings_unit(key):
     return f"tuna-vm-settings-{key}.service"
 
 
-def start_network_settings(key):
-    """Settings on its Network panel in the session user's own manager, as the
+def start_unit_settings(key, *panel):
+    """Settings on `panel` in the session user's own manager, as the
     settings probe starts it. Through runuser it would be in a session of its
     own that is not the active one, and polkit judges a caller by its session.
     Its output is in the journal of the unit."""
     if owned_processes("gnome-control-center"):
         raise RuntimeError("Settings is already running")
-    call_user("systemd-run", "--user", "--quiet", "--collect", f"--unit={network_unit(key)}",
+    call_user("systemd-run", "--user", "--quiet", "--collect", f"--unit={settings_unit(key)}",
               *[f"--setenv={value}" for value in (*session_env(), "XDG_CURRENT_DESKTOP=Tuna:GNOME")],
-              "gnome-control-center", "network")
+              "gnome-control-center", *panel)
     wait_for(lambda: owned_processes("gnome-control-center"), 20, "Settings did not start")
     return {"pid": settings_pid()}
+
+
+def close_unit_settings(key):
+    terminate(owned_processes("gnome-control-center"), "Settings")
+    # --collect unloads the unit once it has stopped, failed or not.
+    wait_for(lambda: call_user("systemctl", "--user", "show", "--property=LoadState", "--value", settings_unit(key),
+                               timeout=5) == "not-found", 5, "Settings' unit is still loaded")
 
 
 def network_session():
@@ -3225,7 +3615,7 @@ def network(action, key):
     saved = network_saved(key)
     if action == "settings-log":
         return {"lines": journal_lines(json.loads(saved.read_text())["since"], f"_UID={OWNER.pw_uid}",
-                                       f"_SYSTEMD_USER_UNIT={network_unit(key)}", width=320)}
+                                       f"_SYSTEMD_USER_UNIT={settings_unit(key)}", width=320)}
     if action == "journal":
         # Wide enough for the reason at the end of NetworkManager's audit lines.
         return {"lines": journal_lines(json.loads(saved.read_text())["since"], "_SYSTEMD_UNIT=NetworkManager.service",
@@ -3242,22 +3632,90 @@ def network(action, key):
         saved.write_text(json.dumps({**now, "since": int(time.time())}))
         return now
     if action == "settings":
-        return start_network_settings(key)
+        return start_unit_settings(key, "network")
     if action != "release":
         raise ValueError("unknown network action")
     if not saved.exists():
         return {"released": True, "restored": None}
     try:
-        terminate(owned_processes("gnome-control-center"), "Settings")
-        # --collect unloads the unit once it has stopped, failed or not.
-        wait_for(lambda: call_user("systemctl", "--user", "show", "--property=LoadState", "--value", network_unit(key),
-                                   timeout=5) == "not-found", 5, "Settings' unit is still loaded")
+        close_unit_settings(key)
     finally:
         start = json.loads(saved.read_text())
         uuid = start["connection"]["uuid"]
         if not wired_up(bus, uuid):
             nm_activate(bus, start["connection"]["path"], start["device"])
         restored = wait_for(lambda: wired_up(bus, uuid), 25, "the saved wired connection did not come back up")
+        saved.unlink()
+    return {"released": True, "restored": restored}
+
+
+# ---- V-SETTINGS-USERS ------------------------------------------------------
+
+ACCOUNTS_BUS = "org.freedesktop.Accounts"
+
+
+def users_saved(key):
+    return pathlib.Path(f"/run/tuna-vm-users-{key}.json")
+
+
+def accounts_user(bus):
+    """The session user's AccountsService object path, user name and RealName."""
+    from gi.repository import Gio, GLib
+    path = bus.call_sync(ACCOUNTS_BUS, "/org/freedesktop/Accounts", ACCOUNTS_BUS, "FindUserById",
+                         GLib.Variant("(x)", (OWNER.pw_uid,)), GLib.VariantType("(o)"),
+                         Gio.DBusCallFlags.NONE, 5000, None).unpack()[0]
+    props = bus.call_sync(ACCOUNTS_BUS, path, "org.freedesktop.DBus.Properties", "GetAll",
+                          GLib.Variant("(s)", (f"{ACCOUNTS_BUS}.User",)), GLib.VariantType("(a{sv})"),
+                          Gio.DBusCallFlags.NONE, 5000, None).unpack()[0]
+    return path, {"user_name": props["UserName"], "real_name": props["RealName"]}
+
+
+def accounts_set_real_name(bus, path, name):
+    from gi.repository import Gio, GLib
+    bus.call_sync(ACCOUNTS_BUS, path, f"{ACCOUNTS_BUS}.User", "SetRealName", GLib.Variant("(s)", (name,)),
+                  None, Gio.DBusCallFlags.NONE, 10000, None)
+
+
+def users(action, key):
+    """V-SETTINGS-USERS: what AccountsService says of the session user, stock
+    Settings on its Users panel, and the original name put back. No action sets
+    the name under test: only Settings may, and `release` writes only the saved
+    one. `settings-log` and `journal` only explain a name that did not change."""
+    saved = users_saved(key)
+    if action == "settings-log":
+        return {"lines": journal_lines(json.loads(saved.read_text())["since"], f"_UID={OWNER.pw_uid}",
+                                       f"_SYSTEMD_USER_UNIT={settings_unit(key)}", width=320)}
+    if action == "journal":
+        return {"lines": journal_lines(json.loads(saved.read_text())["since"],
+                                       "_SYSTEMD_UNIT=accounts-daemon.service", "_SYSTEMD_UNIT=polkit.service",
+                                       width=320)}
+    if action == "settings":
+        return start_unit_settings(key, "system", "users")
+    if action not in ("read", "start", "release"):
+        raise ValueError("unknown users action")
+    if action == "release" and not saved.exists():
+        return {"released": True, "restored": None}
+    bus = nm_system_bus()
+    if action == "read":
+        return accounts_user(bus)[1]
+    if action == "start":
+        if saved.exists():
+            raise RuntimeError("a users case already exists")
+        now = accounts_user(bus)[1]
+        saved.write_text(json.dumps({**now, "since": int(time.time())}))
+        return now
+    try:
+        close_unit_settings(key)
+    finally:
+        name = json.loads(saved.read_text())["real_name"]
+        path, now = accounts_user(bus)
+        if now["real_name"] != name:
+            accounts_set_real_name(bus, path, name)
+
+        def back():
+            reading = accounts_user(bus)[1]
+            return reading if reading["real_name"] == name else None
+        restored = wait_for(back, 10, "the user's original name was not restored")
         saved.unlink()
     return {"released": True, "restored": restored}
 
@@ -3360,6 +3818,11 @@ def stop(key):
     monitor and waiters, the captive-portal stub, the sound client and recorder,
     the search providers with their files, icon theme and settings, the background pictures,
     and the app-grid entries; confirm absence."""
+    clock_error = None
+    try:
+        clock_step("restore")  # a gate that died may have left it stepped
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+        clock_error = error  # reported once everything else is retired
     stopped = []
     for role, value in fixtures(key).items():
         if role == "hung":
@@ -3382,6 +3845,8 @@ def stop(key):
                 if f".n{key}." in (w.get("app_id") or "")
                 or (portal_active and w.get("app_id") == PORTAL_HELPER_NAME)]
     wait_for(lambda: not remaining(), 10, "fixture windows remain after their clients exited")
+    if clock_error:
+        raise RuntimeError(f"clock not restored: {clock_error}") from clock_error
     return {"stopped": stopped, "tray_stopped": tray_stopped, "notify_stopped": notify_stopped,
             "portal_stopped": portal_stopped, "sound_errors": sound_errors,
             "search_stopped": search_stopped, "apps_removed": apps_removed, "confirmed": True, "scene": scene()}
@@ -3396,6 +3861,9 @@ def main():
         return
     if len(sys.argv) in (3, 4) and sys.argv[1] == "--a11y-dump":
         print(json.dumps(a11y_dump()))
+        return
+    if len(sys.argv) == 3 and sys.argv[1] == "--a11y-dump-whole":
+        print(json.dumps(a11y_dump(whole=True)))
         return
     if len(sys.argv) == 3 and sys.argv[1] == "--a11y-dump-all":
         print(json.dumps(a11y_dump(everything=True)))
@@ -3460,12 +3928,18 @@ def main():
         result = screensaver(*args)
     elif action == "gates-wallpaper":
         result = wallpaper(args[0], nonce(args[1]))
+    elif action == "gates-clock":
+        result = clock_step(*args)
+    elif action == "gates-background-persist":
+        result = background_persist(args[0], nonce(args[1]))
     elif action == "gates-stock-background":
         result = stock_background(*args)
     elif action.startswith("gates-tray-"):
         result = tray(action.removeprefix("gates-tray-"), nonce(args[0]))
     elif action == "gates-a11y":
         result = a11y(args)
+    elif action == "gates-a11y-whole":
+        result = a11y_whole()
     elif action == "gates-a11y-client":
         result = a11y_client_gate(nonce(args[0]), *args[1:])
     elif action == "gates-a11y-menu":
@@ -3480,6 +3954,12 @@ def main():
         result = apps(args[0], nonce(args[1]))
     elif action == "gates-notify":
         result = notify(args[0], nonce(args[1]), *args[2:])
+    elif action == "gates-notify-lock":
+        result = notify_lock(args[0], nonce(args[1]), *args[2:])
+    elif action == "gates-notify-app":
+        result = notify_app(args[0], nonce(args[1]), *args[2:])
+    elif action == "gates-notify-persist":
+        result = notify_persist(args[0], nonce(args[1]), *args[2:])
     elif action == "gates-banners":
         result = banners(*args)
     elif action == "gates-portal":
@@ -3494,6 +3974,8 @@ def main():
         result = balance(args[0], nonce(args[1]))
     elif action == "gates-network":
         result = network(args[0], nonce(args[1]))
+    elif action == "gates-users":
+        result = users(args[0], nonce(args[1]))
     elif action == "gates-touchpad":
         result = touchpad(*args)
     elif action == "gates-password-entry":

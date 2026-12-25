@@ -2541,6 +2541,133 @@ cstate '.overview_open | not' "drag-fade overview closed" ||
     fail G-DASH-DRAG-FADE "the overview would not close"
 pass G-DASH-DRAG-FADE "a window preview drag dims the dash to 128/255 and restores it over 125 ms ease-out-quad on the proof clock ($dash_before_px -> $dash_dim_px); Reduced Motion keeps the fade, animations off is instant"
 
+# GNOME 51 fades search in and out over 250 ms ease-out-quad, and the app
+# grid under it the other way (overviewControls.js `_onSearchChanged`,
+# #499).
+motion_policy Full
+xdotool key super+a
+cstate '.overview_open and .overview_app_grid' "app grid for search fade" ||
+    fail G-SEARCH-FADE "Super+A did not show the app grid"
+sleep 1.5
+anim_clock 0
+cstate '.animation_clock_manual' "frozen search-fade clock" ||
+    fail G-SEARCH-FADE "the clock file did not freeze animation time"
+search_fade_clock=0
+search_fade_after() {
+    search_fade_clock=$((search_fade_clock + $1))
+    anim_clock "$search_fade_clock"
+}
+# MARK, then each line the shell must have traced since.
+search_fade_traced() {
+    search_fade_mark="$1"
+    shift
+    for search_fade_line in "$@"; do
+        log_wait "$search_fade_mark" "grid-anim $search_fade_line" ||
+            { real_clock; fail G-SEARCH-FADE "no trace: $search_fade_line"; }
+    done
+}
+for search_fade_policy in Full:full FadesOnly:fade-only; do
+    motion_policy "${search_fade_policy%:*}"
+    sleep 0.3
+    search_fade_motion="ms=250 motion=${search_fade_policy#*:} clock=manual"
+    fade_mark="$(log_mark)"
+    xdotool type --delay 40 "report"
+    search_fade_traced "$fade_mark" "search-results in start from=0.0000 $search_fade_motion" \
+        "search-grid out start from=1.0000 $search_fade_motion"
+    search_fade_after 125
+    search_fade_traced "$fade_mark" "search-results frame opacity=0.7500" \
+        "search-grid frame opacity=0.2500"
+    search_fade_after 125
+    search_fade_traced "$fade_mark" "search-results settle opacity=1.0000" \
+        "search-grid settle opacity=0.0000"
+    fade_mark="$(log_mark)"
+    xdotool key Escape
+    search_fade_traced "$fade_mark" "search-results out start from=1.0000 $search_fade_motion" \
+        "search-grid in start from=0.0000 $search_fade_motion"
+    search_fade_after 125
+    search_fade_traced "$fade_mark" "search-results frame opacity=0.2500" \
+        "search-grid frame opacity=0.7500"
+    search_fade_after 125
+    search_fade_traced "$fade_mark" "search-results settle opacity=0.0000" \
+        "search-grid settle opacity=1.0000"
+done
+a11y_until "$ARTIFACTS/a11y-search-faded.json" \
+    'any(.[]; .name == "Quarterly Report.odt" and .showing) | not' 10 ||
+    { real_clock; fail G-SEARCH-FADE "a faded-out result stayed in the accessibility tree"; }
+motion_policy Off
+sleep 0.3
+fade_mark="$(log_mark)"
+xdotool type --delay 40 "report"
+search_fade_traced "$fade_mark" "search-results in instant motion=off" \
+    "search-grid out instant motion=off"
+fade_mark="$(log_mark)"
+xdotool key Escape
+search_fade_traced "$fade_mark" "search-results out instant motion=off" \
+    "search-grid in instant motion=off"
+motion_policy Full
+real_clock || fail G-SEARCH-FADE "removing the clock file did not resume real time"
+xdotool key Escape
+if ! cstate '.overview_open | not' "search-fade overview closed" 3; then
+    xdotool key Escape
+    cstate '.overview_open | not' "search-fade overview closed" ||
+        fail G-SEARCH-FADE "the overview would not close"
+fi
+pass G-SEARCH-FADE "search results fade in and out over 250 ms ease-out-quad on the proof clock, the app grid under them the other way; Reduced Motion keeps the fades, animations off is instant"
+
+# GNOME 51 slides the app display up from below the screen on Show Apps, and
+# back down, over 250 ms ease-out-sine beside the grid's fade
+# (overviewControls.js `_getAppDisplayBoxForState`, #499). From y=800 to
+# y=232 here, 568 px.
+motion_policy Full
+xdotool key Super_L
+cstate '.overview_open and (.overview_app_grid | not)' "picker for grid slide" ||
+    fail G-GRID-SLIDE "the overview did not open on the window picker"
+sleep 1.5
+anim_clock 0
+cstate '.animation_clock_manual' "frozen grid-slide clock" ||
+    fail G-GRID-SLIDE "the clock file did not freeze animation time"
+grid_slide_mark="$(log_mark)"
+xdotool key super+a
+grid_slide_traced() {
+    log_wait "$grid_slide_mark" "grid-anim grid-slide $1" ||
+        { real_clock; fail G-GRID-SLIDE "no trace: $1"; }
+}
+grid_slide_traced "in start from=568.0 to=0.0 ms=250 motion=full clock=manual"
+anim_clock 125
+grid_slide_traced "frame dy=166.4"
+anim_clock 250
+grid_slide_traced "settle dy=0.0"
+# The fade back runs on the frame clock, so the way down is sampled on real
+# time: the slide lands before the 400 ms fade hides the grid.
+real_clock || fail G-GRID-SLIDE "removing the clock file did not resume real time"
+grid_slide_mark="$(log_mark)"
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-grid-slide-hide.json" 20 --press "Show Apps" ||
+    fail G-GRID-SLIDE "could not press Show Apps"
+grid_slide_traced "out start from=0.0 to=568.0 ms=250 motion=full clock=real"
+grid_slide_traced "settle dy=568.0"
+for grid_slide_policy in FadesOnly:fade-only Off:off; do
+    motion_policy "${grid_slide_policy%:*}"
+    sleep 1
+    grid_slide_mark="$(log_mark)"
+    xdotool key super+a
+    grid_slide_traced "in instant dy=0.0 motion=${grid_slide_policy#*:}"
+    cstate '.overview_app_grid' "app grid without a slide" ||
+        fail G-GRID-SLIDE "Super+A did not show the app grid"
+    sleep 1
+    grid_slide_mark="$(log_mark)"
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-grid-slide-${grid_slide_policy%:*}.json" 20 --press "Show Apps" ||
+        fail G-GRID-SLIDE "could not press Show Apps"
+    grid_slide_traced "out instant dy=0.0 motion=${grid_slide_policy#*:}"
+done
+motion_policy Full
+xdotool key Escape
+if ! cstate '.overview_open | not' "grid-slide overview closed" 3; then
+    xdotool key Escape
+    cstate '.overview_open | not' "grid-slide overview closed" ||
+        fail G-GRID-SLIDE "the overview would not close"
+fi
+pass G-GRID-SLIDE "Show Apps slides the app grid up 568 px over 250 ms ease-out-sine on the proof clock and back down; Reduced Motion and animations off draw it in place"
+
 # Notifications (#56). Close whatever the grid left open first (#97).
 xdotool key Escape
 if ! cstate '.overview_open | not' "closed" 3; then
@@ -6150,6 +6277,16 @@ anim_clock 75
 # Ease-out quad: three quarters of the way at half time.
 cstate "$(menu_ghost '.elapsed_ms == 75 and ((.frame.alpha - 0.25) | fabs) < 1e-9 and ((.frame.dy + 4.5) | fabs) < 1e-9 and ((.frame.scale - 0.97) | fabs) < 1e-9')" "menu close at 75 ms" ||
     fail G-TRANSIENT-CLOSE-CLOCK "the menu was not a quarter opaque, 4.5px up and 97% 75 ms in"
+# And where gnome-shell 51.2 drew its date menu then (transient-motion.js):
+# opacity of 255, the rise from its place at rest, and the scale.
+menu_close_gnome="$ROOT/tests/gnome-reference/transient-motion-reference.json"
+menu_close_expected="$(jq -er '.families["panel-menu-close"].samples
+    | .[0].menu.position[1] as $rest | .[] | select(.t_ms == 75) | .menu
+    | "((.frame.alpha - \(.opacity / 255)) | fabs) < 0.005 and ((.frame.dy - (\(.position[1] - $rest))) | fabs) < 0.5 and ((.frame.scale - \(.scale[1])) | fabs) < 0.001"' \
+    "$menu_close_gnome")" ||
+    fail G-TRANSIENT-CLOSE-CLOCK "the GNOME 51 capture has no menu close sample at 75 ms"
+cstate "$(menu_ghost ".elapsed_ms == 75 and $menu_close_expected")" "menu close at GNOME's 75 ms frame" ||
+    fail G-TRANSIENT-CLOSE-CLOCK "the menu was not where GNOME 51 drew it 75 ms in: $menu_close_expected"
 snapshot_state "$CSTATE" "$ARTIFACTS/menu-close-75ms.json"
 anim_clock 150
 cstate '(.menu_close.closing | length) == 0 and .menu_close.history[-1].outcome == "started"' "menu close at 150 ms" ||
@@ -6210,4 +6347,4 @@ cstate '.menu_close.retained == 0 and (.menu_close.closing | length) == 0 and .m
     fail G-TRANSIENT-CLOSE-CLOCK "hiding the Accessibility button under its menu drew BoxPointer's close (GNOME closes it unanimated)"
 tuna_gsettings_reset org.gnome.desktop.a11y always-show-universal-access-status
 real_clock
-pass G-TRANSIENT-CLOSE-CLOCK "panel menus close logically at once (accessible tree, one outside click) while the compositor draws BoxPointer's 150 ms out-quad fade, 6px rise and 96% shrink, sampled at 0/75/150 ms; reopening replaces the close; a button hidden under its menu closes it unanimated"
+pass G-TRANSIENT-CLOSE-CLOCK "panel menus close logically at once (accessible tree, one outside click) while the compositor draws BoxPointer's 150 ms out-quad fade, 6px rise and 96% shrink, sampled at 0/75/150 ms and matching the gnome-shell 51.2 capture at 75 ms; reopening replaces the close; a button hidden under its menu closes it unanimated"

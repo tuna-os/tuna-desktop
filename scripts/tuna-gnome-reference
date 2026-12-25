@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Capture GNOME 51 itself in the states Tuna Desktop recreates, for pixel parity.
 #
-# Usage: tuna-gnome-reference [--motion | --overview-motion | --workspace-motion | --workspace-swipe | --swipe-motion | --desktop-motion | --transient-motion | --shield-motion | --overview-transitions | --pointer-a11y | --ibus-candidates | --close-dialog | --keyring-prompt | --orca] [--out DIR]
+# Usage: tuna-gnome-reference [--motion | --overview-motion | --workspace-motion | --workspace-swipe | --swipe-motion | --desktop-motion | --transient-motion | --popup-motion | --shield-motion | --overview-transitions | --overview-hover-panel | --pointer-a11y | --ibus-candidates | --close-dialog | --keyring-prompt | --settings-scenes | --orca] [--out DIR]
 #
 # Builds tests/gnome-reference/Containerfile (Fedora 45, GNOME Shell
 # 51) with podman, runs gnome-shell headless at 1280x800 with
@@ -45,6 +45,12 @@
 # frames (default DIR target/gnome-reference-transient-motion);
 # scripts/tuna-transient-motion-reference turns them into
 # tests/gnome-reference/transient-motion-reference.json.
+# --popup-motion runs popup-motion.js: a quick-settings submenu opening and
+# closing, and Alt+Tab's thumbnail strip fading in and its popup fading out,
+# sampled at fixed animation times into DIR/popup-motion.json and frames
+# (default DIR target/gnome-reference-popup-motion);
+# scripts/tuna-popup-motion-reference turns them into
+# tests/gnome-reference/popup-motion-reference.json.
 # --shield-motion runs shield-motion.js: the screen transition and the lock
 # curtain coming down and lifting, sampled at fixed animation times into
 # DIR/shield-motion.json and frames (default DIR
@@ -57,6 +63,13 @@
 # target/gnome-reference-overview-transitions);
 # scripts/tuna-overview-transitions-reference turns them into
 # tests/gnome-reference/overview-transitions-reference.json.
+# --overview-hover-panel runs overview-hover-panel.js: the pointer onto a window
+# preview in the window picker and off it, sampled at fixed animation times into
+# DIR/overview-hover-panel.json and frames (default DIR
+# target/gnome-reference-overview-hover-panel);
+# scripts/tuna-overview-hover-panel-reference turns them into
+# tests/gnome-reference/overview-hover-panel-reference.json. The panel
+# background cannot be frozen and is not captured.
 # --pointer-a11y runs pointer-a11y.js: the hover-click pie timer sampled at
 # fixed times and the click-type chooser, into DIR/pointer-a11y.json and frames
 # (default DIR target/gnome-reference-pointer-a11y);
@@ -80,6 +93,12 @@
 # keyring), as DIR/25-keyring-unlock, 25b-keyring-wrong and 25c-keyring-new
 # .png and .json. DIR stays target/gnome-reference, for
 # scripts/tuna-parity-capture --keyring-prompt-only, as with --close-dialog.
+# --settings-scenes runs settings-scenes.js: the scenes of the P-ST-11 Marlin V-
+# gates and sort-order (background and lock colours, accent, icon theme, the
+# search-provider keys, the lock screen's power menu), with
+# settings-fixtures.py's providers installed, into DIR/settings-scenes.json and
+# frames (default DIR target/gnome-reference-settings-scenes);
+# scripts/tuna-settings-scenes-reference judges them.
 # --orca runs orca.js instead: GNOME 51's own Orca (screen reader) driven
 # through the dash, app grid, calendar and the Ctrl+Alt+Tab group switcher,
 # then the top bar, search, window previews, app grid tiles, quick settings,
@@ -103,14 +122,17 @@ while [ $# -gt 0 ]; do
         --swipe-motion) SCRIPT=swipe-motion.js; DONE='GREF swipe motion done'; shift ;;
         --desktop-motion) SCRIPT=desktop-motion.js; DONE='GREF desktop motion done'; shift ;;
         --transient-motion) SCRIPT=transient-motion.js; DONE='GREF transient motion done'; shift ;;
+        --popup-motion) SCRIPT=popup-motion.js; DONE='GREF popup motion done'; shift ;;
         --shield-motion) SCRIPT=shield-motion.js; DONE='GREF shield motion done'; shift ;;
         --overview-transitions) SCRIPT=overview-transitions.js; DONE='GREF overview transitions done'; shift ;;
+        --overview-hover-panel) SCRIPT=overview-hover-panel.js; DONE='GREF overview hover panel done'; shift ;;
         --pointer-a11y) SCRIPT=pointer-a11y.js; DONE='GREF pointer a11y done'; shift ;;
         --ibus-candidates) SCRIPT=ibus-candidates.js; DONE='GREF ibus candidates done'; shift ;;
         --close-dialog) SCRIPT=close-dialog.js; DONE='GREF close dialog done'; shift ;;
         --keyring-prompt) SCRIPT=keyring-prompt.js; DONE='GREF keyring prompt done'; shift ;;
+        --settings-scenes) SCRIPT=settings-scenes.js; DONE='GREF settings scenes done'; shift ;;
         --orca) SCRIPT=orca.js; DONE='GREF orca done'; shift ;;
-        --help|-h) sed -n '2,90p' "$0"; exit 0 ;;
+        --help|-h) sed -n '2,109p' "$0"; exit 0 ;;
         *) echo "tuna-gnome-reference: unknown argument $1" >&2; exit 1 ;;
     esac
 done
@@ -123,10 +145,13 @@ if [ -z "$OUT" ]; then
         swipe-motion.js) OUT="$ROOT/target/gnome-reference-swipe-motion" ;;
         desktop-motion.js) OUT="$ROOT/target/gnome-reference-desktop-motion" ;;
         transient-motion.js) OUT="$ROOT/target/gnome-reference-transient-motion" ;;
+        popup-motion.js) OUT="$ROOT/target/gnome-reference-popup-motion" ;;
         shield-motion.js) OUT="$ROOT/target/gnome-reference-shield-motion" ;;
         overview-transitions.js) OUT="$ROOT/target/gnome-reference-overview-transitions" ;;
+        overview-hover-panel.js) OUT="$ROOT/target/gnome-reference-overview-hover-panel" ;;
         pointer-a11y.js) OUT="$ROOT/target/gnome-reference-pointer-a11y" ;;
         ibus-candidates.js) OUT="$ROOT/target/gnome-reference-ibus-candidates" ;;
+        settings-scenes.js) OUT="$ROOT/target/gnome-reference-settings-scenes" ;;
         orca.js) OUT="$ROOT/target/gnome-reference-orca" ;;
         *) OUT="$ROOT/target/gnome-reference" ;;
     esac
@@ -139,7 +164,7 @@ mkdir -p "$OUT"
 OUT="$(cd "$OUT" && pwd)"
 IMAGE=localhost/tuna-gnome51-reference
 "${podman[@]}" build -q -t "$IMAGE" "$ROOT/tests/gnome-reference" >/dev/null
-rm -rf "$OUT"/*.png "$OUT"/*.json "$OUT/share" "$OUT/spoken.log" "$OUT/spoken-report.txt" "$OUT/speechd" \
+rm -rf "$OUT"/*.png "$OUT"/*.json "$OUT"/*.jsonl "$OUT/share" "$OUT/spoken.log" "$OUT/spoken-report.txt" "$OUT/speechd" \
     "$OUT"/*.log
 # The image identity and GNOME package versions behind these frames.
 {
@@ -295,7 +320,8 @@ ORCA_STEPS=(overview dash-enter dash-first dash-second dash-close
     grid grid-first grid-next grid-up grid-close
     qs qs-next qs-next-2 qs-close
     switcher switcher-next switcher-release
-    notify notify-focus notify-close)
+    notify notify-focus notify-close
+    run-dialog run-dialog-close lock lock-prompt lock-type lock-leave)
 # One GitHub notice from stdin: `notice TITLE`.
 notice() {
     local text
@@ -342,15 +368,15 @@ publish_orca_report() {
     if [ "${GITHUB_ACTIONS:-}" = true ]; then
         # GitHub shows at most ten notices a step.
         notice versions <"$OUT/image.txt"
-        report_part "" app-grid <<<"$shown" | notice dash
-        report_part app-grid calendar <<<"$shown" | notice "app grid"
+        report_part "" calendar <<<"$shown" | notice "dash and app grid"
         report_part calendar group-switcher <<<"$shown" | notice calendar
         report_part group-switcher panel <<<"$shown" | notice "group switcher"
         report_part panel previews <<<"$shown" | notice "top bar and search"
         report_part previews grid <<<"$shown" | notice "window previews"
         report_part grid qs <<<"$shown" | notice "app grid tiles"
         report_part qs notify <<<"$shown" | notice "quick settings and switcher"
-        report_part notify "" <<<"$shown" | notice notification
+        report_part notify run-dialog <<<"$shown" | notice notification
+        report_part run-dialog "" <<<"$shown" | notice "run dialog and lock screen"
     fi
     return "$status"
 }

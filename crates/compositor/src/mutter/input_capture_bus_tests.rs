@@ -188,7 +188,8 @@ fn loop_requests(from_dbus: calloop::channel::Channel<ToLoop>) -> (Warps, Arc<At
                         warps.lock().unwrap().push((x, y));
                     }
                     calloop::channel::Event::Msg(ToLoop::RemoteKeymap { reply }) => {
-                        let _ = reply.send("xkb_keymap { };".to_owned());
+                        let keymap = Arc::new(Mutex::new("xkb_keymap { };".into()));
+                        let _ = reply.send((keymap, Default::default()));
                     }
                     _ => {}
                 })

@@ -46,6 +46,7 @@ use crate::gtk;
 use gtk::prelude::*;
 use std::cell::{Cell, OnceCell};
 use std::rc::{Rc, Weak};
+use tuna_shell_control::features::lock_effects::LockEffects;
 
 /// Tuna's shell blur settings.
 pub const SCHEMA: &str = "org.tuna.shell.blur";
@@ -460,6 +461,201 @@ popover.tuna-qs.tuna-blur.qs-dimmed > contents {{ background-color: {qs_dimmed};
     css
 }
 
+/// Blur my Shell's overview component styles (`style-components`): the
+/// search entry, the dash and the app grid's folders over the overview's
+/// blurred backdrop. The looks are Tuna's own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OverviewStyle {
+    Light,
+    Dark,
+    Transparent,
+}
+
+/// The colours of one [`OverviewStyle`].
+#[derive(Clone, Copy, Debug)]
+struct OverviewPalette {
+    /// Text and icons.
+    text: [u8; 3],
+    /// The search entry, the dash and folders at rest.
+    fill: Tint,
+    /// The search entry and folders under the pointer.
+    hover: Tint,
+    /// The search entry while typing.
+    typing: Tint,
+    /// The dash's hover and checked overlays: colour and alphas.
+    highlight: ([u8; 3], [f64; 2]),
+    /// The focus and urgent launcher rings, where style.css's would not
+    /// show.
+    rings: Option<([u8; 3], [u8; 3])>,
+}
+
+/// White, the text of the dark overview styles.
+const LIGHT_TEXT: [u8; 3] = [0xff; 3];
+/// The text of the light overview style.
+const DARK_TEXT: [u8; 3] = [0x22, 0x22, 0x26];
+
+impl OverviewStyle {
+    /// The colours over a backdrop at the overview's `brightness`. The dark
+    /// styles thin with it ([`Tint::over_brightness`]); the light style's
+    /// worst backdrop is black, which no brightness changes.
+    fn palette(self, brightness: f64) -> OverviewPalette {
+        let tint = |rgb, alpha| Tint { rgb, alpha };
+        match self {
+            Self::Light => OverviewPalette {
+                text: DARK_TEXT,
+                fill: tint([0xfa, 0xfa, 0xfb], 0.75),
+                hover: tint([0xe6, 0xe6, 0xea], 0.8),
+                typing: tint([0xff, 0xff, 0xff], 0.85),
+                highlight: (DARK_TEXT, [0.08, 0.14]),
+                rings: Some(([0x1a, 0x5f, 0xb4], [0xa0, 0x40, 0x00])),
+            },
+            Self::Dark | Self::Transparent => {
+                let [fill, hover, typing] = if self == Self::Dark {
+                    [
+                        tint([0x1e, 0x1e, 0x22], 0.75),
+                        tint([0x36, 0x36, 0x3c], 0.8),
+                        tint([0x2a, 0x2c, 0x34], 0.82),
+                    ]
+                } else {
+                    // 0.54 black is the least that keeps white text at
+                    // 4.5:1 over white; a clear fill would not.
+                    [
+                        tint([0, 0, 0], 0.54),
+                        tint([0, 0, 0], 0.62),
+                        tint([0, 0, 0], 0.66),
+                    ]
+                }
+                .map(|t| t.over_brightness(brightness));
+                OverviewPalette {
+                    text: LIGHT_TEXT,
+                    fill,
+                    hover,
+                    typing,
+                    highlight: (LIGHT_TEXT, [0.06, 0.1]),
+                    rings: None,
+                }
+            }
+        }
+    }
+}
+
+/// The component style to draw now: only in the open overview, while its
+/// backdrop is blurred ([`overview_blurred`]) and Blur my Shell's
+/// `override-overview-component-style` is on. Automatic, and any value out
+/// of range, follows the style: `dark`, or light.
+pub fn overview_style(
+    prefs: Prefs,
+    now: Conditions,
+    overview: Option<&gio::Settings>,
+    dark: bool,
+) -> Option<OverviewStyle> {
+    use crate::blur_my_shell::{style_components, switch};
+    if !now.overview
+        || !overview_blurred(prefs, now.high_contrast)
+        || !switch(overview, "override-overview-component-style")
+    {
+        return None;
+    }
+    Some(match style_components(overview) {
+        0 => OverviewStyle::Light,
+        1 => OverviewStyle::Dark,
+        2 => OverviewStyle::Transparent,
+        _ if dark => OverviewStyle::Dark,
+        _ => OverviewStyle::Light,
+    })
+}
+
+/// Whether the component styles reach the dash: not one Tuna's `dash` key
+/// or Blur my Shell's `dash-to-dock blur` leaves unblurred, nor one made
+/// transparent (`style-dash-to-dock` 0), whose tint the parts' rules draw
+/// for its white dots.
+fn styles_dash(prefs: Prefs, transparent: bool) -> bool {
+    prefs.dash && !transparent
+}
+
+/// The rules of a component `style`, over the overview's backdrop at
+/// `brightness`. They need no `backdrop-filter`: the compositor has
+/// blurred what is behind.
+fn overview_css(style: OverviewStyle, brightness: f64, dash: bool) -> String {
+    let palette = style.palette(brightness);
+    let solid = |rgb| Tint { rgb, alpha: 1.0 }.css();
+    let (highlight, [hover, checked]) = palette.highlight;
+    let lit = |alpha| {
+        Tint {
+            rgb: highlight,
+            alpha,
+        }
+        .css()
+    };
+    let search = ".tuna-overview-search entry.search";
+    let folder = ".tuna-overview-grid .grid-tile.app-folder";
+    let fill = palette.fill.css();
+    let over = palette.hover.css();
+    let text = solid(palette.text);
+    let mut css = format!(
+        "{search} {{ background-color: {fill}; color: {text}; }}
+{search}:hover {{ background-color: {over}; color: {text}; }}
+{search}:not(.idle) {{ background-color: {typing}; color: {text}; }}
+{search} image,
+{search}:not(.idle) image,
+{search} text > placeholder {{ color: {text}; opacity: 1; }}
+{folder} {{ background-color: {fill}; color: {text}; }}
+{folder}:hover,
+{folder}:focus-visible,
+{folder}.menu-open {{ background-color: {over}; }}
+",
+        typing = palette.typing.css(),
+    );
+    let tile = ".overview-dash .dash-tile";
+    if dash {
+        let part = |alpha| {
+            Tint {
+                rgb: palette.text,
+                alpha,
+            }
+            .css()
+        };
+        css.push_str(&format!(
+            ".overview-dash,
+.overview-dash.tuna-blur {{ background-color: {fill}; }}
+{tile} .overview-icon {{ background-color: transparent; color: {text}; }}
+{tile}:hover .overview-icon,
+{tile}.menu-open .overview-icon {{ background-color: {lit_hover}; }}
+{tile}:checked .overview-icon {{ background-color: {lit_checked}; }}
+.overview-dash .app-grid-running-dot,
+.overview-dash .dock-indicator > box {{ background-color: {text}; }}
+.overview-dash .dash-separator {{ background-color: {separator}; }}
+.overview-dash .dash-placeholder {{ background-color: {placeholder}; }}
+",
+            lit_hover = lit(hover),
+            lit_checked = lit(checked),
+            separator = part(0.2),
+            placeholder = part(0.2),
+        ));
+    }
+    if let Some((focus, urgent)) = palette.rings {
+        let (focus, urgent) = (solid(focus), solid(urgent));
+        css.push_str(&format!(
+            "{search}:not(.idle) {{ box-shadow: inset 0 0 0 2px {focus}; }}
+{folder}:focus-visible {{ box-shadow: inset 0 0 0 2px {focus}; }}
+"
+        ));
+        if dash {
+            css.push_str(&format!(
+                "{tile} .launcher-entry.launcher-urgent {{ box-shadow: 0 0 0 2px {urgent}; }}\n"
+            ));
+        }
+    }
+    css
+}
+
+/// The parts' rules, then the overview components', which win over them.
+/// A sheet already `loaded` is emptied rather than left as it was.
+fn sheet(parts: Option<String>, overview: Option<String>, loaded: bool) -> Option<String> {
+    (loaded || parts.is_some() || overview.is_some())
+        .then(|| parts.unwrap_or_default() + &overview.unwrap_or_default())
+}
+
 /// The stylesheet to load now, or `None` before any part was blurred.
 /// Once one is `loaded` it is replaced even when nothing is blurred any
 /// more: the pop-ups' rules have no [`BLURRED`] class to lose, so they
@@ -766,6 +962,29 @@ pub fn lock_blur(
     crate::blur_my_shell::part_blur(root, lockscreen, dark).map(|pipeline| pipeline.wire())
 }
 
+/// The lock background's colour, noise and luminosity (the `lock_effects`
+/// feature): the same pipeline's as [`lock_blur`], and neutral whenever that
+/// is `None`.
+pub fn lock_effects(
+    prefs: Prefs,
+    high_contrast: bool,
+    root: Option<&gio::Settings>,
+    lockscreen: Option<&gio::Settings>,
+    dark: bool,
+) -> LockEffects {
+    if lock_blur(prefs, high_contrast, root, lockscreen, dark).is_none() {
+        return LockEffects::NEUTRAL;
+    }
+    crate::blur_my_shell::part_blur(root, lockscreen, dark).map_or(LockEffects::NEUTRAL, |p| {
+        LockEffects {
+            color_rgba_milli: p.effects.color_rgba_milli,
+            blend_mode: p.effects.blend_mode,
+            noise_milli: p.effects.noise_milli,
+            saturation_milli: p.effects.saturation_milli,
+        }
+    })
+}
+
 /// Whether this GTK sends `backdrop-filter` boxes as blur regions: 4.24
 /// does (GTK !10145); Ubuntu 24.04's 4.14 has neither the property nor
 /// the protocol.
@@ -854,6 +1073,7 @@ pub struct ShellBlur {
     overview: Cell<Option<(u32, u32)>>,
     /// The lock background's blur now ([`lock_blur`]).
     lock: Cell<Option<(u32, u32)>>,
+    lock_effects: Cell<LockEffects>,
     /// The [`css_for`] rules loaded now.
     css: std::cell::RefCell<String>,
     /// The windows blurred behind now ([`window_blur`]).
@@ -868,8 +1088,13 @@ pub struct ShellBlur {
     /// Compositor probes so far that answered no.
     probes: Cell<u32>,
     me: OnceCell<Weak<Self>>,
-    /// The [`css`] rules, once a part was blurred.
+    /// The [`css`] rules, once a part was blurred, and the overview's
+    /// component rules.
     style: OnceCell<gtk::CssProvider>,
+    /// A part was blurred once, so the parts' rules stay loaded.
+    parts_ruled: Cell<bool>,
+    /// The overview components' style now ([`overview_style`]).
+    components: Cell<Option<OverviewStyle>>,
     /// What follows a settings change ([`ShellBlur::watch`]).
     on_settings: std::cell::RefCell<Option<Rc<dyn Fn()>>>,
 }
@@ -898,6 +1123,7 @@ impl ShellBlur {
             interface: crate::settings(INTERFACE_SCHEMA),
             overview: Cell::new(None),
             lock: Cell::new(None),
+            lock_effects: Cell::default(),
             css: Default::default(),
             windows: Default::default(),
             now: Cell::default(),
@@ -906,6 +1132,8 @@ impl ShellBlur {
             probes: Cell::new(0),
             me: OnceCell::new(),
             style: OnceCell::new(),
+            parts_ruled: Cell::new(false),
+            components: Cell::new(None),
             on_settings: Default::default(),
         });
         blur.follow();
@@ -1016,6 +1244,63 @@ impl ShellBlur {
         .collect()
     }
 
+    /// Where each part's refraction looks up the backdrop, for the
+    /// `refraction_sampling` feature.
+    pub fn refraction_sampling(
+        &self,
+    ) -> tuna_shell_control::features::refraction_sampling::RefractionSampling {
+        let dark = crate::blur_my_shell::dark_style(self.interface.as_ref());
+        let of = |part: Option<&gio::Settings>| {
+            crate::blur_my_shell::part_blur(self.style_settings.as_ref(), part, dark)
+                .map_or_else(Default::default, |pipeline| pipeline.sampling)
+        };
+        tuna_shell_control::features::refraction_sampling::RefractionSampling {
+            panel: of(self.bms.panel.as_ref()),
+            dash_to_dock: of(self.bms.dash.as_ref()),
+            popup: of(self.bms.popup.as_ref()),
+            appfolder: of(self.bms.appfolder.as_ref()),
+            applications: of(self.apps.as_ref()),
+        }
+    }
+
+    /// How each part's refraction glass is shaped, for the
+    /// `refraction_shape` feature.
+    pub fn refraction_shape(
+        &self,
+    ) -> tuna_shell_control::features::refraction_shape::RefractionShape {
+        let dark = crate::blur_my_shell::dark_style(self.interface.as_ref());
+        let of = |part: Option<&gio::Settings>| {
+            crate::blur_my_shell::part_blur(self.style_settings.as_ref(), part, dark)
+                .map_or_else(Default::default, |pipeline| pipeline.shape)
+        };
+        tuna_shell_control::features::refraction_shape::RefractionShape {
+            panel: of(self.bms.panel.as_ref()),
+            dash_to_dock: of(self.bms.dash.as_ref()),
+            popup: of(self.bms.popup.as_ref()),
+            appfolder: of(self.bms.appfolder.as_ref()),
+            applications: of(self.apps.as_ref()),
+        }
+    }
+
+    /// How each part's refraction lights its glass, for the
+    /// `refraction_lighting` feature.
+    pub fn refraction_lighting(
+        &self,
+    ) -> tuna_shell_control::features::refraction_lighting::RefractionLighting {
+        let dark = crate::blur_my_shell::dark_style(self.interface.as_ref());
+        let of = |part: Option<&gio::Settings>| {
+            crate::blur_my_shell::part_blur(self.style_settings.as_ref(), part, dark)
+                .map_or_else(Default::default, |pipeline| pipeline.lighting)
+        };
+        tuna_shell_control::features::refraction_lighting::RefractionLighting {
+            panel: of(self.bms.panel.as_ref()),
+            dash_to_dock: of(self.bms.dash.as_ref()),
+            popup: of(self.bms.popup.as_ref()),
+            appfolder: of(self.bms.appfolder.as_ref()),
+            applications: of(self.apps.as_ref()),
+        }
+    }
+
     /// Which parts show the wallpaper blurred once instead of the live
     /// scene: Blur my Shell's `static-blur` of the bar and of the dash and
     /// dock. None while the blur is off, so that the compositor keeps no
@@ -1064,9 +1349,30 @@ impl ShellBlur {
         self.lock.get()
     }
 
+    /// The lock background's colour, noise and luminosity now, for the
+    /// `lock_effects` feature.
+    pub fn lock_effects(&self) -> LockEffects {
+        self.lock_effects.get()
+    }
+
     /// The windows blurred behind as a whole now.
     pub fn window_blur(&self) -> WindowBlur {
         self.windows.borrow().clone()
+    }
+
+    /// Blur my Shell's `applications` `blur-on-overview`: whether the
+    /// windows blurred behind stay so in the overview. Off while none is.
+    pub fn overview_window_blur(
+        &self,
+    ) -> tuna_shell_control::features::overview_window_blur::OverviewWindowBlur {
+        let key = "blur-on-overview";
+        let on = self.window_blur() != WindowBlur::default()
+            && self.apps.as_ref().is_some_and(|apps| {
+                apps.settings_schema()
+                    .is_some_and(|schema| schema.has_key(key))
+                    && apps.boolean(key)
+            });
+        tuna_shell_control::features::overview_window_blur::OverviewWindowBlur { on }
     }
 
     /// Whether GTK sends blur regions and the compositor blurs: GTK's
@@ -1179,10 +1485,37 @@ impl ShellBlur {
         if self.lock.replace(lock) != lock {
             eprintln!("tuna-shell-gtk: lock blur: {lock:?}");
         }
+        let effects = lock_effects(
+            prefs,
+            now.high_contrast,
+            self.style_settings.as_ref(),
+            self.bms.lockscreen.as_ref(),
+            crate::blur_my_shell::dark_style(self.interface.as_ref()),
+        );
+        if self.lock_effects.replace(effects) != effects {
+            eprintln!("tuna-shell-gtk: lock effects: {effects:?}");
+        }
         // Nothing is asked of GTK or the compositor while blur is off.
         now.supported = prefs.enabled && self.supported();
         let blurred = blurred(prefs, now);
-        if let Some(rules) = stylesheet(&blurred, self.look(), self.style.get().is_some()) {
+        let parts = stylesheet(&blurred, self.look(), self.parts_ruled.get());
+        self.parts_ruled.set(parts.is_some());
+        let components = overview_style(
+            prefs,
+            now,
+            self.bms.overview.as_ref(),
+            crate::blur_my_shell::dark_style(self.interface.as_ref()),
+        );
+        if self.components.replace(components) != components {
+            eprintln!("tuna-shell-gtk: overview component style: {components:?}");
+        }
+        let brightness = overview.map_or(1.0, |(_, milli)| f64::from(milli.min(1000)) / 1000.0);
+        let dash = styles_dash(
+            prefs,
+            crate::blur_my_shell::dash_transparent(self.bms.dash.as_ref()),
+        );
+        let components = components.map(|style| overview_css(style, brightness, dash));
+        if let Some(rules) = sheet(parts, components, self.style.get().is_some()) {
             let provider = self.style.get_or_init(|| {
                 let provider = gtk::CssProvider::new();
                 if let Some(display) = gtk::gdk::Display::default() {
@@ -1362,6 +1695,45 @@ mod tests {
         ] {
             assert_eq!(schema.key(name).value_type().as_str(), ty, "{name}");
         }
+    }
+
+    /// `blur-on-overview` is off by default, follows the key live, and is
+    /// off while no window is blurred.
+    #[test]
+    fn blur_on_overview_is_opt_in_live_and_needs_application_blur() {
+        let _guard = crate::test_dispatch_guard();
+        let fixture = SettingsFixture::new(include_str!(
+            "../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml"
+        ));
+        let apps = fixture.settings(APPS_SCHEMA);
+        let key = apps.settings_schema().unwrap().key("blur-on-overview");
+        assert_eq!(key.value_type().as_str(), "b");
+        assert_eq!(key.default_value().get::<bool>(), Some(false));
+        let blur = Rc::new(ShellBlur {
+            apps: Some(apps.clone()),
+            ..shell_blur(&fixture.settings(STYLE_SCHEMA), BlurMyShell::default())
+        });
+        blur.follow();
+        let asked = Rc::new(Cell::new(0));
+        let seen = asked.clone();
+        blur.watch(Rc::new(move || seen.set(seen.get() + 1)));
+        *blur.windows.borrow_mut() = WindowBlur {
+            all: true,
+            ..WindowBlur::default()
+        };
+        assert!(!blur.overview_window_blur().on);
+        let context = glib::MainContext::default();
+        apps.set_boolean("blur-on-overview", true).unwrap();
+        dispatch_until(&context, || asked.get() >= 1);
+        // `apply` reads the windows anew: here the shell blur is off.
+        assert!(!blur.overview_window_blur().on);
+        *blur.windows.borrow_mut() = WindowBlur {
+            all: true,
+            ..WindowBlur::default()
+        };
+        assert!(blur.overview_window_blur().on);
+        apps.set_boolean("blur-on-overview", false).unwrap();
+        assert!(!blur.overview_window_blur().on);
     }
 
     #[test]
@@ -1988,6 +2360,7 @@ mod tests {
             interface: None,
             overview: Cell::default(),
             lock: Cell::default(),
+            lock_effects: Cell::default(),
             css: Default::default(),
             windows: Default::default(),
             now: Cell::default(),
@@ -1996,6 +2369,8 @@ mod tests {
             probes: Cell::default(),
             me: OnceCell::new(),
             style: OnceCell::new(),
+            parts_ruled: Cell::new(false),
+            components: Cell::new(None),
             on_settings: Default::default(),
         }
     }
@@ -2211,6 +2586,31 @@ mod tests {
         assert_eq!(changed.len(), 1, "{changed:?}");
         assert_eq!(changed[0].part, BlurPart::Applications);
         assert_eq!(changed[0].effects.color_rgba_milli, [1000, 0, 0, 1000]);
+        // `backdrop_zoom` changes no part style, but is asked for too, in
+        // the applications' sampling alone.
+        let zoomed = glib::Variant::parse(
+            Some(glib::VariantTy::new("a{sa{sv}}").unwrap()),
+            "{'red': {'effects': <[<{'type': <'color'>, 'params': <{'color': <(1.0, 0.0, 0.0, 1.0)>, 'blend_mode': <0>}>}>, <{'type': <'refraction'>, 'params': <{'backdrop_zoom': <2.0>, 'blur_radius': <0>, 'tint': <0>}>}>]>}}",
+        )
+        .unwrap();
+        let asked_before = asked.get();
+        root.set_value("pipelines", &zoomed).unwrap();
+        dispatch_until(&context, || asked.get() > asked_before);
+        let sampling = blur.refraction_sampling();
+        assert_eq!(sampling.applications.backdrop_zoom_milli, 2000);
+        assert_eq!(sampling.panel.backdrop_zoom_milli, 1000);
+        // So is a `reach`, in the shape.
+        let reaching = glib::Variant::parse(
+            Some(glib::VariantTy::new("a{sa{sv}}").unwrap()),
+            "{'red': {'effects': <[<{'type': <'refraction'>, 'params': <{'reach': <50>}>}>]>}}",
+        )
+        .unwrap();
+        let asked_before = asked.get();
+        root.set_value("pipelines", &reaching).unwrap();
+        dispatch_until(&context, || asked.get() > asked_before);
+        let shape = blur.refraction_shape();
+        assert_eq!(shape.applications.reach_milli, 50_000);
+        assert_eq!(shape.panel.reach_milli, 0);
     }
 
     #[test]
@@ -2228,6 +2628,202 @@ mod tests {
         // The popups follow the shell blur like the other parts.
         assert_eq!(blurred(ON, Conditions::default()).popups, Popups::NONE);
         assert_eq!(blurred(ON, SUPPORTED).popups, Popups::ALL);
+    }
+
+    /// The overview's component styles apply only in the open overview,
+    /// over its blurred backdrop, with Blur my Shell's override on.
+    #[test]
+    fn the_overview_component_style_follows_blur_my_shells_keys() {
+        let fixture = SettingsFixture::new(include_str!(
+            "../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml"
+        ));
+        let overview = fixture.settings(OVERVIEW_SCHEMA);
+        let schema = overview.settings_schema().unwrap();
+        for (name, ty) in [
+            ("override-overview-component-style", "b"),
+            ("style-components", "i"),
+        ] {
+            assert_eq!(schema.key(name).value_type().as_str(), ty, "{name}");
+        }
+        assert!(overview.boolean("override-overview-component-style"));
+        assert_eq!(overview.int("style-components"), 3);
+        let open = Conditions {
+            overview: true,
+            ..SUPPORTED
+        };
+        let style = |prefs: Prefs, now, dark| overview_style(prefs, now, Some(&overview), dark);
+        assert_eq!(style(ON, open, true), Some(OverviewStyle::Dark));
+        assert_eq!(style(ON, open, false), Some(OverviewStyle::Light));
+        // The compositor blurs the backdrop, so GTK's support is not needed.
+        let unsupported = Conditions {
+            supported: false,
+            ..open
+        };
+        assert_eq!(style(ON, unsupported, true), Some(OverviewStyle::Dark));
+        for (value, dark, expected) in [
+            (0, true, OverviewStyle::Light),
+            (1, false, OverviewStyle::Dark),
+            (2, false, OverviewStyle::Transparent),
+            (3, false, OverviewStyle::Light),
+            (4, true, OverviewStyle::Dark),
+            (-1, false, OverviewStyle::Light),
+        ] {
+            overview.set_int("style-components", value).unwrap();
+            assert_eq!(style(ON, open, dark), Some(expected), "{value} {dark}");
+        }
+        assert_eq!(style(ON, SUPPORTED, true), None, "overview closed");
+        let high_contrast = Conditions {
+            high_contrast: true,
+            ..open
+        };
+        assert_eq!(style(ON, high_contrast, true), None);
+        for prefs in [
+            Prefs {
+                enabled: false,
+                ..ON
+            },
+            Prefs {
+                overview: false,
+                ..ON
+            },
+        ] {
+            assert_eq!(style(prefs, open, true), None);
+        }
+        overview
+            .set_boolean("override-overview-component-style", false)
+            .unwrap();
+        assert_eq!(style(ON, open, true), None);
+    }
+
+    /// Every component style keeps its text at 4.5:1, in every state,
+    /// over the worst backdrop: white behind white text at any overview
+    /// brightness, black behind dark text.
+    #[test]
+    fn every_overview_component_style_keeps_wcag_aa() {
+        for style in [
+            OverviewStyle::Light,
+            OverviewStyle::Dark,
+            OverviewStyle::Transparent,
+        ] {
+            for step in 0..=20 {
+                let brightness = f64::from(step) / 20.0;
+                let palette = style.palette(brightness);
+                let text = palette.text.map(|c| f64::from(c) / 255.0);
+                let backdrop = match style {
+                    OverviewStyle::Light => [0.0; 3],
+                    _ => [brightness; 3],
+                };
+                for fill in [palette.fill, palette.hover, palette.typing] {
+                    let under = tinted(fill, backdrop);
+                    let ratio = contrast(text, under);
+                    assert!(ratio >= 4.5, "{style:?} {fill:?} at {brightness}: {ratio}");
+                    // The dash's highlights are overlays in the text's
+                    // direction or against it: its dots keep 3:1.
+                    let (rgb, alphas) = palette.highlight;
+                    for alpha in alphas {
+                        let lit = over(rgb.map(|c| f64::from(c) / 255.0), alpha, under);
+                        let ratio = contrast(text, lit);
+                        assert!(ratio >= 3.0, "{style:?} highlight {alpha}: {ratio}");
+                    }
+                }
+            }
+        }
+        // Transparent is the thinnest dark tint that still passes.
+        let thinnest = OverviewStyle::Transparent.palette(1.0).fill;
+        assert!(thinnest.alpha < OverviewStyle::Dark.palette(1.0).fill.alpha);
+        let thinner = Tint {
+            alpha: thinnest.alpha - 0.01,
+            ..thinnest
+        };
+        assert!(contrast(WHITE, tinted(thinner, WHITE)) < 4.5);
+    }
+
+    #[test]
+    fn the_overview_component_rules_cover_the_search_dash_and_folders() {
+        let css = overview_css(OverviewStyle::Light, 1.0, true);
+        for selector in [
+            ".tuna-overview-search entry.search {",
+            ".tuna-overview-search entry.search:hover {",
+            ".tuna-overview-search entry.search:not(.idle) {",
+            "text > placeholder",
+            ".overview-dash.tuna-blur {",
+            ".overview-dash .dash-tile:hover .overview-icon",
+            ".overview-dash .dash-tile:checked .overview-icon {",
+            ".overview-dash .app-grid-running-dot",
+            ".overview-dash .dash-separator {",
+            ".overview-dash .dash-placeholder {",
+            ".tuna-overview-grid .grid-tile.app-folder {",
+        ] {
+            assert!(css.contains(selector), "{selector}");
+        }
+        assert!(css.contains("color: rgba(34, 34, 38, 1)"), "{css}");
+        assert!(!css.contains("backdrop-filter"), "{css}");
+        assert!(
+            overview_css(OverviewStyle::Dark, 1.0, true).contains("color: rgba(255, 255, 255, 1)")
+        );
+    }
+
+    /// A dash the user made transparent (`style-dash-to-dock` 0) or does
+    /// not blur keeps its own look: its white dots are kept readable by
+    /// the parts' tint, which a component fill would replace.
+    #[test]
+    fn the_overview_style_leaves_a_transparent_or_unblurred_dash_alone() {
+        assert!(styles_dash(ON, false));
+        assert!(!styles_dash(ON, true), "transparent dock");
+        assert!(!styles_dash(Prefs { dash: false, ..ON }, false), "no blur");
+        for style in [
+            OverviewStyle::Light,
+            OverviewStyle::Dark,
+            OverviewStyle::Transparent,
+        ] {
+            let css = overview_css(style, 1.0, false);
+            assert!(!css.contains("overview-dash"), "{style:?}: {css}");
+            assert!(!css.contains("dash-tile"), "{style:?}: {css}");
+            assert!(css.contains(".tuna-overview-search entry.search {"));
+            assert!(css.contains(".tuna-overview-grid .grid-tile.app-folder {"));
+        }
+    }
+
+    /// style.css's pale focus and urgent rings do not show on the light
+    /// fills, so the light style draws its own, at 3:1 over them.
+    #[test]
+    fn the_light_overview_style_keeps_its_rings_visible() {
+        let palette = OverviewStyle::Light.palette(1.0);
+        let (focus, urgent) = palette.rings.expect("light rings");
+        for ring in [focus, urgent] {
+            for fill in [palette.fill, palette.hover, palette.typing] {
+                let under = tinted(fill, [0.0; 3]);
+                let ratio = contrast(ring.map(|c| f64::from(c) / 255.0), under);
+                assert!(ratio >= 3.0, "{ring:?} on {fill:?}: {ratio}");
+            }
+        }
+        let css = overview_css(OverviewStyle::Light, 1.0, true);
+        for selector in [
+            ".tuna-overview-search entry.search:not(.idle) { box-shadow:",
+            ".tuna-overview-grid .grid-tile.app-folder:focus-visible { box-shadow:",
+            ".overview-dash .dash-tile .launcher-entry.launcher-urgent { box-shadow:",
+        ] {
+            assert!(css.contains(selector), "{selector}: {css}");
+        }
+        let dark = overview_css(OverviewStyle::Dark, 1.0, true);
+        assert!(!dark.contains("box-shadow"), "{dark}");
+    }
+
+    /// The component rules follow the parts' rules, so that they win over
+    /// `.overview-dash.tuna-blur`; without them the sheet is the parts'.
+    #[test]
+    fn the_overview_rules_come_after_the_parts_rules() {
+        let parts = Some("parts\n".to_string());
+        let overview = Some("overview\n".to_string());
+        assert_eq!(sheet(None, None, false), None);
+        assert_eq!(sheet(parts.clone(), None, false), parts);
+        assert_eq!(
+            sheet(parts, overview.clone(), true),
+            Some("parts\noverview\n".to_string())
+        );
+        assert_eq!(sheet(None, overview.clone(), false), overview);
+        // Closing the overview empties a sheet that only held its rules.
+        assert_eq!(sheet(None, None, true), Some(String::new()));
     }
 
     /// GNOME's lock screen stays as it is unless every condition holds:
@@ -2271,6 +2867,56 @@ mod tests {
         assert_eq!(blur(ON, true, true), None);
         lockscreen.set_boolean("blur", false).unwrap();
         assert_eq!(blur(ON, false, true), None);
+    }
+
+    /// The lockscreen pipeline's colour, noise and luminosity, light or
+    /// dark, only while its blur applies.
+    #[test]
+    fn the_lock_effects_are_the_lockscreen_pipelines_while_its_blur_applies() {
+        let fixture = SettingsFixture::new(include_str!(
+            "../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml"
+        ));
+        let root = fixture.settings(STYLE_SCHEMA);
+        let lockscreen = fixture.settings(LOCKSCREEN_SCHEMA);
+        let bms = BlurMyShell {
+            lockscreen: Some(lockscreen.clone()),
+            ..BlurMyShell::default()
+        };
+        let effects = |high_contrast, dark| {
+            lock_effects(
+                ON.with_blur_my_shell(&bms),
+                high_contrast,
+                Some(&root),
+                bms.lockscreen.as_ref(),
+                dark,
+            )
+        };
+        assert_eq!(effects(false, true), LockEffects::NEUTRAL, "no pipelines");
+        let pipelines = glib::Variant::parse(
+            Some(glib::VariantTy::new("a{sa{sv}}").unwrap()),
+            "{'pipeline_default': {'effects': <[<{'type': <'color'>, 'params': <{'color': <(1.0, 0.0, 0.5, 0.8)>, 'blend_mode': <2>}>}>, <{'type': <'noise'>, 'params': <{'noise': <0.1>}>}>, <{'type': <'luminosity'>, 'params': <{'saturation_multiplicator': <1.1>}>}>]>}, 'pipeline_default_light': {'effects': <[<{'type': <'noise'>, 'params': <{'noise': <0.2>}>}>]>}}",
+        )
+        .unwrap();
+        root.set_value("pipelines", &pipelines).unwrap();
+        assert_eq!(
+            effects(false, true),
+            LockEffects {
+                color_rgba_milli: [1000, 0, 500, 800],
+                blend_mode: 2,
+                noise_milli: 100,
+                saturation_milli: 1100,
+            }
+        );
+        assert_eq!(
+            effects(false, false),
+            LockEffects {
+                noise_milli: 200,
+                ..LockEffects::NEUTRAL
+            }
+        );
+        assert_eq!(effects(true, true), LockEffects::NEUTRAL);
+        lockscreen.set_boolean("blur", false).unwrap();
+        assert_eq!(effects(false, true), LockEffects::NEUTRAL);
     }
 
     /// A lockscreen key asks the shell to send `SetLockBlur`, as nothing

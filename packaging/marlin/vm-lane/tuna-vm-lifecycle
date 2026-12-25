@@ -667,7 +667,8 @@ def inventory():
                                                       "native_relative_motion_count", "input_devices",
                                                       "mouse_left_handed", "touchpad_left_handed",
                                                       "hot_corners", "auth_owner", "power_save_mode",
-                                                      "sleep_delay", "rendered_frames")},
+                                                      "sleep_delay", "rendered_frames",
+                                                      "idle_blank_alpha")},
                 "processes": sorted(processes, key=lambda item: item["pid"])}
     except Exception as error:
         error.inventory_stage = stage
@@ -867,6 +868,65 @@ SMARTCARD_KEY = "/org/gnome/login-screen/enable-smartcard-authentication"
 SMARTCARD_STATE = pathlib.Path("/run/tuna-vm-smartcard.json")
 PAM_MODULE_DIR = pathlib.Path("/usr/lib/security")
 SMARTCARD_WORKER = "/usr/lib/gdm-session-worker"
+# V-LOCK-KEYRING (#366): the login keyring as the installed gdm-password
+# service, pam_gnome_keyring.so and gnome-keyring-daemon leave it. The gate
+# adds one test item, which keyring-stop deletes; no PAM file or package
+# changes.
+KEYRING_MODULE = "pam_gnome_keyring.so"
+KEYRING_BUS = "org.freedesktop.secrets"
+KEYRING_SERVICE = "/org/freedesktop/secrets"
+KEYRING_LOGIN = "/org/freedesktop/secrets/collection/login"
+KEYRING_PROMPT_LAYER = "tuna-keyring-prompt"
+KEYRING_STATE = pathlib.Path("/run/tuna-vm-keyring.json")
+# The fixture account's public password, which the lane types. keyring-stop
+# gives it to the daemon only when no unlock opened the keyring again.
+KEYRING_FIXTURE_PASSWORD = "tuna"
+# One bus connection per operation: gnome-keyring drops a caller's session
+# with its connection, so busctl cannot store or read an item. A secret goes
+# in on stdin and never comes back out, only its sha256 does.
+KEYRING_CLIENT = r"""
+import hashlib, json, sys
+from gi.repository import Gio, GLib
+operation, secret = sys.argv[1], sys.stdin.read()
+SERVICE, LOGIN = "/org/freedesktop/secrets", "/org/freedesktop/secrets/collection/login"
+ATTRIBUTES = {"tuna-vm-lane": "V-LOCK-KEYRING"}
+bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+def ask(path, interface, method, arguments, reply):
+    return bus.call_sync("org.freedesktop.secrets", path, interface, method, arguments, GLib.VariantType.new(reply),
+                         Gio.DBusCallFlags.NO_AUTO_START, 10000, None).unpack()
+def dismissed(prompt):
+    if prompt != "/":
+        ask(prompt, "org.freedesktop.Secret.Prompt", "Dismiss", None, "()")
+    return prompt != "/"
+def plain():
+    return ask(SERVICE, "org.freedesktop.Secret.Service", "OpenSession",
+               GLib.Variant("(sv)", ("plain", GLib.Variant("s", ""))), "(vo)")[1]
+def items():
+    return ask(LOGIN, "org.freedesktop.Secret.Collection", "SearchItems",
+               GLib.Variant("(a{ss})", (ATTRIBUTES,)), "(ao)")[0]
+if operation == "store":
+    item, prompt = ask(LOGIN, "org.freedesktop.Secret.Collection", "CreateItem", GLib.Variant(
+        "(a{sv}(oayays)b)", ({"org.freedesktop.Secret.Item.Label": GLib.Variant("s", "Tuna VM lane test item"),
+                              "org.freedesktop.Secret.Item.Attributes": GLib.Variant("a{ss}", ATTRIBUTES)},
+                             (plain(), b"", secret.encode(), "text/plain"), True)), "(oo)")
+    result = {"stored": item != "/", "prompt": dismissed(prompt)}
+elif operation == "lock":
+    locked, prompt = ask(SERVICE, "org.freedesktop.Secret.Service", "Lock", GLib.Variant("(ao)", ([LOGIN],)), "(aoo)")
+    result = {"locked": locked, "prompt": dismissed(prompt)}
+elif operation == "read":
+    found, session = items(), plain()
+    result = {"sha256": [hashlib.sha256(bytes(ask(item, "org.freedesktop.Secret.Item", "GetSecret",
+                                                  GLib.Variant("(o)", (session,)), "((oayays))")[0][2])).hexdigest()
+                         for item in found]}
+elif operation == "delete":
+    prompts = [dismissed(ask(item, "org.freedesktop.Secret.Item", "Delete", None, "(o)")[0]) for item in items()]
+    result = {"left": len(items()), "prompt": any(prompts)}
+elif operation == "unlock":
+    ask(SERVICE, "org.gnome.keyring.InternalUnsupportedGuiltRiddenInterface", "UnlockWithMasterPassword",
+        GLib.Variant("(o(oayays))", (LOGIN, (plain(), b"", secret.encode(), "text/plain"))), "()")
+    result = {}
+print(json.dumps(result))
+"""
 PRIVACY_SCHEMA = "org.gnome.desktop.privacy"
 # V-RETENTION (#356): retention-start and retention-stop bracket the only use
 # of the timer shim (tuna-vm-retention-tick.c), which a runtime drop-in loads
@@ -1629,6 +1689,419 @@ def smartcard_stop():
     return {"restored": not errors, "errors": errors}
 
 
+def pam_module_lines(service, module, kind=None, seen=()):
+    """The lines of a PAM service, its includes and substacks resolved, that
+    run `module`, with their arguments."""
+    path = pam_service_file(service)
+    if path is None or service in seen:
+        return []
+    rows = []
+    for raw in path.read_text().splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if line.startswith("@include"):
+            rows += pam_module_lines(line.split()[1], module, kind, (*seen, service))
+            continue
+        found = re.fullmatch(r"-?(\w+)\s+(\[[^]]*\]|\S+)\s+(\S+)\s*(.*)", line)
+        if found is None or kind not in (None, found[1]):
+            continue
+        if found[2] in ("include", "substack"):
+            rows += pam_module_lines(found[3], module, found[1], (*seen, service))
+        elif pathlib.Path(found[3]).name == module:
+            rows.append({"type": found[1], "control": found[2], "arguments": found[4].split(),
+                         "file": str(path), "line": line})
+    return rows
+
+
+def keyring_client(operation, secret=""):
+    """One KEYRING_CLIENT operation as the session user."""
+    run = subprocess.run(["runuser", "-u", OWNER.pw_name, "--", "env", f"XDG_RUNTIME_DIR={RUNTIME}",
+                          f"DBUS_SESSION_BUS_ADDRESS=unix:path={RUNTIME}/bus", sys.executable, "-I", "-c",
+                          KEYRING_CLIENT, operation], input=secret, capture_output=True, text=True, timeout=25,
+                         check=False)
+    if run.returncode != 0:
+        # The last line is the exception; it names the D-Bus error alone.
+        raise RuntimeError(f"keyring {operation} failed: {(run.stderr.strip().splitlines() or [''])[-1][-300:]}")
+    return json.loads(run.stdout)
+
+
+def keyring_state():
+    """The process that owns the secrets service, the login collection's own
+    Locked property, and whether the shell shows a keyring prompt. It never
+    starts the service: an activated daemon would prove nothing of the login."""
+    layers = json.loads(STATE.read_text()).get("layers") or []
+    row = {"daemon": None, "exists": False, "locked": None,
+           "prompt": any(layer.get("namespace") == KEYRING_PROMPT_LAYER for layer in layers)}
+    owner = bus_owner(KEYRING_BUS)
+    if owner is None:
+        return row
+    proc = pathlib.Path(f"/proc/{owner[1]}")
+    row["daemon"] = {"name": owner[0], "pid": owner[1], "uid": proc.stat().st_uid,
+                     "executable": os.readlink(proc / "exe"),
+                     "start_ticks": int((proc / "stat").read_text().rsplit(")", 1)[1].split()[19])}
+    get = ("busctl", "--user", "--auto-start=no", "get-property", KEYRING_BUS)
+    collections = shlex.split(call(*get, KEYRING_SERVICE, "org.freedesktop.Secret.Service", "Collections", user=True))
+    row["exists"] = KEYRING_LOGIN in collections[2:]
+    if row["exists"]:
+        row["locked"] = {"b true": True, "b false": False}.get(
+            call(*get, KEYRING_LOGIN, "org.freedesktop.Secret.Collection", "Locked", user=True))
+    return row
+
+
+def keyring_pam_records(*matches):
+    """pam_gnome_keyring.so's own journal records from root processes; _UID,
+    _PID and _EXE are journald's trusted fields. The module logs no password."""
+    lines = call("journalctl", "--boot", "--quiet", "--no-pager", "--output=json",
+                 "--output-fields=MESSAGE,_EXE,_PID", *matches, "_UID=0", "SYSLOG_FACILITY=10").splitlines()
+    return [{"message": row["MESSAGE"], "pid": int(row["_PID"]), "exe": row.get("_EXE")}
+            for row in map(json.loads, lines)
+            if type(row.get("MESSAGE")) is str and row["MESSAGE"].startswith("gkr-pam: ")][-40:]
+
+
+def keyring_start():
+    """What the login left, read before anything else, and the installed PAM
+    facts. It changes nothing."""
+    state = keyring_state()
+    if KEYRING_STATE.exists():
+        raise RuntimeError("the keyring gate has already begun")
+    service = pam_service_file(LOGIN_SERVICE)
+    if service is None:
+        raise RuntimeError(f"GDM's {LOGIN_SERVICE} PAM service is not installed")
+    leader = int(call("loginctl", "show-session", owner_login_session()["Id"], "--property=Leader", "--value"))
+    result = {"state": state, "session_uid": OWNER.pw_uid, "leader": leader,
+              "login_records": keyring_pam_records(f"_PID={leader}"),
+              "daemon_unit": user_unit("gnome-keyring-daemon.service"),
+              "pam_service": str(service),
+              "pam_service_owner": call("pacman", "-Q", call("pacman", "-Qqo", str(service))),
+              "pam_service_sha256": hashlib.sha256(service.read_bytes()).hexdigest(),
+              "pam_lines": pam_module_lines(LOGIN_SERVICE, KEYRING_MODULE),
+              "module_installed": (PAM_MODULE_DIR / KEYRING_MODULE).is_file(),
+              "package": call("pacman", "-Q", "gnome-keyring", check=False),
+              "failures": faillock_status()["count"]}
+    KEYRING_STATE.write_text(json.dumps({"since": time.time(), "failures": result["failures"], "sha256": None}))
+    return result
+
+
+def keyring_store():
+    """Add the test item to the login keyring. Its value is random, protects
+    nothing, and only its sha256 is kept."""
+    value, saved = uuid.uuid4().hex, json.loads(KEYRING_STATE.read_text())
+    KEYRING_STATE.write_text(json.dumps(saved | {"sha256": hashlib.sha256(value.encode()).hexdigest()}))
+    return keyring_client("store", value)
+
+
+def keyring_read():
+    return {"matches": keyring_client("read")["sha256"] == [json.loads(KEYRING_STATE.read_text())["sha256"]]}
+
+
+def keyring_records():
+    """The module's records since keyring-start."""
+    return {"records": keyring_pam_records(f"--since=@{json.loads(KEYRING_STATE.read_text())['since']:.6f}")}
+
+
+def keyring_stop():
+    """Delete the test item and leave the login keyring unlocked and no failed
+    password counted, whatever point the gate reached; safe to repeat."""
+    result = {"restored": True, "errors": [], "forced_unlock": False, "failures": None}
+    if not KEYRING_STATE.exists():
+        return result
+    errors = result["errors"]
+    try:
+        saved = json.loads(KEYRING_STATE.read_text())
+        result["failures"] = faillock_status()["count"]
+        if result["failures"] > saved["failures"]:
+            # The tally alone: V-LOCK-FAILLOCK already put faillock.conf back.
+            call("faillock", "--user", OWNER.pw_name, "--reset")
+    except (OSError, RuntimeError, ValueError, KeyError, subprocess.SubprocessError) as error:
+        errors.append(f"faillock: {type(error).__name__}: {error}"[:300])
+    try:
+        # Nothing in the keyring changed before keyring-store.
+        if json.loads(KEYRING_STATE.read_text())["sha256"] is not None:
+            state = keyring_state()
+            if state["locked"] is None:
+                raise RuntimeError(f"the login keyring is gone: {state}")
+            if state["locked"]:
+                result["forced_unlock"] = True
+                keyring_client("unlock", KEYRING_FIXTURE_PASSWORD)
+            left = keyring_client("delete")["left"]
+            if left:
+                errors.append(f"{left} test items are left in the login keyring")
+            if keyring_state()["locked"] is not False:
+                errors.append("the login keyring is still locked")
+    except (OSError, RuntimeError, ValueError, KeyError, subprocess.SubprocessError) as error:
+        errors.append(f"{type(error).__name__}: {error}"[:300])
+    if errors:
+        result["restored"] = False
+    else:
+        KEYRING_STATE.unlink()
+    return result
+
+
+# V-LOCK-USER-SWITCH (#366): what logind, the compositor and Tuna's login
+# screen say while the fixture user switches away and back. It changes no
+# configuration; userswitch-stop ends the login windows the switch made and
+# clears the one wrong password pam_faillock counted.
+USERSWITCH_STATE = pathlib.Path("/run/tuna-vm-userswitch.json")
+
+
+def userswitch_session(identity):
+    """A logind session's properties; {} once it is gone."""
+    description = call("loginctl", "show-session", identity, "--property=Id", "--property=User",
+                       "--property=Class", "--property=Service", "--property=Active",
+                       "--property=LockedHint", check=False)
+    return dict(item.split("=", 1) for item in description.splitlines() if "=" in item)
+
+
+def userswitch_sessions():
+    rows = call("loginctl", "list-sessions", "--no-legend", "--no-pager").splitlines()
+    return [properties for row in rows if row.split() if (properties := userswitch_session(row.split()[0]))]
+
+
+def userswitch_compositors(uid=None):
+    """A user's (by default the fixture user's) session compositors: not a
+    compositor's own child."""
+    found = {}
+    owner = OWNER.pw_uid if uid is None else uid
+    for pid in call("pgrep", "-u", str(owner), "-x", COMPOSITOR_COMM, check=False).splitlines():
+        process = greeter_process(pid)
+        if process is None:
+            continue
+        stat = (pathlib.Path(f"/proc/{pid}") / "stat").read_text().rsplit(")", 1)[1].split()
+        found[process["pid"]] = (process["ppid"], int(stat[19]))
+    return [{"pid": pid, "start_ticks": ticks}
+            for pid, (parent, ticks) in sorted(found.items()) if parent not in found]
+
+
+def userswitch_greeter(since, seat):
+    """The active login screen's page and users, and what every login screen
+    traced since `since` of verifying the fixture user. Its traces name no
+    password."""
+    def traces(*matches):
+        lines = call("journalctl", "--boot", "--quiet", "--no-pager", "--output=cat", *matches,
+                     check=False).splitlines()
+        return [line.removeprefix("tuna-greeter: ") for line in lines if line.startswith("tuna-greeter: ")]
+
+    result = {"page": None, "page_user": None, "users": []}
+    if seat.get("Class") == "greeter":
+        uid = int(seat["User"])
+        clients = [process["pid"] for process in greeter_processes([seat["User"]])["greeter_clients"]
+                   if process["uid"] == uid]
+        if clients:
+            for line in traces(f"_PID={max(clients)}"):
+                if line.startswith("greeter page "):
+                    page, _, user = line.removeprefix("greeter page ").partition(" user=")
+                    result["page"], result["page_user"] = page, user or None
+                elif line.startswith("greeter users names="):
+                    result["users"] = line.partition("=")[2].split(",")
+    lines = traces(f"--since=@{since:.6f}", f"_COMM={GREETER[:15]}")
+    channel = f"greeter verifier user={OWNER.pw_name} channel="
+    channels = [line.removeprefix(channel) for line in lines if line.startswith(channel)]
+    return result | {
+        "channel": channels[-1] if channels else None,
+        "reauthenticated": lines.count(f"greeter reauthenticated user={OWNER.pw_name}"),
+        "questions": sum(line.startswith("auth query service=password ") for line in lines),
+        "answers": lines.count("greeter answer service=gdm-password")}
+
+
+def userswitch_observe(since=None):
+    """The fixture user's login sessions, seat0's active session, the
+    compositor processes and lock, and the login screen. The seat is read
+    before the locks: the lock comes before the switch, so a login window seen
+    here is never beside a lock state from before it."""
+    if since is None:
+        since = json.loads(USERSWITCH_STATE.read_text())["since"]
+    active = call("loginctl", "show-seat", "seat0", "--property=ActiveSession", "--value", check=False)
+    seat = userswitch_session(active) if active else {}
+    sessions = userswitch_sessions()
+    state = json.loads(STATE.read_text())
+    return {"sessions": [{"id": row["Id"], "locked_hint": row.get("LockedHint"), "active": row.get("Active") == "yes"}
+                         for row in sessions
+                         if row.get("User") == str(OWNER.pw_uid) and row.get("Service") == LOGIN_SERVICE],
+            "seat_active": {"id": seat.get("Id"), "class": seat.get("Class"), "service": seat.get("Service")},
+            "compositors": userswitch_compositors(), "locked": state["locked"],
+            "power_save_mode": state.get("power_save_mode"),
+            "greeter": userswitch_greeter(since, seat),
+            "failures": faillock_status()["count"]}
+
+
+def userswitch_start():
+    """Record the session before the switch. It changes nothing."""
+    if USERSWITCH_STATE.exists():
+        raise RuntimeError("the user-switch gate has already begun")
+    since = time.time()
+    result = userswitch_observe(since)
+    if len(result["sessions"]) != 1:
+        raise RuntimeError(f"expected one {LOGIN_SERVICE} session of the user: {result['sessions']}")
+    USERSWITCH_STATE.write_text(json.dumps({
+        "since": since, "session": result["sessions"][0]["id"], "failures": result["failures"],
+        "greeters": [row["Id"] for row in userswitch_sessions() if row.get("Class") == "greeter"]}))
+    return result
+
+
+def userswitch_activate():
+    session = json.loads(USERSWITCH_STATE.read_text())["session"]
+    call("loginctl", "activate", session)
+    return {"activated": session}
+
+
+def userswitch_stop():
+    """End the login windows that appeared since userswitch-start, so the later
+    logout meets GDM as before, and clear the failed password; safe to
+    repeat."""
+    result = {"restored": True, "errors": [], "failures": None}
+    if not USERSWITCH_STATE.exists():
+        return result
+    errors = result["errors"]
+    try:
+        saved = json.loads(USERSWITCH_STATE.read_text())
+
+        def new_greeters():
+            return [row["Id"] for row in userswitch_sessions()
+                    if row.get("Class") == "greeter" and row["Id"] not in saved["greeters"]]
+        if faillock_status()["count"] > saved["failures"]:
+            call("faillock", "--user", OWNER.pw_name, "--reset")
+        result["failures"] = faillock_status()["count"]
+        for identity in new_greeters():
+            # GDM may end its own login window first.
+            call("loginctl", "terminate-session", identity, check=False)
+        deadline = time.monotonic() + 20
+        while new_greeters() and time.monotonic() < deadline:
+            time.sleep(0.5)
+        if new_greeters():
+            errors.append(f"login windows are left: {new_greeters()}")
+        if call("loginctl", "show-seat", "seat0", "--property=ActiveSession", "--value") != saved["session"]:
+            call("loginctl", "activate", saved["session"])
+    except (OSError, RuntimeError, ValueError, KeyError, subprocess.SubprocessError) as error:
+        errors.append(f"{type(error).__name__}: {error}"[:300])
+    if errors:
+        result["restored"] = False
+    else:
+        USERSWITCH_STATE.unlink()
+    return result
+
+
+# V-LOCK-SECOND-USER (#366): a throwaway second account that logs in while the
+# fixture user is switched away. It exists only between seconduser-start and
+# seconduser-stop; its password is set only in this test guest
+# (scripts/lib/vm_lock_second_user.py types it). The first user's side is
+# observed and restored by the userswitch-* operations.
+SECONDUSER = "tuna-zz-second"
+SECONDUSER_PASSWORD = "tunasecond"
+SECONDUSER_STATE = pathlib.Path("/run/tuna-vm-seconduser.json")
+SESSION_ENVIRONMENT = pathlib.Path("/usr/share/tuna-vm/environment.conf")
+
+
+def seconduser_account():
+    try:
+        return pwd.getpwnam(SECONDUSER)
+    except KeyError:
+        return None
+
+
+def seconduser_listed(uid):
+    """Whether AccountsService's cached list, the login screen's, has it."""
+    return f"/org/freedesktop/Accounts/User{uid}" in shlex.split(
+        call("busctl", "--system", "call", "org.freedesktop.Accounts", "/org/freedesktop/Accounts",
+             "org.freedesktop.Accounts", "ListCachedUsers"))
+
+
+def seconduser_start():
+    """Make the account with its password, its compositor state file for the
+    lane to read, and nothing that would open over its first desktop."""
+    if SECONDUSER_STATE.exists() or seconduser_account() is not None:
+        raise RuntimeError("the second account already exists")
+    SECONDUSER_STATE.write_text(json.dumps({"name": SECONDUSER}))
+    call("useradd", "-m", "-U", "-s", "/bin/bash", SECONDUSER)
+    # On stdin, so the password is in no argv.
+    subprocess.run(["chpasswd"], input=f"{SECONDUSER}:{SECONDUSER_PASSWORD}\n", check=True, capture_output=True,
+                   text=True, timeout=15)
+    entry = seconduser_account()
+    config = pathlib.Path(entry.pw_dir, ".config")
+    (config / "environment.d").mkdir(parents=True, exist_ok=True)
+    # The fixture session's state file and fixed locale, without its traces.
+    (config / "environment.d/90-tuna-vm.conf").write_text(
+        f"TUNA_COMPOSITOR_STATE=/run/user/{entry.pw_uid}/tuna-vm-state.json\nLC_ALL=C.UTF-8\nLANGUAGE=C\n")
+    (config / "gnome-initial-setup-done").write_text("yes\n")
+    call("chown", "-R", f"{SECONDUSER}:{SECONDUSER}", str(config))
+    # The welcome dialog would hold the keyboard. No pipes: what the private bus
+    # activates outlives gsettings and would hold them until the timeout.
+    # GIO_USE_VFS keeps gvfs from mounting into the user's runtime directory.
+    subprocess.run(["runuser", "-u", SECONDUSER, "--", "env", f"HOME={entry.pw_dir}", "GIO_USE_VFS=local",
+                    "dbus-run-session", "gsettings", "set", "org.gnome.shell",
+                    "welcome-dialog-last-shown-version", "999"],
+                   check=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                   timeout=30)
+    call("busctl", "--system", "call", "org.freedesktop.Accounts", "/org/freedesktop/Accounts",
+         "org.freedesktop.Accounts", "CacheUser", "s", SECONDUSER)
+    path = account_path(SECONDUSER)
+    await_fixture(lambda: seconduser_listed(entry.pw_uid) and account_property(path, "Locked") is False, 15,
+                  "AccountsService never listed the second account unlocked")
+    return {"name": SECONDUSER, "listed": True}
+
+
+def seconduser_observe():
+    """The second user's login sessions, compositor processes, its own
+    compositor's lock and whether its shell runs; a lock it cannot say is
+    None, never unlocked."""
+    uid = seconduser_account().pw_uid
+    try:
+        state = json.loads(pathlib.Path(f"/run/user/{uid}/tuna-vm-state.json").read_text())
+    except FileNotFoundError:
+        state = {}
+    return {"sessions": [{"id": row["Id"], "locked_hint": row.get("LockedHint"), "active": row.get("Active") == "yes"}
+                         for row in userswitch_sessions()
+                         if row.get("User") == str(uid) and row.get("Service") == LOGIN_SERVICE],
+            "compositors": userswitch_compositors(uid), "locked": state.get("locked"),
+            "overview_open": state.get("overview_open"),
+            "shell": bool(call("pgrep", "-u", str(uid), "-x", SHELL_GTK[:15], check=False))}
+
+
+def seconduser_shell_controls():
+    """shell-controls for the second user's shell, observed as that user."""
+    entry = seconduser_account()
+    runtime = f"/run/user/{entry.pw_uid}"
+    if json.loads(pathlib.Path(runtime, "tuna-vm-state.json").read_text())["locked"]:
+        raise RuntimeError("locked accessibility trees are never queried")
+    pids = call("pgrep", "-u", str(entry.pw_uid), "-x", SHELL_GTK[:15], check=False).split()
+    if len(pids) != 1:
+        raise RuntimeError("one second-user shell is required")
+    ticks = pathlib.Path(f"/proc/{pids[0]}/stat").read_text().rsplit(")", 1)[1].split()[19]
+    displays = [item.split(b"=", 1)[1].decode()
+                for item in pathlib.Path(f"/proc/{pids[0]}/environ").read_bytes().split(b"\0")
+                if item.startswith(b"WAYLAND_DISPLAY=")]
+    if len(displays) != 1:
+        raise RuntimeError("the shell's Wayland display is not one value")
+    receipt = json.loads(call("runuser", "-u", SECONDUSER, "--", "env", f"XDG_RUNTIME_DIR={runtime}",
+                              f"DBUS_SESSION_BUS_ADDRESS=unix:path={runtime}/bus", "/usr/libexec/tuna-vm-shell-focus",
+                              pids[0], ticks, SHELL_GTK, displays[0], "end-session"))
+    return {"public_controls": receipt["public_controls"]}
+
+
+def seconduser_stop():
+    """End the second user's sessions and remove the account and every trace
+    of it, until AccountsService no longer lists it; safe to repeat."""
+    entry = seconduser_account()
+    if entry is not None:
+        uid = entry.pw_uid
+        call("loginctl", "terminate-user", str(uid), check=False)
+
+        def ended():
+            return not other_user_sessions(uid) and not call("pgrep", "-u", str(uid), check=False)
+        try:
+            await_fixture(ended, 20, "the second user's session did not end")
+        except RuntimeError:
+            call("pkill", "-KILL", "-u", str(uid), check=False)
+            await_fixture(ended, 10, "the second user's session did not end")
+        call("userdel", "-r", SECONDUSER, check=False)
+        if seconduser_account() is not None:
+            raise RuntimeError("the second account was not removed")
+        await_fixture(lambda: not seconduser_listed(uid), 15,
+                      "AccountsService still lists the removed second account")
+    for trace in (ACCOUNTS_STATE / "users" / SECONDUSER, ACCOUNTS_STATE / "icons" / SECONDUSER):
+        trace.unlink(missing_ok=True)
+    SECONDUSER_STATE.unlink(missing_ok=True)
+    return {"removed": True}
+
+
 def privacy_get(key):
     return call("gsettings", "get", PRIVACY_SCHEMA, key, user=True)
 
@@ -1956,7 +2429,8 @@ def await_fixture(predicate, timeout, what):
 
 def fixture_action(action, *arguments):
     """One V-USB-PROTECTION, V-LOCK-FPRINT, V-LOCK-SMARTCARD-MISSING,
-    V-RETENTION, V-PRIVACY-PERSIST or V-DATETIME-PERSIST operation. A failed command reports itself and its
+    V-LOCK-KEYRING, V-LOCK-USER-SWITCH, V-LOCK-SECOND-USER, V-RETENTION, V-PRIVACY-PERSIST or V-DATETIME-PERSIST
+    operation. A failed command reports itself and its
     stderr, which the guest agent's exit status alone would lose; none of
     these commands sees a credential."""
     try:
@@ -1974,6 +2448,13 @@ FIXTURE_ACTIONS = {"usbguard-start": usbguard_start, "usbguard-observe": usbguar
                    "fprint-enrolled": fprint_enrolled, "fprint-stop": fprint_stop,
                    "smartcard-start": smartcard_start, "smartcard-loads": smartcard_loads,
                    "smartcard-stop": smartcard_stop,
+                   "keyring-start": keyring_start, "keyring-state": keyring_state, "keyring-store": keyring_store,
+                   "keyring-lock": lambda: keyring_client("lock"), "keyring-read": keyring_read,
+                   "keyring-records": keyring_records, "keyring-stop": keyring_stop,
+                   "userswitch-start": userswitch_start, "userswitch-observe": userswitch_observe,
+                   "userswitch-activate": userswitch_activate, "userswitch-stop": userswitch_stop,
+                   "seconduser-start": seconduser_start, "seconduser-observe": seconduser_observe,
+                   "seconduser-shell-controls": seconduser_shell_controls, "seconduser-stop": seconduser_stop,
                    "retention-start": retention_start, "retention-plugin": retention_plugin,
                    "retention-observe": retention_observe, "retention-empty": retention_empty,
                    "retention-stop": retention_stop,
@@ -3395,6 +3876,10 @@ def strip_client(action, nonce):
         owner = {"nonce": nonce, "fixture_mode": mode, "boot_id": pathlib.Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
                  "launch_state": "unknown", "launcher": None, "client": None, "core": strip_core(current)}
         strip_write_owner(owner, exclusive=True)
+        # The fixture turns Scrolling on: no card offering its tour (#2015)
+        # over the frames. An image from before the offer has no such key.
+        call("gsettings", "set", "org.tuna.shell.wm", "scrolling-tour-offer", "skip",
+             user=True, check=False)
         compositor = next(p for p in current["processes"] if p["executable"] == COMPOSITOR)
         launcher = subprocess.Popen(["runuser", "-u", OWNER.pw_name, "--", "env",
                                      f"XDG_RUNTIME_DIR={RUNTIME}",

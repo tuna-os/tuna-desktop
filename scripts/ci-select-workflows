@@ -23,10 +23,9 @@ import sys
 
 # ci.yml job id -> paths that select it (None: every pull request).
 WORKFLOWS = {
-    "actions-security": [".github/**", "**/.github/**", "**/action.yml", "**/action.yaml"],
     "ratchet": None,
     "coverage": [
-        "crates/**", "Cargo.*", "tests/coverage-floors.json", "scripts/tuna-coverage-report",
+        "crates/**", "Cargo.*", "rust-toolchain.toml", "tests/coverage-floors.json", "scripts/tuna-coverage-report",
         "scripts/tuna-security-artifacts", "scripts/tuna-test-strategy",
         "scripts/lib/tuna-coverage-tests.py", "scripts/lib/tuna-security-artifact-tests.py",
         ".github/workflows/measured-coverage.yml", ".github/actions/ci-tool/**",
@@ -34,7 +33,7 @@ WORKFLOWS = {
     ],
     "visual-capture": [
         "scripts/tuna-visual-capture*", "scripts/lib/tuna-visual-*", "docs/visual-capture-*",
-        ".github/workflows/visual-capture.yml",
+        ".github/workflows/visual-capture.yml", "rust-toolchain.toml",
     ],
     "site": [".github/workflows/pages.yml", "scripts/tuna-site", "scripts/lib/tuna-site-tests.py",
              "scripts/lib/parity_ledger.py", "site/**"],
@@ -56,7 +55,7 @@ WORKFLOWS = {
         "scripts/lib/tuna-wayland-adversary.c", "scripts/lib/tuna-service-stubs.py",
         "scripts/lib/tuna_process_metrics.py", "scripts/lib/tuna_display_state_watch.py",
         "scripts/lib/tuna_tablet_cycle.py", "scripts/lib/tuna-uinput-tablet.py",
-        ".github/workflows/stress.yml",
+        ".github/workflows/stress.yml", "rust-toolchain.toml",
     ],
     "fuzz": [
         "fuzz/**",

@@ -648,6 +648,44 @@ fn a_failed_save_leaves_local_files_held() {
     assert_eq!(f.remote.paths(), ["a.txt"]);
 }
 
+#[test]
+fn held_files_of_the_last_sync_are_accepted_only_as_listed() {
+    let mut f = Fixture::new(&[("a.txt", "theirs")]);
+    f.write("a.txt", "mine");
+    f.write("b.txt", "mine");
+    f.stop();
+    fs::remove_file(f.store()).unwrap();
+    f.start();
+    assert_eq!(f.drive().held_files(), None);
+    // The comparison fails, so the sync reports `a.txt` as failed, not as
+    // held. It is held all the same.
+    f.remote.during_next_fetch({
+        let remote = f.remote.clone();
+        move || remote.set_offline(true)
+    });
+    let report = f.drive().sync(&|_| {}).unwrap();
+    f.remote.set_offline(false);
+    assert_eq!(report.held, ["b.txt"]);
+    assert_eq!(report.failed.len(), 1, "{:?}", report.failed);
+    let held = ["a.txt".to_owned(), "b.txt".to_owned()];
+    assert_eq!(f.drive().held_files().unwrap(), held);
+    assert!(matches!(
+        f.drive().accept_held_files(&held[1..]),
+        Err(DriveError::HeldChanged)
+    ));
+    f.break_store();
+    assert!(matches!(
+        f.drive().accept_held_files(&held),
+        Err(DriveError::Local(_))
+    ));
+    assert!(f.drive().local_files_held());
+    assert_eq!(f.drive().held_files().unwrap(), held);
+    f.mend_store();
+    f.drive().accept_held_files(&held).unwrap();
+    assert!(!f.drive().local_files_held());
+    assert!(f.drive().held_files().unwrap().is_empty());
+}
+
 /// A restarted drive that lost its store, so that it holds `files`.
 fn held(remote: &[(&str, &str)], files: &[(&str, &str)]) -> Fixture {
     let mut f = Fixture::new(remote);

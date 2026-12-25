@@ -39,9 +39,11 @@ V-SOUND-PROFILE, V-SOUND-BALANCE and V-SOUND-PROFILE-RESTART), dispatch
 `gh workflow run ci.yml --ref main -f sound_gates_only=true`. That runs the
 `marlin-vm` lifecycle leg alone, plus `check` and the packages it needs
 (`scripts/ci-select-lanes --sound-gates-only`), and the report jobs of the
-report-only gates, `sound-profile-report`, `settings-network-report` and
-`sound-profile-restart-report`. So the same dispatch also measures
-V-SETTINGS-NETWORK, which switches the wired connection in GNOME Settings.
+report-only gates, `sound-profile-report`, `settings-users-report`,
+`settings-network-report` and `sound-profile-restart-report`. So the same
+dispatch also measures V-SETTINGS-USERS, which changes the user's Full Name in
+GNOME Settings, and V-SETTINGS-NETWORK, which switches the wired connection
+there.
 V-SOUND-FEEDBACK and V-SOUND-BALANCE are blocking gates: their results show in
 the `marlin-vm` job itself. In this dispatch only, a report whose gate did not
 pass fails, and its log ends with the evidence and the verdict line. It is a
@@ -125,6 +127,13 @@ only for `select-lanes`, `check` and `ratchet`. A pull request therefore merges 
 the proof lanes in GitHub's hosted queue. A red `proof-lanes` still shows on
 the pull request. See [ci-runners.md](../ci-runners.md#the-required-ci-gate).
 
+A dispatch on a pull request's head commit therefore reports its all-lanes
+verdict as a check named `ci-gate`, the same name as the pull request's
+required check from `pr-gate`. A red lane in that run can make the required
+check look red on the commit although `pr-gate` passed. To tell the two apart,
+open the check's log: `pr-gate` lists five jobs, the all-lanes job lists every
+lane. A new push gives the pull request a new head with its own `ci-gate`.
+
 ### Merge queue
 
 `ci` also runs on `merge_group`, the event GitHub raises for each merge
@@ -148,10 +157,10 @@ Two things to keep in mind:
   affordable; see [ci-runners.md](../ci-runners.md#what-a-merge-group-runs).
   A regression only the full battery catches shows on `main` after the
   merge, not in the queue.
-- Only `ci` reports on a merge group. The workflows `ci` calls on a pull
-  request (below) run on pull requests and on `main` only; requiring one of
-  them from the queue without adding `merge_group` holds every queued pull
-  request forever.
+- Only `ci` and `actions-security` report on a merge group. The workflows
+  `ci` calls on a pull request (below), except `ratchet`, run on pull
+  requests and on `main` only; requiring one of them from the queue without
+  running it on `merge_group` holds every queued pull request forever.
 
 `WorkflowSync.test_the_merge_queue_gets_its_required_check` in
 `scripts/lib/ci-select-lanes-tests.py` fails if the trigger is removed.
@@ -164,7 +173,6 @@ A pull request starts one workflow run, `ci`, and its `proof-lanes` check
 
 | `ci` job | Workflow | Runs when the change touches |
 |---|---|---|
-| `actions-security` | `actions-security.yml` | anything under `.github/`, `action.yml` files |
 | `ratchet` | `ratchet.yml` | every pull request and merge group |
 | `coverage` | `measured-coverage.yml` | `crates/`, `Cargo.*`, the coverage scripts and floors |
 | `visual-capture` | `visual-capture.yml` | the capture scripts, `docs/visual-capture-*` |
@@ -186,8 +194,12 @@ A called workflow's checks appear under the caller's job name, for example
 `ci / coverage / measured-coverage`. Inside it `github.workflow` is the
 caller's name (`ci`), so its `concurrency` group uses a literal prefix, and
 the caller job grants every permission the called jobs declare.
-`scripts/lib/ci-select-workflows-tests.py` checks both, and that no other
-workflow triggers on `pull_request`.
+`scripts/lib/ci-select-workflows-tests.py` checks both, and which workflows
+trigger on `pull_request`.
+
+`actions-security.yml` is not called by `ci`. It triggers itself on every
+pull request and merge group, with no paths filter, because the organization
+ruleset requires its checks by their exact names, `lockfile` and `zizmor`.
 
 ## Before opening a PR
 
@@ -482,6 +494,10 @@ neighbouring pixels below 16) while beside it they stay sharp (above 128),
 from `background-blur.png` (the rounded regions GTK 4.24 sends, at
 fractional scales and against GNOME 51 itself, are the `blur-parity`
 lane's: [Rounded background blur parity](parity-and-performance.md#rounded-background-blur-parity)).
+G-BACKGROUND-BLUR-CLONE: the overview preview of a clear window over bars (a
+subsurface below it), its left half a blur region, smooths the bars inside
+the region (contrast along a row below 40) and keeps them sharp beside it
+(above 150), from `background-blur-clone.png`.
 G-SYNCOBJ: the nested session's software
 renderer has no timeline syncobjs, so the compositor logs Mutter's reason
 (`explicit sync disabled: …`, one of `meta-wayland-linux-drm-syncobj.c`'s
@@ -642,7 +658,10 @@ mean step between neighbouring pixels inside and beside it
 shell blur off), G-BLUR-APPS (blurred, under 16, once
 `org.tuna.shell.blur enabled` is set, and sharp beside it),
 G-BLUR-APPS-LIST (sharp off the whitelist, blurred with `enable-all`,
-sharp again when blacklisted) and G-BLUR-STYLE (Blur my Shell's
+sharp again when blacklisted), G-BLUR-APPS-OVERVIEW (over a striped
+wallpaper, the window's overview preview keeps a contrast over 150 by
+default, under 60 with `blur-on-overview` set live, and over 150 again off
+the whitelist) and G-BLUR-STYLE (Blur my Shell's
 `brightness` 0.5 darkens the blurred backdrop by more than 30 grey levels;
 `sigma` 30 blurs with radius 60). G-BLUR-APPS-PIPELINE gives the
 applications part a half-red pipeline of its own, live: red leads green by
@@ -651,7 +670,10 @@ pipeline that does not exist. G-BLUR-APPS-REFRACTION gives it a pipeline of
 refraction alone and raises its strength from 0 to 1, live: the 12 pixels
 inside the window's left edge at mid-height change by more than 40 grey
 levels on average, its centre (60 px or more from every edge) by under 4,
-and the stripes stay sharp.
+and the stripes stay sharp. Then `backdrop_zoom` 2, set live, changes the
+centre by more than 40. Last `fresnel_angle` -90 with `fresnel_width` 6, set
+live, changes the left edge by more than 3 and the centre by under 4. Then
+`reach` 200, set live, changes the left edge by more than 10.
 
 `scripts/tuna-gtk-shell-proof --color-filter-only --artifacts DIR` maps a
 window of three bands (red, green, blue) and reads them back from the

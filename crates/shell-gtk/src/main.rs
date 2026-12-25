@@ -118,6 +118,7 @@ mod bt_menu;
 mod caffeine;
 mod calendar;
 mod captive_portal;
+mod card_expand;
 mod cli;
 mod clipboard;
 mod clipboard_consent;
@@ -142,6 +143,7 @@ mod fonts;
 mod gradia;
 mod grid_animation;
 mod grid_pager;
+mod grid_slide;
 mod group_animation;
 mod high_contrast;
 mod hotplug_sniffer;
@@ -213,6 +215,7 @@ mod screenshot_request;
 mod screenshot_screens;
 mod screenshot_selection;
 mod screenshot_ui;
+mod search_fade;
 mod search_nav;
 mod services;
 mod settings_probe;
@@ -222,6 +225,7 @@ mod shortcut_consent;
 mod shortcuts_overlay;
 mod sound_feedback;
 mod startup_animation;
+mod status_shapes;
 mod strip_focus_mode;
 mod strip_minimap;
 mod strip_position;
@@ -643,6 +647,8 @@ fn attach_control() -> Option<ControlClient> {
 
 struct Shell {
     control: Option<ControlClient>,
+    /// Switch User… between its lock request and the lock.
+    switch_wait: Rc<user_switch::LockWait>,
     pills: Rc<ws_dots::Indicator>,
     pill_state: Vec<bool>,
 }
@@ -653,11 +659,28 @@ type SentBlurStyle = (u64, (u32, u32));
 type SentBlurParts = (u64, Vec<tuna_shell_control::BlurPartStyle>);
 /// The parts with a static blur last sent, the same way.
 type SentStaticBlur = (u64, tuna_shell_control::features::static_blur::StaticBlur);
+type SentOverviewWindowBlur = (
+    u64,
+    tuna_shell_control::features::overview_window_blur::OverviewWindowBlur,
+);
+type SentRefractionSampling = (
+    u64,
+    tuna_shell_control::features::refraction_sampling::RefractionSampling,
+);
+type SentRefractionShape = (
+    u64,
+    tuna_shell_control::features::refraction_shape::RefractionShape,
+);
+type SentRefractionLighting = (
+    u64,
+    tuna_shell_control::features::refraction_lighting::RefractionLighting,
+);
 /// The overview blur last sent: connection generation, sigma and
 /// brightness (or off).
 type SentOverviewBlur = (u64, Option<(u32, u32)>);
 /// The lock background's blur last sent, the same way (off: GNOME's).
 type SentLockBlur = (u64, Option<(u32, u32)>);
+type SentLockEffects = (u64, tuna_shell_control::features::lock_effects::LockEffects);
 
 /// The Activities span last sent: connection generation, start, width.
 type SentActivitiesBounds = (u64, (u32, u32));
@@ -779,6 +802,21 @@ impl overview::OverviewActions for ShellActions {
             .iter()
             .find(|w| w.active)
             .map(|w| w.id)
+    }
+
+    fn on_this_workspace(&self, id: u64) -> bool {
+        self.0
+            .borrow()
+            .control
+            .as_ref()
+            .is_some_and(|c| c.model().is_here(id))
+    }
+
+    fn raise_order(&self, windows: Vec<u64>) -> Vec<u64> {
+        match self.0.borrow().control.as_ref() {
+            Some(control) => control.model().raise_order(windows),
+            None => windows,
+        }
     }
 
     fn mru(&self) -> Vec<u64> {
@@ -1229,6 +1267,40 @@ fn render_pills(shell: &mut Shell) {
     shell.pill_state = wanted;
 }
 
+/// The compositor's workspaces and windows, for scroll mode's tour.
+fn tour_desktop(model: &tuna_shell_host::model::ShellModel) -> layout_tour::Desktop {
+    layout_tour::Desktop {
+        active: model.active_workspace(),
+        workspaces: model.workspaces().to_vec(),
+        windows: model
+            .windows()
+            .iter()
+            .map(|window| layout_tour::DesktopWindow {
+                id: window.id,
+                workspace: window.workspace,
+                focused: window.active,
+                everywhere: window.on_all_workspaces,
+                title: window.title.clone(),
+            })
+            .collect(),
+    }
+}
+
+/// Send scroll mode's tour's workspace and window commands.
+fn connect_tour(tour: &Rc<layout_tour_window::LayoutTourWindow>, shell: &Rc<RefCell<Shell>>) {
+    let (focus, activate) = (shell.clone(), shell.clone());
+    tour.connect_compositor(
+        move |workspace| {
+            let mut shell = focus.try_borrow_mut().ok()?;
+            shell.control.as_mut()?.focus_workspace(workspace).ok()
+        },
+        move |window| {
+            let mut shell = activate.try_borrow_mut().ok()?;
+            shell.control.as_mut()?.activate_window(window).ok()
+        },
+    );
+}
+
 /// The active workspace's position among the compositor's, which the
 /// `workspace-names` entries go by.
 fn active_workspace_position(shell: &Shell) -> Option<usize> {
@@ -1295,22 +1367,13 @@ fn calendar_popover(
 }
 
 /// `Shell.App.activate()` for a media player's app (mpris.js `raise`):
-/// raise the app's newest window when it runs, else launch it.
+/// raise the app's window when it runs, else launch it.
 fn activate_app(shell: &RefCell<Shell>, entry: &tuna_shell_host::apps::AppEntry) {
-    let app_id = entry
-        .app_id
-        .strip_suffix(".desktop")
-        .unwrap_or(&entry.app_id);
     let mut shell = shell.borrow_mut();
-    let window = shell.control.as_ref().and_then(|control| {
-        control
-            .model()
-            .windows()
-            .iter()
-            .rev()
-            .find(|w| control.model().window_app(w.id).as_deref() == Some(app_id))
-            .map(|w| w.id)
-    });
+    let window = shell
+        .control
+        .as_ref()
+        .and_then(|control| control.model().app_window(&entry.app_id));
     match (window, shell.control.as_mut()) {
         (Some(id), Some(control)) => {
             let _ = control.activate_window(id);
@@ -1600,8 +1663,8 @@ struct QsGrid {
     /// The headings of [`QS_CATEGORIES`].
     headings: [gtk::Label; QS_CATEGORIES.len()],
     edit_button: gtk::Button,
-    /// The panel's menus outside the grid (power, sound), which dim it
-    /// too: the editor opens with every menu closed.
+    /// The panel's menus outside the grid (power, sound, brightness),
+    /// which dim it too: the editor opens with every menu closed.
     panel_menus: RefCell<Vec<gtk::Box>>,
 }
 
@@ -1735,10 +1798,9 @@ impl QsGrid {
         tile.outer.connect_visible_notify(move |_| this.relayout());
         if let Some(menu) = menu {
             let this = self.clone();
-            menu.connect_visible_notify(move |_| {
-                this.relayout();
-                this.sync_dimmed();
-            });
+            let grid = this.clone();
+            menu.connect_visible_notify(move |_| grid.relayout());
+            transient::connect_submenu_open(&menu, move |_| this.sync_dimmed());
         }
         self.sync_settings();
     }
@@ -1771,20 +1833,22 @@ impl QsGrid {
         self.sync_dimmed();
     }
 
-    /// Whether one of the grid's menus is open.
-    fn menu_open(&self) -> bool {
-        self.items
-            .borrow()
-            .iter()
-            .any(|item| item.menu.as_ref().is_some_and(|menu| menu.is_visible()))
-    }
-
-    /// Dim the panel while one of the grid's menus is open.
+    /// Dim the panel while any of its menus is open, in the grid or
+    /// outside it.
     fn sync_dimmed(&self) {
         let Some(panel) = self.panel.upgrade() else {
             return;
         };
-        if self.menu_open() {
+        // A closing menu no longer holds the dim: GNOME undims as it
+        // starts to close.
+        let dims = self
+            .items
+            .borrow()
+            .iter()
+            .filter_map(|item| item.menu.as_ref())
+            .chain(self.panel_menus.borrow().iter())
+            .any(transient::submenu_is_open);
+        if dims {
             panel.add_css_class(QS_DIMMED);
         } else {
             panel.remove_css_class(QS_DIMMED);
@@ -1894,10 +1958,12 @@ impl QsGrid {
         quick_settings_move(&registered, &self.stored("layout"), id, direction)
     }
 
-    /// Close `menu`, one of the panel's outside the grid, when the
-    /// editor opens.
-    fn close_while_editing(&self, menu: &gtk::Box) {
+    /// Take on `menu`, one of the panel's outside the grid: it dims the
+    /// panel while open and closes when the editor opens.
+    fn add_panel_menu(self: &Rc<Self>, menu: &gtk::Box) {
         self.panel_menus.borrow_mut().push(menu.clone());
+        let this = self.clone();
+        transient::connect_submenu_open(menu, move |_| this.sync_dimmed());
     }
 
     /// Show the editor in the grid's place.
@@ -2251,27 +2317,24 @@ fn quick_settings_popover(
                 return;
             }
             // Lock first (`Main.screenShield.lock(false)`, which declines
-            // while `disable-lock-screen` is set), then go to the login
-            // screen. A lock that cannot be requested keeps this session.
-            if lockdown::read().entry_visibility().lock_screen {
-                let requested = shell.borrow_mut().control.as_mut().map(|c| c.lock());
-                match requested {
-                    Some(Ok(_)) => {}
-                    Some(Err(e)) => {
-                        eprintln!("tuna-shell-gtk: switch user: lock failed: {e}; not switching");
-                        return;
-                    }
-                    None => {
-                        eprintln!(
-                            "tuna-shell-gtk: switch user: no compositor to lock; not switching"
-                        );
-                        return;
-                    }
-                }
-            } else {
+            // while `disable-lock-screen` is set). The compositor's locked
+            // state then brings the login screen (`LockWait::confirmed`);
+            // without it this session stays.
+            if !lockdown::read().entry_visibility().lock_screen {
                 eprintln!("tuna-shell-gtk: switch user: screen lock is locked down, not locking");
+                user_switch::goto_login_session();
+                return;
             }
-            user_switch::goto_login_session();
+            let mut shell = shell.borrow_mut();
+            match shell.control.as_mut().map(|c| c.lock()) {
+                Some(Ok(request)) => shell.switch_wait.start(request),
+                Some(Err(e)) => {
+                    eprintln!("tuna-shell-gtk: switch user: lock failed: {e}; not switching");
+                }
+                None => {
+                    eprintln!("tuna-shell-gtk: switch user: no compositor to lock; not switching");
+                }
+            }
         });
     }
     let power_menu = power_menu_box.revealer.clone();
@@ -2283,16 +2346,6 @@ fn quick_settings_popover(
         on_popup_menu_key(&power, move || {
             motion.set_open(true);
             true
-        });
-    }
-    {
-        let popover = popover.clone();
-        power_menu.connect_visible_notify(move |menu| {
-            if menu.is_visible() {
-                popover.add_css_class(QS_DIMMED);
-            } else {
-                popover.remove_css_class(QS_DIMMED);
-            }
         });
     }
     {
@@ -2666,6 +2719,7 @@ fn quick_settings_popover(
     let cloud_drives = {
         let popover = popover.clone();
         cloud_drives::CloudDrives::new(
+            app.upcast_ref(),
             cloud_tile.clone(),
             &cloud_menu_ui.section,
             notify.clone(),
@@ -2809,9 +2863,9 @@ fn quick_settings_popover(
             remove: Rc::new(move |outer| remove.remove(outer)),
         });
     }
-    // While a toggle menu is open GNOME dims everything else in the
-    // panel (brightness -0.4): the grid dims for its own menus and
-    // closes them with the panel (`QsGrid`). Selecting an item closes
+    // While a menu is open GNOME dims everything else in the panel
+    // (brightness -0.4): `QsGrid` dims for its toggles' menus and the
+    // panel's others (`add_panel_menu`). Selecting an item closes
     // the panel, as PopupMenu activation does.
     for (_, button, _) in &power_items {
         let popover = popover.clone();
@@ -2822,30 +2876,10 @@ fn quick_settings_popover(
         power_settings.connect_clicked(move |_| popover.popdown());
     }
     // The sound output menu hangs off the volume slider, not the grid,
-    // and dims the panel and resets on close the same way.
-    {
-        let popover = popover.clone();
-        sound_menu_ui.revealer.connect_visible_notify(move |menu| {
-            if menu.is_visible() {
-                popover.add_css_class(QS_DIMMED);
-            } else {
-                popover.remove_css_class(QS_DIMMED);
-            }
-        });
-    }
+    // and resets on close the same way.
     {
         let menu = sound_menu_ui.revealer.clone();
         popover.connect_closed(move |_| menu.set_visible(false));
-    }
-    {
-        let popover = popover.clone();
-        input_menu_ui.revealer.connect_visible_notify(move |menu| {
-            if menu.is_visible() {
-                popover.add_css_class(QS_DIMMED);
-            } else {
-                popover.remove_css_class(QS_DIMMED);
-            }
-        });
     }
     {
         let menu = input_menu_ui.revealer.clone();
@@ -3094,7 +3128,7 @@ fn quick_settings_popover(
         &input_menu_ui.revealer,
         &brightness_menu_ui.revealer,
     ] {
-        grid.close_while_editing(menu);
+        grid.add_panel_menu(menu);
     }
     // Everything but an open toggle menu dims with the panel.
     // The toggles dim with the grid that holds them (`QsGrid::add`).
@@ -3300,6 +3334,7 @@ fn build(app: &adw::Application) {
             gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
         );
         high_contrast::install(&display, settings(A11Y_INTERFACE_SCHEMA));
+        status_shapes::install(settings(A11Y_INTERFACE_SCHEMA));
         // GNOME Shell's bundled icons (dark-mode, screenshooter...).
         register_resource(bundled_resource!("icons.gresource")).ok();
         gtk::IconTheme::for_display(&display).add_resource_path("/org/tuna/Shell/icons");
@@ -3425,6 +3460,7 @@ fn build(app: &adw::Application) {
     pills.add_css_class("ws-pills");
     let shell = Rc::new(RefCell::new(Shell {
         control: attach_control(),
+        switch_wait: Rc::default(),
         pills: ws_dots::Indicator::new(pills.clone()),
         pill_state: Vec::new(),
     }));
@@ -3830,6 +3866,7 @@ fn build(app: &adw::Application) {
         },
         &extension_host,
     );
+    connect_tour(&layout_tour, &shell);
     let system = panel_menu_button(&indicators, "System", &qs);
 
     // GNOME's screen recorder (org.gnome.Shell.Screencast) and its
@@ -4784,6 +4821,10 @@ fn build(app: &adw::Application) {
     let run_dialog = run_dialog::RunDialog::new(app.upcast_ref(), session_limits_enabled);
     // Tuna's Super+? keyboard shortcuts overlay.
     let shortcuts_overlay = shortcuts_overlay::ShortcutsOverlay::new(app.upcast_ref());
+    if layout_tour.available() {
+        let layout_tour = layout_tour.clone();
+        shortcuts_overlay.set_tour(move || layout_tour.start());
+    }
 
     // GNOME's on-screen keyboard (#349): typed through the compositor,
     // following its input-method focus and the current input source.
@@ -4827,13 +4868,10 @@ fn build(app: &adw::Application) {
                 release_panel_focus(&panel_window, &held);
             }
             if group == Group::Windows {
-                // `focus_default_window`: the focused window keeps the
-                // keyboard; with none, the most recent one takes it.
+                // `focus_default_window`
                 let mut shell = shell.borrow_mut();
                 if let Some(control) = shell.control.as_mut() {
-                    let model = control.model();
-                    let unfocused = !model.windows().iter().any(|w| w.active);
-                    if let Some(id) = model.mru_order().first().copied().filter(|_| unfocused) {
+                    if let Some(id) = control.model().default_window() {
                         let _ = control.activate_window(id);
                     }
                 }
@@ -4865,6 +4903,7 @@ fn build(app: &adw::Application) {
         let fired_accelerator: Rc<RefCell<String>> = Rc::new(RefCell::new(String::new()));
         let run: Rc<dyn Fn(keybindings::Action, u32)> = {
             let input_sources = input_sources.clone();
+            let layout_tour = layout_tour.clone();
             let monitor_switch_popup = monitor_switch_popup.clone();
             let fired_accelerator = fired_accelerator.clone();
             let (shell, overview_ui, clock, system) = (
@@ -4984,19 +5023,13 @@ fn build(app: &adw::Application) {
                     }
                     Action::SwitchToApplication(n) => {
                         let Some(entry) = dash_entry(n) else { return };
-                        // Its newest window when it runs, else a launch;
+                        // Its window when it runs, else a launch;
                         // the overview steps aside either way.
-                        let window = shell.borrow().control.as_ref().and_then(|c| {
-                            c.model()
-                                .windows()
-                                .iter()
-                                .rev()
-                                .find(|w| {
-                                    c.model().window_app(w.id).as_deref()
-                                        == Some(entry.app_id.as_str())
-                                })
-                                .map(|w| w.id)
-                        });
+                        let window = shell
+                            .borrow()
+                            .control
+                            .as_ref()
+                            .and_then(|c| c.model().app_window(&entry.app_id));
                         let mut shell = shell.borrow_mut();
                         if let Some(control) = shell.control.as_mut() {
                             match window {
@@ -5017,6 +5050,8 @@ fn build(app: &adw::Application) {
                             let _ = tuna_shell_host::apps::launch(&entry);
                         }
                     }
+                    // A practice window of scroll mode's tour has no app.
+                    Action::NewWindowOfFocusedApp if layout_tour.new_window() => {}
                     Action::NewWindowOfFocusedApp => {
                         let app_id = shell.borrow().control.as_ref().and_then(|control| {
                             let model = control.model();
@@ -5807,10 +5842,15 @@ fn build(app: &adw::Application) {
         let blur_style_sent: Rc<Cell<Option<SentBlurStyle>>> = Rc::default();
         let blur_parts_sent: Rc<RefCell<Option<SentBlurParts>>> = Rc::default();
         let static_blur_sent: Rc<Cell<Option<SentStaticBlur>>> = Rc::default();
+        let overview_window_blur_sent: Rc<Cell<Option<SentOverviewWindowBlur>>> = Rc::default();
+        let refraction_sampling_sent: Rc<Cell<Option<SentRefractionSampling>>> = Rc::default();
+        let refraction_shape_sent: Rc<Cell<Option<SentRefractionShape>>> = Rc::default();
+        let refraction_lighting_sent: Rc<Cell<Option<SentRefractionLighting>>> = Rc::default();
         let blur_effects_sent: Rc<Cell<Option<(u64, tuna_shell_control::BlurEffects)>>> =
             Rc::default();
         let overview_blur_sent: Rc<Cell<Option<SentOverviewBlur>>> = Rc::default();
         let lock_blur_sent: Rc<Cell<Option<SentLockBlur>>> = Rc::default();
+        let lock_effects_sent: Rc<Cell<Option<SentLockEffects>>> = Rc::default();
         let dock_pressure_sent: Rc<Cell<Option<(u64, u32)>>> = Rc::default();
         let clipboard_sent: Rc<Cell<Option<(u64, ClipboardWire)>>> = Rc::default();
         let clipboard_clients_sent: Rc<RefCell<Option<SentClipboardClients>>> = Rc::default();
@@ -5971,6 +6011,7 @@ fn build(app: &adw::Application) {
                     .as_ref()
                     .is_some_and(|c| c.lock_screen_shown());
                 let auth_generation = shell.control.as_ref().map(|c| c.connection_generation());
+                let switch_wait = shell.switch_wait.clone();
                 let authoritative_lock = shell
                     .control
                     .as_ref()
@@ -6112,6 +6153,9 @@ fn build(app: &adw::Application) {
                     lock_ui.sync(locked);
                     polkit_agent.set_locked(locked);
                     lock_ui.resume_verification();
+                    if switch_wait.confirmed(locked) {
+                        user_switch::goto_login_session();
+                    }
                 }
                 // GNOME runs automount and autorun only in the `user`
                 // session mode, never under the lock screen.
@@ -6190,8 +6234,17 @@ fn build(app: &adw::Application) {
                     resize_popup_ui.set(popup.as_ref());
                 }
                 // Scroll mode's tour goes on with what the user did.
+                let tour_desktop = shell_rc
+                    .borrow()
+                    .control
+                    .as_ref()
+                    .map(|c| tour_desktop(c.model()));
+                if let Some(desktop) = tour_desktop {
+                    layout_tour.observe(desktop);
+                }
                 layout_tour.set_locked(locked);
                 layout_tour.handle(layout_events);
+                layout_tour.command_results(&results);
                 // GNOME's remote access indicators: a new connection
                 // replays the grants still active.
                 remote_access.sync_connection(auth_generation);
@@ -6274,6 +6327,7 @@ fn build(app: &adw::Application) {
                         locked,
                     );
                     lock_ui.command_result(id, applied);
+                    switch_wait.answered(id, applied);
                     pad_osd_service.command_result(id, applied);
                     // The compositor installs a grab table before it answers.
                     gnome_shell.command_result(id, applied);
@@ -6333,6 +6387,39 @@ fn build(app: &adw::Application) {
                                     *blur_parts_sent.borrow_mut() = Some(key);
                                 }
                             }
+                            // Where its refraction looks up the backdrop,
+                            // sent as the static blur is.
+                            let key = (
+                                control.connection_generation(),
+                                shell_blur.refraction_sampling(),
+                            );
+                            if refraction_sampling_sent.get() != Some(key)
+                                && control.send_feature(&key.1).is_ok()
+                            {
+                                refraction_sampling_sent.set(Some(key));
+                            }
+                            // How its refraction's glass is shaped, the
+                            // same way.
+                            let key = (
+                                control.connection_generation(),
+                                shell_blur.refraction_shape(),
+                            );
+                            if refraction_shape_sent.get() != Some(key)
+                                && control.send_feature(&key.1).is_ok()
+                            {
+                                refraction_shape_sent.set(Some(key));
+                            }
+                            // How its refraction lights the glass, the
+                            // same way.
+                            let key = (
+                                control.connection_generation(),
+                                shell_blur.refraction_lighting(),
+                            );
+                            if refraction_lighting_sent.get() != Some(key)
+                                && control.send_feature(&key.1).is_ok()
+                            {
+                                refraction_lighting_sent.set(Some(key));
+                            }
                             // Its static blur. A compositor without the
                             // feature is sent nothing and blurs live; one
                             // that has not listed its features yet
@@ -6343,6 +6430,17 @@ fn build(app: &adw::Application) {
                             {
                                 static_blur_sent.set(Some(key));
                             }
+                            // Whether blurred windows stay so in the overview,
+                            // sent as the static blur is.
+                            let key = (
+                                control.connection_generation(),
+                                shell_blur.overview_window_blur(),
+                            );
+                            if overview_window_blur_sent.get() != Some(key)
+                                && control.send_feature(&key.1).is_ok()
+                            {
+                                overview_window_blur_sent.set(Some(key));
+                            }
                             // Blur my Shell's overview: the compositor
                             // blurs the wallpaper behind the overview.
                             let key = (control.connection_generation(), shell_blur.overview_blur());
@@ -6350,6 +6448,14 @@ fn build(app: &adw::Application) {
                                 && control.set_overview_blur(key.1).is_ok()
                             {
                                 overview_blur_sent.set(Some(key));
+                            }
+                            // Its lockscreen's colour, noise and luminosity,
+                            // sent as the static blur is.
+                            let key = (control.connection_generation(), shell_blur.lock_effects());
+                            if lock_effects_sent.get() != Some(key)
+                                && control.send_feature(&key.1).is_ok()
+                            {
+                                lock_effects_sent.set(Some(key));
                             }
                             // Its lockscreen: the lock background's look,
                             // while locked too.
@@ -7031,7 +7137,7 @@ mod qs_grid_tests {
         let wifi = QsMenu::new("network-wireless-symbolic", "Wi-Fi");
         fixture.add("wifi", "Connectivity", "Wi-Fi", Some(&wifi));
         let sound = QsMenu::new("audio-headphones-symbolic", "Sound Output");
-        fixture.grid.close_while_editing(&sound.revealer);
+        fixture.grid.add_panel_menu(&sound.revealer);
         for menu in [&wifi, &sound] {
             menu.revealer.set_visible(true);
         }
@@ -7144,6 +7250,39 @@ mod qs_grid_tests {
         assert!(!grid.edit_button.get_visible());
     }
 
+    /// The menus outside the grid (power, sound output and input,
+    /// brightness) dim the panel as the grid's do: until they start to
+    /// close, and never brightening it under another open menu.
+    fn panel_menus_dim_like_the_grids(grid: &Rc<QsGrid>, panel: &gtk::Popover, wifi: &QsMenu) {
+        let power = QsMenu::new("system-shutdown-symbolic", "Power Off");
+        let sound = QsMenu::new("audio-headphones-symbolic", "Sound Output");
+        for menu in [&power, &sound] {
+            grid.add_panel_menu(&menu.revealer);
+        }
+        let dimmed = || panel.has_css_class(QS_DIMMED);
+        for menu in [&power, &sound] {
+            menu.revealer.set_visible(true);
+            assert!(dimmed(), "an open panel menu leaves the panel bright");
+            menu.motion.set_open(false);
+            assert!(menu.revealer.is_visible(), "the menu closed at once");
+            assert!(!dimmed(), "a closing panel menu still dims the panel");
+            menu.motion.set_open(true);
+            assert!(dimmed(), "reopened while closing, the panel is bright");
+            menu.revealer.set_visible(false);
+            assert!(!dimmed(), "a closed panel menu leaves the panel dimmed");
+        }
+        for (closed, open) in [(&sound, wifi), (wifi, &sound), (&power, &sound)] {
+            open.revealer.set_visible(true);
+            closed.revealer.set_visible(true);
+            closed.motion.set_open(false);
+            assert!(dimmed(), "closing one menu brightens another's panel");
+            closed.revealer.set_visible(false);
+            assert!(dimmed(), "a closed menu brightens another's panel");
+            open.revealer.set_visible(false);
+            assert!(!dimmed());
+        }
+    }
+
     /// The gtk-shell job runs this under private Xvfb/D-Bus with
     /// `TUNA_REQUIRE_QS_DIM=1` and requires its pass marker; anywhere
     /// else it skips.
@@ -7219,6 +7358,22 @@ mod qs_grid_tests {
                 "a closed menu leaves the panel dimmed"
             );
         }
+        // GNOME starts undimming as the menu starts to close, not once it
+        // has closed (popup-motion-reference.json, quick-submenu-close).
+        wifi_menu.revealer.set_visible(true);
+        wifi_menu.motion.set_open(false);
+        assert!(wifi_menu.revealer.is_visible(), "the menu closed at once");
+        assert!(
+            !panel.has_css_class(QS_DIMMED),
+            "a closing menu still holds the panel dimmed"
+        );
+        wifi_menu.motion.set_open(true);
+        assert!(
+            panel.has_css_class(QS_DIMMED),
+            "a menu reopened while closing leaves the panel bright"
+        );
+        wifi_menu.revealer.set_visible(false);
+        panel_menus_dim_like_the_grids(&grid, &panel, &wifi_menu);
         // Closing the panel closes its open menu and undims it.
         printers_menu.revealer.set_visible(true);
         panel.emit_by_name::<()>("closed", &[]);

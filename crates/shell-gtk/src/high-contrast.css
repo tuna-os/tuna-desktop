@@ -241,3 +241,334 @@ window.tuna-end-session entry:focus-within,
 window.tuna-audio-device-selection .audio-selection-device:focus {
   box-shadow: inset 0 0 0 2px mix(@accent_bg_color, #ffffff, 0.4);
 }
+
+/* The switchers and the OSD-style popups. GNOME 51's %osd_panel
+   (_common.scss): black ($osd_bg_color) inside 2px of $hc_inset_color.
+   Its 2px are a border; here they are the 1px border style.css has and
+   1px of inset inside it, so nothing resizes. The list drawn over the
+   window previews (.switcher-icons) stays unpainted. */
+window.tuna-switcher .switcher-list:not(.switcher-icons),
+window.tuna-osd .osd-window,
+window.tuna-resize-popup .resize-popup,
+window.tuna-workspace-popup .workspace-switcher {
+  background-color: #000000;
+  border-color: rgba(255, 255, 255, 0.4);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.4);
+}
+/* The lists keep their drop shadow. */
+window.tuna-switcher .switcher-list:not(.switcher-icons) {
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.4), 0 8px 8px 0 rgba(0, 0, 0, 0.2);
+}
+/* The selected item (_switcher-popup.scss): 30% white for 20%, inside
+   the 1px inset of its checked button. */
+window.tuna-switcher .item-box.selected {
+  background-color: rgba(255, 255, 255, 0.3);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.4);
+}
+
+/* The window menu, as the panel menus above. */
+window.tuna-window-menu .popup-menu-content {
+  background-color: #1a1a1a;
+  border-color: rgba(255, 255, 255, 0.5);
+  box-shadow: none;
+}
+window.tuna-window-menu button.popup-menu-item:hover:not(:disabled),
+window.tuna-window-menu button.popup-menu-item:focus {
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.4);
+}
+window.tuna-window-menu .popup-separator-menu-item-separator {
+  background-color: rgba(255, 255, 255, 0.5);
+}
+
+/* %osd_panel (_screenshot.scss extends it), as the switchers above. */
+window.tuna-screenshot-ui .screenshot-ui-panel,
+window.tuna-strip-minimap .strip-minimap {
+  background-color: #000000;
+  border-color: rgba(255, 255, 255, 0.4);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.4);
+}
+/* Not checked against upstream: GNOME's monitor labels are accent fills
+   with no High Contrast rule, and Tuna's are not. %osd_panel's black and
+   2px outline. */
+window.tuna-monitor-label .osd-monitor-label {
+  background-color: #000000;
+  box-shadow: inset 0 0 0 2px rgba(255, 255, 255, 0.4);
+}
+/* The minimap is Tuna's own, so none of this is from upstream: the
+   documented 40% inset on each column, white around the selected one and
+   the part in view. */
+window.tuna-strip-minimap .strip-minimap-column {
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.4);
+}
+window.tuna-strip-minimap .strip-minimap-column.selected {
+  box-shadow: inset 0 0 0 2px #ffffff;
+}
+window.tuna-strip-minimap .strip-minimap-view {
+  border-color: #ffffff;
+}
+
+/* The pad OSD's controls (draw_hc_inset); the backdrop over the monitor
+   stays as it is. Its menus are drawn like the panel's. */
+window.tuna-pad-osd button:not(:disabled),
+window.tuna-pad-osd entry {
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.4);
+}
+/* Their items, outlined only on hover or focus, not at rest like the
+   controls. */
+window.tuna-pad-osd popover button:not(:hover):not(:focus) {
+  box-shadow: none;
+}
+window.tuna-pad-osd popover > contents {
+  background-color: #1a1a1a;
+  color: #ffffff;
+  border-color: rgba(255, 255, 255, 0.5);
+  box-shadow: none;
+}
+
+/* The screenshot UI (_screenshot.scss). The switch and its buttons are
+   inset as there, except that a disabled button, which GNOME insets too,
+   is left bare here. The other buttons are flat, outlined when hovered or
+   chosen, which was not checked against upstream. */
+window.tuna-screenshot-ui .screenshot-ui-shot-cast-container,
+window.tuna-screenshot-ui button.screenshot-ui-shot-cast-button:not(:disabled),
+window.tuna-screenshot-ui button.screenshot-ui-type-button:hover,
+window.tuna-screenshot-ui button.screenshot-ui-type-button:checked,
+window.tuna-screenshot-ui button.screenshot-ui-show-pointer-button:hover,
+window.tuna-screenshot-ui button.screenshot-ui-show-pointer-button:checked {
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.4);
+}
+/* .window-close's 2px $hc_inset_color border. */
+window.tuna-screenshot-ui button.screenshot-ui-close-button {
+  box-shadow: inset 0 0 0 2px rgba(255, 255, 255, 0.4), 0 2px 4px 0 rgba(0, 0, 0, 0.2);
+}
+/* A window not chosen or hovered has no edge upstream; this one is not
+   checked against it. */
+window.tuna-screenshot-ui button.screenshot-ui-window-selector-window:not(:checked):not(:hover) {
+  border-color: rgba(255, 255, 255, 0.4);
+}
+
+/* The keyboard focus on these surfaces, as in the panel menus. */
+window.tuna-window-menu button:focus:focus-visible,
+window.tuna-pad-osd button:focus:focus-visible,
+window.tuna-screenshot-ui button:focus:focus-visible {
+  outline: 2px solid mix(@accent_bg_color, #ffffff, 0.4);
+  outline-offset: -2px;
+}
+/* Inside the capture button's own white ring. */
+window.tuna-screenshot-ui button.screenshot-ui-capture-button:focus:focus-visible {
+  outline-offset: -6px;
+}
+/* On the accent border of the chosen window: $accent_borders_color. */
+window.tuna-screenshot-ui button.screenshot-ui-window-selector-window:checked:focus:focus-visible {
+  outline-color: mix(@accent_bg_color, #ffffff, 0.7);
+}
+
+/* The lock screen (_login-lock.scss). Its grey texts are $system_fg_color.
+   The prompt has no card of its own there or here. */
+window.tuna-lock .unlock-dialog-clock-time,
+window.tuna-lock .unlock-dialog-clock-date,
+window.tuna-lock .unlock-dialog-clock-hint,
+window.tuna-lock .login-dialog-message,
+window.tuna-lock .caps-lock-warning-label {
+  color: #ffffff;
+}
+window.tuna-lock .user-icon {
+  background-color: rgba(255, 255, 255, 0.3);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.4);
+}
+/* %lockscreen_entry. */
+window.tuna-lock entry.login-dialog-prompt-entry {
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.4);
+}
+window.tuna-lock entry.login-dialog-prompt-entry:focus-within {
+  background-color: rgba(255, 255, 255, 0.14);
+  box-shadow: inset 0 0 0 2px rgba(255, 255, 255, 0.7);
+}
+/* %lockscreen_button: hc_color_mix() makes white at 10% 21.7% and at 13%
+   24.3%. */
+window.tuna-lock button.cancel-button:not(:disabled),
+window.tuna-lock button.switch-user-button:not(:disabled),
+window.tuna-lock button.login-dialog-auth-menu-button:not(:disabled),
+window.tuna-lock button.login-button:not(:disabled),
+window.tuna-lock button.web-login-prompt-button:not(:disabled),
+window.tuna-lock button.parental-controls-shield-button:not(:disabled),
+window.tuna-lock list.login-dialog-auth-list > row,
+window.tuna-lock .unlock-power-rows button:not(:disabled),
+window.tuna-lock .unlock-power-card button:not(:disabled):not(.destructive-action) {
+  background-color: rgba(255, 255, 255, 0.217);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.4);
+}
+window.tuna-lock button.cancel-button:hover:not(:disabled),
+window.tuna-lock button.switch-user-button:hover:not(:disabled),
+window.tuna-lock button.login-button:hover:not(:disabled),
+window.tuna-lock button.web-login-prompt-button:hover:not(:disabled),
+window.tuna-lock button.parental-controls-shield-button:hover:not(:disabled),
+window.tuna-lock list.login-dialog-auth-list > row:hover,
+window.tuna-lock .unlock-power-rows button:hover:not(:disabled),
+window.tuna-lock .unlock-power-card button:hover:not(:disabled):not(.destructive-action) {
+  background-color: rgba(255, 255, 255, 0.243);
+}
+/* The card's destructive Confirm keeps its red fill, which says what it
+   does, and takes the outline alone. */
+window.tuna-lock .unlock-power-card button.destructive-action:not(:disabled) {
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.4);
+}
+window.tuna-lock button.login-dialog-auth-menu-button:hover,
+window.tuna-lock button.login-dialog-auth-menu-button:checked {
+  background-color: #5b5b5b;
+}
+/* The Submit arrow and the media controls have no well. */
+window.tuna-lock button.next-button:not(:disabled),
+window.tuna-lock button.message-media-control:not(:disabled),
+window.tuna-lock button.login-dialog-auth-menu-item:hover,
+window.tuna-lock button.login-dialog-auth-menu-item:checked {
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.4);
+}
+/* A popup menu, drawn inside the lock surface. */
+window.tuna-lock .login-dialog-auth-menu-button-popup {
+  background-color: #1a1a1a;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.5);
+}
+/* The lock screen's focus ring is the text colour, at 70%. */
+window.tuna-lock button.cancel-button:focus:focus-visible,
+window.tuna-lock button.switch-user-button:focus:focus-visible,
+window.tuna-lock button.login-dialog-auth-menu-button:focus:focus-visible,
+window.tuna-lock button.login-dialog-auth-menu-item:focus:focus-visible,
+window.tuna-lock button.next-button:focus:focus-visible,
+window.tuna-lock button.message-media-control:focus:focus-visible,
+window.tuna-lock .unlock-power-rows button:focus:focus-visible,
+window.tuna-lock .unlock-power-card button:focus:focus-visible,
+window.tuna-lock button.login-button:focus,
+window.tuna-lock button.web-login-prompt-button:focus,
+window.tuna-lock button.parental-controls-shield-button:focus,
+window.tuna-lock list.login-dialog-auth-list > row:focus {
+  box-shadow: inset 0 0 0 2px rgba(255, 255, 255, 0.7);
+}
+/* The power card is Tuna's, coloured as the modal dialogs above. */
+window.tuna-lock .unlock-power-card {
+  background-color: #1a1a1a;
+  color: #ffffff;
+}
+/* The outline is Tuna's: GNOME's lock screen cards have no edge. */
+window.tuna-lock .unlock-dialog-notification-source,
+window.tuna-lock .unlock-dialog-notifications-container .message {
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.4);
+}
+
+/* The overview's search entry (%system_entry). */
+.tuna-overview-search entry.search {
+  background-color: #232323;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.4);
+}
+.tuna-overview-search entry.search:hover {
+  background-color: #2d2d2d;
+}
+.tuna-overview-search entry.search:not(.idle) {
+  background-color: mix(@accent_bg_color, #232323, 0.95);
+  box-shadow: inset 0 0 0 2px mix(@accent_bg_color, #ffffff, 0.4);
+}
+
+/* Search results (_search-results.scss): app tiles as the grid's, and the
+   providers' box, $system_overlay_bg_color inside 2px of inset. */
+.tuna-overview-search .overview-results .overview-app:hover {
+  background-color: #313131;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.4);
+}
+.tuna-overview-search .overview-results .overview-app.selected {
+  background-color: #323232;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.4);
+}
+.tuna-overview-search .overview-providers {
+  background-color: #252525;
+  box-shadow: inset 0 0 0 2px rgba(255, 255, 255, 0.4);
+}
+.tuna-overview-search .overview-providers .provider-result:hover,
+.tuna-overview-search .overview-providers .provider-app:hover {
+  background-color: #515151;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.4);
+}
+.tuna-overview-search .overview-providers .provider-result.selected {
+  background-color: #535353;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.4);
+}
+.tuna-overview-search .overview-results .overview-app:focus,
+.tuna-overview-search .overview-providers .provider-result:focus,
+.tuna-overview-search .overview-providers .provider-app:focus {
+  box-shadow: inset 0 0 0 2px mix(@accent_bg_color, #ffffff, 0.4);
+}
+
+/* The dash and the dock (_dash.scss). GNOME's separator widens to 2px;
+   here only its colour changes, so nothing moves. */
+.overview-dash {
+  background-color: #252525;
+  box-shadow: inset 0 0 0 2px rgba(255, 255, 255, 0.4);
+}
+.overview-dash .dash-separator {
+  background-color: rgba(255, 255, 255, 0.4);
+}
+.overview-dash .dash-tile:hover .overview-icon,
+.overview-dash .dash-tile.menu-open .overview-icon {
+  background-color: #515151;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.4);
+}
+.overview-dash .dash-tile:checked .overview-icon {
+  background-color: #535353;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.4);
+}
+.overview-dash .dash-tile:focus:focus-visible {
+  outline: none;
+}
+.overview-dash .dash-tile:focus:focus-visible .overview-icon {
+  box-shadow: inset 0 0 0 2px mix(@accent_bg_color, #ffffff, 0.4);
+}
+/* %tooltip. */
+.dash-label {
+  background-color: #000000;
+  border-color: rgba(255, 255, 255, 0.4);
+}
+
+/* The app grid and its folders (_app-grid.scss). */
+.tuna-overview-grid .grid-tile:hover,
+.tuna-overview-grid .grid-tile.menu-open {
+  background-color: #313131;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.4);
+}
+.tuna-overview-grid .grid-tile.app-folder {
+  background-color: #353535;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.4);
+}
+.tuna-overview-grid .grid-tile.app-folder:hover,
+.tuna-overview-grid .grid-tile.app-folder.menu-open {
+  background-color: #3e3e3e;
+}
+.tuna-overview-grid .grid-tile:focus-visible,
+.tuna-overview-grid .grid-tile.app-folder:focus-visible {
+  box-shadow: inset 0 0 0 2px mix(@accent_bg_color, #ffffff, 0.4);
+}
+window.tuna-folder-dialog .app-folder-dialog {
+  background-color: #252525;
+  box-shadow: inset 0 0 0 2px rgba(255, 255, 255, 0.4);
+}
+window.tuna-folder-dialog entry.folder-name-entry {
+  background-color: #232323;
+  box-shadow: inset 0 0 0 2px mix(@accent_bg_color, #ffffff, 0.4);
+}
+window.tuna-folder-dialog button.icon-button {
+  background-color: #535353;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.4);
+}
+window.tuna-folder-dialog button.icon-button:hover {
+  background-color: #5b5b5b;
+}
+window.tuna-folder-dialog button.folder-tile:hover {
+  background-color: #515151;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.4);
+}
+window.tuna-folder-dialog button.icon-button:focus,
+window.tuna-folder-dialog button.folder-tile:focus-visible {
+  box-shadow: inset 0 0 0 2px mix(@accent_bg_color, #ffffff, 0.4);
+}
+/* In place of GTK's own focus outline, which style.css leaves here. */
+window.tuna-folder-dialog button.folder-tile:focus-visible {
+  outline: none;
+}

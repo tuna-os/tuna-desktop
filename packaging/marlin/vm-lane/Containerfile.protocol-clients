@@ -1,14 +1,19 @@
-# V-PROTOCOL-CLIENTS' client (#588), for the marlin-vm integration leg only:
-# crates/compositor/examples/protocol-probe.rs, built by the arch-package job.
-# It is a CI fixture, never part of the tuna-desktop package.
+# The Wayland clients of V-PROTOCOL-CLIENTS, V-VIEWPORTER and V-SHORTCUT-INHIBIT
+# (#588), for the marlin-vm integration leg only: protocol-probe.rs and
+# shortcut-inhibit-client.rs of crates/compositor/examples, built by the
+# arch-package job. CI fixtures, never part of the tuna-desktop package.
 ARG BASE_IMAGE=localhost/marlin-tuna-vm:ci
 FROM ${BASE_IMAGE}
 # Artifact zips drop file modes.
 COPY --chmod=0755 native-protocol-probe/protocol-probe /usr/libexec/tuna-vm-protocol-probe
+COPY --chmod=0755 native-protocol-probe/shortcut-inhibit-client /usr/libexec/tuna-vm-shortcut-inhibit-client
 RUN sha256sum --check /usr/share/tuna-vm/shipped-payload.sha256 \
     && test "$(pacman -Q tuna-desktop)" = "$(cat /usr/share/tuna-vm/shipped-package.txt)" \
-    && test -x /usr/libexec/tuna-vm-protocol-probe \
-    && libraries="$(ldd /usr/libexec/tuna-vm-protocol-probe 2>&1)" \
-    && ! printf '%s\n' "$libraries" | grep 'not found'
+    && for client in /usr/libexec/tuna-vm-protocol-probe /usr/libexec/tuna-vm-shortcut-inhibit-client; do \
+        test -x "$client" \
+        && libraries="$(ldd "$client" 2>&1)" \
+        && ! printf '%s\n' "$libraries" | grep 'not found' \
+        || exit 1; \
+    done
 LABEL org.opencontainers.image.title="marlin-tuna-protocol-clients-fixture" \
-      org.opencontainers.image.description="CI-only Wayland protocol client for the installed session on a virtual GPU; no physical-GPU or signed-release claim"
+      org.opencontainers.image.description="CI-only Wayland protocol clients for the installed session on a virtual GPU; no physical-GPU or signed-release claim"

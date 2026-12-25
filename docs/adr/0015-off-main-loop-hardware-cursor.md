@@ -55,8 +55,9 @@ the thread's boundary runs.
   motion twice ([as built](#as-built-in-the-second-part-of-b2)).
 - The composited cursor is the fallback for whatever the plane cannot show:
   client cursor surfaces, animated or enlarged cursors, the magnifier, HDR,
-  a tint in the shader, the lock screen, a scale other than 1, rotation,
-  mirroring, an image that needs scaling or does not fit, and any output
+  a tint in the shader, the lock screen, rotation,
+  mirroring, an image that needs scaling or does not fit (at any output
+  scale, [slice (d)(i)](#as-built-output-scales)), and any output
   whose driver refused a plane call. Changing between the two may double the
   pointer for a frame, never for longer, and never leaves it missing. A plane
   the driver refuses to hide is moved off the CRTC, and hiding it is retried
@@ -99,9 +100,18 @@ the thread's boundary runs.
   (`TUNA_PROOF_STALL_FILE`) and `D-CURSOR-STALL`. Before the thread moved the
   plane, a control gate in its place showed the plane frozen in the same
   measurement.
-- (d) On by default, once the performance, pointer and lock lanes show no
-  regression and the cursor stays responsive on a physical device under
-  memory pressure.
+- (d) On by default, once the steps before it are done:
+  - Done: on vkms the input thread honours pointer locks and the lock screen
+    during a main-loop stall (`D-CURSOR-CONSTRAINED`).
+  - Done: (i) the plane shows the pointer at output scales other than 1
+    ([as built](#as-built-output-scales), `D-CURSOR-SCALED`).
+  - Open:
+    - (ii) No regression in the performance and pointer lanes with the flag
+      on. Partly covered, pending CI
+      ([as built](#as-built-the-flag-on-proof-passes)).
+    - (iii) The cursor stays responsive on a physical device under memory
+      pressure.
+    - (iv) Turn the default on.
 
 ## Amendment (2026-12-23): the thread boundary
 
@@ -182,6 +192,64 @@ As built in the first part of (b2):
   else falls back to the composited cursor for good. The thread goes on
   reading input.
 
+### As built: output scales
+
+Added on 2026-12-24, for slice (d)(i).
+
+- The plane gets the image the composited sprite would load for the output's
+  scale, and only when the sprite would draw it at its own pixel size. The
+  compositor does not resample on the CPU, so anything else stays composited
+  as `image-scaled`. That is the usual case for an Xcursor theme at a
+  fractional scale, which downscales a larger image; a scalable theme is
+  rasterized at the drawn size.
+- The pointer, the output rects and the queued motion stay logical. Each plane
+  carries its output's scale, and both threads convert to the CRTC's physical
+  pixels in the same place. The hotspot is in image pixels.
+- A scale that is not a positive number keeps the composited cursor
+  (`output-scale`). The hardware cursor size limit still applies, so a large
+  cursor at a high scale stays composited as `too-large`. A scaled panel
+  whose theme or size needs resampling still gets the cursor that freezes in
+  a stall.
+
+### As built: the flag-on proof passes
+
+Added on 2026-12-24, for part of slice (d)(ii). CI has yet to run these
+passes; until it has passed them, they are no evidence.
+
+- `scripts/tuna-drm-dual` (`drm-smoke`) and `scripts/tuna-dock-monitors-proof`
+  (`hotplug`) run a second time with `TUNA_HW_CURSOR=1`. Their vkms configfs
+  devices had primary planes only, on which every plane call is refused, so
+  the second pass adds a cursor plane per CRTC. The first pass is unchanged.
+- The second pass must show that it used the plane: a `tuna-input` thread, a
+  plane in use over the desktop of each of two outputs, and no refused plane
+  call in any compositor log (`D-HW-CURSOR-PLANE`).
+- `scripts/tuna-drm-smoke` runs its pointer-settings session and its hot-corner
+  sessions at scale 1.25 again with the flag. These require the thread and the
+  reported planes, none refused, and no refused plane call in their logs, not a
+  plane in use. Their logs and states go under `hw-cursor/`.
+- `D-CURSOR-PLANE-LANES` is written by the `parity-ledger` job, the one place
+  that has both lanes' artifacts, only when every gate of these passes passed
+  (`scripts/lib/drm_hw_cursor.py`).
+
+Which lanes build a DRM backend, and so can read the flag at all:
+
+- With the flag, in these passes: `drm-smoke` and `hotplug`, as above. Other
+  sessions of `scripts/tuna-drm-smoke` already set it (`D-CURSOR-*`,
+  `D-INPUT-THREAD`, `D-DIRECT-SCANOUT` and their neighbours).
+- Without it: the rest of `scripts/tuna-drm-smoke`,
+  `scripts/tuna-idle-wakeups-proof`, `scripts/tuna-scroll-parity-proof`,
+  `scripts/tuna-hotplug-stress`, the colour and installed-VM lanes
+  (`colour-native`, `marlin-vm`), and the performance samples
+  (`.github/workflows/performance-baseline.yml`).
+- The nested lanes (`journey`, `desktop-proofs`, `gtk-shell` and the others on
+  the winit backend) build no DRM backend and never read the flag. They say
+  nothing about it.
+
+So no performance result is claimed with the flag on: the performance samples
+never set it, and `D-CURSOR-COST` records software-rendering figures from vkms
+without a threshold. (ii) stays open for that and for the DRM lanes listed
+without the flag.
+
 ## Alternatives
 
 - **Atomic cursor commits from a second thread.** The modern interface, but
@@ -222,11 +290,23 @@ As built in the first part of (b2):
 - `D-CURSOR-STALL` in the same session: with the main loop held for 3 s the
   kernel's plane follows injected motion exactly, and the pointer and the
   plane are at that same position afterwards.
+- `D-CURSOR-CONSTRAINED`, last in that session: in the same stall the
+  kernel's plane holds its exact position under a client's pointer lock,
+  follows the motion once the lock is gone, and has no framebuffer on the
+  lock screen. The `drm-smoke` lane, which runs this gate and `D-CURSOR-STALL`
+  on vkms, passed in CI run 51576077466 on commit 99349b464.
 - Unit tests in `crates/compositor/src/drm/cursor_plane.rs` and
   `cursor_thread.rs`, on a kernel double: the plane follows while the main
   side does nothing, a main loop that is behind does not pull it back, edges,
   constraints, barriers, disarmed planes, both kinds of refused move, and the
   edge clamp.
+- Unit tests for scales 2, 1.5 and 1.25 in
+  `crates/compositor/src/drm/cursor_plane.rs` (an output away from the
+  origin, the input thread's move, both edges, a change of scale) and in
+  `crates/compositor/src/cursor.rs` (which images need resampling).
+- `D-CURSOR-SCALED` in `scripts/tuna-drm-smoke`: at scale 2 the kernel's
+  plane moves by twice the injected logical motion, also during a main-loop
+  stall.
 - Unit tests in `crates/compositor/src/drm/input_event.rs` and `touch.rs`:
   records give the same manager inputs as the libinput events did. The
   drm-smoke input gates run the conversion on real libinput events.
@@ -255,4 +335,7 @@ As built in the first part of (b2):
 - `D-INPUT-THREAD` in `scripts/tuna-drm-smoke`: with the flag a `tuna-input`
   thread exists, and a live mouse key, an unplug and a replug reach libinput
   and its readback through it. Without the flag there is no such thread.
-- Open: (d), including the check on a physical device under memory pressure.
+- `D-CURSOR-PLANE-LANES`: the flag-on passes above. Unit tests of their
+  check and of the gate are in `scripts/tests/test_drm_hw_cursor.py`.
+- Open: the rest of (d)(ii), then (iii), the check on a physical device under
+  memory pressure, and (iv).

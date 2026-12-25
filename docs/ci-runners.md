@@ -339,7 +339,8 @@ GitHub-hosted queues for the org held pull request checks 48 to 76 minutes
   package list or the bootstrap change and weekly; Renovate moves the pin.
   [scripts/ci-pac-bootstrap](../scripts/ci-pac-bootstrap) then installs only
   packages missing from the image (none, normally: no apt, no apt lock),
-  hands the checkout to `runner`, and installs rustup and a pinned
+  hands the checkout to `runner`, and installs rustup, the Rust
+  release `rust-toolchain.toml` pins and a pinned
   `sccache` on the cache volume.
   The script evaluates `if:` and `${{ }}` like the Actions runner and maps
   the actions `check` uses onto the cluster. The PVC `tuna-desktop-cache`
@@ -416,6 +417,9 @@ three app windows map (`G-WINDOWS`), the overview opens and picks one
 and quick settings and unlocks through PAM (`G-LOCK-WITH-MENU-OPEN`),
 then `G-SHELL-STABLE`. It restores the `gtk-shell` job's cargo cache and
 uses its apt steps (YAML anchors), so it builds only the workspace crates.
+
+Outside `ci`, `actions-security.yml` reports `lockfile` and `zizmor` on
+each group and each pull request, on GitHub-hosted runners.
 
 A group therefore takes about as long as `check` (10 to 20 minutes) and
 holds no self-hosted slot instead of about twenty jobs. Every other lane

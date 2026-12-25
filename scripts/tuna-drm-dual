@@ -10,6 +10,11 @@ private seatd and session bus with the GTK shell, real GTK 4 clients and
 a uinput keyboard and mouse, and the leg asserts on the kernel's KMS
 state (scripts/lib/drm_kms_readback.py, read with GET ioctls) and on
 the compositor's state document:
+With TUNA_HW_CURSOR=1 (#1931) the device also has cursor planes, no
+refused plane call may appear in a session's log, and one more gate runs:
+  D-HW-CURSOR-PLANE after D-MIRROR-DISABLE, a tuna-input thread exists and
+                    over the desktop of A and of B that output's cursor
+                    plane shows the pointer
   D-MIRROR-DISABLE  both connectors enumerate side by side, each on its own
                     CRTC; GNOME Settings' ApplyMonitorsConfig mirroring A
                     and B lights both CRTCs in one mode, disabling B turns
@@ -73,6 +78,10 @@ the compositor's state document:
                     Left then Escape cancels without a capture and the next
                     Enter captures A (P-SY-10, gnome-shell 51 screenshot.js
                     `_rebuildMonitorBins`, `_moveFocus`)
+  D-SCREENSHOT-WINDOWS-MULTI with a window on each output (B at scale 2),
+                    Print and W show each in its own monitor's selector; a
+                    click in B's and the arrows choose across monitors, and
+                    Enter saves the chosen window alone at its scale
   D-MAGNIFIER-MULTI with A at scale 1 and B at scale 2 and the screen
                     magnifier at 2 following the pointer, each output has its
                     own zoom region over its own physical pixels: the
@@ -116,6 +125,7 @@ import time
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts/lib"))
 import drm_dual as dual  # noqa: E402
+import drm_hw_cursor  # noqa: E402
 
 CONFIGFS = Path("/sys/kernel/config/vkms")
 INSTANCE = "tuna-dual"
@@ -304,7 +314,7 @@ class Vkms:
                               f"(running {os.uname().release})")
         if self.path.exists():
             sudo_sh(dual.configfs_teardown(self.path))
-        sudo_sh(dual.configfs_script(self.path, 2))
+        sudo_sh(dual.configfs_script(self.path, 2, cursor_planes=drm_hw_cursor.flag_on(os.environ)))
         deadline = time.monotonic() + 10
         while self.card is None:
             for card in sorted(Path("/sys/class/drm").glob("card[0-9]*")):
@@ -575,6 +585,8 @@ def run(args):
         compositor = None
         if "panicked" in text:
             raise GateFailure(f"panic in {current['log'].name}")
+        if drm_hw_cursor.refusals(text):
+            raise GateFailure(f"{current['log'].name}: {drm_hw_cursor.refusals(text)[0]}")
 
     clients = {}
 
@@ -670,6 +682,26 @@ def run(args):
             rect = dual.outputs(state())[name]["rect"]
             point_to(rect[0] + rect[2] / 2, rect[1] + rect[3] / 2, min(rect[2], rect[3]) / 5)
 
+        def cursor_on_plane(name):
+            """The pointer into output `name`, over the bare desktop, shown
+            by that output's cursor plane."""
+            point_into(name)
+            found = []
+
+            def shown():
+                nonlocal found
+                found = drm_hw_cursor.problems(drm_hw_cursor.thread_names(compositor.pid), state(), connector=name)
+                if found:
+                    # A plane is shown by a frame: motion asks for one.
+                    send("move 1 0")
+                    send("move -1 0")
+                return not found
+            try:
+                wait_for(f"the cursor plane of {name}", shown, 10)
+            except GateFailure:
+                raise GateFailure("; ".join(found)) from None
+            shutil.copy(state_path, out / f"state-hw-cursor-{name}.json")
+
         def open_client(name, on):
             point_into(on)
             heartbeat = (out / f"client-{name}.jsonl").open("w")
@@ -751,6 +783,16 @@ def run(args):
                f"{A}+{B} enumerated side by side on their own CRTCs ({size}); ApplyMonitorsConfig mirror lit both "
                f"CRTCs in one mode, disabling {B} turned its CRTC off in the kernel with {A} scanning out, "
                f"extending relit {B}")
+
+        # With TUNA_HW_CURSOR=1 (#1931) the pass must be running on the
+        # plane, or every gate after it says nothing about the flag.
+        if drm_hw_cursor.flag_on(os.environ):
+            gate[0] = drm_hw_cursor.GATE
+            cursor_on_plane(A)
+            cursor_on_plane(B)
+            record(drm_hw_cursor.GATE, True,
+                   f"a tuna-input thread reads libinput, and over the desktop of {A} and of {B} that output's "
+                   "cursor plane shows the pointer")
 
         # D-LAYOUT-KEEP: persistent changes kept on the shell's dialog.
         gate[0] = "D-LAYOUT-KEEP"
@@ -1394,6 +1436,68 @@ def run(args):
                f"{A} at 1 ({wa}x{ha}), {B} at 2 ({lb}x{lhb} logical, {wm}x{hm}): Print and C mapped one overlay "
                f"per monitor; with the pointer on {B}, Enter saved {A} {first}; Right Right Enter saved {B} "
                f"{right}; reopened, Enter kept {B} {kept}; Left Escape saved nothing and Enter then saved {A} {left}")
+
+        # D-SCREENSHOT-WINDOWS-MULTI: GNOME 51's window selector on each
+        # monitor; the monitors.xml of D-SCREENSHOT-KEYS-MULTI still holds.
+        gate[0] = "D-SCREENSHOT-WINDOWS-MULTI"
+        start_session("screenshot-windows")
+        wait_state("window selector outputs", lambda s: dual.check_outputs(s, monitors))
+        # The marker client on B, then another on A, which has the focus.
+        open_client(MARKER_CLIENT, B)
+        open_client("S", A)
+
+        def shoot_window(label, choose):
+            """Window mode's capture after `choose` picked a window."""
+            before = shots()
+            # GNOME names files to the second: a new second, a new file.
+            time.sleep(1.1)
+            send("tap KEY_SYSRQ")
+            wait_state(f"{label}: Print maps the screenshot UI",
+                       lambda s: dual.check_screenshot_layers(s, monitors))
+            send("tap KEY_W")
+            time.sleep(1)
+            choose()
+            send("tap KEY_ENTER")
+            new = wait_for(f"{label}: a new screenshot", lambda: shots() - before, 15)
+            wait_state(f"{label}: the screenshot UI closes", dual.check_no_screenshot_layers)
+            path = sorted(new)[-1]
+            shutil.copy(path, out / f"shot-{label}.png")
+            return picture(path)
+
+        def capture_window(label, name, scale, choose):
+            """The saved picture is `name`'s window alone, at its scale."""
+            _x, _y, w, h = window(name)["rect"]
+            got, share = measure(shoot_window(label, choose), dual.color_share)
+            marker = name == MARKER_CLIENT
+            problems = dual.check_capture(label, got, share, (w * scale, h * scale), marker)
+            # A window picture has nothing around the window.
+            if marker and share < dual.MARKER_MIN_FILL:
+                problems.append(f"{label}: the marker covers {share:.0%} of the window's own picture")
+            if problems:
+                raise GateFailure("; ".join(problems))
+            return f"{got[0]}x{got[1]}"
+
+        def click_middle_of_b():
+            # Alone in B's selector, a window is in the middle of B.
+            point_to(wa + lb // 2, lhb // 2)
+            send("button BTN_LEFT 1")
+            send("button BTN_LEFT 0")
+            time.sleep(0.5)
+
+        def arrows(*keys):
+            for key in keys:
+                send(f"tap {key}")
+
+        focused = capture_window("window-focused", "S", 1, lambda: None)
+        clicked = capture_window("window-clicked", MARKER_CLIENT, 2, click_middle_of_b)
+        right = capture_window("window-right", MARKER_CLIENT, 2, lambda: arrows("KEY_RIGHT"))
+        back = capture_window("window-back", "S", 1, lambda: arrows("KEY_RIGHT", "KEY_LEFT"))
+        close_clients()
+        stop_session()
+        record("D-SCREENSHOT-WINDOWS-MULTI", True,
+               f"a window on {A} at 1 (focused) and a marker window on {B} at 2: Print, W and Enter saved "
+               f"{A}'s alone {focused}; a click in the middle of {B} and Enter saved the marker window alone "
+               f"{clicked}; Right Enter saved it {right}; Right Left Enter saved {A}'s {back}")
 
         # D-MAGNIFIER-MULTI: a zoom region per output, each at its own
         # scale; the monitors.xml of D-SCREENSHOT-KEYS-MULTI still holds.

@@ -603,7 +603,11 @@ REFUSAL = ('Dec 24 09:19:57.1 marlin NetworkManager[707]: <info>  [1.2] audit: o
            'reason="Not authorized to deactivate connections"')
 
 
-def network_panel(title="Connected", checked=True, focused=None, switch=True):
+# The Wired switch in Settings' window, where run 51577526825's frame has it.
+SWITCH_EXTENTS = [791, 123, 46, 27]
+
+
+def network_panel(title="Connected", checked=True, focused=None, switch=True, extents=SWITCH_EXTENTS):
     """Stock Settings' Network panel as the settings probe recorded it on the
     installed image (ci run 51465574688), without its unnamed containers. The
     switch is named by its row's title, which the device's state changes."""
@@ -612,7 +616,16 @@ def network_panel(title="Connected", checked=True, focused=None, switch=True):
             *([("switch", title, 31)] if switch else []), ("button", "Network Options", 31),
             ("grouping", "VPN", 18), ("button", "Add VPN", 21), ("grouping", "Proxy", 18), ("button", "Proxy", 22)]
     return [{"role": role, "name": name, "depth": depth, "checked": role == "switch" and checked,
-             "focused": focused is not None and role == focused} for role, name, depth in rows]
+             "focused": focused is not None and role == focused,
+             "extents": list(extents) if role == "switch" else [0, 0, 0, 0]} for role, name, depth in rows]
+
+
+NAME_EXTENTS = [400, 270, 480, 24]
+POWER_ROWS = ("Suspend", "Restart\u2026", "Power Off\u2026", "Log Out\u2026")
+
+
+def users_reading(real_name=""):
+    return {"user_name": "tuna-test", "real_name": real_name}
 
 
 class SettingsNetwork(unittest.TestCase):
@@ -656,7 +669,7 @@ class SettingsNetwork(unittest.TestCase):
                 ({"switch": on, "states": [100, 30, 40]}, False, "saw the states 100, 30, 40"),
                 ({"switch": off, "states": [30]}, True, "the switch still reads off, with the focus on nothing"),
                 ({"switch": on, "pressed": off, "states": [100]}, False,
-                 "the switch read off after Space and then went back to on"),
+                 "the switch read off after the click and then went back to on"),
                 ({"switch": on, "pressed": on, "states": [100]}, False, "the switch still reads on"),
                 ({"switch": on, "pressed": {"error": "x"}, "states": [100]}, False, "the switch still reads on"),
                 ({"switch": {"checked": None}, "states": [100]}, False, "the switch is gone"),
@@ -735,11 +748,15 @@ class World:
         self.volumes, self.muted, self.balance_saved = [0.512, 0.512], True, None
         self.osd_until = 0.0
         self.panel, self.wired, self.wired_saved = None, WIRED, None
-        # Where Space landed in the Network panel, a focus move still to come, and
+        # The clicks on the Network panel's switch, a layout still to settle, and
         # the switch's own state when it is not the device's.
-        self.spaces, self.late_tab, self.switch_shows = [], "network-late-tab" in self.quirks, None
+        self.clicks, self.late_layout, self.switch_shows = [], "network-late-layout" in self.quirks, None
         self.switch_reverts = False
         self.accent, self.accents = "purple", []
+        # AccountsService RealName (useradd without -c leaves it empty), Settings' Name entry, the dialogs.
+        self.real_name, self.users_saved, self.entry, self.entry_focused = "", None, "", False
+        self.power_menu = self.end_session = self.auth_dialog = self.logged_out = False
+        self.log_outs = []
 
     def appearance(self, sub, key=None, value=None):
         if sub == "set":
@@ -777,6 +794,10 @@ class World:
         again = OTHER_WIRED if "network-wrong-connection" in self.quirks else WIRED
         self.wired = None if self.wired else again
 
+    def click_switch(self):
+        self.clicks.append(tuple(self.pointer))
+        self.switch_wired()
+
     def network(self, sub):
         if sub == "start":
             self.wired_saved = self.wired
@@ -805,18 +826,68 @@ class World:
             assert sub == "read", sub
         return network_reading(self.wired)
 
+    def shown_name(self):
+        return self.real_name or "tuna-test"
+
+    def users(self, sub):
+        if sub == "start":
+            self.users_saved = self.real_name
+        elif sub == "release":
+            saved, self.users_saved = self.users_saved, None
+            if saved is None:
+                return {"released": True, "restored": None}
+            self.close_settings()
+            if "users-not-restored" not in self.quirks:
+                self.real_name = saved
+            return {"released": True, "restored": users_reading(self.real_name)}
+        elif sub == "settings":
+            self.open_settings("users")
+            self.entry, self.entry_focused = self.shown_name(), False
+            return {"pid": 900}
+        elif sub in ("settings-log", "journal"):
+            lines = [f"{sub} {n} " + "x" * 280 for n in range(15)]
+            if sub == "journal" and "users-refused" in self.quirks:
+                lines.append("accounts-daemon[700]: Not authorized")
+            return {"lines": lines}
+        else:
+            assert sub == "read", sub
+        return users_reading(self.real_name)
+
+    def click_name(self):
+        self.entry_focused = "users-no-focus" not in self.quirks
+
+    def users_key(self, names):
+        if not self.entry_focused:
+            return
+        if names == ("ctrl", "a"):
+            self.entry = ""
+        elif names == ("spc",):
+            self.entry += " "
+        elif names == ("ret",):
+            if "users-authentication" in self.quirks:
+                self.auth_dialog = True
+            elif not self.quirks & {"users-ignored", "users-refused"}:
+                self.real_name = self.entry
+        else:
+            self.entry += names[-1].upper() if names[0] == "shift" else names[-1]
+
     def settings_nodes(self):
         """Stock Settings' panel. Sound: Tab reaches Configuration, whose list opens on the active profile."""
         self.land_arrows()
+        if self.panel == "users":
+            return [{"role": "list item", "name": "Name Name", "depth": 22, "focused": False, "extents": [0, 0, 0, 0]},
+                    {"role": "text", "name": "Name", "depth": 25, "focused": self.entry_focused,
+                     "extents": list(NAME_EXTENTS)}]
         if self.panel == "network":
+            x, y, w, h = SWITCH_EXTENTS
+            if self.late_layout:  # the panel is still moving into place on this read
+                self.late_layout, y = False, y + 60
             nodes = network_panel("Connected" if self.wired else "a title no run has recorded",
                                   bool(self.wired) if self.switch_shows is None else self.switch_shows,
                                   ("button", "list item", "switch", "list")[self.settings_focus],
-                                  "network-no-switch" not in self.quirks)
+                                  "network-no-switch" not in self.quirks, [x, y, w, h])
             if self.switch_reverts:
                 self.switch_reverts, self.switch_shows = False, None
-            if self.late_tab and self.settings_focus == 2:  # a queued Tab lands right after this read
-                self.late_tab, self.settings_focus = False, 3
             return nodes
         nodes = [{"role": "list item", "name": "", "depth": 4, "focused": False},
                  {"role": "label", "name": "Sound", "depth": 5, "focused": False},
@@ -848,12 +919,10 @@ class World:
                 self.profile_item, self.focus_blink = item, "profile-focus-blinks" in self.quirks
 
     def settings_key(self, names):
+        if self.panel == "users":
+            return self.users_key(names)
         self.land_arrows()
-        if self.panel == "network" and names == ("spc",):
-            self.spaces.append(self.settings_focus)
-            if self.settings_focus == 2:
-                self.switch_wired()
-        elif names == ("tab",):
+        if names == ("tab",):
             self.settings_focus = (self.settings_focus + 1) % 4
         elif names in (("left",), ("right",)) and self.settings_focus == 3:
             if "balance-settings-dead" not in self.quirks:
@@ -1151,6 +1220,12 @@ class World:
             else:
                 self.overview, self.prev_focus = True, self.focused
             return
+        if self.auth_dialog or self.end_session:
+            if names == ("esc",):
+                self.auth_dialog = self.end_session = False
+            elif names == ("ret",) and self.end_session:
+                self.end_session = False  # Cancel holds the focus
+            return
         if self.qs or self.date or self.banner_focus:
             return self.ui_key(names)
         if self.focused == 90 and names[0] != "meta_l":
@@ -1280,6 +1355,12 @@ class World:
     def targets(self):
         """Pointer targets the shell and the overview draw, screen rectangles first."""
         rows = [(self.panel_controls()["System"], self.press_system)]
+        if self.panel == "network" and self.focused == 90:
+            (left, top), (x, y, w, h) = self.windows[90]["rect"][:2], SWITCH_EXTENTS
+            rows.append(([left + x, top + y, w, h], self.click_switch))
+        if self.panel == "users" and self.focused == 90:
+            (left, top), (x, y, w, h) = self.windows[90]["rect"][:2], NAME_EXTENTS
+            rows.append(([left + x, top + y, w, h], self.click_name))
         for note in self.banners():
             if note.get("title") == "Sign in to Network":
                 rows.append(([self.BANNER[0] + 10, self.BANNER[1] + 10, 200, 20],
@@ -1434,6 +1515,8 @@ class World:
         return items
 
     def qs_items(self):
+        if self.power_menu:
+            return list(POWER_ROWS)
         return [line.split(": ", 1)[1] for line in golden_lines("quick-settings", "Top Bar")[6:]
                 if not any(line.split(": ", 1)[1].startswith(a) for a in ABSENT)]
 
@@ -1454,7 +1537,13 @@ class World:
             self.shell_volume_key(names)
         elif names == ("ret",):
             item = items[self.ui_focus]
-            if item == "Do Not Disturb":
+            if item == "Power Off Menu" and "users-no-power-menu" not in self.quirks:
+                self.power_menu, self.ui_focus = True, 0
+            elif item == "Log Out\u2026":
+                self.qs = self.power_menu = False
+                self.end_session = True
+                self.log_outs.append("Tuna Renamed" if "users-shell-stale" not in self.quirks else "")
+            elif item == "Do Not Disturb":
                 self.dnd = not self.dnd
             elif item == "Open sound output menu":
                 self.sound_menu = not self.sound_menu
@@ -1469,6 +1558,8 @@ class World:
             if self.date and self.expanded:
                 self.expanded = False
                 self.ui_focus = self.date_items().index(self.APP)
+            elif self.power_menu:
+                self.power_menu, self.ui_focus = False, 0
             elif self.sound_menu:
                 self.sound_menu = False
             else:
@@ -1494,6 +1585,15 @@ class World:
             lines("quick-settings", "Top Bar", ABSENT + (("Night Light",) if "qs-drops-night-light" in self.quirks else ()))
         else:
             lines("panel", "Top Bar")
+        if self.power_menu:
+            for row in POWER_ROWS:
+                add("Top Bar", "button", row, focused=POWER_ROWS[self.ui_focus] == row)
+        if self.auth_dialog:
+            add("Authentication Required", "label", "Authentication Required")
+        if self.end_session:
+            name = "tuna-test" if "users-shell-stale" in self.quirks else self.shown_name()
+            add("End Session", "label", f"Log Out {name}")
+            add("End Session", "label", f"{name} will be logged out automatically in 60 seconds")
         if self.sound_menu:
             for name in self.shell_outputs():
                 add("Top Bar", "button", name)
@@ -1686,6 +1786,9 @@ class FakeAgent:
         if action == "gates-network":
             assert args[1] and timeout >= 60
             return w.network(args[0])
+        if action == "gates-users":
+            assert args[1] and timeout >= 60
+            return w.users(args[0])
         if action == "gates-touchpad":
             assert timeout >= 60
             return w.touchpad(*args)
@@ -2227,11 +2330,10 @@ class EndToEnd(unittest.TestCase):
         self.assertNotIn("diagnosis", evidence)
         self.assertEqual([(press["wanted"], press["before"]["checked"], press["after"]["checked"])
                           for press in evidence["presses"]], [("off", True, False), ("on", False, True)])
-        self.assertTrue(all(press["before"]["focused"] for press in evidence["presses"]))
 
     def test_every_failed_step_is_named_and_diagnosed(self):
         for quirk, step, presses in (
-                ("network-no-switch", "press the switch off", 0),
+                ("network-no-switch", "click the switch off", 0),
                 ("network-settings-dead", "NetworkManager follows off", 1),
                 ("network-shell-stale", "the shell's tile follows off", 1),
                 ("network-wrong-connection", "NetworkManager follows on", 2)):
@@ -2246,15 +2348,15 @@ class EndToEnd(unittest.TestCase):
 
     def test_a_switch_that_moves_and_goes_back_is_told_from_one_that_never_moved(self):
         _, result, evidence, _, _ = self.network_outcome("network-reverted")
-        self.assertIn("the switch read off after Space and then went back to on", result["detail"])
+        self.assertIn("the switch read off after the click and then went back to on", result["detail"])
         self.assertIs(evidence["presses"][0]["after"]["checked"], False)
         self.assertIs(evidence["diagnosis"]["switch"]["checked"], True)
 
-    def test_a_switch_that_cannot_be_read_after_space_does_not_fail_the_gate(self):
+    def test_a_switch_that_cannot_be_read_after_the_click_does_not_fail_the_gate(self):
         read = shell.ShellGates.settings_tree
 
         def tree(gates):
-            if gates.qmp.world.spaces and not failed:
+            if gates.qmp.world.clicks and not failed:
                 failed.append(True)
                 raise RuntimeError("no tree")
             return read(gates)
@@ -2277,15 +2379,22 @@ class EndToEnd(unittest.TestCase):
                 self.assertEqual(world.wired, WIRED, "the saved connection is back")
                 self.assertEqual(evidence["released"]["restored"], network_reading())
 
-    def test_a_focus_that_moves_on_after_one_read_never_gets_the_space(self):
-        world, result, _, _, _ = self.network_outcome("network-late-tab")
-        self.assertFalse(world.late_tab, "the focus did move on")
-        self.assertEqual(world.spaces, [2, 2], "Space reached only the switch")
-        self.assertIs(result["passed"], True, result)
+    def test_the_switch_is_clicked_once_off_and_once_on_at_its_place_on_screen(self):
+        # Settings' window is at 100,100 in this world; the switch is window-relative.
+        for quirks in ((), ("network-late-layout",)):
+            with self.subTest(quirks):
+                world, result, evidence, _, _ = self.network_outcome(*quirks)
+                self.assertIs(result["passed"], True, result)
+                self.assertFalse(world.late_layout)
+                self.assertEqual(len(world.clicks), 2, "no click missed the switch or came twice")
+                for press in evidence["presses"]:
+                    self.assertEqual((press["point"], press["window"], press["extents"]),
+                                     ([914, 236], [100, 100, 900, 600], SWITCH_EXTENTS))
 
     def test_a_device_that_ignores_the_switch_leaves_the_diagnostics(self):
         for quirk, checked, fact in (
-                ("network-settings-dead", True, "the switch still reads on, with the focus on switch 'Connected'"),
+                ("network-settings-dead", True,
+                 "the switch still reads on, with the focus on button 'Add Ethernet Connection'"),
                 ("network-refused", False, "refused: Not authorized to deactivate connections")):
             with self.subTest(quirk):
                 world, result, evidence, frames, actions = self.network_outcome(quirk)
@@ -2296,7 +2405,8 @@ class EndToEnd(unittest.TestCase):
                 diagnosis = evidence["diagnosis"]
                 self.assertEqual((diagnosis["wanted"], diagnosis["states"]), ("off", [100]))
                 self.assertEqual(diagnosis["switch"], {"checked": checked, "name": "Connected",
-                                                       "focused": True, "focus": "switch 'Connected'"})
+                                                       "focused": False, "focus": "button 'Add Ethernet Connection'"})
+                self.assertEqual(evidence["presses"][-1]["point"], [914, 236])
                 self.assertEqual(diagnosis["session"]["pid"], 900)
                 self.assertTrue(diagnosis["settings_log"]["lines"])
                 self.assertTrue(diagnosis["journal"]["lines"])
@@ -2320,6 +2430,57 @@ class EndToEnd(unittest.TestCase):
         self.assertIn("the saved connection was not restored", result["detail"])
         self.assertIn("not the saved", evidence["failure"], "the first failure stays in the evidence")
 
+    def users_outcome(self, *quirks, real_name=""):
+        """V-SETTINGS-USERS' result and evidence; the blocking gates all pass."""
+        world, clock, records = World(quirks), Clock(), {}
+        world.real_name = real_name
+        with tempfile.TemporaryDirectory() as out, mock.patch("time.sleep", clock.sleep), \
+                mock.patch("time.monotonic", clock.monotonic):
+            agent = FakeAgent(world)
+            shell.run(FakeQmp(world), agent, out, lambda name, ok, detail: records.__setitem__(name, ok),
+                      lambda _path: accent(world))
+            result, evidence = (json.loads(Path(out, "shell-gates", name).read_text())
+                                for name in ("settings-users-result.json", "settings-users.json"))
+        self.assertEqual(records, dict.fromkeys(shell.GATES, True))
+        self.assertFalse(world.qs or world.power_menu or world.end_session or world.auth_dialog, "all closed")
+        self.assertNotIn(90, world.windows, "Settings is closed")
+        self.assertIsNone(world.users_saved, "the release action ran")
+        return world, result, evidence, [(action, *args[:1]) for action, args in agent.calls]
+
+    def test_settings_users_renames_by_the_name_row_and_the_log_out_dialog_follows(self):
+        self.assertIn("V-SETTINGS-USERS", shell.REPORT_ONLY_GATES)
+        self.assertNotIn("V-SETTINGS-USERS", shell.GATES)
+        for original in ("", "Test User"):
+            with self.subTest(original):
+                world, result, evidence, actions = self.users_outcome(real_name=original)
+                self.assertIs(result["passed"], True, result)
+                self.assertEqual(evidence["renamed"]["real_name"], "Tuna Renamed")
+                self.assertEqual(evidence["dialog"], "Log Out Tuna Renamed")
+                self.assertEqual(world.log_outs, ["Tuna Renamed"], "one dialog, cancelled")
+                self.assertEqual(world.real_name, original, "the original name is back")
+                self.assertLess(actions.index(("gates-users", "release")), actions.index(("gates-network", "start")))
+
+    def test_settings_users_names_each_breakage_and_restores_the_name(self):
+        for quirk, message in (
+                ("users-authentication", "could not be edited without authentication"),
+                ("users-refused", "refused: accounts-daemon[700]: Not authorized"),
+                ("users-ignored", "RealName stayed '' after Return"),
+                ("users-no-focus", "did not take the keyboard focus"),
+                ("users-no-power-menu", "Power Off Menu did not open"),
+                ("users-shell-stale", "did not name 'Tuna Renamed'; it shows ['Log Out tuna-test']")):
+            with self.subTest(quirk):
+                world, result, evidence, _ = self.users_outcome(quirk)
+                self.assertIs(result["passed"], False)
+                self.assertIn(message, result["detail"])
+                self.assertIn(message, evidence["failure"])
+                self.assertEqual(world.real_name, "")
+                self.assertLessEqual(len(json.dumps(evidence, indent=2)), 6000)
+
+    def test_a_name_that_does_not_come_back_fails_the_gate(self):
+        _, result, _, _ = self.users_outcome("users-not-restored")
+        self.assertIs(result["passed"], False)
+        self.assertIn("the original name was not restored", result["detail"])
+
     def test_every_report_only_verdict_is_kept_for_the_end_of_the_lane(self):
         shell.VERDICTS.clear()
         self.addCleanup(shell.VERDICTS.clear)
@@ -2329,7 +2490,8 @@ class EndToEnd(unittest.TestCase):
         verdicts = {gate: (passed, detail) for gate, passed, detail in shell.report_only_verdicts()}
         self.assertEqual(tuple(verdicts), shell.REPORT_ONLY_GATES)
         self.assertEqual({gate: passed for gate, (passed, _) in verdicts.items()},
-                         {"V-SOUND-PROFILE": False, "V-SETTINGS-NETWORK": True, "V-SOUND-PROFILE-RESTART": False})
+                         {"V-SOUND-PROFILE": False, "V-SETTINGS-USERS": True, "V-SETTINGS-NETWORK": True,
+                          "V-SOUND-PROFILE-RESTART": False})
         self.assertIn("active profile", verdicts["V-SOUND-PROFILE"][1])
         self.assertEqual(verdicts["V-SOUND-PROFILE-RESTART"][1], "not reached")
 
@@ -2768,7 +2930,8 @@ class NetworkGuest(unittest.TestCase):
                 raise RuntimeError(message)
             return value
         self.scope = guest_scope(
-            "wired_reading", "wired_up", "network", "network_unit", "start_network_settings", "network_session",
+            "wired_reading", "wired_up", "network", "settings_unit", "start_unit_settings", "close_unit_settings",
+            "network_session",
             "tail_lines", "journal_lines", NM_DEVICE_IFACE="device", NM_ACTIVE_IFACE="active",
             nm_system_bus=lambda: None, nm_props=nm_props, nm_activate=nm_activate, wait_for=wait_for,
             network_saved=lambda _key: self.saved,
@@ -2885,6 +3048,76 @@ class NetworkGuest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "did not exit"):
             self.scope["network"]("release", "k")
         self.assertEqual(self.active, WIRED)
+
+
+class UsersGuest(unittest.TestCase):
+    """The guest's gates-users action, on a stand-in AccountsService."""
+
+    def setUp(self):
+        self.name, self.sets, self.running, self.user_calls = "Original", [], [], []
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.saved = Path(tmp.name, "saved.json")
+
+        def set_name(_bus, path, name):
+            self.sets.append((path, name))
+            self.name = name
+
+        def wait_for(predicate, timeout, message):
+            value = predicate()
+            if not value:
+                raise RuntimeError(message)
+            return value
+        self.scope = guest_scope(
+            "users", "settings_unit", "start_unit_settings", "close_unit_settings", nm_system_bus=lambda: None,
+            accounts_user=lambda _bus: ("/user1000", users_reading(self.name)), accounts_set_real_name=set_name,
+            users_saved=lambda _key: self.saved, wait_for=wait_for, session_env=lambda: ["WAYLAND_DISPLAY=w"],
+            call_user=self.call_user, owned_processes=lambda _name: self.running, settings_pid=lambda: 900,
+            terminate=lambda pids, _what: pids, OWNER=mock.Mock(pw_uid=1000),
+            journal_lines=lambda since, *matches, width: list(matches))
+
+    def call_user(self, *command, timeout=15):
+        self.user_calls.append(command)
+        if command[0] == "systemd-run":
+            self.running = [900]
+        return "not-found" if command[0] == "systemctl" else ""
+
+    def test_settings_opens_on_users_in_the_session_users_own_manager(self):
+        self.assertEqual(self.scope["users"]("settings", "k"), {"pid": 900})
+        command = self.user_calls[0]
+        self.assertEqual(command[:2], ("systemd-run", "--user"))
+        self.assertEqual(command[-3:], ("gnome-control-center", "system", "users"))
+
+    def test_release_puts_the_saved_name_back_only_when_it_changed(self):
+        self.assertEqual(self.scope["users"]("release", "k"), {"released": True, "restored": None})
+        self.assertEqual(self.scope["users"]("start", "k"), users_reading("Original"))
+        with self.assertRaisesRegex(RuntimeError, "already exists"):
+            self.scope["users"]("start", "k")
+        self.name = "Tuna Renamed"
+        self.assertEqual(self.scope["users"]("release", "k")["restored"], users_reading("Original"))
+        self.assertEqual(self.sets, [("/user1000", "Original")])
+        self.assertFalse(self.saved.exists())
+        self.scope["users"]("start", "k")
+        self.scope["users"]("release", "k")
+        self.assertEqual(len(self.sets), 1, "an unchanged name is not written")
+
+    def test_the_name_is_put_back_even_when_settings_does_not_close(self):
+        self.scope["users"]("start", "k")
+        self.name, self.running = "Tuna Renamed", [900]
+
+        def stuck(*_):
+            raise RuntimeError("Settings did not exit")
+        self.scope["terminate"] = stuck
+        with self.assertRaisesRegex(RuntimeError, "did not exit"):
+            self.scope["users"]("release", "k")
+        self.assertEqual(self.name, "Original")
+
+    def test_the_guest_never_sets_the_name_under_test(self):
+        for action in ("read", "start", "settings"):
+            self.scope["users"](action, "k")
+        self.assertEqual(self.sets, [])
+        with self.assertRaises(ValueError):
+            self.scope["users"]("set", "k")
 
 
 class ProfileGuest(unittest.TestCase):

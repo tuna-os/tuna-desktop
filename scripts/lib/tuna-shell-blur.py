@@ -5,11 +5,11 @@ Usage: tuna-shell-blur.py OUT
 
 OUT holds shell-<step>.png and shell-<step>.json for the steps off,
 off-overview, on, overview, near, on-again, parts, parts-menu and off-again
-(run-shell.sh), plus datemenu, banner, banner-off, dialog, dialog-off,
+(run-shell.sh), plus overview-style-light, overview-style-dark, overview-style-off, datemenu, banner, banner-off, dialog, dialog-off,
 screenshot, screenshot-off, resize, resize-off, static-plain, live-plain,
 live-window, static-window, power-saver,
 power-saver-key-off, power-saver-over, osk, osk-off, osk-disabled, lock,
-lock-pipeline and lock-off, shell-compositor.log (with the shell's
+lock-pipeline, lock-effects, lock-effects-off and lock-off, shell-compositor.log (with the shell's
 WAYLAND_DEBUG=client requests) and shell-off.offset (its size when the key was set). The
 wallpaper is one-pixel black and white columns at scale 1, so a bar pixel
 shows whether the blur covers it: unblurred, neighbours differ by the
@@ -69,12 +69,22 @@ Appends to OUT/assertions.txt and writes OUT/shell-report.json:
                       text at 4.5:1; blur-keyboard false, and disabling the
                       whole blur live, each remove the region and leave the
                       keyboard showing, opaque
+  G-SHELL-BLUR-OVERVIEW-STYLE
+                      in the open overview Blur my Shell's style-components
+                      draws the search entry light (0) or dark (1), with
+                      text at 4.5:1, and override-overview-component-style
+                      false restores GNOME's opaque entry
   G-SHELL-BLUR-LIVE   disabled live, the region goes and the bar is opaque
   G-SHELL-BLUR-LOCK   with the blur on and no pipelines the lock screen is
                       GNOME 51's (the stripes blurred, at 0.65); a lockscreen
                       pipeline of brightness 0.3 set while locked dims it by
                       that ratio, still smooth; lockscreen blur false brings
                       GNOME's back
+  G-SHELL-BLUR-LOCK-EFFECTS
+                      a red colour effect on that pipeline, set while
+                      locked, tints the lock background with no channel
+                      over GNOME's brightness, and removing it brings the
+                      untinted look back
 Exits nonzero when a gate fails.
 """
 import json
@@ -120,11 +130,12 @@ def mean_step(image, columns, rows):
 # White text needs a backdrop of at most this relative luminance for 4.5:1
 # ((1 + .05) / (Y + .05)); the sRGB value of that luminance is the cap.
 TEXT_CONTRAST = 4.5
-EXTRA = ("on-again", "datemenu", "banner", "banner-off", "parts", "parts-menu",
+EXTRA = ("on-again", "overview-style-light", "overview-style-dark", "overview-style-off",
+         "datemenu", "banner", "banner-off", "parts", "parts-menu",
          "dialog", "dialog-off", "screenshot", "screenshot-off",
          "resize", "resize-off", "static-plain", "live-plain", "live-window", "static-window",
          "power-saver", "power-saver-key-off", "power-saver-over", "osk", "osk-off", "osk-disabled",
-         "lock", "lock-pipeline", "lock-off")
+         "lock", "lock-pipeline", "lock-effects", "lock-effects-off", "lock-off")
 
 
 def luminance(value):
@@ -533,6 +544,68 @@ def judge_lock(on_meta, pipeline_meta, off_meta, on, pipeline, off, plain):
     return ok, report, text
 
 
+def judge_lock_effects(before_meta, effects_meta, after_meta, before, tinted, after):
+    """G-SHELL-BLUR-LOCK-EFFECTS: (passed, report, text) from the
+    lock-pipeline, lock-effects and lock-effects-off states and RGB frames.
+    The pipeline's red colour effect, set while locked, would take the
+    margins past GNOME's brightness; it is capped there."""
+    metas = (before_meta, effects_meta, after_meta)
+    locked = [meta.get("locked") is True for meta in metas]
+    states = [meta.get("lock_effects") for meta in metas]
+    margins = dialog_sides([0, 0, tinted.width, tinted.height])
+    images = (before, tinted, after)
+    medians = [median_rgb(image, margins) for image in images]
+    brightest = max(max(tinted.getpixel((col, row))) for x, y, w, h in margins
+                    for row in range(y + 4, y + h - 4) for col in range(x + 4, x + w - 4))
+    cap = round(LOCK_BRIGHTNESS * 255)
+    step, _ = region_stats(tinted.convert("L"), margins)
+    report = {"locked": locked, "lock_effects": states, "median_rgb": medians,
+              "brightest": brightest, "cap": cap, "mean_step": step}
+    plain, (red, green, blue), again = medians
+    ok = all(locked) and states[0] is None and states[1] is not None and states[2] is None \
+        and max(plain) - min(plain) <= 4 \
+        and red - max(green, blue) >= 100 \
+        and brightest <= cap \
+        and step < SMOOTH \
+        and all(abs(got - want) <= 2 for got, want in zip(again, plain))
+    text = (f"a red colour effect set on the lockscreen pipeline while locked tints the lock "
+            f"background from median RGB {plain} to {medians[1]} (mean step {round(step, 2)}), "
+            f"no channel over GNOME's {cap} (brightest {brightest}), and removing it brings "
+            f"back {again} (state {states[1]}; locked {locked})")
+    return ok, report, text
+
+
+# The overview's search entry with GNOME's own #404045, as greyscale, and
+# the light style's #222226 text.
+ENTRY_GREY, DARK_TEXT_GREY = 65, 34
+
+
+def judge_overview_style(metas, images):
+    """G-SHELL-BLUR-OVERVIEW-STYLE: (passed, report, text) from the
+    overview-style-light, -dark and -off layers and frames. The median grey
+    of the search entry's surface is its fill: its text is a few pixels."""
+    found = [[layer for layer in meta["layers"] if layer["namespace"] == "tuna-shell-overview"]
+             for meta in metas]
+    if not all(len(layers) == 1 for layers in found):
+        return False, {"shown": [len(layers) for layers in found]}, \
+            "the overview's search entry is missing from a capture"
+    greys = [region_stats(image, [layers[0]["rect"]])[1] for layers, image in zip(found, images)]
+    if None in greys:
+        return False, {"median_grey": greys}, "the overview's search entry has no pixels"
+    light, dark, off = greys
+    white_on_dark = 1.05 / (luminance(dark) + 0.05)
+    dark_on_light = (luminance(light) + 0.05) / (luminance(DARK_TEXT_GREY) + 0.05)
+    report = {"median_grey": dict(zip(("light", "dark", "off"), greys)),
+              "white_on_dark": white_on_dark, "dark_on_light": dark_on_light}
+    ok = light - dark >= 64 and abs(off - ENTRY_GREY) <= 3 \
+        and white_on_dark >= TEXT_CONTRAST and dark_on_light >= TEXT_CONTRAST
+    text = (f"in the open overview style-components 0 draws the search entry light (median grey "
+            f"{light}, dark text at {round(dark_on_light, 1)}:1) and 1 dark ({dark}, white text at "
+            f"{round(white_on_dark, 1)}:1), and override-overview-component-style false restores "
+            f"GNOME's opaque #404045 ({off})")
+    return ok, report, text
+
+
 def main():
     out = Path(sys.argv[1])
     meta = {step: json.loads((out / f"shell-{step}.json").read_text()) for step in STEPS}
@@ -716,11 +789,20 @@ def main():
         extra_img["osk"], extra_img["osk-off"], extra_img["osk-disabled"],
         extra_img["on-again"])
     verdict("G-SHELL-BLUR-OSK", osk_ok, osk_text)
+    style_steps = ("overview-style-light", "overview-style-dark", "overview-style-off")
+    style_ok, report["overview_style"], style_text = judge_overview_style(
+        [extra_meta[step] for step in style_steps], [extra_img[step] for step in style_steps])
+    verdict("G-SHELL-BLUR-OVERVIEW-STYLE", style_ok, style_text)
     lock_ok, report["lock"], lock_text = judge_lock(
         extra_meta["lock"], extra_meta["lock-pipeline"], extra_meta["lock-off"],
         extra_img["lock"], extra_img["lock-pipeline"], extra_img["lock-off"],
         extra_img["on-again"])
     verdict("G-SHELL-BLUR-LOCK", lock_ok, lock_text)
+    effect_steps = ("lock-pipeline", "lock-effects", "lock-effects-off")
+    effects_ok, report["lock_effects"], effects_text = judge_lock_effects(
+        *[extra_meta[step] for step in effect_steps],
+        *[Image.open(out / f"shell-{step}.png").convert("RGB") for step in effect_steps])
+    verdict("G-SHELL-BLUR-LOCK-EFFECTS", effects_ok, effects_text)
     (out / "shell-report.json").write_text(json.dumps(report, indent=1) + "\n")
     with open(out / "assertions.txt", "a") as assertions:
         assertions.write("\n".join(lines) + "\n")

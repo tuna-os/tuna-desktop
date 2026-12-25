@@ -44,7 +44,9 @@ if code and mode == 'locked':
 if code: raise RuntimeError('CreateSession failed ' + str(code))
 session = result['session_handle']
 opts = options('devices')
-opts['types'] = GLib.Variant('u', 3)
+# R-EIS-TOUCH asks for the touchscreen too; every other grant goes without.
+types = 7 if mode == 'touch' else 3
+opts['types'] = GLib.Variant('u', types)
 code, _ = request(interface, 'SelectDevices', '(oa{sv})', (session, opts))
 if code: raise RuntimeError('SelectDevices failed')
 opts = options('sources')
@@ -58,7 +60,7 @@ if mode in ('cancel', 'locked'):
     if code == 0: raise RuntimeError(mode + ' unexpectedly granted remote control')
     print(mode + ' denied with response ' + str(code))
     sys.exit(0)
-if code != 0 or result.get('devices') != 3: raise RuntimeError('keyboard/pointer grant missing')
+if code != 0 or result.get('devices') != types: raise RuntimeError('device grant missing: ' + str(result.get('devices')))
 node = result['streams'][0][0]
 reply, fds = bus.call_with_unix_fd_list_sync('org.freedesktop.portal.Desktop', '/org/freedesktop/portal/desktop',
     'org.freedesktop.portal.ScreenCast', 'OpenPipeWireRemote', GLib.Variant('(oa{sv})', (session, {})),
@@ -93,6 +95,14 @@ def delivered(keycode, before):
         time.sleep(.05)
     raise RuntimeError('input was accepted but not delivered to the Wayland GTK client: ' + str(state))
 out.with_suffix('.legacy-input.json').write_text(json.dumps(delivered(56, before_legacy)))
+def wait_for(seconds, condition, failure):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if condition(): return
+        time.sleep(.05)
+    raise RuntimeError(failure)
+def touches():
+    return json.loads(Path('/out/input.json').read_text())['touches']
 if mode == 'eis':
     before_eis = json.loads(Path('/out/input.json').read_text())
     reply, fds = bus.call_with_unix_fd_list_sync('org.freedesktop.portal.Desktop', '/org/freedesktop/portal/desktop',
@@ -124,6 +134,128 @@ if mode == 'eis':
         process.stdin.close()
         process.stdout.close()
         os.close(fd)
+elif mode == 'touch':
+    # R-EIS-TOUCH: libei touch reaches the real GTK client; the lock takes
+    # the held contact back, and nothing sent afterwards arrives.
+    reply, fds = bus.call_with_unix_fd_list_sync('org.freedesktop.portal.Desktop', '/org/freedesktop/portal/desktop',
+        interface, 'ConnectToEIS', GLib.Variant('(oa{sv})', (session, {})), None,
+        Gio.DBusCallFlags.NONE, 30000, None, None)
+    fd = fds.get(reply.unpack()[0])
+    try:
+        process = subprocess.Popen(['/out/remote-ei', str(fd), 'touch'], pass_fds=(fd,),
+                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0)
+    finally: os.close(fd)
+    def receipt(expected):
+        if not select.select([process.stdout], [], [], 15)[0]:
+            raise RuntimeError('libei touch sender never reported ' + repr(expected))
+        line = process.stdout.readline()
+        if line != expected:
+            raise RuntimeError('expected ' + repr(expected) + ', got ' + repr(line) + ', exit ' + str(process.poll()))
+        print(line.decode(), end='', flush=True)
+    try:
+        receipt(b'libei touch device resumed\n')
+        wait_for(5, lambda: json.loads(Path('/out/compositor-state.json').read_text())['touch']['capability'],
+                 'the seat never advertised touch for the remote touchscreen')
+        # The GTK client binds wl_touch on the new capability.
+        time.sleep(1)
+        before = len(touches())
+        process.stdin.write(b'\n')
+        receipt(b'libei touch frames sent\n')
+        wait_for(5, lambda: [t['type'] for t in touches()[before:]] == ['begin', 'update', 'end', 'begin'],
+                 'GTK did not receive down, motion, up and the held down')
+        down, motion = touches()[before:before + 2]
+        if abs(motion['x'] - down['x'] - 40) > 1 or abs(motion['y'] - down['y'] - 40) > 1:
+            raise RuntimeError('touch motion arrived at the wrong place: ' + str((down, motion)))
+        out.with_suffix('.active').write_text(str(node))
+        wait_for(60, out.with_suffix('.revoke').exists, 'runner did not revoke grant')
+        wait_for(5, lambda: touches()[-1]['type'] in ('end', 'cancel'),
+                 'the held contact was not taken back')
+        revoked = touches()
+        process.stdin.write(b'\n')
+        receipt(b'libei touch disconnected\n')
+        if process.wait(timeout=5) != 0: raise RuntimeError('libei touch sender exited ' + str(process.returncode))
+        time.sleep(1)
+        if touches() != revoked: raise RuntimeError('revoked touch reached the GTK client')
+        out.with_suffix('.touch-input.json').write_text(json.dumps(revoked))
+    finally:
+        if process.poll() is None: process.kill()
+        process.wait()
+        process.stdin.close()
+        process.stdout.close()
+elif mode == 'refresh':
+    # R-EIS-REFRESH: the layout changes under a live libei connection.
+    reply, fds = bus.call_with_unix_fd_list_sync('org.freedesktop.portal.Desktop', '/org/freedesktop/portal/desktop',
+        interface, 'ConnectToEIS', GLib.Variant('(oa{sv})', (session, {})), None,
+        Gio.DBusCallFlags.NONE, 30000, None, None)
+    fd = fds.get(reply.unpack()[0])
+    try:
+        process = subprocess.Popen(['/out/remote-ei', str(fd), 'refresh'], pass_fds=(fd,),
+                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0)
+    finally: os.close(fd)
+    def receipt(expected):
+        if not select.select([process.stdout], [], [], 20)[0]:
+            raise RuntimeError('libei refresh sender never reported ' + repr(expected))
+        line = process.stdout.readline()
+        if line != expected:
+            raise RuntimeError('expected ' + repr(expected) + ', got ' + repr(line) + ', exit ' + str(process.poll()))
+        print(line.decode(), end='', flush=True)
+    def pressed_keys():
+        return json.loads(Path('/out/compositor-state.json').read_text())['seat_pressed_key_count']
+    def layout(name):
+        # Where GNOME Settings writes it, which the shell reads.
+        subprocess.run(['gsettings', 'set', 'org.gnome.desktop.input-sources', 'sources',
+                        "[('xkb', '" + name + "')]"],
+                       env={**os.environ, 'GSETTINGS_BACKEND': 'dconf'}, check=True, timeout=10)
+    try:
+        receipt(b'libei keyboard resumed, Shift held\n')
+        wait_for(5, lambda: pressed_keys() == 1, 'held libei Shift never reached seat state')
+        layout('de')
+        process.stdin.write(b'\n')
+        receipt(b'libei keyboard replaced with a new keymap\n')
+        wait_for(5, lambda: pressed_keys() == 0, 'Shift stayed held across the device replacement')
+        # The GTK client takes the new wl_keyboard keymap.
+        time.sleep(1)
+        before = len(json.loads(Path('/out/input.json').read_text())['keys'])
+        process.stdin.write(b'\n')
+        receipt(b'libei key sent on the new keyboard\n')
+        def typed():
+            keys = json.loads(Path('/out/input.json').read_text())['keys'][before:]
+            # Evdev 44 is XKB 52; keyval 0x79 is a lowercase y.
+            return any(key == {'keyval': 0x79, 'keycode': 52} for key in keys)
+        wait_for(5, typed, 'the new keyboard did not type y in the GTK client')
+        out.with_suffix('.refresh-input.json').write_text(Path('/out/input.json').read_text())
+        process.stdin.write(b'\n')
+        if process.wait(timeout=5) != 0: raise RuntimeError('libei refresh sender exited ' + str(process.returncode))
+    finally:
+        if process.poll() is None: process.kill()
+        process.wait()
+        process.stdin.close()
+        process.stdout.close()
+        layout('us')
+elif mode == 'modifiers':
+    # R-EIS-MODIFIERS: the sender learns Caps Lock only from
+    # ei_keyboard.modifiers: off at first, then on, then off.
+    reply, fds = bus.call_with_unix_fd_list_sync('org.freedesktop.portal.Desktop', '/org/freedesktop/portal/desktop',
+        interface, 'ConnectToEIS', GLib.Variant('(oa{sv})', (session, {})), None,
+        Gio.DBusCallFlags.NONE, 30000, None, None)
+    fd = fds.get(reply.unpack()[0])
+    try:
+        process = subprocess.Popen(['/out/remote-ei', str(fd), 'modifiers'], pass_fds=(fd,),
+                                   stdout=subprocess.PIPE, bufsize=0)
+    finally: os.close(fd)
+    try:
+        for state in (b'off', b'on', b'off again'):
+            if not select.select([process.stdout], [], [], 20)[0]:
+                raise RuntimeError('libei never saw Caps Lock ' + repr(state))
+            line = process.stdout.readline()
+            if line != b'libei modifiers: Caps Lock ' + state + b'\n':
+                raise RuntimeError('expected Caps Lock ' + repr(state) + ', got ' + repr(line) + ', exit ' + str(process.poll()))
+            print(line.decode(), end='', flush=True)
+        if process.wait(timeout=5) != 0: raise RuntimeError('libei modifiers sender exited ' + str(process.returncode))
+    finally:
+        if process.poll() is None: process.kill()
+        process.wait()
+        process.stdout.close()
 elif mode in ('revoke', 'backend-disconnect'):
     # Require a clean seat baseline; expose only the aggregate count.
     # Legacy notify calls queue input; GTK's key-down delivery can be
@@ -146,9 +278,8 @@ elif mode in ('revoke', 'backend-disconnect'):
         time.sleep(.05)
     else: raise RuntimeError('held remote Shift never reached seat state')
     out.with_suffix('.active').write_text(str(node))
-    deadline = time.monotonic() + 30
-    while not out.with_suffix('.revoke').exists() and time.monotonic() < deadline: time.sleep(.01)
-    if not out.with_suffix('.revoke').exists(): raise RuntimeError('runner did not revoke grant')
+    # The lock step also sets up the touch grant before it revokes.
+    wait_for(60, out.with_suffix('.revoke').exists, 'runner did not revoke grant')
 elif mode == 'eis-revoke':
     # R-EIS-REVOKE (ADR 0011 L7): a delivered libei client keeps its live
     # connection until the compositor revokes the grant, then is told.

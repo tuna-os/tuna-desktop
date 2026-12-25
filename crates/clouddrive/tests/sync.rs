@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use support::MockRemote;
 use tuna_clouddrive::drive::{Drive, DriveError, Event, ItemState, Overall, Status};
-use tuna_clouddrive::engine::EngineError;
+use tuna_clouddrive::engine::{Access, EngineError, ShareKind};
 
 struct Fixture {
     dir: tempfile::TempDir,
@@ -884,6 +884,47 @@ fn versions_of_what_is_not_a_file_with_bytes_are_refused() {
 }
 
 #[test]
+fn shares_are_listed_without_a_download_and_a_link_has_no_name() {
+    let f = Fixture::new(&[("a.gdoc", "x")]);
+    f.remote.set_web_only("a.gdoc");
+    f.remote.set_shares(
+        "a.gdoc",
+        &[
+            (ShareKind::Person, Access::Edit, Some("Bob")),
+            (ShareKind::PublicLink, Access::View, Some("s3cret")),
+        ],
+    );
+    f.refresh();
+    f.events();
+    let shares = f.drive.shares("a.gdoc").unwrap();
+    let names: Vec<_> = shares.iter().map(|share| share.name.as_deref()).collect();
+    assert_eq!(names, [Some("Bob"), None]);
+    assert!(f.events().is_empty());
+    assert_eq!(f.remote.fetches(), 0);
+}
+
+#[test]
+fn a_share_with_an_unusable_name_is_refused_and_not_repeated() {
+    let f = Fixture::new(&[("a.txt", "one")]);
+    let set = |name: &str| {
+        let good = (ShareKind::Person, Access::View, Some("Bob"));
+        let bad = (ShareKind::Group, Access::View, Some(name));
+        f.remote.set_shares("a.txt", &[good, bad]);
+    };
+    set(&"x".repeat(1024));
+    assert_eq!(f.drive.shares("a.txt").unwrap().len(), 2);
+    for bad in [format!("s3cret{}", "x".repeat(1019)), "s3cret\n".to_owned()] {
+        set(&bad);
+        let error = f.drive.shares("a.txt").unwrap_err();
+        assert!(
+            matches!(error, DriveError::Engine(EngineError::Other(_))),
+            "{error:?}"
+        );
+        assert!(!format!("{error} {error:?}").contains("s3cret"));
+    }
+}
+
+#[test]
 fn listing_versions_does_not_wait_for_a_transfer() {
     let f = Fixture::new(&[("a.txt", "one")]);
     f.remote.set_versions("a.txt", &[("v1", 1, 3)]);
@@ -898,6 +939,24 @@ fn listing_versions_does_not_wait_for_a_transfer() {
     });
     drive.pin("a.txt", &|_| {}).unwrap();
     assert_eq!(answer.recv().unwrap().unwrap(), ["v1"]);
+}
+
+#[test]
+fn listing_shares_does_not_wait_for_a_transfer() {
+    let f = Fixture::new(&[("a.txt", "one")]);
+    f.remote
+        .set_shares("a.txt", &[(ShareKind::Group, Access::View, Some("Staff"))]);
+    let drive = Arc::new(Drive::new(&f.dir.path().join("root"), f.remote.clone()).unwrap());
+    let (send, answer) = mpsc::channel();
+    let during = drive.clone();
+    f.remote.during_next_fetch(move || {
+        let (done, wait) = mpsc::channel();
+        std::thread::spawn(move || done.send(during.shares("a.txt").map(|shares| shares.len())));
+        send.send(wait.recv_timeout(Duration::from_secs(10)))
+            .unwrap();
+    });
+    drive.pin("a.txt", &|_| {}).unwrap();
+    assert_eq!(answer.recv().unwrap().unwrap().unwrap(), 1);
 }
 
 /// Asserts that `a.gdoc` is web-only and that nothing is on disk, not even a
@@ -1244,4 +1303,186 @@ fn a_new_file_that_cannot_be_uploaded_is_an_error_in_the_status() {
     assert_eq!(f.status(), (Overall::Error, 0));
     f.sync();
     assert_eq!(f.status(), (Overall::UpToDate, 0));
+}
+
+fn restore(f: &Fixture, path: &str, id: &str) -> Result<(), DriveError> {
+    f.drive.restore_version(path, id, &|event| f.record(event))
+}
+
+/// `a.txt` at "two", with the earlier version `v1` holding "one".
+fn with_an_earlier_version() -> Fixture {
+    let f = Fixture::new(&[("a.txt", "two")]);
+    f.remote.add_version("a.txt", "v1", 1_700_000_000, "one");
+    f
+}
+
+#[test]
+fn restoring_a_version_of_a_placeholder_downloads_nothing() {
+    let f = with_an_earlier_version();
+    restore(&f, "a.txt", "v1").unwrap();
+    assert_eq!(f.remote.read("a.txt").unwrap(), "one");
+    assert_eq!(f.state("a.txt"), ItemState::OnlineOnly);
+    assert_eq!(f.remote.fetches(), 0);
+    assert!(f.names().is_empty());
+    // The replaced content is an earlier version now.
+    assert_eq!(f.drive.versions("a.txt").unwrap().len(), 2);
+}
+
+#[test]
+fn restoring_a_version_updates_the_local_file_and_keeps_the_pin() {
+    let f = with_an_earlier_version();
+    f.pin("a.txt").unwrap();
+    f.events();
+    // What a person asks for works while paused.
+    f.drive.set_paused(true);
+    restore(&f, "a.txt", "v1").unwrap();
+    assert_eq!(f.read("a.txt"), "one");
+    assert_eq!(f.remote.read("a.txt").unwrap(), "one");
+    assert_eq!(f.names(), ["a.txt"]);
+    assert_eq!(f.state("a.txt"), ItemState::Synced);
+    assert_eq!(
+        f.events(),
+        [
+            changed("a.txt", ItemState::Syncing),
+            changed("a.txt", ItemState::Synced)
+        ]
+    );
+    // Still pinned: a deleted local file comes back.
+    f.drive.set_paused(false);
+    fs::remove_file(f.local("a.txt")).unwrap();
+    f.sync();
+    assert_eq!(f.read("a.txt"), "one");
+}
+
+#[test]
+fn a_restore_over_unsynced_changes_is_refused() {
+    for remote_changed in [false, true] {
+        let f = with_an_earlier_version();
+        f.pin("a.txt").unwrap();
+        if remote_changed {
+            f.remote.write("a.txt", "three");
+        } else {
+            f.write("a.txt", "edited");
+        }
+        let before = (f.read("a.txt"), f.remote.read("a.txt"));
+        assert!(matches!(
+            restore(&f, "a.txt", "v1"),
+            Err(DriveError::Unsynced)
+        ));
+        assert_eq!((f.read("a.txt"), f.remote.read("a.txt")), before);
+    }
+    // A local file that was never synced, where the remote has the name.
+    let f = with_an_earlier_version();
+    f.write("a.txt", "two");
+    assert!(matches!(
+        restore(&f, "a.txt", "v1"),
+        Err(DriveError::Unsynced)
+    ));
+    assert_eq!(f.remote.read("a.txt").unwrap(), "two");
+}
+
+#[test]
+fn a_restore_of_a_held_file_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("a.txt"), "another account's").unwrap();
+    let remote = MockRemote::with(&[("a.txt", "two")]);
+    remote.add_version("a.txt", "v1", 1_700_000_000, "one");
+    let drive = Drive::new(dir.path(), remote.clone()).unwrap();
+    assert!(matches!(
+        drive.restore_version("a.txt", "v1", &|_| {}),
+        Err(DriveError::Held)
+    ));
+    assert_eq!(remote.read("a.txt").unwrap(), "two");
+    assert_eq!(
+        fs::read_to_string(dir.path().join("a.txt")).unwrap(),
+        "another account's"
+    );
+}
+
+#[test]
+fn a_restore_that_cannot_be_made_is_told_apart() {
+    let f = Fixture::new(&[("a.txt", "two"), ("docs/b.txt", "b"), ("c.gdoc", "x")]);
+    f.remote.add_version("a.txt", "v1", 1_700_000_000, "one");
+    f.remote.set_web_only("c.gdoc");
+    let long = "x".repeat(1025);
+    for id in ["s3cret", "", "s3cret\n", &long] {
+        let error = restore(&f, "a.txt", id).unwrap_err();
+        assert!(matches!(error, DriveError::NotFound), "{id:?}: {error:?}");
+        assert!(!format!("{error} {error:?}").contains("s3cret"));
+    }
+    assert!(matches!(
+        restore(&f, "docs/b.txt", "v1"),
+        Err(DriveError::NoVersions)
+    ));
+    assert!(matches!(
+        restore(&f, "c.gdoc", "v1"),
+        Err(DriveError::WebOnly)
+    ));
+    for path in ["missing", "docs"] {
+        assert!(matches!(restore(&f, path, "v1"), Err(DriveError::NotFound)));
+    }
+    assert!(matches!(
+        restore(&f, "../up", "v1"),
+        Err(DriveError::InvalidPath)
+    ));
+    f.remote.set_offline(true);
+    assert!(matches!(
+        restore(&f, "a.txt", "v1"),
+        Err(DriveError::Engine(EngineError::Offline))
+    ));
+    f.remote.set_offline(false);
+    assert_eq!(f.remote.read("a.txt").unwrap(), "two");
+}
+
+#[test]
+fn a_remote_change_during_a_restore_refuses_it() {
+    let f = with_an_earlier_version();
+    f.pin("a.txt").unwrap();
+    let remote = f.remote.clone();
+    f.remote
+        .during_next_restore(move || remote.write("a.txt", "three"));
+    assert!(matches!(
+        restore(&f, "a.txt", "v1"),
+        Err(DriveError::Engine(EngineError::RevisionMismatch))
+    ));
+    assert_eq!(f.remote.read("a.txt").unwrap(), "three");
+    assert_eq!(f.read("a.txt"), "two");
+}
+
+#[test]
+fn a_save_during_a_restore_becomes_a_conflict_copy() {
+    let f = with_an_earlier_version();
+    f.pin("a.txt").unwrap();
+    let file = f.local("a.txt");
+    f.remote
+        .during_next_restore(move || fs::write(file, "saved meanwhile").unwrap());
+    restore(&f, "a.txt", "v1").unwrap();
+    assert_eq!(f.read("a.txt"), "one");
+    assert_eq!(f.read("a (conflicted copy).txt"), "saved meanwhile");
+    assert_eq!(f.remote.read("a.txt").unwrap(), "one");
+    assert!(f.events().contains(&Event::Conflict {
+        path: "a.txt".into(),
+        copy: "a (conflicted copy).txt".into()
+    }));
+}
+
+#[test]
+fn a_restore_whose_download_fails_is_fetched_by_a_later_sync() {
+    let f = with_an_earlier_version();
+    f.pin("a.txt").unwrap();
+    let remote = f.remote.clone();
+    f.remote.during_next_fetch(move || remote.set_offline(true));
+    assert!(matches!(
+        restore(&f, "a.txt", "v1"),
+        Err(DriveError::Engine(EngineError::Offline))
+    ));
+    assert_eq!(f.remote.read("a.txt").unwrap(), "one");
+    assert_eq!(f.read("a.txt"), "two");
+    assert_eq!(f.names(), ["a.txt"]);
+    assert_eq!(f.state("a.txt"), ItemState::Syncing);
+    f.remote.set_offline(false);
+    f.sync();
+    assert_eq!(f.read("a.txt"), "one");
+    assert_eq!(f.remote.read("a.txt").unwrap(), "one");
+    assert_eq!(f.names(), ["a.txt"]);
 }

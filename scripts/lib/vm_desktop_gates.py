@@ -58,6 +58,9 @@ The installed-image proof of rows the nested session already passes:
                                 follows the guest's clock through one whole
                                 cycle: still, blend, still, blend and still
                                 again; a malformed XML paints primary-color
+  V-BACKGROUND-CLOCK-STEP P-ST-08 the guest's wall clock stepped into another
+                                slide of a long-slide XML slideshow, and back,
+                                changes the desktop at once
   V-CLOSE-DIALOG       P-WM-11 a Wayland window that answers its pings gets no
                                 "not responding" dialog; held with SIGSTOP it
                                 does, Wait hides it and leaves the app, it
@@ -91,7 +94,8 @@ _PIXELS_LOADER.exec_module(_PIXELS)
 
 GATES = ("V-CURSOR", "V-APP-POPOVER", "V-WINDOW-BUTTONS", "V-MINIMIZE-ANIMATION", "V-MOTION-POLICY",
          "V-TRAY", "V-A11Y-CLIENT", "V-A11Y-RESTART", "V-A11Y-FOCUS", "V-NIGHT-LIGHT",
-         "V-BACKGROUND-COLORS", "V-BACKGROUND-PLACEMENT", "V-BACKGROUND-SLIDESHOW", "V-CLOSE-DIALOG")
+         "V-BACKGROUND-COLORS", "V-BACKGROUND-PLACEMENT", "V-BACKGROUND-SLIDESHOW",
+         "V-BACKGROUND-CLOCK-STEP", "V-CLOSE-DIALOG")
 WIDTH, HEIGHT = 1280, 800
 # GNOME Shell 51 windowManager.js MINIMIZE_WINDOW_ANIMATION_TIME.
 MINIMIZE_MS = 400
@@ -138,6 +142,14 @@ PLACEMENT_PARTS = {
 # may trail the clock by a resample, a decode and the 1 s picture crossfade.
 STATIC_SECONDS, BLEND_SECONDS, LAG_SECONDS = 15, 20, 5
 CYCLE_SECONDS = 2 * (STATIC_SECONDS + BLEND_SECONDS)
+# V-BACKGROUND-CLOCK-STEP: day holds for STEP_STATIC_SECONDS, so STEP_SECONDS
+# forward lands in night long before the slide could end by itself. The panel
+# clock's redraw, which makes the compositor re-sample, the decode and the
+# crossfade all fit the deadline.
+STEP_STATIC_SECONDS, STEP_SECONDS, STEP_DEADLINE_SECONDS = 300, 400, 10
+# The oldest the slideshow may be when stepped: any older, and the step's
+# deadline could reach the blend from night back to day.
+STEP_MAX_AGE_SECONDS = 2 * STEP_STATIC_SECONDS + BLEND_SECONDS - STEP_SECONDS - STEP_DEADLINE_SECONDS
 # What one cycle must show in this order: the least and most share of night.
 STAGES = (("day", 0, 0.1), ("day-to-night", 0.3, 0.7), ("night", 0.9, 1), ("night-to-day", 0.3, 0.7),
           ("day-again", 0, 0.1))
@@ -490,20 +502,20 @@ def night_share(phase):
     return min(1.0, (CYCLE_SECONDS - phase) / BLEND_SECONDS)
 
 
-def slideshow_colors(share):
-    day, night = placement_colors("day.png", "zoom"), placement_colors("night.svg", "zoom")
+def slideshow_colors(share, placement="zoom"):
+    day, night = placement_colors("day.png", placement), placement_colors("night.svg", placement)
     return {point: tuple(round(a + (b - a) * share) for a, b in zip(day[point], night[point])) for point in day}
 
 
-def slideshow_problems(seen, earliest, latest):
+def slideshow_problems(seen, earliest, latest, placement="zoom"):
     """The frame shows the slideshow at some moment from LAG_SECONDS before
     `earliest` up to `latest`, both in seconds since its start."""
     phase = max(0.0, earliest - LAG_SECONDS)
     while phase < latest:
-        if not background_problems(seen, slideshow_colors(night_share(phase)), COLOR_TOLERANCE):
+        if not background_problems(seen, slideshow_colors(night_share(phase), placement), COLOR_TOLERANCE):
             return []
         phase += 0.25
-    want = slideshow_colors(night_share(latest))
+    want = slideshow_colors(night_share(latest), placement)
     problems = background_problems(seen, want, COLOR_TOLERANCE)
     return problems and [f"{latest:.1f} s into the slideshow the desktop is not where the clock is: "
                          + "; ".join(problems)]
@@ -1786,6 +1798,45 @@ class Gates:
                 "again; a malformed XML paints primary-color, and the first picture comes back "
                 "(desktop-gates/background-slideshow.json, background-slideshow-*.png)")
 
+    # ---- V-BACKGROUND-CLOCK-STEP ----------------------------------------
+    def background_clock_step(self):
+        def body(uris, evidence):
+            day, night = slideshow_colors(0), slideshow_colors(1)
+
+            def followed(label, want, message, *step):
+                """Step the clock, then wait that little while for `want`."""
+                begun = time.monotonic()
+                evidence[f"{label}-clock"] = self.guest("gates-clock", *step)
+                while True:
+                    seen = evidence[label] = self.pixels(f"background-{label}", PICTURE_POINTS)
+                    evidence[f"{label}-seconds"] = time.monotonic() - begun
+                    problems = background_problems(seen, want, COLOR_TOLERANCE)
+                    if evidence[f"{label}-seconds"] <= STEP_DEADLINE_SECONDS and not problems:
+                        return
+                    if evidence[f"{label}-seconds"] >= STEP_DEADLINE_SECONDS:
+                        raise GateError(f"{message} within {STEP_DEADLINE_SECONDS} s: " + "; ".join(problems))
+                    time.sleep(0.5)
+            self.set_appearance(picture_options="zoom")
+            show = evidence["slideshow"] = self.guest("gates-wallpaper", "step-slideshow", self.key)
+            self.set_picture(show["uri"])
+            self.painted(evidence, "step-day", PICTURE_POINTS, day, "the slideshow did not start with its day picture")
+            # Stepped, night must still hold for the whole deadline.
+            age = self.guest("gates-wallpaper", "clock", self.key)["now"] - show["start"]
+            if age > STEP_MAX_AGE_SECONDS:
+                raise GateError(f"{age:.0f} s into the slideshow is too near its slide boundary for a step to "
+                                "prove anything")
+            try:
+                followed("step-forward", night, "the desktop did not follow the clock stepped forward",
+                         "step", str(STEP_SECONDS))
+                followed("step-back", day, "the desktop did not follow the clock put back", "restore")
+            finally:
+                self.unwind(lambda: self.guest("gates-clock", "restore"))
+        self.with_pictures("clock-step", body)
+        return (f"on the installed framebuffer an XML slideshow with {STEP_STATIC_SECONDS} s slides shows its night "
+                f"picture within {STEP_DEADLINE_SECONDS} s of the guest's clock stepping {STEP_SECONDS} s forward, and "
+                f"its day picture as soon after the clock is put back; no slide ends that soon "
+                "(desktop-gates/background-clock-step.json, background-step-*.png)")
+
     # ---- V-CLOSE-DIALOG -------------------------------------------------
     def close_dialog(self):
         """G-CLOSE-DIALOG on the installed session. GTK answers pings from its
@@ -1950,6 +2001,7 @@ def run(qmp, agent, out, record, read_ppm):
         gates.gate("V-BACKGROUND-COLORS", gates.background_colors)
         gates.gate("V-BACKGROUND-PLACEMENT", gates.background_placement)
         gates.gate("V-BACKGROUND-SLIDESHOW", gates.background_slideshow)
+        gates.gate("V-BACKGROUND-CLOCK-STEP", gates.background_clock_step)
         gates.gate("V-CLOSE-DIALOG", gates.close_dialog)
     except (GateError, RuntimeError, ValueError, KeyError, TypeError, OSError) as error:
         setup_error = f"{type(error).__name__}: {error}"

@@ -140,6 +140,23 @@ nl_shot() {
     scrot "$ARTIFACTS/notify-lock-$1.png" >/dev/null
 }
 
+# nl_click STEP "X Y": click the window point, the pointer moved there first
+# so the press does not arrive with the motion. CI's click on the drawn
+# Expand button dismissed the date menu (#2840), so record the point, the
+# pointer and what follows; the compositor logs what the press met
+# (TUNA_POINTER_TRACE).
+nl_click() {
+    xdotool mousemove --window "$WID" "${2% *}" "${2#* }"
+    sleep 0.5
+    {
+        echo "window point $2"
+        xdotool getmouselocation
+    } >"$ARTIFACTS/notify-lock-$1-pointer.txt"
+    xdotool click 1
+    sleep 0.5
+    scrot -o "$ARTIFACTS/notify-lock-$1-after.png" >/dev/null
+    nl_dump "$1-after" G-NOTIFY-LIST-ACTIVATE
+}
 # nl_card_point STEP TITLE [BUTTON]: "X Y" on screen of the title, or the
 # button named BUTTON, of the date menu's card TITLE. GTK reports a
 # popover's bounds in its own frame, so the card is found on screen by its
@@ -149,7 +166,9 @@ nl_shot() {
 # than the round expand button's radius, so that button (BUTTON "Expand") is
 # found by its own fill in the header: the second round button from the right.
 nl_card_point() {
-    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-notify-$1.json" 20 || return 1
+    # stdout is the point alone: the dump's node count on it moved the click
+    # off the menu (#2840).
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-notify-$1.json" 20 >&2 || return 1
     scrot -o "$ARTIFACTS/notify-lock-$1.png" >/dev/null || return 1
     "$PY" - "$ARTIFACTS/notify-lock-$1.png" "$ARTIFACTS/a11y-notify-$1.json" "$2" "${3:-}" <<'PY'
 import json, sys
@@ -643,7 +662,7 @@ notify_lock_proof() {
     # Control: a click on the expand button expands the card only.
     nl_at=$(nl_card_point activate-expand "Default Card" Expand) ||
         fail G-NOTIFY-LIST-ACTIVATE "the card's expand button has no place on screen"
-    xdotool mousemove --window "$WID" "${nl_at% *}" "${nl_at#* }" click 1
+    nl_click activate-expand "$nl_at"
     nl_until activate-expanded 'any(.[]; .showing and .name == "Reply" and (.role == "push button" or .role == "button"))' G-NOTIFY-LIST-ACTIVATE ||
         fail G-NOTIFY-LIST-ACTIVATE "a click on the expand button did not expand the card"
     sleep 1
@@ -654,7 +673,7 @@ notify_lock_proof() {
         fail G-NOTIFY-LIST-ACTIVATE "a click on the expand button activated the notification"
     nl_at=$(nl_card_point activate-body "Default Card") ||
         fail G-NOTIFY-LIST-ACTIVATE "the card has no place on screen"
-    xdotool mousemove --window "$WID" "${nl_at% *}" "${nl_at#* }" click 1
+    nl_click activate-body "$nl_at"
     nl_until activate-gone '(any(.[]; .showing and .name == "Default Card")) | not' G-NOTIFY-LIST-ACTIVATE ||
         fail G-NOTIFY-LIST-ACTIVATE "the card stayed after a click on it"
     sleep 1

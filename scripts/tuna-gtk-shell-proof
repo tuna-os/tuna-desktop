@@ -19,7 +19,8 @@
 #   only.
 #   --protocols-only runs panel readiness, G-WAYLAND-INFO and the Mutter 51
 #   protocol gates driven by a real client (G-XDG-WM-BASE-7,
-#   G-XDG-FOREIGN-V1, G-WL-FIXES, G-WL-SEAT-10, G-BACKGROUND-BLUR, G-SYNCOBJ,
+#   G-XDG-FOREIGN-V1, G-WL-FIXES, G-WL-SEAT-10, G-BACKGROUND-BLUR,
+#   G-BACKGROUND-BLUR-CLONE, G-SYNCOBJ,
 #   G-XWAYLAND-GRAB, G-OSK-INPUT-PANEL, G-TOPLEVEL-DRAG,
 #   G-TOPLEVEL-DRAG-SHAKE, G-VIEWPORTER, G-FRAME-PACING, G-IDLE-INHIBITOR,
 #   G-XDG-DIALOG, G-XDG-ACTIVATION; #364, #588) only.
@@ -140,7 +141,7 @@
 #   G-DOCK-POSITION, G-DOCK-ICON-SIZE; scripts/lib/tuna-dock-proof.sh)
 #   and G-SHELL-STABLE only.
 #   --blur-apps-only runs panel readiness, Blur my Shell's applications
-#   blur gates (G-BLUR-APPS-OFF, G-BLUR-APPS, G-BLUR-APPS-LIST, G-BLUR-APPS-OFFLOAD, G-BLUR-APPS-PIPELINE,
+#   blur gates (G-BLUR-APPS-OFF, G-BLUR-APPS, G-BLUR-APPS-LIST, G-BLUR-APPS-OVERVIEW, G-BLUR-APPS-OFFLOAD, G-BLUR-APPS-PIPELINE,
 #   G-BLUR-APPS-REFRACTION, G-BLUR-STYLE;
 #   scripts/lib/tuna-blur-apps-proof.sh) and G-SHELL-STABLE only.
 #   --color-filter-only runs panel readiness, Tuna's colour-vision filter
@@ -153,8 +154,9 @@
 #   emulated gsd-rfkill and gsd-power over UPower's KbdBacklight, P-PN-05,
 #   #1038; scripts/lib/tuna-airplane-kbd-proof.sh) and G-SHELL-STABLE only.
 #   --cloud-drives-only runs panel readiness, G-QS-CLOUD-DRIVES,
-#   G-QS-CLOUD-DRIVES-REASON, G-QS-CLOUD-DRIVES-ABSENT and
-#   G-CLOUD-DRIVES-NOTIFY (Tuna's Cloud Drives tile and notifications,
+#   G-QS-CLOUD-DRIVES-REASON, G-QS-CLOUD-DRIVES-ABSENT,
+#   G-CLOUD-DRIVES-NOTIFY and G-CLOUD-DRIVES-HELD (Tuna's Cloud Drives
+#   tile, notifications and held files dialog,
 #   clicked with real input against an emulated cloud drive service,
 #   P-EX-CLOUDDRIVE, #1978;
 #   scripts/lib/tuna-cloud-drives-proof.sh) and G-SHELL-STABLE only.
@@ -245,6 +247,10 @@
 #                      `disable-external` removes both results, each live
 #                      and undone by a reset
 #   G-SEARCH-VIEW      while search shows results the workspace view hides
+#   G-SEARCH-FADE      search fades in and out over 250 ms, the app grid
+#                      under it the other way (frozen proof clock)
+#   G-GRID-SLIDE       Show Apps slides the app grid up from below the screen
+#                      over 250 ms and back down (frozen proof clock)
 #   G-SEARCH-ACTIVATE  clicking it calls ActivateResult, closes overview
 #   G-FOLDER-ZOOM  the folder dialog zooms out of its icon and back in
 #                  over 200 ms while the icon fades; with animations off
@@ -383,6 +389,9 @@
 #   G-CLOUD-DRIVES-NOTIFY (--cloud-drives-only) a conflict's banner shows
 #               both versions in the file manager, several share one
 #               notification, and an error is told once until it is over
+#   G-CLOUD-DRIVES-HELD (--cloud-drives-only) held files are listed in a
+#               dialog from a banner or the menu, and only a click on
+#               Upload accepts them, with exactly the listed paths
 #               (emulated service and file manager)
 #   G-GL-WINDOW      a GTK window on the GL renderer maps and paints
 #                    (linux-dmabuf, #89)
@@ -783,6 +792,11 @@
 #                  GNOME, by real keys once bound, and not after a reset
 #   G-WM-KEYS-NUMBERED-ALL switch-/move-to-workspace-3 to -12 the same
 #                  way on 12 fixed workspaces; with 4 the 12th's do nothing
+#   G-WM-KEYS-PLACE maximize-vertically/-horizontally (and back) and the
+#                  nine move-to-corner/-side/-center keys, once bound, in
+#                  the work area
+#   G-WM-KEYS-STACK raise, lower, raise-or-lower and always-on-top, once
+#                  bound, on two overlapping windows
 #   G-FOCUS-SLOPPY GNOME's focus-mode sloppy: entering a window focuses
 #                  it without raising; the desktop keeps focus
 #   G-FOCUS-STICKY a window activated by Alt+Tab keeps focus until the
@@ -817,7 +831,9 @@
 #   G-SWIPE-GNOME51 three-finger swipes captured on GNOME 51, replayed event
 #                  for event: held progress within 0.001, the same release
 #                  target, its duration within 1 ms and the same settled
-#                  state (swipe-motion-reference.json, P-IN-02)
+#                  state (swipe-motion-reference.json, P-IN-02); Tuna's
+#                  held and settled frames are saved, none blank and each
+#                  held one unlike its settled one, not compared with GNOME's
 #   G-WS-EDGE-STRETCH edge feedback stretches a swipe past the first
 #                  workspace and springs back; with the key off it holds
 #                  at the edge
@@ -901,9 +917,10 @@
 #                  the shell process survives and no accessible object path
 #                  is NULL (#1077, GNOME/gtk#8444)
 #   G-A11Y-HIGH-CONTRAST the high-contrast key, switched live, outlines quick
-#                  settings' buttons on a darker menu and raises the Run a
-#                  Command dialog's text contrast, read from X frames; off
-#                  again, both look as before (P-A11Y-05, #351)
+#                  settings' buttons on a darker menu, raises the Run a
+#                  Command dialog's text contrast and outlines the overview's
+#                  dash, read from X frames; off again, all look as before
+#                  (P-A11Y-05, #351)
 #   G-A11Y-MENU-RESTART a menu row toggled with real keys persists across
 #                  one deliberate shell restart and the restarted menu
 #                  follows the settings live
@@ -1033,9 +1050,20 @@
 #                    opens its settings page (#2017), and pressing
 #                    the tile switches between Windowed and the last
 #                    other layout (#2016)
-#   G-SCROLL-TOUR    the same menu starts the Scrolling tour, whose card goes
-#                    on with what the user does; Skip and Super+Shift+T
-#                    close it (#2015)
+#   G-SCROLL-TOUR    the same menu starts the Scrolling tour on two practice
+#                    windows on an empty workspace; its card goes on with what
+#                    the user does, starting it answers the offer, Super+Return on
+#                    a practice window opens a third, and Skip and
+#                    Super+Shift+T close them and
+#                    go back to the user's window; the shortcuts overlay's
+#                    button starts it too, by keyboard; from there the
+#                    default keys alone take all 12 steps to the end, which
+#                    closes every practice window and leaves the user's
+#                    windows where they were (#2015)
+#   G-SCROLL-TOUR-OFFER the first switch to Scrolling offers the tour on a
+#                    card that leaves focus alone and says which windows it
+#                    would use; Skip is remembered and
+#                    the next switch offers nothing (#2015)
 #   G-SCROLL-WS-NAME the panel shows the active workspace's GNOME
 #                    workspace-names entry after Activities, in scroll
 #                    mode only, and follows a workspace switch (#2006)
@@ -2365,13 +2393,16 @@ fi
 tuna_gsettings_set org.gnome.desktop.a11y.interface reduced-motion 'no-preference'
 # Tuna Desktop's own keys (scroll mode, #1497) for the compositor and shell
 # under test, whether or not the host has the package's schema installed.
-if ! gsettings range org.tuna.shell.wm layout-mode >/dev/null 2>&1; then
+if ! gsettings range org.tuna.shell.wm scrolling-tour-offer >/dev/null 2>&1; then
     mkdir -p "$ARTIFACTS/schemas"
     cp "$ROOT/share/glib-2.0/schemas/org.tuna.shell.gschema.xml" "$ARTIFACTS/schemas/"
     glib-compile-schemas --strict "$ARTIFACTS/schemas"
     GSETTINGS_SCHEMA_DIR="$ARTIFACTS/schemas"
     export GSETTINGS_SCHEMA_DIR
 fi
+# Many gates turn Scrolling on: the once-only offer of its tour (#2015)
+# counts as answered, and G-SCROLL-TOUR-OFFER asks for it itself.
+tuna_gsettings_set org.tuna.shell.wm scrolling-tour-offer skip
 if ! gsettings range org.gnome.desktop.calendar week-start-day >/dev/null 2>&1; then
     mkdir -p "$ARTIFACTS/schemas"
     cp "$ROOT/tests/settings/gnome51-calendar.gschema.xml" "$ARTIFACTS/schemas/"
@@ -2681,6 +2712,10 @@ export TUNA_GRID_TRACE
 # settled (G-TRANSIENT-*).
 TUNA_TRANSIENT_TRACE=1
 export TUNA_TRANSIENT_TRACE
+# The compositor logs what each pointer press met: the layer, popup, window
+# and grab under it (#2840: a click in the date menu dismissed it).
+TUNA_POINTER_TRACE=1
+export TUNA_POINTER_TRACE
 # The dash logs its item and label eases, frame by frame (G-DASH-MOTION).
 TUNA_DASH_TRACE=1
 export TUNA_DASH_TRACE
@@ -3471,6 +3506,52 @@ BLUR
         fail G-BACKGROUND-BLUR "the probe's windows outlived it"
     pass G-BACKGROUND-BLUR "ext_background_effect_manager_v1 offers blur and a blur region smooths one-pixel stripes behind a clear window (mean step $1) while beside it they stay sharp ($2)"
 }
+# Mutter paints a surface's blur in every clone of its window: the
+# overview's preview of a clear window over bars (a subsurface below it),
+# its left half a blur region, smooths the bars on the left alone.
+background_blur_clone_gate() {
+    clone_log="$ARTIFACTS/protocol-background-blur-clone.log"
+    WAYLAND_DISPLAY="$SOCKET_NAME" "$COMPANIONS/protocol-probe" background-blur-clone --state "$CSTATE" \
+        >"$clone_log" 2>&1 &
+    CLONE_PID=$!
+    probe_line "$clone_log" ready "$CLONE_PID" G-BACKGROUND-BLUR-CLONE
+    xdotool key Super_L
+    cstate '.overview_open and .overview_progress == 1 and any(.previews[]; .app_id == "tuna-probe-blur-clone")' "the blurred window's preview" ||
+        fail G-BACKGROUND-BLUR-CLONE "the overview showed no preview of the probe's window"
+    sleep 1
+    scrot "$ARTIFACTS/background-blur-clone.png" >/dev/null
+    local clone_rect clone_contrast inside outside
+    clone_rect="$(jq -r '.previews[] | select(.app_id == "tuna-probe-blur-clone") | .rect | map(tostring) | join(" ")' "$CSTATE")"
+    xdotool key Super_L
+    cstate '(.overview_open | not) and .overview_progress == 0' "overview closed" ||
+        fail G-BACKGROUND-BLUR-CLONE "the overview stayed open"
+    kill "$CLONE_PID" 2>/dev/null || true
+    # The contrast (brightest less darkest pixel) along a row of each half
+    # of the preview, away from its edges and the region's.
+    clone_contrast="$("$PY" - "$ARTIFACTS/background-blur-clone.png" "$clone_rect" <<'CLONE'
+import subprocess, sys
+png = sys.argv[1]
+x, y, w, h = map(int, sys.argv[2].split())
+def contrast(left, width):
+    raw = subprocess.run(
+        ["ffmpeg", "-loglevel", "error", "-i", png, "-vf", f"crop={width}:1:{left}:{y + h * 2 // 5}",
+         "-f", "rawvideo", "-pix_fmt", "gray", "-"],
+        check=True, capture_output=True).stdout
+    return max(raw) - min(raw)
+quarter = w // 4
+print(contrast(x + quarter * 3 // 4, quarter // 2), contrast(x + quarter * 11 // 4, quarter // 2))
+CLONE
+)" || fail G-BACKGROUND-BLUR-CLONE "could not sample the screenshot: $clone_contrast"
+    inside="${clone_contrast% *}"
+    outside="${clone_contrast#* }"
+    [ "$inside" -lt 40 ] ||
+        fail G-BACKGROUND-BLUR-CLONE "contrast $inside inside the preview's blur region (want < 40)"
+    [ "$outside" -gt 150 ] ||
+        fail G-BACKGROUND-BLUR-CLONE "contrast $outside outside the preview's blur region (want > 150)"
+    cstate '(.windows | any(.app_id == "tuna-probe-blur-clone")) | not' "clone probe window gone" ||
+        fail G-BACKGROUND-BLUR-CLONE "the probe's window outlived it"
+    pass G-BACKGROUND-BLUR-CLONE "the overview preview of a window with a blur region smooths the bars behind the region (contrast $inside) and leaves them sharp outside it ($outside)"
+}
 # Explicit sync (P-SY-09): Mutter 51 creates wp_linux_drm_syncobj_manager_v1
 # only after its device checks pass (meta-wayland-linux-drm-syncobj.c). The
 # nested session's software renderer has no timeline syncobjs: the
@@ -3749,6 +3830,7 @@ protocol_gaps_gates() {
     pass G-WL-FIXES "wl_fixes 1 destroys a registry and the client's connection carries on"
     wl_seat_gate
     background_blur_gate
+    background_blur_clone_gate
     syncobj_gate
     xwayland_grab_gate
     osk_input_panel_gate

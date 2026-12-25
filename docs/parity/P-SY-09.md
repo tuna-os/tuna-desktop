@@ -4,7 +4,7 @@
 
 **Status:** partial
 
-**Owner:** Remaining: explicit sync on a physical GPU (emulated virgl timeline syncobjs and feedback are proven by V-SYNCOBJ without virtio QMP surface capture; physical GPU drivers remain hardware-only), direct scanout of a fullscreen client and its dmabuf scanout tranche are off by default (`TUNA_DIRECT_SCANOUT=1`) and unmeasured on a GPU (#1045; the tool for it, D-SCANOUT-COST, is proven on vkms only, and the [GPU run](../testing/nested-proofs.md#measuring-direct-scanout-on-a-physical-gpu) remains), async page flips on a physical GPU (`TUNA_TEARING_CONTROL=1`, beyond GNOME 51; vkms has none; #2660), blur behind overview/Alt+Tab clones; Mutter's `xwayland-allow-grabs` focus lock for override-redirect windows (Tuna Desktop shows none); the colour protocols are tracked under P-DS-03. DRM lease: leasing a real VR headset (`non-desktop`) is hardware-only and unqualified; per-GPU lease devices on multi-GPU systems are not implemented (Tuna Desktop drives one DRM device). Text-input v2 never sends action, language or preedit_hint (Mutter sends no language and no reachable action; preedit hints need IBus attributes input-method-v2 lacks). Toplevel drag: a window shaken loose is not maximized again on another monitor when edge tiling is off, no move in scroll mode, no Firefox tab-detach proof, and Chromium proven nested only, not on native hardware
+**Owner:** Remaining: explicit sync on a physical GPU (emulated virgl timeline syncobjs and feedback are proven by V-SYNCOBJ without virtio QMP surface capture; physical GPU drivers remain hardware-only), direct scanout of a fullscreen client and its dmabuf scanout tranche are off by default (`TUNA_DIRECT_SCANOUT=1`) and unmeasured on a GPU, as is the cursor plane (#1045; the tool for both, D-SCANOUT-COST and D-CURSOR-COST, is proven on vkms only, and the [GPU run](../testing/nested-proofs.md#measuring-direct-scanout-on-a-physical-gpu) remains), async page flips on a physical GPU (`TUNA_TEARING_CONTROL=1`, beyond GNOME 51; vkms has none; #2660), Mutter's `xwayland-allow-grabs` focus lock for override-redirect windows (Tuna Desktop shows none); the colour protocols are tracked under P-DS-03. DRM lease: leasing a real VR headset (`non-desktop`) is hardware-only and unqualified; per-GPU lease devices on multi-GPU systems are not implemented (Tuna Desktop drives one DRM device). Text-input v2 never sends action, language or preedit_hint (Mutter sends no language and no reachable action; preedit hints need IBus attributes input-method-v2 lacks). Toplevel drag: no move in scroll mode, no Firefox tab-detach proof, and Chromium proven nested only, not on native hardware
 
 **Tests:**
 
@@ -32,6 +32,8 @@
 - cargo:older_keyboards_never_arm_the_seat_repeat
 - cargo:a_key_the_input_method_hands_back_repeats_while_it_is_held
 - proof:G-BACKGROUND-BLUR
+- cargo:window_clones_blur_what_is_behind_their_blur_region
+- proof:G-BACKGROUND-BLUR-CLONE
 - proof:G-BACKGROUND-BLUR-ROUNDED-REGION
 - proof:G-BACKGROUND-BLUR-ROUNDED
 - proof:G-BACKGROUND-BLUR-ROUNDED-GNOME
@@ -78,9 +80,21 @@
 - cargo:toplevel_drag_counts_the_travel_from_the_crossing
 - cargo:toplevel_drag_escape_keeps_the_output_a_maximized_window_moved_to
 - cargo:toplevel_drag_moves_no_tiled_or_fullscreen_window_to_another_output
+- cargo:toplevel_drag_remaximizes_a_shaken_window_on_another_output
+- cargo:toplevel_drag_escape_after_remaximizing_keeps_that_output
+- cargo:toplevel_drag_remaximizes_a_shaken_window_only_in_the_top_48_px
+- cargo:toplevel_drag_holds_a_shaken_window_in_the_band_of_its_own_output
+- cargo:toplevel_drag_remaximizes_no_other_window
+- cargo:toplevel_drag_remaximizes_a_window_shaken_from_a_tile
+- cargo:toplevel_drag_only_restores_a_tile_on_the_motion_that_frees_it
+- cargo:toplevel_drag_keeps_a_window_shaken_from_a_tile_floating_outside_the_band
+- cargo:toplevel_drag_escape_after_remaximizing_a_tile_tiles_it_where_it_was
+- cargo:toplevel_drag_escape_maximizes_a_window_still_shaken_from_a_tile
+- cargo:toplevel_drag_end_notes_the_output_the_window_is_left_on
 - proof:G-TOPLEVEL-DRAG
 - proof:G-TOPLEVEL-DRAG-SHAKE
 - proof:D-TOPLEVEL-DRAG-MONITOR
+- proof:D-TOPLEVEL-DRAG-REMAXIMIZE
 - proof:G-TOPLEVEL-DRAG-BROWSER
 - cargo:explicit_sync_is_advertised_only_with_timeline_syncobj
 - cargo:explicit_sync_needs_every_capability_mutter_checks
@@ -125,6 +139,7 @@
 - cargo:direct_scanout_is_not_in_use_once_the_output_stops_showing_it
 - proof:D-SCANOUT-TRANCHE
 - proof:D-SCANOUT-COST
+- proof:D-CURSOR-COST
 - cargo:direct_scanout_reports_its_tranche_whatever_the_global_can_carry
 - cargo:a_scanout_tranche_is_what_the_renderer_and_the_plane_both_read
 - cargo:a_scanout_tranche_outlives_interruptions_but_not_fullscreen
@@ -151,6 +166,7 @@ At Mutter 51's versions now: xdg_wm_base 7 (constrained states from Mutter's edg
 ext_background_effect_manager_v1 1 (blur capability, double-buffered region, Mutter's errors) with the blur drawn on the GLES path as Mutter's meta-background-effect.
 GTK 4.24's rounded regions (CSS backdrop-filter with border-radius, one rectangle per corner row) blur exactly the device pixels whose centres Mutter's quads hold at 100%, 125% and 150%, the same pixels GNOME 51 blurs for the same client (blur-parity lane, `scripts/tuna-blur-parity`);
 GNOME 51.1 fills them from the wrong part of the frame at fractional scales, so only scale 1's grey is compared.c/clutter-blur.c (gaussian, sigma radius/2 at radius 24, downscaled, saturation 1.25, grain), proven by a headless GPU pixel test and in the nested session, not on hardware;
+Overview previews and Alt+Tab thumbnails blur a client's region scaled and clipped with the clone, as Mutter 51's surface actor paints it in every clone (G-BACKGROUND-BLUR-CLONE: in a real overview preview the bars behind a window's half-width region are smoothed, beside it they stay sharp; the thumbnail, clip and region removal are read back from a headless GPU test; not on hardware);
 G-BACKGROUND-EFFECT-LIFETIME (blur-parity lane) proves from captured compositor output that the blur is absent before its commit, present while the effect object lives and gone after destroy.
 The nested `--protocols-only` slice drives each with a real client (`crates/compositor/examples/protocol-probe.rs`): G-XDG-WM-BASE-7 (a version 7 bind's maximized window is tiled and constrained on every edge, a version 6 bind's tiled only), G-XDG-FOREIGN-V1 (a v1 export imported through v2 parents the dialog, revoke destroys the import and unparents, v2 export imports through v1, unknown handles are destroyed), G-WL-FIXES (destroy_registry), G-WL-SEAT-10 (a real key held for two seconds repeats for a version 10 keyboard until its release and never for a version 9 one), G-BACKGROUND-BLUR (one-pixel stripes behind a clear blur-region window are smoothed, beside it they stay sharp) and G-OSK-INPUT-PANEL (with the on-screen keyboard enabled, a text-input version 2 field opens no keyboard until show_input_panel; hide_input_panel closes the shell's keyboard while the field keeps focus, show_input_panel opens it again; set_available_actions with none raises invalid_action);
 G-WAYLAND-INFO holds these globals at GNOME's versions.
@@ -178,9 +194,11 @@ in the nested session G-XWAYLAND-GRAB has an X11 remote-viewer's `XGrabKeyboard`
 Toplevel drag is proven by headless real-client tests and in the nested session by G-TOPLEVEL-DRAG (a real pointer drag: a toplevel attached unmapped shows at the pointer less its offset and follows it; a release over nothing sends `dnd_drop_performed` then `cancelled` and leaves it where it fell);
 G-TOPLEVEL-DRAG-SHAKE does the same with a shown, maximized window: as Mutter's `update_move` it keeps its layout and rectangle until 48 px of vertical travel (a tiled one 48 px on either axis), then floats with the pointer at the same proportion of its frame and stays where dropped; Escape, a drop or the drag's end before that leaves the layout alone, and a window restored, re-tiled or maximized by its client or a shortcut during the drag keeps its attach point and returns to its first layout on Escape (headless tests);
 D-TOPLEVEL-DRAG-MONITOR (hotplug lane, `scripts/tuna-dock-monitors-proof`) drags such a window between two DRM outputs, which are vkms, with a uinput mouse: still maximized, it moves to the output the pointer enters near the top, and 48 px further down floats and is dropped there;
+D-TOPLEVEL-DRAG-REMAXIMIZE, with `edge-tiling` off, shakes it loose on its own output, then has it maximized again on the other as the pointer enters near the top, and does the same with one tiled by Super+Left (Mutter 51.0 `update_move`, `shaken_loose`);
 G-TOPLEVEL-DRAG-BROWSER (blur-parity lane, `scripts/tuna-toplevel-drag-proof`) is a nested Chromium proof on the packaged compositor: Fedora's Chromium, driven by pointer and keyboard input alone, detaches a tab through `get_xdg_toplevel_drag` and `attach`, the window follows the pointer and stays where dropped, the tab reattaches over the original strip, Escape cancels, and the browser exiting mid-drag releases the grab;
 Firefox tab detach and native hardware remain unproven;
 D-DIRECT-SCANOUT (drm-smoke, vkms) has the kernel's primary plane read a fullscreen client's own dmabuf with `TUNA_DIRECT_SCANOUT=1` (`crates/compositor/src/drm/direct_scanout.rs`), and the compositor's buffer once the window leaves fullscreen;
 D-SCANOUT-TRANCHE, in the same session, has the output's scanout tranche list the XRGB8888 LINEAR layout that plane is reading. Where the global is version 4 or later the client must also get the tranche while fullscreen and lose it after; with a version 3 global the pass message says that delivery was not exercised, and headless client tests cover it;
 D-SCANOUT-COST (drm-smoke, vkms) samples the compositor's CPU time, and GPU engine time where the driver counts it, per client frame (`scripts/lib/drm_frame_cost.py`) with that client scanned out directly and again composited in a session without the flag. It proves the measurement, not a saving: vkms renders in software and has no engine counters;
+D-CURSOR-COST (drm-smoke, vkms) does the same for pointer motion from an emulated mouse, per second and per motion event, with the pointer on the cursor plane (`TUNA_HW_CURSOR=1`, which also moves libinput to its own thread) and composited without the flag; `scripts/tuna-drm-cost` takes all four samples in one run on a physical GPU, which has not been done;
 D-TEARING-CONTROL (drm-smoke, vkms) sets `TUNA_TEARING_CONTROL=1` too: the kernel reports no async page flips, so `wp_tearing_control_manager_v1` is absent and every direct frame is a normal flip. The hint, the flip decision, its fallback and the feedback flags are covered by headless and unit tests (`crates/compositor/src/tearing_control.rs`, `crates/compositor/src/drm/async_flip.rs`); a real async flip needs a physical GPU and is unproven

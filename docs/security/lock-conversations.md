@@ -471,6 +471,8 @@ idle or sleep lock), origin loss or unlock cancels the conversation.
   background method only while its reader waits, and G-LOCK-OTHER-USER that
   "Log in as another user" switches to GDM's login session (a mocked logind
   seat, `scripts/lib/tuna-seat-mock.py`) and leaves this one locked.
+  G-SWITCH-USER-LOCK checks that Switch User… in the power menu switches
+  only after the compositor's lock, and not at all when that is late.
   `scripts/tests/test_tuna_lock_auth_fixtures.py` proves the fixtures.
 - `scripts/tuna-vm-lane` V-SLEEP-AUTH-FAIL-CLOSED and V-AUTH-FAIL-CLOSED
   (marlin-vm, KVM, CI only): a real delayed PAM helper of an open
@@ -497,7 +499,35 @@ idle or sleep lock), origin loss or unlock cancels the conversation.
   in GDM's worker, ends unavailable without a question and is not tried again,
   the session stays locked and the password unlocks. It proves no smart-card
   unlock.
+- `scripts/tuna-vm-lane` V-LOCK-KEYRING (marlin-vm, KVM, CI only;
+  `scripts/lib/vm_lock_keyring.py`): the login keyring with the real
+  GDM, `pam_gnome_keyring.so` and `gnome-keyring-daemon`. It runs on the
+  source-built image, and is wired for the published image from the first
+  release whose harness contains it; no published run has happened yet.
+  GDM's password login
+  leaves it unlocked; locked over D-Bus, it stays locked with the session, one
+  wrong password opens neither, and the right one opens both without a prompt.
+  The unlock is the module's auth phase in GDM's reauthentication worker: it
+  sends the password to the running daemon at `$GNOME_KEYRING_CONTROL/control`,
+  else `$XDG_RUNTIME_DIR/keyring/control` (gnome-keyring 51.1
+  `pam/gkr-pam-module.c` `get_control_file`, `unlock_keyring`), and needs no
+  session phase. GDM starts that worker with the login worker's PAM environment
+  (GDM 51.1 `daemon/gdm-session-worker.c` `reauthentication_request_new`),
+  which has `XDG_RUNTIME_DIR` from `pam_systemd`. Tuna sends nothing to the
+  keyring itself.
 
+- `scripts/tuna-vm-lane` V-LOCK-USER-SWITCH (marlin-vm, KVM, CI only,
+  source-built image; `scripts/lib/vm_lock_user_switch.py`): Switch User…
+  locks the session and goes to GDM's login window. The same user's password
+  is verified there over GDM's re-authentication channel; a wrong one leaves
+  the session locked and the right one returns to the same logind session and
+  compositor, unlocked. It does not run on the published image: its login
+  screen is GNOME Shell's until tunaOS enables the Tuna greeter
+  ([greeter.md](../greeter.md)).
+- `scripts/tuna-vm-lane` V-LOCK-SECOND-USER (same image and limits;
+  `scripts/lib/vm_lock_second_user.py`): a second account logs in at that
+  login window while the first session stays locked, then switches back. Its
+  password does not unlock the first session; the first user's does.
 - `crates/compositor/tests/auth_owner_runtime.rs`
   `actual_main_runtime_smartcard_through_pam` (emulated `pam_sss`, no sssd,
   reader or card): the actual runtime and private helper; no card, a blocked
@@ -588,5 +618,7 @@ Not covered: smart-card unlock on an installed image (the installed
 real fprintd daemon, real smart cards, sssd and PIN pads, a choice list from a real GDM, web login through a real
 GDM, sssd or identity provider, a passkey through a real GDM and sssd or with a
 real FIDO2 key, SSSD's smart card through a real GDM and sssd or with a real
-card or keypad, SSSD's password mechanism (not relayed on the lock), and
-installed PAM stacks on the published image.
+card or keypad, SSSD's password mechanism (not relayed on the lock), the login
+keyring after an unlock without the password (fingerprint, smart card, web
+login or passkey) or without GDM (the private helper), and installed PAM stacks,
+the keyring's among them, on the published image.

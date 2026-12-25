@@ -1,17 +1,23 @@
-//! `org.tuna.CloudDrive1` on a private bus, over the mock remote and, in three
+//! `org.tuna.CloudDrive1` on a private bus, over the mock remote and, in some
 //! tests, over the WebDAV engine and a test server (G-CLOUDDRIVE-WEBDAV,
 //! G-CLOUDDRIVE-PLACEHOLDER, G-CLOUDDRIVE-PIN, G-CLOUDDRIVE-CONFLICT,
 //! G-CLOUDDRIVE-RESTART, G-CLOUDDRIVE-NEWFILE, G-CLOUDDRIVE-WEB-URL,
-//! G-CLOUDDRIVE-VERSIONS, G-CLOUDDRIVE-WEBDAV-VERSIONS,
+//! G-CLOUDDRIVE-VERSIONS, G-CLOUDDRIVE-WEBDAV-VERSIONS, G-CLOUDDRIVE-SHARES,
+//! G-CLOUDDRIVE-RESTORE, G-CLOUDDRIVE-WEBDAV-RESTORE,
 //! G-CLOUDDRIVE-WEB-ONLY, G-CLOUDDRIVE-FILES-MENU, G-CLOUDDRIVE-STATUS,
+//! G-CLOUDDRIVE-FILES-VERSIONS,
 //! G-CLOUDDRIVE-SCHEDULE, G-CLOUDDRIVE-AUTO-PAUSE, G-CLOUDDRIVE-ACCOUNT,
-//! G-CLOUDDRIVE-ACCOUNT-LIVE). The Files menu test needs `/usr/bin/python3`
+//! G-CLOUDDRIVE-ACCOUNT-LIVE, G-CLOUDDRIVE-HELD), and the built `tuna-clouddrive` as a child
+//! process (G-CLOUDDRIVE-SERVICE). The Files menu test needs `/usr/bin/python3`
 //! with PyGObject, and fails without.
 
 mod support;
 
 use std::cell::RefCell;
-use std::process::Command;
+use std::io::Read;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
@@ -23,7 +29,7 @@ use support::webdav::DavServer;
 use support::{give_it_time, wait_until, MockRemote, FAST, ONCE};
 use tuna_clouddrive::accounts;
 use tuna_clouddrive::drive::Drive;
-use tuna_clouddrive::engine::Engine;
+use tuna_clouddrive::engine::{Access, Engine, ShareKind};
 use tuna_clouddrive::schedule::Schedule;
 use tuna_clouddrive::service::{self, Folder, Following, Syncing};
 use zbus::Connection;
@@ -48,9 +54,18 @@ impl Session {
 
 impl<E: Engine + 'static> Session<E> {
     fn over(remote: Arc<E>) -> Self {
+        Self::holding(remote, &[])
+    }
+
+    /// As `over`, with files in the folder before the drive opens it for the
+    /// first time, so that it holds them.
+    fn holding(remote: Arc<E>, local: &[(&str, &str)]) -> Self {
         let bus = Bus::start();
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(dir.path().join("root")).unwrap();
+        for (name, content) in local {
+            std::fs::write(dir.path().join("root").join(name), content).unwrap();
+        }
         let client = zbus::block_on(connect(&bus.address).build()).unwrap();
         let mut session = Self {
             root: String::new(),
@@ -419,7 +434,7 @@ fn the_files_menu_opens_and_copies_the_web_address_over_the_bus() {
     assert_eq!(seen["outside"], serde_json::json!([]));
     for (name, url) in urls {
         let expected = serde_json::json!({
-            "labels": ["Open in Browser", "Copy Link"],
+            "labels": ["Open in Browser", "Copy Link", "Version History…", "Sharing…"],
             "used": [["launch", url], ["copy", url]],
         });
         assert_eq!(seen["items"][session.path(name)], expected, "{name}");
@@ -430,6 +445,145 @@ fn the_files_menu_opens_and_copies_the_web_address_over_the_bus() {
     // Nothing was downloaded.
     assert_eq!(states(), before);
     assert_eq!(std::fs::read_dir(&session.root).unwrap().count(), 0);
+}
+
+#[test]
+fn the_files_menu_lists_and_restores_versions_over_the_bus() {
+    let session = Session::start(&[("a.txt", "two"), ("b.txt", "two")]);
+    for name in ["a.txt", "b.txt"] {
+        session.remote.add_version(name, "v1", 1_700_000_000, "one");
+        session.pin(name).unwrap();
+    }
+    let (synced, unsynced) = (session.path("a.txt"), session.path("b.txt"));
+    std::fs::write(&unsynced, "edited").unwrap();
+
+    let manifest = env!("CARGO_MANIFEST_DIR");
+    let output = Command::new("/usr/bin/python3")
+        .arg(format!("{manifest}/tests/version_history.py"))
+        .arg(format!(
+            "{manifest}/../../share/nautilus-python/extensions/tuna-clouddrive.py"
+        ))
+        .args([&synced, &unsynced])
+        .env("DBUS_SESSION_BUS_ADDRESS", &session.bus.address)
+        .env("PYTHONDONTWRITEBYTECODE", "1")
+        .output()
+        .unwrap();
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "needs PyGObject: {errors}");
+    let seen: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+
+    assert_eq!(seen[&synced]["versions"], 1);
+    let said = |path: &str| seen[path]["said"].as_str().unwrap().to_owned();
+    assert!(said(&synced).contains("was restored"), "{seen}");
+    assert!(said(&unsynced).contains("not synced"), "{seen}");
+    assert_eq!(errors, "");
+
+    assert_eq!(std::fs::read_to_string(&synced).unwrap(), "one");
+    assert_eq!(session.remote.read("a.txt").unwrap(), "one");
+    assert_eq!(std::fs::read_to_string(&unsynced).unwrap(), "edited");
+    assert_eq!(session.remote.read("b.txt").unwrap(), "two");
+}
+
+#[test]
+fn the_files_menu_lists_shares_over_the_bus() {
+    let session = Session::start(&[("a.txt", "one"), ("b.txt", "two"), ("c.txt", "three")]);
+    session.remote.set_shares(
+        "a.txt",
+        &[
+            (ShareKind::Person, Access::Edit, Some("<b>Bob</b>")),
+            (ShareKind::PublicLink, Access::View, None),
+        ],
+    );
+    session.remote.set_shares("b.txt", &[]);
+    let (shared, empty, unshareable) = (
+        session.path("a.txt"),
+        session.path("b.txt"),
+        session.path("c.txt"),
+    );
+
+    let manifest = env!("CARGO_MANIFEST_DIR");
+    let output = Command::new("/usr/bin/python3")
+        .arg(format!("{manifest}/tests/sharing.py"))
+        .arg(format!(
+            "{manifest}/../../share/nautilus-python/extensions/tuna-clouddrive.py"
+        ))
+        .args([&shared, &empty, &unshareable])
+        .env("DBUS_SESSION_BUS_ADDRESS", &session.bus.address)
+        .env("PYTHONDONTWRITEBYTECODE", "1")
+        .output()
+        .unwrap();
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "needs PyGObject: {errors}");
+    let seen: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+
+    assert_eq!(
+        seen[&shared]["rows"],
+        serde_json::json!([
+            ["Person — can edit", "<b>Bob</b>"],
+            ["Anyone with the link — can view", ""],
+        ])
+    );
+    assert_eq!(seen[&empty]["rows"], serde_json::json!([]));
+    for path in [&shared, &empty] {
+        let summary = seen[path]["summary"].as_str().unwrap();
+        assert!(summary.contains("Others may still have access"), "{seen}");
+    }
+    assert_eq!(
+        seen[&unshareable],
+        serde_json::json!({"failed": "Sharing is not available for this file."})
+    );
+    assert_eq!(errors, "");
+
+    // Nothing was downloaded.
+    assert_eq!(session.state("a.txt"), "online-only");
+    assert_eq!(std::fs::read_dir(&session.root).unwrap().count(), 0);
+}
+
+#[test]
+fn the_files_menu_sends_a_file_into_a_drive_over_the_bus() {
+    let session = Session::start(&[("taken.txt", "theirs")]);
+    let outside = tempfile::tempdir().unwrap();
+    let manifest = env!("CARGO_MANIFEST_DIR");
+    let send = |name: &str| {
+        let source = outside.path().join(name);
+        std::fs::write(&source, "mine").unwrap();
+        let output = Command::new("/usr/bin/python3")
+            .arg(format!("{manifest}/tests/send.py"))
+            .arg(format!(
+                "{manifest}/../../share/nautilus-python/extensions/tuna-clouddrive.py"
+            ))
+            .arg(&source)
+            .arg(&session.root)
+            .env("DBUS_SESSION_BUS_ADDRESS", &session.bus.address)
+            .env("PYTHONDONTWRITEBYTECODE", "1")
+            .output()
+            .unwrap();
+        let errors = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "needs PyGObject: {errors}");
+        assert_eq!(errors, "");
+        assert_eq!(std::fs::read_to_string(&source).unwrap(), "mine");
+        let seen: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(
+            seen["labels"],
+            serde_json::json!(["Send to Cloud Drive…"]),
+            "{seen}"
+        );
+        seen["said"].as_str().unwrap().to_owned()
+    };
+
+    // Only on the remote, so no file in the folder shows that the name is used.
+    let refused = send("taken.txt");
+    assert!(refused.contains("already taken"), "{refused}");
+    assert_eq!(entries(Path::new(&session.root)), 0);
+
+    let said = send("new.txt");
+    assert!(said.contains("will upload at a later sync"), "{said}");
+    assert_eq!(session.remote.read("new.txt"), None);
+    assert_eq!(entries(Path::new(&session.root)), 1);
+
+    let _syncing = session.start_syncing(FAST);
+    session.wait_for_upload("new.txt", "mine");
+    assert_eq!(session.remote.read("taken.txt").unwrap(), "theirs");
 }
 
 #[test]
@@ -476,6 +630,140 @@ fn the_versions_of_a_webdav_file_are_listed_over_the_bus() {
     server.each_request(|request| assert_eq!(request.method, "PROPFIND"));
 }
 
+type Shares = Vec<(String, String, String)>;
+
+fn wire_shares(shares: &[(&str, &str, &str)]) -> Shares {
+    let owned = |&(kind, access, name): &(&str, &str, &str)| {
+        (kind.to_owned(), access.to_owned(), name.to_owned())
+    };
+    shares.iter().map(owned).collect()
+}
+
+#[test]
+fn the_shares_of_a_webdav_file_are_listed_over_the_bus() {
+    let server = DavServer::with(&[("docs/a.txt", "current")]);
+    server.set_shares(
+        "docs/a.txt",
+        &[
+            (0, 19, "Bob"),
+            (1, 1, "Staff"),
+            (3, 1, "s3cret"),
+            (4, 1, ""),
+        ],
+    );
+    let session = Session::over(Arc::new(server.account_engine()));
+    // The drive lists the folder when it opens.
+    let before = server.requests().len();
+
+    let path = session.path("docs/a.txt");
+    let shares: Shares = session.call("ListShares", &(path,)).unwrap();
+    let expected = wire_shares(&[
+        ("person", "edit", "Bob"),
+        ("group", "view", "Staff"),
+        ("public-link", "view", ""),
+        ("other", "view", ""),
+    ]);
+    assert_eq!(shares, expected);
+
+    assert_eq!(session.state("docs/a.txt"), "online-only");
+    assert_eq!(std::fs::read_dir(&session.root).unwrap().count(), 0);
+    let sent = server.requests().split_off(before);
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert!(sent[0].starts_with("GET "), "{sent:?}");
+
+    // The folder has no share, so the server would answer with an empty list.
+    let before = server.requests().len();
+    let error = session
+        .call::<_, Shares>("ListShares", &(session.path("docs"),))
+        .unwrap_err();
+    assert!(
+        error.starts_with("org.tuna.CloudDrive.Error.NotFound: "),
+        "{error}"
+    );
+    assert_eq!(server.requests().len(), before);
+}
+
+#[test]
+fn a_refused_listing_of_shares_is_named_over_the_bus() {
+    let session = Session::start(&[("docs/a.txt", "one"), ("b.txt", "two")]);
+    session.remote.set_shares(
+        "docs/a.txt",
+        &[(ShareKind::Person, Access::View, Some("s3cret\n"))],
+    );
+    let refused = |path: String, name: &str| {
+        let error = session
+            .call::<_, Shares>("ListShares", &(path,))
+            .unwrap_err();
+        let expected = format!("org.tuna.CloudDrive.Error.{name}: ");
+        assert!(error.starts_with(&expected), "{error}");
+        assert!(!error.contains("s3cret"), "{error}");
+    };
+    refused(session.path("docs/a.txt"), "Failed");
+    refused(session.path("b.txt"), "NoSharing");
+    refused(session.path("docs"), "NotFound");
+    refused(session.path("missing"), "NotFound");
+    refused("/etc/passwd".to_owned(), "InvalidPath");
+    session.remote.set_offline(true);
+    refused(session.path("docs/a.txt"), "Offline");
+}
+
+#[test]
+fn a_version_is_restored_over_the_bus() {
+    let session = Session::start(&[("a.txt", "two"), ("b.txt", "other"), ("c.gdoc", "x")]);
+    session
+        .remote
+        .add_version("a.txt", "v1", 1_700_000_000, "one");
+    session.remote.set_web_only("c.gdoc");
+    let restore = |path: String, id: &str| session.call::<_, ()>("RestoreVersion", &(path, id));
+    let refused = |path: String, id: &str, name: &str| {
+        let error = restore(path, id).unwrap_err();
+        let expected = format!("org.tuna.CloudDrive.Error.{name}: ");
+        assert!(error.starts_with(&expected), "{error}");
+        assert!(!error.contains("s3cret"), "{error}");
+    };
+    let file = session.path("a.txt");
+    let local = || std::fs::read_to_string(&file).unwrap();
+
+    refused(file.clone(), "s3cret", "NotFound");
+    refused(session.path("b.txt"), "v1", "NoVersions");
+    refused(session.path("c.gdoc"), "v1", "WebOnly");
+    refused(session.path("missing"), "v1", "NotFound");
+    refused("/etc/passwd".to_owned(), "v1", "InvalidPath");
+    session.pin("a.txt").unwrap();
+    std::fs::write(&file, "edited").unwrap();
+    refused(file.clone(), "v1", "UnsyncedChanges");
+    std::fs::write(&file, "two").unwrap();
+    session.remote.set_offline(true);
+    refused(file.clone(), "v1", "Offline");
+    session.remote.set_offline(false);
+    assert_eq!(local(), "two");
+    assert_eq!(session.remote.read("a.txt").unwrap(), "two");
+
+    restore(file.clone(), "v1").unwrap();
+    assert_eq!(local(), "one");
+    assert_eq!(session.remote.read("a.txt").unwrap(), "one");
+    assert_eq!(session.state("a.txt"), "synced");
+}
+
+#[test]
+fn a_webdav_version_is_restored_over_the_bus() {
+    let server = DavServer::with(&[("docs/a.txt", "current")]);
+    server.set_file_id("4711");
+    let old = ("784111777", "Sun, 06 Nov 1994 08:49:37 GMT", 3);
+    server.set_versions("docs/a.txt", &[old]);
+    server.set_version_content("784111777", "old");
+    let session = Session::over(Arc::new(server.account_engine()));
+    session.pin("docs/a.txt").unwrap();
+
+    let path = session.path("docs/a.txt");
+    let body = (path.clone(), "784111777");
+    session.call::<_, ()>("RestoreVersion", &body).unwrap();
+
+    assert_eq!(server.read("docs/a.txt").unwrap(), "old");
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "old");
+    assert_eq!(session.state("docs/a.txt"), "synced");
+}
+
 #[test]
 fn an_engine_error_text_never_reaches_the_bus() {
     let session = Session::start(&[("a.txt", "one")]);
@@ -489,6 +777,124 @@ fn an_engine_error_text_never_reaches_the_bus() {
     );
     assert!(!error.contains("s3cret"), "{error}");
     assert_eq!(session.state("a.txt"), "error");
+}
+
+impl Session {
+    fn held(&self) -> Vec<String> {
+        self.call("ListHeld", &(self.root.as_str(),)).unwrap()
+    }
+
+    fn accept(&self, paths: &[String]) -> Result<(), String> {
+        self.call("AcceptLocalFiles", &(self.root.as_str(), paths))
+    }
+}
+
+const COPY: &str = "a (conflicted copy).txt";
+
+/// The `HeldFilesChanged` signals of the service, from now on.
+fn held_stream<E: Engine + 'static>(session: &Session<E>) -> zbus::MessageStream {
+    let rule = zbus::MatchRule::builder()
+        .msg_type(zbus::message::Type::Signal)
+        .interface("org.tuna.CloudDrive1")
+        .member("HeldFilesChanged")
+        .build()
+        .unwrap();
+    let stream = zbus::MessageStream::for_match_rule(rule, &session.client, None);
+    zbus::block_on(stream).unwrap()
+}
+
+/// The roots of the `HeldFilesChanged` signals not read yet.
+fn held_signals(stream: &mut zbus::MessageStream) -> Vec<String> {
+    let mut seen = Vec::new();
+    while let Some(message) = zbus::block_on(future::poll_once(stream.next())) {
+        let message = message.unwrap().unwrap();
+        seen.push(message.body().deserialize().unwrap());
+    }
+    seen
+}
+
+#[test]
+fn held_files_are_listed_and_upload_once_accepted_over_the_bus() {
+    let remote = MockRemote::with(&[("a.txt", "theirs"), ("same.txt", "same")]);
+    let local = [("new.txt", "new"), ("a.txt", "mine"), ("same.txt", "same")];
+    let session = Session::holding(remote, &local);
+    let mut changed = held_stream(&session);
+    // No later sync but the one that accepting asks for.
+    let _syncing = session.start_syncing(ONCE);
+    let held = [session.path("a.txt"), session.path("new.txt")];
+    wait_until("the held files", || session.held() == held);
+    // The first sync tells of them, once.
+    give_it_time();
+    assert_eq!(held_signals(&mut changed), [session.root.as_str()]);
+    assert_eq!(session.remote.paths(), ["a.txt", "same.txt"]);
+
+    session.accept(&held).unwrap();
+    assert!(session.held().is_empty());
+    // Told before the call is answered.
+    assert_eq!(held_signals(&mut changed), [session.root.as_str()]);
+    session.wait_for_upload("new.txt", "new");
+    let copy = session.path(COPY);
+    wait_until("the conflict copy", || Path::new(&copy).exists());
+    let read = |name| std::fs::read_to_string(session.path(name)).unwrap();
+    assert_eq!(read("a.txt"), "theirs");
+    assert_eq!(read(COPY), "mine");
+    // The next sync uploads the copy.
+    session.set_paused(true);
+    session.set_paused(false);
+    session.wait_for_upload(COPY, "mine");
+    assert_eq!(session.remote.read("a.txt").unwrap(), "theirs");
+    // Neither the later syncs nor their events changed what is held.
+    assert_eq!(held_signals(&mut changed), Vec::<String>::new());
+}
+
+#[test]
+fn a_refused_acceptance_of_held_files_uploads_nothing_over_the_bus() {
+    let remote = MockRemote::with(&[]);
+    let session = Session::holding(remote, &[("a.txt", "one"), ("b.txt", "two")]);
+    let held = [session.path("a.txt"), session.path("b.txt")];
+    let refused = |result: Result<(), String>, name: &str| {
+        let error = result.unwrap_err();
+        let expected = format!("org.tuna.CloudDrive.Error.{name}:");
+        assert!(error.starts_with(&expected), "{error}");
+    };
+
+    for root in [session.path("missing"), "/nowhere".to_owned()] {
+        let listed = session.call::<_, Vec<String>>("ListHeld", &(&root,));
+        refused(listed.map(drop), "InvalidPath");
+        refused(
+            session.call("AcceptLocalFiles", &(&root, &held[..])),
+            "InvalidPath",
+        );
+    }
+
+    // Not synced yet, so which files are held is not known.
+    assert!(session.held().is_empty());
+    refused(session.accept(&[]), "HeldChanged");
+    refused(session.accept(&held), "HeldChanged");
+
+    let _syncing = session.start_syncing(ONCE);
+    wait_until("the held files", || session.held() == held);
+    let extra = [held[0].clone(), held[1].clone(), session.path("c.txt")];
+    let relative = ["a.txt".to_owned(), "b.txt".to_owned()];
+    for paths in [&[][..], &held[..1], &extra, &relative] {
+        refused(session.accept(paths), "HeldChanged");
+    }
+    assert_eq!(session.held(), held);
+    // Also not by the sync that a resume starts.
+    session.set_paused(true);
+    session.set_paused(false);
+    give_it_time();
+    assert!(session.remote.paths().is_empty());
+
+    // Accepted while paused, nothing is transferred until resumed. The order
+    // of the list does not matter.
+    session.set_paused(true);
+    session.accept(&[held[1].clone(), held[0].clone()]).unwrap();
+    give_it_time();
+    assert!(session.remote.paths().is_empty());
+    session.set_paused(false);
+    session.wait_for_upload("a.txt", "one");
+    session.wait_for_upload("b.txt", "two");
 }
 
 /// The StatusChanged signals not read yet. The service sends them before it
@@ -1179,4 +1585,280 @@ fn an_account_switched_off_and_on_is_followed_without_a_restart_over_the_bus() {
     assert_eq!(std::fs::read_dir(&home).unwrap().count(), 1);
     assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1);
     assert_eq!(server.paths(), ["a.txt"]);
+}
+
+/// The home folder and `XDG_STATE_HOME` of a service process. Only the home
+/// folder exists before the first start.
+struct Person {
+    home: PathBuf,
+    state_home: PathBuf,
+    _dir: tempfile::TempDir,
+}
+
+impl Person {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().canonicalize().unwrap();
+        let (home, state_home) = (folder.join("home"), folder.join("state-home"));
+        std::fs::create_dir(&home).unwrap();
+        Self {
+            home,
+            state_home,
+            _dir: dir,
+        }
+    }
+
+    fn state(&self) -> PathBuf {
+        self.state_home.join("tuna-clouddrive")
+    }
+}
+
+/// The built service as a child process, which never outlives its test.
+struct Process(Child);
+
+impl Process {
+    /// `system` is the address of its system bus.
+    fn start(person: &Person, bus: &Bus, system: &str) -> Self {
+        let child = Command::new(env!("CARGO_BIN_EXE_tuna-clouddrive"))
+            .env("HOME", &person.home)
+            .env("XDG_STATE_HOME", &person.state_home)
+            .env("DBUS_SESSION_BUS_ADDRESS", &bus.address)
+            .env("DBUS_SYSTEM_BUS_ADDRESS", system)
+            .stdin(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        Self(child)
+    }
+
+    /// Waits for it to end by itself. Returns also what it wrote to stderr.
+    fn end(mut self) -> (ExitStatus, String) {
+        let mut status = None;
+        wait_until("the end of the process", || {
+            status = self.0.try_wait().unwrap();
+            status.is_some()
+        });
+        let mut errors = String::new();
+        let mut stderr = self.0.stderr.take().unwrap();
+        stderr.read_to_string(&mut errors).unwrap();
+        (status.unwrap(), errors)
+    }
+}
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// An address at which there is no bus.
+const NO_BUS: &str = "unix:path=/nonexistent/tuna-clouddrive-test";
+
+/// Empty also while there is no service.
+fn listed(client: &Connection) -> Vec<Listed> {
+    call(client, "ListFolders", &()).unwrap_or_default()
+}
+
+fn wait_for_folder(client: &Connection, root: &Path) {
+    let expected = [("Nextcloud".to_owned(), root.to_str().unwrap().to_owned())];
+    wait_until("the folder", || listed(client) == expected);
+}
+
+fn entries(folder: &Path) -> usize {
+    std::fs::read_dir(folder).unwrap().count()
+}
+
+#[test]
+fn the_service_process_syncs_an_account_and_goes_on_after_a_restart_over_the_bus() {
+    let bus = Bus::start();
+    let server = DavServer::with(&[("cloud.txt", "from the cloud")]);
+    let _goa = Goa::start(&bus.address, &[Account::nextcloud("account_1", &server)]);
+    let client = zbus::block_on(connect(&bus.address).build()).unwrap();
+    let person = Person::new();
+    let root = person.home.join("Nextcloud");
+    let state_is = |name: &str, state: &str| {
+        let path = root.join(name);
+        wait_until(&format!("{name} is {state}"), || {
+            // Not found before the first sync has listed the server.
+            call::<_, String>(&client, "GetState", &(path.to_str().unwrap(),)).as_deref()
+                == Ok(state)
+        });
+    };
+
+    let first = Process::start(&person, &bus, &bus.address);
+    wait_for_folder(&client, &root);
+    state_is("cloud.txt", "online-only");
+    let cloud = root.join("cloud.txt");
+    assert!(!cloud.exists());
+    call::<_, ()>(&client, "Pin", &(cloud.to_str().unwrap(),)).unwrap();
+    assert_eq!(std::fs::read_to_string(&cloud).unwrap(), "from the cloud");
+    // It holds the names of accounts and files.
+    for folder in [person.state_home.clone(), person.state()] {
+        let mode = folder.metadata().unwrap().permissions().mode();
+        assert_eq!(mode & 0o7777, 0o700, "{folder:?}");
+    }
+
+    // The next timed sync is minutes away, so only a start can upload this.
+    drop(first);
+    wait_until("no service", || {
+        call::<_, Vec<Listed>>(&client, "ListFolders", &()).is_err()
+    });
+    std::fs::write(root.join("local.txt"), "from this device").unwrap();
+    assert_eq!(server.read("local.txt"), None);
+
+    let _second = Process::start(&person, &bus, &bus.address);
+    wait_for_folder(&client, &root);
+    wait_until("the upload", || {
+        server.read("local.txt").as_deref() == Some("from this device")
+    });
+    state_is("local.txt", "synced");
+    state_is("cloud.txt", "synced");
+    // No second folder and no conflict copy.
+    assert_eq!(entries(&person.home), 1);
+    assert_eq!(entries(&root), 2);
+    assert_eq!(server.paths(), ["cloud.txt", "local.txt"]);
+}
+
+#[test]
+fn a_second_service_process_fails_before_it_reads_an_account_or_makes_a_folder() {
+    let bus = Bus::start();
+    let server = DavServer::with(&[]);
+    let goa = Goa::start(&bus.address, &[Account::nextcloud("account_1", &server)]);
+    let client = zbus::block_on(connect(&bus.address).build()).unwrap();
+    let (person, other) = (Person::new(), Person::new());
+    let _first = Process::start(&person, &bus, NO_BUS);
+    let root = person.home.join("Nextcloud");
+    wait_for_folder(&client, &root);
+    let asked = goa.asked();
+
+    let (status, errors) = Process::start(&other, &bus, NO_BUS).end();
+    assert_eq!(status.code(), Some(1), "{errors}");
+    assert_eq!(
+        errors,
+        "tuna-clouddrive: cannot serve org.tuna.CloudDrive on the session bus\n"
+    );
+    assert_eq!(entries(&other.home), 0);
+    assert!(!other.state_home.exists());
+    assert_eq!(goa.asked(), asked);
+    // The first one still serves.
+    wait_for_folder(&client, &root);
+}
+
+#[test]
+fn the_service_process_ends_successfully_with_the_session_bus() {
+    let bus = Bus::start();
+    let server = DavServer::with(&[]);
+    let goa = Goa::start(&bus.address, &[Account::nextcloud("account_1", &server)]);
+    let client = zbus::block_on(connect(&bus.address).build()).unwrap();
+    let person = Person::new();
+    // Its own system bus, which stays.
+    let system = Bus::start();
+    let process = Process::start(&person, &bus, &system.address);
+    wait_for_folder(&client, &person.home.join("Nextcloud"));
+
+    drop(bus);
+    let (status, errors) = process.end();
+    assert!(status.success(), "{status}: {errors}");
+    assert_eq!(errors, "");
+    drop(goa);
+}
+
+#[test]
+fn the_service_process_pauses_by_itself_if_there_is_a_system_bus() {
+    let bus = Bus::start();
+    let system = Bus::start();
+    let server = DavServer::with(&[("cloud.txt", "from the cloud")]);
+    let _goa = Goa::start(&bus.address, &[Account::nextcloud("account_1", &server)]);
+    let _network = NetworkManager::start(&system.address, system::YES);
+    let client = zbus::block_on(connect(&bus.address).build()).unwrap();
+    let person = Person::new();
+    let root = person.home.join("Nextcloud");
+    let reason = || call::<_, String>(&client, "GetPauseReason", &()).unwrap();
+
+    let metered = Process::start(&person, &bus, &system.address);
+    wait_for_folder(&client, &root);
+    assert_eq!(reason(), "metered");
+    give_it_time();
+    assert_eq!(
+        server.requests(),
+        Vec::<String>::new(),
+        "not even the first sync"
+    );
+    drop(metered);
+    wait_until("no service", || {
+        call::<_, Vec<Listed>>(&client, "ListFolders", &()).is_err()
+    });
+
+    // Without a system bus it goes on, and syncs.
+    let _process = Process::start(&person, &bus, NO_BUS);
+    wait_for_folder(&client, &root);
+    assert_eq!(reason(), "");
+    wait_until("the first sync", || !server.requests().is_empty());
+}
+
+#[test]
+fn the_adr_contract_names_every_member_and_error_of_the_interface() {
+    let adr = include_str!("../../../docs/adr/0020-cloud-drive-service.md");
+    let (_, contract) = adr.split_once("\n**Contract.**").unwrap();
+    let (contract, _) = contract.split_once("\n**Data safety").unwrap();
+
+    let session = Session::start(&[]);
+    let reply = zbus::block_on(session.client.call_method(
+        Some("org.tuna.CloudDrive"),
+        "/org/tuna/CloudDrive",
+        Some("org.freedesktop.DBus.Introspectable"),
+        "Introspect",
+        &(),
+    ))
+    .unwrap();
+    let xml: String = reply.body().deserialize().unwrap();
+    let options = roxmltree::ParsingOptions {
+        allow_dtd: true,
+        ..Default::default()
+    };
+    let document = roxmltree::Document::parse_with_options(&xml, options).unwrap();
+    let interface = document
+        .descendants()
+        .find(|node| node.attribute("name") == Some("org.tuna.CloudDrive1"))
+        .unwrap();
+    for member in interface.children().filter(|node| node.is_element()) {
+        let name = member.attribute("name").unwrap();
+        let types = |direction: Option<&str>| -> String {
+            member
+                .children()
+                .filter(|node| node.has_tag_name("arg"))
+                .filter(|node| direction.is_none() || node.attribute("direction") == direction)
+                .map(|node| node.attribute("type").unwrap())
+                .collect()
+        };
+        let row = match member.tag_name().name() {
+            "signal" => format!("| `{name}` (signal) | `{}` |", types(None)),
+            _ => {
+                let or_unit = |types: String| match types.as_str() {
+                    "" => "()".to_owned(),
+                    _ => types,
+                };
+                let (input, output) = (or_unit(types(Some("in"))), or_unit(types(Some("out"))));
+                format!("| `{name}` | `{input} → {output}` |")
+            }
+        };
+        assert!(contract.contains(&row), "the contract lacks the row {row}");
+    }
+
+    // Errors are not part of introspection, so they are read from the source.
+    let source = include_str!("../src/service.rs");
+    let (_, errors) = source.split_once("pub enum Error {").unwrap();
+    let (errors, _) = errors.split_once('}').unwrap();
+    let (_, listed) = contract.split_once("Errors are").unwrap();
+    let (listed, _) = listed.split_once("`ListHeld`").unwrap();
+    for name in errors
+        .lines()
+        .filter_map(|line| line.trim().strip_suffix("(String),"))
+    {
+        assert!(
+            listed.contains(&format!("`{name}`")),
+            "the contract lacks the error {name}"
+        );
+    }
 }

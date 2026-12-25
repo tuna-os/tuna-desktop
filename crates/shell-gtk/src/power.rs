@@ -425,19 +425,34 @@ pub fn restart_enabled() -> bool {
     restart_settings().is_some_and(|s| s.boolean(KEY_RESTART_ENABLED))
 }
 
-/// Whether the locked screen shows its power rows: `restart-enabled`
-/// is on and at least one of Restart / Power Off is offered by this
-/// session (`actions`) and allowed under `disable-log-out`.
+/// Whether the locked screen offers `action`'s row: the session offers
+/// it (`actions`), and Suspend always (systemActions.js 51.0
+/// `_updateSuspend` reads neither key), Restart and Power Off only with
+/// `restart-enabled` on and `disable-log-out` allowing them.
+pub fn lock_power_action_visible(
+    action: Action,
+    restart_enabled: bool,
+    actions: &[Action],
+    logout_allowed: bool,
+) -> bool {
+    actions.contains(&action)
+        && action_allowed(action, logout_allowed)
+        && match action {
+            Action::Suspend => true,
+            Action::Restart | Action::PowerOff => restart_enabled,
+            Action::LogOut => false,
+        }
+}
+
+/// Whether the locked screen shows its Power toggle: any row is offered.
 pub fn lock_power_actions_visible(
     restart_enabled: bool,
     actions: &[Action],
     logout_allowed: bool,
 ) -> bool {
-    restart_enabled
-        && actions.iter().any(|action| {
-            matches!(action, Action::Restart | Action::PowerOff)
-                && action_allowed(*action, logout_allowed)
-        })
+    actions
+        .iter()
+        .any(|action| lock_power_action_visible(*action, restart_enabled, actions, logout_allowed))
 }
 
 /// What the end-session confirmation shows when it is drawn inside the
@@ -1048,6 +1063,13 @@ impl PowerUi {
         body.set_justify(gtk::Justification::Center);
         content.append(&title);
         content.append(&body);
+        // GNOME's ModalDialog is a dialog to assistive technology: named by
+        // the title, described by the countdown.
+        card.set_accessible_role(gtk::AccessibleRole::Dialog);
+        card.update_relation(&[
+            gtk::accessible::Relation::LabelledBy(&[title.upcast_ref()]),
+            gtk::accessible::Relation::DescribedBy(&[body.upcast_ref()]),
+        ]);
         // MessageDialogContent's check box and battery warning.
         let updates_check = gtk::CheckButton::with_label(INSTALL_UPDATES);
         updates_check.set_halign(gtk::Align::Center);
@@ -2014,12 +2036,25 @@ mod tests {
 
     #[test]
     fn lock_power_rows_follow_restart_enabled_and_policy() {
+        let rows = |key, actions: &[Action], logout| {
+            actions
+                .iter()
+                .copied()
+                .filter(|action| lock_power_action_visible(*action, key, actions, logout))
+                .collect::<Vec<_>>()
+        };
         let hw = menu_actions(false);
-        assert!(!lock_power_actions_visible(false, hw, true));
-        assert!(lock_power_actions_visible(true, hw, true));
-        // disable-log-out denies Restart and Power Off.
-        assert!(!lock_power_actions_visible(true, hw, false));
+        let all = [Action::Suspend, Action::Restart, Action::PowerOff];
+        assert_eq!(rows(false, hw, true), [Action::Suspend]);
+        assert_eq!(rows(true, hw, true), all);
+        // disable-log-out denies Restart and Power Off, never Suspend.
+        assert_eq!(rows(true, hw, false), [Action::Suspend]);
+        assert_eq!(rows(false, hw, false), [Action::Suspend]);
         // A nested session offers only Log Out, which never shows here.
+        assert_eq!(rows(true, menu_actions(true), true), []);
+        // An action the session does not offer has no row.
+        assert!(!lock_power_action_visible(Action::Suspend, true, &[], true));
+        assert!(lock_power_actions_visible(false, hw, false));
         assert!(!lock_power_actions_visible(true, menu_actions(true), true));
         assert!(!lock_power_actions_visible(true, &[], true));
     }
@@ -2660,6 +2695,24 @@ mod tests {
             .build();
         app.register(gio::Cancellable::NONE).unwrap();
         let ui = PowerUi::new(&app, Rc::new(|| {}));
+        // A screen reader names the dialog by its title, as it does GNOME
+        // Shell's ModalDialog (G-ORCA-SPEECH-DIALOG).
+        let card = ui
+            .title
+            .parent()
+            .and_then(|content| content.parent())
+            .expect("the title sits in the card");
+        assert_eq!(card.accessible_role(), gtk::AccessibleRole::Dialog);
+        for relation in [
+            gtk::AccessibleRelation::LabelledBy,
+            gtk::AccessibleRelation::DescribedBy,
+        ] {
+            assert!(
+                gtk::test_accessible_has_relation(&card, relation),
+                "{relation:?}"
+            );
+        }
+        println!("END-SESSION-DIALOG-NAME pass the card is a dialog named by its title");
         // The host's system bus, where there is one, has arrived by now.
         quiet_period();
         *ui.system.borrow_mut() = Some(connect(&bus.1));

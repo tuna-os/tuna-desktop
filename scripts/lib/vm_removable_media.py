@@ -136,12 +136,21 @@ def connected(nodes):
 
 
 class Media:
+    # What this gate's evidence files start with, and its last stick's number.
+    prefix, plugged = "removable-media", 0
+
     def __init__(self, lane, scratch):
         self.lane, self.scratch = lane, scratch
-        self.bus, self.count = None, 0
+        self.bus, self.count = None, self.plugged
 
     def settings(self, **values):
         return self.lane.app("app-media-settings", json.dumps(values))
+
+    def image(self, label, content):
+        return stick_image(self.scratch, label, content)
+
+    def relock(self, case):
+        """Nothing to lock: only V-ENCRYPTED-MEDIA's sticks are encrypted."""
 
     def plug(self, case):
         """Hotplug a fresh stick, recorded in `case` before anything can fail."""
@@ -149,7 +158,7 @@ class Media:
         label = f"STICK{self.count}"
         stick = {"label": label, "serial": f"TUNAMEDIA{self.count}", "root": f"{MOUNT_ROOT}/{label}",
                  "content": f"tuna removable media {secrets.token_hex(8)}\n", "node": None, "device": None}
-        image = stick_image(self.scratch, label, stick["content"])
+        image = self.image(label, stick["content"])
         case["stick"] = stick
         node = f"tuna-media-{self.count}"
         self.lane.qmp.cmd("blockdev-add", driver="raw", file={"driver": "file", "filename": image},
@@ -176,10 +185,11 @@ class Media:
                                  f"mount table {state['mounts']}, Files {state['files']})")
             time.sleep(POLL)
 
-    def banner(self):
-        """The notification frame's tree, or None while it cannot be read."""
+    def banner(self, frame=BANNERS):
+        """The notification frame's tree (or another of the shell's frames),
+        or None while it cannot be read."""
         try:
-            return self.lane.app("gates-a11y", BANNERS)
+            return self.lane.app("gates-a11y", frame)
         except RuntimeError:
             return None
 
@@ -305,10 +315,12 @@ class Media:
 
         def unplug():
             self.lane.qmp.cmd("device_del", id=stick["device"])
-            self.until(case, "unplugged", lambda state: not (state["block"] or state["volume"]), DEVICE_TIMEOUT,
+            self.until(case, "unplugged", lambda state: not (state["block"] or state["volume"] or state.get("crypto")),
+                       DEVICE_TIMEOUT,
                        f"{stick['label']} did not leave the guest")
         if stick["device"]:
             attempt(unmount)
+            attempt(lambda: self.relock(case))
             attempt(unplug)
         if stick["node"]:
             attempt(lambda: self.lane.qmp.cmd("blockdev-del", **{"node-name": stick["node"]}))
@@ -331,25 +343,23 @@ class Media:
             errors = self.clean(case)
             clean = not errors
             case["failures"].extend(f"cleanup: {error}" for error in errors)
-            self.lane.save(f"removable-media-{name}.json", case)
+            self.lane.save(f"{self.prefix}-{name}.json", case)
         return clean, [f"{name}: {failure}" for failure in case["failures"]]
 
 
-def run(lane):
-    """Every case in order; the failures, [] when the gate holds."""
-    scratch = os.path.join(lane.out, ".scratch", "removable-media")
+def run_cases(lane, kind, cases):
+    """Every case (name, method of `kind`, automount, autorun-never) in order;
+    the failures, [] when the gate holds."""
+    scratch = os.path.join(lane.out, ".scratch", kind.prefix)
     failures, original = [], None
     try:
         os.makedirs(scratch)
-        media = Media(lane, scratch)
+        media = kind(lane, scratch)
         media.bus = usb_bus(lane.qmp.cmd("human-monitor-command", **{"command-line": "info qtree"}))
         # The user's own values, None where the key is at its default.
         original = media.settings()["user"]
-        for name, body, automount, never in (("ask", media.ask, True, False),
-                                             ("autorun-never", media.autorun_never, True, True),
-                                             ("automount-off", media.automount_off, False, False),
-                                             ("locked", media.while_locked, True, False)):
-            clean, found = media.run_case(name, body, **{"automount": automount, "autorun-never": never})
+        for name, body, automount, never in cases:
+            clean, found = media.run_case(name, getattr(media, body), **{"automount": automount, "autorun-never": never})
             failures.extend(found)
             if not clean:
                 failures.append(f"{name}: the cases after it did not run on a guest that is not clean")
@@ -368,3 +378,9 @@ def run(lane):
             failures.append(f"cleanup: {error}")
         shutil.rmtree(scratch, ignore_errors=True)
     return failures
+
+
+def run(lane):
+    return run_cases(lane, Media, (("ask", "ask", True, False), ("autorun-never", "autorun_never", True, True),
+                                   ("automount-off", "automount_off", False, False),
+                                   ("locked", "while_locked", True, False)))

@@ -2,6 +2,9 @@
 //! real engine ships (ADR 0020). Paths are absolute local paths. Nothing here
 //! returns or logs a credential, or an engine's own error text.
 //!
+//! [`serve`] also serves the shell's search, `org.gnome.Shell.SearchProvider2`,
+//! over the drives (`service/search.rs`).
+//!
 //! [`serve`] only answers calls. [`start_syncing`] makes the service sync its
 //! drives by itself, and [`follow_conditions`] makes it pause by itself. Folders
 //! can come and go while it runs: [`accounts::follow`](crate::accounts::follow)
@@ -20,9 +23,12 @@ use zbus::Connection;
 
 use crate::conditions::Watch;
 use crate::drive::{Drive, DriveError, Event, ItemState, Overall, Sink};
-use crate::engine::{EngineError, Version};
+use crate::engine::{Access, EngineError, Share, ShareKind, Version};
 use crate::pause::{Conditions, Pause, Reason};
 use crate::schedule::{Alarm, Schedule, Woken};
+
+mod recent;
+mod search;
 
 pub const NAME: &str = "org.tuna.CloudDrive";
 pub const PATH: &str = "/org/tuna/CloudDrive";
@@ -69,8 +75,10 @@ pub enum Error {
     UnsyncedChanges(String),
     NoWebUrl(String),
     NoVersions(String),
+    NoSharing(String),
     WebOnly(String),
     Offline(String),
+    HeldChanged(String),
     Failed(String),
 }
 
@@ -83,7 +91,9 @@ impl From<DriveError> for Error {
             DriveError::Unsynced => Self::UnsyncedChanges(text),
             DriveError::NoWebUrl => Self::NoWebUrl(text),
             DriveError::NoVersions => Self::NoVersions(text),
+            DriveError::NoSharing => Self::NoSharing(text),
             DriveError::WebOnly => Self::WebOnly(text),
+            DriveError::HeldChanged => Self::HeldChanged(text),
             DriveError::Engine(EngineError::Offline) => Self::Offline(text),
             DriveError::Held | DriveError::Engine(_) | DriveError::Local(_) => Self::Failed(text),
         }
@@ -120,6 +130,22 @@ fn wire_reason(reason: Option<Reason>) -> &'static str {
     }
 }
 
+/// (kind, access, recipient's name, empty if it has none).
+fn wire_share(share: Share) -> (String, String, String) {
+    let kind = match share.kind {
+        ShareKind::Person => "person",
+        ShareKind::Group => "group",
+        ShareKind::PublicLink => "public-link",
+        ShareKind::Other => "other",
+    };
+    let access = match share.access {
+        Access::View => "view",
+        Access::Edit => "edit",
+    };
+    let name = share.name.unwrap_or_default();
+    (kind.to_owned(), access.to_owned(), name)
+}
+
 /// The state over all drives, and how many files are syncing or waiting.
 type Status = (Overall, u32);
 
@@ -134,6 +160,12 @@ pub(crate) struct Served {
     /// Whether signals about its files are sent. Locked while one is, so that
     /// none follows the removal.
     signals: Mutex<bool>,
+    /// The held files `HeldFilesChanged` last told of, at first none. Locked
+    /// from reading them until the signal is sent, after `signals`.
+    told_held: Mutex<Vec<String>>,
+    searches: Arc<search::Turn>,
+    /// The same for `ListRecent`, which must not give up a search.
+    recents: Arc<search::Turn>,
     /// The last field, so that the drive is gone before it tells.
     _released: Released,
 }
@@ -143,6 +175,9 @@ impl Served {
         Arc::new(Self {
             folder,
             signals: Mutex::new(true),
+            told_held: Mutex::default(),
+            searches: Arc::default(),
+            recents: Arc::default(),
             _released: Released(released),
         })
     }
@@ -277,6 +312,23 @@ impl Shared {
         })
     }
 
+    /// The folder with exactly this root.
+    fn folder(&self, root: &str) -> Option<Arc<Served>> {
+        let state = lock(&self.state);
+        let mut folders = state.entries.iter().map(|entry| &entry.served);
+        folders.find(|served| served.folder.root == root).cloned()
+    }
+
+    /// Wakes the worker of a drive, if it has one, as the end of a pause does.
+    fn sync_soon(&self, served: &Arc<Served>) {
+        let state = lock(&self.state);
+        let mut entries = state.entries.iter();
+        let entry = entries.find(|entry| Arc::ptr_eq(&entry.served, served));
+        if let Some(alarm) = entry.and_then(|entry| entry.alarm.as_ref()) {
+            alarm.resume();
+        }
+    }
+
     /// Runs `work` on a drive. Signals its events, unless the folder was
     /// removed, and the overall status after each of them and at the end: a
     /// file that is gone or a service that is offline changes it without an
@@ -298,7 +350,26 @@ impl Shared {
             self.signal_status(emitter);
         });
         self.signal_status(emitter);
+        self.signal_held(served, emitter);
         result
+    }
+
+    /// Signals that the held files of a folder changed, if they did since the
+    /// last time, unless the folder was removed. Blocks, so not for a D-Bus
+    /// thread.
+    fn signal_held(&self, served: &Served, emitter: &SignalEmitter<'_>) {
+        let signals = lock(&served.signals);
+        if !*signals {
+            return;
+        }
+        let mut told = lock(&served.told_held);
+        let held = served.folder.drive.held_files().unwrap_or_default();
+        if *told != held {
+            *told = held;
+            let signal = CloudDrive::held_files_changed(emitter, &served.folder.root);
+            // Fails only when the bus is gone.
+            let _ = zbus::block_on(signal);
+        }
     }
 
     /// Signals the status if it is not the last one signalled. Blocks, so not
@@ -390,7 +461,17 @@ impl Service {
             // No longer in the list, so the end of a pause cannot undo it.
             served.folder.drive.set_paused(true);
         }
-        *lock(&served.signals) = false;
+        {
+            let mut signals = lock(&served.signals);
+            *signals = false;
+            // Nothing of a folder that is not listed is held.
+            if !std::mem::take(&mut *lock(&served.told_held)).is_empty() {
+                let root = &served.folder.root;
+                let signal = CloudDrive::held_files_changed(&self.emitter, root);
+                // Fails only when the bus is gone.
+                let _ = zbus::block_on(signal);
+            }
+        }
         self.shared.signal_status(&self.emitter);
     }
 
@@ -406,7 +487,7 @@ impl Service {
     }
 }
 
-struct CloudDrive(Arc<Shared>);
+struct CloudDrive(Arc<Shared>, recent::Remember);
 
 impl CloudDrive {
     /// Runs `work` on the drive holding `path`, with its signals, off the
@@ -452,6 +533,50 @@ impl CloudDrive {
             .collect()
     }
 
+    /// The files of the folder `root` that are held because they may belong to
+    /// another account, sorted, as its last completed sync found them. Empty
+    /// before one.
+    async fn list_held(&self, root: String) -> Result<Vec<String>, Error> {
+        let served = self.0.folder(&root).ok_or(DriveError::InvalidPath)?;
+        let held = served.folder.drive.held_files().unwrap_or_default();
+        Ok(held.iter().map(|path| format!("{root}/{path}")).collect())
+    }
+
+    /// The held files belong to the account of the folder `root`: syncs them.
+    /// `paths` must be those `ListHeld` returns, so that nobody accepts a list
+    /// they were not shown.
+    async fn accept_local_files(
+        &self,
+        root: String,
+        paths: Vec<String>,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+    ) -> Result<(), Error> {
+        let shared = self.0.clone();
+        let emitter = emitter.into_owned();
+        let result = blocking::unblock(move || {
+            let served = shared.folder(&root).ok_or(DriveError::InvalidPath)?;
+            let relative: Option<Vec<String>> = paths
+                .iter()
+                .map(|path| served.folder.relative(path).map(str::to_owned))
+                .collect();
+            let relative = relative.ok_or(DriveError::HeldChanged)?;
+            served.folder.drive.accept_held_files(&relative)?;
+            shared.signal_held(&served, &emitter);
+            shared.sync_soon(&served);
+            Ok::<_, DriveError>(())
+        });
+        Ok(result.await?)
+    }
+
+    /// The files of the open drives that were modified last, the newest first,
+    /// at most 20 of each: (path, modified in Unix seconds). Most are not on
+    /// this device. Downloads and changes nothing. Empty, and no server is
+    /// asked, unless `org.gnome.desktop.privacy remember-recent-files` is on.
+    async fn list_recent(&self) -> Vec<(String, i64)> {
+        let (shared, remember) = (self.0.clone(), self.1.clone());
+        blocking::unblock(move || recent::list(&shared, &remember)).await
+    }
+
     /// `online-only`, `syncing`, `synced`, `web-only` or `error`.
     async fn get_state(
         &self,
@@ -487,6 +612,35 @@ impl CloudDrive {
             .await?;
         let wire = |version: Version| (version.id, version.modified, version.size);
         Ok(versions.into_iter().map(wire).collect())
+    }
+
+    /// The shares of the file: (`person`, `group`, `public-link` or `other`,
+    /// `view` or `edit`, the recipient's name or empty). Gives no link and
+    /// changes nothing.
+    async fn list_shares(
+        &self,
+        path: String,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+    ) -> Result<Vec<(String, String, String)>, Error> {
+        let shares = self
+            .on_drive(path, emitter, |drive, path, _| drive.shares(path))
+            .await?;
+        Ok(shares.into_iter().map(wire_share).collect())
+    }
+
+    /// Makes an earlier version, by its id from `ListVersions`, the file's
+    /// content. Refuses a file with unsynced local changes, and leaves a
+    /// placeholder one.
+    async fn restore_version(
+        &self,
+        path: String,
+        id: String,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+    ) -> Result<(), Error> {
+        self.on_drive(path, emitter, move |drive, path, sink| {
+            drive.restore_version(path, &id, sink)
+        })
+        .await
     }
 
     /// Always keep on this device. Returns once the file is synced.
@@ -545,6 +699,11 @@ impl CloudDrive {
         files: u32,
     ) -> zbus::Result<()>;
 
+    /// `ListHeld` of the folder with this root would now return something else
+    /// than before.
+    #[zbus(signal)]
+    async fn held_files_changed(emitter: &SignalEmitter<'_>, root: &str) -> zbus::Result<()>;
+
     #[zbus(signal)]
     async fn item_state_changed(
         emitter: &SignalEmitter<'_>,
@@ -567,8 +726,21 @@ impl CloudDrive {
 /// sync: [`start_syncing`] does. Pauses only when told to:
 /// [`follow_conditions`] changes that.
 pub fn serve(builder: Builder<'_>, folders: Vec<Folder>) -> Builder<'_> {
+    serve_with_privacy(builder, folders, Arc::new(recent::remember_setting))
+}
+
+/// [`serve`], with another way to tell whether the person lets the desktop
+/// remember recent files, which `ListRecent` asks each time.
+pub fn serve_with_privacy<'a>(
+    builder: Builder<'a>,
+    folders: Vec<Folder>,
+    remember: Arc<dyn Fn() -> bool + Send + Sync>,
+) -> Builder<'a> {
     let shared = Arc::new(Shared::new(folders));
-    builder.serve_at(PATH, CloudDrive(shared)).name(NAME)
+    builder
+        .serve_at(search::PATH, search::SearchProvider(shared.clone()))
+        .serve_at(PATH, CloudDrive(shared, remember))
+        .name(NAME)
 }
 
 /// Syncing of the drives of a service by itself. Dropping it ends the waits

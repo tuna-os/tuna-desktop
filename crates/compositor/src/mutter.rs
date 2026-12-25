@@ -61,6 +61,14 @@ pub struct OutputSnapshot {
 /// The runtime keeps this current; D-Bus calls read it.
 pub type Outputs = Arc<Mutex<Vec<OutputSnapshot>>>;
 
+/// The seat's xkb keymap as text. The runtime replaces the value when the
+/// keymap changes; live EIS connections compare it.
+pub type Keymap = Arc<Mutex<Arc<str>>>;
+
+/// The seat's xkb modifier, lock and layout state. The runtime keeps it
+/// current while unlocked; live EIS connections report it.
+pub type Modifiers = Arc<Mutex<smithay::input::keyboard::SerializedMods>>;
+
 /// What one stream shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CastTarget {
@@ -195,8 +203,14 @@ pub enum ToLoop {
     RemoteStop {
         session_id: u64,
     },
+    /// A grant's EIS client has a touch device (mutter's virtual
+    /// touchscreen): the seat advertises touch while the grant lasts.
+    RemoteTouchscreen {
+        session_id: u64,
+        grant: Arc<AtomicBool>,
+    },
     RemoteKeymap {
-        reply: std::sync::mpsc::Sender<String>,
+        reply: std::sync::mpsc::Sender<(Keymap, Modifiers)>,
     },
     /// A RemoteDesktop session's clipboard request (mutter's
     /// MetaClipboardSession); the loop owns the seat's selection.
@@ -212,9 +226,8 @@ pub enum ToLoop {
         stream_id: u64,
         grant: Arc<AtomicBool>,
         target: CastTarget,
-        /// The request's `cursor-mode` was embedded: the frames carry the
-        /// pointer image.
-        embed_cursor: bool,
+        /// The request's `cursor-mode`.
+        cursor_mode: crate::screencast::CursorMode,
         /// The monitor a `RecordMonitor` stream was created for, as
         /// Mutter's MetaStreamMonitor holds its MetaMonitor.
         monitor: Option<OutputSnapshot>,
@@ -1104,8 +1117,7 @@ struct Stream {
     /// Recorded with `is-recording` (mutter's
     /// `META_SCREEN_CAST_FLAG_IS_RECORDING`).
     recording: bool,
-    /// `cursor-mode` was [`CURSOR_MODE_EMBEDDED`].
-    embed_cursor: bool,
+    cursor_mode: crate::screencast::CursorMode,
     /// Mutter's `meta_stream_is_started`.
     started: Arc<AtomicBool>,
     owner: String,
@@ -1143,10 +1155,6 @@ fn session_owner(
         ))
     }
 }
-
-/// Mutter's `MetaScreenCastCursorMode`: hidden (the default), drawn into
-/// the frames, or sent as stream metadata.
-pub(crate) const CURSOR_MODE_EMBEDDED: u32 = 1;
 
 #[derive(Debug, DeserializeDict, Type)]
 #[zbus(signature = "dict")]
@@ -1470,7 +1478,7 @@ impl Session {
         recording: bool,
         cursor_mode: Option<u32>,
     ) -> fdo::Result<OwnedObjectPath> {
-        let embed_cursor = cursor_mode == Some(CURSOR_MODE_EMBEDDED);
+        let cursor_mode = crate::screencast::CursorMode::from_request(cursor_mode);
         if self
             .streams
             .lock()
@@ -1488,7 +1496,7 @@ impl Session {
             id,
             source,
             recording,
-            embed_cursor,
+            cursor_mode,
             started: Arc::new(AtomicBool::new(false)),
             owner: self.owner.clone(),
             authority: self.authority.clone(),
@@ -1601,7 +1609,7 @@ impl Stream {
                 stream_id: self.id,
                 grant: self.stopped.clone(),
                 target: self.source.target(),
-                embed_cursor: self.embed_cursor,
+                cursor_mode: self.cursor_mode,
                 monitor: match &self.source {
                     StreamSource::Monitor(output, _) => Some(output.clone()),
                     StreamSource::Window(_) | StreamSource::Area(..) => None,

@@ -1,14 +1,16 @@
 """Host side of the marlin-vm app-integration boot (V-PICKER, V-INTROSPECT,
 V-XWAYLAND, V-X11-RESIZE/DIALOG/CLIPBOARD/CAPTURE, V-MULTI-OUTPUT, V-GLOBAL-SHORTCUTS, V-SWITCH-MONITOR,
 V-SCALE-MIXED, V-BACKGROUND-OUTPUTS, V-BACKGROUND-STOCK, V-PICKER-OUTPUTS, V-PICKER-FLATPAK, V-PICKER-TEARDOWN, V-CAPTURE-LOCK,
-V-REMOVABLE-MEDIA, V-IME, V-PROTOCOL-CLIENTS).
+V-WORKSPACES-SETTINGS, V-REMOTE-LOCK, V-REMOVABLE-MEDIA, V-MOUNT-HANDLER, V-ENCRYPTED-MEDIA, V-IME,
+V-SHORTCUT-INHIBIT, V-VIEWPORTER, V-PROTOCOL-CLIENTS).
 
 Drives real QEMU input and display changes against the guest fixtures in
 packaging/marlin/vm-lane (tuna-vm-picker, tuna-vm-introspect-watch,
-tuna-vm-sandbox-client, tuna-vm-shortcuts-client, tuna-vm-documents-client and the root probe
+tuna-vm-sandbox-client, tuna-vm-xcb-client, tuna-vm-shortcuts-client, tuna-vm-documents-client and the root probe
 tuna-vm-app-integration, reached
 through tuna-vm-lifecycle's app-* actions; the placed GTK window of
-tuna-vm-desktop-gates and its background fixture through its gates-* actions). The guest never synthesizes
+tuna-vm-desktop-gates and its background fixture through its gates-* actions, GNOME Settings' Multitasking
+page through tuna-vm-wm-gates' wm-* actions). The guest never synthesizes
 input; every click and key below is a QMP input event on the VM's own
 USB tablet and keyboard, and every output change is QEMU's own virtio-gpu
 scanout hotplug through its D-Bus display (org.qemu.Display1).
@@ -23,8 +25,13 @@ import time
 import urllib.parse
 import xml.etree.ElementTree as ET
 
-from vm_desktop_gates import (BACKGROUND_KEYS, COLOR_TOLERANCE, MAGENTA, PICTURE_SIZE, REPAINT_SECONDS,
-                              near_color, picture_color)
+from vm_desktop_gates import (BACKGROUND_KEYS, BLEND_SECONDS, COLOR_TOLERANCE, CYCLE_SECONDS, LAG_SECONDS,
+                              MAGENTA, PICTURE_SIZE, REPAINT_SECONDS, SAME_TOLERANCE, STATIC_SECONDS, near_color,
+                              picture_color)
+from vm_multitasking import (ALL_DISPLAYS, COUNT, DYNAMIC, FIXED, PAGE, PRIMARY_ONLY, SETTINGS_GATE, applied_values,
+                             in_silent_control, page_focus, value_problems)
+from vm_shell_gates import SETTINGS_APP_ID
+from vm_wm_gates import MODAL_PARENT_COLOR, fixed_workspace_problems
 
 # Nautilus file chooser typed-location keys: QEMU qcodes for path characters.
 QCODES = {"/": "slash", "-": "minus", ".": "dot", "_": ("shift", "minus")}
@@ -36,6 +43,8 @@ PICKER_CASES = (("OpenFile", "cancel"), ("OpenFile", "accept"), ("SaveFile", "ca
 # V-PICKER-OUTPUTS: the second head's mode and scale (1536x864 logical, room
 # for the 1100x700 caller under Mutter's 80% auto-maximize threshold).
 PICKER_SECOND, PICKER_SCALE = (1920, 1080), 1.25
+# V-WORKSPACES-SETTINGS, on the same layout: the fixed counts it steps between.
+WORKSPACES_MOST, WORKSPACES_LEAST = 5, 2
 # V-BACKGROUND-OUTPUTS: the second head's plugged mode and both scales; the
 # grid of points compared on each head; how far, in physical pixels, a point
 # keeps from a colour's edge; how many points a head must compare, and how many
@@ -43,6 +52,11 @@ PICKER_SECOND, PICKER_SCALE = (1920, 1080), 1.25
 BACKDROP_SECOND, BACKDROP_SCALES = (1920, 1080), (1.5, 2.0)
 BACKDROP_GRID, BACKDROP_MARGIN, BACKDROP_POINTS, BACKDROP_TELLING = (48, 27), 16, 100, 8
 BACKDROP_STYLES = ("zoom", "stretched", "centered", "spanned")
+# The slideshow's holds, as seconds into its cycle. A hold is shorter than
+# REPAINT_SECONDS: its own deadline leaves a capture begun within LAG_SECONDS
+# of the hold's start time to finish before the blend.
+SLIDESHOW_HOLDS = (("day", "day.png", 0), ("night", "night.svg", STATIC_SECONDS + BLEND_SECONDS))
+SLIDESHOW_REPAINT_SECONDS = STATIC_SECONDS - LAG_SECONDS
 # V-BACKGROUND-STOCK: each grid point is compared as the mean of a square of
 # physical pixels, which evens out the picture's grain and the scaling filter;
 # the range a channel may have in the picture's part under it (smooth, no edge);
@@ -91,6 +105,19 @@ POPUP_RISE, POPUP_SHADOW = 6, 6
 IME_MOVE = (65, 45)
 IME_BINARIES = {"daemon": ("/usr/bin/ibus-daemon", "ibus"), "bridge": ("/usr/bin/tuna-ibus-bridge", "tuna-desktop")}
 
+# V-SHORTCUT-INHIBIT: the two proof apps of tuna-vm-app-integration's
+# CONSENT_APPS, by the button pressed on their question: the desktop ID the
+# answer is stored under, the name the question must use and the answer. How
+# long the gate watches for something that must not happen.
+CONSENT_ROLES = {"allow": ("org.tuna.VmConsentAllow.desktop", "Tuna VM consent allow", "GRANTED"),
+                 "deny": ("org.tuna.VmConsentDeny.desktop", "Tuna VM consent deny", "DENIED")}
+WATCH_SECONDS = 2
+# V-VIEWPORTER: protocol-probe viewporter's window, the green of its source
+# (crates/compositor/examples/protocol-probe.rs), how far from the window's
+# side edges a pixel is read and how far it may be from that green.
+VIEWPORT_APP, VIEWPORT_SIZE, VIEWPORT_GREEN = "tuna-probe-viewport", [480, 300], (51, 209, 122)
+VIEWPORT_INSET, VIEWPORT_TOLERANCE = 12, 6
+
 # V-PROTOCOL-CLIENTS: protocol-probe's checks, in the order they run;
 # `activation` is last because it leaves GNOME's "is ready" notification.
 PROTOCOL_PROBES = ("xdg-foreign-v1", "frame-pacing", "idle-inhibit", "xdg-dialog", "activation")
@@ -103,6 +130,9 @@ SHARE_APP = "xdg-desktop-portal-gnome"
 SOURCE_WINDOW = 2
 PICK_TITLES = {"host": "Tuna VM sandbox host", "dialog": "Tuna VM sandbox dialog",
                "ordinary": "Tuna VM scale wayland"}
+# V-INTROSPECT-X11: the X11-only Flatpak app, and the unrelated WM_CLASS its
+# window has (tuna-vm-app-integration X11_APP, X11_CLASS).
+X11_SANDBOX_APP, X11_SANDBOX_CLASS = "org.tuna.VmSandboxX11", "org.tuna.VmX11Class"
 
 # V-CAPTURE-LOCK: its cases in order, each building on the one before; how long
 # a lock may take to end a granted stream, and how long the stream must then
@@ -112,6 +142,20 @@ CAPTURE_CASES = ("granted", "lock-revokes", "stays-revoked", "asks-again")
 REVOKE_SECONDS, SILENT_SECONDS = 15, 2
 PORTAL_GONE = tuple("org.freedesktop.DBus.Error." + name for name in (
     "Disconnected", "NameHasNoOwner", "NoReply", "NoServer", "ServiceUnknown", "Timeout", "TimedOut"))
+
+# V-REMOTE-LOCK: the same four cases for two RemoteDesktop grants, one used by
+# Notify* and one by EIS; the switch in GNOME's consent dialog; the evdev keys
+# the callers inject through Notify* and through EIS, and the one the lane types
+# itself; and the installed program behind each identity.
+REMOTE_CASES = CAPTURE_CASES
+REMOTE_SWITCH = "Allow Remote Interaction"
+INJECTED_KEYS, REAL_KEY = (30, 48), ("c", 46)
+NOTIFY_CALLS = tuple(f"{method} {edge}" for method in ("NotifyKeyboardKeycode", "NotifyPointerButton")
+                     for edge in ("press", "release"))
+REMOTE_BINARIES = {
+    "frontend": ("/usr/lib/xdg-desktop-portal", "/usr/libexec/xdg-desktop-portal"),
+    "backend": ("/usr/lib/xdg-desktop-portal-gnome", "/usr/libexec/xdg-desktop-portal-gnome"),
+    "provider": ("/usr/bin/tuna-compositor",)}
 
 
 class AppError(RuntimeError):
@@ -520,6 +564,21 @@ def share_problems(answer, rects, picked):
     return problems
 
 
+def consent_shown(scene):
+    """Whether the shell's shortcut-inhibit question is on screen."""
+    return any(layer.get("namespace") == CONSENT_LAYER for layer in scene["layers"] or ())
+
+
+def viewport_pixels(image, rect, origin, scale):
+    """The physical pixels at the window's left, middle and right, half way
+    down; `rect` and the output's `origin` are logical."""
+    x, y, width, height = rect
+    return {place: list(ppm_pixel(*image, int((x + across + 0.5 - origin[0]) * scale),
+                                  int((y + height / 2 - origin[1]) * scale)))
+            for place, across in (("left", VIEWPORT_INSET), ("middle", width // 2),
+                                  ("right", width - VIEWPORT_INSET))}
+
+
 def live_problems(sample):
     """Why a granted stream is not live: frames came, nothing ended it."""
     state, problems = sample["state"], []
@@ -566,8 +625,41 @@ def reopen_problems(answer):
     return []
 
 
+def remote_identity_problems(rows):
+    """The portal, its GNOME backend and the compositor that provides remote
+    input are each the session user's process of the installed executable."""
+    problems = []
+    for name, executables in REMOTE_BINARIES.items():
+        row = rows.get(name)
+        if not row:
+            problems.append(f"no {name} process")
+        elif (not row["uid"] or row["exe_uid"] != 0 or row["exe_mode"] & 0o022 or not row["package"]
+              or row["exe"] not in executables):
+            problems.append(f"the {name} is not the installed {executables[0]}: {row}")
+    return problems
+
+
+def route_problems(attempt, when):
+    """Both revoked RemoteDesktop sessions' injection routes are dead: the
+    portal itself refused each of one session's Notify* calls, and the other
+    session's EIS client was disconnected and the compositor closed its socket.
+    A locked session hands the test window no input, so this, unlike the window,
+    shows a route left live."""
+    problems = []
+    live = [call for call in NOTIFY_CALLS
+            if not (error := attempt["notify"].get(call)) or not error.startswith("org.freedesktop.")
+            or error in PORTAL_GONE]
+    if live:
+        problems.append(f"the portal did not refuse {', '.join(live)} {when}: {attempt['notify']}")
+    if attempt["eis"] != "dead":
+        problems.append(f"the EIS client still sends {when}")
+    if attempt["fd"] != "hangup":
+        problems.append(f"the EIS socket is still open {when}")
+    return problems
+
+
 def capture_problems(cases):
-    """V-CAPTURE-LOCK's verdict: every case ran and passed."""
+    """V-CAPTURE-LOCK's and V-REMOTE-LOCK's verdict: every case ran and passed."""
     rows = {row["case"]: row for row in cases}
     problems = []
     for case in CAPTURE_CASES:
@@ -578,7 +670,7 @@ def capture_problems(cases):
 
 
 class Lane:
-    ime_key = ""
+    ime_key = settings_key = ""
 
     def __init__(self, qmp, connect, out, record, display_bus):
         self.qmp, self.connect, self.out, self.record = qmp, connect, out, record
@@ -824,29 +916,35 @@ class Lane:
         return case
 
     # ---- V-PICKER-OUTPUTS ----------------------------------------------
+    def plug_second(self, evidence):
+        """A hotplugged second output at 125% beside the 100% primary one, for
+        the session only: (scene, the second output's logical rectangle)."""
+        self.set_head(1, *PICKER_SECOND, x=TOPLEVEL[0], y=0)
+        display = evidence["display"] = wait_for(
+            lambda: (d := self.app("app-display")) and len(d["monitors"]) == 2 and d,
+            45, "the second virtio-gpu output did not plug", interval=1)
+        # Virtual-1 is the console's scanout 0, never the hotplugged one.
+        first, other = sorted(display["monitors"], key=lambda m: m["preferred"] != list(TOPLEVEL))
+        modes = [pick_exact_mode(first, *TOPLEVEL), pick_exact_mode(other, *PICKER_SECOND)]
+        if None in modes:
+            raise AppError(f"no {TOPLEVEL} and {PICKER_SECOND} modes: {display['monitors']}")
+        applied = self.app("app-apply-monitors", str(display["serial"]), "1", json.dumps([
+            [0, 0, 1.0, 0, True, [[first["connector"], modes[0]["id"]]]],
+            [TOPLEVEL[0], 0, PICKER_SCALE, 0, False, [[other["connector"], modes[1]["id"]]]]]))
+        if not applied.get("ok"):
+            raise AppError(f"100% beside {PICKER_SCALE:.0%} was refused: {applied}")
+        second = [TOPLEVEL[0], 0, *(round(v / PICKER_SCALE) for v in PICKER_SECOND)]
+        expected = {first["connector"]: [0, 0, *TOPLEVEL], other["connector"]: second}
+        scene = wait_for(lambda: (v := self.app("app-scene")) and output_rects(v) == expected and v,
+                         10, f"the outputs did not settle to {expected}")
+        return scene, second
+
     def run_picker_outputs(self):
         """V-PICKER's cases with the caller on a hotplugged second output at
         125% beside the 100% primary one."""
         failures, evidence = [], {}
         try:
-            self.set_head(1, *PICKER_SECOND, x=TOPLEVEL[0], y=0)
-            display = evidence["display"] = wait_for(
-                lambda: (d := self.app("app-display")) and len(d["monitors"]) == 2 and d,
-                45, "the second virtio-gpu output did not plug", interval=1)
-            # Virtual-1 is the console's scanout 0, never the hotplugged one.
-            first, other = sorted(display["monitors"], key=lambda m: m["preferred"] != list(TOPLEVEL))
-            modes = [pick_exact_mode(first, *TOPLEVEL), pick_exact_mode(other, *PICKER_SECOND)]
-            if None in modes:
-                raise AppError(f"no {TOPLEVEL} and {PICKER_SECOND} modes: {display['monitors']}")
-            applied = self.app("app-apply-monitors", str(display["serial"]), "1", json.dumps([
-                [0, 0, 1.0, 0, True, [[first["connector"], modes[0]["id"]]]],
-                [TOPLEVEL[0], 0, PICKER_SCALE, 0, False, [[other["connector"], modes[1]["id"]]]]]))
-            if not applied.get("ok"):
-                raise AppError(f"100% beside {PICKER_SCALE:.0%} was refused: {applied}")
-            second = [TOPLEVEL[0], 0, *(round(v / PICKER_SCALE) for v in PICKER_SECOND)]
-            expected = {first["connector"]: [0, 0, *TOPLEVEL], other["connector"]: second}
-            scene = wait_for(lambda: (v := self.app("app-scene")) and output_rects(v) == expected and v,
-                             10, f"the outputs did not settle to {expected}")
+            scene, second = self.plug_second(evidence)
             evidence["outputs"] = output_rects(scene)
             for role in ("x11", "wayland"):
                 evidence[role] = {"cases": []}
@@ -2029,22 +2127,85 @@ class Lane:
             self.save("introspect-pick.json", steps)
         return failures
 
+    # ---- V-INTROSPECT sandbox identity of X11 windows -------------------
+    def run_introspect_x11(self):
+        """run_sandbox for an X11 client, whose Wayland peer is Xwayland: the
+        portal reports the app whose sandbox the client runs in, whatever its
+        WM_CLASS says, and no app for a WM_CLASS alone."""
+        app, other = X11_SANDBOX_APP, X11_SANDBOX_CLASS
+        failures, steps = [], {}
+
+        def mapped(wm_class):
+            """The scene once it shows an X11 window of this WM_CLASS."""
+            def shown():
+                scene = self.app("app-scene")
+                return scene if any(w.get("app_id") == wm_class and w.get("x11_window_id")
+                                    for w in scene["windows"]) else None
+            return wait_for(shown, 60, f"the client of WM_CLASS {wm_class} never mapped an X11 window")
+
+        def confined(step, expected):
+            clients = steps[step] = self.app("app-flatpak-x11-processes")["clients"]
+            if [client["flatpak_info"] for client in clients] != [expected]:
+                raise AppError(f"the X11 client is {'not ' if expected else ''}in a Flatpak sandbox: {clients}")
+        try:
+            steps["install"] = self.app("app-flatpak-x11-install", timeout=400)
+            steps["baseline"] = self.app("app-background")
+            if app in steps["baseline"]["apps"]:
+                failures.append("the X11 sandbox app is already reported before launch")
+            self.app("app-flatpak-x11-forged")
+            steps["forged_scene"] = mapped(app)
+            confined("forged_client", False)
+            time.sleep(3)  # discovery follows the map
+            steps["forged"] = self.app("app-background")
+            if app in steps["forged"]["apps"]:
+                failures.append("Background.GetAppState trusted a forged WM_CLASS")
+            self.app("app-flatpak-x11-stop")
+            wait_for(lambda: not any(w.get("app_id") == app for w in self.app("app-scene")["windows"]), 15,
+                     "the unsandboxed X11 client's window did not close")
+            self.app("app-flatpak-x11-sandboxed")
+            steps["sandboxed_scene"] = mapped(other)
+            confined("sandboxed_client", True)
+            steps["sandboxed"] = wait_for(
+                lambda: (lambda v: v if app in v["apps"] else None)(self.app("app-background")), 30,
+                "Background.GetAppState never reported the sandboxed X11 app")
+            if steps["sandboxed"]["apps"][app] not in (1, 2):
+                failures.append(f"sandboxed X11 app state {steps['sandboxed']['apps'][app]} is not running/active")
+            if other in steps["sandboxed"]["apps"]:
+                failures.append("Background.GetAppState reports the sandboxed client's WM_CLASS as an app")
+            self.app("app-flatpak-x11-stop")
+            steps["stopped"] = wait_for(
+                lambda: (lambda v: v if app not in v["apps"] else None)(self.app("app-background")), 30,
+                "the sandboxed X11 app is still reported after it exited")
+        except AppError as error:
+            failures.append(str(error))
+        finally:
+            try:
+                self.app("app-flatpak-x11-stop")
+            except AppError as error:
+                failures.append(f"cleanup: {error}")
+            self.save("introspect-x11.json", steps)
+        return failures
+
     # ---- V-CAPTURE-LOCK -------------------------------------------------
     def run_capture_lock(self):
         """Locking the session ends a window cast the user already granted
         (GNOME's inhibit_remote_access, docs/remote-desktop.md), and it stays
         ended. A case a failure kept from running stays unmeasured."""
-        cases = [{"case": case, "result": "unmeasured", "reason": "never reached"} for case in CAPTURE_CASES]
+        return self.run_lock_cases("capture-lock", CAPTURE_CASES, (
+            self.capture_granted, self.capture_revoked, self.capture_stays_revoked, self.capture_asks_again))
+
+    def run_lock_cases(self, gate, names, steps):
+        """Run the cases of a lock-revocation gate in order, up to the first
+        that fails, then clean up and save `gate`.json."""
+        cases = [{"case": case, "result": "unmeasured", "reason": "never reached"} for case in names]
         evidence = {"cases": cases}
         shared = {"key": secrets.token_hex(8), "clients": [], "locked": False, "window": False}
-        steps = {"granted": self.capture_granted, "lock-revokes": self.capture_revoked,
-                 "stays-revoked": self.capture_stays_revoked, "asks-again": self.capture_asks_again}
         cleanup = []
         try:
-            for row in cases:
+            for row, step in zip(cases, steps):
                 detail = evidence[row["case"]] = {}
                 try:
-                    problems = steps[row["case"]](shared, detail)
+                    problems = step(shared, detail)
                 except (RuntimeError, KeyError, TypeError, ValueError, IndexError, OSError) as error:
                     problems = [str(error) if isinstance(error, AppError) else f"{type(error).__name__}: {error}"]
                 if not problems:
@@ -2054,13 +2215,13 @@ class Lane:
                 for later in cases[cases.index(row) + 1:]:
                     later["reason"] = f"not reached: {row['case']} failed"
                 try:
-                    self.frame(f"capture-lock-{row['case']}-failure.png")
+                    self.frame(f"{gate}-{row['case']}-failure.png")
                 except (RuntimeError, OSError) as failed:
                     evidence["frame_error"] = str(failed)
                 break
         finally:
             cleanup = evidence["cleanup"] = self.capture_cleanup(shared)
-            self.save("capture-lock.json", evidence)
+            self.save(f"{gate}.json", evidence)
         return capture_problems(cases) + cleanup
 
     def capture_cleanup(self, shared):
@@ -2206,6 +2367,183 @@ class Lane:
         self.pick_end(client, shared["clients"])
         if answer["response"] == 0 or answer["streams"]:
             return [f"Start answered {answer['response']} with streams {answer['streams']} after Escape"]
+        return []
+
+    # ---- V-REMOTE-LOCK --------------------------------------------------
+    def run_remote_lock(self):
+        """Locking the session ends RemoteDesktop grants of keyboard and pointer,
+        one used by Notify* and one by EIS, and they stay ended. A grant is judged
+        by what a test window receives. A locked session hands that window
+        nothing, so the end of a grant is also judged by what each route answers
+        (route_problems)."""
+        return self.run_lock_cases("remote-lock", REMOTE_CASES, (
+            self.remote_granted, self.remote_revoked, self.remote_stays_revoked, self.remote_asks_again))
+
+    def remote_window(self, shared):
+        """What the test window has received."""
+        client = self.app("app-scale-state", "wayland", shared["key"])["client"]
+        return {"clicks": client["clicks"], "keys": client["keys"]}
+
+    def remote_focus_click(self, shared):
+        """A real click that reaches the window, which focuses it."""
+        before = self.remote_window(shared)["clicks"]
+
+        def clicked():
+            self.capture_click(shared)
+            time.sleep(0.5)
+            return self.remote_window(shared)["clicks"] > before
+        wait_for(clicked, 10, "real input never reached the window")
+        return self.remote_window(shared)
+
+    def remote_untouched(self, shared, before, when):
+        """Nothing reaches the window over SILENT_SECONDS."""
+        start = time.monotonic()
+        while True:
+            now = self.remote_window(shared)
+            if now != before:
+                return [f"injected input reached the window {when}: {before} became {now}"]
+            if time.monotonic() - start >= SILENT_SECONDS:
+                return []
+            time.sleep(0.5)
+
+    def remote_request(self, shared, detail, name, act, action="app-screencast-remote"):
+        """One RemoteDesktop request; `act` answers its consent dialog."""
+        client = shared["client"] = secrets.token_hex(8)
+        shared["clients"].append(client)
+        self.app(action, client)
+
+        def state():
+            value = detail["client"] = self.capture_state(shared)
+            return value
+
+        def dialog():
+            if state()["response"] is not None:
+                raise AppError(f"{name}: a new request was answered without a consent dialog")
+            return self.only_window(SHARE_APP)
+        wait_for(dialog, 40, f"{name}: the GNOME consent dialog never mapped")
+        self.focus_dialog(SHARE_APP, "the GNOME consent dialog")
+        wait_for(lambda: any(n["name"] == REMOTE_SWITCH for n in self.share_tree()), 20,
+                 f"{name}: the dialog offers no {REMOTE_SWITCH!r}")
+        self.frame(f"remote-lock-{name}.png")
+        act()
+        detail["answer"] = wait_for(lambda: (lambda value: value if value["response"] is not None else None)(state()),
+                                    30, f"{name}: Start was never answered")
+        return detail["answer"]
+
+    def remote_allow(self):
+        """Switch remote interaction on and Share, with real keys."""
+        self.share_focus(REMOTE_SWITCH)
+        self.qmp.keys("spc")
+        wait_for(lambda: any(n["name"] == REMOTE_SWITCH and n.get("checked") for n in self.share_tree()), 10,
+                 f"{REMOTE_SWITCH!r} never switched on")
+        self.share_focus("Share")
+        self.qmp.keys("ret")
+
+    def remote_states(self, shared):
+        """What the Notify* caller and the EIS caller report."""
+        return {route: self.capture_state({"client": shared[route]}) for route in ("notify", "eis")}
+
+    def remote_inject(self, shared):
+        """One injection by each route's own session."""
+        return {**self.app("app-screencast-inject", shared["notify"]),
+                **self.app("app-screencast-inject", shared["eis"])}
+
+    def remote_grant(self, shared, detail, name, action):
+        """One granted session with keyboard and pointer: what was wrong."""
+        answer = self.remote_request(shared, detail, name, self.remote_allow, action)
+        if answer["response"] != 0 or answer["devices"] != 3:
+            return [f"Start answered {answer['response']} with devices {answer['devices']}, not 0 with 3"]
+        return []
+
+    def remote_granted(self, shared, detail):
+        rows = detail["identity"] = self.app("app-screencast-identity")
+        problems = remote_identity_problems(rows)
+        if problems:
+            return problems
+        shared["window"] = True
+        window = self.app("app-scale-start", "wayland", shared["key"])["window"]["id"]
+        shared["rect"] = detail["rect"] = self.pick_windows(window)["ordinary"]
+        # Two sessions: the portal refuses Notify* once a session uses EIS.
+        notify = detail["notify_grant"] = {}
+        problems = self.remote_grant(shared, notify, "granted-notify", "app-screencast-notify")
+        if problems:
+            return problems
+        shared["notify"] = shared["client"]
+        wait_for(lambda: self.capture_state(shared)["stage"] == "injecting", 20, "the Notify caller never got ready")
+        problems = self.remote_grant(shared, detail, "granted", "app-screencast-remote")
+        if problems:
+            return problems
+        shared["eis"] = shared["client"]
+        wait_for(lambda: self.capture_state(shared)["eis"] == "resumed", 20, "the caller's EIS devices never resumed")
+        before = detail["before"] = self.remote_focus_click(shared)
+        detail["attempt"] = self.remote_inject(shared)
+
+        def delivered():
+            now = detail["after"] = self.remote_window(shared)
+            return (now["clicks"] >= before["clicks"] + 2
+                    and set(INJECTED_KEYS) <= set(now["keys"][len(before["keys"]):]))
+        try:
+            wait_for(delivered, 10, "")
+        except AppError:
+            return [f"Notify and EIS input did not reach the window: {before} became {detail['after']} "
+                    f"({detail['attempt']})"]
+        states = self.remote_states(shared)
+        if any(state["closed_at"] is not None for state in states.values()) \
+                or states["eis"]["eis_disconnected_at"] is not None:
+            return ["the unlocked grant was already ended"]
+        return []
+
+    def remote_revoked(self, shared, detail):
+        # Both on the guest's clock, from just before the lock was asked for.
+        asked = self.capture_state(shared)["now"]  # the EIS caller's
+        shared["locked"] = True
+        self.app("lock-session")
+        wait_for(lambda: self.app("app-scene").get("locked") is True, 15, "session never locked")
+        deadline = time.monotonic() + REVOKE_SECONDS
+        while True:
+            states = detail["after"] = self.remote_states(shared)
+            # Closed counts once both sessions got it, timed by the later one.
+            ends = {"closed_after": ("portal Closed", [state["closed_at"] for state in states.values()]),
+                    "eis_disconnected_after": ("EIS disconnect", [states["eis"]["eis_disconnected_at"]])}
+            for after, (_, seen) in ends.items():
+                if None not in seen:
+                    detail[after] = round(max(seen) - asked, 3)
+            missing = [name for after, (name, _) in ends.items() if after not in detail]
+            if not missing or time.monotonic() >= deadline:
+                break
+            time.sleep(0.2)
+        if missing:
+            return [f"the caller got no {' or '.join(missing)} {REVOKE_SECONDS} s after the lock"]
+        detail["attempt"] = self.remote_inject(shared)
+        problems = route_problems(detail["attempt"], "while the session was locked")
+        if self.app("app-scene").get("locked") is not True:
+            problems.append("the session was not locked throughout")
+        return problems
+
+    def remote_stays_revoked(self, shared, detail):
+        self.capture_unlock(shared)
+        before = detail["before"] = self.remote_focus_click(shared)
+        detail["attempt"] = self.remote_inject(shared)
+        problems = (route_problems(detail["attempt"], "after the unlock")
+                    + self.remote_untouched(shared, before, "after the unlock"))
+        if problems:
+            return problems
+        # The window still takes keys, so the silence above means something.
+        key, code = REAL_KEY
+        self.qmp.keys(key)
+        try:
+            wait_for(lambda: code in self.remote_window(shared)["keys"][len(before["keys"]):], 10, "")
+        except AppError:
+            return ["a real key never reached the window after the unlock"]
+        return []
+
+    def remote_asks_again(self, shared, detail):
+        for client in list(shared["clients"]):
+            self.pick_end(client, shared["clients"])
+        answer = self.remote_request(shared, detail, "asks-again", lambda: self.qmp.keys("esc"))
+        self.pick_end(shared["client"], shared["clients"])
+        if answer["response"] == 0 or answer["devices"]:
+            return [f"Start answered {answer['response']} with devices {answer['devices']} after Escape"]
         return []
 
     # ---- a portal service's own dialog ----------------------------------
@@ -2437,7 +2775,7 @@ class Lane:
                 stop(key)
 
     def consent_open(self):
-        return any(layer.get("namespace") == CONSENT_LAYER for layer in self.app("app-scene")["layers"] or ())
+        return consent_shown(self.app("app-scene"))
 
     def run_shortcuts(self):
         """The GlobalShortcuts portal for a native and a Flatpak caller, and
@@ -2701,6 +3039,255 @@ class Lane:
             self.save("ime.json", steps)
         return failures
 
+    # ---- V-SHORTCUT-INHIBIT and V-VIEWPORTER ------------------------------
+    def held_wait(self, steps, name, client, predicate, message, timeout=10):
+        """The client's first state for which `predicate` holds, kept as
+        steps[name]; a failure reports what the client last printed."""
+        def reached():
+            steps[name] = value = self.app("app-client-state", *client)
+            failed = next((line for line in value["output"] if line.startswith("FAIL")), None)
+            if failed:
+                raise AppError(failed)
+            return value if predicate(value) else None
+        try:
+            return wait_for(reached, timeout, message, interval=0.3)
+        except AppError as error:
+            last = steps.get(name) or {}
+            raise AppError(f"{error} (alive {last.get('alive')}, output {last.get('output')})") from error
+
+    def held_watch(self, steps, name, client):
+        """What the client and the shell do for WATCH_SECONDS, one row a look."""
+        rows = steps[name] = []
+        end = time.monotonic() + WATCH_SECONDS
+        while True:
+            value = self.app("app-client-state", *client)
+            rows.append({"t": round(WATCH_SECONDS - end + time.monotonic(), 2), "alive": value["alive"],
+                         "output": value["output"], "question": consent_shown(value["scene"]),
+                         "overview_open": value["scene"]["overview_open"], "focused": value["scene"]["focused"]})
+            if time.monotonic() >= end:
+                break
+            time.sleep(0.3)
+        if not all(row["alive"] for row in rows):
+            raise AppError(f"the client exited: {rows[-1]['output']}")
+        return rows
+
+    def held_leftovers(self, app_ids):
+        """What of a gate is still on screen: the next needs a quiet session."""
+        scene = self.app("app-scene")
+        left = [f"window {w['id']} of {w['app_id']}" for w in scene["windows"] or () if w.get("app_id") in app_ids]
+        if consent_shown(scene):
+            left.append("the shortcut-inhibit question")
+        if scene["overview_open"] is not False:
+            left.append("the overview")
+        return left
+
+    def held_settle(self):
+        """Close a question or an overview that a failed step left open."""
+        for _ in range(3):
+            scene = self.app("app-scene")
+            if not consent_shown(scene) and scene["overview_open"] is False:
+                return
+            self.qmp.keys("esc")
+            time.sleep(1)
+
+    def held_cleanup(self, failures, clients, app_ids):
+        """Answer a question and close an overview a failure left, end every
+        client with all it installed, and check that nothing is left."""
+        def step(what, act):
+            try:
+                act()
+            except (KeyError, TypeError, ValueError, OSError, RuntimeError) as error:
+                failures.append(f"{what}: {error}")
+
+        def clean():
+            last = []
+
+            def gone():
+                last[:] = self.held_leftovers(app_ids)
+                return not last
+            try:
+                wait_for(gone, 10, "left behind")
+            except AppError as error:
+                raise AppError(f"{error}: {', '.join(last)}") from error
+        # Before the clients end: an answered question is stored, and stopping
+        # its client deletes that.
+        step("settle", self.held_settle)
+        for client in clients:
+            step("stop", lambda client=client: self.app("app-client-stop", *client))
+        step("cleanup", clean)
+
+    def failure_frame(self, name):
+        try:
+            self.frame(name)
+        except (OSError, RuntimeError, ValueError):
+            pass  # the failure it would show is recorded already
+
+    def consent_client(self, steps, name, role, clients):
+        """A new focused client of the role's app, which then asks to inhibit
+        shortcuts; its request starts out inactive."""
+        client = (role, secrets.token_hex(8))
+        clients.append(client)
+        steps[f"{name}_started"] = self.app("app-client-start", *client)
+        self.held_wait(steps, f"{name}_focused", client,
+                       lambda v: v["window"] and v["scene"]["focused"] == v["window"]["id"],
+                       "the client did not map and take focus", timeout=30)
+        self.app("app-client-request", *client)
+        return client
+
+    def consent_ask(self, steps, role, clients):
+        """The first request of an app: inactive until the user answers the
+        question that names it, with real keys."""
+        client = self.consent_client(steps, "first", role, clients)
+        self.held_wait(steps, "asked", client, lambda v: "INACTIVE" in v["output"] and consent_shown(v["scene"]),
+                       "the request did not start inactive with the shell's question", timeout=15)
+        rows = self.held_watch(steps, "before_answer", client)
+        if any("ACTIVE" in row["output"] for row in rows):
+            raise AppError("the request was granted before the answer")
+        title = f"Allow {CONSENT_ROLES[role][1]} to inhibit shortcuts?"
+
+        def named():
+            steps["question"] = [node["name"] for node in self.tree(consent=True)]
+            return title in steps["question"]
+        try:
+            wait_for(named, 15, f"the question does not name the app: no {title!r}")
+        except AppError as error:
+            raise AppError(f"{error} in {steps['question']}") from error
+        self.frame(f"shortcut-inhibit-{role}-question.png")
+        self.activate(role.capitalize(), consent=True)
+        self.held_wait(steps, "answered", client,
+                       lambda v: not consent_shown(v["scene"]) and v["scene"]["focused"] == v["window"]["id"],
+                       "the question did not close and give the focus back")
+        return client
+
+    def super_opens(self, steps, name, client):
+        """A real Super tap reaches the shell; the overview is closed again."""
+        before = self.app("app-scene")["overview_open"]
+        if before is not False:
+            raise AppError(f"overview_open is {before} before the Super tap")
+        self.qmp.keys("meta_l")
+        self.held_wait(steps, name, client, lambda v: v["scene"]["overview_open"] is True,
+                       "a Super tap did not open the overview")
+        time.sleep(0.5)  # its opening animation
+        self.qmp.keys("esc")
+        self.held_wait(steps, f"{name}_closed", client, lambda v: v["scene"]["overview_open"] is False,
+                       "Escape did not close the overview")
+
+    def consent_allow(self, steps, clients):
+        client = self.consent_ask(steps, "allow", clients)
+        self.held_wait(steps, "active", client, lambda v: "ACTIVE" in v["output"],
+                       "choosing Allow did not activate the inhibitor")
+        self.qmp.keys("meta_l")
+        if any(row["overview_open"] is not False for row in self.held_watch(steps, "super_while_active", client)):
+            raise AppError("a Super tap reached the shell while the client inhibits shortcuts")
+        self.qmp.keys("meta_l", "esc")
+        self.held_wait(steps, "restored", client, lambda v: v["output"].count("INACTIVE") >= 2,
+                       "Super+Escape did not restore the shortcuts")
+        if any(row["overview_open"] is not False for row in self.held_watch(steps, "after_escape", client)):
+            raise AppError("Super+Escape itself opened the overview")
+        self.super_opens(steps, "super_after_escape", client)
+        # The next client is a new process of the same app.
+        self.app("app-client-stop", *client, "keep")
+
+        def unasked(value):
+            if consent_shown(value["scene"]):
+                raise AppError("the remembered Allow was asked again")
+            return "ACTIVE" in value["output"]
+        client = self.consent_client(steps, "remembered", "allow", clients)
+        self.held_wait(steps, "remembered_active", client, unasked, "the remembered Allow did not activate")
+        if any(row["question"] for row in self.held_watch(steps, "remembered_quiet", client)):
+            raise AppError("the remembered Allow was asked again")
+
+    def consent_deny(self, steps, clients):
+        client = self.consent_ask(steps, "deny", clients)
+        if any("ACTIVE" in row["output"] for row in self.held_watch(steps, "after_deny", client)):
+            raise AppError("choosing Deny activated the inhibitor")
+        self.super_opens(steps, "super_after_deny", client)
+        self.app("app-client-stop", *client, "keep")
+        client = self.consent_client(steps, "remembered", "deny", clients)
+        self.held_wait(steps, "remembered_inactive", client, lambda v: "INACTIVE" in v["output"],
+                       "the second request was not answered inactive")
+        rows = self.held_watch(steps, "remembered_quiet", client)
+        if any(row["question"] for row in rows):
+            raise AppError("the remembered Deny was asked again")
+        if any("ACTIVE" in row["output"] for row in rows):
+            raise AppError("the remembered Deny activated the inhibitor")
+
+    def run_shortcut_inhibit(self):
+        """keyboard-shortcuts-inhibit's consent on the installed session: one
+        app is allowed, another denied, each then asks again unasked."""
+        failures, evidence, clients = [], {"allow": {}, "deny": {}}, []
+        errors = (KeyError, TypeError, ValueError, OSError, RuntimeError)
+        app_ids = [desktop.removesuffix(".desktop") for desktop, _, _ in CONSENT_ROLES.values()]
+        try:
+            for role, step in (("allow", self.consent_allow), ("deny", self.consent_deny)):
+                started = []
+                try:
+                    step(evidence[role], started)
+                except errors as error:
+                    evidence[role]["error"] = f"{type(error).__name__}: {error}"
+                    failures.append(f"{role}: {error}")
+                    self.failure_frame(f"shortcut-inhibit-{role}-failure.png")
+                clients.extend(started)
+                # The other app starts from a desktop without this one's.
+                try:
+                    self.held_settle()
+                    for client in started:
+                        self.app("app-client-stop", *client, "keep")
+                except errors as error:
+                    failures.append(f"{role} stop: {error}")
+            expected = {desktop: [answer] for desktop, _, answer in CONSENT_ROLES.values()}
+
+            def remembered():
+                evidence["permissions"] = self.app("app-client-permissions")["permissions"]
+                return evidence["permissions"] == expected
+            try:
+                wait_for(remembered, 5, f"PermissionStore does not hold {expected}")
+            except errors as error:
+                failures.append(f"{error}: {evidence.get('permissions')}")
+        finally:
+            self.held_cleanup(failures, clients, app_ids)
+            self.save("shortcut-inhibit.json", evidence)
+        return failures
+
+    def run_viewporter(self):
+        """protocol-probe viewporter's window in the virtual GPU's scanout: the
+        green right half of its buffer alone, at the viewport's size."""
+        failures, steps = [], {}
+        client = ("viewporter", secrets.token_hex(8))
+        try:
+            steps["started"] = self.app("app-client-start", *client)
+            # `ready` follows the three protocol-error checks.
+            value = self.held_wait(steps, "ready", client, lambda v: "ready" in v["output"] and v["window"],
+                                   "the probe never got ready", timeout=40)
+            stage = stage_extents(value["scene"])
+            self.tablet_move(stage[0] - 2, stage[1] - 2, stage)
+            time.sleep(1.5)  # the map animation settles
+            value = steps["settled"] = self.app("app-client-state", *client)
+            rect, pointer = value["window"]["rect"], value["scene"]["pointer_position"]
+            if inside(pointer, rect):
+                raise AppError(f"the pointer at {pointer} is still on the window {rect}")
+            if rect[2:] != VIEWPORT_SIZE:
+                failures.append(f"the window is {rect[2]}x{rect[3]}, not its viewport's "
+                                f"{VIEWPORT_SIZE[0]}x{VIEWPORT_SIZE[1]}")
+            display = steps["display"] = self.app("app-display")
+            output, = display["logical"]
+            image = read_ppm(self.head_frame(0, "viewporter.ppm"))
+            steps["frame"] = list(image[:2])
+            if steps["frame"] != display["monitors"][0]["current"]:
+                raise AppError(f"the frame is {steps['frame']}, not the mode {display['monitors'][0]['current']}")
+            pixels = steps["pixels"] = viewport_pixels(image, rect, (output["x"], output["y"]), output["scale"])
+            failures.extend(f"the {place} pixel is {pixel}, not the source's green {list(VIEWPORT_GREEN)}"
+                            for place, pixel in pixels.items()
+                            if not near_color(pixel, VIEWPORT_GREEN, VIEWPORT_TOLERANCE))
+        except (KeyError, TypeError, ValueError, OSError, RuntimeError) as error:
+            steps["error"] = f"{type(error).__name__}: {error}"
+            failures.append(steps["error"])
+            self.failure_frame("viewporter-failure.png")
+        finally:
+            self.held_cleanup(failures, [client], [VIEWPORT_APP])
+            self.save("viewporter.json", steps)
+        return failures
+
     def run_protocol_clients(self):
         """Every protocol-probe check as a client of the login session. No
         input is sent: idle-inhibit needs a quiet session."""
@@ -2723,14 +3310,14 @@ class Lane:
         for key, value in values.items():
             self.app("gates-appearance", "set", key.replace("_", "-"), value)
 
-    def backdrop_stage(self, evidence, key, label, connectors, name, style, stale=None):
+    def backdrop_stage(self, evidence, key, label, connectors, name, style, stale=None, seconds=None):
         """Wait for each head, `connectors` in head order, to show the picture
         `name` placed `style`: a change repaints asynchronously, over a 1 s
-        crossfade. Returns failures."""
+        crossfade, within `seconds` (REPAINT_SECONDS). Returns failures."""
         logical = {c: lm for lm in self.app("app-display")["logical"] for c in lm["monitors"]}
         stage = {"label": label, "picture": name, "placement": style}
         evidence["stages"].append(stage)
-        deadline = time.monotonic() + REPAINT_SECONDS
+        deadline = time.monotonic() + (seconds or REPAINT_SECONDS)
         while True:
             scene, failures, stage["heads"] = self.app("gates-state", key)["scene"], [], []
             if scene.get("overview_open"):
@@ -2746,9 +3333,42 @@ class Lane:
                 return failures
             time.sleep(0.5)
 
+    def slideshow_stages(self, evidence, key, connectors):
+        """An XML slideshow zoomed on every head: its day picture in a day hold
+        and its night picture in a night hold, by the guest's clock. Returns
+        failures."""
+        show = self.app("gates-wallpaper", "slideshow", key)
+        self.set_background(picture_options="zoom", picture_uri=show["uri"], picture_uri_dark=show["uri"])
+
+        def elapsed():
+            return self.app("gates-wallpaper", "clock", key)["now"] - show["start"]
+        failures = []
+        for hold, name, begins in SLIDESHOW_HOLDS:
+            label = f"slideshow-{hold}"
+            deadline = time.monotonic() + CYCLE_SECONDS + LAG_SECONDS
+            while True:
+                entered = elapsed()
+                if 0 <= (entered - begins) % CYCLE_SECONDS <= STATIC_SECONDS - SLIDESHOW_REPAINT_SECONDS:
+                    break
+                if time.monotonic() >= deadline:
+                    raise AppError(f"{label}: the guest's clock never reached the start of the hold")
+                time.sleep(0.5)
+            failures.extend(self.backdrop_stage(evidence, key, label, connectors, name, "zoom",
+                                                seconds=SLIDESHOW_REPAINT_SECONDS))
+            accepted = elapsed()
+            stage = evidence["stages"][-1]
+            stage["phase"] = [entered, accepted]
+            ends = entered - (entered - begins) % CYCLE_SECONDS + STATIC_SECONDS
+            if not entered <= accepted < ends:
+                problem = f"{label}: the clock left the hold: {accepted:.1f} s into the slideshow, not before {ends:.0f}"
+                stage["failures"].append(problem)
+                failures.append(problem)
+        return failures
+
     def run_background_outputs(self):
         """One picture on the primary output at 150% and a second one at 200%,
-        then on the primary alone after the second is unplugged."""
+        an XML slideshow on both, then on the primary alone after the second is
+        unplugged."""
         failures, evidence = [], {"stages": []}
         key = secrets.token_hex(8)
         original = initial = None
@@ -2784,10 +3404,15 @@ class Lane:
 
             self.set_background(primary_color="#ff00ff", color_shading_type="solid")
             # Spanned last, for the unplug to change.
-            for label, name, style in (("day-zoom", "day.png", "zoom"), ("day-centered", "day.png", "centered"),
-                                       ("night-zoom", "night.svg", "zoom"), ("day-spanned", "day.png", "spanned")):
+            def still(label, name, style):
                 self.set_background(picture_options=style, picture_uri=uris[name], picture_uri_dark=uris[name])
                 failures.extend(self.backdrop_stage(evidence, key, label, (primary, second), name, style))
+
+            still("day-zoom", "day.png", "zoom")
+            still("day-centered", "day.png", "centered")
+            still("night-zoom", "night.svg", "zoom")
+            failures.extend(self.slideshow_stages(evidence, key, (primary, second)))
+            still("day-spanned", "day.png", "spanned")
 
             self.set_head(1, 0, 0)
             wait_for(lambda: len((d := self.app("app-display"))["monitors"]) == len(d["logical"]) == 1
@@ -2890,6 +3515,213 @@ class Lane:
         if not applied.get("ok"):
             raise AppError(f"the first mode was refused: {applied}")
         wait_for(lambda: restored(self.app("app-display")), 10, "the first mode did not return")
+
+    # ---- V-WORKSPACES-SETTINGS -------------------------------------------
+    def multitasking(self):
+        return self.app("wm-multitasking", "observe")["scene"]
+
+    def multitasking_wait(self, problems_of, what, timeout=15):
+        """The first scene without problems, or a failure naming the last ones."""
+        deadline = time.monotonic() + timeout
+        while True:
+            scene = self.multitasking()
+            problems = problems_of(scene)
+            if not problems:
+                return scene
+            if time.monotonic() >= deadline:
+                raise AppError(f"{what}: {'; '.join(problems)}")
+            time.sleep(0.3)
+
+    def settings_window(self, scene):
+        found = [w for w in scene["windows"] or [] if w.get("app_id") == SETTINGS_APP_ID]
+        return found[0] if len(found) == 1 else None
+
+    def focus_settings(self):
+        """Settings has the keyboard: a click on its title when it does not."""
+        def focused(scene):
+            window = self.settings_window(scene)
+            return [] if window and scene["focused"] == window["id"] else ["Settings is not the focused window"]
+        scene = wait_for(lambda: (s := self.multitasking()) and self.settings_window(s) and s, 40,
+                         "GNOME Settings never mapped")
+        if focused(scene):
+            x, y, width, _ = self.settings_window(scene)["rect"]
+            self.tablet_click(x + width / 2, y + 24, stage_extents(scene))
+        return self.multitasking_wait(focused, "a click on its title")
+
+    def focus_row(self, title, control=False):
+        """Tab, or Shift+Tab from below it, to the page's row `title`; with
+        `control`, on to the control inside the row. The keys and what each was
+        pressed on stay in `focus_trail`, the last dump in `focus_tree`."""
+        self.focus_settings()
+        at = role = key = None
+        self.focus_trail, self.focus_tree = [], None
+        for _ in range(80):
+            try:
+                nodes = self.app("wm-settings", "tree", self.settings_key)["nodes"]
+            except AppError as error:  # not on the accessibility bus yet
+                at, role = None, str(error)
+                time.sleep(0.5)
+                continue
+            previous, self.focus_tree = at, nodes
+            at, role = page_focus(nodes)
+            if at == title and not (control and role == "list item"):
+                return
+            if at is None and control and in_silent_control(title, previous, key):
+                return  # step_count checks every arrow key against the compositor
+            if at is not None:
+                key = ("shift", "tab") if PAGE.index(at) > PAGE.index(title) else ("tab",)
+            key = key or ("tab",)  # unmarked focus: keep going the same way
+            self.focus_trail.append({"key": "+".join(key), "title": at, "role": role})
+            self.qmp.keys(*key)
+            time.sleep(0.2)
+        raise AppError(f"the keyboard never reached {title!r} in GNOME Settings (last on {at!r}, {role!r})")
+
+    def choose_row(self, title, **expected):
+        """Press the row; the compositor must then apply `expected`."""
+        self.focus_row(title)
+        self.qmp.keys("ret")
+        return self.multitasking_wait(
+            lambda scene: [f"{name} is {scene['multitasking'][name]}, not {value}" for name, value in expected.items()
+                           if scene["multitasking"][name] != value],
+            f"choosing {title!r} did not reach the compositor")
+
+    def step_count(self, want, evidence, window=None):
+        """The number row by arrow keys, one workspace a key, to `want`. Each
+        step must reach the compositor and, with `window`, leave that window on
+        the last workspace there is."""
+        self.focus_row(COUNT, control=True)
+        count = len(self.multitasking()["workspaces"])
+        while count != want:
+            key = "up" if count < want else "down"
+            count += 1 if key == "up" else -1
+            self.qmp.keys(key)
+            scene = self.multitasking_wait(
+                lambda s, n=count: (fixed_workspace_problems(s, window, n) if window is not None else
+                                    [f"{len(s['workspaces'])} workspaces, not {n}"] if len(s["workspaces"]) != n else []),
+                f"{key.capitalize()} on {COUNT!r}")
+            evidence.append({"key": key, "count": count, "scene": scene})
+
+    def switch_workspace(self, key, index):
+        """Super+`key` until the workspace at `index` is active and settled."""
+        self.qmp.keys("meta_l", key)
+        return self.multitasking_wait(
+            lambda s: [] if s["active_workspace"] == s["workspaces"][index]
+            and (s.get("workspace_slide") or {}).get("in_flight") is None
+            else [f"workspace {s['active_workspace']} is active, not {s['workspaces'][index]}, or still sliding"],
+            f"Super+{key}")
+
+    def second_shows(self, rect, second, shown, name):
+        """The second head's own pixels show the window's colour, or none of
+        it, at five points well inside its rectangle."""
+        points = [(int((rect[0] - second[0] + rect[2] * fx) * PICKER_SCALE),
+                   int((rect[1] - second[1] + rect[3] * fy) * PICKER_SCALE))
+                  for fx, fy in ((0.5, 0.5), (0.3, 0.4), (0.7, 0.4), (0.3, 0.8), (0.7, 0.8))]
+        deadline = time.monotonic() + 10
+        while True:
+            image = read_ppm(self.head_frame(1, name))
+            seen = [ppm_pixel(*image, *point) for point in points]
+            if all(near_color(pixel, MODAL_PARENT_COLOR, SAME_TOLERANCE) is shown for pixel in seen):
+                return seen
+            if time.monotonic() >= deadline:
+                raise AppError(f"the second output {'does not show' if shown else 'still shows'} its window: {seen}")
+            time.sleep(0.5)
+
+    def per_output(self, title, only_on_primary, other, second, evidence):
+        """After choosing `title`: whether Super+Page Down takes the second
+        output's window away with the primary's."""
+        def split(scene):
+            windows = {w["id"]: w for w in scene["windows"]}
+            wrong = windows[other]["on_all_workspaces"] is not only_on_primary
+            if self.settings_window(scene)["on_all_workspaces"]:
+                return ["the primary output's window is on every workspace"]
+            return [f"on_all_workspaces is not {only_on_primary}"] if wrong else []
+        name = "primary-only" if only_on_primary else "all-displays"
+        step = evidence[name] = {}
+        self.choose_row(title, workspaces_only_on_primary=only_on_primary)
+        scene = self.multitasking_wait(split, f"{title!r} did not reach the second output's window")
+        rect = next(w["rect"] for w in scene["windows"] if w["id"] == other)
+        step["before"] = self.second_shows(rect, second, True, f"workspaces-{name}-before.ppm")
+        step["switched"] = self.switch_workspace("pgdn", 1)
+        if self.settings_window(step["switched"])["workspace"] == step["switched"]["active_workspace"]:
+            raise AppError("Super+Page Down took the primary output's window along")
+        step["after"] = self.second_shows(rect, second, only_on_primary, f"workspaces-{name}-after.ppm")
+        self.switch_workspace("pgup", 0)
+
+    def workspaces_settings(self, second, stage, evidence):
+        """The page's Workspaces and Multi-Monitor groups, worked by keys."""
+        # A new window opens on the pointer's output.
+        self.tablet_move(*center(second), stage)
+        other = self.app("gates-start", "modal-parent", self.settings_key, timeout=60)["window"]["id"]
+        self.tablet_move(*center((0, 0, *TOPLEVEL)), stage)
+        self.app("wm-settings", "open", self.settings_key)
+        scene = self.focus_settings()
+        window = self.settings_window(scene)
+        placed = {w["id"]: w["rect"] for w in scene["windows"]}
+        if not contains(second, placed[other]) or not contains((0, 0, *TOPLEVEL), window["rect"]):
+            raise AppError(f"the windows are not one on each output: {placed}")
+        # Both ways, whichever the session started with.
+        self.per_output(ALL_DISPLAYS, False, other, second, evidence)
+        self.per_output(PRIMARY_ONLY, True, other, second, evidence)
+
+        fixed = evidence["fixed"] = self.choose_row(FIXED, dynamic_workspaces=False)
+        if len(fixed["workspaces"]) != fixed["multitasking"]["num_workspaces"]:
+            raise AppError(f"{FIXED!r} gave {len(fixed['workspaces'])} workspaces, not "
+                           f"{fixed['multitasking']['num_workspaces']}")
+        counts = evidence["counts"] = []
+        self.step_count(WORKSPACES_MOST, counts)
+        self.focus_settings()
+        self.qmp.keys("meta_l", "shift", "end")
+        evidence["moved"] = self.multitasking_wait(
+            lambda s: fixed_workspace_problems(s, window["id"], WORKSPACES_MOST), "Super+Shift+End")
+        self.step_count(WORKSPACES_LEAST, counts, window["id"])
+        self.frame("workspaces-settings.png")
+
+        def compacted(current):
+            row = self.settings_window(current)
+            return [] if len(current["workspaces"]) == 2 and row["workspace"] == current["workspaces"][0] else [
+                f"workspaces {current['workspaces']} with the window on {row['workspace']}"]
+        self.choose_row(DYNAMIC, dynamic_workspaces=True)
+        evidence["dynamic"] = self.multitasking_wait(
+            compacted, "dynamic workspaces did not compact to the window's and one empty")
+
+    def run_workspaces_settings(self):
+        """GNOME Settings' Multitasking page on the installed image, with a
+        window on each of two outputs. The restart half is V-WORKSPACES-PERSIST."""
+        failures, evidence, original = [], {}, None
+        self.settings_key = secrets.token_hex(8)
+        self.focus_trail, self.focus_tree = [], None
+        # A QMP error reply and a failed reconnect are plain RuntimeErrors.
+        errors = (RuntimeError, KeyError, TypeError, ValueError, IndexError, OSError, StopIteration,
+                  subprocess.SubprocessError)
+        try:
+            original = evidence["original"] = applied_values(self.multitasking())
+            scene, second = self.plug_second(evidence)
+            self.workspaces_settings(second, stage_extents(scene), evidence)
+        except errors as error:
+            failures.append(f"{type(error).__name__}: {error}")
+            evidence["focus_trail"], evidence["focus_tree"] = self.focus_trail, self.focus_tree
+            try:
+                evidence["failure_scene"] = self.multitasking()
+                self.frame("workspaces-settings-failure.png")
+            except errors as diagnostic:
+                evidence["failure_diagnostic"] = f"{type(diagnostic).__name__}: {diagnostic}"
+        finally:
+            # One step each, so a failed one skips none of the others.
+            steps = [lambda: self.app("wm-settings", "close", self.settings_key),
+                     lambda: self.app("gates-stop", self.settings_key),
+                     *(lambda n=name, v=value: self.app("wm-multitasking", "set", n, v)
+                       for name, value in (original or {}).items())]
+            if original:
+                steps.append(lambda: self.multitasking_wait(
+                    lambda s: value_problems({"scene": s}, original), "the original settings"))
+            steps.append(lambda: self.restore_display(None))
+            for step in steps:
+                try:
+                    step()
+                except errors as error:
+                    failures.append(f"cleanup: {type(error).__name__}: {error}")
+            self.save("workspaces-settings.json", evidence)
+        return failures
 
     # ---- V-SCALE-MIXED ---------------------------------------------------
     def head_frame(self, head, name):
@@ -3548,10 +4380,12 @@ X11_APP_GATES = {
                      "(app-integration/x11-apps.json)",
 }
 GATES = ("V-XWAYLAND", *X11_APP_GATES, "V-PICKER", "V-PICKER-LOCKED", "V-INTROSPECT-SCREEN", "V-MULTI-OUTPUT",
-         "V-INTROSPECT-SANDBOX", "V-INTROSPECT-TRANSIENT", "V-INTROSPECT-PICK", "V-SERVICE-BOUNDARY",
-         "V-PICKER-FLATPAK", "V-PICKER-TEARDOWN", "V-CAPTURE-LOCK", "V-GLOBAL-SHORTCUTS",
+         "V-INTROSPECT-SANDBOX", "V-INTROSPECT-TRANSIENT", "V-INTROSPECT-PICK", "V-INTROSPECT-X11",
+         "V-SERVICE-BOUNDARY", "V-PICKER-FLATPAK", "V-PICKER-TEARDOWN", "V-CAPTURE-LOCK", "V-REMOTE-LOCK",
+         "V-GLOBAL-SHORTCUTS",
          "V-SWITCH-MONITOR", "V-SCALE-MIXED", "V-BACKGROUND-OUTPUTS", "V-BACKGROUND-STOCK",
-         "V-PICKER-OUTPUTS", "V-REMOVABLE-MEDIA", "V-IME", "V-PROTOCOL-CLIENTS")
+         "V-PICKER-OUTPUTS", SETTINGS_GATE, "V-REMOVABLE-MEDIA", "V-MOUNT-HANDLER", "V-ENCRYPTED-MEDIA", "V-IME",
+         "V-SHORTCUT-INHIBIT", "V-VIEWPORTER", "V-PROTOCOL-CLIENTS")
 
 
 DBUS_ERROR = "org.freedesktop.DBus.Error."
@@ -3708,6 +4542,7 @@ def run(qmp, connect, out, record, display_bus):
         sandbox = lane.run_sandbox()
         transient = lane.run_transient()
         pick = lane.run_pick()
+        x11_sandbox = lane.run_introspect_x11()
         record("V-INTROSPECT-SCREEN", not size,
                "; ".join(size)[:900] if size else
                "Introspect ScreenSize equals the union of Mutter logical monitors and notifies once per "
@@ -3733,6 +4568,11 @@ def run(qmp, connect, out, record, display_bus):
                "and the transient dialog on it; Escape grants nothing; the dialog window picked with real keys and "
                "Share gives one window stream of exactly its size; once closed it is no longer offered while the "
                "other two are (app-integration/introspect-pick.json, introspect-pick-*.png)")
+        record("V-INTROSPECT-X11", not x11_sandbox,
+               "; ".join(x11_sandbox)[:900] if x11_sandbox else
+               "Background.GetAppState reports a Flatpak app whose only window is an X11 one under an unrelated "
+               "WM_CLASS, not an unsandboxed X11 client with that app's ID as its WM_CLASS, and drops the app on exit "
+               "(app-integration/introspect-x11.json)")
         boundary, report = lane.run_service_boundary()
         record("V-SERVICE-BOUNDARY", not boundary,
                "; ".join(boundary)[:900] if boundary else boundary_detail(report))
@@ -3760,6 +4600,16 @@ def run(qmp, connect, out, record, display_bus):
                "closes the caller's portal session and removes its PipeWire node, and no frame arrives while locked; "
                "after unlock-session neither node nor frames return, the old session opens no PipeWire remote and a new "
                "request shows the share dialog again (app-integration/capture-lock.json)")
+        remote = lane.run_remote_lock()
+        record("V-REMOTE-LOCK", not remote,
+               "; ".join(remote)[:900] if remote else
+               "two RemoteDesktop grants of keyboard and pointer, each given with real keys in the GNOME consent "
+               "dialog, reach a test window, one through Notify* and one through EIS; loginctl lock-session ends both "
+               "(portal Closed to each, EIS disconnect), and while locked and after unlock-session the portal refuses "
+               "every Notify* call and the EIS socket is hung up; after the unlock neither route reaches the window, "
+               "while real input does; with both callers ended, a new request shows the dialog again and Escape "
+               "grants nothing "
+               "(app-integration/remote-lock.json)")
         shortcuts = lane.run_shortcuts()
         record("V-GLOBAL-SHORTCUTS", not shortcuts,
                "; ".join(shortcuts)[:900] if shortcuts else
@@ -3788,8 +4638,10 @@ def run(qmp, connect, out, record, display_bus):
                "; ".join(backgrounds)[:900] if backgrounds else
                "installed backgrounds on both virtio-gpu heads, 150% beside 200%, in physical pixels: a PNG zoomed "
                "whole on each output, centered at its own size over primary-color and spanned as one picture across "
-               "the two, and an SVG zoomed on each; with the second head unplugged the primary repaints spanned for "
-               "itself alone (app-integration/background-outputs.json, background-outputs-*.ppm)")
+               "the two, and an SVG zoomed on each; an XML slideshow zoomed on both shows its day picture in a day "
+               "hold and its night one in a night hold by the guest's clock; with the second head unplugged the "
+               "primary repaints spanned for itself alone "
+               "(app-integration/background-outputs.json, background-outputs-*.ppm)")
         stock = lane.run_background_stock()
         record("V-BACKGROUND-STOCK", not stock,
                "; ".join(stock)[:900] if stock else
@@ -3803,10 +4655,25 @@ def run(qmp, connect, out, record, display_bus):
                "X11 and native Wayland callers on a hotplugged 125% output beside the 100% primary one: Nautilus "
                "OpenFile/SaveFile cancel/accept dialogs open on the caller's output, centred and stacked above it; "
                "exposed-parent clicks blocked, focus and input returned (app-integration/picker-outputs.json)")
+        workspaces = lane.run_workspaces_settings()
+        record(SETTINGS_GATE, not workspaces,
+               "; ".join(workspaces)[:900] if workspaces else
+               "keys in stock GNOME Settings' Multitasking page, with a window on each of two outputs: with workspaces "
+               "on all displays Super+Page Down clears both outputs, with workspaces on the primary display only the "
+               "second output keeps its window, in its own pixels; Fixed Number of Workspaces steps to "
+               f"{WORKSPACES_MOST} and down to {WORKSPACES_LEAST}, each step moving the window on the removed workspace "
+               "to the new last one; Dynamic Workspaces compacts to its workspace and one empty; the settings are "
+               "restored (app-integration/workspaces-settings.json)")
         from vm_removable_media import PASSED as media_passed, run as run_removable_media
         media = run_removable_media(lane)
         record("V-REMOVABLE-MEDIA", not media, "; ".join(media)[:900] if media else media_passed)
-        # After every other input gate: it changes the session's global IBus
+        from vm_mount_handler import PASSED as mounts_passed, run as run_mount_handler
+        mounts = run_mount_handler(lane)
+        record("V-MOUNT-HANDLER", not mounts, "; ".join(mounts)[:900] if mounts else mounts_passed)
+        from vm_encrypted_media import PASSED as encrypted_passed, run as run_encrypted_media
+        encrypted = run_encrypted_media(lane)
+        record("V-ENCRYPTED-MEDIA", not encrypted, "; ".join(encrypted)[:900] if encrypted else encrypted_passed)
+        # After the GTK input gates: it changes the session's global IBus
         # engine for its duration.
         ime = lane.run_ime()
         record("V-IME", not ime,
@@ -3816,6 +4683,20 @@ def run(qmp, connect, out, record, display_bus):
                "before the cursor; IBus's global text cursor is in the field's window and follows a real drag; the "
                "shell's popup shows 你 尼 泥 under it and a real click commits 尼 without taking the focus "
                "(app-integration/ime.json, ime-preedit.png, ime-candidates.png)")
+        inhibit = lane.run_shortcut_inhibit()
+        record("V-SHORTCUT-INHIBIT", not inhibit,
+               "; ".join(inhibit)[:900] if inhibit else
+               "a Wayland client's keyboard-shortcuts-inhibit request on the installed session stays inactive until the "
+               "shell's question, which names the app, is answered with real keys: Allow gives the client a real Super "
+               "tap, Super+Escape gives Super back to the shell; Deny never activates and Super opens the overview; a "
+               "second client of either app gets the remembered answer unasked, which the real PermissionStore holds as "
+               "GRANTED and DENIED (app-integration/shortcut-inhibit.json, shortcut-inhibit-*-question.png)")
+        viewport = lane.run_viewporter()
+        record("V-VIEWPORTER", not viewport,
+               "; ".join(viewport)[:900] if viewport else
+               "protocol-probe on the installed session (virtual GPU): wp_viewporter's three errors are raised, and a "
+               "160x200 source of a 320x200 buffer fills a 480x300 window with that half's green alone in the "
+               "scanned-out frame; the window goes with its client (app-integration/viewporter.json, viewporter.ppm)")
         # Last: its activation probe leaves a notification.
         clients = lane.run_protocol_clients()
         record("V-PROTOCOL-CLIENTS", not clients,

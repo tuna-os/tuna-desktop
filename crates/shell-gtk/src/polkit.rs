@@ -971,7 +971,7 @@ impl PolkitAgent {
         if !self.awaiting.get() {
             return;
         }
-        let password = self.entry.text();
+        let password = tuna_auth_prompt::secret_buffer::typed(&self.entry);
         if password.is_empty() {
             return;
         }

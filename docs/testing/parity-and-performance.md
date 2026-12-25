@@ -26,8 +26,10 @@ that come before the days. Down then moves to the first day under that heading
 (`calendar-day`), and Down again to the day a week later (`calendar-arrow`).
 The script then opens the speech proof's two windows and walks the top bar,
 overview search, window previews, app grid tiles, quick settings, Alt+Tab and a
-notification with that proof's keys, for comparison with its gates; the
-lock screen is left out, because the container's GDM is a stub. The job log says
+notification with that proof's keys, for comparison with its gates. It ends with
+Run a Command and the lock screen up to typing in the unlock prompt. The
+container's GDM is a stub, so the script sets the prompt's question and records
+no unlock. The job log says
 whether the overview was open and which window had the focus as each step started.
 `target/gnome-reference-orca/spoken.log` holds what it
 said, one `=== <step>` mark per step, and `image.txt` the package versions. The
@@ -40,8 +42,8 @@ search, window previews, app grid tiles, quick settings, Alt+Tab and
 notification gates there are compared with run 51472733960. Where a gate
 differs from the recording its comment says so, and
 [P-A11Y-06](../parity/P-A11Y-06.md) lists the differences. App names differ
-because the two sessions have different apps installed. The lock screen is not
-compared.
+because the two sessions have different apps installed. The Run a Command and
+lock screen speech is compared with run 51635268514.
 
 `scripts/tuna-gnome-reference --swipe-motion` records GNOME 51's three-finger
 touchpad swipes on a host with podman (`tests/gnome-reference/swipe-motion.js`).
@@ -107,8 +109,13 @@ different durations; the script records the transition left on the actor. It
 turns off the lightboxes that would black out the frames, and records opacity,
 translation, position, size and scale. `scripts/tuna-shield-motion-reference`
 distils `shield-motion.json` under the same rules, and the
-`gnome-motion-reference` workflow runs both and publishes the result. No
-reference is committed yet, and the startup capture is not scripted
+`gnome-motion-reference` workflow runs both and publishes the result. The
+committed reference is
+`tests/gnome-reference/shield-motion-reference.json` (run 51594609699), which
+`cargo:the_curtain_lowers_as_in_the_gnome_51_capture`,
+`cargo:the_curtain_lifts_as_in_the_gnome_51_capture` and
+`cargo:a_monitor_change_fades_as_in_the_gnome_51_capture` compare Tuna Desktop's
+timing, translation and opacity with. The startup capture is not scripted
 ([#1455](https://github.com/tuna-os/tuna-desktop/issues/1455)).
 gnome-shell calls an automation script's exported `init()` before the startup
 animation, while `run()` starts only after it, so that capture has to hold its
@@ -126,8 +133,32 @@ It records opacity, scale, pivot, position and size, the OSD level's bar value
 and the lightbox's vignette, with a frame per time.
 `scripts/tuna-transient-motion-reference` distils `transient-motion.json` under
 the same rules, and the `gnome-motion-reference` workflow runs both and
-publishes the result. No reference is committed yet
+publishes the result. The recorded reference is
+`tests/gnome-reference/transient-motion-reference.json`: GNOME Shell 51.2 in
+image `13a32a18b239`, from workflow run 51555991016. The unit tests of
+`crates/shell-gtk/src/transient.rs` and `crates/compositor/src/menu_close.rs`
+compare Tuna Desktop's motion with every sample, except the banner going out,
+and `G-TRANSIENT-CLOSE-CLOCK` compares the running compositor's menu close at
+75 ms. [P-AN-09](../parity/P-AN-09.md) records what differs or is not compared
 ([#501](https://github.com/tuna-os/tuna-desktop/issues/501)).
+
+`scripts/tuna-gnome-reference --popup-motion` scripts the capture of two more
+surfaces (`tests/gnome-reference/popup-motion.js`): a quick-settings submenu
+opening and closing with the dim on the rest of the menu (every 50 ms from 0 to
+400 ms), and Alt+Tab's thumbnail strip fading in and its popup fading out
+(0/25/50/75/100 ms). The script adds its own GNOME `QuickMenuToggle`, so the
+submenu does not depend on the session's devices, and holds Alt+Tab on a virtual
+keyboard over two windows of GNOME's perf helper. A submenu moves in two steps,
+so the sampler lets the first finish and freezes the second on the same
+timeline. `scripts/tuna-popup-motion-reference` distils `popup-motion.json`
+under the same rules, and the `gnome-motion-reference` workflow runs both. The
+recorded reference is `tests/gnome-reference/popup-motion-reference.json`:
+GNOME Shell 51.2 in image `526d2a699eb5` (`gnome-shell-51.2-1.fc45`,
+`mutter-51.2-1.fc45`), from run 51628801683. Tests in `transient.rs` compare
+the submenu's two steps (ease-out cubic, 200 ms each) and the menu's dim with
+what Tuna draws, and tests in `switcher.rs` compare the two Alt+Tab fades. They
+pair values and timing, not pixels
+([P-AN-09](../parity/P-AN-09.md)).
 
 `scripts/tuna-gnome-reference --ibus-candidates` records GNOME 51's own IBus
 candidate popup under a GTK 4 entry, and `scripts/tuna-ibus-candidates-reference`
@@ -151,7 +182,32 @@ thumbnails and the search results, with a frame.
 incomplete capture and a direction that never moved. The
 `gnome-reference-capture` workflow runs both with mode `overview-transitions`
 and publishes the distilled JSON in its log, one job notice per direction and
-the step summary. No reference has been recorded yet.
+the step summary.
+
+`scripts/tuna-gnome-reference --overview-hover-panel`
+(`tests/gnome-reference/overview-hover-panel.js`) moves a virtual pointer onto a
+window preview in the window picker and off it again, and samples the preview's
+window, title and close button the same way.
+`scripts/tuna-overview-hover-panel-reference` distils it, and the
+`gnome-reference-capture` workflow runs both with mode `overview-hover-panel`.
+The panel background is not captured: St runs that CSS transition on a timeline
+private to `StWidget`, which a script cannot pause or seek. This capture has not
+been run yet and no reference is committed.
+
+The committed reference,
+`tests/gnome-reference/overview-transitions-reference.json`, is run 51590356307
+(GNOME 51.2). Run 51627310092 measured the same values; only the image digest
+differs. All four directions are paired with what the compositor draws:
+`the_app_grid_swap_matches_the_gnome_51_capture` (grid shown and hidden:
+duration, delay, easing, controls state, active workspace card) and
+`search_fades_match_the_gnome_51_capture` (search shown and cleared: duration,
+delay, easing, card rectangle and paint opacity). The `check` job runs both. The
+GTK shell's search fades are paired too:
+`the_search_fades_match_the_gnome_51_capture` holds the results'
+opacity (search shown and cleared) and the app display's (search shown) within
+one byte level, and `G-SEARCH-FADE` samples the running shell. The app display's
+slide on Show Apps is not paired; [P-AN-07](../parity/P-AN-07.md) lists that open
+difference with its numbers.
 
 ## Runa against the GTK shell
 

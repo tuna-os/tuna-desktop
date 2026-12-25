@@ -143,6 +143,7 @@ pub mod keyboard_leds;
 pub mod layer;
 pub mod layout_events;
 pub mod lock;
+pub(crate) mod lock_shortcut;
 pub mod lockdown;
 pub(crate) mod lockdown_settings;
 mod login_screen_saver;
@@ -154,6 +155,7 @@ pub mod menu_close;
 pub mod minimize;
 pub mod modal_dim;
 pub mod monitors;
+pub mod mosaic_events;
 pub mod mosaic_layout;
 pub mod motion_coalesce;
 pub mod mutter;
@@ -191,6 +193,7 @@ pub mod privacy_screen;
 #[cfg(feature = "drm")]
 pub(crate) mod privacy_screen_settings;
 pub mod protocols;
+mod redraw_stats;
 pub mod runtime;
 mod runtime_signal;
 mod sandbox_identity;
@@ -1061,6 +1064,7 @@ impl CompositorHandler for State {
 
     fn commit(&mut self, surface: &wl_surface::WlSurface) {
         crate::grid_trace::commit(self, surface, false);
+        crate::redraw_stats::commit(&self.panel_surfaces, surface);
         self.pointer_scene_dirty = true;
         self.commit_count = self.commit_count.wrapping_add(1);
         on_commit_buffer_handler::<State>(surface);

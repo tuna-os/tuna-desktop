@@ -18,6 +18,7 @@ NOTIFY = (SCRIPTS / "lib/tuna-notify-lock-proof.sh").read_text()
 PART_2 = (SCRIPTS / "lib/tuna-gtk-shell-proof-part-2.sh").read_text()
 OSK = (SCRIPTS / "tuna-osk-proof").read_text()
 EXCLUSION = (SCRIPTS / "tuna-capture-exclusion-proof").read_text()
+SHELL_PROOF = (SCRIPTS / "tuna-gtk-shell-proof").read_text()
 
 
 def function(source, name):
@@ -70,7 +71,7 @@ class NotificationCardPoint(Scratch):
     """nl_card_point against a card drawn as GTK 4.22 drew it, 24px and 18px
     further right and down than its accessible tree put the expand button."""
 
-    def point(self, button):
+    def card(self):
         image = Image.new("RGB", (1280, 800), (0x36, 0x36, 0x3A))
         draw = ImageDraw.Draw(image)
         draw.rounded_rectangle((274, 49, 686, 154), 18, fill=(0x54, 0x54, 0x5A))
@@ -82,6 +83,9 @@ class NotificationCardPoint(Scratch):
                  ("button", "Close", [625, 41, 28, 28]), ("label", "Default Card", [263, 72, 387, 21])]
         (self.dir / "tree.json").write_text(json.dumps(
             [{"role": r, "name": n, "bounds": b, "showing": True} for r, n, b in nodes]))
+
+    def point(self, button):
+        self.card()
         code = re.search(r"<<'PY'\n(.*?)\nPY\n", function(NOTIFY, "nl_card_point"), re.S).group(1)
         out = subprocess.run([sys.executable, "-c", code, "shot.png", "tree.json", "Default Card", button],
                              cwd=self.dir, capture_output=True, text=True, check=True)
@@ -95,6 +99,23 @@ class NotificationCardPoint(Scratch):
     def test_the_body_is_clicked_inside_the_card(self):
         x, y = self.point("")
         self.assertTrue(274 < x < 686 and 90 < y < 154, (x, y))
+
+    def test_the_point_is_all_the_function_prints(self):
+        # The caller takes it with $(...). CI's was "tuna-a11y-dump: 163
+        # nodes from tuna-shell-gtk\n628 72", which clicked at 0,163.
+        self.card()
+        (self.dir / "tree.json").rename(self.dir / "a11y-notify-expand.json")
+        (self.dir / "shot.png").rename(self.dir / "drawn.png")
+        (self.dir / "python").write_text(f'''#!/bin/sh
+[ "$1" = - ] && exec "{sys.executable}" "$@"
+echo "tuna-a11y-dump: 163 nodes from tuna-shell-gtk"
+''')
+        (self.dir / "python").chmod(0o755)
+        script = ('PY=./python ROOT=. ARTIFACTS=.\nscrot() { for a; do f=$a; done; cp drawn.png "$f"; }\n'
+                  + function(NOTIFY, "nl_card_point")
+                  + '\nprintf %s "$(nl_card_point expand "Default Card" Expand)"')
+        out = sh(script, self.dir)
+        self.assertRegex(out.stdout, r"\A\d+ \d+\Z", out.stderr)
 
 
 @unittest.skipUnless(shutil.which("jq"), "needs jq")
@@ -142,6 +163,77 @@ class OskProofNamesItsFailure(Scratch):
     def test_success_prints_no_failure(self):
         out = self.run_proof("exit 0")
         self.assertEqual((out.returncode, out.stderr), (0, ""))
+
+
+@unittest.skipUnless(shutil.which("glib-compile-schemas") and shutil.which("gsettings"), "needs GLib tools")
+class OskProofReducedMotionSchema(Scratch):
+    """CI's schemas predate GNOME 51's reduced-motion key, so `gsettings set`
+    ended the OSK proof in G-OSK-POPUP-CLOSE with no failed check."""
+
+    def test_the_key_is_provided_before_the_shell_starts(self):
+        block = re.search(r"^if ! gsettings range org\.gnome\.desktop\.a11y\.interface reduced-motion.*?^fi$",
+                          OSK, re.M | re.S)
+        self.assertIsNotNone(block, "no schema for hosts without reduced-motion")
+        self.assertLess(block.start(), OSK.index('"$BIN_DIR/tuna-compositor" --backend'))
+        script = f'''set -eu
+ROOT="{SCRIPTS.parent}" ARTIFACTS="$PWD"
+gsettings() {{
+    [ -n "${{GSETTINGS_SCHEMA_DIR:-}}" ] || return 1
+    command gsettings "$@"
+}}
+{block.group()}
+command gsettings range org.gnome.desktop.a11y.interface reduced-motion
+printf '%s\\n' "$GSETTINGS_SCHEMA_DIR"
+'''
+        out = sh(script, self.dir)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn("'reduce'", out.stdout)
+
+    def test_a_setting_that_cannot_be_written_names_its_check(self):
+        calls = re.findall(r"^tuna_gsettings_(?:set|reset) .*(?:\n    .*)?", OSK, re.M)
+        self.assertEqual(len(calls), 6)
+        for call in calls:
+            script = ("tuna_gsettings_set() { return 1; }\ntuna_gsettings_reset() { return 1; }\n"
+                      'fail() { echo "$1 $2"; exit 1; }\nosk_close_fail() { fail G-OSK-POPUP-CLOSE "$1"; }\n'
+                      "set -e\n" + call)
+            self.assertRegex(sh(script, self.dir).stdout, "^G-OSK-", call)
+
+
+class NotificationExpandClick(Scratch):
+    """CI's click on the drawn Expand button dismissed the date menu: record
+    what the press met, and give the pointer time there before pressing."""
+
+    def test_a_failed_click_leaves_its_evidence(self):
+        step = NOTIFY[NOTIFY.index("    # Control: a click on the expand button"):
+                      NOTIFY.index('    sleep 1\n    nl_dump activate-expanded G-NOTIFY-LIST-ACTIVATE')]
+        helper = re.search(r"^nl_click\(\) \{.*?^\}$", NOTIFY, re.M | re.S)
+        script = '''
+ARTIFACTS=. WID=7
+sleep() { echo sleep >>calls; }
+xdotool() {
+    echo "xdotool $*" >>calls
+    [ "$1" != getmouselocation ] || echo "x:628 y:72 screen:0 window:7"
+}
+scrot() { for a; do f=$a; done; : >"$f"; }
+nl_dump() { : >"a11y-notify-$1.json"; }
+nl_card_point() { echo "628 72"; }
+nl_until() { return 1; }
+fail() { echo "$1 $2"; exit 1; }
+''' + (helper.group() if helper else "") + "\n" + step
+        out = sh(script, self.dir)
+        self.assertIn("did not expand the card", out.stdout, out.stderr)
+        calls = (self.dir / "calls").read_text().splitlines()
+        move = calls.index("xdotool mousemove --window 7 628 72")
+        press = calls.index("xdotool click 1")
+        self.assertIn("sleep", calls[move:press])
+        record = (self.dir / "notify-lock-activate-expand-pointer.txt").read_text()
+        self.assertIn("628 72", record)
+        self.assertIn("x:628 y:72", record)
+        self.assertTrue((self.dir / "notify-lock-activate-expand-after.png").exists())
+        self.assertTrue((self.dir / "a11y-notify-activate-expand-after.json").exists())
+
+    def test_the_compositor_logs_what_each_press_met(self):
+        self.assertRegex(SHELL_PROOF, r"(?m)^export TUNA_POINTER_TRACE$")
 
 
 class CaptureExclusionGeometry(unittest.TestCase):

@@ -50,9 +50,17 @@ def step_log(actions=False):
         yield said
 
 
-def node(role, name="", depth=0, states=("showing",), actions=(), id=""):
+def node(role, name="", depth=0, states=("showing",), actions=(), id="", extents=None):
     return {"depth": depth, "role": role, "name": name, "description": "", "id": id, "states": sorted(states),
-            "actions": list(actions)}
+            "actions": list(actions), **({} if extents is None else {"extents": extents})}
+
+
+# The Region page's Formats row as the guest records it, and where its window is.
+FORMATS_ROW = node("button", "Formats", 1, id="formats_row", extents=[300, 200, 400, 50])
+WINDOW = [100, 50, 1000, 700]
+# What a run records, in order: every panel, and Region's Formats chooser after it.
+RECORDS = ["network", "bluetooth", "online-accounts", "sharing", "users", "region", "region-formats", "updates",
+           "printers"]
 
 
 def reading(*nodes, names=NO_NAMES, **kwargs):
@@ -65,6 +73,7 @@ class Session:
     def __init__(self, broken=None, failure="open"):
         self.broken, self.failure = broken, failure
         self.calls, self.frames, self.open, self.agents = [], [], None, 0
+        self.clicks, self.chooser = [], False
 
     def connect(self):
         self.agents += 1
@@ -76,11 +85,19 @@ class Session:
     def frame(self, path):
         self.frames.append((os.path.basename(path), self.open))
 
+    def click(self, x, y):
+        self.clicks.append((x, y, self.open))
+        self.chooser = True
+
     def run(self, action, panel=None, timeout=30):
         self.calls.append((action, panel))
         if action == "settings-close":
-            self.open = None
+            self.open, self.chooser = None, False
             return {"closed": True}
+        if action == "settings-window":
+            if self.broken == "region-formats":
+                return {"probe_error": "RuntimeError: GNOME Settings does not hold the focus"}
+            return {"rect": WINDOW}
         if panel == self.broken and action == f"settings-{self.failure}":
             if self.failure == "read":
                 raise TimeoutError("guest lifecycle settings-read timed out")
@@ -93,7 +110,9 @@ class Session:
         return self.reading(panel)
 
     def reading(self, panel):
-        return reading(node("frame", panel))
+        row = [FORMATS_ROW] if panel == "region" else []
+        chooser = [node("list item", "Deutschland", 2)] if self.chooser else []
+        return reading(node("frame", panel), *row, *chooser)
 
 
 class Journey(unittest.TestCase):
@@ -111,12 +130,13 @@ class Journey(unittest.TestCase):
     def test_every_panel_is_opened_recorded_photographed_and_closed(self):
         session = Session()
         summary, files = self.probe(session)
-        self.assertEqual(list(summary), ["network", "bluetooth", "online-accounts", "sharing", "users", "region",
-                                         "updates"])
+        self.assertEqual(list(summary), RECORDS)
         self.assertEqual(set(files), {f"{panel}.json" for panel in summary})
         self.assertEqual(files["users.json"]["nodes"][0]["name"], "users")
-        self.assertEqual(session.frames, [(f"{panel}.png", panel) for panel in summary])
-        self.assertTrue(all(row == {"recorded": True, "nodes": 1, "settled": True} for row in summary.values()))
+        self.assertEqual(session.frames,
+                         [(f"{panel}.png", panel.removesuffix("-formats")) for panel in summary])
+        self.assertTrue(all(row["recorded"] for row in summary.values()))
+        self.assertEqual(summary["printers"], {"recorded": True, "nodes": 1, "settled": True})
         self.assertIsNone(session.open)
 
     def test_a_panel_that_fails_is_named_and_the_others_are_still_recorded(self):
@@ -130,6 +150,45 @@ class Journey(unittest.TestCase):
                 self.assertNotIn("sharing.json", files)
                 self.assertIn(("settings-close", None), session.calls[session.calls.index(("settings-open", "sharing")):])
 
+    def test_one_click_on_the_formats_row_records_its_chooser_and_settings_is_closed(self):
+        session = Session()
+        summary, files = self.probe(session)
+        # The window's origin plus the row's own centre.
+        self.assertEqual(session.clicks, [(600, 275, "region")])
+        self.assertEqual(summary["region-formats"], {"recorded": True, "nodes": 3, "settled": True})
+        self.assertEqual(files["region-formats.json"]["nodes"][-1]["name"], "Deutschland")
+        self.assertNotIn("Deutschland", json.dumps(files["region.json"]))
+        self.assertIn('2 list item "Deutschland" [showing]', self.texts["region-formats.txt"])
+        after = session.calls[session.calls.index(("settings-window", None)):]
+        self.assertEqual(after[:3], [("settings-window", None), ("settings-read", "region"), ("settings-close", None)])
+
+    def test_a_formats_chooser_that_cannot_be_recorded_loses_nothing_else(self):
+        def no_row(session):
+            session.reading = lambda panel: reading(node("frame", panel))
+
+        def no_change(session):
+            session.click = lambda x, y: session.clicks.append((x, y, session.open))
+
+        def no_window(session):
+            session.broken = "region-formats"
+        for name, breaks, says, clicks in (("row", no_row, "Formats", 0), ("change", no_change, "changed nothing", 1),
+                                           ("window", no_window, "focus", 0)):
+            with self.subTest(name):
+                session = Session()
+                breaks(session)
+                summary, files = self.probe(session)
+                self.assertEqual([p for p, row in summary.items() if not row["recorded"]], ["region-formats"])
+                self.assertIn(says, summary["region-formats"]["error"])
+                self.assertEqual(len(session.clicks), clicks)
+                self.assertIn("region.json", files)
+                self.assertIsNone(session.open)
+
+    def test_no_click_is_made_when_region_was_not_recorded(self):
+        session = Session("region", "read")
+        summary, _ = self.probe(session)
+        self.assertEqual(session.clicks, [])
+        self.assertEqual([p for p, row in summary.items() if not row["recorded"]], ["region", "region-formats"])
+
     def test_no_panel_is_opened_past_the_probes_own_time(self):
         session = Session()
         summary, files = self.probe(session, seconds=0)
@@ -138,34 +197,37 @@ class Journey(unittest.TestCase):
 
     def test_each_digest_is_saved_logged_and_noticed_once(self):
         self.probe(Session(), actions=True)
-        self.assertEqual(set(self.texts), {f"{panel}.txt" for panel in probe.PANELS})
+        self.assertEqual(set(self.texts), {f"{panel}.txt" for panel in RECORDS})
         self.assertIn('0 frame "users" [showing]\n', self.texts["users.txt"])
         self.assertIn('settings-probe users: 0 frame "users" [showing]', self.log)
         self.assertEqual([line.split("::")[1] for line in self.notices],
-                         [f"notice title=settings-probe {panel}" for panel in probe.PANELS])
+                         [f"notice title=settings-probe {panel}" for panel in RECORDS])
+        # GitHub keeps ten notices of one step.
+        self.assertLessEqual(len(self.notices), 10)
         self.assertIn('%0A0 frame "users" [showing]', self.notices[4])
 
     def test_outside_github_actions_there_is_no_notice(self):
         self.probe(Session())
         self.assertEqual(self.notices, [])
-        self.assertEqual(len(self.texts), len(probe.PANELS))
+        self.assertEqual(len(self.texts), len(RECORDS))
 
     def test_an_unrecorded_panel_has_a_notice_with_its_error(self):
         self.probe(Session("sharing"), actions=True)
-        self.assertEqual(len(self.notices), len(probe.PANELS))
+        self.assertEqual(len(self.notices), len(RECORDS))
         self.assertEqual(self.notices[3], "::notice title=settings-probe sharing::"
                                           "not recorded: ProbeError: RuntimeError: Settings exited")
         self.assertNotIn("sharing.txt", self.texts)
 
     def test_a_digest_that_fails_loses_neither_its_json_nor_the_other_panels(self):
         session = Session()
-        session.reading = lambda panel: reading(node("frame", panel), names=None if panel == "sharing" else NO_NAMES)
+        recorded = session.reading
+        session.reading = lambda panel: dict(recorded(panel), names=None if panel == "sharing" else NO_NAMES)
         summary, files = self.probe(session, actions=True)
         self.assertTrue(all(row["recorded"] for row in summary.values()))
         self.assertIn("TypeError", summary["sharing"]["digest_error"])
-        self.assertEqual(len(files), len(probe.PANELS))
-        self.assertEqual(set(self.texts), {f"{panel}.txt" for panel in probe.PANELS if panel != "sharing"})
-        self.assertEqual(len(self.notices), len(probe.PANELS))
+        self.assertEqual(len(files), len(RECORDS))
+        self.assertEqual(set(self.texts), {f"{panel}.txt" for panel in RECORDS if panel != "sharing"})
+        self.assertEqual(len(self.notices), len(RECORDS))
         self.assertIn("::recorded, but its digest failed: TypeError", self.notices[3])
 
 
@@ -277,6 +339,25 @@ class Node:
 
 
 class Guest(unittest.TestCase):
+    def test_only_a_showing_node_has_window_relative_extents(self):
+        shown, hidden = Node("button", "Formats", states=("showing",)), Node("button", "Hidden")
+        shown.get_extents = lambda coords: types.SimpleNamespace(x=1, y=2, width=3, height=4) \
+            if coords == "window" else None
+        nodes, _ = guest.walk(Node("list", children=[shown, hidden]), ValueError, coords="window")
+        self.assertEqual([n.get("extents") for n in nodes], [None, [1, 2, 3, 4], None])
+
+    def test_the_window_is_the_focused_settings_window_in_the_compositors_state(self):
+        state = {"focused": 2, "windows": [{"id": 1, "app_id": "other", "rect": [0, 0, 1, 1]},
+                                           {"id": 2, "app_id": "org.gnome.Settings", "rect": WINDOW}]}
+        with mock.patch.object(guest, "owner", return_value=types.SimpleNamespace(pw_uid=1000)), \
+                mock.patch.object(guest.pathlib.Path, "read_text", autospec=True,
+                                  side_effect=lambda path: self.assertEqual(
+                                      str(path), "/run/user/1000/tuna-vm-state.json") or json.dumps(state)):
+            self.assertEqual(guest.settings_window(), {"rect": WINDOW})
+            state["focused"] = 1
+            with self.assertRaisesRegex(RuntimeError, "focus"):
+                guest.settings_window()
+
     def test_the_dump_keeps_tree_order_roles_names_states_and_actions(self):
         tree = Node("application", children=[Node("frame", "Users", [
             Node("switch", "Automatic Login", states=("showing", "checked"), actions=("toggle",)),

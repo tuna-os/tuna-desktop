@@ -311,6 +311,20 @@ class Report(unittest.TestCase):
         self.assertIn("one", err)
 
 
+class RunDialogSpeech(unittest.TestCase):
+    """G-ORCA-SPEECH-DIALOG against what Orca 50 says for Run a Command."""
+
+    def test_the_field_is_text_as_gnome_51_says_not_entry(self):
+        # CI run 51655383902; GNOME 51.2 says "Run a Command text" for the
+        # same field (gnome-orca-reference run 51635268514).
+        spoken = ["Run a Command", "text.", "opens popup"]
+        line = re.search(r"^said G-ORCA-SPEECH-DIALOG run (.*)$", Failures.PROOF, re.MULTILINE)
+        wanted = re.findall(r'"([^"]*)"', line.group(1))
+        self.assertIsNotNone(m.subsequence(spoken, wanted), wanted)
+        # The name alone would not show that the field was read.
+        self.assertIsNone(m.subsequence(["Run a Command"], wanted), wanted)
+
+
 class Failures(unittest.TestCase):
     """The proof's own fail() and calendar gate, run on a scripted Orca."""
 
@@ -588,7 +602,9 @@ class GnomeReferenceRecorder(unittest.TestCase):
             "grid", "grid-first", "grid-next", "grid-up", "grid-close",
             "qs", "qs-next", "qs-next-2", "qs-close",
             "switcher", "switcher-next", "switcher-release",
-            "notify", "notify-focus", "notify-close"])
+            "notify", "notify-focus", "notify-close",
+            "run-dialog", "run-dialog-close",
+            "lock", "lock-prompt", "lock-type", "lock-leave"])
         # The recorder's format: a mark line, then speech-dispatcher's lines.
         log = "".join(f"=== {name}\nspoken {name}\n" for name in steps)
         for name in steps:
@@ -610,7 +626,9 @@ class GnomeReferenceRecorder(unittest.TestCase):
                               ("'previews-close'", "'grid'"),
                               ("'grid-close'", "'qs'"),
                               ("'qs-close'", "'switcher'"),
-                              ("'switcher-release'", "'notify'")):
+                              ("'switcher-release'", "'notify'"),
+                              ("'notify-close'", "'run-dialog'"),
+                              ("'run-dialog-close'", "'lock'")):
             between = session[session.index(before):session.index(after)]
             self.assertIn("await showDesktop();", between, f"{before} to {after}")
 

@@ -31,6 +31,8 @@ mod toplevel_drag;
 mod unmanaged;
 #[cfg(feature = "xwayland")]
 mod x11;
+#[cfg(feature = "xwayland")]
+pub(crate) mod x11_identity;
 #[cfg(all(test, feature = "xwayland"))]
 mod x11_modal_tests;
 #[cfg(all(test, feature = "xwayland"))]
@@ -102,6 +104,7 @@ use smithay::{
 use wayland_protocols::xdg::shell::server::xdg_toplevel;
 
 use crate::{
+    a11y_keyboard::Under,
     popup::SurfacePlacement,
     state::{StateModel, WindowUpdate},
     window_rules::WindowRules,
@@ -1685,6 +1688,24 @@ impl WindowManager {
         }
     }
 
+    /// Each sliding output's logical rectangle, with where its workspaces'
+    /// wallpapers start on it this frame
+    /// ([`crate::workspace_slide::WorkspaceSlide::pages_on`]).
+    pub fn slide_pages(&self) -> Vec<(Rectangle<i32, Logical>, Vec<i32>)> {
+        self.workspace_outputs
+            .iter()
+            .filter(|output| output.primary || !self.workspace_policy.only_on_primary)
+            .filter_map(|output| {
+                let pages = self.workspace_slide.frame_pages_on(output.width)?;
+                let rect = Rectangle::new(
+                    (output.x, output.y).into(),
+                    (output.width, output.height).into(),
+                );
+                Some((rect, pages))
+            })
+            .collect()
+    }
+
     /// Logical output rectangle to clip `id` to while a per-monitor slide is
     /// active (`workspaces-only-on-primary` false; `workspaceAnimation.js:17-24,201-212`).
     pub fn slide_output_rect(&self, id: u64) -> Option<Rectangle<i32, Logical>> {
@@ -1716,7 +1737,8 @@ impl WindowManager {
     }
 
     /// Output scale/mode changes alter logical workareas independently of client
-    /// requests. Preserve fitting windows that were fully visible, once per change.
+    /// requests. Preserve fitting windows that were fully visible, and title
+    /// bars that were visible, once per change.
     /// Output changes the runtime reports to
     /// [`relocate_for_monitors_changed`](Self::relocate_for_monitors_changed)
     /// are handled there, which takes over this baseline: this pass catches
@@ -2256,6 +2278,8 @@ impl WindowManager {
         check("x11_index", self.x11.has_id(id));
         #[cfg(feature = "xwayland")]
         check("x11_iconic", self.x11.has_iconic(id));
+        #[cfg(feature = "xwayland")]
+        check("x11_identity", self.x11.has_identity(id));
         check("stacking", self.stacking.contains(&id));
         check("focus_history", self.focus_history.contains(&id));
         check("strip_preview", self.strip_preview.contains(&id));
@@ -2487,14 +2511,14 @@ impl WindowManager {
         );
     }
 
-    /// niri's right click during an interactive move: toggle whether the
-    /// window held with the left button drops into the strip or into the
-    /// floating layer (#1668). The move goes on either way. False when no
-    /// such move of a window with that choice ([`Self::strip_floated`])
-    /// holds the pointer.
-    fn toggle_move_target(&mut self, state: &mut State) -> bool {
+    /// niri's right click or second-finger tap during an interactive move:
+    /// toggle whether the window held with the left button (with `touch`,
+    /// by a finger) drops into the strip or into the floating layer (#1668,
+    /// #1672). The move goes on either way. False when no such move of a
+    /// window with that choice ([`Self::strip_floated`]) is held.
+    fn toggle_move_target(&mut self, state: &mut State, touch: bool) -> bool {
         const LEFT: u32 = crate::focus_policy::BUTTON_LEFT;
-        if self.touch_grab.is_some() {
+        if self.touch_grab.is_some() != touch {
             return false;
         }
         match self.grab {
@@ -2509,14 +2533,14 @@ impl WindowManager {
             }
             Some(PointerGrab::Move {
                 id,
-                button: Some(LEFT),
+                button,
                 layout_start,
                 floating_start,
                 pointer_start,
                 loc_start,
                 keyboard: false,
                 ..
-            }) if self.strip_floated(id) == Some(true) => {
+            }) if (touch || button == Some(LEFT)) && self.strip_floated(id) == Some(true) => {
                 let Some((workspace, size)) = self
                     .model
                     .window(id)
@@ -2967,6 +2991,26 @@ impl WindowManager {
             [from.x, from.y, to.x - from.x, to.y - from.y]
         };
         Some((global(Rectangle::from_size(size)), input.map(global)))
+    }
+
+    /// The sandboxed app X11 window `id` belongs to, for the published
+    /// window snapshot only, never authority (see [`x11_identity`]).
+    pub(crate) fn x11_sandboxed_app_id(&self, id: u64) -> Option<String> {
+        #[cfg(feature = "xwayland")]
+        {
+            self.x11.sandboxed_app_id(id)
+        }
+        #[cfg(not(feature = "xwayland"))]
+        {
+            let _ = id;
+            None
+        }
+    }
+
+    /// The running Xwayland's PID, which is no X11 application's.
+    #[cfg(feature = "xwayland")]
+    pub(crate) fn set_xwayland_pid(&mut self, pid: Option<u32>) {
+        self.x11.set_server_pid(pid);
     }
 
     /// Whether window `id` is an X11 window (through Xwayland).
@@ -5147,6 +5191,7 @@ impl WindowManager {
         let window = Window::new_x11_window(surface.clone());
         let id = self.insert_managed(&title, app_id.as_deref());
         self.x11.insert(surface.window_id(), id);
+        self.x11.identify(id, surface);
         eprintln!("tuna-compositor: X11 window {id} mapped ({title})");
         // GNOME placement at the size the client asked for: the frame
         // rectangle is that size plus the title bar of its frame, or
@@ -5233,6 +5278,7 @@ impl WindowManager {
             self.unmap(state, id);
         }
         self.x11.clear_waiting_and_frames();
+        self.x11.set_server_pid(None);
         self.x11_unmanaged_clear();
         state.x11_events.clear();
     }
@@ -5877,7 +5923,10 @@ impl WindowManager {
                 WindowRequest::Move(serial, origin) if self.grab.is_none() => {
                     if let Some(slot) = state.touch_press(serial).map(|press| press.slot) {
                         self.begin_touch_grab(state, slot, |manager, state| {
-                            manager.begin_move_owned(state, id, origin, None);
+                            // A strip move is owned by a button: a finger
+                            // counts as the left one.
+                            let button = Some(crate::focus_policy::BUTTON_LEFT);
+                            manager.begin_move_owned(state, id, origin, button);
                         });
                     } else if state.seat.get_pointer().is_some_and(|p| p.has_grab(serial)) {
                         self.begin_move_from(state, id, origin);
@@ -7608,6 +7657,13 @@ impl WindowManager {
         } = grab
         {
             self.move_edges = None;
+            // A click, even one that wobbles, or a keyboard move is no drag,
+            // and a touch the device cancelled did not end in a drop.
+            let travel = point - pointer_start;
+            let dragged = travel.x.hypot(travel.y) > crate::overview::DRAG_THRESHOLD;
+            if !keyboard && !cancelled && dragged {
+                self.note_mosaic_drop(id);
+            }
             // A user move picks the output the window returns to.
             self.note_preferred_output(state, id);
             // A snapping move never tiles, and its release is ignored: on
@@ -7766,6 +7822,60 @@ impl WindowManager {
     ) -> Option<crate::popup::PlacedPopup> {
         let placed = self.placed_popups(state);
         crate::popup::popup_at(&placed, pos).cloned()
+    }
+
+    /// Where a screen cast of window `id` has the pointer: the placement
+    /// and window-geometry offset that map the global position into the
+    /// window's frames. `None` when the pointer is not in the stream
+    /// ([`crate::screencast::PointerHit`]), hit-tested in the order
+    /// [`pointer_pick`](Self::pointer_pick) picks in.
+    pub fn window_stream_pointer(
+        &self,
+        state: &State,
+        id: u64,
+        excluded: &HashSet<u64>,
+    ) -> Option<(crate::popup::SurfacePlacement, Point<i32, Logical>)> {
+        use crate::popup::{placed_popups, window_geometry_loc, SurfacePlacement};
+        let pos = self.pointer_pos;
+        let surface = self.surface_of(id)?;
+        let popup = self.popup_at(state, pos);
+        // This window's popup under the pointer, on screen.
+        let own = popup.as_ref().filter(|popup| {
+            self.presented_entries()
+                .into_iter()
+                .any(|(entry, _, geometry)| {
+                    entry == id
+                        && self
+                            .window_popups(id, &surface, self.drawn(id, geometry))
+                            .iter()
+                            .any(|placed| placed.surface == popup.surface)
+                })
+        });
+        let window = self.window_at(pos);
+        let hit = crate::screencast::PointerHit {
+            popup: popup.as_ref().map(|_| own.map(|_| id)),
+            covered: self.overview_open
+                || self.chrome_at(state, pos).is_some()
+                || self.edge_preview_takes_press(state, pos)
+                || self.tab_at(state, pos).is_some()
+                || window.is_some_and(|under| self.close_dialog_hit(state, under, pos).is_some()),
+            window,
+        };
+        if !hit.in_window_stream(id, excluded) {
+            return None;
+        }
+        let Some(popup) = own else {
+            let placement = self.drawn_placement(id, &surface)?;
+            return Some((placement, window_geometry_loc(&surface)));
+        };
+        // A popup is drawn unscaled into the frames, from where it hangs
+        // off the window geometry at their corner.
+        let geo = window_geometry_loc(&surface);
+        let in_frame = placed_popups(&surface, (-geo.x, -geo.y).into(), true)
+            .into_iter()
+            .find(|placed| placed.surface == popup.surface)?;
+        let origin = (popup.origin - in_frame.origin).to_f64();
+        Some((SurfacePlacement::at(origin), (0, 0).into()))
     }
 
     /// The surface a press at `pos` would land on (layer, unmanaged X11
@@ -7974,6 +8084,55 @@ impl WindowManager {
                 self.pointer_crossing(state, under);
             }
         }
+    }
+
+    /// The surface under the pointer as `PointerLocator` reports it: the
+    /// seat pointer's focus, as Mutter's current surface is, with the
+    /// surface-local point truncated to whole pixels
+    /// (`meta_compositor_query_pointer_a11y`). While `locked`, only the
+    /// lock surface is described.
+    pub fn pointer_under(&self, state: &State, locked: bool) -> Under {
+        let Some(surface) = self
+            .pointer
+            .as_ref()
+            .and_then(|pointer| pointer.current_focus())
+            .filter(|surface| surface.alive())
+        else {
+            return Under::Desktop;
+        };
+        let local = if locked {
+            let lock_surface = state
+                .output_entries()
+                .iter()
+                .any(|(name, ..)| state.lock_surface_for(name).as_ref() == Some(&surface));
+            lock_surface.then(|| self.pointer_pos - state.lock_surface_origin(&surface))
+        } else {
+            self.pointer_local
+        };
+        let Some(local) = local else {
+            return Under::Desktop;
+        };
+        Under::Client {
+            pid: self.surface_pid(state, &surface),
+            x: local.x.trunc(),
+            y: local.y.trunc(),
+        }
+    }
+
+    /// The process behind `surface`: the X11 window's `_NET_WM_PID`, else
+    /// the Wayland client's pinned peer.
+    fn surface_pid(&self, state: &State, surface: &WlSurface) -> Option<u32> {
+        #[cfg(feature = "xwayland")]
+        if let Some(x11) = self
+            .windows
+            .values()
+            .filter_map(|window| window.surface.x11_surface())
+            .chain(&self.x11_unmanaged)
+            .find(|x11| x11.wl_surface().as_ref() == Some(surface))
+        {
+            return x11.pid();
+        }
+        state.authenticated_client_pid(surface)
     }
 
     /// The surface the pointer at `pos` belongs to, with its origin, and
@@ -8483,7 +8642,7 @@ impl WindowManager {
         // click is the compositor's, whichever button is let go first.
         if button == crate::focus_policy::BUTTON_RIGHT {
             if pressed {
-                self.move_toggle_held = self.toggle_move_target(state);
+                self.move_toggle_held = self.toggle_move_target(state, false);
                 if self.move_toggle_held {
                     return;
                 }
@@ -8947,6 +9106,13 @@ impl WindowManager {
         // A finger coming down ends any long press in progress; the only
         // one, on the bare wallpaper, begins its own below.
         self.background.cancel();
+        // A second finger during a touch move is the compositor's when it
+        // toggles where the window drops.
+        if self.touch_grab.is_some_and(|held| held != slot) && self.toggle_move_target(state, true)
+        {
+            self.touch_swallowed.insert(slot);
+            return;
+        }
         if self.touch_begin_focus(state, slot, pos, time) {
             if self.touch_grab != Some(slot) {
                 self.touch_swallowed.insert(slot);
@@ -10461,6 +10627,18 @@ impl WindowManager {
     /// Replace the switcher's chords (the shell's GNOME keybindings).
     pub fn set_switcher_keys(&mut self, keys: Vec<tuna_shell_control::SwitcherKey>) {
         self.switcher.set_keys(keys);
+    }
+
+    /// The keys that lock the session: keysym and `MOD_*` bits. A press
+    /// that fires a grab of one is for [`Self::take_lock_pressed`] and not
+    /// for the shell.
+    pub fn set_lock_keys(&mut self, keys: Vec<(u32, u32)>) {
+        self.accelerators.set_lock_keys(keys);
+    }
+
+    /// Whether a key that locks the session was pressed since the last call.
+    pub fn take_lock_pressed(&mut self) -> bool {
+        self.accelerators.take_lock_pressed()
     }
 
     /// Accelerators fired since the last call: `(action, time, mode)`.
@@ -14386,7 +14564,18 @@ impl WindowManager {
             if new_rect == old_rect {
                 return None;
             }
-            let (moved, constrained) = move_between_outputs(shown, free, *old_rect, *new_rect);
+            let (moved, mut constrained) = move_between_outputs(shown, free, *old_rect, *new_rect);
+            if new_name == old_name {
+                // The output stayed and changed its scale or mode.
+                if let Some((x, y, _, _)) = crate::output_constraints::keep_visible_on_same_output(
+                    rect_tuple(shown),
+                    floating_workarea((old_rect.loc.x, old_rect.loc.y), old_rect.size),
+                    rect_tuple(constrained),
+                    floating_workarea((new_rect.loc.x, new_rect.loc.y), new_rect.size),
+                ) {
+                    constrained.loc = (x, y).into();
+                }
+            }
             Some((new_name, moved, constrained))
         };
         let mut moved = 0;
@@ -14880,7 +15069,9 @@ impl WindowManager {
     }
 
     /// Focus the topmost window on `workspace`, or unfocus when empty. A
-    /// strip navigation under way there ends on its selected window.
+    /// strip navigation under way there ends on its selected window. Focus
+    /// never restacks the strip, so scroll mode takes the window focused
+    /// last instead.
     fn focus_topmost(&mut self, state: &mut State, workspace: u32) {
         let hidden = self.hidden_by_minimize();
         let on_ws = |id: &u64| {
@@ -14897,6 +15088,11 @@ impl WindowManager {
             .iter()
             .copied()
             .find(on_ws)
+            .or_else(|| {
+                (self.mode == SessionMode::Scroll)
+                    .then(|| self.focus_history.iter().copied().find(on_ws))
+                    .flatten()
+            })
             .or_else(|| {
                 self.stacking
                     .iter()

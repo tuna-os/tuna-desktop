@@ -446,6 +446,14 @@ impl XWaylandClientData {
     pub fn user_data(&self) -> &UserDataMap {
         &self.data_map
     }
+
+    /// The PID of the XWayland process, until its client disconnects.
+    ///
+    /// The client's socket pair is made by the compositor, so its peer
+    /// credentials name the compositor instead.
+    pub fn process_id(&self) -> Option<u32> {
+        self.child.lock().unwrap().as_ref().map(Child::id)
+    }
 }
 
 /// Removes the `O_CLOEXEC` flag from a `RawFd`, causing it to leak when we

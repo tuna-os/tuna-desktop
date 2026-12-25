@@ -291,10 +291,15 @@ class LaneRouting(unittest.TestCase):
                     if isinstance(node, ast.Expr) and "prove_unlock_wake" in ast.dump(node))
         faillock = next(i for i, node in enumerate(body)
                         if isinstance(node, ast.Assign) and "wrong_refusals" in ast.dump(node))
-        for published, expected in ((True, ["retention"]), (False, ["usb-protection", "retention"])):
+        for published, expected in ((True, ["notify-lock", "notify-app", "notify-sound", "retention"]),
+                                    (False, ["notify-lock", "notify-app", "notify-sound", "usb-protection", "retention"])):
             ran = []
-            scope = dict.fromkeys(("qmp", "agent", "evidence", "record", "password_unlock", "usb_bus_from_qtree"))
+            scope = dict.fromkeys(("qmp", "agent", "evidence", "record", "password_unlock", "usb_bus_from_qtree",
+                                   "frame"))
             with self.subTest(published=published), \
+                    patch("vm_notify_lock.run", lambda *args: ran.append("notify-lock")), \
+                    patch("vm_notify_app.run", lambda *args: ran.append("notify-app")), \
+                    patch("vm_notify_sound.run", lambda *args: ran.append("notify-sound")), \
                     patch("vm_usb_protection.run", lambda *args: ran.append("usb-protection")), \
                     patch("vm_retention.run", lambda *args: ran.append("retention")):
                 self.execute(body[wake + 1:faillock], scope | {"published": published})
@@ -309,7 +314,7 @@ class LaneRouting(unittest.TestCase):
                 results = {}
                 self.execute([defaults], {"a": SimpleNamespace(tour=True, published=published), "results": results,
                                           "NotReached": str, "CONFIRMED_POWER_GATES": ("V-RESTART", "V-POWER-OFF")})
-                for name in (gate.GATE, gate.PERSIST_GATE, "V-DATETIME-PERSIST"):
+                for name in (gate.GATE, gate.PERSIST_GATE, "V-DATETIME-PERSIST", "V-WORKSPACES-PERSIST"):
                     self.assertFalse(results[name][0])
 
 

@@ -8,9 +8,11 @@ object (a failure prints {"probe_error": ...}):
                         own manager
   settings-read PANEL   once the window stops changing: its whole AT-SPI tree,
                         every GSettings value, and who owns which bus name
+  settings-window       where the compositor has the focused Settings window
   settings-close        stop it
 
-It only opens panels and reads: no input, no setting written.
+It only opens panels and reads: no input (the host clicks once, to open the
+Formats chooser) and no setting written.
 """
 import json
 import os
@@ -28,7 +30,7 @@ UNIT = "tuna-vm-settings-probe.service"
 # opens the software centre.
 PANELS = {"network": ("network",), "bluetooth": ("bluetooth",), "online-accounts": ("online-accounts",),
           "sharing": ("sharing",), "users": ("system", "users"), "region": ("system", "region"),
-          "updates": ("system",)}
+          "updates": ("system",), "printers": ("printers",)}
 MAX_NODES = 6000
 WALK_SECONDS = 20
 STABLE_SECONDS = 3
@@ -66,10 +68,11 @@ def open_panel(panel):
 
 # ---- as the session user ----------------------------------------------------
 
-def walk(root, gone, limit=MAX_NODES, seconds=WALK_SECONDS):
+def walk(root, gone, limit=MAX_NODES, seconds=WALK_SECONDS, coords=None):
     """(every node in tree order, whether a bound cut the walk). `gone` is the
     error of a node that went away; it loses only its own subtree. Nodes that
-    are not showing are kept: their states say so."""
+    are not showing are kept: their states say so. With `coords`, a showing
+    node has its extents in them."""
     nodes, pending, deadline = [], [(root, 0)], time.monotonic() + seconds
     while pending:
         if len(nodes) >= limit or time.monotonic() > deadline:
@@ -81,6 +84,9 @@ def walk(root, gone, limit=MAX_NODES, seconds=WALK_SECONDS):
                    "description": node.get_description() or "", "id": node.get_accessible_id() or "",
                    "states": sorted(state.value_nick for state in node.get_state_set().get_states()),
                    "actions": [action.get_action_name(i) for i in range(action.get_n_actions())] if action else []}
+            if coords is not None and "showing" in row["states"]:
+                box = node.get_extents(coords)
+                row["extents"] = [box.x, box.y, box.width, box.height]
             children = [node.get_child_at_index(i) for i in range(min(node.get_child_count(), 512))]
         except gone:
             continue
@@ -99,7 +105,8 @@ def user_tree(pid):
         try:
             app = desktop.get_child_at_index(i)
             if app is not None and app.get_process_id() == pid:
-                return walk(app, GLib.Error)
+                # Window-relative, as Wayland exposes no global position.
+                return walk(app, GLib.Error, coords=Atspi.CoordType.WINDOW)
         except GLib.Error:
             continue
     return [], False  # not on the accessibility bus yet
@@ -168,6 +175,14 @@ def read_panel(panel):
             "names": json.loads(user(sys.executable, SELF, "--names", timeout=30))}
 
 
+def settings_window():
+    state = json.loads(pathlib.Path(f"/run/user/{owner().pw_uid}/tuna-vm-state.json").read_text())
+    for window in state.get("windows") or []:
+        if window.get("id") == state.get("focused") and window.get("app_id") == "org.gnome.Settings":
+            return {"rect": window["rect"]}
+    raise RuntimeError("GNOME Settings does not hold the focus")
+
+
 def main():
     if len(sys.argv) == 3 and sys.argv[1] == "--tree":
         print(json.dumps(user_tree(int(sys.argv[2]))))
@@ -182,6 +197,8 @@ def main():
         result = open_panel(*args)
     elif action == "settings-read" and len(args) == 1:
         result = read_panel(*args)
+    elif action == "settings-window" and not args:
+        result = settings_window()
     elif action == "settings-close" and not args:
         # Not loaded any more when Settings has already exited.
         user("systemctl", "--user", "stop", UNIT, check=False)

@@ -65,7 +65,11 @@ checking the same user-visible claim on the real Marlin session:
                                  evidence has the stored profile before the
                                  reboot, after the login and with the card
                                  back, and the audio services' journal
-  V-SETTINGS-NETWORK  P-ST-10    (report-only) real keys on the Wired switch
+  V-SETTINGS-USERS    P-ST-10    (report-only) a new Full Name typed into
+                                 stock Settings' Users panel reaches
+                                 AccountsService and the shell's Log Out dialog,
+                                 which is cancelled
+  V-SETTINGS-NETWORK  P-ST-10    (report-only) real clicks on the Wired switch
                                  of stock Settings' Network panel take the
                                  VM's virtio-net device down and up again:
                                  NetworkManager reports it disconnected, then
@@ -126,7 +130,7 @@ import uuid
 from pathlib import Path
 
 from vm_desktop_gates import (GateError, Gates, HEIGHT, REPAINT_SECONDS, WIDTH, clear_point, contains, fixture_window,
-                              inside, near_color, primary_output, top_bar, work_area)
+                              inside, near_color, primary_output, top_bar, widget_point, work_area)
 from vm_strip_acceptance import exposed_point
 
 GATES = ("V-OVERVIEW-PICKER", "V-APP-GRID", "V-OVERVIEW-FOCUS", "V-NOTIFY", "V-NOTIFY-DND",
@@ -136,7 +140,7 @@ GATES = ("V-OVERVIEW-PICKER", "V-APP-GRID", "V-OVERVIEW-FOCUS", "V-NOTIFY", "V-N
 # Report-only gates run and report in the job log and in
 # shell-gates/<name>-result.json, but never call record(), so they cannot fail
 # the lane. A gate moves into GATES only after a marlin-vm run shows it passing.
-REPORT_ONLY_GATES = ("V-SOUND-PROFILE", "V-SETTINGS-NETWORK", "V-SOUND-PROFILE-RESTART")
+REPORT_ONLY_GATES = ("V-SOUND-PROFILE", "V-SETTINGS-USERS", "V-SETTINGS-NETWORK", "V-SOUND-PROFILE-RESTART")
 # Their verdicts, gate -> (passed, detail), for the lane's last lines.
 VERDICTS = {}
 # QEMU's USB sound card with its 5.1 and 7.1 alternate settings, present only
@@ -162,6 +166,12 @@ UNBALANCED_SHARE, SHARE_TOLERANCE, SHELL_STEPS, MOVED = 0.8, 0.02, 10, 0.05
 WIRED, NM_DISCONNECTED, NM_ACTIVATED, NETWORK_DRIVER = "Wired", 30, 100, "virtio_net"
 # The settings-network report job prints only the last 8 KB of the evidence.
 NETWORK_EVIDENCE_BYTES = 6000
+# V-SETTINGS-USERS: the Full Name typed into Settings' Name row, the shell's
+# power menu button and row, the text only its end-session dialog has, and the
+# title of its polkit dialog.
+NEW_NAME, POWER_BUTTON, LOG_OUT_ROW = "Tuna Renamed", "Power Off Menu", "Log Out\u2026"
+END_SESSION_TEXT, AUTHENTICATION = "automatically in", "Authentication Required"
+USERS_EVIDENCE_BYTES = 6000
 # Signed 16-bit PCM levels of the sink's monitor. The lane's sink is digital
 # (QEMU's `none` audio backend), so silence is zeros but for rounding; a theme
 # sound at full sink volume peaks in the thousands. A capture between the two
@@ -180,7 +190,8 @@ GOLDEN = Path(__file__).resolve().parents[2] / "tests" / "a11y"
 # The compositor snapshot's layer namespace of each AT-SPI top-level frame
 # the lane clicks in (overview.rs, notify.rs, the panel).
 FRAME_LAYERS = {"Top Bar": "tuna-panel", "Search": "tuna-shell-overview", "Dash": "tuna-shell-dash",
-                "App Grid": "tuna-shell-appgrid", "Notifications": "tuna-shell-banners"}
+                "App Grid": "tuna-shell-appgrid", "Notifications": "tuna-shell-banners",
+                "Volume is busy": "tuna-mount-operation", "Authentication Required": "tuna-mount-operation"}
 # GNOME Shell 51 at 1280x800 (overview.rs thumbnails_strip_matches_gnome_51).
 THUMBNAIL, CARD, STRIP_Y, CARD_Y, PITCH = (43, 26), (849, 509), 102, 152, 49
 # GNOME Shell 51 workspacesView.js WORKSPACE_ANIMATION_TIME.
@@ -716,18 +727,24 @@ def hda_sink_problems(sink):
     return problems
 
 
+def capture_problems(name, case, defaults):
+    """A monitor capture of the default sink, over its whole window."""
+    problems, pcm = [], case["pcm"]
+    if [case["sink"]] != defaults:
+        problems.append(f"{name}: captured {case['sink']}, not the default sink {defaults}")
+    if pcm["bytes"] < pcm["expected_bytes"] * 0.9:
+        problems.append(f"{name}: the capture is too short, {pcm['bytes']} of {pcm['expected_bytes']} bytes")
+    return problems
+
+
 def sound_feedback_problems(identity, positive, control):
     """The dialog sounds with the module and not without it, on the same real
     sink, backend and capture window."""
     problems = sound_identity_problems(identity)
     for name, case in (("positive", positive), ("control", control)):
-        pcm = case["pcm"]
         if case["shown"] is not True:
             problems.append(f"{name}: the dialog was not shown")
-        if [case["sink"]] != identity["sink"]["defaults"]:
-            problems.append(f"{name}: captured {case['sink']}, not the default sink {identity['sink']['defaults']}")
-        if pcm["bytes"] < pcm["expected_bytes"] * 0.9:
-            problems.append(f"{name}: the capture is too short, {pcm['bytes']} of {pcm['expected_bytes']} bytes")
+        problems += capture_problems(name, case, identity["sink"]["defaults"])
     if positive["backend"] != control["backend"]:
         problems.append(f"the cases' backends differ: {positive['backend']} and {control['backend']}")
     if identity["module"]["realpath"] not in positive["module_maps"]:
@@ -905,6 +922,26 @@ def balance_problems(before, after):
     return problems
 
 
+def name_entry(nodes):
+    """The text entry of Settings' Name row, as the settings probe recorded it, or None."""
+    found = [node for node in nodes if (node["role"], node["name"]) == ("text", "Name")]
+    if len(found) > 1:
+        raise GateError(f"{len(found)} Name entries in Settings' Users panel, not one")
+    return found[0] if found else None
+
+
+def users_conclusion(diagnosis):
+    """Why AccountsService kept the old name."""
+    if diagnosis["authentication"]:
+        return f"the Name row could not be edited without authentication: the shell showed {AUTHENTICATION}"
+    lines = (diagnosis.get("journal") or {}).get("lines") or []
+    refusal = next((line for line in reversed(lines) if re.search(r"not authorized|not permitted", line, re.I)), None)
+    if refusal is not None:
+        return f"the Name row could not be edited, refused: {refusal[-160:]}"
+    now = (diagnosis.get("reading") or {}).get("real_name")
+    return f"AccountsService RealName stayed {now!r} after Return in the Name row"
+
+
 # ---- the gates on a live guest ---------------------------------------------
 
 def wired_switch(nodes):
@@ -958,13 +995,13 @@ def network_conclusion(diagnosis, up):
         reason = re.search(r'reason="([^"]+)"', refusal)
         fact = f"refused: {(reason[1] if reason else refusal[-160:])[:160]}"
     elif "error" in switch:
-        fact = "the switch could not be read after Space"
+        fact = "the switch could not be read after the click"
     elif switch["checked"] is None:
-        fact = "the switch is gone after Space"
+        fact = "the switch is gone after the click"
     elif switch["checked"] is up:
         fact = f"the switch reads {want}, but the device did not follow"
     elif (diagnosis.get("pressed") or {}).get("checked") is up:
-        fact = f"the switch read {want} after Space and then went back to {other}"
+        fact = f"the switch read {want} after the click and then went back to {other}"
     else:
         fact = f"the switch still reads {other}, with the focus on {switch['focus'] or 'nothing'}"
     return f"{fact}; NetworkManager polls saw the states {', '.join(map(str, diagnosis['states'])) or 'none'}"
@@ -1721,7 +1758,7 @@ class ShellGates(Gates):
             time.sleep(0.5)
 
     def network_follows(self, evidence, up, timeout):
-        """network_when after a key press on the switch. A failure starts with
+        """network_when after a click on the switch. A failure starts with
         why, and leaves its diagnosis in the evidence while Settings is open."""
         states = []
         try:
@@ -1764,36 +1801,33 @@ class ShellGates(Gates):
         finally:
             self.close_quick_settings(WIRED)
 
-    def press_wired_switch(self, evidence, reads):
-        """Press Settings' Wired switch by keys alone, once it `reads` on or
-        off. Space follows only two focused reads in a row with no key between
-        them: a Tab still queued may move the focus on after the first. The
-        evidence keeps the switch as it was before Space and right after it."""
+    def click_wired_switch(self, evidence, reads):
+        """Click Settings' Wired switch with the pointer, once it `reads` on or
+        off and two reads in a row have it at the same place. Not by keys: in
+        ci run 51577526825 AT-SPI had the switch focused, yet Space left it on
+        and Settings' search took the focus. The evidence keeps where each
+        click went, and the switch as it was before it and right after it."""
         self.settings_focused()
-        deadline = time.monotonic() + 20
+        deadline, extents = time.monotonic() + 20, None
         while True:
-            switch = wired_switch(self.settings_tree())
-            if switch is not None and switch["checked"] is reads:
+            nodes, before = self.settings_tree(), extents
+            switch = wired_switch(nodes)
+            extents = switch["extents"] if switch is not None and switch["checked"] is reads else None
+            if extents is not None and extents == before:
                 break
             if time.monotonic() > deadline:
                 raise GateError("Settings' Network panel has no switch in its Wired group" if switch is None else
-                                f"Settings' Wired switch never read {'on' if reads else 'off'}")
+                                f"Settings' Wired switch never settled {'on' if reads else 'off'}")
             time.sleep(0.5)
-        focused = False
-        for _ in range(60):
-            nodes, before = self.settings_tree(), focused
-            switch = wired_switch(nodes)
-            focused = switch is not None and switch["focused"]
-            if focused and before:
-                break
-            if not focused:
-                self.qmp.keys("tab")
-            time.sleep(0.2)
-        else:
-            raise GateError("Tab never focused Settings' Wired switch")
-        press = {"wanted": "off" if reads else "on", "before": self.wired_switch_state(nodes)}
+        scene = self.state()["scene"]
+        window = window_of(scene, scene["focused"])
+        if window is None or window.get("app_id") != SETTINGS_APP_ID:
+            raise GateError("Settings lost the focus before the click on its Wired switch")
+        point = widget_point(window["rect"], extents)
+        press = {"wanted": "off" if reads else "on", "point": list(point), "window": window["rect"],
+                 "extents": extents, "before": self.wired_switch_state(nodes)}
         evidence.setdefault("presses", []).append(press)
-        self.qmp.keys("spc")
+        self.qmp.click(*point)
         press["after"] = self.attempt(lambda: self.wired_switch_state(self.settings_tree()))
 
     def settings_network(self):
@@ -1831,21 +1865,157 @@ class ShellGates(Gates):
         self.shell_wired(True)
         step("open Settings")
         self.network("settings")
-        step("press the switch off")
-        self.press_wired_switch(evidence, True)
+        step("click the switch off")
+        self.click_wired_switch(evidence, True)
         step("NetworkManager follows off")
         evidence["off"] = self.network_follows(evidence, False, 20)
         step("the shell's tile follows off")
         self.shell_wired(False, "settings-network-off")
-        step("press the switch on")
-        self.press_wired_switch(evidence, False)
+        step("click the switch on")
+        self.click_wired_switch(evidence, False)
         step("NetworkManager follows on")
         evidence["on"] = self.network_follows(evidence, True, 45)  # DHCP included
         step("the shell's tile follows on")
         self.shell_wired(True, "settings-network-on")
-        return (f"the Wired switch of stock Settings' Network panel, pressed by keys, took {start['interface']} down "
-                f"and up again on {start['connection']['id']!r} in NetworkManager, and the shell's Wired tile went "
-                "off and on with it (shell-gates/settings-network.json)")
+        return (f"the Wired switch of stock Settings' Network panel, clicked with the pointer, took "
+                f"{start['interface']} down and up again on {start['connection']['id']!r} in NetworkManager, and the "
+                "shell's Wired tile went off and on with it (shell-gates/settings-network.json)")
+
+    # ---- V-SETTINGS-USERS -------------------------------------------------
+    def users(self, action):
+        return self.guest("gates-users", action, self.key, timeout=60)
+
+    def click_name_entry(self, evidence):
+        """Click the Name row's entry with the pointer, once two reads in a row
+        have it at the same place, and require it to take the keyboard focus."""
+        self.settings_focused()
+        deadline, extents = time.monotonic() + 20, None
+        while True:
+            entry, before = name_entry(self.settings_tree()), extents
+            extents = entry["extents"] if entry else None
+            if extents is not None and extents == before:
+                break
+            if time.monotonic() > deadline:
+                raise GateError("Settings' Users panel has no Name entry" if entry is None else
+                                "Settings' Name entry never settled")
+            time.sleep(0.5)
+        scene = self.state()["scene"]
+        window = window_of(scene, scene["focused"])
+        if window is None or window.get("app_id") != SETTINGS_APP_ID:
+            raise GateError("Settings lost the focus before the click on its Name row")
+        point = widget_point(window["rect"], extents)
+        evidence["press"] = {"point": list(point), "window": window["rect"], "extents": extents}
+        self.qmp.click(*point)
+        deadline = time.monotonic() + 10
+        while not (name_entry(self.settings_tree()) or {}).get("focused"):
+            if time.monotonic() > deadline:
+                raise GateError("Settings' Name row did not take the keyboard focus after a click, "
+                                "so it was not edited")
+            time.sleep(0.5)
+
+    def type_name(self, name):
+        self.qmp.keys("ctrl", "a")
+        for char in name:
+            if char == " ":
+                self.qmp.keys("spc")
+            elif char.isupper():
+                self.qmp.keys("shift", char.lower())
+            else:
+                self.qmp.keys(char)
+        self.qmp.keys("ret")
+
+    def await_new_name(self, evidence):
+        deadline = time.monotonic() + 15
+        while True:
+            now = self.users("read")
+            if now["real_name"] == NEW_NAME:
+                return now
+            authentication = has(self.dump()["nodes"], AUTHENTICATION)
+            if authentication or time.monotonic() > deadline:
+                break
+            time.sleep(0.5)
+        diagnosis = evidence["diagnosis"] = {"authentication": authentication, "reading": now}
+        self.attempt(lambda: self.frame("settings-users-failed"))
+        for name, action in (("journal", "journal"), ("settings_log", "settings-log")):
+            diagnosis[name] = self.attempt(lambda action=action: self.users(action))
+        raise GateError(users_conclusion(diagnosis))
+
+    def cancel_end_session(self):
+        """Escape, which cancels the end-session dialog, until none shows: it
+        must never count down to a Log Out."""
+        for _ in range(5):
+            self.qmp.keys("esc")
+            time.sleep(0.5)
+            if not any(END_SESSION_TEXT in node["name"] for node in self.dump()["nodes"]):
+                return
+        raise GateError("the Log Out dialog is still counting down")
+
+    def log_out_dialog_names(self, evidence, name):
+        """Open the shell's Log Out dialog from its power menu by keys, require
+        it to name the user `name`, and cancel it."""
+        self.qmp.keys("meta_l", "s")
+        self.see(lambda n: has(n, POWER_BUTTON, "Top Bar"), "Super+S did not show quick settings")
+        self.focus_node(lambda n: n.get("name") == POWER_BUTTON, [(("tab",), 40)],
+                        "Tab never focused the Power Off Menu button")
+        self.qmp.keys("ret")
+        self.see(lambda n: has(n, LOG_OUT_ROW, "Top Bar"), "Power Off Menu did not open")
+        self.focus_node(lambda n: n.get("name") == LOG_OUT_ROW, [(("tab",), 40)], "Tab never focused Log Out\u2026")
+        titles = []
+
+        def named(nodes):
+            titles[:] = [node["name"] for node in nodes if node["name"].startswith("Log Out ")]
+            return f"Log Out {name}" in titles
+        try:
+            self.qmp.keys("ret")
+            try:
+                self.see(named, "", timeout=15)
+            except GateError as error:
+                raise GateError(f"the shell's Log Out dialog did not name {name!r}; it shows {titles}") from error
+            evidence["dialog"] = f"Log Out {name}"
+            self.frame("settings-users-log-out")
+        finally:
+            self.cancel_end_session()
+
+    def settings_users(self):
+        evidence = {}
+        try:
+            return self.user_renamed(evidence)
+        except Exception as error:
+            evidence["failure"] = f"{type(error).__name__}: {error}"  # even if the cleanup fails too
+            if "diagnosis" not in evidence:
+                self.attempt(lambda: self.frame("settings-users-failed"))
+            raise
+        finally:
+            try:
+                for _ in range(3):  # a polkit prompt would hold the keyboard from every later gate
+                    if not has(self.dump()["nodes"], AUTHENTICATION):
+                        break
+                    self.qmp.keys("esc")
+                    time.sleep(0.6)
+                self.close_quick_settings(POWER_BUTTON)
+            finally:
+                try:
+                    evidence["released"] = self.users("release")
+                    restored = evidence["released"]["restored"]
+                    if restored and restored["real_name"] != evidence["start"]["real_name"]:
+                        raise GateError(f"the original name was not restored: AccountsService RealName is "
+                                        f"{restored['real_name']!r}")
+                finally:
+                    self.save("settings-users.json", cut_logs(evidence, USERS_EVIDENCE_BYTES))
+
+    def user_renamed(self, evidence):
+        self.idle_desktop()
+        start = evidence["start"] = self.users("start")
+        if start["real_name"] == NEW_NAME:
+            raise GateError(f"the user is already called {NEW_NAME!r}")
+        self.users("settings")
+        self.click_name_entry(evidence)
+        self.type_name(NEW_NAME)
+        evidence["renamed"] = self.await_new_name(evidence)
+        self.log_out_dialog_names(evidence, NEW_NAME)
+        return (f"the Name row of stock Settings' Users panel, edited by pointer and keys without unlocking, set "
+                f"{start['user_name']}'s AccountsService RealName to {NEW_NAME!r}, and the shell's Log Out dialog "
+                "named the user by it; the dialog was cancelled (shell-gates/settings-users.json)")
 
     # ---- V-TILING-KEYS ----------------------------------------------------
     def tiling(self):
@@ -2523,6 +2693,7 @@ def run(qmp, agent, out, record, read_ppm):
         # report-only gate's USB card being unplugged again.
         gates.gate("V-SOUND-BALANCE", gates.sound_balance)
         gates.report_only("V-SOUND-PROFILE", "sound-profile-result.json", gates.sound_profile)
+        gates.report_only("V-SETTINGS-USERS", "settings-users-result.json", gates.settings_users)
         # Last: it takes the guest's network down, which no gate above may see.
         gates.report_only("V-SETTINGS-NETWORK", "settings-network-result.json", gates.settings_network)
     except (GateError, RuntimeError, ValueError, KeyError, TypeError, OSError) as error:

@@ -125,7 +125,7 @@ runs, without writing GNOME's keys, so it needs no restore.
 | Key | GNOME 51 default | Dakota | Tuna Desktop | Evidence |
 |---|---|---|---|---|
 | `activate-window-menu` | `<Alt>space` |  | Grabbed, GNOME behaviour | proof:G-WM-KEYS, cargo:gnome_51_defaults_without_the_schema |
-| `always-on-top` | — |  | Grabbed, GNOME behaviour | cargo:every_gnome_51_keybinding_is_grabbed_with_gnome_51s_defaults |
+| `always-on-top` | — |  | Grabbed, GNOME behaviour | proof:G-WM-KEYS-STACK, cargo:every_gnome_51_keybinding_is_grabbed_with_gnome_51s_defaults |
 | `begin-move` | `<Alt>F7` |  | Grabbed, GNOME behaviour | cargo:gnome_51_defaults_without_the_schema |
 | `begin-resize` | `<Alt>F8` |  | Grabbed, GNOME behaviour | cargo:gnome_51_defaults_without_the_schema |
 | `close` | `<Alt>F4` |  | Grabbed, GNOME behaviour | cargo:gnome_51_defaults_without_the_schema |
@@ -135,24 +135,24 @@ runs, without writing GNOME's keys, so it needs no restore.
 | `cycle-panels-backward` | `<Shift><Control><Alt>Escape` |  | Grabbed, no-op as in GNOME | cargo:every_gnome_51_keybinding_is_grabbed_with_gnome_51s_defaults |
 | `cycle-windows` | `<Alt>Escape` |  | Grabbed, GNOME behaviour | proof:G-CYCLE-KEYS |
 | `cycle-windows-backward` | `<Shift><Alt>Escape` |  | Grabbed, GNOME behaviour | proof:G-CYCLE-KEYS |
-| `lower` | — |  | Grabbed, GNOME behaviour | cargo:fullscreen_raise_and_lower_keys_follow_mutter |
+| `lower` | — |  | Grabbed, GNOME behaviour | proof:G-WM-KEYS-STACK, cargo:fullscreen_raise_and_lower_keys_follow_mutter |
 | `maximize` | `<Super>Up` |  | Grabbed, GNOME behaviour | proof:G-WM-REBIND |
-| `maximize-horizontally` | — |  | Grabbed, GNOME behaviour | cargo:partial_maximize_and_move_to_place_use_the_work_area |
-| `maximize-vertically` | — |  | Grabbed, GNOME behaviour | cargo:partial_maximize_and_move_to_place_use_the_work_area |
+| `maximize-horizontally` | — |  | Grabbed, GNOME behaviour | proof:G-WM-KEYS-PLACE, cargo:partial_maximize_and_move_to_place_use_the_work_area |
+| `maximize-vertically` | — |  | Grabbed, GNOME behaviour | proof:G-WM-KEYS-PLACE, cargo:partial_maximize_and_move_to_place_use_the_work_area |
 | `minimize` | `<Super>h` |  | Grabbed, GNOME behaviour | cargo:gnome_51_defaults_without_the_schema |
-| `move-to-center` | — |  | Grabbed, GNOME behaviour | cargo:partial_maximize_and_move_to_place_use_the_work_area |
-| `move-to-corner-ne` | — |  | Grabbed, GNOME behaviour | cargo:partial_maximize_and_move_to_place_use_the_work_area |
-| `move-to-corner-nw` | — |  | Grabbed, GNOME behaviour | cargo:partial_maximize_and_move_to_place_use_the_work_area |
-| `move-to-corner-se` | — |  | Grabbed, GNOME behaviour | cargo:partial_maximize_and_move_to_place_use_the_work_area |
-| `move-to-corner-sw` | — |  | Grabbed, GNOME behaviour | cargo:partial_maximize_and_move_to_place_use_the_work_area |
-| `move-to-monitor-down` | `<Super><Shift>Down` |  | Grabbed, GNOME behaviour | cargo:move_to_monitor_follows_the_neighbouring_output |
-| `move-to-monitor-left` | `<Super><Shift>Left` |  | Grabbed, GNOME behaviour | cargo:move_to_monitor_follows_the_neighbouring_output |
-| `move-to-monitor-right` | `<Super><Shift>Right` |  | Grabbed, GNOME behaviour | cargo:move_to_monitor_follows_the_neighbouring_output |
-| `move-to-monitor-up` | `<Super><Shift>Up` |  | Grabbed, GNOME behaviour | cargo:move_to_monitor_follows_the_neighbouring_output |
-| `move-to-side-e` | — |  | Grabbed, GNOME behaviour | cargo:partial_maximize_and_move_to_place_use_the_work_area |
-| `move-to-side-n` | — |  | Grabbed, GNOME behaviour | cargo:partial_maximize_and_move_to_place_use_the_work_area |
-| `move-to-side-s` | — |  | Grabbed, GNOME behaviour | cargo:partial_maximize_and_move_to_place_use_the_work_area |
-| `move-to-side-w` | — |  | Grabbed, GNOME behaviour | cargo:partial_maximize_and_move_to_place_use_the_work_area |
+| `move-to-center` | — |  | Grabbed, GNOME behaviour | proof:G-WM-KEYS-PLACE, cargo:partial_maximize_and_move_to_place_use_the_work_area |
+| `move-to-corner-ne` | — |  | Grabbed, GNOME behaviour | proof:G-WM-KEYS-PLACE, cargo:partial_maximize_and_move_to_place_use_the_work_area |
+| `move-to-corner-nw` | — |  | Grabbed, GNOME behaviour | proof:G-WM-KEYS-PLACE, cargo:partial_maximize_and_move_to_place_use_the_work_area |
+| `move-to-corner-se` | — |  | Grabbed, GNOME behaviour | proof:G-WM-KEYS-PLACE, cargo:partial_maximize_and_move_to_place_use_the_work_area |
+| `move-to-corner-sw` | — |  | Grabbed, GNOME behaviour | proof:G-WM-KEYS-PLACE, cargo:partial_maximize_and_move_to_place_use_the_work_area |
+| `move-to-monitor-down` | `<Super><Shift>Down` |  | Grabbed, GNOME behaviour | proof:D-WM-KEYS-MONITOR-STACKED, cargo:move_to_monitor_follows_vertically_stacked_outputs |
+| `move-to-monitor-left` | `<Super><Shift>Left` |  | Grabbed, GNOME behaviour | proof:D-WM-KEYS-MONITOR, cargo:move_to_monitor_follows_the_neighbouring_output |
+| `move-to-monitor-right` | `<Super><Shift>Right` |  | Grabbed, GNOME behaviour | proof:D-WM-KEYS-MONITOR, cargo:move_to_monitor_follows_the_neighbouring_output |
+| `move-to-monitor-up` | `<Super><Shift>Up` |  | Grabbed, GNOME behaviour | proof:D-WM-KEYS-MONITOR-STACKED, cargo:move_to_monitor_follows_vertically_stacked_outputs |
+| `move-to-side-e` | — |  | Grabbed, GNOME behaviour | proof:G-WM-KEYS-PLACE, cargo:partial_maximize_and_move_to_place_use_the_work_area |
+| `move-to-side-n` | — |  | Grabbed, GNOME behaviour | proof:G-WM-KEYS-PLACE, cargo:partial_maximize_and_move_to_place_use_the_work_area |
+| `move-to-side-s` | — |  | Grabbed, GNOME behaviour | proof:G-WM-KEYS-PLACE, cargo:partial_maximize_and_move_to_place_use_the_work_area |
+| `move-to-side-w` | — |  | Grabbed, GNOME behaviour | proof:G-WM-KEYS-PLACE, cargo:partial_maximize_and_move_to_place_use_the_work_area |
 | `move-to-workspace-1` | `<Super><Shift>Home` |  | Grabbed, GNOME behaviour | cargo:gnome_51_defaults_without_the_schema, cargo:workspace_targets_resolve_like_mutter |
 | `move-to-workspace-10` | — |  | Grabbed when bound, GNOME behaviour | proof:G-WM-KEYS-NUMBERED-ALL, cargo:numbered_workspaces_2_to_12_register_unbound_and_resolve_by_index |
 | `move-to-workspace-11` | — |  | Grabbed when bound, GNOME behaviour | proof:G-WM-KEYS-NUMBERED-ALL, cargo:numbered_workspaces_2_to_12_register_unbound_and_resolve_by_index |
@@ -172,8 +172,8 @@ runs, without writing GNOME's keys, so it needs no restore.
 | `move-to-workspace-up` | `<Control><Shift><Alt>Up` |  | Scroll mode: the workspace above; other layouts: grabbed, no-op as in GNOME | cargo:every_gnome_51_keybinding_is_grabbed_with_gnome_51s_defaults, cargo:up_and_down_workspace_keys_act_in_scroll_mode_only |
 | `panel-main-menu` | — |  | Deliberately unsupported: [legacy](#legacy-and-debug-keys) | cargo:every_unregistered_wm_key_has_a_recorded_compatibility_decision |
 | `panel-run-dialog` | `<Alt>F2` |  | Grabbed, GNOME behaviour | cargo:gnome_51_defaults_without_the_schema |
-| `raise` | — |  | Grabbed, GNOME behaviour | cargo:fullscreen_raise_and_lower_keys_follow_mutter |
-| `raise-or-lower` | — |  | Grabbed, GNOME behaviour | cargo:fullscreen_raise_and_lower_keys_follow_mutter |
+| `raise` | — |  | Grabbed, GNOME behaviour | proof:G-WM-KEYS-STACK, cargo:fullscreen_raise_and_lower_keys_follow_mutter |
+| `raise-or-lower` | — |  | Grabbed, GNOME behaviour | proof:G-WM-KEYS-STACK, cargo:fullscreen_raise_and_lower_keys_follow_mutter |
 | `set-spew-mark` | — |  | Deliberately unsupported: [debug](#legacy-and-debug-keys) | cargo:every_unregistered_wm_key_has_a_recorded_compatibility_decision |
 | `show-desktop` | — | `<Super>d` | Grabbed, GNOME behaviour | proof:G-WM-KEYS-PARITY, proof:V-WM-KEYS, cargo:show_desktop_hides_the_workspace_and_brings_it_back_in_order |
 | `switch-applications` | `<Super>Tab`, `<Alt>Tab` | `<Super>Tab` | Grabbed, GNOME behaviour | proof:G-SWITCHER-REBIND |

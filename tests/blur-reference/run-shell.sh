@@ -13,6 +13,9 @@
 #   overview      the overview open: GNOME's see-through bar, the dash
 #   near          a maximized window reaches the bar
 #   on-again      the window is gone
+#   overview-style-light  the overview open, style-components 0
+#   overview-style-dark   the overview open, style-components 1
+#   overview-style-off    the overview open, the component override off
 #   datemenu      the date menu open (a popup of the bar's layer surface)
 #   banner        a notification's banner showing
 #   banner-off    the banner still showing, blur-notifications false
@@ -38,6 +41,8 @@
 #   off-again     disabled while the shell runs
 #   lock          locked, the blur enabled without pipelines: GNOME's look
 #   lock-pipeline still locked, a lockscreen pipeline of brightness 0.3 set
+#   lock-effects  still locked, a red colour effect added to that pipeline
+#   lock-effects-off  still locked, the effect removed again
 #   lock-off      still locked, lockscreen blur false: GNOME's look again
 # plus shell-off.offset, the size the compositor log (the shell's
 # WAYLAND_DEBUG=client requests among it) had when the key was set.
@@ -136,7 +141,7 @@ PANEL='.layers[] | select(.namespace == "tuna-panel")'
 capture() {
     sleep 2
     scrot -o "$OUT/shell-$1.png"
-    jq '{layers, locked, lock_blur, resize_popup}' "$TUNA_COMPOSITOR_STATE" >"$OUT/shell-$1.json"
+    jq '{layers, locked, lock_blur, lock_effects, resize_popup}' "$TUNA_COMPOSITOR_STATE" >"$OUT/shell-$1.json"
 }
 # overview STEP: open the overview (Super), capture STEP, close it.
 overview() {
@@ -170,6 +175,20 @@ kill "$client"
 wait_for ".windows | length == 0"
 wait_for "$PANEL | .blur_region != null and .blur_source == \"static\"" "on-again: the bar's blur is back, static"
 capture on-again
+# Blur my Shell's overview component styles: the search entry light, dark,
+# then GNOME's own with the override off. The pointer stays off the entry.
+BMS_OVERVIEW=org.tuna.shell.blur-my-shell.overview
+STYLED="($DASH | .blur_region != null) and ([.layers[] | select(.namespace == \"tuna-shell-overview\")] | length == 1)"
+xdotool mousemove --window "$wid" 20 600
+gsettings set "$BMS_OVERVIEW" style-components 0
+overview overview-style-light "$STYLED"
+gsettings set "$BMS_OVERVIEW" style-components 1
+overview overview-style-dark "$STYLED"
+gsettings set "$BMS_OVERVIEW" override-overview-component-style false
+overview overview-style-off "$STYLED"
+gsettings reset "$BMS_OVERVIEW" style-components
+gsettings reset "$BMS_OVERVIEW" override-overview-component-style
+wait_for "$PANEL | .blur_region != null" "overview-style: the bar is blurred again"
 # The date menu: clicking the clock opens a popover, an xdg popup of the
 # bar's layer surface; it commits its own blur region.
 POPUPS='[.layers[].popups[]?]'
@@ -435,6 +454,15 @@ gsettings set org.tuna.shell.blur-my-shell.lockscreen pipeline pipeline_lock
 gsettings set org.tuna.shell.blur-my-shell pipelines "$LOCK_PIPELINES"
 wait_for '.locked and .lock_blur.sigma == 15 and (.lock_blur.brightness * 1000 | round) == 300' "lock-pipeline: the pipeline reaches the locked compositor"
 capture_lock lock-pipeline
+# A red colour effect on the same pipeline, over GNOME's brightness if it
+# were not capped.
+LOCK_TINTED="{'pipeline_lock': {'name': <'Proof dim lock'>, 'effects': <[<{'type': <'dual_kawase_blur'>, 'id': <'effect_lock_blur'>, 'params': <{'unscaled_radius': <30>, 'brightness': <0.3>}>}>, <{'type': <'color'>, 'id': <'effect_lock_color'>, 'params': <{'color': <(1.0, 0.0, 0.0, 0.8)>, 'blend_mode': <0>}>}>]>}}"
+gsettings set org.tuna.shell.blur-my-shell pipelines "$LOCK_TINTED"
+wait_for '.locked and .lock_effects.color_rgba_milli == [1000, 0, 0, 800]' "lock-effects: the colour reaches the locked compositor"
+capture_lock lock-effects
+gsettings set org.tuna.shell.blur-my-shell pipelines "$LOCK_PIPELINES"
+wait_for '.locked and .lock_effects == null and .lock_blur != null' "lock-effects-off: removing the effect leaves the blur"
+capture_lock lock-effects-off
 gsettings set org.tuna.shell.blur-my-shell.lockscreen blur false
 wait_for '.locked == true and .lock_blur == null' "lock-off: the switch brings GNOME's look back"
 capture_lock lock-off

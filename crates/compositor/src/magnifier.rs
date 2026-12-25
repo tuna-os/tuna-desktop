@@ -1006,6 +1006,11 @@ impl MagnifierState {
         self.config.active() && self.config.caret_tracking != TrackingMode::None
     }
 
+    /// Whether the magnifier zooms the outputs.
+    pub fn is_on(&self) -> bool {
+        self.config.active()
+    }
+
     /// The zoom view for one output this frame, or `None` when the
     /// magnifier is off or the output has no size.
     pub fn view_for(

@@ -2125,6 +2125,21 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
         qmp.keys("ret")
     prove_unlock_wake(qmp, agent, evidence, record, password_unlock)
 
+    # Lock-screen notification privacy, and the arrival that lights the
+    # output gsd-power blanked (#348, P-NT-03).
+    from vm_notify_lock import run as prove_notify_lock
+    prove_notify_lock(qmp, agent, evidence, record, password_unlock, frame)
+
+    # The unlocked per-app banner, list and disable policy (#348, P-NT-03),
+    # this early so that a later step's failure cannot leave it unreached.
+    from vm_notify_app import run as prove_notify_app
+    prove_notify_app(qmp, agent, evidence, record, password_unlock)
+
+    # Per-app notification sounds on the lane's HDA sink (#348, P-NT-03),
+    # before any sound gate plugs in a card or moves the default sink.
+    from vm_notify_sound import run as prove_notify_sound
+    prove_notify_sound(qmp, agent, evidence, record, password_unlock)
+
     # USB protection at lock time with USBGuard sideloaded (#356). Only the
     # source-built layer installs it; the published image must stay as shipped.
     if not published:
@@ -2257,6 +2272,31 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
         prove_lock_smartcard(qmp, agent, evidence, record, lambda: len(complete_serial(serial_path)),
                              lambda mark: session_records(complete_serial(serial_path)[mark:]),
                              lambda mark: lock_password("tuna", mark=mark)[0], password_unlock)
+
+    # What the login password does to the login keyring at login and at the
+    # lock screen, with the real GDM, PAM module and gnome-keyring (#366), on
+    # both images.
+    from vm_lock_keyring import run as prove_lock_keyring
+    prove_lock_keyring(qmp, agent, evidence, record, lambda: len(complete_serial(serial_path)),
+                       lock_password, password_unlock)
+
+    # Switch User… and back through GDM's login window, to the same session
+    # (#366). The second account exists for this gate alone. Source-built only:
+    # the gate judges Tuna's login screen, which the published flavor does not
+    # show until tunaOS enables it (docs/greeter.md).
+    if not published:
+        from vm_lock_user_switch import run as prove_lock_user_switch
+        prove_lock_user_switch(qmp, agent, evidence, record,
+                               lambda: open_power_menu_row(qmp, agent, "Switch User…"), password_unlock)
+
+    # A second account logs in while the first user is switched away, and
+    # switches back (#366). Source-built only, as above.
+    if not published:
+        from vm_lock_second_user import SecondShell, run as prove_lock_second_user
+        prove_lock_second_user(qmp, agent, evidence, record,
+                               lambda: open_power_menu_row(qmp, agent, "Switch User…"),
+                               lambda: open_power_menu_row(qmp, SecondShell(agent), "Switch User…"),
+                               password_unlock)
 
     # Real distribution Orca owns a credential-verified bus name under the ordinary
     # session user. Settings writes trigger Tuna Desktop's consumer, not test start/stop.
@@ -3307,9 +3347,17 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
            f"plain F{away} stays, exact app/process identities, body difference {keys_delta:.2%}, "
            f"fresh count/client repaint {keys_pixels} pixels")
 
-    def suspend_and_check(label="", test_id="V-SUSPEND", request=lambda: agent.run("suspend")):
+    def suspend_and_check(label="", test_id="V-SUSPEND", request=lambda: agent.run("suspend"),
+                          asleep=None, record_to=None, reference=None, base=None):
         # `request` asks for the suspend and returns its JSON receipt. No
         # guest-agent call may follow it: the guest is going to sleep.
+        # `asleep` holds the guest there before its wake. A later gate's own
+        # cycle takes the verdicts (`record_to`) and compares with its own
+        # inventory and desktop frame (`reference`, `base`).
+        note = record_to or record
+        expected = before if reference is None else reference
+        desktop = base_frame if base is None else base
+
         def gpu_snapshot(phase):
             # Retain device/console selection alongside guest DRM ownership.
             # QEMU monitor output contains hardware configuration, not app input.
@@ -3324,8 +3372,8 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
             caps = json.load(stream)["guest"]["gpu_pci_caps"]
         pm_ready = (len(caps) == 1 and all(item["pcie_capability"] and item["pm_capability"]
                                          and item["no_soft_reset"] for item in caps.values()))
-        record(f"{test_id}-GPU-PM", pm_ready,
-               "actual guest PCIe GPU advertises PM no-soft-reset; shared preserved-resource profile")
+        note(f"{test_id}-GPU-PM", pm_ready,
+             "actual guest PCIe GPU advertises PM no-soft-reset; shared preserved-resource profile")
         if not pm_ready:
             raise RuntimeError("guest GPU lacks the required actual PM preservation capability")
         gpu_events = ("virtio_gpu_cmd_set_scanout", "virtio_gpu_cmd_res_create_2d",
@@ -3348,13 +3396,15 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
                 break
             time.sleep(0.2)
         if not suspended:
-            record(test_id, False, "logind suspend never reached QEMU SUSPENDED; no pause substitute")
+            note(test_id, False, "logind suspend never reached QEMU SUSPENDED; no pause substitute")
             raise RuntimeError("real suspend did not occur")
         suspended_frame = frame(f"{label}suspended")
         # What QEMU's display holds while the guest sleeps (non-gating:
         # virtio-gpu may show a placeholder rather than the last scanout).
         log(f"{test_id}-SUSPENDED-FRAME observation (non-gating): varied lock mask="
             f"{varied_mask(suspended_frame)}, desktop difference {difference(base_frame, suspended_frame):.2%}")
+        if asleep is not None:
+            asleep()
         wake_trace_offset = os.path.getsize(gpu_log) if os.path.exists(gpu_log) else 0
         with open(os.path.join(evidence, f"{label}gpu-trace-wake.json"), "w") as stream:
             json.dump({"log": os.path.basename(gpu_log), "offset": wake_trace_offset}, stream, indent=2)
@@ -3375,7 +3425,7 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
         resumed = inventory(f"{label}first-resume")
         resumed_frame = frame(f"{label}first-resume")
         if not resumed["state"]["locked"]:
-            record(test_id, False, "first resume snapshot exposed an unlocked session")
+            note(test_id, False, "first resume snapshot exposed an unlocked session")
             raise RuntimeError("first resume snapshot exposed an unlocked session")
         # QEMU's inactive-output placeholder differs from the desktop too. While
         # every state remains locked, observe whether the actual varied lock
@@ -3390,7 +3440,7 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
                 break
             time.sleep(0.1)
             state = inventory(f"{label}resume-repaint")
-            if not state["state"]["locked"] or not same_apps(before, state):
+            if not state["state"]["locked"] or not same_apps(expected, state):
                 raise RuntimeError("resume repaint exposed or replaced the session")
             resumed_frame = frame(f"{label}resumed-locked")
         gpu_snapshot("post-resume")
@@ -3403,12 +3453,12 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
         queues_alive = ("virtio_gpu_cmd_res_create_2d" in uploaded
                         and "virtio_gpu_cmd_res_back_attach" in uploaded
                         and bool(re.search(r"virtio_gpu_cmd_set_scanout id 0, res 0x[1-9a-f]", uploaded)))
-        record(f"{test_id}-GPU-UPLOAD", queues_alive,
-               "host trace receives fresh resource creation, backing attachment and nonzero scanout after actual wake")
-        fail_closed = (same_apps(before, resumed)
-                       and difference(base_frame, resumed_frame) > 0.25)
-        record(test_id, fail_closed,
-               f"actual SUSPENDED → system_wakeup, first state locked, fail-closed (differs from desktop), unchanged app IDs/rectangles and process start times")
+        note(f"{test_id}-GPU-UPLOAD", queues_alive,
+             "host trace receives fresh resource creation, backing attachment and nonzero scanout after actual wake")
+        fail_closed = (same_apps(expected, resumed)
+                       and difference(desktop, resumed_frame) > 0.25)
+        note(test_id, fail_closed,
+             f"actual SUSPENDED → system_wakeup, first state locked, fail-closed (differs from desktop), unchanged app IDs/rectangles and process start times")
         log(f"{test_id}-MASK observation (non-gating): real lock mask repainted={repainted}")
         if not fail_closed or not queues_alive:
             raise RuntimeError("resume exposed/replaced the session or fresh host GPU uploads are missing")
@@ -3979,6 +4029,25 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
                      "Restart… by physical keys lists a second account's real logind session by its real "
                      "AccountsService name; a new name and avatar reach the open dialog, and Cancel leaves the session",
                      "end-session-users.json")
+    # V-BACKGROUND-SUSPEND (#360): one more S3 of its own, after every gate
+    # that compares with `before`, and before Log Out ends the session.
+    from vm_background_suspend import run as run_background_suspend
+
+    def background_unlock():
+        if agent.run("inventory")["state"]["locked"]:
+            qmp.keys("esc")
+            qmp.keys("ret")
+            time.sleep(1)
+            qmp.keys("ctrl", "a")
+            qmp.type_text("tuna")
+            qmp.keys("ret")
+            await_state(lambda state: not state["state"]["locked"])
+
+    def background_suspend(**hooks):
+        suspend_and_check("background-", "V-BACKGROUND-SUSPEND", reference=inventory("background-suspend-before"),
+                          base=frame("background-suspend-before"), **hooks)
+
+    run_background_suspend(qmp, agent, evidence, record, read_ppm, background_suspend, background_unlock)
     if orca_failure:
         departing_orca = None
         with open(os.path.join(evidence, "orca-before-logout.json"), "w") as stream:
@@ -4620,13 +4689,32 @@ def run_confirmed_power_gates(qmp, agent_path, out, serial_path, vm, record, *, 
 
     V-PRIVACY-PERSIST (#356) sets privacy keys in the session that Restart…
     ends and reads them back in the next one; V-DATETIME-PERSIST (#359) does
-    the same with a time zone, and V-FOCUS-PERSIST (#347) with the focus
-    policy, set last."""
+    the same with a time zone, V-WORKSPACES-PERSIST (#337) with GNOME
+    Settings' Multitasking keys, and V-FOCUS-PERSIST (#347) with the focus
+    policy, set last. V-CUSTOM-SHORTCUTS and V-NUMLOCK-PERSIST (#346) add a
+    shortcut in Settings and turn Num Lock on there, and need both after the
+    next login. V-NOTIFY-PERSIST (#348) sets per-app notification keys before
+    the focus policy, and sends real notifications in the next session once
+    that policy is the user's own again. V-BACKGROUND-PERSIST (#360) keeps a slideshow and an SVG
+    background over the same reboot, set after all of these. The next session
+    is checked in reverse order: the background while the time zone
+    V-DATETIME-PERSIST set, which its XML's local start time needs, is still in
+    place, and the focus policy is the user's own again before Settings takes
+    keys."""
+    from vm_background_persist import BackgroundPersist
+    from vm_custom_shortcuts import CustomShortcuts, NumlockPersist
     from vm_datetime_persist import DatetimePersist
     from vm_focus_persist import FocusPersist
+    from vm_multitasking import MultitaskingPersist
+    from vm_notify_persist import NotifyPersist
     from vm_retention import PrivacyPersist
-    persists = [kind(os.path.join(out, "lifecycle"), record)
-                for kind in (PrivacyPersist, DatetimePersist, FocusPersist)]
+    evidence = os.path.join(out, "lifecycle")
+    persists = [PrivacyPersist(evidence, record), DatetimePersist(evidence, record),
+                MultitaskingPersist(evidence, record), CustomShortcuts(evidence, record, qmp),
+                NumlockPersist(evidence, record, qmp)]
+    notify = NotifyPersist(evidence, record, qmp)
+    persists += [notify, FocusPersist(evidence, record)]
+    background = BackgroundPersist(qmp, evidence, record, read_ppm)
     scratch_ppm = os.path.join(out, "confirmed-power-greeter.ppm")
     result, agent = {}, None
     gate = "V-RESTART"
@@ -4641,14 +4729,21 @@ def run_confirmed_power_gates(qmp, agent_path, out, serial_path, vm, record, *, 
         return True
 
     def persistence(step):
-        for persist in persists:
+        order = [*persists, background]
+        for persist in order if step == "before" else reversed(order):
             getattr(persist, step)(agent)
             # A probe that timed out leaves its connection unusable; the next
             # probe and the power gates go on with a fresh one, on which the
-            # focus policy first puts the user's values back.
-            if reconnect() and isinstance(persist, FocusPersist):
+            # gate that lost it first closes what it opened and puts the
+            # user's values back.
+            if reconnect() and (persist is background
+                                or isinstance(persist, (CustomShortcuts, NumlockPersist, FocusPersist,
+                                                        NotifyPersist))):
                 persist.recover(agent)
-                reconnect()
+                # Settings must not stay open to take the power menu's keys.
+                if reconnect() and isinstance(persist, CustomShortcuts):
+                    persist.dismiss(agent)
+                    reconnect()
     try:
         agent = guest_agent.GuestAgent(agent_path)
         result["lane_boot"] = agent.run("greeter")["boot_id"]
@@ -4680,8 +4775,20 @@ def run_confirmed_power_gates(qmp, agent_path, out, serial_path, vm, record, *, 
         record(gate, False, f"{type(error).__name__}: {error}")
         if gate == "V-RESTART":
             record("V-POWER-OFF", False, "not run: V-RESTART failed")
+        # A failure here can leave `after` unrun: try the restore with what is
+        # left of the guest; it does nothing once the values are back. Best
+        # effort: the probes need the user's session for gsettings.
+        if agent is not None:
+            for persist in (background, notify):
+                # Waiting for the reboot closed the connection, or the last
+                # restore lost it.
+                try:
+                    reconnect()
+                except (OSError, RuntimeError, ValueError):
+                    pass  # no guest left to answer
+                persist.recover(agent)
     finally:
-        for persist in persists:
+        for persist in (*persists, background):
             persist.finish()
         if agent is not None:
             agent.close()
@@ -6451,13 +6558,31 @@ def main():
                      *CONFIRMED_POWER_GATES):
             results.setdefault(gate, (False, NotReached("the lifecycle never reached the end-session gates")))
 
+        from vm_custom_shortcuts import CustomShortcuts, NumlockPersist
+        from vm_notify_lock import GATE as NOTIFY_LOCK_GATE
+        results.setdefault(NOTIFY_LOCK_GATE, (False, NotReached("the lifecycle never reached the lock-screen notifications")))
+        from vm_notify_app import GATE as NOTIFY_APP_GATE
+        results.setdefault(NOTIFY_APP_GATE, (False, NotReached("the lifecycle never reached the per-app notifications")))
+        from vm_notify_sound import GATE as NOTIFY_SOUND_GATE
+        results.setdefault(NOTIFY_SOUND_GATE, (False, NotReached("the lifecycle never reached the notification sounds")))
+        from vm_notify_persist import GATE as NOTIFY_PERSIST_GATE
+        results.setdefault(NOTIFY_PERSIST_GATE, (False, NotReached("the lifecycle never reached the notification restart gate")))
+        from vm_background_persist import GATE as BACKGROUND_PERSIST_GATE
+        from vm_background_suspend import GATE as BACKGROUND_SUSPEND_GATE
         from vm_datetime_persist import GATE as DATETIME_PERSIST_GATE
         from vm_focus_persist import GATE as FOCUS_PERSIST_GATE
+        from vm_multitasking import PERSIST_GATE as WORKSPACES_PERSIST_GATE
         from vm_retention import GATE as RETENTION_GATE, PERSIST_GATE
         for gate in (RETENTION_GATE, PERSIST_GATE):
             results.setdefault(gate, (False, NotReached("the lifecycle never reached the privacy retention gates")))
         results.setdefault(DATETIME_PERSIST_GATE, (False, NotReached("the lifecycle never reached the time zone restart gate")))
+        results.setdefault(WORKSPACES_PERSIST_GATE,
+                           (False, NotReached("the lifecycle never reached the Multitasking restart gate")))
         results.setdefault(FOCUS_PERSIST_GATE, (False, NotReached("the lifecycle never reached the focus policy restart gate")))
+        results.setdefault(BACKGROUND_PERSIST_GATE, (False, NotReached("the lifecycle never reached the background restart gate")))
+        results.setdefault(BACKGROUND_SUSPEND_GATE, (False, NotReached("the lifecycle never reached the background suspend gate")))
+        results.setdefault(CustomShortcuts.GATE, (False, NotReached("the lifecycle never reached the custom shortcut restart gate")))
+        results.setdefault(NumlockPersist.GATE, (False, NotReached("the lifecycle never reached the Num Lock restart gate")))
 
         results.setdefault(PANEL_LAYOUT_GATE, (False, NotReached("the tour never reached the installed panel layout gate")))
         results.setdefault(STATUS_CLICK_GATE, (False, NotReached("the tour never reached the status area click gate")))

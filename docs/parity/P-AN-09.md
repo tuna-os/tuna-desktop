@@ -17,6 +17,8 @@
 - proof:G-OSK-POPUP-CLOSE
 - proof:G-GREETER-MENU-MOTION
 - proof:G-GREETER-MENU-CLOSE
+- proof:G-GREETER-OSK-POPUP-CLOSE
+- proof:G-GREETER-TOOLTIP-CLOSE
 - cargo:boxpointer::tests::login_menus_follow_gnome_51_boxpointer_open
 - cargo:boxpointer::tests::reduced_motion_keeps_only_the_login_menus_fade
 - cargo:login_screen_menus_open_as_boxpointers
@@ -31,12 +33,24 @@
 - cargo:transient::tests::a_menu_taking_over_from_another_opens_fade_only
 - cargo:transient::tests::boxpointer_transform_orients_rise_and_pivot_by_arrow_side
 - cargo:transient::tests::modal_and_lightbox_fade_over_100_ms_and_respect_motion_policy
+- cargo:transient::tests::a_panel_menu_opens_as_in_the_gnome_51_capture
+- cargo:transient::tests::the_osd_fades_as_in_the_gnome_51_capture
+- cargo:transient::tests::the_osd_level_moves_as_in_the_gnome_51_capture
+- cargo:transient::tests::a_banner_drops_in_as_in_the_gnome_51_capture
+- cargo:transient::tests::a_modal_dialog_fades_as_in_the_gnome_51_capture
+- cargo:transient::tests::a_quick_settings_submenu_moves_as_in_the_gnome_51_capture
+- cargo:transient::tests::the_quick_settings_menu_dims_as_in_the_gnome_51_capture
+- cargo:switcher::tests::switcher_thumbnails_fade_in_as_in_the_gnome_51_capture
+- cargo:switcher::tests::the_switcher_popup_fades_out_as_in_the_gnome_51_capture
+- cargo:qs_grid_tests::actual_gtk_every_grid_toggle_dims_under_any_open_menu
 - cargo:menu_close::tests::closes_with_gnome_51_boxpointer_curve
+- cargo:menu_close::tests::a_panel_menu_closes_as_in_the_gnome_51_capture
 - cargo:menu_close::tests::fade_only_and_reduced_motion_drop_the_rise
 - cargo:menu_close::tests::shrinks_about_the_top_centre_and_rises
 - cargo:menu_close::tests::a_menu_above_its_button_drops_and_shrinks_about_its_bottom_centre
 - cargo:the_shells_bar_keyboard_and_the_login_screen_have_boxpointer_menus
-- cargo:only_the_keyboards_popups_are_menus_without_a_grab
+- cargo:a_grabbed_popup_is_a_menu_and_the_bars_others_are_tooltips
+- cargo:the_login_keyboards_popups_are_menus_and_its_tooltips_are_not
 - cargo:menu_close::tests::only_a_panel_menu_answers_an_unanimated_request
 - cargo:menu_close::tests::a_keyboard_popup_opened_again_on_its_key_replaces_the_close
 - cargo:a_menu_flipped_above_its_button_stands_above_it
@@ -50,6 +64,13 @@
 - cargo:transient::tests::menus_close_as_boxpointer_from_where_they_stand
 - cargo:transient::tests::a_hidden_buttons_menu_closes_unanimated
 - cargo:transient::gtk_menu_tests::actual_gtk_popup_submenus_ease_open_and_closed
+- cargo:transient::tests::a_reopened_submenu_grows_from_where_it_stands_then_fades_in
+- cargo:transient::tests::a_submenu_closes_from_where_it_stands
+- cargo:transient::gtk_menu_tests::actual_gtk_quick_submenus_reopen_from_where_they_stand
+- cargo:card_expand::tests::a_card_expands_and_collapses_over_200_ms
+- cargo:card_expand::tests::a_reversed_card_starts_from_its_drawn_frame
+- cargo:card_expand::tests::a_card_lands_at_once_with_animations_off
+- cargo:notify::gtk_action_lifecycle_tests::actual_gtk_cards_expand_and_collapse_with_motion
 - cargo:transient::gtk_menu_tests::actual_gtk_menus_close_at_once_and_switch_fade_only
 - cargo:menu_close::tests::a_hidden_buttons_close_pairs_whichever_arrives_first
 - cargo:menu_close::tests::an_unanimated_request_waits_for_its_popup_and_is_recorded
@@ -70,10 +91,19 @@ a panel button hidden under its open menu closes it unanimated as `PanelMenu.But
 The window menu opens with BoxPointer's fade alone and closes with its full close over 150 ms (`windowMenu.js:239`, `crates/shell-gtk/src/window_menu.rs`, G-TRANSIENT-SETTLE).
 Popup submenus (wired adapters' `NMSectionItem`, IBus property menus) open and close as `PopupSubMenu` (`popupMenu.js:1265-1342`): height and arrow (0→90°, −90° right to left) ease out expo over 250 ms from where they stand, no animation when the menu must scroll, Left closes back to the item, the item carries the expanded state and a labelled group holds item and rows;
 GNOME animates the height under Reduced Motion too, so only animations off lands it (`crates/shell-gtk/src/transient.rs` `PopupSubmenu`, actual-GTK X11 test in CI; G-NM-WIRED opens a second adapter's submenu and G-TRANSIENT-SETTLE checks `popup-submenu:250`, `message:100` and `message-group:200`).
-Quick-settings submenus grow then fade over 400 ms;
+Quick-settings submenus grow then fade over 400 ms, each 200 ms step ease-out cubic (closing: fade, then shrink), their height rounded up to whole pixels; the menu dims to 60% over 400 ms ease-out quad and starts to undim as the submenu starts to close; every menu in the panel dims it (the toggles', power, sound output and input, brightness), and closing one leaves it dimmed under another that is open (actual-GTK `QS-DIM` test);
 Reduced Motion keeps only the fades and animations off lands them at once (`crates/shell-gtk/src/transient.rs`, G-TRANSIENT-SETTLE, G-TRANSIENT-OFF).
+A quick-settings submenu reopened while closing goes on as `QuickToggleMenu.open` does: its content goes clear, its height eases out cubic from where it stands over 200 ms times the share still to grow, then the content fades in over 200 ms, and the menu dims again (actual-GTK `SUBMENU-REOPEN` test).
+Closing, as `QuickToggleMenu.close` does, goes on from the drawn frame, also mid-open or mid-reopen: the content fades from its opacity over 200 ms times that opacity, then the height shrinks over 200 ms.
+A notification card, banner or date-menu, expands and collapses as `Message.expand`/`unexpand` (`messageList.js`): over 200 ms the body's height and the action area's vertical scale (with its share of the layout, as `ScaleLayout`) ease out quad and the expand button turns 180° ease-out cubic, Clutter's default;
+a shrinking body keeps its expanded lines until it ends, a reversal starts from the drawn height and angle, and Reduced Motion and animations off land it at once (`crates/shell-gtk/src/card_expand.rs`, actual-GTK `CARD-EXPAND` test, G-TRANSIENT-SETTLE); it is not paired with a GNOME capture.
 The on-screen keyboard's extended-key and language popups (`keyboard.js:289,1462`, FULL BoxPointer above the key via `boxpointer_transform`) open as bottom-arrow BoxPointers in the shell (`tuna_osk::view::set_popover_factory`, `MenuPopover`, `G-OSK-POPUP-MOTION` samples 0/75/150 ms on the proof clock with +6→0 px rise and 96%→100% scale, and checks the language popup opens with BoxPointer motion).
 The shell keyboard's popups close with the full `BoxPointer.close` (`keyboard.js:80-125,293`), drawn by the compositor as the panel menus are: they take no grab (`NoGrabPopup`), so every popup directly on the keyboard's layer counts as a menu (`BoxPointerLayer::Keyboard`), and they drop 6px toward the key about their bottom centre; G-OSK-POPUP-CLOSE samples the extended-key popup at 0/75/150 ms on the proof clock after the accessible tree has lost it and its key is typed, checks the language popup starts the same close, and covers the fade alone under Reduced Motion and no close with animations off.
 The login screen's menus (accessibility, keyboard, quick settings, Login Options) and its on-screen keyboard's popups open with the same curve and drawing (`tuna_osk::boxpointer`), turned to the side of the button GTK put the menu on, and follow `enable-animations` and `reduced-motion` live: G-GREETER-MENU-MOTION reads the running greeter's frames for a menu above and one below its button, and an actual-GTK X11 test in CI covers both sides and all three motion levels.
 The login screen's menus close with `BoxPointer.close` too, drawn by the compositor in greeter mode as the shell's panel menus are, a menu above its button dropping 6px about its bottom centre: G-GREETER-MENU-CLOSE samples the Accessibility (above) and System (below) menus at 0/75/150 ms on the proof clock, the fade alone under Reduced Motion and no close with animations off.
-Remains: menu close is sampled as compositor state rather than pixels, the OSD's fade, level ease and panel-menu rise are proven by trace timings and unit frames rather than pixel captures, popup submenu frames are proven under X11 GTK only and no proof drives an IBus property submenu, the login screen's on-screen keyboard popups close at once instead of with `BoxPointer.close`, as they take no grab and share the greeter's layer with tooltips, and no proof opens a keyboard popup at the login screen, and paired GNOME 51 intermediate-frame captures remain missing: the capture of the panel menu, OSD, notification banner and modal dialog with its lightbox is scripted (`scripts/tuna-gnome-reference --transient-motion`) and recorded by `.github/workflows/gnome-motion-reference.yml`, but no reference is committed yet ([#501](https://github.com/tuna-os/tuna-desktop/issues/501))
+The login screen keyboard's extended-key popups (its prompt keyboard has no language menu) close with the full `BoxPointer.close` too: they take no grab and share the greeter's layer with tooltips, so the compositor tells them by their positioner, which GTK sends above the key for these popovers and below for every tooltip (`BoxPointerLayer::menu_kind`). G-GREETER-OSK-POPUP-CLOSE samples e's popup at 0/75/150 ms on the proof clock and reopens it mid-close, and G-GREETER-TOOLTIP-CLOSE checks that the Accessibility button's tooltip, flipped above it, is retained as no menu and leaves no close. GTK's own ungrabbed popovers above a text entry (the touch selection bubble and magnifier) are positioned the same way and so also close with this motion, which no proof covers.
+The panel menu's open and close, the OSD's fades and level, the banner dropping in and the modal dialog's fades are paired with a GNOME Shell 51.2 capture (`tests/gnome-reference/transient-motion-reference.json`, five times per transition, recorded by `.github/workflows/gnome-motion-reference.yml` run 51555991016 in image `13a32a18b239`, `gnome-shell-51.2-1.fc45` and `mutter-51.2-1.fc45`).
+Unit tests compare the durations, easing modes and every sampled opacity, scale, offset, menu pivot and level value of the functions Tuna draws with, and G-TRANSIENT-CLOSE-CLOCK compares the running compositor's menu close with it at 75 ms; this pairs values and timing, not Tuna's pixels.
+The quick-settings submenu with the menu's dim and Alt+Tab's thumbnail fade-in and popup fade-out are paired with a second GNOME Shell 51.2 capture (`tests/gnome-reference/popup-motion-reference.json`, `.github/workflows/gnome-motion-reference.yml` run 51628801683, image `526d2a699eb5`, `gnome-shell-51.2-1.fc45`, `mutter-51.2-1.fc45` and `gtk4-4.24.2-2.fc45`): unit tests compare durations, step order, easing modes, the submenu's height in pixels, its content opacity, the dim of GNOME's brightness effect against style.css's curve and 60% filter, and both Alt+Tab opacities to within the one level of 255 by which GNOME cuts short what Tuna's wire rounds.
+GNOME puts the moving banner on whole pixels, rounded down, so its offset is compared after the same rounding: Tuna's curve, unrounded, stands at 8.95 and 6.54 px where GNOME drew 8 and 6 px (100 and 150 ms).
+Remains: menu close is sampled as compositor state rather than pixels, the OSD's fade, level ease and panel-menu rise are proven by trace timings and unit frames rather than pixel captures, popup submenu frames are proven under X11 GTK only and no proof drives an IBus property submenu, the banner sliding out is not paired, as its opacity differs from the capture: while GNOME's ease-out-back curve overshoots, its 8-bit opacity wraps round below zero to 234 and 240 of 255 at 100 and 150 ms where Tuna's `banner_leave` stays at 0 (the banner is hidden behind the top bar by then: GNOME's frames at 100, 150 and 200 ms are identical), the lightbox is paired only in having no fade of its own inside the dialog (GNOME's shade is a radial effect at brightness 0.5 and sharpness 0.7, Tuna's a CSS background, and the two are not compared), the dim is a CSS filter on the toggles with the panel's colours changed beside it, where GNOME's effect darkens the whole menu but the submenu, and only its amount and curve are compared, not which pixels it covers; GTK snaps that CSS transition under Reduced Motion and it ignores the slow-down factor; the other surfaces of this row have no GNOME 51 capture; app (xdg) popovers are not a gap, as GNOME 51 applies no transition to them (Mutter types every `xdg_popup` `META_WINDOW_DROPDOWN_MENU`, `src/wayland/meta-wayland-xdg-shell.c`, and gnome-shell animates the mapping and destroying of normal, dialog and modal-dialog windows only, `js/ui/windowManager.js` `_mapWindow` and `_destroyWindow`); and no Tuna frame is compared with GNOME's in pixels ([#501](https://github.com/tuna-os/tuna-desktop/issues/501))

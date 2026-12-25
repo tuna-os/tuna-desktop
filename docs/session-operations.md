@@ -192,9 +192,11 @@ GNOME 51. It shows only when AccountsService reports more than one user
 (`HasMultipleUsers`), your graphical session's logind seat can hold several
 sessions (`CanMultiSession`), the session is not locked, and
 `org.gnome.desktop.lockdown disable-user-switching` is off. Choosing it locks
-the screen (unless `disable-lock-screen` is set, as in GNOME), then, as libgdm
-does, activates GDM's login screen already on the seat or, on `seat0`, asks GDM
-for a new one (`CreateTransientDisplay`). If that fails, the shell logs
+the screen (unless `disable-lock-screen` is set, as in GNOME). Once the
+compositor reports the session locked it, as libgdm does, activates GDM's login screen already on the seat or, on `seat0`, asks GDM
+for a new one (`CreateTransientDisplay`). If the session is not locked within
+five seconds, the shell logs `not switching` and you stay where you are, even
+if the lock comes later. If going to the login screen fails, the shell logs
 `switch user failed` and you stay in your session, still locked
 (`crates/shell-gtk/src/user_switch.rs`).
 

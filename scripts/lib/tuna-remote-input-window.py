@@ -5,8 +5,8 @@ import sys
 from pathlib import Path
 import gi
 gi.require_version('Gtk', '4.0')
-from gi.repository import Gtk, GLib
-state = {'keys': [], 'buttons': []}
+from gi.repository import Gdk, Gtk, GLib
+state = {'keys': [], 'buttons': [], 'touches': []}
 output = Path(sys.argv[1])
 def save():
     temporary = output.with_suffix(".tmp")
@@ -19,6 +19,18 @@ def key(_controller, keyval, keycode, _mods):
 def button(gesture, _count, x, y):
     state['buttons'].append({'button': gesture.get_current_button(), 'x': x, 'y': y})
     save()
+TOUCH = {Gdk.EventType.TOUCH_BEGIN: 'begin', Gdk.EventType.TOUCH_UPDATE: 'update',
+         Gdk.EventType.TOUCH_END: 'end', Gdk.EventType.TOUCH_CANCEL: 'cancel'}
+def touch(controller, _event):
+    # PyGObject passes the signal's GdkEvent, which is not a GObject, as None.
+    event = controller.get_current_event()
+    kind = TOUCH.get(event.get_event_type())
+    if kind:
+        # A cancel has no position.
+        ok, x, y = event.get_position()
+        state['touches'].append({'type': kind, 'x': x if ok else None, 'y': y if ok else None})
+        save()
+    return False
 def activate(app):
     window = Gtk.ApplicationWindow(application=app, title='Remote Input Proof')
     window.set_default_size(1000, 650)
@@ -35,6 +47,10 @@ def activate(app):
     click.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
     click.connect('pressed', button)
     window.add_controller(click)
+    touches = Gtk.EventControllerLegacy()
+    touches.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+    touches.connect('event', touch)
+    window.add_controller(touches)
     window.present()
     entry.grab_focus()
     save()

@@ -40,7 +40,9 @@ Accessibility trees, compositor states, screenshots, `bus.jsonl` and logs stay i
 the `stock-custom-shortcuts` artifact subdirectory, including on failure.
 
 This is a nested packaged session with Fedora 45's Settings and gsd-media-keys,
-not the shipped image, and no login happens. The lock screen and an absent
+not the shipped image, and no login happens: Add, a press across a reboot and
+login, and Remove on the installed image are V-CUSTOM-SHORTCUTS
+([vm-lifecycle.md](../../docs/vm-lifecycle.md)). The lock screen and an absent
 gsd-media-keys are covered by G-GSD-CUSTOM-LOCK and G-GSD-CUSTOM-RESTART.
 
 Primary control references:

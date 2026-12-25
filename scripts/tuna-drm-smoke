@@ -16,6 +16,10 @@
 #              starts is among its input devices within 10 s, with no input
 #              event sent (libinput's startup queue is drained at once)
 #   D-IDLE     an unchanged scene stops redundant scanout submissions
+#   D-SMALL-DAMAGE with no client an idle window adds no frames; a window
+#              damaging 16x16 px ten times a second (a spinner) costs at most
+#              one frame per commit, so the shell draws nothing in response.
+#              The compositor's CPU time per frame is kept, with no threshold
 #   D-FRAMES   a real active Wayland client receives 240 page-flip presentations
 #   D-GPU-RESET a proof-injected GPU reset rebuilds the renderer while the
 #              compositor and its native client continue presenting frames
@@ -71,6 +75,18 @@
 #              same pixels, moved by the input thread; after the stall the
 #              pointer and the plane are at that position, so no motion is
 #              lost or counted twice (#1931, ADR 0015)
+#   D-CURSOR-CONSTRAINED last in that session, the same stall while the
+#              input thread may not move the plane: a fullscreen client's
+#              zwp_locked_pointer_v1 holds the kernel's plane at its exact
+#              position during and after the stall; with the lock destroyed
+#              the same motion moves it (the control); and on the lock
+#              screen, whose cursor is composited, the plane has no
+#              framebuffer and gets none (#1931, ADR 0015)
+#   D-CURSOR-SCALED in a session of its own with TUNA_HW_CURSOR=1 at scale 2
+#              the kernel's cursor plane has a framebuffer, and injected
+#              logical motion moves it by twice as many physical pixels, both
+#              with the main loop running and while it is held (#1931,
+#              ADR 0015)
 #   D-DIRECT-SCANOUT with TUNA_DIRECT_SCANOUT=1 the kernel's primary plane
 #              (debugfs) reads a fullscreen client's own dmabuf, told from
 #              the compositor's buffers by its pitch, for 60 frames and
@@ -99,6 +115,10 @@
 #              is offered no wp_tearing_control_manager_v1 and none of its
 #              frames is flipped async; tearing itself needs a physical
 #              GPU (#2660)
+#   D-CURSOR-COST the same sampler moves an emulated mouse of its own and
+#              reports CPU and GPU time per second and per motion event, with
+#              the pointer on the cursor plane (TUNA_HW_CURSOR=1) and drawn
+#              into the frame (without it)
 #   D-TABLET   an emulated (uinput, ADR 0008) Wacom Cintiq 22HD pen and pad
 #              (P-IN-05): libwacom identity and pen/pad pairing, a GTK 4
 #              GtkGestureStylus client's position, pressure, tilt and tool
@@ -205,13 +225,15 @@ ROOT="$(cd -- "$(dirname -- "$0")/.." && pwd)"
 . "$ROOT/scripts/lib/colord-startup.sh"
 # shellcheck source=scripts/lib/tuna-state-snapshot.sh
 . "$ROOT/scripts/lib/tuna-state-snapshot.sh"
+# shellcheck source=scripts/lib/drm_main_loop_stall.sh
+. "$ROOT/scripts/lib/drm_main_loop_stall.sh"
 ARTIFACTS="$ROOT/drm-smoke-artifacts"
 SECONDS_UP=20
 while [ $# -gt 0 ]; do
     case "$1" in
         --artifacts) ARTIFACTS="$2"; shift 2 ;;
         --seconds) SECONDS_UP="$2"; shift 2 ;;
-        --help|-h) sed -n '2,197p' "$0"; exit 0 ;;
+        --help|-h) sed -n '2,207p' "$0"; exit 0 ;;
         *) echo "tuna-drm-smoke: unknown argument $1" >&2; exit 1 ;;
     esac
 done
@@ -388,7 +410,8 @@ echo "tuna-drm-smoke: building"
 cargo build --quiet --manifest-path "$ROOT/Cargo.toml" -p tuna-compositor -p tuna-shell-gtk -p tuna-x11-frames
 # `--example` alone would build only the example, so it is a second build.
 cargo build --quiet --manifest-path "$ROOT/Cargo.toml" -p tuna-compositor \
-    --example tuna-color-pixel-client --example tuna-scanout-client
+    --example tuna-color-pixel-client --example tuna-scanout-client \
+    --example tuna-pointer-lock-client --example tuna-small-damage-client
 "$ROOT/scripts/tuna-frame-pacer-build" "$ARTIFACTS/frame-pacer"
 # D-LEASE's client, built like the frame pacer from the system protocol XML.
 LEASE_PROBE="$ARTIFACTS/lease-probe/tuna-drm-lease-probe"
@@ -489,7 +512,7 @@ env -u DISPLAY -u WAYLAND_DISPLAY \
     XDG_RUNTIME_DIR="$RUNTIME" \
     XDG_STATE_HOME="$ARTIFACTS/state" XDG_DATA_HOME="$ARTIFACTS/data" \
     LIBSEAT_BACKEND=seatd \
-    TUNA_DRM_DEVICE="$CARD" TUNA_COMPOSITOR_STATE="$CSTATE" \
+    TUNA_DRM_DEVICE="$CARD" TUNA_COMPOSITOR_STATE="$CSTATE" TUNA_REDRAW_STATS=1 \
     "$ROOT/target/debug/tuna-compositor" --backend drm --socket tuna-drm-smoke \
     --shell-bin "$ROOT/target/debug/tuna-shell-gtk" >"$LOG" 2>&1 7>&- &
 COMP_PID=$!
@@ -578,6 +601,27 @@ if [ "$initial_frames" -lt 1 ] || [ "$((initial_frames - reveal_frames))" -gt 10
     fail D-IDLE "unchanged shell should submit initial frames then sleep, got $initial_frames ($reveal_frames for the startup reveal)"
 fi
 pass D-IDLE "$initial_frames initial frames ($reveal_frames for the startup reveal) over $SECONDS_UP additional idle seconds; no continuous repaint"
+# D-SMALL-DAMAGE: one small animating client, a terminal spinner's shape,
+# costs at most one frame per commit, so nothing else (the shell included)
+# draws in response, and by the TUNA_REDRAW_STATS line no other surface, shell
+# layers included, commits. drm_small_damage.py keeps each measurement inside
+# one minute, where the panel clock does not redraw.
+SMALL_DAMAGE="$ROOT/scripts/lib/drm_small_damage.py"
+python3 "$SMALL_DAMAGE" idle --state "$CSTATE" >"$ARTIFACTS/small-damage-idle.txt" 2>&1 ||
+    fail D-SMALL-DAMAGE "$(cat "$ARTIFACTS/small-damage-idle.txt")"
+SMALL_DAMAGE_LOG="$ARTIFACTS/small-damage-client.log"
+env -u DISPLAY -u WAYLAND_SOCKET XDG_RUNTIME_DIR="$RUNTIME" WAYLAND_DISPLAY=tuna-drm-smoke \
+    "$ROOT/target/debug/examples/tuna-small-damage-client" >"$SMALL_DAMAGE_LOG" 2>&1 &
+CLIENT_PID=$!
+python3 "$SMALL_DAMAGE" busy --state "$CSTATE" --client-pid "$CLIENT_PID" \
+    --client-log "$SMALL_DAMAGE_LOG" --compositor-pid "$COMP_PID" \
+    --cost "$ARTIFACTS/small-damage-cost.json" --compositor-log "$LOG" \
+    >"$ARTIFACTS/small-damage-busy.txt" 2>&1 ||
+    fail D-SMALL-DAMAGE "$(cat "$ARTIFACTS/small-damage-busy.txt"; tail -n 3 "$SMALL_DAMAGE_LOG")"
+kill "$CLIENT_PID"
+wait "$CLIENT_PID" 2>/dev/null || true
+CLIENT_PID=""
+pass D-SMALL-DAMAGE "$(cat "$ARTIFACTS/small-damage-idle.txt"); $(cat "$ARTIFACTS/small-damage-busy.txt")"
 # Resume real native presentation at the default scale as well as 200% below.
 timeout 20s env -u WAYLAND_SOCKET XDG_RUNTIME_DIR="$RUNTIME" WAYLAND_DISPLAY=tuna-drm-smoke \
     "$ARTIFACTS/frame-pacer/tuna-frame-pacer" >"$ARTIFACTS/presentation.json" \
@@ -1174,9 +1218,6 @@ state() {
 # libinput's own configuration back from the compositor's input_devices
 # snapshot, never the settings echo.
 kill "$DBUS_PID" 2>/dev/null || true
-POINTER_LOG="$ARTIFACTS/compositor-pointer.log"
-CSTATE="$ARTIFACTS/compositor-state-pointer.json"
-POINTER_EMU_OUT="$ARTIFACTS/pointer-emulator.log"
 mkdir -p "$ARTIFACTS/config-pointer" "$ARTIFACTS/schemas-pointer"
 cp "$ROOT/tests/settings/gnome51-peripherals-pointer.gschema.xml" "$ARTIFACTS/schemas-pointer/"
 glib-compile-schemas "$ARTIFACTS/schemas-pointer"
@@ -1189,7 +1230,25 @@ dbus-daemon --session --fork --print-address=1 --print-pid=1 >"$ARTIFACTS/dbus-p
 DBUS_SESSION_BUS_ADDRESS="$(sed -n 1p "$ARTIFACTS/dbus-pointer.txt")"
 DBUS_PID="$(sed -n 2p "$ARTIFACTS/dbus-pointer.txt")"
 export DBUS_SESSION_BUS_ADDRESS
-LOG="$POINTER_LOG"
+# The pointer-settings and hot-corner sessions run once without
+# TUNA_HW_CURSOR and once with it (#1931, ADR 0015 slice (d)(ii)). The second
+# pass's gate lines, their ids repeating the first's, and its logs and
+# states go under hw-cursor/.
+HW_ASSERTIONS="$ARTIFACTS/hw-cursor/assertions.txt"
+mkdir -p "$ARTIFACTS/hw-cursor"
+: >"$HW_ASSERTIONS"
+pointer_hw=""
+# hw_cursor_check GATE: the flag reached the compositor.
+hw_cursor_check() {
+    hw_found="$(python3 "$ROOT/scripts/lib/drm_hw_cursor.py" check "$COMP_PID" "$CSTATE" 2>&1)" ||
+        fail "$1" "$hw_found"
+}
+# hw_cursor_refusals GATE LOG: no plane call was refused, after which the
+# sessions would have run on with the composited cursor.
+hw_cursor_refusals() {
+    hw_found="$(python3 "$ROOT/scripts/lib/drm_hw_cursor.py" refusals "$2" 2>&1)" ||
+        fail "$1" "$hw_found"
+}
 start_pointer_session() {
     rm -f "$CSTATE"
     # The restarted compositor and its shell must not retain the emulator's
@@ -1197,6 +1256,7 @@ start_pointer_session() {
     env -u DISPLAY -u WAYLAND_DISPLAY \
         XDG_RUNTIME_DIR="$RUNTIME" XDG_STATE_HOME="$ARTIFACTS/state" XDG_DATA_HOME="$ARTIFACTS/data" \
         LIBSEAT_BACKEND=seatd TUNA_DRM_DEVICE="$CARD" TUNA_COMPOSITOR_STATE="$CSTATE" \
+        ${pointer_hw:+TUNA_HW_CURSOR=1} \
         "$ROOT/target/debug/tuna-compositor" --backend drm --socket tuna-drm-pointer \
         --shell-bin "$ROOT/target/debug/tuna-shell-gtk" 7>&- >>"$POINTER_LOG" 2>&1 &
     COMP_PID=$!
@@ -1204,7 +1264,19 @@ start_pointer_session() {
         fail D-POINTER-SETTINGS "the pointer session never lit its output"
     state '.layers | any(.namespace == "tuna-panel")' 30 ||
         fail D-POINTER-SETTINGS "the GTK shell never mapped its panel"
+    if [ -n "$pointer_hw" ]; then hw_cursor_check D-POINTER-SETTINGS; fi
 }
+for pointer_hw in "" 1; do
+pointer_out="$ARTIFACTS"
+if [ -n "$pointer_hw" ]; then
+    pointer_out="$ARTIFACTS/hw-cursor"
+    ASSERTIONS="$HW_ASSERTIONS"
+    rm -f "$ARTIFACTS/pointer-emulator.fifo"
+fi
+POINTER_LOG="$pointer_out/compositor-pointer.log"
+CSTATE="$pointer_out/compositor-state-pointer.json"
+POINTER_EMU_OUT="$pointer_out/pointer-emulator.log"
+LOG="$POINTER_LOG"
 start_pointer_session
 
 # The emulator answers one line per command on the pipe. Only uinput
@@ -1249,7 +1321,7 @@ device() {
     state "[.input_devices[]? | select($1)] | length == 1 and all($2)" "${3:-10}" && return 0
     # Name the device that missed and its libinput state at that moment.
     echo "D-POINTER-SETTINGS mismatch on $1: $(jq -c "[.input_devices[]? | select($1)]" "$CSTATE")" |
-        tee -a "$ARTIFACTS/pointer-mismatch.txt" >&2
+        tee -a "$pointer_out/pointer-mismatch.txt" >&2
     return 1
 }
 speed() { echo "(.accel_speed > $1 - 0.01 and .accel_speed < $1 + 0.01)"; }
@@ -1346,7 +1418,7 @@ pointer_applied() {
 }
 pointer_applied ||
     fail D-POINTER-SETTINGS "live GNOME keys did not reach each class's libinput state: $(jq -c '.input_devices' "$CSTATE")"
-cp "$CSTATE" "$ARTIFACTS/pointer-applied.json"
+cp "$CSTATE" "$pointer_out/pointer-applied.json"
 AVAILABILITY="$(jq -r '[.input_devices[] | select(.name | startswith("Tuna D-POINTER") or . == "Synaptics TM3053-004")
     | "\(.name): custom \(.accel_custom_available), middle \(.middle_emulation_available), typing \(.dwt_available), typing timeout \(.dwt_timeout_available)"] | join("; ")' "$CSTATE")"
 pass D-POINTER-SETTINGS "live mouse, trackball, pointing-stick and touchpad keys reach each device's libinput state with Mutter 51's class rules; drag lock $DRAG_LOCK; $AVAILABILITY"
@@ -1398,6 +1470,9 @@ kill -TERM "$COMP_PID"
 wait "$COMP_PID" || true
 COMP_PID=""
 if grep -q panicked "$POINTER_LOG"; then fail D-NOPANIC "panic in the pointer sessions"; fi
+if [ -n "$pointer_hw" ]; then hw_cursor_refusals D-POINTER-SETTINGS "$POINTER_LOG"; fi
+done
+ASSERTIONS="$ARTIFACTS/assertions.txt"
 if [ -n "$POINTER_SCHEMA_DIR_BEFORE" ]; then
     GSETTINGS_SCHEMA_DIR="$POINTER_SCHEMA_DIR_BEFORE"
 else
@@ -1424,14 +1499,19 @@ LOG="$CORNER_LOG"
 # compositor_threads: the names of the compositor's threads, one per line.
 # One may end while its name is read.
 compositor_threads() { cat /proc/"$COMP_PID"/task/*/comm 2>/dev/null || true; }
-# corner_run DIRECTION PHASE [LOCALE]
+# corner_run DIRECTION PHASE [LOCALE], with TUNA_HW_CURSOR=1 when corner_hw
+# is set. Its states and logs go to corner_out, its compositor's and client's
+# to CORNER_LOG and CORNER_CLIENT_LOG.
+corner_hw=""
+corner_out="$ARTIFACTS"
 corner_run() {
     corner_dir=$1 phase=$2
-    CSTATE="$ARTIFACTS/compositor-state-corner-$corner_dir.json"
+    CSTATE="$corner_out/compositor-state-corner-$corner_dir.json"
     rm -f "$CSTATE"
     env -u DISPLAY -u WAYLAND_DISPLAY ${3:+LANG="$3" LANGUAGE="${3%%_*}" LC_ALL="$3"} \
         XDG_RUNTIME_DIR="$RUNTIME" XDG_STATE_HOME="$ARTIFACTS/state-corner" XDG_DATA_HOME="$ARTIFACTS/data" \
         LIBSEAT_BACKEND=seatd TUNA_DRM_DEVICE="$CARD" TUNA_COMPOSITOR_STATE="$CSTATE" TUNA_SCALE=1.25 \
+        ${corner_hw:+TUNA_HW_CURSOR=1} \
         "$ROOT/target/debug/tuna-compositor" --backend drm --socket tuna-drm-corner \
         --shell-bin "$ROOT/target/debug/tuna-shell-gtk" >>"$CORNER_LOG" 2>&1 &
     COMP_PID=$!
@@ -1447,7 +1527,7 @@ corner_run() {
         state '(.right_to_left | not) and .hot_corners' 10 || fail "$phase" "the left-to-right session did not take the corner policy"
         SIGN=1
     fi
-    POINTER_EMU_OUT="$ARTIFACTS/corner-emulator-$corner_dir.log"
+    POINTER_EMU_OUT="$corner_out/corner-emulator-$corner_dir.log"
     rm -f "$ARTIFACTS/corner-emulator.fifo"
     start_pointer_emulator "$ARTIFACTS/corner-emulator.fifo"
     pemu add mouse
@@ -1457,7 +1537,9 @@ corner_run() {
     threads="$(compositor_threads)"
     printf '%s\n' "$threads" | grep -qx tuna-compositor ||
         fail D-INPUT-THREAD "cannot read the compositor's threads: $threads"
-    if printf '%s\n' "$threads" | grep -qx tuna-input; then
+    if [ -n "$corner_hw" ]; then
+        hw_cursor_check "$phase"
+    elif printf '%s\n' "$threads" | grep -qx tuna-input; then
         fail D-INPUT-THREAD "a session without TUNA_HW_CURSOR has an input thread"
     fi
     # Without TUNA_VRR nothing is reported of it (D-VRR).
@@ -1510,7 +1592,7 @@ corner_run() {
         fail "$phase" "100 px of pressure within 1000 ms did not open the overview"
     at 10 0 || fail "$phase" "the barrier did not hold the pointer at the corner"
     overview=true r0=$((r0 + 1))
-    cp "$CSTATE" "$ARTIFACTS/corner-opened-$corner_dir.json"
+    cp "$CSTATE" "$corner_out/corner-opened-$corner_dir.json"
     # A held barrier stays triggered: more pressure does nothing.
     cm 0 -10 15 20
     quiet "pressure on the held barrier"
@@ -1537,7 +1619,7 @@ corner_run() {
     # A fullscreen window blocks the corner (HotCorner._toggleOverview).
     windows="$(jq '.windows | length' "$CSTATE")"
     env -u DISPLAY XDG_RUNTIME_DIR="$RUNTIME" WAYLAND_DISPLAY=tuna-drm-corner GDK_BACKEND=wayland \
-        python3 "$ROOT/scripts/lib/tuna-tablet-client.py" >"$CORNER_CLIENT_LOG" 2>"$ARTIFACTS/corner-client.stderr" &
+        python3 "$ROOT/scripts/lib/tuna-tablet-client.py" >"$CORNER_CLIENT_LOG" 2>"$corner_out/corner-client.stderr" &
     CLIENT_PID=$!
     state ".windows | length == $((windows + 1))" 20 || fail "$phase" "the fullscreen client never mapped"
     approach
@@ -1567,6 +1649,23 @@ locale -a | grep -qix 'he_IL.utf-\?8' ||
     fail D-HOT-CORNER-RTL "no he_IL.UTF-8 locale (install language-pack-he-base and language-pack-gnome-he-base)"
 corner_run rtl D-HOT-CORNER-RTL he_IL.UTF-8
 pass D-HOT-CORNER-RTL "in a Hebrew session GTK is right-to-left and the barrier is at the top-right with the same threshold, timeout, sliding filter and fullscreen guard; the top-left has none"
+# Both again with TUNA_HW_CURSOR=1. At scale 1.25 the theme image may need
+# resampling, so no plane is required to be in use here.
+corner_hw=1
+if grep -q panicked "$CORNER_LOG"; then fail D-NOPANIC "panic in the hot-corner sessions"; fi
+ASSERTIONS="$HW_ASSERTIONS"
+corner_out="$ARTIFACTS/hw-cursor"
+CORNER_LOG="$corner_out/compositor-corner.log"
+CORNER_CLIENT_LOG="$corner_out/corner-client.jsonl"
+LOG="$CORNER_LOG"
+corner_run ltr D-HOT-CORNER
+hw_cursor_refusals D-HOT-CORNER "$CORNER_LOG"
+pass D-HOT-CORNER "with TUNA_HW_CURSOR=1 the left-to-right hot corner behaves as without it, with the input thread reading libinput"
+corner_run rtl D-HOT-CORNER-RTL he_IL.UTF-8
+hw_cursor_refusals D-HOT-CORNER-RTL "$CORNER_LOG"
+pass D-HOT-CORNER-RTL "with TUNA_HW_CURSOR=1 the right-to-left hot corner behaves as without it, with the input thread reading libinput"
+ASSERTIONS="$ARTIFACTS/assertions.txt"
+corner_hw=""
 if grep -q panicked "$CORNER_LOG"; then fail D-NOPANIC "panic in the hot-corner sessions"; fi
 
 # The KMS cursor plane (#1931, ADR 0015), off by default: its own session
@@ -1574,6 +1673,7 @@ if grep -q panicked "$CORNER_LOG"; then fail D-NOPANIC "panic in the hot-corner 
 # motion is exact pixels) at scale 1. The kernel is the witness: the card's
 # debugfs `state` file, not only what the compositor says of itself.
 PLANE_LOG="$ARTIFACTS/compositor-cursor-plane.log"
+STALL_LOG="$PLANE_LOG"
 STALL_FILE="$ARTIFACTS/main-loop-stall"
 rm -f "$STALL_FILE" "$STALL_FILE.new"
 CSTATE="$ARTIFACTS/compositor-state-cursor-plane.json"
@@ -1605,7 +1705,7 @@ thread_mouse() {
 }
 thread_mouse '.natural_scroll | not' ||
     fail D-INPUT-THREAD "the emulated mouse does not start with GNOME's defaults: $(jq -c '.input_devices' "$CSTATE")"
-tuna_gsettings_set $MOUSE_KEYS natural-scroll true
+tuna_gsettings_set "$MOUSE_KEYS" natural-scroll true
 thread_mouse '.natural_scroll' ||
     fail D-INPUT-THREAD "a live mouse key did not reach libinput on the input thread: $(jq -c '.input_devices' "$CSTATE")"
 cp "$CSTATE" "$ARTIFACTS/input-thread-live-key.json"
@@ -1615,7 +1715,7 @@ state "[.input_devices[]? | select($MOUSE)] | length == 0" 10 ||
 pemu add mouse
 thread_mouse '.natural_scroll' ||
     fail D-INPUT-THREAD "the replugged mouse did not arrive with the current keys: $(jq -c '.input_devices' "$CSTATE")"
-tuna_gsettings_reset $MOUSE_KEYS natural-scroll
+tuna_gsettings_reset "$MOUSE_KEYS" natural-scroll
 thread_mouse '.natural_scroll | not' ||
     fail D-INPUT-THREAD "resetting natural-scroll did not reach libinput: $(jq -c '.input_devices' "$CSTATE")"
 pass D-INPUT-THREAD "with TUNA_HW_CURSOR=1 the tuna-input thread reads libinput: a live natural-scroll key reaches the emulated mouse, which leaves the snapshot when unplugged and comes back with the current keys; the sessions without the flag have no such thread"
@@ -1676,39 +1776,54 @@ pass D-CURSOR-PLANE "the kernel's cursor plane has a framebuffer and followed 14
 # it, the main loop must arrive at that same position: nothing is lost,
 # counted twice or pulled back.
 plane_gate=D-CURSOR-STALL
-STALL_BEGIN='tuna-compositor: proof: main loop stall begin 3000'
-STALL_END='tuna-compositor: proof: main loop stall end'
-# stall_logged LINE SECONDS: the compositor logs LINE within SECONDS.
-stall_logged() {
-    end=$(($(date +%s) + $2))
-    until grep -qxF "$1" "$PLANE_LOG"; do
-        kill -0 "$COMP_PID" 2>/dev/null || return 1
-        [ "$(date +%s)" -le "$end" ] || return 1
-        sleep 0.05
-    done
+# stalled_motion STATE: hold the main loop for 3 s and inject 40,30 px of
+# motion meanwhile. Leaves the kernel's state from inside the stall in the
+# file STATE and its cursor planes in kernel_planes. A miss fails $plane_gate.
+stalled_motion() {
+    stall_start 3000 5 || fail "$plane_gate" "the main loop never took the stall request"
+    pemu move mouse -4 -3 10 20
+    # Ten moves 20 ms apart; the rest is slack for the input thread, well
+    # inside the stall.
+    sleep 0.5
+    sudo cat "$PLANE_STATE" | tee "$1" >/dev/null
+    if stall_over; then
+        fail "$plane_gate" "the measurement missed the stall window: the main loop was running again before the kernel's plane was read"
+    fi
+    kernel_planes="$(sudo python3 "$ROOT/scripts/lib/drm_cursor_plane.py" "$CARD" "$1" 2>&1)" ||
+        fail "$plane_gate" "$kernel_planes"
+}
+# kernel_plane_at X Y: kernel_planes has a cursor plane on screen there.
+kernel_plane_at() {
+    printf '%s' "$kernel_planes" |
+        jq -e "any(.[]; .fb != 0 and .crtc != null and .position == [$1, $2])" >/dev/null
 }
 stall_x=$plane_x stall_y=$plane_y
-echo 3000 >"$STALL_FILE.new"
-mv "$STALL_FILE.new" "$STALL_FILE"
-stall_logged "$STALL_BEGIN" 5 || fail D-CURSOR-STALL "the main loop never took the stall request"
-pemu move mouse -4 -3 10 20
-# Ten moves 20 ms apart; the rest is slack for the input thread, well inside
-# the stall.
-sleep 0.5
-sudo cat "$PLANE_STATE" | tee "$ARTIFACTS/cursor-stall-kernel-during.txt" >/dev/null
-if grep -qxF "$STALL_END" "$PLANE_LOG"; then
-    fail D-CURSOR-STALL "the measurement missed the stall window: the main loop was running again before the kernel's plane was read"
-fi
-kernel_planes="$(sudo python3 "$ROOT/scripts/lib/drm_cursor_plane.py" "$CARD" "$ARTIFACTS/cursor-stall-kernel-during.txt" 2>&1)" ||
-    fail D-CURSOR-STALL "$kernel_planes"
-printf '%s' "$kernel_planes" | jq -e "any(.[]; .fb != 0 and .crtc != null and .position == [$((stall_x - 40)), $((stall_y - 30))])" >/dev/null ||
+stalled_motion "$ARTIFACTS/cursor-stall-kernel-during.txt"
+kernel_plane_at $((stall_x - 40)) $((stall_y - 30)) ||
     fail D-CURSOR-STALL "40,30 px of motion while the main loop stalled did not move the kernel's plane from $stall_x,$stall_y to $((stall_x - 40)),$((stall_y - 30)): $kernel_planes"
-stall_logged "$STALL_END" 10 || fail D-CURSOR-STALL "the main loop never came back from the stall"
+stall_wait_end 10 || fail D-CURSOR-STALL "the main loop never came back from the stall"
 plane_at $((MODE_W - 481)) $((MODE_H - 431))
 sudo cat "$PLANE_STATE" | tee "$ARTIFACTS/cursor-stall-kernel-after.txt" >/dev/null
 [ $((stall_x - plane_x)) = 40 ] && [ $((stall_y - plane_y)) = 30 ] ||
     fail D-CURSOR-STALL "after the stall the kernel's plane is at $plane_x,$plane_y, not 40,30 px from $stall_x,$stall_y"
 pass D-CURSOR-STALL "during a 3000 ms main-loop stall the kernel's cursor plane followed 40,30 px of injected motion from $stall_x,$stall_y to $plane_x,$plane_y, and the pointer and the plane were exactly there after it"
+
+# What pointer motion costs the compositor (D-CURSOR-COST, #1045), for the
+# tool of the GPU measurement: here on the plane, and composited after the
+# D-SCANOUT-COST sessions below. No threshold, and no comparison.
+# cursor_cost MODE: sample $COMP_PID under the sampler's own emulated mouse
+# into cursor-cost-MODE.json, with the pointer in MODE throughout.
+cursor_cost() {
+    cost_json="$ARTIFACTS/cursor-cost-$1.json"
+    python3 "$ROOT/scripts/lib/drm_frame_cost.py" --pid "$COMP_PID" --seconds 5 \
+        --state "$CSTATE" --motion --label "$1" >"$cost_json" 2>"$ARTIFACTS/cursor-cost-$1.stderr" ||
+        fail D-CURSOR-COST "no complete $1 sample: $(cat "$ARTIFACTS/cursor-cost-$1.stderr"; jq -c . "$cost_json")"
+    jq -e --arg mode "$1" '.status == "complete" and .pointer.mode == $mode
+        and .pointer.flag == ($mode == "plane") and .motion_events > 0
+        and .received_events >= .motion_events and .cpu.ms > 0' "$cost_json" >/dev/null ||
+        fail D-CURSOR-COST "not a $1 sample with injected motion and CPU time: $(jq -c . "$cost_json")"
+}
+cursor_cost plane
 
 # Direct scanout (#1045 step 2), off by default, in the same session: its
 # mouse gives the client a pointer to hide, as a composited pointer rules
@@ -1854,6 +1969,101 @@ grep -q '^TEARING absent$' "$SCANOUT_LOG" ||
 state '.direct_scanout[0] | .frames >= 60 and .async_frames == 0 and .async_refused == 0' 5 ||
     fail D-TEARING-CONTROL "a frame was flipped async: $(jq -c .direct_scanout "$CSTATE")"
 pass D-TEARING-CONTROL "with TUNA_TEARING_CONTROL=1 the kernel reports no async page flips on vkms, the global is absent and all $direct_frames direct frames were normal flips; the tearing path needs a physical GPU"
+
+# Constraints (#1931, ADR 0015), last in this session, which ends locked:
+# D-CURSOR-STALL's stall and motion, where the input thread may not move the
+# plane.
+plane_gate=D-CURSOR-CONSTRAINED
+LOCK_LOG="$ARTIFACTS/pointer-lock-client.log"
+env -u DISPLAY XDG_RUNTIME_DIR="$RUNTIME" WAYLAND_DISPLAY=tuna-drm-plane \
+    "$ROOT/target/debug/examples/tuna-pointer-lock-client" >"$LOCK_LOG" 2>&1 7>&- &
+CLIENT_PID=$!
+# The first motion over the window makes the pointer enter it, and the next
+# after the client's request activates the lock.
+end=$(($(date +%s) + 20))
+until grep -qx LOCKED "$LOCK_LOG"; do
+    kill -0 "$CLIENT_PID" 2>/dev/null ||
+        fail D-CURSOR-CONSTRAINED "the pointer lock client exited: $(tail -n 3 "$LOCK_LOG")"
+    [ "$(date +%s)" -le "$end" ] ||
+        fail D-CURSOR-CONSTRAINED "the client never got its pointer lock: $(tail -n 3 "$LOCK_LOG")"
+    pemu move mouse -1 -1 1 0
+    sleep 0.2
+done
+# Pointer lock: the plane shows the pointer and must hold still, also once the
+# main loop has taken the ten motions that queued up during the stall.
+sleep 0.5
+lock_x="$(jq '.pointer_position[0] | floor' "$CSTATE")"
+lock_y="$(jq '.pointer_position[1] | floor' "$CSTATE")"
+plane_at "$lock_x" "$lock_y"
+held_x=$plane_x held_y=$plane_y
+motions="$(jq '.native_relative_motion_count' "$CSTATE")"
+stalled_motion "$ARTIFACTS/cursor-constrained-kernel-locked-during.txt"
+kernel_plane_at "$held_x" "$held_y" ||
+    fail D-CURSOR-CONSTRAINED "motion under a pointer lock moved the kernel's plane from $held_x,$held_y while the main loop stalled: $kernel_planes"
+stall_wait_end 10 || fail D-CURSOR-CONSTRAINED "the main loop never came back from the stall under a pointer lock"
+state ".native_relative_motion_count >= $((motions + 10))" 5 ||
+    fail D-CURSOR-CONSTRAINED "the motion under a pointer lock never reached the main loop: $(jq .native_relative_motion_count "$CSTATE") motions, $motions before it"
+sleep 0.5
+plane_at "$lock_x" "$lock_y"
+sudo cat "$PLANE_STATE" | tee "$ARTIFACTS/cursor-constrained-kernel-locked-after.txt" >/dev/null
+[ "$plane_x" = "$held_x" ] && [ "$plane_y" = "$held_y" ] ||
+    fail D-CURSOR-CONSTRAINED "after the stall under a pointer lock the kernel's plane is at $plane_x,$plane_y, not $held_x,$held_y"
+# Control: without the lock the same motion does move it. The single pixel
+# first shows that the lock is gone and that nothing it held back came late.
+kill -USR1 "$CLIENT_PID"
+end=$(($(date +%s) + 10))
+until grep -qx UNLOCKED "$LOCK_LOG"; do
+    [ "$(date +%s)" -le "$end" ] ||
+        fail D-CURSOR-CONSTRAINED "the client never gave up its pointer lock: $(tail -n 3 "$LOCK_LOG")"
+    sleep 0.1
+done
+pemu move mouse -1 -1 1 0
+plane_at $((lock_x - 1)) $((lock_y - 1))
+free_x=$plane_x free_y=$plane_y
+stalled_motion "$ARTIFACTS/cursor-constrained-kernel-free-during.txt"
+kernel_plane_at $((free_x - 40)) $((free_y - 30)) ||
+    fail D-CURSOR-CONSTRAINED "with the pointer lock gone, 40,30 px of motion while the main loop stalled did not move the kernel's plane from $free_x,$free_y to $((free_x - 40)),$((free_y - 30)): $kernel_planes"
+stall_wait_end 10 || fail D-CURSOR-CONSTRAINED "the main loop never came back from the stall after the pointer lock"
+plane_at $((lock_x - 41)) $((lock_y - 31))
+sudo cat "$PLANE_STATE" | tee "$ARTIFACTS/cursor-constrained-kernel-free-after.txt" >/dev/null
+[ $((free_x - plane_x)) = 40 ] && [ $((free_y - plane_y)) = 30 ] ||
+    fail D-CURSOR-CONSTRAINED "after the stall without a pointer lock the kernel's plane is at $plane_x,$plane_y, not 40,30 px from $free_x,$free_y"
+# Lock screen: the plane that was on screen a moment ago is taken away, and
+# motion during a stall must not bring it back.
+# plane_hidden WHEN: no cursor plane in kernel_planes has a framebuffer.
+plane_hidden() {
+    printf '%s' "$kernel_planes" | jq -e 'all(.[]; .fb == 0)' >/dev/null ||
+        fail D-CURSOR-CONSTRAINED "$1 the kernel's cursor plane has a framebuffer: $kernel_planes"
+}
+# read_planes STATE: the kernel's state into the file STATE and its cursor
+# planes into kernel_planes.
+read_planes() {
+    sudo cat "$PLANE_STATE" | tee "$1" >/dev/null
+    kernel_planes="$(sudo python3 "$ROOT/scripts/lib/drm_cursor_plane.py" "$CARD" "$1" 2>&1)" ||
+        fail D-CURSOR-CONSTRAINED "$kernel_planes"
+}
+end=$(($(date +%s) + 10))
+until gdbus call --session --dest org.gnome.ScreenSaver --object-path /org/gnome/ScreenSaver \
+    --method org.gnome.ScreenSaver.Lock >/dev/null 2>&1; do
+    [ "$(date +%s)" -le "$end" ] || fail D-CURSOR-CONSTRAINED "could not lock the session"
+    sleep 0.2
+done
+state '.locked and (.cursor_planes[0] | (.in_use | not) and .fallback == "locked")' ||
+    fail D-CURSOR-CONSTRAINED "the lock screen did not take the pointer off the plane: $(jq -c '{locked, cursor_planes}' "$CSTATE")"
+read_planes "$ARTIFACTS/cursor-constrained-kernel-screen-before.txt"
+plane_hidden "on the lock screen"
+stalled_motion "$ARTIFACTS/cursor-constrained-kernel-screen-during.txt"
+plane_hidden "with motion on the lock screen while the main loop stalled"
+stall_wait_end 10 || fail D-CURSOR-CONSTRAINED "the main loop never came back from the stall on the lock screen"
+sleep 1
+read_planes "$ARTIFACTS/cursor-constrained-kernel-screen-after.txt"
+plane_hidden "after the stall on the lock screen"
+state '.locked and (.cursor_planes[0].in_use | not)' 5 ||
+    fail D-CURSOR-CONSTRAINED "after the stall the session is not locked with its pointer off the plane: $(jq -c '{locked, cursor_planes}' "$CSTATE")"
+kill "$CLIENT_PID" 2>/dev/null || true
+wait "$CLIENT_PID" 2>/dev/null || true
+CLIENT_PID=""
+pass D-CURSOR-CONSTRAINED "with 40,30 px of motion injected during a 3000 ms main-loop stall the kernel's cursor plane stayed at $held_x,$held_y under a client's pointer lock, moved from $free_x,$free_y to $plane_x,$plane_y once the lock was gone, and had no framebuffer during and after the stall on the lock screen"
 exec 7>&-
 wait "$POINTER_EMU_PID" 2>/dev/null || true
 POINTER_EMU_PID=""
@@ -1915,6 +2125,89 @@ cost_figures() {
         "$ARTIFACTS/scanout-cost-$1.json"
 }
 pass D-SCANOUT-COST "$(cost_figures direct), $(cost_figures composited), GPU time $(jq -r .gpu.status "$ARTIFACTS/scanout-cost-direct.json"); these are software-rendering figures from vkms, NOT a GPU measurement, and no saving is claimed"
+# D-CURSOR-COST's composited half: the cursor-plane session's settings without
+# TUNA_HW_CURSOR, and so without the input thread.
+CURSOR_COST_LOG="$ARTIFACTS/compositor-cursor-cost.log"
+CSTATE="$ARTIFACTS/compositor-state-cursor-cost.json"
+LOG="$CURSOR_COST_LOG"
+env -u DISPLAY -u WAYLAND_DISPLAY -u TUNA_HW_CURSOR -u TUNA_DIRECT_SCANOUT \
+    XDG_RUNTIME_DIR="$RUNTIME" XDG_STATE_HOME="$ARTIFACTS/state-cursor-cost" XDG_DATA_HOME="$ARTIFACTS/data" \
+    LIBSEAT_BACKEND=seatd TUNA_DRM_DEVICE="$CARD" TUNA_COMPOSITOR_STATE="$CSTATE" TUNA_SCALE=1 \
+    "$ROOT/target/debug/tuna-compositor" --backend drm --socket tuna-drm-cursor-cost \
+    --shell-bin "$ROOT/target/debug/tuna-shell-gtk" >"$CURSOR_COST_LOG" 2>&1 &
+COMP_PID=$!
+state '.display_config.monitors[0].scale == 1 and (.layers | any(.namespace == "tuna-panel"))
+    and (.transitions.startup.active | not)' 30 ||
+    fail D-CURSOR-COST "the composited session never settled at scale 1"
+cursor_cost composited
+kill -TERM "$COMP_PID"
+wait "$COMP_PID" || true
+COMP_PID=""
+if grep -q panicked "$CURSOR_COST_LOG"; then fail D-NOPANIC "panic in the cursor-cost session"; fi
+# cursor_figures MODE: that sample's CPU cost, for the pass message.
+cursor_figures() {
+    jq -r '"\(.cpu.ms_per_motion_event) ms of compositor CPU per motion event over \(.motion_events) events \(.label)"' \
+        "$ARTIFACTS/cursor-cost-$1.json"
+}
+pass D-CURSOR-COST "$(cursor_figures plane), $(cursor_figures composited), GPU time $(jq -r .gpu.status "$ARTIFACTS/cursor-cost-composited.json"); software-rendering figures from vkms, NOT a GPU measurement, not compared"
+
+# The cursor plane at output scale 2 (#1931, ADR 0015 slice (d)(i)): pointer
+# motion is logical, the plane's position is in the CRTC's physical pixels.
+SCALED_LOG="$ARTIFACTS/compositor-cursor-scaled.log"
+STALL_LOG="$SCALED_LOG"
+rm -f "$STALL_FILE" "$STALL_FILE.new"
+CSTATE="$ARTIFACTS/compositor-state-cursor-scaled.json"
+LOG="$SCALED_LOG"
+env -u DISPLAY -u WAYLAND_DISPLAY -u TUNA_DIRECT_SCANOUT \
+    XDG_RUNTIME_DIR="$RUNTIME" XDG_STATE_HOME="$ARTIFACTS/state-cursor-scaled" XDG_DATA_HOME="$ARTIFACTS/data" \
+    LIBSEAT_BACKEND=seatd TUNA_DRM_DEVICE="$CARD" TUNA_COMPOSITOR_STATE="$CSTATE" \
+    TUNA_HW_CURSOR=1 TUNA_SCALE=2 TUNA_PROOF_STALL_FILE="$STALL_FILE" \
+    "$ROOT/target/debug/tuna-compositor" --backend drm --socket tuna-drm-scaled \
+    --shell-bin "$ROOT/target/debug/tuna-shell-gtk" >"$SCALED_LOG" 2>&1 &
+COMP_PID=$!
+state '.display_config.monitors[0].scale == 2 and (.layers | any(.namespace == "tuna-panel"))
+    and (.transitions.startup.active | not)' 30 ||
+    fail D-CURSOR-SCALED "the session never settled at scale 2"
+SCALED_W="$(jq '.outputs[0].rect[2]' "$CSTATE")"
+SCALED_H="$(jq '.outputs[0].rect[3]' "$CSTATE")"
+[ "$SCALED_W" = $((MODE_W / 2)) ] && [ "$SCALED_H" = $((MODE_H / 2)) ] ||
+    fail D-CURSOR-SCALED "the output is ${SCALED_W}x$SCALED_H logical, not half of ${MODE_W}x$MODE_H"
+POINTER_EMU_OUT="$ARTIFACTS/cursor-scaled-emulator.log"
+start_pointer_emulator "$ARTIFACTS/cursor-scaled-emulator.fifo"
+pemu add mouse
+state 'any(.input_devices[]?; .name == "Tuna D-POINTER Mouse" and .accel_profile == "flat")' 15 ||
+    fail D-CURSOR-SCALED "the emulated mouse did not arrive with flat acceleration: $(jq -c '.input_devices' "$CSTATE")"
+plane_gate=D-CURSOR-SCALED
+pemu move mouse 5000 5000 1 0
+state '.pointer_position[0] > 0' 5 || fail D-CURSOR-SCALED "the emulated mouse moved nothing"
+pemu move mouse -100 -80 1 0
+plane_at $((SCALED_W - 101)) $((SCALED_H - 81))
+first_x=$plane_x first_y=$plane_y
+sudo cat "$PLANE_STATE" | tee "$ARTIFACTS/cursor-scaled-kernel-first.txt" >/dev/null
+# 140,100 logical px.
+pemu move mouse -7 -5 20 50
+plane_at $((SCALED_W - 241)) $((SCALED_H - 181))
+sudo cat "$PLANE_STATE" | tee "$ARTIFACTS/cursor-scaled-kernel-moved.txt" >/dev/null
+[ $((first_x - plane_x)) = 280 ] && [ $((first_y - plane_y)) = 200 ] ||
+    fail D-CURSOR-SCALED "140,100 logical px of motion moved the kernel's plane from $first_x,$first_y to $plane_x,$plane_y, not by 280,200"
+# 40,30 logical px while the main loop is held: the input thread's move.
+stall_x=$plane_x stall_y=$plane_y
+stalled_motion "$ARTIFACTS/cursor-scaled-kernel-stall-during.txt"
+kernel_plane_at $((stall_x - 80)) $((stall_y - 60)) ||
+    fail D-CURSOR-SCALED "40,30 logical px of motion while the main loop stalled did not move the kernel's plane from $stall_x,$stall_y to $((stall_x - 80)),$((stall_y - 60)): $kernel_planes"
+stall_wait_end 10 || fail D-CURSOR-SCALED "the main loop never came back from the stall"
+plane_at $((SCALED_W - 281)) $((SCALED_H - 211))
+sudo cat "$PLANE_STATE" | tee "$ARTIFACTS/cursor-scaled-kernel-stall-after.txt" >/dev/null
+[ $((stall_x - plane_x)) = 80 ] && [ $((stall_y - plane_y)) = 60 ] ||
+    fail D-CURSOR-SCALED "after the stall the kernel's plane is at $plane_x,$plane_y, not 80,60 px from $stall_x,$stall_y"
+exec 7>&-
+wait "$POINTER_EMU_PID" 2>/dev/null || true
+POINTER_EMU_PID=""
+kill -TERM "$COMP_PID"
+wait "$COMP_PID" || true
+COMP_PID=""
+if grep -q panicked "$SCALED_LOG"; then fail D-NOPANIC "panic in the scaled cursor-plane session"; fi
+pass D-CURSOR-SCALED "at scale 2 the kernel's cursor plane has a framebuffer and followed 140,100 logical px of injected motion by 280,200 physical pixels, and 40,30 more during a 3000 ms main-loop stall by 80,60"
 if [ -n "$POINTER_SCHEMA_DIR_BEFORE" ]; then
     GSETTINGS_SCHEMA_DIR="$POINTER_SCHEMA_DIR_BEFORE"
 else
@@ -2837,6 +3130,8 @@ CLIENT_PID=""
 # strip follows the finger, over three half-width columns.
 emu_gate=D-TOUCH-STRIP
 state "$MONITOR | .transform == 0" || fail D-TOUCH-STRIP "the panel is not upright: $(jq -c "$MONITOR" "$CSTATE")"
+# No card offering the Scrolling tour in the strip's way (#2015).
+tuna_gsettings_set org.tuna.shell.wm scrolling-tour-offer skip
 tuna_gsettings_set org.tuna.shell.wm layout-mode scrolling
 state '.session_mode == "scroll"' || fail D-TOUCH-STRIP "layout-mode scrolling did not enter scroll mode"
 env -u DISPLAY XDG_RUNTIME_DIR="$RUNTIME" WAYLAND_DISPLAY=tuna-drm-touch GDK_BACKEND=wayland \

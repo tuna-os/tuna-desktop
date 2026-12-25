@@ -16,6 +16,7 @@ use std::rc::Rc;
 use gtk4::prelude::*;
 use gtk4::{self as gtk, gio, glib};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
+use tuna_auth_prompt::secret_buffer;
 
 /// `REMEMBER_MOUNT_PASSWORD_KEY` in `org.gnome.shell`.
 const REMEMBER_KEY: &str = "remember-mount-password";
@@ -104,7 +105,7 @@ pub enum PasswordResponse {
 }
 
 /// A layer-shell modal like the polkit dialog's.
-fn modal_window(app: &gtk::Application, title: &str) -> gtk::Window {
+pub(crate) fn modal_window(app: &gtk::Application, title: &str) -> gtk::Window {
     let window = gtk::Window::new();
     window.set_application(Some(app));
     window.add_css_class("tuna-end-session");
@@ -122,7 +123,7 @@ fn modal_window(app: &gtk::Application, title: &str) -> gtk::Window {
     window
 }
 
-fn card() -> (gtk::Box, gtk::Box) {
+pub(crate) fn card() -> (gtk::Box, gtk::Box) {
     let card = gtk::Box::new(gtk::Orientation::Vertical, 18);
     card.add_css_class("modal-dialog");
     card.add_css_class("prompt-dialog");
@@ -156,21 +157,21 @@ fn message_content(content: &gtk::Box, title: Option<&str>, description: Option<
     content.append(&header);
 }
 
-fn button_box() -> gtk::Box {
+pub(crate) fn button_box() -> gtk::Box {
     let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 12);
     buttons.add_css_class("modal-dialog-button-box");
     buttons.set_homogeneous(true);
     buttons
 }
 
-fn dialog_button(label: &str) -> gtk::Button {
+pub(crate) fn dialog_button(label: &str) -> gtk::Button {
     let button = gtk::Button::with_label(label);
     button.add_css_class("modal-dialog-button");
     button
 }
 
 /// The window fades out, then goes.
-fn close_window(window: &gtk::Window, fade: &crate::transient::ModalFade) {
+pub(crate) fn close_window(window: &gtk::Window, fade: &crate::transient::ModalFade) {
     if !window.is_visible() {
         window.destroy();
         return;
@@ -419,7 +420,7 @@ impl PasswordDialog {
     fn activate(&self) {
         let mut pim = 0;
         if let Some(entry) = &self.pim {
-            match parse_pim(&entry.text()) {
+            match parse_pim(&secret_buffer::typed(entry)) {
                 Some(value) => pim = value,
                 None => {
                     entry.set_text("");
@@ -436,7 +437,7 @@ impl PasswordDialog {
         }
         self.spinner.start();
         self.respond(PasswordResponse::Unlock {
-            password: self.password.text().to_string(),
+            password: secret_buffer::typed(&self.password).to_string(),
             remember,
             hidden_volume: self.hidden_volume.as_ref().is_some_and(|c| c.is_active()),
             system_volume: self.system_volume.as_ref().is_some_and(|c| c.is_active()),
@@ -899,6 +900,77 @@ mod tests {
         assert_eq!(labels(card.card.upcast_ref()), ["Volume is busy", "Cancel"]);
         println!(
             "MOUNT-PROCESSES pass the busy-volume card lists the apps, updates in place with the same buttons, answers the clicked choice and drops an empty list"
+        );
+    }
+
+    /// Where AT-SPI says a widget is in its window: GTK adds up each
+    /// widget's bounds in its parent, which leaves out every ancestor's CSS
+    /// padding and border. V-ENCRYPTED-MEDIA and V-MOUNT-HANDLER click
+    /// there.
+    fn accessible_centre(widget: &gtk::Widget) -> (f32, f32) {
+        let (mut x, mut y) = (0, 0);
+        let (_, _, width, height) = widget.bounds().expect("allocated");
+        let mut next = Some(widget.clone());
+        while let Some(current) = next {
+            let (dx, dy, _, _) = current.bounds().expect("allocated");
+            (x, y) = (x + dx, y + dy);
+            next = current.parent();
+        }
+        ((x + width / 2) as f32, (y + height / 2) as f32)
+    }
+
+    #[test]
+    fn actual_gtk_mount_dialog_buttons_are_hit_by_their_accessible_extents() {
+        // GTK belongs to one thread: the gtk-shell lane runs this test alone.
+        if std::env::var_os("TUNA_REQUIRE_MOUNT_DIALOG").is_none() {
+            return;
+        }
+        assert!(std::env::var_os("WAYLAND_DISPLAY").is_none());
+        gtk::init().expect("actual GTK display required");
+        let style = gtk::CssProvider::new();
+        style.load_from_string(include_str!("style.css"));
+        gtk::style_context_add_provider_for_display(
+            &gtk::gdk::Display::default().expect("display"),
+            &style,
+            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+        );
+        let window = gtk::Window::new();
+        for class in ["tuna-end-session", "tuna-polkit", "tuna-mount-operation"] {
+            window.add_css_class(class);
+        }
+        let card = ChoiceCard::new(Rc::new(|_| {}));
+        card.update(
+            "Authentication Required\nA passphrase is needed",
+            &[],
+            &["Unlock".to_owned(), "Cancel".to_owned()],
+        );
+        window.set_child(Some(&card.card));
+        window.set_default_size(800, 600);
+        window.present();
+        let context = glib::MainContext::default();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while card.card.width() == 0 {
+            assert!(std::time::Instant::now() < deadline, "never allocated");
+            context.iteration(false);
+        }
+        let mut button = card.buttons.first_child();
+        let mut checked = 0;
+        while let Some(current) = button {
+            let drawn = current.compute_bounds(&window).expect("allocated");
+            let label = current.first_child().expect("a label");
+            // The gate clicks the innermost node of the button's name.
+            let (x, y) = accessible_centre(&label);
+            assert!(
+                drawn.contains_point(&gtk::graphene::Point::new(x, y)),
+                "accessible centre ({x}, {y}) is outside the button at {drawn:?}"
+            );
+            checked += 1;
+            button = current.next_sibling();
+        }
+        assert_eq!(checked, 2);
+        window.destroy();
+        println!(
+            "MOUNT-BUTTON-EXTENTS pass the mount dialog's buttons are drawn where a click on their accessible extents lands"
         );
     }
 

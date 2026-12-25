@@ -8,6 +8,7 @@
 
 **Tests:**
 
+- proof:G-ENTRY-DOTS-LOCK
 - cargo:actual_main_runtime_pam_conversation_relay
 - cargo:actual_main_runtime_fingerprint_through_pam
 - cargo:actual_main_runtime_fingerprint_setting_enforced
@@ -112,6 +113,9 @@
 - proof:V-LOCK-FAILLOCK
 - proof:V-LOCK-FPRINT
 - proof:V-LOCK-SMARTCARD-MISSING
+- proof:V-LOCK-KEYRING
+- proof:V-LOCK-USER-SWITCH
+- proof:V-LOCK-SECOND-USER
 
 **Evidence:**
 
@@ -132,7 +136,15 @@ Once the card is chosen the lock screen's clock says GNOME's "Insert smartcard" 
 Its unlock proofs are emulated (ADR 0008): a pam_sss stand-in under pam_wrapper whose card is a file, and a gsd-smartcard mock;
 no real sssd, card, reader or PIN pad, and not the installed stack.
 On the VM image built from source the smart card cannot unlock: the installed `gdm-smartcard` is GDM's Arch PAM file, which runs `pam_pkcs11.so` and not `pam_sss.so`, and no Arch package installs that module; V-LOCK-SMARTCARD-MISSING records this and proves only that the lock fails closed on it (Smartcard chosen by keyboard runs in GDM's worker and ends unavailable without a question, the session stays locked and the password unlocks), with nothing emulated.
-Smart-card unlock with a real `pam_sss.so` and sssd, SSSD's switchable mechanisms with a real sssd, a physical card and reader, the published image, and unlocking the login keyring are not proven.
+Smart-card unlock with a real `pam_sss.so` and sssd, SSSD's switchable mechanisms with a real sssd, a physical card and reader, and the published image are not proven.
+V-LOCK-KEYRING runs the login keyring on the VM image built from source with the real GDM, `pam_gnome_keyring.so` and `gnome-keyring-daemon`, nothing emulated: GDM's password login leaves it unlocked, and once locked over D-Bus it stays locked with the session, a wrong lock-screen password opens neither, and the right one opens both without a prompt;
+the gate is wired for the published image from the first release whose harness contains it, and no published run has happened yet, so the keyring on the published image is not proven;
+the keyring after an unlock without the password is not proven.
+V-LOCK-USER-SWITCH switches users on the VM image built from source, nothing emulated: Switch User… in the power menu locks the session behind GDM's login window, where the same user is verified over GDM's re-authentication channel; a wrong password leaves it locked and the right one returns to the same logind session and compositor process, unlocked, with no second session;
+switching to a second user who logs in is V-LOCK-SECOND-USER's, and the published image is not proven.
+V-LOCK-SECOND-USER, on the same source-built image and with nothing emulated, switches to a throwaway second account that logs in with its own password into its own logind session and compositor process while the first session stays locked; Switch User… from it locks it, its password is refused for the first user, and the first user's password returns to the same first logind session and compositor process, leaving the second session locked;
+two accounts on one VM seat, so no more users, no second seat, no real hardware, and not the published image.
+Neither gate runs on the published image because tunaOS does not yet enable the Tuna greeter there, and both judge that login screen's traces.
 In a session GDM started, a list a PAM module offers through GDM's ChoiceList extension (which certificate of a smart card) shows on the lock prompt in the entry's place and the chosen key goes back with `SelectChoice` before the PIN is asked (shell protocol 0.88);
 proven emulated (ADR 0008) with the greeter proof's GDM mock and a card of two certificates, not with a real GDM, sssd or card, and the private helper has no such list.
 In a session GDM started, with `org.gnome.login-screen enable-switchable-authentication` on, SSSD's web login (`eidp` on GDM's `gdm-switchable-auth`) runs beside the password (shell protocol 0.92): Login Options lists it once it is offered, its dialog shows the message, QR code, URL and code, and only GDM's completion after Done unlocks.

@@ -3,7 +3,11 @@ may share one name and role, which must resolve to the actionable leaf;
 genuinely distinct duplicates must still fail. Helper-validator controls only.
 """
 import contextlib
+import gzip
+import hashlib
 import io
+import itertools
+import sqlite3
 import sys
 import tempfile
 import unittest
@@ -808,15 +812,49 @@ class AlarmConfigFailure(unittest.TestCase):
             n('Enable Alarm', 'switch', [0, 1, 0, 0, 1, 0]),
             n('Delete', 'button', [0, 1, 0, 0, 1, 1])]}
 
-    def expire(self, alarms, observation, guest_error=None):
+    def expire(self, alarms, observation, guest_error=None, remapped=False, press_error=None,
+               remap_error=None):
         from core_apps_web import alarm_config_content
+        from vm_native_desktop import NativeDesktop
         expired = TimeoutError(self.EXPIRED)
         expired.last_observation = observation
         reads = []
+        self.pressed = []
+        pressed = self.pressed
+        tabs = [self.row_node(tab, 'page tab', [0, index]) | {'sensitive': True}
+                for index, tab in enumerate(('World', 'Alarms'))]
+
+        reported = [self.row_node('core-alarm-x', 'label', [0])] if remapped else []
 
         class Desktop:
+            # The remap wait runs the real readiness loop, so its budget and
+            # predicate are the ones the VM applies.
+            _deadline = _uncertain = None
+
             def await_state(self, label, read, predicate, timeout=10):
-                raise expired
+                if not label.endswith('-remapped'):
+                    raise expired
+                if remap_error is not None:
+                    raise remap_error
+                # A clock that jumps past the deadline keeps a miss instant.
+                clock = itertools.count(step=4)
+                with mock.patch('vm_native_desktop.time.monotonic', lambda: next(clock)), \
+                        mock.patch('vm_native_desktop.time.sleep'):
+                    return NativeDesktop.await_state(self, label, read, predicate, timeout=timeout)
+
+            def retain(self, label, value):
+                pass
+
+            def tree(self, actor):
+                return {'nodes': tabs}
+
+            def press(self, actor, name, role=None):
+                if press_error is not None:
+                    raise press_error
+                pressed.append((name, role))
+
+            def observe(self, label, actor):
+                return {'nodes': reported}
 
             def guest(self, domain, operation, **arguments):
                 reads.append((domain, operation, arguments))
@@ -831,7 +869,8 @@ class AlarmConfigFailure(unittest.TestCase):
     def test_persisted_alarm_still_fails_and_describes_its_row(self):
         tree = self.tree()
         _, failure = self.expire([self.SAVED], tree)
-        self.assertEqual(str(failure), self.EXPIRED + '; alarm persisted: yes; alarm row: '
+        self.assertEqual(str(failure), self.EXPIRED + '; alarm persisted: yes; '
+                         'after remapping the Alarms page: name still not reported; alarm row: '
                          'row [9,8,700,90], frame [0,0,870,690]; '
                          'label "" text shown [1,2,3,4], label "" no-text hidden no-bounds, '
                          'list item "" no-text shown [9,8,700,90], '
@@ -868,7 +907,48 @@ class AlarmConfigFailure(unittest.TestCase):
     def test_a_missing_row_or_tree_is_named(self):
         for observation in (None, {'nodes': self.tree()['nodes'][:9]}):
             _, failure = self.expire([], observation)
-            self.assertEqual(str(failure), self.EXPIRED + '; alarm persisted: no; alarm row: not found')
+            self.assertEqual(str(failure), self.EXPIRED + '; alarm persisted: no; '
+                             'after remapping the Alarms page: name still not reported; alarm row: not found')
+
+    def test_a_timeout_reports_whether_remapping_the_page_exposes_the_name(self):
+        """Run 51628235206, 01946-clocks-real-alarm-config.png draws the
+        name and time; 01947-failed-clocks-real-alarm-config.json holds two
+        childless groupings where their labels belong."""
+        n = self.row_node
+        tree = {'nodes': [
+            n('', 'frame', [0], bounds=(0, 0, 870, 690)),
+            n('', 'list item', [0, 0], bounds=(148, 64, 573, 91)),
+            n('', 'panel', [0, 0, 0], bounds=(160, 76, 453, 63)),
+            n('', 'grouping', [0, 0, 0, 0], bounds=(160, 76, 453, 18)),
+            n('', 'grouping', [0, 0, 0, 1], bounds=(160, 139, 453, 0)),
+            n('Enable Alarm', 'switch', [0, 0, 1, 0], bounds=(613, 94, 46, 26)),
+            n('Delete', 'button', [0, 0, 1, 1], bounds=(671, 90, 34, 34))]}
+        for remapped, result in ((True, 'name reported'), (False, 'name still not reported')):
+            with self.subTest(result):
+                _, failure = self.expire([self.SAVED], tree, remapped=remapped)
+                self.assertIn('; after remapping the Alarms page: ' + result + '; alarm row: ', str(failure))
+                self.assertEqual(self.pressed, [('World', 'page tab'), ('Alarms', 'page tab')])
+                # The diagnostic never turns the failure into a pass, nor
+                # replaces what the step last saw.
+                self.assertIs(failure.last_observation, tree)
+
+    def test_a_remap_that_cannot_be_tried_keeps_the_rest_of_the_report(self):
+        _, failure = self.expire([self.SAVED], self.tree(), press_error=RuntimeError('rejected'))
+        self.assertIn('; after remapping the Alarms page: not tried (RuntimeError); alarm row: row ', str(failure))
+
+    def test_a_cut_off_remap_wait_does_not_claim_the_name_is_missing(self):
+        """Only a wait that observed the page and ran out says anything about
+        the name."""
+        from vm_native_desktop import LegBudgetExhausted
+        spent = LegBudgetExhausted('leg budget exhausted')
+        spent.last_observation = {'nodes': []}
+        unread = TimeoutError('every read failed')
+        unread.last_observation = None
+        for error in (spent, unread, TimeoutError('guest child not retired')):
+            with self.subTest(str(error)):
+                _, failure = self.expire([self.SAVED], self.tree(), remap_error=error)
+                self.assertIn('; after remapping the Alarms page: not tried (%s); alarm row: row '
+                              % type(error).__name__, str(failure))
 
     def test_a_failed_guest_read_keeps_the_original_error(self):
         expired, failure = self.expire([], self.tree(), RuntimeError('guest read failed'))
@@ -885,6 +965,89 @@ class AlarmConfigFailure(unittest.TestCase):
                 assert predicate(shown) and not predicate({'nodes': shown['nodes'][:-1]})
                 return shown
         self.assertIs(alarm_config_content(Desktop(), self.ACTOR, 'core-alarm-x', 7, 5), shown)
+
+
+class MapTilesFailureRecord(unittest.TestCase):
+    """Run 51554044680, 00814-failed-guest-web-map-tiles.json: the cached tile
+    differed from the fetched one (web.py:627), and the record kept only the
+    source line, not the tile, the cache entry or the HTTP response."""
+
+    KEY = 'https___tileserver_gnome_org_data_v3__z___x___y__pbf'
+
+    @staticmethod
+    def tile(layer):
+        def block(field, payload):
+            return bytes([field << 3 | 2, len(payload)]) + payload
+        feature = bytes([3 << 3, 3]) + block(4, b'\x09\x02\x02')
+        return block(3, block(1, layer) + block(2, feature) + bytes([15 << 3, 2]))
+
+    def failure(self, served, headers=None, rows=1):
+        sys.path.insert(0, str(ROOT / 'packaging/marlin/vm-lane/core-apps'))
+        import guest
+        import web
+        with tempfile.TemporaryDirectory() as scratch:
+            home = Path(scratch)
+            start = home / 'content-start.json'
+            start.write_text('{"unix_ns": 0}')
+            cache = home / '.cache/shumate'
+            tiles = []
+            for index in range(rows):
+                tile = cache / self.KEY / '14' / str(8298 + index) / '5635.png'
+                tile.parent.mkdir(parents=True)
+                tile.write_bytes(self.tile(b'water'))
+                tiles.append(tile)
+            with sqlite3.connect(cache / 'cache.db') as connection:
+                connection.execute('CREATE TABLE tiles (filename TEXT PRIMARY KEY, etag TEXT, '
+                                   'popularity INT DEFAULT 1, size INT DEFAULT 0)')
+                connection.executemany('INSERT INTO tiles (filename, etag) VALUES (?, ?)',
+                                       [(str(tile), 'W/"cached"') for tile in tiles])
+
+            class Context:
+                def path(self, name):
+                    return start
+            context = Context()
+            context.home = home
+
+            class Response(io.BytesIO):
+                status = 200
+                url = 'https://tileserver.gnome.org/data/v3/14/8298/5635.pbf'
+            response = Response(served)
+            response.headers = headers or {}
+            with mock.patch('urllib.request.urlopen', return_value=response):
+                # Not assertRaises: it drops the traceback the receipt's sites come from.
+                try:
+                    web._map_tiles(context)
+                except RuntimeError as error:
+                    return guest.error_receipt(error, ['web', 'map-tiles'])
+            self.fail('map-tiles admitted a tile that differs from the served one')
+
+    def test_mismatch_names_the_tile_cache_entry_and_response(self):
+        cached, served = self.tile(b'water'), self.tile(b'building')
+        receipt = self.failure(gzip.compress(served), {
+            'Content-Encoding': 'gzip', 'ETag': 'W/"served"', 'Age': '172629'})
+        record = receipt['map_tiles']
+        self.assertEqual(record['failed'], 'native Maps cache differs from actual GNOME tile provider payload')
+        self.assertEqual(record['listed'], 1)
+        [row] = record['rows']
+        self.assertEqual(row['file'], self.KEY + '/14/8298/5635.png')
+        self.assertEqual(row['etag'], 'W/"cached"')
+        self.assertGreater(row['mtime_ns'], 0)
+        self.assertEqual(record['cached'], {'bytes': len(cached), 'sha256': hashlib.sha256(cached).hexdigest()})
+        self.assertEqual(record['network'], {
+            'status': 200, 'encoding': 'gzip', 'etag': 'W/"served"', 'age': '172629',
+            'bytes': len(served), 'sha256': hashlib.sha256(served).hexdigest()})
+
+    def test_the_host_admits_the_largest_record(self):
+        import json
+
+        from vm_guest_agent import valid_core_apps_error
+        long = '"' * 4000
+        receipt = self.failure(b'other', {'ETag': long, 'Age': long}, rows=16)
+        self.assertEqual(len(receipt['map_tiles']['rows']), 1)
+        self.assertTrue(valid_core_apps_error(receipt))
+        self.assertLessEqual(len(json.dumps({'core_apps_error': receipt})), 4096)
+        receipt['map_tiles']['unknown'] = 1
+        self.assertFalse(valid_core_apps_error(receipt))
 
 
 if __name__ == '__main__':

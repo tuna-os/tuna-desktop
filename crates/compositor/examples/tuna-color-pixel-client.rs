@@ -33,7 +33,9 @@ use wayland_client::{
         wl_buffer::WlBuffer,
         wl_callback::{self, WlCallback},
         wl_compositor::WlCompositor,
+        wl_pointer::{self, WlPointer},
         wl_registry::{self, WlRegistry},
+        wl_seat::WlSeat,
         wl_shm::{self, WlShm},
         wl_shm_pool::WlShmPool,
         wl_surface::WlSurface,
@@ -58,9 +60,14 @@ use wayland_protocols::xdg::shell::client::{
 /// The BT.2020/PQ code value the window shows (8-bit, R G B).
 const CODE: [u8; 3] = [140, 120, 100];
 
+/// `--windowed`: the window geometry's size, and the margin around it.
+const WINDOWED_SIZE: [i32; 2] = [400, 300];
+const SHADOW: i32 = 20;
+
 #[derive(Default)]
 struct Client {
     globals: HashMap<String, (u32, u32)>,
+    enter_serial: u32,
     size: Option<(i32, i32)>,
     configured: bool,
     described: Option<Result<(), String>>,
@@ -231,6 +238,32 @@ impl Dispatch<WpImageDescriptionInfoV1, ()> for Client {
     }
 }
 
+/// `--hide-cursor-corner`: hide the pointer, as a video player does, once
+/// it is in the bottom left corner.
+impl Dispatch<WlPointer, ()> for Client {
+    fn event(
+        state: &mut Self,
+        pointer: &WlPointer,
+        event: wl_pointer::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            wl_pointer::Event::Enter { serial, .. } => state.enter_serial = serial,
+            wl_pointer::Event::Motion {
+                surface_x,
+                surface_y,
+                ..
+            } if surface_x < 200.0 && surface_y > 600.0 => {
+                pointer.set_cursor(state.enter_serial, None, 0, 0);
+            }
+            _ => {}
+        }
+    }
+}
+
+wayland_client::delegate_noop!(Client: ignore WlSeat);
 wayland_client::delegate_noop!(Client: ignore WlCompositor);
 wayland_client::delegate_noop!(Client: ignore WlSurface);
 wayland_client::delegate_noop!(Client: ignore WlShm);
@@ -387,10 +420,16 @@ fn main() {
     let mut source = Source::Pq;
     let mut code = CODE;
     let mut screenshot = None;
+    let mut hide_cursor_corner = false;
+    let mut windowed = false;
     let mut night_light_kelvin: Option<u32> = None;
     while let Some(option) = args.next() {
         if option == "--check-screenshot" {
             screenshot = Some(args.next().expect("--check-screenshot PATH"));
+        } else if option == "--hide-cursor-corner" {
+            hide_cursor_corner = true;
+        } else if option == "--windowed" {
+            windowed = true;
         } else if option == "--sdr" {
             source = Source::Sdr;
         } else if option == "--unmanaged" {
@@ -411,7 +450,7 @@ fn main() {
             );
         } else {
             panic!(
-                "expected --sdr, --unmanaged, --icc, --highlight, --white, --night-light KELVIN or --check-screenshot PATH"
+                "expected --hide-cursor-corner, --windowed, --sdr, --unmanaged, --icc, --highlight, --white, --night-light KELVIN or --check-screenshot PATH"
             );
         }
     }
@@ -431,6 +470,10 @@ fn main() {
     let wm: XdgWmBase = client.bind(&registry, &qh, 6);
     let shm: WlShm = client.bind(&registry, &qh, 1);
     let cm: WpColorManagerV1 = client.bind(&registry, &qh, 2);
+    if hide_cursor_corner {
+        let seat: WlSeat = client.bind(&registry, &qh, 1);
+        seat.get_pointer(&qh, ());
+    }
 
     // The ICC file stays open until the description is ready or failed.
     let mut icc_file = None;
@@ -472,7 +515,9 @@ fn main() {
     let toplevel = xdg.get_toplevel(&qh, ());
     toplevel.set_app_id("tuna-color-pixel".into());
     toplevel.set_title("Colour pixel proof".into());
-    toplevel.set_fullscreen(None);
+    if !windowed {
+        toplevel.set_fullscreen(None);
+    }
     surface.commit();
     while !client.configured || client.described.is_none() {
         queue.blocking_dispatch(&mut client).unwrap();
@@ -503,7 +548,14 @@ fn main() {
             tf.as_deref().unwrap_or("none")
         );
     }
-    let (width, height) = client.size.expect("a fullscreen size");
+    let (width, height) = if windowed {
+        // A floating window inside a client-side shadow margin.
+        let [w, h] = WINDOWED_SIZE;
+        xdg.set_window_geometry(SHADOW, SHADOW, w, h);
+        (w + 2 * SHADOW, h + 2 * SHADOW)
+    } else {
+        client.size.expect("a fullscreen size")
+    };
 
     let stride = width * 4;
     let len = (stride * height) as usize;

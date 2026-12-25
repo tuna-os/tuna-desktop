@@ -114,6 +114,11 @@ class Selection(unittest.TestCase):
                      "scripts/lib/tuna-transient-motion-reference-tests.py",
                      "scripts/lib/tuna-transient-motion-tests.mjs",
                      "tests/gnome-reference/transient-motion.js",
+                     "scripts/tuna-popup-motion-reference",
+                     "scripts/lib/tuna-popup-motion-reference-tests.py",
+                     "scripts/lib/tuna-popup-motion-tests.mjs",
+                     "tests/gnome-reference/popup-motion.js",
+                     "tests/gnome-reference/popup-motion-reference.json",
                      "scripts/tuna-shield-motion-reference",
                      "scripts/lib/tuna-shield-motion-reference-tests.py",
                      "scripts/lib/tuna-shield-motion-tests.mjs",
@@ -121,6 +126,10 @@ class Selection(unittest.TestCase):
                      "scripts/tuna-overview-transitions-reference",
                      "scripts/lib/tuna-overview-transitions-reference-tests.py",
                      "tests/gnome-reference/overview-transitions.js",
+                     "scripts/tuna-overview-hover-panel-reference",
+                     "scripts/lib/tuna-overview-hover-panel-reference-tests.py",
+                     "scripts/lib/tuna-overview-hover-panel-tests.mjs",
+                     "tests/gnome-reference/overview-hover-panel.js",
                      "scripts/tuna-pointer-a11y-reference",
                      "scripts/lib/tuna-pointer-a11y-reference-tests.py",
                      "tests/gnome-reference/pointer-a11y.js",
@@ -131,12 +140,21 @@ class Selection(unittest.TestCase):
                      "tests/gnome-reference/close-dialog.js",
                      "scripts/lib/tuna-close-dialog-compare",
                      "tests/gnome-reference/keyring-prompt.js",
-                     "scripts/lib/tuna-keyring-prompt-client.sh",
                      "scripts/lib/tuna-keyring-prompt-compare",
+                     "tests/gnome-reference/settings-scenes.js",
+                     "tests/gnome-reference/settings-fixtures.py",
+                     "scripts/tuna-settings-scenes-reference",
+                     "scripts/lib/tuna-settings-scenes-reference-tests.py",
                      "scripts/tuna-parity-capture",
                      "scripts/lib/tuna-parity-close-dialog.sh"):
             for run in (0, 4):
                 self.assertEqual(pr(path, run=run), ["desktop-proofs"], path)
+
+    def test_the_keyring_prompt_client_runs_both_proofs_that_drive_it(self):
+        # P-SY-19's paired frames, and G-ORCA-SPEECH-DIALOG-SECRET.
+        for run in (0, 4):
+            self.assertEqual(pr("scripts/lib/tuna-keyring-prompt-client.sh", run=run),
+                             ["desktop-proofs", "orca-speech"])
 
     def test_the_measured_pointer_a11y_reference_runs_what_reads_it(self):
         # The distiller's tests, and G-A11Y-DWELL-CHOOSER's measured layout.
@@ -174,14 +192,36 @@ class Selection(unittest.TestCase):
             self.assertEqual(pr("tests/gnome-reference/swipe-motion-reference.json", run=run),
                              ["desktop-proofs", "gtk-shell"])
 
+    def test_the_measured_transient_reference_runs_what_reads_it(self):
+        # The distiller's lane, and G-TRANSIENT-CLOSE-CLOCK's mid-close frame.
+        # The unit tests that embed it run in check, on every pull request.
+        self.assertIn("check", m.WORKFLOW_ALWAYS_ON_JOBS)
+        for run in (0, 4):
+            self.assertEqual(pr("tests/gnome-reference/transient-motion-reference.json", run=run),
+                             ["desktop-proofs", "gtk-shell"])
+
     def test_the_measured_desktop_motion_reference_runs_what_reads_it(self):
         # The distiller's lane, and G-SCREENSHOT-FLASH-CLOCK's opacities.
         for run in (0, 4):
             self.assertEqual(pr("tests/gnome-reference/desktop-motion-reference.json", run=run),
                              ["desktop-proofs", "gtk-shell"])
 
+    def test_the_measured_shield_motion_reference_runs_what_reads_it(self):
+        # The distiller's lane, and the compositor's G-LOCK-SLIDE curtain.
+        for run in (0, 4):
+            self.assertEqual(pr("tests/gnome-reference/shield-motion-reference.json", run=run),
+                             ["desktop-proofs", "gtk-shell"])
+
+    def test_the_measured_overview_transitions_reference_runs_what_reads_it(self):
+        # The distiller's lane. The compositor and shell-gtk tests that embed
+        # it (P-AN-07) run in check, on every pull request.
+        self.assertIn("check", m.WORKFLOW_ALWAYS_ON_JOBS)
+        for run in (0, 4):
+            self.assertEqual(pr("tests/gnome-reference/overview-transitions-reference.json", run=run),
+                             ["desktop-proofs"])
+
     def test_shared_inputs_run_every_lane(self):
-        for path in (".github/workflows/ci.yml", "Cargo.lock", "Cargo.toml",
+        for path in (".github/workflows/ci.yml", "Cargo.lock", "Cargo.toml", "rust-toolchain.toml",
                      "third-party/smithay/src/lib.rs", "scripts/ci-prepare-artifacts",
                      "scripts/tuna-nested", ".github/actions/ci-tool/action.yml",
                      "scripts/lib/tuna-proof-session", "scripts/lib/tuna-proof-preflight"):
@@ -430,11 +470,23 @@ class Selection(unittest.TestCase):
         for path in ("scripts/tuna-magnifier-proof", "scripts/lib/tuna-magnifier-probe.py",
                      "scripts/lib/tuna-magnifier-pixels.py", "scripts/lib/tuna-caret-probe.py"):
             self.assertEqual(pr(path), ["gtk-shell"], path)
+        # G-SWITCH-USER-LOCK is in the lock proof, whatever the rotation picks.
+        for run in range(len(m.ROTATION)):
+            self.assertIn("gtk-shell", pr("crates/shell-gtk/src/user_switch.rs", run=run))
         self.assertEqual(pr("scripts/lib/vm_unlock_wake.py"), ["arch-package", "marlin-vm"])
+        self.assertEqual(pr("scripts/lib/vm_notify_lock.py"), ["arch-package", "marlin-vm"])
+        self.assertEqual(pr("scripts/lib/vm_notify_app.py"), ["arch-package", "marlin-vm"])
+        self.assertEqual(pr("scripts/lib/vm_notify_persist.py"), ["arch-package", "marlin-vm"])
+        self.assertEqual(pr("scripts/lib/vm_notify_sound.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_usb_protection.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_removable_media.py"), ["arch-package", "marlin-vm"])
+        self.assertEqual(pr("scripts/lib/vm_mount_handler.py"), ["arch-package", "marlin-vm"])
+        self.assertEqual(pr("scripts/lib/vm_encrypted_media.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_lock_fprint.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_lock_smartcard.py"), ["arch-package", "marlin-vm"])
+        self.assertEqual(pr("scripts/lib/vm_lock_keyring.py"), ["arch-package", "marlin-vm"])
+        self.assertEqual(pr("scripts/lib/vm_lock_user_switch.py"), ["arch-package", "marlin-vm"])
+        self.assertEqual(pr("scripts/lib/vm_lock_second_user.py"), ["arch-package", "marlin-vm"])
         # The fprintd mock serves the nested lock proof and V-LOCK-FPRINT,
         # whichever lanes the rotation would pick.
         for run in range(len(m.ROTATION)):
@@ -442,7 +494,10 @@ class Selection(unittest.TestCase):
                              ["desktop-proofs", "gtk-shell", "arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_retention.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_datetime_persist.py"), ["arch-package", "marlin-vm"])
+        self.assertEqual(pr("scripts/lib/vm_multitasking.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_focus_persist.py"), ["arch-package", "marlin-vm"])
+        self.assertEqual(pr("scripts/lib/vm_background_persist.py"), ["arch-package", "marlin-vm"])
+        self.assertEqual(pr("scripts/lib/vm_custom_shortcuts.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("packaging/marlin/vm-lane/tuna-vm-retention-tick.c"),
                          ["arch-package", "marlin-image", "marlin-vm"])
         # The nested GTK gates (G-*) live in the GTK shell proof; journey
@@ -495,6 +550,9 @@ class Selection(unittest.TestCase):
         for path in ("crates/compositor/src/wallpaper.rs",
                      "crates/shell-control-schema/src/features/static_blur.rs"):
             self.assertIn("blur-parity", pr(path, run=0), path)
+        # G-SHELL-BLUR-LOCK-EFFECTS: the lockscreen effects on the wire.
+        lock = "crates/shell-control-schema/src/features/lock_effects.rs"
+        self.assertIn("blur-parity", pr(lock, run=0), lock)
         self.assertNotIn("blur-parity", pr("crates/compositor/src/occlusion.rs", run=0))
         # The real-GTK session restore gate (#1631): its harness and pinned
         # GTK build alone, and the window session code beside the code lanes.
@@ -599,6 +657,12 @@ class Selection(unittest.TestCase):
                 with self.subTest(path=path, run=run):
                     lanes = pr(path, run=run)
                     self.assertTrue({"portal-security", "gtk-shell", "arch-package"} <= set(lanes))
+        # R-EIS-REFRESH, R-EIS-MODIFIERS (#590): only remote-security drives a
+        # genuine portal's libei connection through a keymap or lock change.
+        for run in range(len(m.ROTATION)):
+            with self.subTest(run=run):
+                lanes = pr("crates/compositor/src/mutter/remote_eis.rs", run=run)
+                self.assertTrue({"remote-security", "hotplug", "arch-package"} <= set(lanes))
         # V-STOCK-SOUND-* (#1733, #2365, #2441): only portal-security drives
         # stock Settings' Sound panel; the sources keep the lanes they had.
         for path in ("crates/shell-gtk/src/audio_state.rs", "crates/shell-gtk/src/sound_feedback.rs",
@@ -803,6 +867,14 @@ class Selection(unittest.TestCase):
                 with self.subTest(path=path, run=run):
                     self.assertIn("orca-speech", pr(path, run=run, size=0))
 
+    def test_the_spoken_dialogs_always_run_the_speech_proof(self):
+        # G-ORCA-SPEECH-DIALOG and -SECRET; the code rule's lanes stay.
+        for name in ("run_dialog", "power", "keyring_dialog"):
+            for run in range(len(m.ROTATION)):
+                with self.subTest(name=name, run=run):
+                    lanes = pr(f"crates/shell-gtk/src/{name}.rs", run=run, size=0)
+                    self.assertEqual(lanes, ["desktop-proofs", "gtk-shell", "orca-speech"])
+
     def test_the_panel_clocks_text_always_runs_the_speech_proof(self):
         # G-ORCA-SPEECH-CLOCK is the only proof that the time is spoken.
         for run in range(len(m.ROTATION)):
@@ -920,15 +992,22 @@ class Selection(unittest.TestCase):
         # Control: the session target beside it still rotates journey.
         self.assertNotIn('journey', pr("share/systemd/user/tuna-session.target", run=1))
 
-    def test_clouddrive_runs_the_lane_that_proves_its_contract(self):
-        # #1977: G-CLOUDDRIVE-* run in desktop-proofs; nothing installs the
-        # library, so no other lane sees it.
+    def test_clouddrive_runs_the_lanes_that_prove_its_contract_and_package(self):
+        # #1977: G-CLOUDDRIVE-* run in desktop-proofs; the packages ship the
+        # binary and its user unit, which journey and arch-package check
+        # (G-CLOUDDRIVE-DEB).
         for path in ("crates/clouddrive/src/drive.rs",
-                     "crates/clouddrive/tests/contract.rs"):
+                     "crates/clouddrive/src/main.rs",
+                     "crates/clouddrive/tests/contract.rs",
+                     "share/systemd/user/tuna-clouddrive.service",
+                     "share/gnome-shell/search-providers/org.tuna.CloudDrive.search-provider.ini",
+                     "share/applications/org.tuna.CloudDrive.desktop"):
             for run in range(len(m.ROTATION)):
                 with self.subTest(path=path, run=run):
-                    self.assertIn('desktop-proofs', pr(path, run=run))
-                    self.assertNotIn('gtk-shell', pr(path, run=run))
+                    lanes = pr(path, run=run)
+                    for lane in ('journey', 'arch-package', 'desktop-proofs'):
+                        self.assertIn(lane, lanes)
+                    self.assertNotIn('gtk-shell', lanes)
 
     def test_the_clouddrive_files_plugin_runs_the_lane_that_proves_it(self):
         # #1979: G-CLOUDDRIVE-FILES-MENU runs in desktop-proofs, beside the
@@ -940,14 +1019,17 @@ class Selection(unittest.TestCase):
             with self.subTest(run=run):
                 self.assertCountEqual(pr(plugins + "tuna-clouddrive.py", run=run),
                                       [*others, 'desktop-proofs'])
-        # Only the check job runs its unit tests.
-        self.assertEqual(pr("scripts/tests/test_nautilus_clouddrive.py"), [])
+        # Beside check, journey runs its unit tests on the .deb's copy.
+        self.assertEqual(pr("scripts/tests/test_nautilus_clouddrive.py"), ['journey'])
 
     def test_assist_runs_the_lane_that_proves_its_contract(self):
         # #1825: G-ASSIST-* run in desktop-proofs; nothing installs the
         # library, so no other lane sees it.
+        # G-ASSIST-LAN-* (ADR 0023 step 3a) run there too.
         for path in ("crates/assist/src/invitation.rs",
-                     "crates/assist/tests/contract.rs"):
+                     "crates/assist/tests/contract.rs",
+                     "crates/assisted/src/host.rs",
+                     "crates/assisted/tests/contract.rs"):
             for run in range(len(m.ROTATION)):
                 with self.subTest(path=path, run=run):
                     self.assertIn('desktop-proofs', pr(path, run=run))
@@ -1101,9 +1183,18 @@ class Selection(unittest.TestCase):
             for path in ("scripts/lib/drm_primary_plane.py",
                          "crates/compositor/examples/tuna-scanout-client.rs"):
                 self.assertIn("drm-smoke", pr(path, run=run), (path, run))
-            # D-SCANOUT-COST's sampler and its unit tests run nowhere else.
-            for path in ("scripts/lib/drm_frame_cost.py", "scripts/tests/test_drm_frame_cost.py"):
+            # The cost sampler, tuna-drm-cost and their unit tests run nowhere else.
+            for path in ("scripts/lib/drm_frame_cost.py", "scripts/tests/test_drm_frame_cost.py",
+                         "scripts/tuna-drm-cost"):
                 self.assertEqual(pr(path, run=run), ["drm-smoke", "arch-package", "marlin-vm"], (path, run))
+
+    def test_small_damage_gate_inputs_run_drm_smoke(self):
+        # D-SMALL-DAMAGE's client, judge and unit tests run nowhere else.
+        for run in range(len(m.ROTATION)):
+            for path in ("crates/compositor/examples/tuna-small-damage-client.rs",
+                         "scripts/lib/drm_small_damage.py",
+                         "scripts/tests/test_drm_small_damage.py"):
+                self.assertIn("drm-smoke", pr(path, run=run), (path, run))
 
     def test_vrr_always_runs_drm_smoke(self):
         # #2659: D-VRR is the only session with it.
@@ -1135,11 +1226,19 @@ class Selection(unittest.TestCase):
             self.assertIn("hotplug", lanes, run)
 
     def test_the_main_loop_stall_always_runs_drm_smoke(self):
-        # #1931: only D-CURSOR-STALL stalls the main loop.
+        # #1931: only D-CURSOR-STALL and D-CURSOR-CONSTRAINED stall the
+        # main loop.
         for run in range(len(m.ROTATION)):
             lanes = pr("crates/compositor/src/drm/main_loop_stall.rs", run=run)
             self.assertIn("drm-smoke", lanes, run)
             self.assertIn("hotplug", lanes, run)
+            self.assertIn("drm-smoke", pr("scripts/lib/drm_main_loop_stall.sh", run=run), run)
+
+    def test_the_pointer_lock_client_always_runs_drm_smoke(self):
+        # #1931: only D-CURSOR-CONSTRAINED runs it.
+        for run in range(len(m.ROTATION)):
+            lanes = pr("crates/compositor/examples/tuna-pointer-lock-client.rs", run=run)
+            self.assertIn("drm-smoke", lanes, run)
 
     def test_the_libinput_boundary_always_runs_drm_smoke(self):
         # #1931: only drm-smoke's uinput devices reach the DRM backend's
@@ -1559,7 +1658,15 @@ class WorkflowSync(unittest.TestCase):
         script = steps[clean]['run']
         line = 'identity service: packaged D-Bus activation OK (WhoAmI answers NoAccount)'
         self.assertIn(f'echo "{line}"', (ROOT / 'scripts/check-deb-clean-install').read_text())
-        for output, status, passes in ((line, 0, True), (line, 1, False), ('no such line', 0, False)):
+        drive = 'cloud drive service: installed, not enabled'
+        self.assertIn(f'echo "{drive}"', (ROOT / 'scripts/check-deb-clean-install').read_text())
+        both = f'{drive}\n{line}'
+        for output, status, passes, gates in (
+                (both, 0, True, ['G-IDENTITY-DEB', 'G-CLOUDDRIVE-DEB']),
+                (both, 1, False, []),
+                ('no such line', 0, False, []),
+                # #1977: without its own line there is no cloud drive gate.
+                (line, 0, False, ['G-IDENTITY-DEB'])):
             with self.subTest(output=output, status=status), tempfile.TemporaryDirectory() as temp:
                 checker = Path(temp) / 'scripts/check-deb-clean-install'
                 checker.parent.mkdir()
@@ -1570,9 +1677,8 @@ class WorkflowSync(unittest.TestCase):
                                         env=dict(os.environ, RUNNER_TEMP=temp), timeout=30)
                 self.assertEqual(result.returncode == 0, passes)
                 assertions = Path(temp) / 'identity-deb/assertions.txt'
-                self.assertEqual(assertions.exists(), passes)
-                if passes:
-                    self.assertRegex(assertions.read_text(), r'\AG-IDENTITY-DEB pass \S.*\n\Z')
+                written = assertions.read_text().splitlines() if assertions.exists() else []
+                self.assertEqual([row.split(' pass ')[0] for row in written], gates)
         uploads = [step['with'] for step in steps[clean + 1:]
                    if step.get('uses', '').startswith('actions/upload-artifact@')]
         self.assertIn(('identity-deb', '${{ runner.temp }}/identity-deb/'),
@@ -1583,6 +1689,42 @@ class WorkflowSync(unittest.TestCase):
         self.assertIn('--assertions ledger-in/identity-deb/assertions.txt',
                       ' '.join(step.get('run', '') for step in ledger))
         self.assertIn('proof:G-IDENTITY-DEB', (ROOT / 'docs/parity/P-EX-IDENTITY.md').read_text())
+        self.assertIn('proof:G-CLOUDDRIVE-DEB', (ROOT / 'docs/parity/P-EX-CLOUDDRIVE.md').read_text())
+
+    def test_the_packaged_cloud_drive_files_plugin_reaches_the_ledger(self):
+        # #1979: G-CLOUDDRIVE-FILES-DEB is written only after the plugin's
+        # suite passed on the copy extracted from the built .deb.
+        steps = self.jobs['journey-package']['steps']
+        clean = next(i for i, step in enumerate(steps)
+                     if 'scripts/check-deb-clean-install package-artifacts' in step.get('run', ''))
+        index = next(i for i, step in enumerate(steps)
+                     if 'TUNA_NAUTILUS_CLOUDDRIVE_PLUGIN=' in step.get('run', ''))
+        # After the step that starts the assertions file, before its upload.
+        self.assertEqual(index, clean + 1)
+        self.assertNotIn('if', steps[index])
+        script = steps[index]['run'].replace('/usr/bin/python3', 'fake-python3')
+        for status in (0, 1):
+            with self.subTest(status=status), tempfile.TemporaryDirectory() as temp:
+                for name, body in (
+                        ('dpkg-deb', 'exit 0'),
+                        ('fake-python3', 'printf "%s" "$TUNA_NAUTILUS_CLOUDDRIVE_PLUGIN" '
+                                         f'>"$RUNNER_TEMP/tested"; exit {status}')):
+                    tool = Path(temp) / name
+                    tool.write_text(f'#!/bin/sh\n{body}\n')
+                    tool.chmod(0o755)
+                assertions = Path(temp) / 'identity-deb/assertions.txt'
+                assertions.parent.mkdir()
+                assertions.write_text('earlier\n')
+                result = subprocess.run(
+                    ['bash', '-e', '-c', script], cwd=temp, capture_output=True, timeout=30,
+                    env=dict(os.environ, RUNNER_TEMP=temp, PATH=temp + os.pathsep + os.environ['PATH']))
+                self.assertEqual(result.returncode, status)
+                self.assertTrue((Path(temp) / 'tested').read_text().endswith(
+                    '/usr/share/nautilus-python/extensions/tuna-clouddrive.py'))
+                self.assertEqual([row.split(' pass ')[0] for row in assertions.read_text().splitlines()],
+                                 ['earlier'] + (['G-CLOUDDRIVE-FILES-DEB'] if status == 0 else []))
+        self.assertIn('proof:G-CLOUDDRIVE-FILES-DEB',
+                      (ROOT / 'docs/parity/P-EX-CLOUDDRIVE.md').read_text())
 
     def test_journey_proves_the_installed_greeter(self):
         # The login screen from the installed .deb's own binaries, after
@@ -2031,16 +2173,22 @@ sys.exit(subprocess.run(["jq", "-r", query], input=json.dumps(page), text=True).
                     self.assertIn("marlin-vm", selected)
                     self.assertIn("arch-package", selected)
 
-    def test_the_protocol_probe_selects_its_installed_session_lane(self):
-        # V-PROTOCOL-CLIENTS runs protocol-probe in the marlin-vm integration
-        # leg and D-TOPLEVEL-DRAG-MONITOR in hotplug; its nested gates keep
-        # every lane a compositor example selects.
-        probe = "crates/compositor/examples/protocol-probe.rs"
+    def test_the_protocol_clients_select_their_installed_session_lane(self):
+        # V-PROTOCOL-CLIENTS and V-VIEWPORTER run protocol-probe, and
+        # V-SHORTCUT-INHIBIT shortcut-inhibit-client, in the marlin-vm
+        # integration leg, and D-TOPLEVEL-DRAG-MONITOR runs protocol-probe in
+        # hotplug; their nested gates keep every lane a compositor example
+        # selects.
+        lanes = {"protocol-probe": {"gtk-shell", "arch-package", "marlin-vm", "hotplug"},
+                 "shortcut-inhibit-client": {"gtk-shell", "arch-package", "marlin-vm"}}
         for run in range(len(m.ROTATION)):
+            for name, expected in lanes.items():
+                with self.subTest(run=run, client=name):
+                    selected = pr(f"crates/compositor/examples/{name}.rs", run=run, size=0)
+                    self.assertLessEqual(set(pr("crates/compositor/examples/unlisted.rs", run=run, size=0)),
+                                         set(selected))
+                    self.assertLessEqual(expected, set(selected))
             with self.subTest(run=run):
-                selected = pr(probe, run=run, size=0)
-                self.assertLessEqual(set(pr("crates/compositor/examples/unlisted.rs", run=run, size=0)), set(selected))
-                self.assertLessEqual({"gtk-shell", "arch-package", "marlin-vm", "hotplug"}, set(selected))
                 self.assertIn("marlin-vm", pr("packaging/marlin/vm-lane/Containerfile.protocol-clients",
                                               run=run, size=0))
 
@@ -2799,13 +2947,13 @@ class RustCaches(unittest.TestCase):
         # The entry also depends on the cached paths, the toolchain and the
         # CARGO*/RUST* environment: a difference splits the key again.
         groups = {}
-        for name, (job, steps, with_) in self.caches.items():
+        for name, (job, _, with_) in self.caches.items():
             paths = {key: value for key, value in with_.items() if key not in ("shared-key", "save-if")}
             env = {key: value for key, value in job.get("env", {}).items()
                    if key.startswith(("CARGO", "CC", "CFLAGS", "CXX", "CMAKE", "RUST"))}
-            toolchain = [step["with"]["toolchain"] for step in steps
-                         if str(step.get("uses", "")).startswith("dtolnay/rust-toolchain@")]
-            groups.setdefault(with_["shared-key"], {})[name] = (paths, env, toolchain)
+            # One rust-toolchain.toml for every job; RUSTUP_TOOLCHAIN, which
+            # would override it, is part of env.
+            groups.setdefault(with_["shared-key"], {})[name] = (paths, env)
         for key, jobs in groups.items():
             first = next(iter(jobs.values()))
             for name, inputs in jobs.items():
