@@ -17,13 +17,13 @@ use p2panda_core::{Signature, SigningKey, VerifyingKey};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
-use tuna_assist::{Invitation, InvitationCode, Paired, Role, SigningRequest};
+use tuna_assist::{Invitation, InvitationCode, Paired, PairingError, Role, SigningRequest};
 use zbus::{MatchRule, MessageStream};
 
 use super::*;
 use crate::{
     label, pair, FoundHost, HostError, HostEvent, HostList, IdentitySigner, LanBrowser,
-    PairingHost, SignError, Subnet,
+    PairingHost, RunError, SignError, Subnet,
 };
 
 const WAIT: Duration = Duration::from_secs(30);
@@ -47,6 +47,10 @@ struct Fake {
     verified: Arc<AtomicBool>,
     /// While it is locked, a signature is not answered.
     hold: Arc<tokio::sync::Mutex<()>>,
+    /// While it is locked, a key is not resolved.
+    hold_resolve: Arc<tokio::sync::Mutex<()>>,
+    signed: Arc<AtomicUsize>,
+    resolving: Arc<AtomicUsize>,
 }
 
 #[derive(Debug, zbus::DBusError)]
@@ -71,6 +75,8 @@ impl Fake {
     }
 
     async fn resolve_key(&self, _key: String) -> (String, bool) {
+        self.resolving.fetch_add(1, Ordering::SeqCst);
+        drop(self.hold_resolve.lock().await);
         (HELPER_ID.to_owned(), self.verified.load(Ordering::SeqCst))
     }
 
@@ -95,6 +101,7 @@ impl Fake {
         if !self.signs.load(Ordering::SeqCst) {
             return Err(FakeError::Failed("the keyring is locked".into()));
         }
+        self.signed.fetch_add(1, Ordering::SeqCst);
         drop(self.hold.lock().await);
         let role = [Role::Host, Role::Helper]
             .into_iter()
@@ -232,7 +239,7 @@ impl IdentitySigner for Helper {
     }
 }
 
-async fn pair_with(mdns: &Mdns, code: &str) -> Result<(SigningKey, VerifyingKey), crate::RunError> {
+async fn pair_with(mdns: &Mdns, code: &str) -> Result<(SigningKey, VerifyingKey), RunError> {
     let key = SigningKey::generate();
     let (host, _) = mdns.found();
     let code: InvitationCode = code.parse().unwrap();
@@ -279,6 +286,9 @@ impl Desktop {
             signs: Arc::new(AtomicBool::new(true)),
             verified: Arc::new(AtomicBool::new(true)),
             hold: Arc::default(),
+            hold_resolve: Arc::default(),
+            signed: Arc::default(),
+            resolving: Arc::default(),
         };
         let identity = zbus::connection::Builder::address(address.as_str())
             .name("org.tunaos.Identity1")
@@ -401,6 +411,18 @@ impl Client {
             .unwrap();
         assert_eq!(message.header().member().unwrap().as_str(), "HostsChanged");
         message.body().deserialize().unwrap()
+    }
+
+    /// Until `host` is listed for this searching client.
+    async fn hosts_changed_after(&self, desktop: &Desktop, host: &Hosting) {
+        desktop.mdns.discover(host.announcement());
+        timeout(WAIT, async {
+            while self.hosts().await.unwrap().is_empty() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
     }
 
     async fn signal(&mut self) -> State {
@@ -584,6 +606,43 @@ fn announcement(invitation: [u8; 16], key: PublicKey, sockets: &[SocketAddr]) ->
     }
 }
 
+/// What a side is told when the other one refuses the run.
+fn refusal() -> RunError {
+    RunError::Pairing(PairingError::Refused)
+}
+
+/// A signer that answers only while `hold` is free.
+struct Held {
+    key: Helper,
+    hold: Arc<tokio::sync::Mutex<()>>,
+    signing: Arc<AtomicUsize>,
+}
+
+impl IdentitySigner for Held {
+    fn identity(&self) -> VerifyingKey {
+        self.key.identity()
+    }
+
+    async fn sign(&self, request: &SigningRequest) -> Result<Signature, SignError> {
+        self.signing.fetch_add(1, Ordering::SeqCst);
+        drop(self.hold.lock().await);
+        self.key.sign(request).await
+    }
+}
+
+/// Well under `RUN_LIMIT`, after which a run ends by itself.
+const PROMPT: Duration = Duration::from_secs(5);
+
+async fn until(count: &AtomicUsize, wanted: usize) {
+    timeout(PROMPT, async {
+        while count.load(Ordering::SeqCst) < wanted {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("the count did not reach {wanted} in time"));
+}
+
 /// Another machine's waiting invitation, on loopback.
 struct Hosting {
     key: SigningKey,
@@ -593,6 +652,11 @@ struct Hosting {
     sockets: Vec<SocketAddr>,
     /// How many runs helpers have started.
     runs: Arc<AtomicUsize>,
+    /// How many runs the helper's refusal ended.
+    refused: Arc<AtomicUsize>,
+    /// While it is locked, this host does not sign.
+    hold: Arc<tokio::sync::Mutex<()>>,
+    signing: Arc<AtomicUsize>,
     waiting: JoinHandle<Result<Paired, HostError>>,
 }
 
@@ -603,17 +667,30 @@ impl Hosting {
         let mut invitation = Invitation::new(key.verifying_key(), now).unwrap();
         let id = invitation.id();
         let code = invitation.code(now).unwrap().reveal().to_string();
-        let host = PairingHost::bind_on(invitation, Helper(key.clone()), &[loopback()])
+        let hold: Arc<tokio::sync::Mutex<()>> = Arc::default();
+        let signing = Arc::new(AtomicUsize::new(0));
+        let signer = Held {
+            key: Helper(key.clone()),
+            hold: Arc::clone(&hold),
+            signing: Arc::clone(&signing),
+        };
+        let host = PairingHost::bind_on(invitation, signer, &[loopback()])
             .await
             .unwrap();
         let endpoint = PublicKey::from_bytes(&host.endpoint_key()).unwrap();
         let sockets = host.sockets();
         let runs = Arc::new(AtomicUsize::new(0));
         let counted = Arc::clone(&runs);
-        let waiting = tokio::spawn(host.run(move |event| {
-            if matches!(event, HostEvent::Started { .. }) {
+        let refused = Arc::new(AtomicUsize::new(0));
+        let refusals = Arc::clone(&refused);
+        let waiting = tokio::spawn(host.run(move |event| match event {
+            HostEvent::Started { .. } => {
                 counted.fetch_add(1, Ordering::SeqCst);
             }
+            HostEvent::Failed(error) if error == refusal() => {
+                refusals.fetch_add(1, Ordering::SeqCst);
+            }
+            HostEvent::Failed(_) => {}
         }));
         Self {
             key,
@@ -622,6 +699,9 @@ impl Hosting {
             endpoint,
             sockets,
             runs,
+            refused,
+            hold,
+            signing,
             waiting,
         }
     }
@@ -800,25 +880,223 @@ async fn one_pairing_runs_at_a_time_and_stopping_ends_it() {
     let mut caller = desktop.client().await;
     let host = Hosting::start().await;
     let (id, ..) = looking(&mut caller, &desktop, &host).await;
-    let held = desktop.fake.hold.lock().await;
+    let _held = desktop.fake.hold.lock().await;
     let first = caller.pair(&id, &host.code);
     let meanwhile = async {
-        timeout(WAIT, async {
-            while host.runs.load(Ordering::SeqCst) == 0 {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .unwrap();
+        until(&desktop.fake.signed, 1).await;
         let refused = caller.pair(&id, &host.code).await.unwrap_err();
         assert!(refused.starts_with(&error("Busy")), "{refused}");
         caller.stop_browsing().await.unwrap();
+        // The host was told before the search was reported stopped.
+        until(&host.refused, 1).await;
     };
-    let (first, ()) = tokio::join!(first, meanwhile);
-    let ended = first.unwrap_err();
-    assert!(ended.starts_with(&error("Failed")), "{ended}");
-    drop(held);
+    let (first, ()) = timeout(PROMPT, async { tokio::join!(first, meanwhile) })
+        .await
+        .expect("stopping ends the run");
+    let stopped = format!("{}the pairing was stopped", error("Failed"));
+    assert_eq!(first.unwrap_err(), stopped);
     assert_eq!(host.runs().await, 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_caller_that_leaves_the_bus_ends_its_pairing() {
+    let desktop = Desktop::start().await;
+    let mut caller = desktop.client().await;
+    let host = Hosting::start().await;
+    let (id, ..) = looking(&mut caller, &desktop, &host).await;
+    let _held = desktop.fake.hold.lock().await;
+    let leaving = caller.connection.clone();
+    let code = host.code.clone();
+    let pairing = tokio::spawn(async move {
+        let body = (id.as_str(), code.as_str());
+        let destination = Some(BUS_NAME);
+        leaving
+            .call_method(destination, OBJECT_PATH, Some(INTERFACE), "Pair", &body)
+            .await
+            .map(drop)
+    });
+    until(&desktop.fake.signed, 1).await;
+    caller.connection.close().await.unwrap();
+    until(&host.refused, 1).await;
+    pairing.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_service_stopping_ends_its_pairing() {
+    let mut desktop = Desktop::start().await;
+    let mut caller = desktop.client().await;
+    let host = Hosting::start().await;
+    let (id, ..) = looking(&mut caller, &desktop, &host).await;
+    let held = desktop.fake.hold.clone();
+    let _held = held.lock().await;
+    let pairing = caller.pair(&id, &host.code);
+    tokio::pin!(pairing);
+    tokio::select! {
+        _ = &mut pairing => panic!("the signature is held"),
+        () = until(&desktop.fake.signed, 1) => {}
+    }
+    desktop.bus.0.kill().unwrap();
+    timeout(PROMPT, &mut desktop.service)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    until(&host.refused, 1).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stopping_while_the_host_signs_still_reports_the_pairing() {
+    let desktop = Desktop::start().await;
+    let mut caller = desktop.client().await;
+    let host = Hosting::start().await;
+    let (id, ..) = looking(&mut caller, &desktop, &host).await;
+    let held = host.hold.lock().await;
+    let pairing = caller.pair(&id, &host.code);
+    let meanwhile = async {
+        // The helper has sent all it sends: the host may claim.
+        until(&host.signing, 1).await;
+        let stop = caller.stop_browsing();
+        tokio::pin!(stop);
+        let early = timeout(Duration::from_millis(500), &mut stop).await;
+        assert!(early.is_err(), "the run is still waited for");
+        // Others are not kept waiting with it, and cannot pair yet.
+        let other = desktop.client().await;
+        timeout(Duration::from_secs(1), other.browse())
+            .await
+            .expect("the service still answers")
+            .unwrap();
+        other.hosts_changed_after(&desktop, &host).await;
+        let refused = other.pair(&host.listed(false).0, &host.code).await;
+        let refused = refused.unwrap_err();
+        assert!(refused.starts_with(&error("Busy")), "{refused}");
+        drop(held);
+        stop.await.unwrap();
+    };
+    let (paired, ()) = timeout(PROMPT, async { tokio::join!(pairing, meanwhile) })
+        .await
+        .unwrap();
+    assert_eq!(paired.unwrap().0, host.key.verifying_key().to_hex());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stopping_after_the_claim_still_reports_the_pairing() {
+    let desktop = Desktop::start().await;
+    let mut caller = desktop.client().await;
+    let host = Hosting::start().await;
+    let (id, ..) = looking(&mut caller, &desktop, &host).await;
+    let _held = desktop.fake.hold_resolve.lock().await;
+    let pairing = caller.pair(&id, &host.code);
+    let meanwhile = async {
+        until(&desktop.fake.resolving, 1).await;
+        caller.stop_browsing().await.unwrap();
+    };
+    let (paired, ()) = timeout(PROMPT, async { tokio::join!(pairing, meanwhile) })
+        .await
+        .expect("the lookup is cut short");
+    let peer = host.key.verifying_key().to_hex();
+    assert_eq!(paired.unwrap(), (peer, String::new()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_service_stopping_waits_for_a_run_the_host_may_claim() {
+    let mut desktop = Desktop::start().await;
+    let mut caller = desktop.client().await;
+    let host = Hosting::start().await;
+    let (id, ..) = looking(&mut caller, &desktop, &host).await;
+    let held = host.hold.lock().await;
+    let pairing = caller.pair(&id, &host.code);
+    tokio::pin!(pairing);
+    tokio::select! {
+        _ = &mut pairing => panic!("the signature is held"),
+        () = until(&host.signing, 1) => {}
+    }
+    desktop.bus.0.kill().unwrap();
+    let early = timeout(Duration::from_millis(500), &mut desktop.service).await;
+    assert!(early.is_err(), "the service left the run behind");
+    drop(held);
+    timeout(PROMPT, &mut desktop.service)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    timeout(PROMPT, host.waiting)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+}
+
+/// A helper stuck in a run with the service, which is signing.
+async fn stuck(desktop: &Desktop, code: &str) -> JoinHandle<Result<(), RunError>> {
+    let (mdns, code) = (desktop.mdns.clone(), code.to_owned());
+    let run = tokio::spawn(async move { pair_with(&mdns, &code).await.map(drop) });
+    until(&desktop.fake.signed, 1).await;
+    run
+}
+
+async fn refused(run: JoinHandle<Result<(), RunError>>) {
+    let ended = timeout(PROMPT, run).await.expect("the run ends").unwrap();
+    assert_eq!(ended.unwrap_err(), refusal());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cancelling_refuses_a_helper_in_a_run() {
+    let desktop = Desktop::start().await;
+    let caller = desktop.client().await;
+    let (code, _) = caller.start().await.unwrap();
+    let _held = desktop.fake.hold.lock().await;
+    let run = stuck(&desktop, &code).await;
+    caller.cancel().await.unwrap();
+    refused(run).await;
+    assert_eq!(caller.state().await.unwrap(), state("cancelled"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_caller_that_leaves_refuses_a_helper_in_a_run() {
+    let desktop = Desktop::start().await;
+    let caller = desktop.client().await;
+    let (code, _) = caller.start().await.unwrap();
+    let _held = desktop.fake.hold.lock().await;
+    let run = stuck(&desktop, &code).await;
+    caller.connection.close().await.unwrap();
+    refused(run).await;
+    desktop.mdns.until((1, 1)).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_service_stopping_refuses_a_helper_in_a_run() {
+    let mut desktop = Desktop::start().await;
+    let caller = desktop.client().await;
+    let (code, _) = caller.start().await.unwrap();
+    let held = desktop.fake.hold.clone();
+    let _held = held.lock().await;
+    let run = stuck(&desktop, &code).await;
+    desktop.bus.0.kill().unwrap();
+    timeout(PROMPT, &mut desktop.service)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    refused(run).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cancelling_after_a_claim_keeps_the_pairing() {
+    let desktop = Desktop::start().await;
+    let mut caller = desktop.client().await;
+    let (code, _) = caller.start().await.unwrap();
+    let held = desktop.fake.hold_resolve.lock().await;
+    let (helper, _) = pair_with(&desktop.mdns, &code).await.unwrap();
+    until(&desktop.fake.resolving, 1).await;
+    timeout(PROMPT, caller.cancel()).await.unwrap().unwrap();
+    drop(held);
+    let paired = (
+        "paired".to_owned(),
+        helper.verifying_key().to_hex(),
+        HELPER_ID.to_owned(),
+    );
+    assert_eq!(caller.signal().await, paired);
+    assert_eq!(caller.state().await.unwrap(), paired);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -838,4 +1116,40 @@ async fn browsing_without_an_account_or_a_local_network_is_refused() {
     let refused = caller.browse().await.unwrap_err();
     assert!(refused.starts_with(&error("NoNetwork")), "{refused}");
     assert_eq!(offline.mdns.browsers(), (0, 0));
+}
+
+fn only(last: u8) -> Subnet {
+    Subnet::new(Ipv4Addr::new(127, 0, 0, last).into(), 32)
+}
+
+/// A container bridge that both machines have sorts before the network they
+/// share, so one address is not enough.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_helper_listens_on_every_subnet_it_shares_with_the_host_and_nowhere_else() {
+    let local = [only(1), only(2), only(3)];
+    let mut list = HostList::new(local.to_vec());
+    let announced = [1, 2].map(|last| TransportAddr::Ip(([127, 0, 0, last], 4000).into()));
+    let key = iroh::SecretKey::generate().public();
+    list.add([1; 16], &EndpointAddr::from_parts(key, announced));
+    let endpoint = helper_endpoint(&list.hosts()[0], &local).unwrap();
+    let endpoint = endpoint.await.unwrap();
+    let mut bound: Vec<_> = endpoint.bound_sockets().iter().map(|s| s.ip()).collect();
+    bound.sort();
+    assert_eq!(bound, [only(1).address(), only(2).address()]);
+    endpoint.close().await;
+    assert!(helper_endpoint(&list.hosts()[0], &[only(3)]).is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_helper_pairs_when_one_of_two_shared_addresses_does_not_answer() {
+    let desktop = Desktop::with(vec![only(2), only(1)]).await;
+    let mut caller = desktop.client().await;
+    let host = Hosting::start().await;
+    caller.browse().await.unwrap();
+    let mut sockets = host.sockets.clone();
+    sockets.push(SocketAddr::new(only(2).address(), sockets[0].port()));
+    let event = announcement(host.invitation, host.endpoint, &sockets);
+    desktop.mdns.discover(event);
+    let (id, ..) = caller.hosts_changed().await.remove(0);
+    caller.pair(&id, &host.code).await.unwrap();
 }

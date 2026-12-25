@@ -1,10 +1,14 @@
+use std::future::{pending, Future};
 use std::net::SocketAddr;
+use std::pin::pin;
 use std::time::Instant;
 
 use iroh::endpoint::{Connection, RecvStream, SendStream};
 use iroh::{Endpoint, EndpointAddr, PublicKey, TransportAddr};
 use tokio::time::{timeout_at, Instant as Deadline};
-use tuna_assist::{Endpoints, Helper, InvitationCode, Paired, PairingError, RUN_LIMIT};
+use tuna_assist::{
+    Endpoints, Helper, HelperAwaitingClaim, InvitationCode, Paired, PairingError, RUN_LIMIT,
+};
 
 use crate::discovery::FoundHost;
 use crate::signer::IdentitySigner;
@@ -25,16 +29,31 @@ pub async fn pair(
     signer: &impl IdentitySigner,
     bind: Option<SocketAddr>,
 ) -> Result<Paired, RunError> {
+    let endpoint = wire::endpoint(bind, Vec::new());
+    pair_until(host, code, signer, endpoint, pending()).await
+}
+
+/// [`pair`] on `endpoint`, which is closed afterwards, given up when `stop`
+/// resolves. The host is then sent the refusal.
+///
+/// `stop` is heeded only until the helper's last message is sent. From then on
+/// the host may claim the invitation, so its answer is waited for: a pairing
+/// the host made is never reported as stopped.
+pub(crate) async fn pair_until(
+    host: &FoundHost,
+    code: InvitationCode,
+    signer: &impl IdentitySigner,
+    endpoint: impl Future<Output = Result<Endpoint, RunError>>,
+    stop: impl Future<Output = ()>,
+) -> Result<Paired, RunError> {
     let deadline = Deadline::now() + RUN_LIMIT;
     let timed_out = |_| RunError::Pairing(PairingError::TimedOut);
     let key = PublicKey::from_bytes(&host.endpoint_key())
         .map_err(|error| RunError::Endpoint(error.to_string()))?;
     let address =
         EndpointAddr::from_parts(key, host.addresses().iter().copied().map(TransportAddr::Ip));
-    let endpoint = timeout_at(deadline, wire::endpoint(bind, Vec::new()))
-        .await
-        .map_err(timed_out)??;
-    let result = run(&endpoint, address, host, code, signer, deadline).await;
+    let endpoint = timeout_at(deadline, endpoint).await.map_err(timed_out)??;
+    let result = run(&endpoint, address, host, code, signer, deadline, stop).await;
     endpoint.close().await;
     result
 }
@@ -46,27 +65,46 @@ async fn run(
     code: InvitationCode,
     signer: &impl IdentitySigner,
     deadline: Deadline,
+    stop: impl Future<Output = ()>,
 ) -> Result<Paired, RunError> {
     let timed_out = |_| RunError::Pairing(PairingError::TimedOut);
+    let mut stop = pin!(stop);
     // `connect` returns only once the handshake is complete. Never take the
     // early-data path (`into_0rtt`): ADR 0023, requirement 12.
-    let connection = timeout_at(deadline, endpoint.connect(address, PAIRING_ALPN))
-        .await
-        .map_err(timed_out)?
-        .map_err(RunError::connection)?;
-    let (mut send, mut recv) = timeout_at(deadline, connection.open_bi())
-        .await
-        .map_err(timed_out)?
-        .map_err(RunError::connection)?;
+    let opening = async {
+        let connection = endpoint
+            .connect(address, PAIRING_ALPN)
+            .await
+            .map_err(RunError::connection)?;
+        let streams = connection.open_bi().await;
+        let (send, recv) = streams.map_err(RunError::connection)?;
+        Ok::<_, RunError>((connection, send, recv))
+    };
+    let (connection, mut send, mut recv) = tokio::select! {
+        biased;
+        () = &mut stop => return Err(RunError::Stopped),
+        opened = timeout_at(deadline, opening) => opened.map_err(timed_out)??,
+    };
     let ends = Endpoints {
         own: *endpoint.id().as_bytes(),
         peer: *connection.remote_id().as_bytes(),
     };
-    let exchange = exchange(&mut send, &mut recv, ends, host, code, signer);
-    let result = timeout_at(deadline, exchange)
-        .await
-        .map_err(timed_out)
-        .and_then(|result| result);
+    let proving = prove(&mut send, &mut recv, ends, host, code, signer);
+    let proved = tokio::select! {
+        biased;
+        () = &mut stop => Err(RunError::Stopped),
+        proved = timeout_at(deadline, proving) => proved.map_err(timed_out).and_then(|p| p),
+    };
+    let result = match proved {
+        Ok((helper, fifth)) => {
+            let claiming = claim(&mut send, &mut recv, helper, &fifth);
+            timeout_at(deadline, claiming)
+                .await
+                .map_err(timed_out)
+                .and_then(|claimed| claimed)
+        }
+        Err(error) => Err(error),
+    };
     if let Err(error) = &result {
         refuse(&connection, &mut send, error).await;
     }
@@ -81,14 +119,15 @@ async fn refuse(connection: &Connection, send: &mut SendStream, error: &RunError
     }
 }
 
-async fn exchange(
+/// The handshake up to message 5, which is returned unsent.
+async fn prove(
     send: &mut SendStream,
     recv: &mut RecvStream,
     ends: Endpoints,
     host: &FoundHost,
     code: InvitationCode,
     signer: &impl IdentitySigner,
-) -> Result<Paired, RunError> {
+) -> Result<(HelperAwaitingClaim, Vec<u8>), RunError> {
     let (helper, first) = Helper::start(
         code,
         host.invitation(),
@@ -101,7 +140,16 @@ async fn exchange(
     wire::write(send, &third).await?;
     let helper = helper.receive(&wire::read(recv).await?, Instant::now())?;
     let signature = signer.sign(helper.request()).await?;
-    let (helper, fifth) = helper.sign(&signature, Instant::now())?;
-    wire::write(send, &fifth).await?;
+    Ok(helper.sign(&signature, Instant::now())?)
+}
+
+/// Sends message 5, on which the host claims, and reads its answer.
+async fn claim(
+    send: &mut SendStream,
+    recv: &mut RecvStream,
+    helper: HelperAwaitingClaim,
+    fifth: &[u8],
+) -> Result<Paired, RunError> {
+    wire::write(send, fifth).await?;
     Ok(helper.receive(&wire::read(recv).await?, Instant::now())?)
 }
