@@ -1341,6 +1341,21 @@ impl ShellBlur {
         self.windows.borrow().clone()
     }
 
+    /// Blur my Shell's `applications` `blur-on-overview`: whether the
+    /// windows blurred behind stay so in the overview. Off while none is.
+    pub fn overview_window_blur(
+        &self,
+    ) -> tuna_shell_control::features::overview_window_blur::OverviewWindowBlur {
+        let key = "blur-on-overview";
+        let on = self.window_blur() != WindowBlur::default()
+            && self.apps.as_ref().is_some_and(|apps| {
+                apps.settings_schema()
+                    .is_some_and(|schema| schema.has_key(key))
+                    && apps.boolean(key)
+            });
+        tuna_shell_control::features::overview_window_blur::OverviewWindowBlur { on }
+    }
+
     /// Whether GTK sends blur regions and the compositor blurs: GTK's
     /// answer is final; the compositor's "no" is asked again after 1, 2,
     /// 4, 8 and 16 s, so blur that is on from the session's start comes on
@@ -1661,6 +1676,45 @@ mod tests {
         ] {
             assert_eq!(schema.key(name).value_type().as_str(), ty, "{name}");
         }
+    }
+
+    /// `blur-on-overview` is off by default, follows the key live, and is
+    /// off while no window is blurred.
+    #[test]
+    fn blur_on_overview_is_opt_in_live_and_needs_application_blur() {
+        let _guard = crate::test_dispatch_guard();
+        let fixture = SettingsFixture::new(include_str!(
+            "../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml"
+        ));
+        let apps = fixture.settings(APPS_SCHEMA);
+        let key = apps.settings_schema().unwrap().key("blur-on-overview");
+        assert_eq!(key.value_type().as_str(), "b");
+        assert_eq!(key.default_value().get::<bool>(), Some(false));
+        let blur = Rc::new(ShellBlur {
+            apps: Some(apps.clone()),
+            ..shell_blur(&fixture.settings(STYLE_SCHEMA), BlurMyShell::default())
+        });
+        blur.follow();
+        let asked = Rc::new(Cell::new(0));
+        let seen = asked.clone();
+        blur.watch(Rc::new(move || seen.set(seen.get() + 1)));
+        *blur.windows.borrow_mut() = WindowBlur {
+            all: true,
+            ..WindowBlur::default()
+        };
+        assert!(!blur.overview_window_blur().on);
+        let context = glib::MainContext::default();
+        apps.set_boolean("blur-on-overview", true).unwrap();
+        dispatch_until(&context, || asked.get() >= 1);
+        // `apply` reads the windows anew: here the shell blur is off.
+        assert!(!blur.overview_window_blur().on);
+        *blur.windows.borrow_mut() = WindowBlur {
+            all: true,
+            ..WindowBlur::default()
+        };
+        assert!(blur.overview_window_blur().on);
+        apps.set_boolean("blur-on-overview", false).unwrap();
+        assert!(!blur.overview_window_blur().on);
     }
 
     #[test]

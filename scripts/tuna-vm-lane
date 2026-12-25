@@ -4747,10 +4747,17 @@ def run_confirmed_power_gates(qmp, agent_path, out, serial_path, vm, record, *, 
         if gate == "V-RESTART":
             record("V-POWER-OFF", False, "not run: V-RESTART failed")
         # A failure here can leave `after` unrun: try the restore with what is
-        # left of the guest; it does nothing once the values are back.
+        # left of the guest; it does nothing once the values are back. Best
+        # effort: the probes need the user's session for gsettings.
         if agent is not None:
-            background.recover(agent)
-            notify.recover(agent)
+            for persist in (background, notify):
+                # Waiting for the reboot closed the connection, or the last
+                # restore lost it.
+                try:
+                    reconnect()
+                except (OSError, RuntimeError, ValueError):
+                    pass  # no guest left to answer
+                persist.recover(agent)
     finally:
         for persist in (*persists, background):
             persist.finish()

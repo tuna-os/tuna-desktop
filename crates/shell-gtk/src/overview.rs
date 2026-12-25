@@ -1057,6 +1057,8 @@ pub struct OverviewUi {
     apps_shown: Cell<bool>,
     /// The grid's fade in and out (animateSwitch).
     grid_fade: Rc<crate::grid_animation::Slot>,
+    /// The grid's slide in from below the screen on Show Apps and back.
+    grid_slide: Rc<crate::grid_slide::GridSlide>,
     /// The next Show Apps toggle is a swipe's release: the grid eases
     /// over this many milliseconds instead of fading.
     swipe_settle: Cell<Option<f64>>,
@@ -1379,6 +1381,7 @@ impl OverviewUi {
             ),
             apps_shown: Cell::new(false),
             grid_fade: Rc::new(crate::grid_animation::Slot::default()),
+            grid_slide: Rc::default(),
             swipe_settle: Cell::new(None),
             keynav: Cell::new(Keynav::Search),
             previews: RefCell::new(None),
@@ -1970,12 +1973,14 @@ impl OverviewUi {
         content.set_can_target(false);
         content.set_can_focus(false);
         let grid = self.grid.downgrade();
+        let slide = self.grid_slide.clone();
         self.grid_search_fade.start(
             &self.grid,
             content.opacity(),
             false,
             grid_opacity(&self.grid),
             move || {
+                slide.finish();
                 if let Some(grid) = grid.upgrade() {
                     grid.set_visible(false);
                     reset_grid_content(&grid);
@@ -2000,6 +2005,7 @@ impl OverviewUi {
         content.set_opacity(from);
         content.set_can_target(true);
         content.set_can_focus(true);
+        self.grid_slide.stop();
         set_grid_slide(&content, 0.0);
         self.grid.set_visible(true);
         self.grid_search_fade
@@ -3798,6 +3804,7 @@ impl OverviewUi {
         if self.grid.is_visible() {
             self.grid_fade.stop();
             self.grid_search_fade.stop();
+            self.grid_slide.stop();
             content.set_can_focus(true);
             content.set_opacity(shown);
             let dy = crate::grid_animation::swipe_slide(shown, self.grid_height());
@@ -3969,6 +3976,7 @@ impl OverviewUi {
             }
             me.grid_fade.stop();
             me.grid_search_fade.stop();
+            me.grid_slide.stop();
             me.results_fade.stop();
             me.apps_shown.set(false);
             me.search_active.set(false);
@@ -4129,6 +4137,28 @@ impl OverviewUi {
         }
     }
 
+    /// Show Apps slides the grid's content in from below the screen, or
+    /// back down, from `drawn` (GNOME's app display box along the state
+    /// adjustment; `None`: the grid is hidden, so below the screen). The
+    /// fade beside it keeps its own timing. The grid is already visible
+    /// when shown, so the slide has frames to run on.
+    fn slide_grid(&self, shown: bool, drawn: Option<f64>) {
+        let travel =
+            crate::grid_slide::travel(primary_monitor_size().1, self.grid.margin(Edge::Top));
+        // The grid's content, not this one: a rebuild mid-slide swaps it.
+        let grid = self.grid.downgrade();
+        self.grid_slide.start(
+            &self.grid,
+            drawn.unwrap_or(travel),
+            if shown { 0.0 } else { travel },
+            move |dy| {
+                if let Some(content) = grid.upgrade().and_then(|grid| grid.child()) {
+                    set_grid_slide(&content, dy);
+                }
+            },
+        );
+    }
+
     /// GNOME's AppDisplay animateSwitch: the grid fades in over 400 ms,
     /// ease-out-quad, 100 ms after the switch starts, and out over 400 ms
     /// before it hides. A fade, so Reduced Motion keeps it.
@@ -4191,8 +4221,9 @@ impl OverviewUi {
         self.ease_grid_slide(shown, name, total, false, at);
     }
 
-    /// `ease_grid`, the grid also settling from where a swipe left it
-    /// (`slide`: hidden is below the monitor) or back to its place.
+    /// `ease_grid`; with `slide` (a swipe's release) the fade's curve also
+    /// takes the grid from where the fingers left it to below the monitor
+    /// (hidden) or its place.
     fn ease_grid_slide(
         &self,
         shown: bool,
@@ -4205,6 +4236,9 @@ impl OverviewUi {
         // Switching between the window picker and the grid starts again
         // from the search entry.
         self.reset_keynav();
+        if slide {
+            self.grid_slide.stop();
+        }
         let Some(content) = self.grid.child() else {
             self.grid.set_visible(shown);
             return;
@@ -4216,6 +4250,7 @@ impl OverviewUi {
         };
         let to = if shown { 1.0 } else { 0.0 };
         let from_dy = grid_slide(&content);
+        let drawn_dy = self.grid.is_visible().then_some(from_dy);
         let to_dy = if slide && !shown {
             self.grid_height()
         } else {
@@ -4227,6 +4262,9 @@ impl OverviewUi {
         self.grid_search_fade.stop();
         content.set_can_focus(true);
         content.set_can_target(shown);
+        if !slide {
+            self.slide_grid(shown, drawn_dy);
+        }
         // The grid's content, not this one: a rebuild mid-fade swaps it.
         let step = {
             let grid = self.grid.downgrade();
@@ -4234,13 +4272,21 @@ impl OverviewUi {
                 if let Some(content) = grid.upgrade().and_then(|grid| grid.child()) {
                     let t = at(elapsed);
                     content.set_opacity(crate::grid_animation::lerp(from, to, t));
-                    set_grid_slide(&content, crate::grid_animation::lerp(from_dy, to_dy, t));
+                    if slide {
+                        set_grid_slide(&content, crate::grid_animation::lerp(from_dy, to_dy, t));
+                    }
                 }
             }
         };
         let grid = self.grid.downgrade();
+        let sliding = self.grid_slide.clone();
         self.grid_fade
             .start(&self.grid, name, total, step, move || {
+                // The fade is on the frame clock: land the slide before the
+                // grid hides.
+                if !shown {
+                    sliding.finish();
+                }
                 if let (false, Some(grid)) = (shown, grid.upgrade()) {
                     grid.set_visible(false);
                     if let Some(content) = grid.child() {

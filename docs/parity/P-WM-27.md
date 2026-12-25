@@ -64,12 +64,14 @@
 - cargo:leaving_scrolling_before_the_windows_are_up_ends_the_tour
 - cargo:only_a_whole_layout_event_is_taken_from_a_feature
 - cargo:an_on_demand_layer_takes_the_keyboard_on_a_press_and_gives_it_back
+- cargo:scroll_workspace_switch_returns_to_the_column_it_left
 
 **Evidence:**
 
 `crates/compositor/src/layout_events.rs` compares the strip's layout between ticks and sends what the user did as the named feature `layout_event`, never which window it was.
 Compositor tests with real Wayland clients prove it in the desktop-proofs lane.
 The shell has the steps (`crates/shell-gtk/src/layout_tour.rs`) and shows them on a card (`crates/shell-gtk/src/layout_tour_window.rs`) that the Window Layout menu opens.
+A workspace switched back to in scroll mode focuses the column it was left on, which step 10 relies on.
 G-SCROLL-TOUR in the gtk-shell lane starts it, finds its practice windows on another workspace, takes its first two steps (the first with Super+Return on a practice window), and leaves it with Skip and with Super+Shift+T, after which the practice windows are gone and the user's workspace and focus are back.
 It then starts the tour from the shortcuts overlay by keyboard, sees the overlay close and the card and practice windows appear, and leaves with Skip.
 Finally it starts the tour there again and takes all 12 steps with default keys alone, checking at each that the card shows the step; after the last, the card and every practice window are gone, also the one moved to another workspace, and no user window has moved.

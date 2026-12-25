@@ -7291,6 +7291,20 @@ fn scroll_view_offset_is_restored_per_workspace() {
     assert_eq!(f.manager.strip_offset(), 200.0);
 }
 
+/// Focus never restacks the strip, so a workspace switched back to focuses
+/// the column it was left on, not its newest window (#2980).
+#[test]
+fn scroll_workspace_switch_returns_to_the_column_it_left() {
+    let mut f = three_windows();
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+
+    assert!(f.manager.switch_relative(&mut f.comp.state, 1));
+    assert_eq!(f.manager.model().focused(), None);
+    assert!(f.manager.switch_relative(&mut f.comp.state, -1));
+    assert_eq!(f.manager.model().focused(), Some(f.id_a));
+}
+
 /// The top bar's position bar (#2010): the view's range and the focused
 /// column follow a multi-column strip, per workspace, in scroll mode only.
 #[test]

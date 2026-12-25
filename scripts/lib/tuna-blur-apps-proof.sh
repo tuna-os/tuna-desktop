@@ -13,6 +13,11 @@
 #                     draws rounded (#1871)
 #   G-BLUR-APPS-LIST  out of the whitelist the window is sharp again;
 #                     enable-all blurs it, the blacklist wins over that
+#   G-BLUR-APPS-OVERVIEW  over a striped wallpaper, the Blueshell window's
+#                     overview preview shows the stripes sharp by default;
+#                     Blur my Shell's blur-on-overview, set live with the
+#                     overview open, smooths them, unless the window is off
+#                     the whitelist
 #   G-BLUR-APPS-OFFLOAD  a window laid out as GTK lays out a maximized
 #                     window with offloaded content (#2121): a transparent
 #                     toplevel over a striped subsurface placed below it.
@@ -206,6 +211,85 @@ print(round(sum(steps) / len(steps), 1))
 PY
 }
 
+# blur_apps_preview STEP sharp|blurred: the contrast (brightest less darkest
+# pixel) along rows inside the Blueshell window's overview preview in a new
+# frame STEP. The stripes of the wallpaper behind it keep it over 150, blur
+# takes it under 60. Taken again for a few seconds while a change lands.
+blur_apps_preview() {
+    blur_apps_contrast=
+    for _ in 1 2 3 4 5; do
+        sleep 1
+        scrot -o "$ARTIFACTS/blur-apps-$1.png" >/dev/null
+        snapshot_state "$CSTATE" "$ARTIFACTS/blur-apps-$1.json"
+        blur_apps_contrast="$("$PY" - "$ARTIFACTS/blur-apps-$1.png" \
+            "$(jq -c '[.previews[] | select(.app_id == "org.tunaos.blueshell") | .rect] | first' "$ARTIFACTS/blur-apps-$1.json")" <<'PY'
+import json, sys
+from PIL import Image
+image = Image.open(sys.argv[1]).convert("L")
+x, y, w, h = (round(v) for v in json.loads(sys.argv[2]))
+rows = []
+for py in range(y + h // 4, y + h * 3 // 4, 4):
+    row = [image.getpixel((px, py)) for px in range(x + w // 5, x + w * 4 // 5)]
+    rows.append(max(row) - min(row))
+print(round(sum(rows) / len(rows)))
+PY
+)" || return 1
+        case "$2" in
+            sharp) [ "$blur_apps_contrast" -gt 150 ] && return 0 ;;
+            blurred) [ "$blur_apps_contrast" -lt 60 ] && return 0 ;;
+        esac
+    done
+    return 1
+}
+
+blur_apps_overview_gate() {
+    "$PY" - "$ARTIFACTS/blur-apps-wallpaper.png" <<'PY' ||
+import sys
+from PIL import Image, ImageDraw
+image = Image.new("L", (1920, 1080), 0)
+draw = ImageDraw.Draw(image)
+for x in range(0, 1920, 16):
+    draw.rectangle([x, 0, x + 7, 1079], fill=255)
+image.save(sys.argv[1])
+PY
+        fail G-BLUR-APPS-OVERVIEW "could not draw the striped wallpaper"
+    for key in picture-uri picture-uri-dark; do
+        tuna_gsettings_set org.gnome.desktop.background "$key" "file://$ARTIFACTS/blur-apps-wallpaper.png"
+    done
+    cstate "$BLUR_APP | .blur_behind" "Blueshell blurred before the overview" ||
+        fail G-BLUR-APPS-OVERVIEW "Blueshell is not blurred behind"
+    cstate '.overview_window_blur == false' "blur-on-overview off by default" ||
+        fail G-BLUR-APPS-OVERVIEW "blur-on-overview is on though unset"
+    xdotool key Super_L
+    cstate '.overview_open and .overview_progress == 1 and any(.previews[]; .app_id == "org.tunaos.blueshell")' "Blueshell's preview" 10 ||
+        fail G-BLUR-APPS-OVERVIEW "the overview showed no preview of the Blueshell window"
+    blur_apps_preview overview-off sharp ||
+        fail G-BLUR-APPS-OVERVIEW "contrast $blur_apps_contrast in the preview with blur-on-overview unset (want > 150, sharp)"
+    blur_apps_sharp=$blur_apps_contrast
+    tuna_gsettings_set org.tuna.shell.blur-my-shell.applications blur-on-overview true
+    cstate '.overview_window_blur == true' "blur-on-overview set live" ||
+        fail G-BLUR-APPS-OVERVIEW "the compositor did not take blur-on-overview"
+    blur_apps_preview overview-on blurred ||
+        fail G-BLUR-APPS-OVERVIEW "contrast $blur_apps_contrast in the preview with blur-on-overview (want < 60, blurred)"
+    blur_apps_smooth=$blur_apps_contrast
+    tuna_gsettings_set org.tuna.shell.blur-my-shell.applications whitelist "['com.mitchellh.ghostty']"
+    cstate "$BLUR_APP | .blur_behind == false" "out of the whitelist in the overview" ||
+        fail G-BLUR-APPS-OVERVIEW "a window off the whitelist stayed blurred"
+    blur_apps_preview overview-unlisted sharp ||
+        fail G-BLUR-APPS-OVERVIEW "contrast $blur_apps_contrast in an unlisted window's preview (want > 150, sharp)"
+    tuna_gsettings_reset org.tuna.shell.blur-my-shell.applications whitelist
+    tuna_gsettings_reset org.tuna.shell.blur-my-shell.applications blur-on-overview
+    cstate '.overview_window_blur == false' "blur-on-overview reset" ||
+        fail G-BLUR-APPS-OVERVIEW "the compositor kept blur-on-overview after its reset"
+    xdotool key Super_L
+    cstate '(.overview_open | not) and .overview_progress == 0' "overview closed" 10 ||
+        fail G-BLUR-APPS-OVERVIEW "the overview stayed open"
+    for key in picture-uri picture-uri-dark; do
+        tuna_gsettings_reset org.gnome.desktop.background "$key"
+    done
+    pass G-BLUR-APPS-OVERVIEW "the Blueshell window's overview preview shows the striped wallpaper sharp by default (contrast $blur_apps_sharp), blurred with blur-on-overview set live ($blur_apps_smooth), and sharp once the window is off the whitelist"
+}
+
 # blur_apps_expect GATE STEP blurred|sharp: the frame's verdict.
 blur_apps_expect() {
     sleep 1
@@ -270,6 +354,8 @@ blur_apps_gates() {
     gsettings reset-recursively org.tuna.shell.blur-my-shell.applications
     tuna_gsettings_set org.tuna.shell.blur-my-shell.applications blur true
     pass G-BLUR-APPS-LIST "off the whitelist the window is sharp, enable-all blurs it and the blacklist entry 'Blueshell' (its id's last part) wins over that"
+
+    blur_apps_overview_gate
 
     cstate "$BLUR_APP | .blur_behind" "Blueshell blurred again" ||
         fail G-BLUR-STYLE "resetting the lists did not blur Blueshell again"

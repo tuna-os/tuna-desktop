@@ -1379,10 +1379,18 @@ def clock_step(operation, seconds=None):
         time.clock_settime(time.CLOCK_REALTIME, before + int(seconds))
     elif operation == "restore":
         if CLOCK_SAVED.exists():
-            saved = json.loads(CLOCK_SAVED.read_text())
-            time.clock_settime(time.CLOCK_REALTIME, time.clock_gettime(time.CLOCK_BOOTTIME) + saved["offset"])
+            saved, failed = json.loads(CLOCK_SAVED.read_text()), []
+            try:
+                time.clock_settime(time.CLOCK_REALTIME, time.clock_gettime(time.CLOCK_BOOTTIME) + saved["offset"])
+            except OSError as error:
+                failed.append(f"clock_settime: {error}")
             for unit in saved["units"]:
-                systemctl("start", unit)
+                try:
+                    systemctl("start", unit)
+                except (OSError, subprocess.SubprocessError) as error:
+                    failed.append(f"{unit}: {error}")
+            if failed:  # the saved state stays for another try
+                raise RuntimeError("; ".join(failed))
             CLOCK_SAVED.unlink()
     else:
         raise ValueError("unknown clock action")
@@ -3800,7 +3808,11 @@ def stop(key):
     monitor and waiters, the captive-portal stub, the sound client and recorder,
     the search providers with their files, icon theme and settings, the background pictures,
     and the app-grid entries; confirm absence."""
-    clock_step("restore")  # a gate that died may have left it stepped
+    clock_error = None
+    try:
+        clock_step("restore")  # a gate that died may have left it stepped
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+        clock_error = error  # reported once everything else is retired
     stopped = []
     for role, value in fixtures(key).items():
         if role == "hung":
@@ -3823,6 +3835,8 @@ def stop(key):
                 if f".n{key}." in (w.get("app_id") or "")
                 or (portal_active and w.get("app_id") == PORTAL_HELPER_NAME)]
     wait_for(lambda: not remaining(), 10, "fixture windows remain after their clients exited")
+    if clock_error:
+        raise RuntimeError(f"clock not restored: {clock_error}") from clock_error
     return {"stopped": stopped, "tray_stopped": tray_stopped, "notify_stopped": notify_stopped,
             "portal_stopped": portal_stopped, "sound_errors": sound_errors,
             "search_stopped": search_stopped, "apps_removed": apps_removed, "confirmed": True, "scene": scene()}
