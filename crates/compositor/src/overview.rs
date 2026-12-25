@@ -256,7 +256,8 @@ fn thumbnail_size_for(w: i32, work_h: i32) -> (i32, i32) {
     )
 }
 
-/// GNOME's hover growth (`WINDOW_ACTIVE_SIZE_INC`): 5px each side.
+/// GNOME's hover growth (`WINDOW_ACTIVE_SIZE_INC`): 5px each side of the
+/// preview's longer side.
 pub const HOVER_GROWTH: i32 = tuna_shell_control::PREVIEW_HOVER_GROWTH;
 
 /// The topmost active preview under `pointer`: the one GNOME grows.
@@ -289,7 +290,7 @@ pub fn hovered_holding(
 }
 
 /// Where the shell draws the close button of preview `id` once it is
-/// hovered (grown by [`HOVER_GROWTH`]): the published preview's
+/// hovered (grown as [`grow_preview`] does): the published preview's
 /// [`tuna_shell_control::PreviewInfo::close_button`].
 pub fn close_button_of(layout: &OverviewLayout, id: u64) -> Option<Rectangle<i32, Logical>> {
     let p = layout
@@ -297,19 +298,20 @@ pub fn close_button_of(layout: &OverviewLayout, id: u64) -> Option<Rectangle<i32
         .iter()
         .rev()
         .find(|p| p.active && p.id == id)?;
+    let (gx, gy) = tuna_shell_control::preview_hover_growth(p.rect.size.w, p.rect.size.h, 1.0);
     let grown = tuna_shell_control::PreviewInfo {
         window: id,
-        x: p.rect.loc.x - HOVER_GROWTH,
-        y: p.rect.loc.y - HOVER_GROWTH,
-        width: p.rect.size.w + 2 * HOVER_GROWTH,
-        height: p.rect.size.h + 2 * HOVER_GROWTH,
+        x: p.rect.loc.x - gx,
+        y: p.rect.loc.y - gy,
+        width: p.rect.size.w + 2 * gx,
+        height: p.rect.size.h + 2 * gy,
     };
     let (x, y, w, h) = grown.close_button();
     Some(Rectangle::new((x, y).into(), (w, h).into()))
 }
 
-/// Grow the topmost active preview under `pointer` by
-/// [`HOVER_GROWTH`] a side, as GNOME does, and remember it as hovered.
+/// Grow the topmost active preview under `pointer`, as GNOME does
+/// ([`grow_preview`]), and remember it as hovered.
 pub fn grow_hovered(layout: &mut OverviewLayout, pointer: Point<f64, Logical>) {
     grow_hovered_holding(layout, pointer, None);
 }
@@ -328,10 +330,10 @@ pub fn grow_hovered_holding(
     layout.hovered = Some(id);
 }
 
-/// Grow window `id`'s active preview by `amount` (0..1) of
-/// [`HOVER_GROWTH`] a side: GNOME's hover scale part-way through its
-/// 200 ms tween. The surface scale follows continuously; the rect
-/// snaps to whole logical pixels.
+/// Grow window `id`'s active preview by `amount` (0..1) of its hover:
+/// GNOME's scale, by which the longer side gains [`HOVER_GROWTH`] a side,
+/// part-way through its 200 ms tween. The surface scale follows
+/// continuously; the rect snaps to whole logical pixels.
 pub fn grow_preview(layout: &mut OverviewLayout, id: u64, amount: f64) {
     let amount = amount.clamp(0.0, 1.0);
     if amount <= 0.0 {
@@ -345,17 +347,16 @@ pub fn grow_preview(layout: &mut OverviewLayout, id: u64, amount: f64) {
     else {
         return;
     };
-    let growth = f64::from(HOVER_GROWTH) * amount;
-    let w = f64::from(p.rect.size.w.max(1));
-    p.scale *= (w + 2.0 * growth) / w;
-    let g = growth.round() as i32;
+    let longer = f64::from(p.rect.size.w.max(p.rect.size.h).max(1));
+    let k = (longer + 2.0 * f64::from(HOVER_GROWTH) * amount) / longer;
+    p.scale *= k;
+    let (gx, gy) = tuna_shell_control::preview_hover_growth(p.rect.size.w, p.rect.size.h, amount);
     p.rect = Rectangle::new(
-        (p.rect.loc.x - g, p.rect.loc.y - g).into(),
-        (p.rect.size.w + 2 * g, p.rect.size.h + 2 * g).into(),
+        (p.rect.loc.x - gx, p.rect.loc.y - gy).into(),
+        (p.rect.size.w + 2 * gx, p.rect.size.h + 2 * gy).into(),
     );
     // The drawn window scales about its centre (`window_container`'s
     // pivot), keeping its aspect.
-    let k = (w + 2.0 * growth) / w;
     let (ew, eh) = (p.exact.size.w * k, p.exact.size.h * k);
     p.exact = Rectangle::new(
         (
@@ -4197,21 +4198,71 @@ mod tests {
     }
 
     #[test]
-    fn hovered_preview_grows_five_pixels_a_side() {
+    fn hovered_preview_grows_its_longer_side_five_pixels() {
         let mut l = layout(output(), 32, &[0], 0, &[win(1, 0, 100, 100, 640, 420)]);
         let before = l.previews[0].rect;
         let inside = Point::from((f64::from(before.loc.x + 10), f64::from(before.loc.y + 10)));
         grow_hovered(&mut l, inside);
         assert_eq!(l.hovered, Some(1));
         let after = l.previews[0].rect;
+        // A 640x420 window: 5 px across, its share (3) up and down.
         assert_eq!(
             (after.loc.x, after.loc.y),
-            (before.loc.x - 5, before.loc.y - 5)
+            (before.loc.x - 5, before.loc.y - 3)
         );
         assert_eq!(
             (after.size.w, after.size.h),
-            (before.size.w + 10, before.size.h + 10)
+            (before.size.w + 10, before.size.h + 6)
         );
+    }
+
+    /// windowPreview.js scales the hovered window so its longer side
+    /// gains 5 px a side; the other side grows in proportion. The capture
+    /// only sampled a landscape preview, so portrait and square rest on
+    /// that formula.
+    #[test]
+    fn hover_grows_the_longer_side_by_five_pixels() {
+        for (w, h) in [(456, 608), (500, 500), (608, 456)] {
+            let mut l = layout(output(), 32, &[0], 0, &[win(1, 0, 100, 100, w, h)]);
+            l.previews[0].rect = Rectangle::new((300, 100).into(), (w, h).into());
+            l.previews[0].exact =
+                Rectangle::new((300.0, 100.0).into(), (w.into(), h.into()).into());
+            let rest = l.previews[0];
+            // The close button settles on the resting top-right corner,
+            // moved by the chrome's travel, where the shell draws it.
+            let (dw, dh) = tuna_shell_control::preview_hover_travel(w, h, 1.0);
+            assert_eq!(
+                close_button_of(&l, 1),
+                Some(Rectangle::new(
+                    (300 + w + dw - 16, 100 - dh - 16).into(),
+                    (32, 32).into()
+                )),
+                "{w}x{h}"
+            );
+            grow_preview(&mut l, 1, 1.0);
+            let p = l.previews[0];
+            let longer = f64::from(w.max(h));
+            let k = (longer + 10.0) / longer;
+            assert!((p.scale / rest.scale - k).abs() < 1e-9, "{w}x{h}");
+            assert!((p.exact.size.w - f64::from(w) * k).abs() < 1e-9, "{w}x{h}");
+            assert!((p.exact.size.h - f64::from(h) * k).abs() < 1e-9, "{w}x{h}");
+            let (gx, gy) = (
+                rest.rect.loc.x - p.rect.loc.x,
+                rest.rect.loc.y - p.rect.loc.y,
+            );
+            assert_eq!((p.rect.size.w, p.rect.size.h), (w + 2 * gx, h + 2 * gy));
+            assert_eq!(if w >= h { gx } else { gy }, 5, "{w}x{h}");
+            // The shell recovers the resting size from the published one.
+            assert_eq!(
+                tuna_shell_control::preview_hover_growth_of_grown(p.rect.size.w, p.rect.size.h),
+                (gx, gy),
+                "{w}x{h}"
+            );
+            // Within a pixel of the chrome's travel, which floors.
+            let (dw, dh) = tuna_shell_control::preview_hover_travel(w, h, 1.0);
+            assert!((0..=1).contains(&(gx - dw)), "{w}x{h}: {gx} {dw}");
+            assert!((0..=1).contains(&(gy - dh)), "{w}x{h}: {gy} {dh}");
+        }
     }
 
     /// #1530: the close button sits on the grown preview's top-right
@@ -5035,6 +5086,14 @@ mod tests {
                 );
                 assert!(
                     (f64::from(p.rect.loc.x) - rect[0]).abs() <= 1.0,
+                    "{name} {i}"
+                );
+                assert!(
+                    (f64::from(p.rect.size.h) - rect[3]).abs() <= 1.0,
+                    "{name} {i}"
+                );
+                assert!(
+                    (f64::from(p.rect.loc.y) - rect[1]).abs() <= 1.0,
                     "{name} {i}"
                 );
             }

@@ -1,20 +1,30 @@
 #!/usr/bin/python3
-"""The dock-monitors proof records GNOME's welcome dialog as shown (#3102)."""
+"""The hotplug job's proofs, and the portal proof's image, record GNOME's
+welcome dialog as shown (#3102, #2922)."""
 import os
 from pathlib import Path
 import runpy
+import shutil
 import subprocess
 import tempfile
 import unittest
 
 
-PROOF = runpy.run_path(str(Path(__file__).resolve().parents[1] / "tuna-dock-monitors-proof"))
+ROOT = Path(__file__).resolve().parents[2]
+PROOF = runpy.run_path(str(ROOT / "scripts/tuna-dock-monitors-proof"))
+STRESS = runpy.run_path(str(ROOT / "scripts/tuna-hotplug-stress"))
 SCHEMA = """<schemalist>
   <schema id="org.gnome.shell" path="/org/gnome/shell/">
     <key name="welcome-dialog-last-shown-version" type="s"><default>''</default></key>
   </schema>
 </schemalist>
 """
+
+
+def shown_version(env):
+    return subprocess.check_output(
+        ["gsettings", "get", "org.gnome.shell", "welcome-dialog-last-shown-version"],
+        env=env, text=True).strip()
 
 
 class WelcomeTests(unittest.TestCase):
@@ -39,6 +49,14 @@ class WelcomeTests(unittest.TestCase):
     def test_a_host_without_gnome_shells_schema_has_no_dialog_to_record(self):
         with tempfile.TemporaryDirectory() as directory:
             PROOF["record_welcome_shown"](self.environment(directory, schema=False))
+
+    def test_the_hotplug_storms_keyfile_is_not_a_first_login(self):
+        with tempfile.TemporaryDirectory() as directory:
+            env = self.environment(directory, schema=True)
+            keyfile = Path(directory, "glib-2.0/settings/keyfile")
+            keyfile.parent.mkdir(parents=True)
+            keyfile.write_text(STRESS["session_keyfile"]())
+            self.assertEqual(shown_version(env), "'99999'")
 
 
 if __name__ == "__main__":
