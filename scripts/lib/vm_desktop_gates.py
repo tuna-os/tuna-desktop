@@ -147,6 +147,9 @@ CYCLE_SECONDS = 2 * (STATIC_SECONDS + BLEND_SECONDS)
 # clock's redraw, which makes the compositor re-sample, the decode and the
 # crossfade all fit the deadline.
 STEP_STATIC_SECONDS, STEP_SECONDS, STEP_DEADLINE_SECONDS = 300, 400, 10
+# The oldest the slideshow may be when stepped: any older, and the step's
+# deadline could reach the blend from night back to day.
+STEP_MAX_AGE_SECONDS = 2 * STEP_STATIC_SECONDS + BLEND_SECONDS - STEP_SECONDS - STEP_DEADLINE_SECONDS
 # What one cycle must show in this order: the least and most share of night.
 STAGES = (("day", 0, 0.1), ("day-to-night", 0.3, 0.7), ("night", 0.9, 1), ("night-to-day", 0.3, 0.7),
           ("day-again", 0, 0.1))
@@ -1817,9 +1820,9 @@ class Gates:
             show = evidence["slideshow"] = self.guest("gates-wallpaper", "step-slideshow", self.key)
             self.set_picture(show["uri"])
             self.painted(evidence, "step-day", PICTURE_POINTS, day, "the slideshow did not start with its day picture")
-            # Unstepped, day must still have a while to hold.
+            # Stepped, night must still hold for the whole deadline.
             age = self.guest("gates-wallpaper", "clock", self.key)["now"] - show["start"]
-            if age > STEP_STATIC_SECONDS - 60:
+            if age > STEP_MAX_AGE_SECONDS:
                 raise GateError(f"{age:.0f} s into the slideshow is too near its slide boundary for a step to "
                                 "prove anything")
             try:

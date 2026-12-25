@@ -610,6 +610,15 @@ class BackdropGuest(ScaleGuest):
         self.fault, self.window = fault, window
         self.settings, self.files, self.used = dict(self.ORIGINAL), None, []
         self.spanned_over, self.drawn = None, {}
+        self.clock, self.start = None, None
+
+    def shown(self, name):
+        """The picture a head shows of slideshow.xml now (GnomeBG's timeline:
+        15 s day, 20 s blend, 15 s night, 20 s blend); None in a blend."""
+        phase = (self.clock.time() - self.start) % 70
+        if self.fault == 'stuck-day' and name == 'Virtual-2':
+            return 'day.png'
+        return 'day.png' if phase < 15 else 'night.svg' if 35 <= phase < 50 else None
 
     def run(self, action, *args, timeout=60):
         if action == 'gates-appearance':
@@ -623,6 +632,11 @@ class BackdropGuest(ScaleGuest):
             if args[0] == 'stop':
                 self.files = None
                 return {'removed': True}
+            if args[0] == 'slideshow':
+                self.start = int(self.clock.time())
+                return {'uri': 'file:///run/fixture/slideshow.xml', 'start': self.start}
+            if args[0] == 'clock':
+                return {'now': self.clock.time()}
             self.files = {name: f'file:///run/fixture/{name}' for name in ('day.png', 'night.svg', 'cut.xml')}
             return {'uris': self.files}
         if action == 'gates-state':
@@ -658,6 +672,12 @@ class BackdropGuest(ScaleGuest):
             union = self.spanned_over
         blank = (self.fault == 'second-plain' and name == 'Virtual-2'
                  or self.fault == 'no-svg' and picture == 'night.svg')
+        if picture == 'slideshow.xml':
+            picture = self.shown(name)
+            blank = picture is None or self.fault == 'slideshow-plain'
+            picture = picture or 'day.png'
+            if self.fault == 'slow-capture':
+                self.clock.sleep(10)
         area = self.area(mode, self.settings['picture-options'], union)
         look = (name, area, mode['width'], mode['height'], mode['scale'], picture, blank)
         if look not in self.drawn:
@@ -688,6 +708,7 @@ class BackdropGuest(ScaleGuest):
 class BackgroundOutputs(unittest.TestCase):
     def drive(self, fault=None, **options):
         guest, clock = BackdropGuest(fault, **options), Clock()
+        guest.clock = clock
         before = guest._display()['logical']
         with tempfile.TemporaryDirectory() as out, \
                 mock.patch.object(app, 'time', clock), mock.patch.object(app, 'REPAINT_SECONDS', 1), \
@@ -711,7 +732,8 @@ class BackgroundOutputs(unittest.TestCase):
         self.assertEqual(failures, [])
         self.assertEqual(evidence['outputs'], {'Virtual-1': [0, 0, 1280, 720], 'Virtual-2': [1280, 0, 960, 540]})
         self.assertEqual([stage['label'] for stage in evidence['stages']],
-                         ['day-zoom', 'day-centered', 'night-zoom', 'day-spanned', 'unplugged'])
+                         ['day-zoom', 'day-centered', 'night-zoom', 'slideshow-day', 'slideshow-night',
+                          'day-spanned', 'unplugged'])
         for stage in evidence['stages']:
             self.assertEqual([head['head'] for head in stage['heads']], [0] if stage['label'] == 'unplugged' else [0, 1])
             self.assertTrue(all(head['compared'] >= 100 for head in stage['heads']), stage)
@@ -732,6 +754,35 @@ class BackgroundOutputs(unittest.TestCase):
                 failures = '; '.join(self.drive(fault)[1])
                 self.assertIn(label, failures)
                 for other in others:
+                    self.assertNotIn(other, failures)
+
+    def test_both_heads_follow_an_xml_slideshow_through_a_day_and_a_night_hold(self):
+        guest, failures, evidence = self.drive()
+        self.assertEqual(failures, [])
+        day, night = (next(s for s in evidence['stages'] if s['label'] == f'slideshow-{h}') for h in ('day', 'night'))
+        for stage, picture, hold in ((day, 'day.png', 0), (night, 'night.svg', 35)):
+            self.assertEqual((stage['picture'], stage['placement']), (picture, 'zoom'))
+            self.assertEqual([head['head'] for head in stage['heads']], [0, 1])
+            entered, accepted = stage['phase']
+            # Room for the repaint deadline left, and accepted inside the hold.
+            self.assertTrue(hold <= entered % 70 <= hold + 5, stage['phase'])
+            self.assertTrue(hold <= accepted % 70 < hold + 15, stage['phase'])
+        for key in ('picture-uri', 'picture-uri-dark'):
+            self.assertIn((key, 'file:///run/fixture/slideshow.xml'), guest.used)
+        self.assertIn('background-outputs-slideshow-night-head1.ppm', evidence['files'])
+
+    def test_a_wrong_slideshow_fails(self):
+        static = ('day-zoom', 'day-centered', 'night-zoom', 'day-spanned', 'unplugged')
+        for fault, expected, others in (
+                ('stuck-day', ('slideshow-night: head 1',), ('slideshow-day', 'head 0')),
+                ('slideshow-plain', ('slideshow-day: head 0', 'slideshow-night: head 1'), ()),
+                ('slow-capture', ('slideshow-day: the clock left the hold',
+                                  'slideshow-night: the clock left the hold'), ('head 0', 'head 1'))):
+            with self.subTest(fault):
+                failures = '; '.join(self.drive(fault)[1])
+                for label in expected:
+                    self.assertIn(label, failures)
+                for other in (*static, *others):
                     self.assertNotIn(other, failures)
 
     def test_a_covered_desktop_or_a_refused_setting_is_no_pass(self):
