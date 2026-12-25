@@ -32,6 +32,7 @@
 #   (Tuna's Super+? keyboard shortcuts overlay, live bindings) only.
 #   --welcome-only runs panel readiness, G-WELCOME-DIALOG, G-WELCOME-ONCE,
 #   G-WELCOME-TOUR, G-TUNA-TOUR, G-WELCOME-OFFERS, G-WELCOME-NO-TOUR,
+#   G-WELCOME-LATE-AGENT,
 #   G-SHELL-RESTART-IN-PLACE and G-SHELL-STABLE only (#1196, #3057).
 #   --keyboard-routes-only runs panel readiness and the P-A11Y-02 keyboard
 #   route gates (G-PANEL-MENU-KEYS, G-CTRL-ALT-TAB, G-APP-GRID-HOME-END,
@@ -2499,6 +2500,11 @@ Name=Agents
 Exec=true
 NoDisplay=true
 DESKTOP
+    # Flatpak's preinstall lists Agents, as Ohio's does (#3101).
+    mkdir -p "$tour_share/flatpak/preinstall.d"
+    printf '[Flatpak Preinstall org.tunaos.Agents]\nBranch=stable\n' \
+        >"$tour_share/flatpak/preinstall.d/agents.preinstall"
+    export FLATPAK_DATA_DIR="$tour_share/flatpak" FLATPAK_CONFIG_DIR="$tour_share/flatpak-etc"
     mkdir -p "$tour_share/bin"
     for stub in gnome-control-center flatpak omp; do
         cat >"$tour_share/bin/$stub" <<STUB
@@ -2520,6 +2526,7 @@ STUB
     PATH="$tour_share/bin:$PATH"
     export PATH
     tuna_gsettings_reset org.tuna.shell default-agent
+    tuna_gsettings_reset org.tuna.shell agent-offer-pending
     XDG_DATA_DIRS="$tour_share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
     export XDG_DATA_DIRS
     tuna_gsettings_reset org.gnome.shell welcome-dialog-last-shown-version
