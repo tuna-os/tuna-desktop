@@ -198,7 +198,7 @@ separate decision with its own document. It would evaluate PipeWire
 frames encoded with VA-API and sent over an iroh stream, against the
 latency and quality that RDP already gives. We do not start here.
 
-[ADR 0028](../adr/0028-remote-assistance-consent-and-view-only.md) (proposed) is that separate
+[ADR 0028](../adr/0028-remote-assistance-consent-and-view-only.md) (accepted) is that separate
 decision. It would replace Phase A: a ScreenCast portal stream encoded by `tuna-assisted`, not
 grd's RDP tunnelled over the connection, with a helper prompt before the portal's own.
 
@@ -278,8 +278,10 @@ requires.
    existing stack. Lock and Stop revoke it. The gate extends the
    portal-security lane: a refused grant produces no frames, and Stop
    withdraws the PipeWire node within the existing two-second bound.
-   [ADR 0028](../adr/0028-remote-assistance-consent-and-view-only.md) (proposed, nothing built)
-   details this slice and splits it into delivery steps.
+   [ADR 0028](../adr/0028-remote-assistance-consent-and-view-only.md) details this slice and
+   splits it into delivery steps. It is accepted by an agent's ruling on the maintainer's behalf,
+   not an independent audit by a person. Its step 1, the session channel as a library in
+   `crates/assisted`, is built (`G-ASSIST-SESSION`); nothing is visible to a user.
 3. **Control.** The helper gets RemoteDesktop input after the second
    consent. The gate proves key and pointer delivery, and proves that
    view-only delivers none.

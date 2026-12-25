@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use smithay::utils::{Logical, Point, Rectangle};
 
-use super::{contains, SessionMode, WindowLayout, WindowManager};
+use super::{contains, SessionMode, StripKey, WindowLayout, WindowManager};
 use crate::{overview::Preview, State};
 
 /// The preview's opacity (`clone.opacity = 255 * 0.95`).
@@ -172,17 +172,23 @@ impl WindowManager {
         side: Side,
         screen: Rectangle<i32, Logical>,
     ) -> Option<(u64, Rectangle<i32, Logical>)> {
-        let mut columns = self
-            .strip_active_columns()
-            .into_iter()
-            .filter_map(|(_, mut members)| {
-                members.retain(|id| self.windows.get(id).is_some_and(|w| !w.minimized));
-                if members.is_empty() {
-                    return None;
-                }
-                let id = self.tab_active(&members);
-                Some((id, self.render_geometry(id)?))
-            });
+        // The preview is at the primary's edges, so of the primary's strip,
+        // whichever output has the focus.
+        let primary = StripKey {
+            output: self.strip_primary.clone(),
+            workspace: self.model.active_workspace(),
+        };
+        let mut columns =
+            self.strip_columns_on(&primary)
+                .into_iter()
+                .filter_map(|(_, mut members)| {
+                    members.retain(|id| self.windows.get(id).is_some_and(|w| !w.minimized));
+                    if members.is_empty() {
+                        return None;
+                    }
+                    let id = self.tab_active(&members);
+                    Some((id, self.render_geometry(id)?))
+                });
         // The column nearest the edge of those reaching past it.
         let (id, rect) = match side {
             Side::Left => columns.rfind(|(_, rect)| rect.loc.x < screen.loc.x),

@@ -1,6 +1,9 @@
 # ADR 0028: Consent and view-only for remote assistance
 
-- Status: Proposed. No code exists
+- Status: Accepted. Delivery step 1 is built; nothing is visible to a user. The acceptance is an
+  agent's ruling on the maintainer's behalf on #1825, not an independent audit by a person. It does
+  not settle the long-lived off-subnet exposure ([Threats](#threats)): the security review of step 2
+  still has to accept or refuse it
 - Date: 2026-12-25
 - Owner: project
 - Related: [#1825](https://github.com/tuna-os/tuna-desktop/issues/1825),
@@ -13,9 +16,9 @@ This is slice 2 of the design. It decides how a paired helper gets to see the sc
 about control. LAN only, attended only and no relay stay as ADR 0022 and ADR 0023 decided them.
 *(to verify)* marks what was not checked.
 
-## What exists today
+## What existed when this was decided
 
-**Nothing survives a pairing.** The host sends message 6 and finishes the stream
+**Nothing survived a pairing.** The host sends message 6 and finishes the stream
 ([`host.rs`](../../crates/assisted/src/host.rs), `connection`, through `wire::finish`), returns only
 a `Paired`, and `run_until` then closes the endpoint. The helper closes the connection (`run`) and
 then its endpoint (`pair_until`) in [`helper.rs`](../../crates/assisted/src/helper.rs). `Paired`
@@ -42,7 +45,10 @@ connection that started the invitation is told. There is no app.
   host's accepts none.
 - Control messages: host to helper `alive`, `viewing` and `ended`; helper to host `alive`,
   `keyframe` and `end`. There is no input, clipboard or file message. Any other message ends the
-  session.
+  session. So do more than 20 messages from the peer within one second.
+- As built (step 1), each message is one byte in pairing's framing. A side that ends a session
+  closes the connection with a code that says why, so no further message is needed for that. `end`
+  and `ended` are sent only when a side chooses to stop, and are given 100 ms to arrive.
 - Once claimed, the invitation is unannounced, as today, and the endpoint must refuse other
   connections.
 - **It ends** when either side says so, on Stop, lock, a refused or closed portal session, a protocol

@@ -636,6 +636,11 @@ and focuses the first column with Super+Home, then clicks on B where a column
 of A overflows: that column must not take the focus. It turns the mode off
 again and unplugs B.
 
+`H-SCROLL-OUTPUTS` plugs B to the right of the primary A, turns
+`workspaces-only-on-primary` off and scroll mode on: each client's column must
+be in its own output's strip, and in A's once B is unplugged. It then turns
+both back.
+
 Last, with A, B and C in a row, `H-TABLET-CYCLE` (P-IN-05) rests the pen of
 an emulated Wacom Intuos Pro M (`scripts/lib/tuna-uinput-tablet.py
 intuos-pro-m`) on the desktop and presses its upper button, which a private
