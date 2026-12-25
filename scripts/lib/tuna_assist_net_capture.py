@@ -242,3 +242,56 @@ def analyze(packets, config):
         if control not in seen:
             wrong("missing-control", f"the capture has no {control}")
     return violations
+
+
+@dataclass
+class Reached:
+    """What one canary address was sent."""
+
+    packets: int = 0
+    first: float = None
+    last: float = None
+
+
+def analyze_probes(packets, victim, subnet, on, off, control=False):
+    """Judges what `victim` sent after a hostile peer offered it the canaries
+    `on` its subnet and `off` it, each an (address, port).
+
+    Returns the violations and what reached each canary. Nothing of the
+    victim's may leave the subnet. A canary on it must have been probed, or
+    nothing shows that the offer arrived. A `control` is a victim with a
+    default route: its probes off the subnet must be seen instead.
+    """
+    violations = []
+    reached = {canary: Reached() for canary in (*on, *off)}
+
+    for time, frame in packets:
+        ethertype, ip = frame[12:14], frame[14:]
+        if ethertype == b"\x08\x06" and len(frame) >= 42:
+            sender, target = (ipaddress.IPv4Address(frame[at:at + 4]) for at in (28, 38))
+            if sender == victim and target not in subnet and not control:
+                violations.append(f"off-subnet: ARP for {target}")
+            continue
+        if ethertype == b"\x86\xdd" and joins_ipv6_mdns(ip):
+            continue
+        if ethertype != b"\x08\x00" or len(ip) < 20 or ip[0] >> 4 != 4:
+            violations.append(f"other: a frame of type {ethertype.hex()}")
+            continue
+        source, target = (ipaddress.IPv4Address(ip[at:at + 4]) for at in (12, 16))
+        if source != victim or target.is_multicast:
+            continue
+        header, protocol = (ip[0] & 15) * 4, ip[9]
+        if protocol == 17 and len(ip) >= header + 8:
+            canary = (target, struct.unpack("!H", ip[header + 2:header + 4])[0])
+            if canary in reached:
+                seen = reached[canary]
+                seen.packets += 1
+                seen.first = time if seen.first is None else seen.first
+                seen.last = time
+        if target not in subnet and not control:
+            violations.append(f"off-subnet: protocol {protocol} to {target}")
+
+    for canary in (*on, *off) if control else on:
+        if not reached[canary].packets:
+            violations.append(f"missing-control: no probe of {canary[0]}:{canary[1]}")
+    return violations, reached

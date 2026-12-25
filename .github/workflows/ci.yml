@@ -2015,6 +2015,7 @@ jobs:
             the_versions_of_a_file_are_listed_without_a_download_over_the_bus \
             a_web_only_item_opens_in_the_browser_and_is_never_downloaded_over_the_bus \
             the_files_menu_opens_and_copies_the_web_address_over_the_bus \
+            the_files_menu_opens_and_copies_the_web_address_of_a_gvfs_location_over_the_bus \
             a_stand_in_opens_in_the_browser_over_the_bus \
             a_stand_in_that_cannot_be_opened_is_told_without_naming_it_over_the_bus \
             the_files_menu_lists_and_restores_versions_over_the_bus \
@@ -2039,7 +2040,7 @@ jobs:
             held_files_are_listed_and_upload_once_accepted_over_the_bus \
             a_refused_acceptance_of_held_files_uploads_nothing_over_the_bus \
             an_account_switched_off_or_removed_tells_what_was_left_unsynced_over_the_bus > "$RUNNER_TEMP/clouddrive/test.log" 2>&1 \
-            && grep -q '^test result: ok. 34 passed' "$RUNNER_TEMP/clouddrive/test.log"; then
+            && grep -q '^test result: ok. 35 passed' "$RUNNER_TEMP/clouddrive/test.log"; then
             cat "$RUNNER_TEMP/clouddrive/test.log"
             printf '%s\n' 'G-CLOUDDRIVE-PLACEHOLDER pass A listed cloud item is online-only over D-Bus and has no local content' > "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-PIN pass Pin keeps content readable offline; free up space drops it, but never unsynced changes' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
@@ -2047,7 +2048,7 @@ jobs:
             printf '%s\n' 'G-CLOUDDRIVE-RESTART pass A pin survives a service restart and follows a remote update without a conflict copy' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-NEWFILE pass A new file saved in the drive folder is uploaded by a sync and is synced over D-Bus' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-WEB-URL pass GetWebUrl returns the web address of an online-only item without downloading it, and names each refusal' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
-            printf '%s\n' 'G-CLOUDDRIVE-GVFS-URL pass GetLocationWebUrl returns the web address of a file at the GVfs URI of the drive account, without a download, and refuses another account, server or provider and unsafe paths' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+            printf '%s\n' 'G-CLOUDDRIVE-GVFS-URL pass GetLocationWebUrl returns the web address of a file at the GVfs URI of the drive account, without a download, and refuses another account, server or provider and unsafe paths; the Files plugin offers Open in Browser and Copy Link there' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-VERSIONS pass ListVersions returns the earlier versions of an online-only item, newest first, without downloading it, and names each refusal' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-SHARES pass ListShares returns the shares of a file on a WebDAV test server shaped like Nextcloud with one GET and without a link or token, downloads nothing, and names each refusal' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-WEB-ONLY pass An item without bytes is web-only, has a web address, and Pin refuses it without downloading it; only its stand-in is on disk' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
@@ -2267,7 +2268,8 @@ jobs:
       # network with a packet capture (#1825, ADR 0023 step 3c-i). Root makes
       # the namespaces; on a runner pod, whose root has no NET_ADMIN, the proof
       # returns to the runner's user and makes a user namespace. Neither has a
-      # link to the runner's network.
+      # link to the runner's network. Then the hostile cases: a peer that offers
+      # canary addresses to iroh's NAT traversal before it proves the code.
       - name: Verify attended-help pairing on an isolated network
         if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
         timeout-minutes: 15
@@ -2287,6 +2289,8 @@ jobs:
             printf '%s\n' 'G-ASSIST-NET-RECORDS pass The mDNS records of the host carry only the invitation identifier, its endpoint key and its addresses: no user name, host name, Matrix ID or identity key'
             printf '%s\n' 'G-ASSIST-NET-STOPPED pass The capture holds no host record after the invitation stopped waiting, while the helper still queried'
             printf '%s\n' 'G-ASSIST-NET-QUERIES pass The mDNS traffic of the helper is queries only'
+            printf '%s\n' 'G-ASSIST-NET-HOSTILE-HELPER pass A helper that has not proved the code and offers canary addresses makes the built host probe those on its subnet and send nothing off it, over IPv4; a host with a default route, offered the same, does probe off it'
+            printf '%s\n' 'G-ASSIST-NET-HOSTILE-HOST pass A host that offers canary addresses and never answers makes the built helper probe those on its subnet and send nothing off it, over IPv4; a helper with a default route, offered the same, does probe off it'
           } >> "$RUNNER_TEMP/assist/assertions.txt"
       - uses: actions/upload-artifact@v7.0.2
         if: always()

@@ -11,20 +11,23 @@ Version History lists the file's earlier versions in a dialog and restores one
 after a confirmation. Sharing lists the shares of the file in a dialog; it is
 read-only and cannot change who can see the file.
 
+A file on the GVfs location of a drive's account (dav or davs) has only Open in
+Browser and Copy Link. The service decides which file of the drive it is.
+
 Send to Cloud Drive copies local files into a chosen folder of a cloud drive,
 where a later sync of the service uploads them, unless it holds local files. It never replaces a file, leaves
 the sources where they are and shares nothing.
 
-The menu is built on Files's UI thread, so it only reads the list of cloud
-folders kept from when the service appeared on the bus. Every call is
+The menu is built on Files's UI thread, so it only reads the lists of cloud
+folders and locations kept from when the service appeared on the bus. Every call is
 asynchronous, except the one that Send to Cloud Drive makes from its own thread
 while it copies, and none starts the service. An address, a version id or an
 error's own text is never logged or shown, a share's name is shown as plain
 text but never logged, and no file name or path is logged.
 
 The packages install it beside the service. Nothing starts the service yet, so
-the items appear only while someone runs it. It has not been tested inside a
-running Nautilus.
+the items appear only while someone runs it. It has not been tested against a
+real GVfs mount or inside a running Nautilus.
 """
 
 import os
@@ -158,6 +161,40 @@ def is_local_file(path):
         return stat.S_ISREG(os.lstat(path).st_mode)
     except OSError:
         return False
+
+
+def location_uri(file_info):
+    """The URI of a file that could be on a drive's GVfs location, else None."""
+    if file_info.get_uri_scheme() not in ("dav", "davs") or file_info.is_directory():
+        return None
+    return file_info.get_uri()
+
+
+def uri_parts(uri):
+    """The server and the user of a dav or davs URI, and its path's decoded
+    parts, else None. GVfs and the service may escape the same URI differently."""
+    try:
+        parts = urllib.parse.urlsplit(uri)
+        default = {"dav": 80, "davs": 443}.get(parts.scheme)
+        if default is None or not parts.hostname:
+            return None
+        port = default if parts.port is None else parts.port
+    except ValueError:
+        return None
+    user = None if parts.username is None else urllib.parse.unquote_to_bytes(parts.username)
+    path = tuple(urllib.parse.unquote_to_bytes(p) for p in parts.path.split("/") if p)
+    return (parts.scheme, user, parts.hostname, port), path
+
+
+def is_in_location(location, uri):
+    """Whether uri is strictly below location. It only decides whether the menu
+    shows; the service decides the mapping."""
+    root, file = uri_parts(location), uri_parts(uri)
+    if root is None or file is None or root[0] != file[0]:
+        return False
+    path = file[1]
+    return (b"." not in path and b".." not in path
+            and len(path) > len(root[1]) and path[:len(root[1])] == root[1])
 
 
 def is_https(url):
@@ -357,6 +394,7 @@ class CloudDrive:
         self.owner = None
         self.roots = ()
         self.folders = ()  # (name, root) of each, for the menu
+        self.locations = ()  # the GVfs URI of each drive's account
 
     def watch(self):
         """Follow the service's bus name, without starting it."""
@@ -367,6 +405,7 @@ class CloudDrive:
 
     def appeared(self, connection, _name, owner):
         self.connection, self.owner, self.roots, self.folders = connection, owner, (), ()
+        self.locations = ()
 
         def listed(connection, result):
             if self.owner != owner:  # the answer of a service that is gone
@@ -379,17 +418,29 @@ class CloudDrive:
             self.folders = tuple((name, root) for name, root in folders)
             self.roots = tuple(root for _name, root in folders)
 
+        def located(connection, result):
+            if self.owner != owner:
+                return
+            try:
+                locations, = connection.call_finish(result).unpack()
+            except Exception:
+                print("tuna-clouddrive: cannot list the cloud locations", file=sys.stderr)
+                return
+            self.locations = tuple(locations)
+
         self.call("ListFolders", None, "(a(ss))", LIST_TIMEOUT, listed)
+        self.call("ListLocations", None, "(as)", LIST_TIMEOUT, located)
 
     def vanished(self, _connection, _name):
-        self.owner, self.roots, self.folders = None, (), ()
+        self.owner, self.roots, self.folders, self.locations = None, (), (), ()
 
     def call(self, method, params, reply, timeout, done):
         self.connection.call(NAME, PATH, INTERFACE, method, params, GLib.VariantType(reply),
                              Gio.DBusCallFlags.NO_AUTO_START, timeout, None, done)
 
-    def use_address(self, path, use, summary):
-        """Ask for the web address of path and give it to use(url, failed).
+    def use_address(self, path, use, summary, method="GetWebUrl"):
+        """Ask method for the web address of path, a local path or a location's
+        URI, and give it to use(url, failed).
         Never raises; a failure is one notification."""
         def failed(error=None):
             notify(self.connection, summary, failure_message(error))
@@ -405,7 +456,7 @@ class CloudDrive:
                 failed(error)
 
         try:
-            self.call("GetWebUrl", GLib.Variant("(s)", (path,)), "(s)", WEB_URL_TIMEOUT, answered)
+            self.call(method, GLib.Variant("(s)", (path,)), "(s)", WEB_URL_TIMEOUT, answered)
         except Exception as error:
             failed(error)
 
@@ -775,6 +826,16 @@ def send_items(paths, cloud):
         for index, (drive, root) in enumerate(folders)])]
 
 
+def address_items(path, cloud, method="GetWebUrl"):
+    """Open in Browser and Copy Link, which only read the file's address."""
+    return [
+        Item("TunaCloudDrive::OpenInBrowser", "Open in Browser",
+             lambda: cloud.use_address(path, launch, "Could not open in the browser", method)),
+        Item("TunaCloudDrive::CopyLink", "Copy Link",
+             lambda: cloud.use_address(path, copy, "Could not copy the link", method)),
+    ]
+
+
 def items_for(paths, cloud=CLOUD):
     """The entries for a selection, given as cloud_path() of each file."""
     if not paths or any(path is None for path in paths):
@@ -783,15 +844,23 @@ def items_for(paths, cloud=CLOUD):
     if len(paths) != 1 or not any(is_below(root, path) for root in cloud.roots):
         return send_items(paths, cloud)
     return [
-        Item("TunaCloudDrive::OpenInBrowser", "Open in Browser",
-             lambda: cloud.use_address(path, launch, "Could not open in the browser")),
-        Item("TunaCloudDrive::CopyLink", "Copy Link",
-             lambda: cloud.use_address(path, copy, "Could not copy the link")),
+        *address_items(path, cloud),
         Item("TunaCloudDrive::VersionHistory", "Version History\u2026",
              lambda: cloud.show_versions(path)),
         Item("TunaCloudDrive::Sharing", "Sharing\u2026",
              lambda: cloud.show_shares(path)),
     ]
+
+
+def menu_for(files, cloud=CLOUD):
+    """The entries for a selection of Nautilus.FileInfo."""
+    if len(files) == 1:
+        uri = location_uri(files[0])
+        if uri is not None:
+            if not any(is_in_location(root, uri) for root in cloud.locations):
+                return []
+            return address_items(uri, cloud, "GetLocationWebUrl")
+    return items_for([cloud_path(f) for f in files], cloud)
 
 
 if Nautilus is not None:
@@ -819,7 +888,7 @@ if Nautilus is not None:
 
         def get_file_items(self, files):
             try:
-                return [_menu_item(i) for i in items_for([cloud_path(f) for f in files])]
+                return [_menu_item(i) for i in menu_for(files)]
             except Exception:  # never break the context menu
                 print("tuna-clouddrive: cannot build the menu", file=sys.stderr)
                 return []

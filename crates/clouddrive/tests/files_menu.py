@@ -2,9 +2,11 @@
 
 Usage: files_menu.py PLUGIN NO_PAGE OUTSIDE ITEM...
 
+OUTSIDE and each ITEM is a local path or the URI of a file on a GVfs location.
 Prints JSON: the labels for OUTSIDE, the labels and the addresses used for
-each ITEM, and the plugin's message for NO_PAGE, an item without a web page.
-Only the launcher and the clipboard are stand-ins. PyGObject is required.
+each ITEM, and the plugin's message for NO_PAGE, a path of an item without a
+web page. Only the launcher, the clipboard and the Nautilus file of a URI are
+stand-ins. PyGObject is required.
 """
 
 import importlib.machinery
@@ -36,6 +38,28 @@ def wait_until(condition):
     GLib.source_remove(timer)
 
 
+class RemoteFile:
+    """The Nautilus.FileInfo of a file on a GVfs location."""
+
+    def __init__(self, uri):
+        self.uri = uri
+
+    def get_uri(self):
+        return self.uri
+
+    def get_uri_scheme(self):
+        return self.uri.split(":", 1)[0]
+
+    def is_directory(self):
+        return False
+
+
+def entries_for(plugin, item):
+    if "://" in item:
+        return plugin.menu_for([RemoteFile(item)])
+    return plugin.items_for([item])
+
+
 def main():
     plugin_path, no_page, outside, *paths = sys.argv[1:]
     plugin = load_plugin(plugin_path)
@@ -45,9 +69,11 @@ def main():
 
     plugin.CLOUD.watch()
     wait_until(lambda: plugin.CLOUD.roots)
+    if any("://" in path for path in paths):
+        wait_until(lambda: plugin.CLOUD.locations)
     items = {}
     for path in paths:
-        entries = plugin.items_for([path])
+        entries = entries_for(plugin, path)
         used.clear()
         # The dialogs are version_history.py's and sharing.py's.
         addresses = [e for e in entries
@@ -65,7 +91,7 @@ def main():
     except GLib.Error as error:
         message = plugin.failure_message(error)
     print(json.dumps({
-        "outside": [entry.label for entry in plugin.items_for([outside])],
+        "outside": [entry.label for entry in entries_for(plugin, outside)],
         "items": items,
         "no_page": message,
     }))

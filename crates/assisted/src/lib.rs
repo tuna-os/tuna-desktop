@@ -23,7 +23,9 @@
 //!   `scripts/tuna-assist-net-proof` (step 3c-i), for one pairing over IPv4.
 //! - iroh's NAT traversal cannot be switched off. A peer on a connection can
 //!   give it further addresses to probe, which [`local_addresses`] never sees.
-//!   This comes from reading iroh 1.7.0 and is not tested.
+//!   The same script shows that, over IPv4, `tuna-assisted` probes only those
+//!   on a subnet it listens on. [`pair`] and [`PairingHost::bind`] given no
+//!   address listen with a default route, and probe any of them.
 
 mod discovery;
 mod helper;
