@@ -121,7 +121,7 @@ state records its state observation next to its stills and clips.
 | P-IN-03 | Cursor themes, shapes, locate-pointer | `missing-product` | No adequate capture | compositor draws a default arrow only; cursor lane owns the product work |
 | P-IN-04 | Mouse/touchpad/stick settings | `nonvisual` | No adequate capture | libinput policy has no pixels; behavior in CI proofs |
 | P-IN-05 | Graphics tablets and Wacom settings | `missing-product` | No adequate capture | tablet protocol and routing absent |
-| P-IN-06 | Input-source policy, Num Lock, custom shortcuts | `nonvisual` | No adequate capture | live sources/repeat in CI proofs; per-window/NumLock/custom keys have no consumer |
+| P-IN-06 | Input-source policy, Num Lock, custom shortcuts | `nonvisual` | No adequate capture | sources, per-window/MRU, NumLock and custom keys in CI proofs; NumLock and custom keys also on the installed image ([row](parity/P-IN-06.md)) |
 | P-NT-03 | Per-app notification prefs, lock privacy | `unproven` | No adequate capture | global banners/DND captured under P-NT-02; the per-app and lock-screen keys are live (nested G-NOTIFY proofs), their capture is missing |
 | P-A11Y-03 | Magnifier and on-screen keyboard | `missing-product` | No adequate capture | magnifier applies to captures only (no live on-screen zoom); OSK keys ignored |
 | P-A11Y-04 | Sticky/slow/bounce keys, Mouse Keys, dwell | `missing-product` | No adequate capture | seat-level input policy absent |
