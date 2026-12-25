@@ -1,10 +1,10 @@
-//! Turning pages with a wheel, and with fingers that the pages follow and that throw them as
-//! GNOME's `SwipeTracker` does.
+//! Turning pages with a wheel, and with fingers on a touchpad or a screen that the pages follow and
+//! that throw them as GNOME's `SwipeTracker` does.
 
 use std::time::Duration;
 
 use adw::shell;
-use rune::{Anim, Curve, GesturePhase, WheelEvent};
+use rune::{Anim, Curve, Drag, GesturePhase, Phase, Tx, WheelEvent};
 
 use crate::direction;
 
@@ -12,6 +12,9 @@ use crate::direction;
 /// turns.
 const SMOOTH_STEP: f32 = 30.0;
 const REST: f64 = 0.15;
+/// A finger that has rested this long takes along what is under it: the `timeoutThreshold` of
+/// GNOME's apps.
+const TAKES: f64 = 0.2;
 /// `PAGE_SWITCH_TIME`.
 const PAGE_TIME: f32 = 0.3;
 
@@ -52,6 +55,24 @@ struct Fingers {
     device: Device,
 }
 
+impl Fingers {
+    fn new(at: f32, device: Device, now: f64) -> Self {
+        Self {
+            initial: at,
+            at,
+            moves: vec![(now, 0.0)],
+            device,
+        }
+    }
+
+    /// Moves the content `by` points towards the later end, which brings an earlier page.
+    fn go(&mut self, by: f32, now: f64, width: f32, last: f32) {
+        self.moves.push((now, -by));
+        let (lower, upper) = bounds(self.initial, last);
+        self.at = (self.at - by / width).clamp(lower, upper);
+    }
+}
+
 /// What a turn of the wheel does to the pages.
 #[derive(Debug, PartialEq)]
 pub enum Turn {
@@ -59,6 +80,20 @@ pub enum Turn {
     /// They are elsewhere, and the page is the same.
     Moved,
     To(usize),
+}
+
+impl Turn {
+    /// Goes to its page, if it has one.
+    pub fn apply(self, page: &mut usize, tx: &mut Tx) {
+        match self {
+            Turn::Nothing => tx.live_only(),
+            Turn::Moved => tx.instant(),
+            Turn::To(to) => {
+                *page = to;
+                tx.animated();
+            }
+        }
+    }
 }
 
 /// How pages come to where they are.
@@ -72,6 +107,9 @@ pub struct Turning {
     since: f64,
     time: f32,
     fingers: Option<Fingers>,
+    /// When a finger came down on the screen, and how far sideways it is since.
+    landed: f64,
+    went: f32,
 }
 
 impl Turning {
@@ -128,22 +166,17 @@ impl Turning {
         if w.phase == GesturePhase::Ended {
             self.scrolled = 0.0;
             return match self.fingers.take() {
-                Some(fingers) => self.let_go(fingers, last as f32, width, now),
+                Some(fingers) => self.let_go(fingers, last as f32, width, (now, now)),
                 None => Turn::Nothing,
             };
         }
         if sideways || self.fingers.is_some() {
             let initial = self.at(page, now);
-            let fingers = self.fingers.get_or_insert_with(|| Fingers {
-                initial,
-                at: initial,
-                moves: vec![(now, 0.0)],
-                device: if w.touch { TOUCH } else { TOUCHPAD },
-            });
-            // The content goes back to where reading starts for a later page.
-            fingers.moves.push((now, -dx));
-            let (lower, upper) = bounds(fingers.initial, last as f32);
-            fingers.at = (fingers.at - dx / width).clamp(lower, upper);
+            let device = if w.touch { TOUCH } else { TOUCHPAD };
+            let fingers = self
+                .fingers
+                .get_or_insert_with(|| Fingers::new(initial, device, now));
+            fingers.go(dx, now, width, last as f32);
             return Turn::Moved;
         }
         let by = if w.dy.abs() > dx.abs() { w.dy } else { dx };
@@ -170,8 +203,46 @@ impl Turning {
         Turn::To(to)
     }
 
-    fn let_go(&mut self, fingers: Fingers, last: f32, width: f32, now: f64) -> Turn {
-        let velocity = velocity(&fingers.moves, now);
+    /// Whether a finger on the screen turns pages. On something that can be `carried` it does when
+    /// it goes sideways at once, as in GNOME. Hears of all that a finger does until then.
+    pub fn takes(&mut self, d: &Drag, carried: bool) -> bool {
+        if d.phase == Phase::Down {
+            (self.landed, self.went) = (d.time, 0.0);
+            return false;
+        }
+        let at_once = !carried || d.time - self.landed < TAKES;
+        let starts = d.phase == Phase::Move && at_once && d.dx.abs() > d.dy.abs();
+        d.touch() && (starts || self.fingers.as_ref().is_some_and(|f| f.device == TOUCH))
+    }
+
+    /// Follows a finger on the screen that [`Self::takes`] the pages.
+    pub fn finger(&mut self, d: &Drag, page: usize, pages: usize, width: f32, now: f64) -> Turn {
+        let last = pages.saturating_sub(1) as f32;
+        let width = width.max(1.0);
+        if d.phase != Phase::Up {
+            let initial = self.at(page, now);
+            let landed = self.landed;
+            let fingers = self
+                .fingers
+                .get_or_insert_with(|| Fingers::new(initial, TOUCH, landed));
+            let went = direction::along(d.dx);
+            fingers.go(went - self.went, d.time, width, last);
+            self.went = went;
+            return Turn::Moved;
+        }
+        let Some(fingers) = self.fingers.take() else {
+            return Turn::Nothing;
+        };
+        if d.cancelled() {
+            (self.from, self.since, self.time) = (fingers.at, now, shell::time(PAGE_TIME));
+            return Turn::To(closest(fingers.initial, last) as usize);
+        }
+        self.let_go(fingers, last, width, (d.time, now))
+    }
+
+    /// `up` is when the fingers left, on the clock of their moves.
+    fn let_go(&mut self, fingers: Fingers, last: f32, width: f32, (up, now): (f64, f64)) -> Turn {
+        let velocity = velocity(&fingers.moves, up);
         let (page, time) = end(
             fingers.at,
             fingers.initial,

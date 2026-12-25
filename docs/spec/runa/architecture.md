@@ -39,6 +39,8 @@ What must stay true, and where it is in `runa/src`.
   elsewhere. This needs `rune-layer-popups.patch`.
 - `rune-popup-blur.patch` has the compositor blur what is behind a menu too. Rune asks for that on
   overlays only.
+- `rune-touch.patch` gives surfaces their touches as touches, so that a finger can rest and
+  swipe. It also keeps Alt and the like held when the mouse is pressed.
 - `rune-overlay-a11y.patch` tells assistive technology which surface has the keyboard. Rune does so
   for windows only, and Orca says nothing of what is in a window that isn't active. It also reports
   that an alert shows when it was there from the start, which is how Orca hears of a banner.
