@@ -140,7 +140,7 @@ image `13a32a18b239`, from workflow run 51555991016. The unit tests of
 compare Tuna Desktop's motion with every sample, except the banner going out,
 and `G-TRANSIENT-CLOSE-CLOCK` compares the running compositor's menu close at
 75 ms. [P-AN-09](../parity/P-AN-09.md) records what differs or is not compared
-([#501](https://github.com/tuna-os/tuna-desktop/issues/501)).
+([#3021](https://github.com/tuna-os/tuna-desktop/issues/3021)).
 
 `scripts/tuna-gnome-reference --popup-motion` scripts the capture of two more
 surfaces (`tests/gnome-reference/popup-motion.js`): a quick-settings submenu
