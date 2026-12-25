@@ -3466,15 +3466,80 @@ nm_request vpn 0
 nm_answered '^ProofSecrets vpn flags=0 password=vpn-password username=alice' || fail G-NM-VPN "stored VPN password not reused"
 pass G-NM-VPN "external-UI VPN helper drives shell prompt, returned secret dictionary and keyring reuse"
 
+# PopupSubMenu.open/close in the running shell (#3021): the shell traces
+# each distinct frame it draws, read here on the frozen proof clock.
+submenu_clock_fail() {
+    real_clock
+    fail G-TRANSIENT-POPUP-SUBMENU-CLOCK "$1"
+}
+# The popup-submenu lines the shell logged from line $1 of its log on.
+submenu_lines() {
+    sed -n "$1,\$p" "$LOG" | grep -a '^tuna-shell-gtk: transient popup-submenu ' || true
+}
+# Wait up to 5 s for a frame logged from line $1 on whose extent and arrow
+# angle are $2 and $3.
+submenu_frame() {
+    sf_end=$(($(date +%s) + 5))
+    while [ "$(date +%s)" -le "$sf_end" ]; do
+        submenu_lines "$1" | awk -v e="$2" -v a="$3" '
+            $4 == "frame" {
+                split($5, x, "="); split($6, y, "=")
+                de = x[2] - e; da = y[2] - a
+                if (de * de < 0.000004 && da * da < 0.04) found = 1
+            }
+            END { exit !found }' && return 0
+        sleep 0.05
+    done
+    return 1
+}
+# Press the adapter's item with the clock at $2 ms, then step it 50 and
+# 250 ms on: $1 names the direction, $3/$4, $5/$6 and $7/$8 are the extent
+# and angle due 0, 50 and 250 ms in.
+submenu_samples() {
+    ss_press=$(($(wc -l <"$LOG") + 1))
+    qs_press "Wired (enp1s0)" "submenu-clock-$1" ||
+        submenu_clock_fail "could not press the adapter's item to $1 its submenu"
+    wait_log "$ss_press" '^tuna-shell-gtk: transient popup-submenu frame ' 5 ||
+        submenu_clock_fail "the submenu drew no frame on $1"
+    # A menu that needs a scrollbar lands its submenu at once, as GNOME's does.
+    submenu_frame "$ss_press" "$3" "$4" ||
+        submenu_clock_fail "the submenu did not start its $1 animation at extent $3, angle $4 (if it landed at once, the quick settings menu needs a scrollbar at this size, or animations are off): $(submenu_lines "$ss_press" | head -3)"
+    ss_mark=$(($(wc -l <"$LOG") + 1))
+    anim_clock $(($2 + 50))
+    submenu_frame "$ss_mark" "$5" "$6" ||
+        submenu_clock_fail "50 ms into its $1 the submenu was not at extent $5, angle $6 (250 ms ease-out expo): $(submenu_lines "$ss_mark" | tail -3)"
+    ! submenu_lines "$ss_press" | grep -q ' settled ' ||
+        submenu_clock_fail "the submenu's $1 settled before 250 ms"
+    ss_mark=$(($(wc -l <"$LOG") + 1))
+    anim_clock $(($2 + 250))
+    submenu_frame "$ss_mark" "$7" "$8" ||
+        submenu_clock_fail "250 ms into its $1 the submenu was not at extent $7, angle $8: $(submenu_lines "$ss_mark" | tail -3)"
+    wait_log "$ss_mark" '^tuna-shell-gtk: transient popup-submenu settled after 250 ms of 250 ms$' 5 ||
+        submenu_clock_fail "the submenu's $1 did not settle at 250 ms"
+}
+
 # NMSectionItem use-submenu changes live when a second adapter arrives.
 gdbus call --address "$DBUS_SYSTEM_BUS_ADDRESS" --dest org.freedesktop.NetworkManager \
     --object-path /org/freedesktop/NetworkManager --method org.tuna.Proof.Network.SecondWired true >/dev/null
 sleep 1
 open_qs
+submenu_menu_mark=$(($(wc -l <"$LOG") + 1))
 qs_press "Wired Menu" wired-several || fail G-NM-WIRED "could not open wired menu"
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-wired-several.json" 20 || fail G-NM-WIRED "dump failed"
 showing "$ARTIFACTS/a11y-wired-several.json" "Wired (enp1s0)" || fail G-NM-WIRED "first adapter has no submenu"
 showing "$ARTIFACTS/a11y-wired-several.json" "Wired (enp2s0)" || fail G-NM-WIRED "second adapter has no submenu"
+# The Wired menu's own open runs on the real clock: let it end first.
+wait_log "$submenu_menu_mark" '^tuna-shell-gtk: transient submenu settled ' 10 ||
+    fail G-TRANSIENT-POPUP-SUBMENU-CLOCK "the Wired menu never finished opening"
+anim_clock 0
+cstate '.animation_clock_manual' "submenu frozen clock" ||
+    submenu_clock_fail "the clock did not freeze"
+# Expanded at 0 ms, then collapsed at 250 ms, which leaves it closed for
+# G-NM-WIRED.
+submenu_samples open 0 0 0 0.75 67.5 1 90
+submenu_samples close 250 1 90 0.25 22.5 0 0
+real_clock
+pass G-TRANSIENT-POPUP-SUBMENU-CLOCK "in the running shell, the wired adapter's popup submenu expands and collapses over 250 ms ease-out expo on the proof clock: traced extent 0, 0.75, 1 and arrow 0, 67.5, 90 degrees at 0, 50 and 250 ms, the reverse on close, settled only at 250 ms"
 qs_press "Wired (enp1s0)" wired-submenu || fail G-NM-WIRED "could not expand adapter submenu"
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-wired-submenu.json" 20 || fail G-NM-WIRED "submenu dump failed"
 "$PY" - "$ARTIFACTS/a11y-wired-submenu.json" <<'WIREDTREE' || fail G-NM-WIRED "connection action not inside expanded adapter"

@@ -130,19 +130,6 @@ done
 MOUNT_PIDS=""
 pass G-MOUNT-HANDLER "another app's mount prompts: the busy apps by name, updated in the same dialog with the earlier call unhandled, a choice, a passphrase asked again, Escape aborting and Close unhandled"
 
-wait_log() {
-    wl_from=$1
-    wl_pattern=$2
-    wl_end=$(($(date +%s) + ${3:-5}))
-    while [ "$(date +%s)" -le "$wl_end" ]; do
-        if sed -n "${wl_from},\$p" "$LOG" | grep -Eq "$wl_pattern"; then
-            return 0
-        fi
-        sleep 0.05
-    done
-    return 1
-}
-
 # Modal dialogs and their lightbox (#501): ModalFade fades the window
 # (vignette lightbox + modal card) 0->0.75->1.0 in and 1.0->0.25->0 out
 # over 100 ms ease-out-quad, sampled here on the frozen proof clock and
