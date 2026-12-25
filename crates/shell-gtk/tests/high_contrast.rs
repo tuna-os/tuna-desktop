@@ -499,6 +499,108 @@ fn high_contrast_restyles_shell_surfaces_and_back() {
     )
     .upcast();
 
+    // The on-screen keyboard, as `tuna_osk::view` names and classes it.
+    let key = |classes: &[&str], states| {
+        let mut all = vec!["keyboard-key"];
+        all.extend_from_slice(classes);
+        control(&all, states)
+    };
+    let (key_rest, key_hovered) = (key(&[], rest), key(&[], hover));
+    let key_pressed = key(&[], gtk::StateFlags::ACTIVE);
+    let default_key = key(&["default-key"], rest);
+    let default_hovered = key(&["default-key"], hover);
+    let latched_key = key(&["default-key", "latched"], rest);
+    let section_key = key(&["latched"], rest);
+    let emoji_key = key(&[], rest);
+    let emoji_page = boxed(&["emoji-page"], &[&emoji_key]);
+    let emoji_dot = boxed(&["page-indicator-icon"], &[]);
+    emoji_dot.set_size_request(8, 8);
+    let emoji_dot: gtk::Widget = emoji_dot.upcast();
+    let emoji_panel = boxed(
+        &["emoji-panel"],
+        &[
+            emoji_page.upcast_ref(),
+            boxed(&["page-indicator"], &[&emoji_dot]).upcast_ref(),
+            &section_key,
+        ],
+    );
+    let keys = row_of(&[
+        &key_rest,
+        &key_hovered,
+        &key_pressed,
+        &default_key,
+        &default_hovered,
+        &latched_key,
+        emoji_panel.upcast_ref(),
+    ]);
+    // Room below the keys: what is read there is the keyboard's own.
+    let keyboard = boxed(&["osk-keyboard"], &[&keys, &popup(&[], None)]);
+    keyboard.set_widget_name("keyboard");
+    let keyboard: gtk::Widget = keyboard.upcast();
+    let osk_popup = |class: &str, anchor: &gtk::Widget, child: &gtk::Widget| {
+        let popover = gtk::Popover::new();
+        popover.add_css_class(class);
+        popover.set_autohide(false);
+        popover.set_has_arrow(false);
+        popover.set_child(Some(child));
+        popover.set_parent(anchor);
+        popover
+    };
+    let subkey = key(&[], rest);
+    let subkeys = osk_popup("keyboard-subkeys", &key_rest, &subkey);
+    let language = osk_popup("osk-language-popup", &default_key, &popup(&[], None));
+    let subkeys_menu = subkeys.first_child().expect("the popover's contents");
+    let language_menu = language.first_child().expect("the popover's contents");
+
+    // The layout tour's card, as `layout_tour_window.rs` classes it.
+    let tour_note = label("layout-tour-note");
+    let tour_button = control(&[], rest);
+    let tour_focused = control(&[], focus);
+    let tour_card: gtk::Widget = boxed(
+        &["layout-tour"],
+        &[&tour_note, &row_of(&[&tour_button, &tour_focused])],
+    )
+    .upcast();
+
+    // The window previews' chrome, as `preview_chrome.rs` classes it.
+    let window_icon = popup(&["window-icon"], None);
+    let caption = popup(&["window-caption"], None);
+    let window_close = control(&["window-close"], rest);
+    let close_hovered = control(&["window-close"], hover);
+    let preview_focus = control(&["window-preview-focus"], focus);
+    let chrome = row_of(&[
+        &window_icon,
+        &caption,
+        &window_close,
+        &close_hovered,
+        &preview_focus,
+    ]);
+
+    // The app grid's pages, as `overview.rs` classes them.
+    let arrow = |states| control(&["page-navigation-arrow"], states);
+    let (arrow_rest, arrow_hovered) = (arrow(rest), arrow(hover));
+    let arrow_focused = arrow(focus);
+    let page_dot = boxed(&["page-indicator-icon"], &[]);
+    page_dot.set_halign(gtk::Align::Center);
+    let page_dot: gtk::Widget = page_dot.upcast();
+    let indicator = gtk::Button::builder()
+        .child(&page_dot)
+        .focusable(false)
+        .css_classes(["page-indicator"])
+        .build();
+    let indicator_focused = control(&["page-indicator"], focus);
+    let page_hint = popup(&["page-navigation-hint", "next"], None);
+    let drop_hint = popup(&["page-navigation-hint", "previous", "dnd"], None);
+    let pages = row_of(&[
+        &arrow_rest,
+        &arrow_hovered,
+        &arrow_focused,
+        indicator.upcast_ref(),
+        &indicator_focused,
+        &page_hint,
+        &drop_hint,
+    ]);
+
     let mut windows = Vec::new();
     for (class, child) in [
         ("tuna-panel-window", panel.upcast_ref::<gtk::Widget>()),
@@ -527,6 +629,10 @@ fn high_contrast_restyles_shell_surfaces_and_back() {
         ("tuna-overview-dash", dash_window.upcast_ref()),
         ("tuna-overview-grid", &grid),
         ("tuna-folder-dialog", &folder_dialog),
+        ("tuna-osk", &keyboard),
+        ("tuna-layout-tour", &tour_card),
+        ("tuna-overview-chrome", &chrome),
+        ("tuna-overview-grid", &pages),
     ] {
         let window = gtk::Window::new();
         window.add_css_class(class);
@@ -536,7 +642,11 @@ fn high_contrast_restyles_shell_surfaces_and_back() {
     }
     popover.popup();
     pad_popover.popup();
+    subkeys.popup();
+    language.popup();
     settle();
+    assert!(subkeys.is_mapped(), "the extended-key popup is closed");
+    assert!(language.is_mapped(), "the language menu is closed");
     assert!(popover.is_mapped(), "the panel menu is closed");
     assert!(pad_popover.is_mapped(), "the pad OSD menu is closed");
 
@@ -643,9 +753,37 @@ fn high_contrast_restyles_shell_surfaces_and_back() {
         ("folder rename button", &rename),
         ("hovered folder item", &member_hovered),
         ("focused folder item", &member_focused),
+        ("keyboard", &keyboard),
+        ("key", &key_rest),
+        ("hovered key", &key_hovered),
+        ("pressed key", &key_pressed),
+        ("default key", &default_key),
+        ("hovered default key", &default_hovered),
+        ("latched key", &latched_key),
+        ("latched emoji section key", &section_key),
+        ("emoji key", &emoji_key),
+        ("emoji page dot", &emoji_dot),
+        ("extended-key popup", &subkeys_menu),
+        ("extended key", &subkey),
+        ("language menu", &language_menu),
+        ("tour card", &tour_card),
+        ("tour button", &tour_button),
+        ("focused tour button", &tour_focused),
+        ("window icon", &window_icon),
+        ("window caption", &caption),
+        ("window close button", &window_close),
+        ("hovered window close button", &close_hovered),
+        ("focused window preview", &preview_focus),
+        ("page arrow", &arrow_rest),
+        ("hovered page arrow", &arrow_hovered),
+        ("focused page arrow", &arrow_focused),
+        ("page dot", &page_dot),
+        ("focused page indicator", &indicator_focused),
+        ("page hint", &page_hint),
+        ("lit page hint", &drop_hint),
     ];
     // Text alone: its colour and size.
-    let texts = [&clock, &date, &hint, &message];
+    let texts = [&clock, &date, &hint, &message, &tour_note];
     let text_look = || texts.map(|text| (size(text), text.color().to_string()));
     let dash_separator = || middle_column(dash_line.upcast_ref())[0];
     let look = || {
@@ -672,11 +810,15 @@ fn high_contrast_restyles_shell_surfaces_and_back() {
     for (before, after) in off.iter().zip(&restored) {
         assert_eq!(before, after, "the key off again leaves nothing behind");
     }
-    assert_eq!(text_off, text_look(), "the lock screen's text returns");
+    assert_eq!(
+        text_off,
+        text_look(),
+        "the lock screen and tour text returns"
+    );
     for ((size, off), (size_on, on)) in text_off.iter().zip(&text_on) {
-        assert_eq!(size, size_on, "lock screen text: nothing moves");
-        assert_ne!(off, on, "lock screen text keeps its colour");
-        assert_eq!(on, "rgb(255,255,255)", "lock screen text");
+        assert_eq!(size, size_on, "lock screen and tour text: nothing moves");
+        assert_ne!(off, on, "lock screen and tour text keeps its colour");
+        assert_eq!(on, "rgb(255,255,255)", "lock screen and tour text");
     }
     assert_eq!(
         dash_line_off,
@@ -770,7 +912,32 @@ fn high_contrast_restyles_shell_surfaces_and_back() {
             | "search result"
             | "provider result"
             | "dash icon"
-            | "app grid item" => assert_eq!((fill, edge), (fill_on, edge_on), "{seen}"),
+            | "app grid item"
+            // White already: the keyboard behind it turns black.
+            | "emoji page dot" => assert_eq!((fill, edge), (fill_on, edge_on), "{seen}"),
+            "keyboard" => assert_eq!((*fill, *fill_on), ([0x2e, 0x2e, 0x33], [0; 3]), "{seen}"),
+            "extended-key popup" => {
+                assert_eq!((*fill, *fill_on), ([0x2e, 0x2e, 0x33], [0; 3]), "{seen}");
+                assert_ne!(edge, edge_on, "{seen}: the same edge");
+            }
+            "language menu" => {
+                assert_eq!((*fill, *fill_on), ([0x2e, 0x2e, 0x33], [0x1a; 3]), "{seen}");
+                assert!(edge_on[0] >= 120, "{seen}: no edge");
+            }
+            "tour card" => {
+                assert_eq!((*fill, *fill_on), ([0x2e, 0x2e, 0x33], [0; 3]), "{seen}");
+                assert!(outline(fill_on, edge_on) >= 90, "{seen}: no outline");
+            }
+            "window caption" => {
+                assert_eq!(*fill_on, [0; 3], "{seen}");
+                assert!(edge_on[0] > edge[0], "{seen}: no brighter edge");
+            }
+            "page arrow" => assert_eq!((*fill, *fill_on), ([0x22, 0x22, 0x26], [0; 3]), "{seen}"),
+            "page dot" => assert_eq!((*fill, *fill_on), ([0xfa, 0xfa, 0xfb], [0xff; 3]), "{seen}"),
+            "focused window preview" => {
+                assert_ne!(edge, edge_on, "{seen}: the same ring");
+                assert!(edge_on[2] >= edge_on[0].saturating_add(40), "{seen}: no accent ring");
+            }
             // GNOME's %default_button has no outline, and neither do flat
             // buttons at rest or disabled ones; the pad OSD's backdrop is
             // over the whole monitor.
@@ -801,7 +968,10 @@ fn high_contrast_restyles_shell_surfaces_and_back() {
             | "focused dash icon"
             | "focused app grid item"
             | "focused app folder"
-            | "focused folder item" => {
+            | "focused folder item"
+            | "focused tour button"
+            | "focused page arrow"
+            | "focused page indicator" => {
                 let ring = if *name == "focused capture button" {
                     fill_on
                 } else {

@@ -15,6 +15,9 @@
 #              focus leaving text hides it no sooner than that delay
 #   G-OSK-TYPE  tapping keys types their characters into the focused
 #              entry, read back from the client; focus stays there
+#   G-OSK-HIGH-CONTRAST the high-contrast key, switched live, lightens a
+#              key's fill and outlines it, and off again restores it, read
+#              from frames of the nested window without a shell restart
 #   G-OSK-SHIFT shift types one uppercase letter, then lowercase; the
 #              long-press caps latch types uppercase until tapped off
 #   G-OSK-SLIDE an entry the keyboard would cover slides its window up by
@@ -447,6 +450,37 @@ sleep 0.5
 scrot "$ARTIFACTS/osk-emoji.png" >/dev/null 2>&1 || true
 session_tap "ABC" G-OSK-TYPE
 sleep 0.5
+
+# ---- G-OSK-HIGH-CONTRAST (#351): the q key's pixels, switched live.
+# The pointer goes back over entry a, so no key is hovered.
+xdotool mousemove --window "$WID" "$AX" "$AY"
+read -r kx ky _ _ <<EOF
+$(osk_rect)
+EOF
+key_xy "On-Screen Keyboard" "$kx" "$ky" q G-OSK-HIGH-CONTRAST >/dev/null
+# The nested window's place on the X screen, where scrot reads.
+win_x="$(xdotool getwindowgeometry --shell "$WID" | sed -n 's/^X=//p')"
+win_y="$(xdotool getwindowgeometry --shell "$WID" | sed -n 's/^Y=//p')"
+q_rect="$("$PY" "$LIB" rect "$dump" "On-Screen Keyboard" $((kx + win_x)) $((ky + win_y)) q)" ||
+    fail G-OSK-HIGH-CONTRAST "no rectangle for the q key"
+hc_frame() {
+    sleep 1
+    scrot -o "$ARTIFACTS/osk-high-contrast-$1.png" >/dev/null ||
+        fail G-OSK-HIGH-CONTRAST "could not capture the $1 frame"
+}
+hc_frame off
+tuna_gsettings_set org.gnome.desktop.a11y.interface high-contrast true ||
+    fail G-OSK-HIGH-CONTRAST "could not turn high-contrast on"
+hc_frame on
+tuna_gsettings_set org.gnome.desktop.a11y.interface high-contrast false ||
+    fail G-OSK-HIGH-CONTRAST "could not turn high-contrast off"
+hc_frame again
+# shellcheck disable=SC2086
+"$PY" "$LIB" high-contrast "$ARTIFACTS/osk-high-contrast-off.png" \
+    "$ARTIFACTS/osk-high-contrast-on.png" "$ARTIFACTS/osk-high-contrast-again.png" \
+    $q_rect >"$ARTIFACTS/osk-high-contrast.txt" ||
+    fail G-OSK-HIGH-CONTRAST "q key: $(tr '\n' ' ' <"$ARTIFACTS/osk-high-contrast.txt")"
+pass G-OSK-HIGH-CONTRAST "q key with high-contrast off, on and off without a shell restart: $(head -n 1 "$ARTIFACTS/osk-high-contrast.txt")"
 
 # ---- G-OSK-SHIFT: Shift T u, long-press latch N A, unlatch s.
 press "$BX" "$BY" G-OSK-SHIFT
