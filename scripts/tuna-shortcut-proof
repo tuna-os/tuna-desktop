@@ -1,7 +1,18 @@
 #!/bin/sh
 # Real Wayland-client proof of Allow, Deny, restore, focus and lock safety.
+# Usage: scripts/tuna-shortcut-proof [BUILD]
+# BUILD: cargo's --no-run JSON (scripts/tuna-prebuilt-test); built if absent.
 set -eu
+build=${1:-}
+[ -z "$build" ] || build=$(realpath "$build")
 cd "$(dirname "$0")/.."
-cargo test -p tuna-compositor --test protocol_gaps an_inhibiting_window_gets_the_shortcuts_until_super_escape -- --exact
-cargo test -p tuna-compositor --test protocol_gaps denied_shortcut_inhibition_stays_denied_after_refocus -- --exact
-cargo test -p tuna-compositor --test protocol_gaps shortcut_consent_cannot_survive_a_lock_or_focus_change -- --exact
+if [ -z "$build" ]; then
+    build=$(mktemp)
+    trap 'rm -f "$build"' EXIT
+    cargo test -p tuna-compositor --test protocol_gaps --no-run --message-format=json >"$build"
+fi
+for name in an_inhibiting_window_gets_the_shortcuts_until_super_escape \
+    denied_shortcut_inhibition_stays_denied_after_refocus \
+    shortcut_consent_cannot_survive_a_lock_or_focus_change; do
+    scripts/tuna-prebuilt-test "$build" tuna-compositor protocol_gaps -- "$name" --exact
+done

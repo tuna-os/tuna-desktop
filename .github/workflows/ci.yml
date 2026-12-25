@@ -402,6 +402,19 @@ jobs:
           # Colour output proof must render/read real EGL pixels, never
           # silently pass by skipping missing emulated GPU support.
           TUNA_REQUIRE_COLOR_GL: "1"
+      # The proofs below run these programs directly. `cargo test -p` would
+      # resolve fewer features than --workspace and build again (#3190), so
+      # a build here or there is an error.
+      - name: Locate the built test programs
+        run: |
+          status=0
+          cargo test --locked --workspace --no-run --color never --message-format=json > "$RUNNER_TEMP/test-build.json" 2> test-build.log || status=$?
+          cat test-build.log
+          [ "$status" -eq 0 ]
+          if grep -E '^ +Compiling ' test-build.log; then
+            echo '::error::cargo rebuilt after cargo test; CARGO_LOG=cargo::core::compiler::fingerprint=info names the cause'
+            exit 1
+          fi
       - name: Prove private PAM helper conversations and retirement
         id: private-pam-helper-proof
         run: |
@@ -409,7 +422,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/private-pam-helper-proof"
           git rev-parse HEAD > "$RUNNER_TEMP/private-pam-helper-proof/source.txt"
           sha256sum crates/compositor/src/pam_helper.rs crates/compositor/src/main.rs crates/compositor/tests/pam_helper.rs crates/compositor/tests/fixtures/pam_conversation.c > "$RUNNER_TEMP/private-pam-helper-proof/source-sha256.txt"
-          cargo test --locked -p tuna-compositor --test pam_helper -- --exact private_pam_helper_actual_binary_conversation_and_retirement --nocapture 2>&1 | tee "$RUNNER_TEMP/private-pam-helper-proof/test.log"
+          scripts/tuna-prebuilt-test "$RUNNER_TEMP/test-build.json" tuna-compositor pam_helper -- --exact private_pam_helper_actual_binary_conversation_and_retirement --nocapture 2>&1 | tee "$RUNNER_TEMP/private-pam-helper-proof/test.log"
           grep -Eq '^test result: ok\. 1 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/private-pam-helper-proof/test.log"
           grep -Eq '^private PAM helper executable sha256: [a-f0-9]{64}$' "$RUNNER_TEMP/private-pam-helper-proof/test.log"
         env:
@@ -426,36 +439,36 @@ jobs:
           if-no-files-found: error
           retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
       - name: Shortcut inhibition consent proof
-        run: scripts/tuna-shortcut-proof
+        run: scripts/tuna-shortcut-proof "$RUNNER_TEMP/test-build.json"
       # ext-session-lock in the actual nested runtime (#729): a foreign
       # client's lock is refused, the shell's engages the lock, and real
       # host input reaches only the lock surface (or nothing without one).
       - name: Session lock runtime proof
-        run: env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET xvfb-run -a cargo test --locked -p tuna-compositor --test session_lock_runtime -- --exact actual_runtime_grants_only_the_shell_lock_and_input_reaches_only_its_curtain --nocapture
+        run: env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET xvfb-run -a scripts/tuna-prebuilt-test "$RUNNER_TEMP/test-build.json" tuna-compositor session_lock_runtime -- --exact actual_runtime_grants_only_the_shell_lock_and_input_reaches_only_its_curtain --nocapture
         env:
           TUNA_REQUIRE_SESSION_LOCK_RUNTIME: "1"
       # A revoked remote grant's touch contact in the actual runtime loop
       # (#2922): the client gets wl_touch.cancel while it still has its
       # wl_touch, and the loop wakes itself to retire the capability.
       - name: Remote touch retirement runtime proof
-        run: env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET xvfb-run -a cargo test --locked -p tuna-compositor --test remote_touch_runtime
+        run: env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET xvfb-run -a scripts/tuna-prebuilt-test "$RUNNER_TEMP/test-build.json" tuna-compositor remote_touch_runtime
         env:
           TUNA_REQUIRE_REMOTE_TOUCH_RUNTIME: "1"
       # A real click on a text field that clipboard reads just gave focus
       # back to (#1288): the nested runtime and its supervised input method
       # keep the field focused, and the focus trace names who dropped it.
       - name: Text-input focus runtime proof
-        run: env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET xvfb-run -a cargo test --locked -p tuna-compositor --test text_input_focus -- --exact a_real_click_on_the_focused_field_after_clipboard_reads_keeps_focus_in_the_actual_runtime --nocapture
+        run: env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET xvfb-run -a scripts/tuna-prebuilt-test "$RUNNER_TEMP/test-build.json" tuna-compositor text_input_focus -- --exact a_real_click_on_the_focused_field_after_clipboard_reads_keeps_focus_in_the_actual_runtime --nocapture
         env:
           TUNA_REQUIRE_TEXT_INPUT_RUNTIME: "1"
       # The keyboard brings its own icons to a process without the shell's
       # (the greeter): every key icon resolves on a real display.
       - name: On-screen keyboard icons on a display
-        run: env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET xvfb-run -a env GDK_BACKEND=x11 TUNA_REQUIRE_DISPLAY=1 cargo test --locked -p tuna-osk --test icons
+        run: env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET xvfb-run -a env GDK_BACKEND=x11 TUNA_REQUIRE_DISPLAY=1 scripts/tuna-prebuilt-test "$RUNNER_TEMP/test-build.json" tuna-osk icons
       # The login screen's menus fade, rise and grow as GNOME's BoxPointer
       # on a real display (#501).
       - name: Login screen menu motion on a display
-        run: env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET xvfb-run -a env GDK_BACKEND=x11 TUNA_REQUIRE_DISPLAY=1 cargo test --locked -p tuna-osk --test boxpointer
+        run: env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET xvfb-run -a env GDK_BACKEND=x11 TUNA_REQUIRE_DISPLAY=1 scripts/tuna-prebuilt-test "$RUNNER_TEMP/test-build.json" tuna-osk boxpointer
       # Every listed test just passed: the parity-ledger job resolves
       # the ledger's cargo:<name> references against this list.
       # Without -q, and failing on any build: listing right after the tests
@@ -692,6 +705,7 @@ jobs:
       - run: /usr/bin/python3 scripts/tests/test_grid_cancel_comparison.py
       - run: python3 scripts/tests/test_remote_security_failure_report.py
       - run: python3 scripts/lib/pam-helper-source-tests.py
+      - run: python3 scripts/lib/tuna-prebuilt-test-tests.py
       - run: python3 scripts/lib/minimize-body-pixel-tests.py
       - run: python3 scripts/lib/motion-pairing-tests.py
       - run: python3 scripts/lib/media-causal-trace-tests.py

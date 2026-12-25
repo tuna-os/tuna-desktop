@@ -257,6 +257,9 @@ class Selection(unittest.TestCase):
         # The reusable-workflow selector picks workflows, not lanes.
         self.assertEqual(pr("scripts/ci-select-workflows"), [])
 
+    def test_the_prebuilt_test_runner_runs_check_alone(self):
+        self.assertEqual(pr("scripts/tuna-prebuilt-test", "scripts/lib/tuna-prebuilt-test-tests.py"), [])
+
     def test_pipelines_as_code_files_run_no_lane(self):
         lanes, reason = m.select("pull_request", 0, 2, [".tekton/check.yaml", "scripts/ci-pac-job"])
         self.assertEqual(lanes, [])
