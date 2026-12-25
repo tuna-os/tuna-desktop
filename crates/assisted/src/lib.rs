@@ -11,17 +11,16 @@
 //! Nothing installs or starts any of it, and it holds no identity key: the
 //! caller gives an [`IdentitySigner`]. The `tuna-assisted` binary [serves]
 //! both sides as `org.tunaos.Assist1` (the helper browses, chooses and pairs)
-//! and signs through `tuna-identityd`. Installation is step 3c.
+//! and signs through `tuna-identityd`. Installation is step 3c-ii.
 //!
 //! [serves]: serve
 //!
 //! # What this does not show
 //!
 //! - A pairing is not consent to share the screen or accept input.
-//! - Its tests use no multicast, so they do not show what a host announces on
-//!   a network, or that a helper only sends queries (step 3c).
-//! - The endpoint is configured to contact no relay and no outside service,
-//!   but only a packet capture on an isolated network can prove that (step 3c).
+//! - Its cargo tests use no multicast and contact nothing but loopback. What a
+//!   host and a helper send on a network is shown by
+//!   `scripts/tuna-assist-net-proof` (step 3c-i), for one pairing over IPv4.
 //! - iroh's NAT traversal cannot be switched off. A peer on a connection can
 //!   give it further addresses to probe, which [`local_addresses`] never sees.
 //!   This comes from reading iroh 1.7.0 and is not tested.

@@ -845,6 +845,11 @@ OWNED = [
     # 3b): G-ASSIST-LAN-* and G-ASSIST-SERVICE* there, and nothing installs it
     # either.
     ("crates/assisted/*", ["desktop-proofs"]),
+    # Their proof on an isolated network (step 3c-i, G-ASSIST-NET-*), its
+    # capture rules and the rules' tests.
+    ("scripts/tuna-assist-net-proof", ["desktop-proofs"]),
+    ("scripts/lib/tuna_assist_net_capture.py", ["desktop-proofs"]),
+    ("scripts/tests/test_assist_net_capture.py", ["desktop-proofs"]),
     # The identity service (#1547): the packages build and install it,
     # desktop-proofs runs the built daemon (G-IDENTITY-*), and journey starts
     # it from the .deb's own activation file (G-IDENTITY-DEB).

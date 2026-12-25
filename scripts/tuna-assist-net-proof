@@ -1,0 +1,364 @@
+#!/usr/bin/env python3
+"""Attended-help pairing on an isolated network (ADR 0023, step 3c-i, #1825).
+
+Two built tuna-assisted binaries, a host and a helper, each in a network
+namespace with its own private D-Bus and a stand-in org.tunaos.Identity1, are
+driven through org.tunaos.Assist1. Their veth pairs meet at a bridge in a third
+namespace, which is also their default gateway and DNS server, and everything
+on it is captured. No namespace has a link to the machine's own network.
+
+Run it as root, or as a user who may make user namespaces. It needs ip,
+tcpdump, dbus-daemon, unshare, nsenter and mount, and these built first:
+
+    cargo build -p tuna-assisted --bins --examples
+    sudo scripts/tuna-assist-net-proof --bin-dir target/debug --artifacts out
+"""
+
+import argparse
+import base64
+import ipaddress
+import os
+import queue
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+import tuna_assist_net_capture as capture  # noqa: E402
+
+TOOLS = ("ip", "tcpdump", "dbus-daemon", "unshare", "nsenter", "mount")
+GATEWAY = ipaddress.IPv4Address("10.231.0.1")
+ADDRESSES = {
+    "host": ipaddress.IPv4Address("10.231.0.2"),
+    "helper": ipaddress.IPv4Address("10.231.0.3"),
+}
+HOST_NAME = "tuna-canary-host"
+USER_NAME = "tuna-canary-user"
+# What the stand-in identity service gives as the Matrix ID.
+MATRIX = (b"tuna-canary-account", b"canary.invalid")
+CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+# How long after the pairing a packet already on its way may still arrive.
+GRACE = 1.0
+# How long the network is watched once the invitation has stopped waiting.
+WATCH = 10.0
+
+processes = []
+
+
+class Failed(Exception):
+    pass
+
+
+def check(truth, what):
+    if not truth:
+        raise Failed(what)
+    print(f"ok: {what}", flush=True)
+
+
+def run(*command):
+    subprocess.run(command, check=True, timeout=30)
+
+
+def no_ipv6(link):
+    """No link-local address, so the capture holds no IPv6 of the kernel's."""
+    run("ip", "link", "set", link, "addrgenmode", "none")
+
+
+class Lines:
+    """A process, and its output read line by line with a time limit."""
+
+    def __init__(self, what, command, **options):
+        self.what = what
+        options.setdefault("stdout", subprocess.PIPE)
+        self.process = subprocess.Popen(command, text=True, **options)
+        processes.append(self.process)
+        self.queue = queue.Queue()
+        if self.process.stdout:
+            threading.Thread(target=self._read, args=(self.process.stdout,),
+                             daemon=True).start()
+
+    def _read(self, stream):
+        for line in stream:
+            self.queue.put(line.rstrip("\n"))
+        self.queue.put(None)
+
+    def line(self, limit=45):
+        try:
+            line = self.queue.get(timeout=limit)
+        except queue.Empty:
+            raise Failed(f"{self.what} said nothing for {limit} s") from None
+        if line is None:
+            raise Failed(f"{self.what} ended")
+        return line
+
+
+class Side:
+    """One machine: a network namespace, a bus and the three programs."""
+
+    def __init__(self, name, work, bin_dir, artifacts):
+        self.name = name
+        holder = subprocess.Popen(["unshare", "--net", "sleep", "infinity"])
+        processes.append(holder)
+        own = os.readlink("/proc/self/ns/net")
+        for _ in range(500):
+            if os.readlink(f"/proc/{holder.pid}/ns/net") != own:
+                break
+            time.sleep(0.01)
+        else:
+            raise Failed(f"no network namespace for the {name}")
+        self.enter = ["nsenter", f"--net=/proc/{holder.pid}/ns/net"]
+        link = f"v-{name}"
+        run("ip", "link", "add", link, "type", "veth", "peer", "name", "eth0",
+            "netns", str(holder.pid))
+        no_ipv6(link)
+        run("ip", "link", "set", link, "master", "br0", "up")
+        self.run("ip", "link", "set", "eth0", "addrgenmode", "none")
+        self.run("ip", "link", "set", "lo", "up")
+        self.run("ip", "addr", "add", f"{ADDRESSES[name]}/24", "brd", "+", "dev", "eth0")
+        self.run("ip", "link", "set", "eth0", "up")
+        self.run("ip", "route", "add", "default", "via", str(GATEWAY))
+
+        home = work / name
+        home.mkdir()
+        config = home / "bus.conf"
+        config.write_text(BUS_CONFIG.format(path=home / "bus"))
+        bus = Lines(f"the {name}'s bus", [
+            *self.enter, "dbus-daemon", f"--config-file={config}", "--nofork",
+            "--print-address"])
+        # Nothing of the runner's environment: no bus, proxy or name of its own.
+        environment = {
+            "PATH": os.environ["PATH"], "HOME": str(home), "USER": USER_NAME,
+            "LOGNAME": USER_NAME, "DBUS_SESSION_BUS_ADDRESS": bus.line(),
+        }
+        side_program = str(bin_dir / "examples" / "assist-net-proof-side")
+
+        def start(what, command, **options):
+            return Lines(f"the {name}'s {what}", [*self.enter, *command],
+                         env=environment, **options)
+
+        identity = start("identity stand-in", [side_program, "identity"])
+        ready, _, self.key = identity.line().partition("\t")
+        if ready != "ready" or len(self.key) != 64:
+            raise Failed(f"the {name}'s identity stand-in did not start")
+        log = (artifacts / f"{name}.log").open("w")
+        start("tuna-assisted", [str(bin_dir / "tuna-assisted")], stdout=log, stderr=log)
+        self.client = start("client", [side_program, "client"], stdin=subprocess.PIPE)
+        self.client.line()
+        for _ in range(100):
+            # Any answer of the service itself shows that it owns its name.
+            _, fields = self.ask("state")
+            if "org.tunaos.Assist1.Error" in fields[0]:
+                return
+            time.sleep(0.1)
+        raise Failed(f"the {name}'s tuna-assisted does not serve")
+
+    def run(self, *command):
+        run(*self.enter, *command)
+
+    def ask(self, *words):
+        """(whether it succeeded, the fields of the answer)."""
+        stdin = self.client.process.stdin
+        stdin.write(" ".join(words) + "\n")
+        stdin.flush()
+        status, *fields = self.client.line().split("\t")
+        return status == "ok", fields
+
+    def call(self, *words):
+        ok, fields = self.ask(*words)
+        if not ok:
+            raise Failed(f"the {self.name}'s {words[0]} failed: {fields}")
+        return fields
+
+
+BUS_CONFIG = """<busconfig>
+  <type>session</type>
+  <listen>unix:path={path}</listen>
+  <auth>EXTERNAL</auth>
+  <policy context="default">
+    <allow send_destination="*" eavesdrop="true"/>
+    <allow eavesdrop="true"/>
+    <allow own="*"/>
+  </policy>
+</busconfig>
+"""
+
+
+def isolate_files():
+    """Gives this mount namespace its own /run and name service: no socket of
+    the machine's resolver is reachable, and DNS goes to the bridge."""
+    resolv = Path(os.path.realpath("/etc/resolv.conf"))
+    run("mount", "-t", "tmpfs", "tmpfs", "/run")
+    work = Path("/run/assist-net-proof")
+    work.mkdir()
+    for target, text in (
+        (resolv, f"nameserver {GATEWAY}\n"),
+        (Path("/etc/nsswitch.conf"), "passwd: files\ngroup: files\nhosts: files dns\n"),
+    ):
+        if Path("/run") in target.parents:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(text)
+        else:
+            source = work / target.name
+            source.write_text(text)
+            run("mount", "--bind", str(source), str(target))
+    return work
+
+
+def paired(side):
+    for _ in range(100):
+        state, peer, _ = side.call("state")
+        if state != "waiting":
+            return state, peer
+        time.sleep(0.1)
+    return "waiting", ""
+
+
+def scenario(host, helper):
+    """Pairs a wrong and then the right code. Returns when the invitation had
+    stopped waiting."""
+    code, label = host.call("start")
+    helper.call("browse")
+    for _ in range(300):
+        fields = helper.call("hosts")
+        if fields:
+            break
+        time.sleep(0.1)
+    check(fields[1:] == [label, "false"], "the helper lists the one host by its label")
+    host_id = fields[0]
+
+    first = CROCKFORD[(CROCKFORD.index(code[0]) + 1) % len(CROCKFORD)]
+    ok, fields = helper.ask("pair", host_id, first + code[1:])
+    check(not ok and "org.tunaos.Assist1.Error.Failed" in fields[0],
+          f"a wrong code does not pair: {fields[0]}")
+    check(host.call("state") == ["waiting", "", ""], "the invitation still waits")
+
+    peer, _ = helper.call("pair", host_id, code)
+    check(peer == host.key, "the right code gives the helper the host's identity key")
+    check(paired(host) == ("paired", helper.key),
+          "the right code gives the host the helper's identity key")
+    return time.time() + GRACE
+
+
+def canaries(sides):
+    found = {"the host name": socket.gethostname().encode(),
+             "the user name": USER_NAME.encode()}
+    for text in MATRIX:
+        found[f"the Matrix ID ({text.decode()})"] = text
+    for side in sides:
+        key = bytes.fromhex(side.key)
+        # Prefixes, so that a shortened key is found too.
+        for form, text in (
+            ("bytes", key[:16]),
+            ("hex", side.key[:32].encode()),
+            ("base32", base64.b32encode(key)[:26]),
+            ("base64", base64.b64encode(key)[:20]),
+        ):
+            found[f"the {side.name}'s identity key as {form}"] = text
+    return found
+
+
+def inside(bin_dir, artifacts):
+    try:
+        socket.sethostname(HOST_NAME)
+    except PermissionError:
+        # Some containers refuse it. The machine's own name is looked for.
+        print(f"note: the host name stays {socket.gethostname()}", flush=True)
+    work = isolate_files()
+    run("ip", "link", "set", "lo", "up")
+    run("ip", "link", "add", "br0", "type", "bridge", "mcast_snooping", "0")
+    no_ipv6("br0")
+    run("ip", "addr", "add", f"{GATEWAY}/24", "brd", "+", "dev", "br0")
+    run("ip", "link", "set", "br0", "up")
+
+    # To a pipe: AppArmor may keep tcpdump from writing the file itself.
+    tcpdump = subprocess.Popen(
+        ["tcpdump", "-i", "br0", "-U", "--immediate-mode", "-s", "0", "-Z", "root", "-w", "-"],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    processes.append(tcpdump)
+    packets, log = [], []
+    readers = [
+        threading.Thread(target=lambda: packets.append(tcpdump.stdout.read()), daemon=True),
+        threading.Thread(target=lambda: log.extend(iter(tcpdump.stderr.readline, b"")),
+                         daemon=True),
+    ]
+    for reader in readers:
+        reader.start()
+    for _ in range(200):
+        if any(b"listening on" in line for line in log):
+            break
+        time.sleep(0.05)
+    else:
+        raise Failed(f"tcpdump did not start: {b''.join(log).decode()}")
+
+    error, stopped_at, sides = None, 0.0, []
+    try:
+        for name in ADDRESSES:
+            sides.append(Side(name, work, bin_dir, artifacts))
+        stopped_at = scenario(*sides)
+        time.sleep(WATCH)
+    except (Failed, OSError, subprocess.SubprocessError) as failure:
+        error = failure
+
+    tcpdump.send_signal(signal.SIGINT)
+    tcpdump.wait(timeout=30)
+    for reader in readers:
+        reader.join(timeout=30)
+    data = b"".join(packets)
+    (artifacts / "capture.pcap").write_bytes(data)
+    if error:
+        raise Failed(error)
+    check(b"\n0 packets dropped by kernel\n" in b"".join(log), "the capture dropped nothing")
+
+    violations = capture.analyze(capture.read_pcap(data), capture.Config(
+        ADDRESSES["host"], ADDRESSES["helper"], GATEWAY, stopped_at, canaries(sides)))
+    for violation in dict.fromkeys(violations):
+        print(f"violation: {violation}", flush=True)
+    check(not violations, "the capture holds only the pairing, the host's announcement "
+          "of requirement 6's fields while it waited, and the helper's queries")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--bin-dir", required=True, type=Path)
+    parser.add_argument("--artifacts", required=True, type=Path)
+    parser.add_argument("--inside", action="store_true", help=argparse.SUPPRESS)
+    options = parser.parse_args()
+    bin_dir, artifacts = options.bin_dir.resolve(), options.artifacts.resolve()
+
+    if not options.inside:
+        missing = [tool for tool in TOOLS if not shutil.which(tool)]
+        missing += [str(path) for path in (
+            bin_dir / "tuna-assisted", bin_dir / "examples" / "assist-net-proof-side")
+            if not path.is_file()]
+        if missing:
+            sys.exit(f"missing: {', '.join(missing)}")
+        artifacts.mkdir(parents=True, exist_ok=True)
+        user = [] if os.geteuid() == 0 else ["--user", "--map-root-user"]
+        # A new network namespace before anything runs, so nothing can reach
+        # the machine's own.
+        os.execvp("unshare", [
+            "unshare", *user, "--net", "--mount", "--uts", sys.executable,
+            os.path.abspath(__file__), "--inside", "--bin-dir", str(bin_dir),
+            "--artifacts", str(artifacts)])
+
+    # Never in a network namespace with a link to anywhere.
+    if [name for _, name in socket.if_nameindex()] != ["lo"]:
+        sys.exit("--inside is for this script's own use")
+    try:
+        inside(bin_dir, artifacts)
+    except (Failed, OSError, subprocess.SubprocessError, capture.Malformed) as failure:
+        print(f"FAILED: {failure}", file=sys.stderr)
+        return 1
+    finally:
+        for process in reversed(processes):
+            process.kill()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
