@@ -87,6 +87,7 @@
 - cargo:a_window_a_drop_swaps_out_is_only_the_drop
 - cargo:a_drop_is_told_when_the_grab_ends
 - cargo:leaving_is_reported_once_and_never_from_behind_the_lock
+- cargo:scroll_workspace_switch_returns_to_the_column_it_left
 
 **Evidence:**
 
@@ -94,6 +95,7 @@
 Compositor tests with real Wayland clients prove it in the desktop-proofs lane.
 `crates/compositor/src/mosaic_events.rs` does the same for Mosaic and sends `mosaic_event`: a window opened, closed, did not fit or was dropped after a drag, and Mosaic was left; G-MOSAIC-TOUR-EVENTS proves it. No shell part listens yet.
 The shell has the steps (`crates/shell-gtk/src/layout_tour.rs`) and shows them on a card (`crates/shell-gtk/src/layout_tour_window.rs`) that the Window Layout menu opens.
+A workspace switched back to in scroll mode focuses the column it was left on, which step 10 relies on.
 G-SCROLL-TOUR in the gtk-shell lane starts it, finds its practice windows on another workspace, takes its first two steps (the first with Super+Return on a practice window), and leaves it with Skip and with Super+Shift+T, after which the practice windows are gone and the user's workspace and focus are back.
 It then starts the tour from the shortcuts overlay by keyboard, sees the overlay close and the card and practice windows appear, and leaves with Skip.
 Finally it starts the tour there again and takes all 12 steps with default keys alone, checking at each that the card shows the step; after the last, the card and every practice window are gone, also the one moved to another workspace, and no user window has moved.

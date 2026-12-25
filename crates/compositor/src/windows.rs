@@ -15059,7 +15059,9 @@ impl WindowManager {
     }
 
     /// Focus the topmost window on `workspace`, or unfocus when empty. A
-    /// strip navigation under way there ends on its selected window.
+    /// strip navigation under way there ends on its selected window. Focus
+    /// never restacks the strip, so scroll mode takes the window focused
+    /// last instead.
     fn focus_topmost(&mut self, state: &mut State, workspace: u32) {
         let hidden = self.hidden_by_minimize();
         let on_ws = |id: &u64| {
@@ -15076,6 +15078,11 @@ impl WindowManager {
             .iter()
             .copied()
             .find(on_ws)
+            .or_else(|| {
+                (self.mode == SessionMode::Scroll)
+                    .then(|| self.focus_history.iter().copied().find(on_ws))
+                    .flatten()
+            })
             .or_else(|| {
                 self.stacking
                     .iter()
