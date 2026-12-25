@@ -455,11 +455,19 @@ pub fn lock_power_actions_visible(
         .any(|action| lock_power_action_visible(*action, restart_enabled, actions, logout_allowed))
 }
 
+/// Whether the locked screen shows the confirmation of `action` and takes
+/// an answer to it: only where it offers the action itself, whether the
+/// dialog was opened there or before the lock.
+pub fn lock_card_allowed(action: Action, restart_enabled: bool, logout_allowed: bool) -> bool {
+    lock_power_action_visible(action, restart_enabled, &[action], logout_allowed)
+}
+
 /// What the end-session confirmation shows when it is drawn inside the
 /// lock surface instead of on the overlay layer (the compositor draws
 /// only lock surfaces while locked, so an overlay dialog is invisible).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LockCard {
+    pub action: Action,
     pub title: String,
     pub body: String,
     pub confirm: String,
@@ -473,8 +481,9 @@ pub enum DialogPlace {
     /// Locked: the card on the lock surfaces.
     LockScreen,
     /// Locked with no lock surface (the only monitor is unplugged, or a
-    /// refused lock is being asked for again): nowhere, so its countdown
-    /// waits rather than ending the session unseen.
+    /// refused lock is being asked for again), or asking for what the lock
+    /// screen doesn't offer ([`lock_card_allowed`]): nowhere, so its
+    /// countdown waits rather than ending the session unseen.
     Nowhere,
 }
 
@@ -1394,6 +1403,7 @@ impl PowerUi {
                 host(None);
             }
             host(Some(LockCard {
+                action: self.content.get().action,
                 title: self.title.text().into(),
                 body: self.body.text().into(),
                 confirm: self.confirm.label().unwrap_or_default().into(),
@@ -1426,8 +1436,13 @@ impl PowerUi {
     /// Open Restart's dialog as the session manager's `Open` does.
     #[cfg(test)]
     pub fn open_restart(self: &Rc<Self>, seconds: u32) {
+        self.open_action(Action::Restart, seconds);
+    }
+
+    #[cfg(test)]
+    pub fn open_action(self: &Rc<Self>, action: Action, seconds: u32) {
         let content = Content {
-            action: Action::Restart,
+            action,
             update_restart: false,
             updates: None,
         };
@@ -1476,6 +1491,16 @@ impl PowerUi {
             self.pending.get().map(|_| self.left.get()),
             self.dialog.is_visible(),
         )
+    }
+
+    /// What the lock screen may show has changed: move the open dialog.
+    pub fn lock_rule_changed(&self) {
+        self.sync();
+    }
+
+    /// What the open dialog asks for.
+    pub fn asks_for(&self) -> Option<Action> {
+        self.pending.get()
     }
 
     /// The lock card's Cancel (or Escape).
@@ -2086,6 +2111,17 @@ mod tests {
         assert!(lock_power_actions_visible(false, hw, false));
         assert!(!lock_power_actions_visible(true, menu_actions(true), true));
         assert!(!lock_power_actions_visible(true, &[], true));
+    }
+
+    /// A question from before the lock is held to the same rule as the rows.
+    #[test]
+    fn the_lock_screen_asks_only_for_what_it_offers() {
+        for action in [Action::Restart, Action::PowerOff] {
+            assert!(lock_card_allowed(action, true, true));
+            assert!(!lock_card_allowed(action, false, true));
+            assert!(!lock_card_allowed(action, true, false));
+        }
+        assert!(!lock_card_allowed(Action::LogOut, true, true));
     }
 
     #[test]

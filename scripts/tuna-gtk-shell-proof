@@ -703,7 +703,8 @@
 #                  confirming carries through to logind; disable-log-out
 #                  hides Power (#365)
 #   G-LOCK-POWER-UNLOCK an open end-session dialog moves from its overlay
-#                  to the lock screen on lock and back on a PAM unlock (#365)
+#                  to the lock screen on lock, only with restart-enabled,
+#                  and back on a PAM unlock (#365)
 #   G-LOCKDOWN-LOG-OUT disable-log-out flipped live removes Log Out…,
 #                  Restart… and Power Off… from the open power menu,
 #                  keeps Suspend, and restores them (#357)

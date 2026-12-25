@@ -1816,6 +1816,8 @@ EOF
     # An open end-session dialog follows the lock (#365): from its overlay
     # window to the lock screen's card and, unlocked through PAM with the card
     # up, back to the overlay, so its countdown is never out of sight.
+    # Without restart-enabled the lock screen neither shows nor takes an
+    # answer to it.
     lockpow_overlay='any((.layers // [])[]; .namespace == "tuna-shell-end-session")'
     lockpow_countdown='any(.[]; .showing and (.name | test("will restart automatically in")))'
     lockpow_log_lines=$(wc -l <"$POWER_LOG")
@@ -1825,6 +1827,7 @@ EOF
             --method org.gnome.SessionManager.Reboot >"$ARTIFACTS/lock-power-$1-reboot.log" 2>&1 &
         lockpow_reboot_pid=$!
     }
+    tuna_gsettings_set org.gnome.desktop.screensaver restart-enabled false
     lockpow_reboot overlay
     cstate "$lockpow_overlay" "end-session overlay" 10 ||
         fail G-LOCK-POWER-UNLOCK "Reboot opened no dialog: $(cat "$ARTIFACTS/lock-power-overlay-reboot.log")"
@@ -1833,6 +1836,10 @@ EOF
     lockpow_lock_pid=$!
     cstate ".locked and ($lockpow_overlay | not)" "locked over the dialog" 10 ||
         fail G-LOCK-POWER-UNLOCK "the overlay dialog stayed behind the lock screen"
+    sleep 2
+    end_dump_until lock-power-withheld "$lockpow_countdown | not" 5 ||
+        fail G-LOCK-POWER-UNLOCK "the lock screen shows a Restart dialog without restart-enabled"
+    tuna_gsettings_set org.gnome.desktop.screensaver restart-enabled true
     end_dump_until lock-power-moved "$lockpow_countdown" 5 ||
         fail G-LOCK-POWER-UNLOCK "the open dialog did not move to the lock screen"
     wait "$lockpow_lock_pid" || fail G-LOCK-POWER-UNLOCK "Lock failed: $(cat "$ARTIFACTS/lock-power-lock.log")"
@@ -1864,7 +1871,8 @@ EOF
     sleep 1
     [ "$(wc -l <"$POWER_LOG")" -eq "$lockpow_log_lines" ] ||
         fail G-LOCK-POWER-UNLOCK "a cancelled Restart reached logind: $(tail -n +$((lockpow_log_lines + 1)) "$POWER_LOG")"
-    pass G-LOCK-POWER-UNLOCK "an open Restart dialog moves from its overlay to the lock screen when the session locks and back when PAM unlocks it; Escape and Cancel end it without reaching logind"
+    tuna_gsettings_reset org.gnome.desktop.screensaver restart-enabled
+    pass G-LOCK-POWER-UNLOCK "an open Restart dialog stays off the lock screen without restart-enabled; with it the dialog moves there from its overlay when the session locks, and back when PAM unlocks it; Escape and Cancel end it without reaching logind"
     # The polkit agent follows the lock (#1637): only a parent's approval of
     # more screen time is asked for on the lock screen, where answering it
     # unlocks nothing; any other request waits, unanswered, for the unlock.

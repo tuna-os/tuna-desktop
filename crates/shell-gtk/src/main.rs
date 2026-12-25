@@ -3704,6 +3704,7 @@ fn build(app: &adw::Application) {
                     .as_ref()
                     .is_some_and(|s| s.boolean("enable-smartcard-authentication"))
             }),
+            restart_enabled: Rc::new(power::restart_enabled),
             web_login_enabled: Rc::new(move || {
                 switchable
                     .as_ref()
