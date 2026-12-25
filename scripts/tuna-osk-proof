@@ -47,10 +47,11 @@
 #              composition without deleting committed text
 #   G-OSK-POPUP-MOTION the extended-key and language popups open as
 #              bottom-arrow BoxPointers (150 ms ease-out-quad fade,
-#              +6 px rise and 96% growth on the proof clock)
+#              +10 px rise for extended keys, as GNOME 51.2 was captured,
+#              and 96% growth on the proof clock)
 #   G-OSK-POPUP-CLOSE the same popups close as BoxPointer.close, drawn by the
-#              compositor once GTK has dropped them: fading out, 6 px down
-#              toward the key and to 96%, sampled at 0/75/150 ms; Reduced
+#              compositor once GTK has dropped them: fading out, down
+#              toward the key (extended keys 10 px) and to 96%, sampled at 0/75/150 ms; Reduced
 #              Motion keeps the fade alone, animations off draws none
 #   G-OSK-X11   over an X11 client on the session's XWayland, which has no
 #              text input to open the keyboard, the bottom-edge touch drag
@@ -739,7 +740,8 @@ jq -es --argjson t "$xkb_start" 'all(.[]; .t < $t or .key != 120 or .pressed != 
 pass G-OSK-IBUS "real libpinyin OSK preedit/candidates and Space→你好; declined 1 exactly once; focus retirement and XKB native commit"
 
 # ---- G-OSK-POPUP-MOTION: extended-key and language popups open as
-# bottom-arrow BoxPointers (+6 px rise, 96% growth, 150 ms out-quad).
+# bottom-arrow BoxPointers (96% growth, 150 ms out-quad); the extended-key
+# popup rises 10 px (GNOME 51.2 capture), the language menu 6 px.
 osk_anim_clock() {
     printf '%s\n' "$1" >"$TUNA_ANIMATION_CLOCK.tmp"
     mv "$TUNA_ANIMATION_CLOCK.tmp" "$TUNA_ANIMATION_CLOCK"
@@ -771,11 +773,11 @@ sleep 0.6
 xdotool mouseup 1
 osk_wait_log "$osk_ext_mark" '^tuna-shell-gtk: transient menu open motion=true ' 5 ||
     { rm -f "$TUNA_ANIMATION_CLOCK"; fail G-OSK-POPUP-MOTION "extended-key popup did not open with BoxPointer motion"; }
-osk_wait_log "$osk_ext_mark" '^tuna-shell-gtk: transient menu frame opacity=0\.0000 dx=0\.00 dy=6\.00 scale=0\.9600$' 5 ||
-    { rm -f "$TUNA_ANIMATION_CLOCK"; fail G-OSK-POPUP-MOTION "extended-key popup did not start at +6px rise and 96%"; }
+osk_wait_log "$osk_ext_mark" '^tuna-shell-gtk: transient menu frame opacity=0\.0000 dx=0\.00 dy=10\.00 scale=0\.9600$' 5 ||
+    { rm -f "$TUNA_ANIMATION_CLOCK"; fail G-OSK-POPUP-MOTION "extended-key popup did not start at +10px rise and 96%"; }
 osk_anim_clock 75
-osk_wait_log "$osk_ext_mark" '^tuna-shell-gtk: transient menu frame opacity=0\.7500 dx=0\.00 dy=1\.50 scale=0\.9900$' 5 ||
-    { rm -f "$TUNA_ANIMATION_CLOCK"; fail G-OSK-POPUP-MOTION "extended-key popup was not 0.75 / +1.5px / 99% at 75 ms"; }
+osk_wait_log "$osk_ext_mark" '^tuna-shell-gtk: transient menu frame opacity=0\.7500 dx=0\.00 dy=2\.50 scale=0\.9900$' 5 ||
+    { rm -f "$TUNA_ANIMATION_CLOCK"; fail G-OSK-POPUP-MOTION "extended-key popup was not 0.75 / +2.5px / 99% at 75 ms"; }
 osk_anim_clock 150
 osk_wait_log "$osk_ext_mark" '^tuna-shell-gtk: transient menu settled after 150 ms of 150 ms$' 5 ||
     { rm -f "$TUNA_ANIMATION_CLOCK"; fail G-OSK-POPUP-MOTION "extended-key popup did not settle at 150 ms"; }
@@ -796,7 +798,7 @@ osk_wait_log "$osk_lang_mark" '^tuna-shell-gtk: transient menu settled after [0-
 jq -e 'any(.[]; .showing and .name == "Keyboard Settings")' "$ARTIFACTS/a11y-osk-lang.json" >/dev/null ||
     fail G-OSK-POPUP-MOTION "language popup did not show Keyboard Settings"
 session_tap Space G-OSK-POPUP-MOTION
-pass G-OSK-POPUP-MOTION "OSK extended-key and language popups open as bottom-arrow BoxPointers (0->0.75->1.0, +6->0 px rise, 0.96->1.0 scale over 150 ms)"
+pass G-OSK-POPUP-MOTION "OSK extended-key and language popups open as bottom-arrow BoxPointers (0->0.75->1.0, extended keys +10->0 px rise, 0.96->1.0 scale over 150 ms)"
 
 # ---- G-OSK-POPUP-CLOSE: the same popups close as BoxPointer.close, drawn
 # by the compositor from their last frame: GTK drops them at once.
@@ -876,7 +878,7 @@ osk_close_extended() {
 }
 cstate '.motion_policy == "full" and .menu_close.retained == 0 and (.menu_close.closing | length) == 0' 10 ||
     osk_close_fail "a popup was open, or motion was not full, before the gate"
-osk_close_extended full true 4.5 0.03
+osk_close_extended full true 7.5 0.03
 # The language popup, closed by a key beside it.
 osk_mark=$(($(wc -l < "$LOG") + 1))
 session_tap Language G-OSK-POPUP-CLOSE
@@ -921,7 +923,7 @@ tuna_gsettings_reset org.gnome.desktop.interface enable-animations ||
 osk_motion_restore
 cstate "(.animation_clock_manual | not) and .motion_policy == \"full\" and $OSK_MAPPED" 10 ||
     osk_close_fail "the clock, the animations or the keyboard did not come back"
-pass G-OSK-POPUP-CLOSE "the extended-key popup left the accessible tree at once and typed its key while the compositor drew BoxPointer.close (alpha 1->0.25->gone, 0->+4.5 px, 1->0.97 at 0/75/150 ms); the language popup starts the same close; Reduced Motion keeps the fade alone and enable-animations=false draws none"
+pass G-OSK-POPUP-CLOSE "the extended-key popup left the accessible tree at once and typed its key while the compositor drew BoxPointer.close (alpha 1->0.25->gone, 0->+7.5 px, 1->0.97 at 0/75/150 ms); the language popup starts the same close; Reduced Motion keeps the fade alone and enable-animations=false draws none"
 
 # ---- G-OSK-LOCK
 cstate "$OSK_MAPPED" 5 || fail G-OSK-LOCK "the session keyboard was not up before locking"

@@ -900,8 +900,8 @@
 #                  animations off (#501)
 #   G-TRANSIENT-MESSAGE-CLOCK message list items zoom in/out over 100 ms
 #                  ease-out-quad and notification groups expand/collapse
-#                  over 200 ms on the proof clock; Reduced Motion keeps
-#                  item fades and snaps group height; animations off
+#                  over 200 ms on the proof clock; Reduced Motion drops
+#                  the item zoom and snaps group height; animations off
 #                  are instant (#501)
 #   G-TRANSIENT-SETTLE the transient animations ran over GNOME 51's
 #                  durations and settled; panel menus rose and grew; the
