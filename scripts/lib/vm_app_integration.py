@@ -4118,7 +4118,8 @@ class Lane:
                 if not problems:
                     return
                 if time.monotonic() >= deadline:
-                    raise AppError("; ".join(problems))
+                    raise AppError(f"{'; '.join(problems)} (chose {record['chosen']!r}, "
+                                   f"stored current-workspace-only {record['stored']!r})")
                 time.sleep(0.5)
         finally:
             try:

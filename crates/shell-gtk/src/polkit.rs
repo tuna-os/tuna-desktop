@@ -707,6 +707,16 @@ impl PolkitAgent {
         agent
     }
 
+    /// The dialog on screen with no polkit request or helper behind it.
+    #[cfg(test)]
+    pub(crate) fn preview(&self, message: &str, user: &str, error: &str) {
+        self.message.set_label(message);
+        self.user_label.set_label(user);
+        self.error.set_label(error);
+        self.error.set_visible(true);
+        self.fade.present();
+    }
+
     /// polkit's BeginAuthentication.
     fn begin(
         self: &Rc<Self>,

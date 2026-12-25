@@ -1203,6 +1203,28 @@ impl HeldDialog {
     }
 }
 
+/// The held-files question for `files` files, with no service behind it.
+#[cfg(test)]
+pub fn held_preview(app: &gtk::Application, files: usize) -> Box<dyn std::any::Any> {
+    let root = PathBuf::from("/home/alex/Cloud/Work");
+    let paths = (0..files)
+        .map(|i| {
+            format!(
+                "{}/Holiday photographs and family videos/Picture {i}.jpg",
+                root.display()
+            )
+        })
+        .collect();
+    let review = Review {
+        name: "Alexandra’s Work Documents".to_owned(),
+        root,
+        paths,
+    };
+    let dialog = HeldDialog::new(app, &review, |_| {});
+    dialog.open();
+    Box::new(dialog)
+}
+
 /// Every held path, relative to the drive's root. A list view, as there may
 /// be thousands.
 fn path_list(review: &Review) -> gtk::ScrolledWindow {

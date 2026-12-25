@@ -156,7 +156,7 @@ def _state(c):
                  "invalid fixture-owned Vivid platform")
     _require(not state["vivid_bound"] or state["vivid_owned"], "unowned Vivid binding")
     for flag, key, units in (
-            ("audio_stopped", "audio_before", ("pipewire-pulse.socket", "pipewire-pulse.service")),
+            ("audio_stopped", "audio_before", AUDIO_UNITS),
             ("index_stopped", "index_before", ("localsearch-3.service",)),
             ("camera_stopped", "camera_units_before", CAMERA_UNITS)):
         if state[flag]:
@@ -435,19 +435,22 @@ def _restore_units(c, rows):
 # client (gsd-media-keys, run 51460800990) start the whole stack again.
 CAMERA_UNITS = ("pipewire.socket", "pipewire-pulse.socket", "pipewire-pulse.service",
                 "pipewire.service", "wireplumber.service")
+# The audio outage takes the same stack: with only pipewire-pulse stopped,
+# Decibels' GStreamer sink fell back to ALSA and kept playing through
+# PipeWire (run 51756905775).
+AUDIO_UNITS = CAMERA_UNITS
 
 
 def _audio_service(c, mode):
     state = _state(c)
-    units = ["pipewire-pulse.socket", "pipewire-pulse.service"]
     if mode == "stop":
         _require(not state["audio_stopped"], "audio service already stopped")
         before = _service_process(c, "pipewire-pulse.service")
-        state["audio_before"] = _unit_states(c, units)
+        state["audio_before"] = _unit_states(c, AUDIO_UNITS)
         state["audio_process_before"] = before
         state["audio_stopped"] = True
         _save(c, state)
-        c.user(["systemctl", "--user", "stop", *units])
+        c.user(["systemctl", "--user", "stop", *AUDIO_UNITS])
         unavailable = c.user(["pactl", "info"], check=False)
         _require(unavailable.returncode != 0, "Pulse backend remained reachable after stop")
         return {"status": "expected-unavailable", "baseline": before,
@@ -461,6 +464,17 @@ def _audio_service(c, mode):
             "owner": _service_process(c, "pipewire-pulse.service")}
 
 
+def _playback_devices(pid, proc=Path("/proc")):
+    """The ALSA playback devices `pid` holds open."""
+    targets = []
+    for descriptor in (proc / str(pid) / "fd").iterdir():
+        try:
+            targets.append(os.readlink(descriptor))
+        except FileNotFoundError:  # Closed since the listing.
+            continue
+    return sorted(t for t in targets if re.fullmatch(r"/dev/snd/pcmC\d+D\d+p", t))
+
+
 def _audio_service_observe(c, args):
     _require(_state(c)["audio_stopped"], "audio loss observation requires the owned outage")
     _require(args["app"] in ("org.gnome.Decibels", "org.gnome.Showtime")
@@ -471,36 +485,28 @@ def _audio_service_observe(c, args):
              "audio loss consumer identity changed")
     unavailable = c.user(["pactl", "info"], check=False)
     _require(unavailable.returncode != 0, "owned Pulse outage unexpectedly became available")
-    def original_outputs():
-        graph = json.loads(c.user(["pw-dump"], timeout=5).stdout)
-        clients = {row["id"] for row in graph if row["type"] == "PipeWire:Interface:Client"
-                   and str(row.get("info", {}).get("props", {}).get("application.process.id"))
-                   == str(args["pid"])}
-        nodes = [row for row in graph if row["type"] == "PipeWire:Interface:Node"
-                 and (row.get("info", {}).get("props", {}).get("client.id") in clients
-                      or str(row.get("info", {}).get("props", {}).get("application.process.id"))
-                      == str(args["pid"]))
-                 and row.get("info", {}).get("props", {}).get("media.class") == "Stream/Output/Audio"]
-        return clients, nodes
+    def pipewire_dump():
+        dump = c.user(["pw-dump"], check=False, timeout=5)
+        _require(dump.returncode != 0, "owned PipeWire outage unexpectedly became available")
+        return {"returncode": dump.returncode, "stderr": dump.stderr}
 
-    # The daemon tears down a departed server's client nodes asynchronously,
-    # so the graph is sampled until the original app has no running output
+    pipewire_unavailable = pipewire_dump()
+    # With no PipeWire graph, the app can only play through a kernel device it
+    # holds itself. It closes one asynchronously, so sample until it has none
     # or the bound expires. Every sample is returned and the verdict is the
-    # host's, so a stream that survives the outage is retained evidence.
+    # host's, so a device that stays open is retained evidence.
     samples = []
     deadline = time.monotonic() + 5
     while True:
-        clients, nodes = original_outputs()
-        running = [row for row in nodes if row.get("info", {}).get("state") == "running"]
-        samples.append({"monotonic": time.monotonic(), "pipewire_client_ids": sorted(clients),
-                        "actual_original_output_nodes": nodes})
-        if not running or time.monotonic() >= deadline:
+        devices = _playback_devices(args["pid"])
+        samples.append({"monotonic": time.monotonic(), "open_playback_devices": devices})
+        if not devices or time.monotonic() >= deadline:
             break
         time.sleep(0.25)
     return {"actor_pid": args["pid"], "start_ticks": str(args["start_ticks"]),
             "pulse_unavailable": {"returncode": unavailable.returncode, "stderr": unavailable.stderr},
-            "actual_original_output_nodes": nodes, "pipewire_client_ids": sorted(clients),
-            "graph_samples": samples, "no_running_original_audio_stream": not running}
+            "pipewire_unavailable": pipewire_unavailable, "open_playback_devices": devices,
+            "device_samples": samples, "no_running_original_audio_stream": not devices}
 
 
 def _scanner_preferences(c):

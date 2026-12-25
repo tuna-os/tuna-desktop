@@ -46,6 +46,43 @@ class Controls:
         return {"test_control_identity": self.nonce}
 
 
+class JournalProducerControls(unittest.TestCase):
+    """Run 51756905775: GNOME Logs folds adjacent entries from one _COMM into a
+    single row, which hid the selected payload behind the unselected one."""
+
+    def prepare(self, same_sender=False):
+        journal = []
+
+        class Journal(Controls):
+            def user(self, args, input=None, **_):
+                if args[0] == "systemd-cat":
+                    comm = "cat" if same_sender or len(args) == 3 else args[3]
+                    journal.append({"SYSLOG_IDENTIFIER": args[1].split("=", 1)[1], "_COMM": comm,
+                                    "MESSAGE": input.rstrip("\n"), "__CURSOR": str(len(journal))})
+                    return SimpleNamespace(stdout="")
+                wanted = args[-1].split("=", 1)[1]
+                return SimpleNamespace(stdout="".join(
+                    json.dumps(row) + "\n" for row in journal if row["SYSLOG_IDENTIFIER"] == wanted))
+
+            def command(self, args, **_):
+                return SimpleNamespace(stdout="")
+
+        process = {"pid": 1, "uid": 0, "start_ticks": "1", "exe": "/journald", "exe_sha256": "0"}
+        with tempfile.TemporaryDirectory() as root, \
+                mock.patch.object(guest, "_digest", return_value="0"), \
+                mock.patch.object(guest, "_service", return_value={"process": process}), \
+                mock.patch.object(guest, "_package", return_value={}):
+            return guest._journal(Journal(root), True)
+
+    def test_selected_and_unselected_producers_are_not_one_sender(self):
+        receipt = self.prepare()
+        self.assertNotEqual(receipt["entries"][0]["_COMM"], receipt["negative_entries"][0]["_COMM"])
+
+    def test_a_shared_sender_is_refused(self):
+        with self.assertRaisesRegex(RuntimeError, "share a sender"):
+            self.prepare(same_sender=True)
+
+
 class ProcessAuthorityControls(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()

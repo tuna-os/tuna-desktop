@@ -12,6 +12,13 @@ capability the proof needs, as in a container, makes a user namespace too, as
 the user who called sudo if there is one. It needs ip,
 tcpdump, dbus-daemon, unshare, nsenter and mount, and these built first:
 
+Then the hostile cases (see "Limits of step 3a" in ADR 0023), each on a
+network of its own. A test-only peer offers canary addresses before it proves
+the code: a hostile helper to the real host, and a hostile host to the real
+helper. Nothing of the real side may leave the subnet. A control for each
+gives the same offer to the library without tuna-assisted's subnet binding,
+whose probes off the subnet must be seen.
+
     cargo build -p tuna-assisted --bins --examples
     sudo scripts/tuna-assist-net-proof --bin-dir target/debug --artifacts out
 """
@@ -49,6 +56,26 @@ CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 GRACE = 1.0
 # How long the network is watched once the invitation has stopped waiting.
 WATCH = 10.0
+SUBNET = ipaddress.IPv4Network(f"{GATEWAY}/24", strict=False)
+# An address of the subnet that is neither peer's. The bridge holds it too, so
+# that ARP is answered and the datagrams are seen.
+BYSTANDER = ipaddress.IPv4Address("10.231.0.9")
+ON_CANARIES = ((BYSTANDER, 41000), (BYSTANDER, 41001))
+# Behind the gateway: a public documentation address and a private one.
+OFF_CANARIES = (
+    (ipaddress.IPv4Address("203.0.113.9"), 41002),
+    (ipaddress.IPv4Address("10.99.0.9"), 41003),
+)
+# How long the network is watched once a victim has given a hostile peer up.
+AFTER_HOSTILE = 5.0
+# Each hostile case: the real side, or the control, that is offered the
+# canaries, and whether it is a control.
+CASES = {
+    "hostile-helper": ("host", False),
+    "control-hostile-helper": ("host", True),
+    "hostile-host": ("helper", False),
+    "control-hostile-host": ("helper", True),
+}
 # CAP_NET_ADMIN for the links, CAP_NET_RAW for the capture and CAP_SYS_ADMIN
 # for the namespaces and mounts.
 CAPABILITIES = 1 << 12 | 1 << 13 | 1 << 21
@@ -103,10 +130,10 @@ class Lines:
         return line
 
 
-class Side:
-    """One machine: a network namespace, a bus and the three programs."""
+class Machine:
+    """One machine: a network namespace on the bridge."""
 
-    def __init__(self, name, work, bin_dir, artifacts):
+    def __init__(self, name):
         self.name = name
         holder = subprocess.Popen(["unshare", "--net", "sleep", "infinity"])
         processes.append(holder)
@@ -129,6 +156,22 @@ class Side:
         self.run("ip", "link", "set", "eth0", "up")
         self.run("ip", "route", "add", "default", "via", str(GATEWAY))
 
+    def run(self, *command):
+        run(*self.enter, *command)
+
+    def peer(self, name, work, bin_dir, *words):
+        """assist-net-proof-hostile on this machine."""
+        log = (work / f"{self.name}-peer.log").open("w")
+        return Lines(f"the {name}", [
+            *self.enter, str(bin_dir / "examples" / "assist-net-proof-hostile"), *words],
+            stderr=log)
+
+
+class Side(Machine):
+    """A machine with a bus and the three programs."""
+
+    def __init__(self, name, work, bin_dir, artifacts):
+        super().__init__(name)
         home = work / name
         home.mkdir()
         config = home / "bus.conf"
@@ -162,9 +205,6 @@ class Side:
                 return
             time.sleep(0.1)
         raise Failed(f"the {name}'s tuna-assisted does not serve")
-
-    def run(self, *command):
-        run(*self.enter, *command)
 
     def ask(self, *words):
         """(whether it succeeded, the fields of the answer)."""
@@ -268,7 +308,8 @@ def canaries(sides):
     return found
 
 
-def inside(bin_dir, artifacts):
+def bridge():
+    """Sets up this namespace as the bridge, gateway and DNS server."""
     try:
         socket.sethostname(HOST_NAME)
     except PermissionError:
@@ -280,7 +321,12 @@ def inside(bin_dir, artifacts):
     no_ipv6("br0")
     run("ip", "addr", "add", f"{GATEWAY}/24", "brd", "+", "dev", "br0")
     run("ip", "link", "set", "br0", "up")
+    return work
 
+
+def captured(name, artifacts, body):
+    """Runs `body` with everything on the bridge captured. Returns what it
+    returned and the packets, which are also kept as NAME.pcap."""
     # To a pipe: AppArmor may keep tcpdump from writing the file itself.
     tcpdump = subprocess.Popen(
         ["tcpdump", "-i", "br0", "-U", "--immediate-mode", "-s", "0", "-Z", "root", "-w", "-"],
@@ -301,12 +347,9 @@ def inside(bin_dir, artifacts):
     else:
         raise Failed(f"tcpdump did not start: {b''.join(log).decode()}")
 
-    error, stopped_at, sides = None, 0.0, []
+    error, result = None, None
     try:
-        for name in ADDRESSES:
-            sides.append(Side(name, work, bin_dir, artifacts))
-        stopped_at = scenario(*sides)
-        time.sleep(WATCH)
+        result = body()
     except (Failed, OSError, subprocess.SubprocessError) as failure:
         error = failure
 
@@ -315,17 +358,108 @@ def inside(bin_dir, artifacts):
     for reader in readers:
         reader.join(timeout=30)
     data = b"".join(packets)
-    (artifacts / "capture.pcap").write_bytes(data)
+    (artifacts / f"{name}.pcap").write_bytes(data)
     if error:
         raise Failed(error)
     check(b"\n0 packets dropped by kernel\n" in b"".join(log), "the capture dropped nothing")
+    return result, capture.read_pcap(data)
 
-    violations = capture.analyze(capture.read_pcap(data), capture.Config(
+
+def pairing(bin_dir, artifacts):
+    work = bridge()
+    sides = []
+
+    def body():
+        for name in ADDRESSES:
+            sides.append(Side(name, work, bin_dir, artifacts))
+        stopped_at = scenario(*sides)
+        time.sleep(WATCH)
+        return stopped_at
+
+    stopped_at, packets = captured("capture", artifacts, body)
+    violations = capture.analyze(packets, capture.Config(
         ADDRESSES["host"], ADDRESSES["helper"], GATEWAY, stopped_at, canaries(sides)))
     for violation in dict.fromkeys(violations):
         print(f"violation: {violation}", flush=True)
     check(not violations, "the capture holds only the pairing, the host's announcement "
           "of requirement 6's fields while it waited, and the helper's queries")
+
+
+def hostile_helper(victim, attacker, control, work, bin_dir, artifacts):
+    """A helper that connects to the waiting host and offers the canaries."""
+    words = ["helper", str(ADDRESSES["helper"]),
+             *(f"{ip}:{port}" for ip, port in (*ON_CANARIES, *OFF_CANARIES))]
+    if control:
+        open_host = victim.peer("open host", work, bin_dir, "open-host")
+        check(open_host.line() == "ready", "the open host waits")
+    else:
+        victim.call("start")
+    hostile = attacker.peer("hostile helper", work, bin_dir, *words)
+    check(hostile.line() == "offered", "the hostile helper connected and offered the canaries")
+    check(hostile.line() == "closed", "the host gave the hostile helper up")
+    if not control:
+        check(victim.call("state") == ["waiting", "", ""], "the invitation still waits")
+
+
+def hostile_host(victim, attacker, control, work, bin_dir, artifacts):
+    """A host that offers the canaries to the helper that connects to it."""
+    words = ["host", str(ADDRESSES["host"]),
+             *(f"{ip}:{port}" for ip, port in (*ON_CANARIES, *OFF_CANARIES))]
+    hostile = attacker.peer("hostile host", work, bin_dir, *words)
+    check(hostile.line() == "ready", "the hostile host announces")
+    if control:
+        open_helper = victim.peer("open helper", work, bin_dir, "open-helper")
+        check(open_helper.line() == "ready", "the open helper found the hostile host")
+        check(hostile.line() == "offered", "the hostile host offered the canaries")
+        check(open_helper.line() == "closed\ttrue", "the open helper did not pair")
+    else:
+        victim.call("browse")
+        for _ in range(300):
+            fields = victim.call("hosts")
+            if fields:
+                break
+            time.sleep(0.1)
+        check(len(fields) == 3, "the helper lists the hostile host")
+        ok, answer = victim.ask("pair", fields[0], "AAAAA-AAAAA")
+        check(hostile.line(1) == "offered", "the hostile host offered the canaries")
+        check(not ok, f"the helper did not pair: {answer[0]}")
+
+
+def hostile_case(case, bin_dir, artifacts):
+    victim_name, control = CASES[case]
+    attacker_name = "helper" if victim_name == "host" else "host"
+    work = bridge()
+    run("ip", "addr", "add", f"{BYSTANDER}/24", "dev", "br0")
+
+    def body():
+        if control:
+            victim = Machine(victim_name)
+        else:
+            victim = Side(victim_name, work, bin_dir, artifacts)
+        attacker = Machine(attacker_name)
+        scenario = hostile_helper if attacker_name == "helper" else hostile_host
+        scenario(victim, attacker, control, work, bin_dir, artifacts)
+        time.sleep(AFTER_HOSTILE)
+
+    try:
+        _, packets = captured(case, artifacts, body)
+    finally:
+        for log in work.glob("*-peer.log"):
+            shutil.copy(log, artifacts / f"{case}-{log.name}")
+    violations, reached = capture.analyze_probes(
+        packets, ADDRESSES[victim_name], SUBNET, ON_CANARIES, OFF_CANARIES, control)
+    for (ip, port), seen in reached.items():
+        span = seen.last - seen.first if seen.packets else 0.0
+        print(f"measured: {case}: {ip}:{port} was sent {seen.packets} packets "
+              f"over {span:.2f} s", flush=True)
+    for violation in dict.fromkeys(violations):
+        print(f"violation: {violation}", flush=True)
+    if control:
+        check(not violations, f"{case}: without the subnet binding, the offered canaries "
+              "off the subnet are probed too, and the capture sees it")
+    else:
+        check(not violations, f"{case}: the {victim_name} probed the canaries on its subnet "
+              "and sent nothing off it")
 
 
 def privileges(euid, status, environ):
@@ -347,14 +481,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--bin-dir", required=True, type=Path)
     parser.add_argument("--artifacts", required=True, type=Path)
-    parser.add_argument("--inside", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--inside", choices=("pairing", *CASES), help=argparse.SUPPRESS)
     options = parser.parse_args()
     bin_dir, artifacts = options.bin_dir.resolve(), options.artifacts.resolve()
 
     if not options.inside:
         missing = [tool for tool in TOOLS if not shutil.which(tool)]
         missing += [str(path) for path in (
-            bin_dir / "tuna-assisted", bin_dir / "examples" / "assist-net-proof-side")
+            bin_dir / "tuna-assisted", bin_dir / "examples" / "assist-net-proof-side",
+            bin_dir / "examples" / "assist-net-proof-hostile")
             if not path.is_file()]
         if missing:
             sys.exit(f"missing: {', '.join(missing)}")
@@ -367,17 +502,25 @@ def main():
         artifacts.mkdir(parents=True, exist_ok=True)
         user = ["--user", "--map-root-user"] if user_namespace else []
         # A new network namespace before anything runs, so nothing can reach
-        # the machine's own.
-        os.execvp("unshare", [
-            "unshare", *user, "--net", "--mount", "--uts", sys.executable,
-            os.path.abspath(__file__), "--inside", "--bin-dir", str(bin_dir),
-            "--artifacts", str(artifacts)])
+        # the machine's own. One for each case, so that no case hears another.
+        for case in ("pairing", *CASES):
+            print(f"case: {case}", flush=True)
+            code = subprocess.run([
+                "unshare", *user, "--net", "--mount", "--uts", sys.executable,
+                os.path.abspath(__file__), "--inside", case, "--bin-dir", str(bin_dir),
+                "--artifacts", str(artifacts)], timeout=300).returncode
+            if code:
+                return code
+        return 0
 
     # Never in a network namespace with a link to anywhere.
     if [name for _, name in socket.if_nameindex()] != ["lo"]:
         sys.exit("--inside is for this script's own use")
     try:
-        inside(bin_dir, artifacts)
+        if options.inside == "pairing":
+            pairing(bin_dir, artifacts)
+        else:
+            hostile_case(options.inside, bin_dir, artifacts)
     except (Failed, OSError, subprocess.SubprocessError, capture.Malformed) as failure:
         print(f"FAILED: {failure}", file=sys.stderr)
         return 1

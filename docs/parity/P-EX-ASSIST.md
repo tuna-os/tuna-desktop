@@ -30,6 +30,8 @@
 - proof:G-ASSIST-NET-RECORDS
 - proof:G-ASSIST-NET-STOPPED
 - proof:G-ASSIST-NET-QUERIES
+- proof:G-ASSIST-NET-HOSTILE-HELPER
+- proof:G-ASSIST-NET-HOSTILE-HOST
 - proof:G-IDENTITY-ASSIST-SIGN
 - proof:G-IDENTITY-ASSIST-REFUSED
 - cargo:the_assist_signed_bytes_match_the_pairing_library
@@ -166,8 +168,10 @@ Nothing is installed. `crates/assist` has the invitation (the code, its single u
 The handshake uses CPace over the code, key confirmation both ways and a signature by each identity key, so a claim needs a helper key that was proved. The CPace crates are unaudited and accepted for LAN use only.
 `tuna-identityd` can sign one pairing transcript with the p2panda key (`SignAssistPairing`), only for the installed, root-owned `tuna-assisted` that owns `org.tunaos.Assist1`. Nothing installs that binary, so the shipped daemon refuses every caller; the accepted path is tested with a policy that admits the test process.
 The `tuna-assisted` binary (step 3b-ii) serves both sides of `org.tunaos.Assist1`. The host starts, cancels and reports one invitation; the helper browses, lists the hosts and pairs with the one the person chose. Both use local-network addresses only. Its cargo tests use a private bus, a stand-in `org.tunaos.Identity1` and stand-ins for mDNS, so they show neither network behaviour nor a signature from the real daemon.
-`crates/assisted` (ADR 0023 step 3a) runs the handshake between two iroh endpoints with direct addresses, no relay or port mapper, and filters announced addresses. Its tests use loopback, so they do not prove what reaches a network or that no relay is contacted; iroh's own NAT traversal can probe addresses a peer gives it.
+`crates/assisted` (ADR 0023 step 3a) runs the handshake between two iroh endpoints with direct addresses, no relay or port mapper, and filters announced addresses. Its cargo tests use loopback, so they do not prove what reaches a network or that no relay is contacted; iroh's own NAT traversal can probe addresses a peer gives it (see the network proof below).
 It also has mDNS discovery (step 3b-i): a host can announce its waiting invitation, and a helper can list the announced hosts. CI runs these tests without multicast, with a stand-in for the mDNS crate and events made by the test.
-`scripts/tuna-assist-net-proof` (step 3c-i) runs two built binaries, each in its own network namespace with a stand-in `org.tunaos.Identity1`, and captures the bridge between them: they find each other over real multicast and pair, and the capture holds no relay, unicast DNS or gateway traffic, only requirement 6's fields in the host's records, no record once the invitation stops waiting, and only queries from the helper. It covers one pairing on IPv4 with honest peers. It does not cover IPv6, a peer that offers further addresses for NAT traversal, or a signature from the real daemon.
+`scripts/tuna-assist-net-proof` (step 3c-i) runs two built binaries, each in its own network namespace with a stand-in `org.tunaos.Identity1`, and captures the bridge between them: they find each other over real multicast and pair, and the capture holds no relay, unicast DNS or gateway traffic, only requirement 6's fields in the host's records, no record once the invitation stops waiting, and only queries from the helper. The pairing case covers one pairing on IPv4 with honest peers.
+In the hostile cases a test-only peer offers canary addresses for NAT traversal before it proves the code. The built host and helper probe those on their local subnet and send nothing to those off it; controls without the subnet binding do probe off it ([what is measured](../adr/0023-remote-assistance-pairing-handshake.md#limits-of-step-3a)).
+The proof does not cover IPv6, replies to a spoofed or routed source address, or a signature from the real daemon.
 Nothing is user-visible or installed: there is no app, consent dialog or screen sharing yet. Consent stays with the portal.
 Decisions and rules: [ADR 0022](../adr/0022-attended-remote-assistance.md) and [ADR 0023](../adr/0023-remote-assistance-pairing-handshake.md). Later slices: [design](../design/remote-assist.md#delivery-slices).

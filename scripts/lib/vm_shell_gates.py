@@ -69,6 +69,16 @@ checking the same user-visible claim on the real Marlin session:
                                  stock Settings' Users panel reaches
                                  AccountsService and the shell's Log Out dialog,
                                  which is cancelled
+  V-SETTINGS-REGION   P-ST-10    (report-only) another format picked in stock
+                                 Settings' Formats chooser is stored in
+                                 org.gnome.system.locale region, then restored.
+                                 It applies at the next login and the shell
+                                 does not read it (app-owned)
+  V-SETTINGS-PRINTER-ADD P-ST-10 (report-only) stock Settings' Printers panel
+                                 is unlocked through the shell's polkit dialog
+                                 and Add Printer is clicked. Its dialog was
+                                 never recorded, so the gate dumps it and fails
+                                 there: adding a queue is still to do
   V-SETTINGS-NETWORK  P-ST-10    (report-only) real clicks on the Wired switch
                                  of stock Settings' Network panel take the
                                  VM's virtio-net device down and up again:
@@ -140,7 +150,8 @@ GATES = ("V-OVERVIEW-PICKER", "V-APP-GRID", "V-OVERVIEW-FOCUS", "V-NOTIFY", "V-N
 # Report-only gates run and report in the job log and in
 # shell-gates/<name>-result.json, but never call record(), so they cannot fail
 # the lane. A gate moves into GATES only after a marlin-vm run shows it passing.
-REPORT_ONLY_GATES = ("V-SOUND-PROFILE", "V-SETTINGS-USERS", "V-SETTINGS-NETWORK", "V-SOUND-PROFILE-RESTART")
+REPORT_ONLY_GATES = ("V-SOUND-PROFILE", "V-SETTINGS-USERS", "V-SETTINGS-REGION", "V-SETTINGS-PRINTER-ADD",
+                     "V-SETTINGS-NETWORK", "V-SOUND-PROFILE-RESTART")
 # Their verdicts, gate -> (passed, detail), for the lane's last lines.
 VERDICTS = {}
 # QEMU's USB sound card with its 5.1 and 7.1 alternate settings, present only
@@ -172,6 +183,12 @@ NETWORK_EVIDENCE_BYTES = 6000
 NEW_NAME, POWER_BUTTON, LOG_OUT_ROW = "Tuna Renamed", "Power Off Menu", "Log Out\u2026"
 END_SESSION_TEXT, AUTHENTICATION = "automatically in", "Authentication Required"
 USERS_EVIDENCE_BYTES = 6000
+# V-SETTINGS-REGION and V-SETTINGS-PRINTER-ADD, by the names the settings probe
+# recorded (ci run 51728625142). The format is one of the chooser's Common
+# Formats; the password is the lane's tuna-test account's (Containerfile).
+FORMAT_LABEL, FORMAT_REGION, FORMAT_CLICKS = "Germany (German)", "de_DE.UTF-8", 3
+UNLOCK_BUTTON, ADD_PRINTER_BUTTON, ADMIN_PASSWORD = "Unlock\u2026", "Add Printer\u2026", "tuna"
+PANEL_EVIDENCE_BYTES = 6000
 # Signed 16-bit PCM levels of the sink's monitor. The lane's sink is digital
 # (QEMU's `none` audio backend), so silence is zeros but for rounding; a theme
 # sound at full sink volume peaks in the thousands. A capture between the two
@@ -940,6 +957,11 @@ def users_conclusion(diagnosis):
         return f"the Name row could not be edited, refused: {refusal[-160:]}"
     now = (diagnosis.get("reading") or {}).get("real_name")
     return f"AccountsService RealName stayed {now!r} after Return in the Name row"
+
+
+def named_node(nodes, role, name):
+    """The first node of that role and name in a preorder dump, or None."""
+    return next((n for n in nodes if (canonical_role(n["role"]), n["name"]) == (canonical_role(role), name)), None)
 
 
 # ---- the gates on a live guest ---------------------------------------------
@@ -1987,11 +2009,7 @@ class ShellGates(Gates):
             raise
         finally:
             try:
-                for _ in range(3):  # a polkit prompt would hold the keyboard from every later gate
-                    if not has(self.dump()["nodes"], AUTHENTICATION):
-                        break
-                    self.qmp.keys("esc")
-                    time.sleep(0.6)
+                self.cancel_authentication()
                 self.close_quick_settings(POWER_BUTTON)
             finally:
                 try:
@@ -2016,6 +2034,154 @@ class ShellGates(Gates):
         return (f"the Name row of stock Settings' Users panel, edited by pointer and keys without unlocking, set "
                 f"{start['user_name']}'s AccountsService RealName to {NEW_NAME!r}, and the shell's Log Out dialog "
                 "named the user by it; the dialog was cancelled (shell-gates/settings-users.json)")
+
+    def cancel_authentication(self):
+        for _ in range(3):  # a polkit prompt would hold the keyboard from every later gate
+            if not has(self.dump()["nodes"], AUTHENTICATION):
+                break
+            self.qmp.keys("esc")
+            time.sleep(0.6)
+
+    # ---- V-SETTINGS-REGION and V-SETTINGS-PRINTER-ADD ---------------------
+    def settled_settings_node(self, role, name, timeout=20):
+        """Settings' `role` called `name`, once two reads in a row have it at the same place."""
+        deadline, extents = time.monotonic() + timeout, None
+        while True:
+            found, before = named_node(self.settings_tree(), role, name), extents
+            extents = found["extents"] if found else None
+            if extents is not None and extents == before:
+                return found
+            if time.monotonic() > deadline:
+                raise GateError(f"Settings never showed a settled {role} {name!r}")
+            time.sleep(0.5)
+
+    def click_settings(self, role, name):
+        self.settings_focused()
+        extents = self.settled_settings_node(role, name)["extents"]
+        scene = self.state()["scene"]
+        window = window_of(scene, scene["focused"])
+        if window is None or window.get("app_id") != SETTINGS_APP_ID:
+            raise GateError(f"Settings lost the focus before the click on {name!r}")
+        self.qmp.click(*widget_point(window["rect"], extents))
+
+    def settings_until(self, predicate, message, timeout=15):
+        deadline = time.monotonic() + timeout
+        while True:
+            nodes = self.settings_tree()
+            if predicate(nodes):
+                return nodes
+            if time.monotonic() > deadline:
+                raise GateError(message)
+            time.sleep(0.5)
+
+    def dump_panel(self, report, evidence):
+        """Settings' and the shell's accessibility trees as they are, for names not yet recorded."""
+        trees = {"settings": self.attempt(lambda: {"nodes": self.settings_tree()}),
+                 "shell": self.attempt(self.dump)}
+        lines = [f"{n['role']} {n['name']}" for n in trees["settings"].get("nodes", []) if n["name"]]
+        evidence.setdefault("diagnosis", {})["tree"] = {"lines": lines}
+        self.attempt(lambda: self.save(f"{report}-tree.json", trees))
+        self.attempt(lambda: self.frame(f"{report}-failed"))
+
+    def panel_gate(self, report, body, release):
+        """`body(evidence)`, with both trees dumped on a failure; then any
+        polkit prompt is cancelled and `release(evidence)` cleans up."""
+        evidence = {}
+        try:
+            return body(evidence)
+        except Exception as error:
+            evidence["failure"] = f"{type(error).__name__}: {error}"  # even if the cleanup fails too
+            self.dump_panel(report, evidence)
+            raise
+        finally:
+            try:
+                self.cancel_authentication()
+            finally:
+                try:
+                    release(evidence)
+                finally:
+                    self.save(f"{report}.json", cut_logs(evidence, PANEL_EVIDENCE_BYTES))
+
+    def region(self, action):
+        return self.guest("gates-region", action, self.key, timeout=60)
+
+    def settings_region(self):
+        def release(evidence):
+            evidence["released"] = self.region("release")
+            restored = evidence["released"]["restored"]
+            if restored and restored["region"] != evidence["start"]["region"]:
+                raise GateError(f"the original format was not restored: region is {restored['region']!r}")
+        return self.panel_gate("settings-region", self.format_chosen, release)
+
+    def format_chosen(self, evidence):
+        self.idle_desktop()
+        start = evidence["start"] = self.region("start")
+        if start["region"] == FORMAT_REGION:
+            raise GateError(f"the region is already {FORMAT_REGION}")
+        self.region("settings")
+        # The probe saw one click on this row change nothing, so it is retried.
+        for click in range(1, FORMAT_CLICKS + 1):
+            self.click_settings("button", "Formats")
+            evidence["formats_clicks"] = click
+            try:
+                self.settings_until(lambda n: named_node(n, "dialog", "Formats"), "", timeout=8)
+                break
+            except GateError as error:
+                if click == FORMAT_CLICKS:
+                    raise GateError(f"the Formats chooser never opened after {click} clicks") from error
+        self.click_settings("label", FORMAT_LABEL)
+        self.click_settings("button", "Select")
+        self.settings_until(lambda n: not named_node(n, "dialog", "Formats"), "Select left the Formats chooser open")
+        deadline = time.monotonic() + 15
+        while True:
+            now = evidence["chosen"] = self.region("read")
+            if now["region"] == FORMAT_REGION:
+                break
+            if time.monotonic() > deadline:
+                raise GateError(f"org.gnome.system.locale region stayed {now['region']!r}, not {FORMAT_REGION!r}")
+            time.sleep(0.5)
+        nodes = self.settings_tree()
+        row = named_node(nodes, "button", "Formats")
+        evidence["page"] = labels_under(nodes, nodes.index(row)) if row else []
+        self.frame("settings-region")
+        return (f"{FORMAT_LABEL!r} picked in stock Settings' Formats chooser set org.gnome.system.locale region to "
+                f"{FORMAT_REGION} (from {start['region']!r}), and it was restored. App-owned: the page applies it "
+                "at the next login and the shell does not read it (shell-gates/settings-region.json)")
+
+    def printers(self, action):
+        return self.guest("gates-printers", action, self.key, timeout=60)
+
+    def settings_printer_add(self):
+        def release(evidence):
+            evidence["released"] = self.printers("release")
+        return self.panel_gate("settings-printer-add", self.printer_added, release)
+
+    def printer_added(self, evidence):
+        self.idle_desktop()
+        self.printers("start")
+        try:
+            self.printers("settings")
+            self.click_settings("button", UNLOCK_BUTTON)
+            self.see(lambda n: has(n, AUTHENTICATION), f"Unlock: the shell showed no {AUTHENTICATION} dialog")
+            self.frame("settings-printer-add-polkit")
+            self.see(lambda n: has(n, "Password"), "the polkit dialog showed no Password entry")
+            time.sleep(1.0)  # the entry takes keys once polkit's helper has asked
+            self.type_name(ADMIN_PASSWORD)
+            self.see(lambda n: not has(n, AUTHENTICATION), "the polkit dialog stayed up after the password")
+            self.settings_until(lambda n: not named_node(n, "button", UNLOCK_BUTTON),
+                                "Settings stayed locked after the authentication")
+            evidence["unlocked"] = True
+            self.click_settings("button", ADD_PRINTER_BUTTON)
+            self.settings_until(lambda n: any(canonical_role(node["role"]) == "dialog" for node in n),
+                                "Add Printer opened no dialog")
+            time.sleep(2.0)  # its device list fills after it shows
+            # Nothing has recorded this dialog's names, so it is dumped, not driven.
+            raise GateError("Settings unlocked through the shell's polkit dialog and opened Add Printer; the add step "
+                            "is still to do, as the dialog's names are unrecorded "
+                            "(shell-gates/settings-printer-add-tree.json)")
+        except GateError:
+            evidence["journal"] = self.attempt(lambda: self.printers("journal"))
+            raise
 
     # ---- V-TILING-KEYS ----------------------------------------------------
     def tiling(self):
@@ -2694,6 +2860,8 @@ def run(qmp, agent, out, record, read_ppm):
         gates.gate("V-SOUND-BALANCE", gates.sound_balance)
         gates.report_only("V-SOUND-PROFILE", "sound-profile-result.json", gates.sound_profile)
         gates.report_only("V-SETTINGS-USERS", "settings-users-result.json", gates.settings_users)
+        gates.report_only("V-SETTINGS-REGION", "settings-region-result.json", gates.settings_region)
+        gates.report_only("V-SETTINGS-PRINTER-ADD", "settings-printer-add-result.json", gates.settings_printer_add)
         # Last: it takes the guest's network down, which no gate above may see.
         gates.report_only("V-SETTINGS-NETWORK", "settings-network-result.json", gates.settings_network)
     except (GateError, RuntimeError, ValueError, KeyError, TypeError, OSError) as error:

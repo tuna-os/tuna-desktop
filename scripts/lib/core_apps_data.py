@@ -51,29 +51,40 @@ def press(desktop, actor, names, roles=None):
     return desktop.press(actor, node["name"], node["role"])
 
 
-def focus_in_dialog(desktop, actor, dialog, label, predicate):
+def focus_in_dialog(desktop, actor, dialog, label, predicate, max_stops=40):
     """Tab through the open `dialog` until a node matching `predicate` has focus.
 
     Tab goes only while focus is inside the dialog, so no key reaches the
     window behind it, and again only once focus moved from where the last
     Tab left it (or a second passed), so a lagging read never skips a stop.
-    """
-    last = {"at": None, "sent": 0.0}
 
-    def focused(tree):
+    Each stop has its own wait: one wait for the whole walk ran out one Tab
+    short of the row (run 51756905775: ten stops at about 2.5 s each). Focus
+    that stops moving still times out, and `max_stops` ends a walk that never
+    reaches the row.
+    """
+    last = {"at": None, "sent": 0.0, "found": False}
+
+    def advanced(tree):
         shown = visible(tree)
         frames = [n for n in shown if n["role"] == "dialog" and n["name"] == dialog]
         if len(frames) != 1:
             return False
         inside = [n for n in shown if n["focused"] and n["path"][:len(frames[0]["path"])] == frames[0]["path"]]
         if any(n["sensitive"] and predicate(n) for n in inside):
+            last["found"] = True
             return True
         at = [n["path"] for n in inside]
-        if at and (at != last["at"] or time.monotonic() - last["sent"] >= 1):
+        moved = bool(at) and at != last["at"]
+        if at and (moved or time.monotonic() - last["sent"] >= 1):
             desktop.keys("tab")
             last.update(at=at, sent=time.monotonic())
-        return False
-    return desktop.await_state(label, lambda: desktop.tree(actor), focused, timeout=30)
+        return moved
+    for _ in range(max_stops):
+        tree = desktop.await_state(label, lambda: desktop.tree(actor), advanced, timeout=30)
+        if last["found"]:
+            return tree
+    raise RuntimeError(label + ": focus not reached in " + str(max_stops) + " Tab stops")
 
 
 def field(desktop, actor, name=None, focused=False, document=False):
