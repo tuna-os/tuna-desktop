@@ -1637,12 +1637,20 @@ anim_clock 0
 cstate '.animation_clock_manual and (.menu_close.closing | length) == 0 and .menu_close.retained == 0' 10 ||
     fail G-GREETER-TOOLTIP-CLOSE "the clock did not freeze with every menu closed: $(jq -c .menu_close "$CSTATE")"
 history="$(jq -c .menu_close.history "$CSTATE")"
+# What the greeter's GTK sees of the hover, counted per trace line.
+m="$(mark)"
+hover_seen() {
+    tail -n "+$((m + 1))" "$LOG" | grep -E '^tuna-greeter: greeter a11y (hover|tooltip)' |
+        sed 's/^tuna-greeter: greeter a11y //' | sort | uniq -c | tr -s ' \n' ' '
+}
 xdotool mousemove --window "$WID" $((ax + aw / 2 - 2)) $((ay + ah / 2))
 sleep 0.2
 xdotool mousemove --window "$WID" $((ax + aw / 2)) $((ay + ah / 2))
 # GTK waits 500 ms of hover, then a loaded host takes its time to map it.
 cstate "($tip_count) == 1" 20 ||
-    fail G-GREETER-TOOLTIP-CLOSE "the tooltip surface never mapped: $(jq -c '[.layers[] | {namespace, popups: [.popups[].rect]}]' "$CSTATE")"
+    fail G-GREETER-TOOLTIP-CLOSE "the tooltip surface never mapped: $(jq -c '[.layers[] | {namespace, popups: [.popups[].rect]}]' "$CSTATE"); the greeter saw:$(hover_seen)"
+twait "$m" "greeter a11y tooltip query" 5 >/dev/null ||
+    fail G-GREETER-TOOLTIP-CLOSE "the tooltip mapped with no traced query; the greeter saw:$(hover_seen)"
 tip_shot F-tip-shown 100 $((80 * 14 + 1)) || fail G-GREETER-TOOLTIP-CLOSE "no tooltip appeared below the button ($tip_px pixels changed)"
 shown_px="$tip_px"
 cstate '.menu_close.retained == 0' 5 ||
