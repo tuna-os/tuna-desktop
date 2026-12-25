@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """tuna-menu-close-pixels.py on synthetic frames (G-TRANSIENT-CLOSE-CLOCK,
-G-TRANSIENT-OPEN-CLOCK, G-TRANSIENT-OSD-CLOCK)."""
+G-TRANSIENT-OPEN-CLOCK, G-TRANSIENT-OSD-CLOCK,
+G-TRANSIENT-OSD-LEVEL-CLOCK)."""
 import importlib.util
 import subprocess
 import sys
@@ -313,8 +314,79 @@ class CheckOsd(unittest.TestCase):
                 self.assertIn("50 ms mean error", run.stdout + run.stderr)
 
 
+def level(value, alpha=1.0):
+    """The OSD with its level bar at `value`, drawn as `draw_bar_level`:
+    round-ended fill over a 10% white track, supersampled."""
+    n = 4
+    left, top = PILL[0] + 62, PILL[1] + 26
+    under = osd()
+    ImageDraw.Draw(under).rectangle(
+        (left, top, left + 159, top + 5), fill=(46, 46, 51))
+    bar = under.crop((left, top, left + 160, top + 6)).resize((160 * n, 6 * n))
+    draw = ImageDraw.Draw(bar)
+    draw.rounded_rectangle((0, 0, 160 * n - 1, 6 * n - 1), 3 * n, fill=(67, 67, 71))
+    end = round((6 + 154 * value) * n)
+    draw.rounded_rectangle((0, 0, end - 1, 6 * n - 1), 3 * n, fill=(255, 255, 255))
+    under.paste(bar.resize((160, 6), Image.Resampling.BOX), (left, top))
+    return Image.blend(flat(), under, alpha)
+
+
+class CheckLevel(unittest.TestCase):
+    """The OSD's level 50 ms into its 100 ms ease-out quad: 75% of the way."""
+
+    def check(self, start=None, middle=None, end=None):
+        return MOD.check_level(
+            start or level(0.1), middle or level(0.7), end or level(0.9), TOP)
+
+    def rejects(self, message, **frames):
+        with self.assertRaisesRegex(MOD.Mismatch, message):
+            self.check(**frames)
+
+    def test_accepts_gnomes_50_ms_frame(self):
+        report = self.check()
+        self.assertAlmostEqual(report["share"], 0.75, delta=0.03)
+
+    def test_rejects_the_start_the_end_and_a_linear_ease(self):
+        for value in (0.1, 0.9, 0.5, 0.62, 0.78):
+            with self.subTest(value=value):
+                self.rejects("50 ms level edge", middle=level(value))
+
+    def test_rejects_a_crossfade_in_place_of_a_moving_edge(self):
+        self.rejects("50 ms level edge",
+                     middle=Image.blend(level(0.1), level(0.9), 0.75))
+
+    def test_rejects_a_change_too_small_to_tell(self):
+        self.rejects("level bar", middle=level(0.45), end=level(0.5),
+                     start=level(0.3))
+        self.rejects("level bar", end=level(0.1))
+
+    def test_rejects_a_falling_level(self):
+        self.rejects("did not rise", start=level(0.9), end=level(0.1))
+
+    def test_rejects_an_osd_that_started_to_hide(self):
+        self.rejects("outside the level bar.*did the OSD start to hide",
+                     middle=level(0.7, alpha=0.75))
+        self.rejects("did the OSD start to hide", end=level(0.9, alpha=0.75))
+
+    def test_command_prints_the_edge_on_pass_and_on_failure(self):
+        with tempfile.TemporaryDirectory() as directory:
+            paths = [str(Path(directory, name + ".png")) for name in
+                     ("start", "good", "end", "bad")]
+            images = (level(0.1), level(0.7), level(0.9), level(0.5))
+            for path, image in zip(paths, images):
+                image.save(path)
+            start, good, end, bad = paths
+            for middle, status in ((good, 0), (bad, 1)):
+                run = subprocess.run(
+                    [sys.executable, str(HELPER), "check-level", start, middle,
+                     end, "--top", str(TOP)],
+                    capture_output=True, text=True, check=False)
+                self.assertEqual(run.returncode, status, run.stderr)
+                self.assertIn("50 ms level edge", run.stdout + run.stderr)
+
+
 class Grab(unittest.TestCase):
-    def grab(self, frames, after=None):
+    def grab(self, frames, after=None, **options):
         queue = list(frames)
 
         def shoot(path):
@@ -322,13 +394,22 @@ class Grab(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as directory:
             out = Path(directory, "out.png")
-            MOD.grab(out, TOP, after=after, shoot=shoot, timeout=0.5, pause=0.01)
+            MOD.grab(out, TOP, after=after, shoot=shoot, timeout=0.5, pause=0.01,
+                     **options)
             with Image.open(out) as image:
                 return image.convert("RGB")
 
     def test_waits_past_the_previous_frame_and_for_two_equal_grabs(self):
         old, new = frame(), background()
         got = self.grab([old, old, old, frame(alpha=0.5), new, new], after=old)
+        self.assertEqual(got.tobytes(), new.tobytes())
+
+    def test_min_changed_sees_a_repaint_as_small_as_an_icons(self):
+        old, new = flat(), flat()
+        ImageDraw.Draw(new).rectangle((600, 600, 606, 608), fill=(255, 255, 255))
+        with self.assertRaisesRegex(MOD.Mismatch, "no repaint"):
+            self.grab([new], after=old)
+        got = self.grab([new], after=old, min_changed=40)
         self.assertEqual(got.tobytes(), new.tobytes())
 
     def test_times_out_when_nothing_repaints(self):
