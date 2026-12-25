@@ -3450,13 +3450,19 @@ jobs:
           pattern: gtk-shell-shard-[0-9]
           path: shards
       - name: Merge the shards' evidence
+        env:
+          SHARDS: ${{ needs.gtk-shell-shard.result }}
         run: |
           python3 scripts/lib/tuna-proof-shards.py merge --out gtk-shell-artifacts \
             shards/gtk-shell-shard-1 shards/gtk-shell-shard-2 shards/gtk-shell-shard-3 \
             shards/gtk-shell-shard-4 shards/gtk-shell-shard-5
           # The walkthrough's media provenance: every gate shard's build and
           # launched ELFs, and the merged frames and assertions sealed once.
-          if [ -f shards/gtk-shell-shard-1/media-source.json ]; then
+          # The seal rejects a failed shard's evidence, which would skip the
+          # proofs below (#2623); the Require steps still fail the job.
+          if [ "$SHARDS" != success ]; then
+            echo "gtk-shell shards: $SHARDS; media provenance not sealed"
+          elif [ -f shards/gtk-shell-shard-1/media-source.json ]; then
             python3 scripts/lib/gtk_media_source.py merge "$PWD" gtk-shell-artifacts \
               shards/gtk-shell-shard-1 shards/gtk-shell-shard-2 shards/gtk-shell-shard-3 shards/gtk-shell-shard-4
           fi
