@@ -1563,7 +1563,7 @@ dump F-osk-popup-3
 hidden F-osk-popup-3 "è" || fail G-GREETER-OSK-POPUP-CLOSE "the popup stayed in the accessible tree during its close"
 anim_clock 75
 # Above its key, so it drops toward it.
-menu_ghost '.elapsed_ms == 75 and ((.frame.alpha - 0.25) | fabs) < 1e-9 and ((.frame.dy - 4.5) | fabs) < 1e-9 and ((.frame.scale - 0.97) | fabs) < 1e-9' ||
+menu_ghost '.elapsed_ms == 75 and ((.frame.alpha - 0.25) | fabs) < 1e-9 and ((.frame.dy - 7.5) | fabs) < 1e-9 and ((.frame.scale - 0.97) | fabs) < 1e-9' ||
     fail G-GREETER-OSK-POPUP-CLOSE "the popup was not three quarters closed 75 ms in: $(jq -c .menu_close "$CSTATE")"
 cp "$CSTATE" "$ARTIFACTS/F-osk-popup-75ms.json"
 # The same key's popup, made anew, replaces the close.
@@ -1580,7 +1580,7 @@ rm -f "$TUNA_ANIMATION_CLOCK"
 cstate '.animation_clock_manual | not' 10 || fail G-GREETER-OSK-POPUP-CLOSE "real time did not resume"
 # The two è typed into the Username entry.
 xdotool key BackSpace BackSpace
-pass G-GREETER-OSK-POPUP-CLOSE "the login keyboard's extended-key popup, holding no grab, left the accessible tree at once while the compositor drew BoxPointer.close (alpha 1->0.25->gone, dy 0->+4.5 px, scale 1->0.97 at 0/75/150 ms); reopening on e replaced the close"
+pass G-GREETER-OSK-POPUP-CLOSE "the login keyboard's extended-key popup, holding no grab, left the accessible tree at once while the compositor drew BoxPointer.close (alpha 1->0.25->gone, dy 0->+7.5 px, scale 1->0.97 at 0/75/150 ms); reopening on e replaced the close"
 CURRENT_GATE=G-GREETER-OSK
 for key in d a v e Enter; do dump "F-osk-key-$key" --press "$key"; sleep 0.3; done
 gwait "$g" "$(call BeginVerificationForUser '.args == ["gdm-password", "dave"]')" 10 ||

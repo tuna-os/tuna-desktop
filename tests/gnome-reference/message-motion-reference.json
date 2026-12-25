@@ -1,0 +1,906 @@
+{
+ "gnome": {
+  "gnome_shell": "51.2",
+  "monitor": "1280x800",
+  "image": [
+   "image",
+   "0b8d9a0bebf120be771ceac1bc24a5a5d0564384ae898987b952df18821c7ec0",
+   "gnome-shell-51.2-1.fc45.x86_64",
+   "mutter-51.2-1.fc45.x86_64",
+   "gtk4-4.24.2-2.fc45.x86_64",
+   "mesa-dri-drivers-26.3.3-1.fc45.x86_64",
+   "orca-51.2-1.fc45.noarch",
+   "speech-dispatcher-0.12.1-9.fc45.x86_64",
+   "at-spi2-core-2.62.2-1.fc45.x86_64",
+   "ibus-1.5.35-2.fc45.x86_64",
+   "gnome-keyring-51.1-1.fc45.x86_64"
+  ],
+  "message_motion_js_sha256": "0f79d68cf176b06b6694052253e8e2941006cd4431891324c56abec21a183bd0",
+  "source": "https://gitlab.gnome.org/GNOME/gnome-shell/-/tree/51.0/js/ui"
+ },
+ "families": {
+  "message-add": {
+   "trigger": "MessageTray.Source.addNotification",
+   "transitions": [
+    {
+     "actor": "item",
+     "property": "scale-x",
+     "start_ms": 0,
+     "duration_ms": 100,
+     "delay_ms": 0,
+     "mode": "EASE_OUT_QUAD"
+    },
+    {
+     "actor": "item",
+     "property": "scale-y",
+     "start_ms": 0,
+     "duration_ms": 100,
+     "delay_ms": 0,
+     "mode": "EASE_OUT_QUAD"
+    }
+   ],
+   "samples": [
+    {
+     "t_ms": 0,
+     "item": {
+      "opacity": 255,
+      "scale": [
+       0,
+       0
+      ],
+      "size": [
+       413,
+       0
+      ]
+     }
+    },
+    {
+     "t_ms": 25,
+     "item": {
+      "opacity": 255,
+      "scale": [
+       0.4375,
+       0.4375
+      ],
+      "size": [
+       413,
+       49
+      ]
+     }
+    },
+    {
+     "t_ms": 50,
+     "item": {
+      "opacity": 255,
+      "scale": [
+       0.75,
+       0.75
+      ],
+      "size": [
+       413,
+       85
+      ]
+     }
+    },
+    {
+     "t_ms": 75,
+     "item": {
+      "opacity": 255,
+      "scale": [
+       0.9375,
+       0.9375
+      ],
+      "size": [
+       413,
+       106
+      ]
+     }
+    },
+    {
+     "t_ms": 100,
+     "item": {
+      "opacity": 255,
+      "scale": [
+       1,
+       1
+      ],
+      "size": [
+       413,
+       114
+      ]
+     }
+    }
+   ]
+  },
+  "message-remove": {
+   "trigger": "Notification.destroy",
+   "transitions": [
+    {
+     "actor": "item",
+     "property": "scale-x",
+     "start_ms": 0,
+     "duration_ms": 100,
+     "delay_ms": 0,
+     "mode": "EASE_OUT_QUAD"
+    },
+    {
+     "actor": "item",
+     "property": "scale-y",
+     "start_ms": 0,
+     "duration_ms": 100,
+     "delay_ms": 0,
+     "mode": "EASE_OUT_QUAD"
+    },
+    {
+     "actor": "message",
+     "property": "scale-x",
+     "start_ms": 0,
+     "duration_ms": 100,
+     "delay_ms": 0,
+     "mode": "EASE_OUT_QUAD"
+    },
+    {
+     "actor": "message",
+     "property": "scale-y",
+     "start_ms": 0,
+     "duration_ms": 100,
+     "delay_ms": 0,
+     "mode": "EASE_OUT_QUAD"
+    }
+   ],
+   "samples": [
+    {
+     "t_ms": 0,
+     "item": {
+      "opacity": 255,
+      "scale": [
+       1,
+       1
+      ],
+      "size": [
+       413,
+       114
+      ]
+     },
+     "message": {
+      "opacity": 255,
+      "scale": [
+       1,
+       1
+      ],
+      "size": [
+       413,
+       114
+      ]
+     }
+    },
+    {
+     "t_ms": 25,
+     "item": {
+      "opacity": 255,
+      "scale": [
+       0.5625,
+       0.5625
+      ],
+      "size": [
+       413,
+       64
+      ]
+     },
+     "message": {
+      "opacity": 255,
+      "scale": [
+       0.5625,
+       0.5625
+      ],
+      "size": [
+       413,
+       114
+      ]
+     }
+    },
+    {
+     "t_ms": 50,
+     "item": {
+      "opacity": 255,
+      "scale": [
+       0.25,
+       0.25
+      ],
+      "size": [
+       413,
+       28
+      ]
+     },
+     "message": {
+      "opacity": 255,
+      "scale": [
+       0.25,
+       0.25
+      ],
+      "size": [
+       413,
+       114
+      ]
+     }
+    },
+    {
+     "t_ms": 75,
+     "item": {
+      "opacity": 255,
+      "scale": [
+       0.0625,
+       0.0625
+      ],
+      "size": [
+       413,
+       7
+      ]
+     },
+     "message": {
+      "opacity": 255,
+      "scale": [
+       0.0625,
+       0.0625
+      ],
+      "size": [
+       413,
+       114
+      ]
+     }
+    },
+    {
+     "t_ms": 100,
+     "item": {
+      "opacity": 255,
+      "scale": [
+       0,
+       0
+      ],
+      "size": [
+       413,
+       0
+      ]
+     },
+     "message": {
+      "opacity": 255,
+      "scale": [
+       0,
+       0
+      ],
+      "size": [
+       413,
+       114
+      ]
+     }
+    }
+   ]
+  },
+  "card-expand": {
+   "trigger": "Message.expand",
+   "transitions": [
+    {
+     "actor": "body",
+     "property": "@layout.expansion",
+     "start_ms": 0,
+     "duration_ms": 200,
+     "delay_ms": 0,
+     "mode": "EASE_OUT_QUAD"
+    },
+    {
+     "actor": "action",
+     "property": "scale-y",
+     "start_ms": 0,
+     "duration_ms": 200,
+     "delay_ms": 0,
+     "mode": "EASE_OUT_QUAD"
+    },
+    {
+     "actor": "button",
+     "property": "rotation-angle-z",
+     "start_ms": 0,
+     "duration_ms": 200,
+     "delay_ms": 0,
+     "mode": "EASE_OUT_CUBIC"
+    }
+   ],
+   "samples": [
+    {
+     "t_ms": 0,
+     "card": {
+      "opacity": 255,
+      "size": [
+       413,
+       110
+      ]
+     },
+     "body": {
+      "size": [
+       381,
+       19
+      ]
+     },
+     "action": {
+      "scale": [
+       1,
+       0
+      ],
+      "size": [
+       399,
+       8
+      ]
+     },
+     "button": {
+      "rotation": 0
+     }
+    },
+    {
+     "t_ms": 50,
+     "card": {
+      "opacity": 255,
+      "size": [
+       413,
+       156
+      ]
+     },
+     "body": {
+      "size": [
+       381,
+       52
+      ]
+     },
+     "action": {
+      "scale": [
+       1,
+       0.4375
+      ],
+      "size": [
+       399,
+       21
+      ]
+     },
+     "button": {
+      "rotation": 104.0625
+     }
+    },
+    {
+     "t_ms": 100,
+     "card": {
+      "opacity": 255,
+      "size": [
+       413,
+       190
+      ]
+     },
+     "body": {
+      "size": [
+       381,
+       76
+      ]
+     },
+     "action": {
+      "scale": [
+       1,
+       0.75
+      ],
+      "size": [
+       399,
+       31
+      ]
+     },
+     "button": {
+      "rotation": 157.5
+     }
+    },
+    {
+     "t_ms": 150,
+     "card": {
+      "opacity": 255,
+      "size": [
+       413,
+       210
+      ]
+     },
+     "body": {
+      "size": [
+       381,
+       90
+      ]
+     },
+     "action": {
+      "scale": [
+       1,
+       0.9375
+      ],
+      "size": [
+       399,
+       37
+      ]
+     },
+     "button": {
+      "rotation": 177.1875
+     }
+    },
+    {
+     "t_ms": 200,
+     "card": {
+      "opacity": 255,
+      "size": [
+       413,
+       217
+      ]
+     },
+     "body": {
+      "size": [
+       381,
+       95
+      ]
+     },
+     "action": {
+      "scale": [
+       1,
+       1
+      ],
+      "size": [
+       399,
+       39
+      ]
+     },
+     "button": {
+      "rotation": 180
+     }
+    }
+   ]
+  },
+  "card-collapse": {
+   "trigger": "Message.unexpand",
+   "transitions": [
+    {
+     "actor": "body",
+     "property": "@layout.expansion",
+     "start_ms": 0,
+     "duration_ms": 200,
+     "delay_ms": 0,
+     "mode": "EASE_OUT_QUAD"
+    },
+    {
+     "actor": "action",
+     "property": "scale-y",
+     "start_ms": 0,
+     "duration_ms": 200,
+     "delay_ms": 0,
+     "mode": "EASE_OUT_QUAD"
+    },
+    {
+     "actor": "button",
+     "property": "rotation-angle-z",
+     "start_ms": 0,
+     "duration_ms": 200,
+     "delay_ms": 0,
+     "mode": "EASE_OUT_CUBIC"
+    }
+   ],
+   "samples": [
+    {
+     "t_ms": 0,
+     "card": {
+      "opacity": 255,
+      "size": [
+       413,
+       217
+      ]
+     },
+     "body": {
+      "size": [
+       381,
+       95
+      ]
+     },
+     "action": {
+      "scale": [
+       1,
+       1
+      ],
+      "size": [
+       399,
+       39
+      ]
+     },
+     "button": {
+      "rotation": 180
+     }
+    },
+    {
+     "t_ms": 50,
+     "card": {
+      "opacity": 255,
+      "size": [
+       413,
+       169
+      ]
+     },
+     "body": {
+      "size": [
+       381,
+       61
+      ]
+     },
+     "action": {
+      "scale": [
+       1,
+       0.5625
+      ],
+      "size": [
+       399,
+       25
+      ]
+     },
+     "button": {
+      "rotation": 75.9375
+     }
+    },
+    {
+     "t_ms": 100,
+     "card": {
+      "opacity": 255,
+      "size": [
+       413,
+       136
+      ]
+     },
+     "body": {
+      "size": [
+       381,
+       38
+      ]
+     },
+     "action": {
+      "scale": [
+       1,
+       0.25
+      ],
+      "size": [
+       399,
+       15
+      ]
+     },
+     "button": {
+      "rotation": 22.5
+     }
+    },
+    {
+     "t_ms": 150,
+     "card": {
+      "opacity": 255,
+      "size": [
+       413,
+       115
+      ]
+     },
+     "body": {
+      "size": [
+       381,
+       23
+      ]
+     },
+     "action": {
+      "scale": [
+       1,
+       0.0625
+      ],
+      "size": [
+       399,
+       9
+      ]
+     },
+     "button": {
+      "rotation": 2.8125
+     }
+    },
+    {
+     "t_ms": 200,
+     "card": {
+      "opacity": 255,
+      "size": [
+       413,
+       110
+      ]
+     },
+     "body": {
+      "size": [
+       381,
+       19
+      ]
+     },
+     "action": {
+      "scale": [
+       1,
+       0
+      ],
+      "size": [
+       399,
+       8
+      ]
+     },
+     "button": {
+      "rotation": 0
+     }
+    }
+   ]
+  },
+  "key-popup-open": {
+   "trigger": "Key._showSubkeys",
+   "transitions": [
+    {
+     "actor": "popup",
+     "property": "opacity",
+     "start_ms": 0,
+     "duration_ms": 150,
+     "delay_ms": 0,
+     "mode": "EASE_OUT_QUAD"
+    },
+    {
+     "actor": "popup",
+     "property": "translation-x",
+     "start_ms": 0,
+     "duration_ms": 150,
+     "delay_ms": 0,
+     "mode": "EASE_OUT_QUAD"
+    },
+    {
+     "actor": "popup",
+     "property": "translation-y",
+     "start_ms": 0,
+     "duration_ms": 150,
+     "delay_ms": 0,
+     "mode": "EASE_OUT_QUAD"
+    },
+    {
+     "actor": "popup",
+     "property": "scale-x",
+     "start_ms": 0,
+     "duration_ms": 150,
+     "delay_ms": 0,
+     "mode": "EASE_OUT_QUAD"
+    },
+    {
+     "actor": "popup",
+     "property": "scale-y",
+     "start_ms": 0,
+     "duration_ms": 150,
+     "delay_ms": 0,
+     "mode": "EASE_OUT_QUAD"
+    }
+   ],
+   "samples": [
+    {
+     "t_ms": 0,
+     "popup": {
+      "opacity": 0,
+      "translation": [
+       0,
+       10
+      ],
+      "scale": [
+       0.96,
+       0.96
+      ],
+      "size": [
+       298,
+       84
+      ]
+     }
+    },
+    {
+     "t_ms": 50,
+     "popup": {
+      "opacity": 141,
+      "translation": [
+       0,
+       4.44444
+      ],
+      "scale": [
+       0.98222,
+       0.98222
+      ],
+      "size": [
+       298,
+       84
+      ]
+     }
+    },
+    {
+     "t_ms": 75,
+     "popup": {
+      "opacity": 191,
+      "translation": [
+       0,
+       2.5
+      ],
+      "scale": [
+       0.99,
+       0.99
+      ],
+      "size": [
+       298,
+       84
+      ]
+     }
+    },
+    {
+     "t_ms": 100,
+     "popup": {
+      "opacity": 226,
+      "translation": [
+       0,
+       1.11111
+      ],
+      "scale": [
+       0.99556,
+       0.99556
+      ],
+      "size": [
+       298,
+       84
+      ]
+     }
+    },
+    {
+     "t_ms": 150,
+     "popup": {
+      "opacity": 255,
+      "translation": [
+       0,
+       0
+      ],
+      "scale": [
+       1,
+       1
+      ],
+      "size": [
+       298,
+       84
+      ]
+     }
+    }
+   ]
+  },
+  "key-popup-close": {
+   "trigger": "Key._hideSubkeys",
+   "transitions": [
+    {
+     "actor": "popup",
+     "property": "opacity",
+     "start_ms": 0,
+     "duration_ms": 150,
+     "delay_ms": 0,
+     "mode": "EASE_OUT_QUAD"
+    },
+    {
+     "actor": "popup",
+     "property": "translation-x",
+     "start_ms": 0,
+     "duration_ms": 150,
+     "delay_ms": 0,
+     "mode": "EASE_OUT_QUAD"
+    },
+    {
+     "actor": "popup",
+     "property": "translation-y",
+     "start_ms": 0,
+     "duration_ms": 150,
+     "delay_ms": 0,
+     "mode": "EASE_OUT_QUAD"
+    },
+    {
+     "actor": "popup",
+     "property": "scale-x",
+     "start_ms": 0,
+     "duration_ms": 150,
+     "delay_ms": 0,
+     "mode": "EASE_OUT_QUAD"
+    },
+    {
+     "actor": "popup",
+     "property": "scale-y",
+     "start_ms": 0,
+     "duration_ms": 150,
+     "delay_ms": 0,
+     "mode": "EASE_OUT_QUAD"
+    }
+   ],
+   "samples": [
+    {
+     "t_ms": 0,
+     "popup": {
+      "opacity": 255,
+      "translation": [
+       0,
+       0
+      ],
+      "scale": [
+       1,
+       1
+      ],
+      "size": [
+       298,
+       84
+      ]
+     }
+    },
+    {
+     "t_ms": 50,
+     "popup": {
+      "opacity": 113,
+      "translation": [
+       0,
+       5.55556
+      ],
+      "scale": [
+       0.97778,
+       0.97778
+      ],
+      "size": [
+       298,
+       84
+      ]
+     }
+    },
+    {
+     "t_ms": 75,
+     "popup": {
+      "opacity": 63,
+      "translation": [
+       0,
+       7.5
+      ],
+      "scale": [
+       0.97,
+       0.97
+      ],
+      "size": [
+       298,
+       84
+      ]
+     }
+    },
+    {
+     "t_ms": 100,
+     "popup": {
+      "opacity": 28,
+      "translation": [
+       0,
+       8.88889
+      ],
+      "scale": [
+       0.96444,
+       0.96444
+      ],
+      "size": [
+       298,
+       84
+      ]
+     }
+    },
+    {
+     "t_ms": 150,
+     "popup": {
+      "opacity": 0,
+      "translation": [
+       0,
+       10
+      ],
+      "scale": [
+       0.96,
+       0.96
+      ],
+      "size": [
+       298,
+       84
+      ]
+     }
+    }
+   ]
+  }
+ }
+}

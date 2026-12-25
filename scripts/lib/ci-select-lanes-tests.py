@@ -204,6 +204,14 @@ class Selection(unittest.TestCase):
             self.assertEqual(pr("tests/gnome-reference/transient-motion-reference.json", run=run),
                              ["desktop-proofs", "gtk-shell"])
 
+    def test_the_measured_message_motion_reference_runs_what_reads_it(self):
+        # The distiller's lane, and the message and keyboard popup gates. The
+        # shell's and compositor's unit tests embed it and run in check.
+        self.assertIn("check", m.WORKFLOW_ALWAYS_ON_JOBS)
+        for run in (0, 4):
+            self.assertEqual(pr("tests/gnome-reference/message-motion-reference.json", run=run),
+                             ["desktop-proofs", "gtk-shell"])
+
     def test_the_measured_desktop_motion_reference_runs_what_reads_it(self):
         # The distiller's lane, and G-SCREENSHOT-FLASH-CLOCK's opacities.
         for run in (0, 4):
