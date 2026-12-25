@@ -151,7 +151,8 @@ set_ $eyes delay-seconds 600
 due 40
 check "a break is announced" shows "Eyesight Break Soon"
 check "with a countdown" shows '"Break in '
-for ((end = SECONDS + 4; SECONDS < end; )); do
+# Not for long: who does nothing for ten seconds has a break already.
+for ((end = SECONDS + 2; SECONDS < end; )); do
     shows '"Break in ' || fail "which stays up"
     sleep 0.1
 done
