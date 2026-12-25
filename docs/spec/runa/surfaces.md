@@ -11,22 +11,22 @@ shortcuts. "Missing" is against `tuna-shell-gtk`.
 | Banners | Text with markup and links, picture, actions, inline reply, expand, close, sound, per-app settings; critical ones stay, and one waits for a user who is away; Super+N opens it and goes to it; [the shell's own](#what-the-shell-tells) for windows, drives and login pages | |
 | Search | Installed apps, ranked as the GTK shell does, by some of their letters too with `org.tuna.shell.search fuzzy-app-search`; search providers in GNOME's order and with its settings, which include the calculator and Settings; the results of [extensions](#extensions) | |
 | Dash | Pinned and running apps, running dots, Show Apps, menus, names, dragging to pin, move and unpin, [counts and progress](#counts-on-icons) of apps; as a [dock](#dock); [store pages and Uninstall](#apps-from-the-store) for Flatpak apps | |
-| App grid | Pages by wheel, keys, arrows and dots, and that follow fingers on a touchpad; folders; menus; dragging to move, with the others moving aside, to make and fill folders, and to the dash | Swiping pages on a touch screen, dropping on another monitor |
+| App grid | Pages by wheel, keys, arrows and dots, and that follow fingers on a touchpad or a [touch screen](#touch-screens); folders; menus; dragging to move, with the others moving aside, to make and fill folders, and to the dash. Other monitors take no drop, in the GTK shell neither | |
 | Window previews | Icon, title and close button, which fade in; keyboard navigation | |
-| Alt+Tab | Apps with a list of their windows, the windows of one app, or single windows; previews; arrow keys | Choosing with the pointer, as in the GTK shell |
+| Alt+Tab | Apps with a list of their windows, the windows of one app, or single windows; previews; arrow keys. The pointer chooses nothing, in the GTK shell neither | |
 | Workspace popup, on-screen display | Both; levels over 100 %, labels; on one monitor where the compositor says so; numbers on the monitors for Settings | |
 | Window menu | All of its rows | |
 | [Scrolling layout](#scrolling-layout) | The workspace's name and colour, and the position on the strip, in the top bar; the map while Super is held; the tour | |
-| Dialogs | Log out, restart and power off with [what they tell](#leaving), Run a Command with Tab completion, where `r` or `restart` starts the shell again, each window that doesn't answer, keep display changes, which audio device was plugged in, an aid of the keyboard that a key turned on or off, the welcome with GNOME's tour | Boot Options, for Restart with Alt held |
+| Dialogs | Log out, restart and power off with [what they tell](#leaving) and Boot Options, Run a Command with Tab completion, where `r` or `restart` starts the shell again, each window that doesn't answer, keep display changes, which audio device was plugged in, an aid of the keyboard that a key turned on or off, the welcome with GNOME's tour | |
 | Shortcuts | GNOME's for windows, workspaces, the overview, volume, brightness (of all monitors or the one with the pointer), switching monitors (Super+P) and screenshots; the magnifier and its zoom; those of other programs; the list of all of them (Super+?); the choice of parts with Ctrl+Alt+Tab; the clipboard history; the chosen coding agent | |
-| Screenshots | An area, a monitor or a window, with GNOME's keys; the whole screen or the focused window at once; only to the clipboard where saving is forbidden; [recording](#recording) an area or a monitor; Open in Gradia and Extract Text on the notification, with `org.tuna.shell.screenshot gradia-integration` and Gradia installed | The pointer in a picture |
+| Screenshots | An area, a monitor or a window, with GNOME's keys; [the pointer](#screenshots) in the first two; the whole screen or the focused window at once; only to the clipboard where saving is forbidden; [recording](#recording) an area or a monitor; Open in Gradia and Extract Text on the notification, with `org.tuna.shell.screenshot gradia-integration` and Gradia installed | |
 | Clipboard | [What was copied before](#clipboard), with search, a page to change a text, and masked secrets | |
 | Buttons of a tablet | The picture of its pad with what each button does, and choosing that, from Settings and from the pad (`runa/src/pad_osd.rs`) | Not tried with a tablet |
 | Input source switcher | Super+Space and Shift+Super+Space, with each source's short name | |
 | Input methods | IBus engines as sources, candidates with paging, at the text cursor, what the engine offers in the input source menu and its mode in the top bar | |
 | On-screen keyboard | GNOME's layouts, shift and its lock, more characters, emoji, input sources, the edge swipe; [word suggestions](#word-suggestions), which the GTK shell doesn't have | On the lock screen |
-| Lock screen | Clock, password, messages, one per monitor | [Security review](lock-screen.md), power menu, login options, notifications |
-| Passwords and permission | polkit, networks, keyrings, location, shortcuts | [Security review](prompts.md), the user's picture |
+| Lock screen | Clock, password, messages, one per monitor, [the time a parent allows](#screen-time-and-breaks) | [Security review](lock-screen.md), power menu, login options, notifications |
+| Passwords and permission | polkit, networks, keyrings, encrypted drives and mounts, location, shortcuts | [Security review](prompts.md), the user's picture |
 
 While IBus runs, characters that the current layout has no key for (accented letters under a key,
 emoji) don't arrive from the on-screen keyboard of either shell: IBus hands them back to the
@@ -67,6 +67,26 @@ The compositor takes all pictures. The tool uses its `ScreenshotOutputs` and `Sc
 which answer the supervised shell only and not while the screen is locked; Runa takes their files
 away as it reads them. `disable-save-to-disk` is read for each picture.
 
+Show Pointer (P) puts the pointer into the frozen screen, and so into a picture of an area or a
+monitor, where it was when the tool opened. It is off at first and stays as it was left until the
+shell ends. A recording has the pointer by the same button. A window's picture never has it, in
+either shell: the compositor doesn't draw it there, where GNOME's does. `runa/effects` takes such
+pictures.
+
+## Touch screens
+
+A finger on the app grid or an open folder turns the page when it goes sideways at once: the page
+follows it and settles by the rules of GNOME's `SwipeTracker`, wherever the finger came down
+(`runa/src/turning.rs`). After resting for 0.2 seconds, GNOME's time, it carries the app under it,
+and after 0.5 seconds it opens the app's menu. A finger that goes up or down at once carries the app
+too, where in GNOME it does nothing. In the GTK shell one that starts on an app always carries it, so
+only the space between the apps turns pages. In a folder the GTK shell has no such gesture.
+
+Every surface hears of fingers as such, where Rune's layer-shell surfaces make the first one a mouse
+(`rune-touch.patch`). Only one finger at a time counts. `runa/touch` does all this in a session with
+the touch events of the compositor's test input, and taps on the bar, in a menu and on the on-screen
+keyboard; a real touch screen was never tried.
+
 ## Recording
 
 The GTK shell's recorder (`crates/shell-gtk/src/screencast_recorder.rs`), so the same files, gate on
@@ -97,8 +117,15 @@ the app leaves the bus.
 at any edge (`runa/src/dock.rs`). It is fixed with its space reserved, or hides
 from windows as the compositor reports them and comes back when the pointer pushes against its edge.
 
-- Not done: a dock on every monitor or on a chosen one (`multi-monitor`,
-  `preferred-monitor-by-connector`).
+It is on the primary monitor, on the one chosen in `preferred-monitor-by-connector` while that is
+plugged in, or with `multi-monitor` on all of them. Each then hides from its own windows, has its
+own edge and reserves its own space, and comes and goes with its monitor. The first is the overview's
+dash. The others open apps and their menus too, which those of the GTK shell don't have. As there,
+nothing can be dragged from or to them. `runa/docks` checks this under sway, with a stand-in for what the compositor tells of
+monitors, windows and pushes: Tuna's has only one monitor in a window.
+
+- Neither shell opens an app by dropping it on a workspace or on another monitor, as GNOME does: it
+  can be dropped only on the dash, on Show Apps and in the grid.
 - The click actions that show an app's windows in the GTK shell's popup open the overview.
 
 ## Blur
@@ -252,6 +279,10 @@ The dialogs before a restart and before powering off list who else is signed in,
 and pictures as they change, and offer to install what gnome-software has ready. They warn when the
 battery may not last for that. Logging out names the user.
 
+While Alt is held, Boot Options is in the place of Restart, if logind says that the computer can show
+the menu of its boot loader (`CanRebootToBootLoaderMenu`). It is asked for each dialog. The press has
+logind show the menu for a minute at the next start (`SetRebootToBootLoaderMenu`), and then restarts.
+
 The rules, and what is asked of logind, AccountsService, GDM and gnome-software, are the GTK shell's
 files (`user_switch.rs` and `end_session.rs` in `crates/shell-gtk/src`). `runa/leaving` checks all of
 it with stand-ins for these services. It was never tried with a real GDM and two accounts.
@@ -275,10 +306,11 @@ GNOME Settings' Wellbeing panel is in effect. The rules, and the history in
 - Runa ends the count when the compositor goes. When Runa itself is ended first, the
   time until the next login may count as use. That is so in the GTK shell too.
 
-**Missing: what a parent allows** (malcontent's limits for a child's account). Such a limit covers the
-session with a shield that asks for the parent's permission. That belongs to the lock screen, which is
-still waiting for its [review](lock-screen.md). A child's limit is **not** kept in Runa, and the
-time spent in it isn't reported to malcontent.
+What a parent allows (malcontent's limits for a child's account) is kept with the GTK shell's files
+`malcontent.rs` and `malcontent_usage.rs`: the time spent is reported to malcontent, also without a
+history, there is a warning a minute before, and then the session locks and
+[the lock screen says why](lock-screen.md#the-time-a-parent-allows). While such limits are on, `r` and
+`restart` in the run dialog are ordinary commands, as in GNOME.
 
 ## Microphone, camera and sound switches
 
@@ -305,7 +337,7 @@ stream is found. The camera itself stays, and works again with the switch. A pro
 
 This was tested with made-up devices, not with a real microphone or camera.
 
-`runa/wellbeing` checks this and the section above.
+`runa/wellbeing` checks this and the section above, and `runa/parent` what a parent allows.
 
 ## Settings the compositor carries out
 
@@ -381,8 +413,8 @@ The GTK shell's own files say when (`runa/src/notify.rs` stands in for its `noti
 
 - A window that asks for attention is ready; a click goes to it.
 - A network with a login page. A click opens GNOME's portal helper, where that is installed.
-- A drive that was mounted, with the apps for what is on it. Missing: the dialogs that ask for the
-  password of an encrypted drive, which stays locked, and that ask anything else about a mount.
+- A drive that was mounted, with the apps for what is on it. An encrypted one [asks for its
+  password](prompts.md) first.
 - The welcome, once for a user who isn't root and where GNOME's tour is installed.
 
 What is louder than 100 % is turned down when the shell starts and when the user doesn't allow it
@@ -409,7 +441,7 @@ Who may call `org.gnome.Shell` is the GTK shell's own list, in the same file
 | `org.tuna.Shell.ClipboardHistory1` | The compositor's, with either shell. Runa asks the user once for each app |
 | `com.canonical.Unity.LauncherEntry` | The same code as the GTK shell |
 | `org.gnome.Shell.Screencast` | The same code as the GTK shell: [every caller is refused](#recording) |
-| `org.gtk.MountOperationHandler` | Missing. It asks for passwords |
+| `org.gtk.MountOperationHandler` | The same code as the GTK shell, under [dialogs of Runa's](prompts.md) |
 | `org.gnome.ScreenSaver`, which locks the session | The same code as the GTK shell |
 | `org.freedesktop.impl.portal.Lockdown`, the camera, microphone and sound switches for portals | The same code as the GTK shell |
 

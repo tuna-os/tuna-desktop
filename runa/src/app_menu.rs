@@ -1,6 +1,7 @@
 //! The menu of an app's icon in the dash, the grid and the search results: which rows it has.
 //! These are the rules of `crates/shell-gtk/src/app_menu.rs`, whose file needs GTK.
 
+use crate::spot::Spot;
 use crate::words::tr;
 use crate::zoom::What;
 
@@ -62,9 +63,10 @@ pub enum Side {
 }
 
 /// Where a menu belongs.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Anchor {
-    /// The icon on the screen: x, y, width and height.
+    pub on: Spot,
+    /// The icon on that monitor: x, y, width and height.
     pub icon: [f32; 4],
     /// What of it grows when the menu starts the app.
     pub what: What,

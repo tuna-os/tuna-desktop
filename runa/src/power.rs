@@ -15,11 +15,12 @@ use glib::Variant;
 use tuna_shell_control::gsettings;
 
 use crate::end_session::{
-    Account, Content, END_SESSION_DIALOG_IFACE as DIALOG, END_SESSION_DIALOG_PATH as DIALOG_PATH,
-    END_SESSION_DIALOG_XML as DIALOG_XML, FollowedAccount, OtherSession, PostUpdate, UpdateState,
-    action_allowed, confirmed_signal, display_seconds, follow_account, menu_actions,
-    offline_update_state, open_args, open_type, other_sessions, post_update, session_format,
-    tell_updates,
+    Account, BOOT_LOADER_MENU_TIMEOUT_US, Content, END_SESSION_DIALOG_IFACE as DIALOG,
+    END_SESSION_DIALOG_PATH as DIALOG_PATH, END_SESSION_DIALOG_XML as DIALOG_XML, FollowedAccount,
+    LOGIND, MANAGER_IFACE, MANAGER_PATH, OtherSession, PostUpdate, UpdateState, action_allowed,
+    can_reboot_to_boot_loader_menu, confirmed_signal, display_seconds, follow_account,
+    menu_actions, offline_update_state, open_args, open_type, other_sessions, post_update,
+    session_format, tell_updates,
 };
 use crate::session::{BusyApp, PowerAction};
 use crate::words::{fill, ntr, ptr, ptrs};
@@ -110,8 +111,44 @@ pub struct Wanted {
     pub busy: Vec<BusyApp>,
     /// The check box to install updates, where there is one.
     pub install: bool,
+    /// The computer can restart into its boot menu, as far as logind has said.
+    pub boot_menu: bool,
     /// Whom it is about.
     pub people: Option<Rc<People>>,
+}
+
+/// What becomes of the dialog.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Choice {
+    No,
+    Yes,
+    /// A restart into the boot menu.
+    BootMenu,
+}
+
+/// Whether the computer can restart into its boot menu.
+pub async fn has_boot_menu() -> bool {
+    match gio::bus_get_future(gio::BusType::System).await {
+        Ok(system) => can_reboot_to_boot_loader_menu(&system).await,
+        Err(_) => false,
+    }
+}
+
+/// Has logind show the boot menu at the next restart.
+async fn show_boot_menu() -> Result<Variant, glib::Error> {
+    let system = gio::bus_get_future(gio::BusType::System).await?;
+    let time = Some((BOOT_LOADER_MENU_TIMEOUT_US,).to_variant());
+    let method = "SetRebootToBootLoaderMenu";
+    call(
+        &system,
+        LOGIND,
+        MANAGER_PATH,
+        MANAGER_IFACE,
+        method,
+        time,
+        25_000,
+    )
+    .await
 }
 
 impl Wanted {
@@ -372,20 +409,27 @@ impl EndSession {
     }
 
     /// Tells the session manager. What isn't [`allowed`] any more is a Cancel. gnome-software hears
-    /// first what is to become of its updates.
-    pub fn answer(self: &Rc<Self>, wanted: &Wanted, yes: bool) {
+    /// first what is to become of its updates, and logind of the boot menu.
+    pub fn answer(self: &Rc<Self>, wanted: &Wanted, answer: Choice) {
         self.stop();
         let action = wanted.content.action;
-        let signal = confirmed_signal(action).filter(|_| yes && allowed(action));
+        let signal = confirmed_signal(action).filter(|_| answer != Choice::No && allowed(action));
         let Some(signal) = signal else {
             return self.said("Canceled");
         };
         let plan = post_update(wanted.content, wanted.checked(), signal);
-        if plan == PostUpdate::Nothing {
+        let boot_menu = answer == Choice::BootMenu;
+        if plan == PostUpdate::Nothing && !boot_menu {
             return self.said(signal);
         }
         let (own, turn) = (self.clone(), self.asked.get());
         glib::spawn_future_local(async move {
+            if boot_menu && let Err(e) = show_boot_menu().await {
+                eprintln!("runa-tuna: the boot menu: {e}");
+            }
+            if own.asked.get() != turn {
+                return;
+            }
             let signal = tell_updates(&own.bus, plan, signal).await;
             if own.asked.get() == turn {
                 own.said(if allowed(action) { signal } else { "Canceled" });
@@ -420,6 +464,7 @@ fn wanted(
         seconds,
         busy,
         install: content.checkbox_visible(),
+        boot_menu: false,
         people: None,
     }
 }

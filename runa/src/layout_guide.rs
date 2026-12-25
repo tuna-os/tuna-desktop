@@ -190,6 +190,7 @@ mod tests {
             session,
             cmds,
             shown: true,
+            alt: false,
         };
         Surface::new(make, view, size(), session)
     }

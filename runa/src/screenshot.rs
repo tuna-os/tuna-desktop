@@ -118,6 +118,9 @@ struct Look {
     hovered: Option<usize>,
     /// It records, and shows the screen as it is now.
     record: bool,
+    /// The pointer is in the picture or the recording. Stays from one time to the next, as in
+    /// GNOME.
+    pointer: bool,
 }
 
 /// The tool on the primary monitor, which has the keyboard.
@@ -128,7 +131,6 @@ pub struct Tool {
     /// Stays from one time to the next, as in GNOME.
     area: Option<Rect>,
     keys: Option<SelectionKeys>,
-    pointer: bool,
     window: Option<usize>,
     /// The monitors when one was chosen, and which.
     built: Vec<(String, Rect)>,
@@ -149,7 +151,6 @@ impl Tool {
             look: Look::default(),
             area: None,
             keys: None,
-            pointer: false,
             window: None,
             built: Vec::new(),
             name: None,
@@ -256,6 +257,11 @@ impl Tool {
         self.tell();
     }
 
+    fn pointer(&mut self) {
+        self.look.pointer = !self.look.pointer;
+        self.tell();
+    }
+
     #[cfg(test)]
     pub fn records(&self) -> bool {
         self.look.record
@@ -293,16 +299,18 @@ impl Tool {
             let chosen =
                 recording::chosen(area, primary, screen(self.look.chosen).unwrap_or(primary));
             if let Some(area) = chosen {
-                self.ask(Shot::Record(area, self.pointer));
+                self.ask(Shot::Record(area, self.look.pointer));
             }
             return;
         }
         let shot = match self.look.mode {
             Mode::Area => match self.area {
-                Some(a) if a.w >= 1.0 && a.h >= 1.0 => Shot::Area(open.primary(), a, self.size()),
+                Some(a) if a.w >= 1.0 && a.h >= 1.0 => {
+                    Shot::Area(open.primary(), a, self.size(), self.look.pointer)
+                }
                 _ => return,
             },
-            Mode::Screen => Shot::Screen(self.look.chosen),
+            Mode::Screen => Shot::Screen(self.look.chosen, self.look.pointer),
             Mode::Window => match self.window {
                 Some(window) => Shot::Window(window),
                 None => return,
@@ -383,7 +391,7 @@ impl Tool {
             Binding::Capture => self.capture(),
             Binding::Mode(mode) => self.mode(mode),
             Binding::Record => self.record(!self.look.record),
-            Binding::Pointer => self.pointer = !self.pointer,
+            Binding::Pointer => self.pointer(),
             Binding::Reset => {
                 let (w, h) = self.size();
                 let area = initial_selection(w, h);
@@ -459,7 +467,10 @@ fn black(amount: f32) -> Color {
 fn frozen(look: &Look, screen: usize, (w, h): (f32, f32)) -> El {
     let open = look.open.as_ref().filter(|_| !look.record);
     match open.and_then(|open| open.screens.get(screen)) {
-        Some((_, picture)) => el().absolute(0.0, 0.0).size(w, h).pixels(&picture.pixels),
+        Some((_, screen)) => el()
+            .absolute(0.0, 0.0)
+            .size(w, h)
+            .pixels(&screen.picture(look.pointer).pixels),
         None => el(),
     }
 }
@@ -602,10 +613,10 @@ fn panel(t: &Tool) -> El {
         .child(el().size(32.0, 32.0).radius(16.0).fill(fill))
         .on_press(|t: &mut Tool| t.capture());
     let pointer = button("show-pointer", &tr("Show Pointer"))
-        .a11y_selected(t.pointer)
+        .a11y_selected(t.look.pointer)
         .size(40.0, 40.0)
         .radius(20.0)
-        .fill(match (t.pointer, shell::glass().screenshot) {
+        .fill(match (t.look.pointer, shell::glass().screenshot) {
             (true, _) => Color::srgb(0x414148),
             (false, Some(_)) => Color::TRANSPARENT,
             (false, None) => dark,
@@ -615,7 +626,7 @@ fn panel(t: &Tool) -> El {
             16.0,
             Color::WHITE,
         ))
-        .on_press(|t: &mut Tool| t.pointer = !t.pointer);
+        .on_press(|t: &mut Tool| t.pointer());
     let side = |part: El| row().grow(1.0).w(0.0).items_center().child(part);
     let end = row()
         .grow(1.0)

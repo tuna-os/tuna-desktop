@@ -53,4 +53,4 @@ eyesight and movement scheduling with a countdown OSD, upcoming/due/overdue/in-p
 lock-screen and completion sound;
 grayscale and fade reach the compositor's `wellbeing_effects` through protocol 0.35 (3 s ease-out-quad entry, immediate exit, per GNOME 51 timeLimitsManager.js/breakManager.js; [effects](../testing/wellbeing-effects.md));
 in CI run 38878636595 the nested GTK proof passed the history, limit, break, gray/fade/combined/reset pixel, Take/Delay/Skip action and negative gates, and the native-wellbeing-proof and real-GTK countdown OSD steps were green ([key dispositions](../settings-desktop-inventory.md));
-Runa Tuna runs the same file, checked in a session by `runa/wellbeing`, without the limits a parent sets
+Runa Tuna runs the same file, checked in a session by `runa/wellbeing`, and by `runa/parent` for the limits a parent sets

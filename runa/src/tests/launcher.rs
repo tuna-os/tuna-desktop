@@ -3,7 +3,7 @@
 use std::sync::{Arc, Mutex};
 
 use rune::edit::Mods;
-use rune::{GesturePhase, Tx, WheelEvent};
+use rune::{GesturePhase, TouchPhase, Tx, WheelEvent};
 
 use super::*;
 use crate::app_menu::{self, Anchor, Command, Menu, Row};
@@ -15,6 +15,7 @@ use crate::launcher::Folder;
 use crate::launcher_entries::Entry as Marks;
 use crate::results::{Hit, Program, Section};
 use crate::sheet::{self, Sheet};
+use crate::spot::Spot;
 
 pub fn grid(s: Session) -> Surface<Grid> {
     let size = (s.screen.0, app_grid::height(s.screen));
@@ -384,6 +385,7 @@ fn a_menu_is_used_with_the_keyboard_and_the_pointer() {
             Row::Item("Unpin".into(), Command::TogglePin),
         ],
         at: Anchor {
+            on: Spot::primary((1280.0, 800.0)),
             icon: [600.0, 700.0, 76.0, 76.0],
             what: crate::zoom::What::Tile(96.0),
             side: app_menu::Side::Above,
@@ -592,6 +594,7 @@ fn the_surface_of_a_menu_goes_by_its_app() {
         app: app.id,
         rows: Vec::new(),
         at: Anchor {
+            on: Spot::primary((1280.0, 800.0)),
             icon: [0.0; 4],
             what: crate::zoom::What::Tile(96.0),
             side: app_menu::Side::Beside,
@@ -654,6 +657,110 @@ fn pages_go_with_the_fingers() {
     assert_eq!(swipe(-300.0, GesturePhase::Moved), (start - 300.0, 0));
     assert_eq!(swipe(-400.0, GesturePhase::Moved), (start - 700.0, 0));
     assert_eq!(swipe(0.0, GesturePhase::Ended).1, 1);
+}
+
+/// A finger that comes down at `from`, rests, goes by each of these a hundredth of a second, and
+/// lifts.
+fn finger<T: 'static>(s: &mut Surface<T>, from: (f32, f32), rest: f32, moves: &[(f32, f32)]) {
+    let ((mut x, mut y), mut time) = (from, 5.0);
+    s.runtime.touch(1, TouchPhase::Started, x, y, time);
+    s.runtime.frame(rest.into());
+    time += f64::from(rest);
+    for (dx, dy) in moves {
+        (x, y, time) = (x + dx, y + dy, time + 0.01);
+        s.runtime.touch(1, TouchPhase::Moved, x, y, time);
+        s.runtime.frame(0.01);
+    }
+    s.runtime.touch(1, TouchPhase::Ended, x, y, time);
+    s.settle();
+}
+
+const LEFT: [(f32, f32); 5] = [(-30.0, 2.0); 5];
+const RIGHT: [(f32, f32); 5] = [(30.0, 2.0); 5];
+
+#[test]
+fn a_finger_on_the_screen_turns_pages() {
+    let mut grid = grid(many());
+    // On an app, on nothing, on an arrow and on a dot.
+    let app = grid.at("app-app03");
+    let bare = (app.0 + 62.0, app.1);
+    for (from, moves, page) in [
+        (app, LEFT, 1),
+        (bare, LEFT, 2),
+        (bare, LEFT, 2),
+        (grid.at("dot-0"), RIGHT, 1),
+        (grid.at("next-page"), RIGHT, 0),
+    ] {
+        finger(&mut grid, from, 0.01, &moves);
+        assert_eq!((grid.runtime.state.page, grid.commands()), (page, vec![]));
+        assert!(grid.runtime.state.drag.held.is_none());
+    }
+    // It has the pages, and a short way back takes them to where they were.
+    let (x, y) = grid.at("app-app00");
+    grid.runtime.touch(1, TouchPhase::Started, x, y, 9.0);
+    grid.runtime.touch(1, TouchPhase::Moved, x - 100.0, y, 9.1);
+    grid.runtime.frame(0.01);
+    assert_eq!(grid.at("app-app00").0, x - 100.0);
+    grid.runtime.touch(1, TouchPhase::Cancelled, x, y, 9.2);
+    grid.settle();
+    assert_eq!((grid.runtime.state.page, grid.at("app-app00").0), (0, x));
+    // Down is no way to another page.
+    finger(&mut grid, bare, 0.01, &[(2.0, 30.0), (-60.0, 0.0)]);
+    assert_eq!(grid.runtime.state.page, 0);
+    // A mouse doesn't turn them.
+    grid.drag("next-page", &[(bare.0 - 300.0, bare.1)]);
+    grid.drop(bare);
+    assert_eq!(grid.runtime.state.page, 0);
+}
+
+#[test]
+fn a_finger_still_starts_apps_opens_menus_and_carries_apps() {
+    let mut grid = grid(many());
+    let at = grid.at("app-app03");
+    finger(&mut grid, at, 0.05, &[]);
+    assert_eq!(grid.commands(), [Cmd::OpenApp(id(3))]);
+    finger(&mut grid, at, 0.6, &[]);
+    let sent = grid.commands();
+    assert!(
+        matches!(&sent[..], [Cmd::Launcher(Do::Menu(app, _))] if *app == id(3)),
+        "{sent:?}"
+    );
+    // After a rest, or up and down at once: beside the app after the next one.
+    let (_, y) = grid.at("app-app05");
+    let to = grid.at("app-app05").0 - at.0 + 50.0;
+    for (rest, moves) in [
+        (0.3, [(20.0, 0.0), (to - 20.0, y - at.1)]),
+        (0.01, [(0.0, 20.0), (to, y - at.1 - 20.0)]),
+    ] {
+        let mut grid = self::grid(many());
+        finger(&mut grid, at, rest, &moves);
+        let sent = grid.commands();
+        let [Cmd::Launcher(Do::Arrange(pages))] = &sent[..] else {
+            panic!("{sent:?}");
+        };
+        assert_eq!(pages[0][5], "app03.desktop");
+        assert_eq!(grid.runtime.state.page, 0);
+    }
+}
+
+#[test]
+fn a_finger_turns_the_pages_of_a_folder() {
+    let mut s = with_folder(12);
+    s.launcher.folder = Some("tools".into());
+    let mut sheet = sheet(s);
+    let app = sheet.at("app-app04");
+    for from in [app, (app.0 + 78.0, app.1)] {
+        finger(&mut sheet, from, 0.01, &LEFT);
+        assert_eq!((sheet.runtime.state.page, sheet.commands()), (1, vec![]));
+        finger(&mut sheet, from, 0.01, &RIGHT);
+        assert_eq!((sheet.runtime.state.page, sheet.commands()), (0, vec![]));
+    }
+    finger(&mut sheet, app, 0.05, &[]);
+    assert_eq!(sheet.commands(), [Cmd::OpenApp(id(4))]);
+    // Out of the folder after a rest.
+    finger(&mut sheet, app, 0.3, &[(-20.0, 0.0), (-550.0, 0.0)]);
+    let out = Do::Out("tools".into(), id(4));
+    assert_eq!(sheet.commands(), [Do::CloseFolder, out].map(Cmd::Launcher));
 }
 
 fn seen<T: 'static>(rt: &Runtime<T>, key: &str) -> Option<rune::ElementInfo> {

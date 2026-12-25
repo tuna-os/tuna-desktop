@@ -15,6 +15,7 @@ is unlocked. Runa draws the screen and passes on what is typed:
 |---|---|
 | `runa/src/lock.rs` | The clock, the question, and one `ext-session-lock-v1` surface for each monitor, through Rune's client |
 | `runa/src/auth.rs` | The questions, answers and messages, on the session thread: the crate `tuna-auth-prompt`, which the GTK shell and the login screen use too |
+| `runa/src/shield.rs` | What is in the place of the question once the time a parent allows is up, and a parent's approval of more |
 
 The field is Rune's `SecretInput`, except for a question whose answer may be seen. It starts empty
 when that changes, so that nothing typed masked is shown. An answer is moved out of the field, which
@@ -32,6 +33,7 @@ about its type.
 | 3. The password is never logged, never in `Session`, never in the accessibility tree | `runa/locks`, `tests.rs` |
 | 4. Every monitor is covered, also one that is plugged in while locked | `runa/lock-monitors`, under sway, and `lock.rs`'s tests. Not tried with Tuna's own compositor, which has one monitor when it is a window. Past eight, one stays blank |
 | 5. It works with a screen reader, the on-screen keyboard and other keyboard layouts | Names and roles are there. `runa/methods` types a password with another layout, and with an [input method](prompts.md#input-methods) that is not to get it. Orca was not tried, and the on-screen keyboard does not come here |
+| 6. While the time a parent allows is up, nothing unlocks: no password leaves the lock screen, and the compositor would refuse the right one | `runa/parent`; `auth.rs`'s and `tests.rs`'s tests; for the compositor, `auth_owner_runtime.rs` |
 
 `runa/locks` runs a session with a password of its own (libpam-wrapper) and tries a wrong
 password, none, shortcuts, a shell that is stopped or killed, and the right one, with an app behind
@@ -55,6 +57,24 @@ GNOME's settings decide, and Runa passes them on as the GTK shell does, with the
   the power menu
 
 `runa/policy` checks these. The compositor locks on the lock key itself, whichever program has it.
+
+## The time a parent allows
+
+With malcontent's limits for a child's account the session locks when the time is up
+(`crates/shell-gtk/src/malcontent.rs` and `wellbeing.rs`, the GTK shell's files). The compositor is
+told, and unlocks for nobody until it hears that the limit has ended. Losing malcontent, or the shell,
+doesn't end it. A shell that has just started tells the compositor nothing before it knows better.
+
+The lock screen has GNOME's shield in the place of the question. It takes no text and no Enter, so a
+password typed blindly goes nowhere. Its button, Ignore, never gets the keys by itself. It has
+malcontent ask a parent for more time, and malcontent asks polkit. That one question of polkit's
+(`org.freedesktop.Malcontent.SessionLimits.Extend`) shows on the lock screen, in
+[its own dialog](prompts.md); all others wait for the unlock. Answering it unlocks nothing: the limit
+ends when malcontent says so, and then the password is asked for as always.
+
+`runa/parent` tries it with stand-ins for malcontent, AccountsService and polkit: the right password,
+Enter, a shell that is killed, malcontent gone, the child's own password for the parent's, and a
+parent's no. The real ones were not tried, nor was a computer with logind.
 
 ## After a crash
 

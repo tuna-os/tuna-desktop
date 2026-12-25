@@ -18,6 +18,7 @@ use crate::keynav::{self, At, Keys, Place, Step};
 use crate::launcher::Do;
 use crate::launcher_entries::accessible_name;
 use crate::session::{App, Cmd, Cmds, Session};
+use crate::spot::Spot;
 use crate::words::{tr, tr_or};
 use crate::{grid, results, zoom};
 
@@ -139,7 +140,8 @@ impl Search {
     fn open(&self, id: &str, tx: &mut Tx) {
         let (key, origin) = (format!("app-{id}"), Self::origin(&self.session));
         let what = zoom::What::Tile(96.0);
-        zoom::launch::<Search>(&key, origin, &self.session, (id, false), what, tx);
+        let from = (Spot::primary(self.session.screen), origin);
+        zoom::launch::<Search>(&key, from, &self.session, (id, false), what, tx);
         self.cmds.send(Cmd::OpenApp(id.to_owned()));
     }
 
@@ -267,8 +269,8 @@ pub fn search(s: &Search, cx: &mut Cx<Search>) -> El {
             tile,
             &app.id,
             |s: &Search| {
-                let origin = Search::origin(&s.session);
-                (origin, Side::Beside, zoom::What::Tile(96.0))
+                let (on, what) = (Spot::primary(s.session.screen), zoom::What::Tile(96.0));
+                (on, Search::origin(&s.session), Side::Beside, what)
             },
             |s: &Search| &s.cmds,
         )
@@ -433,6 +435,9 @@ pub struct Dash {
     pub places: Places,
     /// Its surface.
     pub own: Option<OverlayHandle<Dash>>,
+    /// The connector of the monitor it is a further dock on. That one has everything but the
+    /// keyboard and dragging.
+    pub further: Option<String>,
 }
 
 impl Dash {
@@ -450,6 +455,7 @@ impl Dash {
             here: true,
             places: Places::default(),
             own: None,
+            further: None,
         }
     }
 }
@@ -603,7 +609,10 @@ pub fn dash_view(d: &Dash, cx: &mut Cx<Dash>) -> El {
         .w_full()
         .h_full()
         .key("dock")
-        .on_hover_change(|d: &mut Dash, on, _| d.cmds.send(Cmd::Dock(dock::Do::Over(on))))
+        .on_hover_change(|d: &mut Dash, on, _| {
+            let output = d.on().output;
+            d.cmds.send(Cmd::Dock(dock::Do::Over(output, on)));
+        })
         .child(bar);
     if dock.prefs.scroll == Scroll::SwitchWorkspace {
         page = page.on_wheel(|d: &mut Dash, w, tx| d.wheel(None, w, tx));

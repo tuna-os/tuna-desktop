@@ -25,6 +25,7 @@ use crate::launcher::{Do, View};
 use crate::launcher_entries::{Entry as Marks, app_key};
 use crate::lock_notifications::MediaAction;
 use crate::monitors;
+use crate::mount_rules::parse_pim;
 use crate::network_agent::WifiSecret;
 use crate::network_secrets::Field;
 use crate::notices::{Icon, Notice, Player};
@@ -36,6 +37,7 @@ use crate::secret::{Typed, never};
 use crate::sensors::Follow;
 use crate::services::Ask;
 use crate::shortcuts_overlay::Entry;
+use crate::spot::{Screen, Spot};
 use crate::switcher::Switcher;
 use crate::tiles::Tiles;
 use crate::tray::{TrayAsk, TrayItem};
@@ -198,6 +200,10 @@ pub struct LockView {
     /// Counts how often what was typed had to go, and answers were wrong.
     pub clears: u32,
     pub wiggles: u32,
+    /// The time a parent allows is up: [`crate::shield`] is in the place of the question.
+    pub limit: bool,
+    /// A parent is asked for more time.
+    pub approval: Option<Prompt>,
 }
 
 impl Default for LockView {
@@ -216,6 +222,8 @@ impl Default for LockView {
             ask: None,
             clears: 0,
             wiggles: 0,
+            limit: false,
+            approval: None,
         }
     }
 }
@@ -494,6 +502,12 @@ impl Session {
         marks.copied().unwrap_or_default()
     }
 
+    /// The monitor of the overview's dash, which is a dock's where there is one.
+    pub fn dash_spot(&self) -> Spot {
+        let first = self.dock.as_ref().and_then(|d| d.docks.first());
+        first.map_or_else(|| Spot::primary(self.screen), |d| d.on.clone())
+    }
+
     /// Pinned apps, then running ones, as GNOME's dash orders them.
     pub fn dash(&self) -> Vec<DashItem> {
         let windows = |app: &str| -> Vec<u64> {
@@ -599,6 +613,8 @@ pub struct Ending {
     pub install: Option<bool>,
     /// The battery may not last for them.
     pub low_battery: bool,
+    /// The computer can restart into its boot menu, which Alt offers.
+    pub boot_menu: bool,
     /// Who else is signed in, with a picture.
     pub people: Vec<(String, Icon)>,
 }
@@ -632,7 +648,18 @@ pub struct Prompt {
     pub body: String,
     /// Whose password it is, and whether that is the administrator.
     pub user: Option<(String, bool)>,
+    /// Check boxes above the fields, none of them checked at first.
+    pub options: Vec<String>,
+    /// With the last option checked there is nothing to type here: what to do instead, and the
+    /// button for that, if there is one.
+    pub instead: Option<(String, Option<String>)>,
     pub fields: Vec<PromptField>,
+    /// It is answered with one of the `choices`, in place of `cancel` and `ok`.
+    pub choosing: bool,
+    /// Buttons, each with the number it answers. The first has the keys.
+    pub choices: Vec<(i32, String)>,
+    /// The apps it is about: their ids and names.
+    pub apps: Vec<(String, String)>,
     /// A check box: its label, and whether it starts out checked.
     pub check: Option<(String, bool)>,
     pub error: Option<String>,
@@ -684,6 +711,8 @@ pub enum Needs {
     #[default]
     Nothing,
     Something,
+    /// VeraCrypt's number, or nothing.
+    Pim,
     /// What this network takes: a SIM card's PIN, or what is right for its kind of password.
     Network {
         pin: bool,
@@ -697,6 +726,7 @@ impl PromptField {
             _ if self.kind == (FieldKind::Secret { known: true }) && text.is_empty() => true,
             Needs::Nothing => true,
             Needs::Something => !text.is_empty(),
+            Needs::Pim => parse_pim(text).is_some(),
             // The rules are the agent's, which knows a field that is only for reading by its
             // missing key.
             Needs::Network { pin, validator } => Field {
@@ -770,12 +800,20 @@ pub enum Cmd {
     ClosePrompt,
     /// Cancels a [`Prompt`].
     Refuse(u64),
+    /// Picks one of a [`Prompt`]'s choices, by its number.
+    Pick(u64, i32),
+    /// Goes elsewhere with what a [`Prompt`] asks for.
+    Instead(u64),
+    /// Asks a parent for more time, on the lock screen.
+    MoreTime,
     /// Answers a question for permission.
     Permit(u64, Choice),
     /// The lock screen was refused or taken away while the session is still locked.
     LockAgain,
     /// Monitors came or went, and took the surfaces on them along.
     Displays,
+    /// The monitors that surfaces can be put on.
+    Screens(Vec<Screen>),
     /// Asks the session thread for a sign of life: see `guard::watch`.
     Alive,
     ToggleOverview,
@@ -864,6 +902,8 @@ pub enum Cmd {
     SwitchUser,
     /// The answer to the end-session dialog. `None` is Cancel.
     EndSession(Option<PowerAction>),
+    /// Restarts into the boot menu, from that dialog.
+    BootOptions,
     /// The check box of that dialog.
     InstallUpdates(bool),
     KeepDisplays(bool),
@@ -902,11 +942,12 @@ pub enum Cmd {
 pub enum Answer {
     /// For the question of the lock screen.
     Unlock(Typed),
-    /// For a [`Prompt`]: its number, a value for each field, and the check mark.
+    /// For a [`Prompt`]: its number, a value for each field, the check mark, and the options.
     Prompt {
         id: u64,
         values: Vec<Typed>,
         check: bool,
+        options: Vec<bool>,
     },
 }
 
@@ -956,11 +997,14 @@ mod tests {
         said += &say(&asked(), ui.click("ok"));
         let sent = ui.answers.try_recv().expect("it is answered");
         said += &format!("{sent:?}\n");
-        let Answer::Prompt { id, values, check } = sent else {
+        let Answer::Prompt {
+            id, values, check, ..
+        } = sent
+        else {
             panic!("{sent:?} is for the lock screen");
         };
         let got = values.iter().map(|v| v.expose(str::to_owned)).collect();
-        p.reply(id, values, check);
+        p.reply(id, values, check, &[]);
         let after = Session {
             prompt: p.first(),
             ..Default::default()

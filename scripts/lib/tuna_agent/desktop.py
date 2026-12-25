@@ -38,6 +38,9 @@ KEYS = {"enter": "Return", "return": "Return", "esc": "Escape", "escape": "Escap
         "pagedown": "Next", "home": "Home", "end": "End", "super": "super", "meta": "super",
         "win": "super", "ctrl": "ctrl", "control": "ctrl", "alt": "alt", "shift": "shift",
         "print": "Print", "menu": "Menu"}
+# By their place on a PC keyboard: xdotool finds F9 on a level of its key that takes Alt with some
+# versions of the keyboard layouts, and presses that too.
+KEYS |= {f"f{n}": str(66 + n if n < 11 else 84 + n) for n in range(1, 13)}
 
 
 def role_of(role):

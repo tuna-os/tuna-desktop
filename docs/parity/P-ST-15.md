@@ -121,3 +121,4 @@ The on-screen keyboard still types only into the unlock prompt, so that dialog n
 While session limits are on, reached or not, the run dialog (`crates/shell-gtk/src/run_dialog.rs`) runs its internal commands `r` and `restart` as ordinary command lines, as GNOME does under parental controls;
 it goes by the last policy read, so losing timerd or AccountsService does not bring them back.
 `G-WELLBEING-PARENTAL` types `r` there with limits on: the dialog says "Command not found" and the shell keeps running.
+Runa Tuna runs the same files for the limits and for which polkit requests wait, with a shield of its own; `runa/parent` checks them in a session with the same stand-ins.

@@ -14,7 +14,7 @@ output HEADLESS-1 resolution 1280x800 position 0,0
 output HEADLESS-2 resolution 1600x900 position 1280,0
 output * bg #003a87 solid_color
 EOF
-WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=2 WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 \
+WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1 WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 \
     setsid sway -c "$dir/config" >"$dir/sway.log" 2>&1 &
 sway=$!
 mkfifo "$dir/says"
@@ -37,6 +37,8 @@ for _ in {1..50}; do
     sleep 0.1
 done
 export SWAYSOCK
+# Later than the first: some versions of sway tell of two at once in the other order.
+swaymsg create_output >/dev/null
 setsid dbus-run-session -- "$runa" >"$dir/runa.log" 2>&1 &
 runa_pid=$!
 
