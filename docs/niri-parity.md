@@ -355,8 +355,9 @@ explicit: fullscreen requests and Super+Shift+F cover the whole output and
 hide the panel, restoring the column's width on exit; maximize requests make
 the column full width, as Super+F does, and unmaximize restores its width.
 A full-width column's client is told it is maximized and draws no resize
-border, so the compositor takes a drag or double click within 12 px beside the
-column as one on its left or right edge;
+border, so the compositor stands in for it in the gap just outside the column,
+up to 10 px and never more than the gap: it shows the resize cursor there and
+takes a drag or double click as one on that edge;
 edge tiling requests still keep the column's current width. With
 `workspaces-only-on-primary` on, the default, there is one strip using the
 primary output area; with it off, every output has its own, on GNOME's one

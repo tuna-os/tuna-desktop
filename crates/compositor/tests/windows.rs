@@ -14142,8 +14142,8 @@ fn left_button(f: &mut ThreeFixture, pressed: bool, time: u32) {
     );
 }
 
-/// A full-width column is told it is maximized, so its client draws no
-/// resize border: the gap beside it is its border instead (#3242).
+/// The gap beside a full-width column shows a resize cursor, and a drag from
+/// there may land on the width the column had before it went full (#3242).
 #[test]
 fn full_width_strip_column_is_resized_by_the_gap_beside_it() {
     let mut f = edge_preview_strip();
@@ -14182,6 +14182,202 @@ fn full_width_strip_column_is_resized_by_the_gap_beside_it() {
     f.manager
         .pointer_motion(&mut f.comp.state, (1067.0, 416.0).into(), 9_200);
     assert_eq!(f.manager.hover_cursor(&f.comp.state), None);
+}
+
+/// Press and release the left button at `at`.
+fn click_at(f: &mut ThreeFixture, at: (f64, f64), time: u32) {
+    f.manager.pointer_motion(&mut f.comp.state, at.into(), time);
+    left_button(f, true, time + 1);
+    left_button(f, false, time + 2);
+}
+
+/// The gap is the border of the shown tab, not of a tab behind it.
+#[test]
+fn the_gap_beside_a_full_width_tabbed_column_leaves_the_shown_tab() {
+    let mut f = three_tabs();
+    let b = f.id_b;
+    full_width(&mut f, &[b]);
+    let frame = f.manager.geometry(b).unwrap();
+    assert_eq!(frame.size.w, 1248);
+    let x = f64::from(frame.loc.x + frame.size.w + 3);
+    let y = f64::from(frame.loc.y + 300);
+    // A click, a double click, then a drag.
+    for time in [10_000, 20_000, 20_100] {
+        click_at(&mut f, (x, y), time);
+        assert_eq!(f.manager.model().focused(), Some(b), "at {time}");
+    }
+    assert!(f.manager.focus(&mut f.comp.state, Some(b)));
+    f.manager
+        .pointer_motion(&mut f.comp.state, (x, y).into(), 30_000);
+    left_button(&mut f, true, 30_001);
+    f.manager
+        .pointer_motion(&mut f.comp.state, (x - 100.0, y).into(), 30_002);
+    left_button(&mut f, false, 30_003);
+    assert_eq!(f.manager.model().focused(), Some(b));
+    assert!(f.manager.tab_hidden_ids().contains(&f.id_a));
+    assert!(!f.manager.tab_hidden_ids().contains(&b));
+}
+
+/// A column that runs off its output has no border on the next one.
+#[test]
+fn a_full_width_column_has_no_border_on_the_neighbouring_output() {
+    let mut f = two_output_windows();
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    let (a, b) = (f.id_a, f.id_b);
+    full_width(&mut f, &[b]);
+    assert!(f.manager.focus(&mut f.comp.state, Some(a)));
+    f.manager.step_strip_view(0.0);
+    let frame = f.manager.geometry(b).unwrap();
+    let right = frame.loc.x + frame.size.w;
+    assert_eq!(right, 1896, "B runs off the primary");
+    let at = (f64::from(right + 3), f64::from(frame.loc.y + 100));
+    f.manager
+        .pointer_motion(&mut f.comp.state, at.into(), 10_000);
+    assert_eq!(f.manager.hover_cursor(&f.comp.state), None);
+    left_button(&mut f, true, 10_001);
+    assert!(!f.manager.grab_active());
+    left_button(&mut f, false, 10_002);
+    assert_eq!(f.manager.model().focused(), Some(a));
+}
+
+/// Every output's strip has the border, not only the focused window's.
+#[test]
+fn a_full_width_column_on_an_output_without_focus_is_resized_by_the_gap() {
+    let mut f = two_output_windows();
+    let (a, b) = (f.id_a, f.id_b);
+    move_right(&mut f, b);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    full_width(&mut f, &[b]);
+    assert!(f.manager.focus(&mut f.comp.state, Some(a)));
+    f.manager.step_strip_view(0.0);
+    let frame = f.manager.geometry(b).unwrap();
+    assert_eq!((frame.loc.x, frame.size.w), (1296, 992));
+    let x = f64::from(frame.loc.x + frame.size.w + 3);
+    let y = f64::from(frame.loc.y + 100);
+    f.manager
+        .pointer_motion(&mut f.comp.state, (x, y).into(), 10_000);
+    assert_eq!(
+        f.manager.hover_cursor(&f.comp.state),
+        Some(smithay::input::pointer::CursorIcon::EResize)
+    );
+    left_button(&mut f, true, 10_001);
+    f.manager
+        .pointer_motion(&mut f.comp.state, (x - 200.0, y).into(), 10_002);
+    left_button(&mut f, false, 10_003);
+    assert_eq!(width_of(&f, b), 792);
+}
+
+/// A parent its modal dialog blocks has no border to drag: a press there is
+/// one on the blocked window, as on any window's border.
+#[test]
+fn a_blocked_parent_is_not_resized_by_the_gap_beside_it() {
+    let mut f = strip3();
+    let (a, b) = (f.id_a, f.id_b);
+    full_width(&mut f, &[a]);
+    let qh = f.queue_a.handle();
+    let surface = f
+        .client_a
+        .compositor
+        .as_ref()
+        .unwrap()
+        .create_surface(&qh, ());
+    let xdg = f
+        .client_a
+        .xdg_base
+        .as_ref()
+        .unwrap()
+        .get_xdg_surface(&surface, &qh, ());
+    let top = xdg.get_toplevel(&qh, ());
+    top.set_title("modal".into());
+    top.set_parent(f.client_a.toplevel.as_ref());
+    let dialog = f
+        .client_a
+        .dialogs
+        .as_ref()
+        .unwrap()
+        .get_xdg_dialog(&top, &qh, ());
+    dialog.set_modal();
+    surface.commit();
+    sync_three(&mut f);
+    f.manager.reconcile(&mut f.comp.state);
+    let child = f
+        .manager
+        .model()
+        .windows()
+        .find(|w| w.title == "modal")
+        .unwrap()
+        .id;
+    f.manager.step_strip_view(0.0);
+    // Focus elsewhere, so that the press has to bring the dialog forward.
+    assert!(f.manager.focus(&mut f.comp.state, Some(b)));
+    assert!(f.manager.focus(&mut f.comp.state, Some(child)));
+    f.manager.step_strip_view(0.0);
+    let frame = f.manager.geometry(a).unwrap();
+    assert_eq!(frame.size.w, 1248);
+    let x = f64::from(frame.loc.x + frame.size.w + 3);
+    let y = f64::from(frame.loc.y + 100);
+    f.manager
+        .pointer_motion(&mut f.comp.state, (x, y).into(), 10_000);
+    assert_eq!(f.manager.hover_cursor(&f.comp.state), None);
+    left_button(&mut f, true, 10_001);
+    assert!(!f.manager.grab_active());
+    f.manager
+        .pointer_motion(&mut f.comp.state, (x - 200.0, y).into(), 10_002);
+    left_button(&mut f, false, 10_003);
+    assert_eq!(width_of(&f, a), 1248);
+    assert_eq!(f.manager.model().focused(), Some(child));
+}
+
+/// A press on the border checks the window is alive, in the gap too.
+#[test]
+fn a_press_in_the_gap_beside_a_full_width_column_pings_its_client() {
+    let mut f = strip3();
+    let a = f.id_a;
+    full_width(&mut f, &[a]);
+    f.manager.set_check_alive_timeout(5000);
+    assert!(f.manager.focus(&mut f.comp.state, Some(a)));
+    f.manager.step_strip_view(0.0);
+    // Answer what focusing sent, so that the next ping is the press's.
+    for _ in 0..2 {
+        sync_three(&mut f);
+    }
+    f.manager
+        .run_alive_checks(&mut f.comp.state, std::time::Instant::now(), false);
+    let pings = f.client_a.pings.len();
+    let frame = f.manager.geometry(a).unwrap();
+    let at = (
+        f64::from(frame.loc.x + frame.size.w + 3),
+        f64::from(frame.loc.y + 100),
+    );
+    click_at(&mut f, at, 10_000);
+    sync_three(&mut f);
+    assert_eq!(f.client_a.pings.len(), pings + 1);
+}
+
+/// A window of one size has no resize border, and no resize cursor.
+#[test]
+fn a_fixed_size_full_width_column_has_no_border_in_the_gap() {
+    let mut f = strip3();
+    let a = f.id_a;
+    full_width(&mut f, &[a]);
+    let frame = f.manager.geometry(a).unwrap();
+    let toplevel = f.client_a.toplevel.as_ref().unwrap();
+    toplevel.set_min_size(frame.size.w, frame.size.h);
+    toplevel.set_max_size(frame.size.w, frame.size.h);
+    f.client_a.surface.as_ref().unwrap().commit();
+    sync_three(&mut f);
+    f.manager.reconcile(&mut f.comp.state);
+    f.manager.step_strip_view(0.0);
+    let frame = f.manager.geometry(a).unwrap();
+    let at = (
+        f64::from(frame.loc.x + frame.size.w + 3),
+        f64::from(frame.loc.y + 100),
+    );
+    f.manager
+        .pointer_motion(&mut f.comp.state, at.into(), 10_000);
+    assert_eq!(f.manager.hover_cursor(&f.comp.state), None);
+    left_button(&mut f, true, 10_001);
+    assert!(!f.manager.grab_active());
 }
 
 /// Three half-width columns, the view at the strip's start: A and B are
