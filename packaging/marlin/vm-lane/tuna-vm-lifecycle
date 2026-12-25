@@ -879,7 +879,8 @@ KEYRING_LOGIN = "/org/freedesktop/secrets/collection/login"
 KEYRING_PROMPT_LAYER = "tuna-keyring-prompt"
 KEYRING_STATE = pathlib.Path("/run/tuna-vm-keyring.json")
 # The fixture account's public password, which the lane types. keyring-stop
-# gives it to the daemon only when no unlock opened the keyring again.
+# gives it to the daemon only when no unlock opened the keyring again, as
+# V-LOCK-FPRINT's keyring-unlock does.
 KEYRING_FIXTURE_PASSWORD = "tuna"
 # One bus connection per operation: gnome-keyring drops a caller's session
 # with its connection, so busctl cannot store or read an item. A secret goes
@@ -2523,6 +2524,8 @@ FIXTURE_ACTIONS = {"usbguard-start": usbguard_start, "usbguard-observe": usbguar
                    "smartcard-stop": smartcard_stop,
                    "keyring-start": keyring_start, "keyring-state": keyring_state, "keyring-store": keyring_store,
                    "keyring-lock": lambda: keyring_client("lock"), "keyring-read": keyring_read,
+                   # V-LOCK-FPRINT's own cleanup: it stores no item, so keyring-stop leaves it alone.
+                   "keyring-unlock": lambda: keyring_client("unlock", KEYRING_FIXTURE_PASSWORD),
                    "keyring-records": keyring_records, "keyring-stop": keyring_stop,
                    "userswitch-start": userswitch_start, "userswitch-observe": userswitch_observe,
                    "userswitch-activate": userswitch_activate, "userswitch-stop": userswitch_stop,
