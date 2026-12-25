@@ -207,9 +207,10 @@ def analyze(packets, config):
                 wrong("mdns-field" if side == "host" else "helper-not-query", f"{side}: {error}")
                 continue
             if kind == "query":
-                if side == "helper":
-                    seen.add("a helper query after the invitation stopped waiting"
-                             if time > config.stopped_at else "a helper query before that")
+                # None is required before that: the mDNS crate drops its own
+                # query in a round in which it heard one.
+                if side == "helper" and time > config.stopped_at:
+                    seen.add("a helper query after the invitation stopped waiting")
             elif side == "helper":
                 wrong("helper-not-query", "the helper sent records")
             elif time > config.stopped_at:
@@ -234,7 +235,6 @@ def analyze(packets, config):
             wrong("mdns-field", f"more than one {key} for one invitation")
     for control in (
         "a host announcement",
-        "a helper query before that",
         "a helper query after the invitation stopped waiting",
         "pairing traffic from the host",
         "pairing traffic from the helper",

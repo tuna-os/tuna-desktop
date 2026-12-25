@@ -2241,7 +2241,9 @@ jobs:
           fi
       # The same pairing by two built tuna-assisted binaries on an isolated
       # network with a packet capture (#1825, ADR 0023 step 3c-i). Root makes
-      # the namespaces; none of them has a link to the runner's network.
+      # the namespaces; on a runner pod, whose root has no NET_ADMIN, the proof
+      # returns to the runner's user and makes a user namespace. Neither has a
+      # link to the runner's network.
       - name: Verify attended-help pairing on an isolated network
         if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
         timeout-minutes: 15

@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
-"""The capture rules of the attended-help network proof, on synthetic packets."""
+"""The capture rules of the attended-help network proof, on synthetic packets,
+and how the proof gets the privileges it needs."""
 
+import importlib.machinery
+import importlib.util
 import ipaddress
 import struct
 import sys
@@ -9,6 +12,17 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import tuna_assist_net_capture as capture  # noqa: E402
+
+
+def load_proof():
+    path = str(Path(__file__).resolve().parents[1] / "tuna-assist-net-proof")
+    loader = importlib.machinery.SourceFileLoader("assist_net_proof", path)
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(module)
+    return module
+
+
+proof = load_proof()
 
 HOST = ipaddress.IPv4Address("10.231.0.2")
 HELPER = ipaddress.IPv4Address("10.231.0.3")
@@ -149,9 +163,14 @@ class Capture(unittest.TestCase):
         self.refused("helper-not-query", (4.0, mdns(HELPER, answer(address=HELPER))))
         self.refused("helper-not-query", (4.0, mdns(HELPER, query() + b"x")))
 
+    def test_a_helper_that_heard_the_host_before_it_had_to_ask_passes(self):
+        # The mDNS crate drops its own query in a round in which it heard one.
+        packets = [p for at, p in enumerate(good()) if at != 3]
+        self.assertEqual(capture.analyze(packets, CONFIG), [])
+
     def test_each_missing_positive_control_fails(self):
-        self.assertEqual(len(capture.analyze([], CONFIG)), 5)
-        for gone in (1, 3, 4, 5, 6):
+        self.assertEqual(len(capture.analyze([], CONFIG)), 4)
+        for gone in (1, 4, 5, 6):
             packets = [p for at, p in enumerate(good()) if at != gone]
             violations = capture.analyze(packets, CONFIG)
             self.assertEqual(len(violations), 1, (gone, violations))
@@ -164,6 +183,39 @@ class Capture(unittest.TestCase):
         for bad in (b"", data[:-1], data + b"x", header + struct.pack("<IIII", 7, 0, 3, 9) + b"abc"):
             with self.assertRaises(capture.Malformed):
                 capture.read_pcap(bad)
+
+
+class Privileges(unittest.TestCase):
+    # CapEff of root on a machine, and in a container with SYS_ADMIN added to
+    # the default set, as on the tuna-ci runner pods: no NET_ADMIN.
+    FULL = 0x000001FFFFFFFFFF
+    POD = 0x00000000A82425FB
+    SUDO = {"SUDO_UID": "1001", "SUDO_GID": "118"}
+
+    def plan(self, euid, effective, environ):
+        status = f"Name:\tpython3\nCapPrm:\t{self.FULL:016x}\nCapEff:\t{effective:016x}\n"
+        return proof.privileges(euid, status, environ)
+
+    def test_root_that_may_configure_the_network_uses_it(self):
+        self.assertEqual(self.plan(0, self.FULL, self.SUDO), (None, False))
+
+    def test_a_user_makes_a_user_namespace(self):
+        self.assertEqual(self.plan(1001, 0, {}), (None, True))
+        # Inherited variables are not a reason to change user.
+        self.assertEqual(self.plan(1001, 0, self.SUDO), (None, True))
+
+    def test_root_of_a_runner_pod_goes_back_to_the_user_that_called_sudo(self):
+        # Only that user's namespace can write the user's own directories.
+        self.assertEqual(self.plan(0, self.POD, self.SUDO), ((1001, 118), True))
+
+    def test_each_capability_the_proof_needs_counts(self):
+        for bit in (12, 13, 21):  # NET_ADMIN, NET_RAW, SYS_ADMIN.
+            with self.subTest(bit=bit):
+                self.assertEqual(self.plan(0, self.FULL & ~(1 << bit), {}), (None, True))
+
+    def test_root_without_a_caller_stays_root_in_a_user_namespace(self):
+        for environ in ({}, {"SUDO_UID": "0", "SUDO_GID": "0"}):
+            self.assertEqual(self.plan(0, self.POD, environ), (None, True))
 
 
 if __name__ == "__main__":

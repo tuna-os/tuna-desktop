@@ -7,7 +7,9 @@ driven through org.tunaos.Assist1. Their veth pairs meet at a bridge in a third
 namespace, which is also their default gateway and DNS server, and everything
 on it is captured. No namespace has a link to the machine's own network.
 
-Run it as root, or as a user who may make user namespaces. It needs ip,
+Run it as a user who may make user namespaces, or with sudo. Root that lacks a
+capability the proof needs, as in a container, makes a user namespace too, as
+the user who called sudo if there is one. It needs ip,
 tcpdump, dbus-daemon, unshare, nsenter and mount, and these built first:
 
     cargo build -p tuna-assisted --bins --examples
@@ -19,6 +21,7 @@ import base64
 import ipaddress
 import os
 import queue
+import re
 import shutil
 import signal
 import socket
@@ -46,6 +49,9 @@ CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 GRACE = 1.0
 # How long the network is watched once the invitation has stopped waiting.
 WATCH = 10.0
+# CAP_NET_ADMIN for the links, CAP_NET_RAW for the capture and CAP_SYS_ADMIN
+# for the namespaces and mounts.
+CAPABILITIES = 1 << 12 | 1 << 13 | 1 << 21
 
 processes = []
 
@@ -322,6 +328,21 @@ def inside(bin_dir, artifacts):
           "of requirement 6's fields while it waited, and the helper's queries")
 
 
+def privileges(euid, status, environ):
+    """((uid, gid) to become first, or None; whether to make a user namespace),
+    from the effective user, /proc/self/status and the environment."""
+    effective = int(re.search(r"^CapEff:\s*([0-9a-f]+)$", status, re.MULTILINE)[1], 16)
+    if euid == 0:
+        if effective & CAPABILITIES == CAPABILITIES:
+            return None, False
+        # A user namespace of root maps root alone, so it could not write what
+        # the caller of sudo owns. The caller's own namespace can.
+        caller = int(environ.get("SUDO_UID", "0"))
+        if caller:
+            return (caller, int(environ["SUDO_GID"])), True
+    return None, True
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--bin-dir", required=True, type=Path)
@@ -337,8 +358,14 @@ def main():
             if not path.is_file()]
         if missing:
             sys.exit(f"missing: {', '.join(missing)}")
+        become, user_namespace = privileges(
+            os.geteuid(), Path("/proc/self/status").read_text(), os.environ)
+        if become:
+            os.setgroups([])
+            os.setgid(become[1])
+            os.setuid(become[0])
         artifacts.mkdir(parents=True, exist_ok=True)
-        user = [] if os.geteuid() == 0 else ["--user", "--map-root-user"]
+        user = ["--user", "--map-root-user"] if user_namespace else []
         # A new network namespace before anything runs, so nothing can reach
         # the machine's own.
         os.execvp("unshare", [
