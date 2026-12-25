@@ -199,6 +199,18 @@ printf '%s\\n' "$GSETTINGS_SCHEMA_DIR"
             self.assertRegex(sh(script, self.dir).stdout, "^G-OSK-", call)
 
 
+class OskProofGateManifest(unittest.TestCase):
+    """The gtk-shell job rejects a passed gate the shard manifest leaves out."""
+
+    def test_every_osk_gate_is_in_the_shard_manifest(self):
+        manifest = (SCRIPTS / "lib/tuna-proof-shards.manifest").read_text()
+        listed = set(re.findall(r"^gtk-shell\tosk/assertions\.txt\t(\S+)$", manifest, re.M))
+        # `pass GATE ...`, or a "GATE pass ..." line written directly.
+        passed = set(re.findall(r"\bpass (G-[A-Z0-9-]+)|\b(G-[A-Z0-9-]+) pass ", OSK))
+        passed = {first or second for first, second in passed}
+        self.assertEqual(passed, listed)
+
+
 class NotificationExpandClick(Scratch):
     """CI's click on the drawn Expand button dismissed the date menu: record
     what the press met, and give the pointer time there before pressing."""
