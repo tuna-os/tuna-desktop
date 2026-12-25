@@ -10,6 +10,8 @@ pub mod location;
 mod secret;
 pub mod shortcut_consent;
 mod watch;
+pub mod window_list;
+pub mod windows_consent;
 
 pub use secret::Secret;
 pub use watch::watch_name;
