@@ -21,13 +21,12 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use gtk4::prelude::*;
-use gtk4::{self as gtk, gio, glib};
+use gio::prelude::*;
 
 use crate::bus_names::{bus_watch_name, NameWatch, WatchBus};
-use crate::mount_operation::{
-    apps_for_pids, PasswordDialog, PasswordResponse, QuestionDialog, DISMISSED,
-};
+use crate::mount_operation::{Host, PasswordDialog, QuestionDialog};
+use crate::mount_rules::{apps_for_pids, PasswordResponse, DISMISSED};
+use crate::NAME as SHELL;
 
 pub const NAME: &str = "org.gtk.MountOperationHandler";
 pub const PATH: &str = "/org/gtk/MountOperationHandler";
@@ -99,7 +98,7 @@ pub fn password_reply(answer: &PasswordResponse) -> glib::Variant {
         } => reply(
             HANDLED,
             &[
-                ("password", password.to_variant()),
+                ("password", password.expose().to_variant()),
                 ("password_save", save_value(*remember).to_variant()),
                 ("hidden_volume", hidden_volume.to_variant()),
                 ("system_volume", system_volume.to_variant()),
@@ -258,7 +257,7 @@ impl<V> Prompts<V> {
 }
 
 struct Handler {
-    app: gtk::Application,
+    app: Host,
     entries: RefCell<Prompts<Entry>>,
     /// A name watch per caller with a prompt open, so its prompts go when
     /// it leaves the bus.
@@ -347,7 +346,7 @@ impl Handler {
         dialog.set_response(Some(Rc::new(move |answer| {
             waiting.finish(&password_reply(&answer));
             // A cancel ends the prompt; an unlock leaves the dialog up for a re-ask.
-            if answer == PasswordResponse::Cancel {
+            if matches!(answer, PasswordResponse::Cancel) {
                 if let Some(me) = me.upgrade() {
                     let gone = me.entries.borrow_mut().remove(&key.0, &key.1);
                     if let Some(entry) = gone {
@@ -462,12 +461,12 @@ impl Handler {
     }
 }
 
-pub fn start(app: &gtk::Application) {
+pub fn start(app: &Host) {
     let Some(info) = gio::DBusNodeInfo::for_xml(XML)
         .ok()
         .and_then(|node| node.lookup_interface(NAME))
     else {
-        eprintln!("tuna-shell-gtk: mount operation handler interface did not parse");
+        eprintln!("{SHELL}: mount operation handler interface did not parse");
         return;
     };
     let handler = Rc::new(Handler {
@@ -538,11 +537,11 @@ pub fn start(app: &gtk::Application) {
                 })
                 .build();
             if let Err(e) = registered {
-                eprintln!("tuna-shell-gtk: mount operation handler object: {e}");
+                eprintln!("{SHELL}: mount operation handler object: {e}");
             }
         },
         |_, _| {},
-        |_, _| eprintln!("tuna-shell-gtk: {NAME} is owned elsewhere"),
+        |_, _| eprintln!("{SHELL}: {NAME} is owned elsewhere"),
     );
 }
 
@@ -613,7 +612,7 @@ mod tests {
     #[test]
     fn unlock_returns_the_gvfs_detail_keys() {
         let v = password_reply(&PasswordResponse::Unlock {
-            password: "hunter2".into(),
+            password: crate::network_secrets::Secret::new("hunter2".into()),
             remember: true,
             hidden_volume: false,
             system_volume: true,
