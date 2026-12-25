@@ -50,6 +50,9 @@ back. After every step it gates on the compositor state
   H-SCROLL-CLIP  in scroll mode, with B beside the primary A, a click on B
              where a column of A overflows does not focus that column
              (ADR 0019 slice 2)
+  H-SCROLL-OUTPUTS  in scroll mode with workspaces-only-on-primary off, each
+             client's column is in its own output's strip, and in the
+             primary's once that output is unplugged (ADR 0019 slice 3)
   H-TABLET-CYCLE  the stylus switch-monitor action of an emulated external
              tablet (uinput, ADR 0008) maps it to A, B, C, then the span of
              them all, and round again, the pen landing where each mapping
@@ -992,6 +995,61 @@ def run(args):
             plug(1, {0}, f"scroll clip: unplug {B}")
             return f"a click on {B} at {px},{py}, over column {column} of {A}, left focus on {after}"
 
+        def scroll_outputs():
+            """H-SCROLL-OUTPUTS: with workspaces-only-on-primary off, every
+            output has its own strip, and an unplugged one's columns join the
+            primary's (ADR 0019 slice 3). A primary; A alone before and after."""
+            label = "scroll outputs"
+            plug(1, {0, 1}, f"{label}: plug {B}")
+            wa = max_scale(A)[1]
+            apply([(A, 0, 1.0, True), (B, wa, 1.0, False)])
+            check(f"{label}: {B} right of primary {A}", [A, B],
+                  (f"{B} at x={wa}", lambda: outputs().get(B, {}).get("rect", [None])[0] == wa))
+            toggle = "chord KEY_LEFTMETA KEY_LEFTSHIFT KEY_T"
+            setting = ["org.gnome.mutter", "workspaces-only-on-primary"]
+
+            def only_on_primary(value):
+                subprocess.run(["gsettings", "set", *setting, value], env=env, check=True)
+                wait_for(f"H-SCROLL-OUTPUTS: workspaces-only-on-primary {value}",
+                         lambda: state().get("multitasking", {}).get("workspaces_only_on_primary") is (value == "true"))
+
+            def columns_on(expected):
+                """{client: strip output}, once it is `expected`."""
+                found = {name: strip["output"]
+                         for strip in state().get("strips", [])
+                         for column in strip["columns"]
+                         for name in clients
+                         if (window(name) or {}).get("id") in column}
+                return found == expected and found
+
+            def wait_columns(expected):
+                try:
+                    return wait_for(f"H-SCROLL-OUTPUTS: columns on {expected}", lambda: columns_on(expected))
+                except RuntimeError as error:
+                    raise RuntimeError(f"{error}; strips {state().get('strips')}") from None
+
+            before = subprocess.check_output(["gsettings", "get", *setting], env=env, text=True).strip()
+            only_on_primary("false")
+            try:
+                send(toggle)
+                try:
+                    wait_for("H-SCROLL-OUTPUTS: scroll mode", lambda: state().get("session_mode") == "scroll")
+                    own = wait_columns({name: home if home in outputs() else A
+                                        for name, (home, _) in clients.items()})
+                    # In scroll mode a column may be scrolled out of sight, so
+                    # the storm's per-step checks wait until it is off again.
+                    vkms.plug(1, False)
+                    counts["hotplugs"] += 1
+                    wait_for(f"H-SCROLL-OUTPUTS: {B} unplugged", lambda: sorted(outputs()) == [A])
+                    wait_columns({name: A for name in clients})
+                finally:
+                    send(toggle)
+                    wait_for("H-SCROLL-OUTPUTS: scroll mode off", lambda: state().get("session_mode") == "gnome")
+            finally:
+                only_on_primary(before)
+            check(f"{label}: unplug {B}", [A])
+            return f"columns were on {own}, and all on {A} with {B} unplugged"
+
         def start_tablet():
             """The emulated tablet, its pen resting on it with its settings read."""
             nonlocal tablet
@@ -1134,6 +1192,10 @@ def run(args):
             assertions["H-SCROLL-CLIP"] = [True, scroll_clip()]
         except RuntimeError as error:
             assertions["H-SCROLL-CLIP"] = [False, str(error)]
+        try:
+            assertions["H-SCROLL-OUTPUTS"] = [True, scroll_outputs()]
+        except (RuntimeError, subprocess.SubprocessError) as error:
+            assertions["H-SCROLL-OUTPUTS"] = [False, str(error)]
         # Every connector unplugged at once, then plugged back (Mutter's
         # meta_window_update_for_monitors_changed without, then with,
         # logical monitors). The linear arrangement first, so the replug

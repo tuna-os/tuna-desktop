@@ -27378,3 +27378,118 @@ fn mosaic_events_leave_out_what_happens_while_locked() {
     o.locked = false;
     assert_eq!(o.tick(), []);
 }
+
+/// ADR 0019 slice 3: with `workspaces-only-on-primary` off every output has
+/// a strip of its own, with its own view. Unplugging a secondary and turning
+/// the setting on gather its columns on the primary, and lose none.
+#[test]
+fn each_output_keeps_its_own_strip_and_offset() {
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(false);
+    f.comp.state.add_output("secondary", None, 1024, 768);
+    f.comp.state.set_output_location("secondary", (1280, 0));
+    let policy = |only_on_primary| tuna_shell_control::WorkspacePolicy {
+        only_on_primary,
+        ..Default::default()
+    };
+    f.manager
+        .apply_workspace_policy(&mut f.comp.state, policy(false));
+    let (conn_d, mut queue_d, mut client_d) = connect(&mut f.comp);
+    map_toplevel(&mut f.comp, &conn_d, &mut queue_d, &mut client_d, "delta");
+    f.manager.reconcile(&mut f.comp.state);
+    let id_d = f
+        .manager
+        .model()
+        .windows()
+        .find(|w| w.title == "delta")
+        .unwrap()
+        .id;
+    for id in [f.id_c, id_d] {
+        assert!(f.manager.window_action(
+            &mut f.comp.state,
+            id,
+            tuna_shell_control::WindowAction::MoveToMonitor {
+                direction: tuna_shell_control::Direction::Right,
+            },
+        ));
+    }
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    f.manager.reconcile(&mut f.comp.state);
+
+    // Each output's columns on the active workspace, and its offset.
+    let strip = |f: &ThreeFixture, output: &str| -> (Vec<u64>, f64) {
+        let active = f.manager.model().active_workspace();
+        let strips = f.manager.strips_summary();
+        let Some(strip) = strips
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["output"] == output && s["workspace"] == active)
+        else {
+            return (Vec::new(), 0.0);
+        };
+        let ids = strip["columns"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|column| column.as_array().unwrap())
+            .map(|id| id.as_u64().unwrap())
+            .collect();
+        (ids, strip["offset"].as_f64().unwrap())
+    };
+    let (a, b, c) = (f.id_a, f.id_b, f.id_c);
+    assert_eq!(strip(&f, "tuna-0").0, [a, b]);
+    assert_eq!(strip(&f, "secondary").0, [c, id_d]);
+
+    // A drag released over another output goes back where it was.
+    let pos = start_strip_drag(&mut f, a);
+    f.manager
+        .pointer_motion(&mut f.comp.state, (1800.0, pos.y + 300.0).into(), 12);
+    f.manager
+        .pointer_button(&mut f.comp.state, BTN_LEFT, false, 13);
+    release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    assert!(!f.manager.grab_active());
+    assert_eq!(strip(&f, "tuna-0").0, [a, b]);
+    assert_eq!(strip(&f, "secondary").0, [c, id_d]);
+    f.manager.set_motion_allowed(false);
+
+    // Full-width columns overflow both strips.
+    for id in [a, b, c, id_d] {
+        assert!(f.manager.focus(&mut f.comp.state, Some(id)));
+        chord3(&mut f, &[SUPER_LEFT_KEYCODE, F_KEYCODE]);
+    }
+    let primary = strip(&f, "tuna-0").1;
+    let secondary = strip(&f, "secondary").1;
+    assert!(primary > 0.0 && secondary > 0.0, "{primary} {secondary}");
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, HOME_KEYCODE]);
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(strip(&f, "secondary").1, 0.0);
+    assert_eq!(f.manager.strip_offset(), 0.0, "the focused strip");
+    assert_eq!(strip(&f, "tuna-0").1, primary);
+    assert!(f.manager.geometry(c).unwrap().loc.x >= 1280);
+
+    let home = f.manager.model().active_workspace();
+    assert!(f.manager.switch_relative(&mut f.comp.state, 1));
+    f.manager.reconcile(&mut f.comp.state);
+    assert!(f.manager.switch_workspace(&mut f.comp.state, home));
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(strip(&f, "tuna-0").1, primary);
+    assert_eq!(strip(&f, "secondary").1, 0.0);
+
+    f.manager
+        .apply_workspace_policy(&mut f.comp.state, policy(true));
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(strip(&f, "tuna-0").0, [a, b, c, id_d]);
+    assert!(strip(&f, "secondary").0.is_empty());
+    f.manager
+        .apply_workspace_policy(&mut f.comp.state, policy(false));
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(strip(&f, "tuna-0").0, [a, b]);
+    assert_eq!(strip(&f, "secondary").0, [c, id_d]);
+
+    assert!(f.comp.state.remove_output("secondary"));
+    f.manager.reapply_derived_layouts(&mut f.comp.state);
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(strip(&f, "tuna-0").0, [a, b, c, id_d]);
+    assert!(f.manager.geometry(c).unwrap().size.w < 1280);
+}
