@@ -191,7 +191,7 @@ printf '%s\\n' "$GSETTINGS_SCHEMA_DIR"
 
     def test_a_setting_that_cannot_be_written_names_its_check(self):
         calls = re.findall(r"^tuna_gsettings_(?:set|reset) .*(?:\n    .*)?", OSK, re.M)
-        self.assertEqual(len(calls), 6)
+        self.assertEqual(len(calls), 8)
         for call in calls:
             script = ("tuna_gsettings_set() { return 1; }\ntuna_gsettings_reset() { return 1; }\n"
                       'fail() { echo "$1 $2"; exit 1; }\nosk_close_fail() { fail G-OSK-POPUP-CLOSE "$1"; }\n'

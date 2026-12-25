@@ -475,10 +475,12 @@ hc_frame on
 tuna_gsettings_set org.gnome.desktop.a11y.interface high-contrast false ||
     fail G-OSK-HIGH-CONTRAST "could not turn high-contrast off"
 hc_frame again
-# shellcheck disable=SC2086
+read -r qx qy qw qh <<EOF
+$q_rect
+EOF
 "$PY" "$LIB" high-contrast "$ARTIFACTS/osk-high-contrast-off.png" \
     "$ARTIFACTS/osk-high-contrast-on.png" "$ARTIFACTS/osk-high-contrast-again.png" \
-    $q_rect >"$ARTIFACTS/osk-high-contrast.txt" ||
+    "$qx" "$qy" "$qw" "$qh" >"$ARTIFACTS/osk-high-contrast.txt" ||
     fail G-OSK-HIGH-CONTRAST "q key: $(tr '\n' ' ' <"$ARTIFACTS/osk-high-contrast.txt")"
 pass G-OSK-HIGH-CONTRAST "q key with high-contrast off, on and off without a shell restart: $(head -n 1 "$ARTIFACTS/osk-high-contrast.txt")"
 
