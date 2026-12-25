@@ -2594,7 +2594,15 @@ fn card_rect(
         return Rectangle::new((x, y).into(), (w, h).into());
     }
     let (dx, dy) = match axis {
-        WorkspaceAxis::Row => (offset * (w + 2 * PICKER_PAD_X + WORKSPACE_SPACING), 0),
+        // GNOME's pitch is the workspace plus its spacing, and the
+        // workspace's width is the work area's aspect of its height (the
+        // card and its margin), floored: 961 at 1280x800, not the card
+        // plus 40.
+        WorkspaceAxis::Row => {
+            let aspect = f64::from(output.size.w) / f64::from(work_h);
+            let workspace = (f64::from(h + 2 * PICKER_PAD_Y) * aspect).floor() as i32;
+            (offset * (workspace + WORKSPACE_SPACING), 0)
+        }
         WorkspaceAxis::Column => (0, offset * (h + 2 * PICKER_PAD_Y + WORKSPACE_SPACING)),
     };
     let (cx, cy) = (
@@ -3666,13 +3674,10 @@ mod tests {
         assert_eq!(l.cards.len(), 2);
         let next = l.cards.iter().find(|c| !c.active).unwrap();
         assert_eq!(next.workspace, 1);
-        // Within a pixel: GNOME rounds through scaled actor transforms.
-        let r = next.rect;
-        assert!(
-            (r.loc.x - 1192).abs() <= 1 && (r.loc.y - 125).abs() <= 1,
-            "{r:?}"
+        assert_eq!(
+            next.rect,
+            Rectangle::new((1192, 125).into(), (867, 520).into())
         );
-        assert_eq!((r.size.w, r.size.h), (867, 520));
         assert_eq!(
             shown_workspaces(&[0, 1], &[win(1, 0, 0, 0, 1, 1)]),
             vec![0, 1]
@@ -3778,7 +3783,7 @@ mod tests {
         let card = l.cards[0].rect;
         assert_eq!((card.loc.y, card.size.w, card.size.h), (152, 849, 509));
         let right = l.cards.iter().find(|c| c.workspace == 1).unwrap().rect;
-        assert!((1152..=1154).contains(&right.loc.x), "{right:?}");
+        assert_eq!(right.loc.x, 1153, "{right:?}");
         // A press on a thumbnail switches to its workspace.
         assert_eq!(hit(&l, (690.0, 110.0).into()), OverviewHit::Workspace(2));
     }
@@ -3966,10 +3971,13 @@ mod tests {
                     card.rect.size.h,
                 ];
                 for (ours, gnome) in drawn.into_iter().zip(sample["rect"].as_array().unwrap()) {
-                    // Whole pixels here, scaled actor transforms in GNOME; the
-                    // settled card is already up to 1.4 px from GNOME's.
+                    // Settled, whole-pixel rounding only (under 0.5 px).
+                    // Between the ends GNOME also rounds its interpolated
+                    // workspace box to whole pixels and takes the width
+                    // from it: 1.13 px at worst (docs/parity/P-AN-07.md).
+                    let within = if t == 0.0 || t == 250.0 { 0.5 } else { 1.15 };
                     assert!(
-                        (f64::from(ours) - number(gnome)).abs() <= 2.25,
+                        (f64::from(ours) - number(gnome)).abs() <= within,
                         "{name} {t} ms: {drawn:?}, GNOME {}",
                         sample["rect"]
                     );
