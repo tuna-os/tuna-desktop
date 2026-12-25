@@ -1638,6 +1638,8 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
     evidence = os.path.join(out, "lifecycle")
     os.makedirs(evidence, exist_ok=True)
 
+    tuna_greeter = expects_tuna_greeter(out, published)
+
     def inventory(label, deadline=None):
         # Other lifecycle callers retain their original default behavior.
         state = (agent.run("inventory") if deadline is None else
@@ -2287,16 +2289,15 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
                        lock_password, password_unlock)
 
     # Switch User… and back through GDM's login window, to the same session
-    # (#366). The second account exists for this gate alone. Source-built only:
-    # the gate judges Tuna's login screen, which the published flavor does not
-    # show until tunaOS enables it (docs/greeter.md).
-    if not published:
+    # (#366). The second account exists for this gate alone. The gate judges
+    # Tuna's login screen, so it needs an image that ships it (tunaos#6203).
+    if tuna_greeter:
         from vm_lock_user_switch import run as prove_lock_user_switch
         prove_lock_user_switch(qmp, agent, evidence, record,
                                lambda: open_power_menu_row(qmp, agent, "Switch User…"), password_unlock)
 
     # A second account logs in while the first user is switched away, and
-    # switches back (#366). Source-built only, as above.
+    # switches back (#366). Source-built only.
     if not published:
         from vm_lock_second_user import SecondShell, run as prove_lock_second_user
         prove_lock_second_user(qmp, agent, evidence, record,
@@ -4131,7 +4132,7 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
     # scanout or a uniform fill cannot. The current build's login screen is
     # Tuna's (#1164), so the greeter it returns to must be too.
     reference = read_ppm(os.path.join(out, "greeter-before-login.ppm"))
-    ready = greeter_ready if published else tuna_greeter_ready
+    ready = tuna_greeter_ready if tuna_greeter else greeter_ready
     while time.monotonic() < deadline:
         greeter = agent.run("greeter")
         if ready(greeter):
@@ -4158,7 +4159,7 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
                   f"dialog opened")
     record("V-LOGOUT", greeter_visible and product_logout,
            f"product Log Out ({logout_how}) ends the session and returns to a painted GDM greeter surface "
-           f"{'' if published else '(Tuna login screen, V-GREETER-TUNA) '}under active GDM, with no original compositor")
+           f"{'(Tuna login screen, V-GREETER-TUNA) ' if tuna_greeter else ''}under active GDM, with no original compositor")
     if orca_failure:
         record("V-ORCA-LOGOUT", False, f"not exercised: Screen Reader activation failed ({orca_failure})")
     else:
@@ -4250,6 +4251,23 @@ def greeter_tuna_ok(greeter):
 def tuna_greeter_ready(greeter):
     """greeter_ready, with Tuna's login screen (V-GREETER-TUNA) on the seat."""
     return greeter_ready(greeter) and greeter_tuna_ok(greeter)[0]
+
+
+def ships_tuna_greeter(payload):
+    """Whether the shipped login screen is Tuna's: Containerfile.published
+    hashes /usr/bin/tuna-greeter only when the image enables it (tunaos#6203);
+    an older published image keeps GNOME Shell's."""
+    return any(line.endswith("  /usr/bin/tuna-greeter") for line in payload["payload_sha256"])
+
+
+def expects_tuna_greeter(out, published):
+    """Which login screen this boot's greeter gates expect: the source-built
+    image's is always Tuna's; a published image's is the one it ships, as
+    gdm_login saved it in shipped-payload.json."""
+    if not published:
+        return True
+    with open(os.path.join(out, "shipped-payload.json")) as stream:
+        return ships_tuna_greeter(json.load(stream))
 
 
 GREETER_SESSION = ["tuna", "Tuna Desktop"]
@@ -4381,8 +4399,9 @@ def gdm_login(qmp, agent_path, out, record, *, reference_profile=None, tuna_gree
 
     Paired DEV fixtures alone save a session choice; normal Tuna fixtures
     still prove the shipped fallback without preselection. With tuna_greeter
-    the login screen must be Tuna's (V-GREETER-TUNA, #1164); the reference
-    fixtures keep GNOME Shell's. With session_slice (the current build) the
+    the login screen must be Tuna's (V-GREETER-TUNA, #1164); None, on a
+    published image, asks its payload receipt whether it ships Tuna's. The
+    reference fixtures keep GNOME Shell's. With session_slice (the current build) the
     session must run in session.slice (V-SESSION-SLICE). at_greeter runs once
     with the guest agent, after the greeter settled and before any login key.
     """
@@ -4454,6 +4473,8 @@ def gdm_login(qmp, agent_path, out, record, *, reference_profile=None, tuna_gree
             record("V-GREETER-LIST", ok, detail)
             ok, detail = fallback_session_ok(greeter)
             record("V-GDM-FALLBACK", ok, detail)
+            if tuna_greeter is None:
+                tuna_greeter = ships_tuna_greeter(provenance)
             if tuna_greeter:
                 ok, detail = greeter_tuna_ok(greeter)
                 record("V-GREETER-TUNA", ok, detail)
@@ -4567,10 +4588,10 @@ def run_autotz(qmp, agent_path, out, strip_image, manager_ready, record, adminis
            night_light.get("detail") or "the Night Light GeoClue stage never ran")
 
 
-def await_new_greeter(qmp, agent_path, scratch_ppm, old_boot_id, *, published=False, timeout=180):
+def await_new_greeter(qmp, agent_path, scratch_ppm, old_boot_id, *, tuna_greeter=True, timeout=180):
     """(agent, boot ID) once a boot other than `old_boot_id` shows a painted,
-    settled GDM greeter: Tuna's login screen in the current-build lane."""
-    ready = greeter_ready if published else tuna_greeter_ready
+    settled GDM greeter: Tuna's login screen where the image ships it."""
+    ready = tuna_greeter_ready if tuna_greeter else greeter_ready
     deadline = time.monotonic() + timeout
     agent, previous, last = None, None, "no guest answer"
     try:
@@ -4789,12 +4810,13 @@ def run_confirmed_power_gates(qmp, agent_path, out, serial_path, vm, record, *, 
                     persist.dismiss(agent)
                     reconnect()
     try:
+        tuna_greeter = expects_tuna_greeter(out, published)
         agent = guest_agent.GuestAgent(agent_path)
         result["lane_boot"] = agent.run("greeter")["boot_id"]
         agent.request_reboot()
         agent.close()
         agent, result["before_restart"] = await_new_greeter(qmp, agent_path, scratch_ppm, result["lane_boot"],
-                                                            published=published)
+                                                            tuna_greeter=tuna_greeter)
         log_in_again(qmp, agent, out, serial_path, "restart")
         # Report-only and never raises: the first new session since V-SOUND-PROFILE's reboot.
         from vm_shell_gates import run_sound_profile_restart
@@ -4803,7 +4825,7 @@ def run_confirmed_power_gates(qmp, agent_path, out, serial_path, vm, record, *, 
         confirm_end_session(qmp, agent, serial_path, "restart", "Restart", "Reboot")
         agent.close()
         agent, result["after_restart"] = await_new_greeter(qmp, agent_path, scratch_ppm, result["before_restart"],
-                                                           published=published)
+                                                           tuna_greeter=tuna_greeter)
         record(gate, True, "Restart… confirmed by physical keys: the session manager's logind Reboot restarts the "
                            f"guest ({result['before_restart']} -> {result['after_restart']}) to a painted GDM greeter")
         gate = "V-POWER-OFF"
@@ -6336,7 +6358,7 @@ def main():
     try:
         qmp = (X11ScanoutQmp if a.profile == "colour" else baseline.Qmp)(qmp_path)
         try:
-            login_ok = gdm_login(qmp, agent_path, out, record, tuna_greeter=not a.published,
+            login_ok = gdm_login(qmp, agent_path, out, record, tuna_greeter=None if a.published else True,
                                  session_slice=not a.published, **at_greeter)
         except (OSError, RuntimeError, ValueError) as error:
             record("V-GDM-LOGIN", False, str(error))
