@@ -27960,3 +27960,161 @@ fn a_cancelled_finger_scroll_gives_its_own_strip_its_view_back() {
     f.manager.cancel_touch(&mut f.comp.state);
     assert_eq!(output_offset(&f, "secondary"), 0.0);
 }
+
+/// Whether window `id` lies wholly within the width of an output.
+fn inside(f: &ThreeFixture, id: u64, x: i32, width: i32) -> bool {
+    let rect = f.manager.geometry(id).unwrap();
+    rect.loc.x >= x && rect.loc.x + rect.size.w <= x + width
+}
+
+/// Focus each window in turn and make its column full width.
+fn full_width(f: &mut ThreeFixture, ids: &[u64]) {
+    for id in ids {
+        assert!(f.manager.focus(&mut f.comp.state, Some(*id)));
+        chord3(f, &[SUPER_LEFT_KEYCODE, F_KEYCODE]);
+    }
+}
+
+/// Run `change` while another workspace is shown, then come back.
+fn while_away(f: &mut ThreeFixture, change: impl FnOnce(&mut ThreeFixture)) {
+    let home = f.manager.model().active_workspace();
+    assert!(f.manager.switch_relative(&mut f.comp.state, 1));
+    f.manager.reconcile(&mut f.comp.state);
+    change(f);
+    f.manager.reconcile(&mut f.comp.state);
+    assert!(f.manager.switch_workspace(&mut f.comp.state, home));
+    f.manager.reconcile(&mut f.comp.state);
+}
+
+fn set_only_on_primary(f: &mut ThreeFixture, only_on_primary: bool) {
+    f.manager.apply_workspace_policy(
+        &mut f.comp.state,
+        tuna_shell_control::WorkspacePolicy {
+            only_on_primary,
+            ..Default::default()
+        },
+    );
+}
+
+/// Columns gathered on the primary while their workspace is away leave the
+/// focused one in view on return.
+#[test]
+fn columns_gathered_from_another_workspace_keep_the_focus_in_view() {
+    for unplug in [true, false] {
+        let mut f = two_output_windows();
+        let (a, b, c) = (f.id_a, f.id_b, f.id_c);
+        move_right(&mut f, b);
+        move_right(&mut f, c);
+        assert!(f.manager.set_scroll(&mut f.comp.state, true));
+        full_width(&mut f, &[a, b, c]);
+        while_away(&mut f, |f| {
+            if unplug {
+                assert!(f.comp.state.remove_output("secondary"));
+                f.manager.reapply_derived_layouts(&mut f.comp.state);
+            } else {
+                set_only_on_primary(f, true);
+            }
+        });
+        assert_eq!(output_columns(&f, "tuna-0"), [[a], [b], [c]]);
+        assert_eq!(f.manager.model().focused(), Some(c));
+        assert!(inside(&f, c, 0, 1280), "unplug {unplug}");
+    }
+}
+
+/// Turning the setting off takes columns out of the primary's strip: what is
+/// left of another workspace's still shows the focused one.
+#[test]
+fn columns_given_back_from_another_workspace_keep_the_focus_in_view() {
+    let mut f = two_output_windows();
+    let (a, b, c) = (f.id_a, f.id_b, f.id_c);
+    move_right(&mut f, a);
+    set_only_on_primary(&mut f, true);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    full_width(&mut f, &[a, b, c]);
+    assert!(f.manager.focus(&mut f.comp.state, Some(b)));
+    while_away(&mut f, |f| set_only_on_primary(f, false));
+    assert_eq!(output_columns(&f, "tuna-0"), [[b], [c]]);
+    assert!(inside(&f, b, 0, 1280));
+}
+
+/// Unplugging the primary hands its views to the output that takes over, not
+/// that output's own empty ones, and they still show the focused column on a
+/// narrower screen. Repeated, as the views are kept in a hash map.
+#[test]
+fn unplugging_the_primary_keeps_its_views() {
+    for round in 0..8 {
+        for focus in [1, 2] {
+            let mut f = two_output_windows();
+            let ids = [f.id_a, f.id_b, f.id_c];
+            assert!(f.manager.set_scroll(&mut f.comp.state, true));
+            full_width(&mut f, &ids);
+            assert!(f.manager.focus(&mut f.comp.state, Some(ids[focus])));
+            while_away(&mut f, |f| {
+                assert!(f.comp.state.remove_output("tuna-0"));
+                f.manager.reapply_derived_layouts(&mut f.comp.state);
+            });
+            assert!(f.manager.strip_offset() > 0.0, "round {round}");
+            assert!(
+                inside(&f, ids[focus], 1280, 1024),
+                "round {round}, column {focus}: {:?}",
+                f.manager.geometry(ids[focus])
+            );
+        }
+    }
+}
+
+/// A column a fullscreen request sent to another output is still in view
+/// when it leaves fullscreen.
+#[test]
+fn a_column_leaving_fullscreen_on_another_output_stays_in_view() {
+    for away in [false, true] {
+        let mut f = two_output_windows();
+        let (a, b, c) = (f.id_a, f.id_b, f.id_c);
+        move_right(&mut f, b);
+        move_right(&mut f, c);
+        assert!(f.manager.set_scroll(&mut f.comp.state, true));
+        full_width(&mut f, &[a, b, c]);
+        assert!(f.manager.focus(&mut f.comp.state, Some(b)));
+        assert!(f.manager.focus(&mut f.comp.state, Some(a)));
+        assert_eq!(output_offset(&f, "secondary"), 0.0);
+        let request = |f: &mut ThreeFixture| {
+            sync_client(&mut f.comp, &f.conn_a, &mut f.queue_a, &mut f.client_a);
+            let top = f.client_a.toplevel.as_ref().unwrap().clone();
+            // `wl_outputs` holds only the secondary's global.
+            top.set_fullscreen(f.client_a.wl_outputs.first());
+            sync_client(&mut f.comp, &f.conn_a, &mut f.queue_a, &mut f.client_a);
+            f.manager.reconcile(&mut f.comp.state);
+            top.unset_fullscreen();
+            sync_client(&mut f.comp, &f.conn_a, &mut f.queue_a, &mut f.client_a);
+        };
+        if away {
+            while_away(&mut f, request);
+        } else {
+            request(&mut f);
+            f.manager.reconcile(&mut f.comp.state);
+        }
+        assert_eq!(output_columns(&f, "secondary"), [[b], [c], [a]]);
+        assert_eq!(f.manager.model().focused(), Some(a), "away {away}");
+        assert!(inside(&f, a, 1280, 1024), "away {away}");
+    }
+}
+
+/// The strip a fullscreen request takes a column from still shows its
+/// focused column, also on a workspace that is away.
+#[test]
+fn a_strip_that_loses_a_column_to_fullscreen_keeps_the_focus_in_view() {
+    let mut f = two_output_windows();
+    let (a, b, c) = (f.id_a, f.id_b, f.id_c);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    full_width(&mut f, &[a, b, c]);
+    assert!(f.manager.focus(&mut f.comp.state, Some(b)));
+    while_away(&mut f, |f| {
+        sync_client(&mut f.comp, &f.conn_a, &mut f.queue_a, &mut f.client_a);
+        let top = f.client_a.toplevel.as_ref().unwrap().clone();
+        top.set_fullscreen(f.client_a.wl_outputs.first());
+        sync_client(&mut f.comp, &f.conn_a, &mut f.queue_a, &mut f.client_a);
+    });
+    assert_eq!(output_columns(&f, "tuna-0"), [[b], [c]]);
+    assert_eq!(f.manager.model().focused(), Some(b));
+    assert!(inside(&f, b, 0, 1280));
+}

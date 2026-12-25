@@ -12275,12 +12275,17 @@ impl WindowManager {
     /// wants, within the strip's ends; `None` when it has no column on the
     /// active workspace.
     fn strip_follow_offset(&self, state: &State, id: u64) -> Option<f64> {
+        let key = self.strip_key_on(self.strip_anchor(id), self.model.active_workspace());
+        self.strip_follow_offset_in(state, &key, id)
+    }
+
+    /// [`Self::strip_follow_offset`] in the strip `key`, of any workspace.
+    fn strip_follow_offset_in(&self, state: &State, key: &StripKey, id: u64) -> Option<f64> {
         let focused = self.strip_anchor(id);
-        let key = self.strip_key_on(focused, self.model.active_workspace());
         let work = self.strip_work_area_on(state, &key.output);
         let mut start = 0;
         let mut width = None;
-        for (_, members) in self.strip_columns_on(&key) {
+        for (_, members) in self.strip_columns_on(key) {
             let w = self.strip_column_pixels(&members, work.size.w);
             if members.contains(&focused) {
                 width = Some(w);
@@ -12295,7 +12300,7 @@ impl WindowManager {
         } else {
             let left = f64::from(start);
             let right = f64::from(start + width + 2 * self.strip_layout_gap() - work.size.w);
-            let mut offset = self.strip_offset_of(&key);
+            let mut offset = self.strip_offset_of(key);
             if self.center_focused_column == CenterFocusedColumn::Edge {
                 // PaperWM's `ensuredX`: the nearer edge; a tie goes right.
                 offset = if (offset - left).abs() < (offset - right).abs() {
@@ -12310,7 +12315,38 @@ impl WindowManager {
             }
             offset
         };
-        Some(offset.clamp(0.0, self.strip_max_offset_of(state, &key)))
+        Some(offset.clamp(0.0, self.strip_max_offset_of(state, key)))
+    }
+
+    /// Columns came or went in the strip `key` without the focus following:
+    /// scroll its saved view to show the window to return to, the focused
+    /// one if it is there, else the one focused last. Otherwise a later
+    /// workspace switch restores a view that hides it.
+    fn refit_strip_view(&mut self, state: &State, key: &StripKey) {
+        // Direct manipulation owns the view it is in.
+        let held = key.workspace == self.model.active_workspace()
+            && (self.grab.and_then(Self::strip_grab_owner).is_some()
+                || self.toplevel_strip_dragged().is_some());
+        if self.mode != SessionMode::Scroll || held {
+            return;
+        }
+        let shown = self
+            .strip_selected()
+            .map(|id| self.strip_anchor(id))
+            .filter(|id| self.strip_key_of(*id) == *key)
+            .or_else(|| self.last_strip_window(key));
+        if let Some(offset) = shown.and_then(|id| self.strip_follow_offset_in(state, key, id)) {
+            self.strip_view_mut(key.clone()).offset = offset;
+        }
+    }
+
+    /// [`Self::refit_strip_view`] for every strip of every workspace.
+    fn refit_strip_views(&mut self, state: &State) {
+        for workspace in self.model.workspaces().to_vec() {
+            for key in self.strips_on(workspace) {
+                self.refit_strip_view(state, &key);
+            }
+        }
     }
 
     fn strip_key(&self, workspace: u32) -> StripKey {
@@ -12479,7 +12515,7 @@ impl WindowManager {
                 self.apply_layout(state, id, layout);
             }
         }
-        self.follow_focus(state);
+        self.refit_strip_views(state);
         self.relayout_strip(state);
         self.snap_all_strip_views();
     }
@@ -12508,12 +12544,25 @@ impl WindowManager {
                 window.strip_column = column;
             }
         }
+        let from = self.strip_key_of(id);
         self.move_to_output(state, id, name);
         let to = StripKey {
             output: name.to_owned(),
-            workspace: self.strip_key_of(id).workspace,
+            workspace: from.workspace,
         };
         self.append_to_strip(&[id], &to);
+        self.refit_strip_view(state, &from);
+        // The moved column is what its new strip shows, unless that strip
+        // holds the focus, or its workspace is away and another window of
+        // it is the one to return to.
+        let focused_there = self
+            .strip_selected()
+            .is_some_and(|focused| self.strip_key_of(focused) == to);
+        if to.workspace == self.model.active_workspace() && !focused_there {
+            self.follow_strip_column(state, id);
+        } else {
+            self.refit_strip_view(state, &to);
+        }
         self.relayout_strip(state);
     }
 
@@ -12574,8 +12623,10 @@ impl WindowManager {
                 .windows
                 .values()
                 .any(|window| window.strip_output == self.strip_primary);
+            let mut moved = false;
             if !before.is_empty() && !self.strip_output_connected(&before) && !primary_used {
                 self.rename_strip(&before);
+                moved = true;
             }
             while let Some(gone) = self
                 .windows
@@ -12586,6 +12637,20 @@ impl WindowManager {
                 .cloned()
             {
                 self.gather_strip(&gone);
+                moved = true;
+            }
+            // A gone output's views must not come back with it.
+            let rects = &self.strip_output_rects;
+            self.strip_views
+                .retain(|key, _| rects.iter().any(|(name, _)| *name == key.output));
+            if moved {
+                for workspace in self.model.workspaces().to_vec() {
+                    let key = StripKey {
+                        output: self.strip_primary.clone(),
+                        workspace,
+                    };
+                    self.refit_strip_view(state, &key);
+                }
             }
             return;
         }
@@ -12603,6 +12668,10 @@ impl WindowManager {
                 window.strip_output.clone_from(&self.strip_primary);
             }
         }
+        // The primary's own views, of empty strips, would compete for the
+        // same keys as the ones it takes over.
+        self.strip_views
+            .retain(|key, _| key.output != self.strip_primary);
         self.strip_views = std::mem::take(&mut self.strip_views)
             .into_iter()
             .map(|(mut key, view)| {
