@@ -155,7 +155,7 @@ private, disposable session; never set them in a real one.
 |---|---|---|---|
 | `TUNA_SHELL_DBUS_UNRESTRICTED` | `tuna-shell-gtk` | `1` lets any D-Bus client call the shell's `org.gnome.Shell` methods, not just the allowlisted GNOME services. `scripts/tuna-parity-capture` uses it. | `crates/shell-gtk/src/shell_callers.rs` |
 | `TUNA_INTROSPECT_UNRESTRICTED` | compositor | `1` serves `org.gnome.Shell.Introspect` window data to every caller, without the capture authorization check. | `crates/compositor/src/introspect.rs:23`, `crates/compositor/src/introspect.rs:272` |
-| `TUNA_POLKIT_HELPER` | `tuna-shell-gtk` | The program the polkit agent runs to check an administrator password, instead of the system's `polkit-agent-helper-1`. The proofs point it at a stub. | `crates/shell-gtk/src/polkit.rs:127-135` |
+| `TUNA_POLKIT_HELPER` | `tuna-shell-gtk` | The program the polkit agent runs to check an administrator password, instead of the system's `polkit-agent-helper-1`. The proofs point it at a stub. | `crates/shell-agents/src/polkit_helper.rs:118-124` |
 
 Three session settings also decide what runs with the session's privileges:
 `TUNA_SHELL_BIN` and `TUNA_IBUS_BRIDGE_BIN` choose binaries the compositor
@@ -213,14 +213,14 @@ uses each one for.
 | `XDG_CONFIG_HOME`, `XDG_CACHE_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`, `HOME` | Where settings, caches and state live: `monitors.xml`, the wallpaper cache, window sessions, ICC profiles, the shell's state. Also the paths the startup upgrade guard checks. `HOME` is the default agent's working directory (#1912). | `crates/compositor/src/monitors.rs:255-261`, `crates/compositor/src/wallpaper.rs:1635-1637`, `crates/compositor/src/xdg_session.rs:485-488`, `crates/compositor/src/color_manager.rs:623-629`, `crates/shell-host/src/xdg.rs:23-51`, `crates/compositor/src/user_upgrade.rs:84-98`, `crates/crash-agent/src/main.rs` |
 | `XDG_DATA_DIRS` | Desktop entries and cursor themes. | `crates/shell-host/src/apps.rs:101-106`, `crates/compositor/src/cursor.rs:108` |
 | `XDG_CURRENT_DESKTOP` | `OnlyShowIn`/`NotShowIn` filtering of desktop entries, and the value imported for activated services. | `crates/shell-host/src/apps.rs:138-144`, `crates/compositor/src/session_services.rs:410-413` |
-| `XDG_SESSION_ID` | The logind session the compositor follows for `loginctl lock-session`/`unlock-session` and `LockedHint`, and the polkit agent's subject. Falls back to the session of the process. | `crates/compositor/src/logind_session.rs:10-25`, `crates/shell-gtk/src/polkit.rs:520-526` |
+| `XDG_SESSION_ID` | The logind session the compositor follows for `loginctl lock-session`/`unlock-session` and `LockedHint`, and the polkit agent's subject. Falls back to the session of the process. | `crates/compositor/src/logind_session.rs:10-25`, `crates/shell-agents/src/polkit.rs:525-531` |
 | `XDG_PICTURES_DIR`, `XDG_VIDEOS_DIR` | Where screenshots and screen recordings are saved. | `crates/compositor/src/screenshot.rs:369-374`, `crates/shell-gtk/src/screencast.rs:106-113` |
 | `LOGNAME`, then `USER` | The user the lock screen authenticates. | `crates/compositor/src/unlock.rs:67-74` |
 | `PATH` | Finding the shell, `Xwayland`, `ibus-daemon`, `ibus-x11` and the IBus bridge; the default agent's CLI and a terminal to run it in (#1912, the session's launch `PATH` in the shell). | `crates/compositor/src/runtime.rs:396-431`, `crates/compositor/src/ime.rs:55-61`, `crates/compositor/src/ime.rs:179`, `crates/shell-gtk/src/default_agent.rs`, `crates/crash-agent/src/main.rs` |
 | `DBUS_SESSION_BUS_ADDRESS` | Whether a session bus is there to read lockdown settings from. | `crates/compositor/src/lockdown.rs:445-451` |
 | `XCURSOR_PATH` | Cursor theme search path, as libXcursor reads it. | `crates/compositor/src/cursor.rs:84-108` |
 | `IBUS_ADDRESS`, `IBUS_ADDRESS_FILE` | Whether IBus is present, and which directory to watch for its address file. | `crates/shell-gtk/src/ibus_panel.rs:215-219`, `crates/shell-gtk/src/ibus_panel.rs:693-700` |
-| `LANG` | Locale the polkit agent registers with. | `crates/shell-gtk/src/polkit.rs:583-585` |
+| `LANG` | Locale the polkit agent registers with. | `crates/shell-agents/src/polkit.rs:535` |
 | `CUPS_SERVER` | Which CUPS server to talk to. | `crates/ipp/src/lib.rs` (`resolve_endpoints`) |
 | `GSK_RENDERER` | When set, the shell keeps the GTK renderer you chose. Otherwise it switches to the cairo renderer when OpenGL is a software rasterizer such as llvmpipe. | `crates/shell-gtk/src/renderer.rs:20-30` |
 | `GNOME_SHELL_SLOWDOWN_FACTOR` | A positive number multiplies every animation duration, as in GNOME Shell. Read when the shell starts. | `crates/shell-control-schema/src/motion.rs:16`, `crates/shell-gtk/src/motion.rs:62` |
