@@ -550,7 +550,29 @@ one pass or fail line; a missing request, an incomplete manifest or a timeout
 fails the lane. The manifest, browser log, state snapshots and screenshots are
 in the artifact's `toplevel-drag/`. The proof's parsing, geometry and option
 checks run in the `check` job (`scripts/tests/test_toplevel_drag_proof.py`). It
-qualifies nested Chromium, not Firefox or native hardware.
+qualifies nested Chromium, not native hardware.
+
+`scripts/tuna-toplevel-drag-firefox-proof` is its Firefox sibling,
+G-TOPLEVEL-DRAG-FIREFOX, run the same way (`run-toplevel-drag.sh ... firefox`)
+with Fedora's Firefox from the same image, a throwaway profile without
+first-run pages, no `DISPLAY` (so it can only be a Wayland client) and no
+content sandbox (`manifest.json` records it as `no_sandbox`). With pointer and
+keyboard input alone it drags a tab of a two-tab window onto the empty desktop,
+checks that a second window appears and stays mapped, and drags that tab back
+onto the first window's strip. It then presses Escape with the button still
+held in another drag and checks that the drag ends and that clicks and keys
+switch tabs, and does the same after killing Firefox mid-drag and starting it
+again. Each window's tab is read from the titles Firefox sets on its toplevels
+and from captured pixels. The packaged Firefox is not expected to use
+`xdg_toplevel_drag` (162.0.2's libraries do not name it), so the observed
+`trace_counts` are recorded in the pass line and `manifest.json`, not
+required, and no window is expected to follow the pointer. A Wayland client
+sees Escape and a drop on nothing alike (`wl_data_source.cancelled`), so how
+many windows Firefox has after Escape is recorded too, not asserted (162.0.2
+tears the tab off). Its evidence is in the artifact's `toplevel-drag-firefox/`,
+and its parser checks are in
+`scripts/tests/test_toplevel_drag_firefox_proof.py`. It qualifies nested
+Firefox, not native hardware.
 
 G-OSK-INPUT-PANEL, in the same slice: with `screen-keyboard-enabled` on, a
 `zwp_text_input_manager_v3` version 2 field (`protocol-probe text-input-v2`)
