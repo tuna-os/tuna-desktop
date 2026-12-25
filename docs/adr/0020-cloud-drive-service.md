@@ -60,7 +60,7 @@ interface `org.tuna.CloudDrive1`. Paths are absolute local paths in UTF-8.
 | `ListVersions` | `s → a(sxt)` | The file's earlier versions, newest first: opaque id, modified in Unix seconds, size in bytes |
 | `RestoreVersion` | `ss → ()` | Make the earlier version with this id the file's content |
 | `ListShares` | `s → a(sss)` | The file's shares (Share, below): kind (`person`, `group`, `public-link` or `other`), access (`view` or `edit`), recipient's name or empty |
-| `ListShareIds` | `s → a(ssssssx)` | `ListShares` with what tells the shares apart: id, kind, access, recipient's name, then the label, the creator's display name and the creation time in Unix seconds. An id is not a link token |
+| `ListShareIds` | `s → a(ssssssx)` | `ListShares` with what tells the shares apart: id, kind, access, recipient's name, then the label, the creator's display name and the creation time in Unix seconds. An id is not a link token (Share, below) |
 | `ListRecent` | `() → a(sx)` | The files modified last on the open drives (Recent, below): path, modified in Unix seconds |
 | `GetStatus` | `() → su` | The state over all drives, and how many files are syncing or waiting for a sync |
 | `SetPaused` | `b → ()` | Pause or resume syncing on all drives |
@@ -85,7 +85,7 @@ paths are not the held files. `ListUnsynced` and `RemoveFolder` take only the
 root of a folder that can be removed; any other is `InvalidPath`.
 `UnsyncedChanged` is for `RemoveFolder` alone: the paths are not the unsynced
 files, and nothing was moved. `Pin`,
-`FreeUpSpace`, `GetWebUrl`, `ListVersions`, `RestoreVersion` and `ListShares`
+`FreeUpSpace`, `GetWebUrl`, `ListVersions`, `RestoreVersion`, `ListShareIds` and `ListShares`
 take files, not folders (`ListShares` has one exception, under Share). A file
 changed on one side and waiting for a sync is `syncing`.
 
@@ -699,7 +699,7 @@ Later slices of #1979:
    now send into a drive folder. This repository has no share portal; other apps
    can save into the drive folder with their file chooser.
 
-**Share (#1979).** Only listing is implemented. **Creating, changing and
+**Share (#1979).** Only listing is implemented (`ListShares` and `ListShareIds`). **Creating, changing and
 removing shares are not implemented**. The design of their confirmation passed
 two [security reviews](#security-review) with required changes; the code needs
 its own. The design is for Nextcloud's OCS Share API, at
@@ -726,7 +726,7 @@ engine. Every request there has the header `OCS-APIRequest: true`.
   Nothing grants the right to share on (16).
 - *Removing.* It removes one share, which takes away neither copies already made
   nor access given another way. It needs the id of the share, which `ListShares`
-  does not give.
+  does not give; `ListShareIds` does.
 
 Security rules, for every slice:
 
@@ -753,10 +753,10 @@ itself. A sandboxed app must not be given this bus name.
 
 **Confirming a share change (#3088).** A design that **passed two
 [security reviews](#security-review) with required changes**, which are in the
-text below. Only the compositor's `org.tuna.Shell.Identity`, the shell's rules
-for when a dialog may show and count as a yes
-(`crates/shell-host/src/share_prompt.rs`) and the read-only `ListShareIds` are
-implemented; nothing calls any of them yet. Code that creates, changes or removes a
+text below. Of it, only `ListShareIds`, which changes nothing, the compositor's
+`org.tuna.Shell.Identity` and the shell's rules for when a dialog may show and
+count as a yes (`crates/shell-host/src/share_prompt.rs`) are implemented;
+nothing calls the last two yet. Code that creates, changes or removes a
 share needs its own security review, and must meet the review's
 [conditions](#conditions), before it merges.
 
@@ -1181,6 +1181,12 @@ presses the button, and a compositor on the headless backend not taking the name
   call.
 - It gives no link, token, recipient id or share id.
 - It tells recipients' names to any program that may call the service.
+- `ListShareIds` takes the same path and gives, for each share, (id, kind,
+  access, name, label, creator's display name, creation time). It sends the same
+  `GET`. An id that is not 1 to 20 ASCII digits or that two shares have, a missing creator or creation
+  time, or a name or label over 1024 bytes or with a control character or line
+  or paragraph separator fails the whole call. Showing invisible characters as
+  `�` is left to the dialog.
 - The WebDAV engine sends one `GET`, to an address made of the account's own and
   the file's path below the user's files, for both forms of the account's address
   (`remote.php/webdav` and `remote.php/dav/files/<user id>`).

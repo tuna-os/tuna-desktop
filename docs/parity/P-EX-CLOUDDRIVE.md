@@ -17,6 +17,8 @@
 - proof:G-CLOUDDRIVE-GVFS-URL
 - proof:G-CLOUDDRIVE-VERSIONS
 - proof:G-CLOUDDRIVE-SHARES
+- proof:G-CLOUDDRIVE-SHARE-IDS
+- cargo:a_share_with_an_unusable_id_or_name_fails_the_list_of_share_ids
 - proof:G-CLOUDDRIVE-WEB-ONLY
 - proof:G-CLOUDDRIVE-WEB-OPEN
 - proof:G-CLOUDDRIVE-FILES-MENU
@@ -336,7 +338,6 @@
 - cargo:activating_a_cloud_result_opens_its_web_page_and_downloads_nothing
 - cargo:the_shipped_cloud_drive_provider_is_selected_and_matches_the_service
 - cargo:the_share_ids_of_a_webdav_file_are_listed_over_the_bus
-- cargo:a_share_that_cannot_be_identified_is_not_listed_by_id
 - cargo:share_prompt_declines_unless_unlocked_and_active
 - cargo:share_prompt_pauses_after_every_way_of_closing
 - cargo:share_prompt_takes_cancel_only_from_the_dialogs_caller

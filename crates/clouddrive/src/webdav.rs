@@ -24,8 +24,8 @@ use ureq::{AsSendBody, Body, SendBody};
 use url::{Host, Url};
 
 use crate::engine::{
-    Access, Engine, EngineError, ItemKind, RecentFile, RemoteItem, Revision, SearchHit, Share,
-    ShareKind, Version,
+    Access, Engine, EngineError, ItemKind, ListedShare, RecentFile, RemoteItem, Revision,
+    SearchHit, Share, ShareKind, Version,
 };
 use crate::tree::Exactly;
 
@@ -441,15 +441,28 @@ fn share(element: Node) -> Result<Share, EngineError> {
     let name = text("share_with_displayname")
         .filter(|name| !name.is_empty() && kind != ShareKind::PublicLink)
         .map(str::to_owned);
-    let owned = |name| text(name).unwrap_or_default().to_owned();
-    Ok(Share {
-        kind,
-        access,
-        name,
-        id: owned("id"),
-        label: owned("label"),
-        creator: owned("displayname_owner"),
-        created: text("stime").and_then(|time| time.trim().parse().ok()),
+    Ok(Share { kind, access, name })
+}
+
+/// As [`share`], with the fields that only `ListShareIds` needs.
+fn listed_share(element: Node) -> Result<ListedShare, EngineError> {
+    let malformed = || other("the server's list of shares is malformed");
+    let text = |name| field(element, name).and_then(|node| node.text());
+    let share = share(element)?;
+    let id = text("id").ok_or_else(malformed)?;
+    let label = text("label").filter(|label| !label.is_empty());
+    let creator = text("displayname_owner").ok_or_else(malformed)?;
+    let created = text("stime")
+        .map(str::trim)
+        .filter(|time| is_digits(time))
+        .and_then(|time| time.parse().ok())
+        .ok_or_else(malformed)?;
+    Ok(ListedShare {
+        id: id.to_owned(),
+        share,
+        label: label.map(str::to_owned),
+        creator: creator.to_owned(),
+        created,
     })
 }
 
@@ -908,6 +921,61 @@ impl WebDav {
         }))
     }
 
+    /// Nextcloud's OCS Share API, asked with one `GET` (ADR 0020). Other
+    /// servers have no sharing. With `reshares`, so that shares which others
+    /// made of the file are listed too.
+    fn share_list<T>(
+        &self,
+        path: &str,
+        parse: fn(Node) -> Result<T, EngineError>,
+    ) -> Result<Option<Vec<T>>, EngineError> {
+        if path.is_empty() {
+            return Err(EngineError::NotFound);
+        }
+        // Refuses a path that leaves the collection.
+        self.address(path, false)?;
+        let Some(entry) = self.collection.iter().position(|n| n == b"remote.php") else {
+            return Ok(None);
+        };
+        // The API takes the path below the user's files.
+        let below = match &self.collection[entry + 1..] {
+            [dav, files, _, below @ ..] if dav == b"dav" && files == b"files" => below,
+            [webdav, below @ ..] if webdav == b"webdav" => below,
+            _ => return Ok(None),
+        };
+        let mut file = below.to_vec();
+        file.extend(path.split('/').map(|name| name.as_bytes().to_vec()));
+        let address = format!(
+            "{}{}/ocs/v2.php/apps/files_sharing/api/v1/shares?path={}&reshares=true",
+            self.origin,
+            encode(&self.collection[..entry]),
+            encode(&file),
+        );
+        let headers = [("OCS-APIRequest", "true")];
+        let response = self.send("GET", &address, &headers, ())?;
+        let status = response.status().as_u16();
+        if !matches!(status, 200 | 404) {
+            return Err(refusal("GET", &response));
+        }
+        let body = self.text(response)?;
+        // Refuses a DTD, and with it any entity expansion.
+        let document = Document::parse(&body).ok();
+        let answer = document.as_ref().and_then(ocs);
+        match (status, answer) {
+            (200, Some(("200", data))) => data
+                .children()
+                .filter(Node::is_element)
+                .map(parse)
+                .collect::<Result<_, _>>()
+                .map(Some),
+            // The API's own answer for a path that does not exist. Without
+            // the app, or without Nextcloud, the address itself is unknown.
+            (404, Some(("404", _))) => Err(EngineError::NotFound),
+            (404, _) => Ok(None),
+            _ => Err(other("the server's list of shares is malformed")),
+        }
+    }
+
     /// Creates the folders above `path` that do not exist. Never the collection
     /// itself: if that is gone, the account is.
     fn create_parents(&self, path: &str) -> Result<(), EngineError> {
@@ -1074,55 +1142,12 @@ impl Engine for WebDav {
         Ok(self.history(path)?.map(|history| history.versions))
     }
 
-    /// Nextcloud's OCS Share API, asked with one `GET` (ADR 0020). Other
-    /// servers have no sharing. With `reshares`, so that shares which others
-    /// made of the file are listed too.
     fn shares(&self, path: &str) -> Result<Option<Vec<Share>>, EngineError> {
-        if path.is_empty() {
-            return Err(EngineError::NotFound);
-        }
-        // Refuses a path that leaves the collection.
-        self.address(path, false)?;
-        let Some(entry) = self.collection.iter().position(|n| n == b"remote.php") else {
-            return Ok(None);
-        };
-        // The API takes the path below the user's files.
-        let below = match &self.collection[entry + 1..] {
-            [dav, files, _, below @ ..] if dav == b"dav" && files == b"files" => below,
-            [webdav, below @ ..] if webdav == b"webdav" => below,
-            _ => return Ok(None),
-        };
-        let mut file = below.to_vec();
-        file.extend(path.split('/').map(|name| name.as_bytes().to_vec()));
-        let address = format!(
-            "{}{}/ocs/v2.php/apps/files_sharing/api/v1/shares?path={}&reshares=true",
-            self.origin,
-            encode(&self.collection[..entry]),
-            encode(&file),
-        );
-        let headers = [("OCS-APIRequest", "true")];
-        let response = self.send("GET", &address, &headers, ())?;
-        let status = response.status().as_u16();
-        if !matches!(status, 200 | 404) {
-            return Err(refusal("GET", &response));
-        }
-        let body = self.text(response)?;
-        // Refuses a DTD, and with it any entity expansion.
-        let document = Document::parse(&body).ok();
-        let answer = document.as_ref().and_then(ocs);
-        match (status, answer) {
-            (200, Some(("200", data))) => data
-                .children()
-                .filter(Node::is_element)
-                .map(share)
-                .collect::<Result<_, _>>()
-                .map(Some),
-            // The API's own answer for a path that does not exist. Without
-            // the app, or without Nextcloud, the address itself is unknown.
-            (404, Some(("404", _))) => Err(EngineError::NotFound),
-            (404, _) => Ok(None),
-            _ => Err(other("the server's list of shares is malformed")),
-        }
+        self.share_list(path, share)
+    }
+
+    fn listed_shares(&self, path: &str) -> Result<Option<Vec<ListedShare>>, EngineError> {
+        self.share_list(path, listed_share)
     }
 
     /// Nextcloud restores a version that is moved into `restore/target`. The

@@ -1331,10 +1331,6 @@ fn a_share(kind: ShareKind, access: Access, name: Option<&str>) -> Share {
         kind,
         access,
         name: name.map(str::to_owned),
-        id: String::new(),
-        label: String::new(),
-        creator: "Alice".to_owned(),
-        created: None,
     }
 }
 
@@ -1350,7 +1346,7 @@ fn webdav_shares_are_listed_without_their_links_and_tokens() {
         (10, 5, ""),
     ]);
     let shares = server.engine().shares("docs/a b&c.txt").unwrap().unwrap();
-    let mut expected = [
+    let expected = [
         a_share(ShareKind::Person, Access::View, Some("Bob")),
         a_share(ShareKind::Person, Access::Edit, Some("carol@other.example")),
         a_share(ShareKind::Group, Access::View, Some("Staff")),
@@ -1359,11 +1355,6 @@ fn webdav_shares_are_listed_without_their_links_and_tokens() {
         a_share(ShareKind::Other, Access::Edit, Some("dan@mail.example")),
         a_share(ShareKind::Other, Access::Edit, None),
     ];
-    for (id, share) in (1..).zip(&mut expected) {
-        share.id = id.to_string();
-        share.label = format!("Label {id}");
-        share.created = Some(1_700_000_000 + id);
-    }
     assert_eq!(shares, expected);
     assert!(!format!("{shares:?}").contains("s3cret"));
 }
@@ -1403,6 +1394,54 @@ fn a_webdav_server_without_the_sharing_api_has_no_sharing() {
     assert_eq!(server.engine().shares("a.txt").unwrap(), None);
     server.answer(|_| Some(status("404 Not Found")));
     assert_eq!(server.engine().shares("a.txt").unwrap(), None);
+}
+
+#[test]
+fn a_share_with_an_unusable_id_or_name_fails_the_list_of_share_ids() {
+    let element = |id: &str, name: &str, label: &str, creator: &str, time: &str| {
+        format!(
+            "<element><id>{id}</id><share_type>0</share_type><permissions>1</permissions>\
+             <item_type>file</item_type><share_with_displayname>{name}</share_with_displayname>\
+             <label>{label}</label><displayname_owner>{creator}</displayname_owner>\
+             <stime>{time}</stime></element>"
+        )
+    };
+    let server = DavServer::with(&[("a.txt", "one")]);
+    let drive_dir = tempfile::tempdir().unwrap();
+    let drive = Drive::new(drive_dir.path(), Arc::new(server.account_engine())).unwrap();
+    let listed = |element: String| {
+        let answer = ocs("200 OK", 200, &element);
+        server.answer(move |_| Some(answer.clone()));
+        drive.share_ids("a.txt")
+    };
+
+    let longest = "9".repeat(20);
+    let shares = listed(element(&longest, "Bob", "", "Alice", "1")).unwrap();
+    assert_eq!(
+        (shares[0].id.as_str(), &shares[0].label),
+        (&*longest, &None)
+    );
+
+    let long = "n".repeat(1025);
+    let bad = [
+        element("", "Bob", "", "Alice", "1"),
+        element(&"9".repeat(21), "Bob", "", "Alice", "1"),
+        element("7/s3cret", "Bob", "", "Alice", "1"),
+        element("7", "s3cret&#10;", "", "Alice", "1"),
+        element("7", "s3cret\u{2028}", "", "Alice", "1"),
+        element("7", "Bob", "s3cret\u{2029}", "Alice", "1"),
+        element("7", "Bob", &long, "Alice", "1"),
+        element("7", "Bob", "", "s3cret&#9;", "1"),
+        element("7", "Bob", "", "", "1"),
+        element("7", "Bob", "", "Alice", "s3cret"),
+        // Two shares with one id cannot be told apart.
+        element("7", "Bob", "", "Alice", "1").repeat(2),
+    ];
+    for element in bad {
+        let result = listed(element.clone());
+        let error = result.expect_err(&element);
+        assert!(!format!("{error} {error:?}").contains("Bob"), "{error:?}");
+    }
 }
 
 #[test]

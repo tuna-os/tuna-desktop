@@ -243,26 +243,28 @@ impl DavServer {
 
     /// Turns the sharing app on and gives a file or folder these shares: the
     /// share type, permissions and recipient's display name of each. Each also
-    /// has a token, an address and a recipient id, which are secrets. Their ids
-    /// count from 1, and Alice made them all.
+    /// has a token, an address and a recipient id, which are secrets.
     pub fn set_shares(&self, path: &str, shares: &[(u32, u32, &str)]) {
         let mut state = self.lock();
         let item = match state.files.contains_key(path) {
             true => "file",
             false => "folder",
         };
-        let elements = (1..).zip(shares).map(|(id, (kind, permissions, name))| {
-            format!(
-                "<element><id>{id}</id><label>Label {id}</label>\
-                 <displayname_owner>Alice</displayname_owner>\
-                 <stime>170000000{id}</stime><share_type>{kind}</share_type>\
+        let elements = shares
+            .iter()
+            .zip(7..)
+            .map(|((kind, permissions, name), id)| {
+                format!(
+                    "<element><id>{id}</id><share_type>{kind}</share_type>\
+                 <stime>784111777</stime><displayname_owner>Alice</displayname_owner>\
+                 <label>for {id}</label>\
                  <permissions>{permissions}</permissions><item_type>{item}</item_type>\
                  <share_with>s3cret-id</share_with>\
                  <share_with_displayname>{name}</share_with_displayname>\
                  <token>s3cret-token</token>\
                  <url>https://cloud.example/s/s3cret-token</url></element>"
-            )
-        });
+                )
+            });
         let elements = elements.collect();
         let all = state.shares.get_or_insert_with(BTreeMap::new);
         all.insert(path.to_owned(), elements);

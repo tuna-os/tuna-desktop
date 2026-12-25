@@ -922,30 +922,35 @@ fn the_shares_of_a_webdav_file_are_listed_over_the_bus() {
     assert_eq!(server.requests().len(), before);
 }
 
+type ShareIds = Vec<(String, String, String, String, String, String, i64)>;
+
 #[test]
 fn the_share_ids_of_a_webdav_file_are_listed_over_the_bus() {
-    let server = DavServer::with(&[("a.txt", "current")]);
-    server.set_shares("a.txt", &[(1, 3, "Staff"), (3, 1, "s3cret")]);
+    let server = DavServer::with(&[("docs/a.txt", "current")]);
+    server.set_shares("docs/a.txt", &[(1, 3, "Staff"), (3, 1, "s3cret")]);
     let session = Session::over(Arc::new(server.account_engine()));
-    let before = server.requests().len();
+    let path = session.path("docs/a.txt");
 
-    type Ids = Vec<(String, String, String, String, String, String, i64)>;
-    let shares: Ids = session
-        .call("ListShareIds", &(session.path("a.txt"),))
-        .unwrap();
-    let wire = |[id, kind, access, name]: [&str; 4], created| {
-        let label = format!("Label {id}");
-        let [id, kind, access, name] = [id, kind, access, name].map(str::to_owned);
-        (id, kind, access, name, label, "Alice".to_owned(), created)
+    let shares: ShareIds = session.call("ListShareIds", &(path,)).unwrap();
+    let row = |id: &str, kind: &str, access: &str, name: &str, label: &str| {
+        let text = |text: &str| text.to_owned();
+        (
+            text(id),
+            text(kind),
+            text(access),
+            text(name),
+            text(label),
+            text("Alice"),
+            784_111_777,
+        )
     };
     let expected = [
-        wire(["1", "group", "edit", "Staff"], 1_700_000_001),
-        wire(["2", "public-link", "view", ""], 1_700_000_002),
+        row("7", "group", "edit", "Staff", "for 7"),
+        row("8", "public-link", "view", "", "for 8"),
     ];
     assert_eq!(shares, expected);
-    let sent = server.requests().split_off(before);
-    assert_eq!(sent.len(), 1, "{sent:?}");
-    assert!(sent[0].starts_with("GET "), "{sent:?}");
+    assert!(!format!("{shares:?}").contains("s3cret"));
+    server.each_request(|request| assert!(matches!(&*request.method, "GET" | "PROPFIND")));
 }
 
 #[test]

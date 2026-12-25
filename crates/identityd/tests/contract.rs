@@ -4,6 +4,10 @@
 //! stand-ins; the daemon reaches them the way it reaches the real ones
 //! (D-Bus and HTTP). desktop-proofs runs these by name and records
 //! G-IDENTITY-*.
+//!
+//! The test at the end runs the installed daemon and the installed
+//! `tuna-assisted` instead (G-ASSIST-INSTALLED-SIGN). It does nothing unless
+//! `TUNA_ASSIST_INSTALLED` is set.
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -15,6 +19,7 @@ use std::time::{Duration, Instant};
 
 use base64::engine::general_purpose::STANDARD_NO_PAD;
 use base64::Engine as _;
+use matrix_sdk_crypto::olm::{Account, PickledAccount};
 use p2panda_core::{Signature, SigningKey, VerifyingKey};
 use serde_json::{json, Value};
 use tuna_identityd::binding::{canonical_json, Binding, DeviceSigner, PROFILE_FIELD};
@@ -45,6 +50,8 @@ struct State {
     device_keys: HashMap<String, HashMap<String, Value>>,
     /// user ID -> the MSC4133 field [`PROFILE_FIELD`].
     profiles: HashMap<String, Value>,
+    /// `/keys/query` field (`master_keys`, …) -> user ID -> cross-signing key.
+    cross_signing: HashMap<&'static str, HashMap<String, Value>>,
     uploads: usize,
 }
 
@@ -201,7 +208,27 @@ fn route(
                 .keys()
                 .filter_map(|user| Some((user.clone(), json!(state.device_keys.get(user)?))))
                 .collect();
-            (200, json!({"device_keys": found, "failures": {}}))
+            let mut answer = json!({"device_keys": found, "failures": {}});
+            for (field, keys) in &state.cross_signing {
+                // As a homeserver: user-signing keys go to their owner only.
+                let found: serde_json::Map<String, Value> = asked
+                    .keys()
+                    .filter(|user| *field != "user_signing_keys" || *user == user_id)
+                    .filter_map(|user| Some((user.clone(), keys.get(user)?.clone())))
+                    .collect();
+                answer[*field] = Value::Object(found);
+            }
+            (200, answer)
+        }
+        // One room, shared by everyone with device keys.
+        ("GET", ["joined_rooms"]) => (200, json!({"joined_rooms": ["!shared:example.org"]})),
+        ("GET", ["rooms", _, "joined_members"]) => {
+            let joined: serde_json::Map<String, Value> = state
+                .device_keys
+                .keys()
+                .map(|user| (user.clone(), json!({})))
+                .collect();
+            (200, json!({"joined": joined}))
         }
         ("GET", ["profile", user, field]) if *field == PROFILE_FIELD => {
             match state.profiles.get(*user) {
@@ -411,6 +438,8 @@ struct Machine {
     _services: zbus::Connection,
     items: Items,
     address: String,
+    /// The daemon's executable.
+    binary: &'static str,
     _bus: Process,
 }
 
@@ -422,6 +451,15 @@ impl Machine {
     /// A machine with several Matrix accounts (user ID, device ID) in
     /// Online Accounts.
     fn start_with(homeserver: &Homeserver, accounts: &[(&str, &str)]) -> Self {
+        let built = env!("CARGO_BIN_EXE_tuna-identityd");
+        Self::start_running(homeserver, accounts, built)
+    }
+
+    fn start_running(
+        homeserver: &Homeserver,
+        accounts: &[(&str, &str)],
+        binary: &'static str,
+    ) -> Self {
         let mut bus = Command::new("dbus-daemon")
             .args(["--session", "--nofork", "--print-address=1"])
             .stdout(Stdio::piped())
@@ -463,6 +501,7 @@ impl Machine {
             _services: services,
             items,
             address,
+            binary,
             _bus: bus,
         };
         machine.start_daemon();
@@ -484,24 +523,33 @@ impl Machine {
     fn start_daemon(&mut self) {
         self.daemon = None;
         self.wait_for_owner(false);
-        let daemon = Command::new(env!("CARGO_BIN_EXE_tuna-identityd"))
+        self.daemon = Some(self.spawn(self.binary));
+        self.wait_for_owner(true);
+    }
+
+    /// Runs `binary` on this machine's session bus.
+    fn spawn(&self, binary: &str) -> Process {
+        let child = Command::new(binary)
             .env("DBUS_SESSION_BUS_ADDRESS", &self.address)
             .env_remove("http_proxy")
             .env_remove("HTTP_PROXY")
             .env_remove("ALL_PROXY")
             .spawn()
-            .expect("the built daemon starts");
-        self.daemon = Some(Process(daemon));
-        self.wait_for_owner(true);
+            .unwrap_or_else(|error| panic!("{binary}: {error}"));
+        Process(child)
     }
 
     fn wait_for_owner(&self, owned: bool) {
+        self.wait_for_name(BUS_NAME, owned);
+    }
+
+    fn wait_for_name(&self, name: &str, owned: bool) {
         let bus = zbus::block_on(zbus::fdo::DBusProxy::new(&self.client)).unwrap();
         let deadline = Instant::now() + Duration::from_secs(10);
-        while zbus::block_on(bus.name_has_owner(BUS_NAME.try_into().unwrap())).unwrap() != owned {
+        while zbus::block_on(bus.name_has_owner(name.try_into().unwrap())).unwrap() != owned {
             assert!(
                 Instant::now() < deadline,
-                "{BUS_NAME} never became owned={owned}"
+                "{name} never became owned={owned}"
             );
             std::thread::sleep(Duration::from_millis(20));
         }
@@ -858,4 +906,228 @@ fn no_pairing_is_signed_without_a_bound_identity() {
     let refused = machine.try_call("SignAssistPairing", &pairing("host", &peer));
     assert_eq!(error_name(refused), "org.tunaos.Identity1.Error.NoAccount");
     assert!(machine.items.lock().unwrap().is_empty(), "no key is made");
+}
+
+// --- The installed services together (ADR 0023) ------------------------------
+
+const INSTALLED_IDENTITYD: &str = "/usr/bin/tuna-identityd";
+const INSTALLED_ASSISTED: &str = "/usr/bin/tuna-assisted";
+
+/// A person's cross-signing keys, as their Matrix client would have made them.
+struct CrossSigning {
+    user_id: &'static str,
+    device_id: &'static str,
+    master: SigningKey,
+    user_signing: SigningKey,
+}
+
+fn public(key: &SigningKey) -> String {
+    STANDARD_NO_PAD.encode(key.verifying_key().as_bytes())
+}
+
+/// What `key` signs `object` with, as Matrix writes it.
+fn matrix_signature(key: &SigningKey, object: &Value) -> String {
+    let mut signed = object.clone();
+    let fields = signed.as_object_mut().unwrap();
+    fields.remove("signatures");
+    fields.remove("unsigned");
+    let signature = key.sign(canonical_json(&signed).unwrap().as_bytes());
+    STANDARD_NO_PAD.encode(signature.to_bytes())
+}
+
+impl CrossSigning {
+    /// Publishes keys for the person of `machine`, whose daemon has uploaded
+    /// its device keys: the device signs the master key, and the
+    /// self-signing key signs the device.
+    fn publish(
+        homeserver: &Homeserver,
+        machine: &Machine,
+        user_id: &'static str,
+        device_id: &'static str,
+    ) -> Self {
+        let [master, self_signing, user_signing] = [(); 3].map(|()| SigningKey::generate());
+        let key = |usage: &str, key: &SigningKey| {
+            let key = public(key);
+            let id = format!("ed25519:{key}");
+            json!({"user_id": user_id, "usage": [usage], "keys": {id: key}})
+        };
+        let master_id = format!("ed25519:{}", public(&master));
+        let by_master = |mut object: Value| {
+            object["signatures"][user_id][&master_id] = json!(matrix_signature(&master, &object));
+            object
+        };
+
+        // The device's Olm account is in the keyring, where its daemon put it.
+        let account = machine
+            .items
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(_, item)| item.attributes["xdg:schema"] == "org.tunaos.Identity1.MatrixDevice")
+            .map(|(_, item)| serde_json::from_slice::<PickledAccount>(&item.value).unwrap())
+            .map(|pickle| Account::from_pickle(pickle).unwrap())
+            .expect("the daemon stored its device account");
+        let mut master_key = key("master", &master);
+        let canonical = canonical_json(&master_key).unwrap();
+        master_key["signatures"][user_id][format!("ed25519:{device_id}")] =
+            json!(account.sign(&canonical).to_base64());
+
+        let mut state = homeserver.state.lock().unwrap();
+        for (field, value) in [
+            ("master_keys", master_key),
+            (
+                "self_signing_keys",
+                by_master(key("self_signing", &self_signing)),
+            ),
+            (
+                "user_signing_keys",
+                by_master(key("user_signing", &user_signing)),
+            ),
+        ] {
+            let users = state.cross_signing.entry(field).or_default();
+            users.insert(user_id.to_owned(), value);
+        }
+        let devices = state.device_keys.get_mut(user_id).unwrap();
+        let device = devices.get_mut(device_id).unwrap();
+        let self_signing_id = format!("ed25519:{}", public(&self_signing));
+        device["signatures"][user_id][self_signing_id] =
+            json!(matrix_signature(&self_signing, device));
+        drop(state);
+        Self {
+            user_id,
+            device_id,
+            master,
+            user_signing,
+        }
+    }
+
+    /// Verifies `peer`: signs their master key with our user-signing key.
+    fn verify(&self, homeserver: &Homeserver, peer: &Self) {
+        assert_ne!(
+            (self.user_id, self.device_id),
+            (peer.user_id, peer.device_id)
+        );
+        let mut state = homeserver.state.lock().unwrap();
+        let masters = state.cross_signing.get_mut("master_keys").unwrap();
+        let master = masters.get_mut(peer.user_id).unwrap();
+        assert_eq!(
+            master["keys"][format!("ed25519:{}", public(&peer.master))],
+            public(&peer.master)
+        );
+        let id = format!("ed25519:{}", public(&self.user_signing));
+        master["signatures"][self.user_id][id] =
+            json!(matrix_signature(&self.user_signing, master));
+    }
+}
+
+/// Calls `org.tunaos.Assist1` on `machine`.
+fn assist(
+    machine: &Machine,
+    method: &str,
+    body: &(impl serde::Serialize + zbus::wire::DynamicType),
+) -> zbus::Message {
+    zbus::block_on(machine.client.call_method(
+        Some(ASSIST_BUS_NAME),
+        "/org/tunaos/Assist1",
+        Some("org.tunaos.Assist1"),
+        method,
+        body,
+    ))
+    .unwrap_or_else(|error| panic!("{method}: {error}"))
+}
+
+/// Calls `probe` until it has an answer.
+fn eventually<T>(what: &str, mut probe: impl FnMut() -> Option<T>) -> T {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        if let Some(found) = probe() {
+            return found;
+        }
+        assert!(Instant::now() < deadline, "{what}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Both binaries as installed, the daemon with its shipped caller policy:
+/// the two pair through `org.tunaos.Assist1`, which needs a signature from
+/// each daemon. `scripts/tuna-assist-installed-netns` gives them a network.
+/// It needs both, so it returns at once without `TUNA_ASSIST_INSTALLED`;
+/// desktop-proofs sets that and looks for the line printed at the end.
+#[test]
+fn the_installed_identity_service_signs_a_pairing_for_the_installed_assist_service() {
+    if std::env::var_os("TUNA_ASSIST_INSTALLED").is_none() {
+        eprintln!("skipped: TUNA_ASSIST_INSTALLED is not set");
+        return;
+    }
+    for path in [INSTALLED_IDENTITYD, INSTALLED_ASSISTED] {
+        let metadata = std::fs::metadata(path).unwrap_or_else(|error| panic!("{path}: {error}"));
+        assert_eq!(
+            (metadata.uid(), metadata.mode() & 0o7777),
+            (0, 0o755),
+            "{path} is root-owned with mode 0755"
+        );
+    }
+    let homeserver = Homeserver::start();
+    let start = |user_id, device_id| {
+        Machine::start_running(&homeserver, &[(user_id, device_id)], INSTALLED_IDENTITYD)
+    };
+    let (host, helper) = (start(ALICE, ALICE_DEVICE), start(BOB, BOB_DEVICE));
+    let key = |machine: &Machine| text(&machine.who_am_i(), "p2panda-key");
+    let (host_key, helper_key) = (key(&host), key(&helper));
+
+    // Each has published their binding and verified the other.
+    let alice = CrossSigning::publish(&homeserver, &host, ALICE, ALICE_DEVICE);
+    let bob = CrossSigning::publish(&homeserver, &helper, BOB, BOB_DEVICE);
+    alice.verify(&homeserver, &bob);
+    bob.verify(&homeserver, &alice);
+    for machine in [&host, &helper] {
+        machine.call("SetPublished", &(true,));
+    }
+
+    // Owning the assist name does not get another executable a signature.
+    zbus::block_on(host.client.request_name(ASSIST_BUS_NAME)).unwrap();
+    let request = pairing("host", &helper_key);
+    let refused = host.try_call("SignAssistPairing", &request);
+    assert_eq!(error_name(refused), ACCESS_DENIED);
+    zbus::block_on(host.client.release_name(ASSIST_BUS_NAME)).unwrap();
+
+    let _services = [&host, &helper].map(|machine| {
+        let service = machine.spawn(INSTALLED_ASSISTED);
+        machine.wait_for_name(ASSIST_BUS_NAME, true);
+        service
+    });
+    // Nor while the installed service runs beside it.
+    let refused = host.try_call("SignAssistPairing", &request);
+    assert_eq!(error_name(refused), ACCESS_DENIED);
+
+    let (code, label): (String, String) = assist(&host, "StartInvitation", &())
+        .body()
+        .deserialize()
+        .unwrap();
+    assist(&helper, "StartBrowsing", &());
+    let id = eventually("the helper never listed the host", || {
+        let hosts: Vec<(String, String, bool)> = assist(&helper, "ListHosts", &())
+            .body()
+            .deserialize()
+            .unwrap();
+        hosts
+            .into_iter()
+            .find(|host| host.1 == label)
+            .map(|host| host.0)
+    });
+    let seen_by_helper: (String, String) = assist(&helper, "Pair", &(id, code))
+        .body()
+        .deserialize()
+        .unwrap();
+    assert_eq!(seen_by_helper, (host_key, ALICE.to_owned()));
+    let seen_by_host = eventually("the host never reported the pairing", || {
+        let state: (String, String, String) =
+            assist(&host, "GetState", &()).body().deserialize().unwrap();
+        (state.0 != "waiting").then_some(state)
+    });
+    assert_eq!(
+        seen_by_host,
+        ("paired".to_owned(), helper_key, BOB.to_owned())
+    );
+    println!("the installed services paired");
 }

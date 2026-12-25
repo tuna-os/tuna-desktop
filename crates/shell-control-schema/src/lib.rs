@@ -1751,6 +1751,24 @@ pub struct AcceleratorGrab {
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Secret(pub String);
 
+impl Secret {
+    /// Take the text, which the caller wipes.
+    pub fn into_text(mut self) -> String {
+        std::mem::take(&mut self.0)
+    }
+
+    fn wipe(&mut self) {
+        // The same allocation, which is given back once it is wiped.
+        wipe_auth_bytes(&mut std::mem::take(&mut self.0).into_bytes());
+    }
+}
+
+impl Drop for Secret {
+    fn drop(&mut self) {
+        self.wipe();
+    }
+}
+
 impl std::fmt::Debug for Secret {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("Secret(<redacted>)")
@@ -3434,10 +3452,7 @@ impl OwnedUnlock {
             ..
         } = &mut self.0
         {
-            // SAFETY: exclusively owned string bytes become valid UTF-8 NULs.
-            unsafe {
-                wipe_auth_bytes(password.0.as_mut_vec());
-            }
+            password.wipe();
         }
     }
     /// One wiped buffer sized from the secret: no growth scratch or copy.

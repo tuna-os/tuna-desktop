@@ -4219,7 +4219,46 @@ sleep 1
 # Layout menu to its last step: no key or chord is sent. Each step is done
 # the way the card's pointer text says (MOSAIC in layout_tour.rs).
 mtp_gate=G-MOSAIC-TOUR-POINTER
-mtp_fail() { fail "$mtp_gate" "$1"; }
+mtp_fail() {
+    # What each menu click was aimed at and what came of it: a click that
+    # misses fails only at a later wait (#3164).
+    if [ -n "${mtp_record:-}" ]; then
+        mtp_trace="$(tail -c +"$((mtp_mark + 1))" "$LOG" | grep -a 'qs-trace:' || true)"
+        case "$mtp_trace" in
+        *'qs-trace: press'*) ;;
+        *) mtp_trace="no press reached the popover since the last menu click${mtp_trace:+
+$mtp_trace}" ;;
+        esac
+        printf '%s\n' "$mtp_record" "$mtp_trace" >&2
+    fi
+    fail "$mtp_gate" "$1"
+}
+mtp_popups() {
+    jq -c '[.layers[] | select(.namespace == "tuna-panel") | .popups[].rect]' "$CSTATE" 2>/dev/null || echo unknown
+}
+# Click Quick Settings at the point mtp_menu_click found for the button $1,
+# keeping a record of the click for mtp_fail.
+mtp_recorded_click() {
+    mtp_clicks=$((${mtp_clicks:-0} + 1))
+    mtp_under="$(jq -r --argjson root "$mtp_root" --argjson x "$mtp_x" --argjson y "$mtp_y" \
+        --argjson ox "$mtp_ox" --argjson oy "$mtp_oy" '. as $all
+        | ([range($root + 1; length) | select($all[.].depth <= $all[$root].depth)][0] // length) as $end
+        | ($x - $ox) as $px | ($y - $oy) as $py
+        | [$all[$root:$end][] | select(.showing and .bounds != null and .bounds[2] > 0)
+            | select($px >= .bounds[0] and $px < .bounds[0] + .bounds[2] and $py >= .bounds[1] and $py < .bounds[1] + .bounds[3])]
+        | last | if . == null then "nothing" else "\(.role) \(.name | tojson) \(.bounds | tojson)" end' \
+        "$mtp_dump" || echo unknown)"
+    mtp_before="$(mtp_popups)"
+    scrot -o "$ARTIFACTS/mosaic-tour-pointer-click-$mtp_clicks.png" >/dev/null 2>&1 || true
+    mtp_mark="$(wc -c <"$LOG")"
+    xdotool mousemove --window "$WID" "$mtp_x" "$mtp_y" click 1
+    sleep 0.5
+    mtp_record="${mtp_record:+$mtp_record
+}menu click $mtp_clicks on \"$1\": point $mtp_x $mtp_y; X pointer $(xdotool getmouselocation || echo unknown); screen $(xdotool getdisplaygeometry || echo unknown), outputs $(jq -c '[.outputs[]?.rect]' "$CSTATE" || echo unknown)
+  popups before $mtp_before, after $(mtp_popups); popover box $mtp_box, margin $mtp_margin, inset $mtp_inset
+  compositor after: $(jq -c '{pointer_focus, pointer_position}' "$CSTATE" || echo unknown)
+  element under the point (computed from the accessibility dump, not observed): $mtp_under"
+}
 mtp_step() {
     a11y_until "$ARTIFACTS/a11y-mosaic-tour-pointer-$1.json" \
         "any(.[]; .showing and .name == \"Step $1 of 5\") and any(.[]; .showing and (.name | startswith(\"$2\")))" ||
@@ -4242,9 +4281,11 @@ mtp_layer_click() {
 # Click the button named $1 in Quick Settings, a popover of the panel. GTK
 # reports a popover's bounds in its own frame: the nearest ancestor about as
 # large as a mapped popup is the popover, its shadow margin included. Inside
-# it, GTK leaves each ancestor's CSS padding and border out of the bounds
-# (#3164): add back half of what an ancestor is wider than its children,
-# where they start at its own left edge (the padding is the same all round).
+# it, some GTK builds leave each ancestor's CSS padding and border out of
+# the bounds (#3164): add back half of what an ancestor is wider than its
+# children, where they start at its own left edge (the padding is the same
+# all round). Others count it, as CI's does: then the popover's child sits
+# that much further in than centred, and nothing is added.
 # The menu scrolls with the wheel when the button is below it.
 mtp_menu_click() {
     mtp_dump="$ARTIFACTS/a11y-$mtp_gate-menu.json"
@@ -4272,13 +4313,19 @@ mtp_menu_click() {
               [range($up | length) as $k | $all[$up[$k]].bounds | select(. != null) as $box | $popups[] as $popup
                 | [$box[2] - $popup[2], $box[3] - $popup[3]] as $margin
                 | select($margin | all(. >= 0 and . <= 64))
-                | ([$up[0:$k][] as $p | inset($p)] | add // 0) as $inset
-                | {$popup, x: ($popup[0] - $margin[0] / 2 + $inset + $button.bounds[0] - $box[0] + $button.bounds[2] / 2 | floor),
+                | (if $k == 0 then false else
+                    $all[$up[$k - 1]].bounds as $child | inset($up[$k - 1]) as $pad
+                    | $pad > 0 and $child[0] - $box[0] >= ($box[2] - $child[2]) / 2 + $pad end) as $counted
+                | (if $counted then 0 else [$up[0:$k][] as $p | inset($p)] | add // 0 end) as $inset
+                | {$popup, $box, $margin, $inset, root: $up[$k],
+                   ox: ($popup[0] - $margin[0] / 2 + $inset - $box[0]),
+                   oy: ($popup[1] - $margin[1] / 2 + $inset - $box[1]),
+                   x: ($popup[0] - $margin[0] / 2 + $inset + $button.bounds[0] - $box[0] + $button.bounds[2] / 2 | floor),
                    y: ($popup[1] - $margin[1] / 2 + $inset + $button.bounds[1] - $box[1] + $button.bounds[3] / 2 | floor)}][0]
             | select(. != null)
-            | "\(.x) \(.y) \(if .y < .popup[1] + .popup[3] then "in" else "below" end) \(.popup[0] + .popup[2] / 2 | floor) \(.popup[1] + .popup[3] / 2 | floor)"' \
+            | "\(.x) \(.y) \(if .y < .popup[1] + .popup[3] then "in" else "below" end) \(.popup[0] + .popup[2] / 2 | floor) \(.popup[1] + .popup[3] / 2 | floor) \(.root) \(.box | tojson) \(.margin | tojson) \(.inset) \(.ox) \(.oy)"' \
             "$mtp_dump")" || mtp_fail "$1 has no place on screen"
-        read -r mtp_x mtp_y mtp_where mtp_mid_x mtp_mid_y <<PLACE
+        read -r mtp_x mtp_y mtp_where mtp_mid_x mtp_mid_y mtp_root mtp_box mtp_margin mtp_inset mtp_ox mtp_oy <<PLACE
 $mtp_point
 PLACE
         [ "$mtp_where" = below ] || break
@@ -4287,7 +4334,7 @@ PLACE
         xdotool mousemove --window "$WID" "$mtp_mid_x" "$mtp_mid_y" click 5
         sleep 0.5
     done
-    xdotool mousemove --window "$WID" "$mtp_x" "$mtp_y" click 1
+    mtp_recorded_click "$1"
 }
 # Open the app $1 as the card says: Activities, then its icon in the dash.
 mtp_open_app() {

@@ -24,7 +24,7 @@ use zbus::Connection;
 
 use crate::conditions::Watch;
 use crate::drive::{Drive, DriveError, Event, ItemState, Overall, Sink};
-use crate::engine::{Access, EngineError, Share, ShareKind, Version};
+use crate::engine::{Access, EngineError, ListedShare, Share, ShareKind, Version};
 use crate::pause::{Conditions, Pause, Reason};
 use crate::schedule::{Alarm, Quiet, Schedule, Woken};
 
@@ -162,19 +162,6 @@ fn wire_share(share: Share) -> (String, String, String) {
     };
     let name = share.name.unwrap_or_default();
     (kind.to_owned(), access.to_owned(), name)
-}
-
-/// (id, kind, access, recipient's name, label, creator's name, creation time).
-type IdentifiedShare = (String, String, String, String, String, String, i64);
-
-/// Only for shares from [`Drive::identified_shares`], which have a time.
-fn wire_identified_share(mut share: Share) -> IdentifiedShare {
-    let id = std::mem::take(&mut share.id);
-    let label = std::mem::take(&mut share.label);
-    let creator = std::mem::take(&mut share.creator);
-    let created = share.created.unwrap_or_default();
-    let (kind, access, name) = wire_share(share);
-    (id, kind, access, name, label, creator, created)
 }
 
 /// The state over all drives, and how many files are syncing or waiting.
@@ -764,19 +751,24 @@ impl CloudDrive {
         Ok(shares.into_iter().map(wire_share).collect())
     }
 
-    /// `ListShares` with what tells the shares of a file apart. Gives no link
-    /// and changes nothing.
+    /// The shares of the file, to name one in a change: (id, kind, access,
+    /// recipient's name, label, creator's display name, creation time in Unix
+    /// seconds). An id is not a link token. Changes nothing.
     async fn list_share_ids(
         &self,
         path: String,
         #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
-    ) -> Result<Vec<IdentifiedShare>, Error> {
+    ) -> Result<Vec<(String, String, String, String, String, String, i64)>, Error> {
         let shares = self
-            .on_drive(path, emitter, |drive, path, _| {
-                drive.identified_shares(path)
-            })
+            .on_drive(path, emitter, |drive, path, _| drive.share_ids(path))
             .await?;
-        Ok(shares.into_iter().map(wire_identified_share).collect())
+        let wire = |listed: ListedShare| {
+            let (kind, access, name) = wire_share(listed.share);
+            let label = listed.label.unwrap_or_default();
+            let (id, creator) = (listed.id, listed.creator);
+            (id, kind, access, name, label, creator, listed.created)
+        };
+        Ok(shares.into_iter().map(wire).collect())
     }
 
     /// Makes an earlier version, by its id from `ListVersions`, the file's

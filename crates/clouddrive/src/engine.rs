@@ -87,14 +87,21 @@ pub struct Share {
     /// The recipient's name for people to read. Private and untrusted: the
     /// drive checks it.
     pub name: Option<String>,
-    /// What names this share among the others, all as the server gave it and
-    /// as untrusted as the name. The id is not a link token.
+}
+
+/// A share with what tells it apart from others, for changing or removing it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListedShare {
+    /// The share's id, which is not a link token. Untrusted: the drive checks
+    /// it, as it does the three texts.
     pub id: String,
-    pub label: String,
-    /// The display name of who made the share.
+    pub share: Share,
+    /// What its creator called it, mostly for a public link.
+    pub label: Option<String>,
+    /// The display name of the person who made it.
     pub creator: String,
-    /// When it was made, in Unix seconds.
-    pub created: Option<i64>,
+    /// In seconds since the Unix epoch.
+    pub created: i64,
 }
 
 #[derive(Debug)]
@@ -183,6 +190,11 @@ pub trait Engine: Send + Sync {
     /// it. Read-only: asking must never create, change or remove a share.
     /// Works for a web-only item too.
     fn shares(&self, _path: &str) -> Result<Option<Vec<Share>>, EngineError> {
+        Ok(None)
+    }
+
+    /// As [`shares`](Self::shares), with each share's id.
+    fn listed_shares(&self, _path: &str) -> Result<Option<Vec<ListedShare>>, EngineError> {
         Ok(None)
     }
 

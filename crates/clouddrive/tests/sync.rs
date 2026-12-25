@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use support::MockRemote;
 use tuna_clouddrive::drive::{Drive, DriveError, Event, ItemState, Overall, Status};
-use tuna_clouddrive::engine::{Access, EngineError, Share, ShareKind};
+use tuna_clouddrive::engine::{Access, EngineError, ShareKind};
 
 struct Fixture {
     dir: tempfile::TempDir,
@@ -921,35 +921,6 @@ fn a_share_with_an_unusable_name_is_refused_and_not_repeated() {
             "{error:?}"
         );
         assert!(!format!("{error} {error:?}").contains("s3cret"));
-    }
-}
-
-#[test]
-fn a_share_that_cannot_be_identified_is_not_listed_by_id() {
-    let f = Fixture::new(&[("a.txt", "one")]);
-    f.remote
-        .set_shares("a.txt", &[(ShareKind::Group, Access::View, Some("Staff"))]);
-    let good = f.drive.identified_shares("a.txt").unwrap().remove(0);
-    let spoilt: [fn(&mut Share); 8] = [
-        |share| share.id.clear(),
-        |share| share.id = "1".repeat(21),
-        |share| share.id = "7/s3cret".to_owned(),
-        // The id of the other share.
-        |share| share.id = "1".to_owned(),
-        |share| share.created = None,
-        |share| share.label = "s3cret\n".to_owned(),
-        |share| share.creator = "s3cret\n".to_owned(),
-        |share| share.label = "x".repeat(1025),
-    ];
-    for spoil in spoilt {
-        let mut bad = good.clone();
-        bad.id = "2".to_owned();
-        spoil(&mut bad);
-        f.remote.set_raw_shares("a.txt", vec![good.clone(), bad]);
-        let error = f.drive.identified_shares("a.txt").unwrap_err();
-        assert!(!format!("{error} {error:?}").contains("s3cret"));
-        // The plain list needs none of these.
-        assert_eq!(f.drive.shares("a.txt").unwrap().len(), 2);
     }
 }
 
