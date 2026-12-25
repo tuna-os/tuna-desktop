@@ -47,6 +47,7 @@ const KEY_CHECK_ALIVE_TIMEOUT: &str = "check-alive-timeout";
 /// Mutter's Wayland settings (`meta-settings.c` `wayland_settings`).
 const WAYLAND_SCHEMA: &str = "org.gnome.mutter.wayland";
 const KEY_XWAYLAND_GRAB_ACCESS_RULES: &str = "xwayland-grab-access-rules";
+const KEY_XWAYLAND_ALLOW_GRABS: &str = "xwayland-allow-grabs";
 /// Tuna Desktop's window layout (`share/glib-2.0/schemas`, #2039).
 pub(crate) const LAYOUT_SCHEMA: &str = "org.tuna.shell.wm";
 const KEY_LAYOUT_MODE: &str = "layout-mode";
@@ -150,6 +151,8 @@ pub(crate) struct RawWmPreferences {
     /// `xwayland-grab-access-rules`; `None` when `org.gnome.mutter.wayland`
     /// is not installed (Mutter's built-in rules alone then apply).
     pub(crate) xwayland_grab_access_rules: Option<Vec<String>>,
+    /// `xwayland-allow-grabs`; `None` when the schema lacks it.
+    pub(crate) xwayland_allow_grabs: Option<bool>,
     /// `org.tuna.shell.strip`; `None` when the schema is not installed.
     pub(crate) strip: Option<RawStripSettings>,
     /// `org.tuna.shell.strip.keybindings`: the accelerators of each key the
@@ -773,6 +776,7 @@ struct GioReader {
     pointer_rest: bool,
     /// Whether `mutter` has `check-alive-timeout` (a `u`).
     check_alive: bool,
+    allow_grabs: bool,
     /// `org.gnome.mutter.wayland`, when installed with the grab rules key.
     wayland: Option<gio::Settings>,
     /// `org.tuna.shell.wm`, when installed with both layout keys.
@@ -1168,6 +1172,8 @@ impl GioReader {
         let mutter = mutter
             .filter(|_| pointer_rest || check_alive)
             .map(|schema| gio::Settings::new_full(schema, backend, None));
+        let allow_grabs = wayland
+            .is_some_and(|schema| schema_matches(schema, &[(KEY_XWAYLAND_ALLOW_GRABS, "b")]));
         let wayland = wayland
             .filter(|schema| schema_matches(schema, &[(KEY_XWAYLAND_GRAB_ACCESS_RULES, "as")]))
             .map(|schema| gio::Settings::new_full(schema, backend, None));
@@ -1182,6 +1188,7 @@ impl GioReader {
             mutter,
             pointer_rest,
             check_alive,
+            allow_grabs,
             wayland,
             layout: None,
             strip: None,
@@ -1297,6 +1304,9 @@ impl NativeReader for GioReader {
                 wayland
                     .set_strv(KEY_XWAYLAND_GRAB_ACCESS_RULES, ["!remote-viewer", "spicy"])
                     .expect("set the Xwayland grab rules fixture");
+                wayland
+                    .set_boolean(KEY_XWAYLAND_ALLOW_GRABS, true)
+                    .expect("set the xwayland-allow-grabs fixture");
             }
             if let Some(launcher) = &self.launcher {
                 launcher
@@ -1371,6 +1381,15 @@ impl NativeReader for GioReader {
                     .ok_or_else(error)?,
             ),
             None => None,
+        };
+        let xwayland_allow_grabs = match &self.wayland {
+            Some(wayland) if self.allow_grabs => Some(
+                wayland
+                    .value(KEY_XWAYLAND_ALLOW_GRABS)
+                    .get::<bool>()
+                    .ok_or_else(error)?,
+            ),
+            _ => None,
         };
         let strip = match &self.strip {
             Some(strip) => Some(RawStripSettings {
@@ -1714,6 +1733,7 @@ impl NativeReader for GioReader {
         Ok(RawWmPreferences {
             focus,
             xwayland_grab_access_rules,
+            xwayland_allow_grabs,
             strip,
             strip_keybindings,
             high_contrast,
@@ -1843,6 +1863,7 @@ mod tests {
     const WAYLAND_XML: &str =
         "<schema id='org.gnome.mutter.wayland' path='/tuna/mutter-wayland-proof/'>\
         <key name='xwayland-grab-access-rules' type='as'><default>[]</default></key>\
+        <key name='xwayland-allow-grabs' type='b'><default>false</default></key>\
         </schema>";
     const LAUNCHER_XML: &str = "<schema id='org.tuna.shell.launcher' path='/tuna/launcher-proof/'>\
         <key name='app-ids' type='as'><default>[]</default></key>\
@@ -1957,6 +1978,7 @@ mod tests {
         assert_eq!(first.focus.focus_change_on_pointer_rest, Some(false));
         assert_eq!(first.focus.check_alive_timeout_ms, None);
         assert_eq!(first.xwayland_grab_access_rules, Some(Vec::new()));
+        assert_eq!(first.xwayland_allow_grabs, Some(false), "Mutter's default");
         assert_eq!(reader.status(), CacheStatus::Fresh);
         let source = glib::idle_source_new(
             Some("tuna-wm-preferences-watch-proof"),
@@ -1982,6 +2004,7 @@ mod tests {
             changed.xwayland_grab_access_rules,
             Some(vec!["!remote-viewer".to_owned(), "spicy".to_owned()])
         );
+        assert_eq!(changed.xwayland_allow_grabs, Some(true));
         let mut policy = FocusPolicy::default();
         policy.apply(&changed.focus);
         assert_eq!(policy.mode, FocusMode::Sloppy);
