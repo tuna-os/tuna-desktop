@@ -9,6 +9,8 @@ description = "The service side of the requests a Tuna Desktop shell answers (AD
 glib.workspace = true
 gio.workspace = true
 rustix.workspace = true
+# getpwuid_r, for the account a dialog names (account.rs).
+libc = "0.2"
 zeroize = "1"
 # The keyring prompter's gcr "sx-aes-1" secret exchange (keyring_exchange.rs):
 # 1536-bit MODP Diffie-Hellman, HKDF-SHA256, AES-128-CBC; secrets are zeroized.

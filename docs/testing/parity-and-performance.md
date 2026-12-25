@@ -30,6 +30,8 @@ notification with that proof's keys, for comparison with its gates. It then
 opens and closes Run a Command and opens the Log Out dialog through the shell's
 own `EndSessionDialog.Open`, since the container has no gnome-session, moves
 through its buttons with Tab and leaves it with Escape, pressing none of them.
+Next the real gnome-keyring asks for a locked login keyring's password; the
+script presses Tab twice and then Escape, typing nothing and never unlocking.
 It ends with the lock screen up to typing in the unlock prompt. The container's
 GDM is a stub, so the script sets the prompt's question and records no unlock.
 The job log says

@@ -25,7 +25,7 @@ use url::{Host, Url};
 
 use crate::engine::{
     Access, Engine, EngineError, ItemKind, ListedShare, RecentFile, Recipient, RemoteItem,
-    Revision, SearchHit, Share, ShareKind, Version,
+    Revision, SearchHit, Share, ShareDetails, ShareKind, Version,
 };
 use crate::tree::Exactly;
 
@@ -190,6 +190,9 @@ impl Resource {
         })
     }
 }
+
+/// The components of the DAV entry point, and the user's id.
+type DavUser = (Vec<Vec<u8>>, Vec<u8>);
 
 /// What [`WebDav::history`] found about a file.
 struct History {
@@ -469,6 +472,29 @@ fn listed_share(element: Node) -> Result<ListedShare, EngineError> {
         label: label.map(str::to_owned),
         creator: creator.to_owned(),
         created,
+    })
+}
+
+/// As [`listed_share`], with what decides whether it may be changed. A field
+/// that is missing allows nothing.
+fn share_details(element: Node) -> Result<ShareDetails, EngineError> {
+    let text = |name| field(element, name).and_then(|node| node.text());
+    let listed = listed_share(element)?;
+    // `listed_share` has checked that it is a number.
+    let share_type = text("share_type").and_then(|text| text.trim().parse().ok());
+    let share_type = share_type.ok_or_else(|| other("a share has no type"))?;
+    let owned = |name| text(name).map(str::to_owned);
+    Ok(ShareDetails {
+        listed,
+        share_type,
+        owner: owned("uid_owner"),
+        file_owner: owned("uid_file_owner"),
+        // A link has the hash of its password there.
+        recipient: owned("share_with").filter(|_| matches!(share_type, 0 | 1)),
+        file: owned("file_source"),
+        // Nextcloud's XML has `1` for true and nothing for false.
+        can_edit: text("can_edit") == Some("1"),
+        can_delete: text("can_delete") == Some("1"),
     })
 }
 
@@ -772,10 +798,10 @@ impl WebDav {
         Ok(item)
     }
 
-    /// The path of the collection with the versions of a file, if this account is
-    /// a user's files on Nextcloud. The user id is in the address, or the server
-    /// tells it. It is not the name used to sign in, which can differ.
-    fn versions_collection(&self, file_id: &str) -> Result<Option<Vec<Vec<u8>>>, EngineError> {
+    /// The DAV entry point and the user's id, if this account is a user's
+    /// files on Nextcloud. The user id is in the address, or the server tells
+    /// it. It is not the name used to sign in, which can differ.
+    fn dav_user(&self) -> Result<Option<DavUser>, EngineError> {
         let Some(entry) = self.collection.iter().position(|n| n == b"remote.php") else {
             return Ok(None);
         };
@@ -793,6 +819,15 @@ impl WebDav {
                 None => return Ok(None),
             },
             _ => return Ok(None),
+        };
+        Ok(Some((path, user)))
+    }
+
+    /// The path of the collection with the versions of a file, if this account is
+    /// a user's files on Nextcloud.
+    fn versions_collection(&self, file_id: &str) -> Result<Option<Vec<Vec<u8>>>, EngineError> {
+        let Some((mut path, user)) = self.dav_user()? else {
+            return Ok(None);
         };
         path.extend([b"versions".to_vec(), user, b"versions".to_vec()]);
         path.push(file_id.into());
@@ -1230,6 +1265,23 @@ impl Engine for WebDav {
 
     fn listed_shares(&self, path: &str) -> Result<Option<Vec<ListedShare>>, EngineError> {
         self.share_list(path, listed_share)
+    }
+
+    fn share_details(&self, path: &str) -> Result<Option<Vec<ShareDetails>>, EngineError> {
+        self.share_list(path, share_details)
+    }
+
+    fn file_id(&self, path: &str) -> Result<Option<String>, EngineError> {
+        Ok(self.file(path)?.numeric_file_id().map(str::to_owned))
+    }
+
+    fn user_id(&self) -> Result<Option<String>, EngineError> {
+        let Some((_, user)) = self.dav_user()? else {
+            return Ok(None);
+        };
+        String::from_utf8(user)
+            .map(Some)
+            .map_err(|_| other("the user id is not UTF-8"))
     }
 
     fn find_recipients(&self, query: &str) -> Result<Option<Vec<Recipient>>, EngineError> {
