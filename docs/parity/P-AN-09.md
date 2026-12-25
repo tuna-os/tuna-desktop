@@ -128,7 +128,7 @@ The capture changed two things in Tuna: list items now zoom at full opacity, and
 Removing a group's only card eases the item around the group and the item around the card, so it is drawn at the product of the two scales while the layout follows the outer one, as Tuna now does; closing a whole collapsed group was not captured and keeps one zoom.
 GNOME rounds item and action-area heights down to whole pixels and Tuna's `layout_share` up, so those are compared within 1 px.
 GNOME's action area also keeps 8 px of padding at scale 0, so the card grows by it as soon as the area shows; that static geometry is not copied, and the rest of the area's height is compared.
-Transient surfaces within this row's behavior that are not paired with a capture need none further, including those below that differ from GNOME and stay unfixed; each is scoped out of capture as follows (the workspace switcher popup belongs to [P-AN-05](P-AN-05.md)):
+Transient surfaces within this row's behavior that are not paired with a capture need none further, including those below that differ from GNOME and stay unfixed; each is scoped out of capture as follows (the workspace switcher popup belongs to [P-AN-05](P-AN-05.md) and the app folder dialog to [P-AN-08](P-AN-08.md)):
 
 | Surface | Why no capture | Backing test or GNOME source |
 | --- | --- | --- |
@@ -141,12 +141,15 @@ Transient surfaces within this row's behavior that are not paired with a capture
 | Updated banner shown again | Own motion, from GNOME source | `_updateShowingNotification`; `transient::tests::an_updated_banner_pops_again_from_where_it_stands` |
 | Alt+Tab thumbnail strip scroll | Own motion, from GNOME source | `altTab.js` `POPUP_SCROLL_TIME`; `switcher::tests::fades_follow_the_motion_policy` (duration and motion policy) |
 | Popup submenus built as `PopupSubmenu` (wired adapters, IBus properties) | Own motion, from GNOME source | `popupMenu.js:1265-1342`; `transient::tests::popup_submenus_grow_and_turn_their_arrow_over_250_ms_out_expo` |
-| Login screen quick settings' Power Off submenu | Differs, not fixed: `GtkRevealer`'s default slide (`crates/greeter/src/power.rs`), not the quick-settings submenu's grow then fade, and no menu dim | no comparison |
+| Login screen's and initial setup's quick settings' Power Off submenu | Differs, not fixed: `GtkRevealer`'s default slide (`crates/greeter/src/power.rs`), not the quick-settings submenu's grow then fade, and no menu dim | no comparison |
 | Tray menus' submenus | Differs, not fixed: `GtkRevealer` slide down (`crates/shell-gtk/src/tray.rs`), not `PopupSubmenu`'s height and arrow motion | no comparison |
 | Clipboard indicator menu's page switch | Tuna extension's own `GtkStack` slide, crossfade under Reduced Motion (`crates/shell-gtk/src/clipboard.rs`) | no comparison |
 | Welcome dialog | Differs, not fixed: appears and goes at once, without the `ModalFade` GNOME's `ModalDialog` has (`crates/shell-gtk/src/welcome.rs`) | no comparison |
-| Login screen's Power Off confirmation and session-conflict dialogs | Differ, not fixed: appear and go at once, without `ModalDialog`'s fade (`crates/greeter/src/power.rs`, `crates/greeter/src/conflict.rs`) | no comparison |
+| Login screen's and initial setup's Power Off confirmation, and the login screen's session-conflict dialog | Differ, not fixed: appear and go at once, without `ModalDialog`'s fade (`crates/greeter/src/power.rs`, `crates/greeter/src/conflict.rs`) | no comparison |
 | Clipboard history consent prompt | Tuna's own dialog, appears and goes at once (`crates/shell-gtk/src/clipboard_consent.rs`) | no comparison |
+| Ctrl+Alt+Tab, input source switcher and monitor switch popups | Differ, not fixed: go at once, without `SwitcherPopup`'s 100 ms fade-out (`switcherPopup.js` `fadeAndDestroy`; `close` in `crates/shell-gtk/src/ctrl_alt_tab.rs` and `monitor_switch.rs`, `popup_close` in `input_sources.rs`) | no comparison |
+| Login and unlock prompts' Caps Lock warning | Differs, not fixed: shows and hides at once, without the motion of `CapsLockWarning._sync` (`crates/greeter/src/main.rs`, `crates/shell-gtk/src/lock.rs`) | no comparison |
+| Pad OSD with its editor's plain `GtkPopover` lists, and monitor number labels | Appear and go with no transition of Tuna's own on the OSD or labels; the lists keep GTK's default (`crates/shell-gtk/src/pad_osd.rs`, `monitor_labels.rs`) | no comparison |
 | Modal lightbox vignette | Compared with GNOME source | `lightbox.js`; `transient::tests::the_modal_shade_follows_the_gnome_51_vignette` |
 | Close dialog of an unresponsive window | Own motion, from GNOME source | `closeDialog.js`; `close_dialog::tests::the_scale_in_is_clutters_ease_out_back`, `close_dialog::tests::the_dialog_leaves_as_gnomes_does` |
 | Keyring prompt's Caps Lock warning | Own motion, from GNOME source | `CapsLockWarning._sync`; `keyring_dialog::tests::the_caps_lock_warning_eases_from_where_it_is` (reversal only, no comparison of values) |
