@@ -31,5 +31,13 @@ class CleanupGate(unittest.TestCase):
         text = source.read_text()
         self.assertGreater(text.index('(art / "assertions.txt").write_text'), text.index('require_owned_cleanup(manifest['))
 
+    def test_x11_pass_runs_on_xwayland_and_reports_after_cleanup(self):
+        text = source.read_text()
+        self.assertIn('TUNA_XWAYLAND="1"', text)
+        self.assertIn('tuna-x11-lifecycle-client.py', text)
+        written = text[text.index('(art / "assertions.txt").write_text'):]
+        for name in ('MAP', 'DIALOG', 'DESTROY', 'REDUCED', 'OFF'):
+            self.assertIn(f'WL-X11-{name} pass ', written)
+
 if __name__ == '__main__':
     unittest.main()
