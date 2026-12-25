@@ -354,10 +354,10 @@ without losing focus or workspace membership. Current differences remain
 explicit: fullscreen requests and Super+Shift+F cover the whole output and
 hide the panel, restoring the column's width on exit; maximize requests make
 the column full width, as Super+F does, and unmaximize restores its width;
-edge tiling requests still keep the column's current width. With
-`workspaces-only-on-primary` on, the default, there is one strip using the
-primary output area; with it off, every output has its own, on GNOME's one
-shared workspace list rather than niri's list per output.
+edge tiling requests still keep the column's current width. Every output has
+a strip of its own, on GNOME's one shared workspace list rather than niri's
+list per output. With `workspaces-only-on-primary` on, the default, a
+secondary output's strip is the same on every workspace.
 
 ## Columns, drops and resizing
 
@@ -545,12 +545,13 @@ Still missing compared with `niri msg`: niri's other actions, an event stream
 
 ## Multiple monitors
 
-**Partly working.** With `workspaces-only-on-primary` on, GNOME's default, the
-strip is on the primary output only, wherever that output is. With it off,
-every output has a strip of its own: keys act on the focused window's, a
-window drag stays in its strip, a client's drag-and-drop scrolls the strip
-under the pointer, edge previews show for the primary's strip only, and an
-unplugged output's columns join the primary's. No key in scroll mode focuses another monitor or moves a column to one. The
+**Partly working.** Every output has a strip of its own: keys act on the
+focused window's, a window drag stays in its strip, a client's drag-and-drop
+scrolls the strip under the pointer, edge previews show for the primary's
+strip only, and an unplugged output's columns join the primary's. With
+`workspaces-only-on-primary` on, GNOME's default, a secondary output's strip
+is on every workspace, so its windows cannot be moved to another one. With it
+off, every workspace has its own strip on each output. No key in scroll mode focuses another monitor or moves a column to one. The
 monitor chords below are not implemented
 ([#1669](https://github.com/tuna-os/tuna-desktop/issues/1669)) and are tracked
 in [#2005](https://github.com/tuna-os/tuna-desktop/issues/2005). Until then
@@ -558,9 +559,8 @@ the "In the strip" table [above](#turning-it-on) is what the keys do.
 [ADR 0019](adr/0019-scroll-mode-output-model.md) is the output model:
 the outputs keep sharing one workspace list, and each gets its own strip and
 view offset. Only its first three slices are implemented, without secondary
-edge previews: with `workspaces-only-on-primary` on, a secondary output's
-strip is on every workspace, and a strip's columns are not drawn and take no
-input on other outputs.
+edge previews. A strip's columns are not drawn and take no input on other
+outputs.
 
 The chords are decided, for scroll mode only; GNOME mode keeps every GNOME 51
 binding:

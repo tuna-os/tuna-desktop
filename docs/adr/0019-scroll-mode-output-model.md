@@ -1,10 +1,8 @@
 # ADR 0019: Scroll mode keeps a strip per output on one shared workspace list
 
 - Status: Accepted (#1669), ruled by hive-lite's decider under the
-  maintainer's delegation, and revisable. Slices 1 and 2 are implemented,
-  and from slice 3 the view per strip and, with
-  `workspaces-only-on-primary` off, a strip per output; the rest of 3 and
-  slices 4 to 8 remain
+  maintainer's delegation, and revisable. Slices 1 to 3 are implemented,
+  but for edge previews on a secondary output; slices 4 to 8 remain
 - Date: 2026-12-23
 - Owner: project
 - Related: #1669 (per-output strips), #2005 (monitor chords),
@@ -14,9 +12,9 @@
   [P-SY-02](../parity/P-SY-02.md)
 
 This ADR supplies the output model that ADR 0016 asks for, and carries out
-that ADR's slice 5 in slices of its own. The first two are implemented:
-views are keyed by output, and the one strip is on the primary wherever the
-primary is, clipped to it.
+that ADR's slice 5 in slices of its own. The first three are implemented,
+but for edge previews on a secondary output: views are keyed by output and
+workspace, and every output has a strip, clipped to it.
 
 ## Context
 
@@ -409,6 +407,8 @@ Of slice 3, implemented are the view per strip, stored column ownership and
 a strip on every output:
 `a_secondary_strip_is_on_every_workspace_by_default`,
 `default_setting_strips_survive_primary_setting_and_output_changes`,
+`unplugging_the_primary_keeps_its_columns_on_their_workspaces`,
+`a_window_of_a_secondary_column_goes_to_no_other_workspace`,
 `each_workspace_strip_keeps_its_own_drawn_view`,
 `strip_columns_keep_one_owner_and_follow_the_primary` and
 `each_output_keeps_its_own_strip_and_offset` in

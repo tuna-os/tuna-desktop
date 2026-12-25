@@ -4840,9 +4840,15 @@ impl WindowManager {
     }
 
     /// Whether `id` may open on a named workspace: in scroll mode, and not
-    /// a launcher, a dialog or a window on all workspaces.
+    /// a launcher, a dialog or a window on all workspaces, or bound for a
+    /// strip shown on all of them (an X11 window is asked before it has its
+    /// column).
     fn may_open_on_named_workspace(&self, id: u64) -> bool {
+        let for_every_workspace = self.workspace_policy.only_on_primary
+            && self.takes_column(id)
+            && self.strip_owner(id) != self.strip_primary;
         self.mode == SessionMode::Scroll
+            && !for_every_workspace
             && !self.is_launcher(id)
             && !self.on_all_workspaces(id)
             && self.transient_parent(id).is_none()
@@ -12693,8 +12699,9 @@ impl WindowManager {
         self.strip_key_on(id, workspace)
     }
 
-    /// Follow a change of primary output: the columns and their views move
-    /// to the new one.
+    /// Follow the outputs and a change of primary. A column stays on its
+    /// owner's output, and only the views are keyed anew; a disconnected
+    /// output's columns are gathered on the primary.
     fn refresh_strip_primary(&mut self, state: &State) {
         let rects = || {
             state.outputs.iter().map(|entry| {
@@ -12721,13 +12728,22 @@ impl WindowManager {
             .windows
             .values()
             .any(|window| window.strip_output == self.strip_primary);
+        let unplugged = !before.is_empty() && !self.strip_output_connected(&before);
         let mut moved = false;
-        if !before.is_empty() && !self.strip_output_connected(&before) && !primary_used {
+        if unplugged && !primary_used {
             self.rename_strip(&before);
             // The primary's one strip changed name: its view stays.
             moved = !self.workspace_policy.only_on_primary;
-        } else if changed && self.workspace_policy.only_on_primary {
-            self.rekey_strip_views(&before);
+        } else {
+            if changed && self.workspace_policy.only_on_primary {
+                self.rekey_strip_views(&before);
+            }
+            // The old primary's columns keep their workspaces (ADR 0019):
+            // gathered before they can pass for a secondary's.
+            if unplugged {
+                self.gather_strip(&before);
+                moved = true;
+            }
         }
         self.follow_sticky_strips();
         while let Some(gone) = self
@@ -15864,7 +15880,8 @@ impl WindowManager {
     /// follows the window when it leaves the active workspace.
     pub fn move_to_workspace(&mut self, state: &mut State, id: u64, workspace: u32) -> bool {
         self.cancel_strip_pointer(state);
-        if !self.windows.contains_key(&id) {
+        // A strip shown on every workspace has no other to go to.
+        if !self.windows.contains_key(&id) || self.on_sticky_strip(id) {
             return false;
         }
         let from = self.model.window(id).map(|entry| entry.workspace);
@@ -15905,7 +15922,10 @@ impl WindowManager {
     /// Insert a workspace before `at` holding window `id`, leaving focus
     /// to the caller.
     fn insert_workspace_with(&mut self, id: u64, at: u32) -> bool {
-        if !self.windows.contains_key(&id) || !self.insert_workspace_holding(&[id], at) {
+        if !self.windows.contains_key(&id)
+            || self.on_sticky_strip(id)
+            || !self.insert_workspace_holding(&[id], at)
+        {
             return false;
         }
         self.detach_strip_column(id);

@@ -28305,3 +28305,78 @@ fn default_setting_strips_survive_primary_setting_and_output_changes() {
         assert_eq!((entry.workspace, entry.on_all_workspaces), (active, false));
     }
 }
+
+/// ADR 0019 "When outputs change": unplugging the primary with the default
+/// setting keeps each of its columns on its workspace, though the output
+/// taking over has a column, and so does unplugging everything and getting
+/// the secondary back first.
+#[test]
+fn unplugging_the_primary_keeps_its_columns_on_their_workspaces() {
+    for all in [false, true] {
+        let mut f = two_output_windows();
+        let (a, b, c) = (f.id_a, f.id_b, f.id_c);
+        move_right(&mut f, c);
+        set_only_on_primary(&mut f, true);
+        assert!(f.manager.set_scroll(&mut f.comp.state, true));
+        assert!(f.manager.move_to_workspace(&mut f.comp.state, b, 1));
+        f.manager.reconcile(&mut f.comp.state);
+        let places =
+            |f: &ThreeFixture| [a, b, c].map(|id| f.manager.model().window(id).unwrap().workspace);
+        assert_eq!(places(&f), [0, 1, 0]);
+
+        assert!(f.comp.state.remove_output("tuna-0"));
+        if all {
+            assert!(f.comp.state.remove_output("secondary"));
+            f.manager.reapply_derived_layouts(&mut f.comp.state);
+            f.manager.reconcile(&mut f.comp.state);
+            f.comp.state.add_output("secondary", None, 1024, 768);
+        }
+        f.manager.reapply_derived_layouts(&mut f.comp.state);
+        f.manager.reconcile(&mut f.comp.state);
+        assert_eq!(places(&f), [0, 1, 0], "all {all}");
+        assert_eq!(output_columns(&f, "secondary"), [[c], [a]], "all {all}");
+        assert!(f.manager.switch_workspace(&mut f.comp.state, 1));
+        f.manager.reconcile(&mut f.comp.state);
+        assert_eq!(output_columns(&f, "secondary"), [[b]], "all {all}");
+    }
+}
+
+/// A column shown on every workspace has no other to go to: moving one
+/// window of it, by any route, moves nothing and leaves the column whole.
+#[test]
+fn a_window_of_a_secondary_column_goes_to_no_other_workspace() {
+    use tuna_shell_control::WindowAction;
+    let mut f = two_output_windows();
+    let (b, c) = (f.id_b, f.id_c);
+    move_right(&mut f, b);
+    move_right(&mut f, c);
+    set_only_on_primary(&mut f, true);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    assert!(f.manager.focus(&mut f.comp.state, Some(b)));
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, I_KEYCODE]);
+    assert!(f.manager.focus(&mut f.comp.state, Some(c)));
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(output_columns(&f, "secondary"), [[b, c]]);
+    let active = f.manager.model().active_workspace();
+    let whole = |f: &mut ThreeFixture, route: &str| {
+        f.manager.reconcile(&mut f.comp.state);
+        assert_eq!(output_columns(f, "secondary"), [[b, c]], "{route}");
+        assert_eq!(f.manager.model().active_workspace(), active, "{route}");
+        assert_eq!(f.manager.model().window(c).unwrap().workspace, active);
+        assert_eq!(f.manager.model().focused(), Some(c), "{route}");
+    };
+    for action in [
+        WindowAction::MoveToWorkspace { workspace: 1 },
+        WindowAction::MoveToWorkspaceRight,
+        WindowAction::MoveToWorkspaceLeft,
+    ] {
+        assert!(!f.manager.window_action(&mut f.comp.state, c, action));
+        whole(&mut f, "window action");
+    }
+    assert!(!f.manager.insert_workspace_and_move(&mut f.comp.state, c, 0));
+    whole(&mut f, "insert");
+    for delta in [-1, 1] {
+        assert!(!f.manager.move_focused_relative(&mut f.comp.state, delta));
+        whole(&mut f, "relative");
+    }
+}
