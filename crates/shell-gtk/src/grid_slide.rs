@@ -3,10 +3,11 @@
 //! blended between below the screen (window picker) and its place (app
 //! grid) along the state adjustment, 250 ms ease-out-sine.
 //!
-//! It is motion, apart from the content's fade: Reduced Motion and
-//! animations off draw the grid in place, the slow-down factor stretches
-//! it. Time comes from [`crate::anim_clock`] so frozen-clock proofs sample
-//! exact delays.
+//! It is motion, and takes the place of the content's fade: under Reduced
+//! Motion and with animations off the overview fades the grid (or shows it
+//! at once) instead, and the slow-down factor stretches the slide. Time
+//! comes from [`crate::anim_clock`] so frozen-clock proofs sample exact
+//! delays.
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
@@ -39,6 +40,65 @@ pub fn slide_at(from: f64, to: f64, elapsed_ms: f64, policy: Motion) -> (f64, bo
     )
 }
 
+/// The room the grid's surface leaves under its content for the dash.
+pub const GRID_BOTTOM: i32 = 127;
+
+/// How much of a grid surface `height` tall takes input, from its top:
+/// all but the dash's room.
+pub fn input_height(height: i32) -> i32 {
+    (height - GRID_BOTTOM).max(0)
+}
+
+/// Where Show Apps' slide, or its way back, starts and ends.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Slide {
+    pub from_opacity: f64,
+    pub from_dy: f64,
+    pub to_dy: f64,
+}
+
+impl Slide {
+    /// Whether it starts part-faded, so that it has the opacity to draw too.
+    pub fn fades(&self) -> bool {
+        self.from_opacity < 1.0
+    }
+
+    /// The opacity `t` of the way through: full from the start, unless the
+    /// grid is part-faded then. A part-faded grid comes back to full on the
+    /// way in and goes on to nothing on the way out, so that a hide never
+    /// brightens it (over search results, say).
+    pub fn opacity(&self, t: f64) -> f64 {
+        let to = if self.fades() && self.to_dy > 0.0 {
+            0.0
+        } else {
+            1.0
+        };
+        lerp(self.from_opacity, to, t)
+    }
+}
+
+/// How Show Apps shows or hides the grid: a slide, or `None` for the fade.
+/// `drawn` is the opacity and offset of a visible grid, `height` how far
+/// below its place a hidden one starts. A grid not yet `mapped` has nothing
+/// to take away.
+pub fn plan(
+    shown: bool,
+    policy: Motion,
+    mapped: bool,
+    drawn: Option<(f64, f64)>,
+    height: f64,
+) -> Option<Slide> {
+    if !policy.allows_motion() || !(shown || mapped) {
+        return None;
+    }
+    let (from_opacity, from_dy) = drawn.unwrap_or((1.0, height));
+    Some(Slide {
+        from_opacity,
+        from_dy,
+        to_dy: if shown { 0.0 } else { height },
+    })
+}
+
 #[derive(Clone, Copy)]
 struct Run {
     from: f64,
@@ -47,38 +107,42 @@ struct Run {
     policy: Motion,
 }
 
-/// Draws an offset.
-type Apply = Rc<dyn Fn(f64)>;
+/// Draws an offset, `t` of the way (0..1) through the slide.
+type Apply = Rc<dyn Fn(f64, f64)>;
 
 /// One slide at a time, ticked on a widget's frames until it lands.
 #[derive(Default)]
 pub struct GridSlide {
     run: Cell<Option<Run>>,
     apply: RefCell<Option<Apply>>,
+    done: RefCell<Option<Box<dyn FnOnce()>>>,
     tick: RefCell<Option<gtk::TickCallbackId>>,
 }
 
 impl GridSlide {
     /// Slide from `from` to `to`: `apply` draws each offset on `tick_on`'s
-    /// frames. It replaces a running slide. Off screen there are no frames:
-    /// it lands at once.
+    /// frames, and `done` runs when it lands. It replaces a running slide,
+    /// whose `done` is dropped. Off screen there are no frames: it lands at
+    /// once.
     pub fn start(
         self: &Rc<Self>,
         tick_on: &impl IsA<gtk::Widget>,
         from: f64,
         to: f64,
-        apply: impl Fn(f64) + 'static,
+        apply: impl Fn(f64, f64) + 'static,
+        done: impl FnOnce() + 'static,
     ) {
         self.stop();
         let policy = crate::motion::current();
         let way = if to > 0.0 { "out" } else { "in" };
         if !policy.allows_motion() || !tick_on.is_mapped() {
             let dy = if policy.allows_motion() { to } else { 0.0 };
-            apply(dy);
+            apply(dy, 1.0);
             trace(
                 "grid-slide",
                 format_args!("{way} instant dy={dy:.1} motion={}", policy.level.as_str()),
             );
+            done();
             return;
         }
         let run = Run {
@@ -100,7 +164,8 @@ impl GridSlide {
                 }
             ),
         );
-        apply(from);
+        apply(from, 0.0);
+        self.done.replace(Some(Box::new(done)));
         self.run.set(Some(run));
         self.apply.replace(Some(Rc::new(apply)));
         let me = Rc::downgrade(self);
@@ -118,7 +183,7 @@ impl GridSlide {
                 * 1000.0;
             let (dy, landed) = slide_at(run.from, run.to, elapsed, run.policy);
             if !landed {
-                apply(dy);
+                apply(dy, GRID_SLIDE.at(elapsed, run.policy));
                 if drawn.replace(dy) != dy {
                     trace("grid-slide", format_args!("frame dy={dy:.1}"));
                 }
@@ -138,11 +203,20 @@ impl GridSlide {
     pub fn finish(&self) {
         let run = self.run.get();
         let apply = self.apply.borrow().clone();
+        let done = self.done.take();
         self.stop();
         if let (Some(run), Some(apply)) = (run, apply) {
-            apply(run.to);
+            apply(run.to, 1.0);
             trace("grid-slide", format_args!("settle dy={:.1}", run.to));
         }
+        if let Some(done) = done {
+            done();
+        }
+    }
+
+    /// Whether a slide is on its way.
+    pub fn running(&self) -> bool {
+        self.run.get().is_some()
     }
 
     /// Stop where it is.
@@ -152,6 +226,7 @@ impl GridSlide {
         }
         self.run.set(None);
         self.apply.replace(None);
+        self.done.replace(None);
     }
 }
 
@@ -201,6 +276,72 @@ mod tests {
         assert_eq!(travel, 568.0);
         follows("app-grid-show", travel, 0.0);
         follows("app-grid-hide", 0.0, travel);
+    }
+
+    #[test]
+    fn show_apps_slides_at_full_opacity_and_only_fades_without_motion() {
+        let policy = Motion::default();
+        let slide = |from_dy, to_dy| {
+            Some(Slide {
+                from_opacity: 1.0,
+                from_dy,
+                to_dy,
+            })
+        };
+        // Show: from below the monitor, mapped or not.
+        for mapped in [false, true] {
+            let show = plan(true, policy, mapped, None, 568.0);
+            assert_eq!(show, slide(568.0, 0.0));
+            let show = show.unwrap();
+            assert!(!show.fades());
+            assert_eq!(show.opacity(0.0), 1.0);
+        }
+        let hide = plan(false, policy, true, Some((1.0, 0.0)), 568.0);
+        assert_eq!(hide, slide(0.0, 568.0));
+        // Nothing on screen to slide away.
+        assert_eq!(plan(false, policy, false, None, 568.0), None);
+        let reduced = derive_motion(Some(true), Some("reduce"), None);
+        let off = derive_motion(Some(false), None, None);
+        for policy in [reduced, off] {
+            for shown in [true, false] {
+                assert_eq!(plan(shown, policy, true, Some((1.0, 0.0)), 568.0), None);
+            }
+        }
+    }
+
+    #[test]
+    fn a_reversal_carries_the_drawn_offset_and_opacity_into_the_slide() {
+        let back = plan(true, Motion::default(), true, Some((0.4, 210.0)), 568.0).unwrap();
+        assert_eq!((back.from_dy, back.to_dy), (210.0, 0.0));
+        assert!(back.fades());
+        assert_eq!(back.opacity(0.0), 0.4);
+        assert_eq!(back.opacity(0.5), 0.7);
+        assert_eq!(back.opacity(1.0), 1.0);
+    }
+
+    #[test]
+    fn a_hide_never_raises_the_opacity() {
+        let hide = |drawn| plan(false, Motion::default(), true, Some(drawn), 568.0).unwrap();
+        // A grid part-faded for a search, or part way through a reversal,
+        // goes on fading as it leaves.
+        let faded = hide((0.4, 0.0));
+        assert!(faded.fades());
+        assert_eq!(faded.opacity(0.0), 0.4);
+        assert_eq!(faded.opacity(0.5), 0.2);
+        assert_eq!(faded.opacity(1.0), 0.0);
+        // A whole one leaves at full opacity.
+        let whole = hide((1.0, 0.0));
+        for t in [0.0, 0.5, 1.0] {
+            assert_eq!(whole.opacity(t), 1.0);
+        }
+    }
+
+    #[test]
+    fn the_app_grid_takes_no_input_over_the_dash() {
+        // The surface runs from y=232 to the monitor's bottom; GNOME's apps
+        // view ends at y=673.
+        assert_eq!(232 + input_height(layout_travel() as i32), 673);
+        assert_eq!(input_height(GRID_BOTTOM - 1), 0);
     }
 
     #[test]
