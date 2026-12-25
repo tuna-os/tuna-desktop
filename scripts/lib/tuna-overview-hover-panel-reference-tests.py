@@ -35,6 +35,7 @@ def synthetic_capture():
 
         return {
             "name": name,
+            "input": "pointer",
             "transitions": [{"part": "title", "target": "Synthetic", "property": "opacity",
                              "duration_ms": 123, "mode": "MADE_UP", "delay_ms": 0, "since_ms": 0}],
             "samples": [{"t_ms": t, "png": f"{name}-{t}.png", **at(t / TIMES[-1])} for t in TIMES],
@@ -114,6 +115,13 @@ class OverviewHoverPanelReference(unittest.TestCase):
                          [TITLE, f"{TITLE}: hover-enter", f"{TITLE}: hover-leave"])
         self.assertEqual(json.loads(identity) | {"directions": [json.loads(t) for _, t in rest]}, reference)
 
+    def test_each_direction_keeps_how_it_was_triggered(self):
+        capture = synthetic_capture()
+        capture["directions"][1]["input"] = "signal"
+        done, reference = self.distil(capture)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual([d["input"] for d in reference["directions"]], ["pointer", "signal"])
+
     def test_without_publish_only_the_file_is_written(self):
         done, reference = self.distil(synthetic_capture(), actions=True)
         self.assertEqual(done.returncode, 0, done.stderr)
@@ -127,6 +135,8 @@ class OverviewHoverPanelReference(unittest.TestCase):
 
         for message, change in (
                 ("directions are", lambda d: d.pop()),
+                ("hover-enter: missing input", lambda d: d[0].pop("input")),
+                ("hover-leave: unknown input", lambda d: d[1].update(input="guess")),
                 ("hover-enter: GNOME ran no transition", lambda d: d[0]["transitions"].clear()),
                 ("hover-enter: samples at", lambda d: d[0]["samples"].pop(3)),
                 ("hover-leave: samples at", lambda d: d[1]["samples"].pop()),

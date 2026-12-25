@@ -1285,9 +1285,9 @@ window.tuna-switcher {
 window.tuna-end-session,
 window.tuna-audio-device-selection {
   /* Measured off GNOME: brightness 0.5 at the center falling linearly
-     to about 0.15 in the corners (lightbox.js vignette). */
+     to 0.15 in the corners (lightbox.js vignette). */
   background-color: transparent;
-  background-image: radial-gradient(ellipse farthest-corner at center, rgba(0, 0, 0, 0.5) 0%, rgba(0, 0, 0, 0.854) 100%);
+  background-image: radial-gradient(ellipse farthest-corner at center, rgba(0, 0, 0, 0.5) 0%, rgba(0, 0, 0, 0.85) 100%);
 }
 
 .tuna-end-session .modal-dialog,
@@ -1982,6 +1982,11 @@ window.tuna-pad-osd {
   background: none;
   font-family: "Adwaita Sans", "Cantarell", sans-serif;
   font-size: 11pt;
+}
+/* The panel menus' shadow, not the theme's: high-contrast.css keeps a
+   clear one of the same extent. */
+window.tuna-pad-osd popover > contents {
+  box-shadow: 0 2px 4px 0 rgba(0, 0, 0, 0.2);
 }
 window.tuna-pad-osd .pad-osd-window {
   padding: 32px;

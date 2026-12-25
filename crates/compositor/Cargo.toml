@@ -97,6 +97,11 @@ drm = [
     "dep:drm-ffi",
 ]
 
+# The compositor's own loop on the main thread, which winit requires.
+[[test]]
+name = "remote_touch_runtime"
+harness = false
+
 [dev-dependencies]
 wayland-client.workspace = true
 wayland-protocols = { workspace = true, features = ["client"] }

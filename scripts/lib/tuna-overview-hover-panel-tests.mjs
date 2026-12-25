@@ -9,13 +9,15 @@ const source = readFileSync(process.argv[2], 'utf8')
     .replace(/^import .*;$/gm, '').replace(/^export /gm, '');
 const out = process.argv[3];
 
-// `hovers` false: the preview never reacts to the pointer.
-function load({hovers = true} = {}) {
+// `hovers` false: the preview never reacts to the pointer. `enabled` false: its
+// overlay is disabled. `methods` false: it has no showOverlay or hideOverlay.
+function load({hovers = true, enabled = true, methods = true} = {}) {
     const stdout = [];
     const animated = [];
     let saved = null;
     let hovered = false;
     let leaving = false;
+    const motions = [];
     class Transition {
         constructor(target, name, to, {duration, mode, onComplete}) {
             const key = name.replaceAll('-', '_');
@@ -56,6 +58,7 @@ function load({hovers = true} = {}) {
         get_paint_opacity() { return this.opacity; }
         get_transformed_position() { return this.rect.slice(0, 2); }
         get_transformed_size() { return [this.rect[2] * this.scale_x, this.rect[3] * this.scale_y]; }
+        contains(actor) { return this.children.includes(actor); }
         get_transition(name) { return this.transitions.get(name) ?? null; }
         ease({duration, mode, onComplete, ...values}) {
             Object.entries(values).forEach(([key, to], i) => {
@@ -74,7 +77,11 @@ function load({hovers = true} = {}) {
     }
     const preview = new Preview({window_container: windowContainer, _title: title, _closeButton: close,
         children: [windowContainer, title, close]});
+    Object.assign(preview, {overlayEnabled: enabled, _overlayShown: false});
     const overlay = on => {
+        if (!preview.overlayEnabled || preview._overlayShown === on)
+            return;
+        preview._overlayShown = on;
         for (const actor of [title, close]) {
             actor.opacity = on ? 0 : 255;
             actor.visible = true;
@@ -83,10 +90,20 @@ function load({hovers = true} = {}) {
         }
         windowContainer.ease({scale_x: on ? 1.1 : 1, scale_y: on ? 1.1 : 1, duration: 200, mode: 3});
     };
+    if (methods) {
+        preview.showOverlay = animate => (assert(animate), overlay(true));
+        preview.hideOverlay = animate => (assert(animate), overlay(false));
+    }
+    let at = [0, 0];
+    const inPreview = ([x, y]) => {
+        const [left, top, width, height] = windowContainer.rect;
+        return x >= left && x < left + width && y >= top && y < top + height;
+    };
     const pointer = {
         notify_absolute_motion(_time, x, y) {
-            const [left, top, width, height] = windowContainer.rect;
-            const inside = x >= left && x < left + width && y >= top && y < top + height;
+            at = [x, y];
+            motions.push(at);
+            const inside = inPreview(at);
             if (!hovers)
                 return;
             if (inside && !hovered) {
@@ -98,8 +115,8 @@ function load({hovers = true} = {}) {
     };
     const fakes = {
         Clutter: {Actor, AnimationMode: {EASE_OUT_QUAD: 3},
-            InputDeviceType: {POINTER_DEVICE: 0}},
-        St: {Adjustment: class { ease() {} }},
+            InputDeviceType: {POINTER_DEVICE: 0}, PickMode: {REACTIVE: 1}},
+        St: {Adjustment: class { ease() {} }, Settings: {get: () => ({enable_animations: true})}},
         Gio: {
             _promisify() {},
             FileCreateFlags: {NONE: 0},
@@ -143,7 +160,9 @@ function load({hovers = true} = {}) {
             },
         },
         global: {
+            get_pointer: () => [...at, 0],
             stage: {
+                get_actor_at_pos: () => inPreview(at) ? windowContainer : null,
                 constructor: {$gtype: {name: 'FakeStage'}},
                 get_children: () => [preview],
                 connect: (_name, callback) => setImmediate(callback),
@@ -159,13 +178,28 @@ function load({hovers = true} = {}) {
     };
     const script = new Function(...Object.keys(fakes),
         `"use strict";\n${source}\nreturn {run};`)(...Object.values(fakes));
-    return {script, stdout, saved: () => saved};
+    return {script, stdout, motions, saved: () => saved};
 }
 
-const broken = load({hovers: false});
-await assert.rejects(broken.script.run(), /timed out waiting for hover-enter: a transition/);
-assert.equal(broken.saved().stage, 'hover-enter');
-assert(!broken.stdout.includes('GREF overview hover panel done'));
+// Neither the pointer nor the preview's own method starts a transition.
+for (const [options, message] of [
+    [{hovers: false, enabled: false}, /timed out waiting for hover-enter: a transition/],
+    [{hovers: false, methods: false}, /hover-enter: the preview has no showOverlay method/],
+]) {
+    const broken = load(options);
+    await assert.rejects(broken.script.run(), message);
+    const {stage, error, directions: [direction]} = broken.saved();
+    assert.equal(stage, 'hover-enter');
+    assert.equal(direction.input, 'signal');
+    assert.deepEqual(direction.diagnostics, {
+        pointer: [600, 350], picked: 'FakeActor', picked_in_preview: true,
+        overlay_enabled: options.enabled ?? true, overlay_shown: false,
+        title: {visible: false, opacity: 255}, close_button: {visible: false, opacity: 255},
+        animations_enabled: true,
+    });
+    assert(error.includes(JSON.stringify(direction.diagnostics)), error);
+    assert(!broken.stdout.includes('GREF overview hover panel done'));
+}
 
 const fake = load();
 await fake.script.run();
@@ -181,3 +215,16 @@ assert.deepEqual(leave.samples.map(s => s.close_button.opacity), [255, 191.25, 1
 assert.deepEqual(enter.samples[0].window,
     {visible: true, opacity: 255, paint_opacity: 255, scale: [1, 1], rect: [400, 200, 400, 300]});
 assert.deepEqual([enter.settled.title.visible, leave.settled.title.visible], [true, false]);
+// Each move is a 1 px nudge and then the target.
+assert.deepEqual(fake.motions,
+    [[21, 701], [20, 700], [601, 351], [600, 350], [21, 701], [20, 700]]);
+assert.deepEqual([enter.input, leave.input], ['pointer', 'pointer']);
+
+// A preview that ignores the pointer is hovered by its own methods.
+const ignored = load({hovers: false});
+await ignored.script.run();
+assert.equal(ignored.stdout.at(-1), 'GREF overview hover panel done');
+const signalled = ignored.saved().directions;
+assert.deepEqual(signalled.map(d => d.input), ['signal', 'signal']);
+assert.deepEqual(signalled.map(d => d.transitions), [enter.transitions, leave.transitions]);
+assert.deepEqual(signalled.map(d => d.samples), [enter.samples, leave.samples]);

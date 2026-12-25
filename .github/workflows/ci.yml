@@ -434,6 +434,13 @@ jobs:
         run: env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET xvfb-run -a cargo test --locked -p tuna-compositor --test session_lock_runtime -- --exact actual_runtime_grants_only_the_shell_lock_and_input_reaches_only_its_curtain --nocapture
         env:
           TUNA_REQUIRE_SESSION_LOCK_RUNTIME: "1"
+      # A revoked remote grant's touch contact in the actual runtime loop
+      # (#2922): the client gets wl_touch.cancel while it still has its
+      # wl_touch, and the loop wakes itself to retire the capability.
+      - name: Remote touch retirement runtime proof
+        run: env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET xvfb-run -a cargo test --locked -p tuna-compositor --test remote_touch_runtime
+        env:
+          TUNA_REQUIRE_REMOTE_TOUCH_RUNTIME: "1"
       # A real click on a text field that clipboard reads just gave focus
       # back to (#1288): the nested runtime and its supervised input method
       # keep the field focused, and the focus trace names who dropped it.
@@ -591,6 +598,7 @@ jobs:
       - run: python3 scripts/tests/test_vm_notify_app.py
       - run: python3 scripts/tests/test_vm_notify_persist.py
       - run: python3 scripts/tests/test_vm_notify_sound.py
+      - run: python3 scripts/tests/test_vm_notify_settings.py
       - run: python3 scripts/tests/test_vm_usb_protection.py
       - run: python3 scripts/tests/test_vm_lock_fprint.py
       - run: python3 scripts/tests/test_vm_lock_smartcard.py
@@ -3437,7 +3445,7 @@ jobs:
               ('lock-polkit', 'TUNA_REQUIRE_LOCK_POLKIT=1', 'lock::auth_transport_ui_tests::actual_gtk_polkit_dialog_on_the_lock_screen', 'LOCK-POLKIT pass ', 'actual GTK lock windows and polkit agent under private X11, asked over a private D-Bus connection with a stand-in helper (#1637); the session-lock surface, real input and the PAM unlock are proven by G-POLKIT-LOCKED'),
               ('mount-processes', 'TUNA_REQUIRE_MOUNT_DIALOG=1', 'mount_operation::tests::actual_gtk_processes_card_updates_in_place', 'MOUNT-PROCESSES pass ', 'actual GTK busy-volume card under private X11 (#361); the dialog of the running shell, its keys and its D-Bus answers are proven by G-MOUNT-HANDLER'),
               ('mount-buttons', 'TUNA_REQUIRE_MOUNT_DIALOG=1', 'mount_operation::tests::actual_gtk_mount_dialog_buttons_are_hit_by_their_accessible_extents', 'MOUNT-BUTTON-EXTENTS pass ', 'actual GTK mount dialog card and style sheet under private X11 (#361): where AT-SPI bounds put a click on each button; the real clicks are V-ENCRYPTED-MEDIA and V-MOUNT-HANDLER'),
-              ('qs-dim', 'TUNA_REQUIRE_QS_DIM=1', 'qs_grid_tests::actual_gtk_every_grid_toggle_dims_under_any_open_menu', 'QS-DIM pass ', 'actual GTK quick-settings grid, toggles and menus under private X11 (#1615); the drawn dimming of the real panel is proven by G-QS-DIM-ALL'),
+              ('qs-dim', 'TUNA_REQUIRE_QS_DIM=1', 'qs_grid_tests::actual_gtk_every_grid_toggle_dims_under_any_open_menu', 'QS-DIM pass ', 'actual GTK quick-settings grid, toggles and menus under private X11 (#1615), and the drawn dim under a slow-down factor (#3021); the drawn dimming of the real panel is proven by G-QS-DIM-ALL'),
               ('end-session-users', 'TUNA_REQUIRE_END_SESSION_UI=1', 'power::tests::actual_gtk_other_users_show_before_accountsservice_answers', 'END-SESSION-USERS-PROMPT pass ', 'actual GTK end-session dialog widgets under private X11 with logind and AccountsService stand-ins on a private bus (#1210); the dialog of the running shell is proven by G-END-SESSION-USERS and G-END-SESSION-ACCOUNT-LIVE'),
               ('end-session-dialog-name', 'TUNA_REQUIRE_END_SESSION_UI=1', 'power::tests::actual_gtk_other_users_show_before_accountsservice_answers', 'END-SESSION-DIALOG-NAME pass ', 'actual GTK end-session card role and relations under private X11 (#352); what Orca says of the running shell is proven by G-ORCA-SPEECH-DIALOG'),
               ('run-dialog-role', 'TUNA_REQUIRE_RUN_DIALOG_GTK=1', 'run_dialog::tests::actual_gtk_card_is_a_dialog_to_assistive_technology', 'RUN-DIALOG-ROLE pass ', 'actual GTK Run a Command card role under private X11 (#352); what Orca says of the running shell is proven by G-ORCA-SPEECH-DIALOG'),

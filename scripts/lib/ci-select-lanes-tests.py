@@ -119,6 +119,10 @@ class Selection(unittest.TestCase):
                      "scripts/lib/tuna-popup-motion-tests.mjs",
                      "tests/gnome-reference/popup-motion.js",
                      "tests/gnome-reference/popup-motion-reference.json",
+                     "scripts/tuna-message-motion-reference",
+                     "scripts/lib/tuna-message-motion-reference-tests.py",
+                     "scripts/lib/tuna-message-motion-tests.mjs",
+                     "tests/gnome-reference/message-motion.js",
                      "scripts/tuna-shield-motion-reference",
                      "scripts/lib/tuna-shield-motion-reference-tests.py",
                      "scripts/lib/tuna-shield-motion-tests.mjs",
@@ -382,6 +386,9 @@ class Selection(unittest.TestCase):
             self.assertIn("desktop-proofs", pr(path), path)
         # Its nested proof (G-MOSAIC-FLOAT and the other gates) runs there.
         self.assertIn("gtk-shell", pr("crates/compositor/src/windows/mosaic.rs"))
+        # The slide's axis is proven by gtk-shell's G-SCROLL-VERTICAL-SLIDE:
+        # its own mapping, whatever CORE holds.
+        self.assertIn("gtk-shell", dict(m.CODE_OWNED)["crates/compositor/src/workspace_slide.rs"])
         # So does the strip's D-Bus interface's (G-SCROLL-SCRIPTING).
         self.assertIn("gtk-shell", pr("crates/compositor/src/strip_dbus.rs"))
         # The vkms gates (D-*) live in the DRM smoke; its qualification
@@ -478,6 +485,7 @@ class Selection(unittest.TestCase):
         self.assertEqual(pr("scripts/lib/vm_notify_app.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_notify_persist.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_notify_sound.py"), ["arch-package", "marlin-vm"])
+        self.assertEqual(pr("scripts/lib/vm_notify_settings.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_usb_protection.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_removable_media.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_mount_handler.py"), ["arch-package", "marlin-vm"])

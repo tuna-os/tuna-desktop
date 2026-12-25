@@ -156,9 +156,11 @@ impl WindowManager {
         let xid = surface.window_id();
         self.x11_unmanaged
             .retain(|other| other.window_id() != xid && other.alive());
+        self.x11.forget_unmanaged(xid);
         if !surface.alive() || !surface.is_override_redirect() {
             return;
         }
+        self.x11.identify_unmanaged(&surface);
         self.x11_unmanaged.push(surface);
         self.pointer_scene_dirty.set(true);
     }
@@ -166,6 +168,7 @@ impl WindowManager {
     /// An X11 window was unmapped or destroyed: no longer drawn if it
     /// was an unmanaged one.
     pub(super) fn x11_unmanaged_gone(&mut self, xid: u32) {
+        self.x11.forget_unmanaged(xid);
         let before = self.x11_unmanaged.len();
         self.x11_unmanaged
             .retain(|other| other.window_id() != xid && other.alive());
@@ -188,6 +191,7 @@ impl WindowManager {
         // manages it from its next MapRequest.
         if !self.x11_unmanaged[at].is_override_redirect() {
             self.x11_unmanaged.remove(at);
+            self.x11.forget_unmanaged(xid);
         } else {
             let mut order: Vec<u32> = self
                 .x11_unmanaged
@@ -207,6 +211,7 @@ impl WindowManager {
 
     /// Xwayland is gone, and every window of it.
     pub(super) fn x11_unmanaged_clear(&mut self) {
+        self.x11.clear_unmanaged();
         if !self.x11_unmanaged.is_empty() {
             self.x11_unmanaged.clear();
             self.pointer_scene_dirty.set(true);

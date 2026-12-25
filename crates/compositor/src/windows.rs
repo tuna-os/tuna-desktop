@@ -1302,6 +1302,8 @@ pub struct WindowManager {
     /// keyboard moved up, and its moves in flight.
     osk_slide: crate::osk::WindowSlide,
     osk_slide_moves: Vec<OskSlideMove>,
+    /// When a retired touch capability goes ([`Self::retire_touch_capability`]).
+    touch_retire_at: Option<std::time::Instant>,
     /// Window focused before it had a surface to focus (an X11 window
     /// mapped before association): the seat follows once it does.
     focus_awaits_surface: Option<u64>,
@@ -1665,6 +1667,18 @@ struct StripDrift {
     first_frame: bool,
 }
 
+/// How long the seat keeps advertising touch after the last remote
+/// touchscreen left.
+pub const TOUCH_RETIRE_GRACE: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// One sliding output: its logical rectangle, the slide's axis and where
+/// its workspaces' wallpapers start along it.
+pub type SlidePages = (
+    Rectangle<i32, Logical>,
+    crate::workspace_slide::Axis,
+    Vec<i32>,
+);
+
 impl WindowManager {
     /// The output whose own slide moves `id` when workspaces are on every
     /// output; `None` keeps the primary's distance (`workspaces-only-on-primary`).
@@ -1689,25 +1703,27 @@ impl WindowManager {
         match self.slide_output(id) {
             Some(output) => self
                 .workspace_slide
-                .frame_placement_on(workspace, output.width),
+                .frame_placement_on(workspace, (output.width, output.height)),
             None => self.workspace_slide.frame_placement(workspace),
         }
     }
 
-    /// Each sliding output's logical rectangle, with where its workspaces'
-    /// wallpapers start on it this frame
+    /// Each sliding output's logical rectangle, with the slide's axis and
+    /// where its workspaces' wallpapers start along it this frame
     /// ([`crate::workspace_slide::WorkspaceSlide::pages_on`]).
-    pub fn slide_pages(&self) -> Vec<(Rectangle<i32, Logical>, Vec<i32>)> {
+    pub fn slide_pages(&self) -> Vec<SlidePages> {
         self.workspace_outputs
             .iter()
             .filter(|output| output.primary || !self.workspace_policy.only_on_primary)
             .filter_map(|output| {
-                let pages = self.workspace_slide.frame_pages_on(output.width)?;
+                let pages = self
+                    .workspace_slide
+                    .frame_pages_on((output.width, output.height))?;
                 let rect = Rectangle::new(
                     (output.x, output.y).into(),
                     (output.width, output.height).into(),
                 );
-                Some((rect, pages))
+                Some((rect, self.workspace_slide.axis(), pages))
             })
             .collect()
     }
@@ -1959,6 +1975,7 @@ impl WindowManager {
             strip_touch: None,
             touch_swallowed: Default::default(),
             touch_cancels: 0,
+            touch_retire_at: None,
             touch_points: HashMap::new(),
             osk_slide: crate::osk::WindowSlide::default(),
             osk_slide_moves: Vec::new(),
@@ -3310,7 +3327,8 @@ impl WindowManager {
                 let mut geometry = self.drawn(*id, window.geometry);
                 if !self.on_all_workspaces(*id) {
                     let workspace = self.model.window(*id)?.workspace;
-                    geometry.loc.x += self.frame_slide_placement(*id, workspace)?.dx;
+                    let slide = self.frame_slide_placement(*id, workspace)?;
+                    geometry.loc += (slide.dx, slide.dy).into();
                 }
                 Some((*id, window.surface.clone(), geometry))
             })
@@ -3348,7 +3366,7 @@ impl WindowManager {
         &mut self,
         overview_dragging: bool,
         animation_now: std::time::Duration,
-        output_width: i32,
+        output: (i32, i32),
         motion: tuna_shell_control::motion::MotionPolicy,
     ) {
         let now = std::time::Instant::now();
@@ -3369,11 +3387,12 @@ impl WindowManager {
             self.workspace_tracker.remap(&indices);
             let active = self.model.active_workspace();
             if active != previous_active {
+                let path = self.slide_path(output);
                 // This is the same workspace after renumbering, not a user switch.
                 self.workspace_slide.observe(
                     active,
                     self.model.workspaces(),
-                    output_width,
+                    path,
                     motion,
                     true,
                     animation_now,
@@ -3467,6 +3486,18 @@ impl WindowManager {
         &self.workspace_slide
     }
 
+    /// What a key, wheel or other model switch slides along on a primary
+    /// output of that size: scroll mode stacks its workspaces vertically, as
+    /// niri does (ADR 0016). A swipe brings its own axis.
+    pub fn slide_path(&self, output: (i32, i32)) -> crate::workspace_slide::SlidePath {
+        use crate::workspace_slide::{Axis, SlidePath};
+        let axis = match self.mode {
+            SessionMode::Scroll => Axis::Vertical,
+            SessionMode::Gnome => Axis::Horizontal,
+        };
+        SlidePath { output, axis }
+    }
+
     /// The strip's animation settings in Scroll mode; every other mode
     /// keeps the defaults.
     pub fn mode_animation_settings(&self) -> crate::animation_settings::AnimationSettings {
@@ -3481,18 +3512,19 @@ impl WindowManager {
     /// ([`WorkspaceSlide::observe`](crate::workspace_slide::WorkspaceSlide::observe)).
     pub fn observe_workspace_slide(
         &mut self,
-        output_width: i32,
+        output: (i32, i32),
         policy: tuna_shell_control::MotionPolicy,
         suspended: bool,
         now: std::time::Duration,
     ) {
         let settings = self.mode_animation_settings();
+        let path = self.slide_path(output);
         self.workspace_slide
             .set_switch_animation(settings.workspace_switch, settings.time);
         self.workspace_slide.observe(
             self.model.active_workspace(),
             self.model.workspaces(),
-            output_width,
+            path,
             policy,
             suspended,
             now,
@@ -3503,16 +3535,16 @@ impl WindowManager {
         &mut self.workspace_slide
     }
 
-    /// How far the workspace switch shifts `id` this frame (0 when no
+    /// How far the workspace switch shifts `id` this frame (zero when no
     /// switch is drawn or the window is on every workspace).
-    pub fn slide_dx(&self, id: u64) -> i32 {
+    pub fn slide_offset(&self, id: u64) -> Point<i32, Logical> {
         if !self.workspace_slide.running() || self.on_all_workspaces(id) {
-            return 0;
+            return Point::default();
         }
         self.model
             .window(id)
             .and_then(|entry| self.frame_slide_placement(id, entry.workspace))
-            .map_or(0, |placement| placement.dx)
+            .map_or_else(Point::default, |slide| (slide.dx, slide.dy).into())
     }
 
     /// Where `id` is drawn this frame (see
@@ -8107,32 +8139,35 @@ impl WindowManager {
         }
     }
 
-    /// The surface under the pointer as `PointerLocator` reports it: the
-    /// seat pointer's focus, as Mutter's current surface is, with the
-    /// surface-local point truncated to whole pixels
-    /// (`meta_compositor_query_pointer_a11y`). While `locked`, only the
-    /// lock surface is described.
+    /// The surface under the pointer as `PointerLocator` reports it, with
+    /// the surface-local point truncated to whole pixels
+    /// (`meta_compositor_query_pointer_a11y`). That is Mutter's current
+    /// surface, which a held button or a drag does not pin, so it is
+    /// picked here rather than read from the seat's focus. While `locked`,
+    /// only the lock surface holding the focus is described.
     pub fn pointer_under(&self, state: &State, locked: bool) -> Under {
-        let Some(surface) = self
-            .pointer
-            .as_ref()
-            .and_then(|pointer| pointer.current_focus())
-            .filter(|surface| surface.alive())
-        else {
-            return Under::Desktop;
-        };
-        let local = if locked {
-            let lock_surface = state
-                .output_entries()
-                .iter()
-                .any(|(name, ..)| state.lock_surface_for(name).as_ref() == Some(&surface));
-            lock_surface.then(|| self.pointer_pos - state.lock_surface_origin(&surface))
+        let pos = self.pointer_pos;
+        let under = if locked {
+            self.pointer
+                .as_ref()
+                .and_then(|pointer| pointer.current_focus())
+                .filter(|surface| {
+                    state
+                        .output_entries()
+                        .iter()
+                        .any(|(name, ..)| state.lock_surface_for(name).as_ref() == Some(surface))
+                })
+                .map(|surface| {
+                    let origin = state.lock_surface_origin(&surface);
+                    (surface, origin)
+                })
         } else {
-            self.pointer_local
+            self.pointer_pick(state, pos).0
         };
-        let Some(local) = local else {
+        let Some((surface, origin)) = under.filter(|(surface, _)| surface.alive()) else {
             return Under::Desktop;
         };
+        let local = pos - origin;
         Under::Client {
             pid: self.surface_pid(state, &surface),
             x: local.x.trunc(),
@@ -8140,18 +8175,24 @@ impl WindowManager {
         }
     }
 
-    /// The process behind `surface`: the X11 window's `_NET_WM_PID`, else
-    /// the Wayland client's pinned peer.
+    /// The process behind `surface`: an X11 window's client as the X server
+    /// named it at map (see [`x11_identity`]), else the Wayland client's
+    /// pinned peer. Xwayland's own connection has no pinned peer, so an X11
+    /// surface is never reported as Xwayland.
     fn surface_pid(&self, state: &State, surface: &WlSurface) -> Option<u32> {
         #[cfg(feature = "xwayland")]
-        if let Some(x11) = self
-            .windows
-            .values()
-            .filter_map(|window| window.surface.x11_surface())
-            .chain(&self.x11_unmanaged)
-            .find(|x11| x11.wl_surface().as_ref() == Some(surface))
         {
-            return x11.pid();
+            let carries = |x11: &X11Surface| x11.wl_surface().as_ref() == Some(surface);
+            if let Some((id, _)) = self
+                .windows
+                .iter()
+                .find(|(_, window)| window.surface.x11_surface().is_some_and(carries))
+            {
+                return self.x11.pinned_pid(*id);
+            }
+            if let Some(x11) = self.x11_unmanaged.iter().find(|x11| carries(x11)) {
+                return self.x11.unmanaged_pid(x11.window_id());
+            }
         }
         state.authenticated_client_pid(surface)
     }
@@ -8925,10 +8966,41 @@ impl WindowManager {
         }
     }
 
+    /// The last remote touchscreen left: drop the capability once
+    /// [`TOUCH_RETIRE_GRACE`] has passed. GTK releases its touch device
+    /// with the capability and then drops a `wl_touch.cancel` or `up` it
+    /// has queued but not processed, leaving that finger down for good.
+    pub fn retire_touch_capability(&mut self, now: std::time::Instant) {
+        self.touch_retire_at = Some(now + TOUCH_RETIRE_GRACE);
+    }
+
+    /// Follow the touchscreens present after an input dispatch. A pending
+    /// retirement keeps its grace period: an unrelated event must not drop
+    /// the capability early. A touchscreen unplugged without one pending
+    /// goes at once.
+    pub fn sync_touch_capability(&mut self, state: &mut State, present: bool) {
+        if present || self.touch_retire_at.is_none() {
+            self.set_touch_capability(state, present);
+        }
+    }
+
+    /// When a retired capability is due, for the loop's timed wake.
+    pub fn touch_retire_deadline(&self) -> Option<std::time::Instant> {
+        self.touch_retire_at
+    }
+
+    /// Drop a retired capability that is due; polled every tick.
+    pub fn retire_due_touch_capability(&mut self, state: &mut State, now: std::time::Instant) {
+        if self.touch_retire_at.is_some_and(|due| now >= due) {
+            self.set_touch_capability(state, false);
+        }
+    }
+
     /// The seat's touch capability follows the touchscreens (Mutter's
     /// `lookup_device_capabilities`): advertised only while one is
     /// present, so toolkits bind `wl_touch` then.
     pub fn set_touch_capability(&mut self, state: &mut State, present: bool) {
+        self.touch_retire_at = None;
         if present == self.touch.is_some() {
             return;
         }

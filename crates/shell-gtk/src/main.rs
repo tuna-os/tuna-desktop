@@ -7283,6 +7283,72 @@ mod qs_grid_tests {
         }
     }
 
+    /// GNOME's slow-down factor stretches the dim as it does every ease:
+    /// the pixels style.css draws are still on their way at twice the
+    /// unslowed 400 ms.
+    fn the_dim_follows_the_slow_down_factor() {
+        let display = gtk::gdk::Display::default().unwrap();
+        let style = gtk::CssProvider::new();
+        style.load_from_string(concat!(
+            include_str!("style.css"),
+            "\n.qs-dim-probe { background-color: #ffffff; min-width: 16px; min-height: 16px; }"
+        ));
+        gtk::style_context_add_provider_for_display(
+            &display,
+            &style,
+            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+        );
+        crate::motion::set(tuna_shell_control::gsettings::derive_motion(
+            Some(true),
+            None,
+            Some("4"),
+        ));
+        let probe = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        probe.add_css_class("qs-dim-probe");
+        probe.add_css_class(QS_DIMMABLE);
+        let window = gtk::Window::new();
+        window.add_css_class("tuna-qs");
+        window.set_child(Some(&probe));
+        window.present();
+        let pump = |ms| {
+            let until = std::time::Instant::now() + std::time::Duration::from_millis(ms);
+            while std::time::Instant::now() < until {
+                glib::MainContext::default().iteration(false);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
+        // The red channel of the probe's middle pixel, as drawn.
+        let drawn = || {
+            let (width, height) = (probe.width(), probe.height());
+            let paintable = gtk::WidgetPaintable::new(Some(&probe));
+            let snapshot = gtk::Snapshot::new();
+            paintable.snapshot(&snapshot, f64::from(width), f64::from(height));
+            let texture = window
+                .renderer()
+                .unwrap()
+                .render_texture(snapshot.to_node().unwrap(), None);
+            let stride = texture.width() as usize * 4;
+            let mut pixels = vec![0; stride * texture.height() as usize];
+            texture.download(&mut pixels, stride);
+            // Cairo's ARGB32, little-endian: blue, green, red, alpha.
+            pixels[stride * (texture.height() as usize / 2) + stride / 2 + 2]
+        };
+        pump(300);
+        assert_eq!(drawn(), 255);
+        window.add_css_class(QS_DIMMED);
+        pump(800);
+        let halfway = drawn();
+        assert!(
+            (165..250).contains(&halfway),
+            "800 ms into a 1600 ms dim the toggle draws {halfway}"
+        );
+        pump(1400);
+        assert_eq!(drawn(), 153, "60% brightness");
+        window.destroy();
+        gtk::style_context_remove_provider_for_display(&display, &style);
+        crate::motion::set(tuna_shell_control::MotionPolicy::default());
+    }
+
     /// The gtk-shell job runs this under private Xvfb/D-Bus with
     /// `TUNA_REQUIRE_QS_DIM=1` and requires its pass marker; anywhere
     /// else it skips.
@@ -7384,7 +7450,8 @@ mod qs_grid_tests {
         assert!(panel.has_css_class(QS_DIMMED));
         grid.remove(&ext.outer);
         assert!(!panel.has_css_class(QS_DIMMED));
-        println!("QS-DIM pass every quick-settings toggle the grid holds (Printers, Auto Rotate and extensions' included) carries the dim class, and any of its menus dims the panel until it closes or the panel does");
+        the_dim_follows_the_slow_down_factor();
+        println!("QS-DIM pass every quick-settings toggle the grid holds (Printers, Auto Rotate and extensions' included) carries the dim class, and any of its menus dims the panel until it closes or the panel does, over 400 ms times the slow-down factor");
     }
 }
 

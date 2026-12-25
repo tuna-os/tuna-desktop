@@ -2,9 +2,9 @@
 
 **Behavior:** Menus, quick-settings submenus, OSD, notification banners and list, Alt+Tab, modal dialogs and lightbox
 
-**Status:** partial
+**Status:** pass (nested)
 
-**Owner:** —
+**Owner:** A banner sliding out stays at opacity 0 where GNOME 51's 8-bit opacity wraps round to 234 and 240 of 255 while the banner is hidden behind the top bar, deliberately not copied, owner: shell; installed-image evidence ([#1072](https://github.com/tuna-os/tuna-desktop/issues/1072)) and physical GPU/DRM hardware ([#1049](https://github.com/tuna-os/tuna-desktop/issues/1049)) remain missing, so the row is nested only
 
 **Tests:**
 
@@ -38,11 +38,13 @@
 - cargo:transient::tests::the_osd_level_moves_as_in_the_gnome_51_capture
 - cargo:transient::tests::a_banner_drops_in_as_in_the_gnome_51_capture
 - cargo:transient::tests::a_modal_dialog_fades_as_in_the_gnome_51_capture
+- cargo:transient::tests::the_modal_shade_follows_the_gnome_51_vignette
 - cargo:transient::tests::a_quick_settings_submenu_moves_as_in_the_gnome_51_capture
 - cargo:transient::tests::the_quick_settings_menu_dims_as_in_the_gnome_51_capture
 - cargo:switcher::tests::switcher_thumbnails_fade_in_as_in_the_gnome_51_capture
 - cargo:switcher::tests::the_switcher_popup_fades_out_as_in_the_gnome_51_capture
 - cargo:qs_grid_tests::actual_gtk_every_grid_toggle_dims_under_any_open_menu
+- cargo:motion::tests::css_transitions_follow_the_slow_down_factor
 - cargo:menu_close::tests::closes_with_gnome_51_boxpointer_curve
 - cargo:menu_close::tests::a_panel_menu_closes_as_in_the_gnome_51_capture
 - cargo:menu_close::tests::fade_only_and_reduced_motion_drop_the_rise
@@ -93,6 +95,7 @@ Popup submenus (wired adapters' `NMSectionItem`, IBus property menus) open and c
 GNOME animates the height under Reduced Motion too, so only animations off lands it (`crates/shell-gtk/src/transient.rs` `PopupSubmenu`, actual-GTK X11 test in CI; G-NM-WIRED opens a second adapter's submenu and G-TRANSIENT-SETTLE checks `popup-submenu:250`, `message:100` and `message-group:200`).
 Quick-settings submenus grow then fade over 400 ms, each 200 ms step ease-out cubic (closing: fade, then shrink), their height rounded up to whole pixels; the menu dims to 60% over 400 ms ease-out quad and starts to undim as the submenu starts to close; every menu in the panel dims it (the toggles', power, sound output and input, brightness), and closing one leaves it dimmed under another that is open (actual-GTK `QS-DIM` test);
 Reduced Motion keeps only the fades and animations off lands them at once (`crates/shell-gtk/src/transient.rs`, G-TRANSIENT-SETTLE, G-TRANSIENT-OFF).
+The menu's dim, a CSS transition, takes 400 ms times the slow-down factor (`crates/shell-gtk/src/motion.rs`; the actual-GTK `QS-DIM` test samples a dimming toggle's pixels at factor 4).
 A quick-settings submenu reopened while closing goes on as `QuickToggleMenu.open` does: its content goes clear, its height eases out cubic from where it stands over 200 ms times the share still to grow, then the content fades in over 200 ms, and the menu dims again (actual-GTK `SUBMENU-REOPEN` test).
 Closing, as `QuickToggleMenu.close` does, goes on from the drawn frame, also mid-open or mid-reopen: the content fades from its opacity over 200 ms times that opacity, then the height shrinks over 200 ms.
 A notification card, banner or date-menu, expands and collapses as `Message.expand`/`unexpand` (`messageList.js`): over 200 ms the body's height and the action area's vertical scale (with its share of the layout, as `ScaleLayout`) ease out quad and the expand button turns 180° ease-out cubic, Clutter's default;
@@ -106,4 +109,13 @@ The panel menu's open and close, the OSD's fades and level, the banner dropping 
 Unit tests compare the durations, easing modes and every sampled opacity, scale, offset, menu pivot and level value of the functions Tuna draws with, and G-TRANSIENT-CLOSE-CLOCK compares the running compositor's menu close with it at 75 ms; this pairs values and timing, not Tuna's pixels.
 The quick-settings submenu with the menu's dim and Alt+Tab's thumbnail fade-in and popup fade-out are paired with a second GNOME Shell 51.2 capture (`tests/gnome-reference/popup-motion-reference.json`, `.github/workflows/gnome-motion-reference.yml` run 51628801683, image `526d2a699eb5`, `gnome-shell-51.2-1.fc45`, `mutter-51.2-1.fc45` and `gtk4-4.24.2-2.fc45`): unit tests compare durations, step order, easing modes, the submenu's height in pixels, its content opacity, the dim of GNOME's brightness effect against style.css's curve and 60% filter, and both Alt+Tab opacities to within the one level of 255 by which GNOME cuts short what Tuna's wire rounds.
 GNOME puts the moving banner on whole pixels, rounded down, so its offset is compared after the same rounding: Tuna's curve, unrounded, stands at 8.95 and 6.54 px where GNOME drew 8 and 6 px (100 and 150 ms).
-Remains: menu close is sampled as compositor state rather than pixels, the OSD's fade, level ease and panel-menu rise are proven by trace timings and unit frames rather than pixel captures, popup submenu frames are proven under X11 GTK only and no proof drives an IBus property submenu, the banner sliding out is not paired, as its opacity differs from the capture: while GNOME's ease-out-back curve overshoots, its 8-bit opacity wraps round below zero to 234 and 240 of 255 at 100 and 150 ms where Tuna's `banner_leave` stays at 0 (the banner is hidden behind the top bar by then: GNOME's frames at 100, 150 and 200 ms are identical), the lightbox is paired only in having no fade of its own inside the dialog (GNOME's shade is a radial effect at brightness 0.5 and sharpness 0.7, Tuna's a CSS background, and the two are not compared), the dim is a CSS filter on the toggles with the panel's colours changed beside it, where GNOME's effect darkens the whole menu but the submenu, and only its amount and curve are compared, not which pixels it covers; GTK snaps that CSS transition under Reduced Motion and it ignores the slow-down factor; the other surfaces of this row have no GNOME 51 capture; app (xdg) popovers are not a gap, as GNOME 51 applies no transition to them (Mutter types every `xdg_popup` `META_WINDOW_DROPDOWN_MENU`, `src/wayland/meta-wayland-xdg-shell.c`, and gnome-shell animates the mapping and destroying of normal, dialog and modal-dialog windows only, `js/ui/windowManager.js` `_mapWindow` and `_destroyWindow`); and no Tuna frame is compared with GNOME's in pixels ([#501](https://github.com/tuna-os/tuna-desktop/issues/501))
+The modal dialogs' shade is compared with GNOME 51.0 `js/ui/lightbox.js` in source, not pixels: a unit test holds style.css's gradient to the vignette's alpha (brightness 0.5, sharpness 0.7; 0.5 at the centre, 0.85 at the corners) within half a level of 255 at five radii, leaving out the shader's dither noise.
+The banner sliding out is not paired, as its opacity deliberately differs from the capture: while GNOME's ease-out-back curve overshoots, its 8-bit opacity wraps round below zero to 234 and 240 of 255 at 100 and 150 ms where Tuna's `banner_leave` stays at 0 (the banner is hidden behind the top bar by then: GNOME's frames at 100, 150 and 200 ms are identical).
+App (xdg) popovers are not a gap, as GNOME 51 applies no transition to them (Mutter types every `xdg_popup` `META_WINDOW_DROPDOWN_MENU`, `src/wayland/meta-wayland-xdg-shell.c`, and gnome-shell animates the mapping and destroying of normal, dialog and modal-dialog windows only, `js/ui/windowManager.js` `_mapWindow` and `_destroyWindow`).
+The message list's item add and remove, the notification card's expand and collapse and the keyboard's extended-key popup open and close have a GNOME 51 capture script (`scripts/tuna-gnome-reference --message-motion`, distilled by `scripts/tuna-message-motion-reference`), but it is not yet recorded: no reference is committed and no test compares Tuna's values with GNOME's for them ([#2994](https://github.com/tuna-os/tuna-desktop/issues/2994)).
+Unmeasured: no Tuna frame is compared with GNOME's in pixels;
+there is no recorded GNOME capture for message-list items, card expand or the on-screen keyboard popups (their values come from the 51.0 source and are tested), nor any for the other surfaces not named as paired above;
+menu close is sampled as compositor state rather than pixels, and the OSD's fade, level ease and panel-menu rise are proven by trace timings and unit frames;
+popup submenu frames are proven under X11 GTK only and no proof drives an IBus property submenu;
+the menu dim is a CSS filter on the toggles with the panel's colours changed beside it, where GNOME's effect darkens the whole menu but the submenu, and only its amount and curve are compared, not the area it covers;
+GTK snaps that CSS transition under Reduced Motion ([#3021](https://github.com/tuna-os/tuna-desktop/issues/3021)).

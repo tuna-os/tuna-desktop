@@ -53,6 +53,7 @@ fn idle_timeout_ms() -> u64 {
 }
 use crate::extension_broker::{ExtensionBroker, RECONNECT_SOCKET_ENV};
 use crate::overlay::{overlay_key_for_keycode, Overlay, OverlayWindow};
+use crate::overview_card::{BackdropElement, Tinted};
 use crate::state::TokenStore;
 use crate::supervise::{RecoveryAction, RestartPolicy, ShellDriver, ShellStatus};
 use crate::wallpaper::Wallpaper;
@@ -1535,6 +1536,9 @@ pub struct Runtime {
     /// A proof harness drives this session through files polled every
     /// pass (animation clock, synthetic swipes): keep display-rate ticks.
     proof_polling: bool,
+    /// Set by the Rust-only probe: the nested loop sleeps as long-idle
+    /// hardware does.
+    pace_as_hardware: bool,
     /// Reserved X11 display, advertised before XWayland starts (#219).
     /// Actual window-manager readiness is independently state.xwm.is_some().
     x11_display: Option<u32>,
@@ -2476,6 +2480,7 @@ impl Runtime {
             blank_watched: false,
             shell_retry_ms: None,
             proof_polling: false,
+            pace_as_hardware: false,
             shell_swipe: Default::default(),
             strip_swipe_niri: true,
             strip_swipe_fingers: Default::default(),
@@ -4505,27 +4510,36 @@ impl Runtime {
             .manager
             .workspace_slide()
             .snapshot(self.animation_clock.now());
-        // Each output's own slide distance: its width plus the spacing
-        // when workspaces are on every output, or 0 for secondary outputs
-        // when workspaces are only on the primary.
+        // Each output's own slide distance along the motion's axis: its
+        // width plus the spacing, or its height plus a tenth, when
+        // workspaces are on every output; 0 for secondary outputs when
+        // workspaces are only on the primary.
         if let Some(flight) = doc["workspace_slide"]["in_flight"].as_object_mut() {
-            let widths = self.state.output_logical_widths();
+            let sizes = self.state.output_logical_sizes();
             let primary = self.state.primary_output_name();
             let per_output = per_output_slide_distances(
-                &widths,
+                &sizes,
+                self.manager.workspace_slide().axis(),
                 primary.as_deref(),
                 self.input_settings.workspace_policy.only_on_primary,
             );
             flight.insert("per_output".into(), per_output.into());
             // How far each window drawn this frame is shifted by the
             // strip (0 for a window on every workspace).
-            let window_dx: serde_json::Map<_, _> = self
+            let (window_dx, window_dy): (serde_json::Map<_, _>, serde_json::Map<_, _>) = self
                 .manager
                 .render_entries()
                 .into_iter()
-                .map(|(id, ..)| (id.to_string(), self.manager.slide_dx(id).into()))
-                .collect();
+                .map(|(id, ..)| {
+                    let offset = self.manager.slide_offset(id);
+                    (
+                        (id.to_string(), offset.x.into()),
+                        (id.to_string(), offset.y.into()),
+                    )
+                })
+                .unzip();
             flight.insert("window_dx".into(), window_dx.into());
+            flight.insert("window_dy".into(), window_dy.into());
         }
         doc["transitions"] = self.transitions_diagnostics();
         native_keyboard_observer::publish(&self.manager, &self.state, &mut doc);
@@ -4574,6 +4588,23 @@ impl Runtime {
         doc["animation_clock_ms"] =
             serde_json::json!(manual.then(|| self.animation_clock.now().as_millis() as u64));
         doc["overview_motion"] = self.overview_motion.diagnostics();
+        // The active card's clip radius in output pixels, from the
+        // function the frame is drawn with; null while the overview is
+        // not drawn or the cards fall back to their baked pictures.
+        doc["overview_motion"]["card_radius"] =
+            serde_json::json!((self.overview_motion.progress() > 0.0
+                && self.wallpaper.clips_cards())
+            .then(|| {
+                let scale = match &self.backend {
+                    Backend::Winit(_) => self.scale,
+                    #[cfg(feature = "drm")]
+                    Backend::Drm(_) => self
+                        .state
+                        .scale_for(Rectangle::from_size(self.state.primary_size()))
+                        .fractional_scale(),
+                };
+                crate::overview::card_style(self.overview_layout().look, true, scale).radius
+            }));
         // Pending app launches behind the busy cursor (#1193).
         doc["startup"] = self.state.startup.snapshot(Instant::now());
         doc["cursor"] = self
@@ -4869,22 +4900,24 @@ impl Runtime {
         let suspended = self.overview_motion.progress() > 0.0
             || self.control.overview_open()
             || self.is_locked();
-        let width = self.state.primary_size().w;
+        let size = self.state.primary_size();
+        let output = (size.w, size.h);
         let model = self.manager.model();
         let active = model.active_workspace();
         let workspaces = model.workspaces().to_vec();
         self.manager
-            .observe_workspace_slide(width, policy, suspended, now);
+            .observe_workspace_slide(output, policy, suspended, now);
         // A key that ran into the first or last workspace: with
         // `edge-feedback` on, the strip bumps. Not under the overview or
         // the lock (they settle the strip), and a switch drawn this
         // frame takes precedence.
         if let Some(direction) = self.manager.take_edge_bump() {
             if !suspended {
+                let path = self.manager.slide_path(output);
                 self.manager.workspace_slide_mut().bump(
                     active,
                     &workspaces,
-                    width,
+                    path,
                     policy,
                     direction,
                     now,
@@ -5319,7 +5352,7 @@ impl Runtime {
                     self.overview_workspace_swipe_begin(time, TOUCHPAD_BASE_HEIGHT);
                     SwipeTarget::OverviewWorkspaces
                 } else {
-                    self.workspace_swipe_begin(time);
+                    self.workspace_swipe_begin(orientation, time);
                     SwipeTarget::Workspaces
                 };
                 return;
@@ -5338,7 +5371,7 @@ impl Runtime {
                 SwipeTarget::OverviewWorkspaces
             }
             Orientation::Horizontal => {
-                self.workspace_swipe_begin(time);
+                self.workspace_swipe_begin(orientation, time);
                 SwipeTarget::Workspaces
             }
         };
@@ -5506,21 +5539,37 @@ impl Runtime {
         )
     }
 
-    /// A horizontal swipe on the desktop holds the workspace strip
-    /// where it is drawn.
-    fn workspace_swipe_begin(&mut self, time: u32) {
+    /// A workspace swipe on the desktop holds the strip where it is
+    /// drawn. The slide follows the fingers' axis, not the layout mode's.
+    fn workspace_swipe_begin(
+        &mut self,
+        orientation: crate::touchpad_swipe::Orientation,
+        time: u32,
+    ) {
+        use crate::{
+            touchpad_swipe::Orientation,
+            workspace_slide::{Axis, SlidePath},
+        };
+        let axis = match orientation {
+            Orientation::Horizontal => Axis::Horizontal,
+            Orientation::Vertical => Axis::Vertical,
+        };
         let policy = self.input_settings.motion;
         let now = self.animation_clock.now();
-        let width = self.state.primary_size().w;
+        let size = self.state.primary_size();
+        let path = SlidePath {
+            output: (size.w, size.h),
+            axis,
+        };
         let model = self.manager.model();
         let active = model.active_workspace();
         let workspaces = model.workspaces().to_vec();
         let slide = self.manager.workspace_slide_mut();
-        slide.begin_swipe(active, &workspaces, width, policy, time, now);
+        slide.begin_swipe(active, &workspaces, path, policy, time, now);
     }
 
-    /// The strip follows the fingers' `dx` (negative towards the next
-    /// workspace, natural scrolling applied).
+    /// The strip follows the fingers' travel `dx` along its axis (negative
+    /// towards the next workspace, natural scrolling applied).
     fn workspace_swipe_update(&mut self, dx: f64, time: u32) {
         self.manager.workspace_slide_mut().update_swipe(dx, time);
     }
@@ -6866,10 +6915,16 @@ impl Runtime {
             self.manager
                 .on_input(&mut self.state, ManagerInput::TouchFrame { time });
         }
-        if held.touchscreen {
-            let present = self.has_touchscreen();
-            self.manager.set_touch_capability(&mut self.state, present);
+        if held.touchscreen && !self.has_touchscreen() {
+            self.manager
+                .retire_touch_capability(std::time::Instant::now());
         }
+    }
+
+    /// The seat's touch capability follows [`Self::has_touchscreen`].
+    pub(super) fn sync_touch_seat(&mut self) {
+        let present = self.has_touchscreen();
+        self.manager.sync_touch_capability(&mut self.state, present);
     }
 
     /// A physical touchscreen or a remote grant's virtual one. The nested
@@ -8147,7 +8202,7 @@ impl Runtime {
         #[cfg(not(feature = "drm"))]
         let native = false;
         // The nested backend has no Wayland readiness source.
-        if !native || self.proof_polling {
+        if !(native || self.pace_as_hardware) || self.proof_polling {
             return moving;
         }
         let now = Instant::now();
@@ -8174,7 +8229,13 @@ impl Runtime {
         // only where nothing else can wake it (no descriptor watch on the
         // runtime dir, a calloop timer). A slideshow's next step is a deadline below.
         let quiet = self.loop_timers == 0 && self.blank_watched;
-        let fallback = quiet_fallback(self.loop_timers, self.blank_watched, self.idle_streak);
+        // The probe's long-idle hardware has backed all the way off.
+        let streak = if self.pace_as_hardware {
+            u32::MAX
+        } else {
+            self.idle_streak
+        };
+        let fallback = quiet_fallback(self.loop_timers, self.blank_watched, streak);
         let mut wake = fallback;
         // Whether any of them is due by the time the fallback wake fires.
         let mut timed = false;
@@ -8216,6 +8277,8 @@ impl Runtime {
             self.manager.mosaic_deadline(),
             // Mutter's 3 s from hidden to suspended (#503).
             self.manager.suspend_deadline(),
+            // A departed remote touchscreen's capability, after its grace.
+            self.manager.touch_retire_deadline(),
             // The wallpaper is looked at again only as it is drawn: while
             // the display power-save mode is not on nothing is (#355), and
             // a past-due look-again would wake the loop every display frame
@@ -9244,6 +9307,8 @@ impl Runtime {
         crate::grid_trace::stage(&self.state, "xwayland");
         self.stats.shell_restarts = self.shell.restarts_used();
         self.proof_swipe_input();
+        self.manager
+            .retire_due_touch_capability(&mut self.state, std::time::Instant::now());
         self.animation_clock.poll();
         crate::grid_trace::stage(&self.state, "animation_clock");
         // GNOME completes a flashing screenshot reply when its feedback ends.
@@ -9259,10 +9324,11 @@ impl Runtime {
                 index += 1;
             }
         }
+        let primary = self.state.primary_size();
         self.manager.reconcile_dynamic_workspaces(
             self.overview_drag.is_some(),
             now,
-            self.state.primary_size().w,
+            (primary.w, primary.h),
             self.input_settings.motion,
         );
         crate::grid_trace::stage(&self.state, "dynamic_workspaces");
@@ -11653,7 +11719,11 @@ impl Runtime {
                                 expected: cards.map(|layout| layout.cards.len()).or_else(|| {
                                     (!overview_requested && overview.is_none()).then_some(0)
                                 }),
-                                rendered: if cards.is_some() { paper.len() } else { 0 },
+                                rendered: if cards.is_some() {
+                                    paper.iter().filter(|e| !e.is_shadow()).count()
+                                } else {
+                                    0
+                                },
                                 cached: self.wallpaper.card_counts().0,
                                 pending: self.wallpaper.card_counts().1,
                             },
@@ -11933,19 +12003,25 @@ const WORKSPACE_GAP: Color32F = Color32F::new(46.0 / 255.0, 46.0 / 255.0, 51.0 /
 /// The dark fill where no workspace covers a sliding output, in global
 /// logical space, over the wallpaper and under the windows.
 fn slide_gap_decor(
-    slides: &[(Rectangle<i32, Logical>, Vec<i32>)],
+    slides: &[crate::windows::SlidePages],
 ) -> (Color32F, Vec<Rectangle<i32, Logical>>) {
+    use crate::workspace_slide::{gaps, Axis};
     let rects = slides
         .iter()
-        .flat_map(|(output, pages)| {
-            crate::workspace_slide::gaps(output.size.w, pages)
-                .into_iter()
-                .map(|(x, width)| {
-                    Rectangle::new(
-                        (output.loc.x + x, output.loc.y).into(),
-                        (width, output.size.h).into(),
-                    )
-                })
+        .flat_map(|(output, axis, pages)| {
+            let (x, y) = (output.loc.x, output.loc.y);
+            let (w, h) = (output.size.w, output.size.h);
+            let length = match axis {
+                Axis::Horizontal => w,
+                Axis::Vertical => h,
+            };
+            gaps(length, pages).into_iter().map(move |(at, gap)| {
+                let (loc, size) = match axis {
+                    Axis::Horizontal => ((x + at, y), (gap, h)),
+                    Axis::Vertical => ((x, y + at), (w, gap)),
+                };
+                Rectangle::new(loc.into(), size.into())
+            })
         })
         .collect();
     (WORKSPACE_GAP, rects)
@@ -11953,16 +12029,23 @@ fn slide_gap_decor(
 
 /// Where one output's wallpaper copies start, in its physical pixels: one
 /// per workspace in view during a switch, else the one in place.
-fn paper_offsets(slides: &[(Rectangle<i32, Logical>, Vec<i32>)], view: View) -> Vec<f64> {
+fn paper_offsets(slides: &[crate::windows::SlidePages], view: View) -> Vec<(f64, f64)> {
+    use crate::workspace_slide::Axis;
     slides
         .iter()
-        .find(|(output, _)| (output.loc.x, output.loc.y) == view.offset)
+        .find(|(output, ..)| (output.loc.x, output.loc.y) == view.offset)
         .map_or_else(
-            || vec![0.0],
-            |(_, pages)| {
+            || vec![(0.0, 0.0)],
+            |(_, axis, pages)| {
                 pages
                     .iter()
-                    .map(|x| (f64::from(*x) * view.scale).round())
+                    .map(|at| {
+                        let at = (f64::from(*at) * view.scale).round();
+                        match axis {
+                            Axis::Horizontal => (at, 0.0),
+                            Axis::Vertical => (0.0, at),
+                        }
+                    })
                     .collect()
             },
         )
@@ -13877,17 +13960,18 @@ impl Ghosts {
 
 /// Per-output workspace slide distance for `workspace_slide.in_flight.per_output`.
 fn per_output_slide_distances(
-    widths: &[(String, i32)],
+    sizes: &[(String, (i32, i32))],
+    axis: crate::workspace_slide::Axis,
     primary: Option<&str>,
     only_on_primary: bool,
 ) -> serde_json::Map<String, serde_json::Value> {
-    widths
+    sizes
         .iter()
-        .map(|(name, width)| {
+        .map(|(name, size)| {
             let distance = if only_on_primary && primary != Some(name.as_str()) {
                 0
             } else {
-                width + crate::workspace_slide::WORKSPACE_SPACING
+                axis.distance(*size)
             };
             (name.clone(), serde_json::json!(distance))
         })
@@ -14164,9 +14248,9 @@ fn scene_elements(
             if let Some((mut frame, snapshot)) = manager.size_changes().frame(id) {
                 // A workspace switch carries the transition along with its
                 // window: the live frame and the snapshot above it.
-                let dx = f64::from(manager.slide_dx(id));
-                frame.live.loc.x += dx;
-                frame.snapshot.loc.x += dx;
+                let slide = manager.slide_offset(id).to_f64();
+                frame.live.loc += slide;
+                frame.snapshot.loc += slide;
                 let alpha = manager.render_alpha(&window);
                 frame.snapshot_alpha *= alpha;
                 // GNOME's size-change transition (#496): the live window
@@ -14478,13 +14562,12 @@ fn backdrop(
     geometry: tuna_wallpaper::background::Geometry,
     view: View,
     show_paper: bool,
-    paper_at: &[f64],
+    paper_at: &[(f64, f64)],
     cards: Option<&crate::overview::OverviewLayout>,
     curtain: Option<crate::transitions::CurtainFrame>,
     lock_blur: Option<(f32, f32)>,
     overview_blur: Option<(OverviewBlur, f32)>,
-) -> Vec<smithay::backend::renderer::element::memory::MemoryRenderBufferRenderElement<GlesRenderer>>
-{
+) -> Vec<BackdropElement> {
     let size = smithay::utils::Size::<i32, smithay::utils::Physical>::from((
         geometry.physical[0] as i32,
         geometry.physical[1] as i32,
@@ -14501,10 +14584,15 @@ fn backdrop(
                 curtain.alpha,
             )
             .into_iter()
+            .map(BackdropElement::from)
             .collect();
     }
     if show_paper {
-        return wallpaper.element(renderer, size.w, size.h, geometry, paper_at);
+        return wallpaper
+            .element(renderer, size.w, size.h, geometry, paper_at)
+            .into_iter()
+            .map(BackdropElement::from)
+            .collect();
     }
     // Under the cards (front to back: last), Blur my Shell's overview
     // backdrop, fading in with the overview over its flat grey.
@@ -14519,14 +14607,14 @@ fn backdrop(
         )
     });
     let Some(layout) = cards else {
-        return blurred.into_iter().collect();
+        return blurred.into_iter().map(BackdropElement::from).collect();
     };
     let output = (size.w, size.h).into();
     let work_top = (f64::from(crate::windows::WORK_AREA_TOP) * view.scale).round() as i32;
     layout
         .cards
         .iter()
-        .filter_map(|card| {
+        .flat_map(|card| {
             let r = card.rect;
             let loc = view.physical(f64::from(r.loc.x), f64::from(r.loc.y));
             let end = view.physical(f64::from(r.loc.x + r.size.w), f64::from(r.loc.y + r.size.h));
@@ -14541,11 +14629,12 @@ fn backdrop(
                 )
                     .into()
             };
+            let style = crate::overview::card_style(layout.look, card.active, view.scale);
             wallpaper.card_element(
-                renderer, output, work_top, rect, settled, card.alpha, geometry,
+                renderer, output, work_top, rect, settled, card.alpha, style, geometry,
             )
         })
-        .chain(blurred)
+        .chain(blurred.map(BackdropElement::from))
         .collect()
 }
 
@@ -14667,9 +14756,7 @@ fn draw_clones(
 fn draw_scene(
     frame: &mut smithay::backend::renderer::gles::GlesFrame<'_, '_>,
     background: Color32F,
-    paper: &[smithay::backend::renderer::element::memory::MemoryRenderBufferRenderElement<
-        GlesRenderer,
-    >],
+    paper: &[BackdropElement],
     scene: &Scene,
     target: Target<'_>,
     decor: &[(Color32F, Vec<Rectangle<i32, smithay::utils::Physical>>)],
@@ -14765,7 +14852,11 @@ fn draw_scene(
         frame.clear(background, &clear).map_err(error)?;
     }
     set_tint(frame, 1.0);
-    draw_planned::<GlesRenderer, _>(frame, 1.0, paper, &paper_plan, opaque).map_err(error)?;
+    let tinted: Vec<_> = paper
+        .iter()
+        .map(|element| Tinted { element, tint })
+        .collect();
+    draw_planned::<GlesRenderer, _>(frame, 1.0, &tinted, &paper_plan, opaque).map_err(error)?;
     frame.clear_tex_program_override();
     for ((color, _), rects) in decor.iter().zip(decor_plan.iter().rev()) {
         if !rects.is_empty() {
@@ -15428,6 +15519,31 @@ impl AuthOwnerProbe<'_> {
     pub fn try_unlock(&mut self, user: &str, password: &str) -> bool {
         self.runtime.try_unlock(user, password)
     }
+
+    /// Deliver a request as the D-Bus thread would, without a bus.
+    pub fn remote_request(&mut self, request: crate::mutter::ToLoop) {
+        self.runtime.on_screencast_request(request);
+    }
+
+    /// The seat sync that follows every libinput dispatch on hardware.
+    pub fn sync_touch_seat(&mut self) {
+        self.runtime.sync_touch_seat();
+    }
+
+    /// Sleep from now on as the hardware backend does once it has been
+    /// idle for long: until an event source or a producer's deadline.
+    pub fn sleep_as_long_idle_hardware(&mut self) {
+        self.runtime.pace_as_hardware = true;
+    }
+
+    /// While a touch capability waits to be retired: how long the loop
+    /// would sleep now, and how long until it is due.
+    pub fn touch_retirement_sleep(&self) -> Option<(Duration, Duration)> {
+        let due = self.runtime.manager.touch_retire_deadline()?;
+        let sleep = self.runtime.next_wake().after;
+        Some((sleep, due.saturating_duration_since(Instant::now())))
+    }
+
     pub fn request_exit(&mut self) {
         self.runtime.exit = true;
         self.runtime.wake.signal();
@@ -15943,14 +16059,25 @@ mod tests {
         let gone = Rectangle::new((1280, 640).into(), (256, 140).into());
         assert_eq!(super::stash_clip(gone, output_a, view_a), None);
 
-        let widths = vec![("A".to_string(), 1280), ("B".to_string(), 800)];
-        let primary_only = per_output_slide_distances(&widths, Some("A"), true);
+        use crate::workspace_slide::Axis;
+        let sizes = vec![
+            ("A".to_string(), (1280, 800)),
+            ("B".to_string(), (800, 600)),
+        ];
+        let primary_only = per_output_slide_distances(&sizes, Axis::Horizontal, Some("A"), true);
         assert_eq!(primary_only.get("A").and_then(|v| v.as_i64()), Some(1380));
         assert_eq!(primary_only.get("B").and_then(|v| v.as_i64()), Some(0));
 
-        let every = per_output_slide_distances(&widths, Some("A"), false);
+        let every = per_output_slide_distances(&sizes, Axis::Horizontal, Some("A"), false);
         assert_eq!(every.get("A").and_then(|v| v.as_i64()), Some(1380));
         assert_eq!(every.get("B").and_then(|v| v.as_i64()), Some(900));
+
+        // A vertical slide reports heights plus a tenth.
+        let stacked = per_output_slide_distances(&sizes, Axis::Vertical, Some("A"), false);
+        assert_eq!(stacked.get("A").and_then(|v| v.as_i64()), Some(880));
+        assert_eq!(stacked.get("B").and_then(|v| v.as_i64()), Some(660));
+        let stacked = per_output_slide_distances(&sizes, Axis::Vertical, Some("A"), true);
+        assert_eq!(stacked.get("B").and_then(|v| v.as_i64()), Some(0));
     }
 }
 

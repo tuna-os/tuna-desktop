@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Tuna's Power Status (docs/extension-ports.md, "Power Status Color"). -->
+<schemalist>
+	<schema id="org.tuna.extensions.power-status"
+		path="/org/tuna/extensions/power-status/">
+		<key name="power-button" type="b">
+			<default>false</default>
+			<summary>Mark the power button</summary>
+			<description>Colour the Quick Settings power button while a restart is due, instead of showing an icon in the top bar.</description>
+		</key>
+	</schema>
+</schemalist>

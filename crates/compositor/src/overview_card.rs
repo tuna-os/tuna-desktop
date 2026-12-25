@@ -1,0 +1,546 @@
+//! The overview's workspace card as drawn: its picture clipped to the
+//! frame's corner radius by a texture shader, over GNOME's shadow drawn
+//! nine-sliced at its own size, so neither scales with the card (#1111).
+
+use smithay::backend::allocator::Fourcc;
+use smithay::backend::renderer::element::memory::{
+    MemoryRenderBuffer, MemoryRenderBufferRenderElement,
+};
+use smithay::backend::renderer::element::{Element, Id, Kind, RenderElement};
+use smithay::backend::renderer::gles::{
+    GlesError, GlesFrame, GlesRenderer, GlesTexProgram, Uniform, UniformName, UniformType,
+};
+use smithay::backend::renderer::utils::{CommitCounter, DamageSet, OpaqueRegions};
+use smithay::utils::{Buffer, Logical, Physical, Point, Rectangle, Scale, Size, Transform};
+use tuna_wallpaper::{ShadowSlices, SHADOW_STRETCH};
+
+/// Where a clip shader is built into another texture program: before it
+/// writes its colour.
+const OUTPUT: &str = "gl_FragColor";
+
+/// The clip's declarations and body, spliced into a texture program.
+/// The coverage is `tuna_wallpaper`'s anti-aliased rounded rectangle.
+const CLIP_UNIFORMS: &str = "uniform vec2 clip_size;\nuniform float clip_radius;\nvoid main() {";
+const CLIP: &str =
+    "vec2 q = abs(v_coords * clip_size - clip_size * 0.5) - (clip_size * 0.5 - vec2(clip_radius));
+    float outside = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - clip_radius;
+    color *= clamp(0.5 - outside, 0.0, 1.0);
+    ";
+
+/// The plain clip program's base: Smithay's default texture shader.
+const PLAIN: &str = r#"#version 100
+//_DEFINES_
+#if defined(EXTERNAL)
+#extension GL_OES_EGL_image_external : require
+#endif
+precision mediump float;
+#if defined(EXTERNAL)
+uniform samplerExternalOES tex;
+#else
+uniform sampler2D tex;
+#endif
+uniform float alpha;
+varying vec2 v_coords;
+#if defined(DEBUG_FLAGS)
+uniform float tint;
+#endif
+void main() {
+    vec4 color = texture2D(tex, v_coords);
+#if defined(NO_ALPHA)
+    color = vec4(color.rgb, 1.0) * alpha;
+#else
+    color = color * alpha;
+#endif
+#if defined(DEBUG_FLAGS)
+    if (tint == 1.0) color = vec4(0.0,0.2,0.0,0.2) + color * 0.8;
+#endif
+    gl_FragColor = color;
+}"#;
+
+/// `shader` with the rounded clip applied to the colour it writes, at
+/// high precision where the GPU has it (card pixel coordinates).
+fn clipped(shader: &str) -> Option<String> {
+    let main = shader.find("void main() {")?;
+    let output = shader.rfind(OUTPUT)?;
+    if output < main {
+        return None;
+    }
+    let head = shader[..main].replace(
+        "precision mediump float;",
+        "#ifdef GL_FRAGMENT_PRECISION_HIGH\nprecision highp float;\n#else\nprecision mediump float;\n#endif",
+    );
+    let body = &shader[main + "void main() {".len()..output];
+    Some(format!(
+        "{head}{CLIP_UNIFORMS}{body}{CLIP}{}",
+        &shader[output..]
+    ))
+}
+
+/// Compile `shader` with the rounded clip; `uniforms` are its own.
+pub fn clip_program(
+    renderer: &mut GlesRenderer,
+    shader: &str,
+    mut uniforms: Vec<UniformName<'static>>,
+) -> Option<GlesTexProgram> {
+    uniforms.push(UniformName::new("clip_size", UniformType::_2f));
+    uniforms.push(UniformName::new("clip_radius", UniformType::_1f));
+    renderer
+        .compile_custom_texture_shader(clipped(shader)?, &uniforms)
+        .map_err(|e| eprintln!("tuna-compositor: overview card clip shader unavailable: {e}"))
+        .ok()
+}
+
+struct Cached(Option<GlesTexProgram>);
+
+/// The untinted clip program, compiled once per renderer. `None` when it
+/// does not compile: the card is then drawn as one baked picture.
+pub fn program(renderer: &mut GlesRenderer) -> Option<GlesTexProgram> {
+    if let Some(p) = renderer.egl_context().user_data().get::<Cached>() {
+        return p.0.clone();
+    }
+    let p = clip_program(renderer, PLAIN, Vec::new());
+    renderer
+        .egl_context()
+        .user_data()
+        .insert_if_missing(|| Cached(p.clone()));
+    p
+}
+
+/// The clip uniforms of a card of `size` output pixels rounded to `radius`.
+pub fn clip_uniforms(size: Size<i32, Physical>, radius: f32) -> [Uniform<'static>; 2] {
+    [
+        Uniform::new("clip_size", [size.w as f32, size.h as f32]),
+        Uniform::new("clip_radius", radius),
+    ]
+}
+
+/// The parts of a `w` x `h` card rounded to `radius` that stay opaque:
+/// all of it square, else the cross between its corners.
+fn opaque_cross(w: i32, h: i32, radius: f32) -> Vec<Rectangle<i32, Physical>> {
+    let whole = Rectangle::from_size((w, h).into());
+    if radius <= 0.0 {
+        return vec![whole];
+    }
+    // A pixel past the radius: the anti-aliased rim.
+    let r = radius.ceil() as i32 + 1;
+    if 2 * r >= w || 2 * r >= h {
+        return Vec::new();
+    }
+    vec![
+        Rectangle::new((0, r).into(), (w, h - 2 * r).into()),
+        Rectangle::new((r, 0).into(), (w - 2 * r, r).into()),
+        Rectangle::new((r, h - r).into(), (w - 2 * r, r).into()),
+    ]
+}
+
+/// The clip one element is drawn with.
+#[derive(Debug)]
+pub struct Clip {
+    pub program: GlesTexProgram,
+    pub radius: f32,
+    pub alpha: f32,
+}
+
+/// One element under the windows: a wallpaper copy, a card's picture or
+/// a piece of its shadow.
+#[derive(Debug)]
+pub struct BackdropElement {
+    element: MemoryRenderBufferRenderElement<GlesRenderer>,
+    clip: Option<Clip>,
+    shadow: bool,
+}
+
+impl From<MemoryRenderBufferRenderElement<GlesRenderer>> for BackdropElement {
+    fn from(element: MemoryRenderBufferRenderElement<GlesRenderer>) -> Self {
+        Self {
+            element,
+            clip: None,
+            shadow: false,
+        }
+    }
+}
+
+impl BackdropElement {
+    /// A card's picture, drawn through `clip`. The picture is opaque.
+    pub fn clipped(element: MemoryRenderBufferRenderElement<GlesRenderer>, clip: Clip) -> Self {
+        Self {
+            element,
+            clip: Some(clip),
+            shadow: false,
+        }
+    }
+
+    /// Whether this is a piece of a card's shadow.
+    pub fn is_shadow(&self) -> bool {
+        self.shadow
+    }
+
+    /// The clip it is drawn through.
+    pub fn clip(&self) -> Option<&Clip> {
+        self.clip.as_ref()
+    }
+}
+
+impl Element for BackdropElement {
+    fn id(&self) -> &Id {
+        self.element.id()
+    }
+    fn current_commit(&self) -> CommitCounter {
+        self.element.current_commit()
+    }
+    fn location(&self, scale: Scale<f64>) -> Point<i32, Physical> {
+        self.element.location(scale)
+    }
+    fn src(&self) -> Rectangle<f64, Buffer> {
+        self.element.src()
+    }
+    fn transform(&self) -> Transform {
+        self.element.transform()
+    }
+    fn geometry(&self, scale: Scale<f64>) -> Rectangle<i32, Physical> {
+        self.element.geometry(scale)
+    }
+    fn damage_since(
+        &self,
+        scale: Scale<f64>,
+        commit: Option<CommitCounter>,
+    ) -> DamageSet<i32, Physical> {
+        self.element.damage_since(scale, commit)
+    }
+    fn opaque_regions(&self, scale: Scale<f64>) -> OpaqueRegions<i32, Physical> {
+        match &self.clip {
+            None => self.element.opaque_regions(scale),
+            Some(clip) if clip.alpha < 1.0 => OpaqueRegions::default(),
+            Some(clip) => {
+                let size = self.geometry(scale).size;
+                opaque_cross(size.w, size.h, clip.radius)
+                    .into_iter()
+                    .collect()
+            }
+        }
+    }
+    fn alpha(&self) -> f32 {
+        self.element.alpha()
+    }
+    fn kind(&self) -> Kind {
+        self.element.kind()
+    }
+}
+
+impl RenderElement<GlesRenderer> for BackdropElement {
+    /// A clipped card replaces the frame's texture program for its draw
+    /// and leaves none: a caller with its own override (a tinted frame)
+    /// draws it through [`Tinted`].
+    fn draw(
+        &self,
+        frame: &mut GlesFrame<'_, '_>,
+        src: Rectangle<f64, Buffer>,
+        dst: Rectangle<i32, Physical>,
+        damage: &[Rectangle<i32, Physical>],
+        opaque_regions: &[Rectangle<i32, Physical>],
+    ) -> Result<(), GlesError> {
+        let Some(clip) = self.clip.as_ref().filter(|c| c.radius > 0.0) else {
+            return self.element.draw(frame, src, dst, damage, opaque_regions);
+        };
+        frame.override_default_tex_program(
+            clip.program.clone(),
+            clip_uniforms(dst.size, clip.radius).to_vec(),
+        );
+        let drawn = self.element.draw(frame, src, dst, damage, opaque_regions);
+        frame.clear_tex_program_override();
+        drawn
+    }
+}
+
+/// A [`BackdropElement`] in a frame drawn through the wellbeing and
+/// Night Light program: a clipped card takes that program's clipped
+/// form, and the frame's override is put back after it.
+pub struct Tinted<'a> {
+    pub element: &'a BackdropElement,
+    pub tint: Option<&'a crate::wellbeing_effects::FrameColor>,
+}
+
+impl Element for Tinted<'_> {
+    fn id(&self) -> &Id {
+        self.element.id()
+    }
+    fn current_commit(&self) -> CommitCounter {
+        self.element.current_commit()
+    }
+    fn src(&self) -> Rectangle<f64, Buffer> {
+        self.element.src()
+    }
+    fn transform(&self) -> Transform {
+        self.element.transform()
+    }
+    fn geometry(&self, scale: Scale<f64>) -> Rectangle<i32, Physical> {
+        self.element.geometry(scale)
+    }
+    fn opaque_regions(&self, scale: Scale<f64>) -> OpaqueRegions<i32, Physical> {
+        self.element.opaque_regions(scale)
+    }
+    fn alpha(&self) -> f32 {
+        self.element.alpha()
+    }
+}
+
+impl RenderElement<GlesRenderer> for Tinted<'_> {
+    fn draw(
+        &self,
+        frame: &mut GlesFrame<'_, '_>,
+        src: Rectangle<f64, Buffer>,
+        dst: Rectangle<i32, Physical>,
+        damage: &[Rectangle<i32, Physical>],
+        opaque_regions: &[Rectangle<i32, Physical>],
+    ) -> Result<(), GlesError> {
+        let Some(tint) = self.tint else {
+            return self.element.draw(frame, src, dst, damage, opaque_regions);
+        };
+        let clip = self.element.clip().filter(|c| c.radius > 0.0);
+        let Some((clip, program)) = clip.zip(tint.clip_program.as_ref()) else {
+            return self
+                .element
+                .element
+                .draw(frame, src, dst, damage, opaque_regions);
+        };
+        let mut uniforms = tint.uniforms(1.0);
+        uniforms.extend(clip_uniforms(dst.size, clip.radius));
+        frame.override_default_tex_program(program.clone(), uniforms);
+        let drawn = self
+            .element
+            .element
+            .draw(frame, src, dst, damage, opaque_regions);
+        frame.override_default_tex_program(tint.program.clone(), tint.uniforms(1.0));
+        drawn
+    }
+}
+
+/// Most output scales whose shadow templates are kept at once.
+const MAX_SHADOWS: usize = 8;
+
+/// The shadow template of cards at one output scale.
+#[derive(Debug)]
+pub struct ShadowBuffer {
+    scale_bits: u64,
+    buffer: MemoryRenderBuffer,
+    margin: i32,
+    inner: i32,
+}
+
+/// One nine-slice piece: where it draws and what of the template.
+type Piece = (Rectangle<i32, Physical>, Rectangle<f64, Logical>);
+
+/// The eight pieces around `card` of a shadow whose template has
+/// `margin` and `inner` pixels, drawn `k` times its size. The middle is
+/// left out, and the edges end at the card's: the picture covers them.
+fn shadow_pieces(card: Rectangle<i32, Physical>, margin: i32, inner: i32, k: f64) -> Vec<Piece> {
+    let out = (f64::from(margin) * k).round() as i32;
+    let in_x = ((f64::from(inner) * k).round() as i32).min(card.size.w / 2);
+    let in_y = ((f64::from(inner) * k).round() as i32).min(card.size.h / 2);
+    if out <= 0 || k <= 0.0 {
+        return Vec::new();
+    }
+    let size = 2 * (margin + inner) + SHADOW_STRETCH as i32;
+    // Three spans along an axis: destination, template position, length.
+    let spans = |start: i32, length: i32, within: i32| {
+        let source = f64::from(within) / k;
+        let corner = f64::from(margin) + source;
+        [
+            (start - out, out + within, 0.0, corner),
+            (
+                start + within,
+                length - 2 * within,
+                f64::from(margin + inner),
+                f64::from(SHADOW_STRETCH),
+            ),
+            (
+                start + length - within,
+                within + out,
+                f64::from(size) - corner,
+                corner,
+            ),
+        ]
+    };
+    let columns = spans(card.loc.x, card.size.w, in_x);
+    let rows = spans(card.loc.y, card.size.h, in_y);
+    let mut pieces = Vec::with_capacity(8);
+    for (row, &(mut y, mut h, mut sy, mut sh)) in rows.iter().enumerate() {
+        for (column, &(mut x, mut w, mut sx, mut sw)) in columns.iter().enumerate() {
+            if row == 1 && column == 1 {
+                continue;
+            }
+            // The straight edges stop at the card.
+            if column == 1 {
+                let margin = f64::from(margin);
+                (h, sh) = (out, margin);
+                if row == 2 {
+                    (y, sy) = (card.loc.y + card.size.h, f64::from(size) - margin);
+                }
+            }
+            if row == 1 {
+                let margin = f64::from(margin);
+                (w, sw) = (out, margin);
+                if column == 2 {
+                    (x, sx) = (card.loc.x + card.size.w, f64::from(size) - margin);
+                }
+            }
+            if w > 0 && h > 0 {
+                pieces.push((
+                    Rectangle::new((x, y).into(), (w, h).into()),
+                    Rectangle::new((sx, sy).into(), (sw, sh).into()),
+                ));
+            }
+        }
+    }
+    pieces
+}
+
+impl ShadowBuffer {
+    /// The template for the cards' shadow at output scale `scale`. Every
+    /// output shares `cache`, so it keeps one per scale: rebuilding would
+    /// blur again each frame and give the shadow a new element id, which
+    /// damages an idle overview. Full, it gives up the one unused longest.
+    pub fn at(cache: &mut Vec<Self>, scale: f64) -> &Self {
+        let kept = cache.iter().position(|c| c.scale_bits == scale.to_bits());
+        let shadow = match kept {
+            Some(index) => cache.remove(index),
+            None => {
+                if cache.len() >= MAX_SHADOWS {
+                    cache.remove(0);
+                }
+                Self::new(scale)
+            }
+        };
+        cache.push(shadow);
+        &cache[cache.len() - 1]
+    }
+
+    /// Blurs the template; `factor` at draw time only stretches it.
+    fn new(scale: f64) -> Self {
+        let style = crate::overview::card_style(Default::default(), true, scale);
+        let ShadowSlices {
+            pixels,
+            size,
+            margin,
+            inner,
+        } = tuna_wallpaper::card_shadow(
+            style.corner_radius as f32,
+            tuna_wallpaper::Shadow {
+                dy: style.shadow_y as f32,
+                blur: style.shadow_blur as f32,
+                spread: style.shadow_spread as f32,
+                alpha: style.shadow_alpha as f32,
+            },
+        );
+        Self {
+            scale_bits: scale.to_bits(),
+            buffer: MemoryRenderBuffer::from_slice(
+                &pixels,
+                Fourcc::Argb8888,
+                (size as i32, size as i32),
+                1,
+                Transform::Normal,
+                None,
+            ),
+            margin: margin as i32,
+            inner: inner as i32,
+        }
+    }
+
+    /// The shadow around `card`, `factor` output pixels to the logical
+    /// pixel.
+    pub fn elements(
+        &self,
+        renderer: &mut GlesRenderer,
+        card: Rectangle<i32, Physical>,
+        factor: f64,
+        alpha: f32,
+    ) -> Vec<BackdropElement> {
+        let k = factor / f64::from_bits(self.scale_bits);
+        shadow_pieces(card, self.margin, self.inner, k)
+            .into_iter()
+            .filter_map(|(dst, src)| {
+                let element = MemoryRenderBufferRenderElement::from_buffer(
+                    renderer,
+                    dst.loc.to_f64(),
+                    &self.buffer,
+                    Some(alpha),
+                    Some(src),
+                    Some((dst.size.w, dst.size.h).into()),
+                    Kind::Unspecified,
+                )
+                .ok()?;
+                Some(BackdropElement {
+                    element,
+                    clip: None,
+                    shadow: true,
+                })
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_clip_splices_into_texture_programs_before_their_output() {
+        for shader in [PLAIN, crate::wellbeing_effects::SHADER] {
+            let clipped = clipped(shader).unwrap();
+            let main = clipped.find("void main() {").unwrap();
+            assert!(clipped.find("uniform float clip_radius;").unwrap() < main);
+            assert!(clipped.find("color *= clamp").unwrap() > main);
+            assert!(clipped.find("color *= clamp").unwrap() < clipped.rfind(OUTPUT).unwrap());
+        }
+        assert!(clipped("void main() {}").is_none());
+    }
+
+    #[test]
+    fn rounded_cards_hide_only_what_is_between_their_corners() {
+        assert_eq!(
+            opaque_cross(100, 80, 0.0),
+            [Rectangle::from_size((100, 80).into())]
+        );
+        for rect in opaque_cross(100, 80, 30.0) {
+            let corner = |x: i32, y: i32| !(31..69).contains(&x) && !(31..49).contains(&y);
+            assert!(!corner(rect.loc.x, rect.loc.y), "{rect:?}");
+        }
+        assert!(opaque_cross(60, 40, 30.0).is_empty());
+    }
+
+    /// The shadow's margin and corners keep their size whatever the
+    /// card's, and only its straight edges stretch.
+    #[test]
+    fn shadow_geometry_does_not_change_with_the_cards_size() {
+        let card = |w, h| Rectangle::new((200, 100).into(), (w, h).into());
+        let small = shadow_pieces(card(300, 200), 25, 59, 1.0);
+        let large = shadow_pieces(card(1280, 768), 25, 59, 1.0);
+        for (pieces, (w, h)) in [(&small, (300, 200)), (&large, (1280, 768))] {
+            assert_eq!(pieces.len(), 8);
+            // Top-left corner, top edge, left edge.
+            assert_eq!(
+                pieces[0].0,
+                Rectangle::new((175, 75).into(), (84, 84).into())
+            );
+            assert_eq!(
+                pieces[1].0,
+                Rectangle::new((259, 75).into(), (w - 118, 25).into())
+            );
+            assert_eq!(
+                pieces[3].0,
+                Rectangle::new((175, 159).into(), (25, h - 118).into())
+            );
+            // The bottom-right corner ends the margin past the card.
+            let last = pieces[7].0;
+            assert_eq!(last.loc + last.size.to_point(), (225 + w, 125 + h).into());
+        }
+        // The same template pixels.
+        for (a, b) in small.iter().zip(&large) {
+            assert_eq!(a.1, b.1);
+        }
+        // A card too small for two corners still has its margin.
+        let tiny = shadow_pieces(card(40, 30), 25, 59, 1.0);
+        assert_eq!(tiny[0].0, Rectangle::new((175, 75).into(), (45, 40).into()));
+    }
+}
