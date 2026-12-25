@@ -109,6 +109,9 @@ jobs:
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         working-directory: runa
         run: cargo test --locked
+      - name: Test the comparison's script
+        if: ${{ !cancelled() && steps.layer-shell.outcome == 'success' }}
+        run: /usr/bin/python3 scripts/lib/runa-parity-tests.py
       - name: Build Runa
         id: build
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
@@ -164,4 +167,18 @@ jobs:
           path: |
             target/runa-parity
             !target/runa-parity/bin/**
+          retention-days: 7
+      # Report only: the limits were measured at scale 1. A capture or crop that fails still fails.
+      - name: Compare with the GTK shell at scale 2
+        id: parity-2x
+        if: ${{ !cancelled() && steps.desktop.outcome == 'success' && steps.build.outcome == 'success' && steps.settings.outcome == 'success' }}
+        timeout-minutes: 20
+        run: /usr/bin/python3 runa/parity target/debug runa/target/debug/runa-tuna --scale 2 --out target/runa-parity-2x
+      - uses: actions/upload-artifact@v7.0.2
+        if: ${{ !cancelled() && steps.parity-2x.outcome != 'skipped' }}
+        with:
+          name: runa-parity-2x
+          path: |
+            target/runa-parity-2x
+            !target/runa-parity-2x/bin/**
           retention-days: 7
