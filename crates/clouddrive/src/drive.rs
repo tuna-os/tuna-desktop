@@ -619,7 +619,7 @@ impl Drive {
                 ..SyncReport::default()
             };
             let mut paths: BTreeSet<_> = lock(&self.records).keys().cloned().collect();
-            let mut new = scan.files;
+            let mut new = scan.files.clone();
             new.retain(|path| !paths.contains(path));
             if self.local_files_held() {
                 report.held = new.iter().map(|path| path.as_str().to_owned()).collect();
@@ -654,7 +654,7 @@ impl Drive {
             }
             report.held.sort();
             if !report.paused {
-                self.note_held(&report);
+                self.note_held(&report, &scan.files);
             }
             report.rejected = listing.rejected;
             Ok(report)
@@ -662,13 +662,14 @@ impl Drive {
     }
 
     /// Keeps the held files of a completed sync: those it reports as held, and
-    /// those that failed before it could tell, such as when comparing one.
-    fn note_held(&self, report: &SyncReport) {
+    /// those of the local `files` that failed before it could tell, such as
+    /// when comparing one.
+    fn note_held(&self, report: &SyncReport, files: &[RelPath]) {
+        let files: BTreeSet<_> = files.iter().map(RelPath::as_str).collect();
         let failed = report.failed.iter().map(|(path, _)| path);
         let failed = failed.filter(|path| {
-            RelPath::new(path).is_some_and(|path| {
-                self.holds(&path) && !matches!(self.tree.digest(&path), Ok(None))
-            })
+            files.contains(path.as_str())
+                && RelPath::new(path).is_some_and(|path| self.holds(&path))
         });
         let held = report.held.iter().chain(failed).cloned().collect();
         *lock(&self.found_held) = Some(held);

@@ -1536,6 +1536,9 @@ pub struct Runtime {
     /// A proof harness drives this session through files polled every
     /// pass (animation clock, synthetic swipes): keep display-rate ticks.
     proof_polling: bool,
+    /// Set by the Rust-only probe: the nested loop sleeps as long-idle
+    /// hardware does.
+    pace_as_hardware: bool,
     /// Reserved X11 display, advertised before XWayland starts (#219).
     /// Actual window-manager readiness is independently state.xwm.is_some().
     x11_display: Option<u32>,
@@ -2477,6 +2480,7 @@ impl Runtime {
             blank_watched: false,
             shell_retry_ms: None,
             proof_polling: false,
+            pace_as_hardware: false,
             shell_swipe: Default::default(),
             strip_swipe_niri: true,
             strip_swipe_fingers: Default::default(),
@@ -6911,10 +6915,16 @@ impl Runtime {
             self.manager
                 .on_input(&mut self.state, ManagerInput::TouchFrame { time });
         }
-        if held.touchscreen {
-            let present = self.has_touchscreen();
-            self.manager.set_touch_capability(&mut self.state, present);
+        if held.touchscreen && !self.has_touchscreen() {
+            self.manager
+                .retire_touch_capability(std::time::Instant::now());
         }
+    }
+
+    /// The seat's touch capability follows [`Self::has_touchscreen`].
+    pub(super) fn sync_touch_seat(&mut self) {
+        let present = self.has_touchscreen();
+        self.manager.sync_touch_capability(&mut self.state, present);
     }
 
     /// A physical touchscreen or a remote grant's virtual one. The nested
@@ -8192,7 +8202,7 @@ impl Runtime {
         #[cfg(not(feature = "drm"))]
         let native = false;
         // The nested backend has no Wayland readiness source.
-        if !native || self.proof_polling {
+        if !(native || self.pace_as_hardware) || self.proof_polling {
             return moving;
         }
         let now = Instant::now();
@@ -8219,7 +8229,13 @@ impl Runtime {
         // only where nothing else can wake it (no descriptor watch on the
         // runtime dir, a calloop timer). A slideshow's next step is a deadline below.
         let quiet = self.loop_timers == 0 && self.blank_watched;
-        let fallback = quiet_fallback(self.loop_timers, self.blank_watched, self.idle_streak);
+        // The probe's long-idle hardware has backed all the way off.
+        let streak = if self.pace_as_hardware {
+            u32::MAX
+        } else {
+            self.idle_streak
+        };
+        let fallback = quiet_fallback(self.loop_timers, self.blank_watched, streak);
         let mut wake = fallback;
         // Whether any of them is due by the time the fallback wake fires.
         let mut timed = false;
@@ -8261,6 +8277,8 @@ impl Runtime {
             self.manager.mosaic_deadline(),
             // Mutter's 3 s from hidden to suspended (#503).
             self.manager.suspend_deadline(),
+            // A departed remote touchscreen's capability, after its grace.
+            self.manager.touch_retire_deadline(),
             // The wallpaper is looked at again only as it is drawn: while
             // the display power-save mode is not on nothing is (#355), and
             // a past-due look-again would wake the loop every display frame
@@ -9289,6 +9307,8 @@ impl Runtime {
         crate::grid_trace::stage(&self.state, "xwayland");
         self.stats.shell_restarts = self.shell.restarts_used();
         self.proof_swipe_input();
+        self.manager
+            .retire_due_touch_capability(&mut self.state, std::time::Instant::now());
         self.animation_clock.poll();
         crate::grid_trace::stage(&self.state, "animation_clock");
         // GNOME completes a flashing screenshot reply when its feedback ends.
@@ -15496,6 +15516,31 @@ impl AuthOwnerProbe<'_> {
     pub fn try_unlock(&mut self, user: &str, password: &str) -> bool {
         self.runtime.try_unlock(user, password)
     }
+
+    /// Deliver a request as the D-Bus thread would, without a bus.
+    pub fn remote_request(&mut self, request: crate::mutter::ToLoop) {
+        self.runtime.on_screencast_request(request);
+    }
+
+    /// The seat sync that follows every libinput dispatch on hardware.
+    pub fn sync_touch_seat(&mut self) {
+        self.runtime.sync_touch_seat();
+    }
+
+    /// Sleep from now on as the hardware backend does once it has been
+    /// idle for long: until an event source or a producer's deadline.
+    pub fn sleep_as_long_idle_hardware(&mut self) {
+        self.runtime.pace_as_hardware = true;
+    }
+
+    /// While a touch capability waits to be retired: how long the loop
+    /// would sleep now, and how long until it is due.
+    pub fn touch_retirement_sleep(&self) -> Option<(Duration, Duration)> {
+        let due = self.runtime.manager.touch_retire_deadline()?;
+        let sleep = self.runtime.next_wake().after;
+        Some((sleep, due.saturating_duration_since(Instant::now())))
+    }
+
     pub fn request_exit(&mut self) {
         self.runtime.exit = true;
         self.runtime.wake.signal();

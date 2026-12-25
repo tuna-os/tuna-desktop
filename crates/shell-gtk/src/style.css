@@ -1983,6 +1983,11 @@ window.tuna-pad-osd {
   font-family: "Adwaita Sans", "Cantarell", sans-serif;
   font-size: 11pt;
 }
+/* The panel menus' shadow, not the theme's: high-contrast.css keeps a
+   clear one of the same extent. */
+window.tuna-pad-osd popover > contents {
+  box-shadow: 0 2px 4px 0 rgba(0, 0, 0, 0.2);
+}
 window.tuna-pad-osd .pad-osd-window {
   padding: 32px;
   background-color: rgba(0, 0, 0, 0.8);
