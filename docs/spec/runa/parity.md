@@ -114,12 +114,16 @@ to limits too and keeps the pairs as `runa-parity-2x`. The limits are those of `
 except for the elements in `runa/parity-2x.tsv`. `--score-only` needs the `--scale` of its
 screenshots.
 
-Two elements have a limit of their own. Runa's text in them is one physical pixel higher than the
-GTK shell's; the rest of the difference is at the edges of the letters.
+Four elements have a limit of their own. Runa's text in `month` and `days-beside-week-numbers` is
+one physical pixel higher than the GTK shell's; the rest of the difference is at the edges of the
+letters. `calendar-menu` and `no-notifications` are within their scale 1 limits, but with too little
+to spare for text that moves between runs; `calendar-menu` also holds the whole of `month`.
 
 | Element | % off | Scale 1 limit | Scale 2 limit |
 |---|---|---|---|
+| calendar-menu | 1.4 | 1.4 | 2.3 |
 | month | 2.7 | 1.6 | 4.0 |
+| no-notifications | 0.8 | 1.0 | 1.5 |
 | days-beside-week-numbers | 2.9 | 1.9 | 4.3 |
 
 Measured in CI run 51709523915, % of visibly different pixels:

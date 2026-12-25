@@ -70,6 +70,22 @@ class Reports(unittest.TestCase):
         self.assertLessEqual(set(parity.limits_at_scale(2)), names)
         self.assertEqual(parity.limits_at_scale(1), {})
 
+    def test_a_crop_holding_one_with_a_scale_2_limit_has_one_too(self):
+        """Or its own limit keeps the inner one from using what it was given."""
+        def box(crop):
+            x, y, w, h = map(int, crop.split(","))
+            return x, y, x + w, y + h
+
+        def holds(outer, inner):
+            return all(o <= i for o, i in zip(outer[:2], inner[:2])) and \
+                all(o >= i for o, i in zip(outer[2:], inner[2:]))
+
+        crops = {name: (state, box(crop["gtk"])) for name, state, crop, _ in parity.elements()}
+        own = parity.limits_at_scale(2)
+        holding = {name for name, (state, outer) in crops.items() for inner in own
+                   if state == crops[inner][0] and holds(outer, crops[inner][1])}
+        self.assertLessEqual(holding, set(own))
+
     def test_the_file_is_empty_without_failures(self):
         (self.out / "failures.txt").write_text("from an earlier run\n")
         status, errors, saved = self.run_parity(("dash", "same", 0.0))
