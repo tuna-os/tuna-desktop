@@ -7,10 +7,11 @@ use iroh::endpoint::{Connection, RecvStream, SendStream};
 use iroh::{Endpoint, EndpointAddr, PublicKey, TransportAddr};
 use tokio::time::{timeout_at, Instant as Deadline};
 use tuna_assist::{
-    Endpoints, Helper, HelperAwaitingClaim, InvitationCode, Paired, PairingError, RUN_LIMIT,
+    Endpoints, Helper, HelperAwaitingClaim, InvitationCode, Paired, PairingError, Role, RUN_LIMIT,
 };
 
 use crate::discovery::FoundHost;
+use crate::session::{Link, Session, Timing, SESSION_ALPN};
 use crate::signer::IdentitySigner;
 use crate::wire::{self, RunError, PAIRING_ALPN};
 
@@ -33,6 +34,20 @@ pub async fn pair(
     pair_until(host, code, signer, endpoint, pending()).await
 }
 
+/// [`pair`] with a host that [keeps the session](crate::PairingHost::run_session):
+/// the connection stays open (ADR 0028, step 1).
+pub async fn pair_session(
+    host: &FoundHost,
+    code: InvitationCode,
+    signer: &impl IdentitySigner,
+    bind: Option<SocketAddr>,
+    timing: Timing,
+) -> Result<(Paired, Session), RunError> {
+    let endpoint = wire::endpoint(bind, Vec::new());
+    let (paired, link) = dial(host, code, signer, endpoint, pending(), SESSION_ALPN).await?;
+    Ok((paired, Session::start(Role::Helper, link, timing)))
+}
+
 /// [`pair`] on `endpoint`, which is closed afterwards, given up when `stop`
 /// resolves. The host is then sent the refusal.
 ///
@@ -46,6 +61,22 @@ pub(crate) async fn pair_until(
     endpoint: impl Future<Output = Result<Endpoint, RunError>>,
     stop: impl Future<Output = ()>,
 ) -> Result<Paired, RunError> {
+    let (paired, link) = dial(host, code, signer, endpoint, stop, PAIRING_ALPN).await?;
+    link.connection.close(0u32.into(), b"");
+    link.endpoint.close().await;
+    Ok(paired)
+}
+
+/// One run on `alpn`. After an error `endpoint` is closed; otherwise the
+/// connection is returned, still open.
+async fn dial(
+    host: &FoundHost,
+    code: InvitationCode,
+    signer: &impl IdentitySigner,
+    endpoint: impl Future<Output = Result<Endpoint, RunError>>,
+    stop: impl Future<Output = ()>,
+    alpn: &[u8],
+) -> Result<(Paired, Link), RunError> {
     let deadline = Deadline::now() + RUN_LIMIT;
     let timed_out = |_| RunError::Pairing(PairingError::TimedOut);
     let key = PublicKey::from_bytes(&host.endpoint_key())
@@ -53,37 +84,64 @@ pub(crate) async fn pair_until(
     let address =
         EndpointAddr::from_parts(key, host.addresses().iter().copied().map(TransportAddr::Ip));
     let endpoint = timeout_at(deadline, endpoint).await.map_err(timed_out)??;
-    let result = run(&endpoint, address, host, code, signer, deadline, stop).await;
-    endpoint.close().await;
-    result
+    let opening = open(&endpoint, address, alpn, deadline);
+    let result = run(&endpoint, opening, host, code, signer, deadline, stop).await;
+    match result {
+        Ok((paired, connection, send, recv)) => Ok((
+            paired,
+            Link {
+                endpoint,
+                connection,
+                send,
+                recv,
+            },
+        )),
+        Err(error) => {
+            endpoint.close().await;
+            Err(error)
+        }
+    }
 }
 
-async fn run(
+type Streams = (Connection, SendStream, RecvStream);
+
+/// `connect` returns only once the handshake is complete. Never take the
+/// early-data path (`into_0rtt`): ADR 0023, requirement 12.
+async fn open(
     endpoint: &Endpoint,
     address: EndpointAddr,
-    host: &FoundHost,
-    code: InvitationCode,
-    signer: &impl IdentitySigner,
+    alpn: &[u8],
     deadline: Deadline,
-    stop: impl Future<Output = ()>,
-) -> Result<Paired, RunError> {
-    let timed_out = |_| RunError::Pairing(PairingError::TimedOut);
-    let mut stop = pin!(stop);
-    // `connect` returns only once the handshake is complete. Never take the
-    // early-data path (`into_0rtt`): ADR 0023, requirement 12.
+) -> Result<Streams, RunError> {
     let opening = async {
         let connection = endpoint
-            .connect(address, PAIRING_ALPN)
+            .connect(address, alpn)
             .await
             .map_err(RunError::connection)?;
         let streams = connection.open_bi().await;
         let (send, recv) = streams.map_err(RunError::connection)?;
         Ok::<_, RunError>((connection, send, recv))
     };
+    timeout_at(deadline, opening)
+        .await
+        .map_err(|_| RunError::Pairing(PairingError::TimedOut))?
+}
+
+async fn run(
+    endpoint: &Endpoint,
+    opening: impl Future<Output = Result<Streams, RunError>>,
+    host: &FoundHost,
+    code: InvitationCode,
+    signer: &impl IdentitySigner,
+    deadline: Deadline,
+    stop: impl Future<Output = ()>,
+) -> Result<(Paired, Connection, SendStream, RecvStream), RunError> {
+    let timed_out = |_| RunError::Pairing(PairingError::TimedOut);
+    let mut stop = pin!(stop);
     let (connection, mut send, mut recv) = tokio::select! {
         biased;
         () = &mut stop => return Err(RunError::Stopped),
-        opened = timeout_at(deadline, opening) => opened.map_err(timed_out)??,
+        opened = opening => opened?,
     };
     let ends = Endpoints {
         own: *endpoint.id().as_bytes(),
@@ -105,11 +163,14 @@ async fn run(
         }
         Err(error) => Err(error),
     };
-    if let Err(error) = &result {
-        refuse(&connection, &mut send, error).await;
+    match result {
+        Ok(paired) => Ok((paired, connection, send, recv)),
+        Err(error) => {
+            refuse(&connection, &mut send, &error).await;
+            connection.close(0u32.into(), b"");
+            Err(error)
+        }
     }
-    connection.close(0u32.into(), b"");
-    result
 }
 
 /// Tells the host that the run is over, unless it was the host that said so.
