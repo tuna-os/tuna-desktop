@@ -158,7 +158,49 @@ pub fn menu_button() -> gtk::MenuButton {
     let (button, _) = menu("org.gnome.Settings-accessibility-symbolic");
     button.add_css_class("login-dialog-button");
     button.add_css_class("a11y-button");
+    trace_hover(&button);
     button
+}
+
+/// Trace what GTK sees of a hover over `button`, so that a tooltip that
+/// never maps (#3083) shows where it was lost.
+fn trace_hover(button: &gtk::MenuButton) {
+    let motion = gtk::EventControllerMotion::new();
+    motion.connect_enter(|c, _, _| {
+        crate::trace(&hover_line("enter", c.current_event_state()));
+    });
+    motion.connect_motion(|c, _, _| {
+        crate::trace(&hover_line("motion", c.current_event_state()));
+    });
+    motion.connect_leave(|c| crate::trace(&hover_line("leave", c.current_event_state())));
+    button.add_controller(motion);
+    // GTK asks on motion and again when its hover delay ends. `false`
+    // leaves the answer to the tooltip text.
+    button.connect_query_tooltip(|_, _, _, _, _| {
+        crate::trace("greeter a11y tooltip query");
+        false
+    });
+}
+
+/// One hover event and the pointer buttons GTK holds to be down.
+fn hover_line(event: &str, state: gtk::gdk::ModifierType) -> String {
+    use gtk::gdk::ModifierType;
+    let held: Vec<&str> = [
+        (ModifierType::BUTTON1_MASK, "1"),
+        (ModifierType::BUTTON2_MASK, "2"),
+        (ModifierType::BUTTON3_MASK, "3"),
+        (ModifierType::BUTTON4_MASK, "4"),
+        (ModifierType::BUTTON5_MASK, "5"),
+    ]
+    .into_iter()
+    .filter_map(|(mask, name)| state.contains(mask).then_some(name))
+    .collect();
+    let held = if held.is_empty() {
+        "none".to_string()
+    } else {
+        held.join(",")
+    };
+    format!("greeter a11y hover {event} held={held}")
 }
 
 /// The panel's accessibility indicator (`ATIndicator`) over the same
@@ -513,6 +555,23 @@ fn keep(settings: gio::Settings) {
 mod tests {
     use super::*;
     use tuna_shell_control::{CommandKind, Message};
+
+    #[test]
+    fn the_hover_trace_names_the_held_pointer_buttons() {
+        use gtk::gdk::ModifierType;
+        assert_eq!(
+            hover_line("enter", ModifierType::SHIFT_MASK),
+            "greeter a11y hover enter held=none"
+        );
+        // GTK shows no tooltip for motion with a button down.
+        assert_eq!(
+            hover_line(
+                "motion",
+                ModifierType::BUTTON1_MASK | ModifierType::BUTTON3_MASK
+            ),
+            "greeter a11y hover motion held=1,3"
+        );
+    }
 
     #[test]
     fn the_menu_has_gnomes_toggles_in_gnomes_order() {
