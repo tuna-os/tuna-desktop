@@ -489,7 +489,9 @@ idle or sleep lock), origin loss or unlock cancels the conversation.
   worker, not the compositor or the private helper, holds the reader; a finger
   that does not match stays locked and is asked again, a finger that matches
   unlocks with no password typed, and without enrolled prints nothing claims
-  the reader and the password unlocks. An fprintd that vanishes mid-scan (the
+  the reader and the password unlocks. Around the first match, the login
+  keyring the password login unlocked stays unlocked in the same daemon with
+  no prompt; the gate never locks it. An fprintd that vanishes mid-scan (the
   mock stopped, the real service still masked) leaves the session locked and
   the password unlocks; the returned mock is verified against on the next
   lock. That is not a USB reader unplugged.
@@ -618,10 +620,12 @@ idle or sleep lock), origin loss or unlock cancels the conversation.
 
 Not covered: smart-card unlock on an installed image (the installed
 `gdm-smartcard` cannot run, V-LOCK-SMARTCARD-MISSING), real readers and the
-real fprintd daemon, real smart cards, sssd and PIN pads, a choice list from a real GDM, web login through a real
-GDM, sssd or identity provider, a passkey through a real GDM and sssd or with a
-real FIDO2 key, SSSD's smart card through a real GDM and sssd or with a real
-card or keypad, SSSD's password mechanism (not relayed on the lock), the login
-keyring after an unlock without the password (fingerprint, smart card, web
-login or passkey) or without GDM (the private helper), and installed PAM stacks,
-the keyring's among them, on the published image.
+real fprintd daemon, real smart cards, sssd and PIN pads, a choice list from a
+real GDM, web login through a real GDM, sssd or identity provider, a passkey
+through a real GDM and sssd or with a real FIDO2 key, SSSD's smart card
+through a real GDM and sssd or with a real card or keypad, SSSD's password
+mechanism (not relayed on the lock), a login keyring locked before a
+fingerprint unlock (V-LOCK-FPRINT, with fprintd and the reader emulated,
+covers only one already unlocked), the login keyring after a smart-card, web
+login or passkey unlock or without GDM (the private helper), and installed PAM
+stacks, the keyring's among them, on the published image.

@@ -904,7 +904,8 @@
 #                  window menu faded in and closed over 150 ms (#501)
 #   G-TRANSIENT-CLOSE-CLOCK a panel menu leaves the accessible tree at
 #                  once (Escape, one outside click) while the compositor
-#                  draws BoxPointer's close, sampled on the proof clock;
+#                  draws BoxPointer's close, sampled on the proof clock
+#                  as state and, for the date menu, rendered pixels;
 #                  reopening replaces the close; a button hidden under
 #                  its menu closes it unanimated (#501)
 #   A11Y-GOLDEN    the panel, calendar, quick settings and overview
