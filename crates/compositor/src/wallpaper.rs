@@ -308,8 +308,8 @@ pub struct Wallpaper {
     accent: Option<[f32; 3]>,
     /// Overview cards.
     cards: Vec<CardCache>,
-    /// The cards' shadow template.
-    card_shadow: Option<ShadowBuffer>,
+    /// The cards' shadow templates, one per output scale.
+    card_shadows: Vec<ShadowBuffer>,
     /// Whether the last card was drawn with a live clip and shadow.
     card_clipped: bool,
     /// Keep unfinished jobs counted across wallpaper/layout changes.
@@ -2191,7 +2191,7 @@ impl Wallpaper {
             return Vec::new();
         };
         let scale = f64::from_bits(geometry.scale_bits);
-        let shadow = ShadowBuffer::at(&mut self.card_shadow, scale);
+        let shadow = ShadowBuffer::at(&mut self.card_shadows, scale);
         std::iter::once(picture)
             .chain(shadow.elements(renderer, card, style.factor, alpha))
             .collect()
@@ -2213,7 +2213,7 @@ impl Wallpaper {
         }
         let top = (f64::from(crate::windows::WORK_AREA_TOP) * scale).round() as i32;
         // Blurred here, once a scale, not on the first overview frame.
-        ShadowBuffer::at(&mut self.card_shadow, scale);
+        ShadowBuffer::at(&mut self.card_shadows, scale);
         for rendered in picker_card_sizes(output, scale) {
             self.request_card(uri, output, top, rendered);
         }
@@ -4214,7 +4214,7 @@ mod tests {
         assert!(tint.clip_program.is_some(), "tinted clip shader compiles");
         let frame = Size::<i32, Physical>::from((400, 300));
         let cache = quartered_card((400, 240), (240, 144).into());
-        let mut shadow = None;
+        let mut shadow = Vec::new();
         for (w, h) in [(240, 144), (320, 192)] {
             let card = Rectangle::new((40, 50).into(), (w, h).into());
             for radius in [0.0, 30.0] {
@@ -4254,6 +4254,39 @@ mod tests {
                 assert_eq!(at(40 - 27, 50 + h / 2), BACKDROP, "{card:?}");
             }
         }
+    }
+
+    /// Outputs at different scales take turns on the one cache: each
+    /// keeps its template, so its shadow elements keep their identity
+    /// and a settled overview stays undamaged.
+    #[cfg(feature = "drm")]
+    #[test]
+    fn each_output_scale_keeps_its_shadow_template() {
+        use smithay::backend::renderer::element::Element as _;
+        let Some(mut renderer) = headless_renderer() else {
+            eprintln!("card GL test skipped: no surfaceless EGL");
+            return;
+        };
+        let card = Rectangle::new((40, 50).into(), (240, 144).into());
+        let mut shadows = Vec::new();
+        let mut ids = |scale: f64| {
+            ShadowBuffer::at(&mut shadows, scale)
+                .elements(&mut renderer, card, scale, 1.0)
+                .iter()
+                .map(|element| element.id().clone())
+                .collect::<Vec<_>>()
+        };
+        let one = ids(1.0);
+        let two = ids(2.0);
+        assert_eq!(one.len(), 8);
+        assert_ne!(one, two);
+        assert_eq!(ids(1.0), one, "scale 1 was rebuilt");
+        assert_eq!(ids(2.0), two, "scale 2 was rebuilt");
+        // Scales that come and go do not pile up.
+        for step in 0..40 {
+            ShadowBuffer::at(&mut shadows, 1.0 + f64::from(step) * 0.05);
+        }
+        assert!(shadows.len() <= 8, "{} templates", shadows.len());
     }
 
     /// #503's opaque rectangles hold for a scaled card: a frame painted

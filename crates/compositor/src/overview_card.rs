@@ -315,6 +315,9 @@ impl RenderElement<GlesRenderer> for Tinted<'_> {
     }
 }
 
+/// Most output scales whose shadow templates are kept at once.
+const MAX_SHADOWS: usize = 8;
+
 /// The shadow template of cards at one output scale.
 #[derive(Debug)]
 pub struct ShadowBuffer {
@@ -393,45 +396,55 @@ fn shadow_pieces(card: Rectangle<i32, Physical>, margin: i32, inner: i32, k: f64
 }
 
 impl ShadowBuffer {
-    /// The template for `style`'s shadow at output scale `scale`, kept
-    /// until the scale changes. `style.factor` only stretches it.
-    pub fn at(cache: &mut Option<Self>, scale: f64) -> &Self {
-        if cache
-            .as_ref()
-            .is_some_and(|c| c.scale_bits != scale.to_bits())
-        {
-            *cache = None;
-        }
-        cache.get_or_insert_with(|| {
-            let style = crate::overview::card_style(Default::default(), true, scale);
-            let ShadowSlices {
-                pixels,
-                size,
-                margin,
-                inner,
-            } = tuna_wallpaper::card_shadow(
-                style.corner_radius as f32,
-                tuna_wallpaper::Shadow {
-                    dy: style.shadow_y as f32,
-                    blur: style.shadow_blur as f32,
-                    spread: style.shadow_spread as f32,
-                    alpha: style.shadow_alpha as f32,
-                },
-            );
-            Self {
-                scale_bits: scale.to_bits(),
-                buffer: MemoryRenderBuffer::from_slice(
-                    &pixels,
-                    Fourcc::Argb8888,
-                    (size as i32, size as i32),
-                    1,
-                    Transform::Normal,
-                    None,
-                ),
-                margin: margin as i32,
-                inner: inner as i32,
+    /// The template for the cards' shadow at output scale `scale`. Every
+    /// output shares `cache`, so it keeps one per scale: rebuilding would
+    /// blur again each frame and give the shadow a new element id, which
+    /// damages an idle overview. Full, it gives up the one unused longest.
+    pub fn at(cache: &mut Vec<Self>, scale: f64) -> &Self {
+        let kept = cache.iter().position(|c| c.scale_bits == scale.to_bits());
+        let shadow = match kept {
+            Some(index) => cache.remove(index),
+            None => {
+                if cache.len() >= MAX_SHADOWS {
+                    cache.remove(0);
+                }
+                Self::new(scale)
             }
-        })
+        };
+        cache.push(shadow);
+        &cache[cache.len() - 1]
+    }
+
+    /// Blurs the template; `factor` at draw time only stretches it.
+    fn new(scale: f64) -> Self {
+        let style = crate::overview::card_style(Default::default(), true, scale);
+        let ShadowSlices {
+            pixels,
+            size,
+            margin,
+            inner,
+        } = tuna_wallpaper::card_shadow(
+            style.corner_radius as f32,
+            tuna_wallpaper::Shadow {
+                dy: style.shadow_y as f32,
+                blur: style.shadow_blur as f32,
+                spread: style.shadow_spread as f32,
+                alpha: style.shadow_alpha as f32,
+            },
+        );
+        Self {
+            scale_bits: scale.to_bits(),
+            buffer: MemoryRenderBuffer::from_slice(
+                &pixels,
+                Fourcc::Argb8888,
+                (size as i32, size as i32),
+                1,
+                Transform::Normal,
+                None,
+            ),
+            margin: margin as i32,
+            inner: inner as i32,
+        }
     }
 
     /// The shadow around `card`, `factor` output pixels to the logical
