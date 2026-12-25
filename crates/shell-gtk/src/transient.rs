@@ -1759,6 +1759,14 @@ mod tests {
             )
         }
 
+        /// A family of the message list and keyboard popup capture.
+        fn message(name: &'static str) -> Self {
+            Self::read(
+                include_str!("../../../tests/gnome-reference/message-motion-reference.json"),
+                name,
+            )
+        }
+
         fn read(reference: &str, name: &'static str) -> Self {
             let mut reference: serde_json::Value = serde_json::from_str(reference).unwrap();
             Self {
@@ -1838,6 +1846,75 @@ mod tests {
 
     fn pair(value: &serde_json::Value) -> [f64; 2] {
         [value[0].as_f64().unwrap(), value[1].as_f64().unwrap()]
+    }
+
+    /// A message added to and removed from the date menu's list. GNOME
+    /// scales it without fading it, so no opacity is compared (P-AN-09).
+    #[test]
+    fn list_items_zoom_as_in_the_gnome_51_capture() {
+        for (name, adding, actors) in [
+            ("message-add", true, &["item"][..]),
+            ("message-remove", false, &["item", "message"][..]),
+        ] {
+            let gnome = Gnome::message(name);
+            let transitions = gnome.family["transitions"].as_array().unwrap();
+            assert_eq!(transitions.len(), 2 * actors.len(), "{name}");
+            for t in transitions {
+                assert_eq!(t["duration_ms"], MESSAGE_MS, "{name}: {t}");
+                assert_eq!(t["delay_ms"], 0, "{name}: {t}");
+                assert_eq!(t["mode"], "EASE_OUT_QUAD", "{name}: {t}");
+            }
+            let times = [0.0, 25.0, 50.0, 75.0, 100.0];
+            let items = gnome.samples("item", times);
+            let full = items
+                .iter()
+                .map(|(_, drawn)| pair(&drawn["size"])[1] as i32)
+                .max()
+                .unwrap();
+            for actor in actors {
+                for (ms, drawn) in gnome.samples(actor, times) {
+                    let frame = message(progress(ms, MESSAGE_MS, true), adding);
+                    gnome.assert_scale(ms, frame.scale, drawn);
+                }
+            }
+            // GNOME rounds the item's height down, Tuna up.
+            for (ms, drawn) in items {
+                let frame = message(progress(ms, MESSAGE_MS, true), adding);
+                let over = f64::from(layout_share(full, frame.extent)) - pair(&drawn["size"])[1];
+                assert!((0.0..=1.0).contains(&over), "{name} at {ms} ms: {over} px");
+            }
+        }
+    }
+
+    /// The on-screen keyboard's extended-key popup, above its key. GNOME
+    /// raises it 10 px where Tuna raises every BoxPointer 6 px (P-AN-09),
+    /// so the travel is compared as a share of each rise.
+    #[test]
+    fn a_keyboard_popup_opens_as_in_the_gnome_51_capture() {
+        let gnome = Gnome::message("key-popup-open");
+        gnome.assert_eases(
+            "popup",
+            MENU_MS,
+            &[
+                ("opacity", "EASE_OUT_QUAD"),
+                ("translation-x", "EASE_OUT_QUAD"),
+                ("translation-y", "EASE_OUT_QUAD"),
+                ("scale-x", "EASE_OUT_QUAD"),
+                ("scale-y", "EASE_OUT_QUAD"),
+            ],
+        );
+        let samples = gnome.samples("popup", [0.0, 50.0, 75.0, 100.0, 150.0]);
+        let rise = pair(&samples[0].1["translation"])[1];
+        assert_eq!(rise, 10.0);
+        for (ms, drawn) in samples {
+            let frame = menu_open(progress(ms, MENU_MS, true));
+            gnome.assert_opacity(ms, frame.opacity, drawn);
+            gnome.assert_scale(ms, frame.scale, drawn);
+            let (dx, dy, _, _) = boxpointer_transform(frame, gtk::PositionType::Top, 0, 0);
+            let [x, y] = pair(&drawn["translation"]);
+            gnome.assert_near(ms, "dx", dx, x, 1e-9);
+            gnome.assert_near(ms, "share of rise", dy / MENU_RISE, y / rise, 1e-4);
+        }
     }
 
     #[test]

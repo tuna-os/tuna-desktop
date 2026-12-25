@@ -17,8 +17,8 @@ scrolling until one was used. The shell keeps that layout in
 `last-selected-layout-mode` (#2016).
 
 `scrolling-tour-offer` and `mosaic-tour-offer` remember whether that
-layout's tour was offered, and the answer (#2015). Mosaic has no tour yet,
-so its key stays `not-offered`.
+layout's tour was offered, and the answer (#2015). Mosaic's tour is not offered yet;
+starting it records `tour`.
 
 The first time Scrolling is turned on while the session runs, from the menu,
 the tile, Super+Shift+T or Settings, a small card offers its tour: *Take the
@@ -56,7 +56,14 @@ windows close with it and you stay on the workspace you are on.
 
 *Skip* and locking the session close the card and go back to the layout
 before the tour (Scrolling stays on when you had turned it on yourself); leaving Scrolling, for example with Super+Shift+T, closes
-it and keeps the layout chosen. Mosaic has no tour yet.
+it and keeps the layout chosen.
+
+*Take the Mosaic Tour*, beside it in the menu, does the same for Mosaic in
+five steps: open a window, close one, open windows until one does not fit,
+drag one and let go, and turn Mosaic off. Super+Return opens windows while it
+runs. The drag step takes a pointer or a finger; by keyboard, press *Skip* or
+leave Mosaic. Mosaic's tour is not offered and is not in the shortcuts
+overlay yet (#2015).
 
 Super+Shift+T switches to scrolling, and from it back to the layout before
 it, which can be Mosaic. The compositor keeps that layout in
@@ -78,8 +85,8 @@ Choose *Mosaic* in the Window Layout tile's menu, or:
 gsettings set org.tuna.shell.wm layout-mode mosaic
 ```
 
-Mosaic has no tour yet (#2015). The compositor already reports what such a
-tour would wait for, as the named feature `mosaic_event`
+The Window Layout menu's *Take the Mosaic Tour* walks through it (#2015); the
+compositor reports what its steps wait for as the named feature `mosaic_event`
 (`crates/compositor/src/mosaic_events.rs`).
 
 The compositor reads the key live. Going back to `windowed` leaves every

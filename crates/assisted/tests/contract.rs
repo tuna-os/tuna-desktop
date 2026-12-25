@@ -7,7 +7,7 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use iroh::endpoint::presets;
+use iroh::endpoint::{presets, QuicTransportConfig, VarInt};
 use iroh::{Endpoint, EndpointAddr, PublicKey, RelayMode, TransportAddr};
 use p2panda_core::{Signature, SigningKey, VerifyingKey};
 use tokio::net::UdpSocket;
@@ -15,8 +15,8 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 use tuna_assist::{
-    EndReason, Invitation, InvitationCode, Paired, PairingError, SigningRequest, MAX_MESSAGE_LEN,
-    RUN_LIMIT,
+    BeginError, ClaimError, EndReason, Endpoints, Helper, Invitation, InvitationCode, Paired,
+    PairingError, SigningRequest, MAX_MESSAGE_LEN, RUN_LIMIT,
 };
 use tuna_assisted::{
     pair, FoundHost, HostError, HostEvent, HostList, IdentitySigner, PairingHost, RunError,
@@ -220,9 +220,7 @@ async fn the_third_concurrent_run_is_refused() {
     assert_eq!(error, RunError::Pairing(PairingError::Refused));
     assert_eq!(
         host.event().await,
-        HostEvent::Failed(RunError::Pairing(PairingError::Begin(
-            tuna_assist::BeginError::Busy
-        )))
+        HostEvent::Failed(RunError::Pairing(PairingError::Begin(BeginError::Busy)))
     );
     first.abort();
     second.abort();
@@ -361,4 +359,78 @@ async fn message_one_sent_as_early_data_is_not_read() {
         }
     }
     host.helper(host.right(), Key::new()).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_connection_keeps_its_place_while_the_refusal_is_delivered() {
+    let mut host = Waiting::start().await;
+    let endpoint = stranger().await;
+    // A window of nothing: the refusal can be written but never delivered.
+    let closed = QuicTransportConfig::builder()
+        .stream_receive_window(VarInt::from_u32(0))
+        .build();
+    let mut held = Vec::new();
+    for _ in 0..MAX_UNSTARTED {
+        let options = iroh::endpoint::ConnectOptions::new().with_transport_config(closed.clone());
+        let connection = endpoint
+            .connect_with_opts(host.addr(), PAIRING_ALPN, options)
+            .await
+            .unwrap()
+            .await
+            .unwrap();
+        let (mut send, recv) = connection.open_bi().await.unwrap();
+        let length = u16::try_from(MAX_MESSAGE_LEN + 1).unwrap();
+        send.write_all(&length.to_be_bytes()).await.unwrap();
+        held.push((connection, send, recv));
+    }
+    // Every one is refused by now, and the host still holds them all open.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let error = host.helper(host.right(), Key::new()).await.unwrap_err();
+    assert!(matches!(error, RunError::Connection(_)), "{error:?}");
+    for _ in 0..MAX_UNSTARTED {
+        assert_eq!(
+            host.event().await,
+            HostEvent::Failed(RunError::Pairing(PairingError::TooLong))
+        );
+    }
+    host.helper(host.right(), Key::new()).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_helper_that_loses_gets_the_refusal() {
+    let mut host = Waiting::start().await;
+    let endpoint = stranger().await;
+    let connection = endpoint.connect(host.addr(), PAIRING_ALPN).await.unwrap();
+    let (mut send, mut recv) = connection.open_bi().await.unwrap();
+    let ends = Endpoints {
+        own: *endpoint.id().as_bytes(),
+        peer: *host.endpoint.as_bytes(),
+    };
+    let identity = Key::new().identity();
+    let (_run, first) =
+        Helper::start(host.right(), host.id, ends, identity, Instant::now()).unwrap();
+    let length = u16::try_from(first.len()).unwrap().to_be_bytes();
+    send.write_all(&[&length[..], &first].concat())
+        .await
+        .unwrap();
+    // Message 2: the run is in progress, and the host waits for message 3.
+    let mut second = [0; 50];
+    recv.read_exact(&mut second).await.unwrap();
+    host.started().await;
+
+    let winner = host.spawn_helper(Key::new());
+    let mut refusal = [0; 3];
+    timeout(WAIT, recv.read_exact(&mut refusal))
+        .await
+        .unwrap()
+        .expect("the refusal, not a connection that just closes");
+    assert_eq!(refusal, [0, 1, 0]);
+    winner.await.unwrap().unwrap();
+    host.started().await;
+    let claimed = PairingError::Claim(ClaimError::AlreadyClaimed);
+    assert_eq!(
+        host.event().await,
+        HostEvent::Failed(RunError::Pairing(claimed))
+    );
+    host.outcome().await.unwrap();
 }

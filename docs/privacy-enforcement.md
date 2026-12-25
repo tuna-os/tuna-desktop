@@ -112,15 +112,19 @@ what must not exist:
   re-muted on the next event. Nothing is destroyed.
 - Sound output disabled: every `Audio/Sink` reads muted, same
   re-mute shape.
-- Camera disabled: video sources identified by v4l2/libcamera provider properties and their linked capture streams
-  linked to them are destroyed, existing and newly appearing. An
+- Camera disabled: every node that is linked to a video source with v4l2/libcamera
+  provider properties, the capture stream of an app as a rule, is destroyed, existing and
+  newly appearing. The app loses the picture as it does when a camera is unplugged. The
+  source itself stays: WirePlumber makes it once for a device, so a destroyed one would
+  be missing after the switch is turned back, until the next login. An app that starts
+  while the switch is off can get pictures for the moment until its stream is found. An
   unlinked capture stream captures nothing and is left alone, and
   a stream wired to anything but a camera (a screen-share feed)
   is never touched.
 
 Restore is explicit: flipping a key back unmutes exactly the
 nodes this shell muted (a node the user muted by hand stays
-muted), and video nodes created after restore survive. Restore
+muted), and an app that opens the camera after restore keeps it. Restore
 ownership is released only on observed completion — a node stays
 owned until the graph shows it unmuted (or gone) — so a restore
 deferred past the per-tick dispatch budget, or one whose command
@@ -128,7 +132,7 @@ fails, re-plans on the next tick instead of being forgotten. Each
 tick dispatches at most 64 steps; the bounded queue drains the
 rest on later ticks, and failed steps schedule a bounded retry.
 
-Deliberate deltas from GNOME: Tuna kills existing camera nodes
+Deliberate deltas from GNOME: Tuna cuts apps off that use the camera
 where GNOME denies new portal sessions only, and Tuna mutes
 microphone/sound output where GNOME has no enforcer at all. The
 Lockdown publication itself matches GNOME exactly.
@@ -166,12 +170,13 @@ Committed tests (all in-repo, `cargo test -p tuna-shell-host
   WirePlumber + GStreamer app streams. The audio leg proves
   existing streams are silenced (not destroyed), a direct unmute
   is re-muted, a late-opened stream is silenced, and restore
-  unmutes. The camera leg proves an existing fake-`Video/Source`
-  node is destroyed, a late-opened one is destroyed, and a
-  post-restore one survives. Skips without the daemons/tools.
+  unmutes. The camera leg uses the shell's own executor on apps that
+  watch a fake `Video/Source`: one that is there is cut off, so is one
+  that comes later, the camera stays, one after restore keeps it, and a
+  wrong serial or Core cookie is refused. Skips without the daemons/tools.
 
 Unmeasured (hardware-absent, not failures): a real V4L2/libcamera
-device node under a provider that respawns destroyed nodes; the
+device node; the
 destroy path is proven against real graph nodes, and the portal
 denial needs no camera at all (the gate fires before any hardware
 lookup).
@@ -351,7 +356,7 @@ serves the portal and the shell mutes and unmutes on the keys; the
 camera destroy path was not qualified (the simulated node could not be
 destroyed even by `pw-cli`).
 
-Native execution verifies Core cookie and object serial, binds the Node resource, and sends mutations through that proxy. Numeric CLI execution remains only an independent legacy test driver. The GTK CI job requires an isolated real PipeWire mute/restore and wrong-identity refusal proof; unit tests alone do not qualify native execution.
+Native execution verifies Core cookie and object serial, binds the Node resource, and mutes through that proxy. A node is destroyed by the registry, which goes by id: PipeWire refuses an id that it has given to a newer object than the client has heard of (`ESTALE`), and the executor gives up when it has heard of the removal. Until 2026-12-25 it called `pw_core_destroy` instead, which ends only the client's own proxy, so turning the camera off did not cut off a program that did not go through the portal. Numeric CLI execution remains only an independent legacy test driver for muting. The GTK CI job requires an isolated real PipeWire proof of muting, restoring, cutting apps off a camera and refusing a wrong identity; unit tests alone do not qualify native execution.
 
 ### Camera source classification and remaining coverage
 
