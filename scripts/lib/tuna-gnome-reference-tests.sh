@@ -1414,7 +1414,8 @@ steps="overview dash-enter dash-first dash-second dash-close app-grid app-grid-c
     switcher switcher-next switcher-release
     notify notify-focus notify-close
     run-dialog run-dialog-close
-    logout-dialog logout-tab logout-tab-2 logout-close lock lock-prompt lock-type lock-leave"
+    logout-dialog logout-tab logout-tab-2 logout-close
+    keyring-dialog keyring-tab keyring-tab-2 keyring-close lock lock-prompt lock-type lock-leave"
 mkdir -p "$TMP/orca-complete" "$TMP/orca-missing" "$TMP/orca-local"
 {
     echo 'fake startup speech'
@@ -1458,7 +1459,7 @@ grep -Fxq '::notice title=GNOME 51 Orca group switcher::=== group-switcher%0A  |
     "$TMP/orca-complete.stdout"
 grep -Fxq '::notice title=GNOME 51 Orca notification::=== notify%0A  | fake notify%0A=== notify-focus%0A  | fake notify-focus%0A=== notify-close%0A  | fake notify-close' \
     "$TMP/orca-complete.stdout"
-grep -Fxq '::notice title=GNOME 51 Orca run and log out dialogs and lock screen::=== run-dialog%0A  | fake run-dialog%0A=== run-dialog-close%0A  | fake run-dialog-close%0A=== logout-dialog%0A  | fake logout-dialog%0A=== logout-tab%0A  | fake logout-tab%0A=== logout-tab-2%0A  | fake logout-tab-2%0A=== logout-close%0A  | fake logout-close%0A=== lock%0A  | fake lock%0A=== lock-prompt%0A  | fake lock-prompt%0A=== lock-type%0A  | fake lock-type%0A=== lock-leave%0A  | fake lock-leave' \
+grep -Fxq '::notice title=GNOME 51 Orca run and log out dialogs and lock screen::=== run-dialog%0A  | fake run-dialog%0A=== run-dialog-close%0A  | fake run-dialog-close%0A=== logout-dialog%0A  | fake logout-dialog%0A=== logout-tab%0A  | fake logout-tab%0A=== logout-tab-2%0A  | fake logout-tab-2%0A=== logout-close%0A  | fake logout-close%0A=== keyring-dialog%0A  | fake keyring-dialog%0A=== keyring-tab%0A  | fake keyring-tab%0A=== keyring-tab-2%0A  | fake keyring-tab-2%0A=== keyring-close%0A  | fake keyring-close%0A=== lock%0A  | fake lock%0A=== lock-prompt%0A  | fake lock-prompt%0A=== lock-type%0A  | fake lock-type%0A=== lock-leave%0A  | fake lock-leave' \
     "$TMP/orca-complete.stdout"
 grep -Fxq '::notice title=GNOME 51 Orca calendar::=== calendar%0A  | 100%25 fake%0A  | ::error::fake speech%0A=== calendar-tab%0A  | fake calendar-tab%0A=== calendar-tab-2%0A  | fake calendar-tab-2%0A=== calendar-tab-3%0A  | fake calendar-tab-3%0A=== calendar-tab-4%0A  | fake calendar-tab-4%0A=== calendar-tab-5%0A  | fake calendar-tab-5%0A=== calendar-day%0A  | fake calendar-day%0A=== calendar-arrow%0A  | fake calendar-arrow%0A=== calendar-close%0A  | fake calendar-close' \
     "$TMP/orca-complete.stdout"
@@ -1551,7 +1552,7 @@ const source = readFileSync(process.argv[2], 'utf8')
 // shield: whether GNOME has a screen shield; prompts: whether Return raises
 // the unlock prompt; cancels: whether Escape cancels it.
 function load({failAt = null, unmapped = null, shield = true, prompts = true, cancels = true,
-    logoutOpens = true, logoutCloses = true} = {}) {
+    logoutOpens = true, logoutCloses = true, keyringOpens = true, keyringCloses = true} = {}) {
     const events = [], windows = [], running = new Set(), held = new Set(), steps = new Map(), pages = new Map();
     let keys = null;
     // UnlockDialog, as far as the script sees it. _fail shows the curtain.
@@ -1564,9 +1565,23 @@ function load({failAt = null, unmapped = null, shield = true, prompts = true, ca
     // EndSessionDialog, opened over D-Bus and closed by Escape.
     const endSessionDialog = {state: 'closed'};
     const up = () => dialog._activePage === dialog._promptBox;
+    // GNOME's keyring prompt, raised by the real client and left with Escape.
+    class Widget {
+        mapped = true;
+        constructor(style = null, children = []) { Object.assign(this, {style, children}); }
+        has_style_class_name(name) { return this.style === name; }
+        get_children() { return this.children; }
+    }
+    class Entry extends Widget {}
+    const keyringDialog = new Widget('prompt-dialog', [new Entry()]);
+    let keyring = false;
     const screenShield = {
         _dialog: dialog,
-        lock: animate => events.push(`lock ${animate}`),
+        lock: animate => {
+            // Locking disables the shell's keyring component.
+            keyring = false;
+            events.push(`lock ${animate}`);
+        },
         showDialog: () => events.push('show dialog'),
     };
     const raisePrompt = () => {
@@ -1618,6 +1633,13 @@ function load({failAt = null, unmapped = null, shield = true, prompts = true, ca
                 close() {},
             })})},
             Subprocess: {new: argv => {
+                if (argv[0] === '/bin/sh') {
+                    assert.deepEqual(argv,
+                        ['/bin/sh', '/proof-lib/tuna-keyring-prompt-client.sh', 'unlock', '/fake/run']);
+                    keyring = keyringOpens;
+                    events.push('keyring client');
+                    return {force_exit: () => events.push('keyring client exit')};
+                }
                 assert.deepEqual(argv.slice(0, 3),
                     ['/usr/bin/python3', '/proof-lib/tuna-orca-speech.py', 'window']);
                 const title = argv[3];
@@ -1631,16 +1653,18 @@ function load({failAt = null, unmapped = null, shield = true, prompts = true, ca
         GLib: {
             getenv: () => null,
             get_monotonic_time: () => 0,
+            get_user_runtime_dir: () => '/fake/run',
             Variant: class { constructor(type, value) { Object.assign(this, {type, value}); } },
         },
         Main: {overview: {visible: false, hide() {}}, screenShield: shield ? screenShield : null,
             endSessionDialog},
         ModalDialog: {State: {CLOSED: 'closed'}},
+        St: {Widget, Entry},
         Scripting: {sleep: async () => {}, disableHelperAutoExit: async () => {}},
         global: {
             display: {focus_window: null},
             get_window_actors: () => windows.map(title => ({meta_window: {get_title: () => title}})),
-            stage: {context: {get_backend: () => ({get_default_seat: () => ({create_virtual_device: () => ({
+            stage: {mapped: true, get_children: () => keyring ? [keyringDialog] : [], context: {get_backend: () => ({get_default_seat: () => ({create_virtual_device: () => ({
                 notify_keyval: (_time, key, state) => {
                     assert(key, 'an unknown key');
                     held[state === '+' ? 'add' : 'delete'](key);
@@ -1652,6 +1676,9 @@ function load({failAt = null, unmapped = null, shield = true, prompts = true, ca
                     else if (key === 'Escape' && endSessionDialog.state === 'opened') {
                         if (logoutCloses)
                             endSessionDialog.state = 'closed';
+                    } else if (key === 'Escape' && keyring) {
+                        if (keyringCloses)
+                            keyring = false;
                     } else if (key === 'Escape') {
                         if (up() && cancels)
                             onCancelled();
@@ -1719,16 +1746,30 @@ const tests = {
     async 'the run dialog, Log Out and the lock screen come last'() {
         const fake = load();
         await fake.run();
-        const pressed = [...fake.steps].slice(-10).map(([name, keys]) => [name, keys.join(' ')]);
+        const pressed = [...fake.steps].slice(-14).map(([name, keys]) => [name, keys.join(' ')]);
         assert.deepEqual(pressed, [
             ['run-dialog', combo('Alt_L', 'F2')], ['run-dialog-close', tap('Escape')],
             ['logout-dialog', ''], ['logout-tab', tap('Tab')], ['logout-tab-2', tap('Tab')],
             ['logout-close', tap('Escape')],
+            ['keyring-dialog', ''], ['keyring-tab', tap('Tab')], ['keyring-tab-2', tap('Tab')],
+            ['keyring-close', tap('Escape')],
             ['lock', ''], ['lock-prompt', tap('Return')],
             ['lock-type', [...'tunaspeak'].map(tap).join(' ')], ['lock-leave', tap('Escape')],
         ]);
         assert(fake.events.includes('lock false'));
         assert(fake.events.includes('question Password'));
+    },
+    async 'a keyring failure still records the lock screen, then fails the run'() {
+        for (const [options, message] of [
+            [{keyringOpens: false}, 'no keyring dialog with a password entry in 30 s'],
+            [{keyringCloses: false}, 'Escape left the keyring dialog up'],
+        ]) {
+            const fake = load(options);
+            await assert.rejects(fake.run(), {message});
+            assert(fake.steps.has('lock-leave'), message);
+            assert(fake.events.includes('keyring client exit'), message);
+            assert(!fake.events.includes('GREF orca done'), message);
+        }
     },
     async 'the prompt outlives the stubbed failure until Escape leaves it'() {
         const fake = load();

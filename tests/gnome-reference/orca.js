@@ -11,8 +11,12 @@
 // Alt+Tab and a notification. Last, it opens and closes the Run dialog
 // (run-dialog, run-dialog-close), opens the Log Out dialog, moves between its
 // buttons with Tab and leaves it with Escape (logout-dialog, logout-tab,
-// logout-tab-2, logout-close), and walks the lock screen: lock, raise the
-// unlock prompt (lock-prompt), type a throwaway string that is never
+// logout-tab-2, logout-close). Then the real gnome-keyring asks for a locked
+// login keyring's password (scripts/lib/tuna-keyring-prompt-client.sh), so
+// GNOME raises its own prompt: the script moves the focus with Tab and leaves
+// it with Escape (keyring-dialog, keyring-tab, keyring-tab-2, keyring-close),
+// typing nothing and never unlocking. Finally it walks the lock screen: lock,
+// raise the unlock prompt (lock-prompt), type a throwaway string that is never
 // submitted (lock-type) and go back to the curtain (lock-leave). GDM here is
 // a stub, so the password question is set by this script. Each part starts
 // from the desktop, not the overview GNOME opens at login. Everything Orca
@@ -24,6 +28,7 @@
 import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
+import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as ModalDialog from 'resource:///org/gnome/shell/ui/modalDialog.js';
 import * as Scripting from 'resource:///org/gnome/shell/ui/scripting.js';
@@ -203,6 +208,26 @@ async function openLogoutDialog() {
         null, Gio.DBusCallFlags.NONE, -1, null);
 }
 
+// Whether GNOME's keyring prompt is up: a mapped prompt-dialog, and how many
+// entries it holds. null when none is.
+function keyringEntries() {
+    let entries = null;
+    const walk = (actor, inside) => {
+        if (!actor.mapped)
+            return;
+        if (actor instanceof St.Widget && actor.has_style_class_name('prompt-dialog')) {
+            inside = true;
+            entries ??= 0;
+        }
+        if (inside && actor instanceof St.Entry)
+            entries++;
+        for (const child of actor.get_children())
+            walk(child, inside);
+    };
+    walk(global.stage, false);
+    return entries;
+}
+
 export async function run() {
     try {
         await runSession();
@@ -348,6 +373,34 @@ async function runSession() {
     await step('logout-close', () => chord([Clutter.KEY_Escape]));
     if (Main.endSessionDialog.state !== ModalDialog.State.CLOSED)
         throw new Error('Escape left the Log Out dialog up');
+    // The keyring prompt. The dialog is GNOME's own, asked for by the real
+    // gnome-keyring: nothing here creates or shows it, types in it or unlocks.
+    // A failure is rethrown only after the lock screen is recorded.
+    await showDesktop();
+    let keyringError = null;
+    try {
+        let client = null;
+        try {
+            await step('keyring-dialog', async () => {
+                client = Gio.Subprocess.new(['/bin/sh', '/proof-lib/tuna-keyring-prompt-client.sh', 'unlock',
+                    GLib.get_user_runtime_dir()], Gio.SubprocessFlags.NONE);
+                for (let t = 0; t < 300 && keyringEntries() !== 1; t++)
+                    await Scripting.sleep(100);
+                if (keyringEntries() !== 1)
+                    throw new Error('no keyring dialog with a password entry in 30 s');
+            });
+            await step('keyring-tab', () => chord([Clutter.KEY_Tab]));
+            await step('keyring-tab-2', () => chord([Clutter.KEY_Tab]));
+            await step('keyring-close', () => chord([Clutter.KEY_Escape]));
+            if (keyringEntries() !== null)
+                throw new Error('Escape left the keyring dialog up');
+        } finally {
+            client?.force_exit();
+        }
+    } catch (e) {
+        keyringError = e;
+        print(`GREF orca keyring error: ${e.message}`);
+    }
     await showDesktop();
     // The lock screen, as scripts/tuna-orca-speech-proof's G-ORCA-SPEECH-LOCK
     // walks it, up to the unlock: there is no PAM conversation to submit to.
@@ -405,5 +458,7 @@ async function runSession() {
             throw new Error('Escape left the unlock prompt up');
     });
 
+    if (keyringError)
+        throw keyringError;
     print('GREF orca done');
 }
