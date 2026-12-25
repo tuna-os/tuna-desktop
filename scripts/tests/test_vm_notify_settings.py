@@ -121,6 +121,8 @@ class Session:
             nodes += [node("list item", title, 3, top, focused=self.focus == subtitle),
                       node("label", title, 4, top), node("label", subtitle, 4, top),
                       node("switch", title, 4, top, description=subtitle, checked=self.policy["plain"][key] == "true")]
+        if self.fault == "switch-twice":
+            nodes.append(dict(nodes[3]))
         return nodes
 
     # The guest agent
@@ -269,6 +271,10 @@ class Drive(unittest.TestCase):
 
     def test_a_row_that_opens_no_page_fails(self):
         self.fails("row-dead", "did not open")
+
+    def test_an_ambiguous_switch_fails_and_keeps_the_tree_it_was_read_from(self):
+        session, report, _ = self.fails("switch-twice", "2 switches are called 'Show in notifications list'")
+        self.assertEqual(report["failed_tree"], session.settings_nodes())
 
     def test_a_switch_that_stores_nothing_or_another_apps_key_fails(self):
         self.fails("switch-dead", "never stored enable=false")
