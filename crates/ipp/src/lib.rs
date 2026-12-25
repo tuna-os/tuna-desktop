@@ -2331,17 +2331,21 @@ mod tests {
         )
     }
 
-    /// A loopback port that provably refuses connections right now. A bare
+    /// Where nothing listens. The fakes are on 127.0.0.1, so dialling a
+    /// recycled port here cannot take the one reply a parallel test's fake has.
+    const CLOSED_HOST: &str = "127.0.0.2";
+
+    /// A port of [`CLOSED_HOST`] that provably refuses connections now. A bare
     /// bind-then-drop is not enough: a parallel test can recycle the freed
     /// ephemeral port before we connect, turning refusal into a confusing
     /// mid-exchange failure.
     fn closed_loopback_port() -> u16 {
         for _ in 0..32 {
-            let stray = std::net::TcpListener::bind("127.0.0.1:0").expect("bind stray");
+            let stray = std::net::TcpListener::bind((CLOSED_HOST, 0)).expect("bind stray");
             let port = stray.local_addr().expect("port").port();
             drop(stray);
             match std::net::TcpStream::connect_timeout(
-                &std::net::SocketAddr::from(([127, 0, 0, 1], port)),
+                &std::net::SocketAddr::from(([127, 0, 0, 2], port)),
                 std::time::Duration::from_millis(200),
             ) {
                 Ok(live) => {
@@ -2350,7 +2354,7 @@ mod tests {
                 Err(_) => return port,
             }
         }
-        panic!("no closed 127.0.0.1 port after 32 tries");
+        panic!("no closed port after 32 tries");
     }
 
     /// Serve `responses` (complete HTTP replies) in connection order,
@@ -2473,7 +2477,7 @@ mod tests {
         // fresh closed port rather than asserting on the collision.
         for _ in 0..8 {
             let port = closed_loopback_port();
-            let err = CupsClient::single(Endpoint::Tcp("127.0.0.1".to_string(), port))
+            let err = CupsClient::single(Endpoint::Tcp(CLOSED_HOST.to_string(), port))
                 .printers()
                 .expect_err("refused");
             if err.kind == CupsErrorKind::NoPrintService {
@@ -2800,7 +2804,7 @@ mod tests {
         let path = dir.path().join("lpoptions");
         std::fs::write(&path, "Dest Office\nDefault Local\n").expect("write lpoptions");
         let port = closed_loopback_port();
-        let client = CupsClient::single(Endpoint::Tcp("127.0.0.1".to_string(), port))
+        let client = CupsClient::single(Endpoint::Tcp(CLOSED_HOST.to_string(), port))
             .with_lpoptions_file(Some(path));
         let name = client.default_name_with_budget(
             Instant::now() + Duration::from_secs(2),
