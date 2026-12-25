@@ -53,6 +53,9 @@ pc_hover_fade() {
     { pc_log_wait "$pc_mark" "grid-anim preview-overlay in start from=0.0000 ms=200" &&
         pc_log_wait "$pc_mark" "grid-anim preview-overlay in done"; } ||
         fail G-OVERVIEW-HOVER-FADE "hovering a preview did not fade its overlay in over 200 ms"
+    # The close button ends out and up from the resting corner.
+    pc_log_wait "$pc_mark" "grid-anim preview-travel in done close=[1-5],-[1-5]" ||
+        fail G-OVERVIEW-HOVER-FADE "the close button did not travel with the growing window"
     pc_mark="$(wc -c <"$LOG")"
     # In one motion: a glide could cross another preview, which ends the
     # delay at once.
@@ -66,7 +69,9 @@ pc_hover_fade() {
     { pc_log_wait "$pc_mark" "grid-anim preview-overlay out start from=1.0000 ms=200" &&
         pc_log_wait "$pc_mark" "grid-anim preview-overlay out done"; } ||
         fail G-OVERVIEW-HOVER-FADE "leaving a preview did not fade its overlay out over 200 ms"
-    pass G-OVERVIEW-HOVER-FADE "a preview's caption and close button fade in on hover and, 750 ms after the pointer leaves, out over 200 ms"
+    pc_log_wait "$pc_mark" "grid-anim preview-travel out done close=0,0" ||
+        fail G-OVERVIEW-HOVER-FADE "the close button did not travel back with the shrinking window"
+    pass G-OVERVIEW-HOVER-FADE "a preview's caption and close button fade in and move with the window on hover and, 750 ms after the pointer leaves, out and back over 200 ms"
 }
 
 # Hover window ID's preview, then move onto its close button and click it.
