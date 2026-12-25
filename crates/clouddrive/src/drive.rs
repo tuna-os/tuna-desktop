@@ -1,5 +1,9 @@
 //! One local folder kept in step with an [`Engine`]. Knows nothing of D-Bus.
 //!
+//! The drive's [root](Drive::root) is the path that names it. Its files are in
+//! its [content folder](Drive::content_folder), which is the root itself unless
+//! [`Drive::with_content_folder`] set them apart, as a mount at the root will.
+//!
 //! Pins and bases are kept in a file ([`Drive::with_store`]), or only in memory
 //! ([`Drive::new`]). A local file without a record is new: [`Drive::sync`]
 //! finds and uploads it. If the remote has the name too, the two are compared
@@ -18,6 +22,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use url::Url;
 
+use crate::catalogue::{Catalogue, Listed};
+pub use crate::catalogue::{CatalogueEntry, CatalogueKind};
 use crate::engine::{
     Engine, EngineError, ItemKind, ListedShare, Revision, Share, ShareKind, Version,
 };
@@ -233,6 +239,8 @@ struct Listing {
     web_only: BTreeSet<RelPath>,
     /// A folder went away while the listing ran, so it may lack items.
     partial: bool,
+    /// The folders, and the files with bytes, with what is known of them.
+    catalogued: BTreeMap<RelPath, Listed>,
     /// Names that are not safe to use as local ones.
     rejected: Vec<String>,
 }
@@ -257,6 +265,8 @@ pub type Sink<'a> = &'a dyn Fn(Event);
 
 pub struct Drive {
     root: PathBuf,
+    content: PathBuf,
+    /// The files below `content`.
     tree: Tree,
     engine: Arc<dyn Engine>,
     /// Held for a whole operation, with the save that ends it: one at a time
@@ -266,6 +276,8 @@ pub struct Drive {
     records: Mutex<Records>,
     /// The folders of the last listing, none before the first.
     remote_folders: Mutex<BTreeSet<RelPath>>,
+    /// That of the last listing, empty before the first.
+    catalogue: Mutex<Catalogue>,
     rejected_store: Option<PathBuf>,
     /// New local files are not uploaded. Changed only by an operation.
     held: AtomicBool,
@@ -324,16 +336,23 @@ impl Drive {
     /// when dropped. Knows no items until [`refresh`](Self::refresh). Unless
     /// the folder is empty, [its files are held](Self::local_files_held).
     pub fn new(root: &Path, engine: Arc<dyn Engine>) -> io::Result<Self> {
+        Self::without_store(root, root, engine)
+    }
+
+    fn without_store(root: &Path, content: &Path, engine: Arc<dyn Engine>) -> io::Result<Self> {
         let root = root.canonicalize()?;
-        let tree = Tree::open(&root)?;
+        let content = content.canonicalize()?;
+        let tree = Tree::open(&content)?;
         Ok(Self {
             held: AtomicBool::new(!tree.is_empty()?),
             tree,
             root,
+            content,
             engine,
             operation: Mutex::default(),
             records: Mutex::default(),
             remote_folders: Mutex::default(),
+            catalogue: Mutex::default(),
             found_held: Mutex::default(),
             rejected_store: None,
             paused: AtomicBool::default(),
@@ -356,8 +375,27 @@ impl Drive {
         store_file: &Path,
         identity: &str,
     ) -> io::Result<Self> {
-        let mut drive = Self::new(root, engine)?;
-        let opened = Store::open(store_file, &drive.root, identity, drive.local_files_held())?;
+        Self::with_content_folder(root, root, engine, store_file, identity)
+    }
+
+    /// As [`with_store`](Self::with_store), with the files in `content`, an
+    /// existing folder, instead of in `root`. The store names `root` and must
+    /// be outside both.
+    pub fn with_content_folder(
+        root: &Path,
+        content: &Path,
+        engine: Arc<dyn Engine>,
+        store_file: &Path,
+        identity: &str,
+    ) -> io::Result<Self> {
+        let mut drive = Self::without_store(root, content, engine)?;
+        let opened = Store::open(
+            store_file,
+            &drive.root,
+            &drive.content,
+            identity,
+            drive.local_files_held(),
+        )?;
         let records = opened.entries.into_iter().map(|(path, entry)| {
             let record = Record {
                 pinned: entry.pinned,
@@ -433,6 +471,18 @@ impl Drive {
 
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    /// Where the drive's files are.
+    pub fn content_folder(&self) -> &Path {
+        &self.content
+    }
+
+    /// What the last listing told of the remote's folders and files, sorted by
+    /// path, without web-only items and names that are not safe. Reads no file,
+    /// asks the engine nothing and does not wait for a running operation.
+    pub fn catalogue(&self) -> Vec<CatalogueEntry> {
+        lock(&self.catalogue).entries()
     }
 
     /// For a search, which must not keep the drive, and with it its folder,
@@ -773,7 +823,7 @@ impl Drive {
     /// The paths that [`unsynced_files`](Self::unsynced_files) counts. Call it
     /// with the operation lock held.
     fn unsynced(&self) -> Option<Vec<String>> {
-        if self.rejected_store.is_some() || !self.tree.is_at(&self.root) {
+        if self.rejected_store.is_some() || !self.tree.is_at(&self.content) {
             return None;
         }
         let scan = self.tree.scan();
@@ -1041,7 +1091,8 @@ impl Drive {
         let result = self.list_folders(sink);
         let failed = !matches!(result, Ok(_) | Err(EngineError::Offline));
         self.listing_failed.store(failed, Ordering::Relaxed);
-        let listing = result?;
+        let mut listing = result?;
+        lock(&self.catalogue).update(std::mem::take(&mut listing.catalogued));
         lock(&self.remote_folders).clone_from(&listing.folders);
         self.place_stand_ins(&listing, sink);
         Ok(listing)
@@ -1069,18 +1120,35 @@ impl Drive {
                         continue;
                     }
                 };
+                let listed = |kind| Listed {
+                    kind,
+                    size: item.size,
+                    modified: item.modified,
+                };
                 match item.kind {
                     ItemKind::Folder => {
+                        let folder = Listed {
+                            kind: CatalogueKind::Folder,
+                            size: None,
+                            modified: None,
+                        };
+                        listing.catalogued.insert(path.clone(), folder);
                         listing.folders.insert(path.clone());
                         folders.push((Some(path), depth + 1));
                     }
                     ItemKind::WebOnly => {
+                        listing.catalogued.remove(&path);
                         self.mark_web_only(&path);
                         self.report(&path, sink);
                         listing.web_only.insert(path.clone());
                         listing.files.insert(path);
                     }
                     ItemKind::File(revision) => {
+                        // A folder of the same name stays one.
+                        if !listing.folders.contains(&path) {
+                            let file = listed(CatalogueKind::File);
+                            listing.catalogued.insert(path.clone(), file);
+                        }
                         {
                             let mut records = lock(&self.records);
                             let record = records.entry(path.clone()).or_default();

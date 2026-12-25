@@ -1471,16 +1471,18 @@ open call, not a file on disk.
    above).
 2. Done: a file watch that wakes the timer, so that a local change syncs soon
    (When a sync runs, above).
-3. Placeholders on disk, and the document portal. Designed, not implemented:
-   sub-slices 3a to 3g under [Placeholders on disk](#placeholders-on-disk).
+3. Placeholders on disk, and the document portal. Designed; only 3a-1 is done,
+   of the sub-slices 3a to 3g under [Placeholders on disk](#placeholders-on-disk).
 4. Emblems and conflict notifications in Files.
 5. OneDrive and Google Drive. rclone is still the candidate, and its open
    questions below come first.
 
 ## Placeholders on disk
 
-**Decided, not implemented.** This is the design of next slice 3. Nothing below
-exists yet: today a placeholder is not on disk. Where it says *unverified*, it
+**Decided; only sub-slice 3a-1 is implemented.** This is the design of next
+slice 3. Of what follows, only the public root and content folder apart, size
+and time in listings, and the catalogue in memory exist. Nothing is mounted:
+today a placeholder is not on disk. Where it says *unverified*, it
 is a reading of source or documentation, or an expectation, that nobody has
 tried.
 
@@ -1518,8 +1520,9 @@ service never opens anything below its own mount, as it could wait for itself.
 
 The mount answers `stat` and `readdir` from a catalogue, never from the network.
 
-- A listing must give each file's size and modification time (`RemoteItem` has
-  neither today). The catalogue keeps them, with the folders, in its own file
+- A listing gives each file's size and modification time, where the service
+  tells them (`RemoteItem`). The catalogue keeps them, with the folders, in
+  memory and, from 3b, in its own file
   beside the store, written like the store, so that they are known offline and
   after a restart. Its loss costs no local content: online-only files are then
   not shown until the next listing.
@@ -1821,7 +1824,8 @@ runner allows the mount is *unverified*.
 
 | # | Scope | Named cargo tests | Gate |
 | --- | --- | --- | --- |
-| 3a | Public root and content folder apart; size and time in listings; read-only mount with a catalogue in memory, without web-only items, `open` downloads; `--placeholders`, which mounts only a newly made, empty drive folder; the layout record, by which a `mounted` folder is mounted again and never taken for a real one. Mock remote | `mount_listing_and_stat_download_nothing`, `mount_open_downloads_the_whole_file`, `mount_open_offline_fails_and_creates_nothing`, `mount_refuses_writes`, `mount_leaves_web_only_items_out`, `a_mounted_folder_without_the_option_opens_no_drive`, `a_mounted_folder_cannot_be_removed` | `G-CLOUDDRIVE-MOUNT` |
+| 3a-1 (done) | Public root and content folder apart; size and time in listings; a catalogue in memory, without web-only items. No mount. Mock remote and WebDAV test server | `crates/clouddrive/tests/catalogue.rs`, `the_content_folder_is_watched_and_not_the_public_root` | `G-CLOUDDRIVE-CATALOGUE-CORE` |
+| 3a-2 | Read-only mount of the catalogue, `open` downloads; `--placeholders`, which mounts only a newly made, empty drive folder; the layout record, by which a `mounted` folder is mounted again and never taken for a real one; the CI job with `/dev/fuse`. Mock remote | `mount_listing_and_stat_download_nothing`, `mount_open_downloads_the_whole_file`, `mount_open_offline_fails_and_creates_nothing`, `mount_refuses_writes`, `mount_leaves_web_only_items_out`, `a_mounted_folder_without_the_option_opens_no_drive`, `a_mounted_folder_cannot_be_removed` | `G-CLOUDDRIVE-MOUNT` |
 | 3b | Stored catalogue and stable inode numbers | `catalogue_lists_offline_after_a_restart`, `inode_numbers_survive_a_restart_and_a_download`, `lost_catalogue_keeps_local_files` | `G-CLOUDDRIVE-MOUNT-CATALOGUE` |
 | 3c | Download limit, background readers, `.nomedia` | `opens_beyond_the_download_limit_fail`, `pin_is_not_limited`, `a_thumbnailer_open_downloads_nothing` | `G-CLOUDDRIVE-MOUNT-LIMIT` |
 | 3d | Writes, truncate, replace, delete and rename of files and folders as above; open files are left alone; `.xdp-*` left out | `mount_write_uploads`, `mount_replace_of_an_online_only_file_keeps_both`, `mount_delete_and_rename_change_nothing_remote`, `sync_leaves_an_open_file_alone`, `mount_refuses_to_remove_or_rename_a_server_folder`, `a_new_file_at_a_freed_name_takes_its_base`, `stand_ins_act_as_in_a_real_folder`, `portal_temporary_files_are_not_uploaded` | `G-CLOUDDRIVE-MOUNT-WRITE` |
