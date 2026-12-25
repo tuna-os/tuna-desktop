@@ -752,7 +752,7 @@ itself. A sandboxed app must not be given this bus name.
 
 **Confirming a share change (#3088).** A design that **passed two
 [security reviews](#security-review) with required changes**, which are in the
-text below. Nothing in it is implemented. Code that creates, changes or removes a
+text below. Of it, only the compositor's `org.tuna.Shell.Identity` is implemented. Code that creates, changes or removes a
 share needs its own security review, and must meet the review's
 [conditions](#conditions), before it merges.
 
@@ -836,10 +836,11 @@ service could be covered or imitated. The shell would serve
   `tuna-shell-gtk` that a program started on a compositor of its own, to press
   the button there, is not accepted: it declared nothing to the compositor that
   owns `org.tuna.Shell.Identity`.
-- The compositor does not give these names to other programs today. It would
-  serve `org.tuna.Shell.Identity1.ListShellNames` (`() → as`) under the name
-  `org.tuna.Shell.Identity`, held from session start and not replaceable. The
-  service calls the unique name that owns it, after checking that it runs the
+- The compositor serves `org.tuna.Shell.Identity1.ListShellNames` (`() → as`,
+  at `/org/tuna/Shell/Identity`) under the name `org.tuna.Shell.Identity`, held
+  from session start and not replaceable
+  ([#3174](https://github.com/tuna-os/tuna-desktop/issues/3174)). The
+  service would call the unique name that owns it, after checking that it runs the
   installed `tuna-compositor`.
 - *Only the hardware session.* A compositor takes `org.tuna.Shell.Identity` only
   when it runs a person's session on its DRM backend: never nested (winit), and

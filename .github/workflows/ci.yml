@@ -2080,6 +2080,28 @@ jobs:
             cat "$RUNNER_TEMP/clouddrive/watch.log" "$RUNNER_TEMP/clouddrive/schedule.log" || true
             exit 1
           fi
+      # Which compositor tells the service the shell's bus names (#3174,
+      # ADR 0020 condition 3): the interface and its DRM and greeter gate on
+      # a private dbus-daemon, and the real nested compositor. Appends to the
+      # assertions of the step above.
+      - name: Verify the shell identity for share confirmation
+        if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
+          TUNA_REQUIRE_SHELL_IDENTITY_RUNTIME: "1"
+        run: |
+          mkdir -p "$RUNNER_TEMP/clouddrive"
+          if cargo test --locked -p tuna-compositor --lib shell_identity_dbus::tests:: > "$RUNNER_TEMP/clouddrive/shell-identity.log" 2>&1 \
+            && grep -q '^test result: ok. 4 passed' "$RUNNER_TEMP/clouddrive/shell-identity.log" \
+            && env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET xvfb-run -a cargo test --locked -p tuna-compositor --test shell_identity_runtime > "$RUNNER_TEMP/clouddrive/shell-identity-runtime.log" 2>&1 \
+            && grep -q '^test result: ok. 1 passed' "$RUNNER_TEMP/clouddrive/shell-identity-runtime.log"; then
+            cat "$RUNNER_TEMP/clouddrive/shell-identity.log" "$RUNNER_TEMP/clouddrive/shell-identity-runtime.log"
+            printf '%s\n' 'G-CLOUDDRIVE-SHELL-IDENTITY pass org.tuna.Shell.Identity lists only the declared names of the supervised shell and cannot be replaced; only the DRM backend outside greeter mode takes it, and the real compositor run nested, as the greeter or for initial setup leaves it free' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+          else
+            cat "$RUNNER_TEMP/clouddrive/shell-identity.log"
+            cat "$RUNNER_TEMP/clouddrive/shell-identity-runtime.log" || true
+            exit 1
+          fi
       # The service's search for the shell's overview (#1978), on the same
       # stand-ins, and the shipped provider files as the shell reads them.
       # Appends to the assertions of the step above.

@@ -1428,6 +1428,8 @@ pub struct Runtime {
     /// `None` once another configuration is.
     switch_config: Option<crate::display_config::SwitchConfig>,
     capture_authority: crate::capture_security::Authority,
+    /// Owns `org.tuna.Shell.Identity` while the session lasts (#3174).
+    _shell_identity: Option<zbus::Connection>,
     cast_grants: std::collections::HashMap<u64, std::sync::Arc<std::sync::atomic::AtomicBool>>,
     remote_held: std::collections::HashMap<u64, RemoteHeld>,
     /// org.gnome.Mutter.InputCapture's input diversion (#1040).
@@ -2313,6 +2315,10 @@ impl Runtime {
         let hardware = false;
         let a11y_keyboard =
             (hardware || session.screen_reader).then(crate::a11y_keyboard::Monitor::start);
+        // Taken before any client is spawned, and held for the session
+        // (#3174). Nested compositors and the login screen never take it.
+        let shell_identity =
+            crate::shell_identity_dbus::start(capture_authority.clone(), hardware, session.greeter);
         // org.gnome.desktop.privacy privacy-screen, on its own GIO thread
         // as mutter's meta-settings.c reads it in-process (#356); only
         // the hardware session has privacy screens.
@@ -2531,6 +2537,7 @@ impl Runtime {
             display_configs: Default::default(),
             switch_config: None,
             capture_authority,
+            _shell_identity: shell_identity,
             cast_grants: Default::default(),
             remote_held: Default::default(),
             input_capture,
