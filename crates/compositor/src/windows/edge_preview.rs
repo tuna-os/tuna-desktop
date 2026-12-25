@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use smithay::utils::{Logical, Point, Rectangle};
 
-use super::{contains, SessionMode, StripKey, WindowLayout, WindowManager};
+use super::{contains, SessionMode, WindowLayout, WindowManager};
 use crate::{overview::Preview, State};
 
 /// The preview's opacity (`clone.opacity = 255 * 0.95`).
@@ -174,10 +174,7 @@ impl WindowManager {
     ) -> Option<(u64, Rectangle<i32, Logical>)> {
         // The preview is at the primary's edges, so of the primary's strip,
         // whichever output has the focus.
-        let primary = StripKey {
-            output: self.strip_primary.clone(),
-            workspace: self.model.active_workspace(),
-        };
+        let primary = self.key_for(&self.strip_primary, self.model.active_workspace());
         let mut columns =
             self.strip_columns_on(&primary)
                 .into_iter()

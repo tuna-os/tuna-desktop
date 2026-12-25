@@ -8736,7 +8736,9 @@ fn strip_is_laid_out_on_a_primary_away_from_the_origin() {
     let offset = f.manager.strip_offset();
     assert!(offset > 0.0);
 
-    assert!(f.comp.state.set_primary("secondary"));
+    // Unplugging the first output makes the secondary primary (a change of
+    // primary alone moves no column).
+    assert!(f.comp.state.remove_output("tuna-0"));
     f.manager.reapply_derived_layouts(&mut f.comp.state);
     assert_eq!(f.manager.strip_offset(), offset, "the view survives");
     let first = f.manager.geometry(f.id_a).unwrap();
@@ -9362,11 +9364,17 @@ fn strip_columns_keep_one_owner_and_follow_the_primary() {
     assert!(f.comp.state.set_primary("secondary"));
     f.manager.reapply_derived_layouts(&mut f.comp.state);
     f.manager.reconcile(&mut f.comp.state);
+    // No column changes output with the primary.
+    check(&f, "tuna-0", (0, 0), (1280, 800));
+    assert!(f.comp.state.set_primary("tuna-0"));
+    f.manager.reapply_derived_layouts(&mut f.comp.state);
+    assert!(f.comp.state.remove_output("tuna-0"));
+    f.manager.reapply_derived_layouts(&mut f.comp.state);
+    f.manager.reconcile(&mut f.comp.state);
     check(&f, "secondary", (1280, 0), (1024, 768));
     let offset = f.manager.strip_offset();
     assert!(offset > 0.0);
 
-    assert!(f.comp.state.remove_output("tuna-0"));
     assert!(f.comp.state.remove_output("secondary"));
     f.manager.reapply_derived_layouts(&mut f.comp.state);
     f.manager.reconcile(&mut f.comp.state);
@@ -9501,7 +9509,7 @@ fn check_strip_miniatures_away_from_the_origin(fullscreen: bool) {
 
     f.comp.state.add_output("secondary", None, 1280, 800);
     f.comp.state.set_output_location("secondary", (1280, 100));
-    assert!(f.comp.state.set_primary("secondary"));
+    assert!(f.comp.state.remove_output("tuna-0"));
     f.manager.reapply_derived_layouts(&mut f.comp.state);
     // The next tick's reconcile puts the dialog back on its column.
     f.manager.reconcile(&mut f.comp.state);
@@ -9529,8 +9537,13 @@ fn strip_fullscreen_column_follows_the_primary() {
     let primary = Rectangle::new((0, 0).into(), (1280, 800).into());
     assert_eq!(f.manager.geometry(f.id_c), Some(primary));
 
-    let before = f.comp.state.output_slices();
     assert!(f.comp.state.set_primary("secondary"));
+    f.manager.reapply_derived_layouts(&mut f.comp.state);
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(f.manager.geometry(f.id_c), Some(primary), "no column moves");
+
+    let before = f.comp.state.output_slices();
+    assert!(f.comp.state.remove_output("tuna-0"));
     f.manager
         .relocate_for_monitors_changed(&f.comp.state, &before);
     f.manager.reapply_derived_layouts(&mut f.comp.state);
@@ -27426,12 +27439,9 @@ fn each_output_keeps_its_own_strip_and_offset() {
     let strip = |f: &ThreeFixture, output: &str| -> (Vec<u64>, f64) {
         let active = f.manager.model().active_workspace();
         let strips = f.manager.strips_summary();
-        let Some(strip) = strips
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|s| s["output"] == output && s["workspace"] == active)
-        else {
+        let Some(strip) = strips.as_array().unwrap().iter().find(|s| {
+            s["output"] == output && (s["workspace"] == active || s["workspace"].is_null())
+        }) else {
             return (Vec::new(), 0.0);
         };
         let ids = strip["columns"]
@@ -27485,8 +27495,8 @@ fn each_output_keeps_its_own_strip_and_offset() {
     f.manager
         .apply_workspace_policy(&mut f.comp.state, policy(true));
     f.manager.reconcile(&mut f.comp.state);
-    assert_eq!(strip(&f, "tuna-0").0, [a, b, c, id_d]);
-    assert!(strip(&f, "secondary").0.is_empty());
+    assert_eq!(strip(&f, "tuna-0").0, [a, b]);
+    assert_eq!(strip(&f, "secondary").0, [c, id_d]);
     f.manager
         .apply_workspace_policy(&mut f.comp.state, policy(false));
     f.manager.reconcile(&mut f.comp.state);
@@ -27547,7 +27557,7 @@ fn output_columns(f: &ThreeFixture, output: &str) -> Vec<Vec<u64>> {
         .as_array()
         .unwrap()
         .iter()
-        .find(|s| s["output"] == output && s["workspace"] == active)
+        .find(|s| s["output"] == output && (s["workspace"] == active || s["workspace"].is_null()))
         .map(|strip| serde_json::from_value(strip["columns"].clone()).unwrap())
         .unwrap_or_default()
 }
@@ -27805,7 +27815,7 @@ fn output_offset(f: &ThreeFixture, output: &str) -> f64 {
         .as_array()
         .unwrap()
         .iter()
-        .find(|s| s["output"] == output && s["workspace"] == active)
+        .find(|s| s["output"] == output && (s["workspace"] == active || s["workspace"].is_null()))
         .and_then(|strip| strip["offset"].as_f64())
         .unwrap()
 }
@@ -28015,9 +28025,15 @@ fn columns_gathered_from_another_workspace_keep_the_focus_in_view() {
                 set_only_on_primary(f, true);
             }
         });
-        assert_eq!(output_columns(&f, "tuna-0"), [[a], [b], [c]]);
-        assert_eq!(f.manager.model().focused(), Some(c));
-        assert!(inside(&f, c, 0, 1280), "unplug {unplug}");
+        let (output, x, width) = if unplug {
+            assert_eq!(output_columns(&f, "tuna-0"), [[a], [b], [c]]);
+            ("tuna-0", 0, 1280)
+        } else {
+            assert_eq!(output_columns(&f, "secondary"), [[b], [c]]);
+            ("secondary", 1280, 1024)
+        };
+        assert_eq!(f.manager.model().focused(), Some(c), "{output}");
+        assert!(inside(&f, c, x, width), "unplug {unplug}");
     }
 }
 
@@ -28117,4 +28133,103 @@ fn a_strip_that_loses_a_column_to_fullscreen_keeps_the_focus_in_view() {
     assert_eq!(output_columns(&f, "tuna-0"), [[b], [c]]);
     assert_eq!(f.manager.model().focused(), Some(b));
     assert!(inside(&f, b, 0, 1280));
+}
+
+/// ADR 0019 slice 3 with the default `workspaces-only-on-primary`: the
+/// secondary's strip is on every workspace, so switching leaves its columns
+/// and view alone while the primary's change, and no column leaves it for
+/// another workspace.
+#[test]
+fn a_secondary_strip_is_on_every_workspace_by_default() {
+    let (mut f, d, _client) = two_overflowing_strips();
+    set_only_on_primary(&mut f, true);
+    let (a, b, c) = (f.id_a, f.id_b, f.id_c);
+    assert!(f.manager.focus(&mut f.comp.state, Some(c)));
+    f.manager.reconcile(&mut f.comp.state);
+    let offset = output_offset(&f, "secondary");
+    assert!(offset > 0.0);
+    let at = |f: &ThreeFixture| [f.id_b, f.id_c].map(|id| f.manager.geometry(id).unwrap());
+    let rects = at(&f);
+    let unmoved = |f: &ThreeFixture| {
+        assert_eq!(output_columns(f, "secondary"), [[b], [c]]);
+        assert_eq!(output_offset(f, "secondary"), offset);
+        assert_eq!(at(f), rects);
+        for id in [b, c] {
+            assert!(f.manager.model().window(id).unwrap().on_all_workspaces);
+        }
+    };
+    unmoved(&f);
+
+    let home = f.manager.model().active_workspace();
+    assert!(f.manager.switch_relative(&mut f.comp.state, 1));
+    f.manager.reconcile(&mut f.comp.state);
+    assert!(output_columns(&f, "tuna-0").is_empty());
+    unmoved(&f);
+
+    // Move-column-to-workspace does nothing from the secondary.
+    assert!(f.manager.focus(&mut f.comp.state, Some(c)));
+    let away = f.manager.model().active_workspace();
+    chord3(
+        &mut f,
+        &[SUPER_LEFT_KEYCODE, CTRL_LEFT_KEYCODE, PAGE_UP_KEYCODE],
+    );
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(f.manager.model().active_workspace(), away);
+    unmoved(&f);
+
+    assert!(f.manager.switch_workspace(&mut f.comp.state, home));
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(output_columns(&f, "tuna-0"), [[a], [d]]);
+    unmoved(&f);
+}
+
+/// ADR 0019 "When outputs change" with the default setting: a change of
+/// primary and of the setting move no column between outputs, and unplugging
+/// the secondary appends its columns on the active workspace.
+#[test]
+fn default_setting_strips_survive_primary_setting_and_output_changes() {
+    let (mut f, d, _client) = two_overflowing_strips();
+    set_only_on_primary(&mut f, true);
+    let (a, b, c) = (f.id_a, f.id_b, f.id_c);
+    assert!(f.manager.focus(&mut f.comp.state, Some(c)));
+    assert!(f.manager.focus(&mut f.comp.state, Some(d)));
+    let offsets = [output_offset(&f, "tuna-0"), output_offset(&f, "secondary")];
+    let kept = |f: &ThreeFixture| {
+        assert_eq!(output_columns(f, "tuna-0"), [[a], [d]]);
+        assert_eq!(output_columns(f, "secondary"), [[b], [c]]);
+    };
+    let sticky = |f: &ThreeFixture, id| f.manager.model().window(id).unwrap().on_all_workspaces;
+
+    for primary in ["secondary", "tuna-0"] {
+        assert!(f.comp.state.set_primary(primary));
+        f.manager.reapply_derived_layouts(&mut f.comp.state);
+        f.manager.reconcile(&mut f.comp.state);
+        kept(&f);
+        assert_eq!(sticky(&f, a), primary == "secondary");
+        assert_eq!(sticky(&f, b), primary == "tuna-0");
+        assert_eq!(
+            [output_offset(&f, "tuna-0"), output_offset(&f, "secondary")],
+            offsets
+        );
+    }
+
+    for only_on_primary in [false, true] {
+        set_only_on_primary(&mut f, only_on_primary);
+        f.manager.reconcile(&mut f.comp.state);
+        kept(&f);
+        assert_eq!(sticky(&f, b), only_on_primary);
+        assert_eq!(output_offset(&f, "secondary"), offsets[1]);
+    }
+
+    assert!(f.manager.switch_relative(&mut f.comp.state, 1));
+    f.manager.reconcile(&mut f.comp.state);
+    let active = f.manager.model().active_workspace();
+    assert!(f.comp.state.remove_output("secondary"));
+    f.manager.reapply_derived_layouts(&mut f.comp.state);
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(output_columns(&f, "tuna-0"), [[b], [c]]);
+    for id in [b, c] {
+        let entry = f.manager.model().window(id).unwrap();
+        assert_eq!((entry.workspace, entry.on_all_workspaces), (active, false));
+    }
 }
