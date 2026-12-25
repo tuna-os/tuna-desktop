@@ -23,10 +23,15 @@ GNOME 51's visible OSD eases its level bar over 100 ms ease-out quad, so 50 ms
 in the filled edge has moved 75% of the way. `check-level` measures that edge
 between Tuna's own frames at 0 and 100 ms.
 
+`check-gnome` holds GNOME 51's own date-menu frames, a
+`scripts/tuna-gnome-reference --transient-motion` directory, to `check-open`
+and `check`, and prints both results.
+
 `grab` takes a screenshot once the screen has repainted and holds still: the
 compositor's state can be published before its frame is on screen.
 """
 import argparse
+import json
 import os
 import subprocess
 import sys
@@ -332,6 +337,57 @@ def check_level(start, middle, end, top):
     return {"share": edge / total, "summary": summary}
 
 
+# The frames of GNOME's capture that stand for each check's arguments, as
+# (family, ms). GNOME draws the menu at opacity 0 at 0 ms of its open and at
+# 150 ms of its close, so those are the closed menu.
+GNOME_CHECKS = (
+    ("open", check_open, (
+        ("panel-menu-open", 0), ("panel-menu-open", 75),
+        ("panel-menu-open", 150))),
+    ("close", check, (
+        ("panel-menu-open", 0), ("panel-menu-close", 0),
+        ("panel-menu-close", 75), ("panel-menu-close", 150))),
+)
+
+
+def check_gnome(directory):
+    """Run both menu checks on GNOME's capture, printing each result; whether
+    both passed."""
+    path = os.path.join(directory, "transient-motion.json")
+    try:
+        with open(path) as file:
+            families = json.load(file)["families"]
+        samples = {
+            (name, sample["t_ms"]): sample
+            for name in ("panel-menu-open", "panel-menu-close")
+            for sample in families.get(name, {}).get("samples", [])}
+        # The date menu at rest hangs right under the top bar.
+        rest = samples["panel-menu-open", 150]["actors"]["menu"]
+        top = round(rest["position"][1])
+    except (OSError, ValueError, KeyError, TypeError, IndexError) as error:
+        raise Mismatch(
+            f"no top-bar height from the date menu at rest in {path}: "
+            f"{error!r}") from error
+
+    def load(key):
+        png = samples.get(key, {}).get("png", "{} at {} ms".format(*key))
+        try:
+            with Image.open(os.path.join(directory, png)) as image:
+                return image.convert("RGB")
+        except OSError as error:
+            raise Mismatch(f"missing frame {png}: {error}") from error
+
+    passed = True
+    for name, compare, keys in GNOME_CHECKS:
+        try:
+            result = compare(*[load(key) for key in keys], top)["summary"]
+            print(f"GNOME menu {name}: pass: {result}")
+        except Mismatch as error:
+            passed = False
+            print(f"GNOME menu {name}: FAIL: {error}")
+    return passed
+
+
 def scrot(path):
     subprocess.run(["scrot", "-o", str(path)], check=True, stdout=subprocess.DEVNULL)
 
@@ -387,6 +443,8 @@ def main():
     easing = commands.add_parser("check-level")
     for name in ("start", "middle", "end"):
         easing.add_argument(name)
+    gnome = commands.add_parser("check-gnome")
+    gnome.add_argument("capture", help="GNOME's transient-motion directory")
     for command in (shot, compare, opening, fading, easing):
         command.add_argument("--top", type=int, required=True,
                              help="height of the top bar, left out")
@@ -395,6 +453,8 @@ def main():
         if args.command == "grab":
             grab(args.out, args.top, after=args.after,
                  min_changed=args.min_changed)
+        elif args.command == "check-gnome":
+            return 0 if check_gnome(args.capture) else 1
         elif args.command == "check-level":
             images = [Image.open(p) for p in (args.start, args.middle, args.end)]
             print(check_level(*images, args.top)["summary"])

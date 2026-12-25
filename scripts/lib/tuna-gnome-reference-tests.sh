@@ -596,7 +596,7 @@ check_failure_log desktop-motion 'GREF desktop motion done' --transient-motion
 grep -Fq "capture incomplete (no 'GREF transient motion done')" "$TMP/desktop-motion.stderr"
 check_failure_log transient-motion-error 'transient-motion.json: stage=osd-show error=fake osd boom' --transient-motion
 check_annotation transient-motion-error 'transient-motion.js stage=osd-show: fake osd boom'
-[ "$(grep -c 'transient-motion\.js' "$ROOT/tests/gnome-reference/run.sh")" = 2 ]
+[ "$(grep -c 'transient-motion\.js' "$ROOT/tests/gnome-reference/run.sh")" = 3 ]
 node "$ROOT/scripts/lib/tuna-transient-motion-tests.mjs" "$TMP/fake-transient-motion"
 printf 'image synthetic\n' >"$TMP/fake-transient-motion/image.txt"
 python3 "$ROOT/scripts/tuna-transient-motion-reference" --capture "$TMP/fake-transient-motion" \
