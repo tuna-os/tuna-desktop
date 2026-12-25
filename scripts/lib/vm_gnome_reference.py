@@ -31,7 +31,7 @@ PINNED_PLATFORM = 'sha256:104870f1a05fa0a75649ee4ed9952027b29ab12e53af83931ae69e
 BASE_REPOSITORY = 'ghcr.io/tuna-os/marlin'
 CERTIFICATE_SUBJECT = 'https://github.com/tuna-os/tunaOS/.github/workflows/reusable-build-image.yml@refs/heads/main'
 CERTIFICATE_ISSUER = 'https://token.actions.githubusercontent.com'
-# The one cosign release the workflows install (scripts/tests/test_cosign_pin.py).
+# The one cosign release the workflows may install (#366).
 COSIGN_VERSION = 'v3.1.6'
 BASE_FILES = ('index.json', 'platform-cosign.json', 'platform-verification.json')
 FILE_CHUNK_BYTES = 262144
