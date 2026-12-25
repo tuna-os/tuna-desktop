@@ -243,6 +243,8 @@ GNOME Settings' Wellbeing panel is in effect. The rules, and the history in
   on-screen display, and then due, with Take, Delay and Skip on the banner. As in the GTK shell they
   are gone with the banner, where GNOME keeps them in the list. In a break the screen darkens or
   locks and a sound tells its end, as the settings say.
+- The countdown stays up until the break. The GTK shell's goes away for half a second between two
+  numbers.
 - Both are said in the user's language, where GNOME has the words. The GTK shell says them in English.
   Bedtime is in English in both.
 - Runa ends the count when the compositor goes. When Runa itself is ended first, the

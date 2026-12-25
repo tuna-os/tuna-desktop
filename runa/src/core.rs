@@ -86,6 +86,9 @@ use crate::{
 
 /// `osdWindow.HIDE_TIMEOUT` of GNOME Shell 51, and the workspace popup's `DISPLAY_TIMEOUT`.
 const OSD_TIMEOUT: Duration = Duration::from_millis(1500);
+/// Longer than `wellbeing` takes from one number of a countdown to the next, or it would blink.
+#[cfg(not(test))]
+const COUNTDOWN_TIMEOUT: Duration = Duration::from_millis(2500);
 const WORKSPACE_TIMEOUT: Duration = Duration::from_millis(600);
 
 /// How long the lock screen's clock is alone, and until a refused lock is asked for again.
@@ -1586,7 +1589,7 @@ fn start_screen_time(core: &Shared) {
         move |osd: Osd| {
             eprintln!("runa-tuna: wellbeing: countdown {}", osd.label);
             *shown.borrow_mut() = Some(osd.clone());
-            show_osd(&core, &mut core.borrow_mut(), osd);
+            show_osd_for(&core, &mut core.borrow_mut(), osd, COUNTDOWN_TIMEOUT);
             refresh(&core);
         }
     };
@@ -2911,8 +2914,12 @@ fn all_shortcuts(from: &shortcuts_overlay::Watched) -> Same<Vec<shortcuts_overla
 }
 
 fn show_osd(core: &Shared, c: &mut Core, osd: Osd) {
+    show_osd_for(core, c, osd, OSD_TIMEOUT);
+}
+
+fn show_osd_for(core: &Shared, c: &mut Core, osd: Osd, time: Duration) {
     c.session.osd = Some(osd);
-    rearm(core, &mut c.osd_timer, OSD_TIMEOUT, |c| {
+    rearm(core, &mut c.osd_timer, time, |c| {
         c.osd_timer = None;
         c.session.osd = None;
     });

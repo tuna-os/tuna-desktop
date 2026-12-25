@@ -144,6 +144,11 @@ set_ $eyes delay-seconds 600
 due 40
 check "a break is announced" shows "Eyesight Break Soon"
 check "with a countdown" shows '"Break in '
+for _ in {1..15}; do
+    shows '"Break in ' || fail "which stays up"
+    sleep 0.1
+done
+echo "ok: which stays up"
 press Skip
 check "which takes it away" hides "Eyesight Break Soon"
 due 10
