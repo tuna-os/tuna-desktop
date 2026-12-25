@@ -31,6 +31,9 @@
 - cargo:the_app_grid_swap_morphs_out_sine_over_250_ms
 - cargo:hover_grows_over_200_ms_out_quad
 - cargo:hover_matches_the_gnome_51_capture
+- cargo:hover_grows_the_longer_side_by_five_pixels
+- cargo:hovered_preview_grows_its_longer_side_five_pixels
+- cargo:tests::hover_growth_is_recovered_from_the_grown_size
 - cargo:leaving_a_preview_keeps_it_hovered_for_750_ms
 - cargo:entering_another_preview_ends_the_hover_leave_delay_at_once
 - cargo:returning_to_a_preview_cancels_the_hover_leave_delay
@@ -144,8 +147,8 @@ The app icon, title and close button move with the growing window over the same 
 A reversal continues from the drawn place, and the slow-down factor stretches the travel; animations off lands at once.
 Under Reduced Motion nothing travels: the title and close button fade at their hovered places (a preview shown only for keyboard focus does not grow, so they stay at rest), and the icon steps between its two places with the hover.
 The close button's input region and the compositor's hold region (`PreviewInfo::close_button`) are at its settled place.
-Differences from GNOME that remain:
-Tuna's compositor grows the window by its width (5 px a side across), where GNOME uses the longer side, so on a preview taller than it is wide the window grows further than the chrome travels.
+The compositor grows the window as GNOME does, so that its longer side gains 5 px a side (windowPreview.js `showOverlay`, `WINDOW_ACTIVE_SIZE_INC`); the published rectangle grows each side by its share, rounded to whole pixels (`preview_hover_growth`, which the shell inverts to find the resting preview), and the close button's hold region follows.
+The capture sampled only a 608x456 preview, so the portrait and square cases rest on the windowPreview.js formula, not on a measured frame.
 
 Paired GNOME 51 captures of thumbnails, drag, dash and panel transitions remain missing for the capture lane ([#499](https://github.com/tuna-os/tuna-desktop/issues/499)).
 The panel cannot be sampled this way: GNOME fades its background with a CSS transition whose timeline a script cannot reach (`tests/gnome-reference/overview-hover-panel.js`).
