@@ -7,6 +7,11 @@ on:
     paths:
       - .github/workflows/assist-net-pool.yml
   workflow_dispatch:
+    inputs:
+      ignore_hosted_switch:
+        description: Run this proof on the pool even while CI_RUNNERS is `hosted`
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -18,8 +23,9 @@ concurrency:
 jobs:
   assist-net-pool:
     # The gtk-shell job's safeguards: no fork pull requests, and
-    # CI_RUNNERS=hosted keeps everything off the pool.
-    if: ${{ vars.CI_RUNNERS != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    # CI_RUNNERS=hosted keeps it off the pool. One exception: a manual
+    # dispatch with ignore_hosted_switch (never while karnataka is drained).
+    if: ${{ (vars.CI_RUNNERS != 'hosted' || (github.event_name == 'workflow_dispatch' && inputs.ignore_hosted_switch)) && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: tuna-ci-24.04
     timeout-minutes: 45
     env:

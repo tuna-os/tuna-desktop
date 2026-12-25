@@ -35,7 +35,8 @@ stopped taking jobs and held every pull request's run queued for hours; the
 repository is public, so hosted minutes cost nothing, and every moved lane
 already ran hosted for drafts, bots and forks.
 
-The pool is opt-in two ways, and `CI_RUNNERS=hosted` overrides both:
+The pool is opt-in two ways, and `CI_RUNNERS=hosted` overrides both (the one
+exception is a manual dispatch of [`assist-net-pool`](#assist-net-pool)):
 
 - the repository variable `CI_RUNNERS` set to `karnataka` sends pushes,
   schedules, dispatches and eligible pull requests to the pool, as before
@@ -68,6 +69,17 @@ that it passes on a runner pod before `desktop-proofs` moves there
 ([#3114](https://github.com/tuna-os/tuna-desktop/issues/3114)). It has the same
 safeguards, runs on dispatch and on pull requests that change its own file,
 and feeds no ledger.
+
+<a id="assist-net-pool"></a>One manual exception to `CI_RUNNERS=hosted`: a
+dispatch with the `ignore_hosted_switch` input (off by default) runs this one
+proof on the pool without changing the variable, so no other job moves:
+
+```
+gh workflow run assist-net-pool.yml --ref main -f ignore_hosted_switch=true
+```
+
+Do not use it while karnataka is [drained for
+maintenance](#drain-maintenance-on-karnataka).
 
 | Pull request | `CI_RUNNERS` unset | `CI_RUNNERS=karnataka` |
 | --- | --- | --- |
