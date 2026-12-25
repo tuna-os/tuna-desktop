@@ -781,10 +781,10 @@ service could be covered or imitated. The shell would serve
 
 | Member | Signature | Meaning |
 | --- | --- | --- |
-| `Confirm` | `a{sv} → b` | Show the request. `true` only if the person pressed the confirming button |
+| `Confirm` | `a{sv} → b` | Show the request. `true` only if the person pressed the confirming button. A `Busy` error while a link offer is open |
 | `Cancel` | `() → ()` | Close the open dialog; `Confirm` returns `false` |
-| `ShowLink` | `s → ()` | Offer to copy a new public link; returns once the offer is shown |
-| `Warn` | `a{sv} → ()` | Say, in fixed text with the file's name, that the person must check its shares on the server |
+| `ShowLink` | `s → ()` | Offer to copy a new public link, naming its file and drive; returns once the offer is shown. Fails while the session is locked |
+| `Warn` | `a{sv} → ()` | Say, in fixed text with the file's name, that the person must check its shares on the server. While the session is locked, accepted and held until unlock |
 
 - **The answer is the reply to the service's own call.** There is nothing for a
   bus caller to call or emit to answer it. The service accepts a reply only to
@@ -829,6 +829,17 @@ service could be covered or imitated. The shell would serve
   confirmed. It checks the address itself, by the rules of `GetWebUrl`: an
   absolute `https` address with a host, no user name or password, and no
   whitespace or control characters.
+- *The link offer* names the file and the drive. The shell takes both from the
+  confirmation it has just answered with `true` for that connection, so
+  `ShowLink` takes only the address. The offer stays until the person copies or
+  closes it, at most 2 minutes. While it is open, the shell shows no other share
+  dialog: it refuses `Confirm` with a `Busy` error, which the service returns as
+  `Busy`. This also holds for a restarted service.
+- *Locked session.* `ShowLink` fails. If the session locks after the offer is
+  shown, the offer is hidden and returns after unlock; hidden, it still counts
+  as open, and its 2 minutes run on. The shell accepts and holds a `Warn` and
+  shows it after unlock. Neither the offer, the warning nor the file's name is
+  ever drawn on the lock screen.
 
 *What the person sees.* A system-modal dialog, titled for the operation (share,
 change access, remove access), with:
@@ -864,9 +875,15 @@ reorder text show as `�`. A path with such characters shows the same way.
 | No answer in 2 minutes | The shell closes the dialog and replies `false`. The service gives up after 130 seconds, calls `Cancel` and ignores a later reply: `Declined` |
 | The session is locked, or locks while the dialog is open | No dialog or it closes: `Declined` |
 | No prompter, one that fails a check, or no dialog can be shown (another desktop, Runa today) | `NoConfirmation`. There is no fallback to a notification, a terminal or a window of the service |
-| The prompter leaves the bus or replies with an error or another type | `NoConfirmation` |
+| The prompter leaves the bus or replies with another type or an error other than `Busy` | `NoConfirmation` |
 | The caller leaves the bus, or the drive is closed, before the request is sent | `Cancel`; nothing is sent |
-| Another confirmation is open, or a dialog closed without a confirmation in the last 10 seconds | `Busy`, without a dialog |
+| Another request is unfinished, a link offer is open, or a dialog closed without a confirmation in the last 10 seconds | `Busy`, without a dialog |
+
+A request is unfinished from the moment the service accepts a `Request…` until
+everything it leads to has ended: the dialog, the server call, the checks, any
+removal, and the replies to `ShowLink` and `Warn` or their timeouts (10 seconds
+each). The caller leaving or the drive closing after the request is sent does
+not end it.
 
 The 10 seconds start after every dialog that closes without a confirmation,
 whatever closed it: the person, the timeout, the lock, the caller leaving, the
@@ -914,12 +931,14 @@ Limit: nothing is stored, so if the service exits, crashes or is stopped (logout
 restart) after sending a request, the checks, `ShowLink`, any removal and `Warn`
 that have not happened never do. A share may then be other than confirmed, and a
 new public link may stay on the server without the person having been given it
-or told. It shows in Sharing and on the server's own page.
+or told. It shows in Sharing and on the server's own page. Likewise, a warning
+held for a locked session is lost if the shell exits before unlock.
 
 *The link.* A new public link is never returned to the caller, logged or stored.
 The service gives it only to `ShowLink` of the prompter that confirmed it, and
-only if it passes the checks of `GetWebUrl`, which the shell repeats. If the
-person closes the offer without copying, the link stays on the server.
+only if it passes the checks of `GetWebUrl`, which the shell repeats. Once the
+offer is shown, the link stays on the server, also if the person closes it
+without copying or its 2 minutes end.
 
 *What this does not stop.* A native program of the same user can do without the
 dialog (GOA's password). It can also get around or forge it:
@@ -979,13 +998,22 @@ compositor and a stand-in prompter:
   another connection, a second `ShowLink`, one that follows no confirmation and
   every address `GetWebUrl` would refuse;
 - the dialog is given what the server and the service's records say, the request
-  sent equals it, and no link or name is returned, stored or in output.
+  sent equals it, and no link or name is returned, stored or in output;
+- when the caller leaves, and separately when the drive closes, after the request
+  reaches the server and before it answers, the check, any removal and `Warn`
+  still happen;
+- a second request is `Busy` while the first is unfinished, and the shell refuses
+  `Confirm` while a link offer is open, also for a restarted service;
+- the link offer names the confirmed file;
+- on a locked session `ShowLink` fails and the link is removed, and `Warn` is
+  accepted and shown after unlock; a lock while an offer is open hides it until
+  unlock. Nothing of these is drawn on the lock screen.
 
 The real compositor needs its own tests that `ListShellNames` lists only the
 names of the live supervised shell, that `org.tuna.Shell.Identity` cannot be
 replaced, and that a nested or greeter compositor does not take it. The shell's
 dialog needs tests for what it shows, the focus, Escape, the delay, the timeout
-and the lock.
+and the lock, and its link offer for the 2 minute limit.
 
 *Review outcome:* not reviewed yet.
 
