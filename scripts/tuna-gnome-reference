@@ -121,7 +121,8 @@
 # --orca runs orca.js instead: GNOME 51's own Orca (screen reader) driven
 # through the dash, app grid, calendar and the Ctrl+Alt+Tab group switcher,
 # then the top bar, search, window previews, app grid tiles, quick settings,
-# Alt+Tab and a notification, with everything it says recorded in
+# Alt+Tab, a notification, the Run and Log Out dialogs and the lock screen,
+# with everything it says recorded in
 # DIR/spoken.log (default DIR target/gnome-reference-orca); the reference for
 # G-ORCA-SPEECH gates. It prints what Orca said at each step, keeps that as
 # DIR/spoken-report.txt, and fails when a step is missing or Orca said nothing.
@@ -154,7 +155,7 @@ while [ $# -gt 0 ]; do
         --keyring-prompt) SCRIPT=keyring-prompt.js; DONE='GREF keyring prompt done'; shift ;;
         --settings-scenes) SCRIPT=settings-scenes.js; DONE='GREF settings scenes done'; shift ;;
         --orca) SCRIPT=orca.js; DONE='GREF orca done'; shift ;;
-        --help|-h) sed -n '2,128p' "$0"; exit 0 ;;
+        --help|-h) sed -n '2,129p' "$0"; exit 0 ;;
         *) echo "tuna-gnome-reference: unknown argument $1" >&2; exit 1 ;;
     esac
 done
@@ -346,7 +347,8 @@ ORCA_STEPS=(overview dash-enter dash-first dash-second dash-close
     qs qs-next qs-next-2 qs-close
     switcher switcher-next switcher-release
     notify notify-focus notify-close
-    run-dialog run-dialog-close lock lock-prompt lock-type lock-leave)
+    run-dialog run-dialog-close logout-dialog logout-tab logout-tab-2 logout-close
+    lock lock-prompt lock-type lock-leave)
 # One GitHub notice from stdin: `notice TITLE`.
 notice() {
     local text
@@ -401,7 +403,7 @@ publish_orca_report() {
         report_part grid qs <<<"$shown" | notice "app grid tiles"
         report_part qs notify <<<"$shown" | notice "quick settings and switcher"
         report_part notify run-dialog <<<"$shown" | notice notification
-        report_part run-dialog "" <<<"$shown" | notice "run dialog and lock screen"
+        report_part run-dialog "" <<<"$shown" | notice "run dialog, log out and lock screen"
     fi
     return "$status"
 }

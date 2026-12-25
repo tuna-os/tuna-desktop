@@ -9,7 +9,9 @@
 // scripts/tuna-orca-speech-proof walks in Tuna Desktop: the top bar, the
 // overview search, the window previews, the app grid's tiles, quick settings,
 // Alt+Tab and a notification. Last, it opens and closes the Run dialog
-// (run-dialog, run-dialog-close) and walks the lock screen: lock, raise the
+// (run-dialog, run-dialog-close), opens the Log Out dialog, moves between its
+// buttons with Tab and leaves it with Escape (logout-dialog, logout-tab,
+// logout-tab-2, logout-close), and walks the lock screen: lock, raise the
 // unlock prompt (lock-prompt), type a throwaway string that is never
 // submitted (lock-type) and go back to the curtain (lock-leave). GDM here is
 // a stub, so the password question is set by this script. Each part starts
@@ -23,6 +25,7 @@ import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import * as ModalDialog from 'resource:///org/gnome/shell/ui/modalDialog.js';
 import * as Scripting from 'resource:///org/gnome/shell/ui/scripting.js';
 
 Gio._promisify(Gio.DBusConnection.prototype, 'call', 'call_finish');
@@ -188,6 +191,18 @@ async function notify() {
         null, Gio.DBusCallFlags.NONE, -1, null);
 }
 
+// Opens the Log Out dialog as gnome-session does, on the shell's own D-Bus
+// object: type 0 (log out), closing by itself after 60 seconds. This container
+// has no gnome-session (GDM and logind are stubs), so the quick-settings
+// "Log Out…" item has nobody to ask, and nothing here can be logged out.
+async function openLogoutDialog() {
+    await Gio.DBus.session.call('org.gnome.Shell',
+        '/org/gnome/SessionManager/EndSessionDialog',
+        'org.gnome.SessionManager.EndSessionDialog', 'Open',
+        new GLib.Variant('(uuuao)', [0, 0, 60, []]),
+        null, Gio.DBusCallFlags.NONE, -1, null);
+}
+
 export async function run() {
     try {
         await runSession();
@@ -325,6 +340,14 @@ async function runSession() {
     await showDesktop();
     await step('run-dialog', () => chord([Clutter.KEY_Alt_L, Clutter.KEY_F2]));
     await step('run-dialog-close', () => chord([Clutter.KEY_Escape]));
+    // The Log Out dialog. Only Tab and Escape: no button is ever activated.
+    await showDesktop();
+    await step('logout-dialog', openLogoutDialog);
+    await step('logout-tab', () => chord([Clutter.KEY_Tab]));
+    await step('logout-tab-2', () => chord([Clutter.KEY_Tab]));
+    await step('logout-close', () => chord([Clutter.KEY_Escape]));
+    if (Main.endSessionDialog.state !== ModalDialog.State.CLOSED)
+        throw new Error('Escape left the Log Out dialog up');
     await showDesktop();
     // The lock screen, as scripts/tuna-orca-speech-proof's G-ORCA-SPEECH-LOCK
     // walks it, up to the unlock: there is no PAM conversation to submit to.
