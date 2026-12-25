@@ -796,13 +796,22 @@ service could be covered or imitated. The shell would serve
   `org.tuna.Shell.SharePrompter` only if it is one of them. It calls that unique
   name, never the well-known one, and starts no prompter. So a genuine
   `tuna-shell-gtk` that a program started on a compositor of its own, to press
-  the button there, is not accepted: it declared nothing to this session's
-  compositor.
+  the button there, is not accepted: it declared nothing to the compositor that
+  owns `org.tuna.Shell.Identity`.
 - The compositor does not give these names to other programs today. It would
   serve `org.tuna.Shell.Identity1.ListShellNames` (`() → as`) under the name
   `org.tuna.Shell.Identity`, held from session start and not replaceable. The
   service calls the unique name that owns it, after checking that it runs the
   installed `tuna-compositor`.
+- *Only the hardware session.* A compositor takes `org.tuna.Shell.Identity` only
+  when it runs a person's session on its DRM backend: never nested (winit), and
+  never as the greeter. Otherwise, where no Tuna compositor runs (another
+  desktop), a program could start the genuine one nested in a compositor of its
+  own, which would take the name, start the genuine shell and feed it input, and
+  every check would pass. So a nested developer session cannot change shares.
+  That a program cannot make the genuine compositor run its DRM backend without
+  the real seat, for example with a seat daemon of its own (`SEATD_SOCK`), is
+  *(to verify)*.
 - *Executables.* The service checks the compositor and the prompter, and the
   shell checks that the caller of its four members runs the installed
   `tuna-clouddrive` and owns `org.tuna.CloudDrive`. Installed means the same
@@ -866,11 +875,13 @@ and at once put a dialog for another in the same place. The shell keeps the same
 pause itself, so restarting the service does not end it.
 
 *After a yes.* Just before sending, the service reads the file's id and the share
-again. If the file, or anything the dialog showed of the share or the recipient,
-is different, it sends nothing and the call is `Changed`. Otherwise it sends one
-request with exactly the confirmed values. Nothing is queued, retried or stored,
-so a restart or being offline loses the request, never repeats it. A
-confirmation is used once.
+again. Before a `POST` it also lists all the account's shares (`GET shares`
+without a path) and keeps their ids. If it cannot read or list these, it sends
+nothing: `Offline` or `Failed`. If the file, or anything the dialog showed of
+the share or the recipient, is different, it sends nothing and the call is
+`Changed`. Otherwise it sends one request with exactly the confirmed values.
+Nothing is queued, retried or stored, so a restart or being offline loses the
+request, never repeats it. A confirmation is used once.
 
 *After sending.* The call succeeds only if the server's state is what was
 confirmed. After a `POST` or a `PUT` the service reads the share and compares
@@ -878,10 +889,17 @@ the file, the kind, the recipient and the permissions (view is 1, edit is 3; the
 right to share on, which the server may give a public link, is not compared for
 a link). After a `DELETE` it lists the shares and requires the id to be gone.
 
+A share is *new* only if its id was not in the list made before the `POST` and
+the account made it. The `POST` is the only request after which the service may
+remove a share, and it removes only a new one. So a server that answers with a
+share that existed before cannot make the service delete something the person
+was never shown, or offer its link.
+
 | What happened | What the service does |
 | --- | --- |
 | The request never left, as the server could not be reached | `Offline`; nothing changed |
 | The server refused it | `Failed` if reading again shows no change, else `CheckShare` |
+| The answer to a `POST` names a share that is not new | `CheckShare`. Nothing is removed and no link is offered |
 | A new share grants more than was confirmed: another file, kind or recipient, or a permission that was not confirmed | Removes that share: `Failed`. If removing fails or is unclear, `CheckShare` |
 | A new share differs in any other way, or a changed one differs at all | `CheckShare`. It changes nothing more, as that change was not confirmed |
 | No clear answer (timeout, lost connection, server error, unreadable answer), or the check after it cannot be made | `CheckShare`. The request is not sent again |
@@ -892,9 +910,16 @@ these checks. For every `CheckShare` the service also calls `Warn`, so that the
 person is told even if the caller has gone or ignores the error. If the prompter
 has gone too, only the caller is told.
 
+Limit: nothing is stored, so if the service exits, crashes or is stopped (logout,
+restart) after sending a request, the checks, `ShowLink`, any removal and `Warn`
+that have not happened never do. A share may then be other than confirmed, and a
+new public link may stay on the server without the person having been given it
+or told. It shows in Sharing and on the server's own page.
+
 *The link.* A new public link is never returned to the caller, logged or stored.
 The service gives it only to `ShowLink` of the prompter that confirmed it, and
-only if it passes the checks of `GetWebUrl`, which the shell repeats.
+only if it passes the checks of `GetWebUrl`, which the shell repeats. If the
+person closes the offer without copying, the link stays on the server.
 
 *What this does not stop.* A native program of the same user can do without the
 dialog (GOA's password). It can also get around or forge it:
@@ -909,9 +934,13 @@ dialog (GOA's password). It can also get around or forge it:
   content and offer any `https` address to copy. That changes no share by
   itself, but can mislead. The prompter is not open to this, as its name must
   also be a declared one;
-- where no Tuna compositor runs, by owning `org.tuna.Shell.Identity` that way
-  and naming its own prompter. So `NoConfirmation` on another desktop holds only
-  against programs that do not do this.
+- while no compositor owns `org.tuna.Shell.Identity` (another desktop, or before
+  or after a Tuna session's compositor holds it), by owning it that way and
+  naming its own prompter. So `NoConfirmation` there holds only against programs
+  that do not do this;
+- by starting a genuine binary with an environment of its choice, which may
+  point the service or the shell at other settings, accounts or a proxy, so that
+  a dialog says something false.
 
 [ADR 0010](0010-same-uid-trusted-identity.md), still Proposed, puts such
 programs out of scope. The review has to accept this, and check that a sandboxed
@@ -930,20 +959,33 @@ compositor and a stand-in prompter:
 
 - each row of the first table sends no request, and each row of the second has
   its stated result, requests and `Warn`;
+- after a yes, a changed file, share or recipient, or a list of shares that
+  cannot be made, sends nothing;
+- a `POST` answered with a share that existed before removes nothing and offers
+  no link;
+- a folder, a file that is not `synced` or `online-only`, a share or recipient id
+  the server does not list, shares of other kinds and indistinguishable links
+  are refused without a dialog;
+- `FindRecipients` refuses one character and gives at most 20;
+- a name from the server with a control character or over 1024 bytes refuses the
+  request, and characters that reorder text, there or in a path, show as `�`;
 - after each way of closing a dialog without a confirmation, including the
   caller leaving and the timeout, the next request is `Busy` for 10 seconds, in
   the service and in the shell;
 - a reply or signal from another connection changes nothing;
-- a prompter whose name was not declared, or that fails the executable check,
-  gets no call, also on a bus without `ProcessFD`;
-- the shell refuses a caller that fails its check, a `ShowLink` that follows no
-  confirmation and every address `GetWebUrl` would refuse;
-- shares of other kinds and indistinguishable links are refused;
-- the request sent equals what the dialog was given; no link or name is in
-  output.
+- a compositor or prompter that fails the executable check, or a prompter whose
+  name was not declared, gets no call, also on a bus without `ProcessFD`;
+- the shell refuses a caller that fails its check, `Cancel` or `ShowLink` from
+  another connection, a second `ShowLink`, one that follows no confirmation and
+  every address `GetWebUrl` would refuse;
+- the dialog is given what the server and the service's records say, the request
+  sent equals it, and no link or name is returned, stored or in output.
 
-The shell's dialog needs its own tests for the focus, Escape, the delay and the
-lock.
+The real compositor needs its own tests that `ListShellNames` lists only the
+names of the live supervised shell, that `org.tuna.Shell.Identity` cannot be
+replaced, and that a nested or greeter compositor does not take it. The shell's
+dialog needs tests for what it shows, the focus, Escape, the delay, the timeout
+and the lock.
 
 *Review outcome:* not reviewed yet.
 

@@ -4173,7 +4173,11 @@ mod tests {
         let mut client = ControlClient::connect(&path).unwrap();
         let (mut peer, _) = listener.accept().unwrap();
         hello_from(&mut peer, &mut client, 97);
-        drop(peer);
+        // A child forked by a parallel test holds a copy until it execs.
+        let _inherited = peer.try_clone().unwrap();
+        // Not just a drop: that leaves the connection open while a copy of
+        // the socket lives.
+        peer.shutdown(std::net::Shutdown::Both).unwrap();
 
         assert!(matches!(
             client.focus_strip_column(1),
