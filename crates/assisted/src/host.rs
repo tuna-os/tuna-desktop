@@ -6,10 +6,12 @@ use std::time::{Duration, Instant};
 
 use iroh::endpoint::{Connection, Incoming, RecvStream, SendStream};
 use iroh::{Endpoint, EndpointAddr};
-use tokio::sync::{mpsc, OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{mpsc, watch, OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinSet;
-use tokio::time::{timeout_at, Instant as Deadline};
-use tuna_assist::{EndReason, Endpoints, Host, Invitation, Paired, PairingError, State, RUN_LIMIT};
+use tokio::time::{timeout, timeout_at, Instant as Deadline};
+use tuna_assist::{
+    ClaimError, EndReason, Endpoints, Host, Invitation, Paired, PairingError, State, RUN_LIMIT,
+};
 
 use crate::discovery::Subnet;
 use crate::mdns;
@@ -59,6 +61,8 @@ struct Shared<S> {
     invitation: Mutex<Invitation>,
     signer: S,
     events: mpsc::UnboundedSender<HostEvent>,
+    /// Set once a run has claimed the invitation: the others are to stop.
+    claimed: watch::Sender<bool>,
 }
 
 impl<S> Shared<S> {
@@ -123,6 +127,7 @@ impl<S: IdentitySigner + 'static> PairingHost<S> {
                 invitation: Mutex::new(invitation),
                 signer,
                 events: send,
+                claimed: watch::Sender::new(false),
             },
             events,
             announcer: None,
@@ -230,6 +235,15 @@ impl<S: IdentitySigner + 'static> PairingHost<S> {
         };
         // Before the endpoint closes.
         drop(announcement);
+        if result.is_ok() {
+            // Each helper that lost gets its refusal. A stalled one is not
+            // waited for longer than a delivery takes.
+            shared.claimed.send_replace(true);
+            let _ = timeout(wire::DELIVERY, async {
+                while runs.join_next().await.is_some() {}
+            })
+            .await;
+        }
         runs.shutdown().await;
         while let Ok(event) = events.try_recv() {
             report(event);
@@ -261,23 +275,31 @@ async fn connection<S: IdentitySigner>(
 ) -> Result<Paired, RunError> {
     let deadline = Deadline::now() + RUN_LIMIT;
     let timed_out = |_| RunError::Pairing(PairingError::TimedOut);
-    // Awaiting `Accepting` waits for the whole handshake. Never take the
-    // early-data path (`into_0rtt`): ADR 0023, requirement 12. Early data of a
-    // replayed handshake is then never read, because it never completes.
-    let accepting = incoming.accept().map_err(RunError::connection)?;
-    let connection = timeout_at(deadline, accepting)
-        .await
-        .map_err(timed_out)?
-        .map_err(RunError::connection)?;
-    let (mut send, mut recv) = timeout_at(deadline, connection.accept_bi())
-        .await
-        .map_err(timed_out)?
-        .map_err(RunError::connection)?;
-    let exchange = exchange(shared, &connection, &mut send, &mut recv, place);
-    let result = timeout_at(deadline, exchange)
-        .await
-        .map_err(timed_out)
-        .and_then(|result| result);
+    let lost = || RunError::Pairing(PairingError::Claim(ClaimError::AlreadyClaimed));
+    let mut claimed = shared.claimed.subscribe();
+    // Kept until a run starts, or else for as long as the connection is held.
+    let mut place = Some(place);
+    let opening = async {
+        // Awaiting `Accepting` waits for the whole handshake. Never take the
+        // early-data path (`into_0rtt`): ADR 0023, requirement 12. Early data
+        // of a replayed handshake is then never read, because it never
+        // completes.
+        let accepting = incoming.accept().map_err(RunError::connection)?;
+        let connection = accepting.await.map_err(RunError::connection)?;
+        let streams = connection.accept_bi().await;
+        let (send, recv) = streams.map_err(RunError::connection)?;
+        Ok::<_, RunError>((connection, send, recv))
+    };
+    let (connection, mut send, mut recv) = tokio::select! {
+        opened = timeout_at(deadline, opening) => opened.map_err(timed_out)??,
+        // No stream yet, so there is nothing to send a refusal on.
+        () = until_claimed(&mut claimed) => return Err(lost()),
+    };
+    let exchange = exchange(shared, &connection, &mut send, &mut recv, &mut place);
+    let result = tokio::select! {
+        result = timeout_at(deadline, exchange) => result.map_err(timed_out).and_then(|r| r),
+        () = until_claimed(&mut claimed) => Err(lost()),
+    };
     match result {
         Ok((paired, last)) => {
             // Claimed now, whether or not the last message arrives.
@@ -293,13 +315,19 @@ async fn connection<S: IdentitySigner>(
     }
 }
 
+/// Returns once a run has claimed the invitation.
+async fn until_claimed(claimed: &mut watch::Receiver<bool>) {
+    // It fails only if the sender is gone, and the sender outlives every run.
+    let _ = claimed.wait_for(|claimed| *claimed).await;
+}
+
 /// The handshake up to the claim. Returns message 6, still to be sent.
 async fn exchange<S: IdentitySigner>(
     shared: &Shared<S>,
     connection: &Connection,
     send: &mut SendStream,
     recv: &mut RecvStream,
-    place: OwnedSemaphorePermit,
+    place: &mut Option<OwnedSemaphorePermit>,
 ) -> Result<(Paired, Vec<u8>), RunError> {
     // Both keys are the connection's own, never taken from a message.
     let helper_endpoint = *connection.remote_id().as_bytes();
@@ -310,7 +338,7 @@ async fn exchange<S: IdentitySigner>(
     let first = wire::read(recv).await?;
     let (host, second) = Host::start(&mut shared.invitation(), ends, &first, Instant::now())?;
     // A run has started: the invitation now limits how many there are.
-    drop(place);
+    drop(place.take());
     let _ = shared.events.send(HostEvent::Started { helper_endpoint });
     wire::write(send, &second).await?;
     let third = wire::read(recv).await?;
@@ -327,10 +355,11 @@ mod tests {
     use std::net::Ipv4Addr;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    use iroh::endpoint::{ConnectOptions, QuicTransportConfig, VarInt};
     use p2panda_core::{Signature, SigningKey, VerifyingKey};
     use tokio::task::JoinHandle;
     use tokio::time::timeout;
-    use tuna_assist::{InvitationCode, SigningRequest, LIFETIME, MAX_ATTEMPTS};
+    use tuna_assist::{Helper, InvitationCode, SigningRequest, LIFETIME, MAX_ATTEMPTS};
 
     use super::*;
     use crate::{pair, FoundHost, HostList, SignError, Subnet};
@@ -436,6 +465,86 @@ mod tests {
             .unwrap();
         outcome(run).await.unwrap();
         assert_eq!(probe.counts(), (1, 1));
+    }
+
+    /// A connection of our own to `host`, to leave hanging. It takes no more
+    /// than `window` bytes on a stream that it does not read.
+    async fn hanging(host: &FoundHost, window: u32) -> (Endpoint, Connection) {
+        let endpoint = wire::endpoint(Some(loopback()), Vec::new()).await.unwrap();
+        let transport = QuicTransportConfig::builder()
+            .stream_receive_window(VarInt::from_u32(window))
+            .build();
+        let key = iroh::PublicKey::from_bytes(&host.endpoint_key()).unwrap();
+        let address = iroh::TransportAddr::Ip(host.addresses()[0]);
+        let connection = endpoint
+            .connect_with_opts(
+                EndpointAddr::from_parts(key, [address]),
+                PAIRING_ALPN,
+                ConnectOptions::new().with_transport_config(transport),
+            )
+            .await
+            .unwrap()
+            .await
+            .unwrap();
+        (endpoint, connection)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_claimed_invitation_is_unannounced_before_a_stalled_loser_is_given_up() {
+        let (mut host, code) = host(Instant::now()).await;
+        let probe = Probe::default();
+        probe.watch(&mut host);
+        let target = found(&host);
+        let run = run(host);
+        let code = code.unwrap();
+        // Room for message 2 and nothing more, so no refusal can follow it.
+        let (endpoint, connection) = hanging(&target, 50).await;
+        let (mut send, _recv) = connection.open_bi().await.unwrap();
+        let ends = Endpoints {
+            own: *endpoint.id().as_bytes(),
+            peer: target.endpoint_key(),
+        };
+        let identity = SigningKey::generate().verifying_key();
+        let (_loser, first) = Helper::start(
+            code.parse().unwrap(),
+            target.invitation(),
+            ends,
+            identity,
+            Instant::now(),
+        )
+        .unwrap();
+        wire::write(&mut send, &first).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+
+        let helper = Key(SigningKey::generate());
+        let began = Instant::now();
+        pair(&target, code.parse().unwrap(), &helper, Some(loopback()))
+            .await
+            .unwrap();
+        probe.until((1, 1)).await;
+        // Well within the time the loser's refusal is given.
+        assert!(began.elapsed() < wire::DELIVERY);
+        assert!(!run.is_finished(), "the loser is still being told");
+        outcome(run).await.unwrap();
+        assert!(began.elapsed() < RUN_LIMIT);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn announcing_stops_on_expiry_while_a_connection_lives_on() {
+        // Two seconds of its lifetime are left.
+        let made = Instant::now()
+            .checked_sub(LIFETIME - Duration::from_secs(2))
+            .unwrap();
+        let (mut host, _) = host(made).await;
+        let probe = Probe::default();
+        probe.watch(&mut host);
+        let target = found(&host);
+        let run = run(host);
+        let _silent = hanging(&target, 0).await;
+        probe.until((1, 1)).await;
+        assert!(!run.is_finished(), "the silent connection is still served");
+        let ended = HostError::Ended(EndReason::Expired);
+        assert_eq!(outcome(run).await.unwrap_err(), ended);
     }
 
     #[tokio::test(flavor = "multi_thread")]
