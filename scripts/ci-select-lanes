@@ -706,6 +706,7 @@ OWNED = [
     ("scripts/lib/tuna-window-lifecycle-client.py", ["gtk-shell"]),
     ("scripts/lib/tuna-x11-icon-geometry-client.py", ["gtk-shell"]),
     ("scripts/lib/tuna-x11-modal-client.py", ["gtk-shell"]),
+    ("scripts/lib/tuna-x11-lifecycle-client.py", ["gtk-shell"]),
     ("tests/gnome-reference/motion-reference.json", ["gtk-shell"]),
     # G-WORKSPACE-SLIDE-GNOME51 (#596).
     ("tests/gnome-reference/workspace-motion-reference.json", ["gtk-shell"]),
