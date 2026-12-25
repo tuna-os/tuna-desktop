@@ -5,10 +5,21 @@ edition = "2021"
 license.workspace = true
 description = "org.tuna.CloudDrive: the cloud drive contract and sync core, with the engine behind a trait (ADR 0020, #1977)"
 
+[features]
+# Builds tests/mount.rs, which makes real FUSE mounts.
+mount-tests = []
+
+[[test]]
+name = "mount"
+required-features = ["mount-tests"]
+
 [dependencies]
 base64 = "0.23"
 blocking = "1"
 futures-lite = "2"
+# The read-only mount. No default features: it speaks the protocol in Rust,
+# links no libfuse and mounts through fusermount3 (ADR 0020).
+fuser = { version = "0.23.0", default-features = false }
 percent-encoding = "2"
 roxmltree = "0.21"
 rustix.workspace = true

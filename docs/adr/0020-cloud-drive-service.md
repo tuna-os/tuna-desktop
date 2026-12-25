@@ -1487,20 +1487,31 @@ open call, not a file on disk.
    above).
 2. Done: a file watch that wakes the timer, so that a local change syncs soon
    (When a sync runs, above).
-3. Placeholders on disk, and the document portal. Designed; only 3a-1 is done,
-   of the sub-slices 3a to 3g under [Placeholders on disk](#placeholders-on-disk).
+3. Placeholders on disk, and the document portal. Designed; only 3a-1 and
+   3a-2a are done, of the sub-slices 3a to 3g under
+   [Placeholders on disk](#placeholders-on-disk). A read-only mount exists in
+   the library and nothing in the service uses it.
 4. Emblems and conflict notifications in Files.
 5. OneDrive and Google Drive. rclone is still the candidate, and its open
    questions below come first.
 
 ## Placeholders on disk
 
-**Decided; only sub-slice 3a-1 is implemented.** This is the design of next
-slice 3. Of what follows, only the public root and content folder apart, size
-and time in listings, and the catalogue in memory exist. Nothing is mounted:
-today a placeholder is not on disk. Where it says *unverified*, it
-is a reading of source or documentation, or an expectation, that nobody has
-tried.
+**Decided; only sub-slices 3a-1 and 3a-2a are implemented.** This is the design
+of next slice 3. Of what follows, only the public root and content folder apart,
+size and time in listings, the catalogue in memory and a read-only mount of them
+exist. The mount is in the library
+([`mount`](../../crates/clouddrive/src/mount.rs)) and nothing in the service
+uses it: today a placeholder is not on disk for anyone. Where it says
+*unverified*, it is a reading of source or documentation, or an expectation,
+that nobody has tried.
+
+The mount of 3a-2a differs from the design below in this. It is mounted
+read-only (`ro`), so the kernel refuses every change with `EROFS`, the `EPERM`
+cases of [Operations](#operations) too. It shows no extended attributes, and a
+download does not set the content file's time to the remote one. The core does
+not yet leave open files alone (3d). A process waiting for a download cannot
+interrupt it.
 
 ### Mechanism
 
@@ -1812,10 +1823,15 @@ running, reads a file after the service was killed and restarted.
 
 - [`fuser`](https://github.com/cberner/fuser), MIT. Version 0.23.0 needs Rust
   1.85 and links no libfuse, so building needs no new system package. It speaks
-  the protocol in Rust and mounts through `fusermount3`. Its README says that it
-  is now developed mainly by a coding agent, so the version is pinned in
-  `Cargo.lock` and updates are reviewed. Its dependency tree and interrupt and
-  threading behaviour are *unverified* until the first sub-slice builds it.
+  the protocol in Rust and mounts through `fusermount3` (or with `mount(2)`
+  where the process may). Its README says that it is now developed mainly by a
+  coding agent, so the version is pinned in `Cargo.lock` and updates are
+  reviewed. Without default features it adds `fuser`, `nix` 0.32 and their
+  `log`, `parking_lot`, `smallvec`, `zerocopy`, `bitflags`, `libc` and
+  `memoffset`, of which `nix` and `fuser` are new to the lockfile. It answers
+  requests on one thread, so the mount downloads on another. Its interrupt
+  behaviour is *unverified*. It logs through `log`, and may log names at debug
+  level: the service installs no logger, and must not without filtering it.
 - Runtime: `/dev/fuse` and `fusermount3` (package `fuse3`). Since FUSE is
   optional, the .deb and Fedora packages add `fuse3` to `Recommends`, and Arch
   to `optdepends` (package names on Fedora and Arch *unverified*).
@@ -1830,18 +1846,22 @@ running, reads a file after the service was killed and restarted.
 
 ### Sub-slices
 
-Each is one pull request, leaves the default unchanged, and adds its gate to the
-parity ledger. Tests of a real mount are marked
-`#[ignore = "needs /dev/fuse and fusermount3; run with --ignored"]`, so a plain
-`cargo test` names why it skipped them. CI runs them with `--ignored` in a new
-job of the `desktop-proofs` lane, pinned to a hosted `ubuntu-24.04` runner with
-`fuse3` installed, where a missing `/dev/fuse` fails the job. That the hosted
-runner allows the mount is *unverified*.
+Each is one pull request, leaves the default unchanged, and adds its gate to
+the parity ledger. Tests of a real mount need `/dev/fuse` and `fusermount3`, so
+they are in a test target of their own, `crates/clouddrive/tests/mount.rs`,
+built only with the `mount-tests` feature. A plain `cargo test` or `cargo
+clippy --all-targets` leaves it out without saying so. Run it with `cargo test
+-p tuna-clouddrive --features mount-tests --test mount`. They are not marked
+`#[ignore]`: the `ratchet` check counts those against a budget. The
+`clouddrive-mount` job of the `desktop-proofs` lane lints the target and runs
+it, on a hosted `ubuntu-24.04` runner with `fuse3` installed, where the mounts
+work and a missing `/dev/fuse` fails the job.
 
 | # | Scope | Named cargo tests | Gate |
 | --- | --- | --- | --- |
 | 3a-1 (done) | Public root and content folder apart; size and time in listings; a catalogue in memory, without web-only items. No mount. Mock remote and WebDAV test server | `crates/clouddrive/tests/catalogue.rs`, `the_content_folder_is_watched_and_not_the_public_root` | `G-CLOUDDRIVE-CATALOGUE-CORE` |
-| 3a-2 | Read-only mount of the catalogue, `open` downloads; `--placeholders`, which mounts only a newly made, empty drive folder; the layout record, by which a `mounted` folder is mounted again and never taken for a real one; the CI job with `/dev/fuse`. Mock remote | `mount_listing_and_stat_download_nothing`, `mount_open_downloads_the_whole_file`, `mount_open_offline_fails_and_creates_nothing`, `mount_refuses_writes`, `mount_leaves_web_only_items_out`, `a_mounted_folder_without_the_option_opens_no_drive`, `a_mounted_folder_cannot_be_removed` | `G-CLOUDDRIVE-MOUNT` |
+| 3a-2a (done) | Read-only mount of the catalogue as a library feature, `open` downloads; the CI job with `/dev/fuse`. Mock remote. The service does not use it | `mount_listing_and_stat_download_nothing`, `mount_open_downloads_the_whole_file`, `mount_open_offline_fails_and_creates_nothing`, `mount_refuses_writes`, `mount_leaves_web_only_items_out`, `mount_stat_of_an_unknown_size_fails` | `G-CLOUDDRIVE-MOUNT` |
+| 3a-2b | `--placeholders`, which mounts only a newly made, empty drive folder; the layout record, by which a `mounted` folder is mounted again and never taken for a real one | `a_mounted_folder_without_the_option_opens_no_drive`, `a_mounted_folder_cannot_be_removed` | `G-CLOUDDRIVE-MOUNT` |
 | 3b | Stored catalogue and stable inode numbers | `catalogue_lists_offline_after_a_restart`, `inode_numbers_survive_a_restart_and_a_download`, `lost_catalogue_keeps_local_files` | `G-CLOUDDRIVE-MOUNT-CATALOGUE` |
 | 3c | Download limit, background readers, `.nomedia` | `opens_beyond_the_download_limit_fail`, `pin_is_not_limited`, `a_thumbnailer_open_downloads_nothing` | `G-CLOUDDRIVE-MOUNT-LIMIT` |
 | 3d | Writes, truncate, replace, delete and rename of files and folders as above; open files are left alone; `.xdp-*` left out | `mount_write_uploads`, `mount_replace_of_an_online_only_file_keeps_both`, `mount_delete_and_rename_change_nothing_remote`, `sync_leaves_an_open_file_alone`, `mount_refuses_to_remove_or_rename_a_server_folder`, `a_new_file_at_a_freed_name_takes_its_base`, `stand_ins_act_as_in_a_real_folder`, `portal_temporary_files_are_not_uploaded` | `G-CLOUDDRIVE-MOUNT-WRITE` |
