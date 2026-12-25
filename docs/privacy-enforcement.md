@@ -102,8 +102,8 @@ or qualify camera hardware. The receipt records the publisher executable
 hash, shipped metadata hashes, fixture override, and observed transitions.
 
 Graph leg (`crates/shell-gtk/src/privacy.rs`,
-`audio_state.rs::privacy_scan`, wired into the `pw-dump --monitor`
-loop in `services.rs`): on every graph event and every settings
+`audio_state.rs::privacy_scan`, carried out by `privacy_enforcer.rs`
+from the `pw-dump --monitor` loop in `services.rs`): on every graph event and every settings
 change, the shell mutes what the policy requires and destroys
 what must not exist:
 
@@ -113,7 +113,11 @@ what must not exist:
 - Sound output disabled: every `Audio/Sink` reads muted, same
   re-mute shape.
 - Camera disabled: video sources identified by v4l2/libcamera provider properties and their linked capture streams
-  linked to them are destroyed, existing and newly appearing. An
+  linked to them are to be destroyed, existing and newly appearing.
+  **This doesn't take effect**: the shell's executor calls `core.destroy_object` on the
+  node it bound, which ends its own binding, and the node stays in the graph
+  (seen with a stand-in `v4l2` node in both shells, 2026-12-24). The live test destroys
+  with `pw-cli` instead, so it doesn't show this. The portal's denial above does work. An
   unlinked capture stream captures nothing and is left alone, and
   a stream wired to anything but a camera (a screen-share feed)
   is never touched.
