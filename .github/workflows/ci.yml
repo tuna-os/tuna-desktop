@@ -5016,6 +5016,7 @@ jobs:
       # file chooser and its document grants (V-PICKER-FLATPAK),
       # V-SWITCH-MONITOR: the Super+P popup mirroring and joining the two heads,
       # V-WORKSPACES-SETTINGS: GNOME Settings' Multitasking page worked by keys,
+      # V-MULTITASKING-SETTINGS-APPS-EDGES: its App Switching and Window Resize,
       # V-REMOVABLE-MEDIA: hotplugged USB sticks through automount and autorun
       # and V-MOUNT-HANDLER: a GTK app unmounting a busy one through gvfs and the
       # shell's dialog (their FAT images need the runner's own mkfs.vfat and mcopy);

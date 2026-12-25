@@ -194,6 +194,7 @@ class Run(unittest.TestCase):
                     run_background_stock=lambda lane: ['light: magenta'],
                     run_picker_outputs=lambda lane: ['x11: dialog off its output'],
                     run_workspaces_settings=lambda lane: ['window not migrated'],
+                    run_apps_edges_settings=lambda lane: ['no tile preview'],
                     run_ime=lambda lane: ['compose: no preedit'],
                     run_shortcut_inhibit=lambda lane: ['deny: granted'],
                     run_viewporter=lambda lane: ['wrong pixel'],
@@ -201,17 +202,18 @@ class Run(unittest.TestCase):
             app.run(guest, lambda: guest, out, lambda gate, ok, desc: recorded.append((gate, ok, desc)), 'unused')
         self.assertEqual([gate for gate, _, _ in recorded], list(app.GATES))
         self.assertIn(('V-INTROSPECT-X11', False, 'no X11 window'), recorded)
-        self.assertEqual(recorded[-18], ('V-PICKER-FLATPAK', False, 'OpenFile accept: no grant'))
-        self.assertEqual(recorded[-17], ('V-PICKER-TEARDOWN', False, 'x11 caller-exit: unmeasured'))
-        self.assertEqual(recorded[-16], ('V-CAPTURE-LOCK', False, 'lock-revokes: failed'))
-        self.assertEqual(recorded[-15], ('V-REMOTE-LOCK', False, 'stays-revoked: failed'))
-        self.assertEqual(recorded[-14][0:2], ('V-GLOBAL-SHORTCUTS', True))
-        self.assertEqual(recorded[-13], ('V-SWITCH-MONITOR', False, 'Mirror never applied'))
-        self.assertEqual(recorded[-12][0:2], ('V-SCALE-MIXED', True))
-        self.assertEqual(recorded[-11], ('V-BACKGROUND-OUTPUTS', False, 'spanned: repeated'))
-        self.assertEqual(recorded[-10], ('V-BACKGROUND-STOCK', False, 'light: magenta'))
-        self.assertEqual(recorded[-9], ('V-PICKER-OUTPUTS', False, 'x11: dialog off its output'))
-        self.assertEqual(recorded[-8], ('V-WORKSPACES-SETTINGS', False, 'window not migrated'))
+        self.assertEqual(recorded[-19], ('V-PICKER-FLATPAK', False, 'OpenFile accept: no grant'))
+        self.assertEqual(recorded[-18], ('V-PICKER-TEARDOWN', False, 'x11 caller-exit: unmeasured'))
+        self.assertEqual(recorded[-17], ('V-CAPTURE-LOCK', False, 'lock-revokes: failed'))
+        self.assertEqual(recorded[-16], ('V-REMOTE-LOCK', False, 'stays-revoked: failed'))
+        self.assertEqual(recorded[-15][0:2], ('V-GLOBAL-SHORTCUTS', True))
+        self.assertEqual(recorded[-14], ('V-SWITCH-MONITOR', False, 'Mirror never applied'))
+        self.assertEqual(recorded[-13][0:2], ('V-SCALE-MIXED', True))
+        self.assertEqual(recorded[-12], ('V-BACKGROUND-OUTPUTS', False, 'spanned: repeated'))
+        self.assertEqual(recorded[-11], ('V-BACKGROUND-STOCK', False, 'light: magenta'))
+        self.assertEqual(recorded[-10], ('V-PICKER-OUTPUTS', False, 'x11: dialog off its output'))
+        self.assertEqual(recorded[-9], ('V-WORKSPACES-SETTINGS', False, 'window not migrated'))
+        self.assertEqual(recorded[-8], ('V-MULTITASKING-SETTINGS-APPS-EDGES', False, 'no tile preview'))
         self.assertEqual(recorded[-7], ('V-REMOVABLE-MEDIA', False, 'ask: never mounted'))
         self.assertEqual(recorded[-6], ('V-MOUNT-HANDLER', False, 'busy: no dialog'))
         self.assertEqual(recorded[-5], ('V-ENCRYPTED-MEDIA', False, 'unlock: no dialog'))
@@ -1499,6 +1501,122 @@ class WorkspacesSettings(unittest.TestCase):
             lane.close()
         self.assertIn('cleanup: AppError: wm-multitasking: ValueError: invalid', '; '.join(failures))
         self.assertEqual((guest.values['dynamic-workspaces'], guest.values['workspaces-only-on-primary']), (True, True))
+
+
+class AppsEdgesGuest(MultitaskingGuest):
+    """MultitaskingGuest's page with the App Switching and Window Resize
+    controls, an Alt+Tab switcher and title bar drags."""
+    PAGE = (('Hot Corner', 'list item'), ('Window Resize', 'list item'), ('Window Resize', 'switch'),
+            ('Include apps from all workspaces', 'list item'),
+            ('Include apps from the current workspace only', 'list item'))
+
+    def __init__(self, broken=None, edge_tiling=True, stored=''):
+        super().__init__(broken)
+        self.edge_tiling, self.grab, self.switcher = edge_tiling, None, False
+        self.stored = {'edge-tiling': '' if edge_tiling else 'false', 'current-workspace-only': stored}
+        self.next_other = self.OTHER
+
+    def scene(self):
+        preview = None
+        if self.grab and self.pointer[0] <= 2 and self.broken != 'no preview' and (
+                self.edge_tiling or self.broken == 'preview while off'):
+            preview = {'window': self.grab[0], 'rect': [0, 32, 640, 768]}
+        base = super().scene()
+        base['multitasking']['edge_tiling'] = self.edge_tiling
+        return {**base, 'tile_preview': preview, 'interactive_move_window': self.grab and self.grab[0]}
+
+    def cmd(self, command, **args):
+        event = args.get('events', [{}])[0]
+        if command != 'input-send-event' or event['type'] != 'btn':
+            return super().cmd(command, **args)
+        if event['data']['down']:
+            self.press()
+            ident = self.focused
+            x, y, width, _ = self.windows[ident]['rect']
+            # A title bar, not the click that focuses Settings.
+            if ident == self.next_other and self.broken != 'no drag':
+                self.grab = (ident, self.pointer[0] - x, self.pointer[1] - y)
+        elif self.grab:
+            ident, dx, dy = self.grab
+            self.grab = None
+            rect = self.windows[ident]['rect']
+            tiles = self.edge_tiling and self.broken != 'not tiled' or self.broken == 'tiles while off'
+            if self.pointer[0] <= 2 and tiles:
+                self.windows[ident]['rect'] = [0, 32, 640, 768]
+            else:
+                self.windows[ident]['rect'] = [round(self.pointer[0] - dx), round(self.pointer[1] - dy), *rect[2:]]
+
+    def keys(self, *names, hold_ms=80):
+        if 'alt' in self.held:
+            self.switcher = names == ('tab',)
+            return
+        if names == ('ret',) and self.focused == self.SETTINGS:
+            name, _ = self.PAGE[self.at_row]
+            if name == 'Window Resize':
+                if self.broken != 'settings dead':
+                    self.edge_tiling = not self.edge_tiling
+                    self.stored['edge-tiling'] = str(self.edge_tiling).lower()
+                return
+            if name.startswith('Include apps'):
+                if self.broken != 'switcher ignores':
+                    self.stored['current-workspace-only'] = str(name.endswith('only')).lower()
+                return
+        super().keys(*names, hold_ms=hold_ms)
+
+    def run(self, action, *args, timeout=60):
+        if action == 'wm-apps-edges':
+            if args[0] == 'get':
+                return dict(self.stored)
+            self.stored[args[1]] = args[2]
+            if args[1] == 'edge-tiling':
+                self.edge_tiling = args[2] != 'false'
+            return {args[1]: args[2]}
+        if action == 'wm-shell-tree':
+            assert self.switcher and 'alt' in self.held, 'the switcher is read while it is up'
+            current = self.stored['current-workspace-only'] == 'true'
+            names = {self.SETTINGS: 'Settings', self.next_other: 'Tuna VM gates modal-parent'}
+            return {'nodes': [{'role': 'list item', 'name': names[i]} for i in self.windows
+                              if not current or self.windows[i]['workspace'] == self.active]}
+        return super().run(action, *args, timeout=timeout)
+
+
+class AppsEdgesSettings(unittest.TestCase):
+    """V-MULTITASKING-SETTINGS-APPS-EDGES (#337)."""
+    def drive(self, broken=None, **options):
+        guest = AppsEdgesGuest(broken, **options)
+        before = (dict(guest.stored), guest.edge_tiling)
+        with tempfile.TemporaryDirectory() as out, mock.patch.object(app, 'time', Clock()):
+            lane = app.Lane(guest, lambda: guest, out, None, 'unix:path=/unused')
+            failures = lane.run_apps_edges_settings()
+            lane.close()
+            evidence = json.loads((Path(out) / 'app-integration/multitasking-apps-edges.json').read_text())
+        self.assertEqual((guest.windows, guest.held, (guest.stored, guest.edge_tiling)), ({}, set(), before),
+                         'everything is put back')
+        return failures, evidence
+
+    def test_the_page_drives_app_inclusion_and_edge_tiling(self):
+        for options in ({}, {'edge_tiling': False, 'stored': 'true'}):
+            with self.subTest(options):
+                failures, evidence = self.drive(**options)
+                self.assertEqual(failures, [])
+                self.assertEqual([len(step['items']) for step in evidence['app_switching']], [2, 1, 2])
+                self.assertEqual(evidence['edge_tiling_on']['after'], [0, 32, 640, 768])
+                self.assertEqual(evidence['edge_tiling_off']['after'][2:], evidence['edge_tiling_off']['before'][2:])
+
+    def test_each_missing_behaviour_fails(self):
+        for broken, message in (
+                ('settings dead', 'did not reach the compositor'),
+                ('switcher ignores', 'the app switcher lists'),
+                ('preview while off', 'a tile preview showed with edge tiling off'),
+                ('tiles while off', 'not dropped floating'),
+                ('no preview', 'no tile preview'),
+                ('not tiled', 'not tiled on the left half'),
+                ('no drag', 'the window is not being moved')):
+            with self.subTest(broken):
+                failures, evidence = self.drive(broken)
+                self.assertIn(message, '; '.join(failures))
+                self.assertIn('failure_scene', evidence)
+                self.assertIn('focus_tree', evidence)
 
 
 class TeardownGuest(PickerGuest):
