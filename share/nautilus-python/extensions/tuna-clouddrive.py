@@ -1,18 +1,21 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # SPDX-FileCopyrightText: Tuna OS contributors
 
-"""Files: "Open in Browser", "Copy Link" and "Version History" for cloud files.
+"""Files: "Open in Browser", "Copy Link", "Version History" and "Sharing" for
+cloud files.
 
 A nautilus-python extension over the cloud drive service's D-Bus interface,
 org.tuna.CloudDrive1 (docs/adr/0020-cloud-drive-service.md). The first two use
 the address of the page the file already has; neither creates a sharing link.
 Version History lists the file's earlier versions in a dialog and restores one
-after a confirmation.
+after a confirmation. Sharing lists the shares of the file in a dialog; it is
+read-only and cannot change who can see the file.
 
 The menu is built on Files's UI thread, so it only reads the list of cloud
 folders kept from when the service appeared on the bus. Every call is
 asynchronous and none starts the service. An address, a version id or an
-error's own text is never logged or shown.
+error's own text is never logged or shown, and a share's name is shown as plain
+text but never logged.
 
 The packages install it beside the service. Nothing starts the service yet, so
 the items appear only while someone runs it. It has not been tested inside a
@@ -47,10 +50,12 @@ NAME = "org.tuna.CloudDrive"
 PATH = "/org/tuna/CloudDrive"
 INTERFACE = "org.tuna.CloudDrive1"
 ERROR_PREFIX = "org.tuna.CloudDrive.Error."
-# Milliseconds. GetWebUrl and ListVersions may wait for the storage service.
+# Milliseconds. GetWebUrl, ListVersions and ListShares may wait for the storage
+# service.
 LIST_TIMEOUT = 10_000
 WEB_URL_TIMEOUT = 30_000
 VERSIONS_TIMEOUT = 30_000
+SHARES_TIMEOUT = 30_000
 # G_MAXINT: no timeout. RestoreVersion may download the whole file.
 RESTORE_TIMEOUT = 2**31 - 1
 NOTIFY_TIMEOUT = 5_000
@@ -86,6 +91,18 @@ RESTORE_MESSAGES = {
 RESTORE_OTHER_MESSAGE = ("Something went wrong. The version may have been restored. "
                          "Check the file before you try again.")
 RESTORED_MESSAGE = "The version was restored."
+
+SHARES_MESSAGES = {
+    "NoSharing": "Sharing is not available for this file.",
+    "Offline": MESSAGES["Offline"],
+    "NotFound": MESSAGES["NotFound"],
+}
+SHARE_KINDS = {"person": "Person", "group": "Group",
+               "public-link": "Anyone with the link"}
+SHARE_ACCESS = {"view": "can view", "edit": "can edit"}
+# The list has only the file's own shares, so it never tells who cannot see it.
+SHARES_CAVEAT = ("Only shares of this file itself are listed. Others may still have "
+                 "access, for example through a shared folder.")
 
 
 # --- checks -----------------------------------------------------------------
@@ -155,6 +172,14 @@ def version_text(modified, size):
     except (OverflowError, OSError, ValueError):  # the service's number
         when = "Unknown date"
     return f"{when} \u2014 {size_text(size)}"
+
+
+def share_row(kind, access, name):
+    """A share as (its kind and access, the recipient's name or empty). The
+    name stays apart, so that it cannot pose as the rest of the row."""
+    text = (f"{SHARE_KINDS.get(kind, 'Other share')} \u2014 "
+            f"{SHARE_ACCESS.get(access, 'access unknown')}")
+    return text, "" if kind == "public-link" else name
 
 
 # --- actions ----------------------------------------------------------------
@@ -284,6 +309,26 @@ class CloudDrive:
         try:
             self.call("ListVersions", GLib.Variant("(s)", (path,)), "(a(sxt))",
                       VERSIONS_TIMEOUT, answered)
+        except Exception as error:
+            failed(error)
+
+    def show_shares(self, path):
+        """Ask for the shares of path and show them. Never raises; a failure is
+        one notification."""
+        def failed(error=None):
+            notify(self.connection, "Could not show the sharing",
+                   failure_message(error, SHARES_MESSAGES))
+
+        def answered(connection, result):
+            try:
+                shares, = connection.call_finish(result).unpack()
+                show_sharing(Sharing(path, shares))
+            except Exception as error:
+                failed(error)
+
+        try:
+            self.call("ListShares", GLib.Variant("(s)", (path,)), "(a(sss))",
+                      SHARES_TIMEOUT, answered)
         except Exception as error:
             failed(error)
 
@@ -455,6 +500,72 @@ def show_history(history):
     HistoryWindow(history, Gtk).window.present()
 
 
+# --- sharing ----------------------------------------------------------------
+
+
+class Sharing:
+    """The shares of one file, as the dialog shows them."""
+
+    def __init__(self, path, shares):
+        self.path = path
+        self.rows = [share_row(*share) for share in shares]
+        found = "" if self.rows else "No shares of this file itself were found. "
+        self.summary = found + SHARES_CAVEAT
+
+
+class SharingWindow:
+    """The read-only GTK 4 dialog of a Sharing."""
+
+    def __init__(self, sharing, gtk, pango):
+        self.window = gtk.Window(title="Sharing", default_width=420, default_height=360)
+        box = gtk.Box(orientation=gtk.Orientation.VERTICAL, spacing=12,
+                      margin_top=12, margin_bottom=12, margin_start=12, margin_end=12)
+
+        # A Label shows plain text: a name is never read as markup. A long one
+        # without spaces wraps too.
+        def label(text):
+            return gtk.Label(label=text, wrap=True, wrap_mode=pango.WrapMode.WORD_CHAR,
+                             xalign=0)
+
+        name = label(pathlib.PurePosixPath(sharing.path).name)
+        name.add_css_class("heading")
+        box.append(name)
+        box.append(label(sharing.summary))
+
+        rows = gtk.ListBox(selection_mode=gtk.SelectionMode.NONE)
+        for text, recipient in sharing.rows:
+            line = gtk.Box(orientation=gtk.Orientation.VERTICAL, spacing=3,
+                           margin_top=6, margin_bottom=6, margin_start=6, margin_end=6)
+            line.append(label(text))
+            if recipient:
+                line.append(label(recipient))
+            # With no button in it, the row itself takes the keyboard focus.
+            row = gtk.ListBoxRow(child=line, activatable=False, focusable=True)
+            row.update_property([gtk.AccessibleProperty.LABEL],
+                                [f"{text}, {recipient}" if recipient else text])
+            rows.append(row)
+        scrolled = gtk.ScrolledWindow(vexpand=True, hscrollbar_policy=gtk.PolicyType.NEVER)
+        scrolled.set_child(rows)
+        box.append(scrolled)
+
+        close = gtk.Button(label="Close", halign=gtk.Align.END)
+        close.connect("clicked", lambda _button: self.window.close())
+        box.append(close)
+
+        self.window.set_child(box)
+        escape = gtk.ShortcutController()
+        escape.add_shortcut(gtk.Shortcut(
+            trigger=gtk.ShortcutTrigger.parse_string("Escape"),
+            action=gtk.NamedAction.new("window.close")))
+        self.window.add_controller(escape)
+
+
+def show_sharing(sharing):
+    gi.require_version("Gtk", "4.0")
+    from gi.repository import Gtk, Pango
+    SharingWindow(sharing, Gtk, Pango).window.present()
+
+
 # --- the menu model ---------------------------------------------------------
 
 
@@ -482,6 +593,8 @@ def items_for(paths, cloud=CLOUD):
              lambda: cloud.use_address(path, copy, "Could not copy the link")),
         Item("TunaCloudDrive::VersionHistory", "Version History\u2026",
              lambda: cloud.show_versions(path)),
+        Item("TunaCloudDrive::Sharing", "Sharing\u2026",
+             lambda: cloud.show_shares(path)),
     ]
 
 
@@ -492,7 +605,8 @@ if Nautilus is not None:
         return out
 
     class TunaCloudDriveMenuProvider(GObject.GObject, Nautilus.MenuProvider):
-        """Open in Browser / Copy Link / Version History in the file menu."""
+        """Open in Browser / Copy Link / Version History / Sharing in the file
+        menu."""
 
         def __init__(self):
             super().__init__()
