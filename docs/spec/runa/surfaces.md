@@ -267,10 +267,10 @@ on and Runa's muting it again, it can be heard. Not muted at all are sources tha
 (`Audio/Source/Virtual`), what a sound output plays when it is recorded, and a program that uses ALSA
 without PipeWire.
 
-**The camera switch only works for apps that ask a portal.** The shells also mean to take cameras out
-of PipeWire, but the camera stays there: `privacy.rs` destroys its own hold on the node
-(`core.destroy_object`), not the node. It is so in the GTK shell too, whose test destroys the node in
-another way (`pw-cli destroy`). A program that opens `/dev/video0` itself isn't stopped either.
+When the camera is switched off, an app that uses it through PipeWire loses it as if it had been
+unplugged, and so does one that starts later. That one can get pictures for the moment until its
+stream is found. The camera itself stays, and works again with the switch. A program that opens
+`/dev/video0` itself isn't stopped.
 
 This was tested with made-up devices, not with a real microphone or camera.
 

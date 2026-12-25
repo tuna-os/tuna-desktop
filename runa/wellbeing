@@ -5,7 +5,7 @@
 # Usage: runa/wellbeing GTK_BIN_DIR RUNA_BINARY
 #
 # The devices are PipeWire nodes made up for this, and the clock of the screen time is a file. Breaks
-# go by the real clock. Takes a minute and a half.
+# go by the real clock. Takes two minutes.
 set -euo pipefail
 [ $# = 2 ] || { sed -n '5p' "$0" | cut -c3-; exit 2; }
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -190,16 +190,26 @@ if command -v pipewire >/dev/null && command -v wireplumber >/dev/null; then
         agent run pw-cli create-node adapter "{ factory.name=support.null-audio-sink node.name=$1
             media.class=$2 object.linger=true audio.position=[FL FR] ${3:-} }" >/dev/null
     }
+    # of WHAT NAME, by the graph: the id or serial of a node, or the node that feeds it.
     # pw-dump writes another list after the first when something changes meanwhile.
-    id() {
+    of() {
         agent run pw-dump | "$python" -c "import json, sys
 text, all, read = sys.stdin.read().strip(), [], json.JSONDecoder().raw_decode
 while text:
     some, end = read(text)
     all, text = all + some, text[end:].strip()
-print(*{o['id'] for o in all if ((o.get('info') or {}).get('props') or {}).get('node.name') == sys.argv[1]})" "$1"
+info = {o['id']: o.get('info') or {} for o in all}
+name = lambda i: ((info.get(i) or {}).get('props') or {}).get('node.name')
+what, wanted = sys.argv[1:]
+ids = {i for i in info if name(i) == wanted}
+print(*{'id': ids, 'serial': {info[i]['props']['object.serial'] for i in ids}, 'source':
+    {name(l['output-node-id']) for l in info.values() if l.get('input-node-id') in ids}}[what])" "$1" "$2"
     }
+    id() { of id "$1"; }
+    serial() { of serial "$1"; }
+    feeds() { of source "$1"; }
     there() { [ -n "$(id "$1")" ]; }
+    gone() { ! there "$1"; }
     muted() { has MUTED agent run wpctl get-volume "$(id "$1")"; }
     loud() { ! muted "$1"; }
     node proof-mic Audio/Source
@@ -233,19 +243,60 @@ print(*{o['id'] for o in all if ((o.get('info') or {}).get('props') or {}).get('
     check "the same goes for the sound" muted proof-speaker
     set_ $privacy disable-sound-output false
     check "which is back too" loud proof-speaker
-    # `privacy.rs` means to take the camera out of PipeWire, but the node stays, in the GTK shell too.
-    # So this only checks what it goes for.
-    node proof-camera Video/Source device.api=v4l2
-    node proof-window Video/Source
+    # A camera and a shared window, and an app for each.
+    for node in proof-mic proof-other-mic proof-speaker; do
+        agent run pw-cli destroy "$(id $node)" >/dev/null
+    done
+    # source NAME [PROPERTIES]
+    source() {
+        agent run gst-launch-1.0 videotestsrc is-live=true ! \
+            video/x-raw,format=YUY2,width=320,height=240,framerate=15/1 ! pipewiresink mode=provide \
+            stream-properties="props,media.class=Video/Source,node.name=$1${2:-}" >/dev/null 2>&1 &
+    }
+    # viewer NAME SOURCE: keeps what it sees. It ends at once when WirePlumber doesn't know the source yet.
+    viewer() {
+        agent run gst-launch-1.0 pipewiresrc target-object="$(serial "$2")" \
+            stream-properties="props,media.role=Camera,node.name=$1" ! videoconvert ! \
+            video/x-raw,format=YUY2,width=320,height=240 ! filesink buffer-mode=unbuffered location="$dir/$1" \
+            >/dev/null 2>&1 &
+    }
+    pictures() { echo $(($(stat -c %s "$dir/$1" 2>/dev/null || echo 0) / (320 * 240 * 2))); }
+    sees() { [ "$(pictures "$1")" -ge 15 ]; }
+    source proof-camera ,device.api=v4l2
     check "there is a camera" there proof-camera
-    check "and a shared window" there proof-window
-    camera=$(id proof-camera) window=$(id proof-window)
+    camera=$(id proof-camera)
+    watches() {
+        there "$1" || viewer "$1" "$2"
+        sleep 1
+        [ "$(feeds "$1")" = "$2" ]
+    }
+    check "an app watches it" watches proof-viewer proof-camera
+    check "and gets its pictures" sees proof-viewer
+    check "which shows" shows "Camera in use"
+    source proof-window
+    check "there is a shared window" there proof-window
+    check "which another app watches" watches proof-window-viewer proof-window
     set_ $privacy disable-camera true
-    check "the camera is known for one" has "[DestroyNode { node: $camera }]" agent logs --lines 40
-    check "the window isn't one" has "unclassified video sources intact: [$window]" agent logs --lines 40
-    there proof-window || fail "it is left alone"
-    echo "ok: it is left alone"
+    check "the switch cuts the app off the camera" gone proof-viewer
+    check "which shows too" hides "Camera in use"
+    viewer proof-late proof-camera
+    sleep 3
+    [ -e "$dir/proof-late" ] && [ "$(pictures proof-late)" -le 3 ] && ! there proof-late ||
+        fail "a later one doesn't get it either"
+    echo "ok: a later one doesn't get it either"
+    [ "$(feeds proof-window-viewer)" = proof-window ] || fail "the window is still shared"
+    echo "ok: the window is still shared"
     set_ $privacy disable-camera false
+    [ "$(id proof-camera)" = "$camera" ] || fail "the camera is still there"
+    echo "ok: the camera is still there"
+    # GStreamer's stand-in stalls now and then for who comes second, with or without the switch.
+    for again in proof-again proof-again-2 proof-again-3; do
+        check "and works again with the switch" watches $again proof-camera
+        sleep 2
+        ! sees $again || break
+        agent run pw-cli destroy "$(id $again)" >/dev/null
+    done
+    check "pictures and all" sees $again
 else
     echo "not checked: the devices, without PipeWire"
 fi

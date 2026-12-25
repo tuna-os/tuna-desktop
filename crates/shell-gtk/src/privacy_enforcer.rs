@@ -153,7 +153,7 @@ impl Enforcer {
     }
 
     /// Enforce the privacy kill-switches against the latest graph:
-    /// mute what the policy requires, destroy camera nodes, and
+    /// mute what the policy requires, cut apps off the camera, and
     /// unmute on explicit restore. Runs on every graph event and on
     /// every settings change, so a bypass attempt (or a respawning
     /// node) is answered within one event. Each tick dispatches at
