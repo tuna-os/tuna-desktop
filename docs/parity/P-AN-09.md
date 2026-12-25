@@ -116,4 +116,4 @@ there is no recorded GNOME capture for message-list items, card expand or the on
 menu close is sampled as compositor state rather than pixels, and the OSD's fade, level ease and panel-menu rise are proven by trace timings and unit frames;
 popup submenu frames are proven under X11 GTK only and no proof drives an IBus property submenu;
 the menu dim is a CSS filter on the toggles with the panel's colours changed beside it, where GNOME's effect darkens the whole menu but the submenu, and only its amount and curve are compared, not the area it covers;
-GTK snaps that CSS transition under Reduced Motion and it ignores the slow-down factor ([#501](https://github.com/tuna-os/tuna-desktop/issues/501)).
+GTK snaps that CSS transition under Reduced Motion and it ignores the slow-down factor ([#3021](https://github.com/tuna-os/tuna-desktop/issues/3021)).
