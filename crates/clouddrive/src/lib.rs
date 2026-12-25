@@ -42,4 +42,5 @@ pub mod schedule;
 pub mod service;
 mod store;
 mod tree;
+mod watch;
 pub mod webdav;

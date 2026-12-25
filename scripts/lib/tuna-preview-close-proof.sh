@@ -68,11 +68,15 @@ pc_hover_fade() {
     # delay at once.
     PC_X=$((WIDTH / 2))
     PC_Y=$((HEIGHT - 20))
+    pc_left="$(date +%s%N)"
     xdotool mousemove --window "$WID" "$PC_X" "$PC_Y"
     sleep 0.2
-    { [ "$(jq '.preview_hovered' "$CSTATE")" = "$1" ] &&
-        ! tail -c +"$((pc_mark + 1))" "$LOG" | grep -q "grid-anim preview-overlay out"; } ||
-        fail G-OVERVIEW-HOVER-FADE "leaving a preview hid its overlay before the 750 ms idle timeout"
+    pc_hovered="$(jq '.preview_hovered' "$CSTATE")"
+    pc_outs="$(tail -c +"$((pc_mark + 1))" "$LOG" | grep -c "grid-anim preview-overlay out" || true)"
+    # A read this late, on a loaded runner, could itself be past the timeout.
+    pc_ms=$((($(date +%s%N) - pc_left) / 1000000))
+    { [ "$pc_hovered" = "$1" ] && [ "$pc_outs" = 0 ]; } ||
+        fail G-OVERVIEW-HOVER-FADE "leaving a preview hid its overlay before the 750 ms idle timeout (read $pc_ms ms after the pointer left: the window is $1, hovered preview $pc_hovered, fade-outs traced $pc_outs)"
     { pc_log_wait "$pc_mark" "grid-anim preview-overlay out start from=1.0000 ms=200" &&
         pc_log_wait "$pc_mark" "grid-anim preview-overlay out done"; } ||
         fail G-OVERVIEW-HOVER-FADE "leaving a preview did not fade its overlay out over 200 ms"

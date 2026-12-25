@@ -705,3 +705,49 @@ fn bound_panel_arranges_at_its_output_size_and_offset() {
         "strip sits at the tiled second-output origin"
     );
 }
+
+/// The state report names the layer surface the pointer is on, so a
+/// proof can tell a motion the compositor never delivered from one the
+/// client dropped (#3083).
+#[test]
+fn the_pointer_focus_names_the_layer_surface_under_the_pointer() {
+    use tuna_compositor::layer::pointer_focus_namespace;
+
+    let mut comp = TestCompositor::new();
+    comp.state.set_output_size(1280, 800);
+    let mut manager = comp.window_manager();
+    let (_conn, mut queue, mut client) = connect(&mut comp);
+    attach_panel(&queue, &mut client);
+    pump(&mut comp, &mut queue, &mut client, |_, c| {
+        c.configured_size.is_some_and(|(w, h)| w > 0 && h > 0)
+    });
+    for _ in 0..8 {
+        pump(&mut comp, &mut queue, &mut client, |_, _| true);
+    }
+    assert_eq!(pointer_focus_namespace(&comp.state), None);
+
+    manager.pointer_motion(&mut comp.state, (10.0, 5.0).into(), 1);
+    assert_eq!(
+        pointer_focus_namespace(&comp.state).as_deref(),
+        Some(PANEL_NAMESPACE)
+    );
+
+    manager.pointer_motion(&mut comp.state, (10.0, 400.0).into(), 2);
+    assert_eq!(pointer_focus_namespace(&comp.state), None);
+
+    // A popup of the layer counts as the layer.
+    pump(&mut comp, &mut queue, &mut client, |_, c| {
+        c.xdg_base.is_some()
+    });
+    let (_popup, _xdg, menu) = open_menu(&mut comp, &mut queue, &mut client);
+    // The configured rectangle counts once the client commits it.
+    menu.commit();
+    for _ in 0..8 {
+        pump(&mut comp, &mut queue, &mut client, |_, _| true);
+    }
+    manager.pointer_motion(&mut comp.state, (900.0, 200.0).into(), 3);
+    assert_eq!(
+        pointer_focus_namespace(&comp.state).as_deref(),
+        Some(PANEL_NAMESPACE)
+    );
+}

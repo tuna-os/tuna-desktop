@@ -6339,7 +6339,7 @@ menu_backdrop_up() {
 menu_backdrop_down() {
     kill "$menu_backdrop_pid"
     cstate 'all(.windows[]; .app_id != "tuna-test-backdrop")' "menu backdrop closed" ||
-        fail G-TRANSIENT-OSD-CLOCK "the menu backdrop window did not close"
+        fail G-TRANSIENT-OSD-LEVEL-CLOCK "the menu backdrop window did not close"
 }
 menu_backdrop_up
 # The pointer goes where open_calendar clicks, so no hover differs later.
@@ -6505,6 +6505,65 @@ osd_grab 100ms 50ms
     "$ARTIFACTS/osd-50ms.png" "$ARTIFACTS/osd-100ms.png" --top 32 ||
     fail G-TRANSIENT-OSD-CLOCK "the rendered OSD fade-out was not GNOME's curve at 50 ms (errors above)"
 real_clock
-echo "$osd_volume_before" >"$VOLUME_FILE"
-menu_backdrop_down
 pass G-TRANSIENT-OSD-CLOCK "the volume OSD's rendered pixels 50 ms into its 100 ms fade-out on the proof clock are a quarter of its full frame's difference from the background, which it has left at 100 ms"
+
+# The OSD's level ease in rendered pixels: a visible OSD eases its bar from
+# the level it shows to the new one. Show 10%, then raise from 84% to 90% on a
+# frozen clock. The 1.5 s hide timer runs on real time: each sample gets its
+# own two key presses and one clock step right after its 0 ms grab, and fails
+# if either came too late to rule out a fade-out under way.
+osd_level_grab() {
+    "$PY" "$ROOT/scripts/lib/tuna-menu-close-pixels.py" grab \
+        "$ARTIFACTS/osd-level-$1.png" --top 32 --min-changed 40 \
+        --after "$ARTIFACTS/osd-level-$2.png" ||
+        fail G-TRANSIENT-OSD-LEVEL-CLOCK "no settled screenshot of the OSD level ($1)"
+}
+# Show the OSD at 10% with a volume key and freeze the clock once it is in.
+osd_level_show() {
+    # The last OSD's hide timer and fade-out, on real time.
+    sleep 2
+    echo 0.04 >"$VOLUME_FILE"
+    osd_mark="$(log_mark)"
+    osd_level_pressed="$(date +%s%N)"
+    xdotool key XF86AudioRaiseVolume
+    log_wait "$osd_mark" "tuna-shell-gtk: transient osd settled after" ||
+        fail G-TRANSIENT-OSD-LEVEL-CLOCK "the volume key showed no OSD that faded in"
+    anim_clock 0
+    cstate '.animation_clock_manual and .motion_policy == "full"' "frozen clock, OSD level shown" ||
+        fail G-TRANSIENT-OSD-LEVEL-CLOCK "the clock did not freeze"
+}
+osd_level_in_time() {
+    [ "$((($(date +%s%N) - osd_level_pressed) / 1000000))" -lt 1400 ] ||
+        fail G-TRANSIENT-OSD-LEVEL-CLOCK "$1 came 1.4 s or more after the last key: the OSD may have started to hide"
+}
+osd_level_muted_before="$(cat "$VOLUME_MUTED_FILE")"
+echo 0 >"$VOLUME_MUTED_FILE"
+# What the screen shows before the measured key, to tell its repaint by. A
+# fade-out the timer starts during this grab holds on the frozen clock.
+osd_level_show
+"$PY" "$ROOT/scripts/lib/tuna-menu-close-pixels.py" grab \
+    "$ARTIFACTS/osd-level-shown.png" --top 32 ||
+    fail G-TRANSIENT-OSD-LEVEL-CLOCK "no settled screenshot of the shown OSD level"
+real_clock
+for osd_level_ms in 50 100; do
+    osd_level_show
+    osd_level_in_time "the second key"
+    echo 0.84 >"$VOLUME_FILE"
+    osd_level_pressed="$(date +%s%N)"
+    xdotool key XF86AudioRaiseVolume
+    # The icon changes with the key, the bar not before the clock moves.
+    osd_level_grab "0ms-$osd_level_ms" shown
+    anim_clock "$osd_level_ms"
+    osd_level_in_time "the $osd_level_ms ms step"
+    osd_level_grab "${osd_level_ms}ms" "0ms-$osd_level_ms"
+    real_clock
+done
+"$PY" "$ROOT/scripts/lib/tuna-menu-close-pixels.py" check-level \
+    "$ARTIFACTS/osd-level-0ms-50.png" "$ARTIFACTS/osd-level-50ms.png" \
+    "$ARTIFACTS/osd-level-100ms.png" --top 32 ||
+    fail G-TRANSIENT-OSD-LEVEL-CLOCK "the rendered OSD level ease was not GNOME's curve at 50 ms (errors above)"
+echo "$osd_volume_before" >"$VOLUME_FILE"
+echo "$osd_level_muted_before" >"$VOLUME_MUTED_FILE"
+"$PY" "$ROOT/scripts/lib/tuna-audio-fixture.py" "$ARTIFACTS" --event
+menu_backdrop_down
+pass G-TRANSIENT-OSD-LEVEL-CLOCK "the visible volume OSD's level bar, 50 ms into its 100 ms ease on the proof clock, has its rendered filled edge three quarters of the way from the old level to the new"

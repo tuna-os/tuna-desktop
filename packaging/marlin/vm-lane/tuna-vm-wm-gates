@@ -58,7 +58,8 @@ MULTITASKING = {
     "dynamic-workspaces": ("org.gnome.mutter", re.compile(r"true|false")),
     "workspaces-only-on-primary": ("org.gnome.mutter", re.compile(r"true|false")),
 }
-# The two keys V-MULTITASKING-SETTINGS-APPS-EDGES' cleanup may put back, apart
+# The two keys V-MULTITASKING-SETTINGS-APPS-EDGES' cleanup may put back and
+# V-WORKSPACES-PERSIST sets over its restart, apart
 # from MULTITASKING so V-WORKSPACES-*' get and restore stay their own three.
 APPS_EDGES = {"edge-tiling": "org.gnome.mutter", "current-workspace-only": "org.gnome.shell.app-switcher"}
 # The one key V-MODAL-DIM may change, apart from MULTITASKING so that gate's

@@ -1333,6 +1333,7 @@ class FakePowerGuest(FakeEndSessionGuest):
                         "old-files-age": "uint32 30", "remove-old-trash-files": "false"}
         self.zone = "Etc/UTC"
         self.multitasking = {"num-workspaces": "4", "dynamic-workspaces": "true", "workspaces-only-on-primary": "true"}
+        self.apps_edges = {"edge-tiling": "", "current-workspace-only": ""}
         self.focus_keys = dict(FOCUS_ORIGINAL)
         self.focus_reads = 0
         self.focus_probe_down = False
@@ -1461,6 +1462,12 @@ class FakePowerGuest(FakeEndSessionGuest):
             return {"boot_id": f"boot-{self.boot}", "timezone": self.zone, "local_rtc": "no",
                     "localtime_link": f"../usr/share/zoneinfo/{self.zone}", "epoch": epoch, "panel_error": None,
                     "labels": ["Oct 11  20:40" if self.zone == "Pacific/Auckland" else "Oct 11  07:40"]}
+        if action == "wm-apps-edges":
+            assert self.logged_in, "the Multitasking keys belong to a session"
+            if arguments[0] == "set":
+                self.apps_edges[arguments[1]] = arguments[2]
+                return {}
+            return dict(self.apps_edges)
         if action == "wm-multitasking":
             assert self.logged_in, "the Multitasking keys belong to a session"
             if self.fault == "multitasking-probe-hangs":
@@ -1474,7 +1481,8 @@ class FakePowerGuest(FakeEndSessionGuest):
             return {"boot_id": f"boot-{self.boot}", "scene": {
                 "workspaces": list(range(2 if dynamic else count)), "active_workspace": 0,
                 "multitasking": {"dynamic_workspaces": dynamic, "num_workspaces": count,
-                                 "workspaces_only_on_primary": self.multitasking["workspaces-only-on-primary"] == "true"}}}
+                                 "workspaces_only_on_primary": self.multitasking["workspaces-only-on-primary"] == "true",
+                                 "edge_tiling": self.apps_edges["edge-tiling"] != "false"}}}
         if action.startswith("wm-focus-"):
             return self.focus_probe(action, *arguments)
         return super().run(action, *arguments)
@@ -1742,6 +1750,8 @@ class ConfirmedPowerGates(unittest.TestCase):
                 self.assertTrue(recorded["V-WORKSPACES-PERSIST"][0], recorded)
                 self.assertIn("boot-2 -> boot-3", recorded["V-WORKSPACES-PERSIST"][1])
                 self.assertEqual(guest.multitasking, FakePowerGuest(None).multitasking)
+                self.assertEqual(guest.apps_edges, FakePowerGuest(None).apps_edges)
+                self.assertIn("edge-tiling false", recorded["V-WORKSPACES-PERSIST"][1])
     def test_the_focus_policy_is_read_back_after_the_restart_and_restored(self):
         """#347: on the source-built and the published image, also when the
         new session publishes its state, then the policy, a little late."""

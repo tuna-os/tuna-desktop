@@ -273,7 +273,7 @@ impl Follower {
             self.advance(&mut cx);
             // A listing that is running comes before the next one.
             let due = self.due.filter(|_| self.listing.is_none());
-            if self.alarm.wait(due) == Woken::Stopped {
+            if self.alarm.wait(due, None) == Woken::Stopped {
                 break;
             }
         }

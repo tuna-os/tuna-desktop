@@ -921,6 +921,8 @@
 #                  pixels, 75 ms in on the proof clock (#3021)
 #   G-TRANSIENT-OSD-CLOCK the volume OSD's fade-out in rendered pixels,
 #                  50 ms in on the proof clock, and gone at 100 ms (#3021)
+#   G-TRANSIENT-OSD-LEVEL-CLOCK the visible OSD's level ease in rendered
+#                  pixels, its edge 75% of the way 50 ms in (#3021)
 #   A11Y-GOLDEN    the panel, calendar, quick settings and overview
 #                  accessible trees match tests/a11y/ (#71)
 #   G-FOCUS-RING   real Ctrl+Alt+Tab and Tab light GNOME 51's focus fill
@@ -1097,6 +1099,8 @@
 #                    user's windows where they were (#2015)
 #   G-MOSAIC-TOUR-POINTER the pointer alone takes the Mosaic tour from the
 #                    Window Layout menu through all 5 steps (#2015)
+#   G-SCROLL-TOUR-POINTER the pointer alone takes the Scrolling tour from
+#                    the Window Layout menu through all 12 steps (#2015)
 #   G-SCROLL-WS-NAME the panel shows the active workspace's GNOME
 #                    workspace-names entry after Activities, in scroll
 #                    mode only, and follows a workspace switch (#2006)
