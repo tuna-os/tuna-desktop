@@ -160,7 +160,8 @@ an app's menu doesn't zoom, and submenus of the tray open without motion.
 ## Accessibility
 
 - Every surface is a window with a name on the accessibility bus, and the one that has the keyboard
-  is the active one. `runa/accessible` works them by role and name, and `runa/speech` checks what Orca
+  is the active one. `runa/accessible` works them by role and name,
+  `runa/tree` compares them with GNOME Shell 51's own tree (`tests/a11y/gnome51`), and `runa/speech` checks what Orca
   says of them, with the words `scripts/tuna-orca-speech-proof` expects of the GTK shell.
 - Super+Alt+S asks the compositor for Orca. A banner, the window chosen with Alt+Tab and the
   search result chosen with Tab are said without taking the keyboard; Super+N goes to the banner,

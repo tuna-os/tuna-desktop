@@ -184,6 +184,10 @@ jobs:
         if: '!cancelled()'
         env: *programs
         run: runa/aids bin bin/runa-tuna
+      - name: The accessible tree beside GNOME's
+        if: '!cancelled()'
+        env: *programs
+        run: runa/tree bin bin/runa-tuna
       - name: A monitor unplugged and plugged in again
         if: '!cancelled()'
         env: *programs

@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+# Checks what Runa tells screen readers against GNOME Shell 51's own tree: in the bar, in Quick
+# Settings and in the overview, each control has its role, its name and its place.
+#
+# Usage: runa/tree GTK_BIN_DIR RUNA_BINARY [--update]
+#
+# The session has the apps and windows of GNOME's (tests/a11y/gnome51), and stand-ins for the services
+# of the GTK shell's check of the same. --update writes tests/a11y/runa, for changes that are meant.
+# Takes half a minute.
+set -euo pipefail
+[ $# = 2 ] || [ "$#${3-}" = 3--update ] || { sed -n '5p' "$0" | cut -c3-; exit 2; }
+root=$(cd "$(dirname "$0")/.." && pwd)
+work=$(mktemp -d)
+mkdir "$work/bin" "$work/trees" "$work/services"
+ln -s "$(realpath "$1")/tuna-compositor" "$work/bin/tuna-compositor"
+ln -s "$(realpath "$2")" "$work/bin/tuna-shell-gtk"
+name=runa-tree-$$ started=()
+for python in python3 python3.12 python3.13 python3.14 /usr/bin/python3; do
+    "$python" -c 'import gi' 2>/dev/null && break
+done
+agent() { local cmd=$1; shift; "$python" "$root/scripts/tuna-agent" "$cmd" --name "$name" "$@"; }
+trap 'agent stop >/dev/null 2>&1 || true; kill "${started[@]}" 2>/dev/null || true; rm -r "$work"' EXIT
+
+fail() { echo "FAIL: $1" >&2; agent snapshot >&2 || true; exit 1; }
+# check WHAT COMMAND...: the command has to succeed within ten seconds.
+check() {
+    local what=$1 i; shift
+    for i in $(seq 50); do "$@" >/dev/null 2>&1 && { echo "ok: $what"; return; }; sleep 0.2; done
+    fail "$what"
+}
+shows() { agent snapshot | grep -qF -- "$1"; }
+dump() { agent run "$python" "$root/scripts/lib/tuna-a11y-dump.py" runa-tuna "$work/trees/$1.json" 5 >/dev/null; }
+
+share=$work/share/applications
+mkdir -p "$share"
+app() { printf '[Desktop Entry]\nType=Application\nName=%s\nExec=true\n' "$2" >"$share/$1.desktop"; }
+app org.gnome.Settings Settings
+app org.gnome.Nautilus Files
+app org.gnome.TextEditor "Text Editor"
+app org.gnome.Calculator Calculator
+for window in Beta Gamma Alpha; do app "org.tuna.test.$window" "tuna-test-${window,,}"; done
+cat >"$work/window.py" <<'EOF'
+import sys
+import gi
+gi.require_version("Gtk", "4.0")
+from gi.repository import Gtk
+app = Gtk.Application(application_id="org.tuna.test." + sys.argv[1])
+app.connect("activate", lambda a: Gtk.ApplicationWindow(application=a, title=sys.argv[1]).present())
+app.run([])
+EOF
+
+dbus-daemon --session --nofork --print-address=1 >"$work/address" &
+started+=($!)
+for _ in $(seq 25); do [ -s "$work/address" ] && break; sleep 0.2; done
+DBUS_SYSTEM_BUS_ADDRESS=$(head -1 "$work/address")
+export DBUS_SYSTEM_BUS_ADDRESS XDG_DATA_DIRS=$work/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}
+"$python" "$root/scripts/lib/tuna-service-stubs.py" "$work/services" >"$work/services/log" 2>&1 &
+started+=($!)
+check "the stand-ins are there" grep -q ready "$work/services/log"
+agent start --bin-dir "$work/bin" >/dev/null
+check "the bar has its buttons" shows 'button "Activities"'
+agent run gsettings set org.gnome.shell favorite-apps \
+    "['org.gnome.Nautilus.desktop', 'org.gnome.TextEditor.desktop', 'org.gnome.Calculator.desktop']"
+sleep 1
+dump panel
+agent click menu:System >/dev/null
+check "Quick Settings open" shows 'button "Power Mode Menu"'
+sleep 1
+dump quick-settings
+agent key Escape >/dev/null
+for window in Beta Gamma Alpha; do
+    agent open "$python" "$work/window.py" "$window" >/dev/null
+    check "$window has a window" shows "window \"$window\""
+done
+agent key super >/dev/null
+check "the overview opens" shows 'button "Show Apps"'
+sleep 1
+dump overview
+mode=check
+[ $# = 2 ] || mode=update
+"$python" "$root/runa/data/tree.py" "$mode" "$work/trees" || fail "the trees differ"
+echo "screen readers find what GNOME has"
