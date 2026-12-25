@@ -639,6 +639,30 @@ fn a_new_touchscreen_calls_off_a_pending_retirement() {
     assert!(f.client.touch.is_some());
 }
 
+/// The seat sync after an input dispatch keeps a pending retirement, and
+/// still drops an unplugged physical touchscreen at once.
+#[test]
+fn a_seat_sync_drops_touch_at_once_only_with_no_retirement_pending() {
+    let mut f = fixture();
+    let retired = Instant::now();
+    f.manager.retire_touch_capability(retired);
+    f.manager.sync_touch_capability(&mut f.comp.state, false);
+    sync(&mut f);
+    sync(&mut f);
+    assert!(f.client.touch.is_some(), "the grace period still runs");
+    assert_eq!(
+        f.manager.touch_retire_deadline(),
+        Some(retired + TOUCH_RETIRE_GRACE)
+    );
+    // A touchscreen plugged meanwhile, then unplugged.
+    f.manager.sync_touch_capability(&mut f.comp.state, true);
+    assert_eq!(f.manager.touch_retire_deadline(), None);
+    f.manager.sync_touch_capability(&mut f.comp.state, false);
+    sync(&mut f);
+    sync(&mut f);
+    assert!(f.client.touch.is_none(), "an unplug is not delayed");
+}
+
 #[test]
 fn touch_while_locked_reaches_only_the_lock_surface() {
     let mut f = fixture();

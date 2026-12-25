@@ -8919,6 +8919,21 @@ impl WindowManager {
         self.touch_retire_at = Some(now + TOUCH_RETIRE_GRACE);
     }
 
+    /// Follow the touchscreens present after an input dispatch. A pending
+    /// retirement keeps its grace period: an unrelated event must not drop
+    /// the capability early. A touchscreen unplugged without one pending
+    /// goes at once.
+    pub fn sync_touch_capability(&mut self, state: &mut State, present: bool) {
+        if present || self.touch_retire_at.is_none() {
+            self.set_touch_capability(state, present);
+        }
+    }
+
+    /// When a retired capability is due, for the loop's timed wake.
+    pub fn touch_retire_deadline(&self) -> Option<std::time::Instant> {
+        self.touch_retire_at
+    }
+
     /// Drop a retired capability that is due; polled every tick.
     pub fn retire_due_touch_capability(&mut self, state: &mut State, now: std::time::Instant) {
         if self.touch_retire_at.is_some_and(|due| now >= due) {
