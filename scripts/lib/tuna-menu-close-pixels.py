@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Check the date menu's close and open in rendered pixels
-(G-TRANSIENT-CLOSE-CLOCK, G-TRANSIENT-OPEN-CLOCK).
+"""Check the date menu's close and open, and the OSD's fade, in rendered pixels
+(G-TRANSIENT-CLOSE-CLOCK, G-TRANSIENT-OPEN-CLOCK, G-TRANSIENT-OSD-CLOCK).
 
 GNOME 51's `BoxPointer.close` is, 75 ms in, a quarter opaque, 4.5 px higher
 and 97% of its size about its top centre. `check` predicts that frame from
@@ -13,6 +13,10 @@ GNOME's curve values, not with GNOME's pixels.
 GNOME 51's `BoxPointer.open` is, 75 ms in, three quarters opaque, 1.5 px
 higher and 99% of its size about its top centre. `check-open` predicts that
 frame the same way from the closed menu's background and the 150 ms frame.
+
+GNOME 51's OSD fades out over 100 ms ease-out quad, so 50 ms in it is a
+quarter opaque, with no rise or scale. `check-osd` predicts that frame the
+same way from the full OSD and the background 100 ms in.
 
 `grab` takes a screenshot once the screen has repainted and holds still: the
 compositor's state can be published before its frame is on screen.
@@ -69,6 +73,16 @@ OPEN_WRONG = {
 }
 
 
+# The OSD's pill (about 250 by 58) and its least changed area.
+OSD_SIZE = (150, 40, 5000)
+OSD_CURVE = (0.25, 0.0, 1.0)
+OSD_WRONG = {
+    "full opacity": (1.0, 0.0, 1.0),
+    "half opacity": (0.5, 0.0, 1.0),
+    "not drawn": (0.0, 0.0, 1.0),
+}
+
+
 class Mismatch(Exception):
     pass
 
@@ -114,15 +128,17 @@ def predict(menu, background, pivot, region, alpha, dy, scale):
     return out
 
 
-def menu_region(menu, background, frames):
-    """The menu's bounding box and, around it, the region to compare."""
+def menu_region(menu, background, frames, what="menu",
+                size=(MIN_WIDTH, MIN_HEIGHT, MIN_PIXELS)):
+    """The menu's (or OSD's) bounding box and, around it, the region to compare."""
+    min_width, min_height, min_pixels = size
     mask = changed(menu, background, MENU_LEVEL)
     box = mask.getbbox()
     pixels = count(mask)
-    if (box is None or box[2] - box[0] < MIN_WIDTH or box[3] - box[1] < MIN_HEIGHT
-            or pixels < MIN_PIXELS):
+    if (box is None or box[2] - box[0] < min_width or box[3] - box[1] < min_height
+            or pixels < min_pixels):
         raise Mismatch(
-            f"no menu-sized difference between the {frames} frames: "
+            f"no {what}-sized difference between the {frames} frames: "
             f"{pixels} pixels in {box}")
     region = (max(box[0] - MARGIN, 0), max(box[1] - MARGIN, 0),
               min(box[2] + MARGIN, menu.width), min(box[3] + MARGIN, menu.height))
@@ -143,7 +159,7 @@ def require_flat(background, region):
 
 
 def match(menu, background, middle, box, region, curve, wrong_curves,
-          max_mean, max_ratio):
+          max_mean, max_ratio, ms=75):
     """The 75 ms frame `middle` against the `curve` (alpha, dy, scale) of the
     menu over its background: mean error, error ratios, what fails and the
     text of the measured errors."""
@@ -175,9 +191,25 @@ def match(menu, background, middle, box, region, curve, wrong_curves,
                        f"{ours / 3 / telling:.2f} vs {theirs / 3 / telling:.2f})")
         if ratio >= max_ratio:
             failures.append(f"as near {name}")
-    errors = (f"75 ms mean error {mean:.3f} (max {max_mean}); "
+    errors = (f"{ms} ms mean error {mean:.3f} (max {max_mean}); "
               f"error ratios (max {max_ratio}): {', '.join(details)}")
     return mean, ratios, failures, errors
+
+
+def require_gone(before, gone, box, region, top, ms, what):
+    """Fail unless the `ms` frame shows the region as before anything opened."""
+    left = ImageStat.Stat(ImageChops.difference(before.crop(region), gone.crop(region)))
+    left_mean = sum(left.mean) / 3
+    left_share = count(changed(before.crop(region), gone.crop(region), MENU_LEVEL)) / (
+        (region[2] - region[0]) * (region[3] - region[1]))
+    placed = (box[0], box[1] + top, box[2], box[3] + top)
+    report = {what.lower(): placed, "left_mean": left_mean, "left_share": left_share}
+    summary = (f"{what} {placed}; {ms} ms against before it opened: "
+               f"mean error {left_mean:.3f} (max {MAX_LEFT_MEAN}), "
+               f"{left_share:.2%} of pixels changed (max {MAX_LEFT_SHARE:.0%})")
+    if left_mean > MAX_LEFT_MEAN or left_share > MAX_LEFT_SHARE:
+        raise Mismatch(f"the {ms} ms frame still shows the {what}; {summary}")
+    return report, summary
 
 
 def check(before, menu, middle, gone, top):
@@ -186,19 +218,7 @@ def check(before, menu, middle, gone, top):
         below(image.convert("RGB"), top) for image in (before, menu, middle, gone))
     box, region = menu_region(menu, gone, "0 and 150 ms")
 
-    left = ImageStat.Stat(ImageChops.difference(before.crop(region), gone.crop(region)))
-    left_mean = sum(left.mean) / 3
-    left_share = count(changed(before.crop(region), gone.crop(region), MENU_LEVEL)) / (
-        (region[2] - region[0]) * (region[3] - region[1]))
-    report = {
-        "menu": (box[0], box[1] + top, box[2], box[3] + top),
-        "left_mean": left_mean, "left_share": left_share,
-    }
-    summary = (f"menu {report['menu']}; 150 ms against before it opened: "
-               f"mean error {left_mean:.3f} (max {MAX_LEFT_MEAN}), "
-               f"{left_share:.2%} of pixels changed (max {MAX_LEFT_SHARE:.0%})")
-    if left_mean > MAX_LEFT_MEAN or left_share > MAX_LEFT_SHARE:
-        raise Mismatch(f"the 150 ms frame still shows a menu; {summary}")
+    report, summary = require_gone(before, gone, box, region, top, 150, "menu")
     require_flat(gone, region)
 
     report["mean"], report["ratios"], failures, errors = match(
@@ -224,6 +244,23 @@ def check_open(closed, middle, rest, top):
     summary = f"menu {report['menu']}; {errors}"
     if failures:
         raise Mismatch(f"the 75 ms frame is {'; '.join(failures)}. {summary}")
+    report["summary"] = summary
+    return report
+
+
+def check_osd(before, full, middle, gone, top):
+    """The OSD fade-out's measured errors, or `Mismatch` naming what is wrong."""
+    before, full, middle, gone = (
+        below(image.convert("RGB"), top) for image in (before, full, middle, gone))
+    box, region = menu_region(full, gone, "full and 100 ms", "OSD", OSD_SIZE)
+    report, summary = require_gone(before, gone, box, region, top, 100, "OSD")
+    require_flat(gone, region)
+    report["mean"], report["ratios"], failures, errors = match(
+        full, gone, middle, box, region, OSD_CURVE, OSD_WRONG,
+        MAX_MEAN, MAX_RATIO, ms=50)
+    summary += f"; {errors}"
+    if failures:
+        raise Mismatch(f"the 50 ms frame is {'; '.join(failures)}. {summary}")
     report["summary"] = summary
     return report
 
@@ -274,7 +311,10 @@ def main():
     opening = commands.add_parser("check-open")
     for name in ("closed", "middle", "rest"):
         opening.add_argument(name)
-    for command in (shot, compare, opening):
+    fading = commands.add_parser("check-osd")
+    for name in ("before", "full", "middle", "gone"):
+        fading.add_argument(name)
+    for command in (shot, compare, opening, fading):
         command.add_argument("--top", type=int, required=True,
                              help="height of the top bar, left out")
     args = parser.parse_args()
@@ -284,6 +324,10 @@ def main():
         elif args.command == "check-open":
             images = [Image.open(p) for p in (args.closed, args.middle, args.rest)]
             print(check_open(*images, args.top)["summary"])
+        elif args.command == "check-osd":
+            images = [Image.open(p) for p in
+                      (args.before, args.full, args.middle, args.gone)]
+            print(check_osd(*images, args.top)["summary"])
         else:
             images = [Image.open(p) for p in
                       (args.before, args.menu, args.middle, args.gone)]

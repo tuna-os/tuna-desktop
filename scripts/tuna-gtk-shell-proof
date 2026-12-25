@@ -915,6 +915,8 @@
 #                  its menu closes it unanimated (#501)
 #   G-TRANSIENT-OPEN-CLOCK the date menu's BoxPointer open in rendered
 #                  pixels, 75 ms in on the proof clock (#3021)
+#   G-TRANSIENT-OSD-CLOCK the volume OSD's fade-out in rendered pixels,
+#                  50 ms in on the proof clock, and gone at 100 ms (#3021)
 #   A11Y-GOLDEN    the panel, calendar, quick settings and overview
 #                  accessible trees match tests/a11y/ (#71)
 #   G-FOCUS-RING   real Ctrl+Alt+Tab and Tab light GNOME 51's focus fill
