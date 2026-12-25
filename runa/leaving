@@ -218,6 +218,9 @@ check "until it won't" shows "$warning"
 battery State '<uint32 1>'
 check "unless it charges" hides "$warning"
 battery State '<uint32 2>'
+check "or runs on it again" shows "$warning"
+# The check box moves with that.
+sleep 1
 agent click "$updates" >/dev/null
 check "without the updates it doesn't matter" hides "$warning"
 check "the title is the usual one" hides 'Install Updates & Restart'
