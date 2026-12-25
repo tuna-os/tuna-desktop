@@ -54,16 +54,17 @@ class TourFromOverlay(unittest.TestCase):
             log = Path(artifacts) / "nested.log"
             log.write_text("tuna-compositor: accelerator 7 fired, mode 1\n"
                            "tuna-compositor: phase=render_end monotonic_us=1\n"
+                           "tuna-shell-gtk: show-keyboard-shortcuts key: mode=1 panel_held=false\n"
                            "tuna-shell-gtk: accelerator 7 dropped: in no grab table\n")
             script = f"""
 ARTIFACTS={artifacts}
 LOG={log}
+log_mark() {{ echo 0; }}
 xdotool() {{ :; }}
 scrot() {{ echo "scrot $*" >&2; }}
 cstate() {{ {"true" if mapped else "false"}; }}
 a11y_until() {{ false; }}
-fail() {{ echo "$1: $2"; exit 1; }}
-{function("tour_overlay_fail", PARTS[3])}
+notify_fail() {{ echo "$1: $2"; exit 1; }}
 {function("tour_from_overlay", PARTS[3])}
 tour_from_overlay
 """
@@ -73,17 +74,20 @@ tour_from_overlay
             trail = (Path(artifacts) / "scroll-tour-overlay-keys.log").read_text()
             self.assertIn("accelerator 7 fired", trail)
             self.assertIn("accelerator 7 dropped", trail)
+            self.assertIn("show-keyboard-shortcuts key", trail)
             self.assertNotIn("phase=", trail)
             self.assertIn("accelerator 7 dropped", run.stderr, "the job log shows it too")
         return run.stdout.strip()
 
     def test_an_overlay_that_never_opens(self):
         self.assertEqual(self.failure(mapped=False),
-                         "G-SCROLL-TOUR: Super+? did not open the shortcuts overlay")
+                         "G-SCROLL-TOUR: Super+? did not open the shortcuts overlay "
+                         "(since Super+?: key lines 1, open lines 0)")
 
     def test_an_open_overlay_without_the_button(self):
         self.assertEqual(self.failure(mapped=True),
-                         "G-SCROLL-TOUR: the shortcuts overlay does not show Take the Scrolling Tour")
+                         "G-SCROLL-TOUR: the shortcuts overlay does not show Take the Scrolling Tour "
+                         "(since Super+?: key lines 1, open lines 0, Keyboard Shortcuts showing , button showing )")
 
 
 class CastPointer(unittest.TestCase):

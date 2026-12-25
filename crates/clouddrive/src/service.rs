@@ -10,6 +10,7 @@
 //! can come and go while it runs: [`accounts::follow`](crate::accounts::follow)
 //! adds and removes them.
 
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::io;
 use std::pin::pin;
@@ -28,7 +29,10 @@ use crate::pause::{Conditions, Pause, Reason};
 use crate::schedule::{Alarm, Schedule, Woken};
 
 mod recent;
+mod removal;
 mod search;
+
+pub(crate) use removal::Take;
 
 pub const NAME: &str = "org.tuna.CloudDrive";
 pub const PATH: &str = "/org/tuna/CloudDrive";
@@ -79,6 +83,7 @@ pub enum Error {
     WebOnly(String),
     Offline(String),
     HeldChanged(String),
+    UnsyncedChanged(String),
     Failed(String),
 }
 
@@ -244,6 +249,8 @@ struct Shared {
     signalled: Mutex<Status>,
     /// The same for the reason of the pause. At first there is none.
     signalled_reason: Mutex<Option<Reason>>,
+    /// The closed folders that may be removed, by account ID. In memory only.
+    removable: Mutex<BTreeMap<String, Arc<removal::Removable>>>,
 }
 
 impl Shared {
@@ -260,6 +267,7 @@ impl Shared {
             state: Mutex::new(state),
             signalled: Mutex::new((Overall::UpToDate, 0)),
             signalled_reason: Mutex::default(),
+            removable: Mutex::default(),
         };
         *lock(&shared.signalled) = shared.overall();
         shared
@@ -498,6 +506,29 @@ impl Service {
         }
     }
 
+    /// Lets `RemoveFolder` remove the folder of the account `id`, which was
+    /// closed because the account is gone. Keeps the drive until the folder
+    /// is removed or [kept](Self::keep).
+    pub(crate) fn offer_removal(&self, id: &str, served: Arc<Served>, take: removal::Take) {
+        let removable = removal::Removable::new(served, take);
+        lock(&self.shared.removable).insert(id.to_owned(), Arc::new(removable));
+    }
+
+    /// The account `id` is back: its folder may not be removed any more. Waits
+    /// for a move that has begun, not for a transfer.
+    pub(crate) fn keep(&self, id: &str) {
+        let removable = lock(&self.shared.removable).remove(id);
+        if let Some(removable) = removable {
+            removable.revoke();
+        }
+    }
+
+    /// As [`keep`](Self::keep), for all accounts.
+    pub(crate) fn keep_all(&self) {
+        let all = std::mem::take(&mut *lock(&self.shared.removable));
+        all.values().for_each(|removable| removable.revoke());
+    }
+
     /// Starts the thread that syncs a drive, until the alarm is stopped.
     fn start_worker(&self, served: &Arc<Served>, schedule: Schedule) -> io::Result<Arc<Alarm>> {
         let alarm = Arc::<Alarm>::default();
@@ -589,6 +620,22 @@ impl CloudDrive {
             Ok::<_, DriveError>(())
         });
         Ok(result.await?)
+    }
+
+    /// The files of the folder `root` that are not known to be on the server,
+    /// sorted. Only for a folder that `RemoveFolder` can remove.
+    async fn list_unsynced(&self, root: String) -> Result<Vec<String>, Error> {
+        let shared = self.0.clone();
+        blocking::unblock(move || removal::list(&shared, &root)).await
+    }
+
+    /// Moves the folder `root`, closed because its account was removed or has
+    /// Files switched off, to the Trash. `unsynced` must be what
+    /// `ListUnsynced` returns, so that nobody trashes files that are only here
+    /// without having been told which.
+    async fn remove_folder(&self, root: String, unsynced: Vec<String>) -> Result<(), Error> {
+        let shared = self.0.clone();
+        blocking::unblock(move || removal::remove(&shared, &root, unsynced)).await
     }
 
     /// The files of the open drives that were modified last, the newest first,

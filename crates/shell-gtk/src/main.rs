@@ -1270,9 +1270,12 @@ fn render_pills(shell: &mut Shell) {
     shell.pill_state = wanted;
 }
 
-/// The compositor's workspaces and windows, for scroll mode's tour.
-fn tour_desktop(model: &tuna_shell_host::model::ShellModel) -> layout_tour::Desktop {
+/// The compositor's workspaces and windows, for the tour; `apps` is whether
+/// the overview shows the app grid.
+fn tour_desktop(model: &tuna_shell_host::model::ShellModel, apps: bool) -> layout_tour::Desktop {
     layout_tour::Desktop {
+        overview: model.is_overview_open(),
+        apps,
         active: model.active_workspace(),
         workspaces: model.workspaces().to_vec(),
         windows: model
@@ -3878,6 +3881,8 @@ fn build(app: &adw::Application) {
         &extension_host,
     );
     connect_tour(&layout_tour, &shell);
+    layout_tour.watch_closed(&qs, layout_tour::DesktopEvent::QuickSettingsClosed);
+    layout_tour.watch_closed(&cal_popover, layout_tour::DesktopEvent::CalendarClosed);
     let system = panel_menu_button(&indicators, "System", &qs);
 
     // GNOME's screen recorder (org.gnome.Shell.Screencast) and its
@@ -4832,10 +4837,10 @@ fn build(app: &adw::Application) {
     let run_dialog = run_dialog::RunDialog::new(app.upcast_ref(), session_limits_enabled);
     // Tuna's Super+? keyboard shortcuts overlay.
     let shortcuts_overlay = shortcuts_overlay::ShortcutsOverlay::new(app.upcast_ref());
-    let scrolling_tour = layout_tour.available().then(|| {
+    let whole_tour = layout_tour.available().then(|| {
         let layout_tour = layout_tour.clone();
-        Rc::new(move |ended| layout_tour.start_then(layout_mode::Layout::Scrolling, ended))
-            as welcome::ScrollingTour
+        Rc::new(move |ended| layout_tour.start_then(layout_mode::Layout::Windowed, ended))
+            as welcome::Tour
     });
     if layout_tour.available() {
         let layout_tour = layout_tour.clone();
@@ -4939,6 +4944,14 @@ fn build(app: &adw::Application) {
             let clipboard_keys = clipboard_ui.clone();
             Rc::new(move |action, mode| {
                 use keybindings::Action;
+                // The Scrolling tour's proof tells a lost key from an
+                // overlay that did not open by this line (#2980).
+                if action == Action::ShowKeyboardShortcuts {
+                    eprintln!(
+                        "tuna-shell-gtk: show-keyboard-shortcuts key: mode={mode} panel_held={}",
+                        panel_held_keys.get()
+                    );
+                }
                 // Ctrl+Alt+Tab owns the keyboard while held: a session
                 // chord that fires then is spurious (G-PANEL-FOCUS).
                 if panel_held_keys.get() && !keybindings::runs_while_panel_held(action, mode) {
@@ -6259,12 +6272,13 @@ fn build(app: &adw::Application) {
                 if let Some(popup) = resize_popup_update.filter(|_| !locked) {
                     resize_popup_ui.set(popup.as_ref());
                 }
-                // Scroll mode's tour goes on with what the user did.
+                // The tour goes on with what the user did.
+                let apps_shown = overview::OverviewUi::shows_apps(&overview_ui);
                 let tour_desktop = shell_rc
                     .borrow()
                     .control
                     .as_ref()
-                    .map(|c| tour_desktop(c.model()));
+                    .map(|c| tour_desktop(c.model(), apps_shown));
                 if let Some(desktop) = tour_desktop {
                     layout_tour.observe(desktop);
                 }
@@ -6782,7 +6796,7 @@ fn build(app: &adw::Application) {
                 settings(SHELL_SCHEMA).as_ref(),
                 shell_dbus::SHELL_VERSION,
                 hide_overview,
-                scrolling_tour,
+                whole_tour,
             );
         });
     }

@@ -89,6 +89,16 @@ EDGE = "tuna-shell-dock-edge"
 DRAGGED = "tuna-probe-drag-shake"
 
 
+def record_welcome_shown(env):
+    """A fresh keyfile is a first login, so the shell would open GNOME's
+    welcome dialog: modal over the primary output, it takes the windows'
+    clicks and keys (#3102). Without gnome-shell's schema there is no
+    dialog."""
+    key = ("org.gnome.shell", "welcome-dialog-last-shown-version")
+    if not subprocess.run(["gsettings", "range", *key], env=env, capture_output=True).returncode:
+        subprocess.run(["gsettings", "set", *key, "'99999'"], env=env, check=True)
+
+
 def run(out):
     out.mkdir(parents=True, exist_ok=True)
     private = out / "private"
@@ -222,6 +232,7 @@ def run(out):
         gset("enabled", "true")
         gset("intellihide", "false")
         gset("autohide", "false")
+        record_welcome_shown(env)
         compositor = launch([str(ROOT / "target/debug/tuna-compositor"), "--backend", "drm",
                              "--socket", SOCKET, "--shell-bin", str(ROOT / "target/debug/tuna-shell-gtk")],
                             "compositor", env | {"TUNA_DRM_DEVICE": card})
