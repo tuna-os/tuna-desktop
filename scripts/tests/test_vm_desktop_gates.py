@@ -2064,6 +2064,7 @@ class MultiOutput(unittest.TestCase):
                                           "V-INTROSPECT-PICK", "V-INTROSPECT-X11",
                                           "V-SERVICE-BOUNDARY", "V-PICKER-FLATPAK",
                                           "V-PICKER-TEARDOWN", "V-CAPTURE-LOCK", "V-CAPTURE-SCREENSHOT",
+                                          "V-CAPTURE-PICK-COLOR",
                                           "V-WORKSPACES-SETTINGS", "V-MULTITASKING-SETTINGS-APPS-EDGES",
                                           "V-REMOTE-LOCK",
                                           "V-GLOBAL-SHORTCUTS",

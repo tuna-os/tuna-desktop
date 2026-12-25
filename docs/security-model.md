@@ -324,8 +324,8 @@ Neither `UNRESTRICTED` variable is set by the packaged session
 The GTK shell owns this name as GNOME Shell's `components/keyring.js` does,
 and serves gcr's `org.gnome.keyring.internal.Prompter` so gnome-keyring and
 other gcr clients can ask for a password, a new password or a yes/no in a
-system-modal dialog over the dimmed screen (`shell-gtk/src/keyring_prompter.rs`,
-`keyring_dialog.rs`). Any process of the session may be a client; that is
+system-modal dialog over the dimmed screen (`shell-agents/src/keyring_prompter.rs`,
+`shell-gtk/src/keyring_dialog.rs`). Any process of the session may be a client; that is
 the protocol. What it gets and what it cannot get:
 
 - A prompt is the pair (the caller's unique bus name, its callback path).
@@ -336,7 +336,7 @@ the protocol. What it gets and what it cannot get:
   markup. A client that leaves the bus ends its prompts at once.
 - The answer is called back only on the unique name that began the prompt,
   inside a gcr `sx-aes-1` secret exchange: 1536-bit MODP Diffie-Hellman
-  (RFC 3526 group 5), HKDF-SHA256, AES-128-CBC (`keyring_exchange.rs`; known
+  (RFC 3526 group 5), HKDF-SHA256, AES-128-CBC (`shell-agents/src/keyring_exchange.rs`; known
   answers from an independent Python implementation that is itself checked
   against libgcr, `scripts/lib/keyring-sx-aes-tests.py`). A process that only
   reads the bus sees ciphertext (G-KEYRING-ISOLATION runs `dbus-monitor` against
