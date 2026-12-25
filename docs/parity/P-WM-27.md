@@ -4,7 +4,7 @@
 
 **Status:** partial
 
-**Owner:** The user takes the whole tour from the welcome dialog (P-PN-07) or the keyboard shortcuts overlay. The user takes a layout's tour from the offer made when they first turn that layout on, or starts it from the Window Layout menu or the keyboard shortcuts overlay. It practises on two windows of its own on an empty workspace, or on the open windows when no workspace is empty. Remaining in #2015: pointer-only completion proofs for both tours.
+**Owner:** The user takes the whole tour from the welcome dialog (P-PN-07) or the keyboard shortcuts overlay. The user takes a layout's tour from the offer made when they first turn that layout on, or starts it from the Window Layout menu or the keyboard shortcuts overlay. It practises on two windows of its own on an empty workspace, or on the open windows when no workspace is empty. Remaining in #2015: the Scrolling tour's pointer-only completion proof.
 
 **Tests:**
 
@@ -24,6 +24,7 @@
 - proof:G-MOSAIC-TOUR
 - proof:G-MOSAIC-TOUR-OFFER
 - proof:G-MOSAIC-TOUR-END
+- proof:G-MOSAIC-TOUR-POINTER
 - cargo:mosaic_events_report_a_keyboard_swap_as_a_drop
 - cargo:a_mosaic_prompt_leaves_out_a_swap_chord_bound_elsewhere
 - cargo:finishing_a_tour_restores_the_layout_and_offers_nothing
@@ -132,6 +133,7 @@ G-MOSAIC-TOUR in the gtk-shell lane starts it from the menu, takes its first ste
 Its drag step is done with a pointer or finger drag, or with a keyboard swap (Super+Ctrl+Shift+arrows), which is reported as a drop; the card names those chords, leaving out one the user bound to something else. The window that did not fit has the focus and no place to swap, so the card also names the chords that focus a tiled window, and the one back from the workspace `new-workspace` overflow takes the view to.
 Finishing a tour's last step turns the layout from before the tour back on, also when the step's keys switch to another, so a tour taken with its layout already on, as from the offer card, ends in that layout; leaving the layout at an earlier step keeps the one chosen. At that last step the shell waits for the setting to change, not only for the compositor's report, and the compositor ignores only a read taken before its own write of the setting ran, so the restore cannot be lost under that write.
 G-MOSAIC-TOUR-END starts the Mosaic tour from the shortcuts overlay and takes all 5 steps with default keys alone, checking at each that the card shows the step; after the last, the card and every practice window are gone, the layout is Windowed again and no user window has moved.
+G-MOSAIC-TOUR-POINTER starts it from the Window Layout menu and takes all 5 steps with the pointer alone, sending no key: it opens apps from the overview's dash, closes a practice window with its title bar's button, drags a tiled window's title bar to another tile and chooses Windowed in Quick Settings; the end is checked as above.
 The shell has the steps (`crates/shell-gtk/src/layout_tour.rs`) and shows them on a card (`crates/shell-gtk/src/layout_tour_window.rs`) that the Window Layout menu opens.
 A workspace switched back to in scroll mode focuses the column it was left on, which step 10 relies on.
 G-SCROLL-TOUR in the gtk-shell lane starts it, finds its practice windows on another workspace, takes its first two steps (the first with Super+Return on a practice window), and leaves it with Skip and with Super+Shift+T, after which the practice windows are gone and the user's workspace and focus are back.
