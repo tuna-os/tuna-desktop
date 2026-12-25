@@ -1092,19 +1092,6 @@ mod tests {
         assert_eq!(odd["path"].downcast_ref::<u8>().ok(), Some(0));
     }
 
-    fn no_display() -> bool {
-        let elsewhere = gtk::is_initialized() && !gtk::is_initialized_main_thread();
-        if !elsewhere && gtk::init().is_ok() {
-            return false;
-        }
-        assert!(
-            std::env::var_os("TUNA_REQUIRE_DISPLAY").is_none(),
-            "a display is required: run under xvfb-run with GDK_BACKEND=x11"
-        );
-        eprintln!("share prompter widget test: no display, skipped");
-        true
-    }
-
     fn texts(widget: &gtk::Widget, into: &mut Vec<String>) {
         if let Some(label) = widget.downcast_ref::<gtk::Label>() {
             assert!(!label.uses_markup());
@@ -1410,14 +1397,18 @@ mod tests {
     }
 
     // One test: GTK may only be used from the thread that initialized it.
-    // Ignored like every widget test in this crate: gtk::init() takes the
-    // default main context for good. ci.yml runs it alone under xvfb.
+    // gtk::init() takes the default main context for good, so ci.yml runs
+    // this alone under xvfb with `TUNA_REQUIRE_SHARE_PROMPT=1`; anywhere
+    // else it skips.
     #[test]
-    #[ignore = "initializes GTK; run alone under xvfb (ci.yml)"]
     fn share_prompter_dialog_on_real_widgets() {
-        if no_display() {
+        if std::env::var("TUNA_REQUIRE_SHARE_PROMPT").as_deref() != Ok("1") {
+            eprintln!(
+                "skipping share_prompter_dialog_on_real_widgets: needs TUNA_REQUIRE_SHARE_PROMPT=1"
+            );
             return;
         }
+        gtk::init().expect("actual GTK display required");
         shows_the_content();
         refuses_what_does_not_fit();
         focuses_cancel();
