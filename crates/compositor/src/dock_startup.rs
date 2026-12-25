@@ -41,6 +41,8 @@ impl DockStartup {
     /// default (no dock, the overview at login).
     pub fn read() -> Self {
         use gio::prelude::SettingsExt as _;
+        // Read on the main thread, which runs no GLib main loop.
+        crate::settings_backend::start();
         let open = |id: &str| {
             let schema = gio::SettingsSchemaSource::default()?.lookup(id, true)?;
             Some((

@@ -52,6 +52,8 @@ function load({drags = true, scales = true} = {}) {
         scale_y = 1;
         children = [];
         get_children() { return this.children; }
+        get_parent() { return this.parent ?? null; }
+        get_actions() { return this.actions ?? []; }
         get_transition(name) { return this.transitions.get(name) ?? null; }
         get_paint_opacity() { return this.opacity; }
         get_transformed_position() { return [this.x, this.y]; }
@@ -77,6 +79,30 @@ function load({drags = true, scales = true} = {}) {
     const preview = new Preview();
     const stage = new Actor();
     stage.children = [preview];
+    preview.parent = stage;
+    const gesture = {
+        constructor: {$gtype: {name: 'FakeGesture'}}, state: 0, listeners: new Map(),
+        connect(name, callback) { this.listeners.set(1, [name, callback]); return 1; },
+        disconnect(id) { this.listeners.delete(id); },
+        to(state) {
+            this.state = state;
+            for (const [name, callback] of this.listeners.values())
+                name === 'notify::state' && callback();
+        },
+    };
+    preview.actions = [gesture];
+    // Input waits here until the stage paints, as GNOME queues it.
+    const queue = [];
+    let captured = null;
+    let unprocessed = 0;
+    const deliver = (type, coords) => {
+        unprocessed++;
+        queue.push(() => {
+            unprocessed--;
+            captured?.(stage, {type: () => type, get_coords: () => coords});
+        });
+    };
+    const backlog = [];
     const windows = [];
     const listeners = new Map();
 
@@ -84,9 +110,13 @@ function load({drags = true, scales = true} = {}) {
     let pressedAt = null;
     const device = {
         notify_absolute_motion(_time, x, y) {
+            if (pressedAt)
+                backlog.push(unprocessed);
+            deliver(3, [x, y]);
             at = [x, y];
             if (!drags || !pressedAt || preview.inDrag || Math.hypot(x - pressedAt[0], y - pressedAt[1]) < 8)
                 return;
+            gesture.to(3);
             preview.inDrag = true;
             preview.opacity = 100;
             listeners.get('window-drag-begin')?.();
@@ -96,7 +126,9 @@ function load({drags = true, scales = true} = {}) {
         },
         notify_button(_time, _button, state) {
             buttons.push(state);
+            deliver(state === 1 ? 1 : 2, at);
             if (state === 1) {
+                gesture.to(1);
                 pressedAt = at;
                 if (!drags)
                     strip.ease({opacity: 200, duration: 100, mode: 3});
@@ -113,8 +145,17 @@ function load({drags = true, scales = true} = {}) {
     };
     stage.context = {get_backend: () => ({get_default_seat: () => ({create_virtual_device: () => device})})};
     Object.assign(stage, {
-        connect: (_name, callback) => setImmediate(callback),
-        disconnect() {},
+        connect: (name, callback) => {
+            if (name === 'captured-event') {
+                captured = callback;
+                return 'captured';
+            }
+            return setImmediate(() => {
+                queue.splice(0).forEach(process => process());
+                callback();
+            });
+        },
+        disconnect: id => id === 'captured' && (captured = null),
         queue_redraw() {},
         get_actor_at_pos: () => preview.window_container,
     });
@@ -125,8 +166,9 @@ function load({drags = true, scales = true} = {}) {
             Actor, AnimationMode: {EASE_IN_QUAD: 2, EASE_OUT_QUAD: 3}, InputDeviceType: {POINTER_DEVICE: 0},
             PickMode: {REACTIVE: 1},
             BUTTON_PRIMARY: 1, ButtonState: {RELEASED: 0, PRESSED: 1},
+            EventType: {BUTTON_PRESS: 1, BUTTON_RELEASE: 2, MOTION: 3}, EVENT_PROPAGATE: false,
         },
-        St: {Adjustment: class { ease() {} }},
+        St: {Adjustment: class { ease() {} }, Settings: {get: () => ({drag_threshold: 8})}},
         Gio: {
             _promisify() {},
             FileCreateFlags: {NONE: 0},
@@ -186,7 +228,8 @@ function load({drags = true, scales = true} = {}) {
     };
     const script = new Function(...Object.keys(fakes),
         `"use strict";\n${source}\nreturn {run};`)(...Object.values(fakes));
-    return {script, stdout, stderr, buttons, saved: () => saved};
+    const watching = () => Boolean(captured) || gesture.listeners.size > 0;
+    return {script, stdout, stderr, buttons, backlog, watching, saved: () => saved};
 }
 
 // A drag that never starts fails, says where, and lets the button go.
@@ -202,6 +245,13 @@ const why = {
     under_press: {type: 'FakeActor', in_preview: true},
     preview: {position: [100, 200], size: [400, 300]},
     eases: [{type: 'FakeActor', on_preview: false, properties: ['opacity']}],
+    drag_threshold: 8,
+    // Each step as GNOME's seat reports it: [x, y, modifiers].
+    steps: [['press', 300, 350], ...[1, 2, 3, 4, 5, 6].map(i => ['motion', 300 + 10 * i, 350 + 10 * i])]
+        .map(([sent, x, y]) => ({sent, pointer: [x, y, 0]})),
+    events: [['button-press', 300, 350], ...[1, 2, 3, 4, 5, 6].map(i => ['motion', 300 + 10 * i, 350 + 10 * i])]
+        .map(([type, x, y]) => ({type, at: [x, y]})),
+    gesture_states: [{actor: 'Fake_WindowPreview', gesture: 'FakeGesture', state: 1}],
 };
 assert.deepEqual(still.saved().diagnostics, why);
 assert(still.stderr.includes(`GREF overview drag diagnostics ${JSON.stringify(why)}`));
@@ -220,6 +270,10 @@ const fake = load();
 await fake.script.run();
 assert.equal(fake.stdout.at(-1), 'GREF overview drag done');
 assert.deepEqual(fake.buttons, [1, 0]);
+// GNOME has processed each input step before the next one is sent.
+assert.deepEqual(fake.backlog.slice(0, 6), [0, 0, 0, 0, 0, 0]);
+assert(!fake.watching());
+assert(!still.watching());
 const [begin, cancel] = fake.saved().directions;
 assert.deepEqual([begin.name, begin.in_drag, begin.cancelled], ['drag-begin', true, false]);
 assert.deepEqual([cancel.name, cancel.cancelled], ['drag-cancel', true]);

@@ -1434,6 +1434,8 @@ fn a_share_with_an_unusable_id_or_name_fails_the_list_of_share_ids() {
         element("7", "Bob", "", "s3cret&#9;", "1"),
         element("7", "Bob", "", "", "1"),
         element("7", "Bob", "", "Alice", "s3cret"),
+        // Two shares with one id cannot be told apart.
+        element("7", "Bob", "", "Alice", "1").repeat(2),
     ];
     for element in bad {
         let result = listed(element.clone());

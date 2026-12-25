@@ -1143,6 +1143,8 @@ NO_LANE = [
     # them (#1219).
     "scripts/tuna-doc-refs",
     "scripts/lib/tuna-doc-refs-allowlist.txt",
+    # Runs the check job's already built test programs (#3190).
+    "scripts/tuna-prebuilt-test",
     # The crate layering rules and their checker: the check job runs them
     # on every pull request and merge group (#784). A crate manifest edit
     # is code and still selects lanes; check enforces its layering.
