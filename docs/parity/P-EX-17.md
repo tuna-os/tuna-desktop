@@ -4,11 +4,13 @@
 
 **Status:** partial
 
-**Owner:** Not yet: Power Status still detects a pending restart itself. Owner: extension ports
+**Owner:** Not yet: `bootc status` on an image-based system. Owner: extension ports
 
 **Tests:**
 
 - proof:G-SYSTEM-STATUS
+- proof:G-EXT-POWER-STATUS
+- cargo:status_events_age_without_being_sent_again
 - cargo:each_restart_marker_is_detected_with_its_mtime
 - cargo:a_staged_bootc_deployment_is_detected_without_inventing_since
 - cargo:nothing_staged_or_a_failing_bootc_is_not_pending
@@ -21,5 +23,6 @@
 
 The host that owns the extensions detects and polls (`crates/extension/src/system_status.rs`), in the shell and in the standalone broker alike;
 in the nested proof a fixture `reboot-required` marker appears and the sample extension receives `restart-pending` with the marker's time as `since`, then the all-clear when it goes, and nothing once the capability is revoked.
+Power Status shows a restart icon toned from these topics, checked in pixels.
 `bootc status` is tested with a stand-in program only, not on an image-based system.
 [docs/extensions.md](../extensions.md#system-status), [security-model.md](../security-model.md#system-status-topics)

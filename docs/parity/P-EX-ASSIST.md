@@ -22,6 +22,7 @@
 - proof:G-ASSIST-LAN-FILTER
 - proof:G-ASSIST-LAN-ANNOUNCE
 - proof:G-ASSIST-LAN-DISCOVERY
+- proof:G-ASSIST-SERVICE
 - proof:G-IDENTITY-ASSIST-SIGN
 - proof:G-IDENTITY-ASSIST-REFUSED
 - cargo:the_assist_signed_bytes_match_the_pairing_library
@@ -113,13 +114,25 @@
 - cargo:announcing_stops_when_the_invitation_expires
 - cargo:a_cancelled_invitation_is_never_announced
 - cargo:announcing_stops_when_the_host_is_dropped
+- cargo:a_helper_pairs_and_only_the_caller_is_told_who
+- cargo:an_unverified_matrix_id_is_not_reported
+- cargo:start_without_an_account_fails_and_announces_nothing
+- cargo:start_without_a_local_address_fails_and_announces_nothing
+- cargo:a_second_invitation_is_refused_while_one_waits
+- cargo:another_connection_cannot_cancel_or_read_the_invitation
+- cargo:a_caller_that_leaves_the_bus_ends_its_invitation
+- cargo:the_service_stopping_ends_the_invitation
+- cargo:a_signing_failure_claims_nothing
+- cargo:only_connected_broadcast_interfaces_that_are_no_tunnel_are_listened_on
+- cargo:only_local_network_addresses_are_listened_on
 
 **Evidence:**
 
-Only libraries exist. `crates/assist` has the invitation (the code, its single use, expiry, cancelling, the limit on attempts, and the binding to one helper key) and the pairing handshake as a state machine over byte messages.
+Nothing is installed. `crates/assist` has the invitation (the code, its single use, expiry, cancelling, the limit on attempts, and the binding to one helper key) and the pairing handshake as a state machine over byte messages.
 The handshake uses CPace over the code, key confirmation both ways and a signature by each identity key, so a claim needs a helper key that was proved. The CPace crates are unaudited and accepted for LAN use only.
 `tuna-identityd` can sign one pairing transcript with the p2panda key (`SignAssistPairing`), only for the installed, root-owned `tuna-assisted` that owns `org.tunaos.Assist1`. Nothing installs that binary, so the shipped daemon refuses every caller; the accepted path is tested with a policy that admits the test process.
+The `tuna-assisted` binary (step 3b-ii-a) serves the host side of `org.tunaos.Assist1`: start, cancel and report one invitation, listening only on local-network addresses. Its tests use a private bus, a stand-in `org.tunaos.Identity1` and a stand-in for mDNS, so they show neither network behaviour nor a signature from the real daemon. The helper side of the service (step 3b-ii-b) is not built.
 `crates/assisted` (ADR 0023 step 3a) runs the handshake between two iroh endpoints with direct addresses, no relay or port mapper, and filters announced addresses. Its tests use loopback, so they do not prove what reaches a network or that no relay is contacted; iroh's own NAT traversal can probe addresses a peer gives it.
 It also has mDNS discovery (step 3b-i): a host can announce its waiting invitation, and a helper can list the announced hosts. CI runs these tests without multicast, with a stand-in for the mDNS crate and events made by the test, so they do not show what a host or helper sends on a network. No test does a round trip over real multicast.
-Nothing is user-visible or installed: there is no assist service, app, consent dialog or screen sharing yet. Consent stays with the portal.
+Nothing is user-visible or installed: there is no app, consent dialog or screen sharing yet. Consent stays with the portal.
 Decisions and rules: [ADR 0022](../adr/0022-attended-remote-assistance.md) and [ADR 0023](../adr/0023-remote-assistance-pairing-handshake.md). Later slices: [design](../design/remote-assist.md#delivery-slices).

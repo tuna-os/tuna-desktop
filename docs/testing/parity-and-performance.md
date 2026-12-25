@@ -184,6 +184,16 @@ incomplete capture and a direction that never moved. The
 and publishes the distilled JSON in its log, one job notice per direction and
 the step summary.
 
+`scripts/tuna-gnome-reference --overview-hover-panel`
+(`tests/gnome-reference/overview-hover-panel.js`) moves a virtual pointer onto a
+window preview in the window picker and off it again, and samples the preview's
+window, title and close button the same way.
+`scripts/tuna-overview-hover-panel-reference` distils it, and the
+`gnome-reference-capture` workflow runs both with mode `overview-hover-panel`.
+The panel background is not captured: St runs that CSS transition on a timeline
+private to `StWidget`, which a script cannot pause or seek. This capture has not
+been run yet and no reference is committed.
+
 The committed reference,
 `tests/gnome-reference/overview-transitions-reference.json`, is run 51590356307
 (GNOME 51.2). Run 51627310092 measured the same values; only the image digest

@@ -6,12 +6,14 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use iroh::endpoint::{
-    presets, Connection, PortmapperConfig, QuicTransportConfig, RecvStream, SendStream, VarInt,
+    presets, BindOpts, Builder, Connection, PortmapperConfig, QuicTransportConfig, RecvStream,
+    SendStream, VarInt,
 };
 use iroh::{Endpoint, RelayMode};
 use tokio::time::timeout;
 use tuna_assist::{PairingError, MAX_MESSAGE_LEN};
 
+use crate::discovery::Subnet;
 use crate::signer::SignError;
 
 /// Pairing's own ALPN.
@@ -73,26 +75,58 @@ pub(crate) async fn endpoint(
     bind: Option<SocketAddr>,
     alpns: Vec<Vec<u8>>,
 ) -> Result<Endpoint, RunError> {
-    let error = |error: &dyn fmt::Display| RunError::Endpoint(error.to_string());
+    let mut builder = builder(alpns);
+    if let Some(address) = bind {
+        builder = builder
+            .clear_ip_transports()
+            .bind_addr(address)
+            .map_err(endpoint_error)?;
+    }
+    builder.bind().await.map_err(endpoint_error)
+}
+
+/// An endpoint like [`endpoint`]'s that listens on the address of each of
+/// `subnets`, and on nothing else. It is an error if it can listen on none.
+pub(crate) async fn endpoint_on(
+    subnets: &[Subnet],
+    alpns: Vec<Vec<u8>>,
+) -> Result<Endpoint, RunError> {
+    let mut builder = builder(alpns).clear_ip_transports();
+    for subnet in subnets {
+        // Not required: an address can be gone, or not yet usable, by now.
+        let options = BindOpts::default()
+            .set_prefix_len(subnet.prefix())
+            .set_is_default_route(false)
+            .set_is_required(false);
+        builder = builder
+            .bind_addr_with_opts(SocketAddr::new(subnet.address(), 0), options)
+            .map_err(endpoint_error)?;
+    }
+    let endpoint = builder.bind().await.map_err(endpoint_error)?;
+    if endpoint.bound_sockets().is_empty() {
+        endpoint.close().await;
+        return Err(endpoint_error("no local address could be listened on"));
+    }
+    Ok(endpoint)
+}
+
+fn endpoint_error(error: impl fmt::Display) -> RunError {
+    RunError::Endpoint(error.to_string())
+}
+
+fn builder(alpns: Vec<Vec<u8>>) -> Builder {
     // One stream, and no datagrams: all that pairing uses.
     let transport = QuicTransportConfig::builder()
         .max_concurrent_bidi_streams(VarInt::from_u32(1))
         .max_concurrent_uni_streams(VarInt::from_u32(0))
         .datagram_receive_buffer_size(None)
         .build();
-    let mut builder = Endpoint::builder(presets::Minimal)
+    Endpoint::builder(presets::Minimal)
         .relay_mode(RelayMode::Disabled)
         .portmapper_config(PortmapperConfig::Disabled)
         .clear_address_lookup()
         .transport_config(transport)
-        .alpns(alpns);
-    if let Some(address) = bind {
-        builder = builder
-            .clear_ip_transports()
-            .bind_addr(address)
-            .map_err(|e| error(&e))?;
-    }
-    builder.bind().await.map_err(|e| error(&e))
+        .alpns(alpns)
 }
 
 pub(crate) async fn write(send: &mut SendStream, message: &[u8]) -> Result<(), RunError> {

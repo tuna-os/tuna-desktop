@@ -316,8 +316,8 @@ format. Architecture decisions are recorded there, not in other documents.
 - [0015](adr/0015-off-main-loop-hardware-cursor.md) — hardware cursor off
   the compositor's main loop. Accepted.
 - [0016](adr/0016-scroll-mode-vertical-workspaces.md) — scroll mode stacks
-  workspaces vertically, as niri does. Its Page_Down/Up binds are accepted
-  and implemented (#2003); the rest is proposed.
+  workspaces vertically, as niri does. The vertical slide and the
+  Page_Down/Up binds are accepted and implemented; the rest is proposed.
 - [0017](adr/0017-google-drive-gvfs-backend.md) — Google Drive returns to
   Files through a Drive v3 gvfs backend. Accepted, not implemented.
 - [0018](adr/0018-rune-ui-framework-evaluation.md) — Rune does not replace
@@ -393,8 +393,8 @@ Design proposals, not yet decisions:
   Research.
 - [design/remote-assist.md](design/remote-assist.md) — Quick Assist-style
   attended help over p2panda: invitations, verified identity and consent on
-  the existing portal path (#1825). Only the pairing and LAN transport
-  libraries exist;
+  the existing portal path (#1825). Only the pairing library, the LAN
+  transport and the host side of the service exist, none installed;
   [ADR 0022](adr/0022-attended-remote-assistance.md) has the decisions.
 - [design/extensions-marketplace.md](design/extensions-marketplace.md) —
   finding, installing and updating Tuna extensions from a signed

@@ -2140,6 +2140,11 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
     from vm_notify_sound import run as prove_notify_sound
     prove_notify_sound(qmp, agent, evidence, record, password_unlock)
 
+    # GNOME Settings' own Notifications switches against the installed shell's
+    # per-app policy (#348, P-NT-03).
+    from vm_notify_settings import run as prove_notify_settings
+    prove_notify_settings(qmp, agent, evidence, record, password_unlock)
+
     # USB protection at lock time with USBGuard sideloaded (#356). Only the
     # source-built layer installs it; the published image must stay as shipped.
     if not published:
@@ -3347,9 +3352,17 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
            f"plain F{away} stays, exact app/process identities, body difference {keys_delta:.2%}, "
            f"fresh count/client repaint {keys_pixels} pixels")
 
-    def suspend_and_check(label="", test_id="V-SUSPEND", request=lambda: agent.run("suspend")):
+    def suspend_and_check(label="", test_id="V-SUSPEND", request=lambda: agent.run("suspend"),
+                          asleep=None, record_to=None, reference=None, base=None):
         # `request` asks for the suspend and returns its JSON receipt. No
         # guest-agent call may follow it: the guest is going to sleep.
+        # `asleep` holds the guest there before its wake. A later gate's own
+        # cycle takes the verdicts (`record_to`) and compares with its own
+        # inventory and desktop frame (`reference`, `base`).
+        note = record_to or record
+        expected = before if reference is None else reference
+        desktop = base_frame if base is None else base
+
         def gpu_snapshot(phase):
             # Retain device/console selection alongside guest DRM ownership.
             # QEMU monitor output contains hardware configuration, not app input.
@@ -3364,8 +3377,8 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
             caps = json.load(stream)["guest"]["gpu_pci_caps"]
         pm_ready = (len(caps) == 1 and all(item["pcie_capability"] and item["pm_capability"]
                                          and item["no_soft_reset"] for item in caps.values()))
-        record(f"{test_id}-GPU-PM", pm_ready,
-               "actual guest PCIe GPU advertises PM no-soft-reset; shared preserved-resource profile")
+        note(f"{test_id}-GPU-PM", pm_ready,
+             "actual guest PCIe GPU advertises PM no-soft-reset; shared preserved-resource profile")
         if not pm_ready:
             raise RuntimeError("guest GPU lacks the required actual PM preservation capability")
         gpu_events = ("virtio_gpu_cmd_set_scanout", "virtio_gpu_cmd_res_create_2d",
@@ -3388,13 +3401,15 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
                 break
             time.sleep(0.2)
         if not suspended:
-            record(test_id, False, "logind suspend never reached QEMU SUSPENDED; no pause substitute")
+            note(test_id, False, "logind suspend never reached QEMU SUSPENDED; no pause substitute")
             raise RuntimeError("real suspend did not occur")
         suspended_frame = frame(f"{label}suspended")
         # What QEMU's display holds while the guest sleeps (non-gating:
         # virtio-gpu may show a placeholder rather than the last scanout).
         log(f"{test_id}-SUSPENDED-FRAME observation (non-gating): varied lock mask="
             f"{varied_mask(suspended_frame)}, desktop difference {difference(base_frame, suspended_frame):.2%}")
+        if asleep is not None:
+            asleep()
         wake_trace_offset = os.path.getsize(gpu_log) if os.path.exists(gpu_log) else 0
         with open(os.path.join(evidence, f"{label}gpu-trace-wake.json"), "w") as stream:
             json.dump({"log": os.path.basename(gpu_log), "offset": wake_trace_offset}, stream, indent=2)
@@ -3415,7 +3430,7 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
         resumed = inventory(f"{label}first-resume")
         resumed_frame = frame(f"{label}first-resume")
         if not resumed["state"]["locked"]:
-            record(test_id, False, "first resume snapshot exposed an unlocked session")
+            note(test_id, False, "first resume snapshot exposed an unlocked session")
             raise RuntimeError("first resume snapshot exposed an unlocked session")
         # QEMU's inactive-output placeholder differs from the desktop too. While
         # every state remains locked, observe whether the actual varied lock
@@ -3430,7 +3445,7 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
                 break
             time.sleep(0.1)
             state = inventory(f"{label}resume-repaint")
-            if not state["state"]["locked"] or not same_apps(before, state):
+            if not state["state"]["locked"] or not same_apps(expected, state):
                 raise RuntimeError("resume repaint exposed or replaced the session")
             resumed_frame = frame(f"{label}resumed-locked")
         gpu_snapshot("post-resume")
@@ -3443,12 +3458,12 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
         queues_alive = ("virtio_gpu_cmd_res_create_2d" in uploaded
                         and "virtio_gpu_cmd_res_back_attach" in uploaded
                         and bool(re.search(r"virtio_gpu_cmd_set_scanout id 0, res 0x[1-9a-f]", uploaded)))
-        record(f"{test_id}-GPU-UPLOAD", queues_alive,
-               "host trace receives fresh resource creation, backing attachment and nonzero scanout after actual wake")
-        fail_closed = (same_apps(before, resumed)
-                       and difference(base_frame, resumed_frame) > 0.25)
-        record(test_id, fail_closed,
-               f"actual SUSPENDED → system_wakeup, first state locked, fail-closed (differs from desktop), unchanged app IDs/rectangles and process start times")
+        note(f"{test_id}-GPU-UPLOAD", queues_alive,
+             "host trace receives fresh resource creation, backing attachment and nonzero scanout after actual wake")
+        fail_closed = (same_apps(expected, resumed)
+                       and difference(desktop, resumed_frame) > 0.25)
+        note(test_id, fail_closed,
+             f"actual SUSPENDED → system_wakeup, first state locked, fail-closed (differs from desktop), unchanged app IDs/rectangles and process start times")
         log(f"{test_id}-MASK observation (non-gating): real lock mask repainted={repainted}")
         if not fail_closed or not queues_alive:
             raise RuntimeError("resume exposed/replaced the session or fresh host GPU uploads are missing")
@@ -4019,6 +4034,25 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
                      "Restart… by physical keys lists a second account's real logind session by its real "
                      "AccountsService name; a new name and avatar reach the open dialog, and Cancel leaves the session",
                      "end-session-users.json")
+    # V-BACKGROUND-SUSPEND (#360): one more S3 of its own, after every gate
+    # that compares with `before`, and before Log Out ends the session.
+    from vm_background_suspend import run as run_background_suspend
+
+    def background_unlock():
+        if agent.run("inventory")["state"]["locked"]:
+            qmp.keys("esc")
+            qmp.keys("ret")
+            time.sleep(1)
+            qmp.keys("ctrl", "a")
+            qmp.type_text("tuna")
+            qmp.keys("ret")
+            await_state(lambda state: not state["state"]["locked"])
+
+    def background_suspend(**hooks):
+        suspend_and_check("background-", "V-BACKGROUND-SUSPEND", reference=inventory("background-suspend-before"),
+                          base=frame("background-suspend-before"), **hooks)
+
+    run_background_suspend(qmp, agent, evidence, record, read_ppm, background_suspend, background_unlock)
     if orca_failure:
         departing_orca = None
         with open(os.path.join(evidence, "orca-before-logout.json"), "w") as stream:
@@ -6536,9 +6570,12 @@ def main():
         results.setdefault(NOTIFY_APP_GATE, (False, NotReached("the lifecycle never reached the per-app notifications")))
         from vm_notify_sound import GATE as NOTIFY_SOUND_GATE
         results.setdefault(NOTIFY_SOUND_GATE, (False, NotReached("the lifecycle never reached the notification sounds")))
+        from vm_notify_settings import GATE as NOTIFY_SETTINGS_GATE
+        results.setdefault(NOTIFY_SETTINGS_GATE, (False, NotReached("the lifecycle never reached the Settings notification switches")))
         from vm_notify_persist import GATE as NOTIFY_PERSIST_GATE
         results.setdefault(NOTIFY_PERSIST_GATE, (False, NotReached("the lifecycle never reached the notification restart gate")))
         from vm_background_persist import GATE as BACKGROUND_PERSIST_GATE
+        from vm_background_suspend import GATE as BACKGROUND_SUSPEND_GATE
         from vm_datetime_persist import GATE as DATETIME_PERSIST_GATE
         from vm_focus_persist import GATE as FOCUS_PERSIST_GATE
         from vm_multitasking import PERSIST_GATE as WORKSPACES_PERSIST_GATE
@@ -6550,6 +6587,7 @@ def main():
                            (False, NotReached("the lifecycle never reached the Multitasking restart gate")))
         results.setdefault(FOCUS_PERSIST_GATE, (False, NotReached("the lifecycle never reached the focus policy restart gate")))
         results.setdefault(BACKGROUND_PERSIST_GATE, (False, NotReached("the lifecycle never reached the background restart gate")))
+        results.setdefault(BACKGROUND_SUSPEND_GATE, (False, NotReached("the lifecycle never reached the background suspend gate")))
         results.setdefault(CustomShortcuts.GATE, (False, NotReached("the lifecycle never reached the custom shortcut restart gate")))
         results.setdefault(NumlockPersist.GATE, (False, NotReached("the lifecycle never reached the Num Lock restart gate")))
 

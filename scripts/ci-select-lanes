@@ -195,6 +195,8 @@ CODE_OWNED = [
     ("crates/compositor/src/window_rules.rs", ["desktop-proofs"]),
     # G-SCROLL-TOUR-EVENTS (#2015): what scroll mode's tour waits for.
     ("crates/compositor/src/layout_events.rs", ["desktop-proofs"]),
+    # G-MOSAIC-TOUR-EVENTS (#2015): what Mosaic's tour is to wait for.
+    ("crates/compositor/src/mosaic_events.rs", ["desktop-proofs"]),
     # G-SCROLL-WINDOW-ANIMATIONS (#2025): its window open and close keys.
     ("crates/compositor/src/window_lifecycle.rs", ["desktop-proofs"]),
     ("crates/compositor/tests/windows.rs", ["desktop-proofs"]),
@@ -215,6 +217,8 @@ CODE_OWNED = [
     ("crates/shell-gtk/src/dock.rs", ["hotplug", "gtk-shell"]),
     # Its window-preview menu (G-DOCK-PREVIEWS).
     ("crates/shell-gtk/src/dock_previews.rs", ["gtk-shell"]),
+    # Switch User… locks first (G-SWITCH-USER-LOCK, scripts/tuna-lock-auth-proof).
+    ("crates/shell-gtk/src/user_switch.rs", ["gtk-shell"]),
     ("crates/compositor/src/drm/*", ["hotplug"]),
     # The KMS cursor plane (#1931): only D-CURSOR-PLANE on vkms reads it
     # back from a kernel.
@@ -292,8 +296,9 @@ CODE_OWNED = [
     # The strip a swipe drags: its right-to-left layout and the
     # secondary monitor's rule are proven only by the two-output leg
     # (D-SWIPE-MULTI, D-SWIPE-RTL).
-    # Its scroll-mode timing is G-SCROLL-ANIMATIONS.
-    ("crates/compositor/src/workspace_slide.rs", ["drm-smoke", "desktop-proofs"]),
+    # Its scroll-mode timing is G-SCROLL-ANIMATIONS, and its axis there
+    # G-SCROLL-VERTICAL-SLIDE in gtk-shell.
+    ("crates/compositor/src/workspace_slide.rs", ["drm-smoke", "desktop-proofs", "gtk-shell"]),
     # Keyboard lock LEDs on libinput keyboards (#1619): only
     # D-KEYBOARD-LEDS's uinput keyboards on vkms read them back.
     ("crates/compositor/src/keyboard_leds.rs", ["drm-smoke"]),
@@ -518,6 +523,10 @@ OWNED = [
     ("scripts/tuna-overview-transitions-reference", ["desktop-proofs"]),
     ("scripts/lib/tuna-overview-transitions-reference-tests.py", ["desktop-proofs"]),
     ("tests/gnome-reference/overview-transitions.js", ["desktop-proofs"]),
+    ("scripts/tuna-overview-hover-panel-reference", ["desktop-proofs"]),
+    ("scripts/lib/tuna-overview-hover-panel-reference-tests.py", ["desktop-proofs"]),
+    ("scripts/lib/tuna-overview-hover-panel-tests.mjs", ["desktop-proofs"]),
+    ("tests/gnome-reference/overview-hover-panel.js", ["desktop-proofs"]),
     ("scripts/tuna-pointer-a11y-reference", ["desktop-proofs"]),
     ("scripts/lib/tuna-pointer-a11y-reference-tests.py", ["desktop-proofs"]),
     ("tests/gnome-reference/pointer-a11y.js", ["desktop-proofs"]),
@@ -815,8 +824,9 @@ OWNED = [
     # The attended-help invitation library (#1825): its contract test records
     # G-ASSIST-* there, and nothing installs it.
     ("crates/assist/*", ["desktop-proofs"]),
-    # Its LAN transport and discovery (#1825, ADR 0023 steps 3a and 3b-i):
-    # G-ASSIST-LAN-* there, and nothing installs it either.
+    # Its LAN transport, discovery and host service (#1825, ADR 0023 steps 3a
+    # to 3b-ii-a): G-ASSIST-LAN-* and G-ASSIST-SERVICE there, and nothing
+    # installs it either.
     ("crates/assisted/*", ["desktop-proofs"]),
     # The identity service (#1547): the packages build and install it,
     # desktop-proofs runs the built daemon (G-IDENTITY-*), and journey starts
@@ -993,6 +1003,7 @@ OWNED = [
     ("scripts/lib/vm_notify_app.py", ["marlin-vm"]),
     ("scripts/lib/vm_notify_persist.py", ["marlin-vm"]),
     ("scripts/lib/vm_notify_sound.py", ["marlin-vm"]),
+    ("scripts/lib/vm_notify_settings.py", ["marlin-vm"]),
     ("scripts/lib/vm_usb_protection.py", ["marlin-vm"]),
     ("scripts/lib/vm_lock_fprint.py", ["marlin-vm"]),
     ("scripts/lib/vm_lock_smartcard.py", ["marlin-vm"]),
@@ -1007,6 +1018,7 @@ OWNED = [
     ("scripts/lib/vm_multitasking.py", ["marlin-vm"]),
     ("scripts/lib/vm_focus_persist.py", ["marlin-vm"]),
     ("scripts/lib/vm_background_persist.py", ["marlin-vm"]),
+    ("scripts/lib/vm_background_suspend.py", ["marlin-vm"]),
     ("scripts/lib/vm_custom_shortcuts.py", ["marlin-vm"]),
     ("scripts/lib/vm_guest_agent.py", ["marlin-vm"]),
     # The fresh-accounts journey (tuna-vm-lane --fresh-accounts).
@@ -1122,6 +1134,7 @@ NO_LANE = [
     "tests/gnome-reference/popup-motion.js",
     "tests/gnome-reference/shield-motion.js",
     "tests/gnome-reference/overview-transitions.js",
+    "tests/gnome-reference/overview-hover-panel.js",
     ".github/workflows/gnome-motion-reference.yml",
 ]
 

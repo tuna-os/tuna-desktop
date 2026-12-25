@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: Tuna OS contributors
 
 """Files: "Open in Browser", "Copy Link", "Version History" and "Sharing" for
-cloud files.
+cloud files, and "Send to Cloud Drive" for local ones.
 
 A nautilus-python extension over the cloud drive service's D-Bus interface,
 org.tuna.CloudDrive1 (docs/adr/0020-cloud-drive-service.md). The first two use
@@ -11,19 +11,29 @@ Version History lists the file's earlier versions in a dialog and restores one
 after a confirmation. Sharing lists the shares of the file in a dialog; it is
 read-only and cannot change who can see the file.
 
+Send to Cloud Drive copies local files into a chosen folder of a cloud drive,
+where the service's next sync uploads them. It never replaces a file, leaves
+the sources where they are and shares nothing.
+
 The menu is built on Files's UI thread, so it only reads the list of cloud
 folders kept from when the service appeared on the bus. Every call is
-asynchronous and none starts the service. An address, a version id or an
-error's own text is never logged or shown, and a share's name is shown as plain
-text but never logged.
+asynchronous, except the one that Send to Cloud Drive makes from its own thread
+while it copies, and none starts the service. An address, a version id or an
+error's own text is never logged or shown, a share's name is shown as plain
+text but never logged, and no file name or path is logged.
 
 The packages install it beside the service. Nothing starts the service yet, so
 the items appear only while someone runs it. It has not been tested inside a
 running Nautilus.
 """
 
+import os
 import pathlib
+import shutil
+import stat
 import sys
+import tempfile
+import threading
 import time
 import urllib.parse
 
@@ -56,6 +66,10 @@ LIST_TIMEOUT = 10_000
 WEB_URL_TIMEOUT = 30_000
 VERSIONS_TIMEOUT = 30_000
 SHARES_TIMEOUT = 30_000
+STATE_TIMEOUT = 10_000
+# The drive's scan leaves out names with this prefix, so a copy that is not
+# finished is never uploaded.
+TEMPORARY_PREFIX = ".goutputstream-"
 # G_MAXINT: no timeout. RestoreVersion may download the whole file.
 RESTORE_TIMEOUT = 2**31 - 1
 NOTIFY_TIMEOUT = 5_000
@@ -104,6 +118,8 @@ SHARE_ACCESS = {"view": "can view", "edit": "can edit"}
 SHARES_CAVEAT = ("Only shares of this file itself are listed. Others may still have "
                  "access, for example through a shared folder.")
 
+NOT_A_DRIVE_MESSAGE = "Choose a folder in a cloud drive."
+
 
 # --- checks -----------------------------------------------------------------
 
@@ -128,6 +144,15 @@ def is_below(root, path):
     """Whether path is strictly below root, by whole components."""
     path = pathlib.PurePosixPath(path)
     return ".." not in path.parts and pathlib.PurePosixPath(root) in path.parents
+
+
+def is_local_file(path):
+    """Whether path is a regular file and not a symlink. One lstat: Nautilus
+    does not tell an extension what is a symlink."""
+    try:
+        return stat.S_ISREG(os.lstat(path).st_mode)
+    except OSError:
+        return False
 
 
 def is_https(url):
@@ -185,7 +210,7 @@ def share_row(kind, access, name):
 # --- actions ----------------------------------------------------------------
 
 
-def notify(connection, summary, body):
+def notify(connection, summary, body, icon="dialog-error-symbolic"):
     """A notification through org.freedesktop.Notifications, or a line in the
     log when there is no server for it."""
     def log():
@@ -202,7 +227,7 @@ def notify(connection, summary, body):
             "org.freedesktop.Notifications", "/org/freedesktop/Notifications",
             "org.freedesktop.Notifications", "Notify",
             GLib.Variant("(susssasa{sv}i)", (
-                "Files", 0, "dialog-error-symbolic", summary, body, [],
+                "Files", 0, icon, summary, body, [],
                 {"desktop-entry": GLib.Variant("s", "org.gnome.Nautilus")}, -1)),
             None, Gio.DBusCallFlags.NONE, NOTIFY_TIMEOUT, None, sent)
     except Exception:
@@ -233,6 +258,76 @@ def copy(url, _failed):
     display().get_clipboard().set(url)
 
 
+def choose_folder(start, chosen):
+    """Ask for a folder, beginning at start, and give its path to
+    chosen(path). Nothing happens if the person cancels."""
+    gi.require_version("Gtk", "4.0")
+    from gi.repository import Gtk
+
+    def answered(dialog, result):
+        try:
+            path = dialog.select_folder_finish(result).get_path()
+        except Exception:  # dismissed
+            return
+        if path is not None:
+            chosen(path)
+
+    dialog = Gtk.FileDialog(title="Send to Cloud Drive", modal=True,
+                            initial_folder=Gio.File.new_for_path(start))
+    dialog.select_folder(None, None, answered)
+
+
+def in_background(fn, *args):
+    """Run fn off Nautilus's UI thread; copying blocks."""
+    thread = threading.Thread(target=fn, args=args, name="tuna-clouddrive", daemon=True)
+    thread.start()
+    return thread
+
+
+def copy_new_file(source, target):
+    """Copy the regular file source to target, which must not exist, through a
+    temporary file beside it. Raises FileExistsError if target is there, also
+    if it appears during the copy."""
+    if os.path.lexists(target):
+        raise FileExistsError
+    # Neither follow a link nor wait for a pipe that replaced the file.
+    descriptor = os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with open(descriptor, "rb") as read:
+        mode = os.fstat(descriptor).st_mode
+        if not stat.S_ISREG(mode):
+            raise OSError("not a regular file")
+        handle, temporary = tempfile.mkstemp(prefix=TEMPORARY_PREFIX,
+                                             dir=os.path.dirname(target))
+        try:
+            with open(handle, "wb") as write:
+                os.fchmod(handle, stat.S_IMODE(mode) & 0o777)
+                shutil.copyfileobj(read, write)
+                write.flush()
+                os.fsync(handle)
+            # Unlike rename, link never replaces a file.
+            os.link(temporary, target)
+        finally:
+            os.unlink(temporary)
+
+
+def files_text(count):
+    return "1 file was" if count == 1 else f"{count} files were"
+
+
+def sent_message(copied, taken, failed):
+    """The summary and the body for the outcome of a send, without names."""
+    lines = []
+    if copied:
+        lines.append(f"{files_text(copied)} copied to the drive folder and will "
+                     "upload at a later sync.")
+    if taken:
+        lines.append(f"{files_text(taken)} not copied because the name is already taken.")
+    if failed:
+        lines.append(f"{'1 file' if failed == 1 else f'{failed} files'} could not be copied.")
+    summary = "Not all files were copied" if taken or failed else "Copied to the drive folder"
+    return summary, " ".join(lines)
+
+
 class CloudDrive:
     """The service's cloud folders, kept while it is on the bus."""
 
@@ -241,6 +336,7 @@ class CloudDrive:
         self.connection = None
         self.owner = None
         self.roots = ()
+        self.folders = ()  # (name, root) of each, for the menu
 
     def watch(self):
         """Follow the service's bus name, without starting it."""
@@ -250,7 +346,7 @@ class CloudDrive:
                 self.appeared, self.vanished)
 
     def appeared(self, connection, _name, owner):
-        self.connection, self.owner, self.roots = connection, owner, ()
+        self.connection, self.owner, self.roots, self.folders = connection, owner, (), ()
 
         def listed(connection, result):
             if self.owner != owner:  # the answer of a service that is gone
@@ -260,12 +356,13 @@ class CloudDrive:
             except Exception:
                 print("tuna-clouddrive: cannot list the cloud folders", file=sys.stderr)
                 return
+            self.folders = tuple((name, root) for name, root in folders)
             self.roots = tuple(root for _name, root in folders)
 
         self.call("ListFolders", None, "(a(ss))", LIST_TIMEOUT, listed)
 
     def vanished(self, _connection, _name):
-        self.owner, self.roots = None, ()
+        self.owner, self.roots, self.folders = None, (), ()
 
     def call(self, method, params, reply, timeout, done):
         self.connection.call(NAME, PATH, INTERFACE, method, params, GLib.VariantType(reply),
@@ -331,6 +428,59 @@ class CloudDrive:
                       SHARES_TIMEOUT, answered)
         except Exception as error:
             failed(error)
+
+    def has_item(self, path):
+        """Whether the drive knows a file at path, which need not be on disk.
+        Blocks; raises if the service does not say."""
+        try:
+            self.connection.call_sync(
+                NAME, PATH, INTERFACE, "GetState", GLib.Variant("(s)", (path,)),
+                GLib.VariantType("(s)"), Gio.DBusCallFlags.NO_AUTO_START, STATE_TIMEOUT, None)
+        except Exception as error:
+            if Gio.DBusError.get_remote_error(error) != ERROR_PREFIX + "NotFound":
+                raise
+            return False
+        return True
+
+    def choose_and_send(self, sources, start):
+        """Ask for a folder of a drive and copy sources into it. Never raises."""
+        def chosen(folder):
+            try:
+                in_background(self.send, sources, folder)
+            except Exception:
+                failed()
+
+        def failed():
+            notify(self.connection, "Could not send to the cloud drive", OTHER_MESSAGE)
+
+        try:
+            choose_folder(start, chosen)
+        except Exception:
+            failed()
+
+    def send(self, sources, folder):
+        """Copy sources into folder and tell the outcome in one notification.
+        Blocks. A source is never changed and no file is replaced."""
+        folder = os.path.realpath(folder)
+        if not any(folder == root or is_below(root, folder) for root in self.roots):
+            notify(self.connection, "Not sent", NOT_A_DRIVE_MESSAGE)
+            return
+        copied = taken = failed = 0
+        for source in sources:
+            target = os.path.join(folder, os.path.basename(source))
+            try:
+                # A file that is only online has no local file to find.
+                if self.has_item(target):
+                    raise FileExistsError
+                copy_new_file(source, target)
+                copied += 1
+            except FileExistsError:
+                taken += 1
+            except Exception:
+                failed += 1
+        summary, body = sent_message(copied, taken, failed)
+        icon = "dialog-error-symbolic" if taken or failed else "folder-remote-symbolic"
+        notify(self.connection, summary, body, icon)
 
 
 CLOUD = CloudDrive()
@@ -570,22 +720,44 @@ def show_sharing(sharing):
 
 
 class Item:
-    """A menu entry independent of Nautilus: action is a callable."""
+    """A menu entry independent of Nautilus: action is a callable, children a
+    submenu."""
 
-    def __init__(self, name, label, action):
-        self.name, self.label, self.action = name, label, action
+    def __init__(self, name, label, action=None, children=None):
+        self.name, self.label, self.action, self.children = name, label, action, children
 
     def __repr__(self):
         return f"Item({self.name!r}, {self.label!r})"
 
 
+def send_items(paths, cloud):
+    """Send to Cloud Drive, for local regular files outside every drive."""
+    folders = cloud.folders
+    if not folders or any(path == root or is_below(root, path)
+                          for path in paths for root in cloud.roots):
+        return []
+    if not all(is_local_file(path) for path in paths):
+        return []
+    sources = tuple(paths)
+
+    def to(root):
+        return lambda: cloud.choose_and_send(sources, root)
+
+    name, label = "TunaCloudDrive::Send", "Send to Cloud Drive\u2026"
+    if len(folders) == 1:
+        return [Item(name, label, to(folders[0][1]))]
+    return [Item(name, label, children=[
+        Item(f"{name}::{index}", drive, to(root))
+        for index, (drive, root) in enumerate(folders)])]
+
+
 def items_for(paths, cloud=CLOUD):
     """The entries for a selection, given as cloud_path() of each file."""
-    if len(paths) != 1 or paths[0] is None:
+    if not paths or any(path is None for path in paths):
         return []
     path = paths[0]
-    if not any(is_below(root, path) for root in cloud.roots):
-        return []
+    if len(paths) != 1 or not any(is_below(root, path) for root in cloud.roots):
+        return send_items(paths, cloud)
     return [
         Item("TunaCloudDrive::OpenInBrowser", "Open in Browser",
              lambda: cloud.use_address(path, launch, "Could not open in the browser")),
@@ -601,12 +773,18 @@ def items_for(paths, cloud=CLOUD):
 if Nautilus is not None:
     def _menu_item(item):
         out = Nautilus.MenuItem(name=item.name, label=item.label)
-        out.connect("activate", lambda _menu_item: item.action())
+        if item.children is None:
+            out.connect("activate", lambda _menu_item: item.action())
+        else:
+            submenu = Nautilus.Menu()
+            out.set_submenu(submenu)
+            for child in item.children:
+                submenu.append_item(_menu_item(child))
         return out
 
     class TunaCloudDriveMenuProvider(GObject.GObject, Nautilus.MenuProvider):
-        """Open in Browser / Copy Link / Version History / Sharing in the file
-        menu."""
+        """Open in Browser / Copy Link / Version History / Sharing / Send to
+        Cloud Drive in the file menu."""
 
         def __init__(self):
             super().__init__()

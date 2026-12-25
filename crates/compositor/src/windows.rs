@@ -1659,6 +1659,14 @@ struct StripDrift {
     first_frame: bool,
 }
 
+/// One sliding output: its logical rectangle, the slide's axis and where
+/// its workspaces' wallpapers start along it.
+pub type SlidePages = (
+    Rectangle<i32, Logical>,
+    crate::workspace_slide::Axis,
+    Vec<i32>,
+);
+
 impl WindowManager {
     /// The output whose own slide moves `id` when workspaces are on every
     /// output; `None` keeps the primary's distance (`workspaces-only-on-primary`).
@@ -1683,25 +1691,27 @@ impl WindowManager {
         match self.slide_output(id) {
             Some(output) => self
                 .workspace_slide
-                .frame_placement_on(workspace, output.width),
+                .frame_placement_on(workspace, (output.width, output.height)),
             None => self.workspace_slide.frame_placement(workspace),
         }
     }
 
-    /// Each sliding output's logical rectangle, with where its workspaces'
-    /// wallpapers start on it this frame
+    /// Each sliding output's logical rectangle, with the slide's axis and
+    /// where its workspaces' wallpapers start along it this frame
     /// ([`crate::workspace_slide::WorkspaceSlide::pages_on`]).
-    pub fn slide_pages(&self) -> Vec<(Rectangle<i32, Logical>, Vec<i32>)> {
+    pub fn slide_pages(&self) -> Vec<SlidePages> {
         self.workspace_outputs
             .iter()
             .filter(|output| output.primary || !self.workspace_policy.only_on_primary)
             .filter_map(|output| {
-                let pages = self.workspace_slide.frame_pages_on(output.width)?;
+                let pages = self
+                    .workspace_slide
+                    .frame_pages_on((output.width, output.height))?;
                 let rect = Rectangle::new(
                     (output.x, output.y).into(),
                     (output.width, output.height).into(),
                 );
-                Some((rect, pages))
+                Some((rect, self.workspace_slide.axis(), pages))
             })
             .collect()
     }
@@ -2511,14 +2521,14 @@ impl WindowManager {
         );
     }
 
-    /// niri's right click during an interactive move: toggle whether the
-    /// window held with the left button drops into the strip or into the
-    /// floating layer (#1668). The move goes on either way. False when no
-    /// such move of a window with that choice ([`Self::strip_floated`])
-    /// holds the pointer.
-    fn toggle_move_target(&mut self, state: &mut State) -> bool {
+    /// niri's right click or second-finger tap during an interactive move:
+    /// toggle whether the window held with the left button (with `touch`,
+    /// by a finger) drops into the strip or into the floating layer (#1668,
+    /// #1672). The move goes on either way. False when no such move of a
+    /// window with that choice ([`Self::strip_floated`]) is held.
+    fn toggle_move_target(&mut self, state: &mut State, touch: bool) -> bool {
         const LEFT: u32 = crate::focus_policy::BUTTON_LEFT;
-        if self.touch_grab.is_some() {
+        if self.touch_grab.is_some() != touch {
             return false;
         }
         match self.grab {
@@ -2533,14 +2543,14 @@ impl WindowManager {
             }
             Some(PointerGrab::Move {
                 id,
-                button: Some(LEFT),
+                button,
                 layout_start,
                 floating_start,
                 pointer_start,
                 loc_start,
                 keyboard: false,
                 ..
-            }) if self.strip_floated(id) == Some(true) => {
+            }) if (touch || button == Some(LEFT)) && self.strip_floated(id) == Some(true) => {
                 let Some((workspace, size)) = self
                     .model
                     .window(id)
@@ -3302,7 +3312,8 @@ impl WindowManager {
                 let mut geometry = self.drawn(*id, window.geometry);
                 if !self.on_all_workspaces(*id) {
                     let workspace = self.model.window(*id)?.workspace;
-                    geometry.loc.x += self.frame_slide_placement(*id, workspace)?.dx;
+                    let slide = self.frame_slide_placement(*id, workspace)?;
+                    geometry.loc += (slide.dx, slide.dy).into();
                 }
                 Some((*id, window.surface.clone(), geometry))
             })
@@ -3340,7 +3351,7 @@ impl WindowManager {
         &mut self,
         overview_dragging: bool,
         animation_now: std::time::Duration,
-        output_width: i32,
+        output: (i32, i32),
         motion: tuna_shell_control::motion::MotionPolicy,
     ) {
         let now = std::time::Instant::now();
@@ -3361,11 +3372,12 @@ impl WindowManager {
             self.workspace_tracker.remap(&indices);
             let active = self.model.active_workspace();
             if active != previous_active {
+                let path = self.slide_path(output);
                 // This is the same workspace after renumbering, not a user switch.
                 self.workspace_slide.observe(
                     active,
                     self.model.workspaces(),
-                    output_width,
+                    path,
                     motion,
                     true,
                     animation_now,
@@ -3459,6 +3471,18 @@ impl WindowManager {
         &self.workspace_slide
     }
 
+    /// What a key, wheel or other model switch slides along on a primary
+    /// output of that size: scroll mode stacks its workspaces vertically, as
+    /// niri does (ADR 0016). A swipe brings its own axis.
+    pub fn slide_path(&self, output: (i32, i32)) -> crate::workspace_slide::SlidePath {
+        use crate::workspace_slide::{Axis, SlidePath};
+        let axis = match self.mode {
+            SessionMode::Scroll => Axis::Vertical,
+            SessionMode::Gnome => Axis::Horizontal,
+        };
+        SlidePath { output, axis }
+    }
+
     /// The strip's animation settings in Scroll mode; every other mode
     /// keeps the defaults.
     pub fn mode_animation_settings(&self) -> crate::animation_settings::AnimationSettings {
@@ -3473,18 +3497,19 @@ impl WindowManager {
     /// ([`WorkspaceSlide::observe`](crate::workspace_slide::WorkspaceSlide::observe)).
     pub fn observe_workspace_slide(
         &mut self,
-        output_width: i32,
+        output: (i32, i32),
         policy: tuna_shell_control::MotionPolicy,
         suspended: bool,
         now: std::time::Duration,
     ) {
         let settings = self.mode_animation_settings();
+        let path = self.slide_path(output);
         self.workspace_slide
             .set_switch_animation(settings.workspace_switch, settings.time);
         self.workspace_slide.observe(
             self.model.active_workspace(),
             self.model.workspaces(),
-            output_width,
+            path,
             policy,
             suspended,
             now,
@@ -3495,16 +3520,16 @@ impl WindowManager {
         &mut self.workspace_slide
     }
 
-    /// How far the workspace switch shifts `id` this frame (0 when no
+    /// How far the workspace switch shifts `id` this frame (zero when no
     /// switch is drawn or the window is on every workspace).
-    pub fn slide_dx(&self, id: u64) -> i32 {
+    pub fn slide_offset(&self, id: u64) -> Point<i32, Logical> {
         if !self.workspace_slide.running() || self.on_all_workspaces(id) {
-            return 0;
+            return Point::default();
         }
         self.model
             .window(id)
             .and_then(|entry| self.frame_slide_placement(id, entry.workspace))
-            .map_or(0, |placement| placement.dx)
+            .map_or_else(Point::default, |slide| (slide.dx, slide.dy).into())
     }
 
     /// Where `id` is drawn this frame (see
@@ -5923,7 +5948,10 @@ impl WindowManager {
                 WindowRequest::Move(serial, origin) if self.grab.is_none() => {
                     if let Some(slot) = state.touch_press(serial).map(|press| press.slot) {
                         self.begin_touch_grab(state, slot, |manager, state| {
-                            manager.begin_move_owned(state, id, origin, None);
+                            // A strip move is owned by a button: a finger
+                            // counts as the left one.
+                            let button = Some(crate::focus_policy::BUTTON_LEFT);
+                            manager.begin_move_owned(state, id, origin, button);
                         });
                     } else if state.seat.get_pointer().is_some_and(|p| p.has_grab(serial)) {
                         self.begin_move_from(state, id, origin);
@@ -7654,6 +7682,13 @@ impl WindowManager {
         } = grab
         {
             self.move_edges = None;
+            // A click, even one that wobbles, or a keyboard move is no drag,
+            // and a touch the device cancelled did not end in a drop.
+            let travel = point - pointer_start;
+            let dragged = travel.x.hypot(travel.y) > crate::overview::DRAG_THRESHOLD;
+            if !keyboard && !cancelled && dragged {
+                self.note_mosaic_drop(id);
+            }
             // A user move picks the output the window returns to.
             self.note_preferred_output(state, id);
             // A snapping move never tiles, and its release is ignored: on
@@ -8632,7 +8667,7 @@ impl WindowManager {
         // click is the compositor's, whichever button is let go first.
         if button == crate::focus_policy::BUTTON_RIGHT {
             if pressed {
-                self.move_toggle_held = self.toggle_move_target(state);
+                self.move_toggle_held = self.toggle_move_target(state, false);
                 if self.move_toggle_held {
                     return;
                 }
@@ -9096,6 +9131,13 @@ impl WindowManager {
         // A finger coming down ends any long press in progress; the only
         // one, on the bare wallpaper, begins its own below.
         self.background.cancel();
+        // A second finger during a touch move is the compositor's when it
+        // toggles where the window drops.
+        if self.touch_grab.is_some_and(|held| held != slot) && self.toggle_move_target(state, true)
+        {
+            self.touch_swallowed.insert(slot);
+            return;
+        }
         if self.touch_begin_focus(state, slot, pos, time) {
             if self.touch_grab != Some(slot) {
                 self.touch_swallowed.insert(slot);

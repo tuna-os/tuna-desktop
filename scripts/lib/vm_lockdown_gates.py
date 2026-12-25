@@ -635,7 +635,7 @@ def run_locked_dconf(qmp, agent_path, out, serial_path, record, read_ppm, *,
             qmp.keys("meta_l", "l")
             deadline = time.monotonic() + 10
             while time.monotonic() < deadline:
-                if "lock refused by administrator policy" in read_text(serial_path)[lock_offset:]:
+                if "lock shortcut refused by administrator policy" in read_text(serial_path)[lock_offset:]:
                     break
                 time.sleep(0.25)
             else:

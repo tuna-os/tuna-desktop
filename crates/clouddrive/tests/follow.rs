@@ -171,7 +171,8 @@ fn an_account_added_while_the_service_runs_gets_a_synced_folder() {
     goa.add(&Account::nextcloud("a", &server));
     machine.wait_for_folders(&["Nextcloud"]);
     wait_until("the error", || machine.status().0 == "error");
-    assert!(drain(&mut changes) > 0);
+    // The status can be read before its signal arrives.
+    wait_until("the signal of the error", || drain(&mut changes) > 0);
 
     // The error goes with the folder.
     goa.remove("a");

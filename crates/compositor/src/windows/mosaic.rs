@@ -69,7 +69,7 @@
 //!   output keeps its order, so its windows return to their places when it
 //!   is plugged back in.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -188,6 +188,9 @@ pub(super) struct Mosaic {
     springs: HashMap<u64, WindowSpring>,
     /// Frames that left a spring running, for the state snapshot.
     spring_frames: u64,
+    /// How often the user let go of a dragged window, for
+    /// [`crate::mosaic_events`].
+    drops: u64,
 }
 
 /// A window drawn on its way to its place.
@@ -492,7 +495,7 @@ impl WindowManager {
     /// the slot moves with its workspace while a switch slides.
     pub fn mosaic_drawn_stash(&self, id: u64) -> Option<(Rectangle<i32, Logical>, f64)> {
         let (mut slot, scale) = self.mosaic_stash(id)?;
-        slot.loc.x += self.slide_dx(id);
+        slot.loc += self.slide_offset(id);
         Some((slot, scale))
     }
 
@@ -1103,6 +1106,72 @@ impl WindowManager {
     /// Whether Mosaic is arranging windows now (on, and not in scroll mode).
     fn mosaic_active(&self) -> bool {
         self.mosaic.enabled && self.mode != SessionMode::Scroll
+    }
+
+    /// Mosaic's arrangement now, for [`crate::mosaic_events`]; `None` when
+    /// it is not arranging windows.
+    pub fn mosaic_snapshot(&self) -> Option<crate::mosaic_events::Snapshot> {
+        if !self.mosaic_active() {
+            return None;
+        }
+        let active = self.model.active_workspace();
+        let arranged: BTreeSet<u64> = self
+            .windows
+            .iter()
+            .filter(|(id, window)| {
+                window.layout == WindowLayout::Floating
+                    && !window.unplaced
+                    && !window.minimized
+                    && !self.mosaic.floated.contains(*id)
+                    && !self.is_launcher(**id)
+                    && self.transient_parent(**id).is_none()
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        // Only the active workspace's layout is up to date, and not where
+        // a covering window holds it: it may list windows that have left.
+        let laid_out = || {
+            let outputs = self.mosaic.outputs.values();
+            outputs
+                .filter(|layout| !layout.covered.contains_key(&active))
+                .filter_map(|layout| layout.last.get(&active))
+        };
+        let here = |id: &u64| arranged.contains(id) && self.mosaic_workspace(*id) == Some(active);
+        let tiled = laid_out()
+            .flat_map(|last| last.tiled.iter().map(|(id, _)| *id))
+            .filter(here)
+            .collect();
+        let overflowed = laid_out()
+            .flat_map(|last| last.overflow.iter().copied())
+            .filter(here)
+            .collect();
+        let unplaced = self.windows.iter().filter(|(_, window)| window.unplaced);
+        Some(crate::mosaic_events::Snapshot {
+            windows: self.windows.keys().copied().collect(),
+            opening: unplaced
+                .map(|(id, _)| *id)
+                .chain(self.opening.keys().copied())
+                .collect(),
+            tiled,
+            overflowed,
+            workspace: active,
+            everywhere: arranged
+                .iter()
+                .copied()
+                .filter(|id| self.on_all_workspaces(*id))
+                .collect(),
+            arranged,
+            drops: self.mosaic.drops,
+            grabbed: self.grab_active(),
+        })
+    }
+
+    /// Note that the user let go of window `id`, dragged by pointer or touch:
+    /// one Mosaic would tile, not a dialog or a window floated above it.
+    pub(super) fn note_mosaic_drop(&mut self, id: u64) {
+        if self.mosaic_floated(id) == Some(false) {
+            self.mosaic.drops = self.mosaic.drops.wrapping_add(1);
+        }
     }
 
     /// Whether a window is still drawn on its way to its place.

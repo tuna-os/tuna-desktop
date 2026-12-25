@@ -156,6 +156,9 @@ NIGHT = ("#0000ff", "#ffff00", "#ff0000", "#00ff00", "#000000")
 STATIC_SECONDS, BLEND_SECONDS = 15, 20
 # V-BACKGROUND-CLOCK-STEP: slides so long that no slide ends while it looks.
 STEP_STATIC_SECONDS = 300
+# V-BACKGROUND-SUSPEND: two stills, the first ending this soon after they are
+# written (scripts/lib/vm_background_suspend.py has the same).
+SUSPEND_LEAD_SECONDS, SUSPEND_HOLD_SECONDS = 120, 1800
 CLOCK_SAVED = pathlib.Path("/run/tuna-vm-clock-step.json")
 TIME_SYNC_UNITS = ("chronyd.service", "systemd-timesyncd.service")
 # V-BACKGROUND-PERSIST: its dark-style SVG, the keys it keeps over a reboot and
@@ -169,7 +172,7 @@ PERSIST_KEYS = ("picture-uri", "picture-uri-dark", "picture-options", "primary-c
 # picture URI otherwise takes only the fixture's own files and installed backgrounds.
 COLOR = re.compile(r"#[0-9a-f]{6}")
 PICTURE_URI = re.compile(r"file:///\S+/tuna-vm-gates-[0-9a-f]{16,32}-wallpaper/"
-                         r"(?:day\.png|night\.svg|dark\.svg|cut\.xml|slideshow\.xml|step\.xml)"
+                         r"(?:day\.png|night\.svg|dark\.svg|cut\.xml|slideshow\.xml|step\.xml|suspend\.xml)"
                          r"|file:///usr/share/backgrounds/(?:[\w-][\w.-]*/)*[\w-][\w.-]*", re.ASCII)
 APPEARANCE_SAVED = pathlib.Path("/run/tuna-vm-appearance.json")
 APPEARANCE = {
@@ -221,6 +224,8 @@ NOTIFY_LOCK_RUN = pathlib.Path("/run")
 # V-NOTIFY-APP: its own four apps. Their bodies are long enough to wrap.
 NOTIFY_APP_ROLES = {"plain": None, "quiet": ("show-banners", "false"), "off": ("enable", "false"),
                     "forced": ("force-expanded", "true")}
+# V-NOTIFY-SETTINGS: the app whose Settings page is used, and a control.
+NOTIFY_PANEL_ROLES = {"plain": None, "forced": ("force-expanded", "true")}
 # V-NOTIFY-PERSIST: V-NOTIFY-APP's apps, and a record of the user's values
 # that V-RESTART's reboot keeps.
 NOTIFY_PERSIST_DIR = pathlib.Path("/var/lib")
@@ -1311,15 +1316,17 @@ def svg(rects):
             f'viewBox="0 0 {PICTURE_SIZE} {PICTURE_SIZE}">{shapes}</svg>\n')
 
 
-def slideshow_xml(day, night, start, static=STATIC_SECONDS):
+def slideshow_xml(day, night, start, static=STATIC_SECONDS, blend=BLEND_SECONDS):
     """GNOME's timed slideshow, as gnome-backgrounds writes it: day, an
-    overlay to night, night and an overlay back, from `start` in local time."""
+    overlay to night, night and an overlay back, from `start` in local time.
+    With no `blend`, the two stills alone."""
     when = time.localtime(start)
     fields = zip(("year", "month", "day", "hour", "minute", "second"), when[:6])
     slides = "".join(
         f"<static><duration>{static}.0</duration><file>{shown}</file></static>"
-        f'<transition type="overlay"><duration>{BLEND_SECONDS}.0</duration><from>{shown}</from><to>{then}</to>'
-        "</transition>" for shown, then in ((day, night), (night, day)))
+        + (f'<transition type="overlay"><duration>{blend}.0</duration><from>{shown}</from><to>{then}</to>'
+           "</transition>" if blend else "")
+        for shown, then in ((day, night), (night, day)))
     return (f"<background><starttime>{''.join(f'<{name}>{value}</{name}>' for name, value in fields)}</starttime>"
             f"{slides}</background>\n")
 
@@ -1347,6 +1354,11 @@ def wallpaper(action, key, parent=None):
         show.write_text(slideshow_xml(day, night, start, static))
         show.chmod(0o644)
         return {"uri": show.as_uri(), "start": start}
+    if action == "suspend-slideshow":
+        show, start = directory / "suspend.xml", int(time.time()) - (SUSPEND_HOLD_SECONDS - SUSPEND_LEAD_SECONDS)
+        show.write_text(slideshow_xml(day, night, start, SUSPEND_HOLD_SECONDS, blend=0))
+        show.chmod(0o644)
+        return {"uri": show.as_uri(), "start": start, "boundary": start + SUSPEND_HOLD_SECONDS}
     if action == "clock":
         return {"now": time.time()}
     if action == "stop":
@@ -2007,6 +2019,11 @@ def notify_app(action, key, *args):
     return notify_lock(action, key, *args, kind="app")
 
 
+def notify_panel(action, key, *args):
+    """V-NOTIFY-SETTINGS' two apps."""
+    return notify_lock(action, key, *args, kind="panel")
+
+
 def notify_persist(action, key, *args):
     """V-NOTIFY-PERSIST's four apps: V-NOTIFY-APP's, kept over a reboot."""
     return notify_lock(action, key, *args, kind="persist")
@@ -2021,6 +2038,8 @@ def notify_lock(action, key, *args, kind="lock"):
         "lock": (NOTIFY_LOCK_ROLES, ("hidden", "off"), TEXT, "[]"),
         "app": (NOTIFY_APP_ROLES, ("off",), NOTIFY_APP_BODY, "['reply', 'Reply']"),
         "persist": (NOTIFY_APP_ROLES, ("off",), NOTIFY_APP_BODY, "['reply', 'Reply']"),
+        # Switched off the lock screen, so its name must not label the app grid.
+        "panel": (NOTIFY_PANEL_ROLES, ("plain",), NOTIFY_APP_BODY, "['reply', 'Reply']"),
     }[kind]
     saved = (NOTIFY_PERSIST_DIR if kind == "persist" else NOTIFY_LOCK_RUN) / f"tuna-vm-notify-{kind}-{key}.json"
     ids = {role: f"tuna-vm-gates-{key}-{kind}-{role}" for role in roles}
@@ -2105,6 +2124,27 @@ def notify_lock(action, key, *args, kind="lock"):
         return {"boot_id": pathlib.Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
                 "settings": {role: {name: setting("get", paths[role], name)
                                     for name in ("enable", "show-banners", "force-expanded")} for role in roles}}
+    # V-NOTIFY-SETTINGS: stock Settings writes the keys; these only open it,
+    # read it and what it stored, and close it.
+    if action in ("settings", "tree", "close", "observe", "clear") and kind == "panel" and not args:
+        if action == "close":
+            return {"closed": terminate(owned_processes("gnome-control-center"), "Settings")}
+        if not saved.exists():
+            raise RuntimeError("the lock notification fixtures were not started")
+        if action == "clear":
+            sent = json.loads(saved.read_text())["sent"]
+            for ident in sent:
+                bus("CloseNotification", str(ident))
+            return {"closed": len(sent)}
+        if action == "settings":
+            return start_settings(key, "notifications")
+        if action == "tree":
+            nodes = json.loads(call_user(sys.executable, SELF, "--a11y-dump-all", str(settings_pid()),
+                                         timeout=40))["nodes"]
+            return {"nodes": nodes, "scene": scene()}
+        return {"settings": {role: {name: setting("get", paths[role], name)
+                                    for name in ("enable", "show-banners", "show-in-lock-screen")}
+                             for role in roles}}
     if action == "enable" and kind == "app" and len(args) == 2 and args[0] == "plain" and args[1] in ("true", "false"):
         if not saved.exists():
             raise RuntimeError("the lock notification fixtures were not started")
@@ -3948,6 +3988,8 @@ def main():
         result = notify_lock(args[0], nonce(args[1]), *args[2:])
     elif action == "gates-notify-app":
         result = notify_app(args[0], nonce(args[1]), *args[2:])
+    elif action == "gates-notify-panel":
+        result = notify_panel(args[0], nonce(args[1]), *args[2:])
     elif action == "gates-notify-persist":
         result = notify_persist(args[0], nonce(args[1]), *args[2:])
     elif action == "gates-banners":

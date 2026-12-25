@@ -921,9 +921,10 @@
 #                  the shell process survives and no accessible object path
 #                  is NULL (#1077, GNOME/gtk#8444)
 #   G-A11Y-HIGH-CONTRAST the high-contrast key, switched live, outlines quick
-#                  settings' buttons on a darker menu and raises the Run a
-#                  Command dialog's text contrast, read from X frames; off
-#                  again, both look as before (P-A11Y-05, #351)
+#                  settings' buttons on a darker menu, raises the Run a
+#                  Command dialog's text contrast and outlines the overview's
+#                  dash, read from X frames; off again, all look as before
+#                  (P-A11Y-05, #351)
 #   G-A11Y-MENU-RESTART a menu row toggled with real keys persists across
 #                  one deliberate shell restart and the restarted menu
 #                  follows the settings live
@@ -988,9 +989,10 @@
 #   G-EXTENSION-SEARCH the Search sample is sent only what is typed after
 #               its manifest's prefix, its row reports back when chosen,
 #               and goes when the extension is disabled
-#   G-EXT-POWER-STATUS an update staged just now turns the power button
-#                   yellow, one staged 8 days ago red (checked in pixels),
-#                   and a top-bar menu says why
+#   G-EXT-POWER-STATUS an update staged just now shows a yellow restart icon
+#                   in the top bar with a menu that says why, one staged 8
+#                   days ago a red one; with `power-button` the power button
+#                   is coloured instead (both checked in pixels)
 #   G-TAILSCALE-INDICATOR the Tailscale extension against a stand-in
 #               LocalAPI: the Tailscale logo among the system indicators
 #               while connected, the exit-node icon after it while one
@@ -1115,6 +1117,9 @@
 #   G-SCROLL-WORKSPACE-SWIPE-FINGERS workspace-swipe-fingers switches
 #                    workspaces with four-finger up and down swipes, or
 #                    none, and the overview keeps the rest, live (#2028)
+#   G-SCROLL-VERTICAL-SLIDE a workspace switch slides vertically in scroll
+#                    mode, and sideways in windowed and mosaic, sampled
+#                    on the frozen clock (#1669, ADR 0016)
 #   G-SCROLL-FULL-CENTER Super+F toggles the focused column's full width
 #                    and Super+C centers it (niri Mod+F / Mod+C)
 #   G-SCROLL-KEYBINDINGS org.tuna.shell.strip.keybindings rebinds and
