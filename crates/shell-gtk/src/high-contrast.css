@@ -394,7 +394,7 @@ window.tuna-lock button.web-login-prompt-button:not(:disabled),
 window.tuna-lock button.parental-controls-shield-button:not(:disabled),
 window.tuna-lock list.login-dialog-auth-list > row,
 window.tuna-lock .unlock-power-rows button:not(:disabled),
-window.tuna-lock .unlock-power-card button:not(:disabled) {
+window.tuna-lock .unlock-power-card button:not(:disabled):not(.destructive-action) {
   background-color: rgba(255, 255, 255, 0.217);
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.4);
 }
@@ -405,8 +405,13 @@ window.tuna-lock button.web-login-prompt-button:hover:not(:disabled),
 window.tuna-lock button.parental-controls-shield-button:hover:not(:disabled),
 window.tuna-lock list.login-dialog-auth-list > row:hover,
 window.tuna-lock .unlock-power-rows button:hover:not(:disabled),
-window.tuna-lock .unlock-power-card button:hover:not(:disabled) {
+window.tuna-lock .unlock-power-card button:hover:not(:disabled):not(.destructive-action) {
   background-color: rgba(255, 255, 255, 0.243);
+}
+/* The card's destructive Confirm keeps its red fill, which says what it
+   does, and takes the outline alone. */
+window.tuna-lock .unlock-power-card button.destructive-action:not(:disabled) {
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.4);
 }
 window.tuna-lock button.login-dialog-auth-menu-button:hover,
 window.tuna-lock button.login-dialog-auth-menu-button:checked {

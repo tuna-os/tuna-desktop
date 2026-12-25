@@ -356,6 +356,12 @@ fn high_contrast_restyles_shell_surfaces_and_back() {
     )
     .upcast();
     let power_card = popup(&["unlock-power-card"], None);
+    // The card's buttons: Cancel, and Confirm, which is destructive.
+    let card_button = |classes: &[&str], states| control(classes, states);
+    let card_cancel = card_button(&[], rest);
+    let card_confirm = card_button(&["destructive-action"], rest);
+    let card_confirm_hovered = card_button(&["destructive-action"], hover);
+    let card_confirm_focused = card_button(&["destructive-action"], focus);
     let row_of = |children: &[&gtk::Widget]| {
         let bx = gtk::Box::new(gtk::Orientation::Horizontal, 4);
         for child in children {
@@ -376,7 +382,16 @@ fn high_contrast_restyles_shell_surfaces_and_back() {
         &login_focused,
         &media,
     ]);
-    let lock_cards = row_of(&[&avatar, &notifications, &power_card]);
+    let card_buttons = popup(
+        &["unlock-power-card"],
+        Some(&row_of(&[
+            &card_cancel,
+            &card_confirm,
+            &card_confirm_hovered,
+            &card_confirm_focused,
+        ])),
+    );
+    let lock_cards = row_of(&[&avatar, &notifications, &power_card, &card_buttons]);
     let lock = boxed(&[], &[&lock_labels, &lock_controls, &lock_cards]);
 
     // The overview's search, dash, app grid and folder, as `overview.rs`
@@ -597,6 +612,10 @@ fn high_contrast_restyles_shell_surfaces_and_back() {
         ("critical lock notification", &critical),
         ("lock media card", &media_card),
         ("lock power card", &power_card),
+        ("power card cancel button", &card_cancel),
+        ("destructive confirm button", &card_confirm),
+        ("hovered destructive confirm button", &card_confirm_hovered),
+        ("focused destructive confirm button", &card_confirm_focused),
         ("idle search entry", &idle),
         ("typing search entry", &typing),
         ("search result", &result),
@@ -727,6 +746,18 @@ fn high_contrast_restyles_shell_surfaces_and_back() {
                 );
             }
             "lock power card" => assert_eq!(*fill_on, [0x1a; 3], "{seen}"),
+            // The red fill is what marks it: kept, inside an outline. The
+            // outline is read in green, which the red has little of.
+            "destructive confirm button"
+            | "hovered destructive confirm button"
+            | "focused destructive confirm button" => {
+                assert!(fill[0] >= fill[1].saturating_add(20), "{seen}: not red");
+                assert_eq!(fill, fill_on, "{seen}: the destructive fill is lost");
+                assert!(
+                    i32::from(edge_on[1]) - i32::from(fill_on[1]) >= 40,
+                    "{seen}: no outline"
+                );
+            }
             "folder dialog" => {
                 assert_eq!(*fill_on, [0x25; 3], "{seen}");
                 assert!(outline(fill_on, edge_on) >= 40, "{seen}: no outline");
