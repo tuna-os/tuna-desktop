@@ -509,6 +509,14 @@ impl WelcomeDialog {
     /// ordinary window. A layer surface cannot become one, so setting the
     /// dialog aside is a new window.
     fn present(self: Rc<Self>, modal: bool) {
+        // Read on each presentation: what is present, and whether an agent
+        // is still to be chosen, can change while the dialog is away.
+        let offers = session_offers(self.actions.tour.is_some());
+        self.show(modal, offers);
+    }
+
+    /// [`Self::present`] with what this session offers.
+    fn show(self: Rc<Self>, modal: bool, mut offers: Vec<Offer>) {
         let window = gtk::Window::new();
         window.set_application(Some(&self.app));
         window.set_title(Some("Welcome"));
@@ -565,9 +573,6 @@ impl WelcomeDialog {
             button
         };
         let mut first = None;
-        // Read on each presentation: what is present, and whether an agent
-        // is still to be chosen, can change while the dialog is away.
-        let mut offers = session_offers(self.actions.tour.is_some());
         offers.retain(|offer| !self.late.get() || *offer == Offer::Agent);
         // A pending offer has its button from the start, hidden until then.
         let pending = pending_settings().filter(|s| s.boolean(PENDING_KEY));
@@ -643,6 +648,23 @@ impl WelcomeDialog {
             first.grab_focus();
         }
     }
+}
+
+/// The modal dialog with every offer, whatever this session has.
+#[cfg(test)]
+pub fn preview(app: &gtk::Application, os_name: &str) {
+    let dialog = Rc::new(WelcomeDialog {
+        app: app.clone(),
+        title: title(os_name),
+        actions: Actions {
+            hide_overview: Rc::new(|| {}),
+            tour: None,
+        },
+        late: Cell::new(false),
+        touring: Cell::new(false),
+        awaiting: RefCell::default(),
+    });
+    dialog.show(true, vec![Offer::Tour, Offer::Accounts, Offer::Agent]);
 }
 
 /// The OS logo `os-release` names, when the icon theme has it.
