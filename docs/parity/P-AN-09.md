@@ -128,9 +128,44 @@ The capture changed two things in Tuna: list items now zoom at full opacity, and
 Removing a group's only card eases the item around the group and the item around the card, so it is drawn at the product of the two scales while the layout follows the outer one, as Tuna now does; closing a whole collapsed group was not captured and keeps one zoom.
 GNOME rounds item and action-area heights down to whole pixels and Tuna's `layout_share` up, so those are compared within 1 px.
 GNOME's action area also keeps 8 px of padding at scale 0, so the card grows by it as soon as the area shows; that static geometry is not copied, and the rest of the area's height is compared.
+Transient surfaces within this row's behavior that are not paired with a capture need none further, including those below that differ from GNOME and stay unfixed; each is scoped out of capture as follows (the workspace switcher popup belongs to [P-AN-05](P-AN-05.md) and the app folder dialog to [P-AN-08](P-AN-08.md)):
+
+| Surface | Why no capture | Backing test or GNOME source |
+| --- | --- | --- |
+| Other panel menus and shell popovers built as `MenuPopover` (accessibility, tray, input method, dwell and the rest) | Shares the paired panel-menu curve | `transient::tests::panel_menus_fade_rise_and_grow_open`; G-TRANSIENT-CLOSE-CLOCK (Accessibility menu's unanimated close) |
+| Login screen menus and its keyboard's popups | Shares the paired curve (`tuna_osk::boxpointer`) | `boxpointer::tests::login_menus_follow_gnome_51_boxpointer_open`; G-GREETER-MENU-MOTION, G-GREETER-MENU-CLOSE, G-GREETER-OSK-POPUP-CLOSE |
+| Shell keyboard's language popup | Shares the curve of the paired extended-key popup | G-OSK-POPUP-MOTION, G-OSK-POPUP-CLOSE; no comparison of its own with GNOME |
+| Window menu | Shares the paired curve (`transient::menu_open` and `menu_close`) | `windowMenu.js:239`; G-TRANSIENT-SETTLE |
+| Other modal dialogs that use `ModalFade`, outside the lock screen | Shares the end-session dialog's paired fade | `transient::tests::modal_and_lightbox_fade_over_100_ms_and_respect_motion_policy`; G-TRANSIENT-MODAL-CLOCK |
+| Notification group expand and collapse | Scoped out by decision: Tuna's own 200 ms ease-out quad height, checked against neither GNOME source nor a capture | `group_animation::tests::notification_groups_expand_and_collapse_with_200_ms_ease_out_quad`, G-TRANSIENT-MESSAGE-CLOCK (Tuna's own curve); no comparison with GNOME |
+| Updated banner shown again | Own motion, from GNOME source | `_updateShowingNotification`; `transient::tests::an_updated_banner_pops_again_from_where_it_stands` |
+| Alt+Tab thumbnail strip scroll | Own motion, from GNOME source | `altTab.js` `POPUP_SCROLL_TIME`; `switcher::tests::fades_follow_the_motion_policy` (duration and motion policy) |
+| Popup submenus built as `PopupSubmenu` (wired adapters, IBus properties) | Own motion, from GNOME source | `popupMenu.js:1265-1342`; `transient::tests::popup_submenus_grow_and_turn_their_arrow_over_250_ms_out_expo` |
+| Login screen's and initial setup's quick settings' Power Off submenu | Differs, not fixed: `GtkRevealer`'s default slide (`crates/greeter/src/power.rs`), not the quick-settings submenu's grow then fade, and no menu dim | no comparison |
+| Tray menus' submenus | Differs, not fixed: `GtkRevealer` slide down (`crates/shell-gtk/src/tray.rs`), not `PopupSubmenu`'s height and arrow motion | no comparison |
+| Clipboard indicator menu's page switch | Tuna extension's own `GtkStack` slide, crossfade under Reduced Motion (`crates/shell-gtk/src/clipboard.rs`) | no comparison |
+| Welcome dialog | Differs, not fixed: appears and goes at once, without the `ModalFade` GNOME's `ModalDialog` has (`crates/shell-gtk/src/welcome.rs`) | no comparison |
+| Login screen's and initial setup's Power Off confirmation, and the login screen's session-conflict dialog | Differ, not fixed: appear and go at once, without `ModalDialog`'s fade (`crates/greeter/src/power.rs`, `crates/greeter/src/conflict.rs`) | no comparison |
+| Lock screen's power menu (inline rows) | Differs, not fixed: opens and closes at once, without the `BoxPointer` motion of GNOME's system menu (`power_rows` in `crates/shell-gtk/src/lock.rs`) | no comparison |
+| Lock screen's Login Options list | Differs, not fixed: opens and closes at once, without the motion of GNOME's `PopupMenu` (`authMenuButton.js`; `AuthMenu` in `crates/shell-gtk/src/lock.rs`) | no comparison |
+| Lock screen's Restart and Power Off confirmation card | Differs, not fixed: appears and goes with its shade at once, without `ModalDialog`'s fade (`Screen::show_card` in `crates/shell-gtk/src/lock.rs`) | no comparison |
+| Parent-approval (polkit) dialog on the lock screen | Differs, not fixed: appears and goes with its shade at once, as `crates/shell-gtk/src/polkit.rs` skips `ModalFade` behind the lock (`place_dialog` in `crates/shell-gtk/src/lock.rs`) | no comparison |
+| Lock screen's notification list | Differs, not fixed: a new source appears at once, without GNOME's 250 ms ease-out quad height (`unlockDialog.js` `_sourceAdded`; `crates/shell-gtk/src/lock_notifications.rs`) | no comparison |
+| Login and lock screens' web login dialog | Differs, not fixed: appears at once, without the fade-in of `authPrompt.js` `_openWebLoginDialog` (`crates/auth-prompt/src/web_login.rs`) | no comparison |
+| Clipboard history consent prompt | Tuna's own dialog, appears and goes at once (`crates/shell-gtk/src/clipboard_consent.rs`) | no comparison |
+| Ctrl+Alt+Tab, input source switcher and monitor switch popups | Differ, not fixed: go at once, without `SwitcherPopup`'s 100 ms fade-out (`switcherPopup.js` `fadeAndDestroy`; `close` in `crates/shell-gtk/src/ctrl_alt_tab.rs` and `monitor_switch.rs`, `popup_close` in `input_sources.rs`) | no comparison |
+| Login and unlock prompts' Caps Lock warning | Differs, not fixed: shows and hides at once, without the motion of `CapsLockWarning._sync` (`crates/greeter/src/main.rs`, `crates/shell-gtk/src/lock.rs`) | no comparison |
+| Pad OSD with its editor's plain `GtkPopover` lists, and monitor number labels | Appear and go with no transition of Tuna's own on the OSD or labels; the lists keep GTK's default (`crates/shell-gtk/src/pad_osd.rs`, `monitor_labels.rs`) | no comparison |
+| Modal lightbox vignette | Compared with GNOME source | `lightbox.js`; `transient::tests::the_modal_shade_follows_the_gnome_51_vignette` |
+| Close dialog of an unresponsive window | Own motion, from GNOME source | `closeDialog.js`; `close_dialog::tests::the_scale_in_is_clutters_ease_out_back`, `close_dialog::tests::the_dialog_leaves_as_gnomes_does` |
+| Keyring prompt's Caps Lock warning | Own motion, from GNOME source | `CapsLockWarning._sync`; `keyring_dialog::tests::the_caps_lock_warning_eases_from_where_it_is` (reversal only, no comparison of values) |
+| App (xdg) popovers | GNOME applies no transition | `meta-wayland-xdg-shell.c`, `windowManager.js` (above) |
+| Banner sliding out | Deliberate difference (captured, not paired) | above |
+
 Unmeasured: no Tuna frame is compared with GNOME's in pixels;
-the card's reversal mid-way, the drawn position of a zooming message and the keyboard's language popup (its values come from the 51.0 source and are tested) have no GNOME comparison, and there is no recorded GNOME capture for the other surfaces not named as paired above;
+the card's reversal mid-way, the drawn position of a zooming message and the keyboard's language popup (its values come from the 51.0 source and are tested) have no GNOME comparison, and the other surfaces not named as paired above are scoped out of GNOME capture, as the table above lists;
 the OSD's fade and level ease are proven by trace timings and unit frames, as is the rise of every panel menu but the date menu;
 popup submenu frames are proven under X11 GTK only and no proof drives an IBus property submenu;
-the menu dim is a CSS filter on the toggles with the panel's colours changed beside it, where GNOME's effect darkens the whole menu but the submenu, and only its amount and curve are compared, not the area it covers;
+the menu dim is a CSS filter on the toggles with the panel's colours changed beside it, where GNOME's effect darkens the whole menu but the submenu, and only its amount and curve are compared with the capture;
+by `style.css`, Tuna filters what carries `.qs-dimmable` (the toggles, the system button row, the volume, microphone and brightness rows and the toggle editor) and swaps the menu's background and border colours, and does not dim the rest GNOME does, such as the menu's shadow and the scrollbar of a panel tall enough to scroll: this area difference is recorded, not fixed;
 GTK snaps that CSS transition under Reduced Motion ([#3021](https://github.com/tuna-os/tuna-desktop/issues/3021)).
