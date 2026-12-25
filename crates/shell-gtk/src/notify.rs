@@ -509,12 +509,16 @@ struct Shown {
 /// therefore retires: a successful dispatch retires all sibling keys
 /// at once (first press wins), and banner close, body click, timeout
 /// expiry, list removal, and programmatic dismiss retire without
-/// firing. Unregistered ids behave exactly as before. Pure and
+/// firing. A `lasting` resident is the exception: its banner ending
+/// retires nothing, as its listed card is where it is still to be used.
+/// Unregistered ids behave exactly as before. Pure and
 /// headless-testable; the UI owns one.
 #[derive(Default)]
 struct ActionDispatch {
     handlers: HashMap<(u64, String), Rc<dyn Fn()>>,
     live: HashSet<u64>,
+    /// The residents whose banner ending retires nothing.
+    lasting: HashSet<u64>,
 }
 
 impl ActionDispatch {
@@ -530,6 +534,19 @@ impl ActionDispatch {
     fn drop_notice(&mut self, id: u64) {
         self.handlers.retain(|(known, _), _| *known != id);
         self.live.remove(&id);
+        self.lasting.remove(&id);
+    }
+
+    /// Keep this resident's callbacks when its banner ends.
+    fn keep(&mut self, id: u64) {
+        self.lasting.insert(id);
+    }
+
+    /// The banner of `id` ended without an action being used.
+    fn banner_ended(&mut self, id: u64) {
+        if !self.lasting.contains(&id) {
+            self.drop_notice(id);
+        }
     }
 
     /// Release callbacks whose center entries were removed or history-pruned.
@@ -544,6 +561,7 @@ impl ActionDispatch {
             .collect();
         self.handlers.retain(|(id, _), _| present.contains(id));
         self.live.retain(|id| present.contains(id));
+        self.lasting.retain(|id| present.contains(id));
     }
 
     /// Run one registered callback, then retire the whole resident so no
@@ -1411,6 +1429,15 @@ impl NotifyUi {
         *self.gtk_activated.borrow_mut() = Some(f);
     }
 
+    /// Hide the overview and close the calendar, as a notification's action
+    /// that opens something of the shell's own does.
+    pub fn close_calendar(&self) {
+        self.gtk_followup(&Invoked::Gtk {
+            app_id: String::new(),
+            open_app: false,
+        });
+    }
+
     /// Follow up a bus invocation that reached an app's notification.
     fn gtk_followup(&self, invoked: &Invoked) {
         if let Invoked::Gtk { app_id, open_app } = invoked {
@@ -1592,6 +1619,14 @@ impl NotifyUi {
         self.local_actions.borrow_mut().drop_notice(id);
     }
 
+    /// Keep a shell-own notice's callbacks when its banner times out, is
+    /// closed or is taken away by the lock screen, so that its listed card
+    /// still works. For an offer that is made nowhere else. Call it after
+    /// registering; replacing or removing the notice ends it.
+    pub fn keep_notification_actions(self: &Rc<Self>, id: u64) {
+        self.local_actions.borrow_mut().keep(id);
+    }
+
     /// Run one registered local callback; false when unadmitted. Only
     /// called after a successful bus invoke (per-key replay guard). A
     /// successful dispatch retires the whole resident, so sibling keys
@@ -1600,12 +1635,13 @@ impl NotifyUi {
         self.local_actions.borrow_mut().dispatch(id, action)
     }
 
-    /// Retire one resident's local callbacks without firing (banner
-    /// close, body click, timeout expiry, list removal, programmatic
-    /// dismiss). History entries are untouched; unregistered ids are a
-    /// no-op, so external notices behave exactly as before.
-    fn retire_local_actions(&self, id: u64) {
-        self.local_actions.borrow_mut().drop_notice(id);
+    /// The banner of `id` ended without an action being used (close
+    /// button, timeout, lock screen): its callbacks are retired without
+    /// firing, unless they are [kept](Self::keep_notification_actions).
+    /// History entries are untouched; unregistered ids are a no-op, so
+    /// external notices behave exactly as before.
+    fn banner_ended(&self, id: u64) {
+        self.local_actions.borrow_mut().banner_ended(id);
     }
 
     /// The calendar popover's notification pane.
@@ -1986,7 +2022,7 @@ impl NotifyUi {
     fn expire(self: &Rc<Self>, id: u64) {
         self.expired.set(Some(id));
         let _ = self.bus.borrow().dismiss_banner(id as u32, REASON_EXPIRED);
-        self.retire_local_actions(id);
+        self.banner_ended(id);
     }
 
     /// Escape in the date menu while a group is expanded collapses it and
@@ -2253,7 +2289,7 @@ impl NotifyUi {
                     if let Ok(mut center) = self.center.lock() {
                         let _ = center.dismiss(id);
                     }
-                    self.retire_local_actions(id);
+                    self.banner_ended(id);
                 }
                 self.leave_banner(false);
             }
@@ -2494,7 +2530,7 @@ impl NotifyUi {
             close.connect_clicked(move |_| {
                 let _ = me.bus.borrow().dismiss_banner(id as u32, REASON_DISMISSED);
                 me.closed.borrow_mut().insert(id);
-                me.retire_local_actions(id);
+                me.banner_ended(id);
                 me.refresh();
             });
         }
@@ -3020,7 +3056,7 @@ impl NotifyUi {
                 .bus
                 .borrow()
                 .dismiss_banner(id as u32, REASON_DISMISSED);
-            self.retire_local_actions(id);
+            self.local_actions.borrow_mut().drop_notice(id);
             if let Ok(mut center) = self.center.lock() {
                 center.remove(id);
             }
@@ -3693,6 +3729,27 @@ mod action_dispatch_tests {
         dispatch.drop_notice(7);
         assert!(!dispatch.dispatch(7, "take"));
         assert!(!fired.get());
+    }
+
+    #[test]
+    fn a_banner_ending_retires_only_what_is_not_kept() {
+        let mut dispatch = ActionDispatch::default();
+        let plain = Rc::new(Cell::new(false));
+        let kept = Rc::new(Cell::new(false));
+        dispatch.register(7, "take", counting(&plain));
+        dispatch.register(9, "take", counting(&kept));
+        dispatch.keep(9);
+        dispatch.banner_ended(7);
+        dispatch.banner_ended(9);
+        assert!(!dispatch.dispatch(7, "take"));
+        assert!(dispatch.dispatch(9, "take"));
+        assert!(!plain.get());
+        assert!(kept.get());
+        // Used or dropped, it is kept no longer.
+        assert!(!dispatch.dispatch(9, "take"));
+        dispatch.register(9, "take", counting(&plain));
+        dispatch.banner_ended(9);
+        assert!(!dispatch.dispatch(9, "take"));
     }
 
     #[test]
@@ -5309,6 +5366,42 @@ mod gtk_action_lifecycle_tests {
             click(&card_titled(&list, "Own").unwrap());
             assert_eq!(fired.get(), u32::from(!ended));
             assert!(left().is_empty() && followed.borrow().is_empty());
+            emptied();
+        }
+
+        // One that keeps them runs it after its banner timed out or was
+        // closed, until it leaves the list.
+        for ended in ["expired", "closed", "removed"] {
+            let id = ui
+                .post_with_actions(
+                    "Shell",
+                    "",
+                    "Kept",
+                    "",
+                    &[("default".into(), String::new())],
+                    Urgency::Normal,
+                    None,
+                )
+                .unwrap();
+            wait_for("the kept card", || {
+                card_titled(&list, "Kept").is_some_and(|card| card.is_mapped())
+            });
+            let fired = count(id);
+            ui.keep_notification_actions(id);
+            match ended {
+                "expired" => ui.expire(id),
+                "closed" => ui.banner_ended(id),
+                _ => {
+                    ui.remove_notification(id);
+                    assert!(!ui.dispatch_local_action(id, "default"));
+                    emptied();
+                    continue;
+                }
+            }
+            ui.refresh();
+            click(&card_titled(&list, "Kept").unwrap());
+            assert_eq!(fired.get(), 1, "{ended}");
+            assert!(left().is_empty());
             emptied();
         }
 

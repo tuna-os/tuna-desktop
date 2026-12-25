@@ -883,19 +883,26 @@ search and, for the service only, Recent:
      Limit: a count signalled while the shell is not running is not shown.
      Proved like the tile (`G-CLOUD-DRIVES-UNSYNCED`, `cloud_drives_unsynced_*`).
    - *Remove the folder.* Except for -1, the notification has Remove Folder…,
-     which activating it does too. That only calls `ListUnsynced` and opens a
+     which activating it does too, also from the date menu after its banner
+     timed out, was closed or was taken by the lock screen; using it closes the
+     date menu. That only calls
+     `ListUnsynced` and opens a
      dialog with every path it returns, saying that the whole folder moves to
      the Trash. Cancel has the focus and is what Escape and closing answer. Only
      Move to Trash calls `RemoveFolder`, with the strings as `ListUnsynced` sent
      them, one call for a root at a time. After `UnsyncedChanged` the shell
      offers to review a new list, and never sends it by itself. After any other
-     error it says to check the folder and the Trash, because the folder may be
-     there although the call failed. The notification and dialog go once
+     `RemoveFolder` error it says to check the folder and the Trash, because the
+     folder may be there although the call failed. A failed `ListUnsynced` says
+     that nothing was removed. Both offer the list again, except after
+     `InvalidPath` or without the service. A dialog that another one replaces
+     leaves its notification again. The notification and dialog go once
      `ListFolders` lists the root again, and the dialog and any pending reply go
      when the service leaves or changes. Proved against a stub service
      (`G-CLOUD-DRIVES-REMOVE`, `cloud_drives_removal_*`).
-   - Limits: a notification that was used or dismissed does not come back, so
-     after Cancel the shell offers no other way to remove the folder. No signal
+   - Limits: a notification that was used or removed from the list does not come
+     back, so after Cancel the shell offers no other way to remove the folder.
+     The list holds 50 notifications, so that many later ones push it out. No signal
      tells that an account is back: the shell sees it only at its next read of
      the folders, and until then the service refuses the removal.
 3. Done: automatic pause on metered connections and in power-saver mode. The

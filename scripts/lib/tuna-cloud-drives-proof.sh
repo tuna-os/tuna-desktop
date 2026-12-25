@@ -30,7 +30,8 @@
 #                    shows that the account is no longer connected; a count
 #                    of 2 replaces it, naming the folder; so does -1, without
 #                    Remove Folder, and it stays after the service leaves
-#   G-CLOUD-DRIVES-REMOVE  Remove Folder opens a dialog that lists the
+#   G-CLOUD-DRIVES-REMOVE  Remove Folder, also in the date menu after the
+#                    banner timed out, opens a dialog that lists the
 #                    unsynced files; Cancel and Escape send no RemoveFolder;
 #                    after the list changed, Move to Trash removes nothing
 #                    and Review Again lists anew; then it sends exactly the
@@ -404,6 +405,29 @@ cd_banner_action() {
     xdotool mousemove --window "$WID" "${gn_at% *}" "${gn_at#* }" click 1
 }
 
+# cd_banner_gone STEP TITLE: the banner titled TITLE timed out. The pointer
+# moves, away from it, as its time runs only for a user who is there.
+cd_banner_gone() {
+    gn_wait_banner G-CLOUD-DRIVES-REMOVE "$1" "$2"
+    cd_end=$(($(date +%s) + 30))
+    while showing "$ARTIFACTS/a11y-gtk-notify-$1.json" "$2"; do
+        [ "$(date +%s)" -le "$cd_end" ] || fail G-CLOUD-DRIVES-REMOVE "the banner did not time out ($1)"
+        xdotool mousemove --window "$WID" $((WIDTH / 3)) $((HEIGHT / 2))
+        sleep 0.5
+        xdotool mousemove --window "$WID" $((WIDTH / 3 + 20)) $((HEIGHT / 2))
+        sleep 0.5
+        gn_dump "$1" G-CLOUD-DRIVES-REMOVE
+    done
+}
+
+# cd_list_press STEP NAME: press NAME in the date menu, as a screen reader
+# user would.
+cd_list_press() {
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-ak-$1.json" 20 --press "$2" >/dev/null ||
+        fail G-CLOUD-DRIVES-REMOVE "could not press $2 ($1)"
+    sleep 0.5
+}
+
 # cd_remove_lists STEP FILE: the dialog is up and lists FILE among the rest.
 cd_remove_lists() {
     cd_dialogs 1 || fail G-CLOUD-DRIVES-REMOVE "no dialog ($1)"
@@ -422,8 +446,12 @@ cloud_drives_remove_gate() {
     cd_start G-CLOUD-DRIVES-REMOVE "$ARTIFACTS/clouddrive-remove-stub.log"
     cd_set_unsynced "$cd_paths"
 
+    # Its banner has timed out: the listed card still opens the dialog.
     cd_unsynced "$cd_root" 2
-    cd_banner_action cloud-remove "$cd_count" "Remove Folder…"
+    cd_banner_gone cloud-remove-expired "$cd_count"
+    cd_open_list cloud-list-expired
+    cd_list_press cloud-list-expand "Expand"
+    cd_list_press cloud-list-press "Remove Folder…"
     cd_remove_lists cloud-remove-dialog "a.txt"
     ak_frame cloud-15-remove-dialog
     cd_dialog_click cloud-remove-cancel "Cancel" || fail G-CLOUD-DRIVES-REMOVE "could not click Cancel"
@@ -465,7 +493,7 @@ cloud_drives_remove_gate() {
         fail G-CLOUD-DRIVES-REMOVE "a notification stayed after the removal"
     cd_close_list cloud-list-removed-closed
     cd_stop
-    pass G-CLOUD-DRIVES-REMOVE "(emulated service) a real click on Remove Folder opens a dialog listing the unsynced files; Cancel and Escape send no RemoveFolder; after the list changed, Move to Trash removes nothing and Review Again lists anew; then tuna-shell-gtk sends exactly the listed paths once, which leaves no notification"
+    pass G-CLOUD-DRIVES-REMOVE "(emulated service) after its banner timed out, the listed card's Remove Folder still opens the dialog; a real click on Remove Folder opens a dialog listing the unsynced files; Cancel and Escape send no RemoveFolder; after the list changed, Move to Trash removes nothing and Review Again lists anew; then tuna-shell-gtk sends exactly the listed paths once, which leaves no notification"
 }
 
 cloud_drives_gates() {

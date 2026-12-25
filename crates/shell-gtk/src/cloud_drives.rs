@@ -292,23 +292,74 @@ impl Removal {
     }
 }
 
-/// What tells that a call to remove the folder `name` failed.
-#[derive(Debug)]
-struct Refusal {
-    body: String,
-    review_again: bool,
+/// A call about a folder that failed. `retry` says whether the same
+/// question, asked again, may get another answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Failed {
+    /// `ListUnsynced`, which only reads.
+    Listing { retry: bool },
+    /// `RemoveFolder`, with `UnsyncedChanged`.
+    Changed,
+    /// `RemoveFolder`, with any other error.
+    Removing { retry: bool },
 }
 
-/// `changed` is for `UnsyncedChanged`. After any other error the folder may
-/// be in the Trash all the same, so the text does not say where it is.
-fn refusal(name: &str, changed: bool) -> Refusal {
+/// Whether a call that failed with the D-Bus error `name` may work later. Not
+/// after `InvalidPath`, for a folder the service cannot remove, or without the
+/// service, as a restarted one has forgotten the folder.
+fn retry_may_work(name: Option<&str>) -> bool {
+    !matches!(
+        name,
+        Some(
+            "org.tuna.CloudDrive.Error.InvalidPath"
+                | "org.freedesktop.DBus.Error.ServiceUnknown"
+                | "org.freedesktop.DBus.Error.NameHasNoOwner"
+        )
+    )
+}
+
+/// What tells of a failed call.
+#[derive(Debug, PartialEq, Eq)]
+struct Refusal {
+    title: &'static str,
+    body: String,
+    /// The button that reads the list again.
+    action: Option<&'static str>,
+}
+
+/// After `RemoveFolder` fails with another error than `UnsyncedChanged`, the
+/// folder may be in the Trash all the same, so the text does not say where it
+/// is.
+fn refusal(name: &str, failed: Failed) -> Refusal {
+    let (title, body, action) = match failed {
+        Failed::Listing { retry: true } => (
+            "Could Not Check Folder",
+            format!("Could not list the unsynced files in {name}. Nothing was removed."),
+            Some("Try Again"),
+        ),
+        Failed::Listing { retry: false } => (
+            "Could Not Check Folder",
+            format!(
+                "The unsynced files in {name} can no longer be listed, so it cannot be \
+                 removed here. Nothing was removed."
+            ),
+            None,
+        ),
+        Failed::Changed => (
+            "Folder Was Not Removed",
+            format!("The list of unsynced files in {name} changed."),
+            Some("Review Again"),
+        ),
+        Failed::Removing { retry } => (
+            "Could Not Remove Folder",
+            format!("Could not finish removing {name}. Check the folder and the Trash."),
+            retry.then_some("Review Again"),
+        ),
+    };
     Refusal {
-        body: if changed {
-            format!("The list of unsynced files in {name} changed.")
-        } else {
-            format!("Could not finish removing {name}. Check the folder and the Trash.")
-        },
-        review_again: changed,
+        title,
+        body,
+        action,
     }
 }
 
@@ -956,7 +1007,7 @@ impl CloudDrives {
             return;
         };
         self.close_dialog();
-        self.close_removal();
+        self.set_removal_aside();
         let weak = Rc::downgrade(self);
         let asked = review.clone();
         let dialog = held_dialog(&self.app, &review, move |upload| {
@@ -1123,6 +1174,8 @@ impl CloudDrives {
         for action in ["default", REMOVE_FOLDER] {
             self.notify.on_notification_action(id, action, open.clone());
         }
+        // Nothing else offers it, so it outlasts the banner.
+        self.notify.keep_notification_actions(id);
     }
 
     /// Whether something told or asked about a gone account's folder stands.
@@ -1160,6 +1213,21 @@ impl CloudDrives {
         let open = self.removal_dialog.take();
         if let Some((_, dialog)) = open {
             dialog.close();
+        }
+    }
+
+    /// Close the Remove Folder dialog for another dialog. It was not
+    /// answered, and opening it used up the offer, so that is made again.
+    fn set_removal_aside(self: &Rc<Self>) {
+        let open = self.removal_dialog.take();
+        let Some((root, dialog)) = open else {
+            return;
+        };
+        dialog.close();
+        let root = root.to_string_lossy();
+        if let Some(notice) = unsynced_notice(&root, 0) {
+            let action = Some("Remove Folder…");
+            self.post_unsynced(&root, &notice.title, &notice.body, action);
         }
     }
 
@@ -1205,22 +1273,27 @@ impl CloudDrives {
     /// Read the unsynced files of the folder `root` and ask whether to remove
     /// it. Nothing is removed here.
     fn ask_removal(self: &Rc<Self>, root: &str) {
+        // The action may be used in the date menu.
+        self.notify.close_calendar();
         self.read_folders();
         let asked = root.to_owned();
         let args = (root,).to_variant();
         self.call_removal(root, "ListUnsynced", &args, move |this, reply| {
             let listed = reply.map(|reply| reply.get::<(Vec<String>,)>());
-            match listed {
-                Ok(Some((paths,))) => this.show_removal(Removal { root: asked, paths }),
-                Ok(None) => this.tell_refused(&asked, false),
-                Err(error) => this.tell_refused(&asked, unsynced_changed(&error)),
-            }
+            let retry = match listed {
+                Ok(Some((paths,))) => {
+                    return this.show_removal(Removal { root: asked, paths });
+                }
+                Ok(None) => true,
+                Err(error) => retry_may_work(gio::DBusError::remote_error(&error).as_deref()),
+            };
+            this.tell_refused(&asked, Failed::Listing { retry });
         });
     }
 
     fn show_removal(self: &Rc<Self>, removal: Removal) {
         self.close_dialog();
-        self.close_removal();
+        self.set_removal_aside();
         let root = PathBuf::from(&removal.root);
         let weak = Rc::downgrade(self);
         let dialog = removal_dialog(&self.app, &removal.clone(), move |confirmed| {
@@ -1253,20 +1326,23 @@ impl CloudDrives {
                     }
                     this.drop_removal(&path);
                 }
-                Err(error) => this.tell_refused(&root, unsynced_changed(&error)),
+                Err(error) => {
+                    let name = gio::DBusError::remote_error(&error);
+                    let failed = if name.as_deref() == Some(UNSYNCED_CHANGED) {
+                        Failed::Changed
+                    } else {
+                        let retry = retry_may_work(name.as_deref());
+                        Failed::Removing { retry }
+                    };
+                    this.tell_refused(&root, failed);
+                }
             },
         );
     }
 
-    fn tell_refused(self: &Rc<Self>, root: &str, changed: bool) {
-        let refusal = refusal(&root_name(root), changed);
-        let action = refusal.review_again.then_some("Review Again");
-        let title = if changed {
-            "Folder Was Not Removed"
-        } else {
-            "Could Not Remove Folder"
-        };
-        self.post_unsynced(root, title, &refusal.body, action);
+    fn tell_refused(self: &Rc<Self>, root: &str, failed: Failed) {
+        let told = refusal(&root_name(root), failed);
+        self.post_unsynced(root, told.title, &told.body, told.action);
     }
 
     /// Tell once that syncing fails, and take that back when it is over.
@@ -1550,10 +1626,6 @@ fn path_list(root: &Path, paths: &[String], name: &str) -> gtk::ScrolledWindow {
         .min_content_height(160)
         .child(&list)
         .build()
-}
-
-fn unsynced_changed(error: &glib::Error) -> bool {
-    gio::DBusError::remote_error(error).is_some_and(|name| name == UNSYNCED_CHANGED)
 }
 
 fn bump(generation: &Cell<u64>) -> u64 {
@@ -2025,16 +2097,48 @@ mod tests {
 
     #[test]
     fn cloud_drives_removal_refusals_say_what_is_known() {
-        let changed = refusal("Work", true);
-        assert!(changed.review_again);
+        let changed = refusal("Work", Failed::Changed);
+        assert_eq!(changed.action, Some("Review Again"));
         assert_eq!(changed.body, "The list of unsynced files in Work changed.");
         // The folder may be in the Trash already: nothing says where it is.
-        let failed = refusal("Work", false);
-        assert!(!failed.review_again);
-        assert_eq!(
-            failed.body,
-            "Could not finish removing Work. Check the folder and the Trash."
-        );
+        for (retry, action) in [(true, Some("Review Again")), (false, None)] {
+            let failed = refusal("Work", Failed::Removing { retry });
+            assert_eq!(failed.action, action);
+            assert_eq!(
+                failed.body,
+                "Could not finish removing Work. Check the folder and the Trash."
+            );
+        }
+    }
+
+    /// `ListUnsynced` only reads, so nothing sends the user to the Trash.
+    #[test]
+    fn cloud_drives_removal_failed_list_says_nothing_was_removed() {
+        for (retry, action) in [(true, Some("Try Again")), (false, None)] {
+            let told = refusal("Work", Failed::Listing { retry });
+            assert_eq!(told.action, action);
+            assert!(told.body.contains("Work"), "{}", told.body);
+            assert!(told.body.ends_with("Nothing was removed."), "{}", told.body);
+            assert!(!told.body.contains("Trash"), "{}", told.body);
+        }
+    }
+
+    #[test]
+    fn cloud_drives_removal_retries_only_where_it_can_work() {
+        for name in [
+            "org.tuna.CloudDrive.Error.InvalidPath",
+            "org.freedesktop.DBus.Error.ServiceUnknown",
+            "org.freedesktop.DBus.Error.NameHasNoOwner",
+        ] {
+            assert!(!retry_may_work(Some(name)), "{name}");
+        }
+        for name in [
+            Some("org.tuna.CloudDrive.Error.Failed"),
+            Some("org.freedesktop.DBus.Error.NoReply"),
+            None,
+        ] {
+            assert!(retry_may_work(name), "{name:?}");
+        }
     }
 
     #[test]
