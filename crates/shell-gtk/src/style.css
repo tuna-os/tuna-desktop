@@ -2871,16 +2871,19 @@ window.tuna-dock-edge > box {
   color: rgba(255, 255, 255, 0.55);
 }
 
-.tuna-app-remove .modal-dialog-button.destructive-action {
+.tuna-app-remove .modal-dialog-button.destructive-action,
+.tuna-mount-operation .modal-dialog-button.destructive-action {
   color: #ff938c;
   background-color: rgba(255, 147, 139, 0.15);
 }
 
-.tuna-app-remove .modal-dialog-button.destructive-action:hover {
+.tuna-app-remove .modal-dialog-button.destructive-action:hover,
+.tuna-mount-operation .modal-dialog-button.destructive-action:hover {
   background-color: rgba(255, 147, 139, 0.25);
 }
 
-.tuna-app-remove .modal-dialog-button.destructive-action:focus {
+.tuna-app-remove .modal-dialog-button.destructive-action:focus,
+.tuna-mount-operation .modal-dialog-button.destructive-action:focus {
   box-shadow: inset 0 0 0 2px #ff938c;
   background-color: rgba(255, 147, 139, 0.2);
 }

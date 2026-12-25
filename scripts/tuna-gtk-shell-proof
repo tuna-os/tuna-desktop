@@ -156,8 +156,8 @@
 #   #1038; scripts/lib/tuna-airplane-kbd-proof.sh) and G-SHELL-STABLE only.
 #   --cloud-drives-only runs panel readiness, G-QS-CLOUD-DRIVES,
 #   G-QS-CLOUD-DRIVES-REASON, G-QS-CLOUD-DRIVES-ABSENT,
-#   G-CLOUD-DRIVES-NOTIFY, G-CLOUD-DRIVES-HELD and
-#   G-CLOUD-DRIVES-UNSYNCED (Tuna's Cloud Drives
+#   G-CLOUD-DRIVES-NOTIFY, G-CLOUD-DRIVES-HELD,
+#   G-CLOUD-DRIVES-UNSYNCED and G-CLOUD-DRIVES-REMOVE (Tuna's Cloud Drives
 #   tile, notifications and held files dialog,
 #   clicked with real input against an emulated cloud drive service,
 #   P-EX-CLOUDDRIVE, #1978;
@@ -399,6 +399,10 @@
 #   G-CLOUD-DRIVES-UNSYNCED (--cloud-drives-only) a notification tells what
 #               a switched off or removed account left unsynced, without a
 #               tile and after the service leaves (emulated service)
+#   G-CLOUD-DRIVES-REMOVE (--cloud-drives-only) a dialog lists the unsynced
+#               files of such a folder, and only a click on Move to Trash
+#               sends RemoveFolder, with exactly the listed paths
+#               (emulated service)
 #   G-GL-WINDOW      a GTK window on the GL renderer maps and paints
 #                    (linux-dmabuf, #89)
 #   G-WAYLAND-INFO   wayland-info lists every global GNOME 51's Mutter

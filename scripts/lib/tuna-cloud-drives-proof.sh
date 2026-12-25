@@ -27,9 +27,15 @@
 #                    send nothing; Upload sends one AcceptLocalFiles with
 #                    exactly those paths, and the item goes away
 #   G-CLOUD-DRIVES-UNSYNCED  with no folder listed and no tile, a count of 0
-#                    shows nothing; a count of 2 shows a notification naming
-#                    the folder; -1 for the same folder replaces it, and it
-#                    stays after the service leaves the bus
+#                    shows that the account is no longer connected; a count
+#                    of 2 replaces it, naming the folder; so does -1, without
+#                    Remove Folder, and it stays after the service leaves
+#   G-CLOUD-DRIVES-REMOVE  Remove Folder, also in the date menu after the
+#                    banner timed out, opens a dialog that lists the
+#                    unsynced files; Cancel and Escape send no RemoveFolder;
+#                    after the list changed, Move to Trash removes nothing
+#                    and Review Again lists anew; then it sends exactly the
+#                    listed paths, once, and the notification goes
 # The notification gate finds, expands and clicks its banners with
 # tuna-gtk-notifications-proof.sh's gn_* helpers, whose dumps are named
 # a11y-gtk-notify-cloud-<step>.json. The tile's gates run with banners off:
@@ -355,11 +361,7 @@ cloud_drives_unsynced_gate() {
     cd_start G-CLOUD-DRIVES-UNSYNCED "$ARTIFACTS/clouddrive-unsynced-stub.log"
 
     cd_unsynced "$cd_root" 0
-    sleep 1
-    gn_dump cloud-unsynced-none G-CLOUD-DRIVES-UNSYNCED
-    jq -e 'any(.[]; .showing and (.name | endswith("Not Synced") or endswith("Unsynced Files"))) | not' \
-        "$ARTIFACTS/a11y-gtk-notify-cloud-unsynced-none.json" >/dev/null ||
-        fail G-CLOUD-DRIVES-UNSYNCED "a count of 0 showed a notification"
+    gn_wait_banner G-CLOUD-DRIVES-UNSYNCED cloud-unsynced-none "Proof Drive #1 100% Is No Longer Connected"
 
     cd_unsynced "$cd_root" 2
     gn_wait_banner G-CLOUD-DRIVES-UNSYNCED cloud-unsynced "$cd_count"
@@ -380,7 +382,118 @@ cloud_drives_unsynced_gate() {
     ak_until cloud-list-unknown "$(cd_only "$cd_unknown") and (any(.[]; .showing and .name == \"$cd_count\") | not)" ||
         fail G-CLOUD-DRIVES-UNSYNCED "the newer notification did not replace the count and stay without the service"
     cd_clear_list cloud-list-unknown-cleared
-    pass G-CLOUD-DRIVES-UNSYNCED "(emulated service) with no folder listed, a count of 0 shows nothing; a count of 2 shows a banner that names the folder and says the files stay; -1 for the same folder replaces it, and that stays after the service leaves the bus"
+    pass G-CLOUD-DRIVES-UNSYNCED "(emulated service) with no folder listed, a count of 0 shows that the account is no longer connected; a count of 2 shows a banner that names the folder and says the files stay; -1 for the same folder replaces it, and that stays after the service leaves the bus"
+}
+
+cd_removes() {
+    grep -c " call RemoveFolder " "$CD_LOG" || true
+}
+
+# cd_set_unsynced PATHS: what the stand-in's ListUnsynced gives.
+cd_set_unsynced() {
+    gdbus call --session --dest org.tuna.CloudDrive --object-path /org/tuna/CloudDrive \
+        --method org.tuna.Proof.Fixture.SetUnsynced "$cd_root" "$1" >/dev/null ||
+        fail G-CLOUD-DRIVES-REMOVE "could not set the unsynced files"
+}
+
+# cd_banner_action STEP TITLE ACTION: a real click on a banner's action.
+cd_banner_action() {
+    gn_wait_banner G-CLOUD-DRIVES-REMOVE "$1" "$2"
+    gn_expand G-CLOUD-DRIVES-REMOVE "$1" "$2" "$3"
+    gn_at="$(gn_point "$1-expanded" "$3")" ||
+        fail G-CLOUD-DRIVES-REMOVE "$3 has no place on screen ($1)"
+    xdotool mousemove --window "$WID" "${gn_at% *}" "${gn_at#* }" click 1
+}
+
+# cd_banner_gone STEP TITLE: the banner titled TITLE timed out. The pointer
+# moves, away from it, as its time runs only for a user who is there.
+cd_banner_gone() {
+    gn_wait_banner G-CLOUD-DRIVES-REMOVE "$1" "$2"
+    cd_end=$(($(date +%s) + 30))
+    while showing "$ARTIFACTS/a11y-gtk-notify-$1.json" "$2"; do
+        [ "$(date +%s)" -le "$cd_end" ] || fail G-CLOUD-DRIVES-REMOVE "the banner did not time out ($1)"
+        xdotool mousemove --window "$WID" $((WIDTH / 3)) $((HEIGHT / 2))
+        sleep 0.5
+        xdotool mousemove --window "$WID" $((WIDTH / 3 + 20)) $((HEIGHT / 2))
+        sleep 0.5
+        gn_dump "$1" G-CLOUD-DRIVES-REMOVE
+    done
+}
+
+# cd_list_press STEP NAME: press NAME in the date menu, as a screen reader
+# user would.
+cd_list_press() {
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-ak-$1.json" 20 --press "$2" >/dev/null ||
+        fail G-CLOUD-DRIVES-REMOVE "could not press $2 ($1)"
+    sleep 0.5
+}
+
+# cd_remove_lists STEP FILE: the dialog is up and lists FILE among the rest.
+cd_remove_lists() {
+    cd_dialogs 1 || fail G-CLOUD-DRIVES-REMOVE "no dialog ($1)"
+    ak_until "$1" "$(cd_label "Remove the Folder Proof Drive #1 100%?") and $(cd_label "a.txt") and $(cd_label "sub/<b> #1.txt") and $(cd_label "$2") and $(cd_item "Cancel") and $(cd_item "Move to Trash")" ||
+        fail G-CLOUD-DRIVES-REMOVE "the dialog does not list the unsynced files ($1)"
+    # The fade in.
+    sleep 0.5
+}
+
+cloud_drives_remove_gate() {
+    cd_count="2 Files in Proof Drive #1 100% Are Not Synced"
+    cd_paths="['$cd_root/a.txt', '$cd_root/sub/<b> #1.txt']"
+    cd_more="['$cd_root/a.txt', '$cd_root/sub/<b> #1.txt', '$cd_root/new.txt']"
+    tuna_gsettings_set org.gnome.desktop.notifications show-banners true
+    xdotool mousemove --window "$WID" $((WIDTH / 3)) $((HEIGHT / 2))
+    cd_start G-CLOUD-DRIVES-REMOVE "$ARTIFACTS/clouddrive-remove-stub.log"
+    cd_set_unsynced "$cd_paths"
+
+    # Its banner has timed out: the listed card still opens the dialog.
+    cd_unsynced "$cd_root" 2
+    cd_banner_gone cloud-remove-expired "$cd_count"
+    cd_open_list cloud-list-expired
+    cd_list_press cloud-list-expand "Expand"
+    cd_list_press cloud-list-press "Remove Folder…"
+    cd_remove_lists cloud-remove-dialog "a.txt"
+    ak_frame cloud-15-remove-dialog
+    cd_dialog_click cloud-remove-cancel "Cancel" || fail G-CLOUD-DRIVES-REMOVE "could not click Cancel"
+    cd_dialogs 0 || fail G-CLOUD-DRIVES-REMOVE "Cancel left the dialog up"
+    sleep 1
+    [ "$(cd_removes)" = 0 ] || fail G-CLOUD-DRIVES-REMOVE "Cancel sent RemoveFolder"
+
+    cd_unsynced "$cd_root" 2
+    cd_banner_action cloud-remove-2 "$cd_count" "Remove Folder…"
+    cd_remove_lists cloud-remove-dialog-2 "a.txt"
+    xdotool key Escape
+    cd_dialogs 0 || fail G-CLOUD-DRIVES-REMOVE "Escape left the dialog up"
+    sleep 1
+    [ "$(cd_removes)" = 0 ] || fail G-CLOUD-DRIVES-REMOVE "Escape sent RemoveFolder"
+
+    cd_unsynced "$cd_root" 2
+    cd_banner_action cloud-remove-3 "$cd_count" "Remove Folder…"
+    cd_remove_lists cloud-remove-dialog-3 "a.txt"
+    cd_set_unsynced "$cd_more"
+    cd_dialog_click cloud-remove-stale "Move to Trash" || fail G-CLOUD-DRIVES-REMOVE "could not click Move to Trash"
+    cd_called G-CLOUD-DRIVES-REMOVE "RemoveFolder .*"
+    cd_dialogs 0 || fail G-CLOUD-DRIVES-REMOVE "Move to Trash left the dialog up"
+    cd_banner_action cloud-remove-changed "Folder Was Not Removed" "Review Again"
+    cd_remove_lists cloud-remove-dialog-4 "new.txt"
+    ak_frame cloud-16-remove-again
+    [ "$(cd_removes)" = 1 ] || fail G-CLOUD-DRIVES-REMOVE "a changed list was sent again by itself"
+
+    : >"$CD_LOG"
+    cd_dialog_click cloud-remove-confirm "Move to Trash" || fail G-CLOUD-DRIVES-REMOVE "could not click Move to Trash"
+    cd_called G-CLOUD-DRIVES-REMOVE "RemoveFolder .*"
+    cd_dialogs 0 || fail G-CLOUD-DRIVES-REMOVE "Move to Trash left the dialog up"
+    cd_sent="call RemoveFolder ('$cd_root', $cd_more) pid="
+    sleep 1
+    if [ "$(cd_removes)" != 1 ] || ! grep -Fq "$cd_sent" "$CD_LOG"; then
+        fail G-CLOUD-DRIVES-REMOVE "not one '$cd_sent' but '$(grep " call RemoveFolder " "$CD_LOG")'"
+    fi
+    cd_open_list cloud-list-removed
+    ak_until cloud-list-removed 'any(.[]; .name == "No Notifications" and .showing)' ||
+        fail G-CLOUD-DRIVES-REMOVE "a notification stayed after the removal"
+    cd_close_list cloud-list-removed-closed
+    cd_stop
+    pass G-CLOUD-DRIVES-REMOVE "(emulated service) after its banner timed out, the listed card's Remove Folder still opens the dialog; a real click on Remove Folder opens a dialog listing the unsynced files; Cancel and Escape send no RemoveFolder; after the list changed, Move to Trash removes nothing and Review Again lists anew; then tuna-shell-gtk sends exactly the listed paths once, which leaves no notification"
 }
 
 cloud_drives_gates() {
@@ -484,4 +597,5 @@ cloud_drives_gates() {
     cloud_drives_notify_gate
     cloud_drives_held_gate
     cloud_drives_unsynced_gate
+    cloud_drives_remove_gate
 }

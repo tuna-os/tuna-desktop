@@ -440,6 +440,11 @@ fn held_files(app: &adw::Application, count: usize) -> Surface {
     window("held files", "tuna-mount-operation", vec![ui])
 }
 
+fn remove_folder(app: &adw::Application, count: usize) -> Surface {
+    let ui = cloud_drives::removal_preview(app.upcast_ref(), count);
+    window("remove folder", "tuna-mount-operation", vec![ui])
+}
+
 fn welcome_prompt(app: &adw::Application) -> Surface {
     welcome::preview(
         app.upcast_ref(),
@@ -566,7 +571,7 @@ fn actual_gtk_dialog_and_menu_text_follows_the_text_scale() {
         return;
     }
     let app = app("org.tuna.TextScaleProof");
-    let builders: [&dyn Fn() -> Surface; 24] = [
+    let builders: [&dyn Fn() -> Surface; 25] = [
         &|| run_command(&app),
         &|| end_session(&app, 2),
         &|| uninstall(&app),
@@ -588,6 +593,7 @@ fn actual_gtk_dialog_and_menu_text_follows_the_text_scale() {
         &|| display_change_prompt(&app),
         &|| keyboard_aid(&app),
         &|| held_files(&app, 3),
+        &|| remove_folder(&app, 3),
         &|| welcome_prompt(&app),
         &|| tour_offer(&app),
         &|| tour_step(&app),
@@ -632,7 +638,7 @@ fn actual_gtk_dialog_and_menu_text_follows_the_text_scale() {
         close(surface);
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
-    println!("TEXT-SCALE pass Run a Command, end-session, uninstall, polkit, keyring, network, mount password and processes, close, audio device, clipboard, windows, location and shortcut consent, display change, keyboard accessibility, held files and welcome dialogs, the layout tour offer and step cards, quick settings, date menu, clipboard history and shortcuts overlay: text grows at 1.5 unclipped, dialog and tour cards fit 1920x1080, and the text returns on reset");
+    println!("TEXT-SCALE pass Run a Command, end-session, uninstall, polkit, keyring, network, mount password and processes, close, audio device, clipboard, windows, location and shortcut consent, display change, keyboard accessibility, held files, remove folder and welcome dialogs, the layout tour offer and step cards, quick settings, date menu, clipboard history and shortcuts overlay: text grows at 1.5 unclipped, dialog and tour cards fit 1920x1080, and the text returns on reset");
 }
 
 /// The overlay's card in a window of `size`, standing in for its layer.
@@ -696,13 +702,14 @@ fn actual_gtk_scrollbars_follow_overlay_scrolling() {
     }
     let app = app("org.tuna.ScrollbarProof");
     let settings = gtk::Settings::default().expect("GTK settings");
-    let builders: [&dyn Fn() -> Surface; 7] = [
+    let builders: [&dyn Fn() -> Surface; 8] = [
         &|| date_menu(&app, 24),
         &|| clipboard_menu(40),
         &|| shortcuts(&app, (1024, 500)),
         &|| mount_processes(&app, 24),
         &|| end_session(&app, 8),
         &|| held_files(&app, 40),
+        &|| remove_folder(&app, 40),
         &|| {
             let surface = quick_settings(&app);
             // A short monitor, as the menu's own show handler caps it.
@@ -735,5 +742,5 @@ fn actual_gtk_scrollbars_follow_overlay_scrolling() {
     }
     settings.set_gtk_overlay_scrolling(true);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
-    println!("SCROLLBARS pass date menu notifications, clipboard history, shortcuts overlay and quick settings, and the mount processes, end-session applications and users and held files lists, show a bar beside overflowing content with overlay scrolling off");
+    println!("SCROLLBARS pass date menu notifications, clipboard history, shortcuts overlay and quick settings, and the mount processes, end-session applications and users held files and remove folder lists, show a bar beside overflowing content with overlay scrolling off");
 }
