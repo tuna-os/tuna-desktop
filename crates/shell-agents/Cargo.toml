@@ -1,0 +1,23 @@
+[package]
+name = "tuna-shell-agents"
+version = "0.1.0"
+edition = "2021"
+license.workspace = true
+description = "The service side of the requests a Tuna Desktop shell answers (ADR 0024): GLib and GIO, no toolkit"
+
+[dependencies]
+glib.workspace = true
+gio.workspace = true
+rustix.workspace = true
+zeroize = "1"
+# The keyring prompter's gcr "sx-aes-1" secret exchange (keyring_exchange.rs):
+# 1536-bit MODP Diffie-Hellman, HKDF-SHA256, AES-128-CBC; secrets are zeroized.
+aes = "0.9"
+cbc = "0.2"
+hkdf = "0.13"
+sha2 = "0.11"
+num-bigint = "0.5"
+
+[dev-dependencies]
+serde = "1"
+serde_json.workspace = true

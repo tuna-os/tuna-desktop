@@ -5,10 +5,11 @@
 //! one to connect. It also handles 802.1X, mobile PINs and VPN plugin
 //! external-UI prompts, and stores agent-owned secrets through libsecret.
 
-use crate::network_secrets::{self, Field, Secret};
+use crate::network_secrets::{self, Field};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::Rc;
+use tuna_shell_agents::Secret;
 
 use gio::prelude::*;
 use gtk::prelude::*;

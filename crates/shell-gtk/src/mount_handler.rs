@@ -620,7 +620,7 @@ mod tests {
     #[test]
     fn unlock_returns_the_gvfs_detail_keys() {
         let v = password_reply(&PasswordResponse::Unlock {
-            password: crate::network_secrets::Secret::new("hunter2".into()),
+            password: tuna_shell_agents::Secret::new("hunter2".into()),
             remember: true,
             hidden_volume: false,
             system_volume: true,
@@ -642,7 +642,7 @@ mod tests {
     #[test]
     fn a_printed_answer_has_no_password() {
         let answer = PasswordResponse::Unlock {
-            password: crate::network_secrets::Secret::new("hunter2".into()),
+            password: tuna_shell_agents::Secret::new("hunter2".into()),
             remember: true,
             hidden_volume: false,
             system_volume: false,
