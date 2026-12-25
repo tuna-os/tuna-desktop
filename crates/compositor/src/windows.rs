@@ -7654,6 +7654,13 @@ impl WindowManager {
         } = grab
         {
             self.move_edges = None;
+            // A click, even one that wobbles, or a keyboard move is no drag,
+            // and a touch the device cancelled did not end in a drop.
+            let travel = point - pointer_start;
+            let dragged = travel.x.hypot(travel.y) > crate::overview::DRAG_THRESHOLD;
+            if !keyboard && !cancelled && dragged {
+                self.note_mosaic_drop(id);
+            }
             // A user move picks the output the window returns to.
             self.note_preferred_output(state, id);
             // A snapping move never tiles, and its release is ignored: on

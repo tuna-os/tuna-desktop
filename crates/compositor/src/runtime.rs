@@ -1469,6 +1469,7 @@ pub struct Runtime {
     tile_animation: Option<(u64, crate::animation::EaseRect, Duration)>,
     /// What the user did in scroll mode since the last tick (#2015).
     layout_events: crate::layout_events::LayoutEvents,
+    mosaic_events: crate::mosaic_events::MosaicEvents,
     /// Last strip-view spring step, for the per-frame time delta.
     strip_view_at: Duration,
     /// Time base for the animations above: real, or manual for proofs.
@@ -2475,6 +2476,7 @@ impl Runtime {
             overview_progress_at: Duration::ZERO,
             tile_animation: None,
             layout_events: Default::default(),
+            mosaic_events: Default::default(),
             strip_view_at: Duration::ZERO,
             animation_clock: crate::animation_clock::AnimationClock::real(),
             scale: clamp_scale(session.scale),
@@ -7832,6 +7834,18 @@ impl Runtime {
         }
     }
 
+    /// What the user did in Mosaic mode since the last tick
+    /// (`MosaicEvent`), for its tour (#2015).
+    fn publish_mosaic_events(&mut self) {
+        let locked = self.is_locked();
+        let snapshot = self.manager.mosaic_snapshot();
+        for event in self.mosaic_events.observe(locked, snapshot) {
+            if let Err(error) = self.control.send_feature(&event) {
+                eprintln!("tuna-compositor: mosaic event not sent: {error}");
+            }
+        }
+    }
+
     /// The size of an X11 window being resized, for gnome-shell's resize
     /// popup (`ResizePopup`); never while locked.
     fn publish_resize_popup(&mut self) {
@@ -9250,6 +9264,7 @@ impl Runtime {
         self.publish_strip_view();
         self.publish_strip_minimap();
         self.publish_layout_events();
+        self.publish_mosaic_events();
         self.publish_panel_proximity();
         crate::grid_trace::stage(&self.state, "publish_panel_proximity");
         self.publish_resize_popup();
