@@ -3,7 +3,7 @@ name = "tuna-assisted"
 version = "0.1.0"
 edition = "2021"
 license.workspace = true
-description = "Attended remote help over the LAN: pairing, mDNS discovery, the session and org.tunaos.Assist1. No capture or app yet (ADR 0028 step 2, #1825)"
+description = "Attended remote help over the LAN: pairing, mDNS discovery, the session and org.tunaos.Assist1. No frames or app yet (ADR 0028 step 3, #1825)"
 
 [dependencies]
 # No default features: that leaves the port mapper (UPnP, PCP, NAT-PMP) out of

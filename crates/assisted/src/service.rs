@@ -1,6 +1,7 @@
 //! `org.tunaos.Assist1` on the session bus: both sides of attended remote
-//! help (ADR 0023, step 3b-ii, and ADR 0028, step 2). `tuna-assisted` serves
-//! it. It pairs and holds the session; nothing is captured or shared.
+//! help (ADR 0023, step 3b-ii, and ADR 0028, steps 2 and 3). `tuna-assisted`
+//! serves it. It pairs, holds the session and asks the ScreenCast portal for
+//! the screen; no frame is read or sent.
 //!
 //! The person who wants help uses these:
 //!
@@ -20,16 +21,21 @@
 //!   `ResolveKey` verifies it.
 //! - `StateChanged(s state, s peer_key, s user_id)`: sent to the caller that
 //!   started the invitation, and to nobody else.
-//! - `Allow()`: records the person's yes to the paired helper. It grants
-//!   nothing yet: there are no frames, so the helper is not told that it is
-//!   viewing. It fails with `…Error.Failed` until `paired` has been reported,
+//! - `Allow()`: the person's yes to the paired helper. The service then asks
+//!   the ScreenCast portal for one monitor, and the portal asks the person.
+//!   There are no frames yet, so the helper is not told that it is viewing.
+//!   It fails with `…Error.Failed` until `paired` has been reported,
 //!   after an earlier answer, and once the session is over. A session that
 //!   ends first cuts the Matrix ID lookup short, on both sides: `paired` and
 //!   `Pair` then come with no `user_id`.
 //! - `Refuse()`: ends the session. It may come before `paired` is reported.
 //!   It fails with `…Error.Failed` with no session that waits for an answer.
 //!
-//! With neither within 60 s of the claim, the session ends.
+//! With neither within 60 s of the claim, the session ends. It also ends when
+//! the host's screen locks, before the answer or after it, and when the
+//! portal cancels, fails or closes its session. Every ending withdraws what
+//! was asked of the portal, and `End`, `Refuse` and `StopBrowsing` return
+//! once it is withdrawn.
 //!
 //! `CancelInvitation`, `GetState`, `Allow` and `Refuse` fail with
 //! `…Error.AccessDenied` for any other connection. An invitation, and the
@@ -79,11 +85,14 @@
 //!   is `ended` (this side's `End` or `StopBrowsing`, or the service
 //!   stopping), `refused`, `no-answer`, `ended-by-peer` (the other side said
 //!   so: the helper is not told a refusal from any other choice), `silence`,
-//!   `lifetime`, `protocol`, `flood`, `lost` or `off-subnet`. It comes after
+//!   `lifetime`, `protocol`, `flood`, `lost` or `off-subnet`; on the host also
+//!   `locked`, `no-lock-state` (the lock state cannot be read, so the screen
+//!   is not asked for) or `portal`. It comes after
 //!   the host's `StateChanged("paired", …)`, but may come before `Pair`
 //!   returns, so subscribe first.
 //!
-//! A pairing is not consent: nothing is shared or controlled. The code is not
+//! A pairing is not consent: the screen is asked for only after `Allow`, and
+//! nothing is controlled. The code is not
 //! logged, kept or put in an error. It is wiped from the service's own
 //! buffers; the D-Bus library's copies of the messages are not.
 
@@ -115,6 +124,7 @@ use crate::helper::pair_session_until;
 use crate::host::{HostError, PairingHost};
 use crate::interfaces::lan_subnets;
 use crate::mdns::LanBrowser;
+use crate::portal;
 use crate::session::{Cause, Session, SessionEnd, SessionEvent, Timing};
 use crate::signer::{IdentitySigner, SignError};
 use crate::wire::{self, RunError};
@@ -143,7 +153,14 @@ struct Lan {
     addresses: Box<dyn Fn() -> Vec<Subnet> + Send + Sync>,
     announce: Box<Announce>,
     browse: Box<Browse>,
+    /// A new bus connection for one session's screen request.
+    screen_bus: Box<ScreenBus>,
 }
+
+type ScreenBus = dyn Fn() -> Pin<Box<dyn Future<Output = zbus::Result<zbus::Connection>> + Send>>
+    + Send
+    + Sync
+    + 'static;
 
 type Announce =
     dyn Fn(&Endpoint, [u8; 16]) -> Result<Box<dyn Send>, RunError> + Send + Sync + 'static;
@@ -163,6 +180,7 @@ impl Lan {
                 Ok(Box::new(crate::mdns::announce(endpoint, invitation)?))
             }),
             browse: Box::new(|subnets| Box::pin(LanBrowser::start(subnets))),
+            screen_bus: Box::new(|| Box::pin(zbus::Connection::session())),
         }
     }
 }
@@ -218,7 +236,7 @@ impl Status {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Say {
     Nothing,
-    /// The host's person allows. It grants nothing yet.
+    /// The host's person allows: the portal may be asked for the screen.
     Allow,
     /// End it, for this reason.
     End(&'static str),
@@ -240,13 +258,22 @@ async fn ending(say: &mut watch::Receiver<Say>) -> &'static str {
     }
 }
 
-/// Holds `session` until this side's caller, the peer, a limit or `answer`
-/// ends it. Returns why. The session may still be closing: see
+/// The host's side of the screen request ([`portal::screen`]).
+struct Screen {
+    /// Sent once, when the person's yes is taken.
+    allow: Option<oneshot::Sender<()>>,
+    /// Why the screen side ends the session.
+    ended: oneshot::Receiver<&'static str>,
+}
+
+/// Holds `session` until this side's caller, the peer, a limit, `answer` or
+/// its `screen` ends it. Returns why. The session may still be closing: see
 /// [`Session::closed`].
 async fn keep(
     session: &mut Session,
     say: &mut watch::Receiver<Say>,
     mut answer: Option<Deadline>,
+    mut screen: Option<&mut Screen>,
 ) -> &'static str {
     loop {
         let waiting = answer.is_some();
@@ -259,6 +286,13 @@ async fn keep(
             };
             say.wait_for(wanted).await.map_or(Say::End("ended"), |s| *s)
         };
+        let withdrawn = async {
+            match screen.as_mut() {
+                // It is gone only if its task failed.
+                Some(screen) => (&mut screen.ended).await.unwrap_or("portal"),
+                None => std::future::pending().await,
+            }
+        };
         tokio::select! {
             // The deadline first: a late answer is not taken.
             biased;
@@ -266,12 +300,22 @@ async fn keep(
                 session.end();
                 return "no-answer";
             }
+            why = withdrawn => {
+                session.end();
+                return why;
+            }
             said = said => match said {
                 Say::End(why) => {
                     session.end();
                     return why;
                 }
-                Say::Allow | Say::Nothing => answer = None,
+                Say::Allow | Say::Nothing => {
+                    answer = None;
+                    if let Some(allow) = screen.as_mut().and_then(|s| s.allow.take()) {
+                        // It fails only if the screen side has ended.
+                        let _ = allow.send(());
+                    }
+                }
             },
             event = session.event() => if let SessionEvent::Ended(end) = event {
                 return reason(end);
@@ -905,6 +949,19 @@ impl Caller<'_> {
         mut gone: watch::Receiver<bool>,
     ) {
         let answer = Some(session.started() + self.shared.lan.answer);
+        let (allow, allowed) = oneshot::channel();
+        let (ended_send, ended) = oneshot::channel();
+        // Dropped to withdraw the screen, also if this task is aborted.
+        let (stop, stopped) = oneshot::channel();
+        let connect = (self.shared.lan.screen_bus)();
+        let withdrawal = self
+            .shared
+            .runtime
+            .spawn(portal::screen(connect, allowed, ended_send, stopped));
+        let mut screen = Screen {
+            allow: Some(allow),
+            ended,
+        };
         // The lookup neither holds up the session nor extends the deadline,
         // and is given up when the session is over, whoever ended it.
         let (over, cut) = oneshot::channel::<()>();
@@ -933,23 +990,27 @@ impl Caller<'_> {
             let why = tokio::select! {
                 biased;
                 _ = gone.wait_for(|gone| *gone) => None,
-                why = keep(&mut session, &mut said, answer) => Some(why),
+                why = keep(&mut session, &mut said, answer, Some(&mut screen)) => Some(why),
             };
             drop(over);
             why
         };
         // The end is told after the pairing it ends.
-        match together(kept, report).await {
-            Some(why) => {
-                if let Some(slot) = self.shared.slots.lock().await.of(self.id) {
-                    if let Status::Paired { peer, user_id } = slot.status.clone() {
-                        slot.status = Status::Ended { peer, user_id };
-                    }
+        let why = together(kept, report).await;
+        if why.is_none() {
+            session.end();
+        }
+        // Before the end is told, and before `said` shows it over.
+        drop(stop);
+        let _ = withdrawal.await;
+        // With no reason, the caller has left, so nobody is told.
+        if let Some(why) = why {
+            if let Some(slot) = self.shared.slots.lock().await.of(self.id) {
+                if let Status::Paired { peer, user_id } = slot.status.clone() {
+                    slot.status = Status::Ended { peer, user_id };
                 }
-                tell_ended(&self.shared.connection, self.owner, "host", why).await;
             }
-            // The caller has left, so nobody is told.
-            None => session.end(),
+            tell_ended(&self.shared.connection, self.owner, "host", why).await;
         }
         session.closed().await;
     }
@@ -1089,7 +1150,7 @@ async fn one_run(
         let _ = reply.send(Ok((peer.clone(), user_id)));
     };
     let kept = async {
-        let why = keep(&mut session, &mut said, None).await;
+        let why = keep(&mut session, &mut said, None, None).await;
         drop(over);
         why
     };

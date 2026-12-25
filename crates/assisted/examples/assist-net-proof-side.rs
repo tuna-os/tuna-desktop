@@ -1,5 +1,6 @@
 //! Test-only programs for `scripts/tuna-assist-net-proof` (ADR 0023, step
-//! 3c-i). Nothing installs or ships them.
+//! 3c-i) and `scripts/lib/tuna-assist-consent-proof.py` (ADR 0028, step 3).
+//! Nothing installs or ships them.
 //!
 //! - `identity`: a stand-in `org.tunaos.Identity1` with a fresh p2panda key.
 //!   It signs any pairing its caller asks for, without the caller check of
@@ -146,6 +147,10 @@ async fn command(
         }
         ["allow"] => {
             call(connection, "Allow", &()).await?;
+            Vec::new()
+        }
+        ["end"] => {
+            call(connection, "End", &()).await?;
             Vec::new()
         }
         ["ended"] => {

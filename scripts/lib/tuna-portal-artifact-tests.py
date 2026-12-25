@@ -498,7 +498,8 @@ class StageReportTests(unittest.TestCase):
               ('stock-sound', 'stock-sound', 'sound-run.sh'),
               ('stock-screen-reader', 'stock-screen-reader', 'screen-reader-run.sh'),
               ('stock-custom-shortcuts', 'stock-custom-shortcuts', 'custom-shortcuts-run.sh'),
-              ('gnome52-screencast', 'gnome52-screencast', 'gnome52-screencast-run.sh')]
+              ('gnome52-screencast', 'gnome52-screencast', 'gnome52-screencast-run.sh'),
+              ('assist-consent', 'assist-consent', 'assist-consent-run.sh')]
     # Records each run, then writes ten logs and fails in the chosen script.
     # The newest log has no final newline; an empty and a nested log are noise.
     PODMAN = r"""#!/usr/bin/env bash

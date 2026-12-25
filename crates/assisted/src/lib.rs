@@ -11,8 +11,9 @@
 //!
 //! [`PairingHost::run_session`] and [`pair_session`] keep the connection open
 //! as a [`Session`] (ADR 0028, step 1). The service holds one for each pairing
-//! it makes (step 2): the host's person may allow, refuse or end it. Nothing is
-//! captured or shared.
+//! it makes (step 2): the host's person may allow, refuse or end it. After an
+//! allow, the ScreenCast portal is asked for the screen, and the grant is
+//! withdrawn when the session ends (step 3). No frame is read, encoded or sent.
 //!
 //! This library holds no identity key: the
 //! caller gives an [`IdentitySigner`]. The `tuna-assisted` binary [serves]
@@ -41,6 +42,7 @@ mod helper;
 mod host;
 mod interfaces;
 mod mdns;
+mod portal;
 mod service;
 mod session;
 mod signer;

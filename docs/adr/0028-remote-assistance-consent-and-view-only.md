@@ -1,7 +1,7 @@
 # ADR 0028: Consent and view-only for remote assistance
 
-- Status: Accepted. Delivery steps 1 and 2 are built; nothing is visible to a user and nothing is
-  shared. The acceptance is an agent's ruling on the maintainer's behalf on #1825, not an
+- Status: Accepted. Delivery steps 1 to 3 are built. There is no app, so nothing calls `Allow` for
+  a person yet, and no frame is read or sent. Step 3 needs a security review before it is merged. The acceptance is an agent's ruling on the maintainer's behalf on #1825, not an
   independent audit by a person. Step 2's path check does **not** see a helper that migrates its
   path ([Threats](#threats)): the security review of step 2 accepted that for step 2 only, and not
   for step 4
@@ -69,7 +69,8 @@ The ScreenCast portal has no option for a reason or other dialog text
 The GNOME dialog's heading names the requesting app by its app ID, or says "An app" without one
 (`screencastwidget.c` in xdg-desktop-portal-gnome, `main` branch, not the pinned release). So it
 cannot show the helper. Which app ID `tuna-assisted` gets as a systemd user service is *(to
-verify)*.
+verify)*: `G-ASSIST-CONSENT` starts it directly, not as a unit, and records the app ID the backend
+was given in its `app-ids.json`, which says nothing about the unit.
 
 | | Our prompt, then the portal (chosen) | Change the portal backend |
 |---|---|---|
@@ -138,7 +139,7 @@ stream, which discards unsent data. It does not drain.
 
 | Event | What withdraws the stream |
 |---|---|
-| Lock | The compositor revokes the grant and removes the node ([capture security](../capture-security.md)). `tuna-assisted` sees the session `Closed` and ends. A lock before the grant must also end it: the portal refuses, and the service watches the lock state while the prompts are open *(source of that signal to verify)* |
+| Lock | The compositor revokes the grant and removes the node ([capture security](../capture-security.md)). `tuna-assisted` sees the session `Closed` and ends. It also follows the lock state from the claim on ([below](#the-lock-state)), so a lock before the grant ends it too |
 | Stop (orange "Stop Screen Sharing") | The same revocation; a ScreenCast portal grant is published to the indicator. Works even if `tuna-assisted` hangs |
 | Disconnect, either side's choice | The `end` or `ended` message, or the connection closing |
 | Silent network loss | The 1.5 s limit above |
@@ -149,6 +150,31 @@ stream, which discards unsent data. It does not drain.
 
 The indicator while the shell restarts is *(to verify)*. Frames already delivered stay in the
 helper's memory; the viewer clears its picture when the session ends.
+
+### The lock state
+
+The lock is the compositor's. What this desktop publishes about it:
+
+- **`org.gnome.ScreenSaver`** on the session bus (`GetActive`, `ActiveChanged`), served by the shell
+  ([`screensaver.rs`](../../crates/shell-gtk/src/screensaver.rs)). This is what `tuna-assisted`
+  reads. It turns active only once the lock screen is shown, after the curtain has landed, so it
+  trails the compositor's lock. In that interval the compositor has already revoked every capture
+  grant and admits no new one.
+- **logind's `LockedHint`**, set by the compositor
+  ([`logind_session.rs`](../../crates/compositor/src/logind_session.rs)) only in a hardware
+  session. It is not used.
+
+`tuna-assisted` asks for the screen only while `GetActive` answers and says false; the call does not
+start a screen saver. A screen saver that cannot be read ends the session when the screen would be
+asked for (`no-lock-state`), and so does losing it after that.
+
+### As built (step 3)
+
+[`portal.rs`](../../crates/assisted/src/portal.rs). Each host session asks on a bus connection of
+its own. Ending it closes the pending request and the portal session, then that connection: the
+portal drops what a client that left the bus asked for, so a late reply cannot leave a grant. A
+cancelled or failed request, the session's `Closed`, and the portal frontend leaving the bus end
+the session (`portal`). `OpenPipeWireRemote` is not called yet; step 4 adds it with the frames.
 
 ## Threats
 
@@ -209,7 +235,7 @@ established here.
 |---|---|---|---|---|
 | 1 | A live session in `crates/assisted`: the new ALPN, both sides keep the connection, control messages, silence limit and lifetime. Not wired into the service | Over loopback: both sides stay connected after pairing; each end reason reaches the other side; silence ends it within two seconds; an unknown or over-long message ends it; a second helper is refused | `G-ASSIST-SESSION`, `desktop-proofs` | Yes |
 | 2 (built) | `org.tunaos.Assist1` holds the session: `Allow`, `Refuse`, `End`, the answer timeout, and the path check. No capture | Private bus: only the owner may answer; caller loss and timeout end it. Network proof: a cut link ends both sides within two seconds, and a session sends nothing off the subnet | `G-ASSIST-SERVICE-SESSION` and `G-ASSIST-NET-SESSION`, `desktop-proofs` | Yes |
-| 3 | The portal ScreenCast request after `Allow`, and its teardown. The node is not read | Real portal: no portal call before `Allow`; Cancel gives no node; Stop, lock, caller loss and a killed service each remove the node within two seconds | `G-ASSIST-CONSENT`, `portal-security` | Yes |
+| 3 (built) | The portal ScreenCast request after `Allow`, and its teardown. The node is not read | Real portal: no portal call before `Allow`; Cancel gives no node; Stop, lock, caller loss and a killed service each remove the node within two seconds | `G-ASSIST-CONSENT`, `portal-security` | Yes |
 | 4 | Encode and send frames to a test receiver; the package dependencies | No frame before the grant; a decoded frame arrives; no frame two seconds after each ending; the size and queue limits; the install checks | `G-ASSIST-VIEW`, `portal-security`; `G-ASSIST-INSTALL` | Yes |
 | 5 | The host app: invite, the consent prompt with the name or fingerprint, end | Accessibility-driven journey with a verified and an unverified helper | `G-ASSIST-HOST-APP`, `gtk-shell` | Yes, the prompt |
 | 6 | The helper's viewer | Journey to a decoded picture; bad and over-size frames are refused; the picture clears at the end | `G-ASSIST-VIEWER`, `gtk-shell` | Yes, the frame parser |
@@ -223,7 +249,15 @@ caller is told how it ended by the `SessionEnded` signal
 ([`service.rs`](../../crates/assisted/src/service.rs) documents the interface). The network proof
 cuts the helper's link: both built sides ended the session 1.50 s later in one local run.
 
-Steps 1 and 2 put nothing on screen and send no frame. Each step also adds its rows to
+**What step 3 measured.** The cargo tests use a private bus with stand-ins for the portal and the
+screen saver: they show what is asked, with which options, and what is closed, not what the real
+portal does. `G-ASSIST-CONSENT` ([proof](../../scripts/lib/tuna-assist-consent-proof.py)) runs the
+packaged service against the installed GNOME portal and checks Cancel, Stop Screen Sharing, `End`,
+caller loss, a killed service and a lock; its log has each removal time. It was not run where step 3
+was written; the pull request's `portal-security` lane is its first run. It does not exercise
+`Refuse`, the answer timeout or a lock before `Allow`; the cargo tests do.
+
+Steps 1 to 3 send no frame. Each step also adds its rows to
 [P-EX-ASSIST](../parity/P-EX-ASSIST.md) and its assertions to `ci.yml`.
 
 ## Consequences

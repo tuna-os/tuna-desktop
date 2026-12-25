@@ -26,6 +26,7 @@
 - proof:G-ASSIST-SERVICE
 - proof:G-ASSIST-SERVICE-HELPER
 - proof:G-ASSIST-SERVICE-SESSION
+- proof:G-ASSIST-CONSENT
 - proof:G-ASSIST-NET-PAIR
 - proof:G-ASSIST-NET-SESSION
 - proof:G-ASSIST-NET-WRONG-CODE
@@ -166,6 +167,14 @@
 - cargo:an_endpoint_on_subnets_listens_on_their_addresses_and_nowhere_else
 - cargo:every_interface_gets_a_place_before_any_gets_a_second
 - cargo:places_left_over_go_to_ipv4_first
+- cargo:the_portal_is_not_asked_without_an_allow
+- cargo:allow_asks_for_one_monitor_with_the_cursor_and_nothing_kept
+- cargo:every_ending_closes_the_portal_session
+- cargo:an_ending_while_a_call_is_pending_closes_it
+- cargo:a_late_reply_leaves_no_grant
+- cargo:a_cancelled_failed_or_closed_portal_ends_the_session
+- cargo:a_lock_ends_the_session_before_and_after_the_grant
+- cargo:an_unreadable_lock_state_gets_no_screen
 
 **Evidence:**
 
@@ -181,6 +190,7 @@ It also has mDNS discovery (step 3b-i): a host can announce its waiting invitati
 In the hostile cases a test-only peer offers canary addresses for NAT traversal before it proves the code. The built host and helper probe those on their local subnet and send nothing to those off it; controls without the subnet binding do probe off it ([what is measured](../adr/0023-remote-assistance-pairing-handshake.md#limits-of-step-3a)).
 The proof does not cover IPv6, replies to a spoofed or routed source address, or a signature from the real daemon.
 Nothing is user-visible: there is no app, consent dialog or screen sharing yet. Consent stays with the portal.
-Decisions and rules: [ADR 0022](../adr/0022-attended-remote-assistance.md) and [ADR 0023](../adr/0023-remote-assistance-pairing-handshake.md). Later slices: [design](../design/remote-assist.md#delivery-slices). Consent and view-only: [ADR 0028](../adr/0028-remote-assistance-consent-and-view-only.md), accepted by an agent's ruling on the maintainer's behalf, not an independent audit by a person. Only its steps 1 and 2 are built.
+Decisions and rules: [ADR 0022](../adr/0022-attended-remote-assistance.md) and [ADR 0023](../adr/0023-remote-assistance-pairing-handshake.md). Later slices: [design](../design/remote-assist.md#delivery-slices). Consent and view-only: [ADR 0028](../adr/0028-remote-assistance-consent-and-view-only.md), accepted by an agent's ruling on the maintainer's behalf, not an independent audit by a person. Only its steps 1 to 3 are built.
 The session channel (`G-ASSIST-SESSION`) is a library in `crates/assisted`: after pairing on its own ALPN, both sides keep the connection and exchange only control messages, with no capture and no frame. Its tests use loopback. One of them shows that the path check does not see a path that migrates off the local subnets.
-The service holds that session (ADR 0028 step 2). The host's caller may `Allow` (which grants nothing yet), `Refuse` or `End`; with no answer 60 s after the claim it ends; the helper's caller may `End` it or stop its search. `G-ASSIST-SERVICE-SESSION` tests who may do so and every ending on a private bus with stand-ins, and that the service gives its sessions the shipped limits and the subnets they are bound on. `G-ASSIST-NET-SESSION` holds a session between two built binaries, cuts a link, and checks the capture: it tries no path migration, and covers IPv4 only. This is partial: nothing is visible to a user and nothing is shared.
+The service holds that session (ADR 0028 step 2). The host's caller may `Allow` (which grants nothing yet), `Refuse` or `End`; with no answer 60 s after the claim it ends; the helper's caller may `End` it or stop its search. `G-ASSIST-SERVICE-SESSION` tests who may do so and every ending on a private bus with stand-ins, and that the service gives its sessions the shipped limits and the subnets they are bound on. `G-ASSIST-NET-SESSION` holds a session between two built binaries, cuts a link, and checks the capture: it tries no path migration, and covers IPv4 only. After `Allow`, the service asks the ScreenCast portal for one monitor and withdraws the request and the grant on every ending, a lock included; it never opens the PipeWire node (step 3). `G-ASSIST-CONSENT` tests this with the packaged service and the installed GNOME portal: no portal call before `Allow`, no node after Cancel, and the node gone within two seconds of Stop Screen Sharing, `End`, caller loss, a killed service and a lock. It starts the service directly, not through its unit, and does not exercise `Refuse`, the answer timeout or a lock before `Allow`, which only cargo tests with stand-ins cover.
+This is partial: there is no app, and no frame is read or sent.
