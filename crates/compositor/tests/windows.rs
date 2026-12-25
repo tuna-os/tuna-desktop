@@ -8649,6 +8649,39 @@ fn strip_columns_resize_on_primary_output_failover_without_losing_focus() {
     assert_eq!(f.manager.model().active_workspace(), workspace);
 }
 
+/// ADR 0019 slice 1: the strip follows the primary's position, not only its
+/// size, and the view moves with the columns to a new primary.
+#[test]
+fn strip_is_laid_out_on_a_primary_away_from_the_origin() {
+    let mut f = three_windows();
+    f.comp.state.add_output("secondary", None, 1024, 768);
+    f.comp.state.set_output_location("secondary", (1280, 0));
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+    assert!(f.manager.scroll_strip_view(&mut f.comp.state, 100.0));
+    let offset = f.manager.strip_offset();
+    assert!(offset > 0.0);
+
+    assert!(f.comp.state.set_primary("secondary"));
+    f.manager.reapply_derived_layouts(&mut f.comp.state);
+    assert_eq!(f.manager.strip_offset(), offset, "the view survives");
+    let first = f.manager.geometry(f.id_a).unwrap();
+    assert_eq!(first.loc.x, 1280 + 16 - offset as i32);
+    // Half of the new primary's work area inside the gaps.
+    assert_eq!((first.size.w, first.size.h), (488, 704));
+
+    assert!(f
+        .manager
+        .scroll_strip_view(&mut f.comp.state, -f64::from(offset as i32)));
+    assert_eq!(f.manager.geometry(f.id_a).unwrap().loc.x, 1280 + 16);
+
+    // Entering the strip with that primary starts there too.
+    assert!(f.manager.set_scroll(&mut f.comp.state, false));
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+    assert_eq!(f.manager.geometry(f.id_a).unwrap().loc.x, 1280 + 16);
+}
+
 /// Direct scanout keeps a window's dmabuf hint for as long as this holds
 /// (#1045), whether or not the window shows.
 #[test]
@@ -13057,6 +13090,22 @@ fn strip_edge_preview_shows_the_off_screen_column_at_the_edge() {
         Some((a, (0, 345, 92, 110)))
     );
     assert_eq!(edge_preview_at(&mut f, (1279.0, 400.0)), None);
+}
+
+#[test]
+fn strip_edge_preview_is_at_the_edges_of_a_primary_away_from_the_origin() {
+    let mut f = edge_preview_strip();
+    f.comp.state.add_output("secondary", None, 1024, 768);
+    // Below the primary's right half, so neither side edge has a neighbour.
+    f.comp.state.set_output_location("tuna-0", (0, 768));
+    f.comp.state.set_output_location("secondary", (640, 0));
+    f.manager.reapply_derived_layouts(&mut f.comp.state);
+    while f.manager.step_strip_view(1.0 / 60.0) {}
+    let c = f.id_c;
+    assert_eq!(
+        edge_preview_at(&mut f, (1279.0, 1168.0)),
+        Some((c, (1188, 1113, 92, 110)))
+    );
 }
 
 #[test]

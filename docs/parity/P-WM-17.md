@@ -4,7 +4,7 @@
 
 **Status:** partial
 
-**Owner:** per-output strips remain a follow-up tracked in #1669.
+**Owner:** per-output strips (slices 2 to 8 of `docs/adr/0019-scroll-mode-output-model.md`) remain, tracked in #1669.
 
 **Tests:**
 
@@ -13,6 +13,9 @@
 - proof:G-SCROLL-VERTICAL-SLIDE
 - proof:G-SCROLL-SWIPE
 - proof:G-SCROLL-SWIPE-FINGERS
+- cargo:strip_is_laid_out_on_a_primary_away_from_the_origin
+- cargo:strip_edge_preview_is_at_the_edges_of_a_primary_away_from_the_origin
+- proof:H-SCROLL-ORIGIN
 - cargo:a_vertical_swipe_takes_niris_300_units_and_a_sideways_one_gnomes_400
 - cargo:a_swipes_release_uses_the_distance_of_its_axis
 - cargo:a_vertical_switch_stacks_the_next_workspace_below
@@ -28,3 +31,4 @@ Scroll mode stores strip offsets per workspace, restores them when switching bac
 The desktop proof runs the workspace-view regression.
 Key, wheel and vertical-swipe switches slide vertically by the output's height plus a tenth; a sideways workspace swipe keeps GNOME's sideways slide (`docs/adr/0016-scroll-mode-vertical-workspaces.md`).
 A vertical desktop swipe takes niri's 300 touchpad units per workspace, a sideways one GNOME's 400.
+The strip, its edge preview included, is on the primary output wherever that output is, and its view moves with the columns to a new primary (`docs/adr/0019-scroll-mode-output-model.md` slice 1). H-SCROLL-ORIGIN shows it on three vkms connectors with B primary to the right of A. Other outputs have no strip of their own yet.

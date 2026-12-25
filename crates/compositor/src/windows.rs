@@ -996,6 +996,14 @@ enum PointerGrab {
     },
 }
 
+/// Whose strip view an offset is (ADR 0019): one output's, on one
+/// workspace.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct StripKey {
+    output: String,
+    workspace: u32,
+}
+
 /// Original strip ownership and view, retained until commit or cancellation.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct StripPointer {
@@ -1408,9 +1416,12 @@ pub struct WindowManager {
     /// Session window-management mode (scrollable-tiling spec).
     /// Gnome by default; Super+Shift+T switches the whole session.
     mode: SessionMode,
-    /// Horizontal strip view offset in logical pixels, per workspace.
-    /// Each target is clamped to that workspace's strip overflow.
-    strip_offsets: HashMap<u32, f64>,
+    /// Horizontal strip view offset in logical pixels, per output and
+    /// workspace. Each target is clamped to that strip's overflow.
+    strip_offsets: HashMap<StripKey, f64>,
+    /// The primary output's name, which the strip is on; the last one
+    /// while no output is connected.
+    strip_primary: String,
     /// Where the strip view is drawn right now: chases `strip_offset`
     /// on niri's view-movement spring, stepped once per frame by
     /// [`step_strip_view`](Self::step_strip_view). Only render
@@ -1798,6 +1809,7 @@ impl WindowManager {
     }
 
     fn refresh_workspace_affinity(&mut self, state: &State) {
+        self.refresh_strip_primary(state);
         self.workspace_outputs = state
             .hot_corner_outputs()
             .into_iter()
@@ -1973,6 +1985,7 @@ impl WindowManager {
             osk_slide_moves: Vec::new(),
             mode: SessionMode::Gnome,
             strip_offsets: HashMap::new(),
+            strip_primary: String::new(),
             strip_shown: 0.0,
             animations_enabled: true,
             column_animations: HashMap::new(),
@@ -2570,7 +2583,7 @@ impl WindowManager {
                     id,
                     button: LEFT,
                     workspace,
-                    work: Self::work_area(state),
+                    work: Self::primary_work_area(state),
                     offset: self.strip_offset(),
                 };
                 if !self.strip_pointer_valid(state, owner) {
@@ -2782,7 +2795,7 @@ impl WindowManager {
         if self.scroll_dialogs.is_empty() {
             return;
         }
-        let work = Self::work_area(state);
+        let work = Self::primary_work_area(state);
         let dragged = self.grab.and_then(Self::strip_grab_owner);
         for id in self.scroll_dialogs_by_depth() {
             if dragged.is_some_and(|owner| self.strip_anchor(id) == owner.id) {
@@ -6574,7 +6587,7 @@ impl WindowManager {
             id,
             button: button?,
             workspace,
-            work: Self::work_area(state),
+            work: Self::primary_work_area(state),
             offset: self.strip_offset(),
         })
     }
@@ -6587,7 +6600,7 @@ impl WindowManager {
             && !self.workspace_slide.running()
             && !state.protocols.shortcut_locked
             && self.model.active_workspace() == owner.workspace
-            && Self::work_area(state) == owner.work
+            && Self::primary_work_area(state) == owner.work
             && self
                 .model
                 .window(owner.id)
@@ -6768,10 +6781,11 @@ impl WindowManager {
                     let last = edge(columns.len() - 1)?;
                     last.loc.x.saturating_add(last.size.w).saturating_add(gap)
                 };
-                let view = state.primary_size().w;
+                let view = Self::primary_rect(state).unwrap_or_default();
                 Some(Rectangle::new(
                     (
-                        x.min(view - SIZE / 2).max(-SIZE / 2),
+                        x.min(view.loc.x + view.size.w - SIZE / 2)
+                            .max(view.loc.x - SIZE / 2),
                         area.loc.y.saturating_add(gap),
                     )
                         .into(),
@@ -10829,6 +10843,21 @@ impl WindowManager {
         work_area_within(w, h, state.primary_reserved())
     }
 
+    /// The primary output's rectangle in the global space.
+    fn primary_rect(state: &State) -> Option<Rectangle<i32, Logical>> {
+        state
+            .outputs
+            .iter()
+            .find(|entry| entry.primary)
+            .map(|entry| Rectangle::new(entry.loc.into(), entry.size))
+    }
+
+    /// [`Self::work_area`] where the primary output is, as the strip uses
+    /// it.
+    fn primary_work_area(state: &State) -> Rectangle<i32, Logical> {
+        Self::placement_work_area(state, Self::primary_rect(state))
+    }
+
     /// The space between two strip windows: the gap and both borders.
     /// Every strip size is a window's own, so together with
     /// [`Self::strip_area`] this leaves the gap outside each border.
@@ -10858,9 +10887,18 @@ impl WindowManager {
         area
     }
 
-    /// [`Self::strip_area`] of the current work area.
+    /// [`Self::strip_area`] of `output`'s work area.
+    fn strip_work_area_on(&self, state: &State, output: &str) -> Rectangle<i32, Logical> {
+        let target = state
+            .output_slices()
+            .into_iter()
+            .find_map(|(name, rect)| (name == output).then_some(rect));
+        self.strip_area(Self::placement_work_area(state, target))
+    }
+
+    /// [`Self::strip_work_area_on`] the primary output.
     fn strip_work_area(&self, state: &State) -> Rectangle<i32, Logical> {
-        self.strip_area(Self::work_area(state))
+        self.strip_work_area_on(state, &state.primary_output_name().unwrap_or_default())
     }
 
     /// The size of [`Self::strip_view_area`] in the current work area, for
@@ -11121,7 +11159,8 @@ impl WindowManager {
         if self.grab.and_then(Self::strip_grab_owner).is_some() {
             return;
         }
-        self.strip_offsets.insert(before.workspace, before.offset);
+        self.strip_offsets
+            .insert(self.strip_key(before.workspace), before.offset);
         // Another window was focused in the strip since, which scrolled the
         // view to it.
         let recent = self.last_strip_window(before.workspace);
@@ -11848,9 +11887,36 @@ impl WindowManager {
         Some(offset.clamp(0.0, self.strip_max_offset(state)))
     }
 
+    fn strip_key(&self, workspace: u32) -> StripKey {
+        StripKey {
+            output: self.strip_primary.clone(),
+            workspace,
+        }
+    }
+
+    /// Follow a change of primary output: the views go with the columns.
+    fn refresh_strip_primary(&mut self, state: &State) {
+        let Some(name) = state.primary_output_name() else {
+            return;
+        };
+        if name == self.strip_primary {
+            return;
+        }
+        let before = std::mem::replace(&mut self.strip_primary, name);
+        self.strip_offsets = std::mem::take(&mut self.strip_offsets)
+            .into_iter()
+            .map(|(mut key, offset)| {
+                if key.output == before {
+                    key.output.clone_from(&self.strip_primary);
+                }
+                (key, offset)
+            })
+            .collect();
+    }
+
     fn strip_offset_for_workspace(&self, workspace: u32) -> f64 {
         self.strip_offsets
-            .get(&workspace)
+            .get(&self.strip_key(workspace))
             .copied()
             .unwrap_or_default()
     }
@@ -11860,11 +11926,9 @@ impl WindowManager {
         let remap: HashMap<u32, u32> = indices.iter().copied().collect();
         self.strip_offsets = std::mem::take(&mut self.strip_offsets)
             .into_iter()
-            .filter_map(|(workspace, offset)| {
-                remap
-                    .get(&workspace)
-                    .copied()
-                    .map(|workspace| (workspace, offset))
+            .filter_map(|(mut key, offset)| {
+                key.workspace = *remap.get(&key.workspace)?;
+                Some((key, offset))
             })
             .collect();
     }
@@ -11891,13 +11955,38 @@ impl WindowManager {
 
     fn set_strip_offset(&mut self, offset: f64) {
         self.strip_offsets
-            .insert(self.model.active_workspace(), offset);
+            .insert(self.strip_key(self.model.active_workspace()), offset);
     }
 
     /// Current strip view offset target (scroll mode): where the active
     /// workspace's view is going, which layout and tests use.
     pub fn strip_offset(&self) -> f64 {
         self.strip_offset_for_workspace(self.model.active_workspace())
+    }
+
+    /// Every strip, for the state snapshot: its output, workspace, view
+    /// offset and the window ids of its columns. Empty outside scroll mode.
+    pub fn strips_summary(&self) -> serde_json::Value {
+        if self.mode != SessionMode::Scroll {
+            return serde_json::json!([]);
+        }
+        self.model
+            .workspaces()
+            .iter()
+            .map(|&workspace| {
+                let columns: Vec<Vec<u64>> = self
+                    .strip_columns_on(workspace)
+                    .into_iter()
+                    .map(|(_, members)| members)
+                    .collect();
+                serde_json::json!({
+                    "output": self.strip_primary,
+                    "workspace": workspace,
+                    "offset": self.strip_offset_for_workspace(workspace),
+                    "columns": columns,
+                })
+            })
+            .collect()
     }
 
     /// Where the strip view is drawn this frame; equals
@@ -12504,7 +12593,8 @@ impl WindowManager {
     /// runs, or when the overview or a shell drag owns it), so the view
     /// scrolls at the output edge as niri's `dnd-edge-view-scroll` does.
     pub fn set_client_dnd_edge(&mut self, state: &State, active: bool) {
-        self.client_dnd_edge = active.then(|| (self.client_dnd_pos(state), Self::work_area(state)));
+        self.client_dnd_edge =
+            active.then(|| (self.client_dnd_pos(state), Self::primary_work_area(state)));
     }
 
     /// Edge scrolling at the pointer. A strip move keeps its own band and
@@ -14065,7 +14155,7 @@ impl WindowManager {
             .copied()
             .chain(occupying)
             .chain(self.workspace_tracker.retained_workspaces(now))
-            .chain(self.strip_offsets.keys().copied())
+            .chain(self.strip_offsets.keys().map(|key| key.workspace))
             .chain(self.showing_desktop.keys().copied())
             .chain(self.departed_workspace)
             .chain([active, target])
@@ -14160,6 +14250,7 @@ impl WindowManager {
     /// Dialogs stay floating, centered on their parent's column, and
     /// get their previous place back on leaving.
     pub fn set_scroll(&mut self, state: &mut State, scroll: bool) -> bool {
+        self.refresh_strip_primary(state);
         self.cancel_strip_pointer(state);
         self.strip_gesture = None;
         // The selection appears on the focused column, never springs in.
@@ -14183,7 +14274,8 @@ impl WindowManager {
             self.strip_offsets.clear();
             for workspace in self.model.workspaces().to_vec() {
                 let offset = self.strip_resting_offset(state, workspace);
-                self.strip_offsets.insert(workspace, f64::from(offset));
+                self.strip_offsets
+                    .insert(self.strip_key(workspace), f64::from(offset));
             }
             self.set_strip_offset(0.0);
             self.follow_focus(state);
@@ -14715,6 +14807,7 @@ impl WindowManager {
         if state.outputs.is_empty() {
             return 0;
         }
+        self.refresh_strip_primary(state);
         self.cancel_strip_pointer(state);
         let mut ids: Vec<u64> = self.windows.keys().copied().collect();
         ids.sort_unstable();
@@ -14906,7 +14999,8 @@ impl WindowManager {
             return false;
         }
         if previous != workspace {
-            self.strip_offsets.insert(previous, previous_offset);
+            self.strip_offsets
+                .insert(self.strip_key(previous), previous_offset);
             self.keep_departed_workspace_alive(previous);
         }
         true
@@ -14982,7 +15076,7 @@ impl WindowManager {
     }
 
     fn focus_workspace(&mut self, state: &mut State, workspace: u32) {
-        let offset = self.strip_offsets.get(&workspace).copied();
+        let offset = self.strip_offsets.get(&self.strip_key(workspace)).copied();
         self.focus_topmost(state, workspace);
         if self.mode == SessionMode::Scroll {
             if let Some(offset) = offset {
@@ -17565,7 +17659,7 @@ impl WindowManager {
         self.strip_drift = Some(StripDrift {
             keycode,
             step: by,
-            work: Self::work_area(state),
+            work: Self::primary_work_area(state),
             workspace: self.model.active_workspace(),
             focus: self.strip_selected(),
             held: 0.0,
