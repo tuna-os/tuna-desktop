@@ -71,6 +71,8 @@ pub(crate) struct BackgroundEffects {
     sampling: RefractionSampling,
     /// How each part's lens is shaped.
     shape: RefractionShape,
+    /// Whether `windows` stay blurred in their overview previews.
+    overview_windows: bool,
     /// How each part's glass is lit.
     lighting: RefractionLighting,
 }
@@ -246,6 +248,7 @@ impl BackgroundEffects {
             still: StaticBlur::default(),
             sampling: RefractionSampling::default(),
             shape: RefractionShape::default(),
+            overview_windows: false,
             lighting: RefractionLighting::default(),
         }
     }
@@ -295,6 +298,17 @@ impl BackgroundEffects {
     /// and `texture_repeat` (the `refraction_shape` feature).
     pub(crate) fn set_shape(&mut self, shape: RefractionShape) {
         self.shape = shape;
+    }
+
+    /// Blur my Shell's `blur-on-overview` (the `overview_window_blur`
+    /// feature).
+    pub(crate) fn set_overview_windows(&mut self, on: bool) {
+        self.overview_windows = on;
+    }
+
+    /// Whether windows blurred behind as a whole are so in the overview.
+    pub(crate) fn overview_windows(&self) -> bool {
+        self.overview_windows
     }
 
     /// Blur my Shell's refraction lighting (the `refraction_lighting`

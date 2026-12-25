@@ -123,6 +123,7 @@ gtk-shell	assertions.txt	G-GRID-PAGE-ANIM
 gtk-shell	assertions.txt	G-GRID-PAGE-PEEK
 gtk-shell	assertions.txt	G-GRID-REORDER
 gtk-shell	assertions.txt	G-GRID-SHORT-PAGES
+gtk-shell	assertions.txt	G-GRID-SLIDE
 gtk-shell	assertions.txt	G-GSD-CUSTOM
 gtk-shell	assertions.txt	G-GSD-CUSTOM-CONFLICT
 gtk-shell	assertions.txt	G-GSD-CUSTOM-LOCK
@@ -591,12 +592,14 @@ gtk-shell	greeter/assertions.txt	G-GREETER-MULTISTEP
 gtk-shell	greeter/assertions.txt	G-GREETER-NO-SHELL
 gtk-shell	greeter/assertions.txt	G-GREETER-NOT-LISTED
 gtk-shell	greeter/assertions.txt	G-GREETER-OSK
+gtk-shell	greeter/assertions.txt	G-GREETER-OSK-POPUP-CLOSE
 gtk-shell	greeter/assertions.txt	G-GREETER-PASSKEY
 gtk-shell	greeter/assertions.txt	G-GREETER-PASSWORD
 gtk-shell	greeter/assertions.txt	G-GREETER-PASSWORD-EXPIRED
 gtk-shell	greeter/assertions.txt	G-GREETER-POLICY
 gtk-shell	greeter/assertions.txt	G-GREETER-POLICY-AUTH
 gtk-shell	greeter/assertions.txt	G-GREETER-POWER
+gtk-shell	greeter/assertions.txt	G-GREETER-TOOLTIP-CLOSE
 gtk-shell	greeter/assertions.txt	G-GREETER-USER-SESSION
 gtk-shell	greeter/assertions.txt	G-GREETER-READY
 gtk-shell	greeter/assertions.txt	G-GREETER-RECONNECT
@@ -968,12 +971,14 @@ journey-shots	greeter/assertions.txt	G-GREETER-MULTISTEP
 journey-shots	greeter/assertions.txt	G-GREETER-NO-SHELL
 journey-shots	greeter/assertions.txt	G-GREETER-NOT-LISTED
 journey-shots	greeter/assertions.txt	G-GREETER-OSK
+journey-shots	greeter/assertions.txt	G-GREETER-OSK-POPUP-CLOSE
 journey-shots	greeter/assertions.txt	G-GREETER-PASSKEY
 journey-shots	greeter/assertions.txt	G-GREETER-PASSWORD
 journey-shots	greeter/assertions.txt	G-GREETER-PASSWORD-EXPIRED
 journey-shots	greeter/assertions.txt	G-GREETER-POLICY
 journey-shots	greeter/assertions.txt	G-GREETER-POLICY-AUTH
 journey-shots	greeter/assertions.txt	G-GREETER-POWER
+journey-shots	greeter/assertions.txt	G-GREETER-TOOLTIP-CLOSE
 journey-shots	greeter/assertions.txt	G-GREETER-USER-SESSION
 journey-shots	greeter/assertions.txt	G-GREETER-READY
 journey-shots	greeter/assertions.txt	G-GREETER-RECONNECT
@@ -1086,6 +1091,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-GRID-PAGE-ANIM
 tuna-deb-installed-proof	controls/assertions.txt	G-GRID-PAGE-PEEK
 tuna-deb-installed-proof	controls/assertions.txt	G-GRID-REORDER
 tuna-deb-installed-proof	controls/assertions.txt	G-GRID-SHORT-PAGES
+tuna-deb-installed-proof	controls/assertions.txt	G-GRID-SLIDE
 tuna-deb-installed-proof	controls/assertions.txt	G-GSD-CUSTOM
 tuna-deb-installed-proof	controls/assertions.txt	G-GSD-CUSTOM-CONFLICT
 tuna-deb-installed-proof	controls/assertions.txt	G-GSD-CUSTOM-LOCK

@@ -25,8 +25,9 @@ import time
 import urllib.parse
 import xml.etree.ElementTree as ET
 
-from vm_desktop_gates import (BACKGROUND_KEYS, COLOR_TOLERANCE, MAGENTA, PICTURE_SIZE, REPAINT_SECONDS,
-                              SAME_TOLERANCE, near_color, picture_color)
+from vm_desktop_gates import (BACKGROUND_KEYS, BLEND_SECONDS, COLOR_TOLERANCE, CYCLE_SECONDS, LAG_SECONDS,
+                              MAGENTA, PICTURE_SIZE, REPAINT_SECONDS, SAME_TOLERANCE, STATIC_SECONDS, near_color,
+                              picture_color)
 from vm_multitasking import (ALL_DISPLAYS, COUNT, DYNAMIC, FIXED, PAGE, PRIMARY_ONLY, SETTINGS_GATE, applied_values,
                              in_silent_control, page_focus, value_problems)
 from vm_shell_gates import SETTINGS_APP_ID
@@ -51,6 +52,11 @@ WORKSPACES_MOST, WORKSPACES_LEAST = 5, 2
 BACKDROP_SECOND, BACKDROP_SCALES = (1920, 1080), (1.5, 2.0)
 BACKDROP_GRID, BACKDROP_MARGIN, BACKDROP_POINTS, BACKDROP_TELLING = (48, 27), 16, 100, 8
 BACKDROP_STYLES = ("zoom", "stretched", "centered", "spanned")
+# The slideshow's holds, as seconds into its cycle. A hold is shorter than
+# REPAINT_SECONDS: its own deadline leaves a capture begun within LAG_SECONDS
+# of the hold's start time to finish before the blend.
+SLIDESHOW_HOLDS = (("day", "day.png", 0), ("night", "night.svg", STATIC_SECONDS + BLEND_SECONDS))
+SLIDESHOW_REPAINT_SECONDS = STATIC_SECONDS - LAG_SECONDS
 # V-BACKGROUND-STOCK: each grid point is compared as the mean of a square of
 # physical pixels, which evens out the picture's grain and the scaling filter;
 # the range a channel may have in the picture's part under it (smooth, no edge);
@@ -3304,14 +3310,14 @@ class Lane:
         for key, value in values.items():
             self.app("gates-appearance", "set", key.replace("_", "-"), value)
 
-    def backdrop_stage(self, evidence, key, label, connectors, name, style, stale=None):
+    def backdrop_stage(self, evidence, key, label, connectors, name, style, stale=None, seconds=None):
         """Wait for each head, `connectors` in head order, to show the picture
         `name` placed `style`: a change repaints asynchronously, over a 1 s
-        crossfade. Returns failures."""
+        crossfade, within `seconds` (REPAINT_SECONDS). Returns failures."""
         logical = {c: lm for lm in self.app("app-display")["logical"] for c in lm["monitors"]}
         stage = {"label": label, "picture": name, "placement": style}
         evidence["stages"].append(stage)
-        deadline = time.monotonic() + REPAINT_SECONDS
+        deadline = time.monotonic() + (seconds or REPAINT_SECONDS)
         while True:
             scene, failures, stage["heads"] = self.app("gates-state", key)["scene"], [], []
             if scene.get("overview_open"):
@@ -3327,9 +3333,42 @@ class Lane:
                 return failures
             time.sleep(0.5)
 
+    def slideshow_stages(self, evidence, key, connectors):
+        """An XML slideshow zoomed on every head: its day picture in a day hold
+        and its night picture in a night hold, by the guest's clock. Returns
+        failures."""
+        show = self.app("gates-wallpaper", "slideshow", key)
+        self.set_background(picture_options="zoom", picture_uri=show["uri"], picture_uri_dark=show["uri"])
+
+        def elapsed():
+            return self.app("gates-wallpaper", "clock", key)["now"] - show["start"]
+        failures = []
+        for hold, name, begins in SLIDESHOW_HOLDS:
+            label = f"slideshow-{hold}"
+            deadline = time.monotonic() + CYCLE_SECONDS + LAG_SECONDS
+            while True:
+                entered = elapsed()
+                if 0 <= (entered - begins) % CYCLE_SECONDS <= STATIC_SECONDS - SLIDESHOW_REPAINT_SECONDS:
+                    break
+                if time.monotonic() >= deadline:
+                    raise AppError(f"{label}: the guest's clock never reached the start of the hold")
+                time.sleep(0.5)
+            failures.extend(self.backdrop_stage(evidence, key, label, connectors, name, "zoom",
+                                                seconds=SLIDESHOW_REPAINT_SECONDS))
+            accepted = elapsed()
+            stage = evidence["stages"][-1]
+            stage["phase"] = [entered, accepted]
+            ends = entered - (entered - begins) % CYCLE_SECONDS + STATIC_SECONDS
+            if not entered <= accepted < ends:
+                problem = f"{label}: the clock left the hold: {accepted:.1f} s into the slideshow, not before {ends:.0f}"
+                stage["failures"].append(problem)
+                failures.append(problem)
+        return failures
+
     def run_background_outputs(self):
         """One picture on the primary output at 150% and a second one at 200%,
-        then on the primary alone after the second is unplugged."""
+        an XML slideshow on both, then on the primary alone after the second is
+        unplugged."""
         failures, evidence = [], {"stages": []}
         key = secrets.token_hex(8)
         original = initial = None
@@ -3365,10 +3404,15 @@ class Lane:
 
             self.set_background(primary_color="#ff00ff", color_shading_type="solid")
             # Spanned last, for the unplug to change.
-            for label, name, style in (("day-zoom", "day.png", "zoom"), ("day-centered", "day.png", "centered"),
-                                       ("night-zoom", "night.svg", "zoom"), ("day-spanned", "day.png", "spanned")):
+            def still(label, name, style):
                 self.set_background(picture_options=style, picture_uri=uris[name], picture_uri_dark=uris[name])
                 failures.extend(self.backdrop_stage(evidence, key, label, (primary, second), name, style))
+
+            still("day-zoom", "day.png", "zoom")
+            still("day-centered", "day.png", "centered")
+            still("night-zoom", "night.svg", "zoom")
+            failures.extend(self.slideshow_stages(evidence, key, (primary, second)))
+            still("day-spanned", "day.png", "spanned")
 
             self.set_head(1, 0, 0)
             wait_for(lambda: len((d := self.app("app-display"))["monitors"]) == len(d["logical"]) == 1
@@ -4594,8 +4638,10 @@ def run(qmp, connect, out, record, display_bus):
                "; ".join(backgrounds)[:900] if backgrounds else
                "installed backgrounds on both virtio-gpu heads, 150% beside 200%, in physical pixels: a PNG zoomed "
                "whole on each output, centered at its own size over primary-color and spanned as one picture across "
-               "the two, and an SVG zoomed on each; with the second head unplugged the primary repaints spanned for "
-               "itself alone (app-integration/background-outputs.json, background-outputs-*.ppm)")
+               "the two, and an SVG zoomed on each; an XML slideshow zoomed on both shows its day picture in a day "
+               "hold and its night one in a night hold by the guest's clock; with the second head unplugged the "
+               "primary repaints spanned for itself alone "
+               "(app-integration/background-outputs.json, background-outputs-*.ppm)")
         stock = lane.run_background_stock()
         record("V-BACKGROUND-STOCK", not stock,
                "; ".join(stock)[:900] if stock else

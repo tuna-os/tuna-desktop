@@ -14,6 +14,7 @@
 //! and matches what the client was told.
 
 use smithay::desktop::{PopupKind, PopupManager};
+use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_positioner;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Logical, Point, Rectangle};
 use smithay::wayland::compositor::with_states;
@@ -201,6 +202,30 @@ pub fn stands_above_anchor(popup: &PopupKind) -> bool {
         // Both relative to the parent; twice the centres' heights.
         let centre = |r: Rectangle<i32, Logical>| 2 * r.loc.y + r.size.h;
         centre(data.current.geometry) < centre(data.current.positioner.anchor_rect)
+    })
+}
+
+/// Whether the client asked for this popup above its anchor rectangle: the
+/// positioner's anchor edge and gravity both point up, as GTK sends for a
+/// popover placed on top (`GTK_POS_TOP`). GTK sends every tooltip below
+/// (`gtktooltip.c`). Unlike [`stands_above_anchor`] this is what was asked,
+/// so a tooltip flipped above for want of room does not count.
+pub fn positioned_above(popup: &PopupKind) -> bool {
+    let PopupKind::Xdg(popup) = popup else {
+        return false;
+    };
+    with_states(popup.wl_surface(), |states| {
+        states
+            .data_map
+            .get::<XdgPopupSurfaceData>()
+            .is_some_and(|data| {
+                let data = data
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let positioner = data.current.positioner;
+                positioner.anchor_edges == xdg_positioner::Anchor::Top
+                    && positioner.gravity == xdg_positioner::Gravity::Top
+            })
     })
 }
 

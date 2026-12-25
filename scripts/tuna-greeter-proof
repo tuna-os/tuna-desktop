@@ -167,6 +167,14 @@
 #                        log), and stops it
 #   G-GREETER-OSK        Screen Keyboard opens the prompt's keyboard on the
 #                        password entry; its keys type the answer GDM gets
+#   G-GREETER-OSK-POPUP-CLOSE
+#                        that keyboard's extended-key popup, which takes no
+#                        grab, closes as BoxPointer.close, drawn by the
+#                        compositor and sampled at 0/75/150 ms; reopening it
+#                        on the same key replaces the close
+#   G-GREETER-TOOLTIP-CLOSE
+#                        a tooltip on the same layer, flipped above its
+#                        button, is retained as no menu and leaves no close
 #   G-GREETER-POWER      quick settings show the battery, the wired
 #                        connection and Suspend/Restart…/Power Off…;
 #                        Suspend and the end-session dialog's Power Off
@@ -223,7 +231,7 @@ while [ $# -gt 0 ]; do
         --display) DISPLAY_ARG="$2"; shift 2 ;;
         --artifacts) ARTIFACTS="$2"; shift 2 ;;
         --orca-only) ORCA_ONLY=1; shift ;;
-        --help|-h) sed -n '2,208p' "$0"; exit 0 ;;
+        --help|-h) sed -n '2,216p' "$0"; exit 0 ;;
         *) echo "tuna-greeter-proof: unknown argument $1" >&2; exit 2 ;;
     esac
 done
@@ -1521,6 +1529,59 @@ for key in d a v e; do
     showing F-osk-3 "$key" || fail G-GREETER-OSK "the screen keyboard's '$key' is not showing over the prompt"
 done
 shot F-4-osk
+CURRENT_GATE=G-GREETER-OSK-POPUP-CLOSE
+# Long-press e until its extended keys are up and have landed (dump $1).
+hold_e() {
+    read -r ex ey ew eh <<EOF
+$(bounds F-osk-4-keys e)
+EOF
+    [ -n "$eh" ] || fail G-GREETER-OSK-POPUP-CLOSE "no bounds for the e key"
+    m="$(mark)"
+    xdotool mousemove --window "$WID" $((ex + ew / 2)) $((ey + eh / 2)) mousedown 1
+    sleep 0.8
+    xdotool mouseup 1
+    he_end=$(($(date +%s) + 10))
+    until tail -n "+$((m + 1))" "$LOG" | grep -q '^tuna-greeter: greeter menu settled '; do
+        [ "$(date +%s)" -lt "$he_end" ] || fail G-GREETER-OSK-POPUP-CLOSE "the extended-key popup did not open ($1)"
+        sleep 0.2
+    done
+    dump "$1"
+    showing "$1" "è" || fail G-GREETER-OSK-POPUP-CLOSE "è is not in the accessible tree ($1)"
+    cstate '.menu_close.retained == 1' 10 ||
+        fail G-GREETER-OSK-POPUP-CLOSE "the compositor holds no frame of the popup ($1): $(jq -c .menu_close "$CSTATE")"
+}
+sleep 0.5
+dump F-osk-4-keys
+anim_clock 0
+cstate '.animation_clock_manual' 10 || fail G-GREETER-OSK-POPUP-CLOSE "the animation clock did not freeze"
+started='.duration_ms == 150 and .motion and (.fade_only | not)'
+hold_e F-osk-popup-1
+dump F-osk-popup-2 --press "è"
+menu_ghost ".elapsed_ms == 0 and $started and .frame.alpha == 1 and .frame.dy == 0 and .frame.scale == 1" ||
+    fail G-GREETER-OSK-POPUP-CLOSE "choosing è did not start a frozen 150 ms close: $(jq -c .menu_close "$CSTATE")"
+dump F-osk-popup-3
+hidden F-osk-popup-3 "è" || fail G-GREETER-OSK-POPUP-CLOSE "the popup stayed in the accessible tree during its close"
+anim_clock 75
+# Above its key, so it drops toward it.
+menu_ghost '.elapsed_ms == 75 and ((.frame.alpha - 0.25) | fabs) < 1e-9 and ((.frame.dy - 4.5) | fabs) < 1e-9 and ((.frame.scale - 0.97) | fabs) < 1e-9' ||
+    fail G-GREETER-OSK-POPUP-CLOSE "the popup was not three quarters closed 75 ms in: $(jq -c .menu_close "$CSTATE")"
+cp "$CSTATE" "$ARTIFACTS/F-osk-popup-75ms.json"
+# The same key's popup, made anew, replaces the close.
+hold_e F-osk-popup-4
+cstate '(.menu_close.closing | length) == 0' 10 ||
+    fail G-GREETER-OSK-POPUP-CLOSE "reopening on the same key kept the old close: $(jq -c .menu_close "$CSTATE")"
+dump F-osk-popup-5 --press "è"
+menu_ghost ".elapsed_ms == 0 and $started" ||
+    fail G-GREETER-OSK-POPUP-CLOSE "the reopened popup did not close: $(jq -c .menu_close "$CSTATE")"
+anim_clock 225
+cstate '(.menu_close.closing | length) == 0 and (.menu_close.history[-1] | .outcome == "started" and .motion)' 10 ||
+    fail G-GREETER-OSK-POPUP-CLOSE "the close had not finished 150 ms in"
+rm -f "$TUNA_ANIMATION_CLOCK"
+cstate '.animation_clock_manual | not' 10 || fail G-GREETER-OSK-POPUP-CLOSE "real time did not resume"
+# The two è typed into the Username entry.
+xdotool key BackSpace BackSpace
+pass G-GREETER-OSK-POPUP-CLOSE "the login keyboard's extended-key popup, holding no grab, left the accessible tree at once while the compositor drew BoxPointer.close (alpha 1->0.25->gone, dy 0->+4.5 px, scale 1->0.97 at 0/75/150 ms); reopening on e replaced the close"
+CURRENT_GATE=G-GREETER-OSK
 for key in d a v e Enter; do dump "F-osk-key-$key" --press "$key"; sleep 0.3; done
 gwait "$g" "$(call BeginVerificationForUser '.args == ["gdm-password", "dave"]')" 10 ||
     fail G-GREETER-OSK "the username typed on the screen keyboard did not begin gdm-password for dave"
@@ -1542,6 +1603,42 @@ a11y_toggle F-osk-7 "Screen Keyboard"
 twait "$m" "greeter a11y screen-keyboard=false" 10 >/dev/null || fail G-GREETER-OSK "Screen Keyboard did not turn off"
 a11y_menu F-osk-8
 pass G-GREETER-OSK "Screen Keyboard opened the prompt's keyboard (F-4-osk.png): 'dave' tapped on it began gdm-password for dave and 'osk' + Enter reached AnswerQuery (SHA-256 matches)"
+
+CURRENT_GATE=G-GREETER-TOOLTIP-CLOSE
+# The Accessibility button's tooltip: GTK asks for it below, and at the
+# bottom of the screen the compositor flips it above, where a popover stands.
+sleep 1
+dump F-tip-0
+read -r ax ay aw ah <<EOF
+$(bounds F-tip-0 Accessibility)
+EOF
+[ -n "$ah" ] || fail G-GREETER-TOOLTIP-CLOSE "no bounds for the Accessibility button"
+xdotool mousemove --window "$WID" $((WIDTH / 2)) 100
+sleep 0.8
+shot F-tip-before
+anim_clock 0
+cstate '.animation_clock_manual and (.menu_close.closing | length) == 0' 10 ||
+    fail G-GREETER-TOOLTIP-CLOSE "the clock did not freeze: $(jq -c .menu_close "$CSTATE")"
+history="$(jq -c .menu_close.history "$CSTATE")"
+xdotool mousemove --window "$WID" $((ax + aw / 2 - 2)) $((ay + ah / 2))
+sleep 0.2
+xdotool mousemove --window "$WID" $((ax + aw / 2)) $((ay + ah / 2))
+sleep 1.5
+shot F-tip-shown
+tip_px="$(pixels_differ F-tip-before F-tip-shown $((ax + aw / 2 - 40)) $((ay - 30)) 80 26)"
+[ "$tip_px" -ge 100 ] || fail G-GREETER-TOOLTIP-CLOSE "no tooltip appeared above the button ($tip_px pixels changed)"
+cstate '.menu_close.retained == 0' 5 ||
+    fail G-GREETER-TOOLTIP-CLOSE "the tooltip was retained as a menu: $(jq -c .menu_close "$CSTATE")"
+xdotool mousemove --window "$WID" $((WIDTH / 2)) 100
+sleep 1
+shot F-tip-gone
+tip_left="$(pixels_differ F-tip-before F-tip-gone $((ax + aw / 2 - 40)) $((ay - 30)) 80 26)"
+[ "$tip_left" -lt 100 ] || fail G-GREETER-TOOLTIP-CLOSE "the tooltip did not go ($tip_left pixels differ)"
+cstate "(.menu_close.closing | length) == 0 and .menu_close.history == $history" 5 ||
+    fail G-GREETER-TOOLTIP-CLOSE "a close was drawn for the tooltip: $(jq -c .menu_close "$CSTATE")"
+rm -f "$TUNA_ANIMATION_CLOCK"
+cstate '.animation_clock_manual | not' 10 || fail G-GREETER-TOOLTIP-CLOSE "real time did not resume"
+pass G-GREETER-TOOLTIP-CLOSE "the Accessibility button's tooltip, flipped above it ($tip_px pixels), was retained as no menu and went without a close"
 
 CURRENT_GATE=G-GREETER-POWER
 dump F-power-0 --press "System"

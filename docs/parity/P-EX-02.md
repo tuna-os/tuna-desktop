@@ -11,6 +11,12 @@
 - proof:G-BLUR-APPS-OFF
 - proof:G-BLUR-APPS
 - proof:G-BLUR-APPS-LIST
+- proof:G-BLUR-APPS-OVERVIEW
+- cargo:whole_window_blur_reaches_clones_only_when_asked
+- cargo:whole_window_clone_blur_goes_beneath_its_own_clones_subsurfaces
+- cargo:window_clones_blur_what_is_behind_their_blur_region
+- cargo:blur_on_overview_is_opt_in_live_and_needs_application_blur
+- cargo:overview_window_blur_roundtrips_as_one_byte_off_by_default
 - proof:G-BLUR-APPS-OFFLOAD
 - proof:G-BLUR-APPS-PIPELINE
 - proof:G-BLUR-APPS-REFRACTION
@@ -152,6 +158,7 @@
 the blur-parity lane's G-SHELL-BLUR-* gates cover it in GTK 4.24, pop-ups' regions included (the date menu, banners, the screen behind modal dialogs, the resize popup and the on-screen keyboard; IBus candidates by unit tests only), and the screenshot UI's panel by its pixels, as GTK blurs the frozen screen inside that window;
 the mapping from Blur my Shell's keys is in `docs/dock-and-blur.md`.
 Per-app blur behind translucent windows (Blueshell, Ghostty) follows the extension's `applications` keys at its dconf path (`SetBlurWindows`, control 0.71).
+Its `applications` `blur-on-overview` key (off by default, as in the extension) keeps that blur in the windows' overview previews, live, with the applications pipeline (the `overview_window_blur` control feature; G-BLUR-APPS-OVERVIEW checks the preview's pixels). Alt+Tab thumbnails do not show the whole-window blur.
 Sigma and brightness follow its root keys (`SetBlurStyle`, control 0.72).
 Blur my Shell's per-part switches (panel, dash-to-dock, popup and its blur-* switches, appfolder, overview, lockscreen) and its pipelines (each part's blur radius and brightness, light or dark by color-scheme) are read at its dconf paths (`crates/shell-gtk/src/blur_my_shell.rs`);
 the overview's backdrop is the wallpaper blurred (`SetOverviewBlur`, control 0.81), and with pipelines set the lock background takes the lockscreen pipeline's radius and brightness, never brighter than GNOME's 0.65 (`SetLockBlur`, control 0.90; G-SHELL-BLUR-LOCK), with that pipeline's colour, noise and luminosity capped at the same brightness (the `lock_effects` control feature; G-SHELL-BLUR-LOCK-EFFECTS);
