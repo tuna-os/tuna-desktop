@@ -15899,6 +15899,11 @@ impl<'a> KeymapView<'a> {
         Self(unsafe { xkb.keymap() })
     }
 
+    /// The keymap as XKB_TEXT_V1: an owned copy of its text.
+    fn text(&self) -> String {
+        self.0.get_as_string(xkb::KEYMAP_FORMAT_TEXT_V1)
+    }
+
     /// The keymap's lowest and highest raw keycodes.
     fn keycode_range(&self) -> (u32, u32) {
         (self.0.min_keycode().raw(), self.0.max_keycode().raw())

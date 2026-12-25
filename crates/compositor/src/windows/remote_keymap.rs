@@ -170,7 +170,6 @@ fn seat_keymap(
 ) -> Option<String> {
     keyboard?.with_xkb_state(state, |context| {
         let xkb = context.xkb().lock().ok()?;
-        // SAFETY: stringify under the Xkb mutex; no keymap reference escapes.
-        Some(unsafe { xkb.keymap() }.get_as_string(xkb::KEYMAP_FORMAT_TEXT_V1))
+        Some(KeymapView::of(&xkb).text())
     })
 }
