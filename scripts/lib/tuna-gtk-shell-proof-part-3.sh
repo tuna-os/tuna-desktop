@@ -3835,10 +3835,17 @@ tour_gone "Super+Shift+T" "$tour_count"
 # From the shortcuts overlay, by keyboard alone: Shift+Tab goes from the
 # search entry round to the footer's button.
 tour_from_overlay() {
+    overlay_mark="$(log_mark)"
     xdotool key super+question
     a11y_until "$ARTIFACTS/a11y-scroll-tour-shortcuts.json" \
-        'any(.[]; .showing and .name == "Keyboard Shortcuts") and any(.[]; .showing and .name == "Take the Scrolling Tour")' ||
-        fail G-SCROLL-TOUR "the shortcuts overlay does not show Take the Scrolling Tour"
+        'any(.[]; .showing and .name == "Keyboard Shortcuts") and any(.[]; .showing and .name == "Take the Scrolling Tour")' || {
+        # Which step was lost (#2980): the key, the opening or the button.
+        overlay_keys="$(tail -c +"$((overlay_mark + 1))" "$LOG" | grep -c 'show-keyboard-shortcuts key' || true)"
+        overlay_opens="$(tail -c +"$((overlay_mark + 1))" "$LOG" | grep -c 'keyboard shortcuts overlay open' || true)"
+        overlay_title="$(jq 'any(.[]; .showing and .name == "Keyboard Shortcuts")' "$ARTIFACTS/a11y-scroll-tour-shortcuts.json" || true)"
+        overlay_button="$(jq 'any(.[]; .showing and .name == "Take the Scrolling Tour")' "$ARTIFACTS/a11y-scroll-tour-shortcuts.json" || true)"
+        notify_fail G-SCROLL-TOUR "the shortcuts overlay does not show Take the Scrolling Tour (since Super+?: key lines $overlay_keys, open lines $overlay_opens, Keyboard Shortcuts showing $overlay_title, button showing $overlay_button)"
+    }
     xdotool key shift+Tab
     a11y_until "$ARTIFACTS/a11y-scroll-tour-shortcuts-focus.json" \
         'any(.[]; .name == "Take the Scrolling Tour" and .focused)' ||

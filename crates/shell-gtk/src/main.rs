@@ -4937,6 +4937,14 @@ fn build(app: &adw::Application) {
             let clipboard_keys = clipboard_ui.clone();
             Rc::new(move |action, mode| {
                 use keybindings::Action;
+                // The Scrolling tour's proof tells a lost key from an
+                // overlay that did not open by this line (#2980).
+                if action == Action::ShowKeyboardShortcuts {
+                    eprintln!(
+                        "tuna-shell-gtk: show-keyboard-shortcuts key: mode={mode} panel_held={}",
+                        panel_held_keys.get()
+                    );
+                }
                 // Ctrl+Alt+Tab owns the keyboard while held: a session
                 // chord that fires then is spurious (G-PANEL-FOCUS).
                 if panel_held_keys.get() && !keybindings::runs_while_panel_held(action, mode) {
