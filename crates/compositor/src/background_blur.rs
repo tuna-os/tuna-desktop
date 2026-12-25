@@ -748,6 +748,59 @@ pub(crate) fn downscale_factor(width: f32, height: f32, radius: f32) -> f32 {
     factor
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The GL tests' reference: passes over their whole targets.
+    static FULL_PASSES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The texels the vertical and horizontal passes must compute, in their
+/// `scaled` targets, so that the composite can draw `drawn` (window
+/// pixels) out of the copy of `source`.
+fn pass_areas(
+    source: PhysicalRect,
+    scaled: (i32, i32),
+    drawn: PhysicalRect,
+    sigma: f32,
+) -> (PhysicalRect, PhysicalRect) {
+    let whole = Rectangle::from_size(scaled.into());
+    // The texels along one axis that bilinear lookups from `from` to
+    // `to` (window pixels) read, and one more for rounding.
+    let span = |from: i32, to: i32, origin: i32, size: i32, texels: i32| {
+        let texel = |v: i32| (v - origin) as f32 / size as f32 * texels as f32;
+        (
+            (texel(from) - 0.5).floor() as i32 - 1,
+            (texel(to) + 0.5).ceil() as i32 + 1,
+        )
+    };
+    let (left, right) = span(
+        drawn.loc.x,
+        drawn.loc.x + drawn.size.w,
+        source.loc.x,
+        source.size.w,
+        scaled.0,
+    );
+    let (bottom, top) = span(
+        drawn.loc.y,
+        drawn.loc.y + drawn.size.h,
+        source.loc.y,
+        source.size.h,
+        scaled.1,
+    );
+    let area = |reach: i32| {
+        Rectangle::new(
+            (left - reach, bottom).into(),
+            (right - left + 2 * reach, top - bottom).into(),
+        )
+        .intersection(whole)
+        .unwrap_or_default()
+    };
+    // The horizontal pass reads the vertical one this far to each side:
+    // the shader's `n_steps`, and its linear filtering.
+    let reach = (1.5 * sigma).ceil() as i32 * 2 + 1;
+    (area(reach), area(0))
+}
+
 /// `meta_background_blur_expand_redraw_clip`: damage that touches a
 /// blur's sample area takes all of it (within `output`), until no blur
 /// adds more (one blur's area may reach another's).
@@ -1622,15 +1675,34 @@ pub(crate) fn draw_behind(
 
         // Vertical, then horizontal, as clutter-blur.c.
         let sigma = radius / 2.0 / factor;
+        // Only what the composite reads, unless the glass looks elsewhere.
+        let whole = Rectangle::from_size(scaled.into());
+        let drawn = visible
+            .iter()
+            .filter_map(|rect| rect.intersection(sample))
+            .map(|rect| to_window(&projection, viewport, rect))
+            .reduce(Rectangle::merge);
+        let areas = drawn
+            .filter(|_| glass.is_none())
+            .map(|drawn| pass_areas(source, scaled, drawn, sigma));
+        #[cfg(test)]
+        let areas = areas.filter(|_| !FULL_PASSES.get());
+        let areas = areas.map_or([whole; 2], <[PhysicalRect; 2]>::from);
         gl.UseProgram(programs.blur.id);
         gl.Uniform1i(programs.blur.tex, 0);
         gl.Uniform1f(programs.sigma, sigma);
         let full = [0.0, 0.0, 1.0, 1.0];
         let target_viewport = [0, 0, scaled.0, scaled.1];
-        for (from, to, direction, step) in [
+        gl.Enable(ffi::SCISSOR_TEST);
+        for ((from, to, direction, step), area) in [
             (copy, vertical, (0.0, 1.0), 1.0 / scaled.1 as f32),
             (vertical, horizontal, (1.0, 0.0), 1.0 / scaled.0 as f32),
-        ] {
+        ]
+        .into_iter()
+        .zip(areas)
+        {
+            // A scissor, not a smaller quad: each pixel computes as before.
+            gl.Scissor(area.loc.x, area.loc.y, area.size.w, area.size.h);
             gl.BindFramebuffer(ffi::FRAMEBUFFER, to.framebuffer);
             gl.Viewport(0, 0, scaled.0, scaled.1);
             gl.BindTexture(ffi::TEXTURE_2D, from.texture);
@@ -1644,6 +1716,7 @@ pub(crate) fn draw_behind(
                 full,
             );
         }
+        gl.Disable(ffi::SCISSOR_TEST);
 
         // Back into the frame under the surface, premultiplied over.
         gl.BindFramebuffer(ffi::FRAMEBUFFER, framebuffer as u32);
@@ -2527,6 +2600,114 @@ mod tests {
             .filter(|(_, (a, b))| a != b)
             .map(|(i, _)| i)
             .collect()
+    }
+
+    /// #1542: the passes compute only what the composite reads. A 32 px
+    /// bar at radius 60 samples 152 rows, never downscaled, and Ohio's
+    /// dash 210; blurring all of both cost most of an overview frame.
+    #[test]
+    fn the_blur_passes_cover_only_what_the_composite_reads() {
+        let texels = |r: PhysicalRect| i64::from(r.size.w) * i64::from(r.size.h);
+        // The bar: 1920x32 out of a 1920x152 sample, sigma 30.
+        let (vertical, horizontal) = pass_areas(
+            rect(0, 0, 1920, 152),
+            (1920, 152),
+            rect(0, 0, 1920, 32),
+            30.0,
+        );
+        for area in [vertical, horizontal] {
+            assert!(area.contains_rect(rect(0, 0, 1920, 32)), "{area:?}");
+            assert!(area.size.h <= 36, "{area:?}");
+        }
+        // The dash: the vertical pass also covers the columns the
+        // horizontal one reaches, 90 to each side.
+        let source = rect(730, 870, 460, 210);
+        let (vertical, horizontal) = pass_areas(source, (460, 210), rect(850, 990, 220, 84), 30.0);
+        assert!(horizontal.contains_rect(rect(120, 120, 220, 84)));
+        assert!(vertical.contains_rect(rect(30, 120, 400, 84)));
+        assert!(texels(vertical) + texels(horizontal) < 460 * 210 * 2 / 3);
+        // A downscaled copy: the same in the target's own texels, and
+        // never past its edges.
+        let (vertical, horizontal) =
+            pass_areas(rect(0, 0, 800, 600), (400, 300), rect(0, 0, 800, 600), 12.0);
+        assert_eq!(vertical, rect(0, 0, 400, 300));
+        assert_eq!(horizontal, rect(0, 0, 400, 300));
+    }
+
+    /// Restricting the passes changes no pixel: each frame is compared
+    /// with one whose passes cover their whole targets, after a frame of
+    /// another colour left the targets stale.
+    #[cfg(feature = "drm")]
+    #[test]
+    fn restricted_blur_passes_draw_the_same_pixels() {
+        use smithay::backend::allocator::Fourcc;
+        use smithay::backend::renderer::{Bind, Color32F, ExportMem, Frame, Offscreen, Renderer};
+        use smithay::utils::{Buffer, Size, Transform};
+        let Some(mut renderer) = headless_renderer() else {
+            eprintln!("background blur GL test skipped: no surfaceless EGL");
+            return;
+        };
+        let mut draw = |size: (i32, i32), transform: Transform, region, radius, poison| {
+            let buffer: Size<i32, Buffer> = size.into();
+            let mut target: smithay::backend::renderer::gles::GlesTexture =
+                renderer.create_buffer(Fourcc::Abgr8888, buffer).unwrap();
+            let mut bound = renderer.bind(&mut target).unwrap();
+            let mut frame = renderer.render(&mut bound, size.into(), transform).unwrap();
+            let full = Rectangle::from_size(transform.transform_size(Size::from(size)));
+            let base = if poison { [1.0, 0.0, 0.0] } else { [0.0; 3] };
+            frame
+                .clear(Color32F::new(base[0], base[1], base[2], 1.0), &[full])
+                .unwrap();
+            if !poison {
+                // Blocks, so that both passes have edges to smooth.
+                let blocks: Vec<PhysicalRect> = (0..full.size.w / 14 + 1)
+                    .flat_map(|x| (0..full.size.h / 10 + 1).map(move |y| (x, y)))
+                    .filter(|(x, y)| (x * 7 + y * 3) % 5 < 2)
+                    .map(|(x, y)| rect(x * 14, y * 10, 14, 10))
+                    .collect();
+                frame
+                    .clear(Color32F::new(1.0, 1.0, 1.0, 1.0), &blocks)
+                    .unwrap();
+            }
+            let blur = behind(vec![region], radius);
+            draw_behind(&mut frame, &blur, &[region], full).unwrap();
+            let _ = frame.finish().unwrap();
+            let mapping = renderer
+                .copy_framebuffer(&bound, Rectangle::from_size(buffer), Fourcc::Abgr8888)
+                .unwrap();
+            renderer.map_texture(&mapping).unwrap().to_vec()
+        };
+        let cases = [
+            // A bar at the top and a dash near the bottom, unscaled.
+            ((640, 360), Transform::Normal, rect(0, 0, 640, 32), 60.0),
+            ((640, 360), Transform::Normal, rect(250, 260, 140, 70), 60.0),
+            ((360, 640), Transform::_90, rect(250, 260, 140, 70), 60.0),
+            ((640, 360), Transform::Flipped180, rect(0, 0, 640, 32), 60.0),
+            // Downscaled.
+            (
+                (960, 720),
+                Transform::Normal,
+                rect(200, 200, 400, 300),
+                24.0,
+            ),
+        ];
+        for (size, transform, region, radius) in cases {
+            let mut frames = [true, false].map(|whole| {
+                FULL_PASSES.set(true);
+                draw(size, transform, region, radius, true);
+                FULL_PASSES.set(whole);
+                draw(size, transform, region, radius, false)
+            });
+            FULL_PASSES.set(false);
+            let restricted = std::mem::take(&mut frames[1]);
+            assert_eq!(
+                changed(&frames[0], &restricted),
+                Vec::<usize>::new(),
+                "{size:?} {transform:?} {region:?}"
+            );
+        }
+        // Release the GL context before the surfaceless display drops.
+        drop(renderer);
     }
 
     /// The blur pass on the GPU: under the region, what was drawn before
