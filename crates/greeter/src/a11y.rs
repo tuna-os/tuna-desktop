@@ -428,6 +428,14 @@ fn follow_motion() {
                 tuna_shell_control::gsettings::motion_policy(interface.as_ref(), a11y.as_ref());
             crate::trace(&format!("greeter a11y motion={}", policy.level.as_str()));
             boxpointer::set_motion(policy);
+            // GTK's own transitions follow only the settings, not a
+            // compositor that inhibits animations.
+            let inhibit = tuna_shell_control::motion::INHIBIT_ANIMATIONS_ENV;
+            if std::env::var(inhibit).is_ok_and(|value| value == "1") {
+                if let Some(gtk_settings) = gtk::Settings::default() {
+                    gtk_settings.set_gtk_enable_animations(false);
+                }
+            }
         }
     };
     apply();

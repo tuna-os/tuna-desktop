@@ -209,6 +209,8 @@ CODE_OWNED = [
     ("crates/compositor/src/mosaic_layout.rs", ["desktop-proofs"]),
     ("crates/compositor/src/windows/mosaic.rs", ["desktop-proofs", "gtk-shell"]),
     ("crates/compositor/src/drm.rs", ["drm-smoke", "hotplug"]),
+    # The software-rendering animation inhibition (D-ANIMATIONS-SOFTWARE).
+    ("crates/shell-control-schema/src/motion.rs", ["drm-smoke"]),
     ("crates/compositor/src/gpu_reset.rs", ["drm-smoke"]),
     ("crates/compositor/src/buffer_upload.rs", ["drm-smoke"]),
     # The dock on several outputs and its pressure barrier on DRM

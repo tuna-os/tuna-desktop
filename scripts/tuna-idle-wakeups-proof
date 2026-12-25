@@ -19,8 +19,10 @@
 #                   timer and the shell about six times a second on
 #                   brightness, printer and break-reminder pollers.
 # The per-thread counts are kept in DIR/threads.txt, so a regression names
-# its thread. Needs root (sudo) for seatd and the card's ACL; vkms must be
-# loaded (tuna-drm-smoke does). The line "<ID> pass|fail <detail>" is
+# its thread. D-ANIMATIONS-SOFTWARE then holds Introspect's
+# AnimationsEnabled false in that session and true in one started with
+# TUNA_FORCE_ANIMATIONS=1. Needs root (sudo) for seatd and the card's ACL;
+# vkms must be loaded (tuna-drm-smoke does). The line "<ID> pass|fail <detail>" is
 # appended to FILE (default DIR/assertions.txt), which the parity ledger
 # reads with drm-smoke's. Exits nonzero on failure.
 set -eu
@@ -42,7 +44,7 @@ while [ $# -gt 0 ]; do
         --assertions) ASSERTIONS="$2"; shift 2 ;;
         --settle) SETTLE="$2"; shift 2 ;;
         --seconds) SECONDS_MEASURED="$2"; shift 2 ;;
-        --help|-h) sed -n '2,25p' "$0"; exit 0 ;;
+        --help|-h) sed -n '2,27p' "$0"; exit 0 ;;
         *) echo "tuna-idle-wakeups-proof: unknown argument $1" >&2; exit 1 ;;
     esac
 done
@@ -141,7 +143,9 @@ dbus-daemon --session --fork --print-address=1 --print-pid=1 >"$ARTIFACTS/dbus.t
 DBUS_SESSION_BUS_ADDRESS="$(sed -n 1p "$ARTIFACTS/dbus.txt")"
 DBUS_PID="$(sed -n 2p "$ARTIFACTS/dbus.txt")"
 
-env -u DISPLAY -u WAYLAND_DISPLAY -u TUNA_COMPOSITOR_STATE \
+# The session runs as shipped, then again with animations forced.
+start_session() {
+env -u DISPLAY -u WAYLAND_DISPLAY -u TUNA_COMPOSITOR_STATE -u TUNA_FORCE_ANIMATIONS "$@" \
     HOME="$HOME_DIR" XDG_RUNTIME_DIR="$RUNTIME" \
     XDG_CONFIG_HOME="$ARTIFACTS/config" XDG_STATE_HOME="$ARTIFACTS/state" \
     XDG_DATA_HOME="$ARTIFACTS/data" XDG_CACHE_HOME="$ARTIFACTS/cache" \
@@ -150,6 +154,20 @@ env -u DISPLAY -u WAYLAND_DISPLAY -u TUNA_COMPOSITOR_STATE \
     "$BIN/tuna-compositor" --backend drm --socket tuna-idle-wakeups \
     --shell-bin "$BIN/tuna-shell-gtk" >"$LOG" 2>&1 &
 COMP_PID=$!
+}
+
+# org.gnome.Shell.Introspect's AnimationsEnabled, once it can be read.
+animations_enabled() {
+    end=$(($(date +%s) + 30))
+    until reply="$(DBUS_SESSION_BUS_ADDRESS="$DBUS_SESSION_BUS_ADDRESS" gdbus call --session \
+        --dest org.gnome.Shell.Introspect --object-path /org/gnome/Shell/Introspect \
+        --method org.freedesktop.DBus.Properties.Get org.gnome.Shell.Introspect AnimationsEnabled 2>/dev/null)"; do
+        [ "$(date +%s)" -le "$end" ] || return 1
+        sleep 0.5
+    done
+    printf '%s\n' "$reply"
+}
+start_session
 
 end=$(($(date +%s) + 60))
 until grep -q 'drm: output' "$LOG" 2>/dev/null; do
@@ -207,4 +225,24 @@ fi
 if over "$shell_rate" "$SHELL_BUDGET"; then
     fail D-IDLE-WAKEUPS "tuna-shell-gtk woke $shell_rate times/s over ${SECONDS_MEASURED} s idle (budget $SHELL_BUDGET; threads.txt)"
 fi
+# D-ANIMATIONS-SOFTWARE: vkms renders in software, so this default session
+# has GNOME Shell's inhibition, and TUNA_FORCE_ANIMATIONS=1 lifts it.
+default_reply="$(animations_enabled)" || fail D-ANIMATIONS-SOFTWARE "AnimationsEnabled could not be read"
+[ "$default_reply" = "(<false>,)" ] ||
+    fail D-ANIMATIONS-SOFTWARE "the default software-rendered session reports AnimationsEnabled $default_reply"
+kill "$COMP_PID"
+wait "$COMP_PID" 2>/dev/null || true
+COMP_PID=""
+LOG="$ARTIFACTS/compositor-forced.log"
+start_session TUNA_FORCE_ANIMATIONS=1
+end=$(($(date +%s) + 60))
+until grep -q 'drm: output' "$LOG" 2>/dev/null; do
+    kill -0 "$COMP_PID" 2>/dev/null || fail D-ANIMATIONS-SOFTWARE "the forced session exited during startup"
+    [ "$(date +%s)" -le "$end" ] || fail D-ANIMATIONS-SOFTWARE "the forced session lit no output within 60 s"
+    sleep 0.5
+done
+forced_reply="$(animations_enabled)" || fail D-ANIMATIONS-SOFTWARE "AnimationsEnabled could not be read when forced"
+[ "$forced_reply" = "(<true>,)" ] ||
+    fail D-ANIMATIONS-SOFTWARE "TUNA_FORCE_ANIMATIONS=1 reports AnimationsEnabled $forced_reply"
+pass D-ANIMATIONS-SOFTWARE "software-rendered DRM session: AnimationsEnabled false by default, true with TUNA_FORCE_ANIMATIONS=1"
 pass D-IDLE-WAKEUPS "after ${SETTLE} s settled, ${SECONDS_MEASURED} s idle: tuna-compositor $compositor_rate wakeups/s (budget $COMPOSITOR_BUDGET), tuna-shell-gtk $shell_rate wakeups/s (budget $SHELL_BUDGET), all threads"

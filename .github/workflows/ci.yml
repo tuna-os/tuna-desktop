@@ -1272,7 +1272,8 @@ jobs:
       - run: scripts/tuna-drm-smoke --artifacts drm-smoke-artifacts
       # D-IDLE-WAKEUPS (#1542): an idle DRM session with the GTK shell,
       # every thread's wakeups counted over 60 s against a budget; the line
-      # joins drm-smoke's assertions.txt.
+      # joins drm-smoke's assertions.txt. D-ANIMATIONS-SOFTWARE: that software-
+      # rendered session has animations off, and on with TUNA_FORCE_ANIMATIONS=1.
       - run: scripts/tuna-idle-wakeups-proof --artifacts drm-smoke-artifacts/idle-wakeups --assertions drm-smoke-artifacts/assertions.txt
       # G-SCROLL-PARITY: himachal's touchpad and two wheel mice (uinput,
       # real libinput) on the vkms card; what a client window is sent
