@@ -1,0 +1,505 @@
+//! Large Text and always-visible scrollbars in the shell's dialogs and
+//! menus (P-A11Y-05, #351), on the widgets the shell itself builds.
+//!
+//! In the binary, not under `tests/`: the dialogs and menus are private to
+//! it. X11 has no layer shell, so the dialogs open as ordinary windows, and
+//! the menus are popped up from a button in a window of their own.
+//!
+//! The gtk-shell job runs both under a private 1920x1080 Xvfb; anywhere
+//! else they skip.
+
+use super::*;
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+use tuna_shell_control::{ClipItem, ClipKind};
+use tuna_shell_host::notifications::{NotificationCenter, Urgency};
+
+const SCREEN: (i32, i32) = (1920, 1080);
+
+fn admitted(variable: &str) -> bool {
+    if std::env::var(variable).as_deref() != Ok("1") {
+        eprintln!("skipping: needs {variable}=1");
+        return false;
+    }
+    assert!(std::env::var_os("WAYLAND_DISPLAY").is_none());
+    true
+}
+
+fn pump(duration: Duration) {
+    let end = Instant::now() + duration;
+    while Instant::now() < end {
+        while glib::MainContext::default().iteration(false) {}
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn set_scale(scale: f64) {
+    gtk::Settings::default()
+        .expect("GTK settings")
+        .set_gtk_xft_dpi(fonts::xft_dpi(scale));
+    // Restyled and laid out again; motion is off.
+    pump(Duration::from_millis(200));
+}
+
+/// The application and the production stylesheet, in the default font.
+fn app(id: &str) -> adw::Application {
+    adw::init().expect("actual GTK display required");
+    let settings = gtk::Settings::default().expect("GTK settings");
+    settings.set_gtk_font_name(Some(fonts::DEFAULT_FONT));
+    // Nothing here is about motion, and a mid-fade card has no size.
+    settings.set_gtk_enable_animations(false);
+    motion::set(tuna_shell_control::MotionPolicy::new(
+        tuna_shell_control::MotionLevel::Off,
+        1.0,
+    ));
+    let provider = gtk::CssProvider::new();
+    provider.load_from_string(&fonts::shell_css(fonts::DEFAULT_FONT));
+    gtk::style_context_add_provider_for_display(
+        &gtk::gdk::Display::default().expect("display"),
+        &provider,
+        gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+    );
+    let app = adw::Application::builder()
+        .application_id(id)
+        .flags(gio::ApplicationFlags::NON_UNIQUE)
+        .build();
+    app.register(gio::Cancellable::NONE).unwrap();
+    app
+}
+
+fn descendants(root: &gtk::Widget, out: &mut Vec<gtk::Widget>) {
+    out.push(root.clone());
+    let mut child = root.first_child();
+    while let Some(widget) = child {
+        descendants(&widget, out);
+        child = widget.next_sibling();
+    }
+}
+
+fn all<T: IsA<gtk::Widget>>(root: &gtk::Widget) -> Vec<T> {
+    let mut widgets = Vec::new();
+    descendants(root, &mut widgets);
+    widgets
+        .into_iter()
+        .filter_map(|w| w.downcast::<T>().ok())
+        .collect()
+}
+
+/// A shell surface on screen: `root` is what is measured, `keep` what has
+/// to stay alive for it.
+struct Surface {
+    name: &'static str,
+    root: gtk::Widget,
+    keep: Vec<Box<dyn std::any::Any>>,
+}
+
+/// Pops `popover` up from a button at the top of a screen-sized window.
+fn menu(name: &'static str, popover: &gtk::Popover, keep: Vec<Box<dyn std::any::Any>>) -> Surface {
+    // The indicator that already owns the popover, or one as the panel makes.
+    let button = popover
+        .parent()
+        .and_downcast::<gtk::MenuButton>()
+        .unwrap_or_else(|| panel_menu_button(&gtk::Label::new(Some(name)), name, popover));
+    button.set_visible(true);
+    button.set_halign(gtk::Align::Center);
+    button.set_valign(gtk::Align::Start);
+    let window = gtk::Window::new();
+    window.set_default_size(SCREEN.0, SCREEN.1);
+    window.set_child(Some(&button));
+    window.present();
+    pump(Duration::from_millis(200));
+    popover.set_autohide(false);
+    button.popup();
+    pump(Duration::from_millis(400));
+    assert!(
+        popover.is_mapped(),
+        "{name}: the menu did not open (button mapped {}, popover visible {}, parent {:?})",
+        button.is_mapped(),
+        popover.is_visible(),
+        popover.parent()
+    );
+    let mut keep = keep;
+    keep.push(Box::new(window));
+    Surface {
+        name,
+        root: popover.clone().upcast(),
+        keep,
+    }
+}
+
+/// The one mapped window carrying `class`.
+fn window(name: &'static str, class: &str, keep: Vec<Box<dyn std::any::Any>>) -> Surface {
+    pump(Duration::from_millis(400));
+    let root = gtk::Window::list_toplevels()
+        .into_iter()
+        .find(|w| w.has_css_class(class) && w.is_mapped())
+        .unwrap_or_else(|| panic!("{name}: the dialog did not open"));
+    Surface { name, root, keep }
+}
+
+fn close(surface: Surface) {
+    let toplevel = surface
+        .root
+        .root()
+        .and_downcast::<gtk::Window>()
+        .expect("a toplevel");
+    if let Some(popover) = surface.root.downcast_ref::<gtk::Popover>() {
+        popover.popdown();
+    }
+    toplevel.set_visible(false);
+    drop(surface.keep);
+    pump(Duration::from_millis(200));
+}
+
+fn notifications(app: &adw::Application, count: usize) -> Rc<notify::NotifyUi> {
+    let center = Arc::new(Mutex::new(NotificationCenter::new()));
+    let ui = notify::NotifyUi::build(app.upcast_ref(), center.clone(), false);
+    ui.set_banner_blocked(true);
+    for i in 0..count {
+        center.lock().unwrap().notify(
+            &format!("Text App {i}"),
+            &format!("Notification {i}"),
+            "A body long enough to wrap onto a second line of the card in the list",
+            Vec::new(),
+            Urgency::Normal,
+            None,
+        );
+    }
+    ui.refresh();
+    ui
+}
+
+fn date_menu(app: &adw::Application, count: usize) -> Surface {
+    let ui = notifications(app, count);
+    let apps = live_apps::LiveApps::new();
+    let (popover, calendar) = calendar_popover(ui.pane(), &apps);
+    menu(
+        "date menu",
+        &popover,
+        vec![Box::new(ui), Box::new(calendar), Box::new(apps)],
+    )
+}
+
+fn quick_settings(app: &adw::Application) -> Surface {
+    let shell = Rc::new(RefCell::new(Shell {
+        control: None,
+        switch_wait: Rc::default(),
+        pills: ws_dots::Indicator::new(gtk::Box::new(gtk::Orientation::Horizontal, 0)),
+        pill_state: Vec::new(),
+    }));
+    let notify = notifications(app, 0);
+    let power = power::PowerUi::new(app.upcast_ref(), Rc::new(|| {}));
+    let brightness = brightness_service::start(Rc::new(Vec::new), 0.3);
+    let extensions = extensions::Host::new(notify.clone());
+    let image = gtk::Image::new;
+    let gauge_row = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    let gauge_icon = image();
+    gauge_row.append(&gauge_icon);
+    let gauge = battery_gauge::Gauge::beside(&gauge_row, &gauge_icon);
+    let (popover, power_saver, tour) = quick_settings_popover(
+        app,
+        &shell,
+        &notify,
+        &power,
+        &brightness,
+        PanelIcons {
+            mic: image(),
+            camera: image(),
+            network: image(),
+            location: image(),
+            dnd: image(),
+            airplane: image(),
+            caffeine: image(),
+            strip_position: image(),
+            strip_focus_mode: image(),
+            updates: image(),
+            volume: image(),
+            power_profile: image(),
+            battery: gtk::Box::new(gtk::Orientation::Horizontal, 0),
+            battery_icon: image(),
+            battery_gauge: gauge,
+            battery_percentage: gtk::Label::new(None),
+            shutdown: image(),
+        },
+        &extensions,
+    );
+    menu(
+        "quick settings",
+        &popover,
+        vec![
+            Box::new(shell),
+            Box::new(notify),
+            Box::new(power),
+            Box::new(brightness),
+            Box::new(extensions),
+            Box::new(power_saver),
+            Box::new(tour),
+        ],
+    )
+}
+
+fn clipboard_menu(count: usize) -> Surface {
+    let ui = clipboard::Clipboard::new(Rc::new(|_| {}));
+    let items: Vec<ClipItem> = (0..count)
+        .map(|i| ClipItem {
+            id: i as u64 + 1,
+            kind: ClipKind::Text,
+            preview: format!("Copied line {i}"),
+            copied_at: 0,
+            thumbnail: None,
+        })
+        .collect();
+    ui.update(items.first().cloned(), items);
+    let popover = ui.popover().clone();
+    menu("clipboard history", &popover, vec![Box::new(ui)])
+}
+
+fn run_command(app: &adw::Application) -> Surface {
+    let ui = run_dialog::RunDialog::new(app.upcast_ref(), Rc::new(|| false));
+    assert!(ui.open(), "Run a Command was refused");
+    window("Run a Command", "tuna-run-dialog", vec![Box::new(ui)])
+}
+
+fn end_session(app: &adw::Application) -> Surface {
+    let ui = power::PowerUi::new(app.upcast_ref(), Rc::new(|| {}));
+    ui.open_restart(60);
+    window("end-session dialog", "tuna-end-session", vec![Box::new(ui)])
+}
+
+fn uninstall(app: &adw::Application) -> Surface {
+    app_remove::dialog(
+        app.upcast_ref(),
+        "Uninstall Text Editor?",
+        "You can keep the application's data or delete it with the application.",
+        Some(Rc::new(|_| {})),
+    );
+    window("uninstall dialog", "tuna-app-remove", Vec::new())
+}
+
+/// One mapped label: its text's size, and whether it is ellipsized.
+#[derive(Clone, Debug, PartialEq)]
+struct Text {
+    text: String,
+    height: i32,
+    ellipsized: bool,
+}
+
+/// Whether `widget` lies inside `container`, sideways and (with `both`)
+/// downwards too. Both are compared as their ancestors place them.
+fn within(widget: &gtk::Widget, container: &gtk::Widget, both: bool) -> bool {
+    let top = widget.root().expect("on screen").upcast::<gtk::Widget>();
+    let inner = widget.compute_bounds(&top).expect("same window");
+    let outer = container.compute_bounds(&top).expect("same window");
+    let sideways = inner.x() >= outer.x() - 1.0
+        && inner.x() + inner.width() <= outer.x() + outer.width() + 1.0;
+    let downwards = inner.y() >= outer.y() - 1.0
+        && inner.y() + inner.height() <= outer.y() + outer.height() + 1.0;
+    sideways && (!both || downwards)
+}
+
+/// The surface's labels, and what is cut off.
+fn measure(surface: &Surface, scale: f64, failures: &mut Vec<String>) -> Vec<Text> {
+    let context = format!("{} at text {scale}", surface.name);
+    let root = &surface.root;
+    let mut texts = Vec::new();
+    for label in all::<gtk::Label>(root) {
+        if !label.is_mapped() || label.text().is_empty() || label.width() == 0 {
+            continue;
+        }
+        let layout = label.layout();
+        let (width, height) = layout.pixel_size();
+        let text = label.text().to_string();
+        if height > label.height() + 1 || (!layout.is_ellipsized() && width > label.width() + 1) {
+            failures.push(format!(
+                "{context}: {text:?} needs {width}x{height} and has {}x{}",
+                label.width(),
+                label.height()
+            ));
+        }
+        // Inside the surface and inside its button. What a scrolled window
+        // holds may run past it downwards, never sideways.
+        match label
+            .ancestor(gtk::ScrolledWindow::static_type())
+            .filter(|scroller| scroller.is_ancestor(root) || scroller == root)
+        {
+            Some(scroller) => {
+                if !within(label.upcast_ref(), &scroller, false) {
+                    failures.push(format!("{context}: {text:?} is cut off at the side"));
+                }
+            }
+            None => {
+                if !within(label.upcast_ref(), root, true) {
+                    failures.push(format!("{context}: {text:?} leaves the surface"));
+                }
+            }
+        }
+        if let Some(button) = label.ancestor(gtk::Button::static_type()) {
+            if !within(label.upcast_ref(), &button, true) {
+                failures.push(format!("{context}: {text:?} leaves its button"));
+            }
+        }
+        texts.push(Text {
+            text,
+            height,
+            ellipsized: layout.is_ellipsized(),
+        });
+    }
+    texts
+}
+
+#[test]
+fn actual_gtk_dialog_and_menu_text_follows_the_text_scale() {
+    if !admitted("TUNA_REQUIRE_TEXT_SCALE") {
+        return;
+    }
+    let app = app("org.tuna.TextScaleProof");
+    let builders: [&dyn Fn() -> Surface; 7] = [
+        &|| run_command(&app),
+        &|| end_session(&app),
+        &|| uninstall(&app),
+        &|| quick_settings(&app),
+        &|| date_menu(&app, 2),
+        &|| clipboard_menu(3),
+        &|| shortcuts(&app, SCREEN),
+    ];
+    let mut failures = Vec::new();
+    for build in builders {
+        set_scale(1.0);
+        // Open before the key changes: the shell follows it live.
+        let surface = build();
+        let before = measure(&surface, 1.0, &mut failures);
+        assert!(!before.is_empty(), "{}: no text", surface.name);
+        set_scale(1.5);
+        let large = measure(&surface, 1.5, &mut failures);
+        set_scale(1.0);
+        let after = measure(&surface, 1.0, &mut failures);
+        let shown: Vec<&str> = before.iter().map(|t| t.text.as_str()).collect();
+        eprintln!("text scale {}: {shown:?}", surface.name);
+        for old in &before {
+            match large.iter().find(|new| new.text == old.text) {
+                Some(new) if new.height <= old.height => failures.push(format!(
+                    "{}: {:?} stays {}px high at text 1.5",
+                    surface.name, old.text, new.height
+                )),
+                Some(new) if new.ellipsized && !old.ellipsized => failures.push(format!(
+                    "{}: {:?} is cut to an ellipsis at text 1.5",
+                    surface.name, old.text
+                )),
+                Some(_) => {}
+                None => failures.push(format!(
+                    "{}: {:?} is gone at text 1.5",
+                    surface.name, old.text
+                )),
+            }
+        }
+        if before != after {
+            failures.push(format!(
+                "{}: the reset did not restore the text: {before:?} then {after:?}",
+                surface.name
+            ));
+        }
+        close(surface);
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    println!("TEXT-SCALE pass Run a Command, end-session and uninstall dialogs, quick settings, date menu, clipboard history and shortcuts overlay: text grows at 1.5 unclipped and returns on reset");
+}
+
+/// The overlay's card in a window of `size`, standing in for its layer.
+fn shortcuts(app: &adw::Application, size: (i32, i32)) -> Surface {
+    let ui = shortcuts_overlay::ShortcutsOverlay::new(app.upcast_ref());
+    ui.reload();
+    let content = ui.take_content();
+    let window = gtk::Window::new();
+    window.set_decorated(false);
+    window.set_default_size(size.0, size.1);
+    window.set_child(Some(&content));
+    window.present();
+    pump(Duration::from_millis(400));
+    Surface {
+        name: "shortcuts overlay",
+        root: window.upcast(),
+        keep: vec![Box::new(ui)],
+    }
+}
+
+/// Every overflowing, bar-showing scroller's vertical bar, against what the
+/// `overlay` setting asks of it. Returns how many were checked.
+fn scrollbars(surface: &Surface, overlay: bool, failures: &mut Vec<String>) -> usize {
+    let mut checked = 0;
+    for scroller in all::<gtk::ScrolledWindow>(&surface.root) {
+        let adjustment = scroller.vadjustment();
+        let policy = scroller.vscrollbar_policy();
+        if !scroller.is_mapped()
+            || matches!(policy, gtk::PolicyType::External | gtk::PolicyType::Never)
+            || adjustment.upper() <= adjustment.page_size() + 1.0
+        {
+            continue;
+        }
+        checked += 1;
+        let context = format!("{} with overlay scrolling {overlay}", surface.name);
+        let bar = scroller.vscrollbar();
+        let content = scroller.child().expect("content");
+        // A bar of its own takes width from the content; an overlay one
+        // is drawn over it.
+        let beside = content.width() < scroller.width();
+        if bar.has_css_class("overlay-indicator") != overlay {
+            failures.push(format!("{context}: the bar's kind did not follow"));
+        }
+        if !overlay && (!bar.is_mapped() || bar.width() == 0 || bar.opacity() == 0.0 || !beside) {
+            failures.push(format!(
+                "{context}: no visible bar beside the content (mapped {}, {}px wide, content {} of {}px)",
+                bar.is_mapped(),
+                bar.width(),
+                content.width(),
+                scroller.width()
+            ));
+        }
+    }
+    checked
+}
+
+#[test]
+fn actual_gtk_scrollbars_follow_overlay_scrolling() {
+    if !admitted("TUNA_REQUIRE_SCROLLBARS") {
+        return;
+    }
+    let app = app("org.tuna.ScrollbarProof");
+    let settings = gtk::Settings::default().expect("GTK settings");
+    let builders: [&dyn Fn() -> Surface; 4] = [
+        &|| date_menu(&app, 24),
+        &|| clipboard_menu(40),
+        &|| shortcuts(&app, (1024, 500)),
+        &|| {
+            let surface = quick_settings(&app);
+            // A short monitor, as the menu's own show handler caps it.
+            for scroller in all::<gtk::ScrolledWindow>(&surface.root) {
+                if scroller.max_content_height() > 0 {
+                    scroller.set_max_content_height(120);
+                }
+            }
+            surface
+        },
+    ];
+    let mut failures = Vec::new();
+    for build in builders {
+        settings.set_gtk_overlay_scrolling(true);
+        let surface = build();
+        pump(Duration::from_millis(300));
+        // The control: GTK's default draws overlay bars.
+        let overlaid = scrollbars(&surface, true, &mut failures);
+        settings.set_gtk_overlay_scrolling(false);
+        pump(Duration::from_millis(300));
+        let shown = scrollbars(&surface, false, &mut failures);
+        eprintln!("scrollbars {}: {shown} overflowing", surface.name);
+        if shown == 0 || shown != overlaid {
+            failures.push(format!(
+                "{}: {overlaid} then {shown} overflowing scrollers",
+                surface.name
+            ));
+        }
+        close(surface);
+    }
+    settings.set_gtk_overlay_scrolling(true);
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    println!("SCROLLBARS pass date menu notifications, clipboard history, shortcuts overlay and quick settings show a bar beside overflowing content with overlay scrolling off");
+}

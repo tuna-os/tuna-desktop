@@ -25,6 +25,11 @@ pub const MENU_RISE: f64 = 6.0;
 /// `BoxPointer.open` grows a menu from 96%.
 pub const MENU_SCALE: f64 = 0.96;
 
+/// The extended-key popup's rise and positioner offset.
+pub use tuna_shell_control::{SUBKEYS_OFFSET, SUBKEYS_RISE};
+/// The CSS class of the extended-key popup's popover.
+pub const SUBKEYS_CLASS: &str = "keyboard-subkeys";
+
 /// One frame of an opening menu. `dy` is for the arrow on top;
 /// [`transform`] turns it to the arrow's side.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -45,6 +50,11 @@ impl Frame {
 /// `BoxPointer.open` at linear progress `t`; without `motion` (Reduced
 /// Motion) only the fade.
 pub fn open(t: f64, motion: bool) -> Frame {
+    open_rising(t, motion, MENU_RISE)
+}
+
+/// [`open`] for a menu whose arrow rises `rise` pixels.
+pub fn open_rising(t: f64, motion: bool, rise: f64) -> Frame {
     let left = 1.0 - t.clamp(0.0, 1.0);
     // Clutter's EASE_OUT_QUAD.
     let e = 1.0 - left * left;
@@ -56,8 +66,17 @@ pub fn open(t: f64, motion: bool) -> Frame {
     }
     Frame {
         opacity: e,
-        dy: -MENU_RISE * (1.0 - e),
+        dy: -rise * (1.0 - e),
         scale: MENU_SCALE + (1.0 - MENU_SCALE) * e,
+    }
+}
+
+/// How far `popover` rises: the extended-key popup further than a menu.
+pub fn rise_of(popover: &impl IsA<gtk::Widget>) -> f64 {
+    if popover.has_css_class(SUBKEYS_CLASS) {
+        SUBKEYS_RISE
+    } else {
+        MENU_RISE
     }
 }
 
@@ -238,12 +257,13 @@ impl BoxPointerPopover {
         let motion = policy.allows_motion();
         let duration = Duration::from_secs_f64(policy.adjust_ms(MENU_MS) / 1000.0);
         trace(format_args!("open motion={motion}"));
+        let rise = rise_of(self);
         if duration.is_zero() {
             self.show_frame(Frame::REST);
             trace(format_args!("instant"));
             return;
         }
-        self.show_frame(open(0.0, motion));
+        self.show_frame(open_rising(0.0, motion, rise));
         // The clock starts with the first frame, as Clutter's does.
         let started = Cell::new(None);
         self.add_tick_callback(move |popover, _| {
@@ -255,7 +275,7 @@ impl BoxPointerPopover {
             started.set(Some(start));
             let elapsed = now.duration_since(start);
             let t = elapsed.as_secs_f64() / duration.as_secs_f64();
-            popover.show_frame(open(t, motion));
+            popover.show_frame(open_rising(t, motion, rise));
             if t < 1.0 {
                 return glib::ControlFlow::Continue;
             }

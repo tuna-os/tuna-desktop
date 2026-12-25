@@ -2756,6 +2756,13 @@ jobs:
         run: |
           cargo test --locked -p tuna-shell-gtk --test shell_fonts --no-run
           env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET dbus-run-session -- xvfb-run -a env GDK_BACKEND=x11 TUNA_REQUIRE_DISPLAY=1 cargo test --locked -p tuna-shell-gtk --test shell_fonts -- --test-threads=1 --nocapture
+      # Always-visible scrollbars (P-A11Y-05, #351) in the Extensions
+      # window; the shell's own surfaces are admitted by the gtk-shell job.
+      - name: Prove the Extensions window's scrollbar follows overlay scrolling
+        if: matrix.shard == 1
+        run: |
+          cargo test --locked -p tuna-shell-gtk --bin tuna-extensions --no-run
+          env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET dbus-run-session -- xvfb-run -a env GDK_BACKEND=x11 TUNA_REQUIRE_SCROLLBARS=1 cargo test --locked -p tuna-shell-gtk --bin tuna-extensions tests::actual_gtk_window_scrollbar_follows_overlay_scrolling -- --exact --test-threads=1 --nocapture
       # High Contrast (P-A11Y-05, #351): its stylesheet parses, and turning
       # the key on and off changes and restores the pixels of real GTK
       # widgets without moving them. G-A11Y-HIGH-CONTRAST reads the shell's.
@@ -3489,15 +3496,17 @@ jobs:
               ('run-dialog-role', 'TUNA_REQUIRE_RUN_DIALOG_GTK=1', 'run_dialog::tests::actual_gtk_card_is_a_dialog_to_assistive_technology', 'RUN-DIALOG-ROLE pass ', 'actual GTK Run a Command card role under private X11 (#352); what Orca says of the running shell is proven by G-ORCA-SPEECH-DIALOG'),
               ('notify-stack', 'TUNA_REQUIRE_NOTIFY_UI=1', 'notify::gtk_action_lifecycle_tests::actual_gtk_captured_actions_obey_resident_lifecycle', 'NOTIFY-STACK pass ', 'actual GTK calendar message list layout under private X11 (#1561): an overflowing list keeps every message at its natural height without overlap; the layer-shell date menu on hardware was checked by hand'),
               ('shortcuts-layout', 'TUNA_REQUIRE_SHORTCUTS_LAYOUT=1', 'shortcuts_overlay::gtk_layout_tests::actual_gtk_card_fits_small_outputs_and_large_text', 'SHORTCUTS-LAYOUT pass ', 'actual GTK shortcuts overlay card laid out in windows of 1920x1080, 1280x800 and 1024x768 at text scale 1, and of the two smaller sizes at 1.5, under a private 1920x1080 X11 screen (#2245); the layer surface with Large Text is proven by G-SHORTCUTS-OVERLAY'),
+              ('text-scale', 'TUNA_REQUIRE_TEXT_SCALE=1', 'a11y_text_tests::actual_gtk_dialog_and_menu_text_follows_the_text_scale', 'TEXT-SCALE pass ', 'actual GTK shell dialogs and menus under a private 1920x1080 X11 screen, at text scale 1, 1.5 and 1 again (#351); the Run a Command dialog of the running shell is proven by G-A11Y-TEXT-SIZE'),
+              ('scrollbars', 'TUNA_REQUIRE_SCROLLBARS=1', 'a11y_text_tests::actual_gtk_scrollbars_follow_overlay_scrolling', 'SCROLLBARS pass ', 'actual GTK shell menus and the shortcuts card under a private 1920x1080 X11 screen with gtk-overlay-scrolling set directly (#351); no scrollbar of the running shell is captured'),
               ('remote-access-indicator', 'TUNA_REQUIRE_REMOTE_ACCESS_INDICATOR=1', 'remote_access::tests::actual_gtk_indicator_shows_stops_and_hides', 'REMOTE-ACCESS-INDICATOR pass ', 'actual GTK button and icon visibility, Stop clicks and the five-second GLib hold under private X11; the compositor grants and the real Stop are proven by G-REMOTE-ACCESS-INDICATOR and R-REMOTE-INDICATOR'),
               ('screenshot-request', 'TUNA_REQUIRE_SCREENSHOT_REQUEST=1', 'screenshot_ui::tests::actual_gtk_ui_keeps_an_apps_request', 'SCREENSHOT-REQUEST pass ', 'actual GTK screenshot UI under private X11 with stand-ins for the frozen screen and the focused window picture (#590); the layer surface, the portal and real input are proven by V-PORTAL-INTERACTIVE and G-SCREENSHOT-INTERACTIVE-OFF'),
           ]
           for name, admit, test, marker, scope in proofs:
               artifacts = pathlib.Path('gtk-shell-artifacts') / name
               artifacts.mkdir(parents=True, exist_ok=False)
-              # shortcuts-layout opens a 1920x1080 window, which GTK clamps to
+              # These open windows of up to 1920x1080, which GTK clamps to
               # a smaller screen; the others keep xvfb-run's default.
-              screen = ['-s', '-screen 0 1920x1080x24'] if name == 'shortcuts-layout' else []
+              screen = ['-s', '-screen 0 1920x1080x24'] if name in ('shortcuts-layout', 'text-scale', 'scrollbars') else []
               argv = ['env', '-u', 'WAYLAND_DISPLAY', '-u', 'WAYLAND_SOCKET', 'dbus-run-session', '--', 'xvfb-run', '-a', *screen, 'env', 'GDK_BACKEND=x11', admit, str(binary), test, '--exact', '--include-ignored', '--test-threads=1', '--nocapture']
               with (artifacts / 'output.txt').open('w') as output:
                   child = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT, start_new_session=True)
@@ -4690,7 +4699,7 @@ jobs:
           test -r /dev/dri/renderD128 && test -w /dev/dri/renderD128
       - uses: sigstore/cosign-installer@v4.1.4
         with:
-          cosign-release: v3.1.6
+          cosign-release: v3.1.7
       - name: Resolve and verify the current native media base before product selection
         id: native-base
         if: matrix.profile == 'lifecycle' || matrix.profile == 'integration' || matrix.profile == 'autotz' || matrix.profile == 'suite-search' || matrix.profile == 'colour' || matrix.profile == 'explicit-sync'
@@ -5309,7 +5318,7 @@ jobs:
       - run: scripts/ci-apt-get update -qq && scripts/ci-apt-get install -y --no-install-recommends zstd
       - uses: sigstore/cosign-installer@v4.1.4
         with:
-          cosign-release: v3.1.6
+          cosign-release: v3.1.7
       - name: Resolve and verify the current native media base
         run: *vm-native-base
       - name: Build the Marlin Tuna Desktop image and the VM test layer
@@ -5752,6 +5761,8 @@ jobs:
             --assertions ledger-in/gtk-shell/scale/assertions.txt \
             --assertions ledger-in/gtk-shell/shortcuts-overlay/assertions.txt \
             --assertions ledger-in/gtk-shell/shortcuts-layout/assertions.txt \
+            --assertions ledger-in/gtk-shell/text-scale/assertions.txt \
+            --assertions ledger-in/gtk-shell/scrollbars/assertions.txt \
             --assertions ledger-in/gtk-shell/magnifier/assertions.txt \
             --assertions ledger-in/gtk-shell/magnifier-scroll/assertions.txt \
             --assertions ledger-in/gtk-shell/capture-exclusion/assertions.txt \

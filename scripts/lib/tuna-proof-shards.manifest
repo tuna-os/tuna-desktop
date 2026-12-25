@@ -30,6 +30,7 @@ gtk-shell	assertions.txt	G-A11Y-SECONDARY
 gtk-shell	assertions.txt	G-A11Y-SHORTCUTS
 gtk-shell	assertions.txt	G-A11Y-SLOW
 gtk-shell	assertions.txt	G-A11Y-STICKY
+gtk-shell	assertions.txt	G-A11Y-TEXT-SIZE
 gtk-shell	assertions.txt	G-ACCEL
 gtk-shell	assertions.txt	G-ACCENT-COLOR
 gtk-shell	assertions.txt	G-ACCENT-COLOR-RESTART
@@ -887,6 +888,8 @@ gtk-shell	shake/assertions.txt	G-SHAKE-REDUCED
 gtk-shell	shake/assertions.txt	G-SHELL-CAIRO
 gtk-shell	shake/assertions.txt	G-SHELL-STABLE
 gtk-shell	shortcuts-layout/assertions.txt	SHORTCUTS-LAYOUT
+gtk-shell	scrollbars/assertions.txt	SCROLLBARS
+gtk-shell	text-scale/assertions.txt	TEXT-SCALE
 gtk-shell	shortcuts-overlay/assertions.txt	G-SHELL-CAIRO
 gtk-shell	shortcuts-overlay/assertions.txt	G-SHORTCUTS-OVERLAY
 gtk-shell	slow-portal/assertions.txt	P-NO-PORTAL
@@ -910,8 +913,10 @@ gtk-shell	thunderbolt/assertions.txt	G-THUNDERBOLT-UNAUTHORIZED
 gtk-shell	welcome/assertions.txt	G-SHELL-CAIRO
 gtk-shell	welcome/assertions.txt	G-SHELL-RESTART-IN-PLACE
 gtk-shell	welcome/assertions.txt	G-SHELL-STABLE
+gtk-shell	welcome/assertions.txt	G-TUNA-TOUR
 gtk-shell	welcome/assertions.txt	G-WELCOME-DIALOG
 gtk-shell	welcome/assertions.txt	G-WELCOME-NO-TOUR
+gtk-shell	welcome/assertions.txt	G-WELCOME-OFFERS
 gtk-shell	welcome/assertions.txt	G-WELCOME-ONCE
 gtk-shell	welcome/assertions.txt	G-WELCOME-TOUR
 gtk-shell	window-attention/assertions.txt	G-SHELL-CAIRO
