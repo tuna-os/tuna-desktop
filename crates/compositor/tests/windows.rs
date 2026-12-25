@@ -25759,6 +25759,62 @@ fn mosaic_events_leave_out_dragging_a_floated_window() {
     assert_eq!(o.tick(), []);
 }
 
+/// Maximize alpha over the primary and send beta to a new output right of
+/// it, which leaves the primary's held layout still listing beta.
+fn mosaic_move_beta_off_a_covered_output(o: &mut MosaicObserved, size: (i32, i32)) {
+    o.f.comp.state.add_output("secondary", None, size.0, size.1);
+    assert_eq!(o.tick(), []);
+    let (a, b) = (o.f.id_a, o.f.id_b);
+    assert!(o.f.manager.set_maximized(&mut o.f.comp.state, a, true));
+    assert_eq!(o.tick(), []);
+    let action = tuna_shell_control::WindowAction::MoveToMonitor {
+        direction: tuna_shell_control::Direction::Right,
+    };
+    assert!(o.f.manager.window_action(&mut o.f.comp.state, b, action));
+}
+
+#[test]
+fn mosaic_events_report_a_window_that_leaves_a_covered_output_once() {
+    let mut o = MosaicObserved::new();
+    assert!(o.f.manager.resize_window(o.f.id_a, 100, 100));
+    fix_beta_size(&mut o.f, (1100, 200));
+    assert_eq!(o.tick(), []);
+    mosaic_move_beta_off_a_covered_output(&mut o, (1024, 768));
+    assert_eq!(o.tick(), [MosaicEvent::WindowOverflowed]);
+    for _ in 0..3 {
+        assert_eq!(o.tick(), []);
+    }
+}
+
+#[test]
+fn mosaic_events_report_no_overflow_for_a_window_that_finds_room_elsewhere() {
+    let mut o = MosaicObserved::new();
+    fix_beta_size(&mut o.f, (1000, 600));
+    assert_eq!(o.tick(), [MosaicEvent::WindowOverflowed]);
+    mosaic_move_beta_off_a_covered_output(&mut o, (1920, 1080));
+    for _ in 0..3 {
+        assert_eq!(o.tick(), []);
+    }
+}
+
+#[test]
+fn mosaic_events_report_a_window_on_all_workspaces_overflowing_once() {
+    let mut o = MosaicObserved::new();
+    let sticky = tuna_shell_control::WindowAction::ToggleSticky;
+    let b = o.f.id_b;
+    assert!(o.f.manager.window_action(&mut o.f.comp.state, b, sticky));
+    assert_eq!(o.tick(), []);
+    // No room for it beside alpha, but plenty on the next workspace.
+    fix_beta_size(&mut o.f, (1000, 600));
+    assert_eq!(o.tick(), [MosaicEvent::WindowOverflowed]);
+    for _ in 0..2 {
+        assert!(o.f.manager.switch_workspace(&mut o.f.comp.state, 1));
+        assert_eq!(o.tick(), []);
+        assert!(o.f.manager.switch_workspace(&mut o.f.comp.state, 0));
+        assert_eq!(o.tick(), []);
+    }
+}
+
 #[test]
 fn mosaic_events_report_leaving_mosaic_once_and_nothing_in_scroll_mode() {
     let mut o = MosaicObserved::new();

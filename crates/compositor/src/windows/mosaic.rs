@@ -1128,10 +1128,13 @@ impl WindowManager {
             })
             .map(|(id, _)| *id)
             .collect();
-        // Only the active workspace's layout is up to date.
+        // Only the active workspace's layout is up to date, and not where
+        // a covering window holds it: it may list windows that have left.
         let laid_out = || {
             let outputs = self.mosaic.outputs.values();
-            outputs.filter_map(|layout| layout.last.get(&active))
+            outputs
+                .filter(|layout| !layout.covered.contains_key(&active))
+                .filter_map(|layout| layout.last.get(&active))
         };
         let here = |id: &u64| arranged.contains(id) && self.mosaic_workspace(*id) == Some(active);
         let tiled = laid_out()
@@ -1151,6 +1154,12 @@ impl WindowManager {
                 .collect(),
             tiled,
             overflowed,
+            workspace: active,
+            everywhere: arranged
+                .iter()
+                .copied()
+                .filter(|id| self.on_all_workspaces(*id))
+                .collect(),
             arranged,
             drops: self.mosaic.drops,
             grabbed: self.grab_active(),

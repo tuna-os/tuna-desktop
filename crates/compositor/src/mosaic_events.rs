@@ -20,6 +20,10 @@ pub struct Snapshot {
     pub tiled: BTreeSet<u64>,
     /// The active workspace's windows that did not fit, as last laid out.
     pub overflowed: BTreeSet<u64>,
+    /// The active workspace.
+    pub workspace: u32,
+    /// The arranged windows that are on all workspaces.
+    pub everywhere: BTreeSet<u64>,
     /// How often the user let go of a dragged window.
     pub drops: u64,
     /// A window is being moved or resized: the layout waits for it.
@@ -75,6 +79,12 @@ impl MosaicEvents {
         }
         let closed = last.arranged.iter().any(|id| !now.windows.contains(id));
         let dropped = now.drops != last.drops;
+        // A window on all workspaces may fit one and not the next: what
+        // switching shows of it is laid out anew, not news.
+        if now.workspace != last.workspace {
+            self.fits
+                .retain(|id, fit| *fit == Fit::New || !now.everywhere.contains(id));
+        }
         let mut opened = false;
         for id in now.arranged.difference(&last.arranged) {
             // Not one back from being minimized, floated or maximized.
@@ -196,6 +206,26 @@ mod tests {
         // One first laid out when the user gets there.
         let mut events = after(with(layout(&[1], &[2]), away));
         check(&mut events, layout(&[1], &[2]), &[]);
+    }
+
+    #[test]
+    fn switching_tells_nothing_of_a_window_on_all_workspaces() {
+        let on = |workspace: u32, mut snapshot: Snapshot| {
+            snapshot.workspace = workspace;
+            snapshot.everywhere.insert(1);
+            snapshot
+        };
+        let mut events = after(on(0, layout(&[1], &[])));
+        for _ in 0..2 {
+            check(&mut events, on(1, layout(&[], &[1])), &[]);
+            check(&mut events, on(0, layout(&[1], &[])), &[]);
+        }
+        // Running out of room where the user is still counts.
+        check(
+            &mut events,
+            on(0, layout(&[], &[1])),
+            &[E::WindowOverflowed],
+        );
     }
 
     #[test]
