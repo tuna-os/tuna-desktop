@@ -81,6 +81,9 @@ Share of visibly different pixels, at 1280×800 and scale 1, drawn with Mesa's s
 | clipboard | – | 4.2 | 6.0 |
 | store-pages | – | 2.7 | 4.0 |
 | uninstall | – | 5.2 | 7.3 |
+| screen-time-limit | – | 3.8 | 5.4 |
+| screen-time-gray | – | 0.2 | 0.8 |
+| break | – | 4.9 | 6.9 |
 
 "First" for quick settings, search, the app grid and the switcher also includes a wrong crop,
 broken search and a different choice of apps, not only looks.

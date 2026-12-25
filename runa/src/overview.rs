@@ -149,7 +149,7 @@ impl Search {
         }
         let behind = self.selected - found.len();
         if let Some((program, hit)) = results::listed(&self.session).nth(behind) {
-            let open = Do::Result(program, hit.id.clone());
+            let open = Do::Result(program.clone(), hit.id.clone());
             self.cmds.send(Cmd::Launcher(open));
         }
     }

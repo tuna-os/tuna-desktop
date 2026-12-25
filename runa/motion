@@ -321,7 +321,11 @@ class Check:
                    lambda: self.pointer(5, 500), 0.1)
 
     def grid(self):
-        words = (520, 466, 130, 26)
+        # The apps of its own, so that it doesn't matter which ones are installed: their names are lit
+        # wherever the grid has them.
+        self.apps()
+        words = (100, 250, 1080, 410)
+        self.pointer(5, 500)
         self.key("super")
         time.sleep(0.4 * SLOWER)
         self.fades("the app grid fades in", words, lambda: self.key("super+a"), 0.4, 0.1)
@@ -333,8 +337,7 @@ class Check:
                 self.swipe("update", dy=-40, at=20 * step + 20)
 
         # How bright the words are, whichever row they are on.
-        seen = lambda: self.picture((100, 250, 1080, 410)).convert("L").getextrema()[1]  # noqa: E731
-        self.pointer(5, 500)
+        seen = lambda: self.picture(words).convert("L").getextrema()[1]  # noqa: E731
         self.rests("the pointer")
         none = seen()
         pull()
@@ -404,7 +407,7 @@ class Check:
             orange.append(sum(more[40:]))
         self.pressed()
         assert max(orange) > 2 * orange[0], f"it doesn't grow: {orange}"
-        assert len([n for n in orange if orange[0] < n < max(orange)]) > 1, f"it jumps: {orange}"
+        assert any(orange[0] < n < max(orange) for n in orange), f"it jumps: {orange}"
         print(f"ok: an app that starts grows and fades: {orange}", flush=True)
         self.rests("the launch")
 

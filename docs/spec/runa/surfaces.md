@@ -5,11 +5,11 @@ shortcuts. "Missing" is against `tuna-shell-gtk`.
 
 | Surface | Done | Missing |
 |---|---|---|
-| Top bar | Activities with workspace dots, clock in GNOME's formats, input source with its menu, accessibility and system buttons, other programs' [tray icons](#tray-icons) with their menus, what uses the microphone, the camera, the screen or the location, Stop Screen Sharing, the recording that goes on, a Thunderbolt device that is looked at, the battery with its percentage or as a [gauge](#battery-gauge), the kinds of hover click, and the smaller indicators | Extensions |
-| Quick settings | Sound with its inputs and outputs and the sound when the volume changes, microphone, brightness with Automatic Screen Brightness, keyboard backlight, networks, mobile networks, Bluetooth, airplane mode, Auto Rotate, power mode, printers, window layouts, updates, Dark Style, Night Light, Do Not Disturb, Caffeine, [cloud drives](#cloud-drives), screenshot, Tuna Settings, lock, power menu with [Switch User…](#leaving); the user's own order and hidden toggles, with [their editor](#quick-settings) | |
+| Top bar | Activities with workspace dots, clock in GNOME's formats, input source with its menu, accessibility and system buttons, other programs' [tray icons](#tray-icons) with their menus, the buttons and menus of [extensions](#extensions), what uses the microphone, the camera, the screen or the location, Stop Screen Sharing, the recording that goes on, a Thunderbolt device that is looked at, the battery with its percentage or as a [gauge](#battery-gauge), the kinds of hover click, and the smaller indicators | |
+| Quick settings | Sound with its inputs and outputs and the sound when the volume changes, microphone, brightness with Automatic Screen Brightness, keyboard backlight, networks, mobile networks, Bluetooth, airplane mode, Auto Rotate, power mode, printers, window layouts, updates, Dark Style, Night Light, Do Not Disturb, Caffeine, [cloud drives](#cloud-drives), screenshot, Tuna Settings, lock, power menu with [Switch User…](#leaving); the user's own order and hidden toggles, with [their editor](#quick-settings); the toggles of [extensions](#extensions) | |
 | Calendar | Month in the user's language and week order, with week numbers for who wants them (`show-weekdate`), pick a day, its events, world clocks, weather; notifications grouped per app, with pictures, markup and links, Clear; media players with cover art | |
 | Banners | Text with markup and links, picture, actions, inline reply, expand, close, sound, per-app settings; critical ones stay, and one waits for a user who is away; Super+N opens it and goes to it; [the shell's own](#what-the-shell-tells) for windows, drives and login pages | |
-| Search | Installed apps, ranked as the GTK shell does, by some of their letters too with `org.tuna.shell.search fuzzy-app-search`; search providers in GNOME's order and with its settings, which include the calculator and Settings | Results of extensions |
+| Search | Installed apps, ranked as the GTK shell does, by some of their letters too with `org.tuna.shell.search fuzzy-app-search`; search providers in GNOME's order and with its settings, which include the calculator and Settings; the results of [extensions](#extensions) | |
 | Dash | Pinned and running apps, running dots, Show Apps, menus, names, dragging to pin, move and unpin, [counts and progress](#counts-on-icons) of apps; as a [dock](#dock); [store pages and Uninstall](#apps-from-the-store) for Flatpak apps | |
 | App grid | Pages by wheel, keys, arrows and dots, and that follow fingers on a touchpad; folders; menus; dragging to move, with the others moving aside, to make and fill folders, and to the dash | Swiping pages on a touch screen, dropping on another monitor |
 | Window previews | Icon, title and close button, which fade in; keyboard navigation | |
@@ -211,8 +211,9 @@ shell translates.
 (`crates/shell-gtk/src/quick_layout.rs`, `docs/settings-map.md`). With `editable`, `layout` is their
 order, `hidden` is what isn't shown, and an Edit button puts the editor (`runa/src/tiles.rs`) in the
 place of the toggles. It shows a change before the settings have it. The order and the
-hidden toggles stay stored, but don't count, while `editable` is off. Ids that Runa doesn't know, of
-extensions, keep their place.
+hidden toggles stay stored, but don't count, while `editable` is off. The toggles of
+extensions come after the shell's own until the user moves them. Ids that Runa doesn't know, of
+extensions that are off, keep their place.
 
 ## Leaving
 
@@ -231,6 +232,32 @@ battery may not last for that. Logging out names the user.
 The rules, and what is asked of logind, AccountsService, GDM and gnome-software, are the GTK shell's
 files (`user_switch.rs` and `end_session.rs` in `crates/shell-gtk/src`). `runa/leaving` checks all of
 it with stand-ins for these services. It was never tried with a real GDM and two accounts.
+
+## Screen time and breaks
+
+GNOME Settings' Wellbeing panel is in effect. The rules, and the history in
+`~/.local/share/gnome-shell/session-active-history.json`, are the GTK shell's file (`wellbeing.rs`);
+`runa/src/screen_time.rs` has the rest:
+
+- **The daily limit** is announced ten minutes before. Once it is reached there is a notification, and
+  the screen turns gray where that is wanted. So does GNOME 52's bedtime.
+- **Breaks** for the eyes and for moving are announced, counted down in the last minute on the
+  on-screen display, and then due, with Take, Delay and Skip on the banner. As in the GTK shell they
+  are gone with the banner, where GNOME keeps them in the list. In a break the screen darkens or
+  locks and a sound tells its end, as the settings say.
+- The countdown stays up until the break. The GTK shell's goes away for half a second between two
+  numbers.
+- Both are said in the user's language, where GNOME has the words. The GTK shell says them in English.
+  Bedtime is in English in both.
+- Runa ends the count when the compositor goes. When Runa itself is ended first, the
+  time until the next login may count as use. That is so in the GTK shell too.
+
+**Missing: what a parent allows** (malcontent's limits for a child's account). Such a limit covers the
+session with a shield that asks for the parent's permission. That belongs to the lock screen, which is
+still waiting for its [review](lock-screen.md). A child's limit is **not** kept in Runa, and the
+time spent in it isn't reported to malcontent.
+
+`runa/wellbeing` checks this.
 
 ## Settings the compositor carries out
 
@@ -303,14 +330,47 @@ Who may call `org.gnome.Shell` is the GTK shell's own list, in the same file
 | `org.gnome.Shell.Brightness` (dimming when idle) | The same code as the GTK shell |
 | `org.gnome.Shell.Wacom.PadOsd` | The same code as the GTK shell |
 | `org.kde.StatusNotifierWatcher` | The same code as the GTK shell, while the tray is on |
+| `org.tuna.Shell.Extensions` | The same code as the GTK shell |
 | `org.tunaos.compass.Shell.Windows` (Compass's windows) | The same code as the GTK shell: the apps of `org.tuna.shell.launcher list-windows-allowed-clients` get the list, others are asked about once |
 | `org.tuna.Shell.ClipboardHistory1` | The compositor's, with either shell. Runa asks the user once for each app |
 | `com.canonical.Unity.LauncherEntry` | The same code as the GTK shell |
 | `org.gnome.Shell.Screencast` | The same code as the GTK shell: [every caller is refused](#recording) |
-| Extensions | Missing |
 | `org.gtk.MountOperationHandler` | Missing. It asks for passwords |
 | `org.gnome.ScreenSaver`, which locks the session | The same code as the GTK shell |
 | The portal for the camera and microphone switches | Missing. It is about consent to capture |
+
+## Extensions
+
+[Tuna's extensions](../../extensions.md) are programs of their own that Runa starts and draws for.
+Everything that decides what one may do is the same code in both shells: `crates/extension` reads
+the manifests, checks each message and puts the program in its sandbox, and
+`crates/shell-gtk/src/extensions/host.rs` has the settings, the user's consent, restarts, safe mode
+and `org.tuna.Shell.Extensions`. `host.rs` knows no toolkit. It tells a `View` what to draw, which is
+`runa/src/ext.rs` here, and only what the broker let through gets there.
+
+| What an extension can have | Where |
+|---|---|
+| A button or a menu in the top bar | Where GNOME would put it (`ext::arranged`); the compositor hears where Activities is then |
+| An icon among the system's | After the shell's own |
+| A toggle, with a menu | Quick settings, where the user can move and hide it |
+| Results in search | Ahead of other programs', and only for text that starts with its word |
+| Notifications | As those of apps |
+| A mark on the power button | `ext_view::marked` |
+| To stand for a program in the tray | That program's icon hides while the extension runs |
+
+A press goes out with the number of what was drawn. If that is gone or can't be pressed by then,
+nothing happens. A row that copies something is copied when it is pressed, never before. In quick
+settings, choosing a row leaves the menu open, as in the GTK shell.
+
+`runa/extensions` tries all of it in a session: the four extensions that Ohio switches on, against
+stand-ins for what they are about, and ones that hang, flood, crash, lie about who they are or send
+what they may not.
+
+Different from the GTK shell, in menus of the top bar: separators have GNOME's height, headings and
+second lines are dimmed, and what is chosen has a check mark, all as in quick settings.
+
+An icon can ask for attention with a colour (`tone`), and a screen reader says it. The colours are
+libadwaita's on a dark ground (`ext_view::tint`).
 
 ## Rules for new surfaces
 
