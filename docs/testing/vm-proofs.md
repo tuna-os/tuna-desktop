@@ -643,6 +643,10 @@ workspace switch B's must be unchanged. It then turns
 `workspaces-only-on-primary` off, checks each column again, and checks that
 both are in A's once B is unplugged. It then turns both back.
 
+`H-SCROLL-REPLUG` plugs B to the right of A, turns scroll mode on and reads
+the state's `strips` list. It must be the same again after B is unplugged and
+plugged back, and after both connectors are.
+
 Last, with A, B and C in a row, `H-TABLET-CYCLE` (P-IN-05) rests the pen of
 an emulated Wacom Intuos Pro M (`scripts/lib/tuna-uinput-tablet.py
 intuos-pro-m`) on the desktop and presses its upper button, which a private

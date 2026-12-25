@@ -28437,3 +28437,195 @@ fn a_window_of_a_secondary_column_goes_to_no_other_workspace() {
         whole(&mut f, "relative");
     }
 }
+
+fn strip_hotplug(f: &mut ThreeFixture, change: impl FnOnce(&mut tuna_compositor::State)) {
+    let before = f.comp.state.output_slices();
+    change(&mut f.comp.state);
+    f.manager
+        .relocate_for_monitors_changed(&f.comp.state, &before);
+    f.manager.reapply_derived_layouts(&mut f.comp.state);
+    f.manager.reconcile(&mut f.comp.state);
+}
+
+/// ADR 0019 slice 4: every row of "When outputs change". Columns go home on
+/// a replug with their order, widths, tabs and heights, and views are kept.
+#[test]
+fn strips_survive_unplug_replug_primary_and_scale_changes() {
+    for only_on_primary in [true, false] {
+        let mut f = three_windows();
+        f.manager.set_motion_allowed(false);
+        f.manager.apply_workspace_policy(
+            &mut f.comp.state,
+            tuna_shell_control::WorkspacePolicy {
+                only_on_primary,
+                ..Default::default()
+            },
+        );
+        f.comp.state.add_output("secondary", None, 1024, 768);
+        f.comp.state.set_output_location("secondary", (1280, 0));
+        let mut clients = Vec::new();
+        let mut ids = vec![f.id_a, f.id_b, f.id_c];
+        // Four windows on the primary, then four more, moved across.
+        for title in ["d", "e", "f", "g", "h"] {
+            let (conn, mut queue, mut client) = connect(&mut f.comp);
+            map_toplevel(&mut f.comp, &conn, &mut queue, &mut client, title);
+            f.manager.reconcile(&mut f.comp.state);
+            let window = f.manager.model().windows().find(|w| w.title == title);
+            ids.push(window.unwrap().id);
+            clients.push((conn, queue, client));
+        }
+        for id in &ids[4..] {
+            assert!(f.manager.window_action(
+                &mut f.comp.state,
+                *id,
+                tuna_shell_control::WindowAction::MoveToMonitor {
+                    direction: tuna_shell_control::Direction::Right,
+                },
+            ));
+        }
+        assert!(f.manager.set_scroll(&mut f.comp.state, true));
+        // A tabbed column of two on each output, and a full-width column.
+        for first in [ids[0], ids[4]] {
+            assert!(f.manager.focus(&mut f.comp.state, Some(first)));
+            chord3(&mut f, &[SUPER_LEFT_KEYCODE, HOME_KEYCODE]);
+            chord3(&mut f, &[SUPER_LEFT_KEYCODE, I_KEYCODE]);
+            chord3(&mut f, &[SUPER_LEFT_KEYCODE, W_KEYCODE]);
+            chord3(&mut f, &[SUPER_LEFT_KEYCODE, END_KEYCODE]);
+            chord3(&mut f, &[SUPER_LEFT_KEYCODE, F_KEYCODE]);
+        }
+        // A height of its own on each output.
+        for id in [ids[3], ids[6]] {
+            assert!(f.manager.focus(&mut f.comp.state, Some(id)));
+            chord3(&mut f, &SHORTER_CHORD);
+        }
+        strip_hotplug(&mut f, |_| {});
+        for id in [ids[3], ids[6]] {
+            assert!(f.manager.geometry(id).unwrap().size.h < 704, "{id}");
+        }
+
+        type Seen = (serde_json::Value, Vec<Option<Rectangle<i32, Logical>>>);
+        let seen = |f: &ThreeFixture| -> Seen {
+            (
+                f.manager.strips_summary(),
+                ids.iter().map(|id| f.manager.geometry(*id)).collect(),
+            )
+        };
+        let columns = |f: &ThreeFixture, output: &str| -> Vec<serde_json::Value> {
+            let strips = f.manager.strips_summary();
+            let strips = strips.as_array().unwrap().iter();
+            strips
+                .filter(|strip| strip["output"] == output)
+                .flat_map(|strip| strip["columns"].as_array().unwrap().clone())
+                .collect()
+        };
+        let before = seen(&f);
+        let (first, second) = (columns(&f, "tuna-0"), columns(&f, "secondary"));
+        assert_eq!((first.len(), second.len()), (3, 3), "{}", before.0);
+        let offsets: Vec<f64> = before
+            .0
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|strip| strip["offset"].as_f64().unwrap())
+            .collect();
+        assert!(
+            offsets.iter().filter(|o| **o > 0.0).count() >= 2,
+            "{}",
+            before.0
+        );
+
+        // Unplug and replug the secondary, the focus not on it.
+        assert!(f.manager.focus(&mut f.comp.state, Some(ids[3])));
+        strip_hotplug(&mut f, |_| {});
+        let before = seen(&f);
+        let offset = f.manager.strip_offset();
+        strip_hotplug(&mut f, |state| assert!(state.remove_output("secondary")));
+        assert_eq!(
+            columns(&f, "tuna-0"),
+            [first.clone(), second.clone()].concat(),
+            "appended, {only_on_primary}"
+        );
+        assert_eq!(f.manager.strip_offset(), offset);
+        let replug = |f: &mut ThreeFixture| {
+            strip_hotplug(f, |state| {
+                state.add_output("secondary", None, 1024, 768);
+                state.set_output_location("secondary", (1280, 0));
+            });
+        };
+        replug(&mut f);
+        assert_eq!(seen(&f), before, "replug, {only_on_primary}");
+
+        // A primary change moves no column, and back again is the same.
+        for name in ["secondary", "tuna-0"] {
+            strip_hotplug(&mut f, |state| assert!(state.set_primary(name)));
+            assert_eq!(columns(&f, "tuna-0"), first, "{name} primary");
+            assert_eq!(columns(&f, "secondary"), second, "{name} primary");
+        }
+        let before = seen(&f);
+
+        // A scale change and back.
+        strip_hotplug(&mut f, |state| {
+            state.add_output("secondary", None, 800, 600);
+        });
+        assert_eq!(columns(&f, "secondary"), second);
+        replug(&mut f);
+        assert_eq!(seen(&f), before, "scale, {only_on_primary}");
+
+        // Everything unplugged; either output may come back first.
+        for primary_first in [true, false] {
+            strip_hotplug(&mut f, |state| {
+                assert!(state.remove_output("secondary"));
+                assert!(state.remove_output("tuna-0"));
+            });
+            if primary_first {
+                strip_hotplug(&mut f, |state| state.add_output("tuna-0", None, 1280, 800));
+                replug(&mut f);
+            } else {
+                replug(&mut f);
+                assert_eq!(columns(&f, "secondary").len(), 6, "no column lost");
+                strip_hotplug(&mut f, |state| {
+                    state.add_output("tuna-0", None, 1280, 800);
+                    assert!(state.set_primary("tuna-0"));
+                });
+            }
+            assert_eq!(columns(&f, "tuna-0"), first, "{primary_first}");
+            assert_eq!(columns(&f, "secondary"), second, "{primary_first}");
+            if primary_first {
+                assert_eq!(seen(&f), before, "all unplugged, {only_on_primary}");
+            }
+        }
+
+        // The primary unplugged and back.
+        let before = seen(&f);
+        strip_hotplug(&mut f, |state| assert!(state.remove_output("tuna-0")));
+        assert_eq!(columns(&f, "secondary").len(), 6);
+        strip_hotplug(&mut f, |state| {
+            state.add_output("tuna-0", None, 1280, 800);
+            assert!(state.set_primary("tuna-0"));
+        });
+        assert_eq!(seen(&f), before, "primary replug, {only_on_primary}");
+
+        // A window that joins a column of the primary's own while its output
+        // is away takes that column's home, and does not return.
+        strip_hotplug(&mut f, |state| assert!(state.remove_output("secondary")));
+        assert!(f.manager.focus(&mut f.comp.state, Some(ids[3])));
+        chord3(&mut f, &[SUPER_LEFT_KEYCODE, I_KEYCODE]);
+        let kept = columns(&f, "tuna-0");
+        replug(&mut f);
+        let home = columns(&f, "tuna-0");
+        assert!(
+            home.contains(&serde_json::json!([ids[3], ids[4]])),
+            "{home:?}"
+        );
+        let back = columns(&f, "secondary");
+        assert_eq!(home.len() + back.len(), kept.len(), "{home:?} {back:?}");
+        assert_eq!(
+            back,
+            [
+                serde_json::json!([ids[5]]),
+                second[1].clone(),
+                second[2].clone()
+            ]
+        );
+    }
+}

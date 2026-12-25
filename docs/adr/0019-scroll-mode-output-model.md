@@ -1,8 +1,8 @@
 # ADR 0019: Scroll mode keeps a strip per output on one shared workspace list
 
 - Status: Accepted (#1669), ruled by hive-lite's decider under the
-  maintainer's delegation, and revisable. Slices 1 to 3 are implemented,
-  but for edge previews on a secondary output; slices 4 to 8 remain
+  maintainer's delegation, and revisable. Slices 1 to 4 are implemented,
+  but for edge previews on a secondary output; slices 5 to 8 remain
 - Date: 2026-12-23
 - Owner: project
 - Related: #1669 (per-output strips), #2005 (monitor chords),
@@ -12,7 +12,7 @@
   [P-SY-02](../parity/P-SY-02.md)
 
 This ADR supplies the output model that ADR 0016 asks for, and carries out
-that ADR's slice 5 in slices of its own. The first three are implemented,
+that ADR's slice 5 in slices of its own. The first four are implemented,
 but for edge previews on a secondary output: views are keyed by output and
 workspace, and every output has a strip, clipped to it.
 
@@ -179,6 +179,17 @@ secondary-output ones and lose their workspaces.
 A kept view is dropped once its output is disconnected and no window has its
 home there.
 
+A primary that is plugged back in, with `workspaces-only-on-primary` on or
+off, takes each returning column on the workspace the column is on at the
+time of the replug. Its view keys follow the "Primary changes" row. If it
+comes back as a secondary while the setting is on, its one strip takes the
+view it kept for the active workspace, and its columns are on every
+workspace again.
+
+A window that joins a column, or is dragged to a new place in a strip, takes
+its home from there. Floating a window and tiling it again does not change
+its home.
+
 ### What this affects
 
 - **`workspaces-only-on-primary`.** `on_all_workspaces` asks the column's
@@ -264,7 +275,7 @@ do. Neither chord moves the pointer.
 
 ## Implementation slices
 
-In order, one pull request each. Slices 1 and 2 are implemented, and 3 but for secondary edge previews; 4 to 8 remain. Each names
+In order, one pull request each. Slices 1, 2 and 4 are implemented, and 3 but for secondary edge previews; 5 to 8 remain. Each names
 its acceptance test in `crates/compositor/tests/windows.rs` and an assertion
 that `scripts/tuna-hotplug-stress` adds to the `hotplug` lane, which already
 runs for changes to `windows.rs` (`scripts/ci-select-lanes`). Test and
@@ -346,6 +357,7 @@ assertion in ledger row P-WM-17 and updates `docs/niri-parity.md`.
      Order, widths, a tabbed column, heights and offsets are the same after
      an unplug and replug, after unplugging everything, and after a scale
      change and back. A primary change moves no column between outputs.
+     Implemented.
    - Lane: `H-SCROLL-REPLUG`. The `strips` list is the same before and after
      an unplug and replug of B, and of every connector.
 5. **The focused output.**
@@ -413,9 +425,16 @@ a strip on every output:
 `strip_columns_keep_one_owner_and_follow_the_primary` and
 `each_output_keeps_its_own_strip_and_offset` in
 `crates/compositor/tests/windows.rs`, and `H-SCROLL-OUTPUTS` in
-`scripts/tuna-hotplug-stress`. Edge previews on a secondary and slices 4 to
-8 are not implemented, so no test or proof covers them yet. What
-the decision started from:
+`scripts/tuna-hotplug-stress`.
+
+Slice 4 is implemented:
+
+- `strips_survive_unplug_replug_primary_and_scale_changes` in
+  `crates/compositor/tests/windows.rs`.
+- `H-SCROLL-REPLUG` in `scripts/tuna-hotplug-stress`.
+
+Edge previews on a secondary and slices 5 to 8 are not implemented, so no
+test or proof covers them yet. What the decision started from:
 
 - The code before slice 1, as named above. The two inherited problems were reproduced
   with a throwaway test on commit `9635fcc78`: a 1280x800 output at x = 0,
@@ -436,4 +455,4 @@ the decision started from:
   `move_column_to_output` in `src/layout/mod.rs`; the swipe's output under
   the cursor and `focus_output` on a press in `src/input/mod.rs`; the
   monitor binds in `resources/default-config.kdl`.
-- Open: secondary edge previews and slices 4 to 8, with the tests and proofs they name.
+- Open: secondary edge previews and slices 5 to 8, with the tests and proofs they name.
