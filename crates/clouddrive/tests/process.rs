@@ -39,12 +39,16 @@ fn version_and_help_are_printed_without_a_bus() {
     assert!(output.status.success(), "{output:?}");
     let printed = String::from_utf8(output.stdout).unwrap();
     assert!(printed.contains(service::NAME), "{printed}");
+    assert!(printed.contains("--placeholders"), "{printed}");
 }
 
 #[test]
 fn a_wrong_start_fails_without_repeating_what_it_was_given() {
     for (arguments, home, code) in [
         (&["--private"][..], "/nonexistent", 2),
+        (&["--placeholders", "private"][..], "/nonexistent", 2),
+        (&["--placeholders"][..], "private", 1),
+        (&["--placeholders"][..], "/nonexistent/private", 1),
         (&[][..], "private", 1),
         (&[][..], "/nonexistent/private", 1),
     ] {
