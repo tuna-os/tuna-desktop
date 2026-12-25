@@ -1477,8 +1477,10 @@ D-Bus, `ListFolders`, the shell and apps see. The content folder is where the
 core's files are: `tuna-clouddrive/<account id>/files` in `$XDG_DATA_HOME` or
 `~/.local/share`, mode 0700 up to the account's folder. It holds only downloaded
 and local files. The store keeps naming the public root, as a store for another
-root is rejected and the drive would then hold every local file. The service
-never opens anything below its own mount, as it could wait for itself.
+root is rejected and the drive would then hold every local file. What checks
+that the drive's folder is still in its place, as before counting unsynced
+files, checks where the content is: the content folder while mounted. The
+service never opens anything below its own mount, as it could wait for itself.
 
 ### The catalogue
 
@@ -1498,15 +1500,19 @@ The mount answers `stat` and `readdir` from a catalogue, never from the network.
 - A file whose size is not known fails `stat` with an I/O error. It is never
   shown with size 0: the kernel then reads nothing and reports the end of the
   file.
-- A folder shows the files of the content folder and, where it has none of the
-  name, those of the catalogue. Names that the core rejects are not shown. Until
-  the first listing, only the content folder is shown.
+- A folder shows the entries of the content folder and, where it has none of
+  the name, those of the catalogue. Names that the core rejects are not shown.
+  Until the first listing, only the content folder is shown.
+- Web-only items are left out of the catalogue: they have no bytes and no size.
+  Only their `.tuna-web` stand-ins show, which the core puts in the content
+  folder ([`place_stand_ins`](../../crates/clouddrive/src/drive.rs)).
 - A new remote file appears at the next sync, not when a folder is listed.
 
 ### Operations
 
 *Online-only* is a file in the catalogue only. *Local* is a file in the content
-folder, whether downloaded, pinned or new.
+folder, whether downloaded, pinned or new. The table is about files; folders
+are below it.
 
 | Operation | Online-only, online | Online-only, offline | Local, online or offline |
 | --- | --- | --- | --- |
@@ -1521,6 +1527,7 @@ folder, whether downloaded, pinned or new.
 | `rename` of it | `EPERM` | `EPERM` | See below |
 | `rename` onto it | Replaces it locally, no download | The same | An ordinary replace |
 | `unlink` | `EPERM` | `EPERM` | See below |
+| `link` to it | `EPERM` | `EPERM` | A hard link |
 | `mmap` | After `open`, so it maps the whole content | Cannot be opened | Read and write mappings |
 
 - A download goes to a temporary file and is renamed into place, as in a sync,
@@ -1532,8 +1539,15 @@ folder, whether downloaded, pinned or new.
   the new content names the revision it replaces.
 - The download sets the content file's time to the remote one, so that
   downloading does not look like a change.
-- A new file, or a replacement of an online-only file, has no base. If the
-  remote has other content at its path, the next sync keeps both, as today.
+- The base is in the path's record in the store, which the mount does not
+  change. A file made or renamed to a path whose record has no base has none:
+  if the remote has other content there, the next sync keeps both. A record can
+  still have a base when its local file has gone since the last sync, as after
+  `unlink` or `rename`. A new file at such a name takes that base, and replaces
+  the remote file without a conflict copy if that file has not changed. This is
+  accepted, as it is what the real folder does today. Clearing the base instead
+  would make a conflict of every editor that saves by renaming the old file to
+  a backup and writing a new one.
 - The mount uses cached mode with write-through, without the writeback cache,
   which the
   [kernel documentation](https://github.com/torvalds/linux/blob/master/Documentation/filesystems/fuse/fuse-io.rst)
@@ -1544,6 +1558,7 @@ folder, whether downloaded, pinned or new.
   write through the old handle would be lost, and old and new content could mix
   in the kernel's cache. An `open` of that path waits while the core replaces
   it. A file that stays open is not updated until it is closed.
+- `RENAME_EXCHANGE` is refused.
 - Symbolic links of the content folder are shown and can be made; they are not
   synced, as today. Hard links of local files work, as Send to Cloud Drive needs
   them. Pipes, sockets and devices cannot be made.
@@ -1563,8 +1578,21 @@ and:
   a file is made there. A lost catalogue shows the name again.
 - `unlink` and `rename` of an online-only file are refused: nothing local would
   change, and the person would believe the cloud file was gone or moved.
-- A folder is renamed only if nothing below it is online-only. `rmdir` needs a
-  folder that shows nothing.
+- A *server folder* is one that the catalogue has, from a listing or as the
+  parent of a file that the core has since uploaded. `rmdir` of it, `rename` of
+  it and `rename` onto it are `EPERM`, also when it shows nothing: nothing is
+  removed or renamed on the server, so it would come back, or stay behind empty
+  under its old name. So `rm -r` removes the local files and then fails on the
+  folder. This differs from the real folder of today, where such a folder can
+  be removed. It can be once a listing no longer has it.
+- Any other folder is removed and renamed as usual.
+- Making a file or folder in a server folder that the content folder does not
+  have yet makes that folder there first. Until then, its mode and times cannot
+  be changed.
+- A stand-in is a local file: it opens, renames and is removed as in the real
+  folder today, so a removed one is put back at the next listing. The path of a
+  web-only item itself does not show (`ENOENT`). A file made there is a local
+  file, which the sync reports as an error, as today.
 - `.Trash` and `.Trash-<uid>` cannot be made at the root of the mount, or trashed
   files would be uploaded from there. Files should then offer only permanent
   deletion, which is the `unlink` above (*unverified*).
@@ -1594,7 +1622,8 @@ stops no program that opens files anyway. Instead:
    installed `.thumbnailer` files, and LocalSearch's extractor, by the
    requesting process. A program can pass for another, so this only saves
    traffic (*unverified*: what a sandboxed thumbnailer's process looks like).
-3. **A `.nomedia` file** that exists only in the mount, never uploaded, asks
+3. **A `.nomedia` file** at the root that exists only in the mount, never
+   uploaded, and only where the drive has no file of that name, asks
    LocalSearch to skip the tree (*unverified*, as is whether its default
    settings would index a drive folder at all).
 
@@ -1608,17 +1637,31 @@ not, held or not, and all that the scan leaves out, moves unchanged. Nothing is
 uploaded, overwritten or deleted by the move. The content folder must be on the
 same file system, else the drive stays a real folder.
 
-`folders.json` (a new format version) records each account's layout and the
-inode number of its folder: `folder`, `entering`, `mounted` or `leaving`. It is
-written and synced to disk before each step. A move runs with no operation of
-the drive under way.
+`folders.json` records each account's layout and the inode number of its
+folder: `folder`, `entering`, `mounted` or `leaving`. It gets a new format
+version only once an account is not `folder`. It is written and synced to disk
+before each step. A move runs with no operation of the drive under way.
 
 - *Entering:* record `entering`; rename the public root to the content folder,
   without replacing; make an empty public root; mount; record `mounted`.
-- *Leaving* (the option is off, the account is disabled or removed, or the folder
-  is to be removed): record `leaving`; unmount; remove the empty mount point,
-  which fails if anything is in it; rename the content folder to the public root,
-  without replacing; record `folder`.
+- *Leaving*: record `leaving`; unmount, lazily if the mount is busy; remove the
+  empty mount point, which fails if anything is in it; rename the content folder
+  to the public root, without replacing; record `folder`. It is for the option
+  being off and for every account without an open drive: disabled, removed,
+  needing attention, without a password, or about to reopen at a new address.
+  That includes one found so at start, once the try to open it has ended: an
+  account that waits for the keyring to be unlocked is not moved meanwhile.
+  While Online Accounts cannot list the accounts, no account is moved for want
+  of a drive, as today. If a step fails, the record stays `leaving`, no drive is
+  opened, and it is tried again at the next listing of the accounts or start.
+- *A lazy unmount* takes the drive out of its path at once, but open files and
+  working directories in it stay. The service goes on serving them from the
+  content folder, through the descriptors it holds, until the last one is gone
+  (the *old mount*; how the service learns that is *unverified*) or the service
+  stops, when they fail as after a crash. What they write lands in the moved
+  folder. Opens of online-only files through them fail. If the account is
+  mounted again meanwhile, the core also leaves alone what is open in an old
+  mount.
 - *After a crash*, the recorded inode tells where the folder is, and the service
   finishes or undoes the step. In the states where it expects an empty mount
   point but finds files there, or finds the recorded folder in neither place, it
@@ -1626,8 +1669,9 @@ the drive under way.
   left as they are.
 - The service reads the layout on every start, with or without the option. It
   never takes an empty mount point for the drive's folder.
-- A file that a program has open during a move stays the same file, so what it
-  writes lands in the content folder.
+- A file that a program has open from the real folder while it is entered stays
+  the same file, so what it writes lands in the content folder. The mount does
+  not know that it is open, so the core treats it as it does today.
 - An older service that does not know the layout refuses the newer
   `folders.json` and opens no drive. The files stay in the content folder.
 - The only thing ever removed is an empty directory.
@@ -1652,8 +1696,8 @@ the drive under way.
 - Every write that returned is in the content file, as writes go through. Pages
   of a shared writable mapping that the kernel had not sent yet are lost with
   the service (*unverified*).
-- If the mount fails (no `/dev/fuse`, no helper, refused), the drive stays or
-  becomes a real folder, and the service says so.
+- If the mount fails (no `/dev/fuse`, no helper, refused), the drive stays a
+  real folder, or becomes one by *Leaving*, and the service says so.
 
 ### What stays of the data-safety rules
 
@@ -1671,11 +1715,12 @@ for them: it works on the content folder as it did on the real one.
   the mount. Changes that a sync makes there send no `inotify` event to a
   program watching the mount, so an open Files window may not refresh by itself
   (*unverified*).
-- *`RemoveFolder`* and `ListUnsynced` list as today. A closed account's folder is
-  first moved back (*Leaving*), then trashed as today, so restoring it from the
-  Trash gives a real folder at the old place. If it cannot be unmounted, the
-  call is `Failed` and nothing moves. A disabled account's folder is moved back
-  too: its online-only files are then only on the server.
+- *`RemoveFolder`* and `ListUnsynced` list as today. A closed account's folder
+  has been moved back (*Leaving*) and is trashed as today, so restoring it from
+  the Trash gives a real folder at the old place; its online-only files are only
+  on the server. `RemoveFolder` is `Failed`, and nothing moves, while the folder
+  is not yet `folder` or an old mount of it is still in use: a program could
+  otherwise go on writing into the Trash.
 - *`FreeUpSpace`* keeps its checks, and is refused for an open file.
 
 ### Flatpak
@@ -1744,16 +1789,22 @@ runner allows the mount is *unverified*.
 
 | # | Scope | Named cargo tests | Gate |
 | --- | --- | --- | --- |
-| 3a | Public root and content folder apart; size and time in listings; read-only mount with a catalogue in memory, `open` downloads; `--placeholders`, which mounts only a newly made, empty drive folder. Mock remote | `mount_listing_and_stat_download_nothing`, `mount_open_downloads_the_whole_file`, `mount_open_offline_fails_and_creates_nothing`, `mount_refuses_writes` | `G-CLOUDDRIVE-MOUNT` |
+| 3a | Public root and content folder apart; size and time in listings; read-only mount with a catalogue in memory, without web-only items, `open` downloads; `--placeholders`, which mounts only a newly made, empty drive folder; the layout record, by which a `mounted` folder is mounted again and never taken for a real one. Mock remote | `mount_listing_and_stat_download_nothing`, `mount_open_downloads_the_whole_file`, `mount_open_offline_fails_and_creates_nothing`, `mount_refuses_writes`, `mount_leaves_web_only_items_out`, `a_mounted_folder_without_the_option_opens_no_drive`, `a_mounted_folder_cannot_be_removed` | `G-CLOUDDRIVE-MOUNT` |
 | 3b | Stored catalogue and stable inode numbers | `catalogue_lists_offline_after_a_restart`, `inode_numbers_survive_a_restart_and_a_download`, `lost_catalogue_keeps_local_files` | `G-CLOUDDRIVE-MOUNT-CATALOGUE` |
 | 3c | Download limit, background readers, `.nomedia` | `opens_beyond_the_download_limit_fail`, `pin_is_not_limited`, `a_thumbnailer_open_downloads_nothing` | `G-CLOUDDRIVE-MOUNT-LIMIT` |
-| 3d | Writes, truncate, replace, delete and rename as above; open files are left alone; `.xdp-*` left out | `mount_write_uploads`, `mount_replace_of_an_online_only_file_keeps_both`, `mount_delete_and_rename_change_nothing_remote`, `sync_leaves_an_open_file_alone`, `portal_temporary_files_are_not_uploaded` | `G-CLOUDDRIVE-MOUNT-WRITE` |
-| 3e | Entering and leaving, recovery, stale mounts, `SIGTERM`, disabled accounts, `RemoveFolder`; `--placeholders` takes existing folders | `entering_and_leaving_keep_every_file`, `a_crash_at_each_step_of_a_move_loses_nothing`, `files_in_the_mount_point_stop_the_move`, `a_dead_mount_is_replaced`, `removal_of_a_mounted_folder_lists_unsynced_files` | `G-CLOUDDRIVE-MOUNT-MOVE` |
+| 3d | Writes, truncate, replace, delete and rename of files and folders as above; open files are left alone; `.xdp-*` left out | `mount_write_uploads`, `mount_replace_of_an_online_only_file_keeps_both`, `mount_delete_and_rename_change_nothing_remote`, `sync_leaves_an_open_file_alone`, `mount_refuses_to_remove_or_rename_a_server_folder`, `a_new_file_at_a_freed_name_takes_its_base`, `stand_ins_act_as_in_a_real_folder`, `portal_temporary_files_are_not_uploaded` | `G-CLOUDDRIVE-MOUNT-WRITE` |
+| 3e | Entering and leaving, lazy unmounts, recovery, stale mounts, `SIGTERM`, disabled accounts, `RemoveFolder`; `--placeholders` takes existing folders | `entering_and_leaving_keep_every_file`, `a_crash_at_each_step_of_a_move_loses_nothing`, `files_in_the_mount_point_stop_the_move`, `a_dead_mount_is_replaced`, `removal_of_a_mounted_folder_lists_unsynced_files`, `a_busy_mount_is_detached_and_loses_nothing`, `removal_waits_for_the_old_mount`, `an_account_without_a_drive_is_moved_back` | `G-CLOUDDRIVE-MOUNT-MOVE` |
 | 3f | Packages' `fuse3`, the example drop-in, the notification of a failed mount | `the_drop_in_turns_placeholders_on`, `a_failed_mount_keeps_the_real_folder` | `G-CLOUDDRIVE-MOUNT-DEB` |
 | 3g | The VM tests above, in a session with the portals and Files | The VM test | `G-CLOUDDRIVE-MOUNT-FLATPAK` |
 
-Until 3e, no existing folder is moved. Making placeholders the default is not
-part of these, and needs 3g first.
+Until 3e, no existing folder is moved, and nothing moves a `mounted` one back.
+Without the option, or if the mount fails, the service opens no drive for it and
+says so. `RemoveFolder` of it is `Failed`. The files of a disabled account's
+drive stay in the content folder, out of view, until the account is back. A
+dead mount after a crash is left for the person to detach, and its account is
+skipped meanwhile. A new folder whose first mount fails is recorded as `folder`
+and is a real one. Making placeholders the default is not part of these, and
+needs 3g first.
 
 ## Alternatives
 
