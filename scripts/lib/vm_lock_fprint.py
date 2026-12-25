@@ -31,6 +31,12 @@ its finger.
 - the control, with no enrolled prints: the compositor asks for the prints,
   nothing claims the reader, and the password still unlocks.
 
+The login keyring is read (guest `keyring-state`, which never starts the
+daemon) before the first lock, locked before the first matching finger and
+after that unlock: locking the screen leaves it unlocked, the same daemon
+serves it, and no keyring prompt follows the unlock. A keyring locked before a
+fingerprint unlock is not covered.
+
 fprintd's own D-Bus policy and the installed PAM files are left alone. The mock
 is stopped and fprintd.service unmasked on every path.
 """
@@ -61,6 +67,7 @@ STEPS = ("before", "claimed", "no-match", "match", "vanish-claimed", "vanished",
 # pam_fprintd released the reader after its last try and nothing took it again.
 EXHAUSTED_STEPS = ("exhausted", "exhausted-match", "exhausted-password")
 NOT_VERIFYING = "net.reactivated.Fprint.Test.Error.NotVerifying"
+KEYRING_STEPS = ("before", "locked", "unlocked")
 # Observed while the mock is off the bus, so without a reader.
 GONE_STEPS = ("vanished", "vanish-password")
 CAUGHT = (OSError, RuntimeError, ValueError, KeyError, TypeError)
@@ -160,6 +167,7 @@ def judge(report):
         found.append("a finger that matches did not unlock the session after fprintd returned "
                      "and release the reader")
     found += exhaustion_problems(report, steps, last, held)
+    found += keyring_problems(report)
     if "before" in last:
         # A helper may come and go; none of the first processes may be replaced.
         first = last["before"]["processes"]
@@ -183,6 +191,31 @@ def judge(report):
         found.append(f"a password was typed outside its three unlocks: {report['inputs']}")
     if report["stop"] is None or report["stop"]["restored"] is not True:
         found.append(f"the guest was not restored: {(report['stop'] or {}).get('errors')}")
+    return found
+
+
+def keyring_problems(report):
+    """What the login keyring around the first fingerprint unlock fails of the gate."""
+    rows = {step: [row for row in report["keyring"] if row["step"] == step] for step in KEYRING_STEPS}
+    missing = [step for step in KEYRING_STEPS if not rows[step]]
+    if missing:
+        return [f"login keyring never observed: {', '.join(missing)}"]
+    states = [row["keyring"] for step in KEYRING_STEPS for row in rows[step]]
+    daemons = [state["daemon"] for state in states]
+    if any(type(daemon[key]) is not int for daemon in daemons for key in ("pid", "start_ticks")):
+        return [f"malformed keyring observations: the secrets daemon {daemons}"]
+    found = []
+    if any(state["exists"] is not True for state in states):
+        found.append("the login collection did not exist around the fingerprint unlock")
+    elif any(state["locked"] is not False for state in states):
+        found.append(f"the login keyring was locked around the fingerprint unlock: "
+                     f"{[(step, row['keyring']['locked']) for step in KEYRING_STEPS for row in rows[step]]}")
+    if len({(daemon["pid"], daemon["start_ticks"]) for daemon in daemons}) != 1:
+        found.append(f"the same secrets daemon did not serve the keyring around the fingerprint unlock: {daemons}")
+    if any(row["keyring"]["prompt"] is not False for row in rows["unlocked"]):
+        found.append("a keyring prompt was shown after the fingerprint unlock")
+    if rows["unlocked"][-1]["elapsed"] - rows["unlocked"][0]["elapsed"] < MIN_HOLD:
+        found.append(f"the login keyring was not watched for {MIN_HOLD} s after the fingerprint unlock")
     return found
 
 
@@ -239,7 +272,8 @@ def run(qmp, agent, evidence, record, serial_mark, answer_password, password_unl
     returns the request it answered or None; `password_unlock()` types the
     password from the clock.
     """
-    report = {"start": None, "samples": [], "inputs": [], "log": None, "stop": None, "error": None, "recovery": []}
+    report = {"start": None, "samples": [], "keyring": [], "inputs": [], "log": None, "stop": None, "error": None,
+              "recovery": []}
     begun, marks = time.monotonic(), []
 
     def save():
@@ -267,6 +301,17 @@ def run(qmp, agent, evidence, record, serial_mark, answer_password, password_unl
             if ((predicate(value) and value["elapsed"] - first >= hold)
                     or time.monotonic() - started >= timeout):
                 return predicate(value)
+            time.sleep(POLL)
+
+    def keyring(step, hold=0):
+        """Read the login keyring, and keep reading it for `hold` seconds."""
+        started = time.monotonic()
+        while True:
+            now = time.monotonic()
+            report["keyring"].append({"step": step, "elapsed": round(now - begun, 2),
+                                      "keyring": guest("keyring-state")})
+            if now - started >= hold:
+                return
             time.sleep(POLL)
 
     def sent(step, what):
@@ -349,6 +394,7 @@ def run(qmp, agent, evidence, record, serial_mark, answer_password, password_unl
 
     def drive():
         observe("before")
+        keyring("before")
         lock("lock")
         if not scan("claimed"):
             raise RuntimeError("no fingerprint verification began on the locked session")
@@ -357,8 +403,10 @@ def run(qmp, agent, evidence, record, serial_mark, answer_password, password_unl
         if not until("no-match", lambda value: value["verify_starts"] > starts and value["verifying"],
                      RESTART_TIMEOUT, HOLD):
             raise RuntimeError("no further verification began after a finger that does not match")
+        keyring("locked")
         if not match("match"):
             raise RuntimeError("a finger that matches did not unlock the session and release the reader")
+        keyring("unlocked", HOLD)
         vanish()
         exhaust(report["start"]["max_tries"])
 
@@ -421,7 +469,8 @@ def run(qmp, agent, evidence, record, serial_mark, answer_password, password_unl
                f"pam_fprintd.so ({start['package']}, "
                f"{'also' if start['shipped'] else 'not'} in the shipped image) against an emulated fprintd and "
                "reader: a finger that does not match stays locked and is asked again, a finger that matches unlocks "
-               "with no password typed and releases the reader; with fprintd gone mid-scan the session stays locked, "
+               "with no password typed and releases the reader, the login keyring staying unlocked in the same "
+               "daemon with no prompt; with fprintd gone mid-scan the session stays locked, "
                "the password unlocks and the returned fprintd is verified against again; after "
                f"{start['max_tries']} fingers that do not match the reader is released, the session stays locked "
                "until the password and the next lock takes a finger again; without enrolled prints nothing claims it and the "
