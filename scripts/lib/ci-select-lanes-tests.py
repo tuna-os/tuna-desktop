@@ -904,6 +904,18 @@ class Selection(unittest.TestCase):
                     lanes = pr(f"crates/shell-gtk/src/{name}.rs", run=run, size=0)
                     self.assertEqual(lanes, ["desktop-proofs", "gtk-shell", "orca-speech"])
 
+    def test_the_shared_agents_crate_always_runs_the_keyring_gates(self):
+        # G-KEYRING-*: gtk-shell and journey drive the prompter that lives
+        # there, orca-speech reads its dialog.
+        for path in ("crates/shell-agents/src/keyring_prompter.rs",
+                     "crates/shell-agents/src/secret.rs",
+                     "crates/shell-agents/Cargo.toml"):
+            for run in range(len(m.ROTATION)):
+                with self.subTest(path=path, run=run):
+                    lanes = pr(path, run=run, size=0)
+                    self.assertEqual(lanes, ["journey", "desktop-proofs", "gtk-shell",
+                                             "orca-speech"])
+
     def test_the_panel_clocks_text_always_runs_the_speech_proof(self):
         # G-ORCA-SPEECH-CLOCK is the only proof that the time is spoken.
         for run in range(len(m.ROTATION)):

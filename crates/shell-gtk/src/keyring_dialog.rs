@@ -17,25 +17,11 @@ use gtk4::prelude::*;
 use gtk4::{gdk, glib};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use tuna_auth_prompt::secret_buffer;
+use tuna_shell_agents::Secret;
 use zeroize::Zeroizing;
 
-use crate::keyring_prompter::{Kind, View};
+use crate::keyring_prompter::{Event, Kind, View};
 use crate::transient::{fade, Frame, MotionBin, Player};
-
-/// What the user did.
-pub enum Event {
-    /// Continue on a password prompt, with the choice check box.
-    Password {
-        secret: Zeroizing<String>,
-        choice: bool,
-    },
-    /// Continue on a confirm prompt.
-    Confirm { choice: bool },
-    /// Cancel or Escape.
-    Cancel,
-    /// The dialog refused the input and says why (passwords differ).
-    Warning(String),
-}
 
 pub const MISMATCH: &str = "Passwords do not match";
 pub const BLANK: &str = "Password cannot be blank";
@@ -394,10 +380,10 @@ impl KeyringDialog {
             self.finish(Event::Confirm { choice });
             return;
         }
-        let secret = Zeroizing::new(secret_buffer::typed(&self.password).to_string());
+        let secret = Secret::new(secret_buffer::typed(&self.password).to_string());
         if self.new_password.get() {
             let confirm = Zeroizing::new(secret_buffer::typed(&self.confirm).to_string());
-            if let Err(why) = check_new_password(&secret, &confirm, paranoid()) {
+            if let Err(why) = check_new_password(secret.expose(), &confirm, paranoid()) {
                 // Let the user correct it.
                 self.set_warning(why);
                 self.emit(Event::Warning(why.to_owned()));
