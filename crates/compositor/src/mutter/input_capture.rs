@@ -984,6 +984,7 @@ impl CaptureSession {
         let keymap = answer
             .recv_timeout(std::time::Duration::from_secs(2))
             .map_err(|_| fdo::Error::Failed("keyboard unavailable".into()))?
+            .0
             .lock()
             .map_err(|_| fdo::Error::Failed("keyboard unavailable".into()))?
             .to_string();
