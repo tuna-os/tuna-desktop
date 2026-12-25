@@ -413,8 +413,9 @@
 #   G-BUSY-CURSOR that launch shows the wait cursor while it is pending,
 #               until its window maps (#1193, P-IN-07)
 #   G-OV-APPGRID Show Apps opens the app grid, the workspace strip above it;
-#               the grid slides up from below the monitor and back over
-#               250 ms ease-out-sine (instant with animations off)
+#               the grid slides up from below the monitor, behind the dash,
+#               and back over 250 ms ease-out-sine (instant with
+#               animations off)
 #   G-X11-APP      XWayland is on by default: an X11 app launched from
 #                  overview search gets DISPLAY and maps a window (#59)
 #   G-X11-INPUT-FOCUS the X server's input focus is the focused X11 window

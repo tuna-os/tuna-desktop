@@ -39,6 +39,58 @@ pub fn slide_at(from: f64, to: f64, elapsed_ms: f64, policy: Motion) -> (f64, bo
     )
 }
 
+/// The room the grid's surface leaves under its content for the dash.
+pub const GRID_BOTTOM: i32 = 127;
+
+/// How much of a grid surface `height` tall takes input, from its top:
+/// all but the dash's room.
+pub fn input_height(height: i32) -> i32 {
+    (height - GRID_BOTTOM).max(0)
+}
+
+/// Where Show Apps' slide, or its way back, starts and ends.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Slide {
+    pub from_opacity: f64,
+    pub from_dy: f64,
+    pub to_dy: f64,
+}
+
+impl Slide {
+    /// Whether it starts part-faded, so that it has the opacity to draw too.
+    pub fn fades(&self) -> bool {
+        self.from_opacity < 1.0
+    }
+
+    /// The opacity `t` of the way through: full from the start, unless it
+    /// reverses a fade.
+    pub fn opacity(&self, t: f64) -> f64 {
+        lerp(self.from_opacity, 1.0, t)
+    }
+}
+
+/// How Show Apps shows or hides the grid: a slide, or `None` for the fade.
+/// `drawn` is the opacity and offset of a visible grid, `height` how far
+/// below its place a hidden one starts. A grid not yet `mapped` has nothing
+/// to take away.
+pub fn plan(
+    shown: bool,
+    policy: Motion,
+    mapped: bool,
+    drawn: Option<(f64, f64)>,
+    height: f64,
+) -> Option<Slide> {
+    if !policy.allows_motion() || !(shown || mapped) {
+        return None;
+    }
+    let (from_opacity, from_dy) = drawn.unwrap_or((1.0, height));
+    Some(Slide {
+        from_opacity,
+        from_dy,
+        to_dy: if shown { 0.0 } else { height },
+    })
+}
+
 #[derive(Clone, Copy)]
 struct Run {
     from: f64,
@@ -216,6 +268,55 @@ mod tests {
         assert_eq!(travel, 568.0);
         follows("app-grid-show", travel, 0.0);
         follows("app-grid-hide", 0.0, travel);
+    }
+
+    #[test]
+    fn show_apps_slides_at_full_opacity_and_only_fades_without_motion() {
+        let policy = Motion::default();
+        let slide = |from_dy, to_dy| {
+            Some(Slide {
+                from_opacity: 1.0,
+                from_dy,
+                to_dy,
+            })
+        };
+        // Show: from below the monitor, mapped or not.
+        for mapped in [false, true] {
+            let show = plan(true, policy, mapped, None, 568.0);
+            assert_eq!(show, slide(568.0, 0.0));
+            let show = show.unwrap();
+            assert!(!show.fades());
+            assert_eq!(show.opacity(0.0), 1.0);
+        }
+        let hide = plan(false, policy, true, Some((1.0, 0.0)), 568.0);
+        assert_eq!(hide, slide(0.0, 568.0));
+        // Nothing on screen to slide away.
+        assert_eq!(plan(false, policy, false, None, 568.0), None);
+        let reduced = derive_motion(Some(true), Some("reduce"), None);
+        let off = derive_motion(Some(false), None, None);
+        for policy in [reduced, off] {
+            for shown in [true, false] {
+                assert_eq!(plan(shown, policy, true, Some((1.0, 0.0)), 568.0), None);
+            }
+        }
+    }
+
+    #[test]
+    fn a_reversal_carries_the_drawn_offset_and_opacity_into_the_slide() {
+        let back = plan(true, Motion::default(), true, Some((0.4, 210.0)), 568.0).unwrap();
+        assert_eq!((back.from_dy, back.to_dy), (210.0, 0.0));
+        assert!(back.fades());
+        assert_eq!(back.opacity(0.0), 0.4);
+        assert_eq!(back.opacity(0.5), 0.7);
+        assert_eq!(back.opacity(1.0), 1.0);
+    }
+
+    #[test]
+    fn the_app_grid_takes_no_input_over_the_dash() {
+        // The surface runs from y=232 to the monitor's bottom; GNOME's apps
+        // view ends at y=673.
+        assert_eq!(232 + input_height(layout_travel() as i32), 673);
+        assert_eq!(input_height(GRID_BOTTOM - 1), 0);
     }
 
     #[test]

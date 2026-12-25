@@ -2040,6 +2040,9 @@ cstate '.overview_app_grid and .overview_motion.last_morph.cause == "app-grid" a
 # 1920x1200, drew the strip over the first icon row).
 cstate '.overview_app_grid and (.workspace_cards | length) > 0 and ([.layers[] | select(.namespace == "tuna-shell-appgrid")] | length) > 0 and ([.workspace_cards[] | .rect[1] + .rect[3]] | max) <= ([.layers[] | select(.namespace == "tuna-shell-appgrid") | .rect[1]] | first)' "workspace strip above the grid" ||
     fail G-OV-APPGRID "the workspace strip overlaps the app grid"
+# The grid's surface reaches the monitor's bottom; the dash draws over it.
+cstate '([.layers[].namespace] | index("tuna-shell-appgrid")) as $grid | ([.layers[].namespace] | index("tuna-shell-dash")) as $dash | $grid != null and $dash != null and $grid < $dash' "dash above the app grid" ||
+    fail G-OV-APPGRID "the app grid is stacked over the dash"
 # GNOME's app display rises from below the monitor over 250 ms
 # ease-out-sine and goes back, at full opacity (overviewControls.js
 # `_getAppDisplayBoxForState`; overview-transitions-reference.json).
@@ -2101,7 +2104,7 @@ grid_traced "grid-fade-in instant motion=off"
 ! log_has "$grid_slide_mark" "grid-anim grid-slide" || fail G-OV-APPGRID "animations off slid the grid"
 motion_policy Full
 sleep 0.3
-pass G-OV-APPGRID "Show Apps eases the window picker into the app grid, the workspace strip above it; the grid slides up from below the monitor and back over 250 ms ease-out-sine, fades under Reduced Motion and is instant with animations off"
+pass G-OV-APPGRID "Show Apps eases the window picker into the app grid, the workspace strip above it and the dash over it; the grid slides up from below the monitor and back over 250 ms ease-out-sine, fades under Reduced Motion and is instant with animations off"
 xdotool key Escape
 
 # App folders, from GNOME's own keys.

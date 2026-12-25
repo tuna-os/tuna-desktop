@@ -31,6 +31,11 @@
 - cargo:grid_slide::tests::the_app_grid_slide_matches_the_gnome_51_capture
 - cargo:grid_slide::tests::a_reversed_app_grid_slide_starts_from_the_drawn_offset
 - cargo:grid_slide::tests::reduced_motion_and_off_do_not_slide_the_app_grid_and_slow_down_scales
+- cargo:grid_slide::tests::show_apps_slides_at_full_opacity_and_only_fades_without_motion
+- cargo:grid_slide::tests::a_reversal_carries_the_drawn_offset_and_opacity_into_the_slide
+- cargo:grid_slide::tests::the_app_grid_takes_no_input_over_the_dash
+- cargo:layer::tests::the_top_bar_and_its_menus_stack_above_the_overview
+- cargo:layer::tests::an_app_grid_with_an_open_menu_stacks_above_the_dash
 - cargo:search_fade::tests::the_search_fades_match_the_gnome_51_capture
 - cargo:search_fade::tests::a_reversed_search_fade_starts_from_the_drawn_opacity
 - cargo:search_fade::tests::reduced_motion_keeps_the_search_fade_off_is_instant_and_slow_down_scales
@@ -94,6 +99,7 @@ GNOME 51 shows a session's first search without a fade (its search controller st
 On Show Apps and back the GTK shell slides the app grid as GNOME slides its app display (`crates/shell-gtk/src/grid_slide.rs`, `overviewControls.js` `_getAppDisplayBoxForState`): at full opacity from the monitor's bottom edge to its rest (y=800 to y=232 on 1280x800, 568 px) and back over 250 ms ease-out-sine on `crate::anim_clock`, scaled by the slow-down factor, a reversal continuing from the drawn offset and opacity.
 Reduced Motion does not slide and keeps the 400 ms fade (100 ms late in); animations off is instant.
 The grid's surface reaches the monitor's bottom so the slide is not clipped, and takes input only above the dash.
+The compositor stacks the dash above it, so the grid slides behind the dash; while the grid has a menu open it goes above the dash, as the menu draws with it.
 `the_app_grid_slide_matches_the_gnome_51_capture` holds the offset to the capture at every sampled time, both ways, within 2 px; it does not compare pixels.
 G-OV-APPGRID and G-GRID-SLIDE trace the slide on the frozen proof clock, with Reduced Motion and animations off.
 A swipe holds the grid on the same travel.
