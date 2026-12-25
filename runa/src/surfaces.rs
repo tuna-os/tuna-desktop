@@ -859,6 +859,9 @@ pub fn run() {
             if v.set(next) {
                 tx.instant();
             }
+            if let Some(key) = v.returning() {
+                tx.focus_when_shown(key, tx.focus_visible());
+            }
         });
         grid.handle.resize((s.screen.0, grid::height(s.screen)));
 

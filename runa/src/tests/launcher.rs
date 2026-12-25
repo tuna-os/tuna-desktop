@@ -336,6 +336,28 @@ fn a_folder_opens_and_starts_its_apps() {
 }
 
 #[test]
+fn a_folder_that_closes_gives_the_keyboard_back_to_its_icon() {
+    let mut s = with_folder(3);
+    (s.overview, s.app_grid) = (true, true);
+    let mut open = s.clone();
+    open.launcher.folder = Some("tools".into());
+    let mut grid = grid(open);
+    grid.runtime.update(|g, tx| {
+        g.set(Arc::new(s));
+        if let Some(key) = g.returning() {
+            tx.focus_when_shown(key, true);
+        }
+    });
+    grid.settle();
+    let at = Arc::new(Mutex::new(None));
+    let seen = at.clone();
+    grid.runtime
+        .update(move |_, tx| *seen.lock().unwrap() = tx.focused().map(str::to_owned));
+    let at = at.lock().unwrap().clone().unwrap_or_default();
+    assert!(at.ends_with("folder-tools"), "the keyboard is on {at:?}");
+}
+
+#[test]
 fn a_folder_gets_another_name() {
     let mut s = with_folder(3);
     s.launcher.folder = Some("tools".into());

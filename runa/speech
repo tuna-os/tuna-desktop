@@ -99,6 +99,8 @@ mkdir "$OUT/schemas"
 glib-compile-schemas --targetdir="$OUT/schemas" "$ROOT/share/glib-2.0/schemas"
 export GSETTINGS_SCHEMA_DIR="$OUT/schemas${GSETTINGS_SCHEMA_DIR:+:$GSETTINGS_SCHEMA_DIR}"
 gsettings set org.gnome.desktop.a11y.applications screen-reader-enabled false
+# No pinned apps, whatever is installed: the dash and the dock start with the windows' apps.
+gsettings set org.gnome.shell favorite-apps "[]"
 
 /usr/libexec/at-spi-bus-launcher --launch-immediately >"$OUT/atspi.log" 2>&1 &
 PIDS="$PIDS $!"
@@ -315,10 +317,9 @@ echo "=== dash-grid" >>"$SPOKEN"
 xdotool keyup alt keyup ctrl
 said "letting go of it goes to an app" dash-grid "App Grid" "button."
 step dash-item ctrl+alt+Tab
-said "a quick press goes to the dash" dash-item "Dash" "button."
-# The apps that are pinned come first.
-go_to dash-next "org.tuna.ProbeAlpha" Right
-said "Right goes on to a window's app" dash-next "org.tuna.ProbeAlpha" "button."
+said "a quick press goes to the dash" dash-item "Dash" "org.tuna.ProbeAlpha" "button."
+step dash-next Right
+said "Right goes on to a window's app" dash-next "org.tuna.ProbeBeta" "button."
 step dash-search Escape
 step dash-grid-close Escape
 step dash-close Escape
@@ -330,12 +331,17 @@ sleep 3
 step dock-overview super
 said "the overview with a dock" dock-overview "Search" "entry"
 step dock ctrl+alt+Tab
-said "a quick press goes to the dock" dock "Dash" "button."
-go_to dock-app "org.tuna.ProbeAlpha" Right
-said "Right goes on to a window's app in it" dock-app "org.tuna.ProbeAlpha" "button."
+said "a quick press goes to the dock" dock "Dash" "org.tuna.ProbeAlpha" "button."
+step dock-app Right
+said "Right goes on to a window's app in it" dock-app "org.tuna.ProbeBeta" "button."
 go_to dock-trash "Trash" Right
 said "and to the trash" dock-trash "Trash" "button."
-step dock-close Escape Escape
+# The first closes the overview and leaves the keyboard on the fixed dock. Sent together, the
+# second can get there before the overview is gone.
+step dock-leave Escape
+state '.overview_open == false' 10 || bad "Escape didn't close the overview"
+sleep 2
+step dock-close Escape
 said "Escape goes back" dock-close "Beta button"
 gsettings set org.tuna.shell.dock enabled false
 sleep 1
