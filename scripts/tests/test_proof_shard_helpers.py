@@ -115,6 +115,59 @@ class CastPointer(unittest.TestCase):
         for one, other in (([], []), (still, []), ([], still), (still, still[:100])):
             self.assertEqual(self.differing(one, other), "unreadable")
 
+    def compare(self, on_bytes):
+        """pointer_compare with the crop at the pointer of the "on" recording that long."""
+        with tempfile.TemporaryDirectory() as td:
+            script = function("cast_differing", PARTS[3]) + function("pointer_compare", PARTS[3]) + f"""
+cast_w=96 cast_h=80
+fail() {{ echo "$1: $2"; exit 1; }}
+ffprobe() {{ case "$*" in *nb_read_frames*) echo 7 ;; *) echo 96,80 ;; esac; }}
+cast_region() {{
+    n=$(($2 * $3))
+    case "$6" in *-on-at.gray) n={on_bytes} ;; esac
+    head -c "$n" /dev/zero >"$6"
+}}
+pointer_compare G-X {td}/cast webm
+"""
+            run = subprocess.run(["sh", "-euc", script], capture_output=True, text=True, timeout=30)
+            self.assertEqual(run.returncode, 1, run.stderr)
+            return run.stdout.strip().replace(td, "")
+
+    def test_a_recording_without_a_picture_says_so(self):
+        self.assertEqual(self.compare(0),
+                         "G-X: no picture to compare: /cast-on-at.gray holds 0 of 2304 bytes "
+                         "(/cast-on.webm has 7 decoded frames)")
+        self.assertEqual(self.compare(2304),
+                         "G-X: Show Pointer on and off look the same at the pointer (0 pixels differ)")
+
+
+class PreviewHoverLeave(unittest.TestCase):
+    """G-OVERVIEW-HOVER-FADE's early-hide failure says what it saw (#3146)."""
+
+    def leave(self, hovered, shell_says=""):
+        with tempfile.TemporaryDirectory() as td:
+            state = Path(td) / "state.json"
+            state.write_text('{"previews": [{"id": 4, "rect": [0, 0, 100, 100]}], "preview_hovered": %s}' % hovered)
+            (Path(td) / "log").write_text("")
+            script = f""". {ROOT}/scripts/lib/tuna-preview-close-proof.sh
+CSTATE={state} LOG={td}/log WIDTH=1280 HEIGHT=800 WID=1
+fail() {{ echo "$1: $2"; exit 1; }}
+pass() {{ echo "$1 pass"; }}
+pc_glide() {{ :; }}
+pc_log_wait() {{ :; }}
+xdotool() {{ printf '%s' '{shell_says}' >>"$LOG"; }}
+pc_hover_fade 4
+"""
+            run = subprocess.run(["sh", "-euc", script], capture_output=True, text=True, timeout=30)
+            return re.sub(r"\d+ ms after", "N ms after", run.stdout.strip())
+
+    def test_the_failure_names_what_was_early(self):
+        early = ("G-OVERVIEW-HOVER-FADE: leaving a preview hid its overlay before the 750 ms idle timeout "
+                 "(read N ms after the pointer left: the window is 4, hovered preview %s, fade-outs traced %s)")
+        self.assertEqual(self.leave("null"), early % ("null", 0))
+        self.assertEqual(self.leave(4, "grid-anim preview-overlay out start\\n"), early % (4, 1))
+        self.assertEqual(self.leave(4), "G-OVERVIEW-HOVER-FADE pass")
+
 
 class FailureEvidence(unittest.TestCase):
     """What a failed notification gate leaves behind (#2385)."""
