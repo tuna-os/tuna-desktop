@@ -23,8 +23,8 @@ import sys
 import time
 
 PUBLIC_LABELS = {"Search", "Disks", "Take Screenshot", "Settings", "Lock", "Power Off Menu", "Mute", "Volume",
-                 "Run a Command", "Cancel", "Log Out"}
-PUBLIC_ROLES = {"entry", "text", "push button", "slider", "frame"}
+                 "Run a Command", "Cancel", "Log Out", "Password"}
+PUBLIC_ROLES = {"entry", "text", "password text", "push button", "slider", "frame"}
 # End-session mode alone reads countdown/title labels. GNOME 51 personalizes
 # Log Out using AccountsService; accept only that account's exact name and
 # canonicalize it to the generic vocabulary so receipts contain no user data.
@@ -87,7 +87,8 @@ def public_node(name, role, showing, focused, active, end_session=False, logout_
         elif COUNTDOWN.fullmatch(name) is None or name.startswith("You will be logged out"):
             return None
     elif role not in PUBLIC_ROLES or (name not in PUBLIC_LABELS
-                                      and not (end_session and name in END_SESSION_LABELS)):
+                                      and not (end_session and name in END_SESSION_LABELS)) or (
+                                          role == "password text" and name != "Password"):
         return None
     return {"label": name, "role": role, "focused": bool(focused), "active": bool(active)}
 

@@ -928,6 +928,35 @@ elif operation == "unlock":
     result = {}
 print(json.dumps(result))
 """
+# V-ORCA-SHELL-KEYRING (#352): a real Secret Service client that asks for the
+# locked login keyring, in its own user unit so the guest agent does not wait
+# for the answer. gnome-keyring drops the prompt with the client's connection.
+KEYRING_PROMPT_UNIT = "tuna-vm-keyring-prompt.service"
+KEYRING_PROMPT_RESULT = pathlib.Path(RUNTIME, "tuna-vm-keyring-prompt.json")
+KEYRING_PROMPT_CLIENT = r"""
+import json, os, sys
+from gi.repository import Gio, GLib
+NAME, LOGIN = "org.freedesktop.secrets", "/org/freedesktop/secrets/collection/login"
+bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+def ask(path, interface, method, arguments, reply):
+    return bus.call_sync(NAME, path, interface, method, arguments, GLib.VariantType.new(reply),
+                         Gio.DBusCallFlags.NO_AUTO_START, 10000, None).unpack()
+_, prompt = ask("/org/freedesktop/secrets", "org.freedesktop.Secret.Service", "Unlock",
+                GLib.Variant("(ao)", ([LOGIN],)), "(aoo)")
+if prompt == "/":
+    sys.exit("the login keyring needed no prompt")
+loop = GLib.MainLoop()
+def completed(*signal):
+    with open(sys.argv[1] + ".new", "w") as stream:
+        json.dump({"dismissed": signal[5].unpack()[0]}, stream)
+    os.replace(sys.argv[1] + ".new", sys.argv[1])
+    loop.quit()
+bus.signal_subscribe(NAME, "org.freedesktop.Secret.Prompt", "Completed", prompt, None,
+                     Gio.DBusSignalFlags.NONE, completed)
+ask(prompt, "org.freedesktop.Secret.Prompt", "Prompt", GLib.Variant("(s)", ("",)), "()")
+GLib.timeout_add_seconds(120, loop.quit)
+loop.run()
+"""
 PRIVACY_SCHEMA = "org.gnome.desktop.privacy"
 # V-RETENTION (#356): retention-start and retention-stop bracket the only use
 # of the timer shim (tuna-vm-retention-tick.c), which a runtime drop-in loads
@@ -1820,6 +1849,32 @@ def keyring_state():
     return row
 
 
+def keyring_prompt_request():
+    """Start the client that makes gnome-keyring prompt for the locked login keyring."""
+    state = keyring_state()
+    if state["locked"] is not True or state["prompt"]:
+        raise RuntimeError(f"a prompt needs a locked login keyring and none open: {state}")
+    KEYRING_PROMPT_RESULT.unlink(missing_ok=True)
+    call("systemd-run", "--user", "--collect", f"--unit={KEYRING_PROMPT_UNIT}", sys.executable, "-I", "-c",
+         KEYRING_PROMPT_CLIENT, str(KEYRING_PROMPT_RESULT), user=True)
+    return {"requested": True}
+
+
+def keyring_prompt_result():
+    """How the prompt ended, or None while it has not."""
+    try:
+        return {"completed": json.loads(KEYRING_PROMPT_RESULT.read_text())}
+    except FileNotFoundError:
+        return {"completed": None}
+
+
+def keyring_prompt_close():
+    """Stop the client, and so any prompt it left open; safe to repeat."""
+    call("systemctl", "--user", "stop", KEYRING_PROMPT_UNIT, user=True, check=False)
+    KEYRING_PROMPT_RESULT.unlink(missing_ok=True)
+    return {"running": False}
+
+
 def keyring_pam_records(*matches):
     """pam_gnome_keyring.so's own journal records from root processes; _UID,
     _PID and _EXE are journald's trusted fields. The module logs no password."""
@@ -2527,6 +2582,9 @@ FIXTURE_ACTIONS = {"usbguard-start": usbguard_start, "usbguard-observe": usbguar
                    # V-LOCK-FPRINT's own cleanup: it stores no item, so keyring-stop leaves it alone.
                    "keyring-unlock": lambda: keyring_client("unlock", KEYRING_FIXTURE_PASSWORD),
                    "keyring-records": keyring_records, "keyring-stop": keyring_stop,
+                   "keyring-prompt-request": keyring_prompt_request, "keyring-prompt-result": keyring_prompt_result,
+                   "keyring-prompt-close": keyring_prompt_close,
+                   "keyring-unlock-fixture": lambda: keyring_client("unlock", KEYRING_FIXTURE_PASSWORD),
                    "userswitch-start": userswitch_start, "userswitch-observe": userswitch_observe,
                    "userswitch-activate": userswitch_activate, "userswitch-stop": userswitch_stop,
                    "seconduser-start": seconduser_start, "seconduser-observe": seconduser_observe,

@@ -914,6 +914,7 @@ gtk-shell	welcome/assertions.txt	G-SHELL-RESTART-IN-PLACE
 gtk-shell	welcome/assertions.txt	G-SHELL-STABLE
 gtk-shell	welcome/assertions.txt	G-WELCOME-DIALOG
 gtk-shell	welcome/assertions.txt	G-WELCOME-NO-TOUR
+gtk-shell	welcome/assertions.txt	G-WELCOME-OFFERS
 gtk-shell	welcome/assertions.txt	G-WELCOME-ONCE
 gtk-shell	welcome/assertions.txt	G-WELCOME-TOUR
 gtk-shell	window-attention/assertions.txt	G-SHELL-CAIRO
