@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """tuna-menu-close-pixels.py on synthetic frames (G-TRANSIENT-CLOSE-CLOCK,
-G-TRANSIENT-OPEN-CLOCK)."""
+G-TRANSIENT-OPEN-CLOCK, G-TRANSIENT-OSD-CLOCK)."""
 import importlib.util
 import subprocess
 import sys
@@ -155,7 +155,7 @@ class Check(unittest.TestCase):
                      closed, "--top", str(TOP)],
                     capture_output=True, text=True, check=False)
                 self.assertEqual(run.returncode, status, run.stderr)
-                self.assertIn("mean error", run.stdout + run.stderr)
+                self.assertIn("75 ms mean error", run.stdout + run.stderr)
 
 
 def drawn(alpha=1.0, dy=0.0, scale=1.0):
@@ -232,7 +232,85 @@ class CheckOpen(unittest.TestCase):
                      rest, "--top", str(TOP)],
                     capture_output=True, text=True, check=False)
                 self.assertEqual(run.returncode, status, run.stderr)
-                self.assertIn("mean error", run.stdout + run.stderr)
+                self.assertIn("75 ms mean error", run.stdout + run.stderr)
+
+
+# The volume OSD's pill near the bottom of the screen.
+PILL = (516, 683, 764, 741)
+
+
+def flat():
+    image = Image.new("RGB", SIZE, (53, 132, 228))
+    ImageDraw.Draw(image).rectangle((0, 0, SIZE[0], TOP - 1), fill=(0, 0, 0))
+    return image
+
+
+def osd(alpha=1.0, under=flat):
+    """The screen with the OSD: a dark pill, a light icon and level bar."""
+    image = under()
+    pill = image.copy()
+    draw = ImageDraw.Draw(pill)
+    left, top, right, bottom = PILL
+    draw.rounded_rectangle((left, top, right - 1, bottom - 1), 29, fill=(46, 46, 51))
+    draw.rectangle((left + 18, top + 13, left + 49, top + 44), fill=(255, 255, 255))
+    draw.rectangle((left + 62, top + 26, left + 182, top + 31), fill=(255, 255, 255))
+    return Image.blend(image, pill, alpha)
+
+
+class CheckOsd(unittest.TestCase):
+    """The OSD's fade-out 50 ms in: a quarter opaque (ease-out quad)."""
+
+    def check(self, middle=None, full=None, gone=None):
+        return MOD.check_osd(
+            flat(), full or osd(), middle or osd(0.25), gone or flat(), TOP)
+
+    def rejects(self, message, **frames):
+        with self.assertRaisesRegex(MOD.Mismatch, message):
+            self.check(**frames)
+
+    def test_accepts_gnomes_50_ms_frame(self):
+        report = self.check()
+        self.assertLess(report["mean"], MOD.MAX_MEAN)
+        self.assertEqual(set(report["ratios"]),
+                         {"full opacity", "half opacity", "not drawn"})
+        for name, ratio in report["ratios"].items():
+            self.assertLess(ratio, MOD.MAX_RATIO, name)
+
+    def test_rejects_each_wrong_opacity(self):
+        for alpha, name in ((1.0, "full opacity"), (0.5, "half opacity"),
+                            (0.0, "not drawn")):
+            with self.subTest(name):
+                self.rejects(f"50 ms.*as near {name}.*mean error", middle=osd(alpha))
+
+    def test_rejects_an_osd_left_at_100_ms(self):
+        for alpha in (1.0, 0.25):
+            with self.subTest(alpha=alpha):
+                self.rejects("100 ms|OSD-sized", gone=osd(alpha))
+
+    def test_rejects_no_full_osd(self):
+        self.rejects("OSD-sized", full=flat())
+
+    def test_names_a_background_that_is_not_flat(self):
+        with self.assertRaisesRegex(MOD.Mismatch,
+                                    "background behind the OSD is not flat"):
+            MOD.check_osd(windows(), osd(under=windows), osd(0.25, windows),
+                          windows(), TOP)
+
+    def test_command_prints_the_errors_on_pass_and_on_failure(self):
+        with tempfile.TemporaryDirectory() as directory:
+            paths = [str(Path(directory, name + ".png")) for name in
+                     ("before", "full", "good", "gone", "bad")]
+            images = (flat(), osd(), osd(0.25), flat(), osd(0.5))
+            for path, image in zip(paths, images):
+                image.save(path)
+            before, full, good, gone, bad = paths
+            for middle, status in ((good, 0), (bad, 1)):
+                run = subprocess.run(
+                    [sys.executable, str(HELPER), "check-osd", before, full,
+                     middle, gone, "--top", str(TOP)],
+                    capture_output=True, text=True, check=False)
+                self.assertEqual(run.returncode, status, run.stderr)
+                self.assertIn("50 ms mean error", run.stdout + run.stderr)
 
 
 class Grab(unittest.TestCase):

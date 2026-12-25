@@ -63,6 +63,7 @@
 - cargo:a_menu_flipped_above_its_button_stands_above_it
 - proof:G-TRANSIENT-CLOSE-CLOCK
 - proof:G-TRANSIENT-OPEN-CLOCK
+- proof:G-TRANSIENT-OSD-CLOCK
 - proof:G-NM-WIRED
 - proof:G-IME-PROPERTIES
 - cargo:transient::tests::ease_out_expo_matches_clutter
@@ -119,6 +120,8 @@ G-TRANSIENT-CLOSE-CLOCK also checks the date menu's close in rendered pixels: it
 This compares Tuna's frames with each other against GNOME's curve values, not with GNOME's pixels.
 G-TRANSIENT-OPEN-CLOCK checks the date menu's open the same way: it screenshots the closed menu, then 75 and 150 ms on the frozen clock, and `tuna-menu-close-pixels.py check-open` fails unless the 75 ms frame is the 150 ms menu's difference from the closed screen at 0.75 opacity, 1.5 px higher and 99% about its top centre (nearer that than full or half opacity, no menu, no rise or no scale).
 It too compares Tuna's frames with each other against GNOME's curve values, not with GNOME's pixels.
+G-TRANSIENT-OSD-CLOCK checks the OSD's fade-out in rendered pixels over the same flat window: the volume key shows the OSD, the clock freezes once it has faded in, the 1.5 s timer starts the fade-out on the frozen clock, and `tuna-menu-close-pixels.py check-osd` fails unless the 50 ms frame is the full OSD's difference from the 100 ms background at 0.25 opacity (nearer that than full or half opacity or no OSD), and the 100 ms frame shows the region as it was before the OSD.
+It too compares Tuna's frames with each other against GNOME's curve values, not with GNOME's pixels.
 The quick-settings submenu with the menu's dim and Alt+Tab's thumbnail fade-in and popup fade-out are paired with a second GNOME Shell 51.2 capture (`tests/gnome-reference/popup-motion-reference.json`, `.github/workflows/gnome-motion-reference.yml` run 51628801683, image `526d2a699eb5`, `gnome-shell-51.2-1.fc45`, `mutter-51.2-1.fc45` and `gtk4-4.24.2-2.fc45`): unit tests compare durations, step order, easing modes, the submenu's height in pixels, its content opacity, the dim of GNOME's brightness effect against style.css's curve and 60% filter, and both Alt+Tab opacities to within the one level of 255 by which GNOME cuts short what Tuna's wire rounds.
 GNOME puts the moving banner on whole pixels, rounded down, so its offset is compared after the same rounding: Tuna's curve, unrounded, stands at 8.95 and 6.54 px where GNOME drew 8 and 6 px (100 and 150 ms).
 The modal dialogs' shade is compared with GNOME 51.0 `js/ui/lightbox.js` in source, not pixels: a unit test holds style.css's gradient to the vignette's alpha (brightness 0.5, sharpness 0.7; 0.5 at the centre, 0.85 at the corners) within half a level of 255 at five radii, leaving out the shader's dither noise.
@@ -166,7 +169,7 @@ Transient surfaces within this row's behavior that are not paired with a capture
 
 Unmeasured: no Tuna frame is compared with GNOME's in pixels;
 the card's reversal mid-way, the drawn position of a zooming message and the keyboard's language popup (its values come from the 51.0 source and are tested) have no GNOME comparison, and the other surfaces not named as paired above are scoped out of GNOME capture, as the table above lists;
-the OSD's fade and level ease are proven by trace timings and unit frames, as is the rise of every panel menu but the date menu;
+the OSD's level ease is proven by trace timings and unit frames, as is the rise of every panel menu but the date menu;
 popup submenu frames are proven under X11 GTK only;
 the menu dim is a CSS filter on the toggles with the panel's colours changed beside it, where GNOME's effect darkens the whole menu but the submenu, and only its amount and curve are compared with the capture;
 by `style.css`, Tuna filters what carries `.qs-dimmable` (the toggles, the system button row, the volume, microphone and brightness rows and the toggle editor) and swaps the menu's background and border colours, and does not dim the rest GNOME does, such as the menu's shadow and the scrollbar of a panel tall enough to scroll: this area difference is recorded, not fixed;

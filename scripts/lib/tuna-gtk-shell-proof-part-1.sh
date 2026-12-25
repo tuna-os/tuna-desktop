@@ -6339,7 +6339,7 @@ menu_backdrop_up() {
 menu_backdrop_down() {
     kill "$menu_backdrop_pid"
     cstate 'all(.windows[]; .app_id != "tuna-test-backdrop")' "menu backdrop closed" ||
-        fail G-TRANSIENT-OPEN-CLOCK "the menu backdrop window did not close"
+        fail G-TRANSIENT-OSD-CLOCK "the menu backdrop window did not close"
 }
 menu_backdrop_up
 # The pointer goes where open_calendar clicks, so no hover differs later.
@@ -6472,5 +6472,39 @@ real_clock
 xdotool key Escape
 cstate '.menu_close.retained == 0 and (.menu_close.closing | length) == 0' "date menu closed again" 5 ||
     fail G-TRANSIENT-OPEN-CLOCK "the date menu did not close after the open check"
-menu_backdrop_down
 pass G-TRANSIENT-OPEN-CLOCK "the date menu's rendered pixels 75 ms into BoxPointer.open on the proof clock are three quarters of its 150 ms frame's difference from the closed screen, 1.5px up and 99% about its top centre"
+
+# The OSD's fade-out in rendered pixels, over the same flat backdrop. Its
+# 1.5 s hide timer runs on real time, its fade on the proof clock: freeze the
+# clock once the fade-in has settled, and the fade-out the timer starts stands
+# at full opacity until the clock moves.
+osd_grab() {
+    "$PY" "$ROOT/scripts/lib/tuna-menu-close-pixels.py" grab \
+        "$ARTIFACTS/osd-$1.png" --top 32 ${2:+--after "$ARTIFACTS/osd-$2.png"} ||
+        fail G-TRANSIENT-OSD-CLOCK "no settled screenshot of the OSD ($1)"
+}
+osd_volume_before="$(cat "$VOLUME_FILE")"
+osd_grab before
+osd_mark="$(log_mark)"
+# The native volume binding (no gsd-media-keys here) shows the volume OSD.
+xdotool key XF86AudioRaiseVolume
+log_wait "$osd_mark" "tuna-shell-gtk: transient osd settled after" ||
+    fail G-TRANSIENT-OSD-CLOCK "the volume key showed no OSD that faded in"
+anim_clock 0
+cstate '.animation_clock_manual and .motion_policy == "full"' "frozen clock, OSD shown" ||
+    fail G-TRANSIENT-OSD-CLOCK "the clock did not freeze"
+osd_grab full before
+# Well past HIDE_AFTER (1.5 s): the fade-out has started, and holds at 0 ms.
+sleep 3
+anim_clock 50
+osd_grab 50ms full
+anim_clock 100
+osd_grab 100ms 50ms
+"$PY" "$ROOT/scripts/lib/tuna-menu-close-pixels.py" check-osd \
+    "$ARTIFACTS/osd-before.png" "$ARTIFACTS/osd-full.png" \
+    "$ARTIFACTS/osd-50ms.png" "$ARTIFACTS/osd-100ms.png" --top 32 ||
+    fail G-TRANSIENT-OSD-CLOCK "the rendered OSD fade-out was not GNOME's curve at 50 ms (errors above)"
+real_clock
+echo "$osd_volume_before" >"$VOLUME_FILE"
+menu_backdrop_down
+pass G-TRANSIENT-OSD-CLOCK "the volume OSD's rendered pixels 50 ms into its 100 ms fade-out on the proof clock are a quarter of its full frame's difference from the background, which it has left at 100 ms"
