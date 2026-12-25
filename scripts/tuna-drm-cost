@@ -12,6 +12,8 @@
 # and summary.txt into OUTPUT-DIR. Exits 1 if any case gave no complete
 # result; the others still run.
 set -u
+# Its motion costs need animations on a software-rendered card (#1542).
+export TUNA_FORCE_ANIMATIONS=1
 
 die() { echo "tuna-drm-cost: $*" >&2; exit 2; }
 

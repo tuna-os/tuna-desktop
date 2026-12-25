@@ -216,6 +216,9 @@
 # Needs root (sudo) for modprobe, seatd and uinput. Exits nonzero on any failure.
 set -eu
 unset CDPATH
+# Its motion assertions need animations on a software-rendered card (#1542);
+# tuna-idle-wakeups-proof asserts the default, without them.
+export TUNA_FORCE_ANIMATIONS=1
 ROOT="$(cd -- "$(dirname -- "$0")/.." && pwd)"
 # Settings writes wait until the shell has seen them; source before the
 # shell starts (it exports TUNA_SETTINGS_PROBE).

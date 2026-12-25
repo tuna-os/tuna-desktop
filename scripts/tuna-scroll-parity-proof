@@ -54,6 +54,9 @@ import tempfile
 import time
 from pathlib import Path
 
+# A software-rendered DRM session draws no animations unless forced (#1542).
+os.environ.setdefault("TUNA_FORCE_ANIMATIONS", "1")
+
 ROOT = Path(__file__).resolve().parent.parent
 PY = "/usr/bin/python3"
 IMAGE = "localhost/tuna-gnome51-reference"

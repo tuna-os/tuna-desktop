@@ -9,9 +9,13 @@ it, with nothing emulated and no PAM file changed:
   Escape lifts the curtain, and the keyboard chooses Smartcard in Login Options;
 - GDM's reauthentication channel runs the service, and pam_sss sends its own
   "insert the card" message (with no sssd socket it logs nothing);
-- the smart card ends unauthenticated and unavailable without a question, the
-  prompt goes back to the password by itself and does not try the card again,
-  and the session stays locked;
+- pam_sss then asks one hidden question, its own request to insert a card, and
+  ends only once that is answered (sssd src/sss_client/pam_sss.c
+  `prompt_sc_pin` with no certificate): what is typed there, not a PIN and not
+  the password, unlocks nothing;
+- the smart card ends unauthenticated and unavailable, the prompt goes back to
+  the password by itself and does not try the card again, and the session stays
+  locked;
 - the account password then unlocks.
 
 It proves no smart-card unlock: that needs a configured sssd and an emulated
@@ -28,6 +32,10 @@ PAM_FILE = "/etc/pam.d/gdm-smartcard"
 CONVERSATION = "tuna-compositor: lock conversation "
 BACKEND = "tuna-compositor: lock verification backend "
 SELECTED = "tuna-shell-gtk: lock auth select service="
+ASKED = "tuna-shell-gtk: lock auth query service=smartcard "
+# pam_sss's SC_INSERT_PROMPT, its only question without a card.
+INSERT_CARD = "Please (re)insert (different) Smartcard"
+NOT_A_PIN = "0000"
 LOCK_TIMEOUT = 20
 # The curtain, GDM's worker and its first question.
 QUESTION_TIMEOUT = 20
@@ -42,28 +50,35 @@ UNLOCK_TIMEOUT = 15
 RECOVER_TIMEOUT = 20
 WAKE_INTERVAL = 1
 POLL = 0.3
-STEPS = ("before", "asked", "chosen", "back", "hold", "password")
+STEPS = ("before", "asked", "chosen", "card", "back", "hold", "password")
 CAUGHT = (OSError, RuntimeError, ValueError, KeyError, TypeError)
 
 
 def conversation(records):
     """The lock's own trace, narrowed to what the gate judges: every password
-    and smart-card event, backend and choice. The trace carries no answers. A
-    record still being written is kept as malformed: it fails the verdict only
-    if the last reading still has it."""
+    and smart-card event, backend, choice and smart-card question. The trace
+    carries no answers. A record still being written is kept as malformed: it
+    fails the verdict only if the last reading still has it."""
     rows = []
     for record in records:
-        for prefix, kind in ((CONVERSATION, "conversation"), (BACKEND, "backend"), (SELECTED, "select")):
+        for prefix, kind in ((CONVERSATION, "conversation"), (BACKEND, "backend"), (SELECTED, "select"),
+                             (ASKED, "asked")):
             if prefix not in record:
                 continue
             text = record.split(prefix, 1)[1].strip()
             try:
-                row = {"service": text} if kind == "select" else dict(json.loads(text))
-            except (ValueError, TypeError):
+                if kind == "select":
+                    row = {"service": text}
+                elif kind == "asked":
+                    row = {"service": "smartcard", "question": text.split(" question=", 1)[1]}
+                else:
+                    row = dict(json.loads(text))
+            except (ValueError, TypeError, IndexError):
                 rows.append({"kind": "malformed", "service": SERVICE})
                 continue
             rows.append({"kind": kind} | {key: row[key] for key in
-                        ("event", "service", "request", "backend", "authenticated", "canceled") if key in row})
+                        ("event", "service", "request", "backend", "authenticated", "canceled",
+                         "secret", "question") if key in row})
     return [row for row in rows if row.get("service") in ("password", "smartcard", SERVICE)]
 
 
@@ -110,7 +125,8 @@ def judge(report):
     found = [f"never observed: {', '.join(missing)}"] if missing else []
     if steps["before"] and steps["before"][-1]["locked"] is not False:
         found.append("the gate did not begin unlocked")
-    if any(value["locked"] is not True for step in ("asked", "chosen", "back", "hold") for value in steps[step]):
+    locked_steps = ("asked", "chosen", "card", "back", "hold")
+    if any(value["locked"] is not True for step in locked_steps for value in steps[step]):
         found.append("the session did not stay locked until the password")
     if steps["hold"] and steps["hold"][-1]["elapsed"] - steps["hold"][0]["elapsed"] < MIN_HOLD:
         found.append(f"the session was not watched for {MIN_HOLD} s after the card")
@@ -127,8 +143,10 @@ def judge(report):
     begun = events(rows, "smartcard", "begin")
     if len(begun) != 1:
         found.append(f"the smart card began {len(begun)} times, not once")
-    if events(rows, "smartcard", "query") or events(rows, "smartcard", "choices"):
-        found.append("the smart card asked a question")
+    questions = [row["question"] for row in rows if row["kind"] == "asked"]
+    if (questions != [INSERT_CARD] or events(rows, "smartcard", "choices")
+            or [rows[index]["secret"] for index in events(rows, "smartcard", "query")] != [True]):
+        found.append(f"the smart card asked for something else than one hidden '{INSERT_CARD}': {questions}")
     retired = [rows[index] for index in events(rows, "smartcard", "retired")]
     if [(row["authenticated"], row["canceled"]) for row in retired] != [(False, False)]:
         found.append(f"the smart card did not end once, unauthenticated and uncancelled: {retired}")
@@ -141,6 +159,8 @@ def judge(report):
         found.append("pam_sss said nothing: the smart-card conversation had no message")
     if [row["step"] for row in report["inputs"] if row["sent"] == "password"] != ["password"]:
         found.append(f"the password was not typed exactly once, for the final unlock: {report['inputs']}")
+    if [row["sent"] for row in report["inputs"] if row["step"] == "card"] != [NOT_A_PIN]:
+        found.append("the card's question was not answered exactly once with what is not a PIN")
     if report["stop"] is None or report["stop"]["restored"] is not True:
         found.append(f"the guest was not restored: {(report['stop'] or {}).get('errors')}")
     return found
@@ -213,6 +233,13 @@ def run(qmp, agent, evidence, record, serial_mark, records_since, answer_passwor
             press("choose", *keys)
         if not until("chosen", lambda value: any(row["kind"] == "select" for row in report["trace"]), SELECT_TIMEOUT):
             raise RuntimeError("the keyboard did not choose Smartcard in Login Options")
+        if not until("card", lambda value: value["locked"] is not True
+                     or any(row["kind"] == "asked" for row in report["trace"]), QUESTION_TIMEOUT):
+            raise RuntimeError("the smart card never asked for a card")
+        time.sleep(KEY_PAUSE)
+        report["inputs"].append({"step": "card", "sent": NOT_A_PIN})
+        qmp.type_text(NOT_A_PIN)
+        qmp.keys("ret")
         if not until("back", lambda value: value["locked"] is not True
                      or back_to_password(report["trace"]) is not None, RETURN_TIMEOUT):
             raise RuntimeError("the prompt did not go back to the password after the smart card")
@@ -264,7 +291,8 @@ def run(qmp, agent, evidence, record, serial_mark, records_since, answer_passwor
     else:
         record(GATE, True,
                f"not a smart-card unlock: with no sssd configured, pam_sss in {PAM_FILE} denied the card chosen by "
-               "keyboard in Login Options; it ended unavailable without a question and went back to the password; "
+               "keyboard in Login Options; it asked only to insert a card, what was typed there unlocked nothing, "
+               "it ended unavailable and went back to the password; "
                "the session stayed locked until the password unlocked it (lifecycle/lock-smartcard.json)")
 
     # Whatever the verdict, the tour goes on from an unlocked session.

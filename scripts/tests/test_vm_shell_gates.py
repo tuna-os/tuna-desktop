@@ -1857,7 +1857,8 @@ class FakeQmp:
             return [{"name": mouse, "index": index, "absolute": index == 2, "current": mouse == self.mouse}
                     for index, mouse in ((2, "QEMU HID Tablet"), (3, "QEMU Virtio Mouse"))]
         if name == "device_add":
-            assert args == {"driver": "usb-audio", "id": "tuna-vm-surround", "audiodev": "tuna-audio", "multi": True}
+            assert args == {"driver": "usb-audio", "id": "tuna-vm-surround", "audiodev": "tuna-audio", "multi": True,
+                            "port": "4"}
             self.world.plugs += 1
             forgot = self.world.plugs > 1 and self.world.quirks & {
                 "profile-forgotten", "profile-store-changed", "profile-renamed"}
@@ -2177,6 +2178,19 @@ class EndToEnd(unittest.TestCase):
                 results = self.profile_outcome(quirk)[:2]
                 self.assertEqual(tuple(r["passed"] for r in results), passed, results)
                 self.assertIn(message, next(r["detail"] for r in results if not r["passed"]))
+
+    def test_both_profile_halves_plug_the_card_into_the_same_usb_port(self):
+        """The guest names a USB card after its port, so a free-port replug renames it."""
+        added, cmd = [], FakeQmp.cmd
+
+        def spy(qmp, name, **args):
+            if name == "device_add":
+                added.append(args.get("port"))
+            return cmd(qmp, name, **args)
+
+        with mock.patch.object(FakeQmp, "cmd", spy):
+            self.profile_outcome()
+        self.assertEqual(added, ["4", "4"])
 
     def restart_outcome(self, *quirks):
         """The restart result file, and the guest actions from the restart half on."""

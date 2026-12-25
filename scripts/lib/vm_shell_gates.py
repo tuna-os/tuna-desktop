@@ -158,8 +158,11 @@ VERDICTS = {}
 # QEMU's USB sound card with its 5.1 and 7.1 alternate settings, present only
 # while V-SOUND-PROFILE runs. libgnome-volume-control lists one Configuration
 # per canonical profile of a port, and Settings hides the row below two: the
-# lane's stereo hda-duplex has only output:analog-stereo.
-PROFILE_CARD = {"driver": "usb-audio", "id": "tuna-vm-surround", "audiodev": "tuna-audio", "multi": True}
+# lane's stereo hda-duplex has only output:analog-stereo. The guest names the
+# card after its USB port, so both halves plug it into the same one (QEMU would
+# pick the first free port); usb-tablet and usb-kbd hold the first two.
+PROFILE_CARD = {"driver": "usb-audio", "id": "tuna-vm-surround", "audiodev": "tuna-audio", "multi": True,
+                "port": "4"}
 PROFILE_CARD_LABEL = "USB Audio"
 # The Configuration to choose when the list offers it: the card has a native
 # six-channel setting. The report prints the last 8 KB of the evidence.
