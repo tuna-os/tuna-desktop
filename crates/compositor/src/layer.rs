@@ -969,6 +969,12 @@ impl State {
         surfaces
     }
 
+    /// Whether `surface` is one of the shell's layer surfaces itself.
+    #[cfg(feature = "drm")]
+    pub(crate) fn is_shell_surface(&self, surface: &WlSurface) -> bool {
+        self.panel_surfaces.iter().any(|r| r.surface == *surface)
+    }
+
     /// The GTK dash surfaces with the output each is on (the primary's
     /// name for an unbound one): the docks Dash to Dock's intellihide
     /// watches.

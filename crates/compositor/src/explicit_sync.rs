@@ -19,11 +19,17 @@
 //!   signals: a Smithay blocker released by the point's eventfd, as
 //!   Mutter's transaction waits on `meta_wayland_drm_syncobj_create_source`.
 //!   A point already signalled applies at once, as there.
+//! - The shell's own surfaces are waited for first, for [`SHELL_WAIT`] a
+//!   tick at most. Their frames are light and arrive right after the frame
+//!   callback, a millisecond or two before the GPU is done. While the
+//!   compositor animates too it would draw its next frame without them, and
+//!   the shell would move at half the display's rate.
 //! - The release point is signalled when the compositor drops the buffer
 //!   (Smithay's renderer `Buffer`, after the next buffer replaced it and
 //!   the frames that sampled it are done).
 
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use smithay::backend::drm::DrmDeviceFd;
 use smithay::backend::renderer::gles::GlesRenderer;
@@ -40,6 +46,9 @@ use smithay::wayland::drm_syncobj::{
 };
 
 use crate::State;
+
+/// The longest a tick waits for the GPU to finish frames of the shell.
+pub(crate) const SHELL_WAIT: Duration = Duration::from_millis(4);
 
 /// What the renderer's device offers explicit sync, in the order Mutter
 /// asks. A [`probe`] stops at the first missing piece; later fields then
@@ -150,6 +159,7 @@ impl State {
 
     /// Acquire points held commits wait on, for the event loop to watch.
     pub(crate) fn take_acquire_waits(&mut self) -> Vec<(DrmSyncPointSource, Weak<WlSurface>)> {
+        self.protocols.shell_waited = Duration::ZERO;
         std::mem::take(&mut self.protocols.acquire_waits)
     }
 }
@@ -183,6 +193,14 @@ pub(crate) fn hold_until_acquired(state: &mut State, surface: &WlSurface) {
     if acquire.is_signaled() {
         return;
     }
+    let left = SHELL_WAIT.saturating_sub(state.protocols.shell_waited);
+    if !left.is_zero() && state.is_shell_surface(surface) {
+        let (done, waited) = wait_briefly(left, || acquire.is_signaled());
+        state.protocols.shell_waited += waited;
+        if done {
+            return;
+        }
+    }
     match acquire.generate_blocker() {
         Ok((blocker, source)) => {
             add_blocker(surface, blocker);
@@ -193,6 +211,21 @@ pub(crate) fn hold_until_acquired(state: &mut State, surface: &WlSurface) {
         }
         // Mutter applies the commit at once when it cannot get the eventfd.
         Err(err) => eprintln!("tuna-compositor: explicit sync: acquire point eventfd: {err}"),
+    }
+}
+
+/// Whether `signalled` came true within `limit`, and how long that took.
+fn wait_briefly(limit: Duration, signalled: impl Fn() -> bool) -> (bool, Duration) {
+    let start = Instant::now();
+    loop {
+        if signalled() {
+            return (true, start.elapsed());
+        }
+        let waited = start.elapsed();
+        if waited >= limit {
+            return (false, waited);
+        }
+        std::thread::sleep((limit - waited).min(Duration::from_micros(100)));
     }
 }
 
@@ -272,6 +305,23 @@ mod tests {
             timeline: true,
             eventfd: true,
         }
+    }
+
+    /// The shell's frame is waited for as long as it takes, but no longer
+    /// than the limit: a GPU that is stuck does not hold the compositor.
+    #[test]
+    fn a_wait_ends_with_the_frame_or_the_limit() {
+        use super::{wait_briefly, SHELL_WAIT};
+        use std::time::Duration;
+        let polls = std::cell::Cell::new(0);
+        let (done, waited) = wait_briefly(Duration::from_secs(60), || {
+            polls.set(polls.get() + 1);
+            polls.get() == 3
+        });
+        assert!(done && waited < Duration::from_secs(60));
+        let (done, waited) = wait_briefly(SHELL_WAIT, || false);
+        assert!(!done && waited >= SHELL_WAIT);
+        assert!(!wait_briefly(Duration::ZERO, || false).0);
     }
 
     /// `meta_wayland_drm_syncobj_manager_new`'s checks, in its order and

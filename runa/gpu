@@ -199,7 +199,7 @@ def sample(log):
     if not surfaces:
         return ""
     most = max(set(surfaces), key=surfaces.count)
-    said = re.compile(rf"wl_surface[#@]{most}\.|wl_callback[#@]\d+\.done|syncobj|fifo|wl_buffer[#@]\d+\.release|presentation")
+    said = re.compile(rf"wl_surface[#@]{most}\.|wl_callback[#@]\d+\.done\([1-9]|_point\(|barrier|wl_buffer[#@]\d+\.release")
     lines = [line[:150] for line in log.splitlines() if said.search(line)]
     return "\n".join(lines[len(lines) // 2:][:90])
 
