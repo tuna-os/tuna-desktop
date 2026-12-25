@@ -2593,7 +2593,7 @@ jobs:
       - *desktop-ubuntu-archive
       - name: Install fusermount3
         run: |
-          scripts/ci-apt-get update && scripts/ci-apt-get install -y fuse3
+          scripts/ci-apt-get update && scripts/ci-apt-get install -y fuse3 dbus
           test -c /dev/fuse || { echo "::error::/dev/fuse is missing"; exit 1; }
           command -v fusermount3
       # The workspace lint leaves out this test target, which needs a feature.
@@ -2603,9 +2603,12 @@ jobs:
           mkdir -p "$RUNNER_TEMP/clouddrive-mount"
           log="$RUNNER_TEMP/clouddrive-mount/mount.log"
           if timeout 900 cargo test --locked -p tuna-clouddrive --features mount-tests --test mount > "$log" 2>&1 \
-            && grep -q '^test result: ok. 6 passed' "$log"; then
+            && grep -q '^test result: ok. 7 passed' "$log" \
+            && timeout 600 cargo test --locked -p tuna-clouddrive --test accounts --test follow a_mounted_folder >> "$log" 2>&1 \
+            && grep -q '^test a_mounted_folder_without_the_option_opens_no_drive \.\.\. ok$' "$log" \
+            && grep -q '^test a_mounted_folder_cannot_be_removed \.\.\. ok$' "$log"; then
             cat "$log"
-            printf '%s\n' 'G-CLOUDDRIVE-MOUNT pass A read-only FUSE mount of a drive lists and stats without a download, downloads a whole file to open it, fails that offline without creating anything, refuses every change, leaves web-only items out and never shows an unknown size as 0' > "$RUNNER_TEMP/clouddrive-mount/assertions.txt"
+            printf '%s\n' 'G-CLOUDDRIVE-MOUNT pass A read-only FUSE mount of a drive lists and stats without a download, downloads a whole file to open it, fails that offline without creating anything, refuses every change, leaves web-only items out and never shows an unknown size as 0; with --placeholders a new account folder is mounted and mounted again after a restart, and a mounted folder opens no drive without the option and cannot be removed' > "$RUNNER_TEMP/clouddrive-mount/assertions.txt"
           else
             cat "$log"
             exit 1

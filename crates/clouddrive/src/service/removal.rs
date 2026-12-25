@@ -74,6 +74,11 @@ pub(super) fn list(shared: &Shared, root: &str) -> Result<Vec<String>, Error> {
 
 /// Waits for the drive's running operation.
 pub(super) fn remove(shared: &Shared, root: &str, mut listed: Vec<String>) -> Result<(), Error> {
+    if lock(&shared.mounted).contains(root) {
+        return Err(Error::Failed(
+            "a folder with online-only files cannot be removed yet".into(),
+        ));
+    }
     let (removable, served) = find(shared, root)?;
     listed.sort();
     let mut forgotten = true;

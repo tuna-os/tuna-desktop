@@ -9,11 +9,16 @@ mod support;
 
 use std::fs;
 use std::io::{self, Write};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc};
 use std::time::Duration;
 
+use support::bus::{connect, Bus};
+use support::goa::{Account, Goa};
+use support::webdav::DavServer;
 use support::MockRemote;
+use tuna_clouddrive::accounts;
 use tuna_clouddrive::drive::Drive;
 use tuna_clouddrive::mount::{mount, Mounted};
 
@@ -158,7 +163,7 @@ fn mount_refuses_writes() {
     fixture.drive.pin("docs/kept.txt", &|_| {}).unwrap();
     let public = fixture.public.clone();
     let refused = bounded(move || {
-        let mode = <fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o777);
+        let mode = fs::Permissions::from_mode(0o777);
         let append = |path| {
             fs::OpenOptions::new()
                 .append(true)
@@ -229,4 +234,39 @@ fn mount_stat_of_an_unknown_size_fails() {
     let error = stat(fixture.public.join("a.txt")).unwrap_err();
     assert_eq!(error.raw_os_error(), Some(EIO), "{error}");
     assert_eq!(fixture.remote.fetches(), 0);
+}
+
+#[test]
+fn mount_of_a_new_account_folder_survives_a_restart() {
+    let bus = Bus::start();
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let (home, state, data) = (base.join("home"), base.join("state"), base.join("data"));
+    fs::create_dir(&home).unwrap();
+    fs::create_dir(&state).unwrap();
+    let server = DavServer::with(&[("a.txt", "one")]);
+    let client = zbus::block_on(connect(&bus.address).build()).unwrap();
+    let _goa = Goa::start(&bus.address, &[Account::nextcloud("a", &server)]);
+    let (root, content) = (home.join("Nextcloud"), data.join("a/files"));
+    let mode = |path: &Path| fs::symlink_metadata(path).unwrap().permissions().mode() & 0o7777;
+
+    // The first start makes the folder, the second finds it recorded.
+    for start in ["first", "second"] {
+        let opened = accounts::open_with_placeholders(&client, &home, &state, &data);
+        let opened = zbus::block_on(opened).unwrap();
+        assert!(opened.skipped.is_empty(), "{start}: {:?}", opened.skipped);
+        let drive = opened.folders[0].drive();
+        assert_eq!(drive.root(), root, "{start}");
+        assert_eq!(drive.content_folder(), content, "{start}");
+        assert_eq!(mode(&content), 0o700, "{start}");
+        let names = fs::read_to_string(state.join("folders.json")).unwrap();
+        assert!(names.contains(r#""layout":"mounted""#), "{names}");
+        drive.refresh(&|_| {}).unwrap();
+        assert_eq!(read(root.join("a.txt")).unwrap(), "one", "{start}");
+
+        // Dropping the folders unmounts.
+        drop(opened);
+        assert!(tree(&root).is_empty(), "{start}");
+        assert_eq!(mode(&root), 0o500, "{start}");
+    }
 }
