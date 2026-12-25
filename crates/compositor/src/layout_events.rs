@@ -252,6 +252,8 @@ pub struct LayoutEvents {
     last: Option<Snapshot>,
     /// This slide of the view was reported.
     slide_told: bool,
+    /// The screen's edge sliding the view under a held window was reported.
+    drag_told: bool,
 }
 
 impl LayoutEvents {
@@ -264,9 +266,16 @@ impl LayoutEvents {
         };
         let mut now = now;
         if let Some(now) = now.as_mut() {
-            // A drag or resize counts once it is committed.
+            // A drag or resize counts once it is committed. The view the
+            // screen's edge slides under a held window is the exception:
+            // the drop may put it back or move the window with it.
             if now.grabbed {
-                return Vec::new();
+                let slid = now.sliding
+                    && now.slides != last.slides
+                    && now.active == last.active
+                    && !self.drag_told;
+                self.drag_told |= slid;
+                return slid.then_some(LayoutEvent::ViewMoved).into_iter().collect();
             }
             // Focus that went to the shell or nowhere comes back to its
             // column without the user having focused another.
@@ -280,6 +289,9 @@ impl LayoutEvents {
         // still settles after they let go.
         if !last.sliding {
             self.slide_told = false;
+        }
+        if std::mem::take(&mut self.drag_told) {
+            events.retain(|event| *event != LayoutEvent::ViewMoved);
         }
         if events.contains(&LayoutEvent::ViewMoved) {
             if self.slide_told {
@@ -752,11 +764,22 @@ mod tests {
         // Escape puts everything back.
         assert_eq!(events.observe(Some(grabbed(&own(400)))), []);
         assert_eq!(events.observe(Some(own(330))), []);
-        // Dropped in its place, after the screen's edge moved the view.
-        let edge = with(slid(&own(330), 50.0), |s| s.sliding = true);
-        assert_eq!(events.observe(Some(grabbed(&edge))), []);
-        let dropped = with(edge, |s| s.sliding = false);
-        assert_eq!(events.observe(Some(dropped)), [E::ViewMoved]);
+        // The screen's edge slides the view under a held window: said once,
+        // at once, and not again for a view the drop leaves there.
+        let edge = |offset| with(slid(&own(330), offset), |s| s.sliding = true);
+        assert_eq!(events.observe(Some(grabbed(&edge(50.0)))), [E::ViewMoved]);
+        assert_eq!(events.observe(Some(grabbed(&edge(60.0)))), []);
+        let dropped = with(edge(60.0), |s| s.sliding = false);
+        assert_eq!(events.observe(Some(dropped.clone())), []);
+        // The next drag to the edge counts again, though its drop moves the
+        // column and restores nothing of the view.
+        let again = with(slid(&dropped, 90.0), |s| s.sliding = true);
+        assert_eq!(events.observe(Some(grabbed(&again))), [E::ViewMoved]);
+        let moved = with(again, |s| {
+            s.workspaces.get_mut(&1).unwrap().reverse();
+            s.sliding = false;
+        });
+        assert_eq!(events.observe(Some(moved)), [E::ColumnMoved]);
     }
 
     #[test]
