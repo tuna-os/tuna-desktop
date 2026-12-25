@@ -1545,7 +1545,7 @@ def require_public_speech_window(start, end, before, after, samples):
 
 def public_speech_tokens(entries):
     # Preserve only fixed public fixture labels, never arbitrary presenter text.
-    labels = {"search", "disks", "take screenshot", "volume"}
+    labels = {"search", "disks", "take screenshot", "volume", "tuna orca notify"}
     import re
     found = set()
     for entry in entries:
@@ -2663,6 +2663,19 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
                                    "broader_spoken_navigation_qualified": False}, stream, indent=2)
                     record("V-ORCA-SHELL-QUICK-SETTINGS", True,
                            "physical Super+s/Tab/Escape reaches original public GTK buttons/Volume slider, paired original Orca presenter and fresh mixed-sink PCM, then restores actual client input")
+
+                    # A critical banner does not expire, so it is still there
+                    # for the Super+N capture; it is closed whatever happens.
+                    try:
+                        public_capture("orca-notification-arrival", "tuna orca notify",
+                                       lambda: agent.run("orca-notify"))
+                        public_capture("orca-notification-focus", "tuna orca notify",
+                                       lambda: qmp.keys("meta_l", "n"))
+                    finally:
+                        agent.run("orca-notify-close")
+                    restore_input()
+                    record("V-ORCA-SHELL-NOTIFY", True,
+                           "real Notify arrival and physical Super+N banner focus: fixed public summary in original Orca presenter with fresh mixed-sink PCM, banner closed and client input restored")
                 finally:
                     with open(os.path.join(evidence, "orca-shell-navigation-observations.json"), "w") as stream:
                         json.dump({"shell": shell_identity, "shell_owner": shell_owner, "observations": navigation}, stream, indent=2)
