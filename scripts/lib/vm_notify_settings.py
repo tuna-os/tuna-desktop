@@ -88,27 +88,33 @@ def texts(tag):
 
 def switch_row(nodes, subtitle):
     """The one switch of the row with `subtitle`, or None. A switch's row is
-    its nearest ancestor that holds any label."""
+    itself if it holds any label, else its nearest ancestor that does. An
+    AdwSwitchRow is a switch holding the labels and the switch control: the
+    two are one match, the control."""
     found = []
     for index, node in enumerate(nodes):
         if node["role"] != "switch":
             continue
         if node.get("description") == subtitle:
-            found.append(node)
+            found.append(index)
             continue
-        depth = node["depth"]
+        depth, labels = node["depth"], labels_under(nodes, index)
         for above in range(index - 1, -1, -1):
+            if labels:
+                break
             if nodes[above]["depth"] >= depth:
                 continue
-            depth = nodes[above]["depth"]
-            labels = labels_under(nodes, above)
-            if labels:
-                if subtitle in labels:
-                    found.append(node)
-                break
+            depth, labels = nodes[above]["depth"], labels_under(nodes, above)
+        if subtitle in labels:
+            found.append(index)
+
+    def holds(outer, inner):
+        return outer < inner and all(node["depth"] > nodes[outer]["depth"] for node in nodes[outer + 1:inner + 1])
+
+    found = [index for index in found if not any(holds(index, other) for other in found)]
     if len(found) > 1:
         raise GateError(f"{len(found)} switches are called {subtitle!r}")
-    return found[0] if found else None
+    return nodes[found[0]] if found else None
 
 
 def labelled(nodes, label):
