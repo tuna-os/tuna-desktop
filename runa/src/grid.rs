@@ -71,6 +71,7 @@ pub fn cell_at(at: usize, columns: usize, width: f32) -> (f32, f32) {
 }
 
 pub struct Grid {
+    returning: Option<String>,
     /// It comes and goes with a fade.
     pub shown: bool,
     /// How far fingers have it in, and how many seconds it takes to get there: none while they
@@ -101,11 +102,16 @@ impl Grid {
             from: 0,
             turning: Turning::default(),
             moved: None,
+            returning: None,
         }
     }
 
     /// Whether what was moved is in its place in the session now, so that nothing is to move.
     pub fn set(&mut self, session: Arc<Session>) -> bool {
+        // Its icon was out of sight under the open folder, and lost the keyboard.
+        let open = self.session.launcher.folder.as_ref();
+        let closed = session.launcher.folder.is_none() && session.app_grid;
+        self.returning = open.filter(|_| closed).map(|id| format!("folder-{id}"));
         // It starts over each time, as GNOME's does.
         if !session.overview {
             self.page = 0;
@@ -117,6 +123,11 @@ impl Grid {
         }
         self.page = self.page.min(self.pages().len().saturating_sub(1));
         placed
+    }
+
+    /// The icon of the folder that the last state closed, for the keyboard to go back to.
+    pub fn returning(&mut self) -> Option<String> {
+        self.returning.take()
     }
 
     fn view(&self) -> &View {

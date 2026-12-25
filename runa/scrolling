@@ -42,6 +42,13 @@ hides() { ! shows "$1"; }
 set_key() { agent run gsettings set "$@" >/dev/null; }
 is_set() { [ "$(agent run gsettings get "$1" "$2")" = "$3" ]; }
 press() { agent run xdotool "$@" >/dev/null; }
+# `xdotool key F8` taps Alt around the press, so the key is tapped by its keycode.
+super_f8() {
+    press keydown super
+    sleep 0.3
+    agent run sh -c "exec \"\$0\" \"\$1\" \"\$DISPLAY\" ffc5" "$python" "$root/scripts/lib/xkeycode-tap.py" >/dev/null
+    press keyup super
+}
 # has EXPRESSION: of `s`, what the compositor says of itself.
 has() {
     "$python" -c 'import json, sys
@@ -137,14 +144,14 @@ check "it can be left" has "not layer('$tour')"
 
 set_key org.tuna.shell.keybindings open-agent "['<Super>F8']"
 sleep 1
-agent key super+F8 >/dev/null
+super_f8
 sleep 1
 [ ! -e "$dir/terminal" ] || fail "nothing opens before an agent is chosen"
 echo "ok: nothing opens before an agent is chosen"
 set_key org.tuna.shell default-agent claude
-agent key super+F8 >/dev/null
+super_f8
 check "the chosen agent opens in a terminal" grep -q ": .*$dir/path/claude" "$dir/terminal"
 rm "$dir/path/claude"
 set_key org.tuna.shell default-agent crush
-agent key super+F8 >/dev/null
+super_f8
 check "one that isn't installed is told of" shows 'Could not open Crush'
