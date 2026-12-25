@@ -639,6 +639,49 @@ fn the_files_menu_opens_and_copies_the_web_address_over_the_bus() {
 }
 
 #[test]
+fn the_files_menu_opens_and_copies_the_web_address_of_a_gvfs_location_over_the_bus() {
+    let mut session = Session::start(&[("docs/a b.txt", "one"), ("c.txt", "two")]);
+    let url = "https://drive.example/file/d/1/view";
+    session.remote.set_web_url("docs/a b.txt", url);
+    session.stop();
+    let drive = session.open_drive();
+    drive.refresh(&|_| {}).unwrap();
+    let folder = Folder::new("Mock Drive", drive);
+    let address = "https://cloud.example/remote.php/webdav";
+    session.serve_folder(folder.with_location(address, "ada@example.com"));
+
+    let server = "cloud.example/remote.php/webdav";
+    let item = format!("davs://ada%40example.com@{server}/docs/a%20b.txt");
+    let outside = format!("davs://bob@{server}/docs/a%20b.txt");
+    let manifest = env!("CARGO_MANIFEST_DIR");
+    let output = Command::new("/usr/bin/python3")
+        .arg(format!("{manifest}/tests/files_menu.py"))
+        .arg(format!(
+            "{manifest}/../../share/nautilus-python/extensions/tuna-clouddrive.py"
+        ))
+        .args([&session.path("c.txt"), &outside, &item])
+        .env("DBUS_SESSION_BUS_ADDRESS", &session.bus.address)
+        .env("PYTHONDONTWRITEBYTECODE", "1")
+        .output()
+        .unwrap();
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "needs PyGObject: {errors}");
+    let seen: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+
+    assert_eq!(seen["outside"], serde_json::json!([]));
+    let expected = serde_json::json!({
+        "labels": ["Open in Browser", "Copy Link"],
+        "used": [["launch", url], ["copy", url]],
+    });
+    assert_eq!(seen["items"][&item], expected);
+    assert_eq!(errors, "");
+
+    // Nothing was downloaded.
+    assert_eq!(session.state("docs/a b.txt"), "online-only");
+    assert!(!std::path::Path::new(&session.path("docs/a b.txt")).exists());
+}
+
+#[test]
 fn the_files_menu_lists_and_restores_versions_over_the_bus() {
     let session = Session::start(&[("a.txt", "two"), ("b.txt", "two")]);
     for name in ["a.txt", "b.txt"] {

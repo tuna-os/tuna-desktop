@@ -2,8 +2,9 @@
 """Unit tests for the Nautilus cloud drive plugin on a stand-in bus.
 
 share/nautilus-python/extensions/tuna-clouddrive.py adds Open in Browser,
-Copy Link, Version History and Sharing to files below a cloud folder, and Send to
-Cloud Drive to local files outside them. A fake connection stands in for
+Copy Link, Version History and Sharing to files below a cloud folder, Open in
+Browser and Copy Link to files on a drive's GVfs location, and Send to Cloud
+Drive to local files outside the folders. A fake connection stands in for
 org.tuna.CloudDrive here, so this needs neither PyGObject nor Nautilus. The
 real service, over a mock remote, is in crates/clouddrive/tests/contract.rs.
 
@@ -34,6 +35,9 @@ SHARING = "Sharing…"
 SEND = "Send to Cloud Drive…"
 MENU = [*LABELS, HISTORY, SHARING]
 ERROR = "org.tuna.CloudDrive.Error."
+# As ListLocations gives it.
+LOCATION = "davs://ada%40example.com@cloud.example/remote.php/webdav/"
+REMOTE = LOCATION + "docs/s3cret%20a.txt"
 
 
 def load_plugin():
@@ -81,8 +85,12 @@ class Connection:
 class Info:
     """A Nautilus.FileInfo."""
 
-    def __init__(self, path, scheme="file", directory=False):
+    def __init__(self, path, scheme="file", directory=False, uri=None):
         self.path, self.scheme, self.directory = path, scheme, directory
+        self.uri = uri
+
+    def get_uri(self):
+        return self.uri or f"{self.scheme}://{self.path}"
 
     def get_uri_scheme(self):
         return self.scheme
@@ -114,7 +122,7 @@ class PluginTest(unittest.TestCase):
         self.bus.answer("ListFolders", ([("Mock Drive", root) for root in roots],))
 
     def labels(self, *infos):
-        return [item.label for item in P.items_for([P.cloud_path(i) for i in infos], self.cloud)]
+        return [item.label for item in P.menu_for(list(infos), self.cloud)]
 
     def click(self, label):
         [item] = [i for i in P.items_for([FILE], self.cloud) if i.label == label]
@@ -162,7 +170,7 @@ class MenuTest(PluginTest):
 
     def test_an_answer_of_a_service_that_is_gone_is_ignored(self):
         self.cloud.appeared(self.bus, P.NAME, ":1.7")
-        old = self.bus.calls[-1]
+        [old] = self.bus.named("ListFolders")
         self.cloud.vanished(self.bus, P.NAME)
         old.done(self.bus, ([("Mock Drive", "/home/ada/Drive")],))
         self.assertEqual(self.labels(Info(FILE)), [])
@@ -282,6 +290,107 @@ class ActionTest(PluginTest):
                 self.click(label)
         self.assertNotIn("s3cret", log.getvalue())
         self.assertIn("Could not copy the link", log.getvalue())
+
+
+def remote(uri=REMOTE, directory=False):
+    """A file on a GVfs mount, which has a local path through FUSE too."""
+    return Info("/run/user/1000/gvfs/dav/a.txt", scheme=uri.split(":", 1)[0],
+                directory=directory, uri=uri)
+
+
+class LocationTest(PluginTest):
+    def setUp(self):
+        super().setUp()
+        self.start("/home/ada/Drive")
+        self.bus.answer("ListLocations", ([LOCATION],))
+
+    def test_the_locations_are_asked_for_without_blocking_or_starting_the_service(self):
+        [call] = self.bus.named("ListLocations")
+        self.assertEqual((call.params, call.flags),
+                         (None, self.gio.DBusCallFlags.NO_AUTO_START))
+        self.assertGreater(call.timeout, 0)
+
+    def test_one_file_on_a_location_has_the_two_read_only_items(self):
+        for uri in (REMOTE, LOCATION + "a.txt",
+                    # The same location, as GVfs may write it.
+                    "davs://ada@example.com@CLOUD.Example:443/remote%2Ephp/webdav/a.txt"):
+            with self.subTest(uri=uri):
+                self.assertEqual(self.labels(remote(uri)), LABELS)
+
+    def test_other_locations_and_selections_have_none(self):
+        user = "ada%40example.com"
+        file = "cloud.example/remote.php/webdav/a.txt"
+        for name, infos in {
+            "another user": [remote(f"davs://bob@{file}")],
+            "no user": [remote(f"davs://{file}")],
+            "another server": [remote(f"davs://{user}@other.example/remote.php/webdav/a.txt")],
+            "another port": [remote(f"davs://{user}@cloud.example:8443/remote.php/webdav/a.txt")],
+            "a bad port": [remote(f"davs://{user}@cloud.example:x/remote.php/webdav/a.txt")],
+            "another scheme": [remote(f"dav://{user}@{file}")],
+            "not WebDAV": [remote(f"sftp://{user}@{file}")],
+            "above the location": [remote(f"davs://{user}@cloud.example/remote.php/a.txt")],
+            "beside it": [remote(LOCATION[:-1] + "2/a.txt")],
+            "the location itself": [remote(LOCATION)],
+            "dot parts": [remote(LOCATION + "%2E%2E/a.txt")],
+            "a folder": [remote(LOCATION + "docs", directory=True)],
+            "several": [remote(), remote(LOCATION + "b.txt")],
+            "with a cloud file": [remote(), Info(FILE)],
+            "with a local file": [Info("/home/ada/a.txt"), remote()],
+        }.items():
+            with self.subTest(name):
+                self.assertEqual(self.labels(*infos), [])
+
+    def test_both_actions_ask_for_the_address_of_the_uri(self):
+        for label, used in (("Open in Browser", self.launched), ("Copy Link", self.copied)):
+            with self.subTest(label):
+                self.bus.calls.clear()
+                [item] = [i for i in P.menu_for([remote()], self.cloud) if i.label == label]
+                item.action()
+                [call] = self.bus.calls
+                self.assertEqual((call.method, call.params), ("GetLocationWebUrl", (REMOTE,)))
+                self.assertEqual(call.flags, self.gio.DBusCallFlags.NO_AUTO_START)
+                self.assertEqual(call.timeout, P.WEB_URL_TIMEOUT)
+                self.bus.answer("GetLocationWebUrl", (URL,))
+                self.assertEqual(used, [URL])
+
+    def test_a_failure_is_one_notification_without_the_uri(self):
+        for result in (("http://drive.example/s3cret",), RemoteError(ERROR + "InvalidPath")):
+            with self.subTest(result=result):
+                self.bus.calls.clear()
+                log = io.StringIO()
+                with contextlib.redirect_stderr(log):
+                    P.menu_for([remote()], self.cloud)[0].action()
+                    self.bus.answer("GetLocationWebUrl", result)
+                    [sent] = self.bus.named("Notify")
+                    sent.done(self.bus, RemoteError("org.freedesktop.DBus.Error.ServiceUnknown"))
+                self.assertNotRegex(sent.params[3] + sent.params[4] + log.getvalue(),
+                                    "s3cret|raw text|://")
+        self.assertEqual(self.launched, [])
+
+    def test_a_failed_list_of_locations_leaves_the_folder_items(self):
+        self.start("/home/ada/Drive")
+        log = io.StringIO()
+        with contextlib.redirect_stderr(log):
+            self.bus.answer("ListLocations", RemoteError("org.freedesktop.DBus.Error.NoReply"))
+        self.assertNotIn("s3cret", log.getvalue())
+        self.assertEqual(self.labels(remote()), [])
+        self.assertEqual(self.labels(Info(FILE)), MENU)
+
+    def test_the_locations_of_a_service_that_is_gone_are_forgotten_and_ignored(self):
+        [old] = self.bus.named("ListLocations")
+        self.cloud.vanished(self.bus, P.NAME)
+        self.assertEqual(self.labels(remote()), [])
+        old.done(self.bus, ([LOCATION],))
+        self.assertEqual(self.labels(remote()), [])
+        self.cloud.appeared(self.bus, P.NAME, ":1.8")
+        old.done(self.bus, ([LOCATION],))
+        self.assertEqual(self.labels(remote()), [])
+
+    def test_building_the_menu_calls_nothing(self):
+        self.bus.calls.clear()
+        self.gio.reset_mock()
+        self.assertEqual(self.labels(remote()), LABELS)
+        self.assertEqual((self.bus.calls, self.gio.mock_calls), ([], []))
 
 
 class View:
