@@ -15733,6 +15733,8 @@ fn run_loop(
         signal_hook::flag::register(signal, std::sync::Arc::clone(&shutdown))
             .map_err(|e| RuntimeError::Loop(format!("signal handler failed: {e}")))?;
     }
+    // Before any reader: see the module.
+    crate::settings_backend::start();
     let (mut runtime, mut event_loop) = Runtime::launch(session)?;
     #[cfg(feature = "drm")]
     let _session_services = if matches!(runtime.backend, Backend::Drm(_)) {
