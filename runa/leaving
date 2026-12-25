@@ -116,6 +116,27 @@ agent click "$row" >/dev/null
 check "a press brings GDM's login screen" switched "1 0"
 locked || fail "the session is locked by then"
 echo "ok: the session is locked by then"
+
+# The lock screen has a button for it too.
+other='Log in as another user'
+clock() { shows 'Click or press a key'; }
+check "the lock screen is there" clock
+hides "$other" || fail "the clock has no button for others"
+agent key Return >/dev/null
+check "the question has one" shows "$other"
+set_key org.gnome.desktop.screensaver user-switch-enabled false
+check "it goes when it is turned off" hides "$other"
+set_key org.gnome.desktop.screensaver user-switch-enabled true
+check "and comes back" shows "$other"
+users SetHasMultipleUsers false
+check "one user has no button" hides "$other"
+users SetHasMultipleUsers true
+check "two have" shows "$other"
+agent click "$other" >/dev/null
+check "a click brings the login screen" switched "2 0"
+check "and puts the question away" clock
+locked || fail "the session stays locked"
+echo "ok: the session stays locked"
 unlock
 
 # The compositor locks first, or nothing happens: here it can't answer.
@@ -133,11 +154,11 @@ os.kill(int(sys.argv[4]), signal.SIGSTOP)
 tree.call(row, A + "Action", "DoAction", tree.GLib.Variant("(i)", (0,)))
 END
 check "without a lock it gives up" said "the session was not locked in time; not switching"
-switched "1 0" || fail "and does not switch"
+switched "2 0" || fail "and does not switch"
 kill -CONT "$stopped"; stopped=
 check "the lock comes late" locked
 sleep 2
-switched "1 0" || fail "and doesn't switch any more"
+switched "2 0" || fail "and doesn't switch any more"
 echo "ok: and doesn't switch any more"
 unlock
 
@@ -146,7 +167,7 @@ users SetLoginSession false
 set_key org.gnome.desktop.lockdown disable-lock-screen true
 menu
 agent click "$row" >/dev/null
-check "without a login screen GDM makes one" switched "1 1"
+check "without a login screen GDM makes one" switched "2 1"
 unlocked || fail "nothing locks where that isn't allowed"
 echo "ok: nothing locks where that isn't allowed"
 set_key org.gnome.desktop.lockdown disable-lock-screen false

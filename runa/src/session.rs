@@ -195,6 +195,8 @@ pub struct LockView {
     pub message: Option<(String, bool)>,
     /// Asked by other means than typing.
     pub ask: Option<Pick>,
+    /// Another user can log in beside this one.
+    pub other_user: bool,
     /// Counts how often what was typed had to go, and answers were wrong.
     pub clears: u32,
     pub wiggles: u32,
@@ -214,6 +216,7 @@ impl Default for LockView {
             back: false,
             message: None,
             ask: None,
+            other_user: false,
             clears: 0,
             wiggles: 0,
         }
@@ -862,6 +865,8 @@ pub enum Cmd {
     Power(PowerAction),
     /// Locks, and shows the login screen.
     SwitchUser,
+    /// The same from the lock screen, which stays.
+    OtherUser,
     /// The answer to the end-session dialog. `None` is Cancel.
     EndSession(Option<PowerAction>),
     /// The check box of that dialog.

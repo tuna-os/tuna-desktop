@@ -687,6 +687,7 @@ fn follow_lock(core: &Shared) {
         date: logic::lock_date_text(now.date()),
         name: logic::real_name(),
         hint: c.session.lock.hint,
+        other_user: may_switch_other(c),
         ..c.auth.view().clone()
     };
     if lock.prompt {
@@ -941,6 +942,24 @@ fn follow_lockdown(c: &mut Core) {
     if let Some((wanted, _)) = c.ending.take_if(denied) {
         c.end_session.iter().for_each(|e| e.answer(&wanted, false));
     }
+}
+
+/// Whether the lock screen has its button for another user now.
+fn may_switch_other(c: &Core) -> bool {
+    let up = c.auth.view().prompt;
+    c.switch_user.beside_the_question(may_switch_user(c), up)
+}
+
+/// Shows the login screen and puts the question away. The session stays locked.
+fn other_user(core: &Shared) {
+    if !may_switch_other(&core.borrow()) {
+        eprintln!("runa-tuna: switch user is not available");
+        return;
+    }
+    switch_user::go();
+    authenticate(core, |auth, control| {
+        auth.execute(control, Cmd::ClosePrompt)
+    });
 }
 
 fn may_switch_user(c: &Core) -> bool {
@@ -2182,6 +2201,9 @@ fn execute(core: &Shared, cmd: Cmd) {
         None => Some(cmd),
     };
     let Some(cmd) = left else { return };
+    if let Cmd::OtherUser = cmd {
+        return other_user(core);
+    }
     if let Cmd::CompleteRun(line) = cmd {
         return complete(core, line);
     }

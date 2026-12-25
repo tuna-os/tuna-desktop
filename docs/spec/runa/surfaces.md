@@ -25,7 +25,7 @@ shortcuts. "Missing" is against `tuna-shell-gtk`.
 | Input source switcher | Super+Space and Shift+Super+Space, with each source's short name | |
 | Input methods | IBus engines as sources, candidates with paging, at the text cursor, what the engine offers in the input source menu and its mode in the top bar | |
 | On-screen keyboard | GNOME's layouts, shift and its lock, more characters, emoji, input sources, the edge swipe; [word suggestions](#word-suggestions), which the GTK shell doesn't have | On the lock screen |
-| Lock screen | Clock, password, messages, one per monitor | [Security review](lock-screen.md), power menu, login options, notifications |
+| Lock screen | Clock, password, messages, one per monitor, [Log in as another user](#leaving) | [Security review](lock-screen.md), power menu, login options, notifications |
 | Passwords and permission | polkit, networks, keyrings, location, shortcuts | [Security review](prompts.md), the user's picture |
 
 While IBus runs, characters that the current layout has no key for (accented letters under a key,
@@ -251,6 +251,10 @@ used again where there is one.
 The dialogs before a restart and before powering off list who else is signed in, with their names
 and pictures as they change, and offer to install what gnome-software has ready. They warn when the
 battery may not last for that. Logging out names the user.
+
+The question of the lock screen has the button "Log in as another user" by the same rule, and with
+`user-switch-enabled`. It goes to the login screen, puts the question away and leaves the session
+locked.
 
 The rules, and what is asked of logind, AccountsService, GDM and gnome-software, are the GTK shell's
 files (`user_switch.rs` and `end_session.rs` in `crates/shell-gtk/src`). `runa/leaving` checks all of
