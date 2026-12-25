@@ -35,6 +35,7 @@ G-PRIVACY-PORTAL verifies this against the real portal in the nested proof and a
 On the PipeWire graph the shell also mutes every source or sink while microphone or sound output is disabled, re-mutes bypasses and restores only what it muted, and plans to destroy v4l2/libcamera camera nodes and their linked capture streams while leaving screen shares alone (`crates/shell-gtk/src/privacy.rs`, `privacy_enforcer.rs`, [privacy-enforcement.md](../privacy-enforcement.md));
 these are deliberate extensions where GNOME has no enforcer, and the CI-required native-executor proof covers source mute/restore and wrong-identity refusal.
 The destruction doesn't take effect: the native executor ends its own binding, and the camera node stays in the graph (seen with a stand-in node, 2026-12-24); `live_enforcer_destroys_cameras_existing_and_new` runs `pw-cli destroy` instead of that executor.
+Runa Tuna runs the same files (`runa/wellbeing`).
 `usb-protection` and `usb-protection-level` are read by gnome-settings-daemon's usb-protection plugin, which the installed session now starts (V-GSD-PLUGINS);
 it acts only through a running USBGuard daemon.
 **Disposition (owner decision on #356, 2026-12-02):** USBGuard is deliberately not shipped by default in v1: the Marlin GNOME baseline image does not ship it, GNOME Settings hides the row when USBGuard is absent, and a default-on USB policy daemon would be new security behaviour on every variant, so shipped behaviour matches the baseline.

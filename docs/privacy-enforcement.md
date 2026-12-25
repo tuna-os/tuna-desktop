@@ -103,7 +103,8 @@ hash, shipped metadata hashes, fixture override, and observed transitions.
 
 Graph leg (`crates/shell-gtk/src/privacy.rs`,
 `audio_state.rs::privacy_scan`, carried out by `privacy_enforcer.rs`
-from the `pw-dump --monitor` loop in `services.rs`): on every graph event and every settings
+from the `pw-dump --monitor` loop in `services.rs`; Runa Tuna runs the
+same files from its own): on every graph event and every settings
 change, the shell mutes what the policy requires and destroys
 what must not exist:
 

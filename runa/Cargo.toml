@@ -44,6 +44,8 @@ jiff = "1"
 libc = "0.2"
 libgweather = "4.8"
 num-bigint = "0.4"
+# As in the GTK shell: what the microphone and camera switches of Settings do.
+pipewire = { version = "0.10", features = ["v0_3_33"] }
 # The pictures of drawing tablets, as the GTK shell draws them.
 resvg = { version = "0.51", default-features = false, features = ["raster-images"] }
 roxmltree = "0.21"

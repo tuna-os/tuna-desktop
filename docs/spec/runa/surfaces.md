@@ -74,13 +74,6 @@ recording.
 (`crates/shell-gtk/src/launcher_entries.rs`): a count, a progress and whether it is urgent, until
 the app leaves the bus.
 
-## Microphone and camera switches
-
-Those of Settings aren't enforced by Runa yet. The GTK shell does it through PipeWire (`privacy.rs`,
-which has no GTK in it) and tells the camera portal (`privacy_portal.rs`). Runa needs the `pipewire`
-crate, the calls into the first that the GTK shell makes in `services.rs`, and the second without
-GTK.
-
 ## Dock
 
 `org.tuna.shell.dock`, the settings of Dash to Dock that the GTK shell reads, make the dash a dock
@@ -256,7 +249,28 @@ session with a shield that asks for the parent's permission. That belongs to the
 still waiting for its [review](lock-screen.md). A child's limit is **not** kept in Runa, and the
 time spent in it isn't reported to malcontent.
 
-`runa/wellbeing` checks this.
+## Microphone, camera and sound switches
+
+GNOME Settings has these switches under Privacy; neither GNOME 51 nor the GTK shell has them in quick
+settings, and Runa doesn't either. The bar shows what uses a microphone or a camera. When one is
+switched off, Runa does what the GTK shell does, with its files (`privacy.rs`, `privacy_enforcer.rs`,
+`privacy_portal.rs`; [the rules](../../privacy-enforcement.md)): it tells portals, and it mutes
+microphones or sound outputs and mutes them again when a program turns them on. Turning the switch back
+unmutes only what it had muted.
+
+A muted microphone goes on giving silence to who listens. For a moment between a program's turning it
+on and Runa's muting it again, it can be heard. Not muted at all are sources that programs make up
+(`Audio/Source/Virtual`), what a sound output plays when it is recorded, and a program that uses ALSA
+without PipeWire.
+
+**The camera switch only works for apps that ask a portal.** The shells also mean to take cameras out
+of PipeWire, but the camera stays there: `privacy.rs` destroys its own hold on the node
+(`core.destroy_object`), not the node. It is so in the GTK shell too, whose test destroys the node in
+another way (`pw-cli destroy`). A program that opens `/dev/video0` itself isn't stopped either.
+
+This was tested with made-up devices, not with a real microphone or camera.
+
+`runa/wellbeing` checks this and the section above.
 
 ## Settings the compositor carries out
 
@@ -336,7 +350,7 @@ Who may call `org.gnome.Shell` is the GTK shell's own list, in the same file
 | `org.gnome.Shell.Screencast` | The same code as the GTK shell: [every caller is refused](#recording) |
 | `org.gtk.MountOperationHandler` | Missing. It asks for passwords |
 | `org.gnome.ScreenSaver`, which locks the session | The same code as the GTK shell |
-| The portal for the camera and microphone switches | Missing. It is about consent to capture |
+| `org.freedesktop.impl.portal.Lockdown`, the camera, microphone and sound switches for portals | The same code as the GTK shell |
 
 ## Extensions
 
