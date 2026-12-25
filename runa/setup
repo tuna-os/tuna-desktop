@@ -12,16 +12,14 @@ adw_rev=$(pin adw)
 
 checkout() { # checkout DIR URL REV
     [ -d "$1/.git" ] || git init -q "$1"
+    # Only our own checkout: a change made there would go without a word.
+    [ -z "$(git -C "$1" status --porcelain)" ] || { echo "setup: runa/$1 has changes of its own" >&2; exit 1; }
     git -C "$1" cat-file -e "$3^{commit}" 2>/dev/null || git -C "$1" fetch -q --depth 1 "$2" "$3"
     git -C "$1" checkout -qf "$3"
 }
 
 mkdir -p .deps
 checkout .deps/rune-adwaita https://github.com/hanthor/rune-adwaita "$adw_rev"
-[ -z "$(git -C .deps/rune-adwaita status --porcelain)" ] || {
-    echo "setup: .deps/rune-adwaita has changes of its own" >&2
-    exit 1
-}
 grep -q "anomalyco/rune\", rev = \"$rune_rev\"" .deps/rune-adwaita/Cargo.toml || {
     echo "setup: rune-adwaita $adw_rev pins another Rune than $rune_rev" >&2
     exit 1
@@ -31,6 +29,7 @@ patches=("$PWD"/.deps/rune-adwaita/patches/rune-*.patch)
 want="$rune_rev $(cat "${patches[@]}" | sha256sum | cut -d' ' -f1)"
 # What is there, down to each changed or added file: Cargo.lock says nothing of a path.
 have() {
+    [ -d .deps/rune/.git ] || return 1
     git -C .deps/rune rev-parse HEAD
     git -C .deps/rune add -AN && git -C .deps/rune diff HEAD | sha256sum
 }

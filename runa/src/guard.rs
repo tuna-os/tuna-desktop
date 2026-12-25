@@ -8,7 +8,7 @@
 //! A session that is locked shows no top bar, so there a lock screen counts as well. Without that a
 //! shell that came back while locked would stop again and again, until nothing could unlock.
 
-use std::io;
+use std::io::{self, Write};
 use std::os::unix::process::{CommandExt, parent_id};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -56,7 +56,11 @@ pub struct Vital(pub &'static str);
 
 impl Drop for Vital {
     fn drop(&mut self) {
-        eprintln!("runa-tuna: {} ended; starting again", self.0);
+        let _ = writeln!(
+            std::io::stderr(),
+            "runa-tuna: {} ended; starting again",
+            self.0
+        );
         end();
     }
 }
@@ -115,7 +119,12 @@ pub fn watch(ask: impl Fn() + Send + 'static) {
         loop {
             std::thread::sleep(ASK);
             if let Some(thread) = silent(LOCKED.load(Ordering::Relaxed), &UNANSWERED) {
-                eprintln!("runa-tuna: {thread:?} hangs or can't draw; starting again");
+                // Not `eprintln!`, which panics where nobody reads it.
+                let mut err = std::io::stderr();
+                let _ = writeln!(
+                    err,
+                    "runa-tuna: {thread:?} hangs or can't draw; starting again"
+                );
                 end();
             }
             ask();

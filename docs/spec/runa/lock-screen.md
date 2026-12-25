@@ -1,9 +1,9 @@
 # Runa Tuna: lock screen
 
-Built as part of the proof of concept. **Nobody has reviewed it for security; it needs that before
-it is used on `main` or in a session that matters**
-([#2567](https://github.com/tuna-os/tuna-desktop/issues/2567)). Until then, typing passwords into
-Rune is allowed in nested and headless sessions only, as an experiment.
+Built as part of the proof of concept, and reviewed for security by an agent on 2026-12-25
+([what it found](../../adr/0025-runa-lock-screen.md#what-the-review-found)). Typing passwords into
+Rune is still allowed in nested and headless sessions only, with test credentials: the owner set
+that limit ([#2642](https://github.com/tuna-os/tuna-desktop/issues/2642)).
 
 ## Who does what
 

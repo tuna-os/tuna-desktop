@@ -140,15 +140,6 @@ mod tests {
 
     /// What GNOME Shell 51 has translations of: a text, its plural and its context.
     const MSGIDS: &str = include_str!("../data/gnome-shell-msgids.tsv");
-    /// The files whose texts stay in English until their security review.
-    const REVIEWED: [&str; 6] = [
-        "lock.rs",
-        "auth.rs",
-        "prompt.rs",
-        "prompts.rs",
-        "guard.rs",
-        "secret.rs",
-    ];
 
     type Msgid = (String, String, String);
 
@@ -167,11 +158,12 @@ mod tests {
 
     /// The Rust files of Runa, without their tests.
     fn sources() -> Vec<(String, String)> {
-        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let files = std::fs::read_dir(folder)
-            .unwrap()
-            .map(|f| f.unwrap().path());
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let files = [src.join("agents"), src]
+            .into_iter()
+            .flat_map(|folder| std::fs::read_dir(folder).unwrap());
         files
+            .map(|f| f.unwrap().path())
             .filter_map(|path| {
                 let name = path.file_name()?.to_str()?.to_owned();
                 let ours = name.ends_with(".rs") && !name.contains("tests") && name != "words.rs";
@@ -179,7 +171,7 @@ mod tests {
                 let text = std::fs::read_to_string(&path).unwrap();
                 let code = text.split("#[cfg(test)]\n").collect::<Vec<_>>();
                 let tests = |part: &&&str| {
-                    !["mod tests", "pub mod tests"]
+                    !["mod tests", "pub mod tests", "pub(crate) mod tests"]
                         .iter()
                         .any(|m| part.starts_with(m))
                 };
@@ -256,9 +248,6 @@ mod tests {
             "spans(",
         ];
         for (file, code) in sources() {
-            if REVIEWED.contains(&&*file) {
-                continue;
-            }
             for text in &known {
                 // `dates.rs` has the English formats, and asks for them by variables too.
                 let format = text.contains('%') && file == "dates.rs";

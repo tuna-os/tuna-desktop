@@ -345,8 +345,8 @@ format. Architecture decisions are recorded there, not in other documents.
   owner reports that it passed its security review.
 - [0025](adr/0025-runa-lock-screen.md) — the Runa proof of concept draws its
   own lock screen; the compositor keeps the lock and PAM, and the session
-  stays locked if Rune cannot draw. Accepted; the owner
-  reports that its security review passed.
+  stays locked if Rune cannot draw. Accepted; an agent
+  reviewed it for security, and what it found is fixed.
 - [0026](adr/0026-shell-control-named-features.md) — new shell-control
   messages are named features in their own files, not protocol minors.
 - [0027](adr/0027-rune-shell.md) — the shell moves to Rune: Runa replaces the

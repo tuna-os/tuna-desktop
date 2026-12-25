@@ -69,7 +69,7 @@ Works better than ADR 0018 expected:
   the Rune commit it read). Without it a login gets the GTK shell instead (`runa/fallback`). A fix therefore has to come from Rune, not from this repository. The
   pictures compared here were drawn by Mesa's software Vulkan.
 - **Rune has no releases and takes no pull requests.** The popup patch has to be carried.
-- **The lock screen and the password dialogs need a security review** before Runa can be anyone's usual session. Ohio offers it before that, as an extra one marked experimental, because the owner asked for it.
+- **The lock screen and the password dialogs were reviewed for security by an agent, in nested and headless sessions.** Real passwords stay out of Rune until the owner lifts that limit (#2642). Ohio offers Runa as an extra session marked experimental, because the owner asked for it.
 
 Not measured: GPUs other than AMD's.
 

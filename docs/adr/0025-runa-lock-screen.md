@@ -2,10 +2,9 @@
 
 - Status: Accepted for the Runa proof of concept only (#2567); revisable. The
   ruling was made by hive-lite, the delegated decision agent, on the
-  maintainer's behalf. The owner reviewed the lock screen with a security
-  agent and reports that it passed (2026-12-24). The reviewed commit and the
-  result for each item under [Security review](#security-review) are still to
-  be recorded in #2671.
+  maintainer's behalf. Reviewed for security on 2026-12-25 by an agent, at the
+  owner's request; what it found is fixed. See
+  [What the review found](#what-the-review-found).
 - Date: 2026-12-23
 - Owner: project
 - Related: [#2567](https://github.com/tuna-os/tuna-desktop/issues/2567),
@@ -191,13 +190,53 @@ The review must cover:
 4. **Coverage.** Several monitors, one plugged in while locked, and more
    than eight: Runa has eight surfaces, and any further monitor stays blank.
 5. **Input and access.** Keyboard layouts, input methods, Orca, and unlocking
-   without a physical keyboard. Runa has no on-screen keyboard.
+   without a physical keyboard.
 6. **Rune's lock client as Runa builds it:** the pinned Rune with the patch
    applied, and the pinned `rune-adwaita`, which holds the patch and also draws
    the frame around the password field. Record both revisions, and say how a
    change of either pin is reviewed.
 7. **The way out** when nothing can be drawn and when the lock screen is
    frozen, including the VT switch and ADR 0011's risk L1.
+
+### What the review found
+
+Claude, an agent, reviewed tuna-desktop `4a436971b` with Rune
+`fe9b5cfd5409a32d66958d3ecad4645197ae2c75` (and the patches of rune-adwaita)
+and rune-adwaita `aa4a79d91c39009f6da314bc719c66d743f85bdd` on 2026-12-25.
+Agents also wrote this code; no person has checked the review. It read the code
+and ran the session scripts in nested and headless sessions. The result for each
+item is in #2671. In short:
+
+- Nothing gets past the lock, sees what is behind it, or has keys reach an app.
+- Every item had smaller findings, about a lock screen that stays blank or
+  unusable, and about who may ask for a password while locked. They are fixed,
+  and [lock-screen.md](../spec/runa/lock-screen.md) and
+  [prompts.md](../spec/runa/prompts.md) say what holds now.
+- **A frozen lock screen is an accepted risk.** Runa ends itself when a thread
+  it needs hangs or ends, or when it can't draw on any monitor, and the
+  compositor starts it again, locked. Only a process that is stopped as a whole
+  stays as it is. That picture takes no password and unlocks nothing, so what is
+  at risk is getting in, not what is behind the lock. The ways out above remain.
+- Programs outside a sandbox that run as the same user are out of scope, as in
+  ADR 0010.
+- Not tried: suspend, a lost GPU on real hardware, Orca on the lock screen, and
+  the real polkit, GDM, malcontent and Flatpak instead of stand-ins.
+
+### Changing a pin
+
+A change of Rune's or rune-adwaita's revision, of a patch, or of the features
+Rune is built with is a change to the lock screen. Whoever makes it, an agent
+included:
+
+1. records the old and new revisions in the commit;
+2. reads what changed in Rune's session lock and layer shell clients, the life
+   of a surface and a lost GPU, the secret text field, the accessibility of
+   secret fields, the clipboard, the decoding of pictures, and new `unsafe`;
+3. runs `runa/locks`, `runa/lock-monitors`, `runa/lock-parts` and
+   `runa/lock-options` on exactly those revisions.
+
+`runa/setup` stops when a checkout in `.deps` isn't what the pin and the patches
+make.
 
 ## Follow-up work
 

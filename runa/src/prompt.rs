@@ -17,7 +17,7 @@ use rune::*;
 use crate::mount_rules::BAD_PIM;
 use crate::secret::Entry;
 use crate::session::{Answer, Cmd, Cmds, FieldKind, Needs, Prompt, PromptField, Session};
-use crate::words::tr;
+use crate::words::{tr, trs};
 
 /// Inside the card.
 const WIDTH: f32 = 363.0;
@@ -210,8 +210,8 @@ fn field<S: AsMut<PromptUi> + 'static>(p: &PromptUi, i: usize, f: &PromptField) 
         })
         .on_submit(move |s: &mut S, tx| s.as_mut().enter(i, tx));
     let (icon, label) = match hidden {
-        true => ("view-reveal-symbolic", "Show Text"),
-        false => ("view-conceal-symbolic", "Hide Text"),
+        true => ("view-reveal-symbolic", trs("Show Text")),
+        false => ("view-conceal-symbolic", trs("Hide Text")),
     };
     let eye = || {
         shell::quick_flat(&format!("eye-{i}"), label, icon, 0.0).on_press(move |s: &mut S| {

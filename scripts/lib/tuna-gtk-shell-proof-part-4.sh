@@ -1015,8 +1015,9 @@ showing "$ARTIFACTS/a11y-lockdown-lock.json" "Power Off Menu" ||
 open_qs
 lockdown_mark=$(log_mark)
 xdotool key super+l
-log_wait "$lockdown_mark" "lock refused by administrator policy" 10 ||
-    fail G-LOCKDOWN-LOCK "Super+L was not refused by the shell"
+# The compositor takes the lock keys itself (lock_shortcut.rs) and refuses them.
+log_wait "$lockdown_mark" "lock shortcut refused by administrator policy" 10 ||
+    fail G-LOCKDOWN-LOCK "Super+L was not refused by the compositor"
 if gdbus call --session --dest org.gnome.ScreenSaver --object-path /org/gnome/ScreenSaver \
     --method org.gnome.ScreenSaver.Lock >"$ARTIFACTS/lockdown-screensaver-lock.log" 2>&1; then
     fail G-LOCKDOWN-LOCK "org.gnome.ScreenSaver.Lock succeeded with disable-lock-screen"

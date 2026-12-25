@@ -59,6 +59,7 @@ use gio::prelude::*;
 use zeroize::Zeroizing;
 
 use crate::keyring_exchange::Exchange;
+use crate::words::{later, tr};
 
 pub const BUS_NAME: &str = "org.gnome.keyring.SystemPrompter";
 pub const OBJECT_PATH: &str = "/org/gnome/keyring/Prompter";
@@ -117,7 +118,7 @@ impl Default for Props {
             warning: String::new(),
             choice_label: String::new(),
             continue_label: "Continue".to_owned(),
-            cancel_label: "Cancel".to_owned(),
+            cancel_label: tr("Cancel"),
             password_new: false,
             choice_chosen: false,
             password_strength: 0,
@@ -260,8 +261,8 @@ pub enum Event {
     Warning(String),
 }
 
-pub const MISMATCH: &str = "Passwords do not match";
-pub const BLANK: &str = "Password cannot be blank";
+pub const MISMATCH: &str = later("Passwords do not match");
+pub const BLANK: &str = later("Password cannot be blank");
 
 /// `shell_keyring_prompt_complete`'s checks on a new password: the two
 /// entries match; with `GNOME_KEYRING_PARANOID` set it is not blank.

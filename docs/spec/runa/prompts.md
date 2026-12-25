@@ -3,10 +3,10 @@
 How other programs ask the user something: an administrator's password (polkit), the password of a
 network, a keyring's password, the password of an encrypted drive or a server, and whether an app may use the location or the shell's shortcuts.
 
-Built as part of the proof of concept. **Nobody has reviewed it for security; it needs that before
-it is used on `main` or in a session that matters**
-([#2568](https://github.com/tuna-os/tuna-desktop/issues/2568)). Until then, typing passwords into
-Rune is allowed in nested and headless sessions only, as an experiment.
+Built as part of the proof of concept, and reviewed for security by an agent on 2026-12-25
+([what it found](../../adr/0025-runa-lock-screen.md#what-the-review-found)). Typing passwords into
+Rune is still allowed in nested and headless sessions only, with test credentials: the owner set
+that limit ([#2642](https://github.com/tuna-os/tuna-desktop/issues/2642)).
 
 ## Who does what
 
@@ -81,7 +81,7 @@ These copies remain. Nothing wipes GLib's variants, key files, entries or D-Bus 
 | 1. An answer reaches only the question it was typed for. Every question has a number of its own | `prompts.rs`'s tests |
 | 2. A new question never takes the keys from one that is being answered: the oldest shows first | `prompts.rs`'s tests |
 | 3. Nothing typed or stored is in `Session`, `Cmd`, the log or the accessibility tree | `runa/prompts` searches the whole log and the tree after accepted, refused, cancelled and lock-interrupted requests, and while the password is revealed in the polkit, network and keyring dialogs; `tests.rs`; `session.rs`'s tests search all that `Session` and `Cmd` print |
-| 4. No question but a parent's approval shows while the session is locked, and that one only once the time is up, when there is no password field whose keys it could take. Answering it unlocks nothing, and what was typed before is gone after | `runa/prompts` and `runa/parent`, also with the idle lock over an open polkit question: the same question is back afterwards, and its field is empty; `tests.rs` for the second |
+| 4. No question but a parent's approval shows while the session is locked, and that one only once the time is up, when there is no password field whose keys it could take. One that shows already stays until it is answered, should the limit end meanwhile. Answering it unlocks nothing, and what was typed before is gone after | `runa/prompts` and `runa/parent`, also with the idle lock over an open polkit question: the same question is back afterwards, and its field is empty; `tests.rs` for the second |
 | 5. A keyring's password can't be read on the bus, nor asked for in another program's name | `runa/prompts`, with the GTK shell's stand-in |
 | 6. Permission is never the default: Enter and Escape deny | `runa/prompts` |
 | 7. What asks for passwords for other programs, mounts and keyrings, has a bus connection of its own, so that a sandboxed app which may talk to one of the shell's other names can't reach it. Texts and queues have limits | `runa/prompts`; `mount_handler.rs`'s and `polkit_requests.rs`'s tests |

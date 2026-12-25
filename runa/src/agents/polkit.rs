@@ -29,13 +29,14 @@ use gio::prelude::*;
 use zeroize::Zeroize;
 
 use crate::polkit_requests::{Asked, Begun, LockChange, Place, Requests};
+use crate::words::{later, tr, trs};
 
 const AGENT_PATH: &str = "/org/tuna/PolkitAgent";
 const AUTHORITY: &str = "org.freedesktop.PolicyKit1";
 const AUTHORITY_PATH: &str = "/org/freedesktop/PolicyKit1/Authority";
 const AUTHORITY_IFACE: &str = "org.freedesktop.PolicyKit1.Authority";
 /// GNOME's failure line (polkitAgent.js).
-const FAILED: &str = "Sorry, that didn’t work. Please try again.";
+const FAILED: &str = later("Sorry, that didn’t work. Please try again.");
 
 const XML: &str = r#"<node>
   <interface name="org.freedesktop.PolicyKit1.AuthenticationAgent">
@@ -132,8 +133,9 @@ pub fn parse_helper_line(line: &str) -> HelperLine {
 /// GNOME's prompt text for a PAM prompt: "Password: " shows as "Password".
 pub fn prompt_hint(prompt: &str) -> String {
     let p = prompt.trim().trim_end_matches([':', '：']).trim();
-    if p.is_empty() {
-        "Password".to_owned()
+    let usual = later("Password");
+    if p.is_empty() || p == usual {
+        tr(usual)
     } else {
         p.to_owned()
     }
@@ -474,7 +476,7 @@ impl PolkitAgent {
             };
             let administrator = request.uid == 0;
             let user = match administrator {
-                true => "Administrator",
+                true => trs("Administrator"),
                 false => &request.display,
             };
             self.dialog.present(&request.message, user, administrator);
@@ -553,7 +555,7 @@ impl PolkitAgent {
                 }
                 self.set_error(Some(match e {
                     StartError::NoHelper => "No authentication helper is installed.",
-                    StartError::Spawn(_) => FAILED,
+                    StartError::Spawn(_) => trs(FAILED),
                 }));
                 self.dialog.offer_retry();
             }
@@ -589,7 +591,7 @@ impl PolkitAgent {
                 self.dialog.set_open(true);
                 // GNOME keeps a PAM error that is already showing.
                 if !self.error.get() {
-                    self.set_error(Some(FAILED));
+                    self.set_error(Some(trs(FAILED)));
                 }
                 self.dialog.set_info(None);
                 if restart_at_once(answered) {

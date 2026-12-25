@@ -22,7 +22,7 @@ use crate::prompt::PromptUi;
 use crate::secret::Entry;
 use crate::session::{Answer, Cmd, Cmds, LockView, Session};
 use crate::user_switch::{LABEL, OTHER_USER_LABEL};
-use crate::words::tr;
+use crate::words::{ptrs, tr, trs};
 use crate::{a11y, lock_bar, lock_keys, lock_notices, lock_options, lock_swipe, logic, shield};
 
 /// As many monitors as can have a lock screen. Any more stay dark, and locked.
@@ -445,7 +445,7 @@ fn question(l: &LockScreen, room: f32) -> El {
         return who.child(name.mt(24.0).mb(20.0)).child(shield::view());
     }
     let back = match v.back {
-        true => shell::round_button("back", "Back", "go-previous-symbolic")
+        true => shell::round_button("back", &tr("Back"), "go-previous-symbolic")
             .on_press(|l: &mut LockScreen| l.cmds.send(Cmd::ClosePrompt)),
         false => el().size(40.0, 40.0),
     };
@@ -536,11 +536,11 @@ fn entry(l: &LockScreen) -> El {
                 l.keys.come_back();
             }
         });
-    let submit = shell::quick_flat("submit", "Submit", "go-next-symbolic", 6.0)
+    let submit = shell::quick_flat("submit", &tr("Submit"), "go-next-symbolic", 6.0)
         .on_press(|l: &mut LockScreen| l.submit());
     let (icon, label) = match hidden {
-        true => ("view-reveal-symbolic", "Show Text"),
-        false => ("view-conceal-symbolic", "Hide Text"),
+        true => ("view-reveal-symbolic", trs("Show Text")),
+        false => ("view-conceal-symbolic", trs("Hide Text")),
     };
     let eye = shell::quick_flat("eye", label, icon, 0.0).on_press(|l: &mut LockScreen| {
         let on = l.answer.is_hidden();
@@ -587,7 +587,7 @@ impl Locker {
                 .on_key(key)
                 .poll(poll);
             let screen = app.overlay(spec, LockScreen::new(cmds.clone()));
-            a11y::name(&screen, "Lock Screen");
+            a11y::name(&screen, ptrs("search-result", "Lock Screen"));
             let own = screen.clone();
             screen.update(move |l: &mut LockScreen, _| l.own = Some(own));
             screen

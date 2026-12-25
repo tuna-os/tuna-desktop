@@ -25,8 +25,8 @@ shortcuts. "Missing" is against `tuna-shell-gtk`.
 | Input source switcher | Super+Space and Shift+Super+Space, with each source's short name | |
 | Input methods | IBus engines as sources, candidates with paging, at the text cursor, what the engine offers in the input source menu and its mode in the top bar | |
 | On-screen keyboard | GNOME's layouts, shift and its lock, more characters, emoji, input sources, the edge swipe; [word suggestions](#word-suggestions), which the GTK shell doesn't have; on the [lock screen](lock-screen.md#what-is-on-it) without them | |
-| Lock screen | Clock, password and [the other ways to log in](lock-screen.md#what-is-on-it), messages, notifications, players, the bar with its menus, swiping, the on-screen keyboard, one per monitor, [the time a parent allows](#screen-time-and-breaks), [Log in as another user](#leaving) | [Security review](lock-screen.md) |
-| Passwords and permission | polkit, networks, keyrings, encrypted drives and mounts, location, shortcuts | [Security review](prompts.md), the user's picture |
+| Lock screen | Clock, password and [the other ways to log in](lock-screen.md#what-is-on-it), messages, notifications, players, the bar with its menus, swiping, the on-screen keyboard, one per monitor, [the time a parent allows](#screen-time-and-breaks), [Log in as another user](#leaving) | |
+| Passwords and permission | polkit, networks, keyrings, encrypted drives and mounts, location, shortcuts | The user's picture |
 
 While IBus runs, characters that the current layout has no key for (accented letters under a key,
 emoji) don't arrive from the on-screen keyboard of either shell: IBus hands them back to the
@@ -241,8 +241,6 @@ shell translates.
   looks GNOME's up for everybody else.
 - What GNOME has no text for stays in English, such as Printers, Updates, Caffeine, window layouts
   and the editor of quick settings.
-- The questions for passwords, and the lock screen but for its menus and login options, are in
-  English until their [security review](prompts.md).
 
 ## Dictation
 

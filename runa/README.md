@@ -4,8 +4,9 @@ Tuna Desktop's shell drawn with [Rune](https://github.com/anomalyco/rune) and
 [rune-adwaita](https://github.com/hanthor/rune-adwaita) instead of GTK. It is a proof of concept
 on its own branch: nothing on `main` uses it, and the GTK shell looks and works as before.
 
-> **Its lock screen and password dialogs haven't had a security review** (what holds:
-> [lock screen](../docs/spec/runa/lock-screen.md), [dialogs](../docs/spec/runa/prompts.md)).
+> **An agent has reviewed its lock screen and password dialogs for security, in nested and headless
+> sessions only** ([what it found](../docs/adr/0025-runa-lock-screen.md#what-the-review-found); what
+> holds: [lock screen](../docs/spec/runa/lock-screen.md), [dialogs](../docs/spec/runa/prompts.md)).
 > Run it nested or in `tuna-agent`, or as the extra session below on a machine you can reinstall.
 
 It has the top bar, quick settings with sound, networks, Bluetooth and the power menu, the calendar

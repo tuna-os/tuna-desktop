@@ -27,6 +27,7 @@ use crate::polkit::{self, PolkitAgent};
 use crate::secret::Typed;
 use crate::session::{Cmd, Dialog, FieldKind, Needs, Prompt, PromptField};
 use crate::shortcut_consent;
+use crate::words::{tr, trs};
 
 /// Who asks for something to be typed. Each has one question at a time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -140,16 +141,16 @@ impl polkit::Dialog for PolkitView {
         self.0.put(
             Source::Polkit,
             Prompt {
-                title: "Authentication Required".into(),
+                title: tr("Authentication Required"),
                 body: message.into(),
                 user: Some((user.into(), administrator)),
                 fields: vec![PromptField {
-                    label: "Password".into(),
+                    label: tr("Password"),
                     needs: Needs::Something,
                     ..Default::default()
                 }],
-                cancel: "Cancel".into(),
-                ok: "Authenticate".into(),
+                cancel: tr("Cancel"),
+                ok: tr("Authenticate"),
                 ..Default::default()
             },
         );
@@ -232,8 +233,8 @@ impl network::Dialog for NetworkView {
                 title: title.into(),
                 body: message.into(),
                 fields: shown,
-                cancel: "Cancel".into(),
-                ok: "Connect".into(),
+                cancel: tr("Cancel"),
+                ok: tr("Connect"),
                 open: true,
                 ..Default::default()
             },
@@ -263,8 +264,8 @@ impl keyring::Surface for KeyringView {
         };
         let fields = match (view.kind, props.password_new) {
             (Kind::Confirm, _) => vec![],
-            (Kind::Password, false) => vec![field("Password")],
-            (Kind::Password, true) => vec![field("Password"), field("Confirm Password")],
+            (Kind::Password, false) => vec![field(&tr("Password"))],
+            (Kind::Password, true) => vec![field(&tr("Password")), field("Confirm Password")],
         };
         let some = |t: &String| (!t.is_empty()).then(|| t.clone());
         self.board.put(
@@ -488,8 +489,8 @@ impl Prompts {
             body: p.detail.clone(),
             busy: Vec::new(),
             buttons: vec![
-                ("Deny", answer(Choice::Deny)),
-                ("Allow", answer(Choice::Allow)),
+                (trs("Deny"), answer(Choice::Deny)),
+                (trs("Allow"), answer(Choice::Allow)),
             ],
             default: 0,
             cancel: answer(Choice::Escape),
@@ -564,12 +565,12 @@ impl Prompts {
                     (true, None) => Err(keyring::MISMATCH),
                     (false, _) => Ok(()),
                 };
-                if let Err(why) = checked {
+                if let Err(why) = checked.map_err(tr) {
                     self.board.edit(Source::Keyring, |p| {
-                        p.error = Some(why.into());
+                        p.error = Some(why.clone());
                         p.wiggles += 1;
                     });
-                    return self.tell_keyring(keyring::Event::Warning(why.into()));
+                    return self.tell_keyring(keyring::Event::Warning(why));
                 }
                 // What encrypts it for the keyring takes a `String`, and wipes it.
                 let secret = Zeroizing::new(secret.into_string());
@@ -680,7 +681,7 @@ pub(crate) mod tests {
     fn wifi() -> Field {
         Field {
             key: Some("psk".into()),
-            label: "Password".into(),
+            label: tr("Password"),
             value: Secret::new(STORED.into()),
             password: true,
             validator: Some(network::WifiSecret::Psk),

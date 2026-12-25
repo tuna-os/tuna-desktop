@@ -8800,7 +8800,7 @@ impl Runtime {
         self.manager.set_overview_open(self.control.overview_open());
         // Reap and restart the supervised lock UI even while locked.
         // Supervision is nonblocking and cannot clear the lock flag.
-        let shell_status = self.shell.poll(crate::state::system_millis());
+        let shell_status = self.shell.poll(crate::state::monotonic_millis());
         self.shell_retry_ms = match shell_status {
             ShellStatus::Waiting { delay_ms } => Some(delay_ms),
             _ => None,

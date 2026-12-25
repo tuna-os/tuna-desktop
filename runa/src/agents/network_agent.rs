@@ -7,6 +7,7 @@
 //! [`crate::network_dialog`] draws the dialog.
 
 use crate::network_secrets::{self, Field, Secret};
+use crate::words::{fill, tr, trs};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::{Rc, Weak};
@@ -84,8 +85,8 @@ impl WifiSecret {
 
     pub fn label(&self) -> &'static str {
         match self {
-            Self::Psk => "Password",
-            Self::Wep { .. } => "Key",
+            Self::Psk => trs("Password"),
+            Self::Wep { .. } => trs("Key"),
         }
     }
 
@@ -113,8 +114,9 @@ impl WifiSecret {
 
 /// The dialog's description, with GNOME's curly quotes.
 pub fn wifi_message(ssid: &str) -> String {
-    format!(
-        "Passwords or encryption keys are required to access the wireless network \u{201c}{ssid}\u{201d}"
+    fill(
+        "Passwords or encryption keys are required to access the wireless network “%s”",
+        &[ssid],
     )
 }
 
@@ -225,7 +227,7 @@ impl NetworkAgent {
                             .map(|s| String::from_utf8_lossy(&s).into_owned());
                         let conn = network_secrets::section(&connection, "connection");
                         network_secrets::VpnPrompt {
-                            title: "Authentication required".into(),
+                            title: tr("Authentication required"),
                             message: ssid.map(|s| wifi_message(&s)).unwrap_or_else(|| {
                                 format!(
                                     "Authentication is required to connect to “{}”",

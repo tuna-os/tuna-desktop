@@ -9370,11 +9370,10 @@ impl WindowManager {
     ) {
         self.session_locked = true;
         self.strip_drift = None;
-        if state.lock_focus_surface.as_ref() != surface || surface.is_none() {
-            // Nor does an application go on hearing of the clipboard, and the
-            // lock screen has no use for what the session copied.
-            state.sync_selection_focus(None);
-        }
+        // Nor does an application go on hearing of the clipboard, and the lock
+        // screen has no use for what the session copied. Reconciling a layer
+        // surface behind the lock may have given it the clipboard this tick.
+        state.sync_selection_focus(None);
         state.lock_focus_surface = surface.cloned();
         if let Some(keyboard) = self.keyboard.clone() {
             if keyboard.current_focus().as_ref() != surface {
@@ -10517,15 +10516,17 @@ impl WindowManager {
         };
         let mods = accelerator_mods(&keyboard.modifier_state());
         let code = keycode.saturating_add(XKB_X11_OFFSET).into();
-        let raw: Vec<u32> = keyboard.with_xkb_state(state, |context| {
+        let (raw, modified) = keyboard.with_xkb_state(state, |context| {
             let Ok(xkb) = context.xkb().lock() else {
-                return Vec::new();
+                return (Vec::new(), 0);
             };
-            let layout = xkb.active_layout();
-            let syms = xkb.raw_syms_for_key_in_layout(code, layout);
-            syms.iter().map(|k| k.raw()).collect()
+            let syms = xkb.raw_syms_for_key_in_layout(code, xkb.active_layout());
+            let raw: Vec<u32> = syms.iter().map(|k| k.raw()).collect();
+            // SAFETY: used here only, under the lock.
+            let modified = unsafe { xkb.state() }.key_get_one_sym(code);
+            (raw, modified.raw())
         });
-        self.accelerators.locks(&raw, mods)
+        self.accelerators.locks(&raw, modified, mods)
     }
 
     /// Whether a key that locks the session was pressed since the last call.
