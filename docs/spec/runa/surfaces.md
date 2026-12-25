@@ -231,6 +231,30 @@ The rules, and what is asked of logind, AccountsService, GDM and gnome-software,
 files (`user_switch.rs` and `end_session.rs` in `crates/shell-gtk/src`). `runa/leaving` checks all of
 it with stand-ins for these services. It was never tried with a real GDM and two accounts.
 
+## Screen time and breaks
+
+GNOME Settings' Wellbeing panel is in effect. The rules, and the history in
+`~/.local/share/gnome-shell/session-active-history.json`, are the GTK shell's file (`wellbeing.rs`);
+`runa/src/screen_time.rs` has the rest:
+
+- **The daily limit** is announced ten minutes before. Once it is reached there is a notification, and
+  the screen turns gray where that is wanted. So does GNOME 52's bedtime.
+- **Breaks** for the eyes and for moving are announced, counted down in the last minute on the
+  on-screen display, and then due, with Take, Delay and Skip on the banner. As in the GTK shell they
+  are gone with the banner, where GNOME keeps them in the list. In a break the screen darkens or
+  locks and a sound tells its end, as the settings say.
+- Both are said in the user's language, where GNOME has the words. The GTK shell says them in English.
+  Bedtime is in English in both.
+- Runa ends the count when the compositor goes. When Runa itself is ended first, the
+  time until the next login may count as use. That is so in the GTK shell too.
+
+**Missing: what a parent allows** (malcontent's limits for a child's account). Such a limit covers the
+session with a shield that asks for the parent's permission. That belongs to the lock screen, which is
+still waiting for its [review](lock-screen.md). A child's limit is **not** kept in Runa, and the
+time spent in it isn't reported to malcontent.
+
+`runa/wellbeing` checks this.
+
 ## Settings the compositor carries out
 
 Runa only passes these on, and `runa/effects` checks in a session that they arrive:

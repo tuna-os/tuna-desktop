@@ -59,6 +59,8 @@ use crate::prompts::Prompts;
 use crate::recording::{Area, Recording};
 use crate::removable_media::RemovableMedia;
 use crate::run_completion::{command_completion, completion_dirs, completion_prefix};
+#[cfg(not(test))]
+use crate::screen_time;
 use crate::screensaver;
 use crate::sensors::Sensors;
 use crate::services::{Ask, Services, brightness_level};
@@ -213,6 +215,8 @@ struct Core {
     switch_user_timer: Option<glib::SourceId>,
     /// Too little battery to install updates.
     battery_low: bool,
+    /// Ends the count of the screen time.
+    screen_time: Option<Rc<dyn Fn()>>,
     lockdown: Option<gio::Settings>,
     /// `org.gnome.ScreenSaver`, which other programs lock the session with.
     screensaver: Option<Rc<screensaver::Service>>,
@@ -379,6 +383,7 @@ fn run(
         switch_user: SwitchUser::default(),
         switch_user_timer: None,
         battery_low: false,
+        screen_time: None,
         lockdown: settings("org.gnome.desktop.lockdown"),
         screensaver: None,
         ending: None,
@@ -513,6 +518,8 @@ fn run(
     watch_control(&core);
     watch_apps(&core);
     watch_battery(&core);
+    #[cfg(not(test))]
+    start_screen_time(&core);
     watch_shortcuts(&core);
     join_session_bus(&core);
     tick_clock(&core);
@@ -1569,6 +1576,67 @@ fn start_pads(core: &Shared) {
     core.borrow_mut().pad_calls = Some(calls);
 }
 
+/// Counts the screen time and reminds of breaks.
+#[cfg(not(test))]
+fn start_screen_time(core: &Shared) {
+    // What it last showed, to take nothing else away.
+    let shown = Rc::new(RefCell::new(None));
+    let countdown = {
+        let (core, shown) = (core.clone(), shown.clone());
+        move |osd: Osd| {
+            eprintln!("runa-tuna: wellbeing: countdown {}", osd.label);
+            *shown.borrow_mut() = Some(osd.clone());
+            show_osd(&core, &mut core.borrow_mut(), osd);
+            refresh(&core);
+        }
+    };
+    let countdown_ends = {
+        let core = core.clone();
+        move || {
+            let shown = shown.borrow_mut().take();
+            if shown.is_none() || core.borrow().session.osd != shown {
+                return;
+            }
+            core.borrow_mut().session.osd = None;
+            refresh(&core);
+        }
+    };
+    let lock = {
+        let core = core.clone();
+        move || {
+            if let Some(Err(e)) = core.borrow_mut().control.as_mut().map(ControlClient::lock) {
+                eprintln!("runa-tuna: wellbeing: lock failed: {e}");
+            }
+        }
+    };
+    let effects = {
+        let core = core.clone();
+        move |gray, dark| {
+            let c = &mut *core.borrow_mut();
+            let Some(control) = c.control.as_mut() else {
+                return false;
+            };
+            control
+                .reconcile_wellbeing_effects(gray, dark)
+                .unwrap_or_else(|e| {
+                    eprintln!("runa-tuna: wellbeing: effects send failed: {e}");
+                    false
+                })
+        }
+    };
+    let own = core.borrow().own.clone();
+    let end = screen_time::start(
+        own,
+        screen_time::Means {
+            countdown: Box::new(countdown),
+            countdown_ends: Box::new(countdown_ends),
+            lock: Box::new(lock),
+            effects: Box::new(effects),
+        },
+    );
+    core.borrow_mut().screen_time = Some(end);
+}
+
 /// Has a tray for as long as the user wants one. Its name on the bus goes with it, so that no
 /// program hides in a tray that isn't there.
 fn follow_tray(core: &Shared) {
@@ -1695,6 +1763,8 @@ fn watch_control(core: &Shared) {
             if !alive {
                 // The compositor restarts its shell with a new socket.
                 eprintln!("runa-tuna: the compositor closed the control socket");
+                let ends = source.borrow().screen_time.clone();
+                ends.iter().for_each(|end| end());
                 std::process::exit(1);
             }
             let now = source

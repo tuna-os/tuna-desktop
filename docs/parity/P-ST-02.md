@@ -52,4 +52,5 @@ bedtime limits (GNOME 52 candidate `gnome-shell !4140`, `org.gnome.desktop.bedti
 eyesight and movement scheduling with a countdown OSD, upcoming/due/overdue/in-progress notices as one resident notification updated in place with Take/Delay/Skip (GNOME's `BreakNotificationSource`), `Urgency.HIGH` with the break type's notify toggle on and `LOW` (list only, no banner) with it off, removed when the break completes or reminders are disabled;
 lock-screen and completion sound;
 grayscale and fade reach the compositor's `wellbeing_effects` through protocol 0.35 (3 s ease-out-quad entry, immediate exit, per GNOME 51 timeLimitsManager.js/breakManager.js; [effects](../testing/wellbeing-effects.md));
-in CI run 38878636595 the nested GTK proof passed the history, limit, break, gray/fade/combined/reset pixel, Take/Delay/Skip action and negative gates, and the native-wellbeing-proof and real-GTK countdown OSD steps were green ([key dispositions](../settings-desktop-inventory.md))
+in CI run 38878636595 the nested GTK proof passed the history, limit, break, gray/fade/combined/reset pixel, Take/Delay/Skip action and negative gates, and the native-wellbeing-proof and real-GTK countdown OSD steps were green ([key dispositions](../settings-desktop-inventory.md));
+Runa Tuna runs the same file, checked in a session by `runa/wellbeing`, without the limits a parent sets

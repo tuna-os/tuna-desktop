@@ -184,6 +184,10 @@ jobs:
         if: '!cancelled()'
         env: *programs
         run: runa/motion bin bin/runa-tuna
+      - name: Screen time and breaks
+        if: '!cancelled()'
+        env: *programs
+        run: runa/wellbeing bin bin/runa-tuna
 
   gpu:
     needs: build
