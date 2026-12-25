@@ -1834,6 +1834,7 @@ jobs:
             && cargo test --locked -p tuna-compositor --test windows strip_move_leaves_layout >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
             && cargo test --locked -p tuna-compositor --test windows strip_edge_preview >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
             && cargo test --locked -p tuna-compositor --test windows strip_touch_mod_drag >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
+            && cargo test --locked -p tuna-compositor --test windows strip_touch_move_second_finger >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
             && cargo test --locked -p tuna-compositor --test windows strip_struts >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
             && cargo test --locked -p tuna-compositor --test windows strip_hover_never_focuses_in_click_mode -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
             && cargo test --locked -p tuna-compositor --test windows strip_hover_at_zero_focuses_only_whole_columns -- --exact >> "$RUNNER_TEMP/scroll-layout-settings/test.log" 2>&1 \
@@ -1884,6 +1885,8 @@ jobs:
             && grep -q '^test result: ok. 26 passed' "$RUNNER_TEMP/scroll-layout-settings/window-rules.log" \
             && cargo test --locked -p tuna-compositor --test windows layout_events_ > "$RUNNER_TEMP/scroll-layout-settings/tour-events.log" 2>&1 \
             && grep -q '^test result: ok. 20 passed' "$RUNNER_TEMP/scroll-layout-settings/tour-events.log" \
+            && cargo test --locked -p tuna-compositor --test windows mosaic_events_ > "$RUNNER_TEMP/scroll-layout-settings/mosaic-tour-events.log" 2>&1 \
+            && grep -q '^test result: ok. 14 passed' "$RUNNER_TEMP/scroll-layout-settings/mosaic-tour-events.log" \
             && cargo test --locked -p tuna-compositor --lib strip_dbus::tests:: > "$RUNNER_TEMP/scroll-layout-settings/strip-dbus.log" 2>&1 \
             && grep -Eq '^test result: ok\. [1-9][0-9]* passed' "$RUNNER_TEMP/scroll-layout-settings/strip-dbus.log" \
             && cargo test --locked -p tuna-compositor --lib wm_preferences::tests::strip_scripting_is_off_by_default_and_followed_live -- --exact > "$RUNNER_TEMP/scroll-layout-settings/strip-scripting.log" 2>&1 \
@@ -1896,6 +1899,7 @@ jobs:
             printf '%s\n' 'G-SCROLL-EDGE-PREVIEW pass The pointer at a screen edge previews the fully off-screen column there, and a click focuses it and scrolls it into view' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-EDGE-DWELL pass Waiting at the edge activates its preview once per visit when enabled, and live settings turn previews and their click off and scale them' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-TOUCH-VIEW pass A horizontal touchscreen Mod+drag scrolls the strip view and a vertical one moves the window' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
+            printf '%s\n' 'G-SCROLL-TOUCH-FLOAT pass A second-finger tap during a touch move switches the window between the strip and the floating layer' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-FOCUS-LIMIT pass Hover focus in the strip scrolls the view no farther than the live limit' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-NAVIGATE pass Strip navigation focuses on Super release and Escape goes back' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-ANIMATIONS pass Scroll-mode animation settings time workspace switches, view and window motion under Reduced Motion' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
@@ -1909,12 +1913,14 @@ jobs:
             printf '%s\n' 'G-SCROLL-WINDOW-RULES-WORKSPACE pass A window rule matched on app id or title opens windows on a named workspace without switching to it or taking focus' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-WINDOW-RULES-FLOATING pass A window rule matched on app id or title opens windows in the floating layer above the strip' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-TOUR-EVENTS pass The window manager reports each scroll-mode action the tour waits for once, and nothing for closing a window, compaction, a move by a window rule, the full width a window opens with or a view that follows' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
+            printf '%s\n' 'G-MOSAIC-TOUR-EVENTS pass The window manager reports each Mosaic action the tour waits for once: a window opening, closing, not fitting or dropped after a drag, and leaving Mosaic, with nothing while locked or in scroll mode' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-FOCUS-MODE pass Super+Shift+C cycles how the strip positions the focused column' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
             printf '%s\n' 'G-SCROLL-FOCUS-EDGE pass The edge focus mode aligns the focused column to the nearer edge' >> "$RUNNER_TEMP/scroll-layout-settings/assertions.txt"
           else
             cat "$RUNNER_TEMP/scroll-layout-settings/test.log"
             cat "$RUNNER_TEMP/scroll-layout-settings/window-rules.log" || true
             cat "$RUNNER_TEMP/scroll-layout-settings/tour-events.log" || true
+            cat "$RUNNER_TEMP/scroll-layout-settings/mosaic-tour-events.log" || true
             cat "$RUNNER_TEMP/scroll-layout-settings/strip-dbus.log" || true
             cat "$RUNNER_TEMP/scroll-layout-settings/strip-scripting.log" || true
             exit 1
@@ -4300,6 +4306,15 @@ jobs:
           df -h /
       - name: Install native factory host tools
         run: sudo apt-get -o Acquire::Retries=3 update -qq && sudo apt-get install -y --no-install-recommends python3-yaml zstd libarchive-tools
+      - name: Pull Docker Hub images through Google's mirror first
+        # Docker Hub limits anonymous pulls per address, and hosted runners share
+        # theirs. The image is pinned by digest, so the source cannot change it.
+        run: |
+          [ -s /etc/docker/daemon.json ] || echo '{}' | sudo tee /etc/docker/daemon.json >/dev/null
+          jq '."registry-mirrors" = ["https://mirror.gcr.io"]' /etc/docker/daemon.json > "$RUNNER_TEMP/daemon.json"
+          sudo cp "$RUNNER_TEMP/daemon.json" /etc/docker/daemon.json
+          sudo systemctl reload docker
+          docker info --format '{{json .RegistryConfig.Mirrors}}'
       - name: Build once and stage-verify with the existing pinned package factory
         shell: bash
         run: |
@@ -5801,13 +5816,6 @@ jobs:
   # permissions can only narrow its caller's, so each caller grants what
   # the called jobs declare; the jobs that write (deploys, signing,
   # publishing) skip pull requests.
-  actions-security:
-    needs: select-lanes
-    if: ${{ !cancelled() && needs.select-lanes.result == 'success' && github.event_name == 'pull_request' && contains(fromJSON(needs.select-lanes.outputs.workflows), 'actions-security') }}
-    permissions:
-      contents: read
-    uses: $/.github/workflows/actions-security.yml
-
   ratchet:
     needs: select-lanes
     # Also in every merge group: two pull requests that each stay within a
@@ -5906,7 +5914,7 @@ jobs:
     # superseded run (cancel-in-progress) needs no gate. Routed with
     # &runner-light (see select-lanes).
     if: ${{ !cancelled() }}
-    needs: [gate, select-lanes, check, check-scripts, check-lint, journey-package, journey-shard, journey, drm-smoke, colour-native, hotplug, desktop-proofs, grid-cancel-comparison, gtk-shell-shard, gtk-shell, gtk-shell-smoke, orca-speech, package-proofs, arch-package, nix-package, fedora-package, aur-package, marlin-image, gdm51-native-package, marlin-vm, native-reference-context, parity-ledger, docs-shots, core-apps-image, core-apps-leg, native-core-apps, actions-security, ratchet, coverage, visual-capture, site, vm-release, perf-baseline, stress, fuzz, bench, corral-tools]
+    needs: [gate, select-lanes, check, check-scripts, check-lint, journey-package, journey-shard, journey, drm-smoke, colour-native, hotplug, desktop-proofs, grid-cancel-comparison, gtk-shell-shard, gtk-shell, gtk-shell-smoke, orca-speech, package-proofs, arch-package, nix-package, fedora-package, aur-package, marlin-image, gdm51-native-package, marlin-vm, native-reference-context, parity-ledger, docs-shots, core-apps-image, core-apps-leg, native-core-apps, ratchet, coverage, visual-capture, site, vm-release, perf-baseline, stress, fuzz, bench, corral-tools]
     runs-on: *runner-light
     steps:
       - env:

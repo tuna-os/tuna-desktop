@@ -4,13 +4,14 @@
 
 **Status:** partial
 
-**Owner:** The user takes the tour from the offer made when they first turn Scrolling on, or starts it from the Window Layout menu or the keyboard shortcuts overlay. It practises on two windows of its own on an empty workspace, or on the open windows when no workspace is empty. Mosaic's steps and offer, and a proof that completes the tour with a pointer alone, are tracked in #2015.
+**Owner:** The user takes the tour from the offer made when they first turn Scrolling on, or starts it from the Window Layout menu or the keyboard shortcuts overlay. It practises on two windows of its own on an empty workspace, or on the open windows when no workspace is empty. Mosaic's events are reported; its steps, offer and card, and a proof that completes the tour with a pointer alone, remain in #2015.
 
 **Tests:**
 
 - proof:G-SCROLL-TOUR
 - proof:G-SCROLL-TOUR-EVENTS
 - proof:G-SCROLL-TOUR-OFFER
+- proof:G-MOSAIC-TOUR-EVENTS
 - cargo:turning_scrolling_on_offers_the_tour_once
 - cargo:searching_for_the_tour_finds_its_control
 - cargo:a_search_that_finds_only_the_tour_points_to_its_control
@@ -64,12 +65,37 @@
 - cargo:leaving_scrolling_before_the_windows_are_up_ends_the_tour
 - cargo:only_a_whole_layout_event_is_taken_from_a_feature
 - cargo:an_on_demand_layer_takes_the_keyboard_on_a_press_and_gives_it_back
+- cargo:mosaic_events_report_opening_and_closing_a_window
+- cargo:mosaic_events_report_a_window_that_does_not_fit_as_it_opens
+- cargo:mosaic_events_report_a_window_that_grows_out_of_room
+- cargo:mosaic_events_report_a_window_moved_to_a_workspace_of_its_own
+- cargo:mosaic_events_report_a_drag_once_it_is_dropped
+- cargo:mosaic_events_report_a_touch_drag_but_not_a_cancelled_one
+- cargo:mosaic_events_leave_out_dialogs_minimizing_and_keyboard_moves
+- cargo:mosaic_events_leave_out_a_click_that_jitters
+- cargo:mosaic_events_leave_out_dragging_a_floated_window
+- cargo:mosaic_events_report_a_window_that_leaves_a_covered_output_once
+- cargo:mosaic_events_report_no_overflow_for_a_window_that_finds_room_elsewhere
+- cargo:mosaic_events_report_a_window_on_all_workspaces_overflowing_once
+- cargo:mosaic_events_report_leaving_mosaic_once_and_nothing_in_scroll_mode
+- cargo:mosaic_events_leave_out_what_happens_while_locked
+- cargo:a_mosaic_event_is_one_byte_that_never_changes
+- cargo:a_window_that_is_still_opening_joins_later
+- cargo:a_window_back_in_the_arrangement_did_not_open
+- cargo:only_an_arranged_window_closing_counts
+- cargo:a_layout_not_looked_at_is_not_told_twice_or_at_all
+- cargo:a_window_a_drop_swaps_out_is_only_the_drop
+- cargo:a_drop_is_told_when_the_grab_ends
+- cargo:leaving_is_reported_once_and_never_from_behind_the_lock
+- cargo:scroll_workspace_switch_returns_to_the_column_it_left
 
 **Evidence:**
 
 `crates/compositor/src/layout_events.rs` compares the strip's layout between ticks and sends what the user did as the named feature `layout_event`, never which window it was.
 Compositor tests with real Wayland clients prove it in the desktop-proofs lane.
+`crates/compositor/src/mosaic_events.rs` does the same for Mosaic and sends `mosaic_event`: a window opened, closed, did not fit or was dropped after a drag, and Mosaic was left; G-MOSAIC-TOUR-EVENTS proves it. No shell part listens yet.
 The shell has the steps (`crates/shell-gtk/src/layout_tour.rs`) and shows them on a card (`crates/shell-gtk/src/layout_tour_window.rs`) that the Window Layout menu opens.
+A workspace switched back to in scroll mode focuses the column it was left on, which step 10 relies on.
 G-SCROLL-TOUR in the gtk-shell lane starts it, finds its practice windows on another workspace, takes its first two steps (the first with Super+Return on a practice window), and leaves it with Skip and with Super+Shift+T, after which the practice windows are gone and the user's workspace and focus are back.
 It then starts the tour from the shortcuts overlay by keyboard, sees the overlay close and the card and practice windows appear, and leaves with Skip.
 Finally it starts the tour there again and takes all 12 steps with default keys alone, checking at each that the card shows the step; after the last, the card and every practice window are gone, also the one moved to another workspace, and no user window has moved.

@@ -195,6 +195,8 @@ CODE_OWNED = [
     ("crates/compositor/src/window_rules.rs", ["desktop-proofs"]),
     # G-SCROLL-TOUR-EVENTS (#2015): what scroll mode's tour waits for.
     ("crates/compositor/src/layout_events.rs", ["desktop-proofs"]),
+    # G-MOSAIC-TOUR-EVENTS (#2015): what Mosaic's tour is to wait for.
+    ("crates/compositor/src/mosaic_events.rs", ["desktop-proofs"]),
     # G-SCROLL-WINDOW-ANIMATIONS (#2025): its window open and close keys.
     ("crates/compositor/src/window_lifecycle.rs", ["desktop-proofs"]),
     ("crates/compositor/tests/windows.rs", ["desktop-proofs"]),
@@ -215,6 +217,8 @@ CODE_OWNED = [
     ("crates/shell-gtk/src/dock.rs", ["hotplug", "gtk-shell"]),
     # Its window-preview menu (G-DOCK-PREVIEWS).
     ("crates/shell-gtk/src/dock_previews.rs", ["gtk-shell"]),
+    # Switch User… locks first (G-SWITCH-USER-LOCK, scripts/tuna-lock-auth-proof).
+    ("crates/shell-gtk/src/user_switch.rs", ["gtk-shell"]),
     ("crates/compositor/src/drm/*", ["hotplug"]),
     # The KMS cursor plane (#1931): only D-CURSOR-PLANE on vkms reads it
     # back from a kernel.
@@ -281,8 +285,8 @@ CODE_OWNED = [
     ("crates/shell-gtk/src/shortcut_consent.rs", ["portal-security"]),
     ("scripts/lib/tuna-stock-custom-shortcuts-proof.py", ["portal-security"]),
     ("crates/compositor/src/mutter/*", ["hotplug"]),
-    # R-EIS-TOUCH, R-EIS-REFRESH: the EIS sender a genuine portal client
-    # drives.
+    # R-EIS-TOUCH, R-EIS-REFRESH, R-EIS-MODIFIERS: the EIS sender a genuine
+    # portal client drives.
     ("crates/compositor/src/mutter/remote_eis.rs", ["remote-security"]),
     ("crates/compositor/src/runtime/display.rs", ["hotplug"]),
     ("crates/shell-gtk/src/lock.rs", ["hotplug"]),
@@ -518,6 +522,10 @@ OWNED = [
     ("scripts/tuna-overview-transitions-reference", ["desktop-proofs"]),
     ("scripts/lib/tuna-overview-transitions-reference-tests.py", ["desktop-proofs"]),
     ("tests/gnome-reference/overview-transitions.js", ["desktop-proofs"]),
+    ("scripts/tuna-overview-hover-panel-reference", ["desktop-proofs"]),
+    ("scripts/lib/tuna-overview-hover-panel-reference-tests.py", ["desktop-proofs"]),
+    ("scripts/lib/tuna-overview-hover-panel-tests.mjs", ["desktop-proofs"]),
+    ("tests/gnome-reference/overview-hover-panel.js", ["desktop-proofs"]),
     ("scripts/tuna-pointer-a11y-reference", ["desktop-proofs"]),
     ("scripts/lib/tuna-pointer-a11y-reference-tests.py", ["desktop-proofs"]),
     ("tests/gnome-reference/pointer-a11y.js", ["desktop-proofs"]),
@@ -1122,6 +1130,7 @@ NO_LANE = [
     "tests/gnome-reference/popup-motion.js",
     "tests/gnome-reference/shield-motion.js",
     "tests/gnome-reference/overview-transitions.js",
+    "tests/gnome-reference/overview-hover-panel.js",
     ".github/workflows/gnome-motion-reference.yml",
 ]
 

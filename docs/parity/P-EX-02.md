@@ -11,6 +11,12 @@
 - proof:G-BLUR-APPS-OFF
 - proof:G-BLUR-APPS
 - proof:G-BLUR-APPS-LIST
+- proof:G-BLUR-APPS-OVERVIEW
+- cargo:whole_window_blur_reaches_clones_only_when_asked
+- cargo:whole_window_clone_blur_goes_beneath_its_own_clones_subsurfaces
+- cargo:window_clones_blur_what_is_behind_their_blur_region
+- cargo:blur_on_overview_is_opt_in_live_and_needs_application_blur
+- cargo:overview_window_blur_roundtrips_as_one_byte_off_by_default
 - proof:G-BLUR-APPS-OFFLOAD
 - proof:G-BLUR-APPS-PIPELINE
 - proof:G-BLUR-APPS-REFRACTION
@@ -137,6 +143,14 @@
 - cargo:lighting_needs_no_lens_and_unlit_glass_is_neutral
 - cargo:refraction_lighting_lights_the_rim_and_leaves_the_centre
 - cargo:a_radius_of_zero_copies_what_is_behind_unblurred
+- cargo:a_refractions_shape_has_the_extensions_defaults_and_bounds
+- cargo:refraction_shape_roundtrips_and_is_bounded
+- cargo:a_compositor_without_refraction_shape_is_sent_nothing
+- cargo:the_refraction_shape_of_a_shell_reaches_the_compositor_as_sent
+- cargo:a_parts_glass_takes_its_own_shape
+- cargo:rim_width_and_reach_widen_the_lens_and_style_gathers_it_at_the_edge
+- cargo:the_shape_alone_draws_nothing
+- cargo:refraction_shape_changes_the_lens_and_the_neutral_shape_does_not
 
 **Evidence:**
 
@@ -144,6 +158,7 @@
 the blur-parity lane's G-SHELL-BLUR-* gates cover it in GTK 4.24, pop-ups' regions included (the date menu, banners, the screen behind modal dialogs, the resize popup and the on-screen keyboard; IBus candidates by unit tests only), and the screenshot UI's panel by its pixels, as GTK blurs the frozen screen inside that window;
 the mapping from Blur my Shell's keys is in `docs/dock-and-blur.md`.
 Per-app blur behind translucent windows (Blueshell, Ghostty) follows the extension's `applications` keys at its dconf path (`SetBlurWindows`, control 0.71).
+Its `applications` `blur-on-overview` key (off by default, as in the extension) keeps that blur in the windows' overview previews, live, with the applications pipeline (the `overview_window_blur` control feature; G-BLUR-APPS-OVERVIEW checks the preview's pixels). Alt+Tab thumbnails do not show the whole-window blur.
 Sigma and brightness follow its root keys (`SetBlurStyle`, control 0.72).
 Blur my Shell's per-part switches (panel, dash-to-dock, popup and its blur-* switches, appfolder, overview, lockscreen) and its pipelines (each part's blur radius and brightness, light or dark by color-scheme) are read at its dconf paths (`crates/shell-gtk/src/blur_my_shell.rs`);
 the overview's backdrop is the wallpaper blurred (`SetOverviewBlur`, control 0.81), and with pipelines set the lock background takes the lockscreen pipeline's radius and brightness, never brighter than GNOME's 0.65 (`SetLockBlur`, control 0.90; G-SHELL-BLUR-LOCK), with that pipeline's colour, noise and luminosity capped at the same brightness (the `lock_effects` control feature; G-SHELL-BLUR-LOCK-EFFECTS);
@@ -159,6 +174,6 @@ The bar and the dock show the wallpaper blurred once and cached while Blur my Sh
 In the open overview, over its blurred backdrop, Blur my Shell's `override-overview-component-style` (on) and `style-components` (0 light, 1 dark, 2 transparent, 3 or any other value by `color-scheme`) restyle the search entry, the dash and the app grid's folders in Tuna's own light, dark and transparent looks, each with text at 4.5:1 (a transparent or unblurred dash keeps its own look); high contrast, the override off or a closed overview keep GNOME's (G-SHELL-BLUR-OVERVIEW-STYLE checks the search entry, light, dark and override off).
 Wave is not drawn, by decision: its default animation repaints continuously (`docs/dock-and-blur.md`, Effects), and the rest of its pipeline is drawn without it.
 The refraction's lighting (`gloss`, `fresnel_*`, `specular_strength`, `edge_shadow`, `edge_glow`, `shadow`) is drawn in a band along the edge (the `refraction_lighting` control feature; `cargo:refraction_lighting_lights_the_rim_and_leaves_the_centre`), and the same gate changes `fresnel_angle` and `fresnel_width` live.
+The refraction's `refraction_style`, `rim_width`, `reach` and `texture_repeat` are drawn too (the `refraction_shape` control feature; `cargo:refraction_shape_changes_the_lens_and_the_neutral_shape_does_not`), and the same gate changes `reach` live.
 The Extensions app (`tuna-extensions`, #1573) turns the blur on and edits its parts, sigma, brightness and app lists under Built-in Features, writing the same keys.
-Not yet: refraction's other glass parameters (style, rim width, reach and texture repeat);
-the window switcher's full-screen vignette.
+Not yet: the window switcher's full-screen vignette.

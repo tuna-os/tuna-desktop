@@ -157,10 +157,10 @@ Two things to keep in mind:
   affordable; see [ci-runners.md](../ci-runners.md#what-a-merge-group-runs).
   A regression only the full battery catches shows on `main` after the
   merge, not in the queue.
-- Only `ci` reports on a merge group. The workflows `ci` calls on a pull
-  request (below) run on pull requests and on `main` only; requiring one of
-  them from the queue without adding `merge_group` holds every queued pull
-  request forever.
+- Only `ci` and `actions-security` report on a merge group. The workflows
+  `ci` calls on a pull request (below), except `ratchet`, run on pull
+  requests and on `main` only; requiring one of them from the queue without
+  running it on `merge_group` holds every queued pull request forever.
 
 `WorkflowSync.test_the_merge_queue_gets_its_required_check` in
 `scripts/lib/ci-select-lanes-tests.py` fails if the trigger is removed.
@@ -173,7 +173,6 @@ A pull request starts one workflow run, `ci`, and its `proof-lanes` check
 
 | `ci` job | Workflow | Runs when the change touches |
 |---|---|---|
-| `actions-security` | `actions-security.yml` | anything under `.github/`, `action.yml` files |
 | `ratchet` | `ratchet.yml` | every pull request and merge group |
 | `coverage` | `measured-coverage.yml` | `crates/`, `Cargo.*`, the coverage scripts and floors |
 | `visual-capture` | `visual-capture.yml` | the capture scripts, `docs/visual-capture-*` |
@@ -195,8 +194,12 @@ A called workflow's checks appear under the caller's job name, for example
 `ci / coverage / measured-coverage`. Inside it `github.workflow` is the
 caller's name (`ci`), so its `concurrency` group uses a literal prefix, and
 the caller job grants every permission the called jobs declare.
-`scripts/lib/ci-select-workflows-tests.py` checks both, and that no other
-workflow triggers on `pull_request`.
+`scripts/lib/ci-select-workflows-tests.py` checks both, and which workflows
+trigger on `pull_request`.
+
+`actions-security.yml` is not called by `ci`. It triggers itself on every
+pull request and merge group, with no paths filter, because the organization
+ruleset requires its checks by their exact names, `lockfile` and `zizmor`.
 
 ## Before opening a PR
 
@@ -655,7 +658,10 @@ mean step between neighbouring pixels inside and beside it
 shell blur off), G-BLUR-APPS (blurred, under 16, once
 `org.tuna.shell.blur enabled` is set, and sharp beside it),
 G-BLUR-APPS-LIST (sharp off the whitelist, blurred with `enable-all`,
-sharp again when blacklisted) and G-BLUR-STYLE (Blur my Shell's
+sharp again when blacklisted), G-BLUR-APPS-OVERVIEW (over a striped
+wallpaper, the window's overview preview keeps a contrast over 150 by
+default, under 60 with `blur-on-overview` set live, and over 150 again off
+the whitelist) and G-BLUR-STYLE (Blur my Shell's
 `brightness` 0.5 darkens the blurred backdrop by more than 30 grey levels;
 `sigma` 30 blurs with radius 60). G-BLUR-APPS-PIPELINE gives the
 applications part a half-red pipeline of its own, live: red leads green by
@@ -666,7 +672,8 @@ inside the window's left edge at mid-height change by more than 40 grey
 levels on average, its centre (60 px or more from every edge) by under 4,
 and the stripes stay sharp. Then `backdrop_zoom` 2, set live, changes the
 centre by more than 40. Last `fresnel_angle` -90 with `fresnel_width` 6, set
-live, changes the left edge by more than 3 and the centre by under 4.
+live, changes the left edge by more than 3 and the centre by under 4. Then
+`reach` 200, set live, changes the left edge by more than 10.
 
 `scripts/tuna-gtk-shell-proof --color-filter-only --artifacts DIR` maps a
 window of three bands (red, green, blue) and reads them back from the

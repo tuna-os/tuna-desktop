@@ -141,7 +141,7 @@
 #   G-DOCK-POSITION, G-DOCK-ICON-SIZE; scripts/lib/tuna-dock-proof.sh)
 #   and G-SHELL-STABLE only.
 #   --blur-apps-only runs panel readiness, Blur my Shell's applications
-#   blur gates (G-BLUR-APPS-OFF, G-BLUR-APPS, G-BLUR-APPS-LIST, G-BLUR-APPS-OFFLOAD, G-BLUR-APPS-PIPELINE,
+#   blur gates (G-BLUR-APPS-OFF, G-BLUR-APPS, G-BLUR-APPS-LIST, G-BLUR-APPS-OVERVIEW, G-BLUR-APPS-OFFLOAD, G-BLUR-APPS-PIPELINE,
 #   G-BLUR-APPS-REFRACTION, G-BLUR-STYLE;
 #   scripts/lib/tuna-blur-apps-proof.sh) and G-SHELL-STABLE only.
 #   --color-filter-only runs panel readiness, Tuna's colour-vision filter
@@ -917,9 +917,10 @@
 #                  the shell process survives and no accessible object path
 #                  is NULL (#1077, GNOME/gtk#8444)
 #   G-A11Y-HIGH-CONTRAST the high-contrast key, switched live, outlines quick
-#                  settings' buttons on a darker menu and raises the Run a
-#                  Command dialog's text contrast, read from X frames; off
-#                  again, both look as before (P-A11Y-05, #351)
+#                  settings' buttons on a darker menu, raises the Run a
+#                  Command dialog's text contrast and outlines the overview's
+#                  dash, read from X frames; off again, all look as before
+#                  (P-A11Y-05, #351)
 #   G-A11Y-MENU-RESTART a menu row toggled with real keys persists across
 #                  one deliberate shell restart and the restarted menu
 #                  follows the settings live

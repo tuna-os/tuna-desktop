@@ -254,6 +254,7 @@ windows, Tuna's turns opaque), so Tuna keeps its own schema,
 | `overview blur`, `appfolder blur`, `lockscreen blur` | The lock screen is blurred as in GNOME 51 (sigma 20, brightness 0.65) unless `pipelines` are set: then, while the shell blur and `lockscreen blur` are on and high contrast is off, its background takes the lockscreen pipeline's radius and brightness (`SetLockBlur`, control 0.90), live, while locked too. Two deliberate differences: the brightness is capped at GNOME's 0.65, so the clock and the prompt never sit on a brighter backdrop than in GNOME, and without pipelines the root `sigma` and `brightness` are not used for it (Tuna's 12 and 1 would brighten it). Its pipeline's `color` (with `blend_mode`), `noise` and `luminosity` effects are drawn too, on the CPU copy (the `lock_effects` control feature), in the live blur's order but without Mutter's saturation and grain; no channel of the result is brighter than 0.65 of full scale, so a white or Screen colour cannot wash out the clock or prompt. A lock screen with no picture stays the dimmed primary colour, untinted. Refraction is its `blur_radius` alone, and wave is not drawn. The overview's backdrop is the wallpaper blurred with the overview pipeline's radius and brightness, fading in with the overview (`overview`, a cached CPU blur like the lock's); the app folder dialog is translucent and blurred (`app-folder`) |
 | Panel, dash, pop-up and app folder tints | GNOME's colours at brightness 1. A lower `brightness` darkens the worst backdrop (white), so each tint thins to the alpha that keeps the same contrast, by the brightness its own part is drawn at: the bar by the panel pipeline's, the dash and dock by dash-to-dock's, quick settings and every other pop-up but the screenshot UI's panel by popup's, the app folder dialog by appfolder's (all by the root `brightness` without pipelines). A `color` effect that lightens the backdrop is not counted. Blur my Shell's 0.6 leaves the bar about half as opaque, the dash about a fifth |
 | `applications blur`, `whitelist`, `enable-all`, `blacklist` | Honoured, as `org.tuna.shell.blur-my-shell.applications` at Blur my Shell's dconf path with its key names and types: while the shell blur is on, the compositor blurs behind the whole window (its frame, not its client-side shadow) of each app in `whitelist`, or of every app with `enable-all`, never of one in `blacklist`. Names match an app id or its last part, case-insensitively (`Ghostty` names `com.mitchellh.ghostty`). `blur` is off by default, as in Blur my Shell, so `enable-all` alone blurs nothing; Tuna's `whitelist` default holds Blueshell (`org.tunaos.blueshell`) and Ghostty. Apps that ask for a region themselves keep theirs. Blur my Shell's `opacity` and `dynamic-opacity` are not read: Tuna does not make windows translucent, only blurs behind ones that already are |
+| `applications blur-on-overview` | Honoured, off by default as in Blur my Shell: true keeps the blur behind those windows in their overview previews, scaled and clipped with each, live (the `overview_window_blur` control feature). Not covered: Alt+Tab thumbnails, which show a client's own region only, and the extension's fade-in after a preview is dropped |
 | `overview override-overview-component-style`, `style-components` | Honoured while the shell blur is on, the overview is blurred and open, and high contrast is off: the search entry, the dash (its highlights, running dots, separator and drag placeholder) and the app grid's folders turn light (0), dark (1), transparent (2) or follow `color-scheme` (3, the default, and any other value: light with `prefer-light`, else dark), live. A dash that is transparent (`style-dash-to-dock` 0) or not blurred (`dash` or `dash-to-dock blur` false) keeps its own look. The light style also darkens the focus and urgent rings so they show. The looks are Tuna's own, with text at 4.5:1 or better over the worst backdrop. A deliberate difference: transparent is the thinnest dark tint that still passes, never a clear fill, which would not keep white text readable over white |
 | `power-saver` | Honoured, as `org.tuna.shell.blur-my-shell power-saver`, on by default as in Blur my Shell: while the power profile is Power Saver (power-profiles-daemon's `ActiveProfile`) nothing is blurred: the shell's own surfaces, the windows of `applications` and the overview, and the lock screen keeps GNOME's own look. The blur comes back live with another profile, or with the key false |
 | `panel static-blur`, `dash-to-dock static-blur` | Honoured, on by default as in Blur my Shell: the bar, or the dock, shows the wallpaper blurred once and cached, so windows under or beside it do not show through and nothing is blurred again each frame. False blurs the live scene, as Mutter does; each key applies live. See [Static blur](#static-blur) for when the blur is live anyway. Every other part (pop-ups, app folders, `applications`) is always live |
@@ -266,7 +267,10 @@ High contrast turns it off with the rest of the blur.
 
 `scripts/tuna-gtk-shell-proof --blur-apps-only` (CI: gtk-shell, "Blur
 behind application windows"; frames `blur-apps-*.png`): G-BLUR-APPS-OFF,
-G-BLUR-APPS, G-BLUR-APPS-LIST, G-BLUR-APPS-OFFLOAD (a transparent toplevel
+G-BLUR-APPS, G-BLUR-APPS-LIST, G-BLUR-APPS-OVERVIEW (over a striped
+wallpaper, the window's overview preview is sharp by default, blurred with
+`blur-on-overview` set live, sharp again off the whitelist),
+G-BLUR-APPS-OFFLOAD (a transparent toplevel
 over a striped subsurface placed below it, as GTK lays out a maximized
 window with offloaded content: blurred behind, stripes sharp), G-BLUR-STYLE (brightness 0.5 darkens the
 backdrop; sigma 30 blurs with radius 60), G-BLUR-PIPELINE (Blur my
@@ -402,11 +406,15 @@ effect's parameters it reads, with the extension's defaults and bounds:
 |---|---|---|
 | `strength` | 0 to 1 (1) | how far the lens bends; 0 draws no lens |
 | `edge_size` | 1 to 500 logical px (32) | the lens's width, at most half the shape's shorter side |
+| `refraction_style` | 0 to 1 (0) | above 0, blends the bend toward one that fades by four times `falloff`'s power, so it gathers at the edge |
+| `rim_width` | 1 to 6.5 (4.8) | how far the bend eases inward: the lens's width is `edge_size` times `rim_width` / 4.8, at most half the shape's shorter side |
+| `reach` | 0 to 500 logical px (0) | the least width of the bend, past the rim where it is larger, at most half the shape's shorter side; a wider bend is deeper too |
+| `texture_repeat` | 0 or 1 (0) | lookups outside what the blur sampled stop at its edge (0) or are mirrored back (1) |
 | `blur_radius` | 0 to 48 (3) | added to the pipeline's blur: the root of the sum of the squared radii, at most 100 |
 | `tint`, `tint_color` | 0 to 1 (0.1), RGBA (0.71373 grey) | a colour over the whole shape, at `tint` times the colour's alpha |
 | `falloff` | 0.25 to 20 (1.25) | the power by which the bend fades across the lens |
 | `rgb_fringing` | 0 to 1 (0.13) | inside the lens, red bends further and blue less, each by a quarter of this share of the bend |
-| `backdrop_zoom` | 0.1 to 4 (1) | magnifies the backdrop about the shape's centre, with or without a lens; lookups stop at the edge of what the blur sampled |
+| `backdrop_zoom` | 0.1 to 4 (1) | magnifies the backdrop about the shape's centre, with or without a lens; lookups past what the blur sampled follow `texture_repeat` |
 | `gloss` | 0 to 1 (1) | white glare in a ring on the rim, on the edges facing the light |
 | `fresnel_angle` | -180 to 180 degrees (0) | where the light comes from: 0 is the top, positive is clockwise |
 | `fresnel_width` | 0.5 to 6 (1.5) | the glare ring's thickness, in logical px per unit |
@@ -422,6 +430,11 @@ compositor without it draws the 0.91 lens: a square falloff, no fringing
 and no zoom. A `backdrop_zoom` other than 1 keeps the blur live, as other
 effects do.
 
+`refraction_style`, `rim_width`, `reach` and `texture_repeat` travel the
+same way, as the `refraction_shape` control feature; a compositor without
+it draws the lens at their defaults. They only change a lens or a zoom that
+is drawn: alone they draw nothing and keep a static blur.
+
 The lighting (`gloss` down to `shadow`) travels as the `refraction_lighting`
 control feature (a value for each part); a compositor without it lights
 nothing. It is Tuna's own maths on the same shape, and draws with or without
@@ -431,15 +444,14 @@ within 6 logical px of the edge and nothing changes further in than 8, so
 the lighting stays in the padding around the shell's text and does not
 lower its contrast. A lit part keeps the blur live, as other effects do.
 
-Ignored, not drawn: `refraction_style`, `rim_width`, `reach` and
-`texture_repeat`.
 A refraction tint that lightens a dimmed backdrop is not counted in the
 shell's own tints, as a `color` effect is not. The overview's and the lock
 screen's pipelines take the refraction's `blur_radius` alone. The maths is
 unit-tested (`the_lens_bends_inward_most_at_the_edge_and_nothing_past_its_band`)
 and checked on the GPU (`refraction_bends_the_edge_band_and_nothing_else`,
 `refraction_samples_follow_falloff_fringing_and_zoom`,
-`refraction_lighting_lights_the_rim_and_leaves_the_centre`).
+`refraction_lighting_lights_the_rim_and_leaves_the_centre`,
+`refraction_shape_changes_the_lens_and_the_neutral_shape_does_not`).
 
 #### `wave` is not drawn, by decision
 
@@ -470,4 +482,4 @@ bounded.
 
 #### Not yet
 
-Refraction's other glass parameters.
+The window switcher's full-screen vignette.

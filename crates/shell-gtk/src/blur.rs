@@ -1263,6 +1263,25 @@ impl ShellBlur {
         }
     }
 
+    /// How each part's refraction glass is shaped, for the
+    /// `refraction_shape` feature.
+    pub fn refraction_shape(
+        &self,
+    ) -> tuna_shell_control::features::refraction_shape::RefractionShape {
+        let dark = crate::blur_my_shell::dark_style(self.interface.as_ref());
+        let of = |part: Option<&gio::Settings>| {
+            crate::blur_my_shell::part_blur(self.style_settings.as_ref(), part, dark)
+                .map_or_else(Default::default, |pipeline| pipeline.shape)
+        };
+        tuna_shell_control::features::refraction_shape::RefractionShape {
+            panel: of(self.bms.panel.as_ref()),
+            dash_to_dock: of(self.bms.dash.as_ref()),
+            popup: of(self.bms.popup.as_ref()),
+            appfolder: of(self.bms.appfolder.as_ref()),
+            applications: of(self.apps.as_ref()),
+        }
+    }
+
     /// How each part's refraction lights its glass, for the
     /// `refraction_lighting` feature.
     pub fn refraction_lighting(
@@ -1339,6 +1358,21 @@ impl ShellBlur {
     /// The windows blurred behind as a whole now.
     pub fn window_blur(&self) -> WindowBlur {
         self.windows.borrow().clone()
+    }
+
+    /// Blur my Shell's `applications` `blur-on-overview`: whether the
+    /// windows blurred behind stay so in the overview. Off while none is.
+    pub fn overview_window_blur(
+        &self,
+    ) -> tuna_shell_control::features::overview_window_blur::OverviewWindowBlur {
+        let key = "blur-on-overview";
+        let on = self.window_blur() != WindowBlur::default()
+            && self.apps.as_ref().is_some_and(|apps| {
+                apps.settings_schema()
+                    .is_some_and(|schema| schema.has_key(key))
+                    && apps.boolean(key)
+            });
+        tuna_shell_control::features::overview_window_blur::OverviewWindowBlur { on }
     }
 
     /// Whether GTK sends blur regions and the compositor blurs: GTK's
@@ -1661,6 +1695,45 @@ mod tests {
         ] {
             assert_eq!(schema.key(name).value_type().as_str(), ty, "{name}");
         }
+    }
+
+    /// `blur-on-overview` is off by default, follows the key live, and is
+    /// off while no window is blurred.
+    #[test]
+    fn blur_on_overview_is_opt_in_live_and_needs_application_blur() {
+        let _guard = crate::test_dispatch_guard();
+        let fixture = SettingsFixture::new(include_str!(
+            "../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml"
+        ));
+        let apps = fixture.settings(APPS_SCHEMA);
+        let key = apps.settings_schema().unwrap().key("blur-on-overview");
+        assert_eq!(key.value_type().as_str(), "b");
+        assert_eq!(key.default_value().get::<bool>(), Some(false));
+        let blur = Rc::new(ShellBlur {
+            apps: Some(apps.clone()),
+            ..shell_blur(&fixture.settings(STYLE_SCHEMA), BlurMyShell::default())
+        });
+        blur.follow();
+        let asked = Rc::new(Cell::new(0));
+        let seen = asked.clone();
+        blur.watch(Rc::new(move || seen.set(seen.get() + 1)));
+        *blur.windows.borrow_mut() = WindowBlur {
+            all: true,
+            ..WindowBlur::default()
+        };
+        assert!(!blur.overview_window_blur().on);
+        let context = glib::MainContext::default();
+        apps.set_boolean("blur-on-overview", true).unwrap();
+        dispatch_until(&context, || asked.get() >= 1);
+        // `apply` reads the windows anew: here the shell blur is off.
+        assert!(!blur.overview_window_blur().on);
+        *blur.windows.borrow_mut() = WindowBlur {
+            all: true,
+            ..WindowBlur::default()
+        };
+        assert!(blur.overview_window_blur().on);
+        apps.set_boolean("blur-on-overview", false).unwrap();
+        assert!(!blur.overview_window_blur().on);
     }
 
     #[test]
@@ -2526,6 +2599,18 @@ mod tests {
         let sampling = blur.refraction_sampling();
         assert_eq!(sampling.applications.backdrop_zoom_milli, 2000);
         assert_eq!(sampling.panel.backdrop_zoom_milli, 1000);
+        // So is a `reach`, in the shape.
+        let reaching = glib::Variant::parse(
+            Some(glib::VariantTy::new("a{sa{sv}}").unwrap()),
+            "{'red': {'effects': <[<{'type': <'refraction'>, 'params': <{'reach': <50>}>}>]>}}",
+        )
+        .unwrap();
+        let asked_before = asked.get();
+        root.set_value("pipelines", &reaching).unwrap();
+        dispatch_until(&context, || asked.get() > asked_before);
+        let shape = blur.refraction_shape();
+        assert_eq!(shape.applications.reach_milli, 50_000);
+        assert_eq!(shape.panel.reach_milli, 0);
     }
 
     #[test]

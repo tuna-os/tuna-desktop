@@ -32,9 +32,11 @@ Proves installed-image requirements that nested/xvfb tests could not cover alone
                             and color-shading-type on the locked framebuffer,
                             dimmed and live, over a magenta desktop whose colours
                             must never show for them.
-  V-LOCK-POWER-MENU         P-ST-11: restart-enabled shows Power on the lock
-                            screen live; its rows open by a click and Escape
-                            closes them; Restart… asks on the lock surface and is
+  V-LOCK-POWER-MENU         P-ST-11: the lock screen's Power offers Suspend
+                            alone at the default and Restart… and Power Off… too
+                            while restart-enabled is true, live; its rows open by
+                            a click and Escape closes them. Suspend is never
+                            pressed. Restart… asks on the lock surface and is
                             always cancelled: confirming it, or letting its 60 s
                             run out, would reboot the lane's guest.
   V-LOCKDOWN                after V-LOGOUT, logs back into a fresh session under an
@@ -73,7 +75,7 @@ GATES = ("V-LOCKDOWN-SHOW-PASSWORD", "V-LOCKDOWN-USER-SWITCH", "V-LOCK-BACKGROUN
 LOCK_POINTS = dict(zip(CORNERS, ((10, 80), (10, HEIGHT - 10), (WIDTH - 10, HEIGHT - 10))))
 LOCK_BRIGHTNESS, LOCK_TOLERANCE = 0.65, 26
 LOCK_COLOR_KEYS = ("primary-color", "secondary-color", "color-shading-type", "picture-options")
-POWER_ROWS = ("Restart…", "Power Off…")
+POWER_ROWS = ("Suspend", "Restart…", "Power Off…")
 CARD_TEXT = "automatically in"
 LOCKDOWN_KEYS = (
     "disable-command-line",
@@ -479,7 +481,8 @@ def _cancel_card(gates):
 
 
 def _run_lock_power_menu(gates):
-    """The nested G-LOCK-POWER-MENU's rows and Cancel on the installed session."""
+    """The nested G-LOCK-POWER-MENU's rows and Cancel on the installed session.
+    Suspend is never pressed: it would put the lane's guest to sleep."""
     evidence = {"original": gates.guest("gates-screensaver", "get")}
     if evidence["original"]["restart-enabled"] != "false":
         raise GateError("restart-enabled is not at its default, false")
@@ -495,25 +498,36 @@ def _run_lock_power_menu(gates):
     def rows(nodes):
         return [row for row in POWER_ROWS if has(nodes, row, "Lock Screen")]
 
+    def closed(dump_nodes):
+        return has(dump_nodes, "Power", "Lock Screen") and not rows(dump_nodes)
+
+    def only_suspend(label, shown, when):
+        """Open the rows from `shown`, find Suspend alone, close them by Escape."""
+        _wake_lock(gates)
+        _lock_click(gates, shown, "Power")
+        see(f"{label}-open", lambda n: rows(n) == ["Suspend"], f"{when} did not offer Suspend alone")
+        gates.qmp.keys("esc")
+        see(f"{label}-escape", closed, "Escape left the power rows showing")
+        _still_locked(gates, "after Escape")
+
     def cancel_if_asked():
         if asked:
             _cancel_card(gates)
     try:
         _lock_lit(gates)
-        see("default", lambda n: not has(n, "Power", "Lock Screen") and not rows(n),
-            "Power showed on the lock screen with restart-enabled at its default")
+        default = see("default", closed, "Power, with its rows closed, did not show with restart-enabled at its default")
+        only_suspend("default", default, "restart-enabled at its default")
         gates.guest("gates-screensaver", "set", "restart-enabled", "true")
-        shown = see("enabled", lambda n: has(n, "Power", "Lock Screen") and not rows(n),
-                    "restart-enabled true did not show Power, with its rows closed, on the lock screen")
+        shown = see("enabled", closed, "restart-enabled true did not leave Power, with its rows closed")
+        _wake_lock(gates)
         _lock_click(gates, shown, "Power")
-        see("open", lambda n: rows(n) == list(POWER_ROWS), "clicking Power did not show Restart… and Power Off…")
+        see("open", lambda n: rows(n) == list(POWER_ROWS), "restart-enabled true did not add Restart… and Power Off… to the rows")
         gates.frame("lock-power-rows")
         gates.qmp.keys("esc")
-        closed = see("escape", lambda n: has(n, "Power", "Lock Screen") and not rows(n),
-                     "Escape left the power rows showing")
+        escaped = see("escape", closed, "Escape left the power rows showing")
         _still_locked(gates, "after Escape")
         _wake_lock(gates)
-        _lock_click(gates, closed, "Power")
+        _lock_click(gates, escaped, "Power")
         opened = see("reopened", lambda n: rows(n) == list(POWER_ROWS), "the power rows did not reopen")
         asked = True
         _lock_click(gates, opened, "Restart…")
@@ -525,8 +539,8 @@ def _run_lock_power_menu(gates):
         asked = False
         _still_locked(gates, "after Cancel")
         gates.guest("gates-screensaver", "restore", "restart-enabled")
-        see("reset", lambda n: not has(n, "Power", "Lock Screen") and not rows(n),
-            "Power stayed after restart-enabled was reset")
+        reset = see("reset", closed, "Power did not stay after restart-enabled was reset")
+        only_suspend("reset", reset, "restart-enabled reset")
         _still_locked(gates, "after the reset")
     finally:
         # A confirmation that comes late, or outlives the lock, moves to the
@@ -536,9 +550,10 @@ def _run_lock_power_menu(gates):
                      lambda: _unlock_session(gates),
                      cancel_if_asked,
                      lambda: gates.save("lock-power-menu.json", evidence))
-    return ("on the installed lock screen Power is hidden by default and follows restart-enabled live; a click opens "
-            "Restart… and Power Off…, Escape closes them, and Restart… counts down on the lock surface until Cancel "
-            "takes it away, the session locked throughout (lockdown-gates/lock-power-*.png, lock-power-menu.json)")
+    return ("on the installed lock screen Power offers Suspend alone by default, and restart-enabled adds Restart… and "
+            "Power Off… live; a click opens the rows, Escape closes them, and Restart… counts down on the lock surface "
+            "until Cancel takes it away, the session locked throughout; Suspend is not pressed "
+            "(lockdown-gates/lock-power-*.png, lock-power-menu.json)")
 
 
 def run_live(qmp, agent, out, record, read_ppm):

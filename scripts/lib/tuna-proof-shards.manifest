@@ -592,12 +592,14 @@ gtk-shell	greeter/assertions.txt	G-GREETER-MULTISTEP
 gtk-shell	greeter/assertions.txt	G-GREETER-NO-SHELL
 gtk-shell	greeter/assertions.txt	G-GREETER-NOT-LISTED
 gtk-shell	greeter/assertions.txt	G-GREETER-OSK
+gtk-shell	greeter/assertions.txt	G-GREETER-OSK-POPUP-CLOSE
 gtk-shell	greeter/assertions.txt	G-GREETER-PASSKEY
 gtk-shell	greeter/assertions.txt	G-GREETER-PASSWORD
 gtk-shell	greeter/assertions.txt	G-GREETER-PASSWORD-EXPIRED
 gtk-shell	greeter/assertions.txt	G-GREETER-POLICY
 gtk-shell	greeter/assertions.txt	G-GREETER-POLICY-AUTH
 gtk-shell	greeter/assertions.txt	G-GREETER-POWER
+gtk-shell	greeter/assertions.txt	G-GREETER-TOOLTIP-CLOSE
 gtk-shell	greeter/assertions.txt	G-GREETER-USER-SESSION
 gtk-shell	greeter/assertions.txt	G-GREETER-READY
 gtk-shell	greeter/assertions.txt	G-GREETER-RECONNECT
@@ -675,6 +677,7 @@ gtk-shell	lock-auth/assertions.txt	G-LOCK-AUTH-SSSD-SMARTCARD
 gtk-shell	lock-auth/assertions.txt	G-LOCK-AUTH-WEB-LOGIN
 gtk-shell	lock-auth/assertions.txt	G-LOCK-AUTH-WRONG-CODE
 gtk-shell	lock-auth/assertions.txt	G-LOCK-OTHER-USER
+gtk-shell	lock-auth/assertions.txt	G-SWITCH-USER-LOCK
 gtk-shell	lock-curtain/assertions.txt	LOCK-CURTAIN
 gtk-shell	lock-idle-frames/assertions.txt	LOCK-IDLE-FRAMES
 gtk-shell	lock-polkit/assertions.txt	LOCK-POLKIT
@@ -969,12 +972,14 @@ journey-shots	greeter/assertions.txt	G-GREETER-MULTISTEP
 journey-shots	greeter/assertions.txt	G-GREETER-NO-SHELL
 journey-shots	greeter/assertions.txt	G-GREETER-NOT-LISTED
 journey-shots	greeter/assertions.txt	G-GREETER-OSK
+journey-shots	greeter/assertions.txt	G-GREETER-OSK-POPUP-CLOSE
 journey-shots	greeter/assertions.txt	G-GREETER-PASSKEY
 journey-shots	greeter/assertions.txt	G-GREETER-PASSWORD
 journey-shots	greeter/assertions.txt	G-GREETER-PASSWORD-EXPIRED
 journey-shots	greeter/assertions.txt	G-GREETER-POLICY
 journey-shots	greeter/assertions.txt	G-GREETER-POLICY-AUTH
 journey-shots	greeter/assertions.txt	G-GREETER-POWER
+journey-shots	greeter/assertions.txt	G-GREETER-TOOLTIP-CLOSE
 journey-shots	greeter/assertions.txt	G-GREETER-USER-SESSION
 journey-shots	greeter/assertions.txt	G-GREETER-READY
 journey-shots	greeter/assertions.txt	G-GREETER-RECONNECT

@@ -36,7 +36,10 @@ use tuna_compositor::windows::{
     TAB_KEYCODE, T_KEYCODE, W_KEYCODE,
 };
 use tuna_compositor::TestCompositor;
-use tuna_shell_control::{features::layout_event::LayoutEvent, SwitcherAction, WELCOME_NAMESPACE};
+use tuna_shell_control::{
+    features::{layout_event::LayoutEvent, mosaic_event::MosaicEvent},
+    SwitcherAction, WELCOME_NAMESPACE,
+};
 use wayland_client::{
     protocol::{
         wl_buffer::WlBuffer,
@@ -106,6 +109,11 @@ struct Client {
     toplevel: Option<XdgToplevel>,
     keyboard: Option<WlKeyboard>,
     pointer: Option<WlPointer>,
+    /// Bound by the tests that need it, once the seat has touch.
+    touch: Option<wayland_client::protocol::wl_touch::WlTouch>,
+    /// `wl_touch` downs, motions and ups ('d', 'm', 'u') with their slot.
+    touch_events: Vec<(char, i32)>,
+    touch_down_serial: Option<u32>,
     layer_shell: Option<ZwlrLayerShellV1>,
     overview_layer: Option<ZwlrLayerSurfaceV1>,
     synced: bool,
@@ -488,6 +496,28 @@ impl Dispatch<WlKeyboard, ()> for Client {
             }
             KeyEvent::Leave { .. } => state.keyboard_leaves += 1,
             _ => (),
+        }
+    }
+}
+
+impl Dispatch<wayland_client::protocol::wl_touch::WlTouch, ()> for Client {
+    fn event(
+        state: &mut Self,
+        _: &wayland_client::protocol::wl_touch::WlTouch,
+        event: wayland_client::protocol::wl_touch::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        use wayland_client::protocol::wl_touch::Event;
+        match event {
+            Event::Down { serial, id, .. } => {
+                state.touch_down_serial = Some(serial);
+                state.touch_events.push(('d', id));
+            }
+            Event::Motion { id, .. } => state.touch_events.push(('m', id)),
+            Event::Up { id, .. } => state.touch_events.push(('u', id)),
+            _ => {}
         }
     }
 }
@@ -7307,6 +7337,20 @@ fn scroll_view_offset_is_restored_per_workspace() {
     assert_eq!(f.manager.strip_offset(), 200.0);
 }
 
+/// Focus never restacks the strip, so a workspace switched back to focuses
+/// the column it was left on, not its newest window (#2980).
+#[test]
+fn scroll_workspace_switch_returns_to_the_column_it_left() {
+    let mut f = three_windows();
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+
+    assert!(f.manager.switch_relative(&mut f.comp.state, 1));
+    assert_eq!(f.manager.model().focused(), None);
+    assert!(f.manager.switch_relative(&mut f.comp.state, -1));
+    assert_eq!(f.manager.model().focused(), Some(f.id_a));
+}
+
 /// The top bar's position bar (#2010): the view's range and the focused
 /// column follow a multi-column strip, per workspace, in scroll mode only.
 #[test]
@@ -13742,6 +13786,204 @@ fn strip_move_leaves_layout_at_once_under_a_finger() {
     assert_eq!(rects3(&f)[1].loc.x, 16);
     f.manager.cancel_touch(&mut f.comp.state);
     assert_eq!(screen_xs(&f), (16, 648, 1280));
+}
+
+/// Scroll mode with a finger (slot 0) moving `id` (alpha or beta), begun
+/// by Super+drag, or with `header_bar` by the client's own move request.
+/// Returns where the finger is.
+fn strip_touch_move_start(f: &mut ThreeFixture, id: u64, header_bar: bool) -> Point<f64, Logical> {
+    f.manager.set_touch_capability(&mut f.comp.state, true);
+    let alpha = id == f.id_a;
+    let (client, queue) = if alpha {
+        (&mut f.client_a, &f.queue_a)
+    } else {
+        (&mut f.client_b, &f.queue_b)
+    };
+    client.touch = Some(client.seat.as_ref().unwrap().get_touch(&queue.handle(), ()));
+    sync_three(f);
+    assert!(f.manager.focus(&mut f.comp.state, Some(id)));
+    assert!(!f.manager.step_strip_view(0.0));
+    let at = (strip_drawn_geometry(&f.manager, id).unwrap().loc + Point::from((60, 25))).to_f64();
+    if header_bar {
+        f.manager.touch_down(&mut f.comp.state, 0, at, 1000);
+        sync_three(f);
+        let client = if alpha { &f.client_a } else { &f.client_b };
+        let serial = client
+            .touch_down_serial
+            .expect("the finger is the client's");
+        let toplevel = client.toplevel.as_ref().unwrap();
+        toplevel._move(client.seat.as_ref().unwrap(), serial);
+        sync_three(f);
+        f.manager.reconcile(&mut f.comp.state);
+    } else {
+        press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+        f.manager.touch_down(&mut f.comp.state, 0, at, 1000);
+    }
+    let to = at + Point::from((0.0, 40.0));
+    strip_touch_move(f, to.x, to.y, 1010);
+    if !header_bar {
+        release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    }
+    assert!(f.manager.grab_active(), "header bar: {header_bar}");
+    sync_three(f);
+    for client in [&mut f.client_a, &mut f.client_b, &mut f.client_c] {
+        client.touch_events.clear();
+    }
+    to
+}
+
+/// A second finger taps: the move goes on.
+fn second_finger_tap(f: &mut ThreeFixture, slot: u32) {
+    let at: Point<f64, Logical> = (900.0, 500.0).into();
+    f.manager.touch_down(&mut f.comp.state, slot, at, 1020);
+    f.manager.touch_frame(&mut f.comp.state);
+    let moved = at + Point::from((30.0, 30.0));
+    f.manager.touch_motion(&mut f.comp.state, slot, moved, 1021);
+    f.manager.touch_up(&mut f.comp.state, slot, 1022);
+    f.manager.touch_frame(&mut f.comp.state);
+    assert!(f.manager.grab_active(), "a second finger ends no move");
+    f.manager.step_strip_view(0.0);
+}
+
+/// niri's second-finger tap (#1672) aims a column at the floating layer.
+#[test]
+fn strip_touch_move_second_finger_floats_a_column() {
+    for header_bar in [false, true] {
+        let mut f = three_columns_on_b();
+        let id_a = f.id_a;
+        let at = strip_touch_move_start(&mut f, id_a, header_bar);
+        assert!(hint(&f).is_some());
+        second_finger_tap(&mut f, 1);
+        assert_eq!(hint(&f), None);
+        let [_, b, c] = rects3(&f);
+        assert_eq!(c.loc.x - b.loc.x, 632, "the strip closed up");
+        // The first finger still drives the window.
+        let held = strip_drawn_geometry(&f.manager, id_a).unwrap();
+        strip_touch_move(&mut f, at.x + 100.0, at.y + 50.0, 1030);
+        let moved = strip_drawn_geometry(&f.manager, id_a).unwrap();
+        assert_eq!(moved.loc, held.loc + Point::from((100, 50)));
+        f.manager.touch_up(&mut f.comp.state, 0, 1040);
+        assert!(!f.manager.grab_active());
+        assert_eq!(f.manager.strip_floated(id_a), Some(true));
+        assert_eq!(f.manager.window_layout(id_a), Some(WindowLayout::Floating));
+    }
+}
+
+/// The other way: a floating window is aimed at the strip.
+#[test]
+fn strip_touch_move_second_finger_tiles_a_floating_window() {
+    for header_bar in [false, true] {
+        let mut f = three_columns_on_b();
+        let id_b = f.id_b;
+        chord3(&mut f, &FLOAT_CHORD);
+        strip_touch_move_start(&mut f, id_b, header_bar);
+        assert_eq!(hint(&f), None);
+        second_finger_tap(&mut f, 1);
+        assert!(hint(&f).is_some());
+        f.manager.touch_up(&mut f.comp.state, 0, 1040);
+        assert_eq!(f.manager.strip_floated(id_b), Some(false));
+    }
+}
+
+#[test]
+fn strip_touch_move_second_finger_twice_returns_to_the_strip() {
+    for header_bar in [false, true] {
+        let mut f = three_columns_on_b();
+        let id_a = f.id_a;
+        strip_touch_move_start(&mut f, id_a, header_bar);
+        second_finger_tap(&mut f, 1);
+        second_finger_tap(&mut f, 2);
+        assert!(hint(&f).is_some());
+        f.manager.touch_up(&mut f.comp.state, 0, 1040);
+        assert_eq!(f.manager.strip_floated(id_a), Some(false));
+    }
+}
+
+#[test]
+fn strip_touch_move_second_finger_then_cancel_or_escape_restores() {
+    for (header_bar, escape, floated) in [
+        (false, false, false),
+        (false, true, false),
+        (true, false, false),
+        (true, true, false),
+        (false, false, true),
+        (true, true, true),
+    ] {
+        let mut f = three_columns_on_b();
+        let id_b = f.id_b;
+        if floated {
+            chord3(&mut f, &FLOAT_CHORD);
+        }
+        f.manager.step_strip_view(0.0);
+        let before = (rects3(&f), f.manager.strip_offset());
+        strip_touch_move_start(&mut f, id_b, header_bar);
+        second_finger_tap(&mut f, 1);
+        if escape {
+            press(&mut f.manager, &mut f.comp, ESCAPE_KEYCODE);
+            release(&mut f.manager, &mut f.comp, ESCAPE_KEYCODE);
+            f.manager.touch_up(&mut f.comp.state, 0, 1040);
+        } else {
+            f.manager.cancel_touch(&mut f.comp.state);
+        }
+        assert!(!f.manager.grab_active());
+        assert_eq!((rects3(&f), f.manager.strip_offset()), before);
+        assert_eq!(f.manager.strip_floated(id_b), Some(floated));
+    }
+}
+
+#[test]
+fn strip_touch_move_second_finger_reaches_no_client() {
+    for header_bar in [false, true] {
+        let mut f = three_columns_on_b();
+        let id_a = f.id_a;
+        strip_touch_move_start(&mut f, id_a, header_bar);
+        // Onto beta, whose client has a wl_touch too.
+        let queue = f.queue_b.handle();
+        let seat = f.client_b.seat.as_ref().unwrap();
+        f.client_b.touch = Some(seat.get_touch(&queue, ()));
+        sync_three(&mut f);
+        second_finger_tap(&mut f, 1);
+        sync_three(&mut f);
+        for client in [&f.client_a, &f.client_b, &f.client_c] {
+            assert_eq!(client.touch_events, []);
+        }
+        let touch = f.manager.touch_introspect(&f.comp.state);
+        assert_eq!(touch["sequences"], 0);
+    }
+}
+
+/// Before the finger moved a window, or while it scrolls the view, and in
+/// GNOME mode, a second finger toggles nothing.
+#[test]
+fn strip_touch_move_second_finger_is_inert_without_a_strip_move() {
+    let mut f = three_windows();
+    let at = strip_touch_mod_down(&mut f);
+    f.manager
+        .touch_down(&mut f.comp.state, 1, (900.0, 500.0).into(), 1001);
+    f.manager.touch_up(&mut f.comp.state, 1, 1002);
+    strip_touch_move(&mut f, at.x - 100.0, at.y, 1010);
+    f.manager
+        .touch_down(&mut f.comp.state, 1, (900.0, 500.0).into(), 1011);
+    f.manager.touch_up(&mut f.comp.state, 1, 1012);
+    assert!(f.manager.strip_swiping());
+    assert!(!f.manager.grab_active());
+    assert_eq!(f.manager.strip_floated(f.id_a), Some(false));
+
+    // GNOME mode has no layer: the second finger is a client's touch.
+    let mut f = three_windows();
+    f.manager.set_touch_capability(&mut f.comp.state, true);
+    let id_c = f.id_c;
+    assert!(f.manager.focus(&mut f.comp.state, Some(id_c)));
+    let at = (f.manager.geometry(id_c).unwrap().loc + Point::from((60, 25))).to_f64();
+    press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    f.manager.touch_down(&mut f.comp.state, 0, at, 1000);
+    release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    assert!(f.manager.grab_active());
+    let inside = at + Point::from((100.0, 100.0));
+    f.manager.touch_down(&mut f.comp.state, 1, inside, 1001);
+    let touch = f.manager.touch_introspect(&f.comp.state);
+    assert_eq!(touch["sequences"], 1);
+    assert_eq!(f.manager.strip_floated(id_c), None);
 }
 
 /// Scroll mode with alpha focused at the strip's start, and a finger put
@@ -25544,4 +25786,320 @@ fn scroll_floating_window_is_in_the_overview_and_the_window_list() {
     assert!(!listed.skip_taskbar);
     assert!(f.manager.focus(&mut f.comp.state, Some(id_b)));
     assert_eq!(f.manager.model().focused(), Some(id_b));
+}
+
+/// What [`MosaicEvents`](tuna_compositor::mosaic_events::MosaicEvents)
+/// reports from the real window manager (#2015), with alpha and beta side by
+/// side in Mosaic. The runtime looks once a tick, after workspaces were
+/// compacted.
+struct MosaicObserved {
+    f: Fixture,
+    events: tuna_compositor::mosaic_events::MosaicEvents,
+    locked: bool,
+}
+
+impl MosaicObserved {
+    fn new() -> Self {
+        let mut f = layout_windows();
+        f.manager.set_motion_allowed(false);
+        assert!(f.manager.resize_window(f.id_a, 500, 400));
+        assert!(f.manager.resize_window(f.id_b, 300, 200));
+        let mut events = tuna_compositor::mosaic_events::MosaicEvents::default();
+        assert_eq!(events.observe(false, f.manager.mosaic_snapshot()), []);
+        f.manager.set_mosaic(true);
+        let locked = false;
+        let mut observed = Self { f, events, locked };
+        assert_eq!(observed.tick(), [], "entering is the baseline");
+        observed
+    }
+
+    fn tick(&mut self) -> Vec<MosaicEvent> {
+        self.f.manager.reconcile(&mut self.f.comp.state);
+        tick_compaction(&mut self.f.manager);
+        self.events
+            .observe(self.locked, self.f.manager.mosaic_snapshot())
+    }
+
+    /// Open a window of alpha's client that is `width` by 200, fixed.
+    fn open(&mut self, width: i32) -> ExtraWindow {
+        let f = &mut self.f;
+        let before: Vec<u64> = f.manager.model().windows().map(|w| w.id).collect();
+        let qh = f.queue_a.handle();
+        let compositor = f.client_a.compositor.as_ref().unwrap();
+        let surface = compositor.create_surface(&qh, ());
+        let base = f.client_a.xdg_base.as_ref().unwrap();
+        let xdg = base.get_xdg_surface(&surface, &qh, ());
+        let top = xdg.get_toplevel(&qh, ());
+        top.set_app_id("delta".into());
+        top.set_min_size(width, 200);
+        top.set_max_size(width, 200);
+        surface.commit();
+        sync_client(&mut f.comp, &f.conn_a, &mut f.queue_a, &mut f.client_a);
+        f.manager.reconcile(&mut f.comp.state);
+        let mut opened = f.manager.model().windows().map(|w| w.id);
+        let id = opened.find(|id| !before.contains(id)).unwrap();
+        drop(opened);
+        assert!(f.manager.resize_window(id, width, 200));
+        ExtraWindow {
+            id,
+            surface,
+            xdg,
+            top,
+        }
+    }
+}
+
+#[test]
+fn mosaic_events_report_opening_and_closing_a_window() {
+    let mut o = MosaicObserved::new();
+    let delta = o.open(200);
+    assert_eq!(o.tick(), [MosaicEvent::WindowOpened]);
+    assert_eq!(o.tick(), []);
+    mosaic_close(&mut o.f, delta);
+    assert_eq!(o.tick(), [MosaicEvent::WindowClosed]);
+    assert_eq!(o.tick(), []);
+}
+
+#[test]
+fn mosaic_events_report_a_window_that_does_not_fit_as_it_opens() {
+    let mut o = MosaicObserved::new();
+    let delta = o.open(1300);
+    assert_eq!(
+        o.tick(),
+        [MosaicEvent::WindowOpened, MosaicEvent::WindowOverflowed]
+    );
+    assert_eq!(o.f.manager.mosaic_summary()["overflow"][0], delta.id);
+    assert_eq!(o.tick(), []);
+    // Bringing it forward, and away again, is no news.
+    for id in [o.f.id_a, delta.id, o.f.id_b] {
+        assert!(o.f.manager.focus(&mut o.f.comp.state, Some(id)));
+        assert_eq!(o.tick(), []);
+    }
+    // Nor is Mosaic arranging another workspace and coming back.
+    assert!(o.f.manager.switch_workspace(&mut o.f.comp.state, 1));
+    assert_eq!(o.tick(), []);
+    assert!(o.f.manager.switch_workspace(&mut o.f.comp.state, 0));
+    assert_eq!(o.tick(), []);
+    // A stashed window closing is a window closing.
+    assert!(o.f.manager.focus(&mut o.f.comp.state, Some(o.f.id_a)));
+    assert_eq!(o.tick(), []);
+    mosaic_close(&mut o.f, delta);
+    assert_eq!(o.tick(), [MosaicEvent::WindowClosed]);
+}
+
+#[test]
+fn mosaic_events_report_a_window_that_grows_out_of_room() {
+    let mut o = MosaicObserved::new();
+    fix_beta_size(&mut o.f, (1300, 200));
+    assert_eq!(o.tick(), [MosaicEvent::WindowOverflowed]);
+    assert_eq!(o.tick(), []);
+}
+
+#[test]
+fn mosaic_events_report_a_window_moved_to_a_workspace_of_its_own() {
+    let mut o = MosaicObserved::new();
+    o.f.manager
+        .set_mosaic_overflow(MosaicOverflow::NewWorkspace);
+    assert_eq!(o.tick(), []);
+    let delta = o.open(1300);
+    let mut events = o.tick();
+    mosaic_move_when_due(&mut o.f);
+    events.extend(o.tick());
+    events.extend(o.tick());
+    assert_ne!(workspace_of(&o.f, delta.id), 0);
+    assert_eq!(
+        events,
+        [MosaicEvent::WindowOpened, MosaicEvent::WindowOverflowed]
+    );
+}
+
+#[test]
+fn mosaic_events_report_a_drag_once_it_is_dropped() {
+    let mut o = MosaicObserved::new();
+    let (a, b) = (o.f.id_a, o.f.id_b);
+    // Onto beta's slot, which swaps the order: a drop and nothing else.
+    let to = mosaic_centre(&o.f, b);
+    mosaic_hold(&mut o.f, a, to);
+    assert_eq!(o.tick(), [], "still held");
+    mosaic_let_go(&mut o.f);
+    assert_eq!(o.tick(), [MosaicEvent::WindowDropped]);
+    assert_eq!(o.tick(), []);
+}
+
+#[test]
+fn mosaic_events_report_a_touch_drag_but_not_a_cancelled_one() {
+    let mut o = MosaicObserved::new();
+    o.f.manager.set_touch_capability(&mut o.f.comp.state, true);
+    for (cancelled, due) in [(true, &[][..]), (false, &[MosaicEvent::WindowDropped])] {
+        let from = o.f.manager.geometry(o.f.id_a).unwrap().loc + Point::from((20, 20));
+        let to = mosaic_centre(&o.f, o.f.id_b);
+        press(&mut o.f.manager, &mut o.f.comp, SUPER_LEFT_KEYCODE);
+        o.f.manager
+            .touch_down(&mut o.f.comp.state, 0, from.to_f64(), 10);
+        assert!(o.f.manager.grab_active());
+        o.f.manager.touch_motion(&mut o.f.comp.state, 0, to, 11);
+        assert_eq!(o.tick(), []);
+        if cancelled {
+            o.f.manager.cancel_touch(&mut o.f.comp.state);
+        } else {
+            o.f.manager.touch_up(&mut o.f.comp.state, 0, 12);
+        }
+        release(&mut o.f.manager, &mut o.f.comp, SUPER_LEFT_KEYCODE);
+        assert_eq!(o.tick(), due, "cancelled: {cancelled}");
+    }
+}
+
+#[test]
+fn mosaic_events_leave_out_dialogs_minimizing_and_keyboard_moves() {
+    let mut o = MosaicObserved::new();
+    let (a, b) = (o.f.id_a, o.f.id_b);
+    let (_dialog, _keep_alive) = open_beta_dialog(&mut o.f);
+    assert_eq!(o.tick(), []);
+    assert!(o.f.manager.minimize(&mut o.f.comp.state, a));
+    assert_eq!(o.tick(), []);
+    assert!(o.f.manager.focus(&mut o.f.comp.state, Some(a)));
+    assert_eq!(o.tick(), []);
+    assert!(o.f.manager.window_action(
+        &mut o.f.comp.state,
+        b,
+        tuna_shell_control::WindowAction::Move
+    ));
+    assert!(o.f.manager.grab_active());
+    o.f.manager
+        .pointer_button(&mut o.f.comp.state, BTN_LEFT, true, 11);
+    o.f.manager
+        .pointer_button(&mut o.f.comp.state, BTN_LEFT, false, 12);
+    assert!(!o.f.manager.grab_active());
+    assert_eq!(o.tick(), []);
+}
+
+#[test]
+fn mosaic_events_leave_out_a_click_that_jitters() {
+    let mut o = MosaicObserved::new();
+    o.f.manager.set_touch_capability(&mut o.f.comp.state, true);
+    let jitter = Point::from((0.5, 0.0));
+    while o.f.manager.step_mosaic(1.0 / 60.0) {}
+    let from = o.f.manager.geometry(o.f.id_a).unwrap().loc + Point::from((20, 20));
+    let a = o.f.id_a;
+    mosaic_hold_from(&mut o.f, a, from.to_f64(), from.to_f64() + jitter);
+    mosaic_let_go(&mut o.f);
+    assert_eq!(o.tick(), [], "pointer");
+
+    let from = o.f.manager.geometry(o.f.id_a).unwrap().loc + Point::from((20, 20));
+    press(&mut o.f.manager, &mut o.f.comp, SUPER_LEFT_KEYCODE);
+    o.f.manager
+        .touch_down(&mut o.f.comp.state, 0, from.to_f64(), 20);
+    assert!(o.f.manager.grab_active());
+    o.f.manager
+        .touch_motion(&mut o.f.comp.state, 0, from.to_f64() + jitter, 21);
+    o.f.manager.touch_up(&mut o.f.comp.state, 0, 22);
+    release(&mut o.f.manager, &mut o.f.comp, SUPER_LEFT_KEYCODE);
+    assert_eq!(o.tick(), [], "touch");
+}
+
+#[test]
+fn mosaic_events_leave_out_dragging_a_floated_window() {
+    let mut o = MosaicObserved::new();
+    let (a, b) = (o.f.id_a, o.f.id_b);
+    assert!(o.f.manager.window_action(
+        &mut o.f.comp.state,
+        a,
+        tuna_shell_control::WindowAction::ToggleMosaicFloat
+    ));
+    assert_eq!(o.f.manager.mosaic_floated(a), Some(true));
+    assert_eq!(o.tick(), []);
+    let to = mosaic_centre(&o.f, b);
+    mosaic_hold(&mut o.f, a, to);
+    mosaic_let_go(&mut o.f);
+    assert_eq!(o.tick(), []);
+}
+
+/// Maximize alpha over the primary and send beta to a new output right of
+/// it, which leaves the primary's held layout still listing beta.
+fn mosaic_move_beta_off_a_covered_output(o: &mut MosaicObserved, size: (i32, i32)) {
+    o.f.comp.state.add_output("secondary", None, size.0, size.1);
+    assert_eq!(o.tick(), []);
+    let (a, b) = (o.f.id_a, o.f.id_b);
+    assert!(o.f.manager.set_maximized(&mut o.f.comp.state, a, true));
+    assert_eq!(o.tick(), []);
+    let action = tuna_shell_control::WindowAction::MoveToMonitor {
+        direction: tuna_shell_control::Direction::Right,
+    };
+    assert!(o.f.manager.window_action(&mut o.f.comp.state, b, action));
+}
+
+#[test]
+fn mosaic_events_report_a_window_that_leaves_a_covered_output_once() {
+    let mut o = MosaicObserved::new();
+    assert!(o.f.manager.resize_window(o.f.id_a, 100, 100));
+    fix_beta_size(&mut o.f, (1100, 200));
+    assert_eq!(o.tick(), []);
+    mosaic_move_beta_off_a_covered_output(&mut o, (1024, 768));
+    assert_eq!(o.tick(), [MosaicEvent::WindowOverflowed]);
+    for _ in 0..3 {
+        assert_eq!(o.tick(), []);
+    }
+}
+
+#[test]
+fn mosaic_events_report_no_overflow_for_a_window_that_finds_room_elsewhere() {
+    let mut o = MosaicObserved::new();
+    fix_beta_size(&mut o.f, (1000, 600));
+    assert_eq!(o.tick(), [MosaicEvent::WindowOverflowed]);
+    mosaic_move_beta_off_a_covered_output(&mut o, (1920, 1080));
+    for _ in 0..3 {
+        assert_eq!(o.tick(), []);
+    }
+}
+
+#[test]
+fn mosaic_events_report_a_window_on_all_workspaces_overflowing_once() {
+    let mut o = MosaicObserved::new();
+    let sticky = tuna_shell_control::WindowAction::ToggleSticky;
+    let b = o.f.id_b;
+    assert!(o.f.manager.window_action(&mut o.f.comp.state, b, sticky));
+    assert_eq!(o.tick(), []);
+    // No room for it beside alpha, but plenty on the next workspace.
+    fix_beta_size(&mut o.f, (1000, 600));
+    assert_eq!(o.tick(), [MosaicEvent::WindowOverflowed]);
+    for _ in 0..2 {
+        assert!(o.f.manager.switch_workspace(&mut o.f.comp.state, 1));
+        assert_eq!(o.tick(), []);
+        assert!(o.f.manager.switch_workspace(&mut o.f.comp.state, 0));
+        assert_eq!(o.tick(), []);
+    }
+}
+
+#[test]
+fn mosaic_events_report_leaving_mosaic_once_and_nothing_in_scroll_mode() {
+    let mut o = MosaicObserved::new();
+    assert!(o.f.manager.set_scroll(&mut o.f.comp.state, true));
+    assert_eq!(o.tick(), [MosaicEvent::LayoutLeft]);
+    let delta = o.open(200);
+    assert_eq!(o.tick(), []);
+    mosaic_close(&mut o.f, delta);
+    assert_eq!(o.tick(), []);
+    assert!(o.f.manager.set_scroll(&mut o.f.comp.state, false));
+    assert_eq!(o.tick(), [], "entering again is a new baseline");
+    o.f.manager.set_mosaic(false);
+    assert_eq!(o.tick(), [MosaicEvent::LayoutLeft]);
+    assert_eq!(o.tick(), []);
+}
+
+#[test]
+fn mosaic_events_leave_out_what_happens_while_locked() {
+    let mut o = MosaicObserved::new();
+    o.locked = true;
+    let delta = o.open(1300);
+    assert_eq!(o.tick(), []);
+    o.locked = false;
+    assert_eq!(o.tick(), [], "nothing is replayed");
+    mosaic_close(&mut o.f, delta);
+    assert_eq!(o.tick(), [MosaicEvent::WindowClosed]);
+    // Nor is Mosaic having ended there.
+    o.locked = true;
+    o.f.manager.set_mosaic(false);
+    assert_eq!(o.tick(), []);
+    o.locked = false;
+    assert_eq!(o.tick(), []);
 }

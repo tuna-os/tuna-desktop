@@ -647,6 +647,8 @@ fn attach_control() -> Option<ControlClient> {
 
 struct Shell {
     control: Option<ControlClient>,
+    /// Switch User… between its lock request and the lock.
+    switch_wait: Rc<user_switch::LockWait>,
     pills: Rc<ws_dots::Indicator>,
     pill_state: Vec<bool>,
 }
@@ -657,9 +659,17 @@ type SentBlurStyle = (u64, (u32, u32));
 type SentBlurParts = (u64, Vec<tuna_shell_control::BlurPartStyle>);
 /// The parts with a static blur last sent, the same way.
 type SentStaticBlur = (u64, tuna_shell_control::features::static_blur::StaticBlur);
+type SentOverviewWindowBlur = (
+    u64,
+    tuna_shell_control::features::overview_window_blur::OverviewWindowBlur,
+);
 type SentRefractionSampling = (
     u64,
     tuna_shell_control::features::refraction_sampling::RefractionSampling,
+);
+type SentRefractionShape = (
+    u64,
+    tuna_shell_control::features::refraction_shape::RefractionShape,
 );
 type SentRefractionLighting = (
     u64,
@@ -2307,27 +2317,24 @@ fn quick_settings_popover(
                 return;
             }
             // Lock first (`Main.screenShield.lock(false)`, which declines
-            // while `disable-lock-screen` is set), then go to the login
-            // screen. A lock that cannot be requested keeps this session.
-            if lockdown::read().entry_visibility().lock_screen {
-                let requested = shell.borrow_mut().control.as_mut().map(|c| c.lock());
-                match requested {
-                    Some(Ok(_)) => {}
-                    Some(Err(e)) => {
-                        eprintln!("tuna-shell-gtk: switch user: lock failed: {e}; not switching");
-                        return;
-                    }
-                    None => {
-                        eprintln!(
-                            "tuna-shell-gtk: switch user: no compositor to lock; not switching"
-                        );
-                        return;
-                    }
-                }
-            } else {
+            // while `disable-lock-screen` is set). The compositor's locked
+            // state then brings the login screen (`LockWait::confirmed`);
+            // without it this session stays.
+            if !lockdown::read().entry_visibility().lock_screen {
                 eprintln!("tuna-shell-gtk: switch user: screen lock is locked down, not locking");
+                user_switch::goto_login_session();
+                return;
             }
-            user_switch::goto_login_session();
+            let mut shell = shell.borrow_mut();
+            match shell.control.as_mut().map(|c| c.lock()) {
+                Some(Ok(request)) => shell.switch_wait.start(request),
+                Some(Err(e)) => {
+                    eprintln!("tuna-shell-gtk: switch user: lock failed: {e}; not switching");
+                }
+                None => {
+                    eprintln!("tuna-shell-gtk: switch user: no compositor to lock; not switching");
+                }
+            }
         });
     }
     let power_menu = power_menu_box.revealer.clone();
@@ -3453,6 +3460,7 @@ fn build(app: &adw::Application) {
     pills.add_css_class("ws-pills");
     let shell = Rc::new(RefCell::new(Shell {
         control: attach_control(),
+        switch_wait: Rc::default(),
         pills: ws_dots::Indicator::new(pills.clone()),
         pill_state: Vec::new(),
     }));
@@ -5834,7 +5842,9 @@ fn build(app: &adw::Application) {
         let blur_style_sent: Rc<Cell<Option<SentBlurStyle>>> = Rc::default();
         let blur_parts_sent: Rc<RefCell<Option<SentBlurParts>>> = Rc::default();
         let static_blur_sent: Rc<Cell<Option<SentStaticBlur>>> = Rc::default();
+        let overview_window_blur_sent: Rc<Cell<Option<SentOverviewWindowBlur>>> = Rc::default();
         let refraction_sampling_sent: Rc<Cell<Option<SentRefractionSampling>>> = Rc::default();
+        let refraction_shape_sent: Rc<Cell<Option<SentRefractionShape>>> = Rc::default();
         let refraction_lighting_sent: Rc<Cell<Option<SentRefractionLighting>>> = Rc::default();
         let blur_effects_sent: Rc<Cell<Option<(u64, tuna_shell_control::BlurEffects)>>> =
             Rc::default();
@@ -6001,6 +6011,7 @@ fn build(app: &adw::Application) {
                     .as_ref()
                     .is_some_and(|c| c.lock_screen_shown());
                 let auth_generation = shell.control.as_ref().map(|c| c.connection_generation());
+                let switch_wait = shell.switch_wait.clone();
                 let authoritative_lock = shell
                     .control
                     .as_ref()
@@ -6142,6 +6153,9 @@ fn build(app: &adw::Application) {
                     lock_ui.sync(locked);
                     polkit_agent.set_locked(locked);
                     lock_ui.resume_verification();
+                    if switch_wait.confirmed(locked) {
+                        user_switch::goto_login_session();
+                    }
                 }
                 // GNOME runs automount and autorun only in the `user`
                 // session mode, never under the lock screen.
@@ -6313,6 +6327,7 @@ fn build(app: &adw::Application) {
                         locked,
                     );
                     lock_ui.command_result(id, applied);
+                    switch_wait.answered(id, applied);
                     pad_osd_service.command_result(id, applied);
                     // The compositor installs a grab table before it answers.
                     gnome_shell.command_result(id, applied);
@@ -6383,6 +6398,17 @@ fn build(app: &adw::Application) {
                             {
                                 refraction_sampling_sent.set(Some(key));
                             }
+                            // How its refraction's glass is shaped, the
+                            // same way.
+                            let key = (
+                                control.connection_generation(),
+                                shell_blur.refraction_shape(),
+                            );
+                            if refraction_shape_sent.get() != Some(key)
+                                && control.send_feature(&key.1).is_ok()
+                            {
+                                refraction_shape_sent.set(Some(key));
+                            }
                             // How its refraction lights the glass, the
                             // same way.
                             let key = (
@@ -6403,6 +6429,17 @@ fn build(app: &adw::Application) {
                                 && control.send_feature(&key.1).is_ok()
                             {
                                 static_blur_sent.set(Some(key));
+                            }
+                            // Whether blurred windows stay so in the overview,
+                            // sent as the static blur is.
+                            let key = (
+                                control.connection_generation(),
+                                shell_blur.overview_window_blur(),
+                            );
+                            if overview_window_blur_sent.get() != Some(key)
+                                && control.send_feature(&key.1).is_ok()
+                            {
+                                overview_window_blur_sent.set(Some(key));
                             }
                             // Blur my Shell's overview: the compositor
                             // blurs the wallpaper behind the overview.
