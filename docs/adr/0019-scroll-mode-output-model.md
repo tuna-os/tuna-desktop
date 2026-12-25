@@ -1,8 +1,8 @@
 # ADR 0019: Scroll mode keeps a strip per output on one shared workspace list
 
 - Status: Accepted (#1669), ruled by hive-lite's decider under the
-  maintainer's delegation, and revisable. Slice 1 is implemented; slices 2
-  to 8 remain
+  maintainer's delegation, and revisable. Slices 1 and 2 are implemented;
+  slices 3 to 8 remain
 - Date: 2026-12-23
 - Owner: project
 - Related: #1669 (per-output strips), #2005 (monitor chords),
@@ -12,9 +12,9 @@
   [P-SY-02](../parity/P-SY-02.md)
 
 This ADR supplies the output model that ADR 0016 asks for, and carries out
-that ADR's slice 5 in slices of its own. Only the first is implemented:
+that ADR's slice 5 in slices of its own. The first two are implemented:
 views are keyed by output, and the one strip is on the primary wherever the
-primary is.
+primary is, clipped to it.
 
 ## Context
 
@@ -264,7 +264,7 @@ do. Neither chord moves the pointer.
 
 ## Implementation slices
 
-In order, one pull request each. Slice 1 is implemented; 2 to 8 remain. Each names
+In order, one pull request each. Slices 1 and 2 are implemented; 3 to 8 remain. Each names
 its acceptance test in `crates/compositor/tests/windows.rs` and an assertion
 that `scripts/tuna-hotplug-stress` adds to the `hotplug` lane, which already
 runs for changes to `windows.rs` (`scripts/ci-select-lanes`). Test and
@@ -313,6 +313,16 @@ assertion in ledger row P-WM-17 and updates `docs/niri-parity.md`.
      accessor the renderer uses, gives the primary's rectangle.
    - Lane: `H-SCROLL-CLIP`. A click on B, where a column of A overflows,
      does not focus that column.
+   - Implemented. A column being moved under the pointer is not clipped,
+     so that it does not vanish before slice 6 can drop it there. Input is
+     refused on other outputs only. Popups of a strip window are clipped
+     too, and are constrained to the primary, submenus included. The other
+     output's dock, the window selector, surface scales and the preferred
+     output also take such a window as the primary's. So do the edges a
+     moved floating window resists, window placement, panel proximity,
+     frame pacing, the work area a column maximizes into and the close
+     dialog's monitor. The size-change snapshot, a closing window's ghost
+     and an X11 window's override-redirect menus are not clipped yet.
 3. **A strip on every output.**
    - Add `strip_output`, the `None` workspace key, and a view per strip:
      offset, drawn position and animation. Entering scroll mode and opening
@@ -382,7 +392,13 @@ primary's position, and its miniatures of floating windows are measured from
 there too, so on a primary away from the origin those are not in their
 cards. That is older than this ADR and not part of its slices.
 
-Slices 2 to 8 are not implemented, so no test or proof covers them yet. What
+Slice 2 is implemented:
+
+- `strip_columns_stay_off_the_neighbouring_output` in
+  `crates/compositor/tests/windows.rs`.
+- `H-SCROLL-CLIP` in `scripts/tuna-hotplug-stress`.
+
+Slices 3 to 8 are not implemented, so no test or proof covers them yet. What
 the decision started from:
 
 - The code before slice 1, as named above. The two inherited problems were reproduced
@@ -404,4 +420,4 @@ the decision started from:
   `move_column_to_output` in `src/layout/mod.rs`; the swipe's output under
   the cursor and `focus_output` on a press in `src/input/mod.rs`; the
   monitor binds in `resources/default-config.kdl`.
-- Open: slices 2 to 8 with the tests and proofs they name.
+- Open: slices 3 to 8 with the tests and proofs they name.
