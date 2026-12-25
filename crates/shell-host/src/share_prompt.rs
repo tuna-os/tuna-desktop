@@ -1,15 +1,17 @@
 //! The logic of the shell's share confirmation prompter (ADR 0020, "The path
 //! to the person"): when it may show a dialog, what the dialog says, when its
 //! answer is a yes, and the link offer. Nothing serves
-//! `org.tuna.Shell.SharePrompter1` or calls this yet, and the caller checks
-//! are left to whatever will.
+//! `org.tuna.Shell.SharePrompter1` or calls this yet. Whatever will must
+//! refuse every member to a caller that [`may_call`] does not accept.
 
+mod caller;
 mod delay;
 mod link;
 mod request;
 
 use std::time::{Duration, Instant};
 
+pub use caller::{may_call, SERVICE_NAME};
 pub use delay::{ConfirmDelay, CONFIRM_DELAY};
 pub use link::{LinkOffer, ShowLinkError, OFFER_TIMEOUT};
 pub use request::{DialogContent, Invalid, Line, Request, Values, CANCEL};

@@ -3,6 +3,7 @@
 //! Each shell draws its own dialogs. GLib and GIO only; never a toolkit or a
 //! display connection (`.crate-boundaries.toml`).
 
+pub mod clipboard_consent;
 mod keyring_exchange;
 pub mod keyring_prompter;
 pub mod location;
