@@ -102,7 +102,7 @@ class Guest:
                         f"DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{self.uid}/bus", "/bin/bash", "-c", line, **more)
 
     def start(self, unit, line):
-        self.user(f"systemctl --user reset-failed {unit} 2>/dev/null; "
+        self.user(f"systemctl --user stop {unit} 2>/dev/null; systemctl --user reset-failed {unit} 2>/dev/null; "
                   f"systemd-run --user --quiet --collect --unit={unit} /bin/bash -c '{line}'")
 
     def words(self):
@@ -190,6 +190,7 @@ def step(name, does):
         if not ok:
             show(name)
             guest.sh("systemctl stop 'runa-vm-*'; true")
+            guest.user("systemctl --user stop 'runa-vm-*'", check=False)
             qmp.keys("esc")
             if guest.locked():
                 unlock()
@@ -198,6 +199,10 @@ def step(name, does):
     results.append({"step": name, "ok": ok, "said": said, "seconds": round(time.monotonic() - began)})
     print(f"{'ok' if ok else 'FAIL'}: {name}: {said}", flush=True)
     return ok
+
+
+def accessible():
+    guest.user("busctl --user set-property org.a11y.Bus /org/a11y/bus org.a11y.Status IsEnabled b true")
 
 
 def login():
@@ -210,8 +215,7 @@ def login():
     until("it is drawn", lambda: drawn(picture("greeter")), 90, 2)
     time.sleep(5)
     enter(first=True)
-    until("programs tell a screen reader what they show", lambda: attempt_step(lambda: guest.user(
-        "busctl --user set-property org.a11y.Bus /org/a11y/bus org.a11y.Status IsEnabled b true")), 30, 1)
+    until("programs tell a screen reader what they show", lambda: attempt_step(accessible), 30, 1)
     until("Runa draws the desktop", lambda: guest.shows("Activities"), 90, 2)
     guest.user("gsettings set org.gnome.shell welcome-dialog-last-shown-version 999; "
                "gsettings set org.gnome.desktop.session idle-delay 0")
@@ -428,6 +432,9 @@ def orca():
         return f"{len(spoken)} things said, nothing of what was typed"
     finally:
         guest.user("gsettings set org.gnome.desktop.a11y.applications screen-reader-enabled false")
+        time.sleep(2)
+        accessible()  # it goes with Orca
+        until("Runa can be read again", lambda: guest.shows("Activities"), 20, 1)
 
 
 def fingerprint():
