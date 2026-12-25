@@ -154,6 +154,12 @@ impl Accelerators {
             grab: Some(grab),
             mode,
         });
+        // With the shell's "accelerator" lines, names where a key that
+        // did nothing was lost (#3084).
+        eprintln!(
+            "tuna-compositor: accelerator {} fired, mode {mode}",
+            grab.0.accelerator.action
+        );
         self.accel_fired
             .push((grab.0.accelerator.action, time, mode));
     }
