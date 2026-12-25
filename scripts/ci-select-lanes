@@ -518,6 +518,9 @@ OWNED = [
     ("scripts/lib/tuna-message-motion-reference-tests.py", ["desktop-proofs"]),
     ("scripts/lib/tuna-message-motion-tests.mjs", ["desktop-proofs"]),
     ("tests/gnome-reference/message-motion.js", ["desktop-proofs"]),
+    # What it measured. The compositor and shell-gtk tests that embed it
+    # (P-AN-09) run in check, on every pull request; no shell proof reads it.
+    ("tests/gnome-reference/message-motion-reference.json", ["desktop-proofs"]),
     ("scripts/tuna-shield-motion-reference", ["desktop-proofs"]),
     ("scripts/lib/tuna-shield-motion-reference-tests.py", ["desktop-proofs"]),
     ("scripts/lib/tuna-shield-motion-tests.mjs", ["desktop-proofs"]),

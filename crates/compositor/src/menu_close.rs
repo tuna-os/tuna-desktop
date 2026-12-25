@@ -613,6 +613,62 @@ mod tests {
         }
     }
 
+    /// The on-screen keyboard's extended-key popup gnome-shell 51.2 closed
+    /// (`tests/gnome-reference/message-motion.js`). GNOME drops it 10 px
+    /// where [`RISE`] is 6 (P-AN-09), so the travel is compared as a share.
+    #[test]
+    fn a_keyboard_popup_closes_as_in_the_gnome_51_capture() {
+        let reference: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../tests/gnome-reference/message-motion-reference.json"
+        ))
+        .unwrap();
+        let gnome = &reference["families"]["key-popup-close"];
+        let eased: Vec<_> = gnome["transitions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| {
+                assert_eq!(t["duration_ms"], MENU_MS, "{t}");
+                assert_eq!(t["delay_ms"], 0, "{t}");
+                assert_eq!(t["mode"], "EASE_OUT_QUAD", "{t}");
+                t["property"].as_str().unwrap()
+            })
+            .collect();
+        assert_eq!(
+            eased,
+            [
+                "opacity",
+                "translation-x",
+                "translation-y",
+                "scale-x",
+                "scale-y"
+            ]
+        );
+
+        let samples = gnome["samples"].as_array().unwrap();
+        let times: Vec<_> = samples
+            .iter()
+            .map(|s| s["t_ms"].as_f64().unwrap())
+            .collect();
+        assert_eq!(times, [0.0, 50.0, 75.0, 100.0, 150.0]);
+        let value = |v: &serde_json::Value| v.as_f64().unwrap();
+        let rise = value(&samples[4]["popup"]["translation"][1]);
+        assert_eq!(rise, 10.0);
+        for (sample, ms) in samples.iter().zip(times) {
+            let popup = &sample["popup"];
+            let f = frame(ms / MENU_MS, true, Side::Above);
+            // GNOME keeps opacity as a whole number up to 255.
+            let opacity = value(&popup["opacity"]) / 255.0;
+            assert!((f.alpha - opacity).abs() <= 0.005, "{ms} ms: {}", f.alpha);
+            for axis in 0..2 {
+                let scale = value(&popup["scale"][axis]);
+                assert!((f.scale - scale).abs() <= 1e-4, "{ms} ms: {}", f.scale);
+            }
+            let share = value(&popup["translation"][1]) / rise;
+            assert!((f.dy / RISE - share).abs() <= 1e-4, "{ms} ms: {}", f.dy);
+        }
+    }
+
     #[test]
     fn fade_only_and_reduced_motion_drop_the_rise() {
         // PopupMenuManager switching closes the old menu fade-only.

@@ -172,15 +172,26 @@ a11y_shell_pid() {
 
 # G-A11Y-HIGH-CONTRAST: the open surface's frames with high-contrast off, on
 # and off again (high-contrast-$1-{off,on,again}.png), the shell running on.
+# $2, if given, runs while the key is on.
 a11y_high_contrast_frames() {
     scrot -o "$ARTIFACTS/high-contrast-$1-off.png" >/dev/null
     tuna_gsettings_set "$A11Y_INTERFACE" high-contrast true
     # Past the menu's 400 ms background transition.
     sleep 2
     scrot -o "$ARTIFACTS/high-contrast-$1-on.png" >/dev/null
+    ${2:-:}
     tuna_gsettings_reset "$A11Y_INTERFACE" high-contrast
     sleep 2
     scrot -o "$ARTIFACTS/high-contrast-$1-again.png" >/dev/null
+}
+
+# Quick settings changes size with high contrast, so its buttons' bounds are
+# read again while the key is on (#2980).
+a11y_high_contrast_qs_on() {
+    a11y_focus_dump high-contrast-qs-on "$hc_shell" G-A11Y-HIGH-CONTRAST
+    cstate "$hc_popups == 1" "quick settings popup with high contrast" 10 ||
+        fail G-A11Y-HIGH-CONTRAST "high-contrast closed quick settings"
+    cp "$CSTATE" "$ARTIFACTS/high-contrast-qs-on-state.json"
 }
 
 # high-contrast restyles the shell's open surfaces live and reversibly, read
@@ -204,9 +215,10 @@ a11y_high_contrast_proof() {
     sleep 2
     a11y_focus_dump high-contrast-qs "$hc_shell" G-A11Y-HIGH-CONTRAST
     cp "$CSTATE" "$ARTIFACTS/high-contrast-qs-state.json"
-    a11y_high_contrast_frames qs
+    a11y_high_contrast_frames qs a11y_high_contrast_qs_on
     "$PY" "$ROOT/scripts/lib/tuna-high-contrast-check.py" controls \
         "$ARTIFACTS/a11y-focus-high-contrast-qs.json" "$ARTIFACTS/high-contrast-qs-state.json" \
+        "$ARTIFACTS/a11y-focus-high-contrast-qs-on.json" "$ARTIFACTS/high-contrast-qs-on-state.json" \
         "$ARTIFACTS/high-contrast-qs-off.png" "$ARTIFACTS/high-contrast-qs-on.png" \
         "$ARTIFACTS/high-contrast-qs-again.png" "Settings" "Lock Screen" >&2 ||
         fail G-A11Y-HIGH-CONTRAST "high-contrast did not outline quick settings' buttons live, or did not go away again"

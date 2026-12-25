@@ -1,7 +1,8 @@
 """Host side of the marlin-vm app-integration boot (V-PICKER, V-INTROSPECT,
 V-XWAYLAND, V-X11-RESIZE/DIALOG/CLIPBOARD/CAPTURE, V-MULTI-OUTPUT, V-GLOBAL-SHORTCUTS, V-SWITCH-MONITOR,
 V-SCALE-MIXED, V-BACKGROUND-OUTPUTS, V-BACKGROUND-STOCK, V-PICKER-OUTPUTS, V-PICKER-FLATPAK, V-PICKER-TEARDOWN, V-CAPTURE-LOCK,
-V-CAPTURE-SCREENSHOT, V-WORKSPACES-SETTINGS, V-REMOTE-LOCK, V-REMOVABLE-MEDIA, V-MOUNT-HANDLER, V-ENCRYPTED-MEDIA, V-IME,
+V-CAPTURE-SCREENSHOT, V-WORKSPACES-SETTINGS, V-MULTITASKING-SETTINGS-APPS-EDGES, V-REMOTE-LOCK, V-REMOVABLE-MEDIA,
+V-MOUNT-HANDLER, V-ENCRYPTED-MEDIA, V-IME,
 V-SHORTCUT-INHIBIT, V-VIEWPORTER, V-PROTOCOL-CLIENTS).
 
 Drives real QEMU input and display changes against the guest fixtures in
@@ -28,7 +29,9 @@ import xml.etree.ElementTree as ET
 from vm_desktop_gates import (BACKGROUND_KEYS, BLEND_SECONDS, COLOR_TOLERANCE, CYCLE_SECONDS, LAG_SECONDS,
                               MAGENTA, PICTURE_SIZE, REPAINT_SECONDS, SAME_TOLERANCE, STATIC_SECONDS, near_color,
                               picture_color)
-from vm_multitasking import (ALL_DISPLAYS, COUNT, DYNAMIC, FIXED, PAGE, PRIMARY_ONLY, SETTINGS_GATE, applied_values,
+from vm_multitasking import (ALL_APPS, ALL_DISPLAYS, APPS_EDGES_GATE, COUNT, CURRENT_APPS, DYNAMIC, EDGE_TILING,
+                             FIXED, PAGE, PRIMARY_ONLY, SETTINGS_GATE, applied_values, edge_drop_problems,
+                             switcher_items, switcher_problems,
                              in_silent_control, page_focus, value_problems)
 from vm_shell_gates import SETTINGS_APP_ID
 from vm_wm_gates import MODAL_PARENT_COLOR, fixed_workspace_problems
@@ -3911,6 +3914,158 @@ class Lane:
             self.save("workspaces-settings.json", evidence)
         return failures
 
+    # ---- V-MULTITASKING-SETTINGS-APPS-EDGES ------------------------------
+    def start_other(self):
+        """A new coloured GTK window on the active workspace, focused."""
+        self.other_key = secrets.token_hex(8)
+        return self.app("gates-start", "modal-parent", self.other_key, timeout=60)["window"]["id"]
+
+    def stop_other(self, ident):
+        self.app("gates-stop", self.other_key)
+        self.multitasking_wait(lambda s: [f"window {ident} is still there" for w in s["windows"] if w["id"] == ident],
+                               "the other app's window did not close")
+
+    def app_switcher(self, current_only, record):
+        """Alt held after Tab, until the app switcher lists what it should."""
+        self.key("alt", True)
+        try:
+            self.qmp.keys("tab")
+            deadline = time.monotonic() + 20
+            while True:
+                items = record["items"] = switcher_items(self.app("wm-shell-tree", timeout=60)["nodes"])
+                problems = switcher_problems(items, current_only)
+                if not problems:
+                    return
+                if time.monotonic() >= deadline:
+                    raise AppError("; ".join(problems))
+                time.sleep(0.5)
+        finally:
+            try:
+                self.qmp.keys("esc")
+            finally:
+                self.key("alt", False)
+
+    def app_switching(self, evidence):
+        """Settings on the first workspace, another app on the second: each
+        choice on the page, then what Alt+Tab lists."""
+        other = self.start_other()
+        self.qmp.keys("meta_l", "shift", "pgdn")
+        self.multitasking_wait(
+            lambda s: [] if s["active_workspace"] == s["workspaces"][1]
+            and any(w["id"] == other and w["workspace"] == s["workspaces"][1] for w in s["windows"])
+            else ["the other app's window is not on the second workspace"], "Super+Shift+Page Down")
+        self.switch_workspace("pgup", 0)
+        steps = evidence["app_switching"] = []
+        # The last two are changes whatever the session started with.
+        for title in (ALL_APPS, CURRENT_APPS, ALL_APPS):
+            record = {"chosen": title}
+            steps.append(record)
+            self.focus_row(title)
+            self.qmp.keys("ret")
+            self.focus_settings()
+            self.app_switcher(title == CURRENT_APPS, record)
+            record["stored"] = self.app("wm-apps-edges", "get")["current-workspace-only"]
+        self.stop_other(other)
+
+    def drag_to_edge(self, ident, tiling, record):
+        """Drag the window by its title bar to the left screen edge."""
+        scene = self.multitasking()
+        stage = stage_extents(scene)
+        before = record["before"] = next(w["rect"] for w in scene["windows"] if w["id"] == ident)
+        start, end = (before[0] + before[2] / 2, before[1] + 20), (1, stage[1] / 2)
+
+        def button(down):
+            self.qmp.cmd("input-send-event", events=[{"type": "btn", "data": {"down": down, "button": "left"}}])
+        self.tablet_move(*start, stage)
+        try:
+            button(True)
+            time.sleep(0.1)
+            for step in range(1, 13):
+                self.tablet_move(start[0] + (end[0] - start[0]) * step / 12,
+                                 start[1] + (end[1] - start[1]) * step / 12, stage)
+            record["held"] = self.multitasking_wait(
+                lambda s: [] if s["interactive_move_window"] == ident else ["the window is not being moved"],
+                "the drag of its title bar")
+            if tiling:
+                record["preview"] = self.multitasking_wait(
+                    lambda s: [] if (s["tile_preview"] or {}).get("window") == ident else ["no tile preview"],
+                    "holding the window on the left edge")["tile_preview"]
+            else:
+                deadline = time.monotonic() + 2
+                while time.monotonic() < deadline:
+                    preview = self.multitasking()["tile_preview"]
+                    if preview is not None:
+                        raise AppError(f"a tile preview showed with edge tiling off: {preview}")
+                    time.sleep(0.2)
+            self.frame(f"multitasking-edges-{'on' if tiling else 'off'}-held.png")
+        finally:
+            button(False)
+        time.sleep(1)
+
+        def dropped(current):
+            after = record["after"] = next(w["rect"] for w in current["windows"] if w["id"] == ident)
+            if current["interactive_move_window"] is not None:
+                return ["the window is still being moved"]
+            return edge_drop_problems(before, after, tiling, stage[0])
+        self.multitasking_wait(dropped, "releasing the window on the left edge")
+
+    def edge_tiling(self, evidence):
+        """The page's Window Resize switch off, then on, each with a real drag."""
+        for tiling in (False, True):
+            record = evidence["edge_tiling_on" if tiling else "edge_tiling_off"] = {}
+            self.focus_settings()
+            if self.multitasking()["multitasking"]["edge_tiling"] is tiling:
+                # Started off: change it away first, so the page is what sets it.
+                self.choose_row(EDGE_TILING, edge_tiling=not tiling)
+            self.choose_row(EDGE_TILING, edge_tiling=tiling)
+            other = self.start_other()
+            self.drag_to_edge(other, tiling, record)
+            self.stop_other(other)
+
+    def run_apps_edges_settings(self):
+        """GNOME Settings' App Switching and Window Resize controls on the
+        installed image, on the one output."""
+        failures, evidence, original, tiling = [], {}, None, None
+        self.settings_key, self.other_key = secrets.token_hex(8), None
+        self.focus_trail, self.focus_tree = [], None
+        errors = (RuntimeError, KeyError, TypeError, ValueError, IndexError, OSError, StopIteration,
+                  subprocess.SubprocessError)
+        try:
+            original = evidence["original"] = self.app("wm-apps-edges", "get")
+            scene = self.multitasking()
+            tiling = scene["multitasking"]["edge_tiling"]
+            self.tablet_move(*center((0, 0, *TOPLEVEL)), stage_extents(scene))
+            self.app("wm-settings", "open", self.settings_key)
+            self.focus_settings()
+            self.app_switching(evidence)
+            self.edge_tiling(evidence)
+        except errors as error:
+            failures.append(f"{type(error).__name__}: {error}")
+            evidence["focus_trail"], evidence["focus_tree"] = self.focus_trail, self.focus_tree
+            try:
+                evidence["failure_scene"] = self.multitasking()
+                self.frame("multitasking-apps-edges-failure.png")
+            except errors as diagnostic:
+                evidence["failure_diagnostic"] = f"{type(diagnostic).__name__}: {diagnostic}"
+        finally:
+            # One step each, so a failed one skips none of the others.
+            steps = [lambda: self.app("wm-settings", "close", self.settings_key)]
+            if self.other_key:
+                steps.append(lambda: self.app("gates-stop", self.other_key))
+            steps += [lambda n=name, v=value: self.app("wm-apps-edges", "set", n, v)
+                      for name, value in (original or {}).items()]
+            if tiling is not None:
+                steps.append(lambda: self.multitasking_wait(
+                    lambda s: [] if s["multitasking"]["edge_tiling"] is tiling else ["edge tiling was not restored"],
+                    "the original settings"))
+            for step in steps:
+                try:
+                    step()
+                except errors as error:
+                    failures.append(f"cleanup: {type(error).__name__}: {error}")
+            self.save("multitasking-apps-edges.json", evidence)
+        return failures
+
     # ---- V-SCALE-MIXED ---------------------------------------------------
     def head_frame(self, head, name):
         """Capture one virtio-gpu head's scanout via QMP screendump (PPM)."""
@@ -4573,7 +4728,7 @@ GATES = ("V-XWAYLAND", *X11_APP_GATES, "V-PICKER", "V-PICKER-LOCKED", "V-INTROSP
          "V-REMOTE-LOCK",
          "V-GLOBAL-SHORTCUTS",
          "V-SWITCH-MONITOR", "V-SCALE-MIXED", "V-BACKGROUND-OUTPUTS", "V-BACKGROUND-STOCK",
-         "V-PICKER-OUTPUTS", SETTINGS_GATE, "V-REMOVABLE-MEDIA", "V-MOUNT-HANDLER", "V-ENCRYPTED-MEDIA", "V-IME",
+         "V-PICKER-OUTPUTS", SETTINGS_GATE, APPS_EDGES_GATE, "V-REMOVABLE-MEDIA", "V-MOUNT-HANDLER", "V-ENCRYPTED-MEDIA", "V-IME",
          "V-SHORTCUT-INHIBIT", "V-VIEWPORTER", "V-PROTOCOL-CLIENTS")
 
 
@@ -4861,6 +5016,13 @@ def run(qmp, connect, out, record, display_bus):
                f"{WORKSPACES_MOST} and down to {WORKSPACES_LEAST}, each step moving the window on the removed workspace "
                "to the new last one; Dynamic Workspaces compacts to its workspace and one empty; the settings are "
                "restored (app-integration/workspaces-settings.json)")
+        apps_edges = lane.run_apps_edges_settings()
+        record(APPS_EDGES_GATE, not apps_edges,
+               "; ".join(apps_edges)[:900] if apps_edges else
+               "keys in stock GNOME Settings' Multitasking page: with another app on the second workspace Alt+Tab "
+               "lists it for apps from all workspaces and not for the current one only; a title bar dragged to the "
+               "left edge with Window Resize off shows no preview and drops floating, with it on tiles on the left "
+               "half; the settings are restored (app-integration/multitasking-apps-edges.json)")
         from vm_removable_media import PASSED as media_passed, run as run_removable_media
         media = run_removable_media(lane)
         record("V-REMOVABLE-MEDIA", not media, "; ".join(media)[:900] if media else media_passed)

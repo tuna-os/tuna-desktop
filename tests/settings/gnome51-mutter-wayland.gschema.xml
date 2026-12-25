@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- GNOME 51 org.gnome.mutter.wayland keys Tuna consumes, with mutter 51.0's
+     defaults (data/org.gnome.mutter.wayland.gschema.xml.in). -->
+<schemalist>
+  <schema id="org.gnome.mutter.wayland" path="/org/gnome/mutter/wayland/">
+    <key name="xwayland-allow-grabs" type="b">
+      <default>false</default>
+      <summary>Allow X11 grabs to lock keyboard focus with Xwayland</summary>
+    </key>
+    <key name="xwayland-grab-access-rules" type="as">
+      <default>[]</default>
+      <summary>Xwayland applications allowed to issue keyboard grabs</summary>
+    </key>
+  </schema>
+</schemalist>
