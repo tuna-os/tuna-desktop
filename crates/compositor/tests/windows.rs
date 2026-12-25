@@ -106,6 +106,11 @@ struct Client {
     toplevel: Option<XdgToplevel>,
     keyboard: Option<WlKeyboard>,
     pointer: Option<WlPointer>,
+    /// Bound by the tests that need it, once the seat has touch.
+    touch: Option<wayland_client::protocol::wl_touch::WlTouch>,
+    /// `wl_touch` downs, motions and ups ('d', 'm', 'u') with their slot.
+    touch_events: Vec<(char, i32)>,
+    touch_down_serial: Option<u32>,
     layer_shell: Option<ZwlrLayerShellV1>,
     overview_layer: Option<ZwlrLayerSurfaceV1>,
     synced: bool,
@@ -488,6 +493,28 @@ impl Dispatch<WlKeyboard, ()> for Client {
             }
             KeyEvent::Leave { .. } => state.keyboard_leaves += 1,
             _ => (),
+        }
+    }
+}
+
+impl Dispatch<wayland_client::protocol::wl_touch::WlTouch, ()> for Client {
+    fn event(
+        state: &mut Self,
+        _: &wayland_client::protocol::wl_touch::WlTouch,
+        event: wayland_client::protocol::wl_touch::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        use wayland_client::protocol::wl_touch::Event;
+        match event {
+            Event::Down { serial, id, .. } => {
+                state.touch_down_serial = Some(serial);
+                state.touch_events.push(('d', id));
+            }
+            Event::Motion { id, .. } => state.touch_events.push(('m', id)),
+            Event::Up { id, .. } => state.touch_events.push(('u', id)),
+            _ => {}
         }
     }
 }
@@ -13726,6 +13753,204 @@ fn strip_move_leaves_layout_at_once_under_a_finger() {
     assert_eq!(rects3(&f)[1].loc.x, 16);
     f.manager.cancel_touch(&mut f.comp.state);
     assert_eq!(screen_xs(&f), (16, 648, 1280));
+}
+
+/// Scroll mode with a finger (slot 0) moving `id` (alpha or beta), begun
+/// by Super+drag, or with `header_bar` by the client's own move request.
+/// Returns where the finger is.
+fn strip_touch_move_start(f: &mut ThreeFixture, id: u64, header_bar: bool) -> Point<f64, Logical> {
+    f.manager.set_touch_capability(&mut f.comp.state, true);
+    let alpha = id == f.id_a;
+    let (client, queue) = if alpha {
+        (&mut f.client_a, &f.queue_a)
+    } else {
+        (&mut f.client_b, &f.queue_b)
+    };
+    client.touch = Some(client.seat.as_ref().unwrap().get_touch(&queue.handle(), ()));
+    sync_three(f);
+    assert!(f.manager.focus(&mut f.comp.state, Some(id)));
+    assert!(!f.manager.step_strip_view(0.0));
+    let at = (strip_drawn_geometry(&f.manager, id).unwrap().loc + Point::from((60, 25))).to_f64();
+    if header_bar {
+        f.manager.touch_down(&mut f.comp.state, 0, at, 1000);
+        sync_three(f);
+        let client = if alpha { &f.client_a } else { &f.client_b };
+        let serial = client
+            .touch_down_serial
+            .expect("the finger is the client's");
+        let toplevel = client.toplevel.as_ref().unwrap();
+        toplevel._move(client.seat.as_ref().unwrap(), serial);
+        sync_three(f);
+        f.manager.reconcile(&mut f.comp.state);
+    } else {
+        press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+        f.manager.touch_down(&mut f.comp.state, 0, at, 1000);
+    }
+    let to = at + Point::from((0.0, 40.0));
+    strip_touch_move(f, to.x, to.y, 1010);
+    if !header_bar {
+        release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    }
+    assert!(f.manager.grab_active(), "header bar: {header_bar}");
+    sync_three(f);
+    for client in [&mut f.client_a, &mut f.client_b, &mut f.client_c] {
+        client.touch_events.clear();
+    }
+    to
+}
+
+/// A second finger taps: the move goes on.
+fn second_finger_tap(f: &mut ThreeFixture, slot: u32) {
+    let at: Point<f64, Logical> = (900.0, 500.0).into();
+    f.manager.touch_down(&mut f.comp.state, slot, at, 1020);
+    f.manager.touch_frame(&mut f.comp.state);
+    let moved = at + Point::from((30.0, 30.0));
+    f.manager.touch_motion(&mut f.comp.state, slot, moved, 1021);
+    f.manager.touch_up(&mut f.comp.state, slot, 1022);
+    f.manager.touch_frame(&mut f.comp.state);
+    assert!(f.manager.grab_active(), "a second finger ends no move");
+    f.manager.step_strip_view(0.0);
+}
+
+/// niri's second-finger tap (#1672) aims a column at the floating layer.
+#[test]
+fn strip_touch_move_second_finger_floats_a_column() {
+    for header_bar in [false, true] {
+        let mut f = three_columns_on_b();
+        let id_a = f.id_a;
+        let at = strip_touch_move_start(&mut f, id_a, header_bar);
+        assert!(hint(&f).is_some());
+        second_finger_tap(&mut f, 1);
+        assert_eq!(hint(&f), None);
+        let [_, b, c] = rects3(&f);
+        assert_eq!(c.loc.x - b.loc.x, 632, "the strip closed up");
+        // The first finger still drives the window.
+        let held = strip_drawn_geometry(&f.manager, id_a).unwrap();
+        strip_touch_move(&mut f, at.x + 100.0, at.y + 50.0, 1030);
+        let moved = strip_drawn_geometry(&f.manager, id_a).unwrap();
+        assert_eq!(moved.loc, held.loc + Point::from((100, 50)));
+        f.manager.touch_up(&mut f.comp.state, 0, 1040);
+        assert!(!f.manager.grab_active());
+        assert_eq!(f.manager.strip_floated(id_a), Some(true));
+        assert_eq!(f.manager.window_layout(id_a), Some(WindowLayout::Floating));
+    }
+}
+
+/// The other way: a floating window is aimed at the strip.
+#[test]
+fn strip_touch_move_second_finger_tiles_a_floating_window() {
+    for header_bar in [false, true] {
+        let mut f = three_columns_on_b();
+        let id_b = f.id_b;
+        chord3(&mut f, &FLOAT_CHORD);
+        strip_touch_move_start(&mut f, id_b, header_bar);
+        assert_eq!(hint(&f), None);
+        second_finger_tap(&mut f, 1);
+        assert!(hint(&f).is_some());
+        f.manager.touch_up(&mut f.comp.state, 0, 1040);
+        assert_eq!(f.manager.strip_floated(id_b), Some(false));
+    }
+}
+
+#[test]
+fn strip_touch_move_second_finger_twice_returns_to_the_strip() {
+    for header_bar in [false, true] {
+        let mut f = three_columns_on_b();
+        let id_a = f.id_a;
+        strip_touch_move_start(&mut f, id_a, header_bar);
+        second_finger_tap(&mut f, 1);
+        second_finger_tap(&mut f, 2);
+        assert!(hint(&f).is_some());
+        f.manager.touch_up(&mut f.comp.state, 0, 1040);
+        assert_eq!(f.manager.strip_floated(id_a), Some(false));
+    }
+}
+
+#[test]
+fn strip_touch_move_second_finger_then_cancel_or_escape_restores() {
+    for (header_bar, escape, floated) in [
+        (false, false, false),
+        (false, true, false),
+        (true, false, false),
+        (true, true, false),
+        (false, false, true),
+        (true, true, true),
+    ] {
+        let mut f = three_columns_on_b();
+        let id_b = f.id_b;
+        if floated {
+            chord3(&mut f, &FLOAT_CHORD);
+        }
+        f.manager.step_strip_view(0.0);
+        let before = (rects3(&f), f.manager.strip_offset());
+        strip_touch_move_start(&mut f, id_b, header_bar);
+        second_finger_tap(&mut f, 1);
+        if escape {
+            press(&mut f.manager, &mut f.comp, ESCAPE_KEYCODE);
+            release(&mut f.manager, &mut f.comp, ESCAPE_KEYCODE);
+            f.manager.touch_up(&mut f.comp.state, 0, 1040);
+        } else {
+            f.manager.cancel_touch(&mut f.comp.state);
+        }
+        assert!(!f.manager.grab_active());
+        assert_eq!((rects3(&f), f.manager.strip_offset()), before);
+        assert_eq!(f.manager.strip_floated(id_b), Some(floated));
+    }
+}
+
+#[test]
+fn strip_touch_move_second_finger_reaches_no_client() {
+    for header_bar in [false, true] {
+        let mut f = three_columns_on_b();
+        let id_a = f.id_a;
+        strip_touch_move_start(&mut f, id_a, header_bar);
+        // Onto beta, whose client has a wl_touch too.
+        let queue = f.queue_b.handle();
+        let seat = f.client_b.seat.as_ref().unwrap();
+        f.client_b.touch = Some(seat.get_touch(&queue, ()));
+        sync_three(&mut f);
+        second_finger_tap(&mut f, 1);
+        sync_three(&mut f);
+        for client in [&f.client_a, &f.client_b, &f.client_c] {
+            assert_eq!(client.touch_events, []);
+        }
+        let touch = f.manager.touch_introspect(&f.comp.state);
+        assert_eq!(touch["sequences"], 0);
+    }
+}
+
+/// Before the finger moved a window, or while it scrolls the view, and in
+/// GNOME mode, a second finger toggles nothing.
+#[test]
+fn strip_touch_move_second_finger_is_inert_without_a_strip_move() {
+    let mut f = three_windows();
+    let at = strip_touch_mod_down(&mut f);
+    f.manager
+        .touch_down(&mut f.comp.state, 1, (900.0, 500.0).into(), 1001);
+    f.manager.touch_up(&mut f.comp.state, 1, 1002);
+    strip_touch_move(&mut f, at.x - 100.0, at.y, 1010);
+    f.manager
+        .touch_down(&mut f.comp.state, 1, (900.0, 500.0).into(), 1011);
+    f.manager.touch_up(&mut f.comp.state, 1, 1012);
+    assert!(f.manager.strip_swiping());
+    assert!(!f.manager.grab_active());
+    assert_eq!(f.manager.strip_floated(f.id_a), Some(false));
+
+    // GNOME mode has no layer: the second finger is a client's touch.
+    let mut f = three_windows();
+    f.manager.set_touch_capability(&mut f.comp.state, true);
+    let id_c = f.id_c;
+    assert!(f.manager.focus(&mut f.comp.state, Some(id_c)));
+    let at = (f.manager.geometry(id_c).unwrap().loc + Point::from((60, 25))).to_f64();
+    press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    f.manager.touch_down(&mut f.comp.state, 0, at, 1000);
+    release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    assert!(f.manager.grab_active());
+    let inside = at + Point::from((100.0, 100.0));
+    f.manager.touch_down(&mut f.comp.state, 1, inside, 1001);
+    let touch = f.manager.touch_introspect(&f.comp.state);
+    assert_eq!(touch["sequences"], 1);
+    assert_eq!(f.manager.strip_floated(id_c), None);
 }
 
 /// Scroll mode with alpha focused at the strip's start, and a finger put
