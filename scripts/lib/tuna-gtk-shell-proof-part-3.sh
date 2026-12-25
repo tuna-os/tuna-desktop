@@ -4240,8 +4240,11 @@ mtp_layer_click() {
 }
 # Click the button named $1 in Quick Settings, a popover of the panel. GTK
 # reports a popover's bounds in its own frame: the nearest ancestor about as
-# large as a mapped popup is the popover, its shadow margin included. The
-# menu scrolls with the wheel when the button is below it.
+# large as a mapped popup is the popover, its shadow margin included. Inside
+# it, GTK leaves each ancestor's CSS padding and border out of the bounds
+# (#3164): add back half of what an ancestor is wider than its children,
+# where they start at its own left edge (the padding is the same all round).
+# The menu scrolls with the wheel when the button is below it.
 mtp_menu_click() {
     mtp_dump="$ARTIFACTS/a11y-mosaic-tour-pointer-menu.json"
     a11y_until "$mtp_dump" "any(.[]; .showing and .name == \"$1\" and (.role | test(\"button\")) and .bounds[2] > 0)" ||
@@ -4258,12 +4261,19 @@ mtp_menu_click() {
             | ([range(length) | select($all[.] | .showing and .name == $name and (.role | test("button")) and .bounds[2] > 0)][0]) as $i
             | $all[$i] as $button
             | (reduce range($i - 1; -1; -1) as $j ({depth: $button.depth, up: []};
-                if $all[$j].depth < .depth then .depth = $all[$j].depth | .up += [$all[$j]] else . end) | .up) as $up
-            | [$up[] | .bounds | select(. != null) as $box | $popups[] as $popup
+                if $all[$j].depth < .depth then .depth = $all[$j].depth | .up += [$j] else . end) | .up) as $up
+            | def inset($p): $all[$p] as $parent
+                | (first(range($p + 1; $all | length) | select($all[.].depth <= $parent.depth)) // ($all | length)) as $end
+                | [$all[$p + 1:$end][] | select(.depth == $parent.depth + 1 and .showing and .bounds[2] > 0) | .bounds]
+                | if length > 0 and (map(.[0]) | min) == $parent.bounds[0]
+                  then ($parent.bounds[0] + $parent.bounds[2] - (map(.[0] + .[2]) | max)) / 2
+                  else 0 end;
+              [range($up | length) as $k | $all[$up[$k]].bounds | select(. != null) as $box | $popups[] as $popup
                 | [$box[2] - $popup[2], $box[3] - $popup[3]] as $margin
                 | select($margin | all(. >= 0 and . <= 64))
-                | {$popup, x: ($popup[0] - $margin[0] / 2 + $button.bounds[0] - $box[0] + $button.bounds[2] / 2 | floor),
-                   y: ($popup[1] - $margin[1] / 2 + $button.bounds[1] - $box[1] + $button.bounds[3] / 2 | floor)}][0]
+                | ([$up[0:$k][] as $p | inset($p)] | add // 0) as $inset
+                | {$popup, x: ($popup[0] - $margin[0] / 2 + $inset + $button.bounds[0] - $box[0] + $button.bounds[2] / 2 | floor),
+                   y: ($popup[1] - $margin[1] / 2 + $inset + $button.bounds[1] - $box[1] + $button.bounds[3] / 2 | floor)}][0]
             | select(. != null)
             | "\(.x) \(.y) \(if .y < .popup[1] + .popup[3] then "in" else "below" end) \(.popup[0] + .popup[2] / 2 | floor) \(.popup[1] + .popup[3] / 2 | floor)"' \
             "$mtp_dump")" || mtp_fail "$1 has no place on screen"
