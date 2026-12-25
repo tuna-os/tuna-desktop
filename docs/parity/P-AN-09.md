@@ -172,11 +172,14 @@ Transient surfaces within this row's behavior that are not paired with a capture
 | App (xdg) popovers | GNOME applies no transition | `meta-wayland-xdg-shell.c`, `windowManager.js` (above) |
 | Banner sliding out | Deliberate difference (captured, not paired) | above |
 
-`tuna-menu-close-pixels.py check-gnome` holds GNOME 51's own date-menu frames to the same open and close checks, with the same tolerances, over a solid wallpaper that `tests/gnome-reference/run.sh` sets for `--transient-motion`; `gnome-motion-reference.yml` runs it and prints the errors. It has not yet been measured on real GNOME frames.
+`tuna-menu-close-pixels.py check-gnome` holds GNOME 51's own date-menu frames to the same open and close checks, with the same tolerances, over a solid wallpaper that `tests/gnome-reference/run.sh` sets for `--transient-motion`; `gnome-motion-reference.yml` runs it and prints the errors. GNOME 51's frames from `gnome-motion-reference.yml` run 51817522380 pass both: the open's 75 ms mean error is 1.021 levels of 255 (max 3.0) with error ratios of at most 0.268 (max 0.75), and the close's is 0.525 (max 2.0) with error ratios of at most 0.148 (max 0.5); 150 ms into the close the region is unchanged from before the menu opened (mean error 0.000).
 
-Unmeasured: no Tuna frame is compared with GNOME's in pixels;
+The date menu's open and close are thus compared with GNOME's in pixels indirectly: both shells' frames are held to the same predicted-curve checks, and no Tuna frame is diffed directly against a GNOME frame.
+A direct diff, and checks on GNOME's frames for other surfaces, are scoped out because themes, fonts and contents differ; those surfaces keep the value, timing and Tuna-pixel checks they have.
+Separate pixel proof of the rise of panel menus other than the date menu is scoped out too: they share its code path (`MenuPopover::play_open` in `crates/shell-gtk/src/transient.rs`), and trace timings and unit frames prove it.
+
+Not compared, or different:
 the card's reversal mid-way, the drawn position of a zooming message and the keyboard's language popup (its values come from the 51.0 source and are tested) have no GNOME comparison, and the other surfaces not named as paired above are scoped out of GNOME capture, as the table above lists;
-the rise of every panel menu but the date menu is proven by trace timings and unit frames;
 the menu dim is a CSS filter on the toggles with the panel's colours changed beside it, where GNOME's effect darkens the whole menu but the submenu, and only its amount and curve are compared with the capture;
 by `style.css`, Tuna filters what carries `.qs-dimmable` (the toggles, the system button row, the volume, microphone and brightness rows and the toggle editor) and swaps the menu's background and border colours, and does not dim the rest GNOME does, such as the menu's shadow and the scrollbar of a panel tall enough to scroll: this area difference is recorded, not fixed;
-GTK snaps that CSS transition under Reduced Motion ([#3021](https://github.com/tuna-os/tuna-desktop/issues/3021)).
+GTK snaps that CSS transition under Reduced Motion: a known difference, not fixed.
