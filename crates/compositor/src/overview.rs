@@ -245,7 +245,7 @@ fn thumbnail_size_for(w: i32, work_h: i32) -> (i32, i32) {
 }
 
 /// GNOME's hover growth (`WINDOW_ACTIVE_SIZE_INC`): 5px each side.
-pub const HOVER_GROWTH: i32 = 5;
+pub const HOVER_GROWTH: i32 = tuna_shell_control::PREVIEW_HOVER_GROWTH;
 
 /// The topmost active preview under `pointer`: the one GNOME grows.
 pub fn hovered_at(layout: &OverviewLayout, pointer: Point<f64, Logical>) -> Option<u64> {
