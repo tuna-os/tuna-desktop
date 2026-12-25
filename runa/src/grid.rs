@@ -47,7 +47,7 @@ pub fn top(screen: (f32, f32)) -> f32 {
 }
 
 pub fn height((_, height): (f32, f32)) -> f32 {
-    let work = height - shell::panel_height();
+    let work = height - crate::panel::panel_height();
     (work - grid_top(work as i32) as f32 - BOTTOM).max(140.0)
 }
 

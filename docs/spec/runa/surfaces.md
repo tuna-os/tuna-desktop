@@ -207,13 +207,19 @@ in a slowed down session, and checks that nothing is drawn once they are over.
   gives the keyboard to its first control.
 - A day of the calendar says its week when weeks have numbers, and a toggle that is moved in the quick
   settings editor says its new place. The GTK shell says neither.
-- High contrast has the colours of GNOME Shell's own high contrast style, which the GTK shell
-  doesn't have. The compositor still draws the overview's background in the usual colour.
+- High contrast has the colours of GNOME Shell's own high contrast style. The open button of the
+  top bar is outlined, as in the GTK shell. Known gap: the compositor still draws the overview's
+  background in the usual colour.
 - Text follows `text-scaling-factor` and `font-name`, and what holds it grows. The weight is for
   ordinary text: titles keep theirs, as in the GTK shell. A font lighter than regular shows only
   where the family is one variable font, as Adwaita Sans: Rune finds no light one among several files.
+- The top bar is 32 points high times the text's scale (`panel::panel_height`), and higher where its
+  text needs that.
 - Icons come from `icon-theme` and the themes it inherits, then from Adwaita (`icon_theme.rs`), and
-  change with the setting. `runa/looks` checks that and the font in a session.
+  change with the setting. `runa/looks` checks that and the font in a session. It also turns high
+  contrast and `text-scaling-factor` 1.25 on and off again, and checks by pixels that the card of
+  quick settings and the open button of the top bar are drawn differently, that the top bar gets
+  higher and that a menu's words get larger.
 - Without `enable-animations` nothing moves. With `reduced-motion` things that come and go only fade,
   within 180 ms at most, which is Rune's limit. Both are `adw::shell::Look`, follow the settings at
   once, and are heeded in one place, `shell/motion.rs` of rune-adwaita.

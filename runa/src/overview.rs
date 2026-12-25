@@ -44,8 +44,10 @@ pub fn search_size(s: &Session) -> (f32, f32) {
     if !s.searching {
         return (width, entry_height());
     }
-    let most =
-        s.screen.1 - shell::panel_height() - dash::layout(&Session::default(), false).at[3] - 12.0;
+    let most = s.screen.1
+        - crate::panel::panel_height()
+        - dash::layout(&Session::default(), false).at[3]
+        - 12.0;
     let all = results_height() + results::height(&s.launcher.results);
     (width, all.min(most).max(results_height()))
 }
@@ -134,7 +136,7 @@ impl Search {
     /// Where its surface is on the screen.
     fn origin(s: &Session) -> [f32; 2] {
         let left = (s.screen.0 - SEARCH_WIDTH) / 2.0;
-        [left, shell::panel_height()]
+        [left, crate::panel::panel_height()]
     }
 
     fn open(&self, id: &str, tx: &mut Tx) {
@@ -237,7 +239,7 @@ pub fn search(s: &Search, cx: &mut Cx<Search>) -> El {
     let entry = shell::starting(
         entry,
         s.here,
-        -entry_height() - shell::panel_height(),
+        -entry_height() - crate::panel::panel_height(),
         false,
     );
     let page = direction::read(col().w_full().h_full().items_center());
