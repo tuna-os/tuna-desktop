@@ -3532,7 +3532,9 @@ jobs:
               with (artifacts / 'output.txt').open('w') as output:
                   child = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT, start_new_session=True)
                   try:
-                      exit_status = child.wait(timeout=30)
+                      # text-scale opens 20 surfaces in turn and needs
+                      # about 29 s on two cores.
+                      exit_status = child.wait(timeout=90 if name == 'text-scale' else 30)
                   except subprocess.TimeoutExpired:
                       exit_status = 124
                       os.killpg(child.pid, signal.SIGTERM)

@@ -1187,17 +1187,26 @@ mod tests {
         assert!(settings_pages > 0, "no settings page overflows");
         let logs = logs_page("demo", "Demo");
         nav.push(&logs);
-        // The journal has answered by now; then fill the page past its end.
-        settle();
-        settle();
         let mut widgets = Vec::new();
         scrolled_windows(logs.upcast_ref(), &mut widgets);
-        widgets
+        let buffer = widgets
             .iter()
             .find_map(|s| s.child().and_downcast::<gtk::TextView>())
             .expect("the log view")
-            .buffer()
-            .set_text(&"a line of the log\n".repeat(200));
+            .buffer();
+        // A later answer from the journal would replace the lines below.
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while buffer
+            .text(&buffer.start_iter(), &buffer.end_iter(), false)
+            .starts_with("Reading the journal")
+        {
+            assert!(
+                std::time::Instant::now() < end,
+                "the journal did not answer"
+            );
+            settle();
+        }
+        buffer.set_text(&"a line of the log\n".repeat(200));
         check_scrollbars(&window, "the log page");
         window.destroy();
         println!("EXTENSIONS-SCROLLBAR pass the Extensions window's list, log and {settings_pages} overflowing settings pages show a bar beside overflowing content with overlay scrolling off");
