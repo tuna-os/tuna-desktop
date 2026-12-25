@@ -367,4 +367,6 @@ fn main() {
     }
     proof();
     println!("test {NAME} ... ok");
+    // libtest's summary: scripts/tuna-prebuilt-test counts passes by it.
+    println!("test result: ok. 1 passed; 0 failed; 0 ignored;");
 }
