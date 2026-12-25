@@ -2140,6 +2140,37 @@ jobs:
             cat "$RUNNER_TEMP/clouddrive/privacy.log" || true
             exit 1
           fi
+      # The server behaviour ADR 0020's share conditions rest on (#3088),
+      # against a real Nextcloud of the recorded version. No share code runs.
+      - name: Measure Nextcloud's share behaviour
+        if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
+        env:
+          NEXTCLOUD_IMAGE: docker.io/library/nextcloud:35.0.4-apache@sha256:8c1f902eaa3790823facb734357a6697d606ef483a19a9db2b4999635085cfe1
+        run: |
+          mkdir -p "$RUNNER_TEMP/clouddrive"
+          TUNA_NC_ADMIN_PASSWORD="Pr0be!$(openssl rand -hex 16)"
+          export TUNA_NC_ADMIN_PASSWORD
+          container=$(NEXTCLOUD_ADMIN_PASSWORD="$TUNA_NC_ADMIN_PASSWORD" docker run -d -p 127.0.0.1:8099:80 \
+            -e SQLITE_DATABASE=nextcloud -e NEXTCLOUD_ADMIN_USER=admin -e NEXTCLOUD_ADMIN_PASSWORD \
+            -e NEXTCLOUD_TRUSTED_DOMAINS=127.0.0.1 "$NEXTCLOUD_IMAGE")
+          trap 'docker rm -f "$container" >/dev/null' EXIT
+          installed=
+          for _ in $(seq 120); do
+            if curl -fsS http://127.0.0.1:8099/status.php 2>/dev/null | grep -q '"installed":true'; then
+              installed=1
+              break
+            fi
+            sleep 2
+          done
+          if [[ -n "$installed" ]] \
+            && timeout 600 python3 scripts/tuna-nextcloud-share-probe http://127.0.0.1:8099 > "$RUNNER_TEMP/clouddrive/nextcloud.log" 2>&1; then
+            cat "$RUNNER_TEMP/clouddrive/nextcloud.log"
+            printf '%s\n' 'G-CLOUDDRIVE-NEXTCLOUD-SHARES pass A real Nextcloud 35.0.4 answers the share requests of ADR 0020 as recorded there: each kind at view and edit, a removed share id, the user id of another sign-in name, a third person group share, removal of a reshared share, link expiry and password policies and the share rate limit' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+          else
+            cat "$RUNNER_TEMP/clouddrive/nextcloud.log" || true
+            docker logs "$container" | tail -50
+            exit 1
+          fi
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:

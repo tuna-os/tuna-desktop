@@ -1,0 +1,261 @@
+#!/usr/bin/env python3
+"""tuna-nextcloud-share-probe — measure Nextcloud's OCS Share API (#3088).
+
+Usage: TUNA_NC_ADMIN_PASSWORD=... scripts/tuna-nextcloud-share-probe URL
+
+Condition 4 of the security review in ADR 0020: each check below is what a real
+server of VERSION was seen to do, and the run fails if it does something else.
+URL is a disposable server with an `admin` account: the probe creates users,
+groups, files and shares, and changes the sharing policies.
+"""
+import base64
+import datetime
+import json
+import os
+import secrets
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+
+VERSION = "35.0.4"
+SHARES = "/ocs/v2.php/apps/files_sharing/api/v1/shares"
+CONFIG = "/ocs/v2.php/apps/provisioning_api/api/v1/config/apps/core/shareapi_"
+GONE = (404, "Wrong share ID, share does not exist")
+PERSON, GROUP, LINK = 0, 1, 3
+RUN = secrets.token_hex(3)
+PASSWORD = f"Pr0be!{secrets.token_urlsafe(18)}"
+failures = []
+
+
+def check(what, got, want):
+    if got == want:
+        print(f"ok   {what}: {got!r}")
+    else:
+        print(f"FAIL {what}: got {got!r}, want {want!r}")
+        failures.append(what)
+
+
+def request(who, method, path, form=None, body=None, headers=None):
+    if form is not None:
+        body = urllib.parse.urlencode(form).encode()
+    req = urllib.request.Request(URL + path, data=body, method=method, headers=headers or {})
+    req.add_header("Authorization", "Basic " + base64.b64encode(":".join(who).encode()).decode())
+    req.add_header("OCS-APIRequest", "true")
+    try:
+        with urllib.request.urlopen(req, timeout=120) as response:
+            return response.status, response.read()
+    except urllib.error.HTTPError as error:
+        return error.code, error.read()
+
+
+def ocs(who, method, path, form=None):
+    """(HTTP status, message, data) of an OCS call."""
+    status, body = request(who, method, path + ("&" if "?" in path else "?") + "format=json", form)
+    if not body:
+        return status, "", None
+    answer = json.loads(body)["ocs"]
+    return status, answer["meta"].get("message"), answer["data"]
+
+
+def must(who, method, path, form=None):
+    status, message, data = ocs(who, method, path, form)
+    if status != 200:
+        sys.exit(f"setup: {method} {path}: {status} {message}")
+    return data
+
+
+def user(name, group=None):
+    uid = f"{name}-{RUN}"
+    must(ADMIN, "POST", "/ocs/v2.php/cloud/users",
+         {"userid": uid, "password": PASSWORD, "email": f"{uid}@example.test"})
+    if group:
+        must(ADMIN, "POST", f"/ocs/v2.php/cloud/users/{uid}/groups", {"groupid": group})
+    return uid, PASSWORD
+
+
+def upload(who, name):
+    status, _ = request(who, "PUT", f"/remote.php/dav/files/{who[0]}/{name}", body=b"probe")
+    if status != 201:
+        sys.exit(f"setup: upload {name}: {status}")
+    return "/" + name
+
+
+def share(who, path, kind, permissions, recipient=None, **extra):
+    form = {"path": path, "shareType": kind, "permissions": permissions, **extra}
+    if recipient:
+        form["shareWith"] = recipient
+    return ocs(who, "POST", SHARES, form)
+
+
+def read(who, share_id):
+    """The share, or (HTTP status, message) if the server does not give it."""
+    status, message, data = ocs(who, "GET", f"{SHARES}/{share_id}")
+    return data[0] if status == 200 else (status, message)
+
+
+def facts(found, *keys):
+    return tuple(found[k] for k in keys) if isinstance(found, dict) else found
+
+
+def change_and_remove(who, label, share_id, permissions, want):
+    status, _, _ = ocs(who, "PUT", f"{SHARES}/{share_id}", {"permissions": permissions})
+    check(f"{label}: change to {permissions}", status, 200)
+    check(f"{label}: after the change", facts(read(who, share_id), "permissions"), (want,))
+    check(f"{label}: remove", ocs(who, "DELETE", f"{SHARES}/{share_id}")[0], 200)
+    check(f"{label}: removed id", read(who, share_id), GONE)
+
+
+def kinds(group, other):
+    """Each kind at view (1) and edit (3), then changed to the other access."""
+    owner = user("kinds")
+    # A public link also gets the right to share on (16).
+    for label, kind, recipient, added in (
+            ("person", PERSON, other[0], 0), ("group", GROUP, group, 0), ("link", LINK, None, 16)):
+        for permissions in (1, 3):
+            name = f"{label} at {permissions}"
+            path = upload(owner, f"{label}{permissions}.txt")
+            status, _, made = share(owner, path, kind, permissions, recipient)
+            check(f"{name}: create", status, 200)
+            check(f"{name}: as read back",
+                  facts(read(owner, made["id"]), "share_type", "share_with", "permissions", "file_source",
+                        "uid_owner", "uid_file_owner", "can_edit", "can_delete", "expiration"),
+                  (kind, recipient, permissions | added, made["file_source"],
+                   owner[0], owner[0], True, True, None))
+            change_and_remove(owner, name, made["id"], 4 - permissions, (4 - permissions) | added)
+    check("an id that never existed", read(owner, 999999999), GONE)
+    check("removing it", ocs(owner, "DELETE", f"{SHARES}/999999999")[:2], GONE)
+
+
+def sign_in_name(other):
+    """The e-mail address signs in; the user id is another string."""
+    uid, password = user("signin")
+    email = (f"{uid}@example.test", password)
+    check("e-mail sign-in: user id", must(email, "GET", "/ocs/v2.php/cloud/user")["id"], uid)
+    status, body = request(email, "PROPFIND", "/remote.php/dav/", headers={"Depth": "0"},
+                           body=b'<d:propfind xmlns:d="DAV:"><d:prop><d:current-user-principal/>'
+                                b'</d:prop></d:propfind>')
+    check("e-mail sign-in: principal names the user id",
+          (status, f"/remote.php/dav/principals/users/{uid}/<".encode() in body), (207, True))
+    path = upload((uid, password), "signin.txt")
+    _, _, made = share(email, path, PERSON, 1, other[0])
+    check("e-mail sign-in: uid_owner and uid_file_owner",
+          facts(read(email, made["id"]), "uid_owner", "uid_file_owner"), (uid, uid))
+
+
+def third_persons_group_share(group, member):
+    owner, middle = user("owner"), user("middle")
+    path = upload(owner, "group.txt")
+    share(owner, path, PERSON, 19, middle[0])
+    status, _, made = share(middle, path, GROUP, 1, group)
+    check("a recipient shares on with a group", status, 200)
+    check("its member sees",
+          facts(read(member, made["id"]), "uid_owner", "uid_file_owner", "can_edit", "can_delete"),
+          (middle[0], owner[0], False, False))
+    check("its member's DELETE answers", ocs(member, "DELETE", f"{SHARES}/{made['id']}")[0], 200)
+    check("the member then sees", read(member, made["id"]), GONE)
+    check("the member's file", request(member, "GET", f"/remote.php/dav/files/{member[0]}/group.txt")[0], 404)
+    check("the group share stays", facts(read(middle, made["id"]), "share_with"), (group,))
+
+
+def reshared_removal(group, member, other):
+    """Removing a share whose recipient made a public link and a further share."""
+    for label, kind in (("person", PERSON), ("group", GROUP)):
+        owner = user(f"outer-{label}")
+        inner = user("inner") if kind == PERSON else member
+        path = upload(owner, f"reshared-{label}.txt")
+        _, _, outer = share(owner, path, kind, 19, inner[0] if kind == PERSON else group)
+        _, _, link = share(inner, path, LINK, 1)
+        _, _, further = share(inner, path, PERSON, 1, other[0])
+        check(f"{label} share: the further share is the recipient's", further["uid_owner"], inner[0])
+        check(f"{label} share: remove", ocs(owner, "DELETE", f"{SHARES}/{outer['id']}")[0], 200)
+        check(f"{label} share: the recipient's public link", read(owner, link["id"]), GONE)
+        check(f"{label} share: the further share stays, now the owner's",
+              facts(read(owner, further["id"]), "share_with", "uid_owner"), (other[0], owner[0]))
+
+
+def set_policy(values):
+    for key in ("default_expire_date", "enforce_expire_date", "enforce_links_password"):
+        if key in values:
+            must(ADMIN, "POST", CONFIG + key, {"value": "yes"})
+        else:
+            must(ADMIN, "DELETE", CONFIG + key)
+
+
+def expiry_in_days(found):
+    if not isinstance(found, dict) or found["expiration"] is None:
+        return None
+    return (datetime.date.fromisoformat(found["expiration"][:10])
+            - datetime.datetime.now(datetime.timezone.utc).date()).days
+
+
+def link_policies(other):
+    for label, policy in (("default expiry", {"default_expire_date"}),
+                          ("enforced expiry", {"default_expire_date", "enforce_expire_date"}),
+                          ("enforced password", {"enforce_links_password"})):
+        slug = label.replace(" ", "-")
+        owner = user(slug)
+        set_policy(set())
+        _, _, older = share(owner, upload(owner, f"{slug}-old.txt"), LINK, 1)
+        set_policy(policy)
+        password = {}
+        for permissions in (1, 3):
+            path = upload(owner, f"{slug}{permissions}.txt")
+            status, message, made = share(owner, path, LINK, permissions)
+            if "enforce_links_password" in policy:
+                check(f"{label}: create at {permissions} without one", (status, message),
+                      (403, "Passwords are enforced for link and mail shares"))
+                password = {"password": PASSWORD}
+                status, _, made = share(owner, path, LINK, permissions, **password)
+                # share_with of a protected link is not empty.
+                check(f"{label}: share_with of a protected link", made["share_with"], "redacted")
+            check(f"{label}: create at {permissions}", status, 200)
+            if not password:
+                check(f"{label}: the server adds an expiry", expiry_in_days(read(owner, made["id"])) in (6, 7, 8), True)
+            change_and_remove(owner, f"{label}: new link at {permissions}", made["id"],
+                              4 - permissions, (4 - permissions) | 16)
+        status, _, person = share(owner, upload(owner, f"{slug}-person.txt"), PERSON, 1, other[0])
+        check(f"{label}: a person share is unaffected", (status, person["expiration"]), (200, None))
+        # A link from before the policy can still be widened, and gets neither.
+        status, _, _ = ocs(owner, "PUT", f"{SHARES}/{older['id']}", {"permissions": 3})
+        check(f"{label}: an older link changed to edit",
+              (status,) + facts(read(owner, older["id"]), "permissions", "expiration", "password"),
+              (200, 19, None, None))
+        change_and_remove(owner, f"{label}: older link", older["id"], 1, 17)
+
+
+def rate_limit():
+    owner = user("limit")
+    path = upload(owner, "limit.txt")
+    statuses = [share(owner, path, LINK, 1)[0] for _ in range(20)]
+    check("20 shares made in a row", set(statuses), {200})
+    check("the 21st within 10 minutes", share(owner, path, LINK, 1), (429, "", None))
+
+
+def main():
+    with urllib.request.urlopen(URL + "/status.php", timeout=120) as response:
+        check("server version", json.load(response)["versionstring"], VERSION)
+    group = f"team-{RUN}"
+    must(ADMIN, "POST", "/ocs/v2.php/cloud/groups", {"groupid": group})
+    member, other = user("member", group), user("other")
+    set_policy(set())
+    try:
+        kinds(group, other)
+        sign_in_name(other)
+        third_persons_group_share(group, member)
+        reshared_removal(group, member, other)
+        link_policies(other)
+        set_policy(set())
+        rate_limit()
+    finally:
+        set_policy(set())
+    if failures:
+        sys.exit(f"{len(failures)} checks differ from Nextcloud {VERSION} as recorded")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 2:
+        sys.exit(__doc__)
+    URL = sys.argv[1].rstrip("/")
+    ADMIN = ("admin", os.environ["TUNA_NC_ADMIN_PASSWORD"])
+    main()
