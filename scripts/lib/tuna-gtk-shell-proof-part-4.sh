@@ -1376,31 +1376,59 @@ done
 tuna_gsettings_reset org.tuna.shell.strip scripting
 pass G-SCROLL-SCRIPTING-LOCKED "org.tuna.Shell.Strip answers Locked on the lock screen with scripting on"
 
-# Lock-screen power rows follow org.gnome.desktop.screensaver restart-enabled
-# (gnome-shell 51 systemActions.js, #365). Drawn inside the lock surface: the
-# compositor shows only lock surfaces while locked. Still locked here.
+# Lock-screen power rows (gnome-shell 51 systemActions.js, #365): Suspend
+# always, Restart… and Power Off… with org.gnome.desktop.screensaver
+# restart-enabled. Drawn inside the lock surface: the compositor shows only
+# lock surfaces while locked. Still locked here.
 lockpow_dump() {
     lockpow_name=$1
     shift
     "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-lock-power-$lockpow_name.json" 20 "$@"
 }
+lockpow_suspend_only='any(.[]; .showing and .name == "Suspend") and (any(.[]; .showing and (.name == "Restart…" or .name == "Power Off…")) | not)'
+lockpow_all_rows='any(.[]; .showing and .name == "Suspend") and any(.[]; .showing and .name == "Restart…") and any(.[]; .showing and .name == "Power Off…")'
+lockpow_no_rows='any(.[]; .showing and (.name == "Suspend" or .name == "Restart…" or .name == "Power Off…")) | not'
+# $1 tag, $2 the rows expected: open the rows, check them, close them by Escape.
+lockpow_rows() {
+    lockpow_dump "$1-power" --press "Power" || fail G-LOCK-POWER-MENU "$1: could not press Power"
+    end_dump_until "lock-power-$1-rows" "$2" 10 || fail G-LOCK-POWER-MENU "$1: the power rows are wrong"
+    xdotool key Escape
+    end_dump_until "lock-power-$1-esc" "$lockpow_no_rows" 5 ||
+        fail G-LOCK-POWER-MENU "$1: Escape left the power rows showing"
+    cstate '.locked' "locked after Escape" 5 || fail G-LOCK-POWER-MENU "$1: Escape unlocked the session"
+}
 lockpow_log_lines=$(wc -l <"$POWER_LOG")
-lockpow_dump default || fail G-LOCK-POWER-MENU "accessibility dump failed"
-hidden "$ARTIFACTS/a11y-lock-power-default.json" "Power" ||
-    fail G-LOCK-POWER-MENU "the Power toggle showed with restart-enabled at its default"
+end_dump_until lock-power-default 'any(.[]; .showing and .name == "Power")' 10 ||
+    fail G-LOCK-POWER-MENU "no Power toggle with restart-enabled at its default"
+jq -e "$lockpow_no_rows" "$ARTIFACTS/a11y-lock-power-default.json" >/dev/null ||
+    fail G-LOCK-POWER-MENU "the rows were open before Power was pressed"
+lockpow_dump default-power --press "Power" || fail G-LOCK-POWER-MENU "could not press Power on the lock screen"
+end_dump_until lock-power-default-rows "$lockpow_suspend_only" 10 ||
+    fail G-LOCK-POWER-MENU "with restart-enabled at its default the rows are not Suspend alone"
+lockpow_dump suspend --press "Suspend" || fail G-LOCK-POWER-MENU "could not press Suspend"
+end=$(($(date +%s) + 10))
+until tail -n +$((lockpow_log_lines + 1)) "$POWER_LOG" | grep -q "^SuspendWithFlags 16 pid=$MANAGER_PID$"; do
+    [ "$(date +%s)" -le "$end" ] ||
+        fail G-LOCK-POWER-MENU "Suspend did not reach logind: $(tail -n +$((lockpow_log_lines + 1)) "$POWER_LOG")"
+    sleep 0.3
+done
+end_dump_until lock-power-suspended "$lockpow_no_rows" 5 ||
+    fail G-LOCK-POWER-MENU "Suspend left the power rows showing"
+sleep 1
+lockpow_dump suspend-after || fail G-LOCK-POWER-MENU "accessibility dump failed"
+jq -e 'any(.[]; .showing and (.name | test("automatically in"))) | not' "$ARTIFACTS/a11y-lock-power-suspend-after.json" >/dev/null ||
+    fail G-LOCK-POWER-MENU "Suspend showed a confirmation"
+cstate '.locked' "locked after Suspend" 5 || fail G-LOCK-POWER-MENU "Suspend unlocked the session"
+lockpow_log_lines=$(wc -l <"$POWER_LOG")
 # The schema setup overlays GNOME 51's restart-enabled onto older hosts,
 # so this gate runs everywhere instead of skipping where the key is absent.
 tuna_gsettings_set org.gnome.desktop.screensaver restart-enabled true
-end_dump_until lock-power-on 'any(.[]; .showing and .name == "Power")' 10 ||
-    fail G-LOCK-POWER-MENU "restart-enabled true did not show Power on the lock screen"
-hidden "$ARTIFACTS/a11y-lock-power-on.json" "Restart…" ||
-    fail G-LOCK-POWER-MENU "the rows were open before Power was pressed"
 lockpow_dump open --press "Power" || fail G-LOCK-POWER-MENU "could not press Power on the lock screen"
-end_dump_until lock-power-open 'any(.[]; .showing and .name == "Restart…") and any(.[]; .showing and .name == "Power Off…")' 10 ||
-    fail G-LOCK-POWER-MENU "the Restart… and Power Off… rows did not show on the lock screen"
+end_dump_until lock-power-open "$lockpow_all_rows" 10 ||
+    fail G-LOCK-POWER-MENU "restart-enabled true did not show Suspend, Restart… and Power Off… on the lock screen"
 scrot "$ARTIFACTS/23c-lock-power-rows.png" >/dev/null
 xdotool key Escape
-end_dump_until lock-power-esc '(any(.[]; .showing and (.name == "Restart…" or .name == "Power Off…")) | not)' 5 ||
+end_dump_until lock-power-esc "$lockpow_no_rows" 5 ||
     fail G-LOCK-POWER-MENU "Escape left the power rows showing"
 cstate '.locked' "locked after Escape" 5 || fail G-LOCK-POWER-MENU "Escape unlocked the session"
 lockpow_dump reopen --press "Power" || fail G-LOCK-POWER-MENU "could not reopen the power rows"
@@ -1494,17 +1522,16 @@ lockpow_cancelled refused "a newer Open that was refused"
 : >"$SOFTWARE_DELAY"
 kill "$SOFTWARE_PID" 2>/dev/null || true
 tuna_gsettings_reset org.gnome.desktop.lockdown disable-log-out
-end_dump_until lock-power-allowed 'any(.[]; .showing and .name == "Power")' 10 ||
-    fail G-LOCK-POWER-MENU "Power did not return once disable-log-out was reset"
-# disable-log-out hides Power live.
+lockpow_rows allowed "$lockpow_all_rows"
+# disable-log-out hides Restart… and Power Off… live, never Suspend.
 tuna_gsettings_set org.gnome.desktop.lockdown disable-log-out true
-end_dump_until lock-power-lockdown '(any(.[]; .showing and .name == "Power") | not)' 10 ||
-    fail G-LOCK-POWER-MENU "Power still showed with disable-log-out"
+sleep 1.5
+lockpow_rows lockdown "$lockpow_suspend_only"
 tuna_gsettings_reset org.gnome.desktop.lockdown disable-log-out
 tuna_gsettings_reset org.gnome.desktop.screensaver restart-enabled
-end_dump_until lock-power-restored '(any(.[]; .showing and .name == "Power") | not)' 10 ||
-    fail G-LOCK-POWER-MENU "Power stayed after restart-enabled was reset"
-pass G-LOCK-POWER-MENU "restart-enabled shows Power on the lock screen live; its Restart… and Power Off… rows open and Escape closes them; each shows its own lock-surface countdown; the card is modal and Return, Cancel and Escape dismiss it without reaching logind; a newer Open takes it away even when policy then refuses that Open; Tab and Return confirm Restart and Power Off confirms itself, through the session manager to logind; disable-log-out hides Power, and resetting restores"
+sleep 1.5
+lockpow_rows restored "$lockpow_suspend_only"
+pass G-LOCK-POWER-MENU "the lock screen offers Suspend at the default, which reaches logind with the session still locked and no confirmation; restart-enabled adds Restart… and Power Off… live; the rows open and Escape closes them; each shows its own lock-surface countdown; the card is modal and Return, Cancel and Escape dismiss it without reaching logind; a newer Open takes it away even when policy then refuses that Open; Tab and Return confirm Restart and Power Off confirms itself, through the session manager to logind; disable-log-out leaves only Suspend, and resetting restart-enabled does too"
 
 # GNOME's lock screen (ext-session-lock): a click lifts the curtain, a
 # wrong password is refused and the session stays locked, the right one
