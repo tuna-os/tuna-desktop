@@ -2,6 +2,7 @@
 """Compare Runa Tuna with Tuna Desktop's GTK shell, state by state.
 
 Usage: runa/parity GTK_BIN_DIR RUNA_BINARY [--out DIR] [--check] [--score-only]
+                   [--scale N]
 
 The method and the state names are docs/gnome-parity.md's, with Tuna Desktop's
 own shell in GNOME Shell's place: both shells run under the same compositor, on
@@ -11,7 +12,8 @@ scripts/lib/tuna-parity-compare.py, which writes the pairs with their difference
 to DIR/compare. DIR/failures.txt says what went wrong, and is empty if nothing did.
 
 GTK_BIN_DIR holds tuna-compositor and tuna-shell-gtk. --check fails when a crop
-is further off than runa/parity.tsv allows.
+is further off than runa/parity.tsv allows. The desktop is 1280x800 logical pixels at any
+--scale; the limits were measured at scale 1.
 """
 import argparse
 import contextlib
@@ -57,6 +59,11 @@ SETTINGS = (
 )
 # Not set, but without it neither shell has a Night Light button, and those after it move.
 NIGHT_LIGHT = ("org.gnome.settings-daemon.plugins.color", "night-light-enabled")
+
+
+def physical(logical, scale):
+    """Logical pixels, the shells' and parity.tsv's, as the screen's, xdotool's and scrot's."""
+    return tuple(int(value * scale + 0.5) for value in logical)
 
 
 def missing_settings():
@@ -164,7 +171,8 @@ class SystemBus:
 
 
 class Capture:
-    def __init__(self, name, bins, out, python, welcome=False):
+    def __init__(self, name, bins, out, python, welcome=False, scale=1):
+        self.scale = scale
         self.welcome = welcome
         self.python = python
         self.name, self.bins, self.out = name, bins, out / name
@@ -176,7 +184,8 @@ class Capture:
             Session.attach(f"parity-{self.name}").stop()
         self.bus = SystemBus(self.python)
         with self.bus.in_environment():
-            self.session = Session.start(f"parity-{self.name}", SIZE, self.bins, welcome=self.welcome)
+            self.session = Session.start(f"parity-{self.name}", physical(SIZE, self.scale),
+                                         self.bins, scale=self.scale, welcome=self.welcome)
         for schema, key, value in SETTINGS:
             self.run("gsettings", "set", schema, key, value)
         return self
@@ -191,13 +200,17 @@ class Capture:
     def key(self, *keys):
         self.run("xdotool", "key", *keys)
 
+    def mouse(self, at, *then):
+        """Moves the pointer to a logical point, then runs more xdotool commands."""
+        self.run("xdotool", "mousemove", *map(str, physical(at, self.scale)), *then)
+
     def click(self, at, park=True):
-        self.run("xdotool", "mousemove", *map(str, at), "click", "1")
+        self.mouse(at, "click", "1")
         if park:
             self.park()
 
     def park(self):
-        self.run("xdotool", "mousemove", *map(str, CORNER))
+        self.mouse(CORNER)
 
     def until(self, what, check):
         """Waits for the compositor's state; a miss is reported, not fatal."""
@@ -269,7 +282,7 @@ class Capture:
         self.overview(True)
         self.shot("07-overview-windows", 1.5)
         # Over the lowest window, whose close button is clear of the others.
-        self.run("xdotool", "mousemove", "640", "560")
+        self.mouse((640, 560))
         self.shot("07b-overview-hover", 1)
         self.park()
         self.key("Escape")
@@ -723,7 +736,7 @@ time.sleep(60)
         log = self.session.dir / "session.log"
 
         def due():
-            self.run("xdotool", "mousemove", str(CORNER[0] - 9), str(CORNER[1]))
+            self.mouse((CORNER[0] - 9, CORNER[1]))
             self.park()
             return "wellbeing: break state BreakDue" in log.read_text(errors="replace")
 
@@ -775,10 +788,10 @@ time.sleep(60)
         self.overview(True)
         time.sleep(1)
         x, y, _, h = self.layer("tuna-shell-dash")
-        self.run("xdotool", "mousemove", str(x + 48), str(y + h // 2), "click", "3")
+        self.mouse((x + 48, y + h // 2), "click", "3")
         # Uninstall is the last row, close above the dash.
         time.sleep(1)
-        self.run("xdotool", "mousemove", str(x - 17), str(y + h // 2 - 70))
+        self.mouse((x - 17, y + h // 2 - 70))
         self.shot("91-store-pages")
         self.run("xdotool", "click", "1")
         self.park()
@@ -817,7 +830,7 @@ time.sleep(60)
         said.wait()
         time.sleep(0.5)
         x, y, _, h = self.layer("tuna-shell-dash")
-        self.run("xdotool", "mousemove", str(x + 48), str(y + h // 2), "click", "3")
+        self.mouse((x + 48, y + h // 2), "click", "3")
         self.shot("34-dash-menu")
         self.escape_inside("a menu of the dash")
         self.key("Escape")
@@ -850,10 +863,10 @@ time.sleep(60)
         time.sleep(1)
         self.click(self.layer_right_end("tuna-shell-dash"))
         time.sleep(1.5)
-        self.run("xdotool", "mousemove", "640", "400", "click", "5")
+        self.mouse((640, 400), "click", "5")
         self.park()
         self.shot("35-app-grid-page")
-        self.run("xdotool", "mousemove", "640", "400", "click", "5")
+        self.mouse((640, 400), "click", "5")
         time.sleep(1)
         self.click(self.folder())
         self.shot("37-folder")
@@ -887,7 +900,8 @@ time.sleep(60)
         with Image.open(file) as picture:
             picture = picture.convert("L")
             for x, y in ((202 + 125 * column, 310 + 125 * row) for row in range(3) for column in range(8)):
-                if abs(picture.getpixel((x - 48, y)) - picture.getpixel((60, y))) > 8:
+                icon, ground = (physical(point, self.scale) for point in ((x - 48, y), (60, y)))
+                if abs(picture.getpixel(icon) - picture.getpixel(ground)) > 8:
                     break
             else:
                 raise RuntimeError("there is no folder in the grid")
@@ -948,10 +962,10 @@ def elements():
             yield name, state, {"gtk": gtk, "runa": gtk if runa == "=" else runa}, float(most)
 
 
-def cut(out, name, state, crops):
+def cut(out, name, state, crops, scale=1):
     """Saves the element from both screenshots under its own name."""
     for side, crop in crops.items():
-        x, y, w, h = map(int, crop.split(","))
+        x, y, w, h = physical(map(int, crop.split(",")), scale)
         (out / "crops" / side).mkdir(parents=True, exist_ok=True)
         with Image.open(out / side / f"{state}.png") as shot:
             shot.crop((x, y, x + w, y + h)).save(out / "crops" / side / f"{name}.png")
@@ -971,6 +985,7 @@ def main():
     parser.add_argument("runa", type=Path)
     parser.add_argument("--out", type=Path, default=RUNA / "target/parity")
     parser.add_argument("--check", action="store_true")
+    parser.add_argument("--scale", type=float, default=1.0, help="the output's scale (default 1)")
     parser.add_argument("--welcome", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--score-only", action="store_true", help="reuse the screenshots in --out")
     args = parser.parse_args()
@@ -996,7 +1011,7 @@ def main():
 
     def capture(name, directory):
         try:
-            with Capture(name, directory, out, python, welcome=args.welcome) as c:
+            with Capture(name, directory, out, python, welcome=args.welcome, scale=args.scale) as c:
                 try:
                     if args.welcome:
                         c.shot("83-welcome", 3)
@@ -1020,7 +1035,8 @@ def main():
     if not args.score_only:
         # The welcome isn't for root. This is another user for the programs in there.
         other = [] if os.getuid() else ["unshare", "--user", "--map-user=1000", "--map-group=1000", "--"]
-        again = [sys.executable, __file__, str(args.gtk), str(args.runa), "--out", str(out), "--welcome"]
+        again = [sys.executable, __file__, str(args.gtk), str(args.runa), "--out", str(out), "--welcome",
+                 "--scale", str(args.scale)]
         saved = out / "failures.txt"
         saved.unlink(missing_ok=True)
         status = subprocess.run([*other, *again], check=False).returncode
@@ -1033,7 +1049,7 @@ def main():
     names, limits = [], []
     for name, state, crops, most in elements():
         try:
-            cut(out, name, state, crops)
+            cut(out, name, state, crops, args.scale)
         except OSError as error:
             failures.append(f"{name}: {error}")
             continue
