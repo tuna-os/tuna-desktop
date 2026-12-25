@@ -20,9 +20,10 @@ pub enum LayoutEvent {
     ColumnWidthAdjusted,
     WindowJoinedColumn,
     WindowLeftColumn,
-    /// The user slid the view along the strip, with the focus, the columns
-    /// and their widths as they were: drift keys, a swipe, or a window
-    /// dragged to the screen's edge and dropped back in its place.
+    /// The user slid the view along the strip: by drift keys or a swipe,
+    /// with the focus, the columns and their widths as they were, or by
+    /// holding a dragged window at the screen's edge (reported while it is
+    /// held, whatever the drop then does).
     ViewMoved,
     WorkspaceSwitched,
     /// Also when the view followed the window there.
