@@ -107,7 +107,7 @@ run by itself, so labelling never cancels a run in progress.
 | `tuna-ci-24.04` | check, desktop-proofs, grid-cancel-comparison, gtk-shell, gtk-shell-smoke, and the short coordination jobs native-reference-context, parity-ledger and docs-shots |
 | `tuna-ci-24.04`, whatever `CI_RUNNERS` | gate, select-lanes, ci-gate, pr-gate and ratchet (`&runner-light`; forks and `CI_LIGHT_RUNNERS=hosted` take `ubuntu-24.04`) |
 | `tuna-ci-26.04` | journey, orca-speech and package-proofs (the portal-security, remote-security, niri-parity, blur-parity and session-restore-gtk lanes) |
-| GitHub-hosted, always | arch-package, nix-package, fedora-package, aur-package, drm-smoke, hotplug (`ubuntu-26.04`), marlin-vm (pull requests: the primary lifecycle leg, which also runs the V-ORCA-* gates on Arch's Orca 51, the integration leg with the fresh-account and app-integration boots, and the automatic-timezone, native colour and explicit-sync legs; push, schedule and dispatch add both paired reference members), marlin-image (push, schedule and dispatch only), gdm51-native-package, colour-native (`ubuntu-24.04`; its HDR guest wants `/dev/kvm`, which the runner pods do not expose) |
+| GitHub-hosted, always | arch-package, nix-package, fedora-package, aur-package, drm-smoke, hotplug (`ubuntu-26.04`), marlin-vm (pull requests: the primary lifecycle leg, which also runs the V-ORCA-* gates on Arch's Orca 51, the integration leg with the fresh-account and app-integration boots, and the automatic-timezone, native colour and explicit-sync legs; push, schedule and dispatch add both paired reference members), marlin-image (push, schedule and dispatch only), gdm51-native-package, colour-native (`ubuntu-24.04`; its HDR guest wants `/dev/kvm`, which the runner pods do not expose), clouddrive-mount (`ubuntu-24.04`) |
 
 Why the always-hosted lanes stay hosted:
 
@@ -130,6 +130,8 @@ Why the always-hosted lanes stay hosted:
   --via-loopback`, i.e. loop devices and a privileged container, which is
   root on the node. KVM through KubeVirt's device plugin would work, the
   disk build would not.
+- **clouddrive-mount** makes real FUSE mounts, so it needs `/dev/fuse` and
+  the setuid `fusermount3`, and is kept out of the container fleet.
 - **marlin-image** builds the OCI image and, on `main`, pushes it to GHCR
   with a `packages: write` token. Publishing stays on GitHub's ephemeral VMs
   so a compromised long-lived node (or its shared image store) can never
@@ -290,10 +292,12 @@ it can affect:
   in `needs:`, because their admission steps require this run attempt's
   `check` to have succeeded; neither holds a runner while `check` runs
   (#2102). `gtk-shell` starts after its shards, which run beside `check`.
-  The `desktop-proofs` lane is two jobs. `desktop-proofs` starts beside
+  The `desktop-proofs` lane is three jobs. `desktop-proofs` starts beside
   `check` and runs `tuna-app-content` and `tuna-scroll-proof` on one shared
   build; each keeps its own step and artifact (`app-content-shots`,
   `scroll-proof-shots`) and runs even when an earlier proof failed.
+  `clouddrive-mount` also starts beside `check`, runs the cloud drive's FUSE
+  mount tests and uploads the artifact of that name.
   `grid-cancel-comparison` runs the grid-cancel comparison after `check`
   and uploads the artifact of that name.
 - Jobs install Ubuntu packages with `scripts/ci-apt-get`. When a mirror is
