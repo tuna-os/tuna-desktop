@@ -12,7 +12,7 @@ after a confirmation. Sharing lists the shares of the file in a dialog; it is
 read-only and cannot change who can see the file.
 
 Send to Cloud Drive copies local files into a chosen folder of a cloud drive,
-where the service's next sync uploads them. It never replaces a file, leaves
+where a later sync of the service uploads them, unless it holds local files. It never replaces a file, leaves
 the sources where they are and shares nothing.
 
 The menu is built on Files's UI thread, so it only reads the list of cloud
@@ -119,6 +119,11 @@ SHARES_CAVEAT = ("Only shares of this file itself are listed. Others may still h
                  "access, for example through a shared folder.")
 
 NOT_A_DRIVE_MESSAGE = "Choose a folder in a cloud drive."
+
+# What the service never uploads (crates/clouddrive/src/tree.rs): temporary
+# files, by name, and stand-ins of web-only items, by name and content.
+STAND_IN_SUFFIX = ".tuna-web"
+STAND_IN = b"Tuna Cloud Drives: this item opens in a web browser.\n"
 
 
 # --- checks -----------------------------------------------------------------
@@ -284,6 +289,19 @@ def in_background(fn, *args):
     return thread
 
 
+def never_uploaded(source):
+    """Whether a drive would not upload a copy of the file source."""
+    name = os.path.basename(source)
+    if name.startswith(".goutputstream-") or (
+            name.startswith(".tuna-clouddrive-") and name.endswith(".tmp")):
+        return True
+    if not name.endswith(STAND_IN_SUFFIX):
+        return False
+    descriptor = os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with open(descriptor, "rb") as read:
+        return read.read(len(STAND_IN) + 1) == STAND_IN
+
+
 def copy_new_file(source, target):
     """Copy the regular file source to target, which must not exist, through a
     temporary file beside it. Raises FileExistsError if target is there, also
@@ -318,8 +336,10 @@ def sent_message(copied, taken, failed):
     """The summary and the body for the outcome of a send, without names."""
     lines = []
     if copied:
-        lines.append(f"{files_text(copied)} copied to the drive folder and will "
-                     "upload at a later sync.")
+        # The drive may be holding new files until the person accepts them.
+        later = "It uploads" if copied == 1 else "They upload"
+        lines.append(f"{files_text(copied)} copied to the drive folder. {later} at a "
+                     "later sync unless the drive is holding local files.")
     if taken:
         lines.append(f"{files_text(taken)} not copied because the name is already taken.")
     if failed:
@@ -430,7 +450,7 @@ class CloudDrive:
             failed(error)
 
     def has_item(self, path):
-        """Whether the drive knows a file at path, which need not be on disk.
+        """Whether the drive knows a file or folder at path, which need not be on disk.
         Blocks; raises if the service does not say."""
         try:
             self.connection.call_sync(
@@ -469,8 +489,12 @@ class CloudDrive:
         for source in sources:
             target = os.path.join(folder, os.path.basename(source))
             try:
-                # A file that is only online has no local file to find.
-                if self.has_item(target):
+                if never_uploaded(source):
+                    failed += 1
+                    continue
+                # The service says nothing of what is on disk but no file, and
+                # what is only online is not there to find.
+                if os.path.lexists(target) or self.has_item(target):
                     raise FileExistsError
                 copy_new_file(source, target)
                 copied += 1

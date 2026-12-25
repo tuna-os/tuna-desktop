@@ -1290,12 +1290,6 @@ window.tuna-audio-device-selection {
   background-image: radial-gradient(ellipse farthest-corner at center, rgba(0, 0, 0, 0.5) 0%, rgba(0, 0, 0, 0.85) 100%);
 }
 
-/* The welcome dialog once an offer was opened: no lightbox of its own. */
-window.tuna-end-session.tuna-welcome-window {
-  background-color: #36363a;
-  background-image: none;
-}
-
 .tuna-end-session .modal-dialog,
 .tuna-audio-device-selection .modal-dialog,
 .tuna-close-dialog .modal-dialog {
@@ -1306,6 +1300,17 @@ window.tuna-end-session.tuna-welcome-window {
   box-shadow: 0 12px 8px 12px rgba(0, 0, 0, 0.03);
   font-family: "Adwaita Sans", "Cantarell", sans-serif;
   font-size: 11pt;
+}
+
+/* The welcome dialog set aside: an ordinary window, so the card fills it. */
+window.tuna-end-session.tuna-welcome-aside {
+  background-color: #36363a;
+  background-image: none;
+}
+
+.tuna-welcome-aside .modal-dialog {
+  border-radius: 0;
+  box-shadow: none;
 }
 
 .tuna-end-session .modal-dialog-content-box,

@@ -544,6 +544,7 @@ class Selection(unittest.TestCase):
         for path in ("scripts/tuna-blur-parity", "scripts/lib/tuna-blur-parity.py",
                      "tests/blur-reference/blur.js", "scripts/lib/background_effect_oracle.py",
                      "scripts/tuna-background-effect-proof", "scripts/tuna-toplevel-drag-proof",
+                     "scripts/tuna-toplevel-drag-firefox-proof",
                      "scripts/lib/tuna-background-effect-client.c"):
             self.assertEqual(pr(path), ["blur-parity", "arch-package"], path)
         self.assertIn("blur-parity", pr("crates/compositor/src/background_blur.rs"))
@@ -632,6 +633,8 @@ class Selection(unittest.TestCase):
         self.assertEqual(pr("scripts/lib/tuna-night-light-proof.sh"), ["journey", "gtk-shell"])
         self.assertEqual(pr("scripts/lib/tuna-night-light-pixels.py"),
                          ["journey", "gtk-shell", "arch-package", "marlin-vm"])
+        # The GTK proof part runs the menu close pixel check (G-TRANSIENT-CLOSE-CLOCK).
+        self.assertEqual(pr("scripts/lib/tuna-menu-close-pixels.py"), ["journey", "gtk-shell"])
         # The guest's /usr/libexec/tuna-datetime-proof (G-DATETIME-*).
         self.assertEqual(pr("scripts/lib/tuna-datetime-proof.py"),
                          ["arch-package", "marlin-image", "marlin-vm"])
@@ -1017,7 +1020,9 @@ class Selection(unittest.TestCase):
                      "crates/clouddrive/tests/contract.rs",
                      "share/systemd/user/tuna-clouddrive.service",
                      "share/gnome-shell/search-providers/org.tuna.CloudDrive.search-provider.ini",
-                     "share/applications/org.tuna.CloudDrive.desktop"):
+                     "share/applications/org.tuna.CloudDrive.desktop",
+                     "share/applications/org.tuna.CloudDrive.Open.desktop",
+                     "share/mime/packages/org.tuna.CloudDrive.xml"):
             for run in range(len(m.ROTATION)):
                 with self.subTest(path=path, run=run):
                     lanes = pr(path, run=run)
@@ -1343,6 +1348,10 @@ class Selection(unittest.TestCase):
             for run in range(len(m.ROTATION)):
                 with self.subTest(path=path, run=run):
                     self.assertIn("portal-security", pr(path, run=run))
+        # V-CAPTURE-SCREENSHOT compares its area picture with the same check.
+        for run in range(len(m.ROTATION)):
+            with self.subTest(run=run):
+                self.assertIn("marlin-vm", pr("scripts/lib/tuna_portal_area.py", run=run))
 
     def test_pointer_aids_run_the_two_output_leg(self):
         # D-A11Y-DWELL-OUTPUT (scripts/tuna-drm-dual, drm-smoke) proves the
@@ -1676,13 +1685,17 @@ class WorkflowSync(unittest.TestCase):
         self.assertIn(f'echo "{line}"', (ROOT / 'scripts/check-deb-clean-install').read_text())
         drive = 'cloud drive service: installed, not enabled'
         self.assertIn(f'echo "{drive}"', (ROOT / 'scripts/check-deb-clean-install').read_text())
-        both = f'{drive}\n{line}'
+        opener = 'cloud drive opener: installed'
+        self.assertIn(f'echo "{opener}"', (ROOT / 'scripts/check-deb-clean-install').read_text())
+        both = f'{drive}\n{opener}\n{line}'
         for output, status, passes, gates in (
                 (both, 0, True, ['G-IDENTITY-DEB', 'G-CLOUDDRIVE-DEB']),
                 (both, 1, False, []),
                 ('no such line', 0, False, []),
                 # #1977: without its own line there is no cloud drive gate.
-                (line, 0, False, ['G-IDENTITY-DEB'])):
+                (line, 0, False, ['G-IDENTITY-DEB']),
+                # #1979: the same gate needs the opener's files.
+                (f'{drive}\n{line}', 0, False, ['G-IDENTITY-DEB'])):
             with self.subTest(output=output, status=status), tempfile.TemporaryDirectory() as temp:
                 checker = Path(temp) / 'scripts/check-deb-clean-install'
                 checker.parent.mkdir()

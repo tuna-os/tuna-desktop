@@ -163,6 +163,19 @@ if grep -Eq "^[[:space:]]*\[Install\]" "$unit"; then fail "$unit has an [Install
 activation="$(grep -rlE "^(Name=org[.]tuna[.]CloudDrive|SystemdService=tuna-clouddrive[.]service)[[:space:]]*$" /usr/share/dbus-1 || true)"
 [ -z "$activation" ] || fail "the package activates the cloud drive service: $activation"
 echo "cloud drive service: installed, not enabled"
+# The opener of web-only items (#1979): their MIME type and the hidden entry
+# that handles it.
+mime=/usr/share/mime/packages/org.tuna.CloudDrive.xml
+entry=/usr/share/applications/org.tuna.CloudDrive.Open.desktop
+for path in "$mime" "$entry"; do
+    [ -f "$path" ] && [ ! -L "$path" ] || fail "invalid cloud drive opener file $path"
+    [ "$(stat -c "%u:%g %a" "$path")" = "0:0 644" ] || fail "$path not root-owned 0644"
+done
+grep -Fq "<glob pattern=\"*.tuna-web\"/>" "$mime" || fail "$mime does not name *.tuna-web"
+for line in "Exec=tuna-clouddrive open %f" "MimeType=application/x-tuna-web-item;" "NoDisplay=true"; do
+    grep -Fxq "$line" "$entry" || fail "$entry lacks $line"
+done
+echo "cloud drive opener: installed"
 # The identity service starts from its packaged activation file (#1547): the
 # first call on a private bus starts it, and without Online Accounts it
 # answers NoAccount. Keep this last: the bus tools it installs must not hide

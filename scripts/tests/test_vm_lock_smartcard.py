@@ -28,7 +28,7 @@ START = {"pam_service": "/usr/lib/pam.d/gdm-smartcard", "pam_service_owner": OWN
          "pam_modules": [["auth", "pam_faillock.so"], ["auth", "pam_pkcs11.so"]], "missing_modules": ["pam_pkcs11.so"],
          "enabled": True}
 LOAD = {"module": "pam_pkcs11.so", "uid": 0, "pid": 4100, "exe": "/usr/lib/gdm-session-worker"}
-CHOOSE = [("shift", "tab"), ("spc",), ("tab",), ("tab",), ("tab",), ("spc",)]
+CHOOSE = [("shift", "tab"), ("shift", "tab"), ("spc",), ("tab",), ("tab",), ("tab",), ("tab",), ("spc",)]
 
 
 class Session:
@@ -40,6 +40,7 @@ class Session:
         self.locked = self.curtain = self.enabled = False
         self.keyed, self.passwords, self.actions, self.log = [], [], [], []
         self.request, self.power_save_mode = 0, 3 if fault == "dark" else 0
+        self.focus, self.rows, self.menu = "entry", False, False
 
     def say(self, event, service, **extra):
         self.log.append("tuna-compositor: lock conversation " + json.dumps(
@@ -82,10 +83,28 @@ class Session:
         elif keys == ("esc",) and self.curtain:
             self.curtain = False
             self.ask_password()
-        elif self.keyed[-6:] == CHOOSE and self.fault != "misses-the-card":
-            self.choose_card()
+        elif keys in (("tab",), ("shift", "tab"), ("spc",)):
+            self.navigate(keys)
         elif keys == ("ctrl",):
             self.power_save_mode = 0
+
+    def navigate(self, keys):
+        """The hardware session's lock focus at 1280x800, the Power button
+        shown, as `actual_gtk_login_options_choose_the_smart_card` walks it."""
+        if keys != ("spc",):
+            if self.menu:
+                ring = ["power", "entry", "password", "card", "options"]
+            else:
+                ring = ["power", "suspend", "entry", "options"] if self.rows else ["entry", "options", "power"]
+            step = 1 if keys == ("tab",) else -1
+            self.focus = ring[(ring.index(self.focus) + step) % len(ring)]
+        elif self.focus == "power":
+            self.rows = not self.rows
+        elif self.focus == "options":
+            self.menu = not self.menu
+        elif self.focus == "card" and self.fault != "misses-the-card":
+            self.menu, self.focus = False, "entry"
+            self.choose_card()
 
     def answer_password(self, mark):
         self.passwords.append("question")

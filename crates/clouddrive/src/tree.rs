@@ -6,6 +6,7 @@ use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -27,6 +28,17 @@ pub const MAX_DEPTH: usize = 128;
 
 const TEMPORARY_PREFIX: &str = ".tuna-clouddrive-";
 const TEMPORARY_SUFFIX: &str = ".tmp";
+
+/// What the name of a stand-in ends with: a small file beside the path of a
+/// web-only item, which opens its page.
+const STAND_IN_SUFFIX: &str = ".tuna-web";
+/// All a stand-in holds: no address, account or token.
+const STAND_IN: &[u8] = b"Tuna Cloud Drives: this item opens in a web browser.\n";
+
+/// The digest of what a stand-in holds.
+pub fn stand_in_digest() -> Digest {
+    Sha256::digest(STAND_IN).into()
+}
 
 /// A checked path below the root: no empty, `.` or `..` component, no NUL,
 /// not absolute.
@@ -68,6 +80,24 @@ impl RelPath {
     pub fn parents(&self) -> impl Iterator<Item = Self> + '_ {
         let ends = self.0.match_indices('/').map(|(end, _)| end);
         ends.map(|end| Self(self.0[..end].to_owned()))
+    }
+
+    /// Where the stand-in of the item at this path goes, unless the name
+    /// would be too long.
+    pub fn stand_in(&self) -> Option<Self> {
+        let fits = self.split().1.len() + STAND_IN_SUFFIX.len() <= NAME_MAX;
+        fits.then(|| Self(format!("{}{STAND_IN_SUFFIX}", self.0)))
+    }
+
+    /// The path of the item a stand-in at this path is for, if it has the
+    /// name of one.
+    pub fn stood_for(&self) -> Option<Self> {
+        Self::new(self.0.strip_suffix(STAND_IN_SUFFIX)?)
+    }
+
+    /// Whether the name is that of a stand-in. Its content decides the rest.
+    pub fn has_stand_in_name(&self) -> bool {
+        self.0.ends_with(STAND_IN_SUFFIX)
     }
 
     fn split(&self) -> (Option<&str>, &str) {
@@ -254,14 +284,121 @@ impl Tree {
         Ok(Self { root, device })
     }
 
-    /// Whether the root has no entries at all.
+    /// Whether the folder at `path` is still the root that was opened.
+    pub fn is_at(&self, path: &Path) -> bool {
+        match (path.symlink_metadata(), fstat(&self.root)) {
+            (Ok(found), Ok(root)) => found.dev() == root.st_dev && found.ino() == root.st_ino,
+            _ => false,
+        }
+    }
+
+    /// Whether the root holds nothing but stand-ins and folders of them: none
+    /// of that is content of an account.
     pub fn is_empty(&self) -> io::Result<bool> {
-        for entry in Dir::read_from(&self.root)? {
-            if !matches!(entry?.file_name().to_bytes(), b"." | b"..") {
-                return Ok(false);
+        Ok(self.entries_if_only_stand_ins(&self.root, 0)?.is_some())
+    }
+
+    /// The number of entries of `folder`, if each is a stand-in or a folder
+    /// that is not empty and passes this too.
+    fn entries_if_only_stand_ins(
+        &self,
+        folder: &OwnedFd,
+        depth: usize,
+    ) -> io::Result<Option<usize>> {
+        let mut entries = 0;
+        for entry in Dir::read_from(folder)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            if matches!(name.to_bytes(), b"." | b"..") {
+                continue;
+            }
+            let Ok(name) = name.to_str() else {
+                return Ok(None);
+            };
+            let stat = statat(folder, name, AtFlags::SYMLINK_NOFOLLOW)?;
+            let ours = match FileType::from_raw_mode(stat.st_mode) {
+                FileType::Directory if depth < MAX_DEPTH && stat.st_dev == self.device => {
+                    let flags =
+                        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+                    // One that cannot be read may hold anything.
+                    openat(folder, name, flags, Mode::empty())
+                        .map_err(io::Error::from)
+                        .and_then(|below| self.entries_if_only_stand_ins(&below, depth + 1))
+                        .is_ok_and(|below| below.is_some_and(|below| below > 0))
+                }
+                _ => {
+                    name.ends_with(STAND_IN_SUFFIX)
+                        && read_in(folder, name)
+                            .and_then(digest_of)
+                            .is_ok_and(|digest| digest == stand_in_digest())
+                }
+            };
+            if !ours {
+                return Ok(None);
+            }
+            entries += 1;
+        }
+        Ok(Some(entries))
+    }
+
+    /// Creates a stand-in at `path`, and its folders, unless something is
+    /// there. It appears complete or not at all: a part of one would pass for
+    /// a file of the user's.
+    pub fn add_stand_in(&self, path: &RelPath) -> io::Result<()> {
+        // Looked for first, so that nothing is written for one that is there.
+        match self.folder(path, false) {
+            Ok(folder) => match statat(&folder, path.split().1, AtFlags::SYMLINK_NOFOLLOW) {
+                Err(Errno::NOENT) => {}
+                Ok(_) => return Ok(()),
+                Err(error) => return Err(error.into()),
+            },
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        let mut temporary = self.temporary(path)?;
+        temporary.file.write_all(STAND_IN)?;
+        temporary.file.sync_all()?;
+        match renameat_with(
+            &temporary.folder,
+            temporary.name.as_str(),
+            &temporary.folder,
+            path.split().1,
+            RenameFlags::NOREPLACE,
+        ) {
+            Ok(()) => temporary.armed = false,
+            Err(Errno::EXIST) => {}
+            Err(error) => return Err(error.into()),
+        }
+        Ok(())
+    }
+
+    /// Removes the folder at `path` if it holds nothing but empty folders, so
+    /// that no content can be lost. Says whether it is gone.
+    pub fn remove_empty_folders(&self, path: &RelPath) -> bool {
+        let removed = || -> io::Result<()> {
+            let parent = self.folder(path, false)?;
+            self.remove_empty_below(&parent, path.split().1, 0)
+        };
+        removed().is_ok()
+    }
+
+    fn remove_empty_below(&self, parent: &OwnedFd, name: &str, depth: usize) -> io::Result<()> {
+        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let folder = openat(parent, name, flags, Mode::empty())?;
+        if depth >= MAX_DEPTH || fstat(&folder)?.st_dev != self.device {
+            return Err(io::Error::other("the folder is left alone"));
+        }
+        for entry in Dir::read_from(&folder)? {
+            let entry = entry?;
+            let below = entry.file_name();
+            if !matches!(below.to_bytes(), b"." | b"..") {
+                // Anything but a folder ends this.
+                let below = below.to_str().map_err(io::Error::other)?;
+                self.remove_empty_below(&folder, below, depth + 1)?;
             }
         }
-        Ok(true)
+        // Fails if something appeared meanwhile.
+        Ok(unlinkat(parent, name, AtFlags::REMOVEDIR)?)
     }
 
     /// Finds the regular files below the root, without following a symlink,

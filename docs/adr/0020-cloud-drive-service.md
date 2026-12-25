@@ -39,8 +39,8 @@ talks to a storage service sits behind a Rust trait and can be replaced.
   conflict copy is signalled and uploaded by the next sync, unless it is held
   (below).
 - Disabling an account must never discard unsynced local changes without
-  asking. So far nothing is discarded at all: the files stay where they are
-  (Accounts, below).
+  asking. So far nothing is discarded at all: the files stay where they are,
+  and the service only says how many were left unsynced (Accounts, below).
 - Remote names are untrusted. Absolute paths, `..`, empty components and NUL
   are rejected, and no symlink below the root is followed.
 
@@ -50,7 +50,7 @@ interface `org.tuna.CloudDrive1`. Paths are absolute local paths in UTF-8.
 | Member | Signature | Meaning |
 | --- | --- | --- |
 | `ListFolders` | `() → a(ss)` | Each drive's name and local root |
-| `GetState` | `s → s` | `online-only`, `syncing`, `synced`, `web-only` or `error` |
+| `GetState` | `s → s` | `online-only`, `syncing`, `synced`, `web-only` or `error` of a file; `folder` for a folder of the last listing that is not on disk |
 | `Pin` | `s → ()` | Sync the file now and keep it on this device |
 | `FreeUpSpace` | `s → ()` | Drop the pin and the local content |
 | `GetWebUrl` | `s → s` | The `https` address of the file's page on the service |
@@ -63,6 +63,7 @@ interface `org.tuna.CloudDrive1`. Paths are absolute local paths in UTF-8.
 | `ListHeld` | `s → as` | The held files (Held local files, below) of the folder with this root, sorted, as its last completed sync found them; empty before one |
 | `AcceptLocalFiles` | `sas → ()` | Lift the hold of the folder with this root, if the paths are exactly what `ListHeld` returns now, in any order |
 | `HeldFilesChanged` (signal) | `s` | `ListHeld` of the folder with this root would now return something else than before |
+| `UnsyncedCounted` (signal) | `sx` | The folder with this root was closed because its account was removed or has Files switched off; how many of its files are not known to be on the server, or -1 if that cannot be told (Accounts, below) |
 | `GetPauseReason` | `() → s` | `user`, `metered` or `power-saver`, or empty if not paused |
 | `ItemStateChanged` (signal) | `ss` | Path, new state |
 | `ConflictCreated` (signal) | `ss` | Path of the file, path of the conflict copy |
@@ -176,7 +177,8 @@ store or a rejected one, holds new local files.
   - Proved only against a stand-in service (`G-CLOUD-DRIVES-HELD`, the
     `cloud_drives_*` tests), and users see nothing until something starts the
     service.
-- A drive that starts with an empty folder holds nothing. If the core cannot
+- A drive that starts with an empty folder, or one with only stand-ins of
+  web-only items (below), holds nothing. If the core cannot
   tell whether the folder is empty, the drive does not open.
 
 **Stored records.** `Drive::with_store` keeps what must survive a restart in
@@ -298,6 +300,23 @@ at all.
 - *Disabled or removed.* The account is not opened. Its folder, store and
   remembered name stay, so no local change is lost, and it goes on where it was
   when it is enabled again.
+- *Left unsynced.* When a running service closes a drive because its account is
+  gone from GOA's list or has Files switched off, `UnsyncedCounted` gives the
+  folder's root and a number, with no file names or account details. It deletes,
+  moves and uploads nothing.
+  - Counted are the files whose content differs from the last content both
+    sides agreed on, or that never had one: new and changed files, conflict
+    copies and held files. A change made only on the server does not count,
+    and neither does a stand-in for a web-only item.
+  - The count uses the folder and the drive's records, not the engine. It waits
+    for the drive's running operation and delays no other drive. The account's
+    next drive is opened only after the signal.
+  - It is -1, never 0, if the folder is no longer in its place, the folder or a
+    file in it cannot be read (also a name that is not UTF-8), or the drive's
+    store was rejected when it was opened.
+  - A drive closed for another reason (the account needs attention or accepts
+    any certificate, its address or user name changed) signals nothing, and
+    neither does a restart of GOA or the end of the service.
 - *Changes.* `follow` subscribes to GOA's signals, then lists the accounts. A signal
   that an object, a property or the owner of GOA's name changed only leads to a new
   listing, half a second later for all signals up to then. What it says about an
@@ -323,8 +342,14 @@ at all.
   - A folder added while the service is paused starts paused. The pause is kept
     without any folder too.
 - Limits:
-  - Nothing asks about unsynced changes when an account is disabled or removed. They
-    simply stay on disk.
+  - Nothing asks what to do with unsynced changes when an account is disabled or
+    removed. The shell tells their number (Shell integration, below), and they stay
+    on disk.
+  - Nothing is signalled for an account that changed while the service was not
+    running, or whose drive was already closed, for example because it needed
+    attention, when it was removed. The signal is sent once and not kept.
+  - The number does not say that the folder can be deleted: what the scan leaves
+    out (symlinks, special and temporary files) and empty folders are not in it.
   - No signal tells that the folders changed. `StatusChanged` comes only if the
     overall status is another one then.
   - An account that could not be opened, for example without a password, is tried
@@ -400,6 +425,47 @@ The engine says which items are like that; the core knows no provider's types.
   the pin it had before. `FreeUpSpace` drops such an old pin.
 - The store does not hold the kind: the next listing tells it again.
 
+*Stand-ins.* So that Files has something to open, a listing puts a small file
+beside each web-only item, at `<name>.tuna-web`. The item's own path stays as
+above.
+
+- It holds one fixed line, with no address, account or token. It is written to a
+  temporary file and renamed into place without replacing anything, so no
+  symlink is followed. None is made if anything local has the name, the remote
+  has a file or folder of it, or the name would be too long.
+- A file with that suffix that holds exactly that line is a stand-in: it is never
+  uploaded or made into a conflict copy, and it is not on the remote, so neither
+  Recent nor search lists it. With any other content it is an ordinary file.
+  So is a file of the remote that itself holds the line, once it is synced.
+- It is removed only while it still holds the line, after a complete listing in
+  which its item is gone or no longer web-only, or the remote has the stand-in's
+  name. A listing that fails, or that a folder vanished from, removes none.
+- `GetState` of a stand-in is `web-only` and `GetWebUrl` gives the item's
+  address, so Open in Browser and Copy Link work on it. `Pin` and `FreeUpSpace`
+  fail with `WebOnly`.
+- A folder that holds only stand-ins, and folders of them, counts as empty, so it
+  does not make a drive without a store hold local files.
+- So that a folder made for a stand-in does not block a later file of its name, a
+  complete listing removes empty folders: those a removed stand-in leaves where
+  the remote has no folder any more, and any where the remote has a file. Only a
+  folder with nothing but empty folders in it is removed, whoever made it.
+
+*Opening by default.* `share/mime/packages/org.tuna.CloudDrive.xml` names
+`*.tuna-web` as `application/x-tuna-web-item`, and the hidden entry
+`org.tuna.CloudDrive.Open.desktop` handles it with `tuna-clouddrive open %f`.
+That asks the running service for `GetWebUrl`, without starting one, and gives
+the `https` address to `gio open` as one argument, without a shell. On failure it
+exits non-zero and shows one notification with a fixed text, without the path,
+the address or the error. The .deb, Arch and Fedora packages install both files.
+
+- Limits: the only real engine (WebDAV) reports no web-only items yet, so no
+  stand-in appears for a real account. This has **not been tried in a running
+  Nautilus**. Version History and Sharing on a stand-in find no file. A folder
+  made for a stand-in can stay, empty, if the stand-in was removed while the
+  remote still had the folder: a drive that lost its store then holds local
+  files. A copy of a stand-in under
+  another name in the drive is removed by the next complete listing.
+
 **Files menu (#1979).** `share/nautilus-python/extensions/tuna-clouddrive.py`, a
 nautilus-python plugin, adds Open in Browser, Copy Link, Version History and
 Sharing to Files, and Send to Cloud Drive for local files. The first two use
@@ -445,12 +511,22 @@ Sharing to Files, and Send to Cloud Drive for local files. The first two use
 - The files are copied in a thread. Each is written to a new `.goutputstream-*`
   file in the folder, which the drive's scan leaves out, and then hard-linked to
   its name, which never replaces a file; the temporary name is removed, also
-  after a failure. A name is taken if there is a local entry, or if `GetState`
-  knows a file there, as a file that is only online has no local entry. If
-  `GetState` fails otherwise, the file is not copied. Sources are only read.
+  after a failure. A name is taken if there is a local entry of any kind, or if
+  `GetState` knows a file or folder there, as what is only online has no local
+  entry. If `GetState` fails otherwise, the file is not copied. What a drive
+  never uploads is not copied either and counts as failed: a stand-in, and a
+  `.goutputstream-*` or `.tuna-clouddrive-*.tmp` file. Sources are only read.
   Nothing is shared.
+- Limit: `GetState` knows what is only online from the listings since the service
+  started. Before the first successful one, as when offline or paused since the
+  start, such a name passes for free. A file copied over an online-only file is
+  then kept as a conflict copy, and one in the place of an online-only folder
+  fails each sync until it is moved. Nothing is lost, but the person was not told
+  that the name was taken.
 - One notification counts the files copied, those whose name is taken and those
-  that failed, and says that the copied ones will upload at a later sync. No file
+  that failed, and says that the copied ones upload at a later sync unless the
+  drive is holding local files: a drive that does uploads new files only after
+  `AcceptLocalFiles`, and the plugin does not ask whether it does. No file
   name or path is in it or in the log.
 - The .deb, Arch and Fedora packages install the plugin, in
   `/usr/share/nautilus-python/extensions/`; nautilus-python stays optional.
@@ -549,12 +625,10 @@ and `RestoreVersion` restores one.
 
 Later slices of #1979:
 
-1. Opening a web-only item in the browser by default. This needs placeholders on
-   disk: so far the core only refuses to download it.
-2. Share: creating, changing and removing shares (Share, below). Listing them
+1. Share: creating, changing and removing shares (Share, below). Listing them
    is done. The rest changes who can see a file, so it needs its own security
    review.
-3. A Send to target that other apps can use through a share portal. Files can
+2. A Send to target that other apps can use through a share portal. Files can
    now send into a drive folder. This repository has no share portal; other apps
    can save into the drive folder with their file chooser.
 
@@ -731,12 +805,21 @@ search and, for the service only, Recent:
    opens and, while it knows of none, at each `StatusChanged`. Proved in the
    nested shell against a stub service.
 2. Done, except Sign in again, which waits for the next account slice:
-   notifications for conflicts, with Show Conflict, and for errors. Conflicts share one
+   notifications for conflicts, with Show Conflict, for errors and for what was
+   left unsynced. Conflicts share one
    notification that counts the files until the user closes or uses it. The shell
    reads the folders again first and ignores a conflict that is not below one of
    them. An error is told once, until everything is up to date or the service
    leaves. Limits: a conflict signalled while the shell is not running is not
    shown, and an error names no file or drive. Proved like the tile.
+   - *Left unsynced.* For `UnsyncedCounted`, a notification gives the number, or
+     says for -1 that it could not be checked, and says that the files stay in
+     the folder on this device. It names the folder by the last part of its
+     root, shown like a held path, because the drive is no longer listed. It
+     shows without a tile and stays when the service leaves. A new signal for
+     the same root replaces it, and 0 only takes it back. It has no action.
+     Limit: a count signalled while the shell is not running is not shown.
+     Proved like the tile (`G-CLOUD-DRIVES-UNSYNCED`, `cloud_drives_unsynced_*`).
 3. Done: automatic pause on metered connections and in power-saver mode. The
    service has it, with an override and the reason over D-Bus (Overall status and
    pause, above). The unchecked tile shows the reason ("Metered",
@@ -821,7 +904,7 @@ open call, not a file on disk.
 
 **Next slices**, in order:
 
-1. Asking about unsynced changes when an account is disabled or removed.
+1. The choice to remove the folder of an account that was disabled or removed.
 2. A file watch that wakes the timer, so that a local change syncs soon.
 3. Placeholders on disk, and the document portal.
 4. Emblems and conflict notifications in Files.
@@ -909,14 +992,14 @@ For the service itself:
   CI records it as `G-CLOUDDRIVE-PLACEHOLDER`, `G-CLOUDDRIVE-PIN`,
   `G-CLOUDDRIVE-CONFLICT`, `G-CLOUDDRIVE-RESTART`, `G-CLOUDDRIVE-NEWFILE`,
   `G-CLOUDDRIVE-WEB-URL`, `G-CLOUDDRIVE-VERSIONS`, `G-CLOUDDRIVE-SHARES`,
-  `G-CLOUDDRIVE-WEB-ONLY`,
+  `G-CLOUDDRIVE-WEB-ONLY`, `G-CLOUDDRIVE-WEB-OPEN`,
   `G-CLOUDDRIVE-FILES-MENU`, `G-CLOUDDRIVE-FILES-VERSIONS`,
   `G-CLOUDDRIVE-FILES-SHARES`, `G-CLOUDDRIVE-FILES-SEND`, `G-CLOUDDRIVE-WEBDAV`,
   `G-CLOUDDRIVE-WEBDAV-VERSIONS`, `G-CLOUDDRIVE-RESTORE`,
   `G-CLOUDDRIVE-WEBDAV-RESTORE`, `G-CLOUDDRIVE-STATUS`,
   `G-CLOUDDRIVE-SCHEDULE`, `G-CLOUDDRIVE-AUTO-PAUSE`, `G-CLOUDDRIVE-ACCOUNT`,
-  `G-CLOUDDRIVE-ACCOUNT-LIVE`, `G-CLOUDDRIVE-SERVICE` and `G-CLOUDDRIVE-HELD`
-  (listing and accepting held files) for ledger row
+  `G-CLOUDDRIVE-ACCOUNT-LIVE`, `G-CLOUDDRIVE-SERVICE`, `G-CLOUDDRIVE-HELD`
+  (listing and accepting held files) and `G-CLOUDDRIVE-CLOSED-UNSYNCED` for ledger row
   [P-EX-CLOUDDRIVE](../parity/P-EX-CLOUDDRIVE.md). The Files menu tests run the
   plugin's own functions with PyGObject; only the launcher, the clipboard, the two
   dialogs, the folder chooser and, for Sharing and Send to Cloud Drive, the

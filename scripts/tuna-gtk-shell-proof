@@ -32,7 +32,7 @@
 #   (Tuna's Super+? keyboard shortcuts overlay, live bindings) only.
 #   --welcome-only runs panel readiness, G-WELCOME-DIALOG, G-WELCOME-ONCE,
 #   G-WELCOME-TOUR, G-TUNA-TOUR, G-WELCOME-OFFERS, G-WELCOME-NO-TOUR,
-#   G-SHELL-RESTART-IN-PLACE and G-SHELL-STABLE only (#1196).
+#   G-SHELL-RESTART-IN-PLACE and G-SHELL-STABLE only (#1196, #3057).
 #   --keyboard-routes-only runs panel readiness and the P-A11Y-02 keyboard
 #   route gates (G-PANEL-MENU-KEYS, G-CTRL-ALT-TAB, G-APP-GRID-HOME-END,
 #   G-NOTIFICATION-KEYS, G-SCREENSHOT-CTRL-C) only.
@@ -155,7 +155,8 @@
 #   #1038; scripts/lib/tuna-airplane-kbd-proof.sh) and G-SHELL-STABLE only.
 #   --cloud-drives-only runs panel readiness, G-QS-CLOUD-DRIVES,
 #   G-QS-CLOUD-DRIVES-REASON, G-QS-CLOUD-DRIVES-ABSENT,
-#   G-CLOUD-DRIVES-NOTIFY and G-CLOUD-DRIVES-HELD (Tuna's Cloud Drives
+#   G-CLOUD-DRIVES-NOTIFY, G-CLOUD-DRIVES-HELD and
+#   G-CLOUD-DRIVES-UNSYNCED (Tuna's Cloud Drives
 #   tile, notifications and held files dialog,
 #   clicked with real input against an emulated cloud drive service,
 #   P-EX-CLOUDDRIVE, #1978;
@@ -394,6 +395,9 @@
 #               dialog from a banner or the menu, and only a click on
 #               Upload accepts them, with exactly the listed paths
 #               (emulated service and file manager)
+#   G-CLOUD-DRIVES-UNSYNCED (--cloud-drives-only) a notification tells what
+#               a switched off or removed account left unsynced, without a
+#               tile and after the service leaves (emulated service)
 #   G-GL-WINDOW      a GTK window on the GL renderer maps and paints
 #                    (linux-dmabuf, #89)
 #   G-WAYLAND-INFO   wayland-info lists every global GNOME 51's Mutter
@@ -904,9 +908,12 @@
 #                  window menu faded in and closed over 150 ms (#501)
 #   G-TRANSIENT-CLOSE-CLOCK a panel menu leaves the accessible tree at
 #                  once (Escape, one outside click) while the compositor
-#                  draws BoxPointer's close, sampled on the proof clock;
+#                  draws BoxPointer's close, sampled on the proof clock
+#                  as state and, for the date menu, rendered pixels;
 #                  reopening replaces the close; a button hidden under
 #                  its menu closes it unanimated (#501)
+#   G-TRANSIENT-OPEN-CLOCK the date menu's BoxPointer open in rendered
+#                  pixels, 75 ms in on the proof clock (#3021)
 #   A11Y-GOLDEN    the panel, calendar, quick settings and overview
 #                  accessible trees match tests/a11y/ (#71)
 #   G-FOCUS-RING   real Ctrl+Alt+Tab and Tab light GNOME 51's focus fill
@@ -1074,8 +1081,9 @@
 #                    goes back to Windowed and the user's window (#2015)
 #   G-MOSAIC-TOUR-OFFER the first switch to Mosaic offers its tour on such a
 #                    card; Skip is remembered and the next switch offers
-#                    nothing; the shortcuts overlay's button starts the tour
-#                    by keyboard (#2015)
+#                    nothing; the tour taken from the card has Super+Return
+#                    until it ends; the shortcuts overlay's button starts the
+#                    tour by keyboard (#2015)
 #   G-SCROLL-WS-NAME the panel shows the active workspace's GNOME
 #                    workspace-names entry after Activities, in scroll
 #                    mode only, and follows a workspace switch (#2006)
@@ -2499,6 +2507,14 @@ DESKTOP
 case "$stub \$*" in flatpak\ *org.tunaos.Agents* | gnome-control-center\ * | omp\ *) ;; *) exit 0 ;; esac
 echo "\$*" >>"$ARTIFACTS/$stub-launched"
 STUB
+        # Settings opens a real window, for the click that has to reach it.
+        if [ "$stub" = gnome-control-center ]; then
+            cat >>"$tour_share/bin/$stub" <<STUB
+echo \$\$ >"$ARTIFACTS/settings-window.pid"
+TUNA_TEST_APP_ID=tuna-welcome-settings TUNA_TEST_CLICK_LOG="$ARTIFACTS/settings-clicks" \\
+    exec "$PY" "$ROOT/scripts/lib/tuna-test-window.py" "Settings Stub"
+STUB
+        fi
         chmod +x "$tour_share/bin/$stub"
     done
     PATH="$tour_share/bin:$PATH"

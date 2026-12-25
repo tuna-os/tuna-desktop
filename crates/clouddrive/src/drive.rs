@@ -4,6 +4,9 @@
 //! ([`Drive::new`]). A local file without a record is new: [`Drive::sync`]
 //! finds and uploads it. If the remote has the name too, the two are compared
 //! and, if they differ, the local one is kept as a conflict copy.
+//!
+//! A web-only item has a stand-in beside its path, `<name>.tuna-web`, which
+//! opens its page. It is not a file of the drive: it is never uploaded.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -17,7 +20,7 @@ use url::Url;
 
 use crate::engine::{Engine, EngineError, ItemKind, Revision, Share, ShareKind, Version};
 use crate::store::{Base, Entries, Entry, Store};
-use crate::tree::{Digest, Exactly, Hashing, RelPath, Removal, Tree, MAX_DEPTH};
+use crate::tree::{stand_in_digest, Digest, Exactly, Hashing, RelPath, Removal, Tree, MAX_DEPTH};
 
 /// How often one sync starts over because the remote changed under it.
 const ATTEMPTS: usize = 4;
@@ -39,6 +42,8 @@ pub enum ItemState {
     /// The last sync failed for a reason other than being offline, or a local
     /// file is in the place of a web-only item.
     Error,
+    /// A folder of the remote that is not on disk. No file can take its name.
+    Folder,
 }
 
 /// The state of a whole drive. The first that applies is the drive's, and the
@@ -213,6 +218,10 @@ impl Record {
 struct Listing {
     files: BTreeSet<RelPath>,
     folders: BTreeSet<RelPath>,
+    /// Those of `files` that are web-only.
+    web_only: BTreeSet<RelPath>,
+    /// A folder went away while the listing ran, so it may lack items.
+    partial: bool,
     /// Names that are not safe to use as local ones.
     rejected: Vec<String>,
 }
@@ -244,6 +253,8 @@ pub struct Drive {
     operation: Mutex<Option<Store>>,
     /// Never held during a transfer, so states can be read meanwhile.
     records: Mutex<Records>,
+    /// The folders of the last listing, none before the first.
+    remote_folders: Mutex<BTreeSet<RelPath>>,
     rejected_store: Option<PathBuf>,
     /// New local files are not uploaded. Changed only by an operation.
     held: AtomicBool,
@@ -271,7 +282,7 @@ fn parse(path: &str) -> Result<RelPath, DriveError> {
 
 /// `url` as parsed, if it is an absolute `https` address with a host and
 /// without a user name or password.
-fn safe_web_url(url: &str) -> Option<String> {
+pub(crate) fn safe_web_url(url: &str) -> Option<String> {
     // The parser would drop some of these silently.
     if url.contains(|c: char| c.is_whitespace() || c.is_control()) {
         return None;
@@ -311,6 +322,7 @@ impl Drive {
             engine,
             operation: Mutex::default(),
             records: Mutex::default(),
+            remote_folders: Mutex::default(),
             found_held: Mutex::default(),
             rejected_store: None,
             paused: AtomicBool::default(),
@@ -419,12 +431,18 @@ impl Drive {
     }
 
     /// The state of a file, noticing a local change since the last sync.
+    /// [`ItemState::Folder`] for a folder of the last listing with nothing
+    /// local at its path.
     pub fn state(&self, path: &str) -> Result<ItemState, DriveError> {
         let path = parse(path)?;
+        if self.stood_for(&path).is_some() {
+            return Ok(ItemState::WebOnly);
+        }
         let local = self.tree.digest(&path);
         match (lock(&self.records).get(&path), local) {
             (Some(record), local) => Ok(record.state(local)),
             (None, Ok(Some(_))) => Ok(ItemState::Syncing),
+            (None, Ok(None)) if lock(&self.remote_folders).contains(&path) => Ok(ItemState::Folder),
             (None, Ok(None)) => Err(DriveError::NotFound),
             (None, Err(error)) => Err(error.into()),
         }
@@ -484,9 +502,11 @@ impl Drive {
     }
 
     /// The address of a file's page on the storage service. Transfers and
-    /// records nothing, and does not wait for a running operation.
+    /// records nothing, and does not wait for a running operation. For the
+    /// stand-in of a web-only item it is the item's.
     pub fn web_url(&self, path: &str) -> Result<String, DriveError> {
         let path = parse(path)?;
+        let path = self.stood_for(&path).unwrap_or(path);
         let url = self
             .contact(self.engine.web_url(path.as_str()))?
             .ok_or(DriveError::NoWebUrl)?;
@@ -620,7 +640,7 @@ impl Drive {
             };
             let mut paths: BTreeSet<_> = lock(&self.records).keys().cloned().collect();
             let mut new = scan.files.clone();
-            new.retain(|path| !paths.contains(path));
+            new.retain(|path| !paths.contains(path) && !self.is_stand_in(path));
             if self.local_files_held() {
                 report.held = new.iter().map(|path| path.as_str().to_owned()).collect();
             } else {
@@ -675,15 +695,117 @@ impl Drive {
         *lock(&self.found_held) = Some(held);
     }
 
+    /// How many local files have content that is not known to be on the
+    /// remote: those that differ from their base or have none, such as new
+    /// files, conflict copies and held files. Waits for the running operation,
+    /// then asks the engine nothing and changes nothing. `None` if that cannot
+    /// be told: the folder or a file in it cannot be read, or the store was
+    /// [rejected](Self::rejected_store).
+    ///
+    /// What the [scan](Self::sync) leaves out, such as symlinks and temporary
+    /// files, is not counted, and neither are stand-ins.
+    pub fn unsynced_files(&self) -> Option<usize> {
+        let _operation = lock(&self.operation);
+        if self.rejected_store.is_some() || !self.tree.is_at(&self.root) {
+            return None;
+        }
+        let scan = self.tree.scan();
+        if !scan.problems.is_empty() {
+            return None;
+        }
+        let mut unsynced = 0;
+        for path in scan.files {
+            // `None`: deleted since the scan.
+            if let Some(local) = self.tree.digest(&path).ok()? {
+                if self.is_stand_in_content(&path, &local) {
+                    continue;
+                }
+                let records = lock(&self.records);
+                let base = records.get(&path).and_then(|record| record.base.as_ref());
+                unsynced += usize::from(base.is_none_or(|base| base.digest != local));
+            }
+        }
+        Some(unsynced)
+    }
+
     /// Whether a file that is not on the remote has content to upload. One
     /// that cannot be read has not: syncing it gives the error.
     fn would_upload(&self, path: &RelPath) -> bool {
         let Ok(Some(local)) = self.tree.digest(path) else {
             return false;
         };
+        if self.is_stand_in_content(path, &local) {
+            return false;
+        }
         let records = lock(&self.records);
         let base = records.get(path).and_then(|record| record.base.as_ref());
         base.is_none_or(|base| base.digest != local)
+    }
+
+    /// Whether `content` at `path` makes it a stand-in. A file synced with
+    /// exactly this content is one of the remote's, and not.
+    fn is_stand_in_content(&self, path: &RelPath, content: &Digest) -> bool {
+        path.has_stand_in_name()
+            && *content == stand_in_digest()
+            && lock(&self.records)
+                .get(path)
+                .and_then(|record| record.base.as_ref())
+                .is_none_or(|base| base.digest != *content)
+    }
+
+    fn is_stand_in(&self, path: &RelPath) -> bool {
+        path.has_stand_in_name()
+            && matches!(self.tree.digest(path), Ok(Some(local)) if self.is_stand_in_content(path, &local))
+    }
+
+    /// The item that the file at `path` stands in for, if it is a stand-in
+    /// and the remote has no file of its own name.
+    fn stood_for(&self, path: &RelPath) -> Option<RelPath> {
+        let remote = lock(&self.records)
+            .get(path)
+            .is_some_and(|record| record.remote.is_some());
+        path.stood_for()
+            .filter(|_| !remote && self.is_stand_in(path))
+    }
+
+    /// Removes the stand-ins that a listing shows to be out of date, and adds
+    /// those that are missing. So that no folder made for one is in the way of
+    /// a later file, empty folders go too: those of a removed stand-in that the
+    /// remote no longer has, and any where it has a file. Best effort: what
+    /// cannot be made or removed fails nothing.
+    fn place_stand_ins(&self, listing: &Listing, sink: Sink) {
+        let taken = |path: &RelPath| listing.files.contains(path) || listing.folders.contains(path);
+        if !listing.partial {
+            for path in self.tree.scan().files {
+                let Some(item) = path.stood_for() else {
+                    continue;
+                };
+                let wanted = listing.web_only.contains(&item) && !taken(&path);
+                if !wanted
+                    && self.is_stand_in(&path)
+                    && matches!(self.remove(&path, &stand_in_digest(), sink), Ok(true))
+                {
+                    let parents: Vec<_> = path.parents().collect();
+                    // Innermost first, up to the first one that stays.
+                    for folder in parents.iter().rev() {
+                        if listing.folders.contains(folder)
+                            || !self.tree.remove_empty_folders(folder)
+                        {
+                            break;
+                        }
+                    }
+                }
+            }
+            // Also if the stand-in went before the remote folder did.
+            for path in &listing.files {
+                self.tree.remove_empty_folders(path);
+            }
+        }
+        for path in listing.web_only.iter().filter_map(RelPath::stand_in) {
+            if !taken(&path) {
+                let _ = self.tree.add_stand_in(&path);
+            }
+        }
     }
 
     /// Always keep on this device: syncs the file now, downloading it if
@@ -699,6 +821,9 @@ impl Drive {
         };
         let mut before = None;
         let result = self.saving(&mut store, || {
+            if self.stood_for(&path).is_some() {
+                return Err(DriveError::WebOnly);
+            }
             self.sync_item(&path, true, sink)?;
             // No record: the remote deleted it.
             before = Some(set(true).ok_or(DriveError::NotFound)?);
@@ -719,6 +844,9 @@ impl Drive {
     }
 
     fn drop_content(&self, path: &RelPath, sink: Sink) -> Result<(), DriveError> {
+        if self.stood_for(path).is_some() {
+            return Err(DriveError::WebOnly);
+        }
         if let Some(local) = self.tree.digest(path)? {
             let synced = match lock(&self.records).get(path).and_then(|r| r.base.as_ref()) {
                 Some(base) if base.digest == local => base.revision.clone(),
@@ -836,7 +964,10 @@ impl Drive {
         let result = self.list_folders(sink);
         let failed = !matches!(result, Ok(_) | Err(EngineError::Offline));
         self.listing_failed.store(failed, Ordering::Relaxed);
-        Ok(result?)
+        let listing = result?;
+        lock(&self.remote_folders).clone_from(&listing.folders);
+        self.place_stand_ins(&listing, sink);
+        Ok(listing)
     }
 
     fn list_folders(&self, sink: Sink) -> Result<Listing, EngineError> {
@@ -847,7 +978,10 @@ impl Drive {
             let listed = self.contact(self.engine.list(name));
             let items = match listed {
                 // Deleted since its parent was listed.
-                Err(EngineError::NotFound) if folder.is_some() => continue,
+                Err(EngineError::NotFound) if folder.is_some() => {
+                    listing.partial = true;
+                    continue;
+                }
                 listed => listed?,
             };
             for item in items {
@@ -866,6 +1000,7 @@ impl Drive {
                     ItemKind::WebOnly => {
                         self.mark_web_only(&path);
                         self.report(&path, sink);
+                        listing.web_only.insert(path.clone());
                         listing.files.insert(path);
                     }
                     ItemKind::File(revision) => {
@@ -958,8 +1093,20 @@ impl Drive {
     }
 
     fn sync_once(&self, path: &RelPath, fetch: bool, sink: Sink) -> Result<(), DriveError> {
-        let local = self.tree.digest(path)?;
+        let mut local = self.tree.digest(path)?;
         let remote = self.remote_revision(path)?;
+        if let Some(content) = local.filter(|local| self.is_stand_in_content(path, local)) {
+            // A stand-in is not the user's: nothing to upload or to keep.
+            if remote.is_none() {
+                lock(&self.records).remove(path);
+                return Ok(());
+            }
+            // The remote has a file of this name, which takes its place.
+            if !self.remove(path, &content, sink)? {
+                return Ok(());
+            }
+            local = None;
+        }
         let (pinned, base) = match lock(&self.records).get(path) {
             Some(record) => (
                 record.pinned,

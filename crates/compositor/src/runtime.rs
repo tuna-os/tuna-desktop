@@ -4076,6 +4076,8 @@ impl Runtime {
                 crate::windows::SessionMode::Gnome => "gnome",
             },
             "strip_offset": self.manager.strip_offset(),
+            // Each strip's output, workspace, offset and columns (ADR 0019).
+            "strips": self.manager.strips_summary(),
             // What the top bar's position bar is told (#2010).
             "strip_view_position": self.manager.strip_view_position(&self.state),
             // Tabbed columns (`Super+W`): whether the focused column shows
@@ -7776,12 +7778,11 @@ impl Runtime {
             match self.overview_dragged() {
                 Some((id, _)) => scene.previews.retain(|p| p.id != id),
                 // The preview the drawn scene hovers keeps its hover
-                // while the pointer is on its close button.
-                None => crate::overview::grow_hovered_holding(
-                    &mut scene,
-                    self.manager.pointer_pos(),
-                    self.overview_motion.hovered(),
-                ),
+                // while the pointer is on its close button, and while
+                // its leave delay runs.
+                None => self
+                    .overview_motion
+                    .grow_published(&mut scene, self.manager.pointer_pos()),
             }
             let list: Vec<tuna_shell_control::PreviewInfo> = scene
                 .previews

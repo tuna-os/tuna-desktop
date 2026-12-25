@@ -489,7 +489,9 @@ idle or sleep lock), origin loss or unlock cancels the conversation.
   worker, not the compositor or the private helper, holds the reader; a finger
   that does not match stays locked and is asked again, a finger that matches
   unlocks with no password typed, and without enrolled prints nothing claims
-  the reader and the password unlocks. An fprintd that vanishes mid-scan (the
+  the reader and the password unlocks. Around the first match, the login
+  keyring the password login unlocked stays unlocked in the same daemon with
+  no prompt; the gate never locks it. An fprintd that vanishes mid-scan (the
   mock stopped, the real service still masked) leaves the session locked and
   the password unlocks; the returned mock is verified against on the next
   lock. That is not a USB reader unplugged.
@@ -519,18 +521,19 @@ idle or sleep lock), origin loss or unlock cancels the conversation.
   which has `XDG_RUNTIME_DIR` from `pam_systemd`. Tuna sends nothing to the
   keyring itself.
 
-- `scripts/tuna-vm-lane` V-LOCK-USER-SWITCH (marlin-vm, KVM, CI only,
-  source-built image; `scripts/lib/vm_lock_user_switch.py`): Switch User…
-  locks the session and goes to GDM's login window. The same user's password
-  is verified there over GDM's re-authentication channel; a wrong one leaves
-  the session locked and the right one returns to the same logind session and
-  compositor, unlocked. It does not run on the published image: its login
-  screen is GNOME Shell's until tunaOS enables the Tuna greeter
-  ([greeter.md](../greeter.md)).
-- `scripts/tuna-vm-lane` V-LOCK-SECOND-USER (same image and limits;
-  `scripts/lib/vm_lock_second_user.py`): a second account logs in at that
-  login window while the first session stays locked, then switches back. Its
-  password does not unlock the first session; the first user's does.
+- `scripts/tuna-vm-lane` V-LOCK-USER-SWITCH (marlin-vm, KVM, CI only;
+  `scripts/lib/vm_lock_user_switch.py`): Switch User… locks the session and
+  goes to GDM's login window. The same user's password is verified there over
+  GDM's re-authentication channel; a wrong one leaves the session locked and
+  the right one returns to the same logind session and compositor, unlocked.
+  It runs on the source-built image, and is wired for a published image that
+  ships the Tuna greeter ([greeter.md](../greeter.md)), from the first release
+  whose harness contains that; no published run has happened yet.
+- `scripts/tuna-vm-lane` V-LOCK-SECOND-USER (marlin-vm, KVM, CI only,
+  source-built image; `scripts/lib/vm_lock_second_user.py`): a second account
+  logs in at that login window while the first session stays locked, then
+  switches back. Its password does not unlock the first session; the first
+  user's does.
 - `crates/compositor/tests/auth_owner_runtime.rs`
   `actual_main_runtime_smartcard_through_pam` (emulated `pam_sss`, no sssd,
   reader or card): the actual runtime and private helper; no card, a blocked
@@ -618,10 +621,12 @@ idle or sleep lock), origin loss or unlock cancels the conversation.
 
 Not covered: smart-card unlock on an installed image (the installed
 `gdm-smartcard` cannot run, V-LOCK-SMARTCARD-MISSING), real readers and the
-real fprintd daemon, real smart cards, sssd and PIN pads, a choice list from a real GDM, web login through a real
-GDM, sssd or identity provider, a passkey through a real GDM and sssd or with a
-real FIDO2 key, SSSD's smart card through a real GDM and sssd or with a real
-card or keypad, SSSD's password mechanism (not relayed on the lock), the login
-keyring after an unlock without the password (fingerprint, smart card, web
-login or passkey) or without GDM (the private helper), and installed PAM stacks,
-the keyring's among them, on the published image.
+real fprintd daemon, real smart cards, sssd and PIN pads, a choice list from a
+real GDM, web login through a real GDM, sssd or identity provider, a passkey
+through a real GDM and sssd or with a real FIDO2 key, SSSD's smart card
+through a real GDM and sssd or with a real card or keypad, SSSD's password
+mechanism (not relayed on the lock), a login keyring locked before a
+fingerprint unlock (V-LOCK-FPRINT, with fprintd and the reader emulated,
+covers only one already unlocked), the login keyring after a smart-card, web
+login or passkey unlock or without GDM (the private helper), and installed PAM
+stacks, the keyring's among them, on the published image.

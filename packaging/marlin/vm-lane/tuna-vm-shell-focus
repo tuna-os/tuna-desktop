@@ -23,7 +23,7 @@ import sys
 import time
 
 PUBLIC_LABELS = {"Search", "Disks", "Take Screenshot", "Settings", "Lock", "Power Off Menu", "Mute", "Volume",
-                 "Run a Command"}
+                 "Run a Command", "Cancel", "Log Out"}
 PUBLIC_ROLES = {"entry", "text", "push button", "slider", "frame"}
 # End-session mode alone reads countdown/title labels. GNOME 51 personalizes
 # Log Out using AccountsService; accept only that account's exact name and

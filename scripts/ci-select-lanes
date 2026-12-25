@@ -333,7 +333,8 @@ CODE_OWNED = [
     ("crates/shell-control-schema/src/features/static_blur.rs", ["blur-parity"]),
     # Its lockscreen effects on the wire (G-SHELL-BLUR-LOCK-EFFECTS).
     ("crates/shell-control-schema/src/features/lock_effects.rs", ["blur-parity"]),
-    # A real browser's tab drag runs only there (G-TOPLEVEL-DRAG-BROWSER);
+    # Real browsers' tab drags run only there (G-TOPLEVEL-DRAG-BROWSER and
+    # -FIREFOX);
     # gtk-shell's G-TOPLEVEL-DRAG drives a probe client. The jump to
     # another output needs two: hotplug's D-TOPLEVEL-DRAG-MONITOR.
     ("crates/compositor/src/toplevel_drag.rs", ["blur-parity"]),
@@ -706,6 +707,7 @@ OWNED = [
     ("scripts/lib/tuna-window-lifecycle-client.py", ["gtk-shell"]),
     ("scripts/lib/tuna-x11-icon-geometry-client.py", ["gtk-shell"]),
     ("scripts/lib/tuna-x11-modal-client.py", ["gtk-shell"]),
+    ("scripts/lib/tuna-x11-lifecycle-client.py", ["gtk-shell"]),
     ("tests/gnome-reference/motion-reference.json", ["gtk-shell"]),
     # G-WORKSPACE-SLIDE-GNOME51 (#596).
     ("tests/gnome-reference/workspace-motion-reference.json", ["gtk-shell"]),
@@ -784,6 +786,9 @@ OWNED = [
     # the installed V-NIGHT-LIGHT.
     ("scripts/lib/tuna-night-light-proof.sh", ["gtk-shell", "journey"]),
     ("scripts/lib/tuna-night-light-pixels.py", ["gtk-shell", "journey", "marlin-vm"]),
+    # The rendered menu close and open checks (G-TRANSIENT-CLOSE-CLOCK,
+    # G-TRANSIENT-OPEN-CLOCK), run by the GTK shell proof's part 1.
+    ("scripts/lib/tuna-menu-close-pixels.py", ["gtk-shell", "journey"]),
     ("docs/walkthrough*", ["gtk-shell"]),
     ("scripts/tuna-journey", ["journey"]),
     ("scripts/tuna-release", ["journey"]),
@@ -828,12 +833,17 @@ OWNED = [
     ("share/gnome-shell/search-providers/org.tuna.CloudDrive.search-provider.ini",
      ["journey", "arch-package", "desktop-proofs"]),
     ("share/applications/org.tuna.CloudDrive.desktop", ["journey", "arch-package", "desktop-proofs"]),
+    # The opener of web-only items and their MIME type (#1979): packaged the
+    # same way; journey's clean install checks them (G-CLOUDDRIVE-DEB).
+    ("share/applications/org.tuna.CloudDrive.Open.desktop",
+     ["journey", "arch-package", "desktop-proofs"]),
+    ("share/mime/packages/org.tuna.CloudDrive.xml", ["journey", "arch-package", "desktop-proofs"]),
     # The attended-help invitation library (#1825): its contract test records
     # G-ASSIST-* there, and nothing installs it.
     ("crates/assist/*", ["desktop-proofs"]),
-    # Its LAN transport, discovery and host service (#1825, ADR 0023 steps 3a
-    # to 3b-ii-a): G-ASSIST-LAN-* and G-ASSIST-SERVICE there, and nothing
-    # installs it either.
+    # Its LAN transport, discovery and service (#1825, ADR 0023 steps 3a and
+    # 3b): G-ASSIST-LAN-* and G-ASSIST-SERVICE* there, and nothing installs it
+    # either.
     ("crates/assisted/*", ["desktop-proofs"]),
     # The identity service (#1547): the packages build and install it,
     # desktop-proofs runs the built daemon (G-IDENTITY-*), and journey starts
@@ -955,7 +965,7 @@ OWNED = [
     ("scripts/lib/tuna-portal-filechooser-*", ["portal-security"]),
     ("scripts/lib/tuna-portal-interactive-ui.py", ["portal-security"]),
     ("scripts/lib/tuna-portal-pick-color.py", ["portal-security"]),
-    ("scripts/lib/tuna_portal_area.py", ["portal-security"]),
+    ("scripts/lib/tuna_portal_area.py", ["portal-security", "marlin-vm"]),
     ("tests/portal-reference/*", ["portal-security"]),
     ("scripts/tuna-remote-security", ["remote-security"]),
     ("tests/remote-desktop-reference/*", ["remote-security"]),
@@ -988,6 +998,8 @@ OWNED = [
     # The real-Chromium xdg_toplevel_drag journey (G-TOPLEVEL-DRAG-BROWSER,
     # #364): that lane's image holds the browser.
     ("scripts/tuna-toplevel-drag-proof", ["blur-parity"]),
+    # Its Firefox sibling (G-TOPLEVEL-DRAG-FIREFOX), in the same image.
+    ("scripts/tuna-toplevel-drag-firefox-proof", ["blur-parity"]),
     # The real-GTK session restore gate (G-SESSION-RESTORE-GTK*, #1631):
     # its harness and the pinned GTK 4.23.2 build.
     ("scripts/tuna-session-restore-gtk-proof", ["session-restore-gtk"]),

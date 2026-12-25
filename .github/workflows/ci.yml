@@ -536,6 +536,7 @@ jobs:
       - run: python3 scripts/tests/test_explicit_sync_vm.py
       # The real-browser xdg_toplevel_drag proof's parsing and geometry checks (#1742).
       - run: python3 scripts/tests/test_toplevel_drag_proof.py
+      - run: python3 scripts/tests/test_toplevel_drag_firefox_proof.py
       - run: python3 scripts/tests/test_portal_area.py
       # The gtk-office-suite qualification lane reporter (#1757).
       - run: python3 scripts/tests/test_office_suite_lane.py
@@ -718,6 +719,7 @@ jobs:
       - run: python3 scripts/lib/tuna-wellbeing-action-proof-tests.py
       - run: python3 scripts/lib/tuna-wellbeing-probe-bind-tests.py
       - run: python3 scripts/lib/night-light-pixels-tests.py
+      - run: python3 scripts/lib/menu-close-pixels-tests.py
       - run: python3 scripts/lib/xkeycode-tap-tests.py
       - run: /usr/bin/python3 scripts/tests/test_night_light_reader_contract.py
       - name: Check benchmark export provenance and owned resource cleanup
@@ -932,7 +934,8 @@ jobs:
           grep -Fxq 'identity service: packaged D-Bus activation OK (WhoAmI answers NoAccount)' "$RUNNER_TEMP/identity-deb/clean-install.log"
           printf '%s\n' 'G-IDENTITY-DEB pass On a clean Ubuntu 26.04 install of the .deb, the packaged D-Bus activation file starts tuna-identityd, and WhoAmI answers NoAccount without Online Accounts' > "$RUNNER_TEMP/identity-deb/assertions.txt"
           grep -Fxq 'cloud drive service: installed, not enabled' "$RUNNER_TEMP/identity-deb/clean-install.log"
-          printf '%s\n' 'G-CLOUDDRIVE-DEB pass On a clean Ubuntu 26.04 install of the .deb, tuna-clouddrive and its user unit are installed, and nothing enables or starts the service' >> "$RUNNER_TEMP/identity-deb/assertions.txt"
+          grep -Fxq 'cloud drive opener: installed' "$RUNNER_TEMP/identity-deb/clean-install.log"
+          printf '%s\n' 'G-CLOUDDRIVE-DEB pass On a clean Ubuntu 26.04 install of the .deb, tuna-clouddrive, its user unit, and the MIME type and desktop entry that open web-only items are installed, and nothing enables or starts the service' >> "$RUNNER_TEMP/identity-deb/assertions.txt"
       # The cloud drive's Files plugin as the .deb installs it, on a stand-in
       # bus (#1979). After the step above, which starts the assertions file.
       - name: Test the packaged Nautilus cloud drive plugin
@@ -1897,7 +1900,7 @@ jobs:
             && cargo test --locked -p tuna-compositor --test windows layout_events_ > "$RUNNER_TEMP/scroll-layout-settings/tour-events.log" 2>&1 \
             && grep -q '^test result: ok. 20 passed' "$RUNNER_TEMP/scroll-layout-settings/tour-events.log" \
             && cargo test --locked -p tuna-compositor --test windows mosaic_events_ > "$RUNNER_TEMP/scroll-layout-settings/mosaic-tour-events.log" 2>&1 \
-            && grep -q '^test result: ok. 14 passed' "$RUNNER_TEMP/scroll-layout-settings/mosaic-tour-events.log" \
+            && grep -q '^test result: ok. 15 passed' "$RUNNER_TEMP/scroll-layout-settings/mosaic-tour-events.log" \
             && cargo test --locked -p tuna-compositor --lib strip_dbus::tests:: > "$RUNNER_TEMP/scroll-layout-settings/strip-dbus.log" 2>&1 \
             && grep -Eq '^test result: ok\. [1-9][0-9]* passed' "$RUNNER_TEMP/scroll-layout-settings/strip-dbus.log" \
             && cargo test --locked -p tuna-compositor --lib wm_preferences::tests::strip_scripting_is_off_by_default_and_followed_live -- --exact > "$RUNNER_TEMP/scroll-layout-settings/strip-scripting.log" 2>&1 \
@@ -2005,6 +2008,8 @@ jobs:
             the_versions_of_a_file_are_listed_without_a_download_over_the_bus \
             a_web_only_item_opens_in_the_browser_and_is_never_downloaded_over_the_bus \
             the_files_menu_opens_and_copies_the_web_address_over_the_bus \
+            a_stand_in_opens_in_the_browser_over_the_bus \
+            a_stand_in_that_cannot_be_opened_is_told_without_naming_it_over_the_bus \
             the_files_menu_lists_and_restores_versions_over_the_bus \
             the_files_menu_lists_shares_over_the_bus \
             the_files_menu_sends_a_file_into_a_drive_over_the_bus \
@@ -2025,8 +2030,9 @@ jobs:
             a_version_is_restored_over_the_bus \
             a_webdav_version_is_restored_over_the_bus \
             held_files_are_listed_and_upload_once_accepted_over_the_bus \
-            a_refused_acceptance_of_held_files_uploads_nothing_over_the_bus > "$RUNNER_TEMP/clouddrive/test.log" 2>&1 \
-            && grep -q '^test result: ok. 30 passed' "$RUNNER_TEMP/clouddrive/test.log"; then
+            a_refused_acceptance_of_held_files_uploads_nothing_over_the_bus \
+            an_account_switched_off_or_removed_tells_what_was_left_unsynced_over_the_bus > "$RUNNER_TEMP/clouddrive/test.log" 2>&1 \
+            && grep -q '^test result: ok. 33 passed' "$RUNNER_TEMP/clouddrive/test.log"; then
             cat "$RUNNER_TEMP/clouddrive/test.log"
             printf '%s\n' 'G-CLOUDDRIVE-PLACEHOLDER pass A listed cloud item is online-only over D-Bus and has no local content' > "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-PIN pass Pin keeps content readable offline; free up space drops it, but never unsynced changes' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
@@ -2036,7 +2042,8 @@ jobs:
             printf '%s\n' 'G-CLOUDDRIVE-WEB-URL pass GetWebUrl returns the web address of an online-only item without downloading it, and names each refusal' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-VERSIONS pass ListVersions returns the earlier versions of an online-only item, newest first, without downloading it, and names each refusal' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-SHARES pass ListShares returns the shares of a file on a WebDAV test server shaped like Nextcloud with one GET and without a link or token, downloads nothing, and names each refusal' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
-            printf '%s\n' 'G-CLOUDDRIVE-WEB-ONLY pass An item without bytes is web-only, has a web address, and Pin refuses it without creating a file' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+            printf '%s\n' 'G-CLOUDDRIVE-WEB-ONLY pass An item without bytes is web-only, has a web address, and Pin refuses it without downloading it; only its stand-in is on disk' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+            printf '%s\n' 'G-CLOUDDRIVE-WEB-OPEN pass tuna-clouddrive open gives the web address of a web-only item, named by its stand-in file, to gio open without a download, and on failure shows a fixed notification' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-FILES-MENU pass The Files plugin offers Open in Browser and Copy Link only below a cloud folder, and both get the web address without a download' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-FILES-VERSIONS pass The Files plugin lists the versions of a file and, once confirmed, restores one, and a file with unsynced changes is refused and left as it was' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-FILES-SHARES pass The Files plugin gets the shares of a file over D-Bus without a download, says that others may still have access also when the list is empty, and names a file that cannot be shared' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
@@ -2052,6 +2059,7 @@ jobs:
             printf '%s\n' 'G-CLOUDDRIVE-ACCOUNT-LIVE pass Without a service restart, an account switched on in a stand-in for Online Accounts gets a synced folder, which is not listed while Files is switched off, keeps an edit made then, and uploads it once Files is on again' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-SERVICE pass The built service process gives an account in a stand-in for Online Accounts a folder synced with a WebDAV test server, goes on with it after a restart, pauses on a metered connection, ends with the session bus, and refuses to run twice' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-HELD pass ListHeld lists the held files after a sync, AcceptLocalFiles uploads them and keeps both versions of a differing one, and a refused call uploads nothing' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+            printf '%s\n' 'G-CLOUDDRIVE-CLOSED-UNSYNCED pass Removing an account or switching its Files off in a stand-in for Online Accounts signals how many files of its folder are not known to be on the server, or that this cannot be told, deletes nothing, and says nothing when a drive closes for another reason' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
           else
             cat "$RUNNER_TEMP/clouddrive/test.log"
             exit 1
@@ -2132,8 +2140,8 @@ jobs:
             cat "$RUNNER_TEMP/assist/test.log"
             exit 1
           fi
-      # LAN pairing over that handshake, mDNS discovery and the host side of
-      # tuna-assisted (#1825, ADR 0023 steps 3a to 3b-ii-a), on loopback and a
+      # LAN pairing over that handshake, mDNS discovery and both sides of
+      # tuna-assisted (#1825, ADR 0023 steps 3a and 3b), on loopback and a
       # private bus, with no multicast. It proves nothing about what reaches a
       # network.
       - name: Verify attended-help pairing over the LAN transport
@@ -2189,9 +2197,32 @@ jobs:
             service::tests::a_caller_that_leaves_the_bus_ends_its_invitation \
             service::tests::the_service_stopping_ends_the_invitation \
             service::tests::a_signing_failure_claims_nothing \
+            service::tests::a_helper_pairs_with_the_host_the_person_chose \
+            service::tests::a_wrong_code_fails_after_exactly_one_run \
+            service::tests::an_unknown_id_or_a_malformed_code_starts_no_run \
+            service::tests::another_connection_cannot_browse_list_or_pair \
+            service::tests::a_caller_that_leaves_the_bus_ends_browsing \
+            service::tests::the_service_stopping_ends_browsing \
+            service::tests::a_contested_host_is_reported_as_contested \
+            service::tests::one_pairing_runs_at_a_time_and_stopping_ends_it \
+            service::tests::browsing_without_an_account_or_a_local_network_is_refused \
+            service::tests::a_caller_that_leaves_the_bus_ends_its_pairing \
+            service::tests::the_service_stopping_ends_its_pairing \
+            service::tests::stopping_while_the_host_signs_still_reports_the_pairing \
+            service::tests::stopping_after_the_claim_still_reports_the_pairing \
+            service::tests::the_service_stopping_waits_for_a_run_the_host_may_claim \
+            service::tests::cancelling_refuses_a_helper_in_a_run \
+            service::tests::a_caller_that_leaves_refuses_a_helper_in_a_run \
+            service::tests::the_service_stopping_refuses_a_helper_in_a_run \
+            service::tests::cancelling_after_a_claim_keeps_the_pairing \
+            service::tests::a_helper_listens_on_every_subnet_it_shares_with_the_host_and_nowhere_else \
+            service::tests::a_helper_pairs_when_one_of_two_shared_addresses_does_not_answer \
+            wire::tests::an_endpoint_on_subnets_listens_on_their_addresses_and_nowhere_else \
+            interfaces::tests::every_interface_gets_a_place_before_any_gets_a_second \
+            interfaces::tests::places_left_over_go_to_ipv4_first \
             interfaces::tests::only_connected_broadcast_interfaces_that_are_no_tunnel_are_listened_on \
             interfaces::tests::only_local_network_addresses_are_listened_on > "$RUNNER_TEMP/assist/service.log" 2>&1 \
-            && grep -q '^test result: ok. 11 passed' "$RUNNER_TEMP/assist/service.log"; then
+            && grep -q '^test result: ok. 34 passed' "$RUNNER_TEMP/assist/service.log"; then
             cat "$RUNNER_TEMP"/assist/lan.log "$RUNNER_TEMP"/assist/discovery.log "$RUNNER_TEMP"/assist/announce.log "$RUNNER_TEMP"/assist/service.log
             printf '%s\n' 'G-ASSIST-LAN-PAIR pass Over loopback with direct addresses, two endpoints pair and each gets the identity key of the other' >> "$RUNNER_TEMP/assist/assertions.txt"
             printf '%s\n' 'G-ASSIST-LAN-WRONG-CODE pass A wrong code does not pair and spends an attempt, and five end the invitation' >> "$RUNNER_TEMP/assist/assertions.txt"
@@ -2201,7 +2232,8 @@ jobs:
             printf '%s\n' 'G-ASSIST-LAN-FILTER pass Relay URLs and addresses outside the local subnets are dropped, the host list is capped, and a second endpoint key for one invitation is warned about' >> "$RUNNER_TEMP/assist/assertions.txt"
             printf '%s\n' 'G-ASSIST-LAN-ANNOUNCE pass A host publishes its invitation identifier and addresses under our service name, and stops when the invitation stops waiting; no multicast is used' >> "$RUNNER_TEMP/assist/assertions.txt"
             printf '%s\n' 'G-ASSIST-LAN-DISCOVERY pass Discovery events add, update and remove listed hosts, malformed identifiers are ignored, and a copied identifier stays warned about' >> "$RUNNER_TEMP/assist/assertions.txt"
-            printf '%s\n' 'G-ASSIST-SERVICE pass On a private bus with a stand-in identity service and mDNS, org.tunaos.Assist1 invites, pairs over loopback and tells only its caller; it ends when the caller leaves, and listens only on local-network addresses' >> "$RUNNER_TEMP/assist/assertions.txt"
+            printf '%s\n' 'G-ASSIST-SERVICE pass On a private bus with a stand-in identity service and mDNS, org.tunaos.Assist1 invites, pairs over loopback and tells only its caller; it ends when the caller leaves, refusing a helper in a run unless the invitation is already claimed, and listens only on local-network addresses' >> "$RUNNER_TEMP/assist/assertions.txt"
+            printf '%s\n' 'G-ASSIST-SERVICE-HELPER pass On a private bus with a stand-in identity service and discovery, org.tunaos.Assist1 lists hosts, flags a contested one and pairs over loopback with the chosen host in one run per call; an unknown id, a malformed code and another connection start no run, browsing and pairing end with their caller, the host is sent the refusal, a pairing the host may have made is still reported, and the helper listens only on the local subnets it shares with the host' >> "$RUNNER_TEMP/assist/assertions.txt"
           else
             cat "$RUNNER_TEMP"/assist/*.log
             exit 1
@@ -3822,6 +3854,8 @@ jobs:
       # tab detaches, drops, reattaches and cancels through xdg_toplevel_drag
       # on the same packaged compositor (#364). It runs whether or not the
       # background-effect capture passed, for eight minutes at most.
+      # G-TOPLEVEL-DRAG-FIREFOX does the same journey with Fedora's Firefox,
+      # which uses a plain wl_data_device drag, in a run of its own.
       - name: Compare background blur with GNOME 51
         id: blur-parity
         if: ${{ !cancelled() && steps.candidate.outcome == 'success' && contains(fromJSON(needs.select-lanes.outputs.lanes), 'blur-parity') }}

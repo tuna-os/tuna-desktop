@@ -8,7 +8,7 @@ Owns org.tuna.CloudDrive on the session bus and serves, from
 org.tuna.CloudDrive1 (docs/adr/0020-cloud-drive-service.md), the members
 the shell uses: ListFolders, GetStatus, GetPauseReason, SetPaused,
 PauseReasonChanged, StatusChanged, ConflictCreated, ListHeld,
-AcceptLocalFiles and HeldFilesChanged. It starts up to
+AcceptLocalFiles, HeldFilesChanged and UnsyncedCounted. It starts up to
 date, without a folder and with nothing held. AcceptLocalFiles releases the
 held files if the paths are those listed, and fails with HeldChanged if not. SetPaused changes the state and the reason:
 "user" for true, none for false. As the real service does,
@@ -21,7 +21,8 @@ comm=COMM" (the caller's process, from the bus).
 org.tuna.Proof.Fixture.Set(STATE, FILES, FOLDERS) sets all of it the way
 the service would on its own, but not the pause reason, which
 SetPauseReason(REASON) sets alone. Conflict(FILE, COPY) sends
-ConflictCreated, and Hold(ROOT, PATHS) sets the held files of a folder. All are logged as "fixture".
+ConflictCreated, Hold(ROOT, PATHS) sets the held files of a folder, and
+Unsynced(ROOT, FILES) sends UnsyncedCounted. All are logged as "fixture".
 """
 import sys
 import time
@@ -52,6 +53,7 @@ XML = """
       <arg type="s" direction="in"/><arg type="as" direction="in"/>
     </method>
     <signal name="HeldFilesChanged"><arg type="s"/></signal>
+    <signal name="UnsyncedCounted"><arg type="s"/><arg type="x"/></signal>
     <signal name="PauseReasonChanged"><arg type="s"/></signal>
     <signal name="StatusChanged"><arg type="s"/><arg type="u"/></signal>
     <signal name="ConflictCreated"><arg type="s"/><arg type="s"/></signal>
@@ -64,6 +66,9 @@ XML = """
     <method name="SetPauseReason"><arg type="s" direction="in"/></method>
     <method name="Hold">
       <arg type="s" direction="in"/><arg type="as" direction="in"/>
+    </method>
+    <method name="Unsynced">
+      <arg type="s" direction="in"/><arg type="x" direction="in"/>
     </method>
     <method name="Conflict">
       <arg type="s" direction="in"/><arg type="s" direction="in"/>
@@ -157,6 +162,8 @@ def fixture_call(c, sender, path, iface, method, params, invocation):
         set_held(*params.unpack())
     elif method == "Conflict":
         session.emit_signal(None, PATH, CLOUD, "ConflictCreated", params)
+    elif method == "Unsynced":
+        session.emit_signal(None, PATH, CLOUD, "UnsyncedCounted", params)
     elif method == "SetPauseReason":
         set_reason(params.unpack()[0])
     else:

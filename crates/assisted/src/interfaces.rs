@@ -15,11 +15,11 @@ const RUNNING: u32 = 0x40;
 const NO_ARP: u32 = 0x80;
 
 /// The local-network subnets of this machine's interfaces, at most
-/// [`MAX_ADDRESSES`]: a helper keeps no more.
+/// [`MAX_ADDRESSES`]: a helper keeps no more. See [`share`] for which.
 pub(crate) fn lan_subnets() -> Vec<Subnet> {
-    netdev::get_interfaces()
+    let interfaces = netdev::get_interfaces()
         .iter()
-        .flat_map(|interface| {
+        .map(|interface| {
             // Only TUN and TAP devices have this file. A TAP device has the
             // flags of an Ethernet card, but is usually a tunnel.
             let tun = Path::new("/sys/class/net")
@@ -34,8 +34,23 @@ pub(crate) fn lan_subnets() -> Vec<Subnet> {
                 .collect();
             usable(interface.flags, tun, &addresses)
         })
-        .take(MAX_ADDRESSES)
-        .collect()
+        .collect();
+    share(interfaces)
+}
+
+/// At most [`MAX_ADDRESSES`] of each interface's subnets: one of every
+/// interface first, so that one with many addresses cannot leave another out,
+/// then the rest. IPv4 comes first in both rounds.
+fn share(mut interfaces: Vec<Vec<Subnet>>) -> Vec<Subnet> {
+    let v6 = |subnet: &Subnet| subnet.address().is_ipv6();
+    for subnets in &mut interfaces {
+        // Stable: the order within a family is kept.
+        subnets.sort_by_key(v6);
+    }
+    let firsts = interfaces.iter().filter_map(|s| s.first());
+    let mut rest: Vec<_> = interfaces.iter().flat_map(|s| s.iter().skip(1)).collect();
+    rest.sort_by_key(|subnet| v6(subnet));
+    firsts.chain(rest).take(MAX_ADDRESSES).copied().collect()
 }
 
 /// The subnets of one interface that may be listened on. The interface must
@@ -123,5 +138,37 @@ mod tests {
         }
         let boundless = [(address("192.168.1.2"), 0)];
         assert_eq!(usable(ETHERNET, false, &boundless), []);
+    }
+
+    fn subnets(addresses: &[&str]) -> Vec<Subnet> {
+        let subnet = |text: &&str| Subnet::new(address(text), 24);
+        addresses.iter().map(subnet).collect()
+    }
+
+    #[test]
+    fn every_interface_gets_a_place_before_any_gets_a_second() {
+        let crowded: Vec<_> = (1..=9).map(|n| format!("10.0.{n}.1")).collect();
+        let crowded: Vec<_> = crowded.iter().map(String::as_str).collect();
+        let interfaces = vec![
+            subnets(&crowded),
+            subnets(&["fd00::1", "192.168.1.2"]),
+            subnets(&["fd00::2"]),
+        ];
+        let shared = share(interfaces);
+        assert_eq!(shared.len(), MAX_ADDRESSES);
+        // One each, IPv4 first, then the rest.
+        let first = subnets(&["10.0.1.1", "192.168.1.2", "fd00::2", "10.0.2.1"]);
+        assert_eq!(shared[..4], first);
+    }
+
+    #[test]
+    fn places_left_over_go_to_ipv4_first() {
+        let interfaces = vec![
+            subnets(&["10.0.0.1", "fd00::1"]),
+            Vec::new(),
+            subnets(&["192.168.1.2", "192.168.2.2"]),
+        ];
+        let expected = subnets(&["10.0.0.1", "192.168.1.2", "192.168.2.2", "fd00::1"]);
+        assert_eq!(share(interfaces), expected);
     }
 }

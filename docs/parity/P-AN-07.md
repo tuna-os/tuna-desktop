@@ -31,9 +31,18 @@
 - cargo:the_app_grid_swap_morphs_out_sine_over_250_ms
 - cargo:hover_grows_over_200_ms_out_quad
 - cargo:hover_matches_the_gnome_51_capture
+- cargo:leaving_a_preview_keeps_it_hovered_for_750_ms
+- cargo:entering_another_preview_ends_the_hover_leave_delay_at_once
+- cargo:returning_to_a_preview_cancels_the_hover_leave_delay
+- cargo:a_drag_closing_or_a_lost_window_cancels_the_hover_leave_delay
+- cargo:the_hover_leave_delay_ignores_the_motion_policy
 - cargo:preview_chrome::tests::the_hover_overlay_matches_the_gnome_51_capture
 - cargo:preview_chrome::tests::a_reversed_hover_overlay_fade_starts_from_the_drawn_opacity
 - cargo:preview_chrome::tests::the_hover_overlay_fade_keeps_reduced_motion_off_and_slow_down
+- cargo:preview_chrome::tests::the_hover_chrome_travels_with_the_window_as_gnome_51
+- cargo:preview_chrome::tests::a_reversed_hover_travel_continues_from_the_drawn_place
+- cargo:preview_chrome::tests::the_hover_travel_keeps_reduced_motion_off_and_slow_down
+- cargo:preview_chrome::tests::the_published_close_button_is_where_it_settles
 - cargo:drags_shrink_then_snap_back_or_revert_like_gnome
 - cargo:search_fades_the_workspaces_over_250_ms
 - cargo:grid_slide::tests::the_app_grid_slide_matches_the_gnome_51_capture
@@ -127,10 +136,16 @@ the window scales from 1 to 1.0164 (5 px a side on a 608x456 preview) and back, 
 The capture's values are written into those two tests; no reference file is committed.
 Neither compares pixels.
 The fades keep under Reduced Motion, land at once with animations off, scale with the slow-down factor and reverse from the drawn opacity;
-G-OVERVIEW-HOVER-FADE traces both on real time with a real pointer.
+G-OVERVIEW-HOVER-FADE traces both, and where the close button's travel ends, on real time with a real pointer.
+A preview the pointer left stays hovered for GNOME's 750 ms overlay idle timeout (`WINDOW_OVERLAY_IDLE_HIDE_TIMEOUT`, not sampled by the capture) before it shrinks and its overlay fades;
+entering another preview, a drag or closing the overview ends the wait, and no motion policy or slow-down factor changes it.
+The app icon, title and close button move with the growing window over the same 200 ms ease-out-quad (windowPreview.js `_adjustOverlayOffsets`, gnome-shell 51.0): the window scales so its longer side gains 5 px a side, the icon and title go down, and the close button out and up, by the whole pixels of each side's growth (3 px and 5 px in the capture).
+`the_hover_chrome_travels_with_the_window_as_gnome_51` holds those offsets, from that formula, at the capture's sample times both ways.
+A reversal continues from the drawn place, and the slow-down factor stretches the travel; animations off lands at once.
+Under Reduced Motion nothing travels: the title and close button fade at their hovered places (a preview shown only for keyboard focus does not grow, so they stay at rest), and the icon steps between its two places with the hover.
+The close button's input region and the compositor's hold region (`PreviewInfo::close_button`) are at its settled place.
 Differences from GNOME that remain:
-Tuna starts the leave at once, where GNOME first waits out its 750 ms overlay idle timeout (`WINDOW_OVERLAY_IDLE_HIDE_TIMEOUT`, not sampled by the capture);
-GNOME's title and close button move with the growing window (3 px and 5 px in the capture), while Tuna draws them at the settled place for the whole fade.
+Tuna's compositor grows the window by its width (5 px a side across), where GNOME uses the longer side, so on a preview taller than it is wide the window grows further than the chrome travels.
 
 Paired GNOME 51 captures of thumbnails, drag, dash and panel transitions remain missing for the capture lane ([#499](https://github.com/tuna-os/tuna-desktop/issues/499)).
 The panel cannot be sampled this way: GNOME fades its background with a CSS transition whose timeline a script cannot reach (`tests/gnome-reference/overview-hover-panel.js`).

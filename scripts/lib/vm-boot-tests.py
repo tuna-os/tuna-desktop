@@ -88,7 +88,7 @@ class PublishedAutomaticTimezone(unittest.TestCase):
         code, login, manifest, boots = self.main(receipt, metas, "--published")
         self.assertNotEqual(code, 2)
         self.assertEqual(boots, 1)
-        self.assertEqual((login.kwargs["tuna_greeter"], login.kwargs["session_slice"]), (False, False))
+        self.assertEqual((login.kwargs["tuna_greeter"], login.kwargs["session_slice"]), (None, False))
         self.assertEqual(manifest["acquisition"], "published")
         for gate in ("V-AUTOTZ", "V-NIGHT-LIGHT-GEOCLUE"):
             self.assertIs(manifest["assertions"][gate]["pass"], False)
@@ -251,7 +251,7 @@ class CoreNativeRouting(unittest.TestCase):
                 self.assertNotEqual(stopped.exception.code, 2)
                 boot.assert_called_once()
                 self.assertTrue(boot.call_args.kwargs["display_bus"].startswith("unix:path="))
-                self.assertEqual(login.call_args.kwargs, {"tuna_greeter": not published, "session_slice": not published})
+                self.assertEqual(login.call_args.kwargs, {"tuna_greeter": None if published else True, "session_slice": not published})
                 manifest = json.loads((Path(out) / "manifest.json").read_text())
                 self.assertEqual(manifest["acquisition"], "published" if published else "source-built")
                 assertions = manifest["assertions"]

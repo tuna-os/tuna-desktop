@@ -52,9 +52,14 @@ takes over, not whether.
 When all of these hold:
 
 - the password-handling gaps in #2643 are closed. The owner reports that the
-  lock screen (#2671) and the password and consent dialogs (#2642) passed their
-  security reviews on 2026-12-24. A later change to them, or to the pinned Rune
-  or rune-adwaita, is reviewed again, as ADR 0025 says for the lock screen;
+  lock screen (#2671) passed its security review on 2026-12-24. The password and
+  consent dialogs passed theirs: the owner's sign-off, for the revisions
+  [ADR 0024](0024-runa-polkit-keyring-consent.md#security-review-outcome)
+  records, is dated 2026-12-25 (#2642). A later change to the lock screen or the
+  dialogs, or to the pinned Rune or rune-adwaita, is reviewed again, as ADR 0025
+  says for the lock screen. The sign-off for the #2642 dialogs does not approve
+  real login sessions or real credentials, so that needs a further owner
+  sign-off;
 - Orca reads its open menus (#2562), and input methods and the on-screen
   keyboard work (#2563);
 - it covers what the GTK shell covers for the parity ledger's rows (#2557 to

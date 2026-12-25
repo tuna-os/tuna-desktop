@@ -139,7 +139,11 @@ image `13a32a18b239`, from workflow run 51555991016. The unit tests of
 `crates/shell-gtk/src/transient.rs` and `crates/compositor/src/menu_close.rs`
 compare Tuna Desktop's motion with every sample, except the banner going out,
 and `G-TRANSIENT-CLOSE-CLOCK` compares the running compositor's menu close at
-75 ms. [P-AN-09](../parity/P-AN-09.md) records what differs or is not compared
+75 ms. It also checks that the date menu's rendered 75 ms frame follows that
+curve from Tuna's own 0 and 150 ms frames, and `G-TRANSIENT-OPEN-CLOCK` the
+same of its open from the closed screen and the 150 ms frame; no pixels are
+compared with GNOME's.
+[P-AN-09](../parity/P-AN-09.md) records what differs or is not compared
 ([#3021](https://github.com/tuna-os/tuna-desktop/issues/3021)).
 
 `scripts/tuna-gnome-reference --popup-motion` scripts the capture of two more

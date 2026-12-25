@@ -40,7 +40,7 @@ impl Subnet {
     }
 
     /// A prefix of 0, or one too long for the address, contains nothing.
-    fn contains(&self, other: IpAddr) -> bool {
+    pub(crate) fn contains(&self, other: IpAddr) -> bool {
         let (own, other, width) = match (self.address, other) {
             (IpAddr::V4(own), IpAddr::V4(other)) => {
                 (u128::from(own.to_bits()), u128::from(other.to_bits()), 32)
@@ -61,8 +61,8 @@ impl Subnet {
     }
 }
 
-/// The announced addresses that are on a local subnet. Relay URLs and every
-/// other address are dropped.
+/// The announced addresses that are on a local subnet. Relay URLs, IPv6
+/// link-local addresses and every other address are dropped.
 pub fn local_addresses(announced: &EndpointAddr, subnets: &[Subnet]) -> Vec<SocketAddr> {
     let mut kept = Vec::new();
     for address in announced.ip_addrs() {
@@ -72,6 +72,9 @@ pub fn local_addresses(announced: &EndpointAddr, subnets: &[Subnet]) -> Vec<Sock
             && !ip.is_unspecified()
             && !ip.is_multicast()
             && ip != IpAddr::V4(Ipv4Addr::BROADCAST)
+            // It cannot be dialled without the interface it is on, which
+            // neither an announcement nor a `Subnet` says.
+            && !matches!(ip, IpAddr::V6(v6) if v6.is_unicast_link_local())
             && subnets.iter().any(|subnet| subnet.contains(ip));
         let address = SocketAddr::new(ip, address.port());
         if usable && !kept.contains(&address) {

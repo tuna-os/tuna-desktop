@@ -408,6 +408,7 @@ gtk-shell	assertions.txt	G-TRANSIENT-CLOSE-CLOCK
 gtk-shell	assertions.txt	G-TRANSIENT-MESSAGE-CLOCK
 gtk-shell	assertions.txt	G-TRANSIENT-MODAL-CLOCK
 gtk-shell	assertions.txt	G-TRANSIENT-OFF
+gtk-shell	assertions.txt	G-TRANSIENT-OPEN-CLOCK
 gtk-shell	assertions.txt	G-TRANSIENT-SETTLE
 gtk-shell	assertions.txt	G-TRAY
 gtk-shell	assertions.txt	G-TRAY-AYATANA
@@ -522,6 +523,7 @@ gtk-shell	clipboard/assertions.txt	G-SHELL-STABLE
 gtk-shell	close-dialog-scale-in/assertions.txt	CLOSE-DIALOG-SCALE-IN
 gtk-shell	close-dialog-scale-out/assertions.txt	CLOSE-DIALOG-SCALE-OUT
 gtk-shell	cloud-drives/assertions.txt	G-CLOUD-DRIVES-NOTIFY
+gtk-shell	cloud-drives/assertions.txt	G-CLOUD-DRIVES-UNSYNCED
 gtk-shell	cloud-drives/assertions.txt	G-QS-CLOUD-DRIVES
 gtk-shell	cloud-drives/assertions.txt	G-QS-CLOUD-DRIVES-ABSENT
 gtk-shell	cloud-drives/assertions.txt	G-QS-CLOUD-DRIVES-REASON
@@ -756,6 +758,7 @@ gtk-shell	notify-link/assertions.txt	NOTIFY-LINK-A11Y
 gtk-shell	notify-stack/assertions.txt	NOTIFY-STACK
 gtk-shell	osd-fade/assertions.txt	OSD-FADE-OUT
 gtk-shell	osk/assertions.txt	G-OSK-AUTOCAP
+gtk-shell	osk/assertions.txt	G-OSK-HIGH-CONTRAST
 gtk-shell	osk/assertions.txt	G-OSK-IBUS
 gtk-shell	osk/assertions.txt	G-OSK-IBUS-REPEAT
 gtk-shell	osk/assertions.txt	G-OSK-LOCK
@@ -1381,6 +1384,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-TRANSIENT-CLOSE-CLOCK
 tuna-deb-installed-proof	controls/assertions.txt	G-TRANSIENT-MESSAGE-CLOCK
 tuna-deb-installed-proof	controls/assertions.txt	G-TRANSIENT-MODAL-CLOCK
 tuna-deb-installed-proof	controls/assertions.txt	G-TRANSIENT-OFF
+tuna-deb-installed-proof	controls/assertions.txt	G-TRANSIENT-OPEN-CLOCK
 tuna-deb-installed-proof	controls/assertions.txt	G-TRANSIENT-SETTLE
 tuna-deb-installed-proof	controls/assertions.txt	G-TRAY
 tuna-deb-installed-proof	controls/assertions.txt	G-TRAY-AYATANA

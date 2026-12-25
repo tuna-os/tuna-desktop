@@ -78,6 +78,11 @@ pub struct OverviewWindow {
     pub workspace: u32,
     /// Its desktop geometry (global logical space).
     pub geometry: Rectangle<i32, Logical>,
+    /// Where its monitor's content starts in `geometry`'s space, beyond the
+    /// layout's `output`: the primary's position for a scroll-mode strip
+    /// window and its dialogs, else zero. Workspace miniatures measure
+    /// from here; the [`transition`] does not.
+    pub origin: Point<i32, Logical>,
     /// Where the desktop draws it: `geometry`, or its slot in Mosaic's
     /// stash. Only the open and close [`transition`] starts from here.
     pub drawn: Rectangle<i32, Logical>,
@@ -86,6 +91,13 @@ pub struct OverviewWindow {
     pub shown: bool,
     /// Its place in the desktop's paint order, bottom to top.
     pub depth: usize,
+}
+
+impl OverviewWindow {
+    /// `geometry` as a workspace miniature places it.
+    fn in_miniature(&self) -> Rectangle<i32, Logical> {
+        Rectangle::new(self.geometry.loc - self.origin, self.geometry.size)
+    }
 }
 
 /// A workspace drawn as a card.
@@ -245,7 +257,7 @@ fn thumbnail_size_for(w: i32, work_h: i32) -> (i32, i32) {
 }
 
 /// GNOME's hover growth (`WINDOW_ACTIVE_SIZE_INC`): 5px each side.
-pub const HOVER_GROWTH: i32 = 5;
+pub const HOVER_GROWTH: i32 = tuna_shell_control::PREVIEW_HOVER_GROWTH;
 
 /// The topmost active preview under `pointer`: the one GNOME grows.
 pub fn hovered_at(layout: &OverviewLayout, pointer: Point<f64, Logical>) -> Option<u64> {
@@ -597,6 +609,10 @@ pub const APP_GRID_FADE_DELAY_MS: f64 = 100.0;
 /// Hover grow and overlay fade (`WINDOW_SCALE_TIME`,
 /// `WINDOW_OVERLAY_FADE_TIME`).
 pub const HOVER_MS: f64 = 200.0;
+/// A preview stays hovered this long after the pointer leaves it
+/// (`WINDOW_OVERLAY_IDLE_HIDE_TIMEOUT`, windowPreview.js). A timeout, not
+/// an animation: no motion policy or slow-down factor changes it.
+pub const HOVER_LEAVE_DELAY_MS: f64 = 750.0;
 /// Thumbnails slide in and collapse (`SLIDE_ANIMATION_TIME`,
 /// `RESCALE_ANIMATION_TIME`).
 pub const THUMBNAIL_MS: f64 = 200.0;
@@ -1089,6 +1105,10 @@ pub struct OverviewMotion {
     search: Tween,
     hovered: Option<u64>,
     hover: Vec<(u64, Tween)>,
+    /// How long the pointer has been off the still hovered preview.
+    hover_leave: Option<f64>,
+    /// The last step ran the delay out; one more frame tells the shell.
+    hover_left: bool,
     drag_shrink: Tween,
     dragging: bool,
     revert: Option<(u64, Tween)>,
@@ -1113,6 +1133,8 @@ impl Default for OverviewMotion {
             search: Tween::settled(0.0),
             hovered: None,
             hover: Vec::new(),
+            hover_leave: None,
+            hover_left: false,
             drag_shrink: Tween::settled(0.0),
             dragging: false,
             revert: None,
@@ -1124,6 +1146,20 @@ impl OverviewMotion {
     /// The preview hovered as of the last [`OverviewMotion::step_scene`].
     pub fn hovered(&self) -> Option<u64> {
         self.hovered
+    }
+
+    /// Hover `scene`'s preview for the shell's chrome, fully grown: the
+    /// one under `pointer`, else the one still hovered while its leave
+    /// delay runs.
+    pub fn grow_published(&self, scene: &mut OverviewLayout, pointer: Point<f64, Logical>) {
+        let id = hovered_holding(scene, pointer, self.hovered).or_else(|| {
+            self.hovered
+                .filter(|id| scene.previews.iter().any(|p| p.active && p.id == *id))
+        });
+        if let Some(id) = id {
+            grow_preview(scene, id, 1.0);
+            scene.hovered = Some(id);
+        }
     }
 
     /// Whether any of the overview's tweens still moves (or a motion is
@@ -1138,6 +1174,8 @@ impl OverviewMotion {
             || !self.search.done()
             || !self.drag_shrink.done()
             || self.hover.iter().any(|(_, tween)| !tween.done())
+            || self.hover_leave.is_some()
+            || self.hover_left
             || self
                 .morph
                 .as_ref()
@@ -1576,10 +1614,25 @@ impl OverviewMotion {
             Curve::EaseOutQuad,
             motion.allows_fades(),
         );
-        // GNOME grows the preview under the pointer once settled.
-        self.hovered = (self.progress.value() >= 1.0 && drag.is_none())
+        // GNOME grows the preview under the pointer once settled, and
+        // waits out an idle timeout before it lets the last one go.
+        let settled = self.progress.value() >= 1.0 && drag.is_none();
+        let under = settled
             .then(|| hovered_holding(base, pointer, self.hovered))
             .flatten();
+        let left = self.hovered.filter(|id| {
+            under.is_none()
+                && settled
+                && cues.open
+                && base.previews.iter().any(|p| p.active && p.id == *id)
+        });
+        // The frame that first sees the pointer gone counts none of the
+        // time before it.
+        let waited = left.map(|_| self.hover_leave.map_or(0.0, |t| t + dt_ms));
+        let expired = left.filter(|_| waited.is_some_and(|t| t >= HOVER_LEAVE_DELAY_MS));
+        self.hover_left = expired.is_some();
+        self.hover_leave = waited.filter(|_| expired.is_none());
+        self.hovered = under.or(left.filter(|_| expired.is_none()));
         if let Some(id) = self.hovered {
             if !self.hover.iter().any(|(h, _)| *h == id) {
                 self.hover.push((id, Tween::settled(0.0)));
@@ -1593,7 +1646,8 @@ impl OverviewMotion {
                 Curve::EaseOutQuad,
                 animate,
             );
-            tween.step(dt_ms);
+            // A delayed leave starts on this frame, from full size.
+            tween.step(if expired == Some(*id) { 0.0 } else { dt_ms });
         }
         self.hover
             .retain(|(id, t)| Some(*id) == self.hovered || t.value() > 0.0);
@@ -1626,6 +1680,8 @@ impl OverviewMotion {
         self.search = Tween::settled(0.0);
         self.hovered = None;
         self.hover.clear();
+        self.hover_leave = None;
+        self.hover_left = false;
         self.revert = None;
         self.scroll = None;
         self.settle_swipes();
@@ -2486,18 +2542,18 @@ pub fn layout_directed(
             settled: rect.size,
         });
         for w in windows.iter().filter(|w| w.workspace == workspace) {
-            let x =
-                rect.loc.x + (f64::from(w.geometry.loc.x - output.loc.x) * scale).round() as i32;
+            let geometry = w.in_miniature();
+            let x = rect.loc.x + (f64::from(geometry.loc.x - output.loc.x) * scale).round() as i32;
             let y = rect.loc.y
-                + (f64::from(w.geometry.loc.y - output.loc.y - work_top) * scale).round() as i32;
+                + (f64::from(geometry.loc.y - output.loc.y - work_top) * scale).round() as i32;
             let size = (
-                (f64::from(w.geometry.size.w) * scale).round() as i32,
-                (f64::from(w.geometry.size.h) * scale).round() as i32,
+                (f64::from(geometry.size.w) * scale).round() as i32,
+                (f64::from(geometry.size.h) * scale).round() as i32,
             );
             out.previews.push(Preview {
                 id: w.id,
                 rect: Rectangle::new((x, y).into(), size.into()),
-                exact: in_card(rect, w.geometry, output, work_top, (scale, scale)),
+                exact: in_card(rect, geometry, output, work_top, (scale, scale)),
                 scale,
                 active: false,
                 alpha: 1.0,
@@ -2639,21 +2695,21 @@ fn thumbnails(
             settled: rect.size,
         });
         for win in windows.iter().filter(|w| w.workspace == workspace) {
-            let x =
-                rect.loc.x + (f64::from(win.geometry.loc.x - output.loc.x) * scale).round() as i32;
+            let geometry = win.in_miniature();
+            let x = rect.loc.x + (f64::from(geometry.loc.x - output.loc.x) * scale).round() as i32;
             let y = rect.loc.y
-                + (f64::from(win.geometry.loc.y - output.loc.y - work_top) * scale).round() as i32;
+                + (f64::from(geometry.loc.y - output.loc.y - work_top) * scale).round() as i32;
             out.previews.push(Preview {
                 id: win.id,
                 rect: Rectangle::new(
                     (x, y).into(),
                     (
-                        ((f64::from(win.geometry.size.w) * scale).round() as i32).max(1),
-                        ((f64::from(win.geometry.size.h) * scale).round() as i32).max(1),
+                        ((f64::from(geometry.size.w) * scale).round() as i32).max(1),
+                        ((f64::from(geometry.size.h) * scale).round() as i32).max(1),
                     )
                         .into(),
                 ),
-                exact: in_card(rect, win.geometry, output, work_top, scale_xy),
+                exact: in_card(rect, geometry, output, work_top, scale_xy),
                 scale,
                 active: false,
                 alpha: 1.0,
@@ -2962,21 +3018,21 @@ pub fn app_grid_layout_directed(
         }
         let scale = sw / f64::from(output.size.w.max(1));
         for win in windows.iter().filter(|w| w.workspace == workspace) {
-            let x =
-                rect.loc.x + (f64::from(win.geometry.loc.x - output.loc.x) * scale).round() as i32;
+            let geometry = win.in_miniature();
+            let x = rect.loc.x + (f64::from(geometry.loc.x - output.loc.x) * scale).round() as i32;
             let y = rect.loc.y
-                + (f64::from(win.geometry.loc.y - output.loc.y - work_top) * scale).round() as i32;
+                + (f64::from(geometry.loc.y - output.loc.y - work_top) * scale).round() as i32;
             out.previews.push(Preview {
                 id: win.id,
                 rect: Rectangle::new(
                     (x, y).into(),
                     (
-                        (f64::from(win.geometry.size.w) * scale).round() as i32,
-                        (f64::from(win.geometry.size.h) * scale).round() as i32,
+                        (f64::from(geometry.size.w) * scale).round() as i32,
+                        (f64::from(geometry.size.h) * scale).round() as i32,
                     )
                         .into(),
                 ),
-                exact: in_card(rect, win.geometry, output, work_top, (scale, scale)),
+                exact: in_card(rect, geometry, output, work_top, (scale, scale)),
                 scale,
                 active: false,
                 alpha: 1.0,
@@ -3064,6 +3120,7 @@ mod tests {
             id,
             workspace: ws,
             geometry,
+            origin: (0, 0).into(),
             drawn: geometry,
             shown: true,
             depth: 0,
@@ -4947,6 +5004,16 @@ mod tests {
         motion.step_scene(0.0, &base, cues(false, false), None, AWAY);
         for (name, pointer, gnome) in [("enter", center, ENTER), ("leave", AWAY, LEAVE)] {
             motion.step_scene(0.0, &base, cues(false, false), None, pointer);
+            if name == "leave" {
+                // GNOME's samples start after the idle timeout.
+                motion.step_scene(
+                    HOVER_LEAVE_DELAY_MS,
+                    &base,
+                    cues(false, false),
+                    None,
+                    pointer,
+                );
+            }
             for (i, (rect, scale)) in gnome.into_iter().enumerate() {
                 let dt = if i == 0 { 0.0 } else { 50.0 };
                 motion.step_scene(dt, &base, cues(false, false), None, pointer);
@@ -4998,7 +5065,9 @@ mod tests {
             motion.scene(&base, None, center, output(), 32, &windows),
             full
         );
-        // Leaving shrinks it back over the same time.
+        // Leaving shrinks it back over the same time, after the delay.
+        motion.step_scene(0.0, &base, cues(false, false), None, AWAY);
+        motion.step_scene(HOVER_LEAVE_DELAY_MS, &base, cues(false, false), None, AWAY);
         motion.step_scene(100.0, &base, cues(false, false), None, AWAY);
         let leaving = motion.scene(&base, None, AWAY, output(), 32, &windows);
         assert_eq!(leaving.hovered, None);
@@ -5008,6 +5077,155 @@ mod tests {
             motion.scene(&base, None, AWAY, output(), 32, &windows),
             base
         );
+    }
+
+    /// Two previews, the first one hovered and fully grown.
+    fn hovering() -> (OverviewMotion, OverviewLayout, Point<f64, Logical>) {
+        let windows = [win(1, 0, 40, 100, 560, 420), win(2, 0, 660, 100, 560, 420)];
+        let base = layout(output(), 32, &[0], 0, &windows);
+        let center = center_of(&base, 1);
+        let mut motion = OverviewMotion::default();
+        opened(&mut motion);
+        motion.step_scene(0.0, &base, cues(false, false), None, center);
+        motion.step_scene(HOVER_MS, &base, cues(false, false), None, center);
+        assert_eq!(motion.hovered(), Some(1));
+        (motion, base, center)
+    }
+
+    fn center_of(layout: &OverviewLayout, id: u64) -> Point<f64, Logical> {
+        let r = layout.previews.iter().find(|p| p.id == id).unwrap().rect;
+        Point::from((
+            f64::from(r.loc.x + r.size.w / 2),
+            f64::from(r.loc.y + r.size.h / 2),
+        ))
+    }
+
+    fn growth_of(motion: &OverviewMotion, id: u64) -> f64 {
+        motion
+            .hover
+            .iter()
+            .find(|(h, _)| *h == id)
+            .map_or(0.0, |(_, t)| t.value())
+    }
+
+    /// Step with the pointer away from every preview.
+    fn away(motion: &mut OverviewMotion, base: &OverviewLayout, dt: f64) {
+        motion.step_scene(dt, base, cues(false, false), None, AWAY);
+    }
+
+    #[test]
+    fn leaving_a_preview_keeps_it_hovered_for_750_ms() {
+        let (mut motion, base, _) = hovering();
+        // The frame that sees the pointer leave counts none of the time
+        // before it.
+        away(&mut motion, &base, 5000.0);
+        away(&mut motion, &base, 749.0);
+        assert_eq!(motion.hovered(), Some(1));
+        assert_eq!(growth_of(&motion, 1), 1.0);
+        assert!(motion.animating(), "frames keep coming for the timeout");
+        let mut published = base.clone();
+        motion.grow_published(&mut published, AWAY);
+        assert_eq!(published.hovered, Some(1));
+        // Then the 200 ms shrink starts from full size.
+        away(&mut motion, &base, 1.0);
+        assert_eq!(motion.hovered(), None);
+        assert_eq!(growth_of(&motion, 1), 1.0);
+        let mut published = base.clone();
+        motion.grow_published(&mut published, AWAY);
+        assert_eq!(published, base);
+        away(&mut motion, &base, 100.0);
+        assert!((growth_of(&motion, 1) - (1.0 - ease_out_quad(0.5))).abs() < 1e-9);
+        away(&mut motion, &base, 100.0);
+        assert_eq!(growth_of(&motion, 1), 0.0);
+        away(&mut motion, &base, 16.0);
+        assert!(!motion.animating());
+    }
+
+    #[test]
+    fn entering_another_preview_ends_the_hover_leave_delay_at_once() {
+        let (mut motion, base, _) = hovering();
+        away(&mut motion, &base, 0.0);
+        away(&mut motion, &base, 100.0);
+        let other = center_of(&base, 2);
+        motion.step_scene(0.0, &base, cues(false, false), None, other);
+        assert_eq!(motion.hovered(), Some(2));
+        motion.step_scene(100.0, &base, cues(false, false), None, other);
+        assert!(growth_of(&motion, 1) < 1.0);
+    }
+
+    #[test]
+    fn returning_to_a_preview_cancels_the_hover_leave_delay() {
+        let (mut motion, base, center) = hovering();
+        away(&mut motion, &base, 0.0);
+        away(&mut motion, &base, 700.0);
+        motion.step_scene(16.0, &base, cues(false, false), None, center);
+        assert_eq!((motion.hovered(), growth_of(&motion, 1)), (Some(1), 1.0));
+        // Leaving again waits the whole delay again.
+        away(&mut motion, &base, 0.0);
+        away(&mut motion, &base, 700.0);
+        assert_eq!(motion.hovered(), Some(1));
+    }
+
+    #[test]
+    fn a_drag_closing_or_a_lost_window_cancels_the_hover_leave_delay() {
+        let delayed = || {
+            let (mut motion, base, center) = hovering();
+            away(&mut motion, &base, 0.0);
+            assert_eq!(motion.hovered(), Some(1));
+            (motion, base, center)
+        };
+        let (mut motion, base, center) = delayed();
+        motion.step_scene(16.0, &base, cues(false, false), Some((2, center)), AWAY);
+        assert_eq!(motion.hovered(), None);
+
+        // Closing: the first frame still draws the overview settled.
+        let (mut motion, base, _) = delayed();
+        let closing = OverviewCues {
+            open: false,
+            ..cues(false, false)
+        };
+        motion.step_scene(16.0, &base, closing, None, AWAY);
+        assert_eq!(motion.hovered(), None);
+
+        let (mut motion, base, _) = delayed();
+        motion.step_progress(0.0, false, FULL);
+        motion.step_progress(16.0, false, FULL);
+        away(&mut motion, &base, 16.0);
+        assert_eq!(motion.hovered(), None);
+
+        // The window goes, or the layout no longer holds its preview.
+        let (mut motion, base, _) = delayed();
+        let mut gone = base.clone();
+        gone.previews.retain(|p| p.id != 1);
+        let mut published = gone.clone();
+        motion.grow_published(&mut published, AWAY);
+        assert_eq!(published.hovered, None);
+        away(&mut motion, &gone, 16.0);
+        assert_eq!(motion.hovered(), None);
+    }
+
+    /// The delay is GNOME's idle timeout, not an animation.
+    #[test]
+    fn the_hover_leave_delay_ignores_the_motion_policy() {
+        let slow = MotionPolicy {
+            slowdown_milli: 4000,
+            ..FULL
+        };
+        for motion_policy in [FADE_ONLY, OFF, slow] {
+            let (mut motion, base, _) = hovering();
+            let cues = OverviewCues {
+                motion: motion_policy,
+                ..cues(false, false)
+            };
+            motion.step_scene(0.0, &base, cues, None, AWAY);
+            motion.step_scene(749.0, &base, cues, None, AWAY);
+            assert_eq!(motion.hovered(), Some(1), "{motion_policy:?}");
+            assert!(motion.animating());
+            motion.step_scene(1.0, &base, cues, None, AWAY);
+            assert_eq!(motion.hovered(), None, "{motion_policy:?}");
+            // One more frame tells the shell, even with the shrink snapped.
+            assert!(motion.animating(), "{motion_policy:?}");
+        }
     }
 
     #[test]

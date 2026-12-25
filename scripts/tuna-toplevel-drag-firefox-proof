@@ -1,0 +1,360 @@
+#!/usr/bin/python3
+"""Real Firefox tab detach/reattach/cancel/owner-exit stage for P-SY-09.
+
+The sibling of tuna-toplevel-drag-proof (same caller contract and helpers).
+Run in an ALREADY ISOLATED winit/Xvfb session, with TUNA_COMPOSITOR_STATE set
+when that compositor was started. Requires Python Pillow, scrot, xdotool and a
+Wayland Firefox. All input is real pointer and keyboard input.
+
+Firefox 162 drags a tab with a plain wl_data_device drag, so no
+xdg_toplevel_drag request is required here; the observed counts are recorded.
+Which tab each window shows is read from the titles Firefox sets on its
+xdg_toplevels (WAYLAND_DEBUG trace) and from captured pixels. A Wayland client
+cannot tell Escape from a drop on nothing (both are wl_data_source.cancelled),
+so the number of windows after Escape is recorded, not asserted.
+"""
+import json
+import os
+from pathlib import Path
+import re
+import runpy
+import shutil
+import signal
+import subprocess
+import time
+
+
+HELPER = runpy.run_path(str(Path(__file__).resolve().with_name("tuna-toplevel-drag-proof")))
+digest, pointer_at, trace_counts = HELPER["digest"], HELPER["pointer_at"], HELPER["trace_counts"]
+
+TABS = {"Tuna drag A": (23, 54, 93), "Tuna drag B": (138, 33, 28)}
+# Width of one tab: the second tab's hotspot is this far right of the first's.
+TAB_WIDTH = 224
+
+PREFS = {
+    "browser.aboutwelcome.enabled": False,
+    "browser.preonboarding.enabled": False,
+    "termsofuse.bypassNotification": True,
+    "datareporting.policy.dataSubmissionPolicyBypassNotification": True,
+    "browser.startup.homepage_override.mstone": "ignore",
+    "browser.shell.checkDefaultBrowser": False,
+    "browser.sessionstore.resume_from_crash": False,
+}
+
+
+def user_js():
+    return "".join(f"user_pref({json.dumps(name)}, {json.dumps(value)});\n" for name, value in PREFS.items())
+
+
+def window_titles(text):
+    """The titles of the tabs shown by the live xdg_toplevels, sorted."""
+    titles = {}
+    for match in re.finditer(r'-> xdg_toplevel[#@](\d+)\.(?:set_title\("(.*)"\)|(destroy)\(\))', text):
+        toplevel, title, destroyed = match.groups()
+        if destroyed:
+            titles.pop(toplevel, None)
+        else:
+            titles[toplevel] = title
+    return sorted(name for title in titles.values() for name in TABS if title.startswith(name))
+
+
+def request_count(text, request):
+    return len(re.findall(rf"wl_data_device[#@]\d+\.{request}\(", text))
+
+
+def browser_environment(environment, wayland_display, no_sandbox=False):
+    # Without DISPLAY Firefox cannot fall back to X11.
+    result = {name: value for name, value in environment.items() if name != "DISPLAY"}
+    result.update(WAYLAND_DISPLAY=wayland_display, MOZ_ENABLE_WAYLAND="1", GDK_BACKEND="wayland",
+                  WAYLAND_DEBUG="client", NO_AT_BRIDGE="1", MOZ_CRASHREPORTER_DISABLE="1")
+    if no_sandbox:
+        result["MOZ_DISABLE_CONTENT_SANDBOX"] = "1"
+    return result
+
+
+def argument_parser():
+    parser = HELPER["argument_parser"]()
+    parser.description = __doc__
+    parser.set_defaults(tab_x=92, tab_y=22)
+    return parser
+
+
+def main():
+    parser = argument_parser()
+    args = parser.parse_args()
+    if len(args.source_revision) != 40 or any(c not in "0123456789abcdef" for c in args.source_revision):
+        parser.error("--source-revision must identify the actual 40-hex checkout")
+    source_status = args.source_status.read_text()
+    art = args.artifacts.resolve()
+    art.mkdir(parents=True, exist_ok=False)
+    browser = args.browser.resolve(strict=True)
+    socket = Path(os.environ["XDG_RUNTIME_DIR"]) / args.wayland_display
+    if not socket.is_socket():
+        raise RuntimeError("requested Wayland socket is not present in caller's runtime")
+    environment = dict(os.environ, DISPLAY=args.input_display)
+    browser_env = browser_environment(environment, args.wayland_display, args.browser_no_sandbox)
+    hosts = subprocess.check_output(
+        ["xdotool", "search", "--all", "--onlyvisible", "--pid", str(args.compositor_pid), "--name", "^Smithay"],
+        env=environment, text=True, timeout=5).split()
+    if len(hosts) != 1:
+        raise AssertionError("expected exactly one visible host owned by the original compositor")
+    host = hosts[0]
+    subprocess.run(["xdotool", "windowfocus", "--sync", host], env=environment, check=True, timeout=5)
+    manifest = {
+        "source_revision": args.source_revision,
+        "source_dirty": bool(source_status.strip()),
+        "source_status_sha256": digest(args.source_status),
+        "scope": "nested real Firefox, winit/Xvfb input and rendered pixels; not native GPU proof",
+        "browser": {"path": str(browser), "sha256": digest(browser), "no_sandbox": args.browser_no_sandbox,
+                    "version": subprocess.check_output([str(browser), "--version"], text=True).strip()},
+        "compositor": {"pid": args.compositor_pid, "sha256": digest(f"/proc/{args.compositor_pid}/exe")},
+        "proof_sha256": digest(__file__),
+        "assertions": [],
+    }
+    fixtures = []
+    for name, color in TABS.items():
+        fixture = art / f"tab-{name[-1]}.html"
+        fixture.write_text(f"<!doctype html><title>{name}</title><body style='background:#{bytes(color).hex()};"
+                           f"color:white;font:48px sans-serif'>Real browser tab {name[-1]}")
+        fixtures.append(fixture.as_uri())
+    launches = []  # (process, log path)
+    profiles = []
+
+    def state():
+        return json.loads(args.state.read_text())
+
+    def log_text():
+        return launches[-1][1].read_text(errors="replace")
+
+    def titles():
+        return window_titles(log_text())
+
+    def alive(label):
+        os.kill(args.compositor_pid, 0)
+        if launches and launches[-1][0].poll() is not None:
+            raise AssertionError(f"browser exited during {label}")
+
+    def wait(predicate, label, running=True):
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            if running:
+                alive(label)
+            document = state()
+            if predicate(document):
+                (art / f"{label}.json").write_text(json.dumps(document, indent=2))
+                return document
+            time.sleep(.05)
+        shown = titles() if launches else []
+        raise AssertionError(f"timed out: {label} (titles {shown}); see {art}")
+
+    def settle(label, seconds=3):
+        """The state once no drag is active and windows and titles stop changing."""
+        deadline = time.monotonic() + 40
+        last, since = None, time.monotonic()
+        while time.monotonic() < deadline:
+            alive(label)
+            document = state()
+            current = (document["client_dnd_active"], titles(),
+                       [(w["id"], w["rect"]) for w in document["windows"]])
+            if current != last:
+                last, since = current, time.monotonic()
+            elif not current[0] and time.monotonic() - since >= seconds:
+                (art / f"{label}.json").write_text(json.dumps(document, indent=2))
+                return document
+            time.sleep(.05)
+        raise AssertionError(f"never settled: {label}; see {art}")
+
+    def input_(*command):
+        subprocess.run(["xdotool", *map(str, command)], env=environment, check=True, timeout=10)
+
+    def move(x, y):
+        # As the Chromium proof: a state snapshot from before the compositor
+        # handled the motion would pass for the result of it.
+        input_("mousemove", "--sync", "--window", host, x, y)
+        deadline = time.monotonic() + 10
+        while not pointer_at(state(), x, y):
+            if time.monotonic() >= deadline:
+                raise AssertionError(f"the compositor's pointer never reached {x}, {y}")
+            time.sleep(.05)
+        time.sleep(.2)
+
+    def click(x, y):
+        move(x, y)
+        input_("click", 1)
+
+    def capture(label, title):
+        from PIL import Image
+
+        path = art / f"{label}.png"
+        target = TABS[title]
+        deadline = time.monotonic() + 20
+        while True:
+            alive(label)
+            subprocess.run(["scrot", "-o", str(path)], env=environment, check=True, timeout=10)
+            image = Image.open(path).convert("RGB")
+            colors = image.getcolors(image.width * image.height) or []
+            visible = sum(count for count, color in colors
+                          if max(abs(color[i] - target[i]) for i in range(3)) <= 2)
+            if visible >= 500:
+                return
+            if time.monotonic() >= deadline:
+                raise AssertionError(f"{title} is not painted in {label}")
+            time.sleep(.2)
+
+    def launch():
+        number = len(launches) + 1
+        profile = art / f"profile-{number}"
+        profile.mkdir()
+        profiles.append(profile)
+        (profile / "user.js").write_text(user_js())
+        command = [str(browser), "--no-remote", "--profile", str(profile), *fixtures]
+        log = art / f"browser-{number}.log"
+        with log.open("w") as stream:
+            process = subprocess.Popen(command, env=browser_env, stdout=stream, stderr=subprocess.STDOUT,
+                                       start_new_session=True)
+        launches.append((process, log))
+        ready = wait(lambda d: len(d["windows"]) == 1 and titles() == ["Tuna drag A"], f"ready-{number}")
+        window = ready["windows"][0]
+        assert window["x11_window_id"] is None, "Firefox is not a Wayland client"
+        manifest.setdefault("browser_launches", []).append(
+            {"pid": process.pid, "argv": command, "app_id": window["app_id"]})
+        capture(f"ready-{number}", "Tuna drag A")
+        return settle(f"ready-{number}-settled", 1)["windows"][0]
+
+    def stop_browser():
+        for process, _ in launches:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            process.wait(timeout=10)
+
+    def drag_out(window, label):
+        """Hold the first tab and carry it onto the empty desktop."""
+        x, y, _, _ = window["rect"]
+        assert x >= 100, f"no empty desktop beside the window: {window['rect']}"
+        started = request_count(log_text(), "start_drag")
+        move(x + args.tab_x, y + args.tab_y)
+        input_("mousedown", 1)
+        for point in ((x + args.tab_x + 10, y + args.tab_y + 30), (x + args.tab_x + 20, y + 200),
+                      (x - 20, y + 400), (x // 2, y + 500)):
+            move(*point)
+        wait(lambda d: d["client_dnd_active"] and request_count(log_text(), "start_drag") > started, label)
+
+    def reattach(origin, detached, label):
+        """Drag the detached window's only tab onto the origin's tab strip."""
+        x, y, _, _ = detached["rect"]
+        ox, oy, _, _ = origin["rect"]
+        assert oy + args.tab_y < y, f"the origin's tab strip is covered: {origin['rect']} {detached['rect']}"
+        drops = trace_counts(log_text())["drop"]
+        move(x + args.tab_x, y + args.tab_y)
+        input_("mousedown", 1)
+        move(x + args.tab_x + 20, y + args.tab_y + 12)
+        move(ox + args.tab_x + TAB_WIDTH + 20, oy + args.tab_y)
+        move(ox + args.tab_x + TAB_WIDTH + 26, oy + args.tab_y + 2)
+        wait(lambda d: d["client_dnd_active"], f"{label}-held")
+        input_("mouseup", 1)
+        document = wait(lambda d: len(d["windows"]) == 1 and not d["client_dnd_active"], label)
+        assert trace_counts(log_text())["drop"] > drops, "Firefox did not receive dnd_drop_performed"
+        assert document["windows"][0]["id"] == origin["id"], "the tab did not return to the first window"
+
+    def both_tabs(window, label):
+        """Both tabs are in the window, and clicks and keys reach it."""
+        x, y, _, _ = window["rect"]
+        for index in (0, 1):
+            click(x + args.tab_x + index * TAB_WIDTH, y + args.tab_y)
+            time.sleep(.5)
+            if index == 0:
+                first = titles()
+                assert len(first) == 1, f"expected one window's title: {first}"
+        other = [name for name in TABS if name != first[0]]
+        wait(lambda d: titles() == other, f"{label}-clicked")
+        capture(f"{label}-clicked", other[0])
+        input_("key", "ctrl+Next")
+        wait(lambda d: titles() == first, f"{label}-keyboard")
+        capture(f"{label}-keyboard", first[0])
+
+    def detached_window(document, origin):
+        return next(w for w in document["windows"] if w["id"] != origin["id"])
+
+    def two_tabs_apart(document, label):
+        assert len(document["windows"]) == 2 and titles() == sorted(TABS), \
+            f"{label}: expected a window per tab, got {len(document['windows'])} showing {titles()}"
+
+    success = False
+    try:
+        initial = state()
+        assert not initial["client_dnd_active"] and not initial["windows"], "caller session is not empty"
+        origin = launch()
+
+        cancels = trace_counts(log_text())["cancel"]
+        drag_out(origin, "01-held")
+        input_("mouseup", 1)
+        wait(lambda d: len(d["windows"]) == 2 and not d["client_dnd_active"] and titles() == sorted(TABS),
+             "02-detached")
+        move(origin["rect"][0] // 2, origin["rect"][1] + 520)
+        apart = settle("03-detached-stable")
+        two_tabs_apart(apart, "03-detached-stable")
+        assert trace_counts(log_text())["cancel"] > cancels, "no wl_data_source.cancelled for the drop on nothing"
+        for title in TABS:
+            capture(f"03-detached-{title[-1]}", title)
+        manifest["assertions"].append("real tab detaches into a second window that stays mapped")
+
+        reattach(origin, detached_window(apart, origin), "04-reattached")
+        both_tabs(settle("05-reattached-stable")["windows"][0], "05-reattached")
+        manifest["assertions"].append("real detached tab reattaches over the first window's tab strip")
+
+        origin = settle("06-before-escape", 1)["windows"][0]
+        cancels = trace_counts(log_text())["cancel"]
+        drag_out(origin, "07-escape-held")
+        input_("key", "Escape")
+        # The button is still down: only Escape can have ended the drag.
+        wait(lambda d: not d["client_dnd_active"], "08-escaped")
+        input_("mouseup", 1)
+        escaped = settle("09-escape-stable")
+        assert trace_counts(log_text())["cancel"] > cancels, "Escape sent no wl_data_source.cancelled"
+        manifest["windows_after_escape"] = len(escaped["windows"])
+        if len(escaped["windows"]) == 2:
+            two_tabs_apart(escaped, "09-escape-stable")
+            reattach(origin, detached_window(escaped, origin), "10-escape-reattached")
+        both_tabs(settle("11-after-escape")["windows"][0], "11-after-escape")
+        manifest["assertions"].append("Escape ends the drag and pointer and keyboard work again")
+
+        drag_out(settle("12-before-exit", 1)["windows"][0], "13-owner-exit-held")
+        stop_browser()
+        input_("mouseup", 1)
+        wait(lambda d: not d["windows"] and not d["client_dnd_active"], "14-owner-exited", running=False)
+        both_tabs(launch(), "15-restarted")
+        manifest["assertions"].append("owner exit releases the drag and pointer and keyboard work again")
+        success = True
+    except Exception as error:
+        manifest["error"] = repr(error)
+        raise
+    finally:
+        errors = []
+        for operation in (lambda: input_("mouseup", 1), stop_browser,
+                          lambda: wait(lambda d: not d["windows"] and not d["client_dnd_active"],
+                                       "16-cleanup", running=False)):
+            try:
+                operation()
+            except Exception as error:
+                errors.append(repr(error))
+        counts = {}
+        for _, log in launches:
+            for name, count in trace_counts(log.read_text(errors="replace")).items():
+                counts[name] = counts.get(name, 0) + count
+        manifest["trace_counts"] = counts
+        for profile in profiles:
+            shutil.rmtree(profile, ignore_errors=True)
+        manifest["cleanup"] = {"errors": errors}
+        manifest["result"] = "pass" if success and not errors else "fail"
+        (art / "manifest.json").write_text(json.dumps(manifest, indent=2))
+        if errors:
+            raise RuntimeError(f"owned browser cleanup failed: {errors}")
+    if success:
+        print(f"nested actual-Firefox tab-drag proof passed: {art}; trace_counts={counts}; "
+              f"windows after Escape: {manifest['windows_after_escape']}")
+
+
+if __name__ == "__main__":
+    main()

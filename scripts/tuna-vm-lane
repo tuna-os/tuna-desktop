@@ -598,28 +598,30 @@ def await_shell_controls(agent, predicate, timeout, what):
         time.sleep(0.25)
 
 
-def press_shell_control(qmp, agent, label, limit=32):
+def press_shell_control(qmp, agent, label, limit=32, press=True):
     """Physical Tab until the shell's own tree has `label` focused, then
-    physical Return: no guessed focus order."""
+    physical Return unless `press` is false: no guessed focus order."""
     for _ in range(limit):
         node = shell_control(agent.run("shell-controls")["public_controls"], label)
         if node is not None and node["focused"]:
-            qmp.keys("ret")
+            if press:
+                qmp.keys("ret")
             return
         qmp.keys("tab")
     raise RuntimeError(f"bounded physical Tab did not focus {label}")
 
 
-def open_power_menu_row(qmp, agent, row):
+def open_power_menu_row(qmp, agent, row, press=True):
     """Super+S opens quick settings, Return on its Power Off Menu button
-    opens the power menu and Return on `row` chooses it."""
+    opens the power menu and Return on `row` chooses it; with `press` false
+    the row is left focused."""
     qmp.keys("meta_l", "s")
     await_shell_controls(agent, lambda controls: shell_control(controls, "Power Off Menu") is not None,
                          10, "quick settings")
     press_shell_control(qmp, agent, "Power Off Menu")
     await_shell_controls(agent, lambda controls: all(shell_control(controls, label) for label in END_SESSION_ROWS),
                          10, "the power menu's rows")
-    press_shell_control(qmp, agent, row)
+    press_shell_control(qmp, agent, row, press=press)
 
 
 def countdown_showing(controls, case, seconds):
@@ -1546,7 +1548,7 @@ def require_public_speech_window(start, end, before, after, samples):
 def public_speech_tokens(entries):
     # Preserve only fixed public fixture labels, never arbitrary presenter text.
     labels = {"search", "disks", "take screenshot", "volume", "tuna orca notify",
-              "run a command"}
+              "run a command", "log out", "cancel"}
     import re
     found = set()
     for entry in entries:
@@ -1637,6 +1639,8 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
     """Actual DRM/logind lifecycle on the final boot, with unchanged app identities."""
     evidence = os.path.join(out, "lifecycle")
     os.makedirs(evidence, exist_ok=True)
+
+    tuna_greeter = expects_tuna_greeter(out, published)
 
     def inventory(label, deadline=None):
         # Other lifecycle callers retain their original default behavior.
@@ -2287,16 +2291,15 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
                        lock_password, password_unlock)
 
     # Switch User… and back through GDM's login window, to the same session
-    # (#366). The second account exists for this gate alone. Source-built only:
-    # the gate judges Tuna's login screen, which the published flavor does not
-    # show until tunaOS enables it (docs/greeter.md).
-    if not published:
+    # (#366). The second account exists for this gate alone. The gate judges
+    # Tuna's login screen, so it needs an image that ships it (tunaos#6203).
+    if tuna_greeter:
         from vm_lock_user_switch import run as prove_lock_user_switch
         prove_lock_user_switch(qmp, agent, evidence, record,
                                lambda: open_power_menu_row(qmp, agent, "Switch User…"), password_unlock)
 
     # A second account logs in while the first user is switched away, and
-    # switches back (#366). Source-built only, as above.
+    # switches back (#366). Source-built only.
     if not published:
         from vm_lock_second_user import SecondShell, run as prove_lock_second_user
         prove_lock_second_user(qmp, agent, evidence, record,
@@ -2481,14 +2484,15 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
                             raise RuntimeError("public navigation changed the original reader/shell authority")
                         roles = {"Search": {"entry", "text"}, "Disks": {"push button"},
                                  "Take Screenshot": {"push button"}, "Volume": {"slider"},
-                                 "Run a Command": {"entry", "text"}}
+                                 "Run a Command": {"entry", "text"}, "Cancel": {"push button"},
+                                 "Log Out": {"push button"}}
                         if label is None or any(node["label"] == label and node["role"] in roles[label] and node["focused"]
                                                 for node in focus["public_controls"]):
                             return actual
                         time.sleep(0.1)
                     raise RuntimeError("original public shell control did not receive physical keyboard focus")
 
-                def public_capture(label, expected, action):
+                def public_capture(label, expected, action, *also):
                     start = agent.run("orca-speech-start", "public-navigation")
                     before_trigger = None
                     after_trigger = None
@@ -2531,7 +2535,7 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
                                    "mixed_sink": True, "exclusive_pcm": False}, stream, indent=2)
                     samples = array.array("h"); samples.frombytes(pcm)
                     require_public_speech_window(start, end, before_trigger, after_trigger, len(samples))
-                    if (expected not in tokens or len(samples) < 24000
+                    if (any(word not in tokens for word in (expected, *also)) or len(samples) < 24000
                             or max((abs(value) for value in samples), default=0) <= 32):
                         raise RuntimeError("public focus lacked actual presenter label and fresh mixed-sink PCM")
                     for actual in (start["orca"], end["orca"], before_trigger["selection"]["orca"], after_trigger["selection"]["orca"]):
@@ -2702,6 +2706,51 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
                     restore_input()
                     record("V-ORCA-SHELL-DIALOG", True,
                            "physical Alt+F2 focuses the Run a Command entry, its fixed title in the original Orca presenter with fresh mixed-sink PCM; no command typed; Escape closes it and client input restored")
+
+                    # The Log Out dialog (#352). The menu row is focused and
+                    # left to finish speaking before the capture, or its name
+                    # would pass for the dialog's title. Nothing is pressed in
+                    # the dialog: the second capture leaves the confirm button
+                    # focused, and the 60 s countdown would end the session.
+                    def running_session():
+                        value = agent.run("inventory")
+                        return (value["session"]["Id"],
+                                [(p["executable"], p["pid"], p["start_ticks"]) for p in value["processes"]
+                                 if p["executable"] in ("tuna-compositor", "tuna-shell-gtk")])
+
+                    def open_logout_dialog():
+                        qmp.keys("ret")
+                        return public_focus("Cancel")
+
+                    def focus_logout_confirm():
+                        qmp.keys("tab")
+                        return public_focus("Log Out")
+
+                    def close_logout_dialog():
+                        qmp.keys("esc")
+                        deadline = time.monotonic() + 8
+                        while time.monotonic() < deadline:
+                            controls = public_focus()["focus"]["public_controls"]
+                            if (shell_control(controls, "Cancel") is None
+                                    and shell_control(controls, "Log Out") is None
+                                    and not agent.run("end-session-layer")["showing"]):
+                                return
+                            time.sleep(0.1)
+                        raise RuntimeError("physical Escape did not close the Log Out dialog")
+
+                    logout_session = running_session()
+                    open_power_menu_row(qmp, agent, END_SESSION_CASES["log-out"]["row"], press=False)
+                    time.sleep(2)
+                    try:
+                        public_capture("orca-logout-dialog", "log out", open_logout_dialog, "cancel")
+                        public_capture("orca-logout-confirm", "log out", focus_logout_confirm)
+                    finally:
+                        close_logout_dialog()
+                    if running_session() != logout_session or not same_reader(agent.run("orca-read")):
+                        raise RuntimeError("cancelling the Log Out dialog disturbed the session or reader")
+                    restore_input()
+                    record("V-ORCA-SHELL-LOGOUT", True,
+                           "physical Super+s/Tab/Return opens the Log Out dialog: its fixed title and Cancel, then the Log Out button after Tab, in the original Orca presenter with fresh mixed-sink PCM; Escape cancels, same session, shell and reader")
                 finally:
                     with open(os.path.join(evidence, "orca-shell-navigation-observations.json"), "w") as stream:
                         json.dump({"shell": shell_identity, "shell_owner": shell_owner, "observations": navigation}, stream, indent=2)
@@ -4131,7 +4180,7 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
     # scanout or a uniform fill cannot. The current build's login screen is
     # Tuna's (#1164), so the greeter it returns to must be too.
     reference = read_ppm(os.path.join(out, "greeter-before-login.ppm"))
-    ready = greeter_ready if published else tuna_greeter_ready
+    ready = tuna_greeter_ready if tuna_greeter else greeter_ready
     while time.monotonic() < deadline:
         greeter = agent.run("greeter")
         if ready(greeter):
@@ -4158,7 +4207,7 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
                   f"dialog opened")
     record("V-LOGOUT", greeter_visible and product_logout,
            f"product Log Out ({logout_how}) ends the session and returns to a painted GDM greeter surface "
-           f"{'' if published else '(Tuna login screen, V-GREETER-TUNA) '}under active GDM, with no original compositor")
+           f"{'(Tuna login screen, V-GREETER-TUNA) ' if tuna_greeter else ''}under active GDM, with no original compositor")
     if orca_failure:
         record("V-ORCA-LOGOUT", False, f"not exercised: Screen Reader activation failed ({orca_failure})")
     else:
@@ -4250,6 +4299,23 @@ def greeter_tuna_ok(greeter):
 def tuna_greeter_ready(greeter):
     """greeter_ready, with Tuna's login screen (V-GREETER-TUNA) on the seat."""
     return greeter_ready(greeter) and greeter_tuna_ok(greeter)[0]
+
+
+def ships_tuna_greeter(payload):
+    """Whether the shipped login screen is Tuna's: Containerfile.published
+    hashes /usr/bin/tuna-greeter only when the image enables it (tunaos#6203);
+    an older published image keeps GNOME Shell's."""
+    return any(line.endswith("  /usr/bin/tuna-greeter") for line in payload["payload_sha256"])
+
+
+def expects_tuna_greeter(out, published):
+    """Which login screen this boot's greeter gates expect: the source-built
+    image's is always Tuna's; a published image's is the one it ships, as
+    gdm_login saved it in shipped-payload.json."""
+    if not published:
+        return True
+    with open(os.path.join(out, "shipped-payload.json")) as stream:
+        return ships_tuna_greeter(json.load(stream))
 
 
 GREETER_SESSION = ["tuna", "Tuna Desktop"]
@@ -4381,8 +4447,9 @@ def gdm_login(qmp, agent_path, out, record, *, reference_profile=None, tuna_gree
 
     Paired DEV fixtures alone save a session choice; normal Tuna fixtures
     still prove the shipped fallback without preselection. With tuna_greeter
-    the login screen must be Tuna's (V-GREETER-TUNA, #1164); the reference
-    fixtures keep GNOME Shell's. With session_slice (the current build) the
+    the login screen must be Tuna's (V-GREETER-TUNA, #1164); None, on a
+    published image, asks its payload receipt whether it ships Tuna's. The
+    reference fixtures keep GNOME Shell's. With session_slice (the current build) the
     session must run in session.slice (V-SESSION-SLICE). at_greeter runs once
     with the guest agent, after the greeter settled and before any login key.
     """
@@ -4454,6 +4521,8 @@ def gdm_login(qmp, agent_path, out, record, *, reference_profile=None, tuna_gree
             record("V-GREETER-LIST", ok, detail)
             ok, detail = fallback_session_ok(greeter)
             record("V-GDM-FALLBACK", ok, detail)
+            if tuna_greeter is None:
+                tuna_greeter = ships_tuna_greeter(provenance)
             if tuna_greeter:
                 ok, detail = greeter_tuna_ok(greeter)
                 record("V-GREETER-TUNA", ok, detail)
@@ -4567,10 +4636,10 @@ def run_autotz(qmp, agent_path, out, strip_image, manager_ready, record, adminis
            night_light.get("detail") or "the Night Light GeoClue stage never ran")
 
 
-def await_new_greeter(qmp, agent_path, scratch_ppm, old_boot_id, *, published=False, timeout=180):
+def await_new_greeter(qmp, agent_path, scratch_ppm, old_boot_id, *, tuna_greeter=True, timeout=180):
     """(agent, boot ID) once a boot other than `old_boot_id` shows a painted,
-    settled GDM greeter: Tuna's login screen in the current-build lane."""
-    ready = greeter_ready if published else tuna_greeter_ready
+    settled GDM greeter: Tuna's login screen where the image ships it."""
+    ready = tuna_greeter_ready if tuna_greeter else greeter_ready
     deadline = time.monotonic() + timeout
     agent, previous, last = None, None, "no guest answer"
     try:
@@ -4789,12 +4858,13 @@ def run_confirmed_power_gates(qmp, agent_path, out, serial_path, vm, record, *, 
                     persist.dismiss(agent)
                     reconnect()
     try:
+        tuna_greeter = expects_tuna_greeter(out, published)
         agent = guest_agent.GuestAgent(agent_path)
         result["lane_boot"] = agent.run("greeter")["boot_id"]
         agent.request_reboot()
         agent.close()
         agent, result["before_restart"] = await_new_greeter(qmp, agent_path, scratch_ppm, result["lane_boot"],
-                                                            published=published)
+                                                            tuna_greeter=tuna_greeter)
         log_in_again(qmp, agent, out, serial_path, "restart")
         # Report-only and never raises: the first new session since V-SOUND-PROFILE's reboot.
         from vm_shell_gates import run_sound_profile_restart
@@ -4803,7 +4873,7 @@ def run_confirmed_power_gates(qmp, agent_path, out, serial_path, vm, record, *, 
         confirm_end_session(qmp, agent, serial_path, "restart", "Restart", "Reboot")
         agent.close()
         agent, result["after_restart"] = await_new_greeter(qmp, agent_path, scratch_ppm, result["before_restart"],
-                                                           published=published)
+                                                           tuna_greeter=tuna_greeter)
         record(gate, True, "Restart… confirmed by physical keys: the session manager's logind Reboot restarts the "
                            f"guest ({result['before_restart']} -> {result['after_restart']}) to a painted GDM greeter")
         gate = "V-POWER-OFF"
@@ -6336,7 +6406,7 @@ def main():
     try:
         qmp = (X11ScanoutQmp if a.profile == "colour" else baseline.Qmp)(qmp_path)
         try:
-            login_ok = gdm_login(qmp, agent_path, out, record, tuna_greeter=not a.published,
+            login_ok = gdm_login(qmp, agent_path, out, record, tuna_greeter=None if a.published else True,
                                  session_slice=not a.published, **at_greeter)
         except (OSError, RuntimeError, ValueError) as error:
             record("V-GDM-LOGIN", False, str(error))

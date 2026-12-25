@@ -9,9 +9,12 @@
 //!
 //! GNOME offers only its tour, and nothing without `org.gnome.Tour.desktop`.
 //! Tuna offers what is present (#3057): its own hands-on tour in place of
-//! GNOME's (`layout_tour`), online accounts, and AI agent setup. Opening one turns
-//! the dialog into an ordinary window, so the others stay reachable until
-//! Skip or Escape without covering what was opened. It handles no credentials and chooses no agent.
+//! GNOME's (`layout_tour`), online accounts, and AI agent setup. Opening one
+//! sets the dialog aside as an ordinary window, so what opens is usable over
+//! it and the others stay reachable until it is closed (Skip, Escape). The
+//! tour takes the dialog off screen and it returns afterwards. It
+//! handles no credentials and chooses no agent, and drops the agent offer
+//! once one is chosen.
 
 use std::cmp::Ordering;
 use std::ffi::OsString;
@@ -173,6 +176,11 @@ impl Offer {
     }
 }
 
+/// The layer surface the dialog is, or `None` for an ordinary window.
+fn placement(modal: bool) -> Option<(Layer, KeyboardMode)> {
+    modal.then_some((Layer::Overlay, KeyboardMode::Exclusive))
+}
+
 /// Whether the kernel command line says this is a live medium.
 pub fn live_medium(cmdline: &str) -> bool {
     cmdline.split_whitespace().any(|arg| {
@@ -203,20 +211,33 @@ fn installed_desktop_file(id: &str) -> Option<PathBuf> {
         .find(|path| path.is_file())
 }
 
-/// `org.tuna.shell default-agent`, when the schema has it.
-fn default_agent() -> Option<String> {
+/// `org.tuna.shell`'s settings, when the schema has `default-agent`.
+fn agent_settings() -> Option<gio::Settings> {
     gio::SettingsSchemaSource::default()?
         .lookup(tuna_agent::SCHEMA, true)
         .filter(|schema| schema.has_key(tuna_agent::KEY))?;
-    let settings = gio::Settings::new(tuna_agent::SCHEMA);
-    Some(settings.string(tuna_agent::KEY).to_string())
+    Some(gio::Settings::new(tuna_agent::SCHEMA))
+}
+
+/// Call `show` with whether the agent offer still applies (`default-agent`
+/// empty): now, and on each change of the key while `settings` lives.
+fn follow_default_agent(settings: &gio::Settings, show: impl Fn(bool) + 'static) {
+    let empty = |settings: &gio::Settings| settings.string(tuna_agent::KEY).is_empty();
+    let show = Rc::new(show);
+    let changed = show.clone();
+    settings.connect_changed(Some(tuna_agent::KEY), move |settings, _| {
+        changed(empty(settings));
+    });
+    // Read after connecting: GSettings only reports keys read since.
+    show(empty(settings));
 }
 
 /// The offers this session can make.
 fn session_offers(tour: bool) -> Vec<Offer> {
     let path = crate::default_agent::launch_path();
     let on_path = |program| tuna_agent::find_on_path(program, path.as_deref()).is_some();
-    let default_agent = default_agent();
+    let default_agent =
+        agent_settings().map(|settings| settings.string(tuna_agent::KEY).to_string());
     offers(Presence {
         tour,
         settings: on_path("gnome-control-center"),
@@ -227,27 +248,26 @@ fn session_offers(tour: bool) -> Vec<Offer> {
     })
 }
 
+/// Starts the tour, and calls its argument once the tour is over.
+pub type Tour = Rc<dyn Fn(Box<dyn FnOnce()>)>;
+
 /// What the dialog's buttons need from the shell.
 struct Actions {
     /// `Main.overview.hide()`, before an offer opens.
     hide_overview: Rc<dyn Fn()>,
-    /// Starts the tour, where it can run.
-    tour: Option<Rc<dyn Fn()>>,
+    /// The tour, where it can run.
+    tour: Option<Tour>,
 }
 
 impl Actions {
+    /// Run an offer's program, if it has one: [`Offer::Tour`] is the dialog's
+    /// to start.
     fn open(&self, offer: Offer) {
-        (self.hide_overview)();
-        let result = if let Some(command) = offer.command() {
-            let argv: Vec<OsString> = command.iter().map(OsString::from).collect();
-            crate::default_agent::spawn(&argv)
-        } else {
-            if let Some(start) = &self.tour {
-                start();
-            }
-            Ok(())
+        let Some(command) = offer.command() else {
+            return;
         };
-        if let Err(error) = result {
+        let argv: Vec<OsString> = command.iter().map(OsString::from).collect();
+        if let Err(error) = crate::default_agent::spawn(&argv) {
             eprintln!("tuna-shell-gtk: welcome: {}: {error}", offer.label());
         }
     }
@@ -255,13 +275,13 @@ impl Actions {
 
 /// `main.js` `_handleShowWelcomeScreen`: on a due session, record the
 /// shell's version and open the dialog with what there is to offer.
-/// `hide_overview` is the Take Tour button's `Main.overview.hide()`.
+/// `hide_overview` is an offer button's `Main.overview.hide()`.
 pub fn handle_startup(
     app: &gtk::Application,
     settings: Option<&gio::Settings>,
     shell_version: &str,
     hide_overview: Rc<dyn Fn()>,
-    tour: Option<Rc<dyn Fn()>>,
+    tour: Option<Tour>,
 ) {
     let Some(settings) = settings else { return };
     // GNOME shows a privileged-user warning instead of the welcome.
@@ -283,12 +303,10 @@ pub fn handle_startup(
     }
     // Open first, as GNOME does: the key is written whether or not the
     // dialog could open.
-    let offers = session_offers(tour.is_some());
-    if !offers.is_empty() {
+    if !session_offers(tour.is_some()).is_empty() {
         WelcomeDialog {
             app: app.clone(),
             title: title(&os_name(&os_release(), shell_version)),
-            offers,
             actions: Actions {
                 hide_overview,
                 tour,
@@ -316,14 +334,13 @@ pub fn is_up(app: &gtk::Application) -> bool {
 struct WelcomeDialog {
     app: gtk::Application,
     title: String,
-    offers: Vec<Offer>,
     actions: Actions,
 }
 
 impl WelcomeDialog {
-    /// Show the dialog: `modal` over everything, else as an ordinary window.
-    /// The compositor draws every layer surface over windows, so only that
-    /// can wait behind what an offer opened.
+    /// Show the dialog: `modal` over everything, else set aside as an
+    /// ordinary window. A layer surface cannot become one, so setting the
+    /// dialog aside is a new window.
     fn into_window(self, modal: bool) {
         Rc::new(self).present(modal);
     }
@@ -332,20 +349,22 @@ impl WelcomeDialog {
         let window = gtk::Window::new();
         window.set_application(Some(&self.app));
         window.set_title(Some("Welcome"));
-        window.add_css_class("tuna-end-session");
         if modal {
             window.set_widget_name(WINDOW_NAME);
+        }
+        window.add_css_class("tuna-end-session");
+        if let Some((layer, keyboard)) = placement(modal) {
             window.init_layer_shell();
-            window.set_layer(Layer::Overlay);
+            window.set_layer(layer);
             window.set_namespace(Some(tuna_shell_control::WELCOME_NAMESPACE));
             for edge in [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right] {
                 window.set_anchor(edge, true);
             }
             window.set_exclusive_zone(-1);
-            window.set_keyboard_mode(KeyboardMode::Exclusive);
+            window.set_keyboard_mode(keyboard);
         } else {
-            window.add_css_class("tuna-welcome-window");
-            window.set_resizable(false);
+            // No vignette: it covers its own window only.
+            window.add_css_class("tuna-welcome-aside");
         }
         let card = gtk::Box::new(gtk::Orientation::Vertical, 18);
         card.add_css_class("modal-dialog");
@@ -354,7 +373,8 @@ impl WelcomeDialog {
         card.set_size_request(400, -1);
         let content = gtk::Box::new(gtk::Orientation::Vertical, 18);
         content.add_css_class("modal-dialog-content-box");
-        // `.welcome-dialog-image` leads the content; the window is smaller.
+        // `.welcome-dialog-image` leads the content; left out of the window,
+        // which has to fit beside what was opened.
         if let Some(icon) = logo_icon().filter(|_| modal) {
             let image = gtk::Image::from_icon_name(&icon);
             image.add_css_class("welcome-dialog-image");
@@ -382,10 +402,31 @@ impl WelcomeDialog {
             button
         };
         let mut first = None;
-        for &offer in &self.offers {
+        // Read on each presentation: what is present, and whether an agent
+        // is still to be chosen, can change while the dialog is away.
+        for offer in session_offers(self.actions.tour.is_some()) {
             let offered = button(offer.label());
+            if let Some(settings) = agent_settings().filter(|_| offer == Offer::Agent) {
+                let offered = offered.clone();
+                follow_default_agent(&settings, move |show| offered.set_visible(show));
+                // Watched for as long as the window is.
+                window.connect_destroy(move |_| {
+                    let _watched = &settings;
+                });
+            }
             let (dialog, window) = (self.clone(), window.clone());
             offered.connect_clicked(move |_| {
+                (dialog.actions.hide_overview)();
+                if offer == Offer::Tour {
+                    // The tour practises on an empty workspace: the dialog
+                    // leaves it free and comes back after.
+                    window.destroy();
+                    if let Some(start) = &dialog.actions.tour {
+                        let dialog = dialog.clone();
+                        start(Box::new(move || dialog.present(false)));
+                    }
+                    return;
+                }
                 // Aside first, so that what opens comes up over it.
                 if modal {
                     dialog.clone().present(false);
@@ -519,6 +560,58 @@ mod tests {
                 "{present:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_welcome_dialog_set_aside_is_an_ordinary_window() {
+        // tuna-compositor draws every layer surface, `Bottom` included,
+        // above windows and gives it the pointer first.
+        assert_eq!(placement(false), None);
+        assert_eq!(
+            placement(true),
+            Some((Layer::Overlay, KeyboardMode::Exclusive))
+        );
+    }
+
+    #[test]
+    fn welcome_drops_the_agent_offer_once_one_is_chosen() {
+        let dir = tempfile::tempdir().unwrap();
+        let xml = include_str!("../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml");
+        std::fs::write(dir.path().join("org.tuna.shell.gschema.xml"), xml).unwrap();
+        let status = std::process::Command::new("glib-compile-schemas")
+            .arg(dir.path())
+            .status();
+        if !status.is_ok_and(|s| s.success()) {
+            eprintln!("skipped: no glib-compile-schemas");
+            return;
+        }
+        let source = gio::SettingsSchemaSource::from_directory(dir.path(), None, false).unwrap();
+        let schema = source.lookup(tuna_agent::SCHEMA, false).unwrap();
+        // A context of the test's own, to deliver the change signals on.
+        let context = glib::MainContext::new();
+        context
+            .with_thread_default(|| {
+                let backend = gio::memory_settings_backend_new();
+                let settings = gio::Settings::new_full(&schema, Some(&backend), None);
+                let shown = Rc::new(std::cell::Cell::new(None));
+                let seen = shown.clone();
+                follow_default_agent(&settings, move |show| seen.set(Some(show)));
+                let after = |agent: &str| {
+                    settings.set_string(tuna_agent::KEY, agent).unwrap();
+                    while context.iteration(false) {}
+                    shown.get()
+                };
+                assert_eq!(shown.get(), Some(true));
+                assert_eq!(after("omp"), Some(false));
+                assert_eq!(after(""), Some(true));
+                // Chosen between the offers being read and the dialog opening.
+                after("omp");
+                let late = Rc::new(std::cell::Cell::new(None));
+                let seen = late.clone();
+                follow_default_agent(&settings, move |show| seen.set(Some(show)));
+                assert_eq!(late.get(), Some(false));
+            })
+            .unwrap();
     }
 
     #[test]

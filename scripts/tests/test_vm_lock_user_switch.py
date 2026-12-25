@@ -414,25 +414,25 @@ class Guest(unittest.TestCase):
 
 
 class Lane(unittest.TestCase):
-    def test_the_gate_follows_the_keyring_on_the_source_built_image_only(self):
+    def test_the_gate_follows_the_keyring_where_the_image_ships_the_tuna_greeter(self):
         body = next(node for node in ast.parse(LANE.read_text()).body
                     if isinstance(node, ast.FunctionDef) and node.name == "run_lifecycle").body
         switch = next(i for i, node in enumerate(body) if "vm_lock_user_switch" in ast.unparse(node))
         self.assertIn("prove_lock_keyring(", ast.unparse(body[switch - 1]))
         # The guard, or the unguarded import and its call.
         statements = body[switch:switch + (2 if isinstance(body[switch], ast.ImportFrom) else 1)]
-        for published in (True, False):
+        for tuna_greeter in (True, False):
             ran, rows = [], []
             scope = dict.fromkeys(("qmp", "agent", "evidence", "record"))
-            scope |= {"published": published, "password_unlock": "clock",
+            scope |= {"tuna_greeter": tuna_greeter, "password_unlock": "clock",
                       "open_power_menu_row": lambda _qmp, _agent, row, rows=rows: rows.append(row)}
 
             def run(*args, ran=ran):
                 args[4]()
                 ran.append(args[5])
-            with self.subTest(published=published), patch("vm_lock_user_switch.run", run):
+            with self.subTest(tuna_greeter=tuna_greeter), patch("vm_lock_user_switch.run", run):
                 exec(compile(ast.Module(body=statements, type_ignores=[]), str(LANE), "exec"), scope)
-                self.assertEqual((ran, rows), ([], []) if published else (["clock"], ["Switch User…"]))
+                self.assertEqual((ran, rows), (["clock"], ["Switch User…"]) if tuna_greeter else ([], []))
 
 
 if __name__ == "__main__":
