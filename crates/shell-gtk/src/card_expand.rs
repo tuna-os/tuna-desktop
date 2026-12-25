@@ -237,4 +237,58 @@ mod tests {
             CardFrame::rest(true)
         );
     }
+
+    /// A notification card gnome-shell 51.2 expanded and collapsed
+    /// (`tests/gnome-reference/message-motion.js`).
+    #[test]
+    fn a_card_moves_as_in_the_gnome_51_capture() {
+        let reference: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../tests/gnome-reference/message-motion-reference.json"
+        ))
+        .unwrap();
+        for (name, expanded) in [("card-expand", true), ("card-collapse", false)] {
+            let gnome = &reference["families"][name];
+            let eased: Vec<_> = gnome["transitions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|t| {
+                    assert_eq!(t["duration_ms"], BANNER_MS, "{name}: {t}");
+                    assert_eq!(t["delay_ms"], 0, "{name}: {t}");
+                    [&t["actor"], &t["property"], &t["mode"]].map(|v| v.as_str().unwrap())
+                })
+                .collect();
+            assert_eq!(
+                eased,
+                [
+                    ["body", "@layout.expansion", "EASE_OUT_QUAD"],
+                    ["action", "scale-y", "EASE_OUT_QUAD"],
+                    ["button", "rotation-angle-z", "EASE_OUT_CUBIC"],
+                ],
+                "{name}"
+            );
+            let samples = gnome["samples"].as_array().unwrap();
+            let times: Vec<_> = samples
+                .iter()
+                .map(|s| s["t_ms"].as_f64().unwrap())
+                .collect();
+            assert_eq!(times, [0.0, 50.0, 100.0, 150.0, 200.0], "{name}");
+            let height = |i: usize| samples[i]["body"]["size"][1].as_f64().unwrap() as i32;
+            let (one, full) = (height(0).min(height(4)), height(0).max(height(4)));
+            for (i, (sample, ms)) in samples.iter().zip(times).enumerate() {
+                let t = progress(ms, BANNER_MS, true);
+                let drawn = frame(CardFrame::rest(!expanded), expanded, t);
+                assert_eq!(
+                    body_height(one, full, drawn.expansion),
+                    height(i),
+                    "{name} at {ms} ms"
+                );
+                near(
+                    drawn.actions,
+                    sample["action"]["scale"][1].as_f64().unwrap(),
+                );
+                near(drawn.angle, sample["button"]["rotation"].as_f64().unwrap());
+            }
+        }
+    }
 }
