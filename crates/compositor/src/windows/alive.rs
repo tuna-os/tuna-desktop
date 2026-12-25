@@ -402,7 +402,7 @@ impl WindowManager {
         }
         // The window's frame at rest, and where that is drawn.
         let rest = self.shifted(id, window.geometry);
-        let slide = Point::from((f64::from(self.slide_dx(id)), 0.0));
+        let slide = self.slide_offset(id).to_f64();
         let drawn = self.drawn(id, window.geometry).to_f64();
         let from = drawn.loc + slide;
         let mut alpha = self.render_alpha(&window.surface);

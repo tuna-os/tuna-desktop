@@ -296,8 +296,9 @@ CODE_OWNED = [
     # The strip a swipe drags: its right-to-left layout and the
     # secondary monitor's rule are proven only by the two-output leg
     # (D-SWIPE-MULTI, D-SWIPE-RTL).
-    # Its scroll-mode timing is G-SCROLL-ANIMATIONS.
-    ("crates/compositor/src/workspace_slide.rs", ["drm-smoke", "desktop-proofs"]),
+    # Its scroll-mode timing is G-SCROLL-ANIMATIONS, and its axis there
+    # G-SCROLL-VERTICAL-SLIDE in gtk-shell.
+    ("crates/compositor/src/workspace_slide.rs", ["drm-smoke", "desktop-proofs", "gtk-shell"]),
     # Keyboard lock LEDs on libinput keyboards (#1619): only
     # D-KEYBOARD-LEDS's uinput keyboards on vkms read them back.
     ("crates/compositor/src/keyboard_leds.rs", ["drm-smoke"]),
@@ -1002,6 +1003,7 @@ OWNED = [
     ("scripts/lib/vm_notify_app.py", ["marlin-vm"]),
     ("scripts/lib/vm_notify_persist.py", ["marlin-vm"]),
     ("scripts/lib/vm_notify_sound.py", ["marlin-vm"]),
+    ("scripts/lib/vm_notify_settings.py", ["marlin-vm"]),
     ("scripts/lib/vm_usb_protection.py", ["marlin-vm"]),
     ("scripts/lib/vm_lock_fprint.py", ["marlin-vm"]),
     ("scripts/lib/vm_lock_smartcard.py", ["marlin-vm"]),

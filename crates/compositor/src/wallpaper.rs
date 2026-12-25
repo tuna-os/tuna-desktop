@@ -1517,7 +1517,7 @@ impl Wallpaper {
         w: i32,
         h: i32,
         geometry: Geometry,
-        at: &[f64],
+        at: &[(f64, f64)],
     ) -> Vec<MemoryRenderBufferRenderElement<GlesRenderer>> {
         let output = Size::<i32, Logical>::from((w, h));
         self.paint_state = None;
@@ -1591,8 +1591,8 @@ impl Wallpaper {
             self.fades.animated_frames += 1;
         }
         // One copy per workspace in view (`workspace_slide`).
-        for x in at {
-            let at = Point::<f64, Physical>::from((*x, 0.0));
+        for &at in at {
+            let at = Point::<f64, Physical>::from(at);
             if let Some((old, alpha)) = &fading {
                 elements.extend(
                     MemoryRenderBufferRenderElement::from_buffer(
@@ -1628,16 +1628,16 @@ impl Wallpaper {
         &mut self,
         renderer: &mut GlesRenderer,
         output: Size<i32, Logical>,
-        at: &[f64],
+        at: &[(f64, f64)],
     ) -> Vec<MemoryRenderBufferRenderElement<GlesRenderer>> {
         let Some(shown) = self.shown.iter().find(|s| s.size == output) else {
             return Vec::new();
         };
         at.iter()
-            .filter_map(|x| {
+            .filter_map(|&at| {
                 MemoryRenderBufferRenderElement::from_buffer(
                     renderer,
-                    Point::<f64, Physical>::from((*x, 0.0)),
+                    Point::<f64, Physical>::from(at),
                     &shown.buffer,
                     None,
                     None,
