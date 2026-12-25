@@ -4529,7 +4529,11 @@ read -r sp_x sp_y sp_way <<EOF2
 $(sp_edge)
 EOF2
 [ -n "$sp_way" ] || mtp_fail "neither side edge of the focused window is on screen"
-xdotool mousemove --window "$WID" "$sp_x" "$sp_y" click --repeat 2 --delay 100 1
+# Each press is held, as a hand holds it: the window asks for the resize only
+# once it gets the press, and after the release it is too late
+# (`xdotool click` releases at once).
+xdotool mousemove --window "$WID" "$sp_x" "$sp_y" sleep 0.3 \
+    mousedown 1 sleep 0.15 mouseup 1 sleep 0.08 mousedown 1 sleep 0.15 mouseup 1
 cstate ".focused_rect[2] != $sp_width" "width cycled by double click" ||
     mtp_fail "double-clicking the window's edge did not change its width from $sp_width"
 
