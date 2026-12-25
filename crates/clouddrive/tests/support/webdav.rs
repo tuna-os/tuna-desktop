@@ -222,6 +222,14 @@ impl DavServer {
         self.lock().files.keys().cloned().collect()
     }
 
+    /// Makes an empty folder, or puts one where a file is, as another device
+    /// would.
+    pub fn set_folder(&self, path: &str) {
+        let mut state = self.lock();
+        state.files.remove(path);
+        state.folders.insert(path.to_owned());
+    }
+
     pub fn set_extra_entries(&self, entries: &str) {
         self.lock().extra = entries.to_owned();
     }
@@ -249,13 +257,16 @@ impl DavServer {
 
     /// Turns the sharing app on and gives a file or folder these shares: the
     /// share type, permissions and recipient's display name of each. Each also
-    /// has a token, an address and a recipient id, which are secrets.
+    /// has a token, an address and a recipient id, which are secrets. The
+    /// account made each, may change and remove it, and the shares are of the
+    /// [file id](Self::set_file_id) set before.
     pub fn set_shares(&self, path: &str, shares: &[(u32, u32, &str)]) {
         let mut state = self.lock();
         let item = match state.files.contains_key(path) {
             true => "file",
             false => "folder",
         };
+        let file = state.file_id.clone().unwrap_or_default();
         let elements = shares
             .iter()
             .zip(7..)
@@ -267,6 +278,9 @@ impl DavServer {
                  <permissions>{permissions}</permissions><item_type>{item}</item_type>\
                  <share_with>s3cret-id</share_with>\
                  <share_with_displayname>{name}</share_with_displayname>\
+                 <file_source>{file}</file_source>\
+                 <uid_owner>alice-id</uid_owner><uid_file_owner>alice-id</uid_file_owner>\
+                 <can_edit>1</can_edit><can_delete>1</can_delete>\
                  <token>s3cret-token</token>\
                  <url>https://cloud.example/s/s3cret-token</url></element>"
                 )
@@ -274,6 +288,15 @@ impl DavServer {
         let elements = elements.collect();
         let all = state.shares.get_or_insert_with(BTreeMap::new);
         all.insert(path.to_owned(), elements);
+    }
+
+    /// Replaces text in the XML of the shares of a path.
+    pub fn edit_shares(&self, path: &str, from: &str, to: &str) {
+        let mut state = self.lock();
+        let shares = state.shares.as_mut().and_then(|all| all.get_mut(path));
+        let shares = shares.unwrap();
+        assert!(shares.contains(from), "{from}");
+        *shares = shares.replace(from, to);
     }
 
     /// Turns the sharee search on. Whatever is searched, it finds these: the

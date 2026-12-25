@@ -1,5 +1,6 @@
 //! The pairing handshake of attended remote help on the LAN: its transport,
-//! discovery and service. ADR 0023, delivery steps 3a and 3b (#1825).
+//! discovery and service (ADR 0023, delivery steps 3a and 3b), and the session
+//! a pairing leads to (ADR 0028, steps 1 and 2; #1825).
 //!
 //! The person who wants help runs a [`PairingHost`] for one invitation, and may
 //! [announce it on the LAN](PairingHost::announce_on_lan). The helper looks
@@ -9,8 +10,9 @@
 //! on the host; the helper's endpoint has none.
 //!
 //! [`PairingHost::run_session`] and [`pair_session`] keep the connection open
-//! as a [`Session`] (ADR 0028, step 1). Nothing in the service or the binary
-//! calls them.
+//! as a [`Session`] (ADR 0028, step 1). The service holds one for each pairing
+//! it makes (step 2): the host's person may allow, refuse or end it. Nothing is
+//! captured or shared.
 //!
 //! This library holds no identity key: the
 //! caller gives an [`IdentitySigner`]. The `tuna-assisted` binary [serves]
@@ -23,6 +25,8 @@
 //! # What this does not show
 //!
 //! - A pairing is not consent to share the screen or accept input.
+//! - The session's path check does not see a helper that moves an open path to
+//!   another address (ADR 0028, "Threats").
 //! - Its cargo tests use no multicast and contact nothing but loopback. What a
 //!   host and a helper send on a network is shown by
 //!   `scripts/tuna-assist-net-proof` (step 3c-i), for one pairing over IPv4.

@@ -32,8 +32,8 @@ use p2panda_core::{Signature, SigningKey, VerifyingKey};
 use tokio::time::{sleep, timeout};
 use tuna_assist::{Invitation, InvitationCode, SigningRequest};
 use tuna_assisted::{
-    pair, FoundHost, IdentitySigner, LanBrowser, PairingHost, SignError, Subnet, PAIRING_ALPN,
-    SERVICE_NAME,
+    pair_session, FoundHost, IdentitySigner, LanBrowser, PairingHost, SignError, Subnet, Timing,
+    SERVICE_NAME, SESSION_ALPN,
 };
 
 /// How long the other side is waited for.
@@ -63,7 +63,7 @@ async fn endpoint(address: IpAddr) -> Result<Endpoint, Box<dyn Error>> {
         .relay_mode(RelayMode::Disabled)
         .portmapper_config(PortmapperConfig::Disabled)
         .clear_address_lookup()
-        .alpns(vec![PAIRING_ALPN.to_vec()])
+        .alpns(vec![SESSION_ALPN.to_vec()])
         .clear_ip_transports()
         .bind_addr(SocketAddr::new(address, 0))?
         .bind()
@@ -115,7 +115,7 @@ async fn hostile_helper(address: IpAddr, canaries: &[SocketAddr]) -> Result<(), 
         PublicKey::from_bytes(&found.endpoint_key())?,
         found.addresses().iter().copied().map(TransportAddr::Ip),
     );
-    let connection = timeout(WAIT, endpoint.connect(host, PAIRING_ALPN)).await??;
+    let connection = timeout(WAIT, endpoint.connect(host, SESSION_ALPN)).await??;
     say(&["offered"])?;
     // Not one byte of the handshake: the code is never proved.
     timeout(WAIT, connection.closed()).await?;
@@ -153,7 +153,7 @@ async fn open_host() -> Result<(), Box<dyn Error>> {
     let mut host = PairingHost::bind(invitation, key, None).await?;
     host.announce_on_lan();
     say(&["ready"])?;
-    host.run(|_| ()).await?;
+    host.run_session(Timing::default(), |_| ()).await?;
     Ok(())
 }
 
@@ -162,7 +162,8 @@ async fn open_helper() -> Result<(), Box<dyn Error>> {
     let code: InvitationCode = "AAAAA-AAAAA".parse()?;
     say(&["ready"])?;
     // It fails: the hostile host never answers.
-    let paired = pair(&found, code, &Key(SigningKey::generate()), None).await;
+    let key = Key(SigningKey::generate());
+    let paired = pair_session(&found, code, &key, None, Timing::default()).await;
     say(&["closed", &paired.is_err().to_string()])?;
     Ok(())
 }

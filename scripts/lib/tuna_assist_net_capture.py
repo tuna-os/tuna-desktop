@@ -244,6 +244,23 @@ def analyze(packets, config):
     return violations
 
 
+def between(packets, one, other, start, end):
+    """How many UDP datagrams, mDNS aside, `one` sent `other` and `other` sent
+    `one` from `start` to `end`."""
+    sent = {(one, other): 0, (other, one): 0}
+    for time, frame in packets:
+        ip = frame[14:]
+        if not start <= time <= end or frame[12:14] != b"\x08\x00" or len(ip) < 20 \
+                or ip[9] != 17:
+            continue
+        flow = tuple(ipaddress.IPv4Address(ip[at:at + 4]) for at in (12, 16))
+        header = (ip[0] & 15) * 4
+        if flow in sent and len(ip) >= header + 8 \
+                and MDNS_PORT not in struct.unpack("!HH", ip[header:header + 4]):
+            sent[flow] += 1
+    return sent[(one, other)], sent[(other, one)]
+
+
 @dataclass
 class Reached:
     """What one canary address was sent."""

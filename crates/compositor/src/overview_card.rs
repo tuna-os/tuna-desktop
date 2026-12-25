@@ -417,7 +417,7 @@ impl ShadowBuffer {
 
     /// Blurs the template; `factor` at draw time only stretches it.
     fn new(scale: f64) -> Self {
-        let style = crate::overview::card_style(Default::default(), true, scale);
+        let style = crate::overview::card_style(Default::default(), 1.0, true, scale);
         let ShadowSlices {
             pixels,
             size,

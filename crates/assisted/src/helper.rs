@@ -10,7 +10,7 @@ use tuna_assist::{
     Endpoints, Helper, HelperAwaitingClaim, InvitationCode, Paired, PairingError, Role, RUN_LIMIT,
 };
 
-use crate::discovery::FoundHost;
+use crate::discovery::{FoundHost, Subnet};
 use crate::session::{Link, Session, Timing, SESSION_ALPN};
 use crate::signer::IdentitySigner;
 use crate::wire::{self, RunError, PAIRING_ALPN};
@@ -44,8 +44,23 @@ pub async fn pair_session(
     timing: Timing,
 ) -> Result<(Paired, Session), RunError> {
     let endpoint = wire::endpoint(bind, Vec::new());
-    let (paired, link) = dial(host, code, signer, endpoint, pending(), SESSION_ALPN).await?;
-    Ok((paired, Session::start(Role::Helper, link, timing)))
+    pair_session_until(host, code, signer, endpoint, pending(), timing, None).await
+}
+
+/// [`pair_session`] on `endpoint`, given up when `stop` resolves as
+/// [`pair_until`] is. `local` are the subnets the endpoint is bound on: the
+/// session ends when a path leaves them.
+pub(crate) async fn pair_session_until(
+    host: &FoundHost,
+    code: InvitationCode,
+    signer: &impl IdentitySigner,
+    endpoint: impl Future<Output = Result<Endpoint, RunError>>,
+    stop: impl Future<Output = ()>,
+    timing: Timing,
+    local: Option<Vec<Subnet>>,
+) -> Result<(Paired, Session), RunError> {
+    let (paired, link) = dial(host, code, signer, endpoint, stop, SESSION_ALPN).await?;
+    Ok((paired, Session::start(Role::Helper, link, timing, local)))
 }
 
 /// [`pair`] on `endpoint`, which is closed afterwards, given up when `stop`

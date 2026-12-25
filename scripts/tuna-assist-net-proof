@@ -3,7 +3,8 @@
 
 Two built tuna-assisted binaries, a host and a helper, each in a network
 namespace with its own private D-Bus and a stand-in org.tunaos.Identity1, are
-driven through org.tunaos.Assist1. Their veth pairs meet at a bridge in a third
+driven through org.tunaos.Assist1. The pairing leaves a session (ADR 0028,
+step 2), which is held, and then the helper's link is cut. Their veth pairs meet at a bridge in a third
 namespace, which is also their default gateway and DNS server, and everything
 on it is captured. No namespace has a link to the machine's own network.
 
@@ -54,8 +55,14 @@ MATRIX = (b"tuna-canary-account", b"canary.invalid")
 CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 # How long after the pairing a packet already on its way may still arrive.
 GRACE = 1.0
-# How long the network is watched once the invitation has stopped waiting.
+# How long the network is watched once the invitation has stopped waiting,
+# with the session held.
 WATCH = 10.0
+# Each side sends `alive` twice a second, so a held session sends at least
+# this many datagrams each way in that time.
+SESSION_DATAGRAMS = 10
+# Both sides must have ended the session this long after its link is cut.
+CUT_LIMIT = 2.0
 SUBNET = ipaddress.IPv4Network(f"{GATEWAY}/24", strict=False)
 # An address of the subnet that is neither peer's. The bridge holds it too, so
 # that ARP is answered and the datagrams are seen.
@@ -287,7 +294,24 @@ def scenario(host, helper):
     check(peer == host.key, "the right code gives the helper the host's identity key")
     check(paired(host) == ("paired", helper.key),
           "the right code gives the host the helper's identity key")
+    host.call("allow")
     return time.time() + GRACE
+
+
+def cut(host, helper):
+    """Cuts the helper's link, on which both sides are to end the session."""
+    check(host.call("state")[:2] == ["paired", helper.key], "the session is still held")
+    began = time.monotonic()
+    run("ip", "link", "set", "v-helper", "down")
+    for side, name in ((host, "host"), (helper, "helper")):
+        who, reason = side.call("ended")
+        elapsed = time.monotonic() - began
+        print(f"measured: the {name} ended the session {elapsed:.2f} s after the cut: "
+              f"{reason}", flush=True)
+        check(who == name and reason in ("silence", "lost"),
+              f"the {name} is told that the link ended its session")
+        check(elapsed < CUT_LIMIT, f"the {name} ended it within {CUT_LIMIT} s of the cut")
+    check(host.call("state")[0] == "ended", "the host's session is over")
 
 
 def canaries(sides):
@@ -374,15 +398,22 @@ def pairing(bin_dir, artifacts):
             sides.append(Side(name, work, bin_dir, artifacts))
         stopped_at = scenario(*sides)
         time.sleep(WATCH)
-        return stopped_at
+        held_until = time.time()
+        cut(*sides)
+        return stopped_at, held_until
 
-    stopped_at, packets = captured("capture", artifacts, body)
+    (stopped_at, held_until), packets = captured("capture", artifacts, body)
     violations = capture.analyze(packets, capture.Config(
         ADDRESSES["host"], ADDRESSES["helper"], GATEWAY, stopped_at, canaries(sides)))
     for violation in dict.fromkeys(violations):
         print(f"violation: {violation}", flush=True)
-    check(not violations, "the capture holds only the pairing, the host's announcement "
-          "of requirement 6's fields while it waited, and the helper's queries")
+    check(not violations, "the capture holds only the pairing and its session, the host's "
+          "announcement of requirement 6's fields while it waited, and the helper's queries")
+    sent = capture.between(packets, ADDRESSES["host"], ADDRESSES["helper"],
+                           stopped_at, held_until)
+    check(min(sent) >= SESSION_DATAGRAMS,
+          f"the capture holds the session: {sent[0]} datagrams to the helper and "
+          f"{sent[1]} to the host")
 
 
 def hostile_helper(victim, attacker, control, work, bin_dir, artifacts):

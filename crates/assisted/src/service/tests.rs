@@ -22,7 +22,7 @@ use zbus::{MatchRule, MessageStream};
 
 use super::*;
 use crate::{
-    label, pair, FoundHost, HostError, HostEvent, HostList, IdentitySigner, LanBrowser,
+    label, pair_session, FoundHost, HostError, HostEvent, HostList, IdentitySigner, LanBrowser,
     PairingHost, RunError, SignError, Subnet,
 };
 
@@ -168,6 +168,8 @@ impl Mdns {
         let mdns = self.clone();
         let browser = self.clone();
         Lan {
+            answer: ANSWER,
+            timing: Timing::default(),
             browse: Box::new(move |subnets| {
                 let (send, mut events) = mpsc::unbounded_channel();
                 *browser.events.lock().unwrap() = Some(send);
@@ -239,13 +241,28 @@ impl IdentitySigner for Helper {
     }
 }
 
-async fn pair_with(mdns: &Mdns, code: &str) -> Result<(SigningKey, VerifyingKey), RunError> {
+/// The helper's key, the host's, and the session, which ends when dropped.
+async fn pair_with(
+    mdns: &Mdns,
+    code: &str,
+) -> Result<(SigningKey, VerifyingKey, Session), RunError> {
+    pair_from(Ipv4Addr::LOCALHOST, mdns, code).await
+}
+
+/// [`pair_with`], the helper bound on `address`.
+async fn pair_from(
+    address: Ipv4Addr,
+    mdns: &Mdns,
+    code: &str,
+) -> Result<(SigningKey, VerifyingKey, Session), RunError> {
     let key = SigningKey::generate();
     let (host, _) = mdns.found();
     let code: InvitationCode = code.parse().unwrap();
-    let bind = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
-    let paired = pair(&host, code, &Helper(key.clone()), Some(bind)).await?;
-    Ok((key, paired.peer()))
+    let bind = SocketAddr::new(IpAddr::V4(address), 0);
+    let signer = Helper(key.clone());
+    let timing = Timing::default();
+    let (paired, session) = pair_session(&host, code, &signer, Some(bind), timing).await?;
+    Ok((key, paired.peer(), session))
 }
 
 struct Desktop {
@@ -254,6 +271,8 @@ struct Desktop {
     fake: Fake,
     mdns: Mdns,
     service: JoinHandle<Result<(), ServeError>>,
+    /// The service's own connection, which owns its name.
+    served: zbus::Connection,
     _identity: zbus::Connection,
 }
 
@@ -270,6 +289,19 @@ impl Desktop {
     }
 
     async fn with(addresses: Vec<Subnet>) -> Self {
+        Self::made(addresses, ANSWER).await
+    }
+
+    /// One that waits only `answer` for the host's person.
+    async fn answering(answer: Duration) -> Self {
+        Self::made(vec![loopback()], answer).await
+    }
+
+    async fn made(addresses: Vec<Subnet>, answer: Duration) -> Self {
+        Self::timed(addresses, answer, Timing::default()).await
+    }
+
+    async fn timed(addresses: Vec<Subnet>, answer: Duration, timing: Timing) -> Self {
         let mut bus = Command::new("dbus-daemon")
             .args(["--session", "--nofork", "--print-address"])
             .stdout(Stdio::piped())
@@ -298,13 +330,18 @@ impl Desktop {
             .unwrap();
         let mdns = Mdns::default();
         let service = connect(&address).await;
-        let service = tokio::spawn(serve_on(service, mdns.lan(addresses)));
+        let mut lan = mdns.lan(addresses);
+        lan.answer = answer;
+        lan.timing = timing;
+        let served = service.clone();
+        let service = tokio::spawn(serve_on(service, lan));
         let desktop = Self {
             bus: Process(bus),
             address,
             fake,
             mdns,
             service,
+            served,
             _identity: identity,
         };
         let client = connect(&desktop.address).await;
@@ -434,6 +471,29 @@ impl Client {
         message.body().deserialize().unwrap()
     }
 
+    async fn allow(&self) -> Result<(), String> {
+        self.call("Allow").await
+    }
+
+    async fn refuse(&self) -> Result<(), String> {
+        self.call("Refuse").await
+    }
+
+    async fn end(&self) -> Result<(), String> {
+        self.call("End").await
+    }
+
+    /// The side and the reason of `SessionEnded`.
+    async fn session_ended(&mut self) -> (String, String) {
+        let message = timeout(WAIT, self.signals.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(message.header().member().unwrap().as_str(), "SessionEnded");
+        message.body().deserialize().unwrap()
+    }
+
     async fn heard_nothing(&mut self) -> bool {
         timeout(Duration::from_millis(300), self.signals.next())
             .await
@@ -459,7 +519,7 @@ async fn a_helper_pairs_and_only_the_caller_is_told_who() {
     assert_eq!(label, desktop.mdns.found().1);
     assert_eq!(caller.state().await.unwrap(), state("waiting"));
 
-    let (helper, host) = pair_with(&desktop.mdns, &code).await.unwrap();
+    let (helper, host, _session) = pair_with(&desktop.mdns, &code).await.unwrap();
     assert_eq!(host, desktop.fake.key.verifying_key());
     let paired = (
         "paired".to_owned(),
@@ -478,7 +538,7 @@ async fn an_unverified_matrix_id_is_not_reported() {
     desktop.fake.verified.store(false, Ordering::SeqCst);
     let mut caller = desktop.client().await;
     let (code, _) = caller.start().await.unwrap();
-    let (helper, _) = pair_with(&desktop.mdns, &code).await.unwrap();
+    let (helper, _, _session) = pair_with(&desktop.mdns, &code).await.unwrap();
     let key = helper.verifying_key().to_hex();
     assert_eq!(caller.signal().await, ("paired".into(), key, String::new()));
 }
@@ -657,7 +717,7 @@ struct Hosting {
     /// While it is locked, this host does not sign.
     hold: Arc<tokio::sync::Mutex<()>>,
     signing: Arc<AtomicUsize>,
-    waiting: JoinHandle<Result<Paired, HostError>>,
+    waiting: JoinHandle<Result<(Paired, Session), HostError>>,
 }
 
 impl Hosting {
@@ -683,15 +743,17 @@ impl Hosting {
         let counted = Arc::clone(&runs);
         let refused = Arc::new(AtomicUsize::new(0));
         let refusals = Arc::clone(&refused);
-        let waiting = tokio::spawn(host.run(move |event| match event {
-            HostEvent::Started { .. } => {
-                counted.fetch_add(1, Ordering::SeqCst);
-            }
-            HostEvent::Failed(error) if error == refusal() => {
-                refusals.fetch_add(1, Ordering::SeqCst);
-            }
-            HostEvent::Failed(_) => {}
-        }));
+        let waiting = tokio::spawn(
+            host.run_session(Timing::default(), move |event| match event {
+                HostEvent::Started { .. } => {
+                    counted.fetch_add(1, Ordering::SeqCst);
+                }
+                HostEvent::Failed(error) if error == refusal() => {
+                    refusals.fetch_add(1, Ordering::SeqCst);
+                }
+                HostEvent::Failed(_) => {}
+            }),
+        );
         Self {
             key,
             code,
@@ -754,7 +816,7 @@ async fn a_helper_pairs_with_the_host_the_person_chose() {
         paired,
         (host.key.verifying_key().to_hex(), HELPER_ID.to_owned())
     );
-    let helper = timeout(WAIT, host.waiting).await.unwrap().unwrap().unwrap();
+    let (helper, _session) = timeout(WAIT, host.waiting).await.unwrap().unwrap().unwrap();
     assert_eq!(helper.peer(), desktop.fake.key.verifying_key());
     assert!(other.heard_nothing().await);
     // The helper never announces.
@@ -1086,7 +1148,7 @@ async fn cancelling_after_a_claim_keeps_the_pairing() {
     let mut caller = desktop.client().await;
     let (code, _) = caller.start().await.unwrap();
     let held = desktop.fake.hold_resolve.lock().await;
-    let (helper, _) = pair_with(&desktop.mdns, &code).await.unwrap();
+    let (helper, _, _session) = pair_with(&desktop.mdns, &code).await.unwrap();
     until(&desktop.fake.resolving, 1).await;
     timeout(PROMPT, caller.cancel()).await.unwrap().unwrap();
     drop(held);
@@ -1131,7 +1193,8 @@ async fn a_helper_listens_on_every_subnet_it_shares_with_the_host_and_nowhere_el
     let announced = [1, 2].map(|last| TransportAddr::Ip(([127, 0, 0, last], 4000).into()));
     let key = iroh::SecretKey::generate().public();
     list.add([1; 16], &EndpointAddr::from_parts(key, announced));
-    let endpoint = helper_endpoint(&list.hosts()[0], &local).unwrap();
+    let (subnets, endpoint) = helper_endpoint(&list.hosts()[0], &local).unwrap();
+    assert_eq!(subnets, [only(1), only(2)]);
     let endpoint = endpoint.await.unwrap();
     let mut bound: Vec<_> = endpoint.bound_sockets().iter().map(|s| s.ip()).collect();
     bound.sort();
@@ -1152,4 +1215,394 @@ async fn a_helper_pairs_when_one_of_two_shared_addresses_does_not_answer() {
     desktop.mdns.discover(event);
     let (id, ..) = caller.hosts_changed().await.remove(0);
     caller.pair(&id, &host.code).await.unwrap();
+}
+
+/// How a session this side did not end was ended.
+async fn ended(session: &mut Session) -> SessionEnd {
+    timeout(PROMPT, async {
+        loop {
+            if let SessionEvent::Ended(end) = session.event().await {
+                return end;
+            }
+        }
+    })
+    .await
+    .expect("the session ends")
+}
+
+/// Panics if the session ends, or says anything, in the next `while_`.
+async fn lasts(session: &mut Session, while_: Duration) {
+    let event = timeout(while_, session.event()).await;
+    assert!(event.is_err(), "{event:?}");
+}
+
+const BY_PEER: SessionEnd = SessionEnd::There(Cause::Stopped);
+
+fn why(side: &str, reason: &str) -> (String, String) {
+    (side.into(), reason.into())
+}
+
+/// An invitation of `caller`, claimed, and the helper's session with it.
+async fn claimed(desktop: &Desktop, caller: &Client) -> (SigningKey, Session) {
+    let (code, _) = caller.start().await.unwrap();
+    let (helper, _, session) = pair_with(&desktop.mdns, &code).await.unwrap();
+    (helper, session)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_caller_that_invited_may_answer_and_end_the_session() {
+    let desktop = Desktop::start().await;
+    let mut caller = desktop.client().await;
+    let mut other = desktop.client().await;
+    let held = desktop.fake.hold_resolve.lock().await;
+    let (helper, mut session) = claimed(&desktop, &caller).await;
+    until(&desktop.fake.resolving, 1).await;
+
+    // Claimed, and not yet reported.
+    let early = caller.allow().await.unwrap_err();
+    assert!(early.starts_with(&error("Failed")), "{early}");
+    for refused in [other.allow().await, other.refuse().await, other.end().await] {
+        let refused = refused.unwrap_err();
+        assert!(refused.starts_with(&error("AccessDenied")), "{refused}");
+    }
+    drop(held);
+    let peer = helper.verifying_key().to_hex();
+    let paired = ("paired".to_owned(), peer.clone(), HELPER_ID.to_owned());
+    assert_eq!(caller.signal().await, paired);
+
+    caller.allow().await.unwrap();
+    for again in [caller.allow().await, caller.refuse().await] {
+        let again = again.unwrap_err();
+        assert!(again.starts_with(&error("Failed")), "{again}");
+    }
+    // Nothing is granted: the helper is not told it is viewing.
+    lasts(&mut session, Duration::from_millis(500)).await;
+    for client in [&caller, &other] {
+        let busy = client.start().await.unwrap_err();
+        assert!(busy.starts_with(&error("Busy")), "{busy}");
+    }
+
+    caller.end().await.unwrap();
+    assert_eq!(ended(&mut session).await, BY_PEER);
+    assert_eq!(caller.session_ended().await, why("host", "ended"));
+    let over = ("ended".to_owned(), peer, HELPER_ID.to_owned());
+    assert_eq!(caller.state().await.unwrap(), over);
+    // Over already.
+    caller.end().await.unwrap();
+    assert!(caller.allow().await.is_err());
+    assert!(other.heard_nothing().await);
+    other.start().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn end_without_a_session_fails() {
+    let desktop = Desktop::start().await;
+    let caller = desktop.client().await;
+    let denied = caller.end().await.unwrap_err();
+    assert!(denied.starts_with(&error("AccessDenied")), "{denied}");
+    caller.start().await.unwrap();
+    for none in [
+        caller.end().await,
+        caller.allow().await,
+        caller.refuse().await,
+    ] {
+        let none = none.unwrap_err();
+        assert!(none.starts_with(&error("Failed")), "{none}");
+    }
+    assert_eq!(caller.state().await.unwrap(), state("waiting"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refusal_ends_the_session_on_the_other_side() {
+    let desktop = Desktop::start().await;
+    let mut caller = desktop.client().await;
+    // Refused while the Matrix ID is still looked for, which it cuts short.
+    let _held = desktop.fake.hold_resolve.lock().await;
+    let (helper, mut session) = claimed(&desktop, &caller).await;
+    until(&desktop.fake.resolving, 1).await;
+    timeout(PROMPT, caller.refuse()).await.unwrap().unwrap();
+    assert_eq!(ended(&mut session).await, BY_PEER);
+    let key = helper.verifying_key().to_hex();
+    assert_eq!(caller.signal().await, ("paired".into(), key, String::new()));
+    assert_eq!(caller.session_ended().await, why("host", "refused"));
+    assert_eq!(caller.state().await.unwrap().0, "ended");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn no_answer_ends_the_session_and_the_lookup_does_not_put_it_off() {
+    let answer = Duration::from_secs(1);
+    let desktop = Desktop::answering(answer).await;
+    let mut caller = desktop.client().await;
+    // Longer than the answer is waited for, and than the test's own wait.
+    let _held = desktop.fake.hold_resolve.lock().await;
+    let (_, mut session) = claimed(&desktop, &caller).await;
+    let began = Instant::now();
+    assert_eq!(ended(&mut session).await, BY_PEER);
+    assert!(began.elapsed() < answer + Duration::from_secs(1));
+    assert_eq!(caller.signal().await.0, "paired");
+    assert_eq!(caller.session_ended().await, why("host", "no-answer"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_allowed_session_outlasts_the_answer_timeout() {
+    let desktop = Desktop::answering(Duration::from_secs(2)).await;
+    let mut caller = desktop.client().await;
+    let (_, mut session) = claimed(&desktop, &caller).await;
+    assert_eq!(caller.signal().await.0, "paired");
+    caller.allow().await.unwrap();
+    lasts(&mut session, Duration::from_secs(3)).await;
+    assert_eq!(caller.state().await.unwrap().0, "paired");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_host_caller_that_leaves_the_bus_ends_its_session() {
+    let desktop = Desktop::start().await;
+    let mut caller = desktop.client().await;
+    let (_, mut session) = claimed(&desktop, &caller).await;
+    assert_eq!(caller.signal().await.0, "paired");
+    caller.connection.close().await.unwrap();
+    assert_eq!(ended(&mut session).await, BY_PEER);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_service_stopping_ends_the_hosts_session() {
+    let mut desktop = Desktop::start().await;
+    let caller = desktop.client().await;
+    // Also while the pairing is still to be reported.
+    let held = desktop.fake.hold_resolve.clone();
+    let _held = held.lock().await;
+    let (_, mut session) = claimed(&desktop, &caller).await;
+    until(&desktop.fake.resolving, 1).await;
+    desktop.bus.0.kill().unwrap();
+    timeout(PROMPT, &mut desktop.service)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(ended(&mut session).await, BY_PEER);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_helpers_end_is_told_to_the_host() {
+    let desktop = Desktop::start().await;
+    let mut caller = desktop.client().await;
+    let (_, session) = claimed(&desktop, &caller).await;
+    assert_eq!(caller.signal().await.0, "paired");
+    session.end();
+    assert_eq!(caller.session_ended().await, why("host", "ended-by-peer"));
+    assert_eq!(caller.state().await.unwrap().0, "ended");
+}
+
+/// A service whose `client` has paired with `host`, and the host's session.
+async fn helping(client: &mut Client, desktop: &Desktop, host: Hosting) -> (String, Session) {
+    let (id, ..) = looking(client, desktop, &host).await;
+    client.pair(&id, &host.code).await.unwrap();
+    let (_, session) = timeout(WAIT, host.waiting).await.unwrap().unwrap().unwrap();
+    (id, session)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_helper_that_paired_may_end_its_session() {
+    let desktop = Desktop::start().await;
+    let mut caller = desktop.client().await;
+    let mut other = desktop.client().await;
+    let host = Hosting::start().await;
+    let code = host.code.clone();
+    let (id, mut session) = helping(&mut caller, &desktop, host).await;
+    let denied = other.end().await.unwrap_err();
+    assert!(denied.starts_with(&error("AccessDenied")), "{denied}");
+    lasts(&mut session, Duration::from_millis(500)).await;
+    let busy = caller.pair(&id, &code).await.unwrap_err();
+    assert!(busy.starts_with(&error("Busy")), "{busy}");
+    // The answer is the host's to give.
+    for refused in [caller.allow().await, caller.refuse().await] {
+        let refused = refused.unwrap_err();
+        assert!(refused.starts_with(&error("AccessDenied")), "{refused}");
+    }
+
+    caller.end().await.unwrap();
+    assert_eq!(ended(&mut session).await, BY_PEER);
+    assert_eq!(caller.session_ended().await, why("helper", "ended"));
+    caller.end().await.unwrap();
+    assert!(other.heard_nothing().await);
+    // The search goes on, and may pair again.
+    let next = Hosting::start().await;
+    desktop.mdns.discover(next.announcement());
+    let (next_id, ..) = next.listed(false);
+    timeout(PROMPT, async {
+        while !caller.hosts().await.unwrap().iter().any(|h| h.0 == next_id) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    caller.pair(&next_id, &next.code).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stopping_the_search_ends_the_helpers_session() {
+    let desktop = Desktop::start().await;
+    let mut caller = desktop.client().await;
+    let host = Hosting::start().await;
+    let (_, mut session) = helping(&mut caller, &desktop, host).await;
+    timeout(PROMPT, caller.stop_browsing())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(ended(&mut session).await, BY_PEER);
+    assert_eq!(caller.session_ended().await, why("helper", "ended"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_helper_that_leaves_the_bus_ends_its_session() {
+    let desktop = Desktop::start().await;
+    let mut caller = desktop.client().await;
+    let host = Hosting::start().await;
+    let (_, mut session) = helping(&mut caller, &desktop, host).await;
+    caller.connection.close().await.unwrap();
+    assert_eq!(ended(&mut session).await, BY_PEER);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_service_stopping_ends_the_helpers_session() {
+    let mut desktop = Desktop::start().await;
+    let mut caller = desktop.client().await;
+    let host = Hosting::start().await;
+    let (_, mut session) = helping(&mut caller, &desktop, host).await;
+    desktop.bus.0.kill().unwrap();
+    timeout(PROMPT, &mut desktop.service)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(ended(&mut session).await, BY_PEER);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_hosts_end_is_told_to_the_helper() {
+    let desktop = Desktop::start().await;
+    let mut caller = desktop.client().await;
+    let host = Hosting::start().await;
+    let (_, session) = helping(&mut caller, &desktop, host).await;
+    session.end();
+    assert_eq!(caller.session_ended().await, why("helper", "ended-by-peer"));
+}
+
+/// What the tests with their own values stand in for.
+#[test]
+fn the_installed_service_has_the_adrs_answer_time_and_session_timing() {
+    let lan = Lan::installed();
+    assert_eq!(lan.answer, Duration::from_secs(60));
+    assert_eq!(lan.timing, Timing::default());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn both_sides_give_their_sessions_the_services_timing() {
+    let timing = Timing {
+        lifetime: Duration::from_secs(2),
+        ..Timing::default()
+    };
+    let desktop = Desktop::timed(vec![loopback()], ANSWER, timing).await;
+    let mut caller = desktop.client().await;
+    let (_, mut session) = claimed(&desktop, &caller).await;
+    assert_eq!(caller.signal().await.0, "paired");
+    assert_eq!(caller.session_ended().await, why("host", "lifetime"));
+    let there = SessionEnd::There(Cause::Lifetime);
+    assert_eq!(ended(&mut session).await, there);
+
+    let mut helper = desktop.client().await;
+    let host = Hosting::start().await;
+    let (_, _session) = helping(&mut helper, &desktop, host).await;
+    assert_eq!(helper.session_ended().await, why("helper", "lifetime"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_hosts_session_ends_on_a_path_outside_the_subnets_it_is_bound_on() {
+    let desktop = Desktop::with(vec![only(1)]).await;
+    let mut caller = desktop.client().await;
+    let (code, _) = caller.start().await.unwrap();
+    // The helper's address is outside the host's one subnet. The host may
+    // close before its last message arrives, so the helper's result is open.
+    let _helper = pair_from(Ipv4Addr::new(127, 0, 0, 2), &desktop.mdns, &code).await;
+    assert_eq!(caller.signal().await.0, "paired");
+    assert_eq!(caller.session_ended().await, why("host", "off-subnet"));
+}
+
+/// No path of the helper's can be put outside its subnets here, as it takes no
+/// migration: this looks at what its session was given.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_helpers_session_checks_the_subnets_it_is_bound_on() {
+    let desktop = Desktop::start().await;
+    let host = Hosting::start().await;
+    let mut hosts = HostList::new(vec![loopback()]);
+    let address = EndpointAddr::from_parts(
+        host.endpoint,
+        host.sockets.iter().copied().map(TransportAddr::Ip),
+    );
+    hosts.add(host.invitation, &address);
+    // The host is on the first of these only.
+    let shared = Shared {
+        connection: desktop.served.clone(),
+        runtime: Handle::current(),
+        lan: desktop.mdns.lan(vec![only(1), only(3)]),
+        slots: tokio::sync::Mutex::default(),
+    };
+    let found = hosts.hosts()[0].clone();
+    let code = host.code.parse().unwrap();
+    let (_say, mut said) = watch::channel(Say::Nothing);
+    let (session, _) = dialled(&shared, found, code, &mut said).await.unwrap();
+    assert_eq!(session.local(), Some(&[only(1)][..]));
+}
+
+#[test]
+fn every_way_a_session_ends_has_its_documented_reason() {
+    for (cause, name) in [
+        (Cause::Silence, "silence"),
+        (Cause::Lifetime, "lifetime"),
+        (Cause::Protocol, "protocol"),
+        (Cause::Flood, "flood"),
+        (Cause::Lost, "lost"),
+        (Cause::OffSubnet, "off-subnet"),
+    ] {
+        assert_eq!(reason(SessionEnd::Here(cause)), name);
+        assert_eq!(reason(SessionEnd::There(cause)), name);
+    }
+    assert_eq!(reason(SessionEnd::Here(Cause::Stopped)), "ended");
+    assert_eq!(reason(SessionEnd::There(Cause::Stopped)), "ended-by-peer");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_peer_ending_it_does_not_wait_for_the_hosts_lookup() {
+    let desktop = Desktop::start().await;
+    let mut caller = desktop.client().await;
+    let _held = desktop.fake.hold_resolve.lock().await;
+    let (helper, session) = claimed(&desktop, &caller).await;
+    until(&desktop.fake.resolving, 1).await;
+    session.end();
+    // Well before the lookup gives up by itself.
+    let key = helper.verifying_key().to_hex();
+    let told = timeout(PROMPT, caller.signal()).await.unwrap();
+    assert_eq!(told, ("paired".into(), key, String::new()));
+    assert_eq!(caller.session_ended().await, why("host", "ended-by-peer"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_peer_ending_it_does_not_wait_for_the_helpers_lookup() {
+    let desktop = Desktop::start().await;
+    let mut caller = desktop.client().await;
+    let host = Hosting::start().await;
+    let (id, ..) = looking(&mut caller, &desktop, &host).await;
+    let _held = desktop.fake.hold_resolve.lock().await;
+    let pairing = caller.pair(&id, &host.code);
+    let meanwhile = async {
+        let (_, session) = host.waiting.await.unwrap().unwrap();
+        until(&desktop.fake.resolving, 1).await;
+        session.end();
+        session
+    };
+    let (paired, _session) = timeout(PROMPT, async { tokio::join!(pairing, meanwhile) })
+        .await
+        .expect("the lookup is cut short");
+    assert_eq!(paired.unwrap().1, "");
+    assert_eq!(caller.session_ended().await, why("helper", "ended-by-peer"));
 }

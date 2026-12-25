@@ -115,12 +115,22 @@ fn is_invisible(c: char) -> bool {
         | 0x1BCA0..=0x1BCA3 | 0x1D173..=0x1D17A | 0xE0000..=0xE0FFF)
 }
 
+/// The blocks of marks that accent a character.
+fn is_combining_mark(c: char) -> bool {
+    matches!(u32::from(c),
+        0x0300..=0x036F | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x20D0..=0x20FF | 0xFE20..=0xFE2F)
+}
+
 /// A link has no recipient, and what stands there may be a secret.
 fn clear_link_name(share: &mut Share) {
     if share.kind == ShareKind::PublicLink {
         share.name = None;
     }
 }
+
+mod share;
+
+pub use share::ShareRequest;
 
 #[derive(Debug)]
 pub enum DriveError {
@@ -142,6 +152,13 @@ pub enum DriveError {
     NoVersions,
     /// The storage service offers no sharing for the file.
     NoSharing,
+    /// The server lists no such share of the file.
+    NoShare,
+    /// A share or recipient that cannot be named to the person, or that the
+    /// account may not change (ADR 0020).
+    UnsupportedShare,
+    /// The arguments of a share request make no sense.
+    InvalidRequest,
     /// A search for recipients with a control character or line or paragraph
     /// separator, or of fewer than 2 visible characters.
     BadQuery,
@@ -162,6 +179,9 @@ impl fmt::Display for DriveError {
             Self::NoWebUrl => f.write_str("the file has no web address"),
             Self::NoVersions => f.write_str("the file has no version history"),
             Self::NoSharing => f.write_str("the file cannot be shared"),
+            Self::NoShare => f.write_str("the file has no such share"),
+            Self::UnsupportedShare => f.write_str("this share or recipient is not supported"),
+            Self::InvalidRequest => f.write_str("not a valid share request"),
             Self::BadQuery => f.write_str(
                 "the search needs at least 2 visible characters and no control characters",
             ),
@@ -656,27 +676,12 @@ impl Drive {
         let mut shares = self
             .contact(self.engine.listed_shares(path.as_str()))?
             .ok_or(DriveError::NoSharing)?;
-        let mut seen = BTreeSet::new();
         for listed in &mut shares {
             clear_link_name(&mut listed.share);
-            let id = &listed.id;
-            let usable_id = (1..=MAX_SHARE_ID).contains(&id.len())
-                && id.bytes().all(|byte| byte.is_ascii_digit());
-            let texts = [
-                listed.share.name.as_deref(),
-                listed.label.as_deref(),
-                Some(listed.creator.as_str()),
-            ];
-            let usable_texts = texts
-                .into_iter()
-                .flatten()
-                .all(|text| text.len() <= MAX_SHARE_NAME && !text.contains(breaks_text));
-            // Two shares with one id cannot be told apart.
-            let repeated = !seen.insert(id.as_str());
-            if !usable_id || repeated || !usable_texts || listed.creator.is_empty() {
-                // The error repeats none of them.
-                return Err(EngineError::Other("a share has an unusable id or name".into()).into());
-            }
+        }
+        if !share::are_usable(&shares) {
+            // The error repeats none of them.
+            return Err(EngineError::Other("a share has an unusable id or name".into()).into());
         }
         Ok(shares)
     }
@@ -696,10 +701,22 @@ impl Drive {
         // which is refused below. An invisible character must not keep a space
         // next to it from being trimmed.
         let query = query.trim_matches(|c: char| c.is_whitespace() || is_invisible(c));
-        let visible = query.chars().filter(|&c| !is_invisible(c)).count();
+        // Combining marks only change another character.
+        let visible = query
+            .chars()
+            .filter(|&c| !is_invisible(c) && !is_combining_mark(c))
+            .count();
         if visible < 2 || query.contains(breaks_text) {
             return Err(DriveError::BadQuery);
         }
+        let mut found = self.sharees(query)?;
+        found.truncate(MAX_RECIPIENTS);
+        Ok(found)
+    }
+
+    /// What the server finds for `query`, all of it checked: only people and
+    /// groups, each once.
+    fn sharees(&self, query: &str) -> Result<Vec<Recipient>, DriveError> {
         let mut found = self
             .contact(self.engine.find_recipients(query))?
             .ok_or(DriveError::NoSharing)?;
@@ -716,20 +733,7 @@ impl Drive {
         }
         let mut seen = BTreeSet::new();
         found.retain(|found| seen.insert((found.kind == ShareKind::Group, found.id.clone())));
-        found.truncate(MAX_RECIPIENTS);
         Ok(found)
-    }
-
-    /// The path of a file whose shares can be asked for.
-    fn shareable(&self, path: &str) -> Result<RelPath, DriveError> {
-        let path = parse(path)?;
-        let folder = lock(&self.records)
-            .keys()
-            .any(|file| file.parents().any(|parent| parent == path));
-        if folder {
-            return Err(DriveError::NotFound);
-        }
-        Ok(path)
     }
 
     /// Makes an earlier version of a file, named by an id from

@@ -1,9 +1,10 @@
 # ADR 0028: Consent and view-only for remote assistance
 
-- Status: Accepted. Delivery step 1 is built; nothing is visible to a user. The acceptance is an
-  agent's ruling on the maintainer's behalf on #1825, not an independent audit by a person. It does
-  not settle the long-lived off-subnet exposure ([Threats](#threats)): the security review of step 2
-  still has to accept or refuse it
+- Status: Accepted. Delivery steps 1 and 2 are built; nothing is visible to a user and nothing is
+  shared. The acceptance is an agent's ruling on the maintainer's behalf on #1825, not an
+  independent audit by a person. Step 2's path check does **not** see a helper that migrates its
+  path ([Threats](#threats)): the security review of step 2 accepted that for step 2 only, and not
+  for step 4
 - Date: 2026-12-25
 - Owner: project
 - Related: [#1825](https://github.com/tuna-os/tuna-desktop/issues/1825),
@@ -158,28 +159,71 @@ helper's memory; the viewer clears its picture when the session ends.
 | Helper flooding the host | Control messages capped at 1 KiB and rate limited, one helper per invitation | Ending the invitation or session (denial of help) |
 | Malicious host | Only the chosen host, proved by the code; the viewer takes capped video and two messages, and runs nothing | A bug in the VP8 decoder; a misleading picture |
 | LAN attacker without the code | As ADR 0023: QUIC is authenticated to both endpoint keys and encrypted | Blocking or delaying traffic; seeing that traffic flows |
-| Off-subnet leak | The session ends if a selected path leaves the local subnets | See below |
+| Off-subnet leak | The session ends if a path opened or selected has an address off the local subnets | A migrated path: see below |
 
 **The connection now lives longer, and ADR 0023's ruling did not cover that.** NAT traversal cannot
 be switched off, and replies to a routed or spoofed source address are not held to the subnet
 ([limits of step 3a](0023-remote-assistance-pairing-handshake.md#limits-of-step-3a)). That ruling
 measured probes before the code is proved, at most 10 s. A paired peer can now name addresses, or
-move its path, for the whole session. The host must check each path's remote address
-(`Connection::paths`) before and while it sends frames. How fast a change is seen, and so how much
-could leave first, is *(to verify)*. The security review of step 2 must accept or refuse this.
+move its path, for the whole session (at most 60 minutes).
+
+**What step 2's check does.** Each side gives its session the subnets its endpoint is bound on.
+Nothing is written until the connection has a path and every open path's remote address is in one
+of them; after that, any open path outside them, selected or not, ends the session (`off-subnet`).
+It does not poll: `Connection::paths_stream` in iroh 1.7.0 wakes it when a path opens, closes or is
+selected.
+
+- **Delay.** The session closes when its task next runs after iroh records the change. This was not
+  measured. iroh selects the path before that task runs, so what was already queued can leave on it
+  first. In step 2 that is one-byte control messages and QUIC's own frames. How many datagrams that
+  is, is *(to verify)*.
+- **Not covered: connection migration, on the host.** iroh records a path's remote address when the
+  path opens (`path_watcher.rs`). When a peer with the same path starts to send from another
+  address, noq (`server_config.migration`, on by default; iroh 1.7.0's `ServerConfigBuilder` has no
+  way to turn it off) moves the path without any iroh event, and `Connection::paths` keeps the old
+  address. The test `a_migrated_path_is_not_seen_by_the_path_check` shows it over loopback: a
+  forwarder moves the helper's datagrams to an address outside the host's subnet, the host goes on
+  sending there, and neither side ends the session. A datagram with a source address is sent from
+  that socket wherever it goes, so with a real off-subnet address the kernel would route it (from
+  the source, not tested). The helper's side does not accept a server's migration after the
+  handshake (`peer_may_migrate` in noq-proto 1.7.0; from the source, not tested).
+- **So** a paired, hostile helper (or whoever can rewrite its datagrams on the way) can have the
+  host send the session's traffic off the local network for as long as the session lasts, up to 60
+  minutes, and this check will not notice. So far that traffic is `alive` and QUIC's own frames.
+  From step 4 it would be the screen. A helper can also forward what it receives by any other
+  means, which no check here can stop.
+- **Also not covered:** replies to a datagram with a routed or spoofed source address, as in ADR
+  0023; IPv6, which no test reaches; and probes of addresses on the local subnets.
+
+**Ruling of the security review of step 2** (the automated review of pull request
+[#3255](https://github.com/tuna-os/tuna-desktop/pull/3255), not an audit by a person): the gap is
+**accepted for step 2 only**, because the traffic is `alive` messages and QUIC's own frames. It is
+**not accepted for step 4**, where the traffic would be the screen: step 4 must close it or bring a
+new decision. Closing it needs iroh to report a
+migration or to let a server refuse it, or another way to hold the socket to the subnet; none was
+established here.
 
 ## Delivery steps: one pull request each
 
 | Step | Content | Tests | Gate and lane | Security review |
 |---|---|---|---|---|
 | 1 | A live session in `crates/assisted`: the new ALPN, both sides keep the connection, control messages, silence limit and lifetime. Not wired into the service | Over loopback: both sides stay connected after pairing; each end reason reaches the other side; silence ends it within two seconds; an unknown or over-long message ends it; a second helper is refused | `G-ASSIST-SESSION`, `desktop-proofs` | Yes |
-| 2 | `org.tunaos.Assist1` holds the session: `Allow`, `Refuse`, `End`, the answer timeout, and the path check. No capture | Private bus: only the owner may answer; caller loss and timeout end it. Network proof: a cut link ends both sides within two seconds, and a session sends nothing off the subnet | `G-ASSIST-SERVICE-SESSION` and `G-ASSIST-NET-SESSION`, `desktop-proofs` | Yes |
+| 2 (built) | `org.tunaos.Assist1` holds the session: `Allow`, `Refuse`, `End`, the answer timeout, and the path check. No capture | Private bus: only the owner may answer; caller loss and timeout end it. Network proof: a cut link ends both sides within two seconds, and a session sends nothing off the subnet | `G-ASSIST-SERVICE-SESSION` and `G-ASSIST-NET-SESSION`, `desktop-proofs` | Yes |
 | 3 | The portal ScreenCast request after `Allow`, and its teardown. The node is not read | Real portal: no portal call before `Allow`; Cancel gives no node; Stop, lock, caller loss and a killed service each remove the node within two seconds | `G-ASSIST-CONSENT`, `portal-security` | Yes |
 | 4 | Encode and send frames to a test receiver; the package dependencies | No frame before the grant; a decoded frame arrives; no frame two seconds after each ending; the size and queue limits; the install checks | `G-ASSIST-VIEW`, `portal-security`; `G-ASSIST-INSTALL` | Yes |
 | 5 | The host app: invite, the consent prompt with the name or fingerprint, end | Accessibility-driven journey with a verified and an unverified helper | `G-ASSIST-HOST-APP`, `gtk-shell` | Yes, the prompt |
 | 6 | The helper's viewer | Journey to a decoded picture; bad and over-size frames are refused; the picture clears at the end | `G-ASSIST-VIEWER`, `gtk-shell` | Yes, the frame parser |
 
-Step 1 puts nothing on screen and sends no frame. Each step also adds its rows to
+As built (step 2), both sides of the service pair on the session ALPN and keep the session.
+`Allow` only records the answer: it sends no `viewing`, as there are no frames. The 60 s run from
+the claim; the Matrix ID lookup does not extend them, and `Allow` is refused until the pairing has
+been reported. A session that ends first cuts that lookup short, and the pairing is reported with
+no Matrix ID. The helper's session lives in its search, so `StopBrowsing` ends it too. The owning
+caller is told how it ended by the `SessionEnded` signal
+([`service.rs`](../../crates/assisted/src/service.rs) documents the interface). The network proof
+cuts the helper's link: both built sides ended the session 1.50 s later in one local run.
+
+Steps 1 and 2 put nothing on screen and send no frame. Each step also adds its rows to
 [P-EX-ASSIST](../parity/P-EX-ASSIST.md) and its assertions to `ci.yml`.
 
 ## Consequences
