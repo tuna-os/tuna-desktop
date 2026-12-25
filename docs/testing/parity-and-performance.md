@@ -253,7 +253,9 @@ differs. All four directions are paired with what the compositor draws:
 `the_app_grid_swap_matches_the_gnome_51_capture` (grid shown and hidden:
 duration, delay, easing, controls state, active workspace card) and
 `search_fades_match_the_gnome_51_capture` (search shown and cleared: duration,
-delay, easing, card rectangle and paint opacity). The `check` job runs both. The
+delay, easing, card rectangle and paint opacity). The `check` job runs both.
+`the_app_grid_card_radius_matches_the_gnome_51_capture` holds the drawn corner
+radius to values measured from that run's frames, written into the test. The
 GTK shell's search fades are paired too:
 `the_search_fades_match_the_gnome_51_capture` holds the results'
 opacity (search shown and cleared) and the app display's (search shown) within
