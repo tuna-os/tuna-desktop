@@ -191,12 +191,24 @@ printf '%s\\n' "$GSETTINGS_SCHEMA_DIR"
 
     def test_a_setting_that_cannot_be_written_names_its_check(self):
         calls = re.findall(r"^tuna_gsettings_(?:set|reset) .*(?:\n    .*)?", OSK, re.M)
-        self.assertEqual(len(calls), 6)
+        self.assertEqual(len(calls), 8)
         for call in calls:
             script = ("tuna_gsettings_set() { return 1; }\ntuna_gsettings_reset() { return 1; }\n"
                       'fail() { echo "$1 $2"; exit 1; }\nosk_close_fail() { fail G-OSK-POPUP-CLOSE "$1"; }\n'
                       "set -e\n" + call)
             self.assertRegex(sh(script, self.dir).stdout, "^G-OSK-", call)
+
+
+class OskProofGateManifest(unittest.TestCase):
+    """The gtk-shell job rejects a passed gate the shard manifest leaves out."""
+
+    def test_every_osk_gate_is_in_the_shard_manifest(self):
+        manifest = (SCRIPTS / "lib/tuna-proof-shards.manifest").read_text()
+        listed = set(re.findall(r"^gtk-shell\tosk/assertions\.txt\t(\S+)$", manifest, re.M))
+        # `pass GATE ...`, or a "GATE pass ..." line written directly.
+        passed = set(re.findall(r"\bpass (G-[A-Z0-9-]+)|\b(G-[A-Z0-9-]+) pass ", OSK))
+        passed = {first or second for first, second in passed}
+        self.assertEqual(passed, listed)
 
 
 class NotificationExpandClick(Scratch):
