@@ -2290,8 +2290,8 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
         prove_lock_fprint(qmp, agent, evidence, record, lambda: len(complete_serial(serial_path)),
                           lambda mark: lock_password("tuna", mark=mark)[0], password_unlock)
 
-    # GDM's gdm-smartcard service as installed names a PAM module that no
-    # package provides, so the smart card must fail closed (#366).
+    # tunaOS's gdm-smartcard service runs pam_sss and no sssd is configured,
+    # so the smart card must be denied and the password still unlock (#366).
     if not published:
         from vm_lock_smartcard import run as prove_lock_smartcard
         prove_lock_smartcard(qmp, agent, evidence, record, lambda: len(complete_serial(serial_path)),

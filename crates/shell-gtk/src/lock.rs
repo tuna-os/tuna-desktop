@@ -3026,7 +3026,7 @@ mod auth_transport_ui_tests {
         ui.drive(|_, _| ());
         assert!(menu.button.is_visible());
         assert!(!menu.list.is_visible());
-        // The keyboard alone gets there, which is how V-LOCK-SMARTCARD-MISSING
+        // The keyboard alone gets there, which is how V-LOCK-SMARTCARD-UNCONFIGURED
         // (scripts/lib/vm_lock_smartcard.py) drives it blind, on a hardware
         // session: the Power button shown (Suspend is always offered), at
         // 1280x800, whether or not another user may log in. GTK orders the
