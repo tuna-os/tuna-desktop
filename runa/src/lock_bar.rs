@@ -41,9 +41,11 @@ pub fn view(l: &LockScreen, width: f32) -> El {
         button(l, Menu::Input, "lock-input", &tr("Keyboard")).child(words)
     });
     let icons = s.status.iter().filter(|i| shows(i.place)).map(|i| {
-        symbolic(&i.icon, 16.0, white)
-            .role("img")
-            .label(i.label.clone())
+        let icon = match i.alert {
+            true => shell::panel_alert(&i.icon),
+            false => symbolic(&i.icon, 16.0, white),
+        };
+        row().child(icon).role("img").label(i.label.clone())
     });
     let battery = s.battery.iter().map(|b| {
         let level = b
@@ -77,9 +79,14 @@ pub fn view(l: &LockScreen, width: f32) -> El {
         .child(power)
 }
 
-/// What of the system's icons says nothing of what the user does.
+/// What says nothing of the user's settings, and what somebody at the computer has to know: that it
+/// listens or records.
 fn shows(place: Place) -> bool {
-    matches!(place, Place::Network | Place::Airplane | Place::Volume)
+    use Place::*;
+    matches!(
+        place,
+        Recording | Microphone | Camera | Network | Airplane | Volume
+    )
 }
 
 /// What is called this on the lock screen: with dots, for the session manager may ask first.

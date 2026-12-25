@@ -108,7 +108,8 @@ under two minutes, and no password could unlock the session.
   nothing more. Clicking one only brings the question, as a click beside it. A new one lights a dark
   screen, unless `show-banners` is off. They push the clock up as far as GNOME does, then scroll.
 - **Players** that may show there, with Previous, Play and Next.
-- **The bar** with the accessibility menu, the keyboard layout, network, airplane mode, volume,
+- **The bar** with the accessibility menu, the keyboard layout, network, airplane mode, volume, what
+  records the screen or uses the microphone or camera,
   battery and the power button, which has Suspend, and Restart… and Power Off… by `restart-enabled`
   and `disable-log-out`.
 - **The clock** goes with a key, a click, the wheel, a touchpad or a finger, and comes back the same
@@ -125,12 +126,12 @@ Where it differs from the GTK shell:
   screen where one may end the session from there. Its countdown waits until it can be seen.
 - That question names neither the apps that are open nor who else is signed in.
 - The hint comes four seconds after the clock, however the pointer moves.
-- The bar has no names of networks, and no icons of what records the screen or uses the microphone.
+- The bar has no names of networks.
 - A touchpad pulls with two fingers, not with three: layer surfaces get no gestures of three.
 
 ## Not there
 
-- Texts that GNOME doesn't have, and those of `lock.rs`, are in English
+- Texts that GNOME doesn't have are in English
 
 ## To decide
 
