@@ -31,6 +31,8 @@ BAR = ["toggle button: Activities", "menu: System"]
 OTHERWISE = {"push button: Open power profiles menu": "push button: Power Mode Menu"}
 # GNOME writes the names of these toggles beside them, in this order; the toggles have none.
 TOGGLES = ["Power Mode", "Dark Style", "Do Not Disturb"]
+# Only where gnome-settings-daemon is installed.
+OPTIONAL = "toggle button: Night Light"
 
 
 def gnome(stage):
@@ -70,6 +72,8 @@ def main():
         for control in missing:
             print(f"{stage}: not there, or not in GNOME's order: {control}", file=sys.stderr)
         before = kept.read_text(encoding="utf-8").splitlines()
+        if OPTIONAL not in there:
+            before = [control for control in before if control != OPTIONAL]
         if there != before:
             print(f"{stage}: not as in {kept.relative_to(ROOT)}, but:", *there, sep="\n  ", file=sys.stderr)
         failed |= bool(missing) or there != before

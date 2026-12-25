@@ -19,6 +19,7 @@ toggle button: Mobile Network
 push button: Mobile Network Menu
 toggle button: Power Mode
 push button: Power Mode Menu
+toggle button: Night Light
 toggle button: Dark Style
 toggle button: Do Not Disturb
 toggle button: Window Layout
