@@ -22,6 +22,7 @@ use smithay::wayland::seat::WaylandFocus;
 use smithay::wayland::tablet_manager::{TabletDescriptor, TabletPadDescriptor};
 use tuna_compositor::focus_policy::{FocusMode, FocusPolicy};
 use tuna_compositor::layer::OVERVIEW_NAMESPACE;
+use tuna_compositor::mutter::remote_keymap::{KeymapChange, KeymapError};
 use tuna_compositor::strip_swipe::SwipeTuning;
 use tuna_compositor::tablet::TabletEvent;
 use tuna_compositor::window_rules::WindowRules;
@@ -10050,6 +10051,189 @@ fn keymap_reload_keeps_num_lock_and_the_active_layout() {
     // Num Lock off again, through the same locked-modifier path.
     f.manager.set_num_lock(&mut f.comp.state, false);
     assert_eq!(f.manager.keyboard_num_lock(), Some(false));
+}
+
+/// A RemoteDesktop session's keymap as grd sends it: a full XKB text keymap.
+fn xkb_text(layout: &str) -> String {
+    use smithay::input::keyboard::xkb;
+    let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
+    xkb::Keymap::new_from_names(
+        &context,
+        "",
+        "",
+        layout,
+        "",
+        None,
+        xkb::KEYMAP_COMPILE_NO_FLAGS,
+    )
+    .unwrap()
+    .get_as_string(xkb::KEYMAP_FORMAT_TEXT_V1)
+}
+
+fn remote_set(layout: &str, index: u32, lock: bool) -> KeymapChange {
+    KeymapChange::Set {
+        keymap: xkb_text(layout),
+        layout: index,
+        lock,
+    }
+}
+
+fn layout_name(f: &mut Fixture) -> String {
+    f.manager.active_layout_name(&mut f.comp.state).unwrap()
+}
+
+fn user_sources(f: &mut Fixture, layout: &str) {
+    let settings = tuna_shell_control::InputSettings {
+        xkb_layout: layout.into(),
+        ..Default::default()
+    };
+    f.manager
+        .apply_keyboard_settings(&mut f.comp.state, &settings);
+}
+
+/// mutter 51 `SetKeymap`, `SetKeymapLayoutIndex` and the reset, on the seat.
+#[test]
+fn a_remote_keymap_is_set_indexed_and_reset() {
+    let mut f = two_windows();
+    user_sources(&mut f, "us,de");
+    f.manager.set_input_source(&mut f.comp.state, 1);
+    f.manager.set_num_lock(&mut f.comp.state, true);
+    let generation = f.manager.keymap_generation();
+    assert_eq!(f.manager.remote_keymap_session(), None);
+    assert_eq!(
+        f.manager
+            .change_remote_keymap(&mut f.comp.state, 1, KeymapChange::Layout(0)),
+        Err(KeymapError::NotCurrent),
+        "no keymap set yet"
+    );
+
+    f.manager
+        .change_remote_keymap(&mut f.comp.state, 1, remote_set("fr,es", 1, false))
+        .unwrap();
+    assert_eq!(f.manager.remote_keymap_session(), Some(1));
+    assert!(f.manager.keymap_generation() > generation);
+    assert_eq!(layout_name(&mut f), "Spanish");
+    assert_eq!(f.manager.keyboard_num_lock(), Some(true));
+    assert_eq!(f.manager.take_input_source_change(&mut f.comp.state), None);
+
+    for (session, index, error) in [
+        (2, 0, KeymapError::NotCurrent),
+        (1, 2, KeymapError::LayoutRange),
+    ] {
+        assert_eq!(
+            f.manager
+                .change_remote_keymap(&mut f.comp.state, session, KeymapChange::Layout(index)),
+            Err(error)
+        );
+        assert_eq!(layout_name(&mut f), "Spanish");
+    }
+    f.manager
+        .change_remote_keymap(&mut f.comp.state, 1, KeymapChange::Layout(0))
+        .unwrap();
+    assert_eq!(layout_name(&mut f), "French");
+
+    f.manager
+        .change_remote_keymap(&mut f.comp.state, 1, KeymapChange::Reset)
+        .unwrap();
+    assert_eq!(f.manager.remote_keymap_session(), None);
+    assert_eq!(layout_name(&mut f), "German", "the user's source returns");
+    assert_eq!(f.manager.keyboard_num_lock(), Some(true));
+    assert_eq!(f.manager.take_input_source_change(&mut f.comp.state), None);
+}
+
+/// Session end and lock release only the named session's keymap, or any.
+#[test]
+fn releasing_a_remote_keymap_restores_the_users() {
+    let mut f = two_windows();
+    let before = layout_name(&mut f);
+    f.manager
+        .change_remote_keymap(&mut f.comp.state, 1, remote_set("fr", 0, true))
+        .unwrap();
+    assert!(!f.manager.release_remote_keymap(&mut f.comp.state, Some(2)));
+    assert_eq!(layout_name(&mut f), "French");
+    assert!(f.manager.release_remote_keymap(&mut f.comp.state, Some(1)));
+    assert_eq!(layout_name(&mut f), before, "no settings: as before");
+
+    user_sources(&mut f, "de");
+    f.manager
+        .change_remote_keymap(&mut f.comp.state, 1, remote_set("fr", 0, false))
+        .unwrap();
+    assert!(f.manager.release_remote_keymap(&mut f.comp.state, None));
+    assert_eq!(layout_name(&mut f), "German");
+    assert!(!f.manager.release_remote_keymap(&mut f.comp.state, None));
+}
+
+/// Settings xkb refuses cannot leave a remote keymap behind.
+#[test]
+fn releasing_restores_the_earlier_keymap_when_the_settings_do_not_compile() {
+    let mut f = two_windows();
+    let before = layout_name(&mut f);
+    f.manager
+        .change_remote_keymap(&mut f.comp.state, 1, remote_set("fr", 0, true))
+        .unwrap();
+    user_sources(&mut f, "no-such-layout");
+    assert!(f.manager.release_remote_keymap(&mut f.comp.state, None));
+    assert_eq!(layout_name(&mut f), before);
+}
+
+/// `lock-keymap` holds the seat against other sessions, settings and layout
+/// switching; releasing it applies the latest settings.
+#[test]
+fn a_locked_remote_keymap_outlasts_local_changes_until_released() {
+    let mut f = two_windows();
+    user_sources(&mut f, "us,de");
+    f.manager
+        .change_remote_keymap(&mut f.comp.state, 1, remote_set("fr,es", 0, true))
+        .unwrap();
+    for change in [remote_set("de", 0, false), KeymapChange::Reset] {
+        assert_eq!(
+            f.manager.change_remote_keymap(&mut f.comp.state, 2, change),
+            Err(KeymapError::LockedByOther)
+        );
+    }
+    user_sources(&mut f, "us,ru");
+    f.manager.switch_input_source(&mut f.comp.state, false);
+    assert!(!f.manager.input_source_differs(&mut f.comp.state, 1));
+    f.manager.set_input_source(&mut f.comp.state, 1);
+    assert_eq!(layout_name(&mut f), "French");
+    assert_eq!(f.manager.remote_keymap_session(), Some(1));
+
+    f.manager
+        .change_remote_keymap(&mut f.comp.state, 1, KeymapChange::Reset)
+        .unwrap();
+    assert_eq!(
+        layout_name(&mut f),
+        "Russian",
+        "the new sources, at the source chosen while locked"
+    );
+}
+
+/// Without `lock-keymap` the user takes the keymap back, by settings or by
+/// switching the input source; the shell naming its current one does not.
+#[test]
+fn local_changes_replace_an_unlocked_remote_keymap() {
+    let mut f = two_windows();
+    user_sources(&mut f, "us,de");
+    let set = |f: &mut Fixture| {
+        f.manager
+            .change_remote_keymap(&mut f.comp.state, 1, remote_set("fr", 0, false))
+            .unwrap();
+    };
+    set(&mut f);
+    f.manager.set_input_source(&mut f.comp.state, 0);
+    assert_eq!(layout_name(&mut f), "French");
+    f.manager.set_input_source(&mut f.comp.state, 1);
+    assert_eq!(layout_name(&mut f), "German");
+    assert_eq!(f.manager.remote_keymap_session(), None);
+
+    set(&mut f);
+    f.manager.switch_input_source(&mut f.comp.state, false);
+    assert_eq!(layout_name(&mut f), "English (US)");
+
+    set(&mut f);
+    user_sources(&mut f, "de");
+    assert_eq!(layout_name(&mut f), "German");
+    assert_eq!(f.manager.remote_keymap_session(), None);
 }
 
 wayland_client::delegate_noop!(Client: ignore XdgWmDialogV1);
