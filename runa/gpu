@@ -40,6 +40,8 @@ ROUNDS = 10
 LATE = 25
 REST = 250
 FRAME = re.compile(r"^\[ *([\d.,]+)\].*-> wl_surface[#@](\d+)\.(attach|commit)\(", re.M)
+CALLBACK = re.compile(r"^\[ *([\d.,]+)\].*?(?:wl_surface[#@](\d+)\.(attach|commit)\("
+                      r"|wl_surface[#@](\d+)\.frame\(new id wl_callback[#@](\d+)|wl_callback[#@](\d+)\.(done)\()", re.M)
 TICK = os.sysconf("SC_CLK_TCK")
 
 # tuna-agent takes its programs from one directory, and asks Mesa for software
@@ -164,6 +166,33 @@ def between(log):
     return found
 
 
+def turns(log):
+    """How long the compositor takes to ask for another frame after one, and the shell to hand it over."""
+    asked, waiting, drawn, answers, draws = {}, {}, set(), [], []
+    for time_, surface, what, framed, new, callback, done in CALLBACK.findall(log):
+        now = float(time_.replace(",", "."))
+        if framed:
+            asked[new] = framed
+        elif what == "attach":
+            drawn.add(surface)
+        elif what == "commit" and surface in drawn:
+            drawn.discard(surface)
+            told = waiting.get(surface)
+            if told and told[0] == "done" and now - told[1] < REST:
+                draws.append(now - told[1])
+            waiting[surface] = ("commit", now)
+        elif done and (surface := asked.pop(callback, None)):
+            told = waiting.get(surface)
+            if told and told[0] == "commit":
+                answers.append(now - told[1])
+                waiting[surface] = ("done", now)
+
+    def middle(found):
+        found.sort()
+        return [round(found[len(found) * part // 100], 1) for part in (10, 50, 90)] if found else None
+    return {"asked_after": middle(answers), "drawn_after": middle(draws)}
+
+
 def frames(name, compositor, shell, scale):
     with tempfile.TemporaryDirectory() as folder:
         log = Path(folder) / "frames"
@@ -176,10 +205,14 @@ def frames(name, compositor, shell, scale):
                 time.sleep(1)
             if log.stat().st_size == before:
                 raise RuntimeError("the shell drew nothing")
-        apart = sorted(between(log.read_text(errors="replace")))
+        text = log.read_text(errors="replace")
+        apart = sorted(between(text))
     if len(apart) < 20:
         raise RuntimeError(f"only {len(apart)} frames")
-    return {"count": len(apart), "median": round(apart[len(apart) // 2], 1),
+    slots = [0] * 11
+    for a in apart:
+        slots[min(int(a / 5), 10)] += 1
+    return {**turns(text), "slots": slots, "count": len(apart), "median": round(apart[len(apart) // 2], 1),
             "p95": round(apart[len(apart) * 95 // 100], 1),
             "late": round(100 * sum(a > LATE for a in apart) / len(apart), 1)}
 
@@ -267,6 +300,12 @@ def table(devices, results):
     for r in results:
         if f := r.get("frames"):
             lines.append(f"| {r['shell']} | {r['scale']} | {f['count']} | {f['median']} | {f['p95']} | {f['late']} % |")
+    lines += ["", "In detail: frames by the time since the last one, in steps of 5 ms, and the 10th, 50th and 90th "
+              "percentile of how soon the compositor asks for the next one and how soon it is there.", ""]
+    for r in results:
+        if f := r.get("frames"):
+            lines.append(f"- {r['shell']} at {r['scale']}: {f['slots']}, asked after {f['asked_after']}, "
+                         f"there after {f['drawn_after']}")
     return "\n".join(lines) + "\n"
 
 
