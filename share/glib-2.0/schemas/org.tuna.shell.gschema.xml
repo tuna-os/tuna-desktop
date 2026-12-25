@@ -1609,6 +1609,14 @@
         Apps that ask for a blur region themselves keep theirs.
       </description>
     </key>
+    <key name="blur-on-overview" type="b">
+      <default>false</default>
+      <summary>Keep application blur in the overview</summary>
+      <description>
+        Blur behind the previews of blurred application windows in the
+        overview. Off by default, as in Blur my Shell.
+      </description>
+    </key>
     <key name="pipeline" type="s">
       <default>'pipeline_default'</default>
       <summary>The pipeline this part uses</summary>
