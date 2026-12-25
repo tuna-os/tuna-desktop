@@ -6285,6 +6285,22 @@ fn two_strips() -> ThreeFixture {
     f
 }
 
+/// niri keeps each workspace's focused column: coming back focuses it, not
+/// the window on top of the stack (G-SCROLL-TOUR's Super+Page_Up, #2840).
+#[test]
+fn a_scroll_workspace_keeps_its_focused_column() {
+    let mut f = two_strips();
+    for focused in [f.id_a, f.id_b] {
+        assert!(f.manager.focus(&mut f.comp.state, Some(focused)));
+        assert!(f.manager.switch_relative(&mut f.comp.state, 1));
+        assert_eq!(f.manager.model().focused(), Some(f.id_c));
+        assert!(f.manager.switch_relative(&mut f.comp.state, -1));
+        tick_compaction(&mut f.manager);
+        f.manager.reconcile(&mut f.comp.state);
+        assert_eq!(f.manager.model().focused(), Some(focused));
+    }
+}
+
 /// niri's Mod+Shift+Page_Down/Up (#2003): the active workspace trades
 /// places with its neighbour. Each keeps its windows, columns and view, the
 /// moved one stays active, focus stays, and nothing slides.

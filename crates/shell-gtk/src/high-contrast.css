@@ -30,12 +30,14 @@
   box-shadow: inset 0 0 0 2px #ffffff;
 }
 
-/* Panel menus (.popup-menu-content): GNOME drops the shadow too. */
+/* Panel menus (.popup-menu-content): GNOME drops the shadow too. The
+   shadow is made clear, not removed: GTK places the menu inside its surface
+   by the shadow's extent, so `none` moves every control. */
 popover.tuna-shell-popover > contents {
   background-color: #1a1a1a;
   color: #ffffff;
   border-color: rgba(255, 255, 255, 0.5);
-  box-shadow: none;
+  box-shadow: 0 2px 4px 0 transparent;
 }
 /* The panel at 60% brightness under an open toggle menu. */
 popover.tuna-qs.qs-dimmed > contents {

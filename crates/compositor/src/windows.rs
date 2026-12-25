@@ -14894,7 +14894,22 @@ impl WindowManager {
 
     fn focus_workspace(&mut self, state: &mut State, workspace: u32) {
         let offset = self.strip_offsets.get(&workspace).copied();
-        self.focus_topmost(state, workspace);
+        // niri keeps each workspace's focused column. The strip does not
+        // restack on focus, so the topmost window is not that one.
+        let remembered = (self.mode == SessionMode::Scroll)
+            .then(|| {
+                let hidden = self.hidden_by_minimize();
+                self.focus_history.iter().copied().find(|id| {
+                    self.model
+                        .window(*id)
+                        .is_some_and(|entry| entry.workspace == workspace)
+                        && !self.on_all_workspaces(*id)
+                        && self.windows.contains_key(id)
+                        && !hidden.contains(id)
+                })
+            })
+            .flatten();
+        self.focus_preferred(state, workspace, remembered);
         if self.mode == SessionMode::Scroll {
             if let Some(offset) = offset {
                 self.scroll_strip_view(state, offset - self.strip_offset());
@@ -15054,6 +15069,12 @@ impl WindowManager {
     /// Focus the topmost window on `workspace`, or unfocus when empty. A
     /// strip navigation under way there ends on its selected window.
     fn focus_topmost(&mut self, state: &mut State, workspace: u32) {
+        self.focus_preferred(state, workspace, None);
+    }
+
+    /// [`focus_topmost`](Self::focus_topmost), but `preferred` wins when
+    /// given. A drag preview still comes first.
+    fn focus_preferred(&mut self, state: &mut State, workspace: u32, preferred: Option<u64>) {
         let hidden = self.hidden_by_minimize();
         let on_ws = |id: &u64| {
             (self
@@ -15069,6 +15090,7 @@ impl WindowManager {
             .iter()
             .copied()
             .find(on_ws)
+            .or(preferred)
             .or_else(|| {
                 self.stacking
                     .iter()

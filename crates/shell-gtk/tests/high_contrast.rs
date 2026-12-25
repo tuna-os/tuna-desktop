@@ -422,11 +422,21 @@ fn high_contrast_restyles_shell_surfaces_and_back() {
     let icons_look = || (size(&icons), top(&icons));
     let separator = || middle_column(line.upcast_ref())[0];
     let pad_text = || pad_menu.color().to_string();
+    // The contents' place in the popover's surface. The popover keeps the
+    // surface it mapped with, so a shadow that goes takes its room with it
+    // and every control in the menu moves (G-A11Y-HIGH-CONTRAST).
+    let menu_place = || {
+        settle();
+        let place = menu.compute_bounds(&popover).expect("allocated");
+        [place.x(), place.y(), place.width(), place.height()]
+    };
+    let place_off = menu_place();
     let line_off = separator();
     let (off, icons_off) = (look(), icons_look());
     a11y.set_boolean("high-contrast", true).unwrap();
     let (on, icons_on) = (look(), icons_look());
     let line_on = separator();
+    assert_eq!(place_off, menu_place(), "the menu stays where it was");
     let pad_text_on = pad_text();
     a11y.set_boolean("high-contrast", false).unwrap();
     let restored = look();
