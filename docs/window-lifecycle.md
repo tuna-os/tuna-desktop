@@ -22,19 +22,27 @@ Motion a spring becomes a fade over `animation-time`.
 The overview, an active workspace gesture, and the session lock suspend the
 effects. X11 menus, tooltips, docks, utility windows and other auxiliary
 roles are excluded. Layer surfaces and xdg popups are not toplevel effects,
-with one exception: a grabbed popup (a menu) of the GTK shell's top bar or,
+with these exceptions, which close as GNOME's `boxpointer.js`
+`BoxPointer.close`: a grabbed popup (a menu) of the GTK shell's top bar or,
 when the compositor runs with `--greeter`, of the login screen
-(`tuna-greeter`), and any popup directly on the shell's on-screen keyboard
-(its extended-key and language popups, which take no grab), closes as GNOME's
-`boxpointer.js` `BoxPointer.close`. The client has already closed it logically (focus, accessible tree, `closed`
-signal); the compositor retains the menu's last frame the same way, copies it
-once when the popup goes, and draws it fading out over 150 ms ease-out quad
-while it moves 6 px back toward its button and shrinks to 96% about the middle
-of the edge facing it: a menu below its button rises about its top centre, one
-above its button (the login screen's Accessibility menu, a keyboard popup)
-drops about its bottom centre. It only fades under Reduced Motion or when another menu of the
-same layer takes the grab. The ghost takes no input, and the same menu opening
-again drops it (`crates/compositor/src/menu_close.rs`).
+(`tuna-greeter`); any popup directly on the shell's on-screen keyboard (its
+extended-key and language popups, which take no grab); and an ungrabbed popup
+of the login screen whose positioner asks for it above its anchor. The last is
+how its on-screen keyboard's extended-key popups are told from tooltips, which
+ask to be below; GTK's touch selection bubble and magnifier above a text entry
+ask the same way, so they are included. The client has already closed such a
+popup logically (focus, accessible tree, `closed` signal); the compositor
+retains the menu's last frame the same way, copies it once when the popup
+goes, and draws it fading out over 150 ms ease-out quad while it moves 6 px
+back toward its button and shrinks to 96% about the middle of the edge facing
+it: a menu below its button rises about its top centre, one above its button
+(the login screen's Accessibility menu, a keyboard popup) drops about its
+bottom centre. It only fades under Reduced Motion or, for a grabbed menu, when
+another menu of the same layer takes the grab; a keyboard popup's close is
+never made fade-only by another menu's grab. The ghost takes no input, and the
+same menu opening again drops it: a grabbed menu is matched by its surface, a
+keyboard popup also by the key it stands on
+(`crates/compositor/src/menu_close.rs`).
 A panel button hidden under its open menu closes it unanimated, as
 `PanelMenu.Button.vfunc_hide` does (`panelMenu.js:149-154`): the shell sends
 `CloseMenuUnanimated` before GTK drops the popup, and the compositor draws no

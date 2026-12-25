@@ -236,7 +236,13 @@ pub enum BoxPointerLayer {
     /// The GTK shell's top bar: its grabbed popups are menus, the others
     /// tooltips.
     Panel,
-    /// The login screen, in greeter mode: grabbed popups, as on the bar.
+    /// The login screen, in greeter mode: grabbed popups, as on the bar,
+    /// and its on-screen keyboard's, which take no grab and share the
+    /// layer with tooltips. GTK positions the keyboard's popovers above
+    /// their key and every tooltip below what it describes, so an
+    /// ungrabbed popup asked for above is the keyboard's. GTK's own
+    /// ungrabbed popovers above a text entry (touch's selection bubble
+    /// and magnifier) are asked for the same way and close so too.
     LoginScreen,
     /// The shell's on-screen keyboard: every popup directly on it is one.
     /// They are GNOME's `NoGrabPopup` and take no grab, so the text field
@@ -255,9 +261,17 @@ impl BoxPointerLayer {
         }
     }
 
-    /// Whether a popup directly on this layer is a BoxPointer menu.
-    pub fn is_menu(self, grabbed: bool) -> bool {
-        grabbed || self == Self::Keyboard
+    /// The kind of BoxPointer menu a popup directly on this layer is, or
+    /// `None` for a tooltip. `positioned_above` is whether its client's
+    /// positioner asked for it above its anchor
+    /// ([`crate::popup::positioned_above`]).
+    pub fn menu_kind(self, grabbed: bool, positioned_above: bool) -> Option<MenuKind> {
+        match self {
+            Self::Keyboard => Some(MenuKind::NoGrab),
+            _ if grabbed => Some(MenuKind::Grabbed),
+            Self::LoginScreen if positioned_above => Some(MenuKind::NoGrab),
+            Self::Panel | Self::LoginScreen => None,
+        }
     }
 
     /// Whether `CloseMenuUnanimated`, a hidden panel button's request, can
@@ -265,12 +279,24 @@ impl BoxPointerLayer {
     pub fn closes_unanimated(self) -> bool {
         self == Self::Panel
     }
+}
 
+/// How a BoxPointer menu is shown, which decides how its close behaves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuKind {
+    /// A menu holding a grab (`PopupMenu`).
+    Grabbed,
+    /// An on-screen keyboard's popup, the shell's or the login screen's
+    /// (`keyboard.js` `NoGrabPopup`).
+    NoGrab,
+}
+
+impl MenuKind {
     /// Whether a popup opening where another one closes is that menu
-    /// opening again. The keyboard makes a new popup each time, so only
-    /// the key it stands on tells; elsewhere a menu keeps its surface.
+    /// opening again. A keyboard makes a new popup each time, so only
+    /// the key it stands on tells; a grabbed menu keeps its surface.
     pub fn reopens_by_anchor(self) -> bool {
-        self == Self::Keyboard
+        self == Self::NoGrab
     }
 }
 
@@ -1039,8 +1065,8 @@ impl State {
 mod tests {
     use super::{
         front_to_back, hit_layer_rect, is_shell_peer, is_top_bar_namespace, press_takes_keyboard,
-        stack_rank, BoxPointerLayer, KeyboardInteractivity, Layer, OVERVIEW_KEYBOARD_PRIORITY,
-        OVERVIEW_KEYNAV_NAMESPACES,
+        stack_rank, BoxPointerLayer, KeyboardInteractivity, Layer, MenuKind,
+        OVERVIEW_KEYBOARD_PRIORITY, OVERVIEW_KEYNAV_NAMESPACES,
     };
 
     #[test]
@@ -1106,15 +1132,31 @@ mod tests {
     }
 
     #[test]
-    fn only_the_keyboards_popups_are_menus_without_a_grab() {
-        use BoxPointerLayer::{Keyboard, LoginScreen, Panel};
-        // keyboard.js NoGrabPopup: no grab, and no tooltips beside them.
-        assert!(Keyboard.is_menu(false));
-        // An ungrabbed popup of the bar or the login screen is a tooltip
-        // (or, at the login screen, its keyboard's popup).
-        for layer in [Panel, LoginScreen] {
-            assert!(!layer.is_menu(false), "{layer:?}");
-            assert!(layer.is_menu(true), "{layer:?}");
+    fn a_grabbed_popup_is_a_menu_and_the_bars_others_are_tooltips() {
+        use BoxPointerLayer::{LoginScreen, Panel};
+        for above in [false, true] {
+            for layer in [Panel, LoginScreen] {
+                // The login screen's bottom menus stand above their buttons.
+                assert_eq!(
+                    layer.menu_kind(true, above),
+                    Some(MenuKind::Grabbed),
+                    "{layer:?}"
+                );
+            }
+            assert_eq!(Panel.menu_kind(false, above), None);
+        }
+    }
+
+    #[test]
+    fn the_login_keyboards_popups_are_menus_and_its_tooltips_are_not() {
+        use BoxPointerLayer::{Keyboard, LoginScreen};
+        // keyboard.js NoGrabPopup: no grab. GTK positions a popover of a
+        // key above it and every tooltip below what it describes.
+        assert_eq!(LoginScreen.menu_kind(false, true), Some(MenuKind::NoGrab));
+        assert_eq!(LoginScreen.menu_kind(false, false), None);
+        // The shell's keyboard layer has no tooltips to tell apart.
+        for above in [false, true] {
+            assert_eq!(Keyboard.menu_kind(false, above), Some(MenuKind::NoGrab));
         }
     }
 
