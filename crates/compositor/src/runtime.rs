@@ -3443,16 +3443,8 @@ impl Runtime {
                             return false;
                         };
                         let code = keycode.saturating_add(8).into();
-                        // SAFETY: the state is borrowed only while the XKB
-                        // mutex is held; no state reference escapes this call.
-                        let layout = smithay::input::keyboard::Layout(unsafe {
-                            xkb.state().key_get_layout(code)
-                        });
-                        self.cursor.locate.matches_keysym(
-                            xkb.raw_syms_for_key_in_layout(code, layout)
-                                .iter()
-                                .map(|symbol| symbol.raw()),
-                        )
+                        let (raw, _) = crate::windows::key_syms(&xkb, code);
+                        self.cursor.locate.matches_keysym(raw)
                     })
                 })
             } else {

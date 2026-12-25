@@ -5,7 +5,6 @@
 use std::rc::Rc;
 
 use gtk4 as gtk;
-use gtk4::gio;
 
 #[cfg(test)]
 pub use tuna_shell_agents::keyring_prompter::Props;

@@ -13,6 +13,7 @@
 //! insertion order with focus raising to top. All code here is original.
 
 mod accelerators;
+pub(crate) use accelerators::key_syms;
 mod alive;
 mod attention;
 mod capture_exclusion;
@@ -11031,11 +11032,7 @@ impl WindowManager {
             let Ok(xkb) = context.xkb().lock() else {
                 return (Vec::new(), 0);
             };
-            let syms = xkb.raw_syms_for_key_in_layout(code, xkb.active_layout());
-            let raw: Vec<u32> = syms.iter().map(|k| k.raw()).collect();
-            // SAFETY: used here only, under the lock.
-            let modified = unsafe { xkb.state() }.key_get_one_sym(code);
-            (raw, modified.raw())
+            key_syms(&xkb, code)
         });
         self.accelerators.locks(&raw, modified, mods)
     }

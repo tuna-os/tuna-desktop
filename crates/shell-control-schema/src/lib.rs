@@ -1756,12 +1756,16 @@ impl Secret {
     pub fn into_text(mut self) -> String {
         std::mem::take(&mut self.0)
     }
+
+    fn wipe(&mut self) {
+        // SAFETY: exclusively owned string bytes become valid UTF-8 NULs.
+        unsafe { wipe_auth_bytes(self.0.as_mut_vec()) }
+    }
 }
 
 impl Drop for Secret {
     fn drop(&mut self) {
-        // SAFETY: exclusively owned string bytes become valid UTF-8 NULs.
-        unsafe { wipe_auth_bytes(self.0.as_mut_vec()) }
+        self.wipe();
     }
 }
 
@@ -3448,10 +3452,7 @@ impl OwnedUnlock {
             ..
         } = &mut self.0
         {
-            // SAFETY: exclusively owned string bytes become valid UTF-8 NULs.
-            unsafe {
-                wipe_auth_bytes(password.0.as_mut_vec());
-            }
+            password.wipe();
         }
     }
     /// One wiped buffer sized from the secret: no growth scratch or copy.
