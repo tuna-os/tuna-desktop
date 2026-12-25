@@ -1084,32 +1084,77 @@ def compositor_log():
                check=False).stdout
 
 
+# Either of these turns Tuna's shell blur on (blur.rs `prefs`): its own key,
+# and Blur my Shell in an extension list the user set.
+TUNA_BLUR = ("org.tuna.shell.blur", "enabled")
+EXTENSIONS = ("org.gnome.shell", "enabled-extensions")
+BLUR_MY_SHELL = "blur-my-shell@aunetx"
+
+
+def user_value(ctx, key):
+    """The value the user set for KEY, or None. `dconf read` also returns a
+    system database's default, so a value equal to `read -d` is not the
+    user's (tray_switch.rs `user_list`)."""
+    path = "/" + key[0].replace(".", "/") + "/" + key[1]
+    value = in_session(ctx, "dconf", "read", path)
+    return value if value and value != in_session(ctx, "dconf", "read", "-d", path) else None
+
+
+def restore_settings(ctx, saved):
+    """Put each key back to the user value it had, or reset it. One failure
+    does not skip the other keys."""
+    errors = []
+    for key, value in saved.items():
+        try:
+            if value is None:
+                in_session(ctx, "gsettings", "reset", *key)
+            else:
+                in_session(ctx, "gsettings", "set", *key, value)
+        except Exception as e:  # noqa: BLE001 - reported after the others
+            errors.append(f"{' '.join(key)}: {e}")
+    if errors:
+        raise RuntimeError("; ".join(errors))
+
+
 def overview_blur_off(ctx, sampler):
     """A control for Tuna only, after every budgeted phase: the overview
-    cycles again without Blur my Shell, to show what the blur costs. The
-    enabled extensions are restored afterwards. `applied` says whether the
-    compositor reported the overview blur off. Never fails the benchmark."""
-    key = ("org.gnome.shell", "enabled-extensions")
+    cycles again with the shell blur off, to show what the blur costs. Both
+    sources of the blur are turned off and then left as they were found.
+    `applied` says whether the compositor reported the overview blur off.
+    Never fails the benchmark."""
     try:
-        enabled = in_session(ctx, "gsettings", "get", *key)
-        # Empty: the user never set the key, so restoring means resetting.
-        user_value = in_session(ctx, "dconf", "read", "/org/gnome/shell/enabled-extensions")
-        without = [u for u in re.findall(r"'([^']*)'", enabled) if u != "blur-my-shell@aunetx"]
+        saved = {TUNA_BLUR: user_value(ctx, TUNA_BLUR)}
+        off = {TUNA_BLUR: "false"}
+        # Only the user's own list turns the blur on. Writing the image's
+        # list would make all of its extensions user-enabled.
+        own = user_value(ctx, EXTENSIONS)
+        uuids = re.findall(r"'([^']*)'", own or "")
+        if BLUR_MY_SHELL in uuids:
+            saved[EXTENSIONS] = own
+            rest = ", ".join(f"'{u}'" for u in uuids if u != BLUR_MY_SHELL)
+            off[EXTENSIONS] = f"[{rest}]" if rest else "@as []"
         try:
-            in_session(ctx, "gsettings", "set", *key, "[" + ", ".join(f"'{u}'" for u in without) + "]"
-                       if without else "@as []")
+            for key, value in off.items():
+                in_session(ctx, "gsettings", "set", *key, value)
             time.sleep(5)
             lines = compositor_log().strip().splitlines()
             applied = bool(lines) and lines[-1].endswith("overview blur: None")
             phase, _ = run_phase(ctx, sampler, "overview-noblur")
         finally:
-            if user_value:
-                in_session(ctx, "gsettings", "set", *key, enabled)
-            else:
-                in_session(ctx, "gsettings", "reset", *key)
+            restore_settings(ctx, saved)
     except Exception as e:  # noqa: BLE001 - a control, not a measurement the run depends on
         return {"applied": False, "error": str(e)}
     return {**phase, "applied": applied}
+
+
+def compositor_version():
+    """The last word of `tuna-compositor --version`, or None where it cannot
+    be read."""
+    try:
+        words = run(["tuna-compositor", "--version"], check=False).stdout.split()
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return words[-1] if words else None
 
 
 PHASE_FN = {"idle1": phase_idle, "overview": phase_overview, "windows": phase_windows,
@@ -1344,9 +1389,9 @@ def main():
             "boot_to_ready_s": round(entered / 1e6, 3),
         }
         if desktop == "tuna":
-            version = run(["tuna-compositor", "--version"], check=False).stdout.split()
+            version = compositor_version()
             if version:
-                summary["meta"]["tuna_version"] = version[-1]
+                summary["meta"]["tuna_version"] = version
         # libLLVM is mapped whenever Mesa's gallium megadriver loads, iris
         # included, so it does not mean llvmpipe. A hardware GPU shows as its
         # driver's GEM objects (anon_inode:i915.gem, xe, amdgpu...) mapped

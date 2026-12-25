@@ -76,20 +76,22 @@ def digests(bench_dir):
 
 def blur_off_line(br, runs):
     """The Tuna-only blur-off control beside the budgeted overview figures
-    (medians over the runs it applied in); None for runs without it."""
+    (medians over the runs it applied in, both sides); None for runs without
+    it."""
     controls = [run["controls"]["overview_blur_off"] for run in runs.get(TUNA, [])
                 if "overview_blur_off" in run.get("controls", {})]
     if not controls:
         return None
     head = "CONTROL overview blur off (tuna, not budgeted):"
-    valid = [c for c in controls if c.get("applied")]
+    valid = [run for run in runs.get(TUNA, [])
+             if run.get("controls", {}).get("overview_blur_off", {}).get("applied")]
     count = f"{len(valid)}/{len(controls)}"
     if not valid:
         return f"{head} no valid run ({count})"
 
     def figure(off_path, on_path, digits):
-        off = br.stat(br.get(c, off_path) for c in valid)
-        on = median(br, runs, TUNA, on_path)
+        off = br.stat(br.get(run["controls"]["overview_blur_off"], off_path) for run in valid)
+        on = median(br, {TUNA: valid}, TUNA, on_path)
         show = lambda v: "n/a" if v is None else format(v, f".{digits}f")
         return f"{show(off and off['median'])} (blur on {show(on)})"
 

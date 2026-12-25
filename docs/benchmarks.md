@@ -358,8 +358,9 @@ What the artifact shows about Tuna:
   to 11 ms. Not yet measured on the bench VM.
 - The bar's static blur may not have been in use: the journal reports no
   `static blur:`. Why is not established.
-- Full runs now repeat Tuna's overview cycles without Blur my Shell and print
-  them as `CONTROL`, outside the budget.
+- Full runs now repeat Tuna's overview cycles with the shell blur off
+  (`org.tuna.shell.blur enabled`, and Blur my Shell where the user's own
+  extension list has it) and print them as `CONTROL`, outside the budget.
 
 The latest VM results are in the job summary of the most recent
 [bench-vs-gnome run](https://github.com/tuna-os/tuna-desktop/actions/workflows/bench-vs-gnome.yml);
