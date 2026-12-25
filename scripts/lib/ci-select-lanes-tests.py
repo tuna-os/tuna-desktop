@@ -733,6 +733,7 @@ class Selection(unittest.TestCase):
         # V-STOCK-CUSTOM-SHORTCUTS (#346): only portal-security has stock
         # Settings capture a chord; the consent keeps the lanes it had.
         for path in ("crates/shell-gtk/src/shortcut_consent.rs",
+                     "crates/shell-agents/src/shortcut_consent.rs",
                      "scripts/lib/tuna-stock-custom-shortcuts-proof.py"):
             for run in range(len(m.ROTATION)):
                 with self.subTest(path=path, run=run):

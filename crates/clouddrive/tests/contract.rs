@@ -2611,6 +2611,8 @@ fn share_requests_that_break_a_rule_are_refused_over_the_bus() {
     for id in ["8/..", "-8", "123456789012345678901"] {
         unusable("<id>8<", &format!("<id>{id}<"));
     }
+    // Two shares with one id cannot be told apart.
+    unusable("<id>8<", "<id>7<");
 
     // The same for what the sharee search gives.
     server.set_shares("docs/a.txt", &[]);

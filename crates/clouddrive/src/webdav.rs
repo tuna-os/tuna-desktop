@@ -145,8 +145,8 @@ struct Resource {
     folder: bool,
     etag: Option<String>,
     file_id: Option<String>,
-    /// As the server sent them: only [`WebDav::versions`] needs these, so a bad
-    /// one must not break anything else.
+    /// As the server sent them: a bad one is unknown in a listing and must not
+    /// break anything but [`WebDav::versions`].
     modified: Option<String>,
     size: Option<String>,
     /// The `href` of the user who is signed in, as the server sent it.
@@ -169,17 +169,23 @@ impl Resource {
         unix_time(self.modified.as_deref()?)
     }
 
+    /// In bytes, if a file system can hold a file of this size.
+    fn size(&self) -> Option<u64> {
+        let digits = self.size.as_deref().filter(|size| is_digits(size))?;
+        let size = digits.parse().ok()?;
+        (size <= i64::MAX as u64).then_some(size)
+    }
+
     /// This entry of a versions collection as a version.
     fn version(&self, id: &[u8]) -> Result<Version, EngineError> {
         let id = String::from_utf8(id.to_vec());
-        let size = self.size.as_deref().filter(|size| is_digits(size));
         Ok(Version {
             id: id.map_err(|_| other("the id of a version is not UTF-8"))?,
             modified: self
                 .modified()
                 .ok_or_else(|| other("a version has no valid time"))?,
-            size: size
-                .and_then(|size| size.parse().ok())
+            size: self
+                .size()
                 .ok_or_else(|| other("a version has no valid size"))?,
         })
     }
@@ -1097,7 +1103,16 @@ impl Engine for WebDav {
                 true => ItemKind::Folder,
                 false => ItemKind::File(resource.revision()?),
             };
-            items.push(RemoteItem { name, kind });
+            let (size, modified) = match kind {
+                ItemKind::File(_) => (resource.size(), resource.modified()),
+                _ => (None, None),
+            };
+            items.push(RemoteItem {
+                name,
+                kind,
+                size,
+                modified,
+            });
         }
         match itself {
             Some(true) => Ok(items),

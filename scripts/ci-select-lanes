@@ -291,6 +291,7 @@ CODE_OWNED = [
     # V-STOCK-CUSTOM-SHORTCUTS (#346): stock Settings inhibits the shell's
     # shortcuts while it reads a chord.
     ("crates/shell-gtk/src/shortcut_consent.rs", ["portal-security"]),
+    ("crates/shell-agents/src/shortcut_consent.rs", ["portal-security"]),
     ("scripts/lib/tuna-stock-custom-shortcuts-proof.py", ["portal-security"]),
     ("crates/compositor/src/mutter/*", ["hotplug"]),
     # R-EIS-TOUCH, R-EIS-REFRESH, R-EIS-MODIFIERS: the EIS sender a genuine

@@ -2078,7 +2078,7 @@ jobs:
             share_requests_that_break_a_rule_are_refused_over_the_bus > "$RUNNER_TEMP/clouddrive/test.log" 2>&1 \
             && grep -q '^test result: ok. 39 passed' "$RUNNER_TEMP/clouddrive/test.log" \
             && cargo test --locked -p tuna-clouddrive --test watch > "$RUNNER_TEMP/clouddrive/watch.log" 2>&1 \
-            && grep -q '^test result: ok. 7 passed' "$RUNNER_TEMP/clouddrive/watch.log" \
+            && grep -q '^test result: ok. 8 passed' "$RUNNER_TEMP/clouddrive/watch.log" \
             && cargo test --locked -p tuna-clouddrive --lib schedule:: > "$RUNNER_TEMP/clouddrive/schedule.log" 2>&1 \
             && grep -q '^test result: ok. 7 passed' "$RUNNER_TEMP/clouddrive/schedule.log"; then
             cat "$RUNNER_TEMP/clouddrive/test.log" "$RUNNER_TEMP/clouddrive/watch.log" "$RUNNER_TEMP/clouddrive/schedule.log"
@@ -2115,6 +2115,24 @@ jobs:
           else
             cat "$RUNNER_TEMP/clouddrive/test.log"
             cat "$RUNNER_TEMP/clouddrive/watch.log" "$RUNNER_TEMP/clouddrive/schedule.log" || true
+            exit 1
+          fi
+      # The catalogue of a drive, and a content folder apart from the public
+      # root (#1977, ADR 0020, sub-slice 3a-1), over the mock remote and the
+      # WebDAV test server. Nothing is mounted. Appends to the assertions of the
+      # step above.
+      - name: Verify the cloud drive catalogue
+        if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
+        run: |
+          mkdir -p "$RUNNER_TEMP/clouddrive"
+          if cargo test --locked -p tuna-clouddrive --test catalogue > "$RUNNER_TEMP/clouddrive/catalogue.log" 2>&1 \
+            && grep -q '^test result: ok. 12 passed' "$RUNNER_TEMP/clouddrive/catalogue.log"; then
+            cat "$RUNNER_TEMP/clouddrive/catalogue.log"
+            printf '%s\n' 'G-CLOUDDRIVE-CATALOGUE-CORE pass Listed sizes and times reach an in-memory catalogue without a download, unknown ones stay unknown and web-only items are left out, inode numbers are stable and not reused, and a drive with its content folder apart from its public root syncs the files there and loses none if that folder is replaced' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+          else
+            cat "$RUNNER_TEMP/clouddrive/catalogue.log"
             exit 1
           fi
       # Which compositor tells the service the shell's bus names (#3174,

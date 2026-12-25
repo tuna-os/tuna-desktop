@@ -32,6 +32,7 @@ extern crate self as tuna_clouddrive;
 mod support;
 
 pub mod accounts;
+mod catalogue;
 mod conditions;
 pub mod drive;
 pub mod engine;

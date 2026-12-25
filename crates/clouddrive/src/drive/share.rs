@@ -2,8 +2,10 @@
 //! 0020, *Confirming a share change*). Everything here only reads: nothing
 //! creates, changes or removes a share.
 
+use std::collections::BTreeSet;
+
 use super::{lock, parse, Drive, DriveError, ItemState, MAX_SHARE_ID, MAX_SHARE_NAME};
-use crate::engine::{Access, EngineError, ShareDetails, ShareKind, Sharee};
+use crate::engine::{Access, EngineError, ListedShare, ShareDetails, ShareKind, Sharee};
 use crate::tree::RelPath;
 
 /// The fewest characters of a search for recipients.
@@ -49,7 +51,7 @@ fn shown(text: &str) -> String {
 }
 
 /// Whether a name or an id is short enough and on one line.
-pub(super) fn is_plain(text: &str) -> bool {
+fn is_plain(text: &str) -> bool {
     text.len() <= MAX_SHARE_NAME
         && !text.contains(|c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
 }
@@ -117,7 +119,7 @@ impl Drive {
         let shares = self
             .contact(self.engine.share_details(path.as_str()))?
             .ok_or(DriveError::NoSharing)?;
-        if !shares.iter().all(is_usable) {
+        if !are_usable(shares.iter().map(|share| &share.listed)) {
             return Err(unusable());
         }
         match request {
@@ -231,21 +233,25 @@ impl Drive {
 }
 
 /// Whether a share's id can go into an address.
-pub(super) fn is_share_id(id: &str) -> bool {
+fn is_share_id(id: &str) -> bool {
     (1..=MAX_SHARE_ID).contains(&id.len()) && id.bytes().all(|byte| byte.is_ascii_digit())
 }
 
-/// Whether the server's id and names of a share are usable.
-fn is_usable(share: &ShareDetails) -> bool {
-    let listed = &share.listed;
-    let texts = [
-        listed.share.name.as_deref(),
-        listed.label.as_deref(),
-        Some(listed.creator.as_str()),
-    ];
-    is_share_id(&listed.id)
-        && !listed.creator.is_empty()
-        && texts.into_iter().flatten().all(is_plain)
+/// Whether every share has usable names and an id of its own that can go into
+/// an address. Two shares with one id cannot be told apart.
+pub(super) fn are_usable<'a>(shares: impl IntoIterator<Item = &'a ListedShare>) -> bool {
+    let mut seen = BTreeSet::new();
+    shares.into_iter().all(|listed| {
+        let texts = [
+            listed.share.name.as_deref(),
+            listed.label.as_deref(),
+            Some(listed.creator.as_str()),
+        ];
+        is_share_id(&listed.id)
+            && seen.insert(listed.id.as_str())
+            && !listed.creator.is_empty()
+            && texts.into_iter().flatten().all(is_plain)
+    })
 }
 
 #[cfg(test)]
