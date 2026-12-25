@@ -1,0 +1,150 @@
+#!/usr/bin/env bash
+# Checks what Runa shows of the scrolling layout, and the shortcut of the coding agent, in a
+# headless session.
+#
+# Usage: runa/scrolling GTK_BIN_DIR RUNA_BINARY
+#
+# The workspace's name, colour, picture and folder; the position in the top bar and its wheel; the
+# map while Super is held; the offer of the tour, its steps and its end; and an agent that opens in
+# a terminal, or can't. Takes about a minute.
+set -euo pipefail
+[ $# = 2 ] || { sed -n '5p' "$0" | cut -c3-; exit 2; }
+root=$(cd "$(dirname "$0")/.." && pwd)
+dir=$(mktemp -d)
+mkdir "$dir/bin" "$dir/path" "$dir/folder"
+ln -s "$(realpath "$1")/tuna-compositor" "$dir/bin/tuna-compositor"
+ln -s "$(realpath "$2")" "$dir/bin/tuna-shell-gtk"
+name=runa-scrolling-$$
+for python in python3 python3.12 python3.13 python3.14 /usr/bin/python3; do
+    "$python" -c 'import gi' 2>/dev/null && break
+done
+# Stand-ins that write down what they are asked.
+printf '#!/bin/sh\npwd >"%s"\n' "$dir/where" >"$dir/path/tuna-where"
+printf '#!/bin/sh\necho "$PWD: $*" >>"%s"\n' "$dir/terminal" >"$dir/path/xdg-terminal-exec"
+cp "$dir/path/tuna-where" "$dir/path/claude"
+chmod +x "$dir"/path/*
+export PATH="$dir/path:$PATH"
+
+agent() { local cmd=$1; shift; "$python" "$root/scripts/tuna-agent" "$cmd" --name "$name" "$@"; }
+stop() { agent stop >/dev/null 2>&1 || true; rm -r "$dir"; }
+trap stop EXIT
+unset TUNA_SHELL_DBUS_UNRESTRICTED
+
+fail() { echo "FAIL: $1" >&2; agent snapshot >&2 || true; agent logs >&2 || true; exit 1; }
+# check WHAT COMMAND...: the command has to succeed within ten seconds.
+check() {
+    local what=$1 i; shift
+    for i in $(seq 50); do "$@" >/dev/null 2>&1 && { echo "ok: $what"; return; }; sleep 0.2; done
+    fail "$what"
+}
+shows() { local all; all=$(agent snapshot); [[ $all == *"$1"* ]]; }
+hides() { ! shows "$1"; }
+set_key() { agent run gsettings set "$@" >/dev/null; }
+is_set() { [ "$(agent run gsettings get "$1" "$2")" = "$3" ]; }
+press() { agent run xdotool "$@" >/dev/null; }
+# has EXPRESSION: of `s`, what the compositor says of itself.
+has() {
+    "$python" -c 'import json, sys
+s = json.load(open(sys.argv[1]))
+layer = lambda name: any(l["namespace"] == name for l in s["layers"])
+sys.exit(not eval(sys.argv[2]))' "$state" "$1"
+}
+# red LEFT WIDTH: whether there is a red spot in that part of the bar.
+red() {
+    agent screenshot "$dir/shot.png" >/dev/null
+    "$python" - "$dir/shot.png" "$@" <<'END'
+import sys
+from PIL import Image
+left, width = map(int, sys.argv[2:])
+bar = Image.open(sys.argv[1]).convert("RGB").crop((left, 0, left + width, 32))
+sys.exit(sum(r > 200 and g < 80 and b < 100 for r, g, b in bar.getdata()) < 40)
+END
+}
+wallpaper() { head -1 "$(agent run printenv XDG_RUNTIME_DIR)/tuna-wallpaper"; }
+wallpaper_is() { [ "$(wallpaper)" = "$1" ]; }
+wm=org.tuna.shell.wm
+strip=org.tuna.shell.strip
+map=tuna-strip-minimap
+tour=tuna-layout-tour
+
+agent start --bin-dir "$dir/bin" >/dev/null
+state=${TUNA_AGENT_HOME:-$HOME/.local/state/tuna-agent}/$name/state.json
+check "the bar has its buttons" shows 'button "Activities"'
+set_key org.gnome.desktop.wm.preferences workspace-names "['Mail', 'Code']"
+sleep 1
+hides '"Mail"' || fail "the other layouts don't name the workspace"
+echo "ok: the other layouts don't name the workspace"
+
+set_key $wm layout-mode scrolling
+check "turning scrolling on offers its tour" shows 'button "Start the Scrolling Tour"'
+check "beside the windows" has "layer('$tour')"
+# With the pointer, as an app under the card could get the click.
+press mousemove 131 469 click 1
+check "Skip takes the offer away" has "not layer('$tour')"
+check "for good" is_set $wm scrolling-tour-offer "'skip'"
+set_key $wm layout-mode windowed
+set_key $wm layout-mode scrolling
+check "the bar names the workspace" shows '"Mail"'
+sleep 1
+has "not layer('$tour')" || fail "the tour is offered once"
+echo "ok: the tour is offered once"
+
+set_key $strip workspace-colors "{'Mail': '#e62d42'}"
+check "it has the workspace's colour" red 60 60
+desktop=$(wallpaper)
+set_key $strip workspace-backgrounds "{'Mail': 'file://$dir/own.png'}"
+check "and its picture" wallpaper_is "file://$dir/own.png"
+set_key $strip workspace-directories "{'Mail': '$dir/folder'}"
+press key alt+F2
+check "a command can be run" shows 'Run a Command'
+agent type tuna-where >/dev/null
+agent key Return >/dev/null
+check "programs start in its folder" grep -qx "$dir/folder" "$dir/where"
+agent key super+Page_Down >/dev/null
+check "the next workspace has its own name" shows '"Code"'
+check "and the desktop's picture" wallpaper_is "$desktop"
+agent key super+Page_Up >/dev/null
+check "back again" shows '"Mail"'
+
+for window in Alpha Beta Gamma Delta; do
+    agent run "$python" "$root/scripts/lib/tuna-test-window.py" "$window" >/dev/null 2>&1 &
+    check "$window is a column" shows "\"$window\""
+done
+check "the bar says where the view is" shows 'image "Column 4 of 4'
+agent scroll 700,16 -1 >/dev/null
+# A turn here is one or two steps, depending on the X server.
+check "the wheel over it goes to a column before" hides 'image "Column 4 of 4'
+agent scroll 700,16 1 >/dev/null
+check "and back" shows 'image "Column 4 of 4'
+press keydown super key Left
+check "the map is there while Super is held" has "layer('$map')"
+check "and says where the view is" shows 'image "Strip minimap: Column 3 of 4'
+press keyup super
+check "then it goes" has "not layer('$map')"
+
+agent click menu:System >/dev/null
+agent click "Window Layout Menu" >/dev/null
+check "quick settings have the tour" shows 'Take the Scrolling Tour'
+agent click "Take the Scrolling Tour" >/dev/null
+check "it begins" shows 'Step 1 of 12'
+hides 'frame "Quick Settings"' || fail "quick settings are closed"
+agent run "$python" "$root/scripts/lib/tuna-test-window.py" Epsilon >/dev/null 2>&1 &
+check "opening a window is its first step" shows 'Step 2 of 12'
+agent key super+Left >/dev/null
+check "going to another column its second" shows 'Step 3 of 12'
+agent click "button:Skip the Scrolling Tour" >/dev/null
+check "it can be left" has "not layer('$tour')"
+
+set_key org.tuna.shell.keybindings open-agent "['<Super>F8']"
+sleep 1
+agent key super+F8 >/dev/null
+sleep 1
+[ ! -e "$dir/terminal" ] || fail "nothing opens before an agent is chosen"
+echo "ok: nothing opens before an agent is chosen"
+set_key org.tuna.shell default-agent claude
+agent key super+F8 >/dev/null
+check "the chosen agent opens in a terminal" grep -q ": .*$dir/path/claude" "$dir/terminal"
+rm "$dir/path/claude"
+set_key org.tuna.shell default-agent crush
+agent key super+F8 >/dev/null
+check "one that isn't installed is told of" shows 'Could not open Crush'

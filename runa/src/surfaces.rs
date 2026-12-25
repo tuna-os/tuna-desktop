@@ -9,8 +9,9 @@ use rune::*;
 use tuna_shell_control::{
     APP_GRID_NAMESPACE, CLOSE_DIALOG_NAMESPACE, CTRL_ALT_TAB_NAMESPACE, DASH_NAMESPACE,
     DOCK_EDGE_NAMESPACE, END_SESSION_NAMESPACE, FOLDER_DIALOG_NAMESPACE, GTK_BANNERS_NAMESPACE,
-    GTK_PANEL_NAMESPACE, KBD_A11Y_NAMESPACE, OSD_NAMESPACE, OVERVIEW_NAMESPACE, POLKIT_NAMESPACE,
-    PREVIEW_CHROME_NAMESPACE, SCREENSHOT_NAMESPACE, SWITCHER_ICONS_NAMESPACE, SWITCHER_NAMESPACE,
+    GTK_PANEL_NAMESPACE, KBD_A11Y_NAMESPACE, LAYOUT_TOUR_NAMESPACE, OSD_NAMESPACE,
+    OVERVIEW_NAMESPACE, POLKIT_NAMESPACE, PREVIEW_CHROME_NAMESPACE, SCREENSHOT_NAMESPACE,
+    STRIP_MINIMAP_NAMESPACE, SWITCHER_ICONS_NAMESPACE, SWITCHER_NAMESPACE,
     SWITCHER_THUMBNAILS_NAMESPACE, WINDOW_MENU_NAMESPACE, WORKSPACE_POPUP_NAMESPACE,
 };
 
@@ -40,7 +41,10 @@ use crate::session::{Cmd, Cmds, Redraw, Session, Stuck, Swipe};
 use crate::sheet::{self, Sheet};
 use crate::switcher;
 use crate::words::{trs, trs_or};
-use crate::{device_dialog, monitors, motion, pie, screenshot, welcome, zoom};
+use crate::{
+    device_dialog, direction, layout_guide, monitors, motion, pie, screenshot, strip as columns,
+    welcome, zoom,
+};
 
 /// Over how many windows that don't answer it can say so at once.
 const WARNINGS: usize = 8;
@@ -483,6 +487,47 @@ pub fn run() {
         ),
         shell::FADE,
     );
+    let there = || Popup {
+        shown: true,
+        ..popup()
+    };
+    let map = Shown::new(
+        app.overlay(
+            layer(
+                STRIP_MINIMAP_NAMESPACE,
+                (400.0, 122.0),
+                ScreenEdge::Top,
+                columns::map_view,
+            )
+            .margin(columns::map_top())
+            .interactive(false)
+            .wayland_layer(WaylandLayer::Overlay)
+            .exclusive_zone(ExclusiveZone::Ignore),
+            there(),
+        ),
+    );
+    let start = match direction::right_to_left() {
+        true => ScreenEdge::Right,
+        false => ScreenEdge::Left,
+    };
+    // Beside the windows, which the user tries things on: it gets the keyboard when it is clicked.
+    let tour = Shown::new(
+        app.overlay(
+            layer(
+                LAYOUT_TOUR_NAMESPACE,
+                layout_guide::size(),
+                start,
+                layout_guide::view,
+            )
+            .margin(layout_guide::MARGIN)
+            .wayland_layer(WaylandLayer::Overlay)
+            .options(OverlayOptions {
+                keys: KeyPolicy::OnDemand,
+                ..regions()
+            }),
+            there(),
+        ),
+    );
     fn over<T: 'static>(name: &'static str, view: fn(&T, &mut Cx<T>) -> El) -> OverlaySpec<T> {
         layer(name, (1280.0, 800.0), ScreenEdge::Top, view)
             .wayland_layer(WaylandLayer::Overlay)
@@ -652,6 +697,8 @@ pub fn run() {
     a11y::name(&banner.handle, "Notifications");
     a11y::name(&osd.handle, "On-Screen Display");
     a11y::name(&workspace.handle, "Workspace");
+    a11y::name(&map.handle, "Strip Minimap");
+    a11y::name(&tour.handle, layout_guide::TITLE);
     a11y::name(&dialog.handle, "Dialog");
     a11y::name(&window_menu.handle, "Window Menu");
     a11y::name(&aid.handle, "Keyboard Accessibility");
@@ -731,6 +778,8 @@ pub fn run() {
     let glazed = Cell::new(shell::Glass::NONE);
     let fonts = RefCell::new(adw::FONTS.0.to_owned());
     let said = RefCell::new(None);
+    let toured = RefCell::new(None);
+    let stacked = Cell::new(popups::osd_size());
     // Which part of the overview gets the keyboard as soon as it is there.
     let asked_for = Cell::new(0);
     let going = Cell::new(None::<Place>);
@@ -750,7 +799,12 @@ pub fn run() {
             bar.set_exclusive_zone(ExclusiveZone::Reserve(panel_height() as u32));
             banner.handle.resize(banner::size());
             osd.handle.resize(popups::osd_size());
-            workspace.handle.resize(popups::osd_size());
+            map.handle.place(ScreenEdge::Top, columns::map_top());
+            tour.handle.resize(layout_guide::size());
+        }
+        let size = popups::workspace_size(s.strip.stacked);
+        if stacked.replace(size) != size {
+            workspace.handle.resize(size);
         }
         if glazed.replace(s.glass) != s.glass {
             let glass = s.glass;
@@ -1014,6 +1068,26 @@ pub fn run() {
                     .update(move |v: &mut Popup, _| v.session = next);
             }
             popup.set(on);
+        }
+        if let Some(shown) = s.strip.map.as_ref().filter(|_| on) {
+            map.handle.resize(columns::map_size(&s, shown));
+        }
+        for (surface, on) in [
+            (&map, on && s.strip.map.is_some()),
+            (&tour, on && s.layout_tour.is_some()),
+        ] {
+            if on {
+                let next = s.clone();
+                let handle = &surface.handle;
+                handle.update(move |v: &mut Popup, _| v.session = next);
+            }
+            surface.set(on);
+        }
+        let card = s.layout_tour.clone().filter(|_| on);
+        if toured.replace(card.clone()) != card
+            && let Some(card) = card
+        {
+            a11y::say(&tour.handle, card.words());
         }
         let keyboard = on && s.on_banner;
         if on_banner.replace(keyboard) != keyboard {

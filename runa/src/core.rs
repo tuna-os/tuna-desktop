@@ -43,6 +43,7 @@ use crate::indicators::{self, Place, Status};
 use crate::input::Input;
 use crate::keynav;
 use crate::launcher::{self, Launcher, Undo};
+use crate::layout_guide::Tour;
 use crate::light::Light;
 use crate::logic::{self, ClockFormat};
 use crate::messages;
@@ -81,8 +82,8 @@ use crate::tray::{Tray, TrayItem};
 use crate::window_attention::WindowAttention;
 use crate::words::{ntr, ptr, ptrs, tr, tr_or, trs};
 use crate::{
-    attention, bus_names, captive_portal, dialogs, end_session, gradia, keybindings,
-    launcher_entries, pad_osd, pad_osd_dbus, screencast_recorder, tray_switch,
+    attention, bus_names, captive_portal, default_agent, dialogs, end_session, gradia, keybindings,
+    launcher_entries, layout_tour, pad_osd, pad_osd_dbus, screencast_recorder, strip, tray_switch,
 };
 
 /// `osdWindow.HIDE_TIMEOUT` of GNOME Shell 51, and the workspace popup's `DISPLAY_TIMEOUT`.
@@ -250,6 +251,9 @@ struct Core {
     next_click: DwellClick,
     /// The keyboard aid the user is asked about.
     aid: Option<crate::keyboard_aids::Switched>,
+    /// The scrolling layout, and its tour.
+    strip: Option<Rc<strip::Follow>>,
+    layout_tour: Option<Rc<Tour>>,
     clipboard: Clipboard,
     permits: Permits,
     /// What is blurred behind the shell.
@@ -409,6 +413,8 @@ fn run(
         input: None,
         next_click: DwellClick::Primary,
         aid: None,
+        strip: None,
+        layout_tour: None,
         clipboard: Clipboard::default(),
         permits: Permits::default(),
         blur: None,
@@ -523,7 +529,8 @@ fn run(
             }
         }
     });
-    crate::background::watch();
+    let names = core.borrow().strip.as_ref().map(|s| s.names.clone());
+    crate::background::watch(names);
     start_programs(&core);
     watch_control(&core);
     watch_apps(&core);
@@ -890,6 +897,14 @@ fn refresh(core: &Shared) {
         c.clipboard.lock();
         c.permits.dismiss();
         c.launcher.removal.dismiss();
+    }
+    if let Some(strip) = &c.strip {
+        strip.read(c.control.as_ref(), &mut c.session);
+    }
+    if let Some(tour) = &c.layout_tour {
+        let entries = || shortcuts_overlay::entries(&c.listed.read());
+        let welcoming = c.session.welcome.is_some();
+        c.session.layout_tour = tour.follow(c.session.locked, welcoming, entries);
     }
     c.clipboard.follow(c.control.as_mut());
     c.session.clipboard = c.clipboard.view.clone();
@@ -1391,8 +1406,12 @@ fn start_extras(core: &Shared) {
         let core = core.clone();
         Parts::new(move |part| go_to(&core, part), changed.clone())
     };
+    let strip = strip::Follow::start(changed.clone());
+    let tour = Tour::start(changed.clone());
     let extras = Extras::start(changed, notify, core.borrow().own.clone());
     let c = &mut *core.borrow_mut();
+    c.strip = Some(strip);
+    c.layout_tour = tour;
     c.extras = Some(extras);
     c.light = Some(light);
     c.sensors = Some(sensors);
@@ -2021,6 +2040,16 @@ fn handle(core: &Shared, message: Handled) {
                 .iter()
                 .for_each(|m| m.follow(can_switch, has_builtin, current));
         }
+        Handled::StripView(view) => core.borrow().strip.iter().for_each(|s| s.view(view)),
+        Handled::StripMinimap(map) => {
+            core.borrow().strip.iter().for_each(|s| s.map(map.clone()));
+        }
+        Handled::Feature { name, body } => {
+            let tour = core.borrow().layout_tour.clone();
+            if let (Some(tour), Some(event)) = (tour, layout_tour::event(&name, &body)) {
+                tour.did(event);
+            }
+        }
         Handled::RemoteAccess(handles) => share(core, |s, now| s.update(&handles, now)),
         Handled::Accelerator { action, time, mode } => {
             // One of the shell's own comes back as a call of `press`.
@@ -2200,6 +2229,10 @@ fn execute(core: &Shared, cmd: Cmd) {
         }
         return;
     }
+    if let Cmd::LayoutTour(answer) = cmd {
+        let tour = core.borrow().layout_tour.clone();
+        return tour.into_iter().for_each(|t| t.answer(answer));
+    }
     if let Cmd::Input(request) = cmd {
         let input = core.borrow().input.clone();
         return input.into_iter().for_each(|i| i.ask(request.clone()));
@@ -2215,6 +2248,7 @@ fn execute(core: &Shared, cmd: Cmd) {
             Ok(())
         }
         (Cmd::ToggleOverview, Some(control)) => control.toggle_overview().map(drop),
+        (Cmd::Column(step), Some(control)) => control.focus_strip_column(step).map(drop),
         (Cmd::CloseOverview, Some(control)) if open => control.toggle_overview().map(drop),
         (Cmd::AppGrid(show), Some(control)) => {
             let opened = if show && !open {
@@ -2907,6 +2941,7 @@ fn try_press(core: &Shared, does: Does) -> Result<(), ControlError> {
         Does::MuteMicrophone => {
             c.services.iter().for_each(|s| s.toggle_microphone());
         }
+        Does::Agent => default_agent::open(&c.own),
         Does::Accessibility(key) => shortcuts::flip(key),
         Does::Zoom(closer) => crate::magnifier_sync::zoom(closer),
         does => {

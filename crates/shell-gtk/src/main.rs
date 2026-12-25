@@ -256,8 +256,10 @@ mod status_shapes;
 mod store;
 mod strip_focus_mode;
 mod strip_minimap;
+mod strip_minimap_layout;
 mod strip_position;
 mod strip_view;
+mod strip_view_bar;
 mod switcher;
 mod switcheroo;
 #[cfg(test)]
@@ -283,6 +285,7 @@ mod window_attention;
 mod window_menu;
 mod windows_consent;
 mod wired;
+mod workspace_label;
 mod workspace_names;
 mod world_clocks;
 mod ws_dots;
@@ -3864,8 +3867,8 @@ fn build(app: &adw::Application) {
     panel_left.append(&activities);
     // Scroll mode's workspace name (#2006), beside the button so that
     // Activities keeps its name and its press area.
-    let workspace_label = workspace_names::label();
-    let workspace_swatch = workspace_names::Swatch::new();
+    let workspace_label = workspace_label::label();
+    let workspace_swatch = workspace_label::Swatch::new();
     panel_left.append(workspace_swatch.widget());
     panel_left.append(&workspace_label);
     let workspace_names = workspace_names::WorkspaceNames::new(
@@ -3873,7 +3876,7 @@ fn build(app: &adw::Application) {
         layout_mode::settings(),
         settings(STRIP_SCHEMA),
         move |text, color| {
-            workspace_names::show(&workspace_label, text);
+            workspace_label::show(&workspace_label, text);
             workspace_swatch.set(color);
         },
     );
@@ -3883,7 +3886,7 @@ fn build(app: &adw::Application) {
         tuna_shell_host::apps::set_launch_directory(directory.map(Into::into));
     });
     // Scroll mode's position bar (#2010).
-    let strip_view_bar = strip_view::Bar::new();
+    let strip_view_bar = strip_view_bar::Bar::new();
     panel_left.append(strip_view_bar.widget());
     // The wheel over the top bar moves between scroll mode's columns, as in
     // PaperWM (#2010). It bubbles, so items with a scroll of their own (the

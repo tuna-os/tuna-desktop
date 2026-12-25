@@ -22,6 +22,7 @@ rune = { git = "https://github.com/anomalyco/rune", rev = "6e57ad774e94b3409cd24
 adw = { package = "rune-adwaita", git = "https://github.com/hanthor/rune-adwaita", rev = "634f8390d9e738f4af9d392fc3917ef7ab3cf31e", default-features = false }
 # The settings app, built with the shell as src/bin/tuna-settings.rs.
 tuna-settings = { git = "https://github.com/hanthor/rune-adwaita", rev = "634f8390d9e738f4af9d392fc3917ef7ab3cf31e" }
+tuna-agent = { path = "../crates/agent" }
 tuna-auth-prompt = { path = "../crates/auth-prompt" }
 tuna-backlight = { path = "../crates/backlight" }
 tuna-background = { path = "../crates/background" }

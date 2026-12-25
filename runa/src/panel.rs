@@ -35,7 +35,7 @@ use crate::session::{
 use crate::tiles::Tile;
 use crate::tray::TrayAsk;
 use crate::words::{later, ptr, tr, tr_or, trs};
-use crate::{ext_view, extras, input_aid_rules, kbd_backlight, tiles, tray_view};
+use crate::{ext_view, extras, input_aid_rules, kbd_backlight, strip, tiles, tray_view};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Menu {
@@ -81,6 +81,8 @@ pub struct Panel {
     /// which press it was.
     tray_wait: (u32, Option<u64>),
     pub ext: ext_view::Bar,
+    /// How far the wheel was turned for the next step along the strip.
+    pub scrolled: f32,
     /// Where the button of the overview is.
     activities_at: Option<(u32, u32)>,
     /// The keyboard was asked for with a key, and is given back with Escape.
@@ -111,6 +113,7 @@ impl Panel {
             tray_at: BTreeMap::new(),
             tray_wait: (0, None),
             ext: ext_view::Bar::default(),
+            scrolled: 0.0,
             activities_at: None,
             held: false,
         }
@@ -595,6 +598,7 @@ pub fn view(p: &Panel, cx: &mut Cx<Panel>) -> El {
     let activities = shell::panel_button("activities", &tr("Activities"), 12.0, s.overview)
         .checked(s.overview)
         .on_layout(Panel::activities_moved)
+        .on_wheel(|_: &mut Panel, _, _| true)
         .on_press(|p: &mut Panel, tx: &mut Tx| {
             p.leave(tx);
             p.cmds.send(Cmd::ToggleOverview);
@@ -709,9 +713,14 @@ pub fn view(p: &Panel, cx: &mut Cx<Panel>) -> El {
             Some((_, id)) => p.host.forward_key(id, key),
             None => key.key == Key::Escape && p.leave(tx),
         })
+        .on_wheel(Panel::wheel)
         .directional_focus();
     let mut parts = BTreeMap::from([
-        ("activities", vec![activities]),
+        // What an extension counts as one, as in the GTK shell.
+        (
+            "activities",
+            [activities].into_iter().chain(strip::in_bar(s)).collect(),
+        ),
         ("clock", vec![clock]),
         ("recording", record.into_iter().collect()),
         ("hover-click", click.into_iter().collect()),

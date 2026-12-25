@@ -8,8 +8,10 @@ use gio::prelude::*;
 use tuna_background::{BackgroundMetadata, PictureSettings, Placement, Shading};
 use tuna_shell_control::gsettings::settings;
 
-/// Publishes now, and after every change.
-pub fn watch() {
+use crate::workspace_names::WorkspaceNames;
+
+/// Publishes now, and after every change. A workspace may have a picture of its own.
+pub fn watch(names: Option<Rc<WorkspaceNames>>) {
     let all = Rc::new(
         [
             "org.gnome.desktop.background",
@@ -19,9 +21,12 @@ pub fn watch() {
         .map(settings),
     );
     let publish = {
-        let all = all.clone();
+        let (all, names) = (all.clone(), names.clone());
         move || {
-            let Some(text) = describe(&all) else { return };
+            let own = names.as_ref().and_then(|n| n.background());
+            let Some(text) = describe(&all, own.as_deref()) else {
+                return;
+            };
             let dir =
                 std::env::var_os("XDG_RUNTIME_DIR").map_or_else(std::env::temp_dir, Into::into);
             if let Err(e) = write(&dir, &text) {
@@ -30,6 +35,9 @@ pub fn watch() {
         }
     };
     publish();
+    if let Some(names) = names {
+        names.connect_background_changed(publish.clone());
+    }
     for s in all.iter().flatten() {
         let publish = publish.clone();
         s.connect_changed(None, move |_, _| publish());
@@ -37,8 +45,12 @@ pub fn watch() {
 }
 
 /// `None` without the settings, or with a placement this version doesn't know: the compositor
-/// then keeps the wallpaper it has.
-fn describe([background, interface, screensaver]: &[Option<gio::Settings>; 3]) -> Option<String> {
+/// then keeps the wallpaper it has. `own` is the picture of the active workspace, which takes the
+/// place of the desktop's unless there is to be none.
+fn describe(
+    [background, interface, screensaver]: &[Option<gio::Settings>; 3],
+    own: Option<&str>,
+) -> Option<String> {
     let background = background.as_ref()?;
     let text = |s: &gio::Settings, key: &str| {
         let known = s
@@ -53,19 +65,25 @@ fn describe([background, interface, screensaver]: &[Option<gio::Settings>; 3]) -
             .unwrap_or_default()
     };
     let desktop = picture(|key| text(background, key))?;
-    let lock = screensaver
+    let mut lock = screensaver
         .as_ref()
         .map_or(Some(desktop), |s| picture(|key| text(s, key)))?;
     let dark = interface("color-scheme") == "prefer-dark";
-    let uri = uri(|key| text(background, key).unwrap_or_default(), dark);
-    let lock_uri = screensaver
+    let desktop_uri = uri(|key| text(background, key).unwrap_or_default(), dark);
+    let own = own.filter(|_| desktop.placement != Placement::None);
+    let mut lock_uri = screensaver
         .as_ref()
         .and_then(|s| text(s, "picture-uri"))
+        .map(|uri| local_picture_uri(&uri))
         .unwrap_or_default();
-    // Only local files, in the escaped form the compositor decodes.
-    let lock_uri = gio::File::for_uri(&lock_uri)
-        .path()
-        .map_or(String::new(), |p| gio::File::for_path(p).uri().to_string());
+    // Without a picture of its own the lock screen has the desktop's, never a workspace's.
+    if own.is_some() && lock_uri.is_empty() {
+        lock_uri = local_picture_uri(&desktop_uri);
+        if lock_uri.is_empty() {
+            lock.placement = Placement::None;
+        }
+    }
+    let uri = own.unwrap_or(&desktop_uri);
     let primary = text(background, "primary-color")?;
     let accent = accent(&interface("accent-color"));
     let metadata = BackgroundMetadata {
@@ -77,6 +95,15 @@ fn describe([background, interface, screensaver]: &[Option<gio::Settings>; 3]) -
     Some(format!(
         "{uri}\n{primary}\n{accent}\n{lock_uri}\n{metadata}\n"
     ))
+}
+
+/// Only local files, in the escaped form the compositor decodes; else empty.
+pub fn local_picture_uri(uri: &str) -> String {
+    if !uri.starts_with("file://") {
+        return String::new();
+    }
+    let path = gio::File::for_uri(uri).path().filter(|p| p.is_absolute());
+    path.map_or(String::new(), |p| gio::File::for_path(p).uri().to_string())
 }
 
 /// The picture for the style in use, if there is to be one.
@@ -146,6 +173,41 @@ mod tests {
             "primary-color" => "#023c88".into(),
             _ => "nonsense".into(),
         }
+    }
+
+    #[test]
+    fn a_workspace_picture_takes_the_desktops_place_only() {
+        const SCHEMAS: &str = r##"<schemalist><schema id="b" path="/b/">
+            <key name="picture-options" type="s"><default>"zoom"</default></key>
+            <key name="picture-uri" type="s"><default>"file:///desk.png"</default></key>
+            <key name="picture-uri-dark" type="s"><default>""</default></key>
+            <key name="color-shading-type" type="s"><default>"solid"</default></key>
+            <key name="primary-color" type="s"><default>"#023c88"</default></key>
+            <key name="secondary-color" type="s"><default>"#023c88"</default></key>
+            </schema></schemalist>"##;
+        let desktop = crate::test_settings::SettingsFixture::new(SCHEMAS).settings("b");
+        let all = [Some(desktop.clone()), None, None];
+        let lines = |own| -> Vec<String> {
+            let text = describe(&all, own).unwrap();
+            text.lines().map(str::to_owned).collect()
+        };
+        let own = Some("file:///own.png");
+        assert_eq!(lines(None)[0], "file:///desk.png");
+        let with = lines(own);
+        assert_eq!(
+            (&*with[0], &*with[3]),
+            ("file:///own.png", "file:///desk.png")
+        );
+        desktop
+            .set_string("picture-uri", "https://example.com/desk.png")
+            .unwrap();
+        let with = lines(own);
+        assert_eq!((&*with[0], &*with[3]), ("file:///own.png", ""));
+        let metadata: BackgroundMetadata = serde_json::from_str(&with[4]).unwrap();
+        assert_eq!(metadata.lock.placement, Placement::None);
+        assert_eq!(metadata.desktop.placement, Placement::Zoom);
+        desktop.set_string("picture-options", "none").unwrap();
+        assert_eq!(lines(own)[0], "");
     }
 
     #[test]
