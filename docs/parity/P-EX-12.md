@@ -24,5 +24,5 @@ One allowlisted anchor, `quick-settings-power` (`crates/extension/src/decoration
 the shell renders the tone, badge and accessible description "marked by <extension>" (`crates/shell-gtk/src/extensions/mod.rs`);
 the most recently enabled extension owns the anchor;
 crash, disable and restart clear it;
-Power Status turns the control yellow for a fresh staged update and red for one 8 days old, checked in pixels.
+Power Status with `power-button` set turns the control yellow for a fresh staged update and red for one 8 days old, checked in pixels.
 [docs/extensions.md](../extensions.md#decorating-shell-controls), [security-model.md](../security-model.md#decorating-shell-controls)

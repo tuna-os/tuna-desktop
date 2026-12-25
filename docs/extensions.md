@@ -546,7 +546,7 @@ programs outside the sandbox.
 
 | Extension | Sandbox | Why |
 |---|---|---|
-| Power Status | confined: D-Bus `org.gnome.SessionManager` | It checks restart markers for existence and age, reads `/proc/uptime` and asks the session manager to restart |
+| Power Status | confined: dconf and D-Bus `org.gnome.SessionManager` | It reads its setting and asks the session manager to restart; the shell tells it about pending restarts and uptime |
 | Syncthing | confined: dconf and `127.0.0.1:8384` | It reads its settings and the health endpoint. Its buses stay unfiltered: `systemctl --user` needs the user manager's socket, which `dbus-talk` closes, and `dbus-talk` refuses `org.freedesktop.systemd1`. A `port` setting other than 8384 also needs that port in the manifest's `net-connect`, or the tile shows Error |
 | Valent | confined: dconf and D-Bus `org.tunaos.valent`, `ca.andyholmes.Valent` | It reads its settings and drives Valent, Tuna's build or upstream's; icons and desktop files are only checked for existence |
 | BudsLink | confined: dconf and D-Bus `org.bluez`, `io.github.maniacx.BudsLink` | It reads its settings and reaches BlueZ and the BudsLink app; icons are looked up under `/usr/share/icons` |

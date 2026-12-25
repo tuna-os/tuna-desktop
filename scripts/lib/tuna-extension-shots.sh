@@ -169,13 +169,40 @@ budslink_gate() {
     pass G-EXT-BUDSLINK "connected supported earbuds put BudsLink's menu in the top bar with their controls"
 }
 
-# power_status_start DAYS: the port on a machine up for an hour whose
-# update was staged DAYS days ago.
+# power_status_start DAYS true|false: the port, with `power-button` so set,
+# on a machine up for an hour whose update was staged DAYS days ago. The
+# shell, not the port, reads the root.
 power_status_start() {
-    mkdir -p "$ps_dir/root/proc" "$ps_dir/root/run/ostree"
-    echo "3600.00 3600.00" >"$ps_dir/root/proc/uptime"
-    touch -d "$1 days ago" "$ps_dir/root/run/ostree/staged-deployment"
-    port_start org.tuna.extensions.PowerStatus tuna-ext-power-status "" "TUNA_POWER_STATUS_ROOT=$ps_dir/root"
+    mkdir -p "$TUNA_SYSTEM_STATUS_ROOT/proc" "$TUNA_SYSTEM_STATUS_ROOT/run/ostree" "$ps_dir/schemas"
+    echo "3600.00 3600.00" >"$TUNA_SYSTEM_STATUS_ROOT/proc/uptime"
+    touch -d "$1 days ago" "$TUNA_SYSTEM_STATUS_ROOT/run/ostree/staged-deployment"
+    cp "$ROOT/share/tuna/extensions/schemas/org.tuna.extensions.power-status.gschema.xml" "$ps_dir/schemas/"
+    glib-compile-schemas "$ps_dir/schemas"
+    GSETTINGS_SCHEMA_DIR="$ps_dir/schemas" gsettings set org.tuna.extensions.power-status power-button "$2"
+    port_start org.tuna.extensions.PowerStatus tuna-ext-power-status org.tuna.extensions.power-status
+}
+
+power_status_stop() {
+    port_stop
+    rm -f "$TUNA_SYSTEM_STATUS_ROOT/run/ostree/staged-deployment" "$TUNA_SYSTEM_STATUS_ROOT/proc/uptime"
+    GSETTINGS_SCHEMA_DIR="$ps_dir/schemas" gsettings reset org.tuna.extensions.power-status power-button
+}
+
+power_status_fail() {
+    power_status_stop
+    fail G-EXT-POWER-STATUS "$1"
+}
+
+# power_status_icon NAME warning|error: the top-bar button NAME is described,
+# and drawn, in that tone.
+power_status_icon() {
+    for _ in $(seq 1 20); do
+        port_wait "$1" && scrot -o "$ps_dir/icon-$2.png" >/dev/null &&
+            "$PY" "$ROOT/scripts/lib/tuna-icon-tone.py" "$port_dir/a11y.json" \
+                "$ps_dir/icon-$2.png" "$1" "$2" >"$ps_dir/icon-$2.txt" 2>&1 && return 0
+        sleep 0.5
+    done
+    power_status_fail "the top-bar icon '$1' is not in the $2 tone: $(cat "$ps_dir/icon-$2.txt" 2>/dev/null)"
 }
 
 # power_status_toned warning|error: open Quick Settings and check that the
@@ -185,10 +212,15 @@ power_status_toned() {
     sleep 0.5
     xdotool mousemove --window "$WID" $((WIDTH - 50)) 16 click 1
     port_wait "Power Off Menu"
+    for _ in $(seq 1 20); do
+        jq -e 'any(.[]; .showing and .description == "marked by Power Status")' \
+            "$port_dir/a11y.json" >/dev/null && break
+        port_wait "Power Off Menu"
+        sleep 0.5
+    done
     jq -e 'any(.[]; .showing and .description == "marked by Power Status")' \
         "$port_dir/a11y.json" >/dev/null || {
-        port_stop
-        fail G-EXT-POWER-STATUS "the power button is not marked for the restart"
+        power_status_fail "the power button is not marked for the restart"
     }
     sleep 1
     scrot -o "$ps_dir/$1.png" >/dev/null
@@ -207,44 +239,38 @@ for r, g, b in zip(data[::3], data[1::3], data[2::3]):
 print(sys.argv[2], found)
 want = found.pop(sys.argv[2])
 sys.exit(want < 400 or max(found.values()) > want // 10)' "$ps_dir/$1.png" "$1" || {
-        port_stop
-        fail G-EXT-POWER-STATUS "the power button is not drawn in the $1 tone"
+        power_status_fail "the power button is not drawn in the $1 tone"
     }
 }
 
 power_status_gate() {
     port_skip G-EXT-POWER-STATUS && return 0
     ps_dir="$ARTIFACTS/power-status-standin"
-    # Staged just now.
-    power_status_start 0
+    mkdir -p "$ps_dir"
+    # Staged just now: a yellow top-bar icon.
+    power_status_start 0 false
     ps_name="Restart to finish updating"
-    port_wait "$ps_name" || {
-        port_stop
-        fail G-EXT-POWER-STATUS "no restart-due menu button"
-    }
-    manifest_talks_to "$port_manifest" org.gnome.SessionManager || {
-        port_stop
-        fail G-EXT-POWER-STATUS "the Power Status manifest does not declare the session manager"
-    }
+    power_status_icon "$ps_name" warning
+    manifest_talks_to "$port_manifest" org.gnome.SessionManager ||
+        power_status_fail "the Power Status manifest does not declare the session manager"
     port_press "$ps_name"
-    port_wait "Restart…" || {
-        port_stop
-        fail G-EXT-POWER-STATUS "the menu has no Restart row"
-    }
+    port_wait "Restart…" || power_status_fail "the menu has no Restart row"
     extension_shot org.tuna.extensions.PowerStatus menu right
-    # Quick Settings' power button is coloured too.
-    power_status_toned warning
-    extension_shot org.tuna.extensions.PowerStatus power-button right
-    port_stop
+    power_status_stop
     port_gone "$ps_name" ||
         fail G-EXT-POWER-STATUS "the restart menu stayed after the port was disabled"
     # Staged 8 days ago: red.
-    power_status_start 8
-    port_wait "Restart recommended: update waiting 8 days" || {
-        port_stop
-        fail G-EXT-POWER-STATUS "an update staged 8 days ago is not overdue"
-    }
+    power_status_start 8 false
+    power_status_icon "Restart recommended: update waiting 8 days" error
+    power_status_stop
+    # With `power-button`, the power button is marked instead.
+    power_status_start 0 true
+    power_status_toned warning
+    port_gone "$ps_name" || power_status_fail "the top-bar icon showed beside the marked power button"
+    extension_shot org.tuna.extensions.PowerStatus power-button right
+    power_status_stop
+    power_status_start 8 true
     power_status_toned error
-    port_stop
-    pass G-EXT-POWER-STATUS "a staged update turns the power button yellow, or red once it has waited a week, and puts the restart menu in the top bar"
+    power_status_stop
+    pass G-EXT-POWER-STATUS "a staged update shows a yellow restart icon in the top bar, red once it has waited a week, or with power-button colours the power button so instead"
 }
