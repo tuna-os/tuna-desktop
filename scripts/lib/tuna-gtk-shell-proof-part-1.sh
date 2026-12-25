@@ -2040,6 +2040,9 @@ cstate '.overview_app_grid and .overview_motion.last_morph.cause == "app-grid" a
 # 1920x1200, drew the strip over the first icon row).
 cstate '.overview_app_grid and (.workspace_cards | length) > 0 and ([.layers[] | select(.namespace == "tuna-shell-appgrid")] | length) > 0 and ([.workspace_cards[] | .rect[1] + .rect[3]] | max) <= ([.layers[] | select(.namespace == "tuna-shell-appgrid") | .rect[1]] | first)' "workspace strip above the grid" ||
     fail G-OV-APPGRID "the workspace strip overlaps the app grid"
+# GNOME 51 draws the app grid's cards square: its clip radius ends at 0.
+cstate '.overview_app_grid and .overview_motion.card_radius == 0' "square app grid card" ||
+    fail G-OV-APPGRID "the app grid card's corners are not square: $(jq -c .overview_motion.card_radius "$CSTATE")"
 # The grid's surface reaches the monitor's bottom; the dash draws over it.
 cstate '([.layers[].namespace] | index("tuna-shell-appgrid")) as $grid | ([.layers[].namespace] | index("tuna-shell-dash")) as $dash | $grid != null and $dash != null and $grid < $dash' "dash above the app grid" ||
     fail G-OV-APPGRID "the app grid is stacked over the dash"

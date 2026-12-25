@@ -4646,11 +4646,10 @@ impl Runtime {
             serde_json::json!(manual.then(|| self.animation_clock.now().as_millis() as u64));
         doc["overview_motion"] = self.overview_motion.diagnostics();
         // The active card's clip radius in output pixels, from the
-        // function the frame is drawn with; null while the overview is
-        // not drawn or the cards fall back to their baked pictures.
-        doc["overview_motion"]["card_radius"] =
-            serde_json::json!((self.overview_motion.progress() > 0.0
-                && self.wallpaper.clips_cards())
+        // function the frame is drawn with, and its width in logical
+        // pixels; both null while the overview is not drawn or the cards
+        // fall back to their baked pictures.
+        let card = (self.overview_motion.progress() > 0.0 && self.wallpaper.clips_cards())
             .then(|| {
                 let scale = match &self.backend {
                     Backend::Winit(_) => self.scale,
@@ -4660,8 +4659,13 @@ impl Runtime {
                         .scale_for(Rectangle::from_size(self.state.primary_size()))
                         .fractional_scale(),
                 };
-                crate::overview::card_style(self.overview_layout().look, true, scale).radius
-            }));
+                let layout = self.overview_layout();
+                let card = layout.cards.iter().find(|c| c.active)?;
+                Some((layout.card_style(card, scale).radius, card.rect.size.w))
+            })
+            .flatten();
+        doc["overview_motion"]["card_radius"] = serde_json::json!(card.map(|c| c.0));
+        doc["overview_motion"]["card_width"] = serde_json::json!(card.map(|c| c.1));
         // Pending app launches behind the busy cursor (#1193).
         doc["startup"] = self.state.startup.snapshot(Instant::now());
         doc["cursor"] = self
@@ -14779,7 +14783,7 @@ fn backdrop(
                 )
                     .into()
             };
-            let style = crate::overview::card_style(layout.look, card.active, view.scale);
+            let style = layout.card_style(card, view.scale);
             wallpaper.card_element(
                 renderer, output, work_top, rect, settled, card.alpha, style, geometry,
             )
