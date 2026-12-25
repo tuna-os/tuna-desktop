@@ -134,6 +134,12 @@ impl Accelerators {
         self.lock_keys = keys;
     }
 
+    /// Whether the key with these keysyms, the last one with the modifiers applied, locks the session.
+    pub(super) fn locks(&self, raw: &[u32], modified: u32, mods: u32) -> bool {
+        let mut keys = self.lock_keys.iter();
+        keys.any(|&(keysym, of)| accelerator_matches(keysym, of, raw, modified, mods))
+    }
+
     /// Record a press that fired `grab`, and queue its action, or that
     /// the session is to lock.
     pub(super) fn fire(&mut self, keycode: u32, grab: AdmittedGrab, time: u32, mode: u32) {
@@ -274,6 +280,21 @@ pub(super) fn accelerator_matches(
         && mods == grab_mods | MOD_SHIFT
         && modified == keysym
         && !raw.contains(&keysym)
+}
+
+/// What a key says in the current layout: its keysyms without modifiers, and
+/// the one with those that are held.
+pub(crate) fn key_syms(
+    xkb: &smithay::input::keyboard::Xkb,
+    code: smithay::input::keyboard::Keycode,
+) -> (Vec<u32>, u32) {
+    // SAFETY: the state is borrowed no longer than `xkb`, and no reference
+    // to it escapes this function.
+    let state = unsafe { xkb.state() };
+    let layout = smithay::input::keyboard::Layout(state.key_get_layout(code));
+    let raw = xkb.raw_syms_for_key_in_layout(code, layout);
+    let raw = raw.iter().map(|symbol| symbol.raw()).collect();
+    (raw, state.key_get_one_sym(code).raw())
 }
 
 /// The control schema's modifier bits for xkb's current modifiers.
