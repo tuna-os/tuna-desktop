@@ -38,10 +38,10 @@ about its type.
 
 | | Checked by |
 |---|---|
-| 1. If the shell crashes, stalls or can't draw, the session stays locked and shows nothing of it | `runa/locks` kills it, and checks that the next one stays. It also stops it before the idle lock and over the question. A shell that hangs ends itself after about 30 seconds, except when the whole process is stopped. Losing the GPU is not tried |
-| 2. Only the process the compositor started can lock or unlock | The compositor; unchanged, and not tried with Runa |
+| 1. If the shell crashes, stalls or can't draw, the session stays locked and shows nothing of it | `runa/locks` kills it, and checks that the next one stays. It also stops it before the idle lock and over the question. A shell that hangs, or whose lock screen can't be drawn on any monitor, as after losing the GPU, ends itself after about 30 seconds, and one that could not follow a lock after a minute (`guard.rs` and `lock.rs`, with tests of the counting only). Not when the whole process is stopped: then the last picture stays, takes no password and unlocks nothing |
+| 2. Only the process the compositor started can lock or unlock | The compositor: `session_lock_protocol.rs` and `session_lock.rs`'s tests, with stand-ins |
 | 3. The password is never logged, never in `Session`, never in the accessibility tree | `runa/locks`, `tests.rs` |
-| 4. Every monitor is covered, also one that is plugged in while locked | `runa/lock-monitors`, under sway, and `lock.rs`'s tests. Not tried with Tuna's own compositor, which has one monitor when it is a window. Past eight, one stays blank |
+| 4. Every monitor is covered, also one that is plugged in while locked | `runa/lock-monitors`, under sway, and `lock.rs`'s tests. Not tried with Tuna's own compositor, which has one monitor when it is a window. Past eight, one stays blank. A turned or rescaled monitor gets a new size (`session_lock_protocol.rs`). The primary monitor's lock screen has the keys, or another one's while that has none |
 | 5. It works with a screen reader, the on-screen keyboard and other keyboard layouts | Names and roles are there. `runa/methods` types a password with another layout, and with an [input method](prompts.md#input-methods) that is not to get it. Orca was not tried, and `runa/lock-parts` types the password on the on-screen keyboard |
 | 6. While the time a parent allows is up, nothing unlocks: no password leaves the lock screen, and the compositor would refuse the right one | `runa/parent`; `auth.rs`'s and `tests.rs`'s tests; for the compositor, `auth_owner_runtime.rs` |
 | 7. Only what the settings allow shows of notifications and players | `runa/lock-parts` switches each setting while locked. The session thread takes `NotificationCenter::lock_screen` and nothing else, and a notification prints as redacted |
@@ -66,13 +66,16 @@ GNOME's settings decide, and Runa passes them on as the GTK shell does, with the
 - `idle-delay`, `lock-enabled` and `lock-delay` as the idle time (`idle_lock.rs`)
 - `org.gnome.ScreenSaver` for other programs, such as GNOME's settings daemon, which also blanks the
   screen when it says that the session is locked (`screensaver.rs`)
-- An administrator's `disable-lock-screen`: then nothing locks and the button is gone.
+- An administrator's `disable-lock-screen`: then nothing locks, sleep included, and the button is
+  gone. Two exceptions: the time a parent allows, since the key is the child's own to set, and a
+  session that is locked already keeps its lock screen.
   `disable-log-out` does the same for logging out, restarting and powering off. Both are followed
   while the session runs. `disable-user-switching` takes [Switch User…](surfaces.md#leaving) out of
   the power menu and "Log in as another user" from under the question. That button stops the question
   and asks logind or GDM for the login screen. It neither locks nor unlocks
 
-`runa/policy` checks these. The compositor locks on the lock key itself, whichever program has it.
+`runa/policy` checks these. The compositor locks on the lock key itself, whichever program has it,
+and also while no shell runs (`runa/locks`).
 
 ## The time a parent allows
 

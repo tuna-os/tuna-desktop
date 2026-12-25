@@ -1,6 +1,7 @@
 //! Following who owns a name on a bus.
 
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 use gio::prelude::*;
 
@@ -48,6 +49,45 @@ pub fn watch_name(conn: &gio::DBusConnection, name: &str, f: impl Fn(bool) + 'st
             f(owned);
         },
     );
+}
+
+/// A connection to the session bus that nothing else in this program uses. The bus lets a sandboxed
+/// app call every object behind a name it may talk to, whichever name the object is for, so what
+/// asks for passwords stays away from the names that apps are given.
+pub fn private_session_bus() -> Result<gio::DBusConnection, glib::Error> {
+    let none = gio::Cancellable::NONE;
+    let address = gio::dbus_address_get_for_bus_sync(gio::BusType::Session, none)?;
+    let flags = gio::DBusConnectionFlags::AUTHENTICATION_CLIENT
+        | gio::DBusConnectionFlags::MESSAGE_BUS_CONNECTION;
+    gio::DBusConnection::for_address_sync(&address, flags, None, none)
+}
+
+/// `g_bus_own_name_on_connection`, which gives the name up before the connection closes: GLib then
+/// calls the lost handler with a NULL connection, which gio unwraps.
+pub fn own_name(
+    conn: &gio::DBusConnection,
+    name: &str,
+    flags: gio::BusNameOwnerFlags,
+    acquired: impl Fn() + 'static,
+    lost: impl Fn() + 'static,
+) {
+    let owner = Arc::new(Mutex::new(None));
+    let closing = owner.clone();
+    conn.connect_closed(move |_, _, _| {
+        if let Some(id) = closing.lock().ok().and_then(|mut id| id.take()) {
+            gio::bus_unown_name(id);
+        }
+    });
+    let id = gio::bus_own_name_on_connection(
+        conn,
+        name,
+        flags,
+        move |_, _| acquired(),
+        move |_, _| lost(),
+    );
+    if let Ok(mut owner) = owner.lock() {
+        *owner = Some(id);
+    };
 }
 
 /// Where [`bus_watch_name`] watches: a bus GLib connects to, or a

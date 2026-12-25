@@ -6061,6 +6061,7 @@ fn build(app: &adw::Application) {
                 lock_ui.sync_connection_generation(auth_generation);
                 if let Some(locked) = authoritative_lock {
                     lock_ui.sync(locked);
+                    polkit_agent.set_limited(lock_ui.parental_limit());
                     polkit_agent.set_locked(locked);
                     lock_ui.resume_verification();
                 }
@@ -6332,7 +6333,7 @@ fn build(app: &adw::Application) {
                     clipboard_ui.update(current, items);
                 }
                 for (id, text) in clipboard_reveals {
-                    clipboard_ui.revealed(id, text.0);
+                    clipboard_ui.revealed(id, text.into_text());
                 }
                 // The clipboard history's settings, sent again on each
                 // connection (#1556).

@@ -39,6 +39,7 @@ use crate::displays::{self, Sources};
 use crate::dock::{self, Dock, Overlap, Plan};
 use crate::ext::Extensions;
 use crate::extras::Extras;
+use crate::guard::Vital;
 use crate::idle_lock;
 use crate::indicators::{self, Place, Status};
 use crate::input::Input;
@@ -101,6 +102,8 @@ const HINT: Duration = Duration::from_secs(4);
 
 /// How big the picture of the user is on the lock screen.
 const PORTRAIT: u32 = 160;
+/// How long the compositor may take to answer.
+const ATTACH: Duration = Duration::from_secs(15);
 const LOCK_AGAIN: Duration = Duration::from_millis(500);
 
 /// `NotificationClosed` reasons.
@@ -117,7 +120,10 @@ pub fn spawn(
 ) {
     std::thread::Builder::new()
         .name("session".into())
-        .spawn(move || run(commands, answers, Box::new(sink)))
+        .spawn(move || {
+            let _vital = Vital("the session thread");
+            run(commands, answers, Box::new(sink));
+        })
         .expect("the session thread starts");
 }
 
@@ -125,12 +131,12 @@ pub fn would_block(e: &ControlError) -> bool {
     matches!(e, ControlError::Io(e) if e.kind() == std::io::ErrorKind::WouldBlock)
 }
 
-/// Connects, greets and waits (at most 5 s) for the first snapshot.
+/// Connects, greets and waits (at most [`ATTACH`]) for the first snapshot.
 fn attach() -> Option<ControlClient> {
     let path = std::env::var_os("TUNA_CONTROL_SOCKET")?;
     let mut control = ControlClient::connect(std::path::Path::new(&path)).ok()?;
     control.send_hello().ok()?;
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + ATTACH;
     let mut greeted = false;
     while Instant::now() < deadline {
         let step = if greeted {
@@ -309,6 +315,10 @@ fn run(
     let control = attach();
     if control.is_none() {
         eprintln!("runa-tuna: no compositor control socket; windows and workspaces stay empty");
+        // One that is there but doesn't answer could lock without this program hearing of it.
+        if std::env::var_os("TUNA_CONTROL_SOCKET").is_some() {
+            drop(Vital("the connection to the compositor"));
+        }
     }
 
     let mut center = NotificationCenter::load_system();
@@ -589,11 +599,19 @@ fn run(
         }
     });
     let answered = core.clone();
+    // GLib only drops a future that panics, and the rest would go on.
+    let (heard, taken) = (Vital("the commands"), Vital("the answers"));
     listen(
         commands,
         answers,
-        move |cmd| command(&core, cmd),
-        move |answer| take(&answered, answer),
+        move |cmd| {
+            let _ = &heard;
+            command(&core, cmd);
+        },
+        move |answer| {
+            let _ = &taken;
+            take(&answered, answer);
+        },
     );
     glib::MainLoop::new(Some(&context), false).run();
 }
@@ -646,8 +664,8 @@ fn command(core: &Shared, cmd: Cmd) {
 /// Takes what was typed to whoever asked. Nothing of it may be printed.
 fn take(core: &Shared, answer: Answer) {
     match answer {
-        Answer::Unlock(typed) => {
-            authenticate(core, |auth, control| auth.answer(control, typed));
+        Answer::Unlock(question, typed) => {
+            authenticate(core, |auth, control| auth.answer(control, question, typed));
         }
         Answer::Prompt {
             id,
@@ -768,8 +786,8 @@ fn may_while_locked(c: &Core, cmd: &Cmd) -> bool {
         Power(action) | EndSession(Some(action)) => lock_power(c).contains(action),
         Media(player, _) => c.session.lock.players.iter().any(|p| p.id == *player),
         // What the lock screen offers, and a parent's approval.
-        EndSession(None) | OtherUser | FlipAccess(_) | Input(_) | MoreTime => true,
-        Refuse(_) | Pick(..) => true,
+        EndSession(None) | OtherUser | FlipAccess(_) | MoreTime | Refuse(_) => true,
+        Input(request) => request.may_while_locked(),
         // What the surfaces say by themselves.
         LockAgain | Displays | Screens(_) | Alive | ActivitiesAt(..) | RecordingShown => true,
         // What was open closes.
@@ -886,8 +904,9 @@ fn refresh(core: &Shared) {
         let known = core.borrow().control.is_some();
         // Without a compositor there is nobody to say that the session is locked.
         let locked = core.borrow().session.locked;
+        let limited = core.borrow().auth.limited();
         if known {
-            prompts.lock(locked);
+            prompts.lock(locked, limited);
         }
         core.borrow_mut().session.lock.approval = prompts.approval().filter(|_| locked);
     }
@@ -2699,6 +2718,11 @@ fn execute(core: &Shared, cmd: Cmd) {
             c.session.run = None;
             Ok(())
         }
+        // The administrator may have forbidden it since the dialog opened.
+        (Cmd::Run(..), _) if !commands::allowed() => {
+            c.session.run = None;
+            Ok(())
+        }
         (Cmd::Run(line, terminal), _) => {
             // GNOME has no words of its own for a child.
             let internal = !c.limited.as_ref().is_some_and(|limited| limited());
@@ -3124,6 +3148,14 @@ fn try_press(core: &Shared, does: Does) -> Result<(), ControlError> {
             core.borrow_mut().session.search_clears += 1;
         }
         execute(core, cmd);
+        return Ok(());
+    }
+    // The compositor sends none of these from the lock screen.
+    let opens = matches!(
+        does,
+        Does::Run | Does::NewWindow | Does::Agent | Does::Menu(_) | Does::ShowAll
+    );
+    if opens && core.borrow().session.locked {
         return Ok(());
     }
     let c = &mut *core.borrow_mut();
@@ -3992,7 +4024,7 @@ mod tests {
                 );
                 // Both wait now.
                 settle();
-                let unlock = || Answer::Unlock(SecretString::from("hunter2").into());
+                let unlock = || Answer::Unlock(0, SecretString::from("hunter2").into());
                 for cmd in [Cmd::ShowPrompt(true), Cmd::Displays, Cmd::LockAgain] {
                     commands.0.try_send(cmd).unwrap();
                 }
@@ -4004,7 +4036,7 @@ mod tests {
                 settle();
             })
             .unwrap();
-        let unlock = "Unlock(Typed(<redacted>))";
+        let unlock = "Unlock(0, Typed(<redacted>))";
         assert_eq!(
             *heard.borrow(),
             [

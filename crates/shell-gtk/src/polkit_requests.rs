@@ -1,6 +1,8 @@
 //! Which of polkit's requests the session's agent asks the user about, and where, as
 //! polkitAgent.js `_onInitiate` has it: while the session is locked only a parent's approval of
-//! more screen time shows, and every other request waits for the unlock. Shared with Runa Tuna.
+//! more screen time shows, and every other request waits for the unlock. That approval shows only
+//! once the time is up, when the lock screen has no password field: nothing may take the keys of
+//! one. Shared with Runa Tuna.
 
 use std::collections::VecDeque;
 
@@ -19,8 +21,12 @@ pub enum Place {
     Deferred,
 }
 
-pub fn place(locked: bool, action_id: &str) -> Place {
-    match (locked, action_id == EXTEND_ACTION) {
+/// How many requests may wait for the unlock.
+const MAX_WAITING: usize = 32;
+
+/// `limited`: the time a parent allows is up.
+pub fn place(locked: bool, limited: bool, action_id: &str) -> Place {
+    match (locked, limited && action_id == EXTEND_ACTION) {
         (false, _) => Place::Overlay,
         (true, true) => Place::LockScreen,
         (true, false) => Place::Deferred,
@@ -40,7 +46,7 @@ pub struct Asked<T> {
 pub enum Begun<T> {
     Show,
     Deferred,
-    /// Another request is being shown.
+    /// Another request is being shown, or too many wait.
     Busy(T),
 }
 
@@ -60,6 +66,8 @@ pub enum LockChange<T> {
 /// for the unlock, oldest first.
 pub struct Requests<T> {
     pub locked: bool,
+    /// The time a parent allows is up.
+    pub limited: bool,
     pub shown: Option<Asked<T>>,
     deferred: VecDeque<Asked<T>>,
 }
@@ -68,13 +76,17 @@ impl<T> Requests<T> {
     pub fn new() -> Self {
         Self {
             locked: false,
+            limited: false,
             shown: None,
             deferred: VecDeque::new(),
         }
     }
 
     pub fn begin(&mut self, asked: Asked<T>) -> Begun<T> {
-        if place(self.locked, &asked.action_id) == Place::Deferred {
+        if place(self.locked, self.limited, &asked.action_id) == Place::Deferred {
+            if self.deferred.len() >= MAX_WAITING {
+                return Begun::Busy(asked.request);
+            }
             self.deferred.push_back(asked);
             Begun::Deferred
         } else if self.shown.is_some() {
@@ -85,10 +97,10 @@ impl<T> Requests<T> {
         }
     }
 
-    /// Where the shown request is.
+    /// Where the shown request is. An approval stays when more time was given meanwhile.
     pub fn shown_place(&self) -> Option<Place> {
         let shown = self.shown.as_ref()?;
-        Some(place(self.locked, &shown.action_id))
+        Some(place(self.locked, true, &shown.action_id))
     }
 
     pub fn is_shown(&self, cookie: &str) -> bool {
@@ -125,7 +137,7 @@ impl<T> Requests<T> {
         if !locked {
             return LockChange::Cancelled(shown.request);
         }
-        if place(locked, &shown.action_id) == Place::Deferred {
+        if place(locked, self.limited, &shown.action_id) == Place::Deferred {
             self.deferred.push_front(shown);
             return LockChange::Suspended;
         }
@@ -148,6 +160,7 @@ mod tests {
 
     fn locked() -> Requests<&'static str> {
         let mut requests = Requests::new();
+        requests.limited = true;
         assert_eq!(requests.set_locked(true), LockChange::Nothing);
         requests
     }
@@ -156,17 +169,17 @@ mod tests {
 
     #[test]
     fn polkit_lock_screen_shows_only_the_extend_action() {
-        assert_eq!(place(false, OTHER), Place::Overlay);
-        assert_eq!(place(false, EXTEND_ACTION), Place::Overlay);
-        assert_eq!(place(true, EXTEND_ACTION), Place::LockScreen);
-        assert_eq!(place(true, OTHER), Place::Deferred);
-        assert_eq!(place(true, ""), Place::Deferred);
+        assert_eq!(place(false, true, OTHER), Place::Overlay);
+        assert_eq!(place(false, true, EXTEND_ACTION), Place::Overlay);
+        assert_eq!(place(true, true, EXTEND_ACTION), Place::LockScreen);
+        assert_eq!(place(true, true, OTHER), Place::Deferred);
+        assert_eq!(place(true, true, ""), Place::Deferred);
         for near in [
             "org.freedesktop.Malcontent.SessionLimits.Extend.Other",
             "org.freedesktop.Malcontent.SessionLimits.Extended",
             "org.freedesktop.Malcontent.SessionLimits",
         ] {
-            assert_eq!(place(true, near), Place::Deferred, "{near}");
+            assert_eq!(place(true, true, near), Place::Deferred, "{near}");
         }
     }
 
@@ -224,6 +237,7 @@ mod tests {
     #[test]
     fn polkit_open_dialog_waits_first_in_line_when_the_session_locks() {
         let mut requests = Requests::new();
+        requests.limited = true;
         assert_eq!(requests.begin(asked(OTHER, "open")), Begun::Show);
         assert_eq!(requests.set_locked(true), LockChange::Suspended);
         assert_eq!(requests.shown_place(), None);
@@ -242,6 +256,7 @@ mod tests {
     #[test]
     fn polkit_extend_dialog_follows_the_lock_and_ends_with_it() {
         let mut requests = Requests::new();
+        requests.limited = true;
         requests.begin(asked(EXTEND_ACTION, "x"));
         assert_eq!(requests.shown_place(), Some(Place::Overlay));
         assert_eq!(requests.set_locked(true), LockChange::Moved);
@@ -250,5 +265,39 @@ mod tests {
         assert_eq!(requests.set_locked(false), LockChange::Cancelled("x"));
         assert!(requests.show_next());
         assert!(requests.is_shown("a"));
+    }
+
+    #[test]
+    fn an_approval_never_covers_a_password_field() {
+        assert_eq!(place(true, false, EXTEND_ACTION), Place::Deferred);
+        assert_eq!(place(false, false, EXTEND_ACTION), Place::Overlay);
+        let mut requests = Requests::new();
+        requests.set_locked(true);
+        let extend = |cookie: &str| Asked {
+            action_id: EXTEND_ACTION.into(),
+            cookie: cookie.into(),
+            request: (),
+        };
+        assert_eq!(requests.begin(extend("early")), Begun::Deferred);
+        assert_eq!(requests.shown_place(), None);
+        requests.limited = true;
+        assert_eq!(requests.begin(extend("due")), Begun::Show);
+        requests.limited = false;
+        assert_eq!(requests.shown_place(), Some(Place::LockScreen));
+    }
+
+    #[test]
+    fn only_so_many_requests_wait() {
+        let mut requests = Requests::new();
+        requests.set_locked(true);
+        let ask = |n: usize| Asked {
+            action_id: OTHER.into(),
+            cookie: n.to_string(),
+            request: n,
+        };
+        for n in 0..MAX_WAITING {
+            assert_eq!(requests.begin(ask(n)), Begun::Deferred);
+        }
+        assert_eq!(requests.begin(ask(99)), Begun::Busy(99));
     }
 }

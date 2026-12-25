@@ -208,7 +208,8 @@ impl Clipboard {
 
     /// Keeps what was typed.
     pub fn keep(&mut self, control: &mut ControlClient) {
-        if let Some((id, Secret(text))) = self.typed.take() {
+        if let Some((id, text)) = self.typed.take() {
+            let text = text.into_text();
             let _ = control.clipboard_history(ClipboardHistoryAction::Edit { id, text });
         }
     }

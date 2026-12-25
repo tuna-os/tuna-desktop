@@ -174,7 +174,9 @@ impl LockScreen {
 
     pub fn submit(&mut self) {
         if self.asks() {
-            self.cmds.answer(Answer::Unlock(self.answer.answer()));
+            let question = self.view().clears;
+            self.cmds
+                .answer(Answer::Unlock(question, self.answer.answer()));
         }
     }
 
@@ -592,19 +594,28 @@ impl Locker {
         };
         let screens: Vec<_> = (0..MONITORS).map(screen).collect();
         let on = vec![None; screens.len()];
-        let (first, session) = (screens[0].clone(), cmds.clone());
+        let state = Arc::new(Mutex::new(State {
+            on,
+            ..Default::default()
+        }));
+        let (all, session, shared) = (screens.clone(), cmds.clone(), state.clone());
         guard::watch(move || {
-            first.update(|_: &mut LockScreen, _| guard::alive(Thread::Surfaces));
+            let (screens, state) = (all.clone(), shared.clone());
+            all[0].update(move |_: &mut LockScreen, _| {
+                if can_draw(&state, &screens) {
+                    guard::alive(Thread::Surfaces);
+                } else {
+                    // Showing it again tries once more.
+                    cover(&state, &screens);
+                }
+            });
             session.send(Cmd::Alive);
         });
         Self {
             app: app.handle(),
             screens,
             cmds: cmds.clone(),
-            state: Arc::new(Mutex::new(State {
-                on,
-                ..Default::default()
-            })),
+            state,
         }
     }
 
@@ -646,6 +657,21 @@ impl Locker {
             self.screens[0].update(move |_: &mut LockScreen, _| cover(&shared, &screens));
         }
     }
+}
+
+/// False while the session is locked and no monitor can show it, as when the graphics card is gone.
+/// The lock screen is blank then and takes no keys.
+fn can_draw(state: &Mutex<State>, screens: &[OverlayHandle<LockScreen>]) -> bool {
+    let state = lock(state);
+    let wanted = state.on.iter().zip(screens).filter(|(on, _)| on.is_some());
+    let failed = wanted.map(|(_, screen)| screen.availability() == Availability::Unavailable);
+    !state.locked || !all_failed(failed)
+}
+
+fn all_failed(mut screens: impl Iterator<Item = bool>) -> bool {
+    screens
+        .next()
+        .is_some_and(|first| first && screens.all(|failed| failed))
 }
 
 /// Every monitor gets a surface, and those of monitors that went are free again.
@@ -742,6 +768,15 @@ fn heard(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_lock_screen_that_shows_nowhere_has_failed() {
+        let failed = |screens: &[bool]| all_failed(screens.iter().copied());
+        assert!(failed(&[true]) && failed(&[true, true]));
+        assert!(!failed(&[true, false]) && !failed(&[false, true]));
+        // Without a monitor there is nothing to show it on.
+        assert!(!failed(&[]));
+    }
 
     #[test]
     fn every_monitor_is_covered() {

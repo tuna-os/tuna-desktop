@@ -200,29 +200,14 @@ begin lock
 sleep 1
 hides "Change the time zone" || fail "no question shows while locked"
 echo "ok: no question shows while locked"
-# But for a parent's approval of more time. Answering it unlocks nothing.
-local waits=$asked parent
-extend() { begin "$1" org.freedesktop.Malcontent.SessionLimits.Extend "Extend the screen time"; }
-extend parent
-check "a parent's approval does" asks "Extend the screen time"
-hides "Change the time zone" || fail "the other one still waits"
-right; parent=$password
-answer "$parent"
-check "it is answered there" hides "Extend the screen time"
-wait "$asked" || fail "polkit is told of the approval"
+# Nor does a parent's approval of more time before it is up: it would take the keys of the unlock's
+# own field. runa/parent has the rest.
+local waits=$asked early
+begin early org.freedesktop.Malcontent.SessionLimits.Extend "Extend the screen time"
+early=$asked
 sleep 1
-locked true || fail "that doesn't unlock"
-echo "ok: that doesn't unlock"
-clean "after a parent's approval"
-extend left
-check "it can be asked for again" asks "Extend the screen time"
-fresh
-agent type "$password" >/dev/null
-agent key Escape >/dev/null
-check "Escape is no" hides "Extend the screen time"
-wait "$asked" 2>/dev/null && fail "polkit is told of that no"
-locked true || fail "nor does that unlock"
-echo "ok: nor does that unlock"
+hides "Extend the screen time" || fail "a parent's approval doesn't show either"
+echo "ok: a parent's approval doesn't show either"
 asked=$waits
 unlock
 check "it shows afterwards" asks
@@ -230,7 +215,11 @@ right
 answer "$password"
 check "and can be answered" hides "Change the time zone"
 wait "$asked" || fail "polkit is told that it was right after the lock"
-check "polkit's helper got that one too" received "$wrong" "$first" "$parent" "$password"
+check "the parent's approval shows after it" asks "Extend the screen time"
+agent key Escape >/dev/null
+check "and goes" hides "Extend the screen time"
+wait "$early" 2>/dev/null && fail "polkit is told of that no"
+check "polkit's helper got that one too" received "$wrong" "$first" "$password"
 clean "after a question that waited for the lock"
 }
 
@@ -393,6 +382,17 @@ replied() { grep -qxF -- "a$tag $1" "$work/mounts.log"; }
 unlocks() { replied "0 {\"hidden_volume\": ${4:-false}, \"password\": \"$1\", \"password_save\": ${2:-0}, \"pim\": ${3:-0}, \"system_volume\": false}"; }
 touch "$work/mounts" "$work/mounts.log"
 agent run "$python" "$lib/tuna-mount-handler-client.py" "$work/mounts" "$work/mounts.log" >"$work/mount-client.log" 2>&1 &
+# A sandboxed app may be let talk to some of the shell's names. None of those leads here.
+through() {
+    agent run timeout 5 gdbus call --session --dest "$1" --object-path /org/gtk/MountOperationHandler \
+        --method org.freedesktop.DBus.Introspectable.Introspect 2>/dev/null
+}
+asks_there() { through org.gtk.MountOperationHandler | grep -q AskPassword; }
+check "mounts have a name to ask at" asks_there
+for other in org.gnome.Shell org.gnome.ScreenSaver com.canonical.Unity; do
+    ! through "$other" | grep -q AskPassword || fail "$other doesn't ask for passwords"
+done
+echo "ok: the shell's other names don't ask for passwords"
 drive='"op", "Authentication Required\nThe passphrase of “STICK”", "", "", ""'
 ask AskPassword "[$drive, 1]"
 check "a drive asks for its passphrase" shows "The passphrase of “STICK”"

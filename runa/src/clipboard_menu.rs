@@ -86,7 +86,8 @@ impl Local {
         if gone {
             self.edited = None;
         }
-        for (id, Secret(text)) in clip.shown.take() {
+        for (id, text) in clip.shown.take() {
+            let text = text.into_text();
             match &mut self.edited {
                 Some(e) if e.id == id => {
                     let mut edit = TextEdit::new(text).with_return_inserts_newline(true);

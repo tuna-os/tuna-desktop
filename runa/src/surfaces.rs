@@ -448,6 +448,15 @@ fn cover<T: 'static>(handle: &OverlayHandle<T>, (width, height): (f32, f32)) {
     }));
 }
 
+/// The top bar counts as shown once it was, and not when its surface was refused.
+fn appeared(p: &mut Panel, outcome: PresentedOutcome) {
+    if outcome.is_presented() {
+        guard::drawn();
+    } else if let Some(bar) = &p.bar {
+        bar.after_presented(|p, outcome, _| appeared(p, outcome));
+    }
+}
+
 pub fn run() {
     let (send, commands) = async_channel::unbounded();
     let (answer, answers) = async_channel::unbounded();
@@ -483,8 +492,8 @@ pub fn run() {
         p.bar = Some(parent);
     });
     bar.show();
-    bar.after_presented(|p, _, _| {
-        guard::drawn();
+    bar.after_presented(|p, outcome, _| {
+        appeared(p, outcome);
         p.cmds.send(Cmd::Screens(screens(&displays())));
     });
 

@@ -106,7 +106,7 @@ pub(crate) enum Typed {
 impl From<Answer> for Typed {
     fn from(answer: Answer) -> Self {
         match answer {
-            Answer::Unlock(typed) => Self::Unlock(typed.into_string()),
+            Answer::Unlock(_, typed) => Self::Unlock(typed.into_string()),
             Answer::Prompt {
                 id, values, check, ..
             } => {
@@ -952,7 +952,7 @@ fn what_is_typed_on_the_lock_screen_stays_there() {
     let sent = format!("{:?}", (s.commands(), s.click("submit")));
     assert!(!sent.contains("hunter2"), "{sent}");
     let sent = s.answers.try_recv().unwrap();
-    assert_eq!(format!("{sent:?}"), "Unlock(Typed(<redacted>))");
+    assert_eq!(format!("{sent:?}"), "Unlock(0, Typed(<redacted>))");
     assert_eq!(Typed::from(sent), Typed::Unlock("hunter2".into()));
 
     // The machine says when it has to go; closing the question does it too.

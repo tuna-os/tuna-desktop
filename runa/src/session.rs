@@ -985,7 +985,8 @@ pub enum Cmd {
 #[derive(Debug)]
 pub enum Answer {
     /// For the question of the lock screen.
-    Unlock(Typed),
+    /// With the question it was typed for: `LockView::clears`.
+    Unlock(u32, Typed),
     /// For a [`Prompt`]: its number, a value for each field, the check mark, and the options.
     Prompt {
         id: u64,
@@ -1117,7 +1118,7 @@ mod tests {
         said += &format!("{cmds:?} {:?}\n", locked(compositor.auth.view().clone()));
         let sent = screen.answers.try_recv().expect("it is answered");
         said += &format!("{sent:?}\n");
-        let Answer::Unlock(typed) = sent else {
+        let Answer::Unlock(_, typed) = sent else {
             panic!("{sent:?} is for a prompt");
         };
         compositor.answer(typed);

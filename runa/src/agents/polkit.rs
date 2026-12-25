@@ -26,6 +26,7 @@ use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 
 use gio::prelude::*;
+use zeroize::Zeroize;
 
 use crate::polkit_requests::{Asked, Begun, LockChange, Place, Requests};
 
@@ -303,7 +304,7 @@ impl HelperSession {
         line.extend_from_slice(text.as_bytes());
         line.push(b'\n');
         let _ = self.0.output.write_all(&line, gio::Cancellable::NONE);
-        line.fill(0);
+        line.zeroize();
     }
 }
 
@@ -484,6 +485,12 @@ impl PolkitAgent {
     /// The request that shows is one for the lock screen, and the session is locked.
     pub fn on_lock_screen(&self) -> bool {
         self.requests.borrow().shown_place() == Some(Place::LockScreen)
+    }
+
+    /// Whether the time a parent allows is up: only then may an approval of more show on the
+    /// lock screen.
+    pub fn set_limited(&self, limited: bool) {
+        self.requests.borrow_mut().limited = limited;
     }
 
     /// Follows the compositor's lock. A question that is open waits then, and starts over after the

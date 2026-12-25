@@ -148,9 +148,12 @@ check "then there is one" shows "Time is almost up"
 unlocked || fail "the session is still open"
 echo "ok: the session is still open"
 
-# Up.
+# Up. A child can set this key, which keeps the session from locking otherwise.
+agent run gsettings set org.gnome.desktop.lockdown disable-lock-screen true
+agent key super+l >/dev/null
+stays "the lock screen can be switched off" unlocked
 at "$up"
-check "when the time is up the session locks" kept
+check "when the time is up the session locks all the same" kept
 check "the clock is there" shows "Click or press a key"
 agent click 100,500 >/dev/null
 check "a shield says why" shows "Screen Time Limit Reached"

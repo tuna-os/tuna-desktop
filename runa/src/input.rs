@@ -116,6 +116,13 @@ pub enum Request {
     Cursor(bool),
 }
 
+impl Request {
+    /// What the lock screen's bar and keyboard ask for.
+    pub fn may_while_locked(&self) -> bool {
+        matches!(self, Self::Choose(_) | Self::Type(_) | Self::HideKeyboard)
+    }
+}
+
 /// Something typed on the on-screen keyboard. It may be part of a password: it prints as redacted.
 #[derive(Clone, PartialEq)]
 pub struct Typed(pub OskInput);

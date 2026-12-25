@@ -15,6 +15,7 @@ use gio::prelude::*;
 use tuna_shell_control::gsettings;
 use zeroize::Zeroizing;
 
+use crate::bus_names::private_session_bus;
 use crate::consent::{self, Choice};
 use crate::keyring_prompter::{self as keyring, Kind};
 use crate::location::{LocationAgent, LocationPrompt};
@@ -429,7 +430,7 @@ impl Prompts {
         network::start(me.network.clone());
         let (keyring, location) = (me.keyring.clone(), me.location.clone());
         glib::spawn_future_local(async move {
-            match gio::bus_get_future(gio::BusType::Session).await {
+            match private_session_bus() {
                 Ok(bus) => keyring.own(&bus),
                 Err(e) => eprintln!("runa-tuna: no session bus for the keyring's prompts: {e}"),
             }
@@ -442,7 +443,8 @@ impl Prompts {
 
     /// The session has been locked or unlocked. polkit waits meanwhile, but for a parent's approval,
     /// the keyring asks nothing, and a program that wants the shortcuts has to ask again.
-    pub fn lock(&self, locked: bool) {
+    pub fn lock(&self, locked: bool, limited: bool) {
+        self.polkit.set_limited(limited);
         self.polkit.set_locked(locked);
         self.keyring.sync_lock(Some(locked));
         if locked && self.asks_for(Topic::Shortcuts) {
@@ -837,7 +839,7 @@ pub(crate) mod tests {
     fn locking_takes_the_shortcuts_question_away() {
         let (p, answers) = prompts();
         p.shortcuts(Some((5, "no-such-app/".into())));
-        p.lock(true);
+        p.lock(true, false);
         assert!(p.permission().is_none() && answers.borrow().is_empty());
     }
 

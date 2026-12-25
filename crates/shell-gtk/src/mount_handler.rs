@@ -24,6 +24,7 @@ use std::rc::Rc;
 use gio::prelude::*;
 
 use crate::bus_names::{bus_watch_name, NameWatch, WatchBus};
+use crate::bus_names::{own_name, private_session_bus};
 use crate::mount_operation::{Host, PasswordDialog, QuestionDialog};
 use crate::mount_rules::{apps_for_pids, PasswordResponse, DISMISSED};
 use crate::NAME as SHELL;
@@ -264,6 +265,16 @@ struct Handler {
     watches: RefCell<HashMap<String, NameWatch>>,
 }
 
+/// How long a question may be, and one of its answers. What asks is another program.
+const MAX_TEXT: usize = 8192;
+const MAX_CHOICES: usize = 16;
+
+fn too_much(message: &str, choices: &[String]) -> bool {
+    message.len() > MAX_TEXT
+        || choices.len() > MAX_CHOICES
+        || choices.iter().any(|c| c.len() > MAX_TEXT)
+}
+
 impl Handler {
     /// Start watching `sender` until its last prompt is gone.
     fn watch(self: &Rc<Self>, invocation: &gio::DBusMethodInvocation, sender: &str) {
@@ -315,7 +326,7 @@ impl Handler {
         flags: gio::AskPasswordFlags,
         invocation: gio::DBusMethodInvocation,
     ) {
-        if !self.entries.borrow().has_room(sender, &id) {
+        if !self.entries.borrow().has_room(sender, &id) || message.len() > MAX_TEXT {
             invocation.return_value(Some(&reply(ABORTED, &[])));
             return;
         }
@@ -380,7 +391,7 @@ impl Handler {
         choices: &[String],
         invocation: gio::DBusMethodInvocation,
     ) {
-        if !self.entries.borrow().has_room(sender, &id) {
+        if !self.entries.borrow().has_room(sender, &id) || too_much(message, choices) {
             invocation.return_value(Some(&reply(ABORTED, &[])));
             return;
         }
@@ -474,14 +485,21 @@ pub fn start(app: &Host) {
         entries: RefCell::new(Prompts::new()),
         watches: RefCell::new(HashMap::new()),
     });
-    // Held for the session: an OwnerId releases nothing when it drops.
-    let _ = gio::bus_own_name(
-        gio::BusType::Session,
+    let conn = match private_session_bus() {
+        Ok(conn) => conn,
+        Err(e) => {
+            eprintln!("{SHELL}: mount operation handler: no session bus: {e}");
+            return;
+        }
+    };
+    let bus = conn.clone();
+    own_name(
+        &conn,
         NAME,
         gio::BusNameOwnerFlags::REPLACE,
-        move |conn, _| {
+        move || {
             let handler = handler.clone();
-            let registered = conn
+            let registered = bus
                 .register_object(PATH, &info)
                 .method_call(move |_, _, _, _, method, params, invocation| {
                     // Prompts belong to the caller that asked for them (#1659).
@@ -540,8 +558,7 @@ pub fn start(app: &Host) {
                 eprintln!("{SHELL}: mount operation handler object: {e}");
             }
         },
-        |_, _| {},
-        |_, _| eprintln!("{SHELL}: {NAME} is owned elsewhere"),
+        || eprintln!("{SHELL}: {NAME} is owned elsewhere"),
     );
 }
 
@@ -551,6 +568,15 @@ mod tests {
 
     fn details(v: &glib::Variant) -> glib::VariantDict {
         glib::VariantDict::new(Some(&v.child_value(1)))
+    }
+
+    #[test]
+    fn a_question_has_its_limits() {
+        let choices = |n| vec!["Yes".to_owned(); n];
+        assert!(!too_much("Eject?", &choices(MAX_CHOICES)));
+        assert!(too_much("Eject?", &choices(MAX_CHOICES + 1)));
+        assert!(too_much(&"x".repeat(MAX_TEXT + 1), &[]));
+        assert!(too_much("Eject?", &["x".repeat(MAX_TEXT + 1)]));
     }
 
     #[test]

@@ -32,6 +32,7 @@ use gtk4 as gtk;
 use gtk4::prelude::*;
 use gtk4::{gio, glib};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
+use zeroize::Zeroize;
 
 use crate::polkit_requests::{Asked, Begun, LockChange, Place, Requests};
 
@@ -309,7 +310,7 @@ impl HelperSession {
         line.extend_from_slice(text.as_bytes());
         line.push(b'\n');
         let _ = self.0.output.write_all(&line, gio::Cancellable::NONE);
-        line.fill(0);
+        line.zeroize();
     }
 }
 
@@ -701,6 +702,12 @@ impl PolkitAgent {
     /// is locked.
     pub fn set_lock_dialog_host(&self, host: LockDialogHost) {
         *self.lock_host.borrow_mut() = Some(host);
+    }
+
+    /// Whether the time a parent allows is up: only then may an approval of more show on the
+    /// lock screen.
+    pub fn set_limited(&self, limited: bool) {
+        self.requests.borrow_mut().limited = limited;
     }
 
     /// Follow the compositor's lock flag.

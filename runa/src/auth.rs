@@ -203,9 +203,10 @@ impl Auth {
         })
     }
 
-    /// Passes on what was typed, if a question is open.
-    pub fn answer(&mut self, control: &mut ControlClient, typed: Typed) -> Timers {
-        if !self.view.prompt || !self.view.open || self.limited {
+    /// Passes on what was typed, if the question it was typed for is open: a password is no answer
+    /// to the one that came after.
+    pub fn answer(&mut self, control: &mut ControlClient, question: u32, typed: Typed) -> Timers {
+        if question != self.view.clears || !self.view.prompt || !self.view.open || self.limited {
             return Vec::new();
         }
         self.drive(control, |m, host| {
@@ -338,7 +339,8 @@ pub(crate) mod tests {
         }
 
         pub(crate) fn answer(&mut self, typed: Typed) {
-            self.auth.answer(&mut self.control, typed);
+            let question = self.auth.view().clears;
+            self.auth.answer(&mut self.control, question, typed);
         }
 
         /// The number of the last conversation there was to begin.
@@ -402,6 +404,22 @@ pub(crate) mod tests {
         c.execute(Cmd::ClosePrompt);
         c.answer(typed());
         assert_eq!(c.answers(), [(1, "hunter2".to_owned())]);
+    }
+
+    #[test]
+    fn an_answer_is_not_for_the_question_that_came_after() {
+        let typed = || Typed::from(SecretString::from("hunter2"));
+        let mut c = Compositor::new();
+        c.execute(Cmd::ShowPrompt(false));
+        c.asks(1, "Password: ", true);
+        let first = c.auth.view().clears;
+        c.answer(typed());
+        c.asks(2, "Code: ", true);
+        assert!(c.auth.view().clears > first);
+        c.auth.answer(&mut c.control, first, typed());
+        assert_eq!(c.answers(), [(1, "hunter2".to_owned())]);
+        c.answer(typed());
+        assert_eq!(c.answers().last(), Some(&(2, "hunter2".to_owned())));
     }
 
     #[test]

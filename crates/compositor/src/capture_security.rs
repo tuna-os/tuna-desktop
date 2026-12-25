@@ -614,7 +614,7 @@ mod tests {
         assert!(shell.supervised_shell);
         assert_eq!(shell.shell_pid(), Some(me));
         assert_eq!(
-            lock_request_verdict(shell.shell_pid(), Some(me), true),
+            lock_request_verdict(shell.shell_pid(), Some(me), true, false),
             LockVerdict::Approved
         );
         shell.admit_supervised_shell(Some(me + 1));
@@ -641,7 +641,7 @@ mod tests {
         recycled.supervised_shell = true;
         assert_eq!(recycled.shell_pid(), None);
         assert_eq!(
-            lock_request_verdict(recycled.shell_pid(), Some(me), true),
+            lock_request_verdict(recycled.shell_pid(), Some(me), true, false),
             LockVerdict::RefusedForeign
         );
 

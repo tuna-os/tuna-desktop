@@ -22,10 +22,12 @@ const TRIES: u32 = 3;
 const PATIENCE: Duration = Duration::from_secs(20);
 const SHELL: &str = "tuna-shell-gtk";
 
-/// How often the threads are asked for a sign of life while the session is locked.
+/// How often the threads are asked for a sign of life.
 const ASK: Duration = Duration::from_secs(5);
-/// How many of those may go unanswered.
+/// How many of those may go unanswered while the session is locked.
 const SILENT: u32 = 6;
+/// And while it isn't, by the thread that would hear that it is.
+const SILENT_OPEN: u32 = 12;
 
 static DRAWN: AtomicBool = AtomicBool::new(false);
 static LOCKED: AtomicBool = AtomicBool::new(false);
@@ -38,6 +40,25 @@ pub enum Thread {
     Surfaces,
     /// Talks to the compositor.
     Session,
+}
+
+/// Ends this program at once. The exit handlers of a graphics driver could wait for the thread that
+/// hangs in it, and a core dump could hold a password.
+fn end() -> ! {
+    // SAFETY: it takes no pointers and does not return.
+    unsafe { libc::_exit(1) }
+}
+
+/// Belongs to what the lock screen can't do without: when that ends, by a panic for one, so does
+/// this program, and the compositor starts it again.
+#[derive(Clone)]
+pub struct Vital(pub &'static str);
+
+impl Drop for Vital {
+    fn drop(&mut self) {
+        eprintln!("runa-tuna: {} ended; starting again", self.0);
+        end();
+    }
 }
 
 /// Counts this start and returns, or becomes the GTK shell.
@@ -61,7 +82,7 @@ pub fn start() {
         std::thread::sleep(PATIENCE);
         if !DRAWN.load(Ordering::Relaxed) {
             eprintln!("runa-tuna: neither the top bar nor a lock screen appeared in {PATIENCE:?}");
-            std::process::exit(1);
+            end();
         }
     });
 }
@@ -85,18 +106,17 @@ pub fn alive(thread: Thread) {
     UNANSWERED[thread as usize].store(0, Ordering::Relaxed);
 }
 
-/// Ends this program when it hangs while the session is locked. Its last picture would stay up and
-/// take a password that nobody reads, and the compositor only replaces a shell that has ended. The
-/// session stays locked meanwhile. `ask` has both threads call [`alive`].
+/// Ends this program when it hangs while the session is locked, or could not follow a lock. Its last
+/// picture would stay up and take a password that nobody reads, and the compositor only replaces a
+/// shell that has ended. The session stays locked meanwhile. `ask` has both threads call [`alive`];
+/// the one that draws only does so while the lock screen can be shown.
 pub fn watch(ask: impl Fn() + Send + 'static) {
     std::thread::spawn(move || {
         loop {
             std::thread::sleep(ASK);
             if let Some(thread) = silent(LOCKED.load(Ordering::Relaxed), &UNANSWERED) {
-                eprintln!(
-                    "runa-tuna: {thread:?} hangs while the session is locked; starting again"
-                );
-                std::process::exit(1);
+                eprintln!("runa-tuna: {thread:?} hangs or can't draw; starting again");
+                end();
             }
             ask();
         }
@@ -105,21 +125,19 @@ pub fn watch(ask: impl Fn() + Send + 'static) {
 
 /// Counts one more question, and says who has left too many without an answer.
 fn silent(locked: bool, unanswered: &[AtomicU32; 2]) -> Option<Thread> {
+    let most = if locked { SILENT } else { SILENT_OPEN };
     if !locked {
-        unanswered
-            .iter()
-            .for_each(|n| n.store(0, Ordering::Relaxed));
-        return None;
+        unanswered[Thread::Surfaces as usize].store(0, Ordering::Relaxed);
     }
     [Thread::Surfaces, Thread::Session]
         .into_iter()
-        .find(|t| unanswered[*t as usize].fetch_add(1, Ordering::Relaxed) >= SILENT)
+        .find(|t| unanswered[*t as usize].fetch_add(1, Ordering::Relaxed) >= most)
 }
 
 /// The top bar can't be shown, as when there is no Vulkan. Later that is about its monitor.
 pub fn failed() {
     if !DRAWN.load(Ordering::Relaxed) {
-        std::process::exit(1);
+        end();
     }
 }
 
@@ -163,9 +181,16 @@ mod tests {
     #[test]
     fn only_a_locked_shell_that_stays_silent_is_stuck() {
         let n = [AtomicU32::new(0), AtomicU32::new(0)];
-        for _ in 0..3 * SILENT {
+        // Without a lock only the thread that would hear of one has to answer.
+        for _ in 0..3 * SILENT_OPEN {
+            assert!(silent(false, &n).is_none());
+            n[1].store(0, Ordering::Relaxed);
+        }
+        for _ in 0..SILENT_OPEN {
             assert!(silent(false, &n).is_none());
         }
+        assert!(matches!(silent(false, &n), Some(Thread::Session)));
+        n.iter().for_each(|n| n.store(0, Ordering::Relaxed));
         for _ in 0..3 * SILENT {
             assert!(silent(true, &n).is_none());
             n.iter().for_each(|n| n.store(0, Ordering::Relaxed));

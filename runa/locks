@@ -16,7 +16,8 @@ matrix=$(first /usr/lib/*/pam_wrapper/pam_matrix.so /usr/lib64/pam_wrapper/pam_m
 work=$(mktemp -d)
 mkdir "$work/bin" "$work/services"
 ln -s "$(realpath "$1")/tuna-compositor" "$work/bin/tuna-compositor"
-ln -s "$(realpath "$2")" "$work/bin/tuna-shell-gtk"
+runa=$2
+ln -s "$(realpath "$runa")" "$work/bin/tuna-shell-gtk"
 random() { od -An -N8 -tx1 /dev/urandom | tr -d ' \n'; }
 right=$(random) wrong=$(random) early=$(random)
 echo "$(id -un):$right:tuna-lock" >"$work/passdb"
@@ -148,6 +149,18 @@ agent type "$right" >/dev/null; sleep 1; agent key Return >/dev/null
 check "the password unlocks that too" unlocked
 for i in $(seq 10); do unlocked || fail "it doesn't lock again"; sleep 0.2; done
 echo "ok: it doesn't lock again"
+
+# Nor does it need one: without a program to start, the compositor shows its own list of windows.
+rm "$work/bin/tuna-shell-gtk"
+kill -KILL "$(shell)"
+sleep 1
+timeout 5 "$python" "$root/scripts/tuna-agent" key --name "$name" super+l >/dev/null 2>&1 || true
+check "the shortcut locks without a shell" locked
+ln -s "$(realpath "$runa")" "$work/bin/tuna-shell-gtk"
+check "the lock screen comes with the shell" shows 'Click or press a key'
+sleep 1
+agent type "$right" >/dev/null; sleep 1; agent key Return >/dev/null
+check "the password unlocks that as well" unlocked
 
 no_password_in_log
 

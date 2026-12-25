@@ -81,10 +81,11 @@ These copies remain. Nothing wipes GLib's variants, key files, entries or D-Bus 
 | 1. An answer reaches only the question it was typed for. Every question has a number of its own | `prompts.rs`'s tests |
 | 2. A new question never takes the keys from one that is being answered: the oldest shows first | `prompts.rs`'s tests |
 | 3. Nothing typed or stored is in `Session`, `Cmd`, the log or the accessibility tree | `runa/prompts` searches the whole log and the tree after accepted, refused, cancelled and lock-interrupted requests, and while the password is revealed in the polkit, network and keyring dialogs; `tests.rs`; `session.rs`'s tests search all that `Session` and `Cmd` print |
-| 4. No question but a parent's approval shows while the session is locked, answering that one unlocks nothing, and what was typed before is gone after | `runa/prompts` and `runa/parent`, also with the idle lock over an open polkit question: the same question is back afterwards, and its field is empty; `tests.rs` for the second |
+| 4. No question but a parent's approval shows while the session is locked, and that one only once the time is up, when there is no password field whose keys it could take. Answering it unlocks nothing, and what was typed before is gone after | `runa/prompts` and `runa/parent`, also with the idle lock over an open polkit question: the same question is back afterwards, and its field is empty; `tests.rs` for the second |
 | 5. A keyring's password can't be read on the bus, nor asked for in another program's name | `runa/prompts`, with the GTK shell's stand-in |
 | 6. Permission is never the default: Enter and Escape deny | `runa/prompts` |
-| 7. `disable-show-password` hides the button that shows what is typed, here and on the lock screen | `tests.rs` |
+| 7. What asks for passwords for other programs, mounts and keyrings, has a bus connection of its own, so that a sandboxed app which may talk to one of the shell's other names can't reach it. Texts and queues have limits | `runa/prompts`; `mount_handler.rs`'s and `polkit_requests.rs`'s tests |
+| 8. `disable-show-password` hides the button that shows what is typed, here and on the lock screen | `tests.rs` |
 
 `runa/prompts` types a different random password into each dialog, and the stand-ins confirm what they
 received, and that they got no cancelled one. It searches the whole tree, with what a password field

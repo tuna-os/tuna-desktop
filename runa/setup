@@ -18,6 +18,10 @@ checkout() { # checkout DIR URL REV
 
 mkdir -p .deps
 checkout .deps/rune-adwaita https://github.com/hanthor/rune-adwaita "$adw_rev"
+[ -z "$(git -C .deps/rune-adwaita status --porcelain)" ] || {
+    echo "setup: .deps/rune-adwaita has changes of its own" >&2
+    exit 1
+}
 grep -q "anomalyco/rune\", rev = \"$rune_rev\"" .deps/rune-adwaita/Cargo.toml || {
     echo "setup: rune-adwaita $adw_rev pins another Rune than $rune_rev" >&2
     exit 1
@@ -25,11 +29,16 @@ grep -q "anomalyco/rune\", rev = \"$rune_rev\"" .deps/rune-adwaita/Cargo.toml ||
 
 patches=("$PWD"/.deps/rune-adwaita/patches/rune-*.patch)
 want="$rune_rev $(cat "${patches[@]}" | sha256sum | cut -d' ' -f1)"
-if [ "$(cat .deps/rune.stamp 2>/dev/null)" != "$want" ]; then
+# What is there, down to each changed or added file: Cargo.lock says nothing of a path.
+have() {
+    git -C .deps/rune rev-parse HEAD
+    git -C .deps/rune add -AN && git -C .deps/rune diff HEAD | sha256sum
+}
+if [ "$(cat .deps/rune.stamp 2>/dev/null)" != "$want $(have 2>/dev/null)" ]; then
     # Only our own checkout: files the patch added must go before it is applied again.
-    [ -d .deps/rune/.git ] && git -C .deps/rune clean -qfd
+    [ -d .deps/rune/.git ] && git -C .deps/rune reset -q --hard && git -C .deps/rune clean -qfd
     checkout .deps/rune https://github.com/anomalyco/rune "$rune_rev"
     for patch in "${patches[@]}"; do git -C .deps/rune apply "$patch"; done
-    echo "$want" > .deps/rune.stamp
+    echo "$want $(have)" > .deps/rune.stamp
 fi
 echo "Rune ${rune_rev:0:12} with its patches is in runa/.deps/rune"

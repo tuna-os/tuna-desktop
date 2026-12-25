@@ -1822,8 +1822,8 @@ EOF
         fail G-LOCK-POWER-UNLOCK "a cancelled Restart reached logind: $(tail -n +$((lockpow_log_lines + 1)) "$POWER_LOG")"
     pass G-LOCK-POWER-UNLOCK "an open Restart dialog moves from its overlay to the lock screen when the session locks and back when PAM unlocks it; Escape and Cancel end it without reaching logind"
     # The polkit agent follows the lock (#1637): only a parent's approval of
-    # more screen time is asked for on the lock screen, where answering it
-    # unlocks nothing; any other request waits, unanswered, for the unlock.
+    # more screen time is asked for on the lock screen, and only once the time
+    # is up; any other request waits, unanswered, for the unlock.
     polkit_ask() {
         gdbus call --system --timeout 300 --dest "$agent_name" --object-path "$agent_path" \
             --method org.freedesktop.PolicyKit1.AuthenticationAgent.BeginAuthentication \
@@ -1850,31 +1850,15 @@ EOF
     fi
     polkit_ask org.freedesktop.Malcontent.SessionLimits.Extend polkit-locked-extend
     polkit_extend_pid=$!
-    end_dump_until polkit-locked-extend "$polkit_authenticate" 10 ||
-        fail G-POLKIT-LOCKED "the extension's request shows no dialog on the lock screen: $(cat "$ARTIFACTS/polkit-locked-extend-reply")"
-    cstate ".locked and ($polkit_overlay | not)" "the dialog is the lock screen's" 5 ||
-        fail G-POLKIT-LOCKED "the extension's dialog is not on the lock screen"
     sleep 1
+    # No time limit is reached, so the lock screen has a password entry,
+    # whose keys nothing may take (LOCK-POLKIT has the other case).
+    end_dump_until polkit-locked-extend "$polkit_authenticate | not" 5 ||
+        fail G-POLKIT-LOCKED "the extension's request showed over the lock screen's password entry"
+    if [ -s "$ARTIFACTS/polkit-locked-extend-reply" ] || ! kill -0 "$polkit_extend_pid" 2>/dev/null; then
+        fail G-POLKIT-LOCKED "the waiting extension was answered: $(cat "$ARTIFACTS/polkit-locked-extend-reply")"
+    fi
     scrot "$ARTIFACTS/24h-polkit-locked.png" >/dev/null
-    xdotool type --delay 30 "not-it"
-    xdotool key Return
-    end_dump_until polkit-locked-failed 'any(.[]; .showing and (.name | test("Please try again")))' 10 ||
-        fail G-POLKIT-LOCKED "a wrong password on the lock screen did not say so"
-    kill -0 "$polkit_extend_pid" 2>/dev/null ||
-        fail G-POLKIT-LOCKED "a wrong password answered the request: $(cat "$ARTIFACTS/polkit-locked-extend-reply")"
-    xdotool type --delay 30 "tuna-proof"
-    xdotool key Return
-    polkit_end=$(($(date +%s) + 10))
-    until [ -s "$ARTIFACTS/polkit-locked-extend-reply" ] || [ "$(date +%s)" -gt "$polkit_end" ]; do sleep 0.3; done
-    grep -q "^()" "$ARTIFACTS/polkit-locked-extend-reply" ||
-        fail G-POLKIT-LOCKED "the right password did not authorize: $(cat "$ARTIFACTS/polkit-locked-extend-reply")"
-    end_dump_until polkit-locked-answered "$polkit_authenticate | not" 5 ||
-        fail G-POLKIT-LOCKED "the answered dialog stayed on the lock screen, or the waiting one took its place"
-    sleep 1
-    cstate '.locked' "still locked after the approval" 2 ||
-        fail G-POLKIT-LOCKED "authorizing on the lock screen unlocked the session"
-    [ ! -s "$ARTIFACTS/polkit-locked-other-reply" ] ||
-        fail G-POLKIT-LOCKED "the waiting request was answered while locked: $(cat "$ARTIFACTS/polkit-locked-other-reply")"
     xdotool mousemove --window "$WID" $((WIDTH / 2)) $((HEIGHT * 3 / 4)) click 1
     sleep 1
     xdotool type --delay 30 "$UNLOCK_PASSWORD"
@@ -1889,9 +1873,24 @@ EOF
     until [ -s "$ARTIFACTS/polkit-locked-other-reply" ] || [ "$(date +%s)" -gt "$polkit_end" ]; do sleep 0.3; done
     grep -q "PolicyKit1.Error.Cancelled" "$ARTIFACTS/polkit-locked-other-reply" ||
         fail G-POLKIT-LOCKED "cancelling did not answer the call: $(cat "$ARTIFACTS/polkit-locked-other-reply")"
+    end_dump_until polkit-unlocked-extend "$polkit_authenticate" 10 ||
+        fail G-POLKIT-LOCKED "the extension's request is not asked for in its turn"
+    sleep 1
+    xdotool type --delay 30 "not-it"
+    xdotool key Return
+    end_dump_until polkit-extend-failed 'any(.[]; .showing and (.name | test("Please try again")))' 10 ||
+        fail G-POLKIT-LOCKED "a wrong password did not say so"
+    kill -0 "$polkit_extend_pid" 2>/dev/null ||
+        fail G-POLKIT-LOCKED "a wrong password answered the request: $(cat "$ARTIFACTS/polkit-locked-extend-reply")"
+    xdotool type --delay 30 "tuna-proof"
+    xdotool key Return
+    polkit_end=$(($(date +%s) + 10))
+    until [ -s "$ARTIFACTS/polkit-locked-extend-reply" ] || [ "$(date +%s)" -gt "$polkit_end" ]; do sleep 0.3; done
+    grep -q "^()" "$ARTIFACTS/polkit-locked-extend-reply" ||
+        fail G-POLKIT-LOCKED "the right password did not authorize: $(cat "$ARTIFACTS/polkit-locked-extend-reply")"
     cstate "$polkit_overlay | not" "polkit dialog gone" 5 ||
         fail G-POLKIT-LOCKED "the cancelled dialog stayed up"
-    pass G-POLKIT-LOCKED "while locked, only the screen-time extension's request shows its dialog, on the lock screen; a wrong password is refused there and the right one authorizes without unlocking; another request waits unanswered and is asked for after the PAM unlock"
+    pass G-POLKIT-LOCKED "while locked with no time limit reached, no request shows a dialog, the screen-time extension's included; after the PAM unlock each is asked for in turn, where Escape cancels, a wrong password is refused and the right one authorizes"
     # Reduced Motion keeps GNOME's opacity change and drops the slide.
     tuna_gsettings_set org.gnome.desktop.a11y.interface reduced-motion 'reduce'
     cstate '.motion_policy == "fade-only"' "reduced curtain" ||
