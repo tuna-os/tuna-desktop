@@ -465,9 +465,13 @@ account change could turn to another account.
   that may call the service. GOA already tells them to such a program.
 - Only the address of the file's page is offered. Nothing creates, changes or
   removes a share.
-- Limits: the Files plugin does not use these methods yet, so Files offers
-  nothing on a GVFS location. Tested only against the mock remote and the
-  stand-in for GOA, **not against a real GVfs mount**.
+- The Files plugin offers Open in Browser and Copy Link, and nothing else, for
+  a selection of one file (not a folder) with a `dav` or `davs` URI below a
+  location of `ListLocations`. That check only decides whether the items show;
+  the service decides the mapping.
+- Limits: the locations are read once each time the service appears. Tested
+  only against the mock remote and the stand-in for GOA, **not against a real
+  GVfs mount or inside a running Nautilus**.
 
 **Web-only items (#1979).** Native Google Docs, Sheets and Slides have no bytes.
 The engine says which items are like that; the core knows no provider's types.
@@ -594,9 +598,10 @@ Sharing to Files, and Send to Cloud Drive for local files. The first two use
   Nothing starts the service yet, so the items appear only while someone runs
   it.
 - Limits: a placeholder is not a file on disk, so until placeholders are on disk, Files
-  can offer the items only for files with local content. GVFS locations are not
-  covered. The roots have symlinks resolved, so a folder opened through one, such
-  as `/home` where it links to `/var/home`, gets no items. The folders are read
+  can offer the items only for files with local content. On GVFS locations
+  there are only Open in Browser and Copy Link (above). The roots have symlinks
+  resolved, so a folder opened through one, such as `/home` where it links to
+  `/var/home`, gets no items. The folders are read
   once each time the service appears. The dialog does not list the versions
   again after a restore. No dialog is tied to the Files window. Send to Cloud
   Drive needs a file system with hard links, cannot send folders, and the chooser
