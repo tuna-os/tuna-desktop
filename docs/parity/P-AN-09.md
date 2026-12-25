@@ -44,6 +44,7 @@
 - cargo:switcher::tests::switcher_thumbnails_fade_in_as_in_the_gnome_51_capture
 - cargo:switcher::tests::the_switcher_popup_fades_out_as_in_the_gnome_51_capture
 - cargo:qs_grid_tests::actual_gtk_every_grid_toggle_dims_under_any_open_menu
+- cargo:motion::tests::css_transitions_follow_the_slow_down_factor
 - cargo:menu_close::tests::closes_with_gnome_51_boxpointer_curve
 - cargo:menu_close::tests::a_panel_menu_closes_as_in_the_gnome_51_capture
 - cargo:menu_close::tests::fade_only_and_reduced_motion_drop_the_rise
@@ -94,6 +95,7 @@ Popup submenus (wired adapters' `NMSectionItem`, IBus property menus) open and c
 GNOME animates the height under Reduced Motion too, so only animations off lands it (`crates/shell-gtk/src/transient.rs` `PopupSubmenu`, actual-GTK X11 test in CI; G-NM-WIRED opens a second adapter's submenu and G-TRANSIENT-SETTLE checks `popup-submenu:250`, `message:100` and `message-group:200`).
 Quick-settings submenus grow then fade over 400 ms, each 200 ms step ease-out cubic (closing: fade, then shrink), their height rounded up to whole pixels; the menu dims to 60% over 400 ms ease-out quad and starts to undim as the submenu starts to close; every menu in the panel dims it (the toggles', power, sound output and input, brightness), and closing one leaves it dimmed under another that is open (actual-GTK `QS-DIM` test);
 Reduced Motion keeps only the fades and animations off lands them at once (`crates/shell-gtk/src/transient.rs`, G-TRANSIENT-SETTLE, G-TRANSIENT-OFF).
+The menu's dim, a CSS transition, takes 400 ms times the slow-down factor (`crates/shell-gtk/src/motion.rs`; the actual-GTK `QS-DIM` test samples a dimming toggle's pixels at factor 4).
 A quick-settings submenu reopened while closing goes on as `QuickToggleMenu.open` does: its content goes clear, its height eases out cubic from where it stands over 200 ms times the share still to grow, then the content fades in over 200 ms, and the menu dims again (actual-GTK `SUBMENU-REOPEN` test).
 Closing, as `QuickToggleMenu.close` does, goes on from the drawn frame, also mid-open or mid-reopen: the content fades from its opacity over 200 ms times that opacity, then the height shrinks over 200 ms.
 A notification card, banner or date-menu, expands and collapses as `Message.expand`/`unexpand` (`messageList.js`): over 200 ms the body's height and the action area's vertical scale (with its share of the layout, as `ScaleLayout`) ease out quad and the expand button turns 180° ease-out cubic, Clutter's default;
@@ -116,4 +118,4 @@ there is no recorded GNOME capture for message-list items, card expand or the on
 menu close is sampled as compositor state rather than pixels, and the OSD's fade, level ease and panel-menu rise are proven by trace timings and unit frames;
 popup submenu frames are proven under X11 GTK only and no proof drives an IBus property submenu;
 the menu dim is a CSS filter on the toggles with the panel's colours changed beside it, where GNOME's effect darkens the whole menu but the submenu, and only its amount and curve are compared, not the area it covers;
-GTK snaps that CSS transition under Reduced Motion and it ignores the slow-down factor ([#501](https://github.com/tuna-os/tuna-desktop/issues/501)).
+GTK snaps that CSS transition under Reduced Motion ([#3021](https://github.com/tuna-os/tuna-desktop/issues/3021)).
