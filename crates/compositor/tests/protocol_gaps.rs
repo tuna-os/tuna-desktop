@@ -4651,6 +4651,27 @@ fn toplevel_drag_in_scroll_mode_lets_go_on_a_workspace_or_mode_change() {
 }
 
 #[test]
+fn toplevel_drag_in_scroll_mode_drops_nothing_on_another_output() {
+    let mut case = StripDrag::start_with(&["b", "c"], false);
+    case.comp.state.add_output("secondary", None, 1024, 768);
+    case.comp.state.set_output_location("secondary", (1280, 0));
+    case.manager.apply_workspace_policy(
+        &mut case.comp.state,
+        tuna_shell_control::WorkspacePolicy {
+            only_on_primary: false,
+            ..Default::default()
+        },
+    );
+    case.pump();
+    let columns = case.manager.strips_summary();
+    case.drag.attach(&case.first_role, 100, 20);
+    case.pump();
+    case.motion(1800, 400);
+    case.release();
+    assert_eq!(case.manager.strips_summary(), columns);
+}
+
+#[test]
 fn toplevel_drag_in_scroll_mode_keeps_the_window_at_the_pointer_while_the_edge_scrolls() {
     let mut case = StripDrag::start_with(&["b", "c", "d"], false);
     let parent = case.tabs_role.clone();

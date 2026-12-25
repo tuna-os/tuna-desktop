@@ -19,8 +19,9 @@ use tuna_assist::{
     PairingError, SigningRequest, MAX_MESSAGE_LEN, RUN_LIMIT,
 };
 use tuna_assisted::{
-    pair, FoundHost, HostError, HostEvent, HostList, IdentitySigner, PairingHost, RunError,
-    SignError, Subnet, MAX_UNSTARTED, PAIRING_ALPN,
+    pair, pair_session, Cause, FoundHost, HostError, HostEvent, HostList, IdentitySigner, Notice,
+    PairingHost, RunError, Session, SessionEnd, SessionEvent, SignError, Subnet, Timing,
+    MAX_UNSTARTED, PAIRING_ALPN, SESSION_ALPN,
 };
 
 const LOOPBACK: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
@@ -300,20 +301,18 @@ async fn one_way_to(server: SocketAddr) -> SocketAddr {
 async fn send_early(
     server: EndpointAddr,
     socket: SocketAddr,
+    alpn: &[u8],
     message: &[u8],
 ) -> (Endpoint, impl Sized) {
     let endpoint = stranger().await;
-    let first = endpoint
-        .connect(server.clone(), PAIRING_ALPN)
-        .await
-        .unwrap();
+    let first = endpoint.connect(server.clone(), alpn).await.unwrap();
     // The ticket follows the handshake.
     tokio::time::sleep(Duration::from_millis(500)).await;
     first.close(0u32.into(), b"");
     let proxied =
         EndpointAddr::from_parts(server.id, [TransportAddr::Ip(one_way_to(socket).await)]);
     let early = endpoint
-        .connect_with_opts(proxied, PAIRING_ALPN, Default::default())
+        .connect_with_opts(proxied, alpn, Default::default())
         .await
         .unwrap()
         .into_0rtt()
@@ -343,7 +342,7 @@ async fn message_one_sent_as_early_data_is_not_read() {
         bytes
     });
     let addr = EndpointAddr::from_parts(address, [TransportAddr::Ip(socket)]);
-    let _kept = send_early(addr, socket, &message).await;
+    let _kept = send_early(addr, socket, PAIRING_ALPN, &message).await;
     assert_eq!(
         timeout(WAIT, taken).await.unwrap().unwrap().as_slice(),
         message
@@ -351,7 +350,7 @@ async fn message_one_sent_as_early_data_is_not_read() {
 
     // Our host: the first connection sends nothing and is closed, and the
     // second never completes, so neither starts a run.
-    let _kept = send_early(host.addr(), host.socket, &message).await;
+    let _kept = send_early(host.addr(), host.socket, PAIRING_ALPN, &message).await;
     for _ in 0..2 {
         match host.event().await {
             HostEvent::Failed(_) => {}
@@ -433,4 +432,219 @@ async fn a_helper_that_loses_gets_the_refusal() {
         HostEvent::Failed(RunError::Pairing(claimed))
     );
     host.outcome().await.unwrap();
+}
+
+/// A host that keeps the session, and how its run ends.
+struct Hosting {
+    host: Waiting,
+    session: JoinHandle<Result<(Paired, Session), HostError>>,
+}
+
+impl Hosting {
+    async fn start(timing: Timing) -> Self {
+        let key = Key::new();
+        let identity = key.identity();
+        let mut invitation = Invitation::new(identity, Instant::now()).unwrap();
+        let id = invitation.id();
+        let code = invitation
+            .code(Instant::now())
+            .unwrap()
+            .reveal()
+            .to_string();
+        let host = PairingHost::bind(invitation, key, Some(LOOPBACK))
+            .await
+            .unwrap();
+        let endpoint = PublicKey::from_bytes(&host.endpoint_key()).unwrap();
+        let socket = host.sockets()[0];
+        let (send, events) = mpsc::unbounded_channel();
+        let session = tokio::spawn(host.run_session(timing, move |event| {
+            let _ = send.send(event);
+        }));
+        // The pairing side of the harness is not run.
+        let outcome = tokio::spawn(std::future::pending());
+        let host = Waiting {
+            id,
+            code,
+            identity,
+            endpoint,
+            socket,
+            events,
+            outcome,
+        };
+        Self { host, session }
+    }
+
+    async fn join(&self, timing: Timing) -> Result<(Paired, Session), RunError> {
+        let (found, code) = (self.host.found(), self.host.right());
+        pair_session(&found, code, &Key::new(), Some(LOOPBACK), timing).await
+    }
+}
+
+/// The two sessions of one pairing: the host's, then the helper's.
+async fn sessions(host: Timing, helper: Timing) -> (Session, Session) {
+    let hosting = Hosting::start(host).await;
+    let (_, helper) = hosting.join(helper).await.unwrap();
+    let (_, host) = timeout(WAIT, hosting.session)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    (host, helper)
+}
+
+async fn next(session: &mut Session) -> SessionEvent {
+    timeout(WAIT, session.event()).await.unwrap()
+}
+
+async fn still_open(session: &mut Session) {
+    let event = timeout(Duration::from_millis(100), session.event()).await;
+    assert!(event.is_err(), "{event:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn both_sides_stay_connected_after_pairing_and_hear_each_other() {
+    let (mut host, mut helper) = sessions(Timing::default(), Timing::default()).await;
+    // Longer than the silence limit, so `alive` is flowing both ways.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    still_open(&mut host).await;
+    still_open(&mut helper).await;
+    assert!(host.send(Notice::Viewing));
+    assert_eq!(next(&mut helper).await, SessionEvent::Viewing);
+    assert!(helper.send(Notice::Keyframe));
+    assert_eq!(next(&mut host).await, SessionEvent::Keyframe);
+    assert!(!host.send(Notice::Keyframe));
+    assert!(!helper.send(Notice::Viewing));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_end_or_a_dropped_session_reaches_the_other_side() {
+    for drop_it in [false, true] {
+        for host_ends in [false, true] {
+            let (host, helper) = sessions(Timing::default(), Timing::default()).await;
+            let (mut ending, mut other) = if host_ends {
+                (host, helper)
+            } else {
+                (helper, host)
+            };
+            if drop_it {
+                drop(ending);
+            } else {
+                ending.end();
+                let here = SessionEvent::Ended(SessionEnd::Here(Cause::Stopped));
+                assert_eq!(next(&mut ending).await, here);
+                assert_eq!(next(&mut ending).await, here);
+            }
+            let there = SessionEvent::Ended(SessionEnd::There(Cause::Stopped));
+            assert_eq!(next(&mut other).await, there);
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_lifetime_ends_it_and_the_other_side_learns_why() {
+    let short = Timing {
+        lifetime: Duration::from_secs(1),
+        ..Timing::default()
+    };
+    for host_is_short in [false, true] {
+        let (host, helper) = if host_is_short {
+            sessions(short, Timing::default()).await
+        } else {
+            sessions(Timing::default(), short).await
+        };
+        let (mut first, mut other) = if host_is_short {
+            (host, helper)
+        } else {
+            (helper, host)
+        };
+        let here = SessionEvent::Ended(SessionEnd::Here(Cause::Lifetime));
+        assert_eq!(next(&mut first).await, here);
+        let there = SessionEvent::Ended(SessionEnd::There(Cause::Lifetime));
+        assert_eq!(next(&mut other).await, there);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_side_that_hears_no_alive_says_so_to_the_other() {
+    // The helper sends `alive` too seldom for the host.
+    let seldom = Timing {
+        alive: Duration::from_secs(20),
+        ..Timing::default()
+    };
+    let (mut host, mut helper) = sessions(Timing::default(), seldom).await;
+    let here = SessionEvent::Ended(SessionEnd::Here(Cause::Silence));
+    assert_eq!(next(&mut host).await, here);
+    let there = SessionEvent::Ended(SessionEnd::There(Cause::Silence));
+    assert_eq!(next(&mut helper).await, there);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_helper_is_refused_while_the_session_lasts() {
+    let hosting = Hosting::start(Timing::default()).await;
+    let (_, mut first) = hosting.join(Timing::default()).await.unwrap();
+    let error = hosting.join(Timing::default()).await.unwrap_err();
+    assert!(matches!(error, RunError::Connection(_)), "{error:?}");
+    let error = hosting.host.helper(hosting.host.right(), Key::new()).await;
+    assert!(matches!(error, Err(RunError::Connection(_))), "{error:?}");
+    still_open(&mut first).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_helper_that_loses_a_session_gets_the_refusal() {
+    let mut hosting = Hosting::start(Timing::default()).await;
+    let endpoint = stranger().await;
+    let connection = endpoint
+        .connect(hosting.host.addr(), SESSION_ALPN)
+        .await
+        .unwrap();
+    let (mut send, mut recv) = connection.open_bi().await.unwrap();
+    let ends = Endpoints {
+        own: *endpoint.id().as_bytes(),
+        peer: *hosting.host.endpoint.as_bytes(),
+    };
+    let identity = Key::new().identity();
+    let (_run, first) = Helper::start(
+        hosting.host.right(),
+        hosting.host.id,
+        ends,
+        identity,
+        Instant::now(),
+    )
+    .unwrap();
+    let length = u16::try_from(first.len()).unwrap().to_be_bytes();
+    send.write_all(&[&length[..], &first].concat())
+        .await
+        .unwrap();
+    let mut second = [0; 50];
+    recv.read_exact(&mut second).await.unwrap();
+    hosting.host.started().await;
+
+    let (_, mut winner) = hosting.join(Timing::default()).await.unwrap();
+    let mut refusal = [0; 3];
+    timeout(WAIT, recv.read_exact(&mut refusal))
+        .await
+        .unwrap()
+        .expect("the refusal, not a connection that just closes");
+    assert_eq!(refusal, [0, 1, 0]);
+    still_open(&mut winner).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn message_one_sent_as_early_data_is_not_read_on_the_session_alpn() {
+    let mut hosting = Hosting::start(Timing::default()).await;
+    let message = [[0, 65, 1].as_slice(), &hosting.host.id, &[7; 48]].concat();
+    let _kept = send_early(
+        hosting.host.addr(),
+        hosting.host.socket,
+        SESSION_ALPN,
+        &message,
+    )
+    .await;
+    for _ in 0..2 {
+        match hosting.host.event().await {
+            HostEvent::Failed(_) => {}
+            other => panic!("early data was read: {other:?}"),
+        }
+    }
+    hosting.join(Timing::default()).await.unwrap();
 }
