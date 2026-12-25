@@ -172,6 +172,8 @@ Transient surfaces within this row's behavior that are not paired with a capture
 | App (xdg) popovers | GNOME applies no transition | `meta-wayland-xdg-shell.c`, `windowManager.js` (above) |
 | Banner sliding out | Deliberate difference (captured, not paired) | above |
 
+`tuna-menu-close-pixels.py check-gnome` holds GNOME 51's own date-menu frames to the same open and close checks, with the same tolerances, over a solid wallpaper that `tests/gnome-reference/run.sh` sets for `--transient-motion`; `gnome-motion-reference.yml` runs it and prints the errors. It has not yet been measured on real GNOME frames.
+
 Unmeasured: no Tuna frame is compared with GNOME's in pixels;
 the card's reversal mid-way, the drawn position of a zooming message and the keyboard's language popup (its values come from the 51.0 source and are tested) have no GNOME comparison, and the other surfaces not named as paired above are scoped out of GNOME capture, as the table above lists;
 the rise of every panel menu but the date menu is proven by trace timings and unit frames;

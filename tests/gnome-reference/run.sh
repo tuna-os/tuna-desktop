@@ -118,6 +118,13 @@ dbus-run-session -- sh -c '
   # Search shows apps only: the host and the image have different
   # search providers installed.
   gsettings set org.gnome.desktop.search-providers disable-external true
+  # Date-menu frames are checked in pixels (tuna-menu-close-pixels.py
+  # check-gnome), which needs a flat background unlike the menu.
+  if [ "$GREF_SCRIPT" = transient-motion.js ]; then
+      gsettings set org.gnome.desktop.background picture-options none
+      gsettings set org.gnome.desktop.background color-shading-type solid
+      gsettings set org.gnome.desktop.background primary-color "#3584e4"
+  fi
   if [ "$GREF_SCRIPT" = settings-scenes.js ]; then
       python3 -I /gref/settings-fixtures.py serve >/out/settings-fixtures.log 2>&1 &
       sleep 1
