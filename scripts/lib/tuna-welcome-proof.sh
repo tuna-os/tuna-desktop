@@ -25,6 +25,10 @@
 #   G-WELCOME-NO-TOUR  without gnome-tour the dialog still opens, records
 #                      the version, and Take Tour starts the Scrolling tour;
 #                      the dialog is off screen for the tour and then back
+#   G-WELCOME-LATE-AGENT  Agents listed for preinstall but not installed yet
+#                      (#3101): no agent offer until it appears, then one in
+#                      a window of its own, not made again after Skip or a
+#                      restart, and default-agent stays empty
 #   G-SHELL-RESTART-IN-PLACE  Alt+F2 `r` (GNOME's internal restart, which
 #                      GNOME on Wayland refuses) restarts the shell under the
 #                      same compositor at once, without spending the crash
@@ -178,13 +182,18 @@ welcome_proof() {
         fail G-WELCOME-OFFERS "the Settings stub did not close"
     pass G-WELCOME-OFFERS "after one offer the others stay: Settings opens at online-accounts, its window takes a pointer click, Agents runs with --setup, the welcome leaves default-agent empty, choosing an agent drops its offer, and Skip closes the dialog"
 
-    # No gnome-tour: the Scrolling tour takes its place.
+    # No gnome-tour: the Scrolling tour takes its place. Agents is still
+    # being preinstalled, for G-WELCOME-LATE-AGENT.
+    agents_entry="$ARTIFACTS/tour-share/applications/org.tunaos.Agents.desktop"
+    mv "$agents_entry" "$ARTIFACTS/agents.desktop.pending"
     rm -f "$tour_marker" "$ARTIFACTS/tour-share/applications/org.gnome.Tour.desktop"
     tuna_gsettings_reset org.gnome.shell "$WELCOME_KEY"
     welcome_restart G-WELCOME-NO-TOUR
     welcome_layer_is true 10 || fail G-WELCOME-NO-TOUR "no dialog without gnome-tour"
     [ "$(welcome_key)" = "'51.0'" ] ||
         fail G-WELCOME-NO-TOUR "the version was not recorded without gnome-tour: $(welcome_key)"
+    welcome_offered false "Set Up an AI Agent" ||
+        fail G-WELCOME-LATE-AGENT "an agent is offered before Agents is installed"
     welcome_dump scrolling "Take Tour" || fail G-WELCOME-NO-TOUR "could not press Take Tour"
     cstate '.layers | any(.namespace == "tuna-layout-tour")' "Scrolling tour card" 10 ||
         fail G-WELCOME-NO-TOUR "Take Tour did not start the Scrolling tour"
@@ -196,6 +205,22 @@ welcome_proof() {
     welcome_dump no-tour-skip "Skip" || fail G-WELCOME-NO-TOUR "could not press Skip"
     welcome_offered false || fail G-WELCOME-NO-TOUR "Skip did not close the dialog"
     pass G-WELCOME-NO-TOUR "without gnome-tour the dialog still opens and records the version, Take Tour starts the Scrolling tour, and the other offers come back after it"
+
+    # Agents arrives after the welcome was skipped.
+    [ "$(gsettings get org.tuna.shell agent-offer-pending)" = "true" ] ||
+        fail G-WELCOME-LATE-AGENT "the agent offer is not pending"
+    mv "$ARTIFACTS/agents.desktop.pending" "$agents_entry"
+    welcome_offered true "Set Up an AI Agent" ||
+        fail G-WELCOME-LATE-AGENT "no agent offer once Agents was installed"
+    welcome_offered false ||
+        fail G-WELCOME-LATE-AGENT "the late offer brought back the other offers"
+    [ "$(gsettings get org.tuna.shell agent-offer-pending)" = "false" ] ||
+        fail G-WELCOME-LATE-AGENT "the offer is still pending once made"
+    welcome_dump late-skip "Skip" || fail G-WELCOME-LATE-AGENT "could not press Skip"
+    welcome_offered false "Set Up an AI Agent" ||
+        fail G-WELCOME-LATE-AGENT "Skip did not close the late offer"
+    [ "$(gsettings get org.tuna.shell default-agent)" = "''" ] ||
+        fail G-WELCOME-LATE-AGENT "skipping chose an agent"
 
     # Restart in place: past the supervisor's 10 s uptime guard, Alt+F2 r.
     sleep 11
@@ -223,6 +248,12 @@ welcome_proof() {
     cstate ".shell.restarts_used == $budget_used" "crash budget untouched" 5 ||
         fail G-SHELL-RESTART-IN-PLACE "the requested restart spent the crash budget ($budget_used before)"
     pass G-SHELL-RESTART-IN-PLACE "Alt+F2 r restarted the shell ($old_shell -> $new_shell) under the same compositor, with its panel back and the crash budget still at $budget_used"
+
+    # Longer than the pending offer's 5 s poll: it is not made again.
+    sleep 7
+    welcome_offered false "Set Up an AI Agent" ||
+        fail G-WELCOME-LATE-AGENT "a restarted shell offered the agent again"
+    pass G-WELCOME-LATE-AGENT "with Agents listed for preinstall and absent the welcome offers no agent; installed later it is offered alone in one window, Skip leaves default-agent empty, and a restarted shell does not offer it again"
 
     grep -q panicked "$LOG" && fail G-NOPANIC "panic in nested log"
     welcome_exits="$(grep -c ShellExited "$LOG" || true)"

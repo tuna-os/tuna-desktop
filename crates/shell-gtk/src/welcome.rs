@@ -15,8 +15,16 @@
 //! Scrolling tour takes the dialog off screen and it returns afterwards. It
 //! handles no credentials and chooses no agent, and drops the agent offer
 //! once one is chosen.
+//!
+//! Ohio's first boot installs Agents over the network, maybe after the first
+//! login (#3101). While Flatpak's preinstall lists it and it is absent, the
+//! offer is pending, and made once when the app appears: in the dialog if it
+//! is still open, else in an ordinary window. One the person removed never
+//! appears, so is never offered.
 
+use std::cell::{Cell, RefCell};
 use std::cmp::Ordering;
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -38,6 +46,10 @@ pub const TOUR_DESKTOP_ID: &str = "org.gnome.Tour.desktop";
 pub const DESCRIPTION: &str = "Start with any of these, or skip them all";
 /// The AI agent app, which `--setup` opens on choosing an agent.
 const AGENTS_APP_ID: &str = "org.tunaos.Agents";
+/// `org.tuna.shell`'s key: the agent offer awaits Agents' preinstall.
+const PENDING_KEY: &str = "agent-offer-pending";
+/// How often a pending offer looks for Agents.
+const PENDING_POLL_SECONDS: u32 = 5;
 /// The dialog's image is 300 px square (`.welcome-dialog-image`).
 const IMAGE_SIZE: i32 = 300;
 
@@ -247,13 +259,103 @@ fn follow_default_agent(settings: &gio::Settings, show: impl Fn(bool) + 'static)
     show(empty(settings));
 }
 
-/// The offers this session can make.
-fn session_offers(scrolling_tour: bool) -> Vec<Offer> {
+/// Whether Flatpak's preinstall lists `app`: `*.preinstall` files of `dirs`,
+/// a later directory's file replacing an earlier one of the same name, read
+/// in name order with the last `Install=` deciding.
+fn preinstall_lists(dirs: &[PathBuf], app: &str) -> bool {
+    let mut files = BTreeMap::new();
+    for entry in dirs.iter().filter_map(|dir| dir.read_dir().ok()).flatten() {
+        let path = entry.ok().map(|entry| entry.path());
+        if let Some(path) = path.filter(|p| p.extension().is_some_and(|e| e == "preinstall")) {
+            files.insert(path.file_name().map(OsString::from), path);
+        }
+    }
+    let group = format!("Flatpak Preinstall {app}");
+    let mut listed = false;
+    for path in files.values() {
+        let file = glib::KeyFile::new();
+        if file.load_from_file(path, glib::KeyFileFlags::NONE).is_ok() && file.has_group(&group) {
+            listed = file.boolean(&group, "Install").unwrap_or(true);
+        }
+    }
+    listed
+}
+
+/// Flatpak's `preinstall.d` directories, the administrator's last.
+fn preinstall_dirs() -> [PathBuf; 2] {
+    [
+        ("FLATPAK_DATA_DIR", "/usr/share/flatpak"),
+        ("FLATPAK_CONFIG_DIR", "/etc/flatpak"),
+    ]
+    .map(|(var, default)| {
+        std::env::var_os(var)
+            .map_or_else(|| PathBuf::from(default), PathBuf::from)
+            .join("preinstall.d")
+    })
+}
+
+/// `org.tuna.shell`'s settings, when the schema can hold a pending offer.
+fn pending_settings() -> Option<gio::Settings> {
+    agent_settings().filter(|settings| {
+        settings
+            .settings_schema()
+            .is_some_and(|schema| schema.has_key(PENDING_KEY))
+    })
+}
+
+fn set_pending(settings: &gio::Settings, pending: bool) {
+    if let Err(error) = settings.set_boolean(PENDING_KEY, pending) {
+        eprintln!("tuna-shell-gtk: {PENDING_KEY} not saved: {error}");
+    }
+}
+
+/// At the welcome: await Agents when it alone keeps the agent offer away and
+/// it is `listed` for preinstall.
+fn await_agent(settings: &gio::Settings, present: Presence, listed: bool) {
+    let installed = Presence {
+        agents: true,
+        ..present
+    };
+    if listed && !present.agents && offers(installed).contains(&Offer::Agent) {
+        set_pending(settings, true);
+    }
+}
+
+/// What to do about a pending offer.
+#[derive(Debug, PartialEq, Eq)]
+enum Late {
+    /// Nothing is pending.
+    Done,
+    /// Agents is not here yet.
+    Wait,
+    /// Make the offer: it is no longer pending.
+    Offer,
+}
+
+fn settle(settings: &gio::Settings, present: Presence) -> Late {
+    if !settings.boolean(PENDING_KEY) {
+        return Late::Done;
+    }
+    let chosen = present.default_agent != Some("");
+    let offered = offers(present).contains(&Offer::Agent);
+    if !chosen && !offered {
+        return Late::Wait;
+    }
+    set_pending(settings, false);
+    if chosen {
+        Late::Done
+    } else {
+        Late::Offer
+    }
+}
+
+/// Call `f` with what this session has.
+fn with_presence<T>(scrolling_tour: bool, f: impl FnOnce(Presence) -> T) -> T {
     let path = crate::default_agent::launch_path();
     let on_path = |program| tuna_agent::find_on_path(program, path.as_deref()).is_some();
     let default_agent =
         agent_settings().map(|settings| settings.string(tuna_agent::KEY).to_string());
-    offers(Presence {
+    f(Presence {
         gnome_tour: tour_entry().is_some(),
         scrolling_tour,
         settings: on_path("gnome-control-center"),
@@ -262,6 +364,23 @@ fn session_offers(scrolling_tour: bool) -> Vec<Offer> {
         flatpak: on_path("flatpak"),
         default_agent: default_agent.as_deref(),
     })
+}
+
+/// The offers this session can make.
+fn session_offers(scrolling_tour: bool) -> Vec<Offer> {
+    with_presence(scrolling_tour, offers)
+}
+
+/// Show `button` while no agent is chosen, for as long as `window` is.
+fn offer_while_unchosen(window: &gtk::Window, button: &gtk::Button) {
+    let Some(settings) = agent_settings() else {
+        return;
+    };
+    let button = button.clone();
+    follow_default_agent(&settings, move |show| button.set_visible(show));
+    window.connect_destroy(move |_| {
+        let _watched = &settings;
+    });
 }
 
 /// Starts the Scrolling tour, and calls its argument once the tour is over.
@@ -318,25 +437,55 @@ pub fn handle_startup(
     {
         return;
     }
-    if !due(settings.string(KEY).as_str()) {
-        return;
-    }
-    // Open first, as GNOME does: the key is written whether or not the
-    // dialog could open.
-    if !session_offers(scrolling_tour.is_some()).is_empty() {
-        WelcomeDialog {
-            app: app.clone(),
-            title: title(&os_name(&os_release(), shell_version)),
-            actions: Actions {
-                hide_overview,
-                scrolling_tour,
-            },
+    let dialog = Rc::new(WelcomeDialog {
+        app: app.clone(),
+        title: title(&os_name(&os_release(), shell_version)),
+        actions: Actions {
+            hide_overview,
+            scrolling_tour,
+        },
+        late: Cell::new(false),
+        touring: Cell::new(false),
+        awaiting: RefCell::default(),
+    });
+    if due(settings.string(KEY).as_str()) {
+        let scrolling_tour = dialog.actions.scrolling_tour.is_some();
+        if let Some(agent) = pending_settings() {
+            let listed = preinstall_lists(&preinstall_dirs(), AGENTS_APP_ID);
+            with_presence(scrolling_tour, |present| {
+                await_agent(&agent, present, listed)
+            });
         }
-        .into_window(true);
+        // Open first, as GNOME does: the key is written whether or not the
+        // dialog could open.
+        if !session_offers(scrolling_tour).is_empty() {
+            dialog.clone().present(true);
+        }
+        if let Err(error) = settings.set_string(KEY, shell_version) {
+            eprintln!("tuna-shell-gtk: {KEY} not saved: {error}");
+        }
     }
-    if let Err(error) = settings.set_string(KEY, shell_version) {
-        eprintln!("tuna-shell-gtk: {KEY} not saved: {error}");
-    }
+    follow_pending(dialog);
+}
+
+/// Look for Agents for as long as its offer is pending, across logins.
+fn follow_pending(dialog: Rc<WelcomeDialog>) {
+    let Some(settings) = pending_settings().filter(|s| s.boolean(PENDING_KEY)) else {
+        return;
+    };
+    glib::timeout_add_seconds_local(PENDING_POLL_SECONDS, move || {
+        // The Scrolling tour has the screen; the dialog returns after it.
+        if dialog.touring.get() {
+            return glib::ControlFlow::Continue;
+        }
+        let tour = dialog.actions.scrolling_tour.is_some();
+        match with_presence(tour, |present| settle(&settings, present)) {
+            Late::Wait => return glib::ControlFlow::Continue,
+            Late::Done => {}
+            Late::Offer => dialog.clone().offer_late(),
+        }
+        glib::ControlFlow::Break
+    });
 }
 
 /// The dialog's widget name, by which [`is_up`] finds it.
@@ -355,16 +504,32 @@ struct WelcomeDialog {
     app: gtk::Application,
     title: String,
     actions: Actions,
+    /// Only the late agent offer is left to make.
+    late: Cell<bool>,
+    /// The Scrolling tour is running.
+    touring: Cell<bool>,
+    /// The open window and its hidden button for a pending agent offer.
+    awaiting: RefCell<Option<(glib::WeakRef<gtk::Window>, gtk::Button)>>,
 }
 
 impl WelcomeDialog {
+    /// Agents has arrived: reveal the offer in the open window, else open
+    /// one for it alone.
+    fn offer_late(self: Rc<Self>) {
+        let awaiting = self.awaiting.take();
+        let open = awaiting.and_then(|(window, button)| Some((window.upgrade()?, button)));
+        match open.filter(|(window, _)| window.is_visible()) {
+            Some((window, button)) => offer_while_unchosen(&window, &button),
+            None => {
+                self.late.set(true);
+                self.present(false);
+            }
+        }
+    }
+
     /// Show the dialog: `modal` over everything, else set aside as an
     /// ordinary window. A layer surface cannot become one, so setting the
     /// dialog aside is a new window.
-    fn into_window(self, modal: bool) {
-        Rc::new(self).present(modal);
-    }
-
     fn present(self: Rc<Self>, modal: bool) {
         let window = gtk::Window::new();
         window.set_application(Some(&self.app));
@@ -424,15 +589,27 @@ impl WelcomeDialog {
         let mut first = None;
         // Read on each presentation: what is present, and whether an agent
         // is still to be chosen, can change while the dialog is away.
-        for offer in session_offers(self.actions.scrolling_tour.is_some()) {
+        let mut offers = session_offers(self.actions.scrolling_tour.is_some());
+        offers.retain(|offer| !self.late.get() || *offer == Offer::Agent);
+        // A pending offer has its button from the start, hidden until then.
+        let pending = pending_settings().filter(|s| s.boolean(PENDING_KEY));
+        if let Some(settings) = &pending {
+            if offers.contains(&Offer::Agent) {
+                set_pending(settings, false);
+            } else {
+                offers.push(Offer::Agent);
+            }
+        }
+        for offer in offers {
             let offered = button(offer.label());
-            if let Some(settings) = agent_settings().filter(|_| offer == Offer::Agent) {
-                let offered = offered.clone();
-                follow_default_agent(&settings, move |show| offered.set_visible(show));
-                // Watched for as long as the window is.
-                window.connect_destroy(move |_| {
-                    let _watched = &settings;
-                });
+            if offer == Offer::Agent {
+                if pending.as_ref().is_some_and(|s| s.boolean(PENDING_KEY)) {
+                    offered.set_visible(false);
+                    self.awaiting
+                        .replace(Some((window.downgrade(), offered.clone())));
+                } else {
+                    offer_while_unchosen(&window, &offered);
+                }
             }
             let (dialog, window) = (self.clone(), window.clone());
             offered.connect_clicked(move |_| {
@@ -443,7 +620,11 @@ impl WelcomeDialog {
                     window.destroy();
                     if let Some(start) = &dialog.actions.scrolling_tour {
                         let dialog = dialog.clone();
-                        start(Box::new(move || dialog.present(false)));
+                        dialog.touring.set(true);
+                        start(Box::new(move || {
+                            dialog.touring.set(false);
+                            dialog.present(false);
+                        }));
                     }
                     return;
                 }
@@ -454,7 +635,9 @@ impl WelcomeDialog {
                 }
                 dialog.actions.open(offer);
             });
-            first.get_or_insert(offered);
+            if offered.is_visible() {
+                first.get_or_insert(offered);
+            }
         }
         let skip = button("Skip");
         card.append(&content);
@@ -601,18 +784,96 @@ mod tests {
     }
 
     #[test]
-    fn welcome_drops_the_agent_offer_once_one_is_chosen() {
+    fn agents_listed_for_preinstall_is_read_as_flatpak_reads_it() {
         let dir = tempfile::tempdir().unwrap();
+        let (data, config) = (dir.path().join("data"), dir.path().join("config"));
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::create_dir_all(&config).unwrap();
+        let dirs = [data.clone(), config.clone()];
+        let listed = || preinstall_lists(&dirs, AGENTS_APP_ID);
+        assert!(!listed());
+        let group = "[Flatpak Preinstall org.tunaos.Agents]\nBranch=stable\n";
+        std::fs::write(data.join("ignored.conf"), group).unwrap();
+        assert!(!listed());
+        std::fs::write(data.join("apps.preinstall"), group).unwrap();
+        assert!(listed());
+        // A later file, then the administrator's of the same name, decide.
+        std::fs::write(
+            config.join("zz.preinstall"),
+            "[Flatpak Preinstall org.tunaos.Agents]\nInstall=false\n",
+        )
+        .unwrap();
+        assert!(!listed());
+        std::fs::remove_file(config.join("zz.preinstall")).unwrap();
+        std::fs::write(config.join("apps.preinstall"), "").unwrap();
+        assert!(!listed());
+    }
+
+    #[test]
+    fn a_late_agents_install_is_offered_exactly_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some(source) = compiled_schema(dir.path()) else {
+            return;
+        };
+        let schema = source.lookup(tuna_agent::SCHEMA, false).unwrap();
+        let backend = gio::memory_settings_backend_new();
+        let settings = gio::Settings::new_full(&schema, Some(&backend), None);
+        let pending = Presence {
+            agents: false,
+            ..everything()
+        };
+
+        // Not listed for preinstall (the person removed it, or the image
+        // never had it): nothing is waited for.
+        await_agent(&settings, pending, false);
+        assert_eq!(settle(&settings, everything()), Late::Done);
+        // Installed at first login: the dialog's own offer is the one.
+        await_agent(&settings, everything(), true);
+        assert_eq!(settle(&settings, everything()), Late::Done);
+        // A chosen agent is never second-guessed.
+        let chosen = Presence {
+            default_agent: Some("omp"),
+            ..pending
+        };
+        await_agent(&settings, chosen, true);
+        assert_eq!(settle(&settings, everything()), Late::Done);
+
+        await_agent(&settings, pending, true);
+        assert_eq!(settle(&settings, pending), Late::Wait);
+        assert_eq!(settle(&settings, everything()), Late::Offer);
+        assert_eq!(settle(&settings, everything()), Late::Done);
+        assert_eq!(settings.string(tuna_agent::KEY), "");
+
+        // Chosen elsewhere while waiting: dropped for good.
+        await_agent(&settings, pending, true);
+        let chosen = Presence {
+            default_agent: Some("omp"),
+            ..everything()
+        };
+        assert_eq!(settle(&settings, chosen), Late::Done);
+        assert_eq!(settle(&settings, everything()), Late::Done);
+    }
+
+    /// The shipped `org.tuna.shell` schema, compiled into `dir`.
+    fn compiled_schema(dir: &std::path::Path) -> Option<gio::SettingsSchemaSource> {
         let xml = include_str!("../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml");
-        std::fs::write(dir.path().join("org.tuna.shell.gschema.xml"), xml).unwrap();
+        std::fs::write(dir.join("org.tuna.shell.gschema.xml"), xml).unwrap();
         let status = std::process::Command::new("glib-compile-schemas")
-            .arg(dir.path())
+            .arg(dir)
             .status();
         if !status.is_ok_and(|s| s.success()) {
             eprintln!("skipped: no glib-compile-schemas");
-            return;
+            return None;
         }
-        let source = gio::SettingsSchemaSource::from_directory(dir.path(), None, false).unwrap();
+        Some(gio::SettingsSchemaSource::from_directory(dir, None, false).unwrap())
+    }
+
+    #[test]
+    fn welcome_drops_the_agent_offer_once_one_is_chosen() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some(source) = compiled_schema(dir.path()) else {
+            return;
+        };
         let schema = source.lookup(tuna_agent::SCHEMA, false).unwrap();
         // A context of the test's own, to deliver the change signals on.
         let context = glib::MainContext::new();
