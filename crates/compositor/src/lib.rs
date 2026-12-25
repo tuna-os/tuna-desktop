@@ -394,7 +394,7 @@ pub struct State {
         smithay::utils::Point<i32, smithay::utils::Logical>,
     >,
     /// Toplevels of strip columns and their dialogs, whose popups are
-    /// constrained to the strip's output, the primary.
+    /// constrained to their strip's output.
     pub(crate) strip_popup_parents: std::collections::HashSet<wl_surface::WlSurface>,
     /// Output inventory: one entry per connected output, fed by the
     /// standard global add/remove flow. Empty until the runtime (or a

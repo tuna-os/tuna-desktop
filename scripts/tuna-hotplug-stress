@@ -50,8 +50,9 @@ back. After every step it gates on the compositor state
   H-SCROLL-CLIP  in scroll mode, with B beside the primary A, a click on B
              where a column of A overflows does not focus that column
              (ADR 0019 slice 2)
-  H-SCROLL-OUTPUTS  in scroll mode with workspaces-only-on-primary off, each
-             client's column is in its own output's strip, and in the
+  H-SCROLL-OUTPUTS  in scroll mode each client's column is in its own
+             output's strip; with workspaces-only-on-primary on, a workspace
+             switch leaves the secondary's alone; off, it is in the
              primary's once that output is unplugged (ADR 0019 slice 3)
   H-TABLET-CYCLE  the stylus switch-monitor action of an emulated external
              tablet (uinput, ADR 0008) maps it to A, B, C, then the span of
@@ -951,12 +952,18 @@ def run(args):
             """H-SCROLL-CLIP: a strip column scrolled past the primary's edge
             takes no click on the output beside it (ADR 0019 slice 2). A and
             B connected, A primary; A alone again at the end."""
-            plug(1, {0, 1}, f"scroll clip: plug {B}")
+            # Scroll mode goes on with A alone, so every column is A's and
+            # stays so when B arrives: enough to overflow it.
+            toggle = "chord KEY_LEFTMETA KEY_LEFTSHIFT KEY_T"
+            send(toggle)
+            wait_for("H-SCROLL-CLIP: scroll mode", lambda: state().get("session_mode") == "scroll")
+            vkms.plug(1, True)
+            counts["hotplugs"] += 1
+            wait_for(f"H-SCROLL-CLIP: {B} plugged", lambda: sorted(outputs()) == sorted([A, B]))
             wa = max_scale(A)[1]
             apply([(A, 0, 1.0, True), (B, wa, 1.0, False)])
-            check(f"scroll clip: {B} right of primary {A}", [A, B],
-                  (f"{B} at x={wa}", lambda: outputs().get(B, {}).get("rect", [None])[0] == wa))
-            toggle = "chord KEY_LEFTMETA KEY_LEFTSHIFT KEY_T"
+            wait_for(f"H-SCROLL-CLIP: {B} at x={wa}",
+                     lambda: outputs().get(B, {}).get("rect", [None])[0] == wa)
 
             def overflowing():
                 """(id, a point on B inside it) of a column there, once the
@@ -966,20 +973,20 @@ def run(args):
                               if strip["workspace"] == snapshot.get("active_workspace") and strip["columns"]), [])
                 if snapshot.get("focused") not in first:
                     return None
+                ours = [i for strip in snapshot.get("strips", []) if strip["output"] == A
+                        for column in strip["columns"] for i in column]
                 bx, by, bw, bh = outputs()[B]["rect"]
                 for w in snapshot.get("windows", []):
                     x, y, width, height = w["rect"]
                     left, right = max(x, bx), min(x + width, bx + bw)
                     top, bottom = max(y, by), min(y + height, by + bh)
-                    if (w["layout"] == "Strip" and w["id"] not in first
+                    if (w["layout"] == "Strip" and w["id"] in ours and w["id"] not in first
                             and right - left > 40 and bottom - top > 40):
                         return w["id"], ((left + right) // 2, (top + bottom) // 2)
                 return None
 
-            send(toggle)
             try:
                 try:
-                    wait_for("H-SCROLL-CLIP: scroll mode", lambda: state().get("session_mode") == "scroll")
                     # The view at the first column, so that the last overflows.
                     send("chord KEY_LEFTMETA KEY_HOME")
                     column, (px, py) = wait_for(f"H-SCROLL-CLIP: a column of {A} reaching onto {B}", overflowing)
@@ -1009,9 +1016,10 @@ def run(args):
             return f"a click on {B} at {px},{py}, over column {column} of {A}, left focus on {after}"
 
         def scroll_outputs():
-            """H-SCROLL-OUTPUTS: with workspaces-only-on-primary off, every
-            output has its own strip, and an unplugged one's columns join the
-            primary's (ADR 0019 slice 3). A primary; A alone before and after."""
+            """H-SCROLL-OUTPUTS: every output has its own strip, on every
+            workspace for a secondary with workspaces-only-on-primary on, and
+            an unplugged one's columns join the primary's (ADR 0019 slice 3).
+            A primary; A alone before and after."""
             label = "scroll outputs"
             plug(1, {0, 1}, f"{label}: plug {B}")
             wa = max_scale(A)[1]
@@ -1048,8 +1056,32 @@ def run(args):
                 return settled(f"columns on {expected}", lambda: columns_on(expected))
 
             before = subprocess.check_output(["gsettings", "get", *setting], env=env, text=True).strip()
-            only_on_primary("false")
+            expected = {name: home if home in (A, B) else A for name, (home, _) in clients.items()}
+
+            def secondary_stays():
+                """With the setting on, a workspace switch leaves B's column."""
+                only_on_primary("true")
+                send(toggle)
+                try:
+                    settled("scroll mode", lambda: state().get("session_mode") == "scroll")
+                    wait_columns(expected)
+                    # Column windows on B, once their places are settled.
+                    time.sleep(1)
+                    rect, home = window("B")["rect"], state()["active_workspace"]
+                    send("chord KEY_LEFTMETA KEY_PAGEDOWN")
+                    settled("the next workspace", lambda: state().get("active_workspace") != home)
+                    time.sleep(1)
+                    if not columns_on(expected) or window("B")["rect"] != rect:
+                        raise RuntimeError(f"H-SCROLL-OUTPUTS: the switch moved {B}'s column; {seen()}")
+                    send("chord KEY_LEFTMETA KEY_PAGEUP")
+                    settled("the first workspace", lambda: state().get("active_workspace") == home)
+                finally:
+                    send(toggle)
+                    settled("scroll mode off", lambda: state().get("session_mode") == "gnome")
+
             try:
+                secondary_stays()
+                only_on_primary("false")
                 send(toggle)
                 try:
                     settled("scroll mode", lambda: state().get("session_mode") == "scroll")
@@ -1067,7 +1099,7 @@ def run(args):
             finally:
                 only_on_primary(before)
             check(f"{label}: unplug {B}", [A])
-            return f"columns were on {own}, and all on {A} with {B} unplugged"
+            return f"with the setting on {B}'s column stayed through a switch; columns were on {own}, and all on {A} with {B} unplugged"
 
         def start_tablet():
             """The emulated tablet, its pen resting on it with its settings read."""

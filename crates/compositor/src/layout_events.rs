@@ -32,6 +32,11 @@ pub struct Column {
     pub width: Width,
 }
 
+/// Where a [`Snapshot`] keeps the columns shown on every workspace, those
+/// of secondary outputs under `workspaces-only-on-primary`. No
+/// [`WorkspaceKeys`] key is 0.
+pub const EVERY_WORKSPACE: u64 = 0;
+
 /// Scroll mode's layout at one moment. Workspaces go by their
 /// [`WorkspaceKeys`] key.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -39,7 +44,8 @@ pub struct Snapshot {
     pub active: u64,
     /// The fixed number of workspaces, if it is fixed.
     pub fixed_workspaces: Option<u32>,
-    /// Each workspace's columns, left to right.
+    /// Each workspace's columns, left to right, and under
+    /// [`EVERY_WORKSPACE`] those shown on all of them.
     pub workspaces: BTreeMap<u64, Vec<Column>>,
     /// Every window, with the ones no column shows: dialogs, minimized
     /// windows and those on all workspaces.
@@ -77,17 +83,27 @@ impl Snapshot {
         places
     }
 
-    /// The active workspace's columns.
+    /// The columns in sight that hold the focused window: the active
+    /// workspace's, or else those shown on every workspace.
     fn columns(&self) -> &[Column] {
-        self.workspaces.get(&self.active).map_or(&[], Vec::as_slice)
+        let place = self
+            .focused_column()
+            .map_or(self.active, |(place, _)| place);
+        self.workspaces.get(&place).map_or(&[], Vec::as_slice)
     }
 
-    /// The focused column's index on the active workspace.
-    fn focused_column(&self) -> Option<usize> {
+    /// Where the focused column in sight is, and its index there.
+    fn focused_column(&self) -> Option<(u64, usize)> {
         let focused = self.focused?;
-        self.columns()
-            .iter()
-            .position(|column| column.windows.contains(&focused))
+        [self.active, EVERY_WORKSPACE]
+            .into_iter()
+            .find_map(|place| {
+                let columns = self.workspaces.get(&place)?;
+                let index = columns
+                    .iter()
+                    .position(|column| column.windows.contains(&focused))?;
+                Some((place, index))
+            })
     }
 }
 
@@ -116,6 +132,8 @@ pub fn between(before: &Snapshot, after: Option<&Snapshot>) -> Vec<LayoutEvent> 
     let moved: Vec<u64> = moved
         .into_iter()
         .filter(|window| before.sent_moves.get(window) == after.sent_moves.get(window))
+        // To or from another output is no move to another workspace.
+        .filter(|window| was[window].0 != EVERY_WORKSPACE && is[window].0 != EVERY_WORKSPACE)
         .collect();
     if !moved.is_empty() {
         events.push(LayoutEvent::WindowMovedToWorkspace);
