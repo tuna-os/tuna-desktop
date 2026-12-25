@@ -1744,8 +1744,6 @@ impl WindowManager {
             .collect()
     }
 
-    /// Logical output rectangle to clip `id` to while a per-monitor slide is
-    /// active (`workspaces-only-on-primary` false; `workspaceAnimation.js:17-24,201-212`).
     /// The rectangle window `id` is drawn in, if it is cut to one: a strip
     /// column and its dialogs to the strip's output, any other window to
     /// its output while a per-monitor slide runs.
@@ -1797,6 +1795,8 @@ impl WindowManager {
         })
     }
 
+    /// Logical output rectangle to clip `id` to while a per-monitor slide is
+    /// active (`workspaces-only-on-primary` false; `workspaceAnimation.js:17-24,201-212`).
     pub fn slide_output_rect(&self, id: u64) -> Option<Rectangle<i32, Logical>> {
         if !self.workspace_slide.running() || self.on_all_workspaces(id) {
             return None;

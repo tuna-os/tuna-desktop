@@ -12499,15 +12499,11 @@ fn blur_behind(
     surface: &crate::background_effect::Blurred,
     index: usize,
     element: &PreviewElement,
-    quad: Rectangle<f64, smithay::utils::Physical>,
     scale: f64,
     look: Option<crate::wallpaper::StillLook>,
 ) -> crate::background_blur::Behind {
     use smithay::backend::renderer::element::Element;
-    let sx = quad.size.w / f64::from(surface.size.w);
-    let sy = quad.size.h / f64::from(surface.size.h);
-    let drawn = element.geometry(scale.into());
-    let rects = crate::background_blur::quad_rects(&surface.rects, quad, drawn, sx, sy);
+    let (rects, sx, sy) = element.blur_placement(&surface.rects, surface.size, scale.into());
     let (radius, brightness, effects) = match (surface.styled, surface.style) {
         (true, Some(style)) => (style.radius, style.brightness, style.effects),
         _ => (
@@ -12546,8 +12542,7 @@ fn clone_blurs(
         .into_iter()
         .filter_map(|(index, under, surface)| {
             let element = &clones[index];
-            let quad = element.exact(scale.into());
-            let behind = blur_behind(surface, under, element, quad, scale, None);
+            let behind = blur_behind(surface, under, element, scale, None);
             (!behind.rects.is_empty()).then_some(behind)
         })
         .collect()
@@ -12608,12 +12603,11 @@ impl Scene {
             )
             .unwrap_or(index);
             // Logical surface pixels to frame pixels, rescaling included.
-            let geometry = element.geometry(scale.into());
             let look = surface
                 .style
                 .filter(|_| surface.still)
                 .and_then(|style| style.still_look(scale));
-            let behind = blur_behind(surface, under, element, geometry.to_f64(), scale, look);
+            let behind = blur_behind(surface, under, element, scale, look);
             let Some(mark) = behind.mark() else {
                 continue;
             };

@@ -8759,6 +8759,74 @@ fn strip_columns_stay_off_the_neighbouring_output() {
     assert_eq!(f.manager.window_clip(f.id_c), None);
 }
 
+/// A popup of a column lying on the neighbouring output is constrained to
+/// the strip's output, where its column is drawn (ADR 0019 slice 2).
+#[test]
+fn strip_popups_are_constrained_to_the_strips_output() {
+    use wayland_protocols::xdg::shell::client::xdg_positioner::{
+        Anchor as PopupAnchor, ConstraintAdjustment, Gravity,
+    };
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(false);
+    f.comp.state.add_output("secondary", None, 1024, 768);
+    f.comp.state.set_output_location("secondary", (1280, 0));
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+    f.manager.reconcile(&mut f.comp.state);
+    assert!(!f.manager.step_strip_view(0.0));
+    assert!(f.manager.geometry(f.id_c).unwrap().loc.x >= 1280);
+
+    let parent = f.client_c.xdg_surface.clone().unwrap();
+    let qh = f.queue_c.handle();
+    let base = f.client_c.xdg_base.as_ref().unwrap();
+    let positioner = base.create_positioner(&qh, ());
+    positioner.set_size(100, 50);
+    positioner.set_anchor_rect(10, 10, 1, 1);
+    positioner.set_anchor(PopupAnchor::TopLeft);
+    positioner.set_gravity(Gravity::BottomRight);
+    positioner.set_constraint_adjustment(ConstraintAdjustment::SlideX);
+    let compositor = f.client_c.compositor.as_ref().unwrap();
+    let surface = compositor.create_surface(&qh, ());
+    let xdg = base.get_xdg_surface(&surface, &qh, surface.clone());
+    let _popup = xdg.get_popup(Some(&parent), &positioner, &qh, ());
+    surface.commit();
+    sync_client(&mut f.comp, &f.conn_c, &mut f.queue_c, &mut f.client_c);
+    sync_client(&mut f.comp, &f.conn_c, &mut f.queue_c, &mut f.client_c);
+
+    let placed = f.manager.placed_popups(&f.comp.state);
+    let [popup] = placed.as_slice() else {
+        panic!("one popup: {placed:?}");
+    };
+    assert_eq!(popup.rect.loc.x + popup.rect.size.w, 1280, "{popup:?}");
+}
+
+/// The tab indicator of a column scrolled past the strip's output is not
+/// drawn on the neighbouring one (ADR 0019 slice 2).
+#[test]
+fn strip_tab_indicators_stay_off_the_neighbouring_output() {
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(false);
+    f.comp.state.add_output("secondary", None, 1024, 768);
+    f.comp.state.set_output_location("secondary", (-1024, 0));
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    // The first column takes in the second, and is tabbed.
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, HOME_KEYCODE]);
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, I_KEYCODE]);
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, W_KEYCODE]);
+    f.manager.reconcile(&mut f.comp.state);
+    assert!(!f.manager.step_strip_view(0.0));
+    let tabbed = f.manager.model().focused().unwrap();
+    assert!(!f.manager.tab_indicators().is_empty());
+    // The last column at full width pushes it onto the secondary.
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, END_KEYCODE]);
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, F_KEYCODE]);
+    f.manager.reconcile(&mut f.comp.state);
+    assert!(!f.manager.step_strip_view(0.0));
+    let column = f.manager.geometry(tabbed).unwrap();
+    assert!(column.loc.x + column.size.w <= 0, "{column:?}");
+    assert_eq!(f.manager.tab_indicators(), []);
+}
+
 /// The overview's miniatures show a strip on a primary away from the
 /// origin as they do one at it (ADR 0019 slice 1): its windows and their
 /// dialogs are measured from the primary, not from the global origin.

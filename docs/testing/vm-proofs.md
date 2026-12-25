@@ -632,8 +632,8 @@ C and B.
 
 `H-SCROLL-CLIP` plugs B to the right of the primary A, turns scroll mode on
 and focuses the first column with Super+Home, then clicks on B where a column
-of A overflows: the focus must not move. It turns the mode off again and
-unplugs B.
+of A overflows: that column must not take the focus. It turns the mode off
+again and unplugs B.
 
 Last, with A, B and C in a row, `H-TABLET-CYCLE` (P-IN-05) rests the pen of
 an emulated Wacom Intuos Pro M (`scripts/lib/tuna-uinput-tablet.py
