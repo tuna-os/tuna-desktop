@@ -1,5 +1,6 @@
-//! The Scrolling tour's card (#2015): a small layer surface at the screen's
-//! start edge, with either the offer of the tour ("Take the tour" or "Skip")
+//! A layout tour's card (#2015): a small layer surface at the screen's
+//! start edge, with either the offer of the Scrolling tour ("Take the tour"
+//! or "Skip")
 //! or the current step, how to do it, and a Skip button. It covers little of
 //! the screen, reserves none of it, and takes the keyboard only when pressed.
 //! The user tries each step on two practice windows opened here, or on their
@@ -13,14 +14,20 @@ use gtk4 as gtk;
 use gtk4::prelude::*;
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 
-use crate::layout_mode;
+use crate::layout_mode::{self, Layout};
 use crate::layout_tour::{
-    may_offer, Desktop, Event, Guide, Request, Swipes, PRACTICE_PREFIX, PRACTICE_TITLES,
+    may_offer, Desktop, Guide, Reported, Request, Swipes, PRACTICE_PREFIX, PRACTICE_TITLES,
 };
 use crate::shortcuts_overlay::{entries, Watched};
 
-/// The card's heading, and the surface's accessible name.
-const TITLE: &str = "Scrolling Tour";
+/// What a tour's card calls it: the heading, which is also the surface's
+/// accessible name, and the Skip button's accessible name.
+fn names(layout: Layout) -> (&'static str, &'static str) {
+    match layout {
+        Layout::Mosaic => ("Mosaic Tour", "Skip the Mosaic Tour"),
+        Layout::Windowed | Layout::Scrolling => ("Scrolling Tour", "Skip the Scrolling Tour"),
+    }
+}
 /// With no empty workspace to practise on.
 const OWN_WINDOWS: &str = "This tour uses your own open windows.";
 /// Otherwise.
@@ -31,14 +38,14 @@ const PRACTICE_TEXT: &str = "A window to practise on. It closes when the tour en
 const OFFER: &str = "Would you like a short tour of Scrolling?";
 /// The accessible name of the offer's "Take the tour" button.
 const TAKE_NAME: &str = "Start the Scrolling Tour";
-/// The Skip buttons' accessible name.
-const SKIP_NAME: &str = "Skip the Scrolling Tour";
 const WIDTH: i32 = 300;
 /// Between the card and the screen's edge.
 const MARGIN: i32 = 12;
 
 /// What is on screen during a tour.
 struct Card {
+    /// The layout of the tour or offer it shows.
+    layout: Layout,
     window: gtk::Window,
     body: gtk::Box,
     /// Which windows the tour uses.
@@ -96,6 +103,8 @@ pub struct LayoutTourWindow {
     card: RefCell<Option<Card>>,
     /// The tour's practice windows while they are open.
     practice: RefCell<Vec<gtk::Window>>,
+    /// Called when a Mosaic tour starts or ends.
+    mosaic_changed: RefCell<Option<Rc<dyn Fn()>>>,
 }
 
 impl LayoutTourWindow {
@@ -106,6 +115,7 @@ impl LayoutTourWindow {
             guide: settings.clone().map(Guide::new),
             card: RefCell::default(),
             practice: RefCell::default(),
+            mosaic_changed: RefCell::default(),
         });
         if let Some(settings) = settings {
             let weak = Rc::downgrade(&ui);
@@ -204,13 +214,23 @@ impl LayoutTourWindow {
         self.guide.is_some()
     }
 
-    /// Start the tour, or start the one on screen over.
-    pub fn start(self: &Rc<Self>) {
-        self.with_guide(Guide::start);
+    /// Start `layout`'s tour, or start the one on screen over.
+    pub fn start(self: &Rc<Self>, layout: Layout) {
+        self.with_guide(|guide| guide.start(layout));
+    }
+
+    /// Whether the Mosaic tour runs: it needs scroll mode's new-window key.
+    pub fn mosaic_tour(&self) -> bool {
+        self.guide.as_ref().and_then(Guide::tour_layout) == Some(Layout::Mosaic)
+    }
+
+    /// Call `changed` after [`Self::mosaic_tour`] changes.
+    pub fn connect_mosaic_tour(&self, changed: impl Fn() + 'static) {
+        self.mosaic_changed.replace(Some(Rc::new(changed)));
     }
 
     /// Take what the compositor reports, in order.
-    pub fn handle(self: &Rc<Self>, events: Vec<Event>) {
+    pub fn handle(self: &Rc<Self>, events: Vec<Reported>) {
         for event in events {
             self.with_guide(|guide| {
                 guide.handle(event);
@@ -232,16 +252,24 @@ impl LayoutTourWindow {
                 guide.offering(),
                 guide.step(),
                 guide.uses_practice_windows(),
+                guide.tour_layout(),
             )
         };
         let before = state();
         change(guide);
         let after = state();
-        let (offering, step, _) = after;
+        let (offering, step, _, layout) = after;
+        if (before.3 == Some(Layout::Mosaic)) != (layout == Some(Layout::Mosaic)) {
+            if let Some(changed) = self.mosaic_changed.borrow().clone() {
+                // Later: the caller may hold the shell it borrows.
+                gtk::glib::idle_add_local_once(move || changed());
+            }
+        }
         // The offer and a tour have a card each: the one there goes when the
         // other, or nothing, is due.
         let stale = self.card.borrow().as_ref().is_some_and(|card| {
-            (card.steps.is_none() && !offering) || (card.steps.is_some() && step.is_none())
+            (card.steps.is_none() && !offering)
+                || (card.steps.is_some() && layout != Some(card.layout))
         });
         if stale {
             if let Some(card) = self.card.take() {
@@ -254,8 +282,8 @@ impl LayoutTourWindow {
                 card.present();
                 self.card.replace(Some(card));
                 self.announce_offer();
-            } else if step.is_some() {
-                let card = self.build_tour();
+            } else if let Some(layout) = layout.filter(|_| step.is_some()) {
+                let card = self.build_tour(layout);
                 self.card.replace(Some(card));
                 self.refresh();
             }
@@ -271,7 +299,8 @@ impl LayoutTourWindow {
         };
         if let Some(card) = card.as_ref() {
             let note = windows_note(guide);
-            let text = format!("{TITLE}. {OFFER} {note}");
+            let (title, _) = names(card.layout);
+            let text = format!("{title}. {OFFER} {note}");
             crate::accessibility::announce(&card.window, &text);
         }
     }
@@ -309,19 +338,21 @@ impl LayoutTourWindow {
         card.note.set_label(note);
         card.present();
         let mut text = format!("{step}. {prompt}");
-        // The first showing says it too.
+        // The first showing says it too, after the tour's name.
         if noted {
-            text = format!("{text}. {note}");
+            let (title, _) = names(card.layout);
+            text = format!("{title}. {text}. {note}");
         }
         crate::accessibility::announce(&card.window, &text);
     }
 
     /// The layer surface both cards are, with their heading.
-    fn build(&self) -> (gtk::Window, gtk::Box) {
+    fn build(&self, layout: Layout) -> (gtk::Window, gtk::Box) {
+        let (title, _) = names(layout);
         let window = gtk::Window::new();
         window.set_application(Some(&self.app));
-        window.set_title(Some(TITLE));
-        window.update_property(&[gtk::accessible::Property::Label(TITLE)]);
+        window.set_title(Some(title));
+        window.update_property(&[gtk::accessible::Property::Label(title)]);
         window.add_css_class("tuna-layout-tour");
         window.init_layer_shell();
         // Over the overview too, which some steps are done in. Scroll mode's
@@ -344,7 +375,7 @@ impl LayoutTourWindow {
         let body = gtk::Box::new(gtk::Orientation::Vertical, 9);
         body.add_css_class("layout-tour");
         body.set_size_request(WIDTH, -1);
-        body.append(&label(TITLE, "layout-tour-title"));
+        body.append(&label(title, "layout-tour-title"));
         window.set_child(Some(&body));
         (window, body)
     }
@@ -371,17 +402,21 @@ impl LayoutTourWindow {
     }
 
     fn build_offer(self: &Rc<Self>) -> Card {
-        let (window, body) = self.build();
+        let layout = Layout::Scrolling;
+        let (window, body) = self.build(layout);
         body.append(&label(OFFER, "layout-tour-prompt"));
         let note = self.guide.as_ref().map_or(OWN_WINDOWS, windows_note);
         let note = label(note, "layout-tour-note");
         body.append(&note);
         let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         buttons.set_halign(gtk::Align::End);
-        buttons.append(&self.button("Skip", SKIP_NAME, Guide::decline));
-        buttons.append(&self.button("Take the tour", TAKE_NAME, Guide::start));
+        buttons.append(&self.button("Skip", names(layout).1, Guide::decline));
+        buttons.append(&self.button("Take the tour", TAKE_NAME, |guide| {
+            guide.start(Layout::Scrolling)
+        }));
         body.append(&buttons);
         Card {
+            layout,
             window,
             body,
             note,
@@ -389,15 +424,15 @@ impl LayoutTourWindow {
         }
     }
 
-    fn build_tour(self: &Rc<Self>) -> Card {
-        let (window, body) = self.build();
+    fn build_tour(self: &Rc<Self>, layout: Layout) -> Card {
+        let (window, body) = self.build(layout);
         let step = label("", "layout-tour-note");
         let prompt = label("", "layout-tour-prompt");
         let note = label("", "layout-tour-note");
         for child in [&step, &prompt, &note] {
             body.append(child);
         }
-        let skip = self.button("Skip", SKIP_NAME, Guide::skip);
+        let skip = self.button("Skip", names(layout).1, Guide::skip);
         skip.set_halign(gtk::Align::End);
         body.append(&skip);
 
@@ -413,6 +448,7 @@ impl LayoutTourWindow {
             });
         }
         Card {
+            layout,
             window,
             body,
             note,

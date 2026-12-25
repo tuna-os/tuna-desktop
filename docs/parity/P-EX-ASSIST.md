@@ -95,6 +95,8 @@
 - cargo:connections_that_send_nothing_are_capped_and_time_out
 - cargo:a_stalled_run_times_out
 - cargo:the_third_concurrent_run_is_refused
+- cargo:a_refused_connection_keeps_its_place_while_the_refusal_is_delivered
+- cargo:a_helper_that_loses_gets_the_refusal
 - cargo:relay_urls_and_addresses_outside_the_local_subnets_are_dropped
 - cargo:an_empty_or_boundless_subnet_admits_nothing
 - cargo:the_hosts_and_their_addresses_are_capped
@@ -114,6 +116,8 @@
 - cargo:announcing_stops_when_the_invitation_expires
 - cargo:a_cancelled_invitation_is_never_announced
 - cargo:announcing_stops_when_the_host_is_dropped
+- cargo:a_claimed_invitation_is_unannounced_before_a_stalled_loser_is_given_up
+- cargo:announcing_stops_on_expiry_while_a_connection_lives_on
 - cargo:a_helper_pairs_and_only_the_caller_is_told_who
 - cargo:an_unverified_matrix_id_is_not_reported
 - cargo:start_without_an_account_fails_and_announces_nothing

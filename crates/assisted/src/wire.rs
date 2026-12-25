@@ -20,7 +20,7 @@ use crate::signer::SignError;
 pub const PAIRING_ALPN: &[u8] = b"org.tunaos.assist.pairing/1";
 
 /// How long the last message is given to arrive before the connection closes.
-const DELIVERY: Duration = Duration::from_secs(2);
+pub(crate) const DELIVERY: Duration = Duration::from_secs(2);
 
 /// Why a run did not pair. It is for this side's own user: the peer is told
 /// only that the run was refused.
