@@ -8682,6 +8682,50 @@ fn strip_is_laid_out_on_a_primary_away_from_the_origin() {
     assert_eq!(f.manager.geometry(f.id_a).unwrap().loc.x, 1280 + 16);
 }
 
+/// ADR 0019 slice 2: a column scrolled past the primary's edge stays the
+/// primary's. It takes no input on the output beside it and is not taken
+/// for a secondary output's window.
+#[test]
+fn strip_columns_stay_off_the_neighbouring_output() {
+    let mut f = three_windows();
+    f.comp.state.add_output("secondary", None, 1024, 768);
+    f.comp.state.set_output_location("secondary", (1280, 0));
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+    f.manager.reconcile(&mut f.comp.state);
+    for _ in 0..400 {
+        if !f.manager.step_strip_view(0.016) && !f.manager.strip_animating() {
+            break;
+        }
+    }
+
+    let third = f.manager.geometry(f.id_c).unwrap();
+    assert_eq!(f.manager.render_geometry(f.id_c), Some(third), "settled");
+    assert!(third.loc.x >= 1280, "the third column overflows: {third:?}");
+    let pos = third.loc.to_f64() + Point::from((20.0, 20.0));
+    assert_eq!(f.manager.window_at(pos), None);
+    let entry = f.manager.model().window(f.id_c).unwrap();
+    assert!(!entry.on_all_workspaces);
+    let primary = Rectangle::new((0, 0).into(), (1280, 800).into());
+    assert_eq!(f.manager.window_clip(f.id_c), Some(primary));
+
+    let outputs = [
+        ("tuna-0".to_owned(), primary),
+        (
+            "secondary".to_owned(),
+            Rectangle::new((1280, 0).into(), (1024, 768).into()),
+        ),
+    ];
+    assert!(f.manager.set_fullscreen(&mut f.comp.state, f.id_b, true));
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(f.manager.fullscreen_outputs(&outputs), ["tuna-0"]);
+
+    // Outside scroll mode nothing is clipped.
+    assert!(f.manager.set_fullscreen(&mut f.comp.state, f.id_b, false));
+    assert!(f.manager.set_scroll(&mut f.comp.state, false));
+    assert_eq!(f.manager.window_clip(f.id_c), None);
+}
+
 /// The overview's miniatures show a strip on a primary away from the
 /// origin as they do one at it (ADR 0019 slice 1): its windows and their
 /// dialogs are measured from the primary, not from the global origin.

@@ -13097,7 +13097,10 @@ fn focus_ring_elements(
     let border = manager
         .strip_selected()
         .map_or(0, |id| manager.strip_border_width(id));
-    elements.extend(match manager.focus_indicator() {
+    let clip = manager
+        .strip_selected()
+        .and_then(|id| slide_clip(manager.window_clip(id), view));
+    let mark = match manager.focus_indicator() {
         crate::windows::FocusIndicator::PaperWm => match manager.selection_rect() {
             Some(rect) => selection_elements(
                 grown(rect, border),
@@ -13110,8 +13113,37 @@ fn focus_ring_elements(
         },
         crate::windows::FocusIndicator::Ring => niri_ring_elements(manager, state, border, view),
         crate::windows::FocusIndicator::None => Vec::new(),
-    });
+    };
+    elements.extend(clip_solids(mark, clip));
     elements
+}
+
+/// `elements` cut to `clip`, dropping those entirely outside it.
+fn clip_solids(
+    elements: Vec<smithay::backend::renderer::element::solid::SolidColorRenderElement>,
+    clip: Option<Rectangle<i32, smithay::utils::Physical>>,
+) -> Vec<smithay::backend::renderer::element::solid::SolidColorRenderElement> {
+    use smithay::backend::renderer::element::solid::SolidColorRenderElement;
+    use smithay::backend::renderer::element::Element;
+    let Some(clip) = clip else {
+        return elements;
+    };
+    elements
+        .into_iter()
+        .filter_map(|element| {
+            let inside = element
+                .geometry(1.0.into())
+                .intersection(clip)
+                .filter(|inside| !inside.is_empty())?;
+            Some(SolidColorRenderElement::new(
+                element.id().clone(),
+                inside,
+                element.current_commit(),
+                element.color(),
+                element.kind(),
+            ))
+        })
+        .collect()
 }
 
 /// `rect` with `by` more on every side.
@@ -13139,7 +13171,10 @@ fn border_elements(
         .filter(|(id, ..)| !excluded.contains(id))
         .flat_map(|(id, rect, alpha)| {
             let look = manager.strip_border_look(state, id);
-            ring_elements(RingOwner::Border(id), rect, width, look, alpha, view)
+            clip_solids(
+                ring_elements(RingOwner::Border(id), rect, width, look, alpha, view),
+                slide_clip(manager.window_clip(id), view),
+            )
         })
         .collect()
 }
@@ -14157,7 +14192,7 @@ fn scene_elements(
     // Size-change snapshots with the bottom-to-top index they sit at.
     let mut snapshots = Vec::new();
     for (id, window, geometry) in manager.render_entries() {
-        let clip = slide_clip(manager.slide_output_rect(id), view);
+        let clip = slide_clip(manager.window_clip(id), view);
         for ghost in manager
             .window_lifecycle()
             .ghosts()

@@ -391,6 +391,9 @@ pub struct State {
         wl_surface::WlSurface,
         smithay::utils::Point<i32, smithay::utils::Logical>,
     >,
+    /// Toplevels of strip columns and their dialogs, whose popups are
+    /// constrained to the strip's output, the primary.
+    pub(crate) strip_popup_parents: std::collections::HashSet<wl_surface::WlSurface>,
     /// Output inventory: one entry per connected output, fed by the
     /// standard global add/remove flow. Empty until the runtime (or a
     /// test) registers the first entry; readers fall back to zero
@@ -1344,7 +1347,7 @@ impl State {
             .outputs
             .iter()
             .map(|e| Rectangle::<i32, Logical>::new(e.loc.into(), e.size))
-            .find(|r| r.contains(base))
+            .find(|r| !self.strip_popup_parents.contains(&parent) && r.contains(base))
             .or_else(|| {
                 self.outputs
                     .iter()
@@ -1656,6 +1659,7 @@ impl State {
             touch_presses: std::collections::HashMap::new(),
             held_focus: None,
             window_origins: std::collections::HashMap::new(),
+            strip_popup_parents: std::collections::HashSet::new(),
             pointer_scene_dirty: true,
             commit_count: 0,
             initial_outputs: std::collections::HashMap::new(),
