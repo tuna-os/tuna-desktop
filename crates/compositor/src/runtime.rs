@@ -1367,6 +1367,10 @@ pub struct Runtime {
     cast_outputs: crate::mutter::Outputs,
     /// The keymap EIS connections read (`publish_keymap`).
     remote_keymap: crate::mutter::Keymap,
+    /// `CurrentKeymap`'s source (`publish_modifiers`).
+    remote_current: std::sync::Arc<std::sync::Mutex<crate::mutter::remote_keymap::CurrentKeymap>>,
+    /// The keymap generation last published (`publish_modifiers`).
+    published_keymap: u64,
     /// The xkb state EIS connections report (`publish_modifiers`).
     remote_modifiers: crate::mutter::Modifiers,
     /// Orientation lock plus the latest accelerometer sample (#345).
@@ -2517,6 +2521,8 @@ impl Runtime {
             cast_outputs,
             remote_keymap: remote_keyboard.keymap,
             remote_modifiers: remote_keyboard.modifiers,
+            remote_current: remote_keyboard.current,
+            published_keymap: 0,
             orientation: Default::default(),
             orientation_share,
             power_save: Default::default(),
@@ -2935,6 +2941,9 @@ impl Runtime {
         self.cursor.on_lock();
         self.state.forget_session_cursors();
         self.control.set_locked(true);
+        // A remote layout never reaches the lock screen.
+        self.manager.release_remote_keymap(&mut self.state, None);
+        self.publish_modifiers();
         let mut remote_ids: Vec<_> = self.remote_held.keys().copied().collect();
         remote_ids.extend(self.state.remote_clipboard.sessions());
         for id in remote_ids {
@@ -6896,6 +6905,13 @@ impl Runtime {
     /// One D-Bus screen-cast request.
     fn stop_remote_input(&mut self, session_id: u64) {
         self.state.revoke_remote_clipboard(session_id);
+        // A session's keymap ends with it.
+        if self.manager.remote_keymap_session() == Some(session_id) {
+            self.reset_input_aid_ownership();
+            self.manager
+                .release_remote_keymap(&mut self.state, Some(session_id));
+            self.publish_modifiers();
+        }
         let Some(held) = self.remote_held.remove(&session_id) else {
             return;
         };
@@ -7479,6 +7495,25 @@ impl Runtime {
                 let locked = self.is_locked();
                 self.state.remote_clipboard_request(request, locked);
             }
+            crate::mutter::ToLoop::SetRemoteKeymap {
+                session_id,
+                grant,
+                change,
+                reply,
+            } => {
+                let result = if self.is_locked() || grant.load(std::sync::atomic::Ordering::SeqCst)
+                {
+                    Err(crate::mutter::remote_keymap::KeymapError::Denied)
+                } else {
+                    // Release delayed input under the OLD map.
+                    self.reset_input_aid_ownership();
+                    self.manager
+                        .change_remote_keymap(&mut self.state, session_id, change)
+                };
+                // `CurrentKeymap` is current when the call returns.
+                self.publish_modifiers();
+                let _ = reply.send(result);
+            }
             crate::mutter::ToLoop::RemoteKeymap { reply } => {
                 self.publish_keymap();
                 self.publish_modifiers();
@@ -8061,8 +8096,25 @@ impl Runtime {
     /// Keep the xkb state live EIS connections report current. Nothing
     /// typed at the lock screen reaches them.
     fn publish_modifiers(&mut self) {
+        // A keymap changed by a remote session, or given back to the user,
+        // also under the lock.
+        if self.published_keymap != self.manager.keymap_generation() {
+            self.published_keymap = self.manager.keymap_generation();
+            self.publish_keymap();
+            // mutter's overlay-key, resolved against the keymap installed.
+            let keymap = crate::windows::keymap_keysyms(&mut self.state);
+            self.triggers
+                .set_overlay_key(&self.input_settings.overlay_key, keymap);
+        }
+        if let Ok(mut current) = self.remote_current.lock() {
+            current.session = self.manager.remote_keymap_session();
+        }
         if self.is_locked() {
             return;
+        }
+        let name = self.manager.active_layout_name(&mut self.state);
+        if let Ok(mut current) = self.remote_current.lock() {
+            current.name = name.unwrap_or_default();
         }
         let Some(keyboard) = self.state.seat.get_keyboard() else {
             return;

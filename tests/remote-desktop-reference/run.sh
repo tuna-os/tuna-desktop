@@ -224,6 +224,7 @@ printf '%s\n' \
     'R-EIS-REFRESH pass genuine GNOME51 portal grant: a layout change during a live libei connection replaces its keyboard with the new keymap, releases the held Shift and the new keyboard types in the real GTK client' \
     'R-EIS-MODIFIERS pass genuine GNOME51 portal grant: a libei sender is told Caps Lock is off, then on after it types Caps Lock, then off after it types it again, through ei_keyboard.modifiers' \
     'R-REMOTE-LOCKSTATE pass genuine GNOME51 portal grant: a caller that does not own the live Mutter RemoteDesktop session is refused CapsLockState and NumLockState with AccessDenied and gets neither from GetAll' \
+    'R-REMOTE-KEYMAP pass genuine GNOME51 portal grant: a caller that does not own the live Mutter RemoteDesktop session is refused SetKeymap and CurrentKeymap with AccessDenied' \
     "R-EIS-REVOKE pass a delivered libei client held its EIS connection while granted and was $(grep -h '^libei client disconnected ' /out/eis-revoke.log | cut -d' ' -f3-) by the compositor" \
     "R-GRD-ENABLE pass genuine gnome-remote-desktop 51 Desktop Sharing daemon with RDP on in its own settings: a FreeRDP client is refused while the user's rdp enable is off, streams once it is on, and is dropped ${grd_dropped_ms} ms after it is switched off; in the genuine grd binary, Handover is refused with every sharing switch on, Headless follows only rdp.headless and User also vnc" \
     'R-REMOTE-INDICATOR pass an admitted grd remote control session shows the Stop Screen Sharing panel button, absent before and after it' \

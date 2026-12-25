@@ -692,6 +692,13 @@ class Selection(unittest.TestCase):
             with self.subTest(run=run):
                 lanes = pr("crates/compositor/src/mutter/remote_desktop.rs", run=run)
                 self.assertTrue({"remote-security", "hotplug", "arch-package"} <= set(lanes))
+        # R-REMOTE-KEYMAP (#590): the session keymap members, on the bus
+        # and on the seat.
+        for path in ("crates/compositor/src/mutter/remote_keymap.rs",
+                     "crates/compositor/src/windows/remote_keymap.rs"):
+            for run in range(len(m.ROTATION)):
+                with self.subTest(path=path, run=run):
+                    self.assertTrue({"remote-security", "arch-package"} <= set(pr(path, run=run)))
         # V-STOCK-SOUND-* (#1733, #2365, #2441): only portal-security drives
         # stock Settings' Sound panel; the sources keep the lanes they had.
         for path in ("crates/shell-gtk/src/audio_state.rs", "crates/shell-gtk/src/sound_feedback.rs",
