@@ -672,7 +672,8 @@ inside the window's left edge at mid-height change by more than 40 grey
 levels on average, its centre (60 px or more from every edge) by under 4,
 and the stripes stay sharp. Then `backdrop_zoom` 2, set live, changes the
 centre by more than 40. Last `fresnel_angle` -90 with `fresnel_width` 6, set
-live, changes the left edge by more than 3 and the centre by under 4.
+live, changes the left edge by more than 3 and the centre by under 4. Then
+`reach` 200, set live, changes the left edge by more than 10.
 
 `scripts/tuna-gtk-shell-proof --color-filter-only --artifacts DIR` maps a
 window of three bands (red, green, blue) and reads them back from the

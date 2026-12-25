@@ -1178,6 +1178,11 @@ pub struct Runtime {
             Option<tuna_shell_control::features::refraction_sampling::RefractionSampling>,
         >,
     >,
+    /// The `refraction_shape` feature the shell sent, until the next tick
+    /// takes it.
+    refraction_shape_asked: std::rc::Rc<
+        std::cell::Cell<Option<tuna_shell_control::features::refraction_shape::RefractionShape>>,
+    >,
     /// The `static_blur` feature the shell sent, until the next tick
     /// applies it.
     static_blur_asked:
@@ -1469,6 +1474,7 @@ pub struct Runtime {
     tile_animation: Option<(u64, crate::animation::EaseRect, Duration)>,
     /// What the user did in scroll mode since the last tick (#2015).
     layout_events: crate::layout_events::LayoutEvents,
+    mosaic_events: crate::mosaic_events::MosaicEvents,
     /// Last strip-view spring step, for the per-frame time delta.
     strip_view_at: Duration,
     /// Time base for the animations above: real, or manual for proofs.
@@ -1983,6 +1989,12 @@ impl Runtime {
             asked.set(Some(lighting));
             tuna_shell_control::CommandStatus::Applied
         });
+        let refraction_shape_asked = std::rc::Rc::new(std::cell::Cell::new(None));
+        let asked = refraction_shape_asked.clone();
+        control.on_feature(move |shape, _locked| {
+            asked.set(Some(shape));
+            tuna_shell_control::CommandStatus::Applied
+        });
         let lock_effects_asked = std::rc::Rc::new(std::cell::Cell::new(None));
         let asked = lock_effects_asked.clone();
         control.on_feature(move |effects, _locked| {
@@ -2348,6 +2360,7 @@ impl Runtime {
             overview_window_blur_asked,
             refraction_sampling_asked,
             refraction_lighting_asked,
+            refraction_shape_asked,
             lock_effects_asked,
             blur_sources: BlurSources::default(),
             overview_blur: None,
@@ -2475,6 +2488,7 @@ impl Runtime {
             overview_progress_at: Duration::ZERO,
             tile_animation: None,
             layout_events: Default::default(),
+            mosaic_events: Default::default(),
             strip_view_at: Duration::ZERO,
             animation_clock: crate::animation_clock::AnimationClock::real(),
             scale: clamp_scale(session.scale),
@@ -7832,6 +7846,18 @@ impl Runtime {
         }
     }
 
+    /// What the user did in Mosaic mode since the last tick
+    /// (`MosaicEvent`), for its tour (#2015).
+    fn publish_mosaic_events(&mut self) {
+        let locked = self.is_locked();
+        let snapshot = self.manager.mosaic_snapshot();
+        for event in self.mosaic_events.observe(locked, snapshot) {
+            if let Err(error) = self.control.send_feature(&event) {
+                eprintln!("tuna-compositor: mosaic event not sent: {error}");
+            }
+        }
+    }
+
     /// The size of an X11 window being resized, for gnome-shell's resize
     /// popup (`ResizePopup`); never while locked.
     fn publish_resize_popup(&mut self) {
@@ -8698,6 +8724,12 @@ impl Runtime {
             // Repaint an idle desktop.
             self.active_at = Instant::now();
         }
+        if let Some(shape) = self.refraction_shape_asked.take() {
+            eprintln!("tuna-compositor: refraction shape: {shape:?}");
+            self.state.protocols.background_effects.set_shape(shape);
+            // Repaint an idle desktop.
+            self.active_at = Instant::now();
+        }
         if let Some(still) = self.static_blur_asked.take() {
             eprintln!("tuna-compositor: static blur: {still:?}");
             self.state.protocols.background_effects.set_static(still);
@@ -9250,6 +9282,7 @@ impl Runtime {
         self.publish_strip_view();
         self.publish_strip_minimap();
         self.publish_layout_events();
+        self.publish_mosaic_events();
         self.publish_panel_proximity();
         crate::grid_trace::stage(&self.state, "publish_panel_proximity");
         self.publish_resize_popup();

@@ -191,6 +191,18 @@ case "$1" in
                     done
                     exit 1
                 fi
+                if [ "$TUNA_GREF_TEST_MODE" = overview-hover-panel ]; then
+                    printf 'script %s\nGREF overview hover panel done\n' "$(printf '%s\n' "$@" | grep '^GREF_SCRIPT=')"
+                    exit 0
+                fi
+                if [ "$TUNA_GREF_TEST_MODE" = overview-hover-panel-error ]; then
+                    for arg in "$@"; do
+                        case "$arg" in
+                            *:/out:Z) printf '{"stage":"hover-leave","error":"fake hover boom"}\n' >"${arg%:/out:Z}/overview-hover-panel.json" ;;
+                        esac
+                    done
+                    exit 1
+                fi
                 if [ "$TUNA_GREF_TEST_MODE" = close-dialog-missing ]; then
                     printf 'GREF close dialog error: fake no dialog\n'
                     exit 0
@@ -842,6 +854,26 @@ node "$TMP/overview-transitions-tests.mjs" "$ROOT/tests/gnome-reference/overview
 echo 'image fake' >"$TMP/fake-transitions/image.txt"
 "$ROOT/scripts/tuna-overview-transitions-reference" --capture "$TMP/fake-transitions" \
     --out "$TMP/fake-transitions/reference.json" >/dev/null
+
+# --overview-hover-panel likewise.
+mkdir -p "$TMP/overview-hover-panel"
+TUNA_GREF_TEST_MODE=overview-hover-panel TUNA_GREF_TEST_DIR="$TMP/overview-hover-panel" \
+    PODMAN="$TMP/podman" "$ROOT/scripts/tuna-gnome-reference" \
+        --overview-hover-panel --out "$TMP/out-overview-hover-panel" >"$TMP/overview-hover-panel.stdout"
+grep -Fxq 'script GREF_SCRIPT=overview-hover-panel.js' "$TMP/out-overview-hover-panel/gnome-shell.log"
+check_failure_log swipe-motion 'GREF swipe motion done' --overview-hover-panel
+grep -Fq "capture incomplete (no 'GREF overview hover panel done')" "$TMP/swipe-motion.stderr"
+check_failure_log overview-hover-panel-error \
+    'overview-hover-panel.json: stage=hover-leave error=fake hover boom' --overview-hover-panel
+check_annotation overview-hover-panel-error 'overview-hover-panel.js stage=hover-leave: fake hover boom'
+[ "$(grep -c 'overview-hover-panel\.js' "$ROOT/tests/gnome-reference/run.sh")" = 2 ]
+grep -Fq -- '# --overview-hover-panel runs overview-hover-panel.js' "$TMP/help"
+mkdir "$TMP/fake-hover"
+node "$ROOT/scripts/lib/tuna-overview-hover-panel-tests.mjs" \
+    "$ROOT/tests/gnome-reference/overview-hover-panel.js" "$TMP/fake-hover"
+echo 'image fake' >"$TMP/fake-hover/image.txt"
+"$ROOT/scripts/tuna-overview-hover-panel-reference" --capture "$TMP/fake-hover" \
+    --out "$TMP/fake-hover/reference.json" >/dev/null
 
 # --pointer-a11y runs its own script, with motion, and needs its own marker.
 mkdir -p "$TMP/pointer-a11y"
@@ -1837,6 +1869,7 @@ python3 "$ROOT/scripts/lib/tuna-popup-motion-reference-tests.py"
 python3 "$ROOT/scripts/lib/tuna-message-motion-reference-tests.py"
 python3 "$ROOT/scripts/lib/tuna-shield-motion-reference-tests.py"
 python3 "$ROOT/scripts/lib/tuna-overview-transitions-reference-tests.py"
+python3 "$ROOT/scripts/lib/tuna-overview-hover-panel-reference-tests.py"
 python3 "$ROOT/scripts/lib/tuna-pointer-a11y-reference-tests.py"
 python3 "$ROOT/scripts/lib/tuna-ibus-candidates-reference-tests.py"
 python3 "$ROOT/scripts/lib/tuna-settings-scenes-reference-tests.py"

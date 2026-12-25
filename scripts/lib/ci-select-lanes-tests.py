@@ -130,6 +130,10 @@ class Selection(unittest.TestCase):
                      "scripts/tuna-overview-transitions-reference",
                      "scripts/lib/tuna-overview-transitions-reference-tests.py",
                      "tests/gnome-reference/overview-transitions.js",
+                     "scripts/tuna-overview-hover-panel-reference",
+                     "scripts/lib/tuna-overview-hover-panel-reference-tests.py",
+                     "scripts/lib/tuna-overview-hover-panel-tests.mjs",
+                     "tests/gnome-reference/overview-hover-panel.js",
                      "scripts/tuna-pointer-a11y-reference",
                      "scripts/lib/tuna-pointer-a11y-reference-tests.py",
                      "tests/gnome-reference/pointer-a11y.js",
@@ -470,6 +474,9 @@ class Selection(unittest.TestCase):
         for path in ("scripts/tuna-magnifier-proof", "scripts/lib/tuna-magnifier-probe.py",
                      "scripts/lib/tuna-magnifier-pixels.py", "scripts/lib/tuna-caret-probe.py"):
             self.assertEqual(pr(path), ["gtk-shell"], path)
+        # G-SWITCH-USER-LOCK is in the lock proof, whatever the rotation picks.
+        for run in range(len(m.ROTATION)):
+            self.assertIn("gtk-shell", pr("crates/shell-gtk/src/user_switch.rs", run=run))
         self.assertEqual(pr("scripts/lib/vm_unlock_wake.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_notify_lock.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_notify_app.py"), ["arch-package", "marlin-vm"])

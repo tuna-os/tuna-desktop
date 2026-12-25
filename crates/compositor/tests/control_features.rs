@@ -319,6 +319,41 @@ fn the_refraction_sampling_of_a_shell_reaches_the_compositor_as_sent() {
     assert_eq!(heard.take(), Some(sampling));
 }
 
+/// Blur my Shell's refraction shape (#1946), as the shell sends it.
+#[test]
+fn the_refraction_shape_of_a_shell_reaches_the_compositor_as_sent() {
+    use features::refraction_shape::{GlassShape, RefractionShape};
+    let mut rig = Rig::new();
+    let heard = std::rc::Rc::new(std::cell::Cell::new(None));
+    let sink = heard.clone();
+    rig.hub.on_feature(move |shape: RefractionShape, _| {
+        sink.set(Some(shape));
+        CommandStatus::Applied
+    });
+    let (mut shell, frames) = rig.connect(CURRENT_VERSION.minor);
+    let listed = frames.iter().any(|frame| {
+        matches!(frame, Message::Features { names } if names.iter().any(|n| n == "refraction_shape"))
+    });
+    assert!(listed, "{frames:?}");
+    let shape = RefractionShape {
+        applications: GlassShape {
+            refraction_style_milli: 500,
+            reach_milli: 100_000,
+            mirrored: true,
+            ..GlassShape::NEUTRAL
+        },
+        ..RefractionShape::default()
+    };
+    let body = features::encode(&shape).unwrap();
+    let answer = Message::CommandResult {
+        id: 1,
+        status: CommandStatus::Applied,
+    };
+    let sent = command(1, "refraction_shape", body);
+    assert_eq!(rig.exchange(&mut shell, &sent), [answer]);
+    assert_eq!(heard.take(), Some(shape));
+}
+
 /// Blur my Shell's refraction lighting (#1946), as the shell sends it.
 #[test]
 fn the_refraction_lighting_of_a_shell_reaches_the_compositor_as_sent() {

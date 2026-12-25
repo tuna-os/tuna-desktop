@@ -190,6 +190,32 @@ class HighContrastFrames(unittest.TestCase):
         self.assertIn("did not gain", self.text((26, 180)))
         self.assertIn("did not return", self.text((26, 255), (26, 255)))
 
+    def dash(self, fill, edge=None):
+        """A dash whose top edge is at y=20 on a #222226 backdrop."""
+        def pixel(x, y):
+            if y < 20:
+                return grey(35)
+            return grey(edge if edge is not None and y < 22 else fill)
+        return pixel
+
+    def test_the_dash_must_gain_an_edge_and_lose_it_again(self):
+        def check(off=None, on=None, again=None):
+            off = off or self.dash(56)
+            return CHECK.dash_problem(off, on or self.dash(37, 124), again or off, [10, 20, 60, 90])
+
+        self.assertIsNone(check())
+        self.assertIn("no outline", check(on=self.dash(37)))
+        self.assertIn("outlined with high contrast off", check(off=self.dash(56, 124)))
+        self.assertIn("did not return", check(again=self.dash(37, 124)))
+
+    def test_the_dash_is_placed_by_its_layer(self):
+        dash = {"namespace": "tuna-shell-dash", "rect": [400, 700, 480, 90]}
+        panel = {"namespace": "tuna-shell-panel", "rect": [0, 0, 1280, 32]}
+        self.assertEqual(CHECK.dash_rect({"layers": [panel, dash]}), [400, 700, 480, 90])
+        for layers in ([panel], [dash, dash]):
+            with self.assertRaisesRegex(ValueError, "dash layers"):
+                CHECK.dash_rect({"layers": layers})
+
     def test_popover_bounds_are_placed_by_the_compositors_popup(self):
         pane = {"role": "scroll pane", "showing": True, "bounds": [24, 24, 364, 400]}
         button = {"role": "button", "name": "Settings", "showing": True, "bounds": [74, 24, 38, 38]}
@@ -229,17 +255,21 @@ a11y_high_contrast_proof 3>&1 2>&1
         result = self.run_gate()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         lines = result.stdout.splitlines()
-        for surface in ("qs", "dialog"):
+        for surface in ("qs", "dialog", "overview"):
             start = lines.index(f"scrot high-contrast-{surface}-off.png")
             self.assertEqual(lines[start:start + 5], [
                 f"scrot high-contrast-{surface}-off.png", "set high-contrast true",
                 f"scrot high-contrast-{surface}-on.png", "reset high-contrast",
                 f"scrot high-contrast-{surface}-again.png"])
         self.assertEqual(lines.count("xdotool key Escape"), 2)
+        # A real key opens the overview, and closes it after its frames.
+        self.assertEqual(lines.count("xdotool key Super_L"), 2)
+        opened = lines.index("xdotool key Super_L")
+        self.assertLess(opened, lines.index("scrot high-contrast-overview-off.png"))
         self.assertEqual(lines[-1], "PASS G-A11Y-HIGH-CONTRAST")
 
     def test_either_frame_check_fails_the_gate(self):
-        for mode in ("controls", "text"):
+        for mode in ("controls", "text", "dash"):
             with self.subTest(mode=mode):
                 result = self.run_gate(mode)
                 self.assertEqual(result.returncode, 1, result.stdout + result.stderr)

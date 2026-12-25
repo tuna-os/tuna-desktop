@@ -2,7 +2,8 @@
 """Unit tests for the Nautilus cloud drive plugin on a stand-in bus.
 
 share/nautilus-python/extensions/tuna-clouddrive.py adds Open in Browser,
-Copy Link, Version History and Sharing to files below a cloud folder. A fake connection stands in for
+Copy Link, Version History and Sharing to files below a cloud folder, and Send to
+Cloud Drive to local files outside them. A fake connection stands in for
 org.tuna.CloudDrive here, so this needs neither PyGObject nor Nautilus. The
 real service, over a mock remote, is in crates/clouddrive/tests/contract.rs.
 
@@ -16,6 +17,7 @@ import importlib.util
 import io
 import os
 from pathlib import Path
+import tempfile
 import time
 import types
 import unittest
@@ -29,6 +31,7 @@ FILE = "/home/ada/Drive/docs/a.txt"
 LABELS = ["Open in Browser", "Copy Link"]
 HISTORY = "Version History…"
 SHARING = "Sharing…"
+SEND = "Send to Cloud Drive…"
 MENU = [*LABELS, HISTORY, SHARING]
 ERROR = "org.tuna.CloudDrive.Error."
 
@@ -557,6 +560,239 @@ class SharingTest(PluginTest):
             with mock.patch.object(self.bus, "call", side_effect=RuntimeError("s3cret")):
                 self.click(SHARING)
         self.assertNotIn("s3cret", log.getvalue())
+
+
+class SendTest(PluginTest):
+    """Real files; the folder chooser is a stand-in and the copy runs at once."""
+
+    def setUp(self):
+        super().setUp()
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.dir = Path(temporary.name).resolve()
+        self.drive, self.home = self.dir / "Drive", self.dir / "home"
+        for folder in (self.drive / "docs", self.home / "folder"):
+            folder.mkdir(parents=True)
+        self.source = self.file("home/s3cret.txt", "mine")
+        self.chosen, self.asked = None, []
+
+        def choose(start, chosen):
+            self.asked.append(start)
+            chosen(str(self.chosen))
+
+        for name, value in (("choose_folder", choose),
+                            ("in_background", lambda fn, *args: fn(*args))):
+            patcher = mock.patch.object(P, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        # GetState: the drive knows no item unless a test says so.
+        self.known, self.asked_state = {}, []
+
+        def call_sync(_name, _path, _interface, method, params, _reply, flags, timeout, _cancel):
+            self.assertEqual((method, flags), ("GetState", self.gio.DBusCallFlags.NO_AUTO_START))
+            self.assertGreater(timeout, 0)
+            [path] = params
+            self.asked_state.append(path)
+            answer = self.known.get(path, RemoteError(ERROR + "NotFound"))
+            if isinstance(answer, Exception):
+                raise answer
+            return types.SimpleNamespace(unpack=lambda: (answer,))
+
+        self.bus.call_sync = call_sync
+        self.log = io.StringIO()
+        for redirect in (contextlib.redirect_stderr, contextlib.redirect_stdout):
+            context = redirect(self.log)
+            context.__enter__()
+            self.addCleanup(context.__exit__, None, None, None)
+        self.start(str(self.drive))
+
+    def tearDown(self):
+        self.assertNotIn("s3cret", self.log.getvalue())
+
+    def file(self, name, content):
+        path = self.dir / name
+        path.write_text(content)
+        return path
+
+    def items(self, *paths):
+        infos = [p if isinstance(p, Info) else Info(str(p)) for p in paths]
+        return P.items_for([P.cloud_path(i) for i in infos], self.cloud)
+
+    def send(self, *sources, to=None):
+        """Click Send, choose a folder and return the notification."""
+        self.chosen = to or self.drive / "docs"
+        self.bus.calls.clear()
+        [item] = self.items(*(sources or [self.source]))
+        item.action()
+        [sent] = self.bus.named("Notify")
+        _app, _id, _icon, summary, body, _actions, _hints, _timeout = sent.params
+        for text in (summary, body):
+            self.assertNotIn("s3cret", text)
+            self.assertNotRegex(text.lower(), "uploaded|shared|[<>&]")
+        return body
+
+    def left_in(self, folder):
+        return sorted(p.name for p in folder.iterdir())
+
+    def test_local_regular_files_outside_the_drives_have_the_item(self):
+        other = self.file("home/b.txt", "b")
+        for paths in ([self.source], [self.source, other]):
+            self.assertEqual([item.label for item in self.items(*paths)], [SEND])
+
+    def test_other_selections_do_not_have_it(self):
+        link = self.home / "link"
+        link.symlink_to(self.source)
+        fifo = self.home / "fifo"
+        os.mkfifo(fifo)
+        inside = self.file("Drive/in.txt", "x")
+        for name, paths in {
+            "a symlink": [link],
+            "a pipe": [fifo],
+            "a folder": [Info(str(self.home / "folder"), directory=True)],
+            "a folder not said to be one": [self.home / "folder"],
+            "a missing file": [self.home / "missing"],
+            "not a file URI": [Info(str(self.source), scheme="sftp")],
+            "one of several is a link": [self.source, link],
+        }.items():
+            with self.subTest(name):
+                self.assertEqual([i.label for i in self.items(*paths)], [])
+        self.assertNotIn(SEND, [i.label for i in self.items(inside)])
+        self.assertNotIn(SEND, [i.label for i in self.items(self.source, inside)])
+        self.cloud.vanished(self.bus, P.NAME)
+        self.assertEqual(self.items(self.source), [])
+
+    def test_building_the_menu_calls_nothing(self):
+        self.bus.calls.clear()
+        self.gio.reset_mock()
+        self.items(self.source)
+        self.assertEqual((self.bus.calls, self.asked_state, self.asked), ([], [], []))
+        self.assertEqual(self.gio.mock_calls, [])
+
+    def test_with_several_drives_the_person_picks_one(self):
+        second = self.dir / "Second"
+        second.mkdir()
+        self.cloud.appeared(self.bus, P.NAME, ":1.8")
+        self.bus.answer("ListFolders", ([("Work", str(self.drive)), ("Home", str(second))],))
+        [item] = self.items(self.source)
+        self.assertEqual((item.label, item.action), (SEND, None))
+        self.assertEqual([child.label for child in item.children], ["Work", "Home"])
+        self.assertEqual(len({child.name for child in item.children}), 2)
+        self.chosen = second
+        item.children[1].action()
+        self.assertEqual(self.asked, [str(second)])
+        self.assertEqual(self.left_in(second), ["s3cret.txt"])
+
+    def test_the_files_are_copied_and_the_sources_stay(self):
+        other = self.file("home/b.txt", "b")
+        body = self.send(self.source, other, to=self.drive)
+        self.assertEqual(self.asked, [str(self.drive)])
+        self.assertEqual(self.left_in(self.drive), ["b.txt", "docs", "s3cret.txt"])
+        self.assertEqual((self.drive / "s3cret.txt").read_text(), "mine")
+        self.assertEqual((self.source.read_text(), other.read_text()), ("mine", "b"))
+        self.assertIn("2 files were copied to the drive folder", body)
+        self.assertIn("will upload at a later sync", body)
+
+    def test_the_copy_is_made_under_a_name_the_drive_leaves_alone(self):
+        links = []
+        real = os.link
+
+        def link(temporary, final):
+            links.append((Path(temporary), Path(final)))
+            real(temporary, final)
+
+        with mock.patch.object(P.os, "link", link):
+            self.send()
+        [(temporary, final)] = links
+        self.assertTrue(temporary.name.startswith(".goutputstream-"), temporary.name)
+        self.assertEqual(final, self.drive / "docs" / "s3cret.txt")
+        self.assertEqual(temporary.parent, final.parent)
+
+    def test_a_folder_outside_the_drives_is_refused(self):
+        beside = self.dir / "Drive2"
+        beside.mkdir()
+        escape = self.drive / "escape"
+        escape.symlink_to(beside)
+        for folder in (beside, escape, self.dir):
+            with self.subTest(folder=folder.name):
+                before = self.left_in(folder)
+                self.assertEqual(self.send(to=folder), P.NOT_A_DRIVE_MESSAGE)
+                self.assertEqual(self.left_in(folder), before)
+        self.assertEqual(self.asked_state, [])
+
+    def test_a_link_to_a_drive_folder_is_followed(self):
+        link = self.home / "shortcut"
+        link.symlink_to(self.drive / "docs")
+        self.send(to=link)
+        self.assertEqual(self.asked_state, [str(self.drive / "docs" / "s3cret.txt")])
+        self.assertEqual(self.left_in(self.drive / "docs"), ["s3cret.txt"])
+
+    def test_an_existing_name_is_kept(self):
+        existing = self.file("Drive/docs/s3cret.txt", "theirs")
+        other = self.file("home/b.txt", "b")
+        body = self.send(self.source, other)
+        self.assertEqual(existing.read_text(), "theirs")
+        self.assertEqual(self.left_in(self.drive / "docs"), ["b.txt", "s3cret.txt"])
+        self.assertIn("1 file was copied", body)
+        self.assertIn("1 file was not copied because the name is already taken", body)
+        existing.unlink()
+        existing.symlink_to(self.dir / "nowhere")
+        self.assertIn("already taken", self.send())
+        self.assertFalse((self.dir / "nowhere").exists())
+
+    def test_a_name_that_is_only_online_is_taken_too(self):
+        for state in ("online-only", "web-only"):
+            self.known = {str(self.drive / "docs" / "s3cret.txt"): state}
+            self.assertIn("already taken", self.send())
+            self.assertEqual(self.left_in(self.drive / "docs"), [])
+
+    def test_a_name_that_appears_during_the_copy_is_kept(self):
+        real = P.shutil.copyfileobj
+
+        def copy_and_race(source, target):
+            real(source, target)
+            self.file("Drive/docs/s3cret.txt", "theirs")
+
+        with mock.patch.object(P.shutil, "copyfileobj", copy_and_race):
+            self.assertIn("already taken", self.send())
+        self.assertEqual((self.drive / "docs" / "s3cret.txt").read_text(), "theirs")
+        self.assertEqual(self.left_in(self.drive / "docs"), ["s3cret.txt"])
+
+    def test_a_failed_copy_leaves_no_temporary_file(self):
+        unrelated = self.file("Drive/docs/.goutputstream-theirs", "x")
+
+        def broken(_source, target):
+            target.write(b"half")
+            raise OSError("s3cret")
+
+        with mock.patch.object(P.shutil, "copyfileobj", broken):
+            body = self.send()
+        self.assertIn("1 file could not be copied", body)
+        self.assertNotIn("will upload", body)
+        self.assertEqual(self.left_in(self.drive / "docs"), [unrelated.name])
+        self.assertEqual(self.source.read_text(), "mine")
+
+    def test_a_source_that_became_a_link_is_not_followed(self):
+        secret = self.file("home/other", "private")
+        [item] = self.items(self.source)
+        self.source.unlink()
+        self.source.symlink_to(secret)
+        self.chosen = self.drive
+        self.bus.calls.clear()
+        item.action()
+        self.assertIn("could not be copied", self.bus.named("Notify")[0].params[4])
+        self.assertEqual(self.left_in(self.drive), ["docs"])
+
+    def test_without_an_answer_about_the_name_nothing_is_copied(self):
+        self.known = {str(self.drive / "docs" / "s3cret.txt"):
+                      RemoteError("org.freedesktop.DBus.Error.ServiceUnknown")}
+        self.assertIn("could not be copied", self.send())
+        self.assertEqual(self.left_in(self.drive / "docs"), [])
+
+    def test_a_chooser_that_cannot_open_does_not_break_files(self):
+        with mock.patch.object(P, "choose_folder", side_effect=RuntimeError("s3cret")):
+            [item] = self.items(self.source)
+            item.action()
+        self.assertEqual(len(self.bus.named("Notify")), 1)
 
 
 class SharingWindowTest(unittest.TestCase):

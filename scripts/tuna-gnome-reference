@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Capture GNOME 51 itself in the states Tuna Desktop recreates, for pixel parity.
 #
-# Usage: tuna-gnome-reference [--message-motion | --motion | --overview-motion | --workspace-motion | --workspace-swipe | --swipe-motion | --desktop-motion | --transient-motion | --popup-motion | --shield-motion | --overview-transitions | --pointer-a11y | --ibus-candidates | --close-dialog | --keyring-prompt | --settings-scenes | --orca] [--out DIR]
+# Usage: tuna-gnome-reference [--message-motion | --motion | --overview-motion | --workspace-motion | --workspace-swipe | --swipe-motion | --desktop-motion | --transient-motion | --popup-motion | --shield-motion | --overview-transitions | --overview-hover-panel | --pointer-a11y | --ibus-candidates | --close-dialog | --keyring-prompt | --settings-scenes | --orca] [--out DIR]
 #
 # Builds tests/gnome-reference/Containerfile (Fedora 45, GNOME Shell
 # 51) with podman, runs gnome-shell headless at 1280x800 with
@@ -70,6 +70,13 @@
 # target/gnome-reference-overview-transitions);
 # scripts/tuna-overview-transitions-reference turns them into
 # tests/gnome-reference/overview-transitions-reference.json.
+# --overview-hover-panel runs overview-hover-panel.js: the pointer onto a window
+# preview in the window picker and off it, sampled at fixed animation times into
+# DIR/overview-hover-panel.json and frames (default DIR
+# target/gnome-reference-overview-hover-panel);
+# scripts/tuna-overview-hover-panel-reference turns them into
+# tests/gnome-reference/overview-hover-panel-reference.json. The panel
+# background cannot be frozen and is not captured.
 # --pointer-a11y runs pointer-a11y.js: the hover-click pie timer sampled at
 # fixed times and the click-type chooser, into DIR/pointer-a11y.json and frames
 # (default DIR target/gnome-reference-pointer-a11y);
@@ -126,13 +133,14 @@ while [ $# -gt 0 ]; do
         --message-motion) SCRIPT=message-motion.js; DONE='GREF message motion done'; shift ;;
         --shield-motion) SCRIPT=shield-motion.js; DONE='GREF shield motion done'; shift ;;
         --overview-transitions) SCRIPT=overview-transitions.js; DONE='GREF overview transitions done'; shift ;;
+        --overview-hover-panel) SCRIPT=overview-hover-panel.js; DONE='GREF overview hover panel done'; shift ;;
         --pointer-a11y) SCRIPT=pointer-a11y.js; DONE='GREF pointer a11y done'; shift ;;
         --ibus-candidates) SCRIPT=ibus-candidates.js; DONE='GREF ibus candidates done'; shift ;;
         --close-dialog) SCRIPT=close-dialog.js; DONE='GREF close dialog done'; shift ;;
         --keyring-prompt) SCRIPT=keyring-prompt.js; DONE='GREF keyring prompt done'; shift ;;
         --settings-scenes) SCRIPT=settings-scenes.js; DONE='GREF settings scenes done'; shift ;;
         --orca) SCRIPT=orca.js; DONE='GREF orca done'; shift ;;
-        --help|-h) sed -n '2,109p' "$0"; exit 0 ;;
+        --help|-h) sed -n '2,116p' "$0"; exit 0 ;;
         *) echo "tuna-gnome-reference: unknown argument $1" >&2; exit 1 ;;
     esac
 done
@@ -149,6 +157,7 @@ if [ -z "$OUT" ]; then
         message-motion.js) OUT="$ROOT/target/gnome-reference-message-motion" ;;
         shield-motion.js) OUT="$ROOT/target/gnome-reference-shield-motion" ;;
         overview-transitions.js) OUT="$ROOT/target/gnome-reference-overview-transitions" ;;
+        overview-hover-panel.js) OUT="$ROOT/target/gnome-reference-overview-hover-panel" ;;
         pointer-a11y.js) OUT="$ROOT/target/gnome-reference-pointer-a11y" ;;
         ibus-candidates.js) OUT="$ROOT/target/gnome-reference-ibus-candidates" ;;
         settings-scenes.js) OUT="$ROOT/target/gnome-reference-settings-scenes" ;;

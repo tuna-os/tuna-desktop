@@ -4,7 +4,7 @@
 
 **Status:** deviation
 
-**Owner:** Deliberate addition; only a sender that offers an `inline-reply` action or an `im.reply-with-text` button gets it. A direct `org.gtk.Notifications` caller gets it now. Not yet: sandboxed apps going through the portal, because xdg-desktop-portal removes `purpose` unless the backend reports interface version 2 and xdg-desktop-portal-gnome 51 does not, so the downstream backend patch (tuna-os/tunaos-packages) and a reply proven through the portal remain; KDE's `x-kde-reply-*` hints. Owner: shell; tracked in [#1981](https://github.com/tuna-os/tuna-desktop/issues/1981)
+**Owner:** Deliberate addition; only a sender that offers an `inline-reply` action or an `im.reply-with-text` button gets it. A direct `org.gtk.Notifications` caller gets it now. Sandboxed apps going through the portal get it only with the patched backend: xdg-desktop-portal removes `purpose` unless the backend reports Notification version 2. The downstream xdg-desktop-portal-gnome 51.0 RPM patch, merged in tuna-os/tunaos-packages ([PR #1518](https://github.com/tuna-os/tunaos-packages/pull/1518)), reports it on a session whose `XDG_CURRENT_DESKTOP` includes `Tuna`; with a stock backend they do not get the field. The patch does not cover Arch-based images, including Marlin. Not yet: KDE's `x-kde-reply-*` hints. Owner: shell; backend patch: [tunaos-packages#1511](https://github.com/tuna-os/tunaos-packages/issues/1511)
 
 **Tests:**
 
@@ -25,4 +25,4 @@
 The banner (`crates/shell-gtk/src/notify.rs`) swaps its buttons for a `GtkEntry`, so the active input method types into it, and holds the keyboard and the banner until the reply is sent or Escape collapses it;
 an update of the notification keeps the draft, and locking the session removes the field.
 For an `org.gtk.Notifications` reply button the text goes last in the parameter array: `ActivateAction` for an `app.` action, `ActionInvoked` (after the platform data) for any other (`crates/shell-host/src/gtk_notifications.rs`).
-The nested proofs type a reply into a banner of each kind and read the signal from the session bus; the second calls `org.gtk.Notifications` directly, so no end-to-end reply from a sandboxed app is claimed.
+The nested proofs type a reply into a banner of each kind and read the signal from the session bus; the second calls `org.gtk.Notifications` directly, so no end-to-end reply from a sandboxed app is proven: no nested proof takes a typed reply through the portal (G-GTK-NOTIFY-PORTAL goes through it for a plain button only), and the Ubuntu proof image uses a stock backend.
