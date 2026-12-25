@@ -58,7 +58,7 @@ scripts/tuna-agent screenshot
 cd runa && cargo test                  # state and views, without a display
 runa/parity target/debug runa/target/debug/runa-tuna --out target/runa-parity --check
 runa/accessible target/debug runa/target/debug/runa-tuna  # by role, name and keyboard
-runa/speech target/debug runa/target/debug/runa-tuna      # what Orca says; needs Orca 50
+runa/speech target/debug runa/target/debug/runa-tuna      # what Orca says; needs Orca 50; CI runs it
 runa/programs target/debug runa/target/debug/runa-tuna    # org.gnome.Shell, and keys of other programs
 runa/defaults target/debug runa/target/debug/runa-tuna    # with what Ohio switches on for everybody
 runa/effects target/debug runa/target/debug/runa-tuna     # what settings and keys have the compositor do

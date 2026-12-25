@@ -260,5 +260,27 @@ class RunaSettings(unittest.TestCase):
         self.assertIn("steps.settings.outcome == 'success'", self.steps[ids.index("parity")]["if"])
 
 
+class RunaSpeech(unittest.TestCase):
+    """runa/speech is the proof that Orca reads Runa (#2562), with the GTK shell's Orca."""
+
+    def setUp(self):
+        self.job = load("runa-gpu.yml")["jobs"].get("speech", {})
+        self.steps = self.job.get("steps", [])
+
+    def test_the_speech_job_runs_the_check(self):
+        runs = [step.get("run", "") for step in self.steps]
+        self.assertIn("runa/speech bin bin/runa-tuna speech-report", runs)
+        self.assertEqual(self.job["needs"], "build")
+        self.assertNotIn("continue-on-error", str(self.job))
+
+    def test_it_installs_the_gtk_shells_orca(self):
+        def install(steps):
+            return next((step["run"] for step in steps
+                         if step.get("name") == "Build and install pinned native Orca"), None)
+
+        gtk = install(load("ci.yml")["jobs"]["orca-speech"]["steps"])
+        self.assertEqual(install(self.steps), gtk.replace("orca-speech-artifacts", "speech-report"))
+
+
 if __name__ == "__main__":
     unittest.main()
