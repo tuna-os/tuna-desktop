@@ -1666,3 +1666,45 @@ fn pointer_enters_the_subsurface_taking_input_under_it() {
     assert_eq!(enter_at(&mut f, 40, 40), Some(popover.id().protocol_id()));
     assert_eq!(enter_at(&mut f, 40, 150), toplevel);
 }
+
+#[test]
+fn only_a_menu_lifts_its_shell_surface_above_the_dash() {
+    // #3073: an input method's candidate popup or a tooltip takes no
+    // grab, and left the app grid stacked over the dash.
+    let mut f = shell_fixture();
+    let (grid, grid_role) = map_named_layer(
+        &mut f,
+        ClientLayer::Top,
+        tuna_shell_control::APP_GRID_NAMESPACE,
+        ClientKeyboard::None,
+    );
+    let (dash, _dash_role) = map_named_layer(
+        &mut f,
+        ClientLayer::Top,
+        tuna_shell_control::DASH_NAMESPACE,
+        ClientKeyboard::None,
+    );
+    let order = |f: &Fixture| -> Vec<u32> {
+        tuna_compositor::layer::layer_layout(&f.comp.state)
+            .iter()
+            .map(|(surface, _, _)| {
+                smithay::reexports::wayland_server::Resource::id(surface).protocol_id()
+            })
+            .collect()
+    };
+    let (grid, dash) = (grid.id().protocol_id(), dash.id().protocol_id());
+
+    let (tooltip_surface, tooltip) = open_popup_on(&mut f, Some(&grid_role), false);
+    assert_eq!(order(&f), [grid, dash], "a popup without a grab");
+    tooltip.destroy();
+    tooltip_surface.destroy();
+    f.client.popup_configure = None;
+    sync(&mut f);
+
+    let (_menu_surface, menu) = open_popup_on(&mut f, Some(&grid_role), true);
+    assert_eq!(order(&f), [dash, grid], "a menu draws over the dash");
+    menu.destroy();
+    sync(&mut f);
+    sync(&mut f);
+    assert_eq!(order(&f), [grid, dash], "closed again");
+}

@@ -515,7 +515,7 @@ fn layer_order(layer: Layer) -> u8 {
 /// controls before the dash (overviewControls.js), so the app grid slides
 /// up from below the monitor behind the dash. Menus draw with their
 /// surface (the grid's, or a search result's), so while a surface
-/// `has_popup` it goes above the dash.
+/// `has_menu` it goes above the dash.
 /// GNOME Shell keeps the panel and its menus above the overview
 /// (layout.js puts the panel box in the chrome over the overview
 /// group), but on the Top layer the overview's surfaces (search, dash,
@@ -523,10 +523,10 @@ fn layer_order(layer: Layer) -> u8 {
 /// not the date menu or quick settings hanging off the bar, were drawn
 /// on top. Popups draw with their parent ([`layer_layout`]'s callers),
 /// so raising the bar raises its menus too.
-fn stack_rank(layer: Layer, namespace: &str, has_popup: bool) -> (u8, u8) {
+fn stack_rank(layer: Layer, namespace: &str, has_menu: bool) -> (u8, u8) {
     let within = match namespace {
         _ if is_top_bar_namespace(namespace) => 3,
-        _ if has_popup => 2,
+        _ if has_menu => 2,
         tuna_shell_control::DASH_NAMESPACE => 1,
         _ => 0,
     };
@@ -554,13 +554,24 @@ pub fn layer_layout(state: &State) -> Vec<(WlSurface, (i32, i32), Layer)> {
             .iter()
             .find(|record| &record.surface == surface)
             .map_or("", |record| record.namespace.as_str());
-        let has_popup = PopupManager::popups_for_surface(surface).next().is_some();
-        stack_rank(*layer, namespace, has_popup)
+        stack_rank(*layer, namespace, has_menu(state, surface))
     });
     placed
         .into_iter()
         .map(|(surface, origin, layer, _)| (surface, origin, layer))
         .collect()
+}
+
+/// Whether a menu is open on `surface`: a popup holding the grab. An
+/// input method's candidate popup stays tracked on a surface while it
+/// shows nothing, and neither it nor a tooltip takes a grab (#3073).
+fn has_menu(state: &State, surface: &WlSurface) -> bool {
+    PopupManager::popups_for_surface(surface).any(|(popup, _)| {
+        state
+            .popup_grab
+            .iter()
+            .any(|grabbed| grabbed.wl_surface() == popup.wl_surface())
+    })
 }
 
 /// Where a mapped layer surface sits, in view or not: a top bar
