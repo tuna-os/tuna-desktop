@@ -38,7 +38,8 @@
 //! - It takes the pointer where its input region covers it, and nothing
 //!   else: no keyboard focus (`window.c` `meta_window_focus` refuses an
 //!   override-redirect window; the client's grabs route keys on the X
-//!   side), no frame, no model entry, so no window-list, overview,
+//!   side; the one exception is a locking Xwayland keyboard grab, see
+//!   [`crate::xwayland_grab`]), no frame, no model entry, so no window-list, overview,
 //!   switcher or workspace entry, and no tiling.
 //!
 //! One thing goes beyond Mutter. An X11 pointer grab promises the client
@@ -392,6 +393,63 @@ impl WindowManager {
         // what is under it.
         self.pointer_scene_dirty.set(true);
         true
+    }
+
+    /// Whether something above an Xwayland grab has the keyboard: the
+    /// lock screen, the overview, a shell dialog or menu (a system-modal
+    /// prompt among them), an application's popup grab or the close
+    /// dialog.
+    fn x11_grab_overruled(&self, state: &State) -> bool {
+        self.session_locked
+            || self.overview_open
+            || self.overview_held.is_some()
+            || self.close_dialog_held.is_some()
+            || state.popup_grab_active()
+            || crate::layer::exclusive_keyboard_layer(state).is_some()
+    }
+
+    /// The surface a locking grab is to hold the keyboard on now: an
+    /// override-redirect window that shows.
+    fn x11_grab_lock_target(&self, state: &State) -> Option<WlSurface> {
+        if self.x11_grab_overruled(state) {
+            return None;
+        }
+        let locked = state.protocols.xwayland_grabs.lock_surface()?;
+        self.x11_unmanaged_entries()
+            .into_iter()
+            .any(|(surface, _)| surface == locked)
+            .then_some(locked)
+    }
+
+    /// Whether the keyboard is held by a locking grab, so that a change
+    /// of the focus window must not move it.
+    pub(super) fn x11_grab_lock_holds(&self, state: &State) -> bool {
+        self.x11_grab_lock.is_some() && self.x11_grab_lock_target(state) == self.x11_grab_lock
+    }
+
+    /// Mutter's `meta_xwayland_keyboard_grab_get_focus_surface` and
+    /// `meta_xwayland_keyboard_grab_focus`: the keyboard goes to the
+    /// locking grab's window and returns to the focus window once the
+    /// grab lets go; whatever takes the keyboard above the grab ends it.
+    pub(super) fn reconcile_x11_grab_lock(&mut self, state: &mut State) {
+        if self.x11_grab_overruled(state) {
+            state.protocols.xwayland_grabs.end_locks();
+        }
+        let Some(keyboard) = self.keyboard.clone() else {
+            return;
+        };
+        if let Some(surface) = self.x11_grab_lock_target(state) {
+            if keyboard.current_focus().as_ref() != Some(&surface) {
+                keyboard.set_focus(state, Some(surface.clone()), SERIAL_COUNTER.next_serial());
+                state.sync_selection_focus(Some(&surface));
+            }
+            self.x11_grab_lock = Some(surface);
+        } else if let Some(held) = self.x11_grab_lock.take() {
+            // Whoever took the keyboard over keeps it.
+            if !self.session_locked && keyboard.current_focus().is_none_or(|focus| focus == held) {
+                self.apply_focus_raise(state, self.model.focused(), false);
+            }
+        }
     }
 
     /// The unmanaged windows as the state file lists them, bottom to

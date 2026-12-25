@@ -4,7 +4,7 @@
 
 **Status:** partial
 
-**Owner:** Remaining: explicit sync on a physical GPU (emulated virgl timeline syncobjs and feedback are proven by V-SYNCOBJ without virtio QMP surface capture; physical GPU drivers remain hardware-only), direct scanout of a fullscreen client and its dmabuf scanout tranche are off by default (`TUNA_DIRECT_SCANOUT=1`) and unmeasured on a GPU, as is the cursor plane (#1045; the tool for both, D-SCANOUT-COST and D-CURSOR-COST, is proven on vkms only, and the [GPU run](../testing/nested-proofs.md#measuring-direct-scanout-on-a-physical-gpu) remains), async page flips on a physical GPU (`TUNA_TEARING_CONTROL=1`, beyond GNOME 51; vkms has none; #2660), Mutter's `xwayland-allow-grabs` focus lock for override-redirect windows (Tuna Desktop shows none); the colour protocols are tracked under P-DS-03. DRM lease: leasing a real VR headset (`non-desktop`) is hardware-only and unqualified; per-GPU lease devices on multi-GPU systems are not implemented (Tuna Desktop drives one DRM device). Text-input v2 never sends action, language or preedit_hint (Mutter sends no language and no reachable action; preedit hints need IBus attributes input-method-v2 lacks). Toplevel drag: no move in scroll mode, no Firefox tab-detach proof, and Chromium proven nested only, not on native hardware
+**Owner:** Remaining: explicit sync on a physical GPU (emulated virgl timeline syncobjs and feedback are proven by V-SYNCOBJ without virtio QMP surface capture; physical GPU drivers remain hardware-only), direct scanout of a fullscreen client and its dmabuf scanout tranche are off by default (`TUNA_DIRECT_SCANOUT=1`) and unmeasured on a GPU, as is the cursor plane (#1045; the tool for both, D-SCANOUT-COST and D-CURSOR-COST, is proven on vkms only, and the [GPU run](../testing/nested-proofs.md#measuring-direct-scanout-on-a-physical-gpu) remains), async page flips on a physical GPU (`TUNA_TEARING_CONTROL=1`, beyond GNOME 51; vkms has none; #2660); the colour protocols are tracked under P-DS-03. DRM lease: leasing a real VR headset (`non-desktop`) is hardware-only and unqualified; per-GPU lease devices on multi-GPU systems are not implemented (Tuna Desktop drives one DRM device). Text-input v2 never sends action, language or preedit_hint (Mutter sends no language and no reachable action; preedit hints need IBus attributes input-method-v2 lacks). Toplevel drag: no move in scroll mode, no Firefox tab-detach proof, and Chromium proven nested only, not on native hardware
 
 **Tests:**
 
@@ -111,6 +111,13 @@
 - proof:G-SYNCOBJ
 - proof:V-SYNCOBJ
 - proof:G-XWAYLAND-GRAB
+- proof:G-XWAYLAND-GRAB-LOCK
+- cargo:without_xwayland_allow_grabs_an_override_redirect_grab_takes_no_focus
+- cargo:a_denied_window_is_never_locked_onto
+- cargo:an_allowed_grab_locks_focus_until_the_grab_is_destroyed
+- cargo:unmapping_or_destroying_the_locked_window_gives_the_keyboard_back
+- cargo:super_escape_ends_the_focus_lock
+- cargo:the_lock_screen_keeps_its_keys_and_ends_the_focus_lock
 - cargo:xwayland_grabs_follow_mutters_access_rules_end_to_end
 - cargo:the_xwayland_keyboard_grab_global_is_hidden_from_ordinary_clients
 - cargo:mutters_default_list_grants_its_viewers_by_class_or_instance
@@ -189,6 +196,9 @@ zwp_xwayland_keyboard_grab_manager_v1 1 is offered to Xwayland only (Mutter's gl
 rules are Mutter's built-in list plus `org.gnome.mutter.wayland xwayland-grab-access-rules`, GLib globs on WM_CLASS class or instance.
 A granted grab inhibits shortcuts on its surface;
 Super+Escape ends it.
+With `org.gnome.mutter.wayland xwayland-allow-grabs` true (default false), a granted grab on an override-redirect window also locks keyboard focus on it, as `meta_xwayland_grab_should_lock_focus` ([meta-xwayland-grab-keyboard.c](https://gitlab.gnome.org/GNOME/mutter/-/blob/51.0/src/wayland/meta-xwayland-grab-keyboard.c)): the focus window is unchanged, and the lock ends with the grab or its window, on Super+Escape, or when the lock screen, overview, a shell dialog or menu, a popup grab or the close dialog takes the keyboard.
+Headless real-X11-client tests cover off, allowed, denied, unmap, destroy, Super+Escape and lock screen;
+in the nested session G-XWAYLAND-GRAB-LOCK has an override-redirect X11 window's grab get no real key with the key false, and a key and a Super tap with it true, until Super+Escape.
 A real Xwayland and X11 client exercise it in the check job;
 in the nested session G-XWAYLAND-GRAB has an X11 remote-viewer's `XGrabKeyboard` take a real Super tap with the overview shut until Super+Escape, while XTerm's grab is refused and Super opens the overview.
 Toplevel drag is proven by headless real-client tests and in the nested session by G-TOPLEVEL-DRAG (a real pointer drag: a toplevel attached unmapped shows at the pointer less its offset and follows it; a release over nothing sends `dnd_drop_performed` then `cancelled` and leaves it where it fell);
