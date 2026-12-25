@@ -229,7 +229,8 @@ its own issue. In order; those marked † handle passwords or authorisation.
    waits, and is to be filed again if the project decides under ADR 0018's bar that Runa goes on.
 6. **† Move location and the three consent prompts,** which share one view: a question, Deny and Allow.
    The location service now lives in `tuna-shell-agents` (`crates/shell-agents/src/location.rs`),
-   and so does the shortcuts consent (`crates/shell-agents/src/shortcut_consent.rs`).
+   and so do the shortcuts consent (`crates/shell-agents/src/shortcut_consent.rs`) and the
+   clipboard history consent (`crates/shell-agents/src/clipboard_consent.rs`).
 7. **Runa: use the crate** in place of the files included by path. On the branch, after each move.
 
 ## Rulings

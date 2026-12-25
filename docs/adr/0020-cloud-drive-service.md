@@ -764,18 +764,18 @@ itself. A sandboxed app must not be given this bus name.
 [security reviews](#security-review) with required changes**, which are in the
 text below. Of it, these are implemented: `ListShareIds`, `FindRecipients`, the
 three `Request…` members as far as their arguments and the rules that refuse
-without a dialog, the compositor's `org.tuna.Shell.Identity` and the shell's
-logic (`crates/shell-host/src/share_prompt.rs`). That logic is when a dialog may
-show and count as a yes, the checks of a request, the dialog's content as data,
-the link offer's state and the delay; nothing calls it or the identity interface
-yet. Nothing serves `org.tuna.Shell.SharePrompter1`, and there is no dialog on
-screen, caller check or `DeclareBusName` wiring in the shell. **Confirmation and
-sending are not implemented**: the service has no client of the compositor or a
-prompter, so a request that passes the rules is always `NoConfirmation`, and it
-sends only reading requests. Also missing in the service are the busy and pause
-rules, the checks after a yes and after sending, and public links. Code that
-creates, changes or removes a
-share needs its own security review, and must meet the review's
+without a dialog, the compositor's `org.tuna.Shell.Identity`, the shell's logic
+(`crates/shell-host/src/share_prompt.rs`) and the shell's check of its caller
+(`share_prompt/caller.rs`). That logic is when a dialog may show and count as a
+yes, the checks of a request, the dialog's content as data, the link offer's
+state and the delay. Nothing calls the logic, the check or the identity interface
+yet. Nothing serves `org.tuna.Shell.SharePrompter1`, and there is no dialog or
+link offer on screen. **Confirmation and sending are not implemented**: the
+service has no client of the compositor or a prompter, so a request that passes
+the rules is always `NoConfirmation`, and it sends only reading requests. Also
+missing in the service are the busy and pause rules, the checks after a yes and
+after sending, and public links. Code that creates, changes or removes a share
+needs its own security review, and must meet the review's
 [conditions](#conditions), before it merges.
 
 *Requests.* The service has these members. None of them answers a
