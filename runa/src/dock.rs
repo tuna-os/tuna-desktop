@@ -6,11 +6,14 @@ use std::time::{Duration, Instant};
 
 use adw::shell::{DashLook, Mark};
 use gio::prelude::*;
-use rune::ScreenEdge;
+use rune::{DisplayTarget, ScreenEdge};
+use tuna_shell_control::OutputInfo;
 use tuna_shell_control::gsettings::settings;
 
 use crate::core::has;
+use crate::dock_outputs::dock_outputs;
 use crate::session::Same;
+use crate::spot::{Screen, Spot};
 
 const SCHEMA: &str = "org.tuna.shell.dock";
 /// Dash to Dock, and Ubuntu's fork of it. One that the user has turned on turns this on.
@@ -104,6 +107,8 @@ pub struct Prefs {
     pub marks: Marks,
     pub needs_pressure: bool,
     pub pressure: u32,
+    /// On every monitor.
+    pub everywhere: bool,
 }
 
 impl Default for Prefs {
@@ -137,6 +142,7 @@ impl Default for Prefs {
             marks: None,
             needs_pressure: true,
             pressure: 100,
+            everywhere: false,
         }
     }
 }
@@ -238,6 +244,7 @@ impl Prefs {
             needs_pressure: flag("require-pressure-to-show", d.needs_pressure),
             pressure: number("pressure-threshold")
                 .map_or(d.pressure, |v| v.clamp(1.0, 2000.0).round() as u32),
+            everywhere: flag("multi-monitor", d.everywhere),
         })
     }
 
@@ -290,19 +297,40 @@ pub struct Place {
 #[derive(Clone, Debug, PartialEq)]
 pub struct View {
     pub prefs: Prefs,
+    pub places: Same<Vec<Place>>,
+    /// One for each monitor that has one. The overview's dash is the first.
+    pub docks: Vec<One>,
+}
+
+/// The dock of one monitor.
+#[derive(Clone, Debug, PartialEq)]
+pub struct One {
+    pub on: Spot,
     pub shown: bool,
     /// The edge of the screen brings it back.
     pub strip: bool,
-    pub places: Same<Vec<Place>>,
+}
+
+#[cfg(test)]
+impl View {
+    /// One dock, on this monitor.
+    pub fn alone(prefs: Prefs, on: Spot) -> Self {
+        let (shown, strip) = (true, false);
+        Self {
+            prefs,
+            places: Same::new(Vec::new()),
+            docks: vec![One { on, shown, strip }],
+        }
+    }
 }
 
 /// What its surfaces tell.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Do {
-    /// The pointer came onto the dock or left it.
-    Over(bool),
+    /// The pointer came onto the dock of this monitor or left it.
+    Over(Option<String>, bool),
     /// The same for the edge of the screen.
-    AtEdge(bool),
+    AtEdge(Option<String>, bool),
     Click {
         app: String,
         middle: bool,
@@ -420,9 +448,25 @@ pub struct Dock {
     own: Option<gio::Settings>,
     shell: Option<gio::Settings>,
     prefs: Option<Prefs>,
+    /// The connector of the monitor it is on, unless it is on all of them.
+    preferred: String,
     places: Same<Vec<Place>>,
+    /// The connectors of the monitors there are.
+    outputs: Vec<String>,
     /// By monitor.
     overlaps: BTreeMap<String, Overlap>,
+    docks: Vec<State>,
+    /// Windows the dock has minimized. They stay the active ones for the compositor until there is
+    /// another.
+    minimized: Vec<u64>,
+    /// What the compositor knows of the pressure: for which connection, and how much.
+    told: Option<(u64, u32)>,
+}
+
+/// Whether the dock of one monitor is there, and why.
+#[derive(Default)]
+struct State {
+    on: Spot,
     overlap: Overlap,
     over: bool,
     at_edge: bool,
@@ -431,11 +475,6 @@ pub struct Dock {
     /// `None` as long as nobody knows where it is.
     shown: Option<bool>,
     waits: Option<(bool, Instant)>,
-    /// Windows the dock has minimized. They stay the active ones for the compositor until there is
-    /// another.
-    minimized: Vec<u64>,
-    /// What the compositor knows of the pressure: for which connection, and how much.
-    told: Option<(u64, u32)>,
 }
 
 impl Dock {
@@ -469,13 +508,69 @@ impl Dock {
     /// Whether the settings have changed.
     pub fn read(&mut self) -> bool {
         let prefs = Prefs::read(self.own.as_ref(), self.shell.as_ref());
+        let own = self.own.as_ref();
+        let own = own.filter(|s| has(s, "preferred-monitor-by-connector"));
+        let preferred = own.map(|s| s.string("preferred-monitor-by-connector").into());
+        self.preferred = preferred.unwrap_or_else(|| "primary".into());
         if prefs == self.prefs {
             return false;
         }
         self.prefs = prefs;
         // It is shown where it is now, so that the compositor knows which windows are there.
-        (self.shown, self.waits) = (None, None);
+        for dock in &mut self.docks {
+            (dock.shown, dock.waits) = (None, None);
+        }
         true
+    }
+
+    /// Puts a dock on each monitor that is to have one. `outputs` are those of the compositor and
+    /// `screens` those a surface can be put on; `screen` is how big the primary one is.
+    pub fn place(&mut self, outputs: &[OutputInfo], screens: &[Screen], screen: (f32, f32)) {
+        let known = |name: &str| screens.iter().find(|s| s.name == name);
+        let all = outputs.iter().filter(|o| known(&o.name).is_some());
+        let all: Vec<_> = all.map(|o| (o.name.clone(), o.primary)).collect();
+        let everywhere = self.prefs.is_some_and(|p| p.everywhere);
+        let primary = outputs.iter().find(|o| o.primary).or(outputs.first());
+        let from = primary.and_then(|o| known(&o.name)).map(|s| s.at);
+        let spot = |name: String| {
+            let output = outputs.iter().find(|o| o.name == name)?;
+            let on = known(&name)?;
+            let [x, y] = from.unwrap_or(on.at);
+            let bare = primary.is_some_and(|p| p.name != name);
+            // One that needn't be told from others stays where the compositor puts the shell.
+            let target = match everywhere || bare {
+                true => on.target.clone(),
+                false => DisplayTarget::Primary,
+            };
+            Some(Spot {
+                target,
+                at: [on.at[0] - x, on.at[1] - y],
+                size: (output.width as f32, output.height as f32),
+                bare,
+                output: Some(name),
+            })
+        };
+        let to = dock_outputs(everywhere, &self.preferred, &all).into_iter();
+        let mut to: Vec<Spot> = to.filter_map(spot).collect();
+        if to.is_empty() {
+            to.push(Spot {
+                output: primary.map(|o| o.name.clone()),
+                ..Spot::primary(screen)
+            });
+        }
+        // What is said of a monitor can come before the monitor.
+        let there: Vec<_> = outputs.iter().map(|o| o.name.clone()).collect();
+        for gone in self.outputs.iter().filter(|o| !there.contains(o)) {
+            self.overlaps.remove(gone);
+        }
+        self.outputs = there;
+        let mut old = std::mem::take(&mut self.docks);
+        let keep = |on: Spot| {
+            let at = old.iter().position(|d| d.on.output == on.output);
+            let kept = at.map(|at| old.swap_remove(at)).unwrap_or_default();
+            State { on, ..kept }
+        };
+        self.docks = to.into_iter().map(keep).collect();
     }
 
     pub fn prefs(&self) -> Option<Prefs> {
@@ -490,18 +585,28 @@ impl Dock {
         self.overlaps.insert(output, overlap);
     }
 
-    pub fn pushed(&mut self, output: &str, primary: Option<&str>) {
-        self.pressed |= primary.is_none_or(|p| p == output);
+    pub fn pushed(&mut self, output: &str) {
+        for dock in &mut self.docks {
+            dock.pressed |= dock.on.output.as_ref().is_none_or(|o| o == output);
+        }
     }
 
-    pub fn point(&mut self, over: bool) {
-        self.over = over;
-        // Pushing against the edge brings it until the pointer leaves the dock.
-        self.pressed &= over;
+    fn on(&mut self, output: &Option<String>) -> Option<&mut State> {
+        self.docks.iter_mut().find(|d| d.on.output == *output)
     }
 
-    pub fn point_at_edge(&mut self, on: bool) {
-        self.at_edge = on;
+    pub fn point(&mut self, output: &Option<String>, over: bool) {
+        if let Some(dock) = self.on(output) {
+            dock.over = over;
+            // Pushing against the edge brings it until the pointer leaves the dock.
+            dock.pressed &= over;
+        }
+    }
+
+    pub fn point_at_edge(&mut self, output: &Option<String>, on: bool) {
+        if let Some(dock) = self.on(output) {
+            dock.at_edge = on;
+        }
     }
 
     /// Notes that these windows were minimized here, or brought back.
@@ -523,6 +628,50 @@ impl Dock {
         (self.told.replace(now) != Some(now)).then_some(now.1)
     }
 
+    /// Shows or hides them, and says when to look again. `held` is where a menu is open.
+    pub fn follow(
+        &mut self,
+        time: Instant,
+        overview: bool,
+        held: Option<&Spot>,
+    ) -> Option<Duration> {
+        let p = self.prefs?;
+        let waits = self.docks.iter_mut().enumerate().filter_map(|(i, dock)| {
+            let own = dock.on.output.as_ref();
+            let overlap = match own {
+                Some(own) => self.overlaps.get(own),
+                None => self
+                    .overlaps
+                    .values()
+                    .next()
+                    .filter(|_| self.overlaps.len() == 1),
+            };
+            dock.overlap = overlap.copied().unwrap_or_default();
+            let held = held.is_some_and(|h| h.output == dock.on.output);
+            dock.follow(&p, time, overview, held, i > 0)
+        });
+        waits.min()
+    }
+
+    pub fn view(&self) -> Option<View> {
+        let prefs = self.prefs?;
+        let one = |dock: &State| {
+            let shown = dock.shown.unwrap_or(true);
+            One {
+                on: dock.on.clone(),
+                shown,
+                strip: !shown && edge_reveals(&prefs, dock.overlap),
+            }
+        };
+        Some(View {
+            prefs,
+            places: self.places.clone(),
+            docks: self.docks.iter().map(one).collect(),
+        })
+    }
+}
+
+impl State {
     fn now(&self, p: &Prefs, overview: bool, held: bool) -> Now {
         let edge = match p.autohide && p.needs_pressure {
             true => self.pressed,
@@ -536,12 +685,15 @@ impl Dock {
         }
     }
 
-    fn put(&mut self, shown: bool) {
+    fn put(&mut self, shown: bool, other: bool) {
         let known = self.shown.replace(shown);
         self.waits = None;
         if known != Some(shown) {
             let now = if shown { "shown" } else { "hidden" };
-            eprintln!("{}: dock {now}", crate::NAME);
+            match self.on.output.as_ref().filter(|_| other) {
+                Some(output) => eprintln!("{}: dock {now} on {output}", crate::NAME),
+                None => eprintln!("{}: dock {now}", crate::NAME),
+            }
         }
         if shown {
             self.at_edge = false;
@@ -552,28 +704,20 @@ impl Dock {
 
     /// Shows or hides it, and says when to look again. The pointer has to rest at the edge for a
     /// while and to be gone for a while; everything else is followed at once.
-    pub fn follow(
+    fn follow(
         &mut self,
+        p: &Prefs,
         time: Instant,
-        primary: Option<&str>,
         overview: bool,
         held: bool,
+        other: bool,
     ) -> Option<Duration> {
-        let p = self.prefs?;
-        self.overlap = match (
-            primary.and_then(|o| self.overlaps.get(o)),
-            self.overlaps.len(),
-        ) {
-            (Some(own), _) => *own,
-            (None, 1) => self.overlaps.values().next().copied().unwrap_or_default(),
-            _ => Overlap::default(),
-        };
-        let now = self.now(&p, overview, held);
-        let want = wants_shown(&p, now);
+        let now = self.now(p, overview, held);
+        let want = wants_shown(p, now);
         if self.shown.is_none() {
             // The compositor has to learn where it is.
             let waits = self.waits;
-            self.put(true);
+            self.put(true, other);
             self.waits = waits;
         }
         let shown = self.shown == Some(true);
@@ -593,22 +737,11 @@ impl Dock {
             }
         };
         if until <= time {
-            self.put(want);
+            self.put(want, other);
             return None;
         }
         self.waits = Some((want, until));
         Some(until - time)
-    }
-
-    pub fn view(&self) -> Option<View> {
-        let prefs = self.prefs?;
-        let shown = self.shown.unwrap_or(true);
-        Some(View {
-            prefs,
-            shown,
-            strip: !shown && edge_reveals(&prefs, self.overlap),
-            places: self.places.clone(),
-        })
     }
 }
 
@@ -674,15 +807,50 @@ pub fn watch_places(changed: impl Fn() + Clone + 'static) -> Option<gio::FileMon
 
 #[cfg(test)]
 mod tests {
+    use rune::DisplayId;
+
     use super::*;
 
     fn dock(change: impl FnOnce(&mut Prefs)) -> Dock {
         let mut prefs = Prefs::default();
         change(&mut prefs);
-        Dock {
+        let mut dock = Dock {
             prefs: Some(prefs),
+            preferred: "primary".into(),
             ..Dock::default()
-        }
+        };
+        plug(&mut dock, &["DP-1", "DP-2"]);
+        dock
+    }
+
+    /// These are the monitors now, the primary one first and each at the right of the one before.
+    fn plug(dock: &mut Dock, names: &[&str]) {
+        let all = names.iter().enumerate().map(|(i, name)| {
+            let output = OutputInfo {
+                name: (*name).into(),
+                width: 1280,
+                height: 800,
+                primary: i == 0,
+            };
+            let screen = Screen {
+                name: (*name).into(),
+                target: DisplayTarget::Id(DisplayId::from_raw(i as u64)),
+                at: [1280.0 * i as f32, 0.0],
+            };
+            (output, screen)
+        });
+        let (outputs, screens): (Vec<_>, Vec<_>) = all.unzip();
+        dock.place(&outputs, &screens, (1280.0, 800.0));
+    }
+
+    /// Where there are docks, and in capitals where they can be seen.
+    fn seen(dock: &Dock) -> String {
+        let docks = dock.view().map(|v| v.docks).unwrap_or_default();
+        let one = |d: &One| {
+            let name = d.on.output.clone().unwrap_or_default();
+            if d.shown { name } else { name.to_lowercase() }
+        };
+        docks.iter().map(one).collect::<Vec<_>>().join(" ")
     }
 
     fn covered() -> Overlap {
@@ -699,7 +867,7 @@ mod tests {
     fn there_is_no_dock_until_it_is_turned_on() {
         assert_eq!(Prefs::read(None, None), None);
         let mut none = Dock::default();
-        assert_eq!(none.follow(Instant::now(), None, false, false), None);
+        assert_eq!(none.follow(Instant::now(), false, None), None);
         assert_eq!(none.view(), None);
         assert_eq!(none.pressure(1), Some(0));
         assert_eq!(none.pressure(1), None);
@@ -708,36 +876,94 @@ mod tests {
     #[test]
     fn it_leaves_when_a_window_of_the_focused_app_comes_and_returns_at_the_edge() {
         let (mut d, start) = (dock(|_| {}), Instant::now());
-        let shown = |d: &Dock| d.view().map(|v| (v.shown, v.strip));
-        assert_eq!(d.follow(start, Some("DP-1"), false, false), None);
+        let shown = |d: &Dock| d.view().map(|v| (v.docks[0].shown, v.docks[0].strip));
+        let own = Some("DP-1".to_owned());
+        assert_eq!(d.follow(start, false, None), None);
         assert_eq!(shown(&d), Some((true, false)));
         d.overlaps("DP-1".into(), covered());
-        assert_eq!(d.follow(start, Some("DP-1"), false, false), Some(200 * MS));
+        assert_eq!(d.follow(start, false, None), Some(200 * MS));
         assert_eq!(shown(&d), Some((true, false)));
-        d.follow(start + 200 * MS, Some("DP-1"), false, false);
+        d.follow(start + 200 * MS, false, None);
         assert_eq!(shown(&d), Some((false, true)));
         // Resting there is not enough while it wants to be pushed.
-        d.point_at_edge(true);
-        assert_eq!(d.follow(start + 300 * MS, Some("DP-1"), false, false), None);
-        d.pushed("DP-2", Some("DP-1"));
-        assert_eq!(d.follow(start + 300 * MS, Some("DP-1"), false, false), None);
-        d.pushed("DP-1", Some("DP-1"));
-        let wait = d.follow(start + 300 * MS, Some("DP-1"), false, false);
+        d.point_at_edge(&own, true);
+        assert_eq!(d.follow(start + 300 * MS, false, None), None);
+        d.pushed("DP-2");
+        assert_eq!(d.follow(start + 300 * MS, false, None), None);
+        d.pushed("DP-1");
+        let wait = d.follow(start + 300 * MS, false, None);
         assert_eq!(wait, Some(250 * MS));
-        d.follow(start + 550 * MS, Some("DP-1"), false, false);
+        d.follow(start + 550 * MS, false, None);
         assert_eq!(shown(&d), Some((true, false)));
         // It stays with the pointer, and with its menu.
-        d.point(true);
-        assert_eq!(d.follow(start + 600 * MS, Some("DP-1"), false, false), None);
-        d.point(false);
-        assert_eq!(d.follow(start + 600 * MS, Some("DP-1"), false, true), None);
-        let wait = d.follow(start + 700 * MS, Some("DP-1"), false, false);
+        d.point(&own, true);
+        assert_eq!(d.follow(start + 600 * MS, false, None), None);
+        d.point(&own, false);
+        let menu = d.docks[0].on.clone();
+        assert_eq!(d.follow(start + 600 * MS, false, Some(&menu)), None);
+        let wait = d.follow(start + 700 * MS, false, None);
         assert_eq!(wait, Some(200 * MS));
         // The overview has it at once.
-        d.follow(start + 900 * MS, Some("DP-1"), false, false);
+        d.follow(start + 900 * MS, false, None);
         assert_eq!(shown(&d), Some((false, true)));
-        assert_eq!(d.follow(start + 900 * MS, Some("DP-1"), true, false), None);
+        assert_eq!(d.follow(start + 900 * MS, true, None), None);
         assert_eq!(shown(&d), Some((true, false)));
+    }
+
+    #[test]
+    fn every_monitor_has_a_dock_that_hides_from_its_own_windows() {
+        let (mut d, start) = (dock(|p| p.everywhere = true), Instant::now());
+        d.follow(start, false, None);
+        assert_eq!(seen(&d), "DP-1 DP-2");
+        let docks = d.view().unwrap().docks;
+        assert_eq!((docks[1].on.at, docks[1].on.bare), ([1280.0, 0.0], true));
+        d.overlaps("DP-2".into(), covered());
+        assert_eq!(d.follow(start, false, None), Some(200 * MS));
+        d.follow(start + 200 * MS, false, None);
+        assert_eq!(seen(&d), "DP-1 dp-2");
+        // A push at one monitor, or the menu of one, says nothing of the other.
+        d.overlaps("DP-1".into(), covered());
+        d.pushed("DP-2");
+        let menu = d.docks[0].on.clone();
+        let wait = d.follow(start + 300 * MS, false, Some(&menu));
+        assert_eq!(wait, Some(250 * MS));
+        d.follow(start + 550 * MS, false, Some(&menu));
+        assert_eq!(seen(&d), "DP-1 DP-2");
+        d.follow(start + 550 * MS, false, None);
+        d.follow(start + 750 * MS, false, None);
+        assert_eq!(seen(&d), "dp-1 DP-2");
+        d.follow(start + 750 * MS, true, None);
+        assert_eq!(seen(&d), "DP-1 DP-2");
+    }
+
+    #[test]
+    fn docks_follow_monitors_that_come_and_go() {
+        let (mut d, start) = (dock(|p| p.everywhere = true), Instant::now());
+        d.overlaps("DP-1".into(), covered());
+        d.follow(start, false, None);
+        d.follow(start + 200 * MS, false, None);
+        assert_eq!(seen(&d), "dp-1 DP-2");
+        // The one that stays is as it was, and what was known of the other is forgotten.
+        plug(&mut d, &["DP-2"]);
+        assert_eq!(seen(&d), "DP-2");
+        plug(&mut d, &["DP-1", "DP-2", "DP-3"]);
+        d.follow(start + 900 * MS, false, None);
+        assert_eq!(seen(&d), "DP-1 DP-2 DP-3");
+        // Rune hasn't heard of any yet.
+        d.place(&[], &[], (800.0, 600.0));
+        assert_eq!(d.docks.len(), 1);
+        assert_eq!(d.docks[0].on, Spot::primary((800.0, 600.0)));
+    }
+
+    #[test]
+    fn a_dock_goes_where_the_settings_say() {
+        let mut d = dock(|_| {});
+        assert_eq!(seen(&d), "DP-1");
+        d.preferred = "DP-2".into();
+        plug(&mut d, &["DP-1", "DP-2"]);
+        assert_eq!(seen(&d), "DP-2");
+        plug(&mut d, &["DP-1"]);
+        assert_eq!(seen(&d), "DP-1");
     }
 
     #[test]

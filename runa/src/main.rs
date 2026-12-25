@@ -32,6 +32,7 @@ mod shared {
     pub mod compass_windows;
     pub mod consent;
     pub mod default_agent;
+    pub mod dock_outputs;
     pub mod end_session;
     pub mod events;
     /// The host of extensions, whose checks are in here and in `crates/extension`.
@@ -114,17 +115,17 @@ use shared::{
     app_favorites, app_integration, audio_devices, audio_selection_service, audio_state, battery,
     battery_gauge_rules, blur_my_shell, blur_state, brightness, brightness_service, bus_names,
     caffeine, captive_portal, client_grants, clipboard_rules, cloud_state, compass_windows,
-    consent, default_agent, end_session, events, extensions, folders, gradia, hotplug_sniffer,
-    i18n, ibus_lookup, idle_lock, input_aid_rules, introspect_forward, kbd_backlight, keybindings,
-    keyring_exchange, launcher_entries, layout_mode, layout_tour, location, logic, magnifier_sync,
-    monitor_switch_rules, mpris, network_secrets, pad_diagram, pad_osd_dbus, printers, privacy,
-    privacy_enforcer, privacy_portal, providers, quick_layout, remote_access_rules,
-    removable_media, rfkill, run_completion, screencast_recorder, screensaver, screenshot_rules,
-    screenshot_screens, screenshot_selection, shell_callers, shell_dbus, shortcut_consent,
-    shortcuts_overlay, sound_feedback, store, strip_focus_mode, strip_minimap_layout,
-    strip_position, strip_view, switcheroo, thunderbolt, tray_identity, tray_switch, uninstall,
-    updates, user_switch, weather, welcome_rules, wellbeing, window_attention, workspace_names,
-    wwan,
+    consent, default_agent, dock_outputs, end_session, events, extensions, folders, gradia,
+    hotplug_sniffer, i18n, ibus_lookup, idle_lock, input_aid_rules, introspect_forward,
+    kbd_backlight, keybindings, keyring_exchange, launcher_entries, layout_mode, layout_tour,
+    location, logic, magnifier_sync, monitor_switch_rules, mpris, network_secrets, pad_diagram,
+    pad_osd_dbus, printers, privacy, privacy_enforcer, privacy_portal, providers, quick_layout,
+    remote_access_rules, removable_media, rfkill, run_completion, screencast_recorder, screensaver,
+    screenshot_rules, screenshot_screens, screenshot_selection, shell_callers, shell_dbus,
+    shortcut_consent, shortcuts_overlay, sound_feedback, store, strip_focus_mode,
+    strip_minimap_layout, strip_position, strip_view, switcheroo, thunderbolt, tray_identity,
+    tray_switch, uninstall, updates, user_switch, weather, welcome_rules, wellbeing,
+    window_attention, workspace_names, wwan,
 };
 mod a11y;
 #[cfg(test)]
@@ -364,6 +365,7 @@ mod session;
 mod sharing;
 mod sheet;
 mod shortcuts;
+mod spot;
 mod strip;
 mod suggestions;
 mod surfaces;

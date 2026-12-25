@@ -21,6 +21,7 @@ use crate::core;
 use crate::dash::{self, Names};
 use crate::dash_name;
 use crate::dialogs::{self, Run, Warning};
+use crate::dock;
 use crate::drag::{self, Carried, Links, Tell};
 use crate::grid::{self, Grid};
 use crate::guard;
@@ -39,6 +40,7 @@ use crate::popups::{self, Popup};
 use crate::prompt::{self, PromptUi};
 use crate::session::{Cmd, Cmds, Redraw, Session, Stuck, Swipe};
 use crate::sheet::{self, Sheet};
+use crate::spot::{Spot, screens};
 use crate::switcher;
 use crate::words::{trs, trs_or};
 use crate::{
@@ -244,6 +246,146 @@ impl<T: 'static> Shown<T> {
     }
 }
 
+/// A dash, and the edge of the screen that brings it back when it is a dock that hides.
+struct Dock {
+    dash: Moving<Dash>,
+    strip: Shown<dash::Strip>,
+    /// The monitor they are on, unless that is the primary one.
+    on: RefCell<DisplayTarget>,
+    /// The connector of the monitor it is a further dock on.
+    output: RefCell<Option<String>>,
+}
+
+impl Dock {
+    fn new(app: &mut App<()>, state: Dash, keys: KeyPolicy) -> Self {
+        let cmds = state.cmds.clone();
+        let spec = layer(
+            DASH_NAMESPACE,
+            (600.0, 100.0),
+            ScreenEdge::Bottom,
+            overview::dash_view,
+        );
+        let options = OverlayOptions {
+            keys,
+            ..Default::default()
+        };
+        let spec = spec.options(options).poll(dash::poll).on_key(dash::key);
+        let dash = app.overlay(spec, state);
+        let own = dash.clone();
+        dash.update(move |d: &mut Dash, _| d.own = Some(own));
+        let spec = layer(
+            DOCK_EDGE_NAMESPACE,
+            (600.0, 1.0),
+            ScreenEdge::Bottom,
+            dash::strip,
+        );
+        let spec = spec.exclusive_zone(ExclusiveZone::Ignore);
+        let output = None;
+        let strip = app.overlay(spec, dash::Strip { cmds, output });
+        a11y::name(&strip, "Dock Edge");
+        Self {
+            dash: Moving::new(dash, 0.0),
+            strip: Shown::new(strip),
+            on: RefCell::default(),
+            output: RefCell::default(),
+        }
+    }
+
+    /// Shows it as this dock, or as the overview's dash without one.
+    fn set(&self, s: &Arc<Session>, dock: Option<&dock::One>, open: bool) {
+        let on = dock.map_or_else(|| Spot::primary(s.screen), |d| d.on.clone());
+        if self.on.replace(on.target.clone()) != on.target {
+            self.dash.handle.set_display(on.target.clone());
+            self.strip.handle.set_display(on.target.clone());
+        }
+        let place = dash::layout_on(s, &on, 0);
+        let prefs = s.dock.as_ref().map(|d| d.prefs).filter(|_| dock.is_some());
+        // Over the overview it is there at once.
+        let fades = dock.is_some() && !open;
+        let next = s.clone();
+        let handle = self.dash.handle.clone();
+        self.dash.handle.update(move |v: &mut Dash, tx| {
+            if v.set(next, tx) {
+                handle.after_presented(|d: &mut Dash, _, tx| d.places.come(tx));
+            }
+            v.fades = fades;
+            if fades {
+                tx.animated();
+            }
+            handle.resize(v.size());
+        });
+        let [_, y, width, height] = place.at;
+        let margin = match dock {
+            Some(_) => 0.0,
+            None => on.size.1 - y - height,
+        };
+        self.dash.handle.place(place.look.edge, margin);
+        let thick = if place.look.vertical() { width } else { height };
+        let zone = match prefs.is_some_and(|p| p.fixed) {
+            true => ExclusiveZone::Reserve(thick as u32),
+            false => ExclusiveZone::None,
+        };
+        self.dash.handle.set_exclusive_zone(zone);
+        match (dock, prefs) {
+            (Some(dock), Some(prefs)) if fades => {
+                let time = prefs.animation.mul_f32(shell::time(1.0));
+                self.dash.time.set(time);
+                self.dash.set(dock.shown);
+            }
+            _ => self.dash.put(open),
+        }
+        let [x, y, width, height] = dash::strip_rect(&place);
+        self.strip.handle.resize((width, height));
+        self.strip
+            .handle
+            .set_placement(Some(OverlayPlacement::Rect {
+                x,
+                y,
+                width,
+                height,
+            }));
+        self.strip
+            .handle
+            .update(move |s: &mut dash::Strip, _| s.output = on.output);
+        self.strip.set(dock.is_some_and(|d| d.strip));
+    }
+
+    /// Has it be the further dock of this monitor from now on, or of none.
+    fn belong(&self, output: Option<String>) {
+        self.dash.drop_now();
+        self.strip.set(false);
+        self.output.replace(output.clone());
+        self.dash.handle.update(move |d: &mut Dash, _| {
+            d.further = output;
+            d.places = Default::default();
+        });
+    }
+}
+
+/// Has each further dock keep the surfaces it got first.
+fn further(all: &[Dock], s: &Arc<Session>, docks: &[dock::One], open: bool) {
+    let of = |own: &Dock| docks.iter().find(|d| d.on.output == *own.output.borrow());
+    for own in all {
+        if own.output.borrow().is_some() && of(own).is_none() {
+            own.belong(None);
+        }
+    }
+    for dock in docks {
+        let has = |output: &Option<String>| {
+            let own = |d: &&Dock| *d.output.borrow() == *output;
+            all.iter().find(own)
+        };
+        let own = has(&dock.on.output).or_else(|| {
+            let free = has(&None)?;
+            free.belong(dock.on.output.clone());
+            Some(free)
+        });
+        if let Some(own) = own {
+            own.set(s, Some(dock), open);
+        }
+    }
+}
+
 /// The monitor plugged into this connector. Everything else has none, and is put on the primary one
 /// by the compositor.
 fn display(connector: Option<&str>, all: Vec<Display>) -> DisplayTarget {
@@ -341,7 +483,10 @@ pub fn run() {
         p.bar = Some(parent);
     });
     bar.show();
-    bar.after_presented(|_, _, _| guard::drawn());
+    bar.after_presented(|p, _, _| {
+        guard::drawn();
+        p.cmds.send(Cmd::Screens(screens(&displays())));
+    });
 
     let locker = Locker::new(&mut app, &cmds);
     let labels = Labels::new(&mut app);
@@ -388,33 +533,11 @@ pub fn run() {
         ),
         shell::GRID_FADE,
     );
-    let dash = Moving::new(
-        app.overlay(
-            layer(
-                DASH_NAMESPACE,
-                (600.0, 100.0),
-                ScreenEdge::Bottom,
-                overview::dash_view,
-            )
-            .options(held())
-            .poll(dash::poll)
-            .on_key(dash::key),
-            Dash::new(cmds.clone(), nav.clone(), names.clone(), links.clone()),
-        ),
-        0.0,
-    );
-    let strip = Shown::new(
-        app.overlay(
-            layer(
-                DOCK_EDGE_NAMESPACE,
-                (600.0, 1.0),
-                ScreenEdge::Bottom,
-                dash::strip,
-            )
-            .exclusive_zone(ExclusiveZone::Ignore),
-            dash::Strip { cmds: cmds.clone() },
-        ),
-    );
+    let state = || Dash::new(cmds.clone(), nav.clone(), names.clone(), links.clone());
+    let dash = Dock::new(&mut app, state(), KeyPolicy::Exclusive);
+    let others: Vec<_> = (1..screenshot::MONITORS)
+        .map(|_| Dock::new(&mut app, state(), KeyPolicy::None))
+        .collect();
 
     let popup = || Popup {
         session: Arc::default(),
@@ -671,25 +794,24 @@ pub fn run() {
     if motion::starts_in_overview() {
         // The first frame has neither, and each is on its way after it.
         search.handle.update(|s: &mut Search, _| s.here = false);
-        dash.handle.update(|d: &mut Dash, _| d.here = false);
+        dash.dash.handle.update(|d: &mut Dash, _| d.here = false);
         search.handle.after_presented(|s: &mut Search, _, tx| {
             s.here = true;
             tx.animated();
         });
-        dash.handle.after_presented(|d: &mut Dash, _, tx| {
+        dash.dash.handle.after_presented(|d: &mut Dash, _, tx| {
             d.here = true;
             tx.animated();
         });
     }
 
-    let own = dash.handle.clone();
-    dash.handle.update(move |d: &mut Dash, _| d.own = Some(own));
-
     a11y::name(&bar, trs("Top Bar"));
     a11y::name(&search.handle, trs("Search"));
     a11y::name(&grid.handle, trs_or("App grid", "App Grid"));
-    a11y::name(&dash.handle, trs("Dash"));
-    a11y::name(&strip.handle, "Dock Edge");
+    a11y::name(&dash.dash.handle, trs("Dash"));
+    for other in &others {
+        a11y::name(&other.dash.handle, "Dock");
+    }
     a11y::name(&previews.handle, "Window Previews");
     a11y::name(&switcher.handle, "Switch Windows");
     a11y::name(&switcher_icons.handle, "Icons");
@@ -727,7 +849,9 @@ pub fn run() {
         shell::UNFOLD,
     );
     a11y::name(&sheet.handle, "App Folder");
-    let carried = app.overlay(untouched("tuna-shell-drag", drag::carried), None::<Carried>);
+    // On the primary monitor, and on that of the dash.
+    let mut carried = || app.overlay(untouched("tuna-shell-drag", drag::carried), None::<Carried>);
+    let carried = [carried(), carried()];
     let label = app.overlay(
         untouched("tuna-shell-dash-label", dash_name::view).poll(dash_name::poll),
         dash_name::Card::default(),
@@ -743,23 +867,32 @@ pub fn run() {
         &search.handle,
         &grid.handle,
         &previews.handle,
-        &dash.handle,
+        &dash.dash.handle,
     );
     names.connect({
         let label = label.clone();
         move |named| dash_name::show(&label, named)
     });
     links.connect({
-        let dash = dash.handle.clone();
+        let dash = dash.dash.handle.clone();
         move |what| match what {
             Tell::Carry(None) => {
-                carried.hide();
-                carried.update(|c, _| *c = None);
+                for surface in &carried {
+                    surface.hide();
+                    surface.update(|c, _| *c = None);
+                }
             }
             Tell::Carry(Some(icon)) => {
-                carried.resize(icon.session.screen);
-                carried.update(move |c, _| *c = Some(icon));
-                carried.show();
+                let there = icon.session.dash_spot();
+                let there = (there.at != [0.0; 2]).then_some(there);
+                for (surface, on) in carried.iter().zip([Some(icon.on.clone()), there]) {
+                    let Some(on) = on else { continue };
+                    surface.set_display(on.target.clone());
+                    surface.resize(on.size);
+                    let icon = Carried { on, ..icon.clone() };
+                    surface.update(move |c, _| *c = Some(icon));
+                    surface.show();
+                }
             }
             Tell::Dash(over) => {
                 let handle = dash.clone();
@@ -781,6 +914,7 @@ pub fn run() {
     let fonts = RefCell::new(adw::FONTS.0.to_owned());
     let said = RefCell::new(None);
     let toured = RefCell::new(None);
+    let sheet_on = RefCell::new(DisplayTarget::Primary);
     let stacked = Cell::new(popups::osd_size());
     // Which part of the overview gets the keyboard as soon as it is there.
     let asked_for = Cell::new(0);
@@ -906,9 +1040,9 @@ pub fn run() {
                 p.focused = None;
                 tx.blur();
             });
-            dash.handle.release_keys();
+            dash.dash.handle.release_keys();
             grid.handle.update(|_, tx| tx.blur());
-            dash.handle.update(|_, tx| tx.blur());
+            dash.dash.handle.update(|_, tx| tx.blur());
             search.handle.request_keys();
             search.handle.update(Search::focus);
         }
@@ -926,51 +1060,10 @@ pub fn run() {
         labels.set(&s);
         pie.set(&s);
         input.set(&s);
-        let dock = s.dock.as_ref().filter(|_| !s.locked);
-        let place = dash::layout(&s, false);
-        // Over the overview it is there at once.
-        let fades = dock.is_some() && !open;
-        let next = s.clone();
-        let handle = dash.handle.clone();
-        dash.handle.update(move |v: &mut Dash, tx| {
-            if v.set(next, tx) {
-                handle.after_presented(|d: &mut Dash, _, tx| d.places.come(tx));
-            }
-            v.fades = fades;
-            if fades {
-                tx.animated();
-            }
-            handle.resize(v.size());
-        });
-        let [_, y, width, height] = place.at;
-        let margin = match dock {
-            Some(_) => 0.0,
-            None => s.screen.1 - y - height,
-        };
-        dash.handle.place(place.look.edge, margin);
-        let thick = if place.look.vertical() { width } else { height };
-        dash.handle
-            .set_exclusive_zone(match dock.is_some_and(|d| d.prefs.fixed) {
-                true => ExclusiveZone::Reserve(thick as u32),
-                false => ExclusiveZone::None,
-            });
-        match dock {
-            Some(dock) if fades => {
-                dash.time
-                    .set(dock.prefs.animation.mul_f32(shell::time(1.0)));
-                dash.set(dock.shown);
-            }
-            _ => dash.put(open),
-        }
-        let [x, y, width, height] = dash::strip_rect(&place);
-        strip.handle.resize((width, height));
-        strip.handle.set_placement(Some(OverlayPlacement::Rect {
-            x,
-            y,
-            width,
-            height,
-        }));
-        strip.set(dock.is_some_and(|d| d.strip));
+        let docks = s.dock.as_ref().filter(|_| !s.locked);
+        let docks = docks.map_or(&[][..], |d| &d.docks);
+        dash.set(&s, docks.first(), open);
+        further(&others, &s, docks.get(1..).unwrap_or_default(), open);
         let there = match going.get() {
             Some(Place::Dash) => true,
             Some(Place::Grid) => s.app_grid && !s.searching,
@@ -980,12 +1073,12 @@ pub fn run() {
             going.set(None);
             nav.go(place, At::First);
         }
-        if !(open || dock.is_some_and(|d| d.shown)) || s.launcher.menu.is_some() {
+        if !(open || docks.iter().any(|d| d.shown)) || s.launcher.menu.is_some() {
             dash_name::show(&label, None);
         }
 
         let (folder, menu) = (&s.launcher.folder, &s.launcher.menu);
-        let sheets = (open || dock.is_some()) && (folder.is_some() || menu.is_some());
+        let sheets = (open || !docks.is_empty()) && (folder.is_some() || menu.is_some());
         if sheets {
             let next = s.clone();
             sheet.handle.update(move |v: &mut Sheet, tx| {
@@ -998,12 +1091,17 @@ pub fn run() {
         }
         // It keeps what it showed last while that goes.
         if sheets {
+            let on = Sheet::on(&s);
+            if on.target != *sheet_on.borrow() {
+                sheet.handle.set_display(on.target.clone());
+                sheet_on.replace(on.target);
+            }
+            sheet.handle.resize(on.size);
             sheet.time.set(Duration::from_secs_f32(match folder {
                 Some(_) => shell::time(shell::FOLDER),
                 None => shell::time(shell::UNFOLD),
             }));
         }
-        sheet.handle.resize(s.screen);
         if s.locked {
             sheet.drop_now();
         } else if sheet.set(sheets) {
@@ -1288,7 +1386,11 @@ pub fn run() {
         }
     };
     core::spawn(commands, answers, show);
-    app.on_displays(move |_, _| cmds.send(Cmd::Displays)).run();
+    app.on_displays(move |_, _| {
+        cmds.send(Cmd::Screens(screens(&displays())));
+        cmds.send(Cmd::Displays);
+    })
+    .run();
 }
 
 /// A surface above the others that never takes the pointer.

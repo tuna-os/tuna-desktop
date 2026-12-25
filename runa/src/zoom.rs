@@ -6,10 +6,12 @@ use std::sync::Arc;
 use adw::shell::{self, LAUNCH, LAUNCH_SCALE};
 use rune::*;
 
+use crate::app_menu::Anchor;
 use crate::grid;
 use crate::launcher::Item;
 use crate::motion::Leaving;
 use crate::session::Session;
+use crate::spot::Spot;
 
 /// What grows.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -24,7 +26,8 @@ struct Launch {
     session: Arc<Session>,
     app: String,
     what: What,
-    /// Its picture on the screen before it grows: x, y, width and height.
+    on: Spot,
+    /// Its picture on that monitor before it grows: x, y, width and height.
     from: [f32; 4],
 }
 
@@ -52,10 +55,10 @@ fn starts(s: &Session, app: &str, new: bool) -> bool {
     new || !s.windows.iter().any(|w| w.app.as_deref() == Some(app))
 }
 
-/// The element `key` of a surface at `origin` was pressed to open an app, or a `new` window of it.
+/// The element `key` of a surface at `origin` of a monitor was pressed to open an app, or a `new` window of it.
 pub fn launch<S: 'static>(
     key: &str,
-    origin: [f32; 2],
+    (on, origin): (Spot, [f32; 2]),
     session: &Arc<Session>,
     (app, new): (&str, bool),
     what: What,
@@ -76,15 +79,15 @@ pub fn launch<S: 'static>(
             session,
             app,
             what,
+            on,
             from: [origin[0] + x, origin[1] + y, width, height],
         };
         launch.start(&surface);
     });
 }
 
-/// A row of its menu opens another window of an app, or starts it: the icon that has the menu is
-/// `from` on the screen.
-pub fn from_menu(session: &Arc<Session>, app: &str, what: What, from: [f32; 4]) {
+/// A row of its menu, which is at this icon, opens another window of an app or starts it.
+pub fn from_menu(session: &Arc<Session>, app: &str, at: &Anchor) {
     let Some(surface) = SURFACE.with(|s| s.get().cloned()) else {
         return;
     };
@@ -92,8 +95,9 @@ pub fn from_menu(session: &Arc<Session>, app: &str, what: What, from: [f32; 4]) 
         let launch = Launch {
             session: session.clone(),
             app: app.to_owned(),
-            what,
-            from,
+            what: at.what,
+            on: at.on.clone(),
+            from: at.icon,
         };
         launch.start(&surface);
     }
@@ -101,7 +105,8 @@ pub fn from_menu(session: &Arc<Session>, app: &str, what: What, from: [f32; 4]) 
 
 impl Launch {
     fn start(self, surface: &OverlayHandle<Zoom>) {
-        let [x, y, width, height] = covered(self.from, self.session.screen);
+        let [x, y, width, height] = covered(self.from, self.on.size);
+        surface.set_display(self.on.target.clone());
         surface.resize((width, height));
         surface.set_placement(Some(OverlayPlacement::Rect {
             x,
@@ -159,7 +164,7 @@ pub fn view(z: &Zoom, _: &mut Cx<Zoom>) -> El {
     let page = el().w_full().h_full().a11y_hidden();
     let Some(l) = &z.launch else { return page };
     let [x, y, width, height] = l.from;
-    let [left, top, ..] = covered(l.from, l.session.screen);
+    let [left, top, ..] = covered(l.from, l.on.size);
     let s = &*l.session;
     let picture = match l.what {
         What::Tile(icon) => grid::tile(s, &Item::App(l.app.clone()), icon),
@@ -172,7 +177,7 @@ pub fn view(z: &Zoom, _: &mut Cx<Zoom>) -> El {
         .items_center()
         .justify_center()
         .child(picture);
-    page.child(shell::launching(picture, moves(l.from, s.screen), z.gone))
+    page.child(shell::launching(picture, moves(l.from, l.on.size), z.gone))
 }
 
 #[cfg(test)]
@@ -215,6 +220,7 @@ mod tests {
                 session,
                 app: "calc".into(),
                 what: What::Icon(64.0),
+                on: Spot::primary(SCREEN),
                 from: [600.0, 300.0, 64.0, 64.0],
             }),
             ..Zoom::default()

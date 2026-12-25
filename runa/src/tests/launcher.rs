@@ -15,6 +15,7 @@ use crate::launcher::Folder;
 use crate::launcher_entries::Entry as Marks;
 use crate::results::{Hit, Program, Section};
 use crate::sheet::{self, Sheet};
+use crate::spot::Spot;
 
 pub fn grid(s: Session) -> Surface<Grid> {
     let size = (s.screen.0, app_grid::height(s.screen));
@@ -384,6 +385,7 @@ fn a_menu_is_used_with_the_keyboard_and_the_pointer() {
             Row::Item("Unpin".into(), Command::TogglePin),
         ],
         at: Anchor {
+            on: Spot::primary((1280.0, 800.0)),
             icon: [600.0, 700.0, 76.0, 76.0],
             what: crate::zoom::What::Tile(96.0),
             side: app_menu::Side::Above,
@@ -592,6 +594,7 @@ fn the_surface_of_a_menu_goes_by_its_app() {
         app: app.id,
         rows: Vec::new(),
         at: Anchor {
+            on: Spot::primary((1280.0, 800.0)),
             icon: [0.0; 4],
             what: crate::zoom::What::Tile(96.0),
             side: app_menu::Side::Beside,

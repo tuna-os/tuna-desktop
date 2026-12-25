@@ -74,6 +74,7 @@ use crate::sharing::Sharing;
 use crate::shell_dbus::{AcceleratorRequest, Service};
 use crate::shortcuts::{self, Does};
 use crate::shortcuts_overlay;
+use crate::spot::Screen;
 use crate::switch_user::{self, SwitchUser};
 use crate::switcher::{Follow, Switcher};
 use crate::thunderbolt::{self, Notice, Show, Thunderbolt};
@@ -260,6 +261,7 @@ struct Core {
     blur: Option<Blur>,
     dock: Dock,
     dock_timer: Option<glib::SourceId>,
+    screens: Vec<Screen>,
     /// While the dock shows the trash.
     trash: Option<gio::FileMonitor>,
     /// Where the compositor was told that the icons of the windows are, and in which connection.
@@ -420,6 +422,7 @@ fn run(
         blur: None,
         dock: Dock::default(),
         dock_timer: None,
+        screens: Vec::new(),
         trash: None,
         icons: Default::default(),
         activities: Default::default(),
@@ -600,6 +603,10 @@ fn listen(
 fn command(core: &Shared, cmd: Cmd) {
     match cmd {
         Cmd::Displays => show_again(core),
+        Cmd::Screens(screens) => {
+            core.borrow_mut().screens = screens;
+            follow(core);
+        }
         Cmd::Alive => crate::guard::alive(crate::guard::Thread::Session),
         Cmd::LockAgain => {
             let core = core.clone();
@@ -1008,13 +1015,9 @@ fn follow_dock(core: &Shared, c: &mut Core) {
         timer.remove();
     }
     let outputs = c.control.as_ref().map_or(&[][..], |c| c.outputs());
-    let primary = outputs.iter().find(|o| o.primary).or(outputs.first());
-    let primary = primary.map(|o| o.name.clone());
-    let held = c.session.launcher.menu.is_some();
-    let overview = c.session.overview;
-    let wait = c
-        .dock
-        .follow(Instant::now(), primary.as_deref(), overview, held);
+    c.dock.place(outputs, &c.screens, c.session.screen);
+    let held = c.session.launcher.menu.as_ref().map(|m| &m.at.on);
+    let wait = c.dock.follow(Instant::now(), c.session.overview, held);
     if let Some(wait) = wait {
         rearm(core, &mut c.dock_timer, wait, |c| c.dock_timer = None);
     }
@@ -1952,10 +1955,7 @@ fn handle(core: &Shared, message: Handled) {
             core.borrow().blur.iter().for_each(|b| b.near(near));
         }
         Handled::DockPressure { output } => {
-            let c = &mut *core.borrow_mut();
-            let outputs = c.control.as_ref().map_or(&[][..], |c| c.outputs());
-            let primary = outputs.iter().find(|o| o.primary).or(outputs.first());
-            c.dock.pushed(&output, primary.map(|o| o.name.as_str()));
+            core.borrow_mut().dock.pushed(&output);
         }
         Handled::ShowOsd {
             connector,
@@ -3424,8 +3424,8 @@ fn use_dock(c: &mut Core, what: dock::Do) {
     let focused = c.session.windows.iter().find(|w| w.focused).map(|w| w.id);
     let focused = c.dock.focused(focused);
     match what {
-        dock::Do::Over(over) => c.dock.point(over),
-        dock::Do::AtEdge(on) => c.dock.point_at_edge(on),
+        dock::Do::Over(on, over) => c.dock.point(&on, over),
+        dock::Do::AtEdge(on, over) => c.dock.point_at_edge(&on, over),
         dock::Do::Open(uri) => {
             let none = gio::AppLaunchContext::NONE;
             if let Err(e) = gio::AppInfo::launch_default_for_uri(&uri, none) {

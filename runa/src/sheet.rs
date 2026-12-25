@@ -13,6 +13,7 @@ use crate::grid;
 use crate::keynav::{self, Step};
 use crate::launcher::{Do, Folder, Item, View};
 use crate::session::{Cmd, Cmds, Session};
+use crate::spot::Spot;
 use crate::turning::{Turn, Turning};
 use crate::words::tr_or;
 use crate::zoom;
@@ -102,6 +103,13 @@ impl Sheet {
         self.session.launcher.open_folder()
     }
 
+    /// The monitor it is on: a menu is where its icon is.
+    pub fn on(s: &Session) -> Spot {
+        let menu = s.launcher.menu.as_ref().map(|m| &m.at.on);
+        let menu = menu.filter(|_| s.launcher.folder.is_none());
+        menu.cloned().unwrap_or_else(|| Spot::primary(s.screen))
+    }
+
     fn send(&self, what: Do) {
         self.cmds.send(Cmd::Launcher(what));
     }
@@ -118,7 +126,8 @@ impl Sheet {
         if let Cmd::OpenApp(id) | Cmd::LaunchApp(id) = &cmd {
             let what = zoom::What::Tile(ICON);
             let key = format!("app-{id}");
-            zoom::launch::<Sheet>(&key, [0.0; 2], &self.session, (id, new), what, tx);
+            let from = (Spot::primary(self.session.screen), [0.0; 2]);
+            zoom::launch::<Sheet>(&key, from, &self.session, (id, new), what, tx);
         }
         self.cmds.send(cmd);
     }
@@ -132,7 +141,7 @@ impl Sheet {
             .as_ref()
             .filter(|_| command.starts())
         {
-            zoom::from_menu(&self.session, &menu.app, menu.at.what, menu.at.icon);
+            zoom::from_menu(&self.session, &menu.app, &menu.at);
         }
         self.send(Do::Choose(command.clone()));
     }
@@ -257,14 +266,14 @@ pub fn key(s: &mut Sheet, key: &KeyEvent, tx: &mut Tx) -> bool {
 
 pub fn view(s: &Sheet, cx: &mut Cx<Sheet>) -> El {
     shell::focus_ring(cx);
-    let (width, height) = s.session.screen;
-    let mut page = el().size(width, height);
+    let on = Sheet::on(&s.session);
+    let mut page = el().size(on.size.0, on.size.1);
     // It starts at its icon, before it is shown.
     if let Some(folder) = s.folder() {
         page = page.child(folder_view(s, folder));
     }
     if let Some(menu) = s.session.launcher.menu.as_ref().filter(|_| s.shown) {
-        page = page.child(menu_view(menu, (width, height)));
+        page = page.child(menu_view(menu));
     }
     page
 }
@@ -385,7 +394,10 @@ fn app(s: &Sheet, id: &str) -> El {
     }
     let (open, new) = (Cmd::OpenApp(id.to_owned()), Cmd::LaunchApp(id.to_owned()));
     let app = id.to_owned();
-    let place = |_: &Sheet| ([0.0; 2], Side::Beside, zoom::What::Tile(ICON));
+    let place = |s: &Sheet| {
+        let on = Spot::primary(s.session.screen);
+        (on, [0.0; 2], Side::Beside, zoom::What::Tile(ICON))
+    };
     grid::menu(tile, id, place, |s| &s.cmds)
         .click_slop(drag::FAR)
         .on_drag(move |s: &mut Sheet, d, tx| s.dragged(&app, d, tx))
@@ -423,7 +435,8 @@ fn menu_width(rows: &[Row]) -> f32 {
 }
 
 /// Where the menu goes: over the icon or after it, or before it when there is no room.
-fn menu_at(menu: &Menu, screen: (f32, f32)) -> (f32, f32) {
+fn menu_at(menu: &Menu) -> (f32, f32) {
+    let screen = menu.at.on.size;
     let (width, height) = (menu_width(&menu.rows), menu_height(&menu.rows));
     let [x, y, w, h] = menu.at.icon;
     let at_left = x - width - MENU_AWAY;
@@ -439,11 +452,11 @@ fn menu_at(menu: &Menu, screen: (f32, f32)) -> (f32, f32) {
     let fit = |at: f32, size: f32, from: f32, to: f32| at.min(to - size).max(from).floor();
     (
         fit(left, width, 0.0, screen.0),
-        fit(up, height, shell::panel_height(), screen.1),
+        fit(up, height, menu.at.on.top(), screen.1),
     )
 }
 
-fn menu_view(menu: &Menu, screen: (f32, f32)) -> El {
+fn menu_view(menu: &Menu) -> El {
     let rows = menu.rows.iter().enumerate().map(|(i, row)| match row {
         Row::Line => shell::window_menu_line(),
         Row::Heading(name) => shell::app_menu_heading(name),
@@ -453,7 +466,7 @@ fn menu_view(menu: &Menu, screen: (f32, f32)) -> El {
                 .on_press(move |s: &mut Sheet| s.choose(&command))
         }
     });
-    let (x, y) = menu_at(menu, screen);
+    let (x, y) = menu_at(menu);
     let card = direction::read(shell::app_menu("App Menu"))
         .absolute(x, y)
         .w(menu_width(&menu.rows))
@@ -473,14 +486,14 @@ mod tests {
             app: "a".into(),
             rows: vec![Row::Item("Quit".into(), Command::Quit)],
             at: Anchor {
+                on: Spot::primary((1280.0, 800.0)),
                 icon,
                 what: zoom::What::Icon(64.0),
                 side,
                 keyboard: false,
             },
         };
-        let screen = (1280.0, 800.0);
-        let at = |icon, side| menu_at(&menu(icon, side), screen);
+        let at = |icon, side| menu_at(&menu(icon, side));
         // Above the dash, in its middle.
         assert_eq!(at([600.0, 700.0, 76.0, 76.0], Side::Above), (521.0, 643.0));
         // Under a dock at the top, and beside one at the right.
@@ -490,5 +503,14 @@ mod tests {
         assert_eq!(at([200.0, 300.0, 113.0, 113.0], Side::Beside).0, 319.0);
         assert_eq!(at([1100.0, 300.0, 113.0, 113.0], Side::Beside).0, 860.0);
         assert_eq!(at([0.0, 700.0, 76.0, 76.0], Side::Above).0, 0.0);
+        // Another monitor has its own size, and no top bar.
+        let mut there = menu([1500.0, 0.0, 60.0, 60.0], Side::Left);
+        there.at.on = Spot {
+            bare: true,
+            ..Spot::primary((1600.0, 900.0))
+        };
+        assert_eq!(menu_at(&there).0, 1260.0);
+        there.at.side = Side::Above;
+        assert_eq!(menu_at(&there), (1366.0, 0.0));
     }
 }

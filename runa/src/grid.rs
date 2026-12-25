@@ -15,6 +15,7 @@ use crate::keynav::{self, At, Keys, Place, Step};
 use crate::launcher::{Do, Item, Side, View};
 use crate::logic::{DropEdge, grid_move_in_pages};
 use crate::session::{Cmd, Cmds, Session};
+use crate::spot::Spot;
 use crate::turning::{Turn, Turning};
 use crate::zoom;
 
@@ -511,8 +512,13 @@ fn cell(g: &Grid, item: &Item, held: Option<&drag::Held>) -> El {
                 tile,
                 id,
                 |g: &Grid| {
-                    let origin = [0.0, top(g.session.screen)];
-                    (origin, app_menu::Side::Beside, zoom::What::Tile(ICON))
+                    let (on, what) = (Spot::primary(g.session.screen), zoom::What::Tile(ICON));
+                    (
+                        on,
+                        [0.0, top(g.session.screen)],
+                        app_menu::Side::Beside,
+                        what,
+                    )
                 },
                 |g| &g.cmds,
             )
@@ -535,7 +541,7 @@ fn launching(id: &str, cmd: Cmd, new: bool) -> impl Fn(&mut Grid, &mut Tx) + 'st
         let what = zoom::What::Tile(ICON);
         zoom::launch::<Grid>(
             &format!("app-{id}"),
-            origin,
+            (Spot::primary(g.session.screen), origin),
             &g.session,
             (&id, new),
             what,
@@ -545,20 +551,18 @@ fn launching(id: &str, cmd: Cmd, new: bool) -> impl Fn(&mut Grid, &mut Tx) + 'st
     }
 }
 
-/// Opens the menu of an app on a secondary press, a long touch and the keys for it. `place` says
-/// where the surface is on the screen, and on which side the menu goes.
-pub fn menu<S: 'static>(
-    tile: El,
-    id: &str,
-    place: fn(&S) -> ([f32; 2], app_menu::Side, zoom::What),
-    cmds: fn(&S) -> &Cmds,
-) -> El {
+/// The monitor of a surface, where on it that is, and on which side of what a menu goes.
+type Origin = (Spot, [f32; 2], app_menu::Side, zoom::What);
+
+/// Opens the menu of an app on a secondary press, a long touch and the keys for it.
+pub fn menu<S: 'static>(tile: El, id: &str, place: fn(&S) -> Origin, cmds: fn(&S) -> &Cmds) -> El {
     let open = {
         let id = id.to_owned();
         move |s: &mut S, p: PointerEvent, tx: &mut Tx| {
-            let ([left, top], side, what) = place(s);
+            let (on, [left, top], side, what) = place(s);
             let icon = [p.window_x - p.x + left, p.window_y - p.y + top, p.w, p.h];
             let at = Anchor {
+                on,
                 icon,
                 what,
                 side,

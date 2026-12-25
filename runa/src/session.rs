@@ -36,6 +36,7 @@ use crate::secret::{Typed, never};
 use crate::sensors::Follow;
 use crate::services::Ask;
 use crate::shortcuts_overlay::Entry;
+use crate::spot::{Screen, Spot};
 use crate::switcher::Switcher;
 use crate::tiles::Tiles;
 use crate::tray::{TrayAsk, TrayItem};
@@ -494,6 +495,12 @@ impl Session {
         marks.copied().unwrap_or_default()
     }
 
+    /// The monitor of the overview's dash, which is a dock's where there is one.
+    pub fn dash_spot(&self) -> Spot {
+        let first = self.dock.as_ref().and_then(|d| d.docks.first());
+        first.map_or_else(|| Spot::primary(self.screen), |d| d.on.clone())
+    }
+
     /// Pinned apps, then running ones, as GNOME's dash orders them.
     pub fn dash(&self) -> Vec<DashItem> {
         let windows = |app: &str| -> Vec<u64> {
@@ -776,6 +783,8 @@ pub enum Cmd {
     LockAgain,
     /// Monitors came or went, and took the surfaces on them along.
     Displays,
+    /// The monitors that surfaces can be put on.
+    Screens(Vec<Screen>),
     /// Asks the session thread for a sign of life: see `guard::watch`.
     Alive,
     ToggleOverview,
