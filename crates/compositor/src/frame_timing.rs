@@ -508,6 +508,13 @@ impl State {
         self.frame_timing.clock.now()
     }
 
+    /// The timestamp of an input event the compositor makes itself: the
+    /// milliseconds of [`Self::presentation_now`], the clock the backends
+    /// stamp real input with, so a client's seat time never jumps (#3241).
+    pub fn input_time_ms(&self) -> u32 {
+        Duration::from(self.presentation_now()).as_millis() as u32
+    }
+
     /// One refresh cycle happened at `time`: release every fifo
     /// barrier in `roots` and every commit timer due by the next
     /// presentation (`time + refresh`), then apply the content updates

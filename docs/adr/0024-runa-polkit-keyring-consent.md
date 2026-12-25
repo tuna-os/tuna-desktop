@@ -230,7 +230,8 @@ its own issue. In order; those marked † handle passwords or authorisation.
 6. **† Move location and the three consent prompts,** which share one view: a question, Deny and Allow.
    The location service now lives in `tuna-shell-agents` (`crates/shell-agents/src/location.rs`),
    and so do the shortcuts consent (`crates/shell-agents/src/shortcut_consent.rs`) and the
-   clipboard history consent (`crates/shell-agents/src/clipboard_consent.rs`).
+   clipboard history consent (`crates/shell-agents/src/clipboard_consent.rs`), and the window list's
+   contract and consent (`crates/shell-agents/src/window_list.rs`, `windows_consent.rs`).
 7. **Runa: use the crate** in place of the files included by path. On the branch, after each move.
 
 ## Rulings

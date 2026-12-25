@@ -1230,6 +1230,9 @@ const EDGE_RIGHT: u32 = 8;
 /// Longest time between the two presses of a double click on a resize edge
 /// (niri's `DOUBLE_CLICK_TIME`), in milliseconds.
 const RESIZE_DOUBLE_CLICK_MS: u32 = 400;
+/// How far into the gap beside a full-width strip column its edges are
+/// pressed: about what GTK's invisible resize border reaches.
+const FULL_COLUMN_EDGE_REACH: i32 = 10;
 /// Smallest size an interactive resize may reach.
 pub const MIN_WINDOW_SIZE: (i32, i32) = (120, 80);
 /// niri's `dnd-edge-view-scroll` trigger width: how close to the output's
@@ -4288,7 +4291,7 @@ impl WindowManager {
         // left hears the leave (a panel button drops its hover).
         if (popup_refocus || unlock_refocus) && self.pointer.is_some() {
             let pos = self.pointer_pos;
-            let time = (crate::state::system_millis() & u64::from(u32::MAX)) as u32;
+            let time = state.input_time_ms();
             self.pointer_motion(state, pos, time);
         }
         let live: Vec<ToplevelSurface> = state.toplevels();
@@ -7582,6 +7585,56 @@ impl WindowManager {
         }
     }
 
+    /// The full-width strip column whose resize edges `pos` is just outside
+    /// of, and those edges. Its windows are told they are maximized, and a
+    /// maximized client draws no resize border and ignores its edges, so the
+    /// compositor resizes from the gap itself.
+    fn full_column_edge_at(&self, state: &State, pos: Point<f64, Logical>) -> Option<(u64, u32)> {
+        let reach = self.strip_layout_gap().min(FULL_COLUMN_EDGE_REACH);
+        if self.mode != SessionMode::Scroll
+            || state.popup_grab_active()
+            || !self.on_bare_wallpaper(state, pos)
+        {
+            return None;
+        }
+        let hidden = self.tab_hidden_ids();
+        let active = self.model.active_workspace();
+        self.presentation_order().into_iter().rev().find_map(|id| {
+            let window = self.windows.get(&id)?;
+            if window.layout != WindowLayout::Strip
+                || window.minimized
+                || window.windowed_fullscreen
+                || !self.strip_column_width(id).full
+                || self.model.window(id)?.workspace != active
+                || hidden.contains(&id)
+                || !self.inside_strip_clip(id, pos)
+                || self.modal_blocks(state, id, pos)
+            {
+                return None;
+            }
+            let frame = self.drawn(id, window.geometry);
+            let around = Rectangle::new(
+                (frame.loc.x - reach, frame.loc.y - reach).into(),
+                (frame.size.w + 2 * reach, frame.size.h + 2 * reach).into(),
+            );
+            if !contains(around, pos) {
+                return None;
+            }
+            let mut edges = 0;
+            if pos.x < f64::from(frame.loc.x) {
+                edges |= EDGE_LEFT;
+            } else if pos.x >= f64::from(frame.loc.x + frame.size.w) {
+                edges |= EDGE_RIGHT;
+            }
+            if pos.y < f64::from(frame.loc.y) {
+                edges |= EDGE_TOP;
+            } else if pos.y >= f64::from(frame.loc.y + frame.size.h) {
+                edges |= EDGE_BOTTOM;
+            }
+            Some((id, edges))
+        })
+    }
+
     /// Start resizing `id` from `edges` with the pointer, for the window
     /// menu: no press on a resize edge, so never half a double click.
     fn begin_resize(&mut self, state: &mut State, id: u64, edges: u32) {
@@ -8695,7 +8748,7 @@ impl WindowManager {
         self.pointer_scene_dirty.set(false);
         state.pointer_scene_dirty = false;
         self.pointer_scene_revision = self.model.revision();
-        let time = std::time::Duration::from(state.presentation_now()).as_millis() as u32;
+        let time = state.input_time_ms();
         if let Some((slot, start)) = touch_drag {
             if let Some(touch) = self.touch.clone() {
                 let pos = self.touch_point_for(slot).unwrap_or(start);
@@ -9126,6 +9179,15 @@ impl WindowManager {
         {
             self.swallowed_button = Some(button);
             return;
+        }
+        if pressed && button == crate::focus_policy::BUTTON_LEFT && !strip_owned {
+            let pos = self.pointer_pos;
+            if let Some((id, edges)) = self.full_column_edge_at(state, pos) {
+                self.apply_focus_raise(state, Some(id), false);
+                self.begin_resize_owned(state, id, edges, pos, Some(button));
+                self.swallowed_button = Some(button);
+                return;
+            }
         }
         if pressed && !self.overview_open && !strip_owned {
             let pos = self.pointer_pos;
@@ -17732,7 +17794,7 @@ impl WindowManager {
             let Some(pos) = pos else {
                 continue;
             };
-            let time = (crate::state::system_millis() & u64::from(u32::MAX)) as u32;
+            let time = state.input_time_ms();
             self.pointer_motion(state, pos, time);
         }
     }

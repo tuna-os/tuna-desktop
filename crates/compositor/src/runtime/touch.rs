@@ -237,7 +237,7 @@ impl Runtime {
                     .drag_snap_back(self.input_settings.motion);
             }
         }
-        let time = crate::state::system_millis() as u32;
+        let time = self.state.input_time_ms();
         self.on_manager_input(ManagerInput::Button {
             button: OVERVIEW_BUTTON,
             pressed: false,
