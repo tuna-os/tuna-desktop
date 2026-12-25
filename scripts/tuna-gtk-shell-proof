@@ -1104,10 +1104,13 @@
 #                    (PaperWM, #2010)
 #   G-SCROLL-SWIPE   scroll mode's three-finger swipe follows niri: the
 #                    strip view tracks the fingers, snaps and focuses;
-#                    vertical switches workspaces; four fingers still
-#                    open the overview (#1648)
+#                    vertical switches workspaces, sliding vertically
+#                    300 units each (#1669); four fingers still open the
+#                    overview (#1648)
 #   G-SCROLL-SWIPE-FINGERS strip-swipe-fingers gives the strip four-finger
-#                    sideways swipes, or none, live (#2028)
+#                    sideways swipes, or none, live (#2028); the other
+#                    sideways swipes, the default's four-finger one among
+#                    them, slide sideways, 400 units a workspace (#1669)
 #   G-SCROLL-SWIPE-TUNING strip-swipe-sensitivity scales a held swipe and
 #                    strip-swipe-friction its coast, live (#2028)
 #   G-SCROLL-WORKSPACE-SWIPE-FINGERS workspace-swipe-fingers switches
