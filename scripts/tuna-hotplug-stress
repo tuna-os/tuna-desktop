@@ -315,6 +315,12 @@ def run(args):
     schemas = out / "schemas"
     schemas.mkdir()
     shutil.copy(ROOT / "tests/settings/gnome51-peripherals-tablet.gschema.xml", schemas)
+    # H-SCROLL-OUTPUTS sets org.gnome.mutter workspaces-only-on-primary.
+    # Ubuntu's gsettings-desktop-schemas has no mutter schema: GNOME 51's
+    # there, as tuna-drm-dual does.
+    if subprocess.run(["gsettings", "range", "org.gnome.mutter", "workspaces-only-on-primary"],
+                      capture_output=True).returncode != 0:
+        shutil.copy(ROOT / "tests/settings/gnome51-mutter.gschema.xml", schemas)
     subprocess.run(["glib-compile-schemas", "--strict", str(schemas)], check=True)
     keyfile = config / "glib-2.0/settings/keyfile"
     keyfile.parent.mkdir(parents=True)

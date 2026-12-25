@@ -122,6 +122,8 @@ struct Client {
     toplevel: Option<XdgToplevel>,
     keyboard: Option<WlKeyboard>,
     pointer: Option<WlPointer>,
+    /// Every `wl_output` global, for requests that name an output.
+    wl_outputs: Vec<wayland_client::protocol::wl_output::WlOutput>,
     /// Bound by the tests that need it, once the seat has touch.
     touch: Option<wayland_client::protocol::wl_touch::WlTouch>,
     /// `wl_touch` downs, motions and ups ('d', 'm', 'u') with their slot.
@@ -233,6 +235,9 @@ impl Dispatch<WlRegistry, ()> for Client {
         } = event
         {
             match interface.as_str() {
+                "wl_output" => {
+                    state.wl_outputs.push(registry.bind(name, 1, qh, ()));
+                }
                 "wl_compositor" => {
                     state.compositor =
                         Some(registry.bind::<WlCompositor, _, _>(name, version.min(6), qh, ()));
@@ -437,6 +442,7 @@ impl Dispatch<XdgPopup, ()> for Client {
 }
 
 wayland_client::delegate_noop!(Client: ignore XdgPositioner);
+wayland_client::delegate_noop!(Client: ignore wayland_client::protocol::wl_output::WlOutput);
 
 impl Dispatch<XdgToplevel, ()> for Client {
     fn event(
@@ -27492,4 +27498,274 @@ fn each_output_keeps_its_own_strip_and_offset() {
     f.manager.reconcile(&mut f.comp.state);
     assert_eq!(strip(&f, "tuna-0").0, [a, b, c, id_d]);
     assert!(f.manager.geometry(c).unwrap().size.w < 1280);
+}
+
+/// Three windows, a 1024x768 `secondary` to the right of the 1280 px
+/// primary, and `workspaces-only-on-primary` off.
+fn two_output_windows() -> ThreeFixture {
+    use smithay::output::{Mode, Output, PhysicalProperties, Subpixel};
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(false);
+    let output = Output::new(
+        "secondary".into(),
+        PhysicalProperties {
+            size: (0, 0).into(),
+            subpixel: Subpixel::Unknown,
+            make: "Tuna Desktop".into(),
+            model: "Test".into(),
+        },
+    );
+    output.change_current_state(
+        Some(Mode {
+            size: (1024, 768).into(),
+            refresh: 60_000,
+        }),
+        None,
+        None,
+        Some((1280, 0).into()),
+    );
+    output.create_global::<tuna_compositor::State>(&f.comp.display.handle());
+    f.comp
+        .state
+        .add_output("secondary", Some(output), 1024, 768);
+    f.comp.state.set_output_location("secondary", (1280, 0));
+    f.manager.apply_workspace_policy(
+        &mut f.comp.state,
+        tuna_shell_control::WorkspacePolicy {
+            only_on_primary: false,
+            ..Default::default()
+        },
+    );
+    f
+}
+
+/// The windows of each column of `output`'s strip on the active workspace.
+fn output_columns(f: &ThreeFixture, output: &str) -> Vec<Vec<u64>> {
+    let active = f.manager.model().active_workspace();
+    f.manager
+        .strips_summary()
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["output"] == output && s["workspace"] == active)
+        .map(|strip| serde_json::from_value(strip["columns"].clone()).unwrap())
+        .unwrap_or_default()
+}
+
+fn move_right(f: &mut ThreeFixture, id: u64) {
+    assert!(f.manager.window_action(
+        &mut f.comp.state,
+        id,
+        tuna_shell_control::WindowAction::MoveToMonitor {
+            direction: tuna_shell_control::Direction::Right,
+        },
+    ));
+}
+
+#[test]
+fn held_drift_stops_at_the_ends_of_a_secondary_strip() {
+    let mut f = two_output_windows();
+    let ids = [f.id_a, f.id_b, f.id_c];
+    for id in ids {
+        move_right(&mut f, id);
+    }
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    assert_eq!(output_columns(&f, "secondary").len(), 3);
+    for id in ids {
+        assert!(f.manager.focus(&mut f.comp.state, Some(id)));
+        chord3(&mut f, &[SUPER_LEFT_KEYCODE, F_KEYCODE]);
+    }
+    let end = f.manager.strip_offset();
+    assert!(end > 0.0);
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+    f.manager.set_motion_allowed(true);
+    while f.manager.step_strip_view(1.0 / 60.0) {}
+    assert_eq!(f.manager.strip_offset(), 0.0);
+    for (keycode, due) in [(RIGHT_BRACE_KEYCODE, end), (LEFT_BRACE_KEYCODE, 0.0)] {
+        hold_drift(&mut f, keycode);
+        drift_frames(&mut f, 400);
+        release(&mut f.manager, &mut f.comp, keycode);
+        release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+        while f.manager.step_strip_view(1.0 / 60.0) {}
+        assert_offset(&f, due);
+    }
+}
+
+#[test]
+fn a_floating_window_dropped_on_another_output_joins_that_strip() {
+    const BTN_RIGHT: u32 = BTN_LEFT + 1;
+    let mut f = two_output_windows();
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    let a = f.id_a;
+    assert!(f.manager.toggle_strip_float(&mut f.comp.state, a));
+    let drag = |f: &mut ThreeFixture, to: (f64, f64), into_strip: bool| {
+        let rect = f.manager.geometry(a).unwrap();
+        let from = (f64::from(rect.loc.x + 60), f64::from(rect.loc.y + 25));
+        assert!(f.manager.focus(&mut f.comp.state, Some(a)));
+        f.manager.pointer_motion(&mut f.comp.state, from.into(), 10);
+        press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+        f.manager
+            .pointer_button(&mut f.comp.state, BTN_LEFT, true, 11);
+        f.manager.pointer_motion(&mut f.comp.state, to.into(), 12);
+        if into_strip {
+            f.manager
+                .pointer_button(&mut f.comp.state, BTN_RIGHT, true, 13);
+            f.manager
+                .pointer_button(&mut f.comp.state, BTN_RIGHT, false, 14);
+        }
+        f.manager
+            .pointer_button(&mut f.comp.state, BTN_LEFT, false, 15);
+        release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+        assert!(!f.manager.grab_active());
+        f.manager.reconcile(&mut f.comp.state);
+    };
+    drag(&mut f, (1700.0, 300.0), false);
+    assert_eq!(f.manager.strip_floated(a), Some(true));
+    assert!(f.manager.geometry(a).unwrap().loc.x >= 1280);
+    drag(&mut f, (1800.0, 400.0), true);
+    assert_eq!(f.manager.strip_floated(a), Some(false));
+    assert_eq!(output_columns(&f, "secondary"), [[a]]);
+    assert_eq!(output_columns(&f, "tuna-0"), [[f.id_b], [f.id_c]]);
+}
+
+#[test]
+fn a_late_float_restores_the_view_of_the_strip_it_opened_in() {
+    let mut f = two_output_windows();
+    let value = gio::glib::Variant::parse(
+        Some(gio::glib::VariantTy::new("aa{sv}").unwrap()),
+        "[{'app-id': <'org.tuna.Big'>, 'open-floating': <true>}]",
+    )
+    .unwrap();
+    f.manager
+        .set_window_rules(WindowRules::from_raw(&value.get::<Vec<_>>().unwrap()).0);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    for id in [f.id_c, f.id_b] {
+        assert!(f.manager.focus(&mut f.comp.state, Some(id)));
+    }
+    let offset = f.manager.strip_offset();
+    assert!(offset > 0.0);
+    f.manager
+        .pointer_motion(&mut f.comp.state, (1700.0, 300.0).into(), 10);
+
+    let (conn, mut queue, mut client) = connect(&mut f.comp);
+    let qh = queue.handle();
+    let surface = client.compositor.as_ref().unwrap().create_surface(&qh, ());
+    let base = client.xdg_base.as_ref().unwrap();
+    let xdg_surface = base.get_xdg_surface(&surface, &qh, ());
+    let toplevel = xdg_surface.get_toplevel(&qh, ());
+    client.xdg_surface = Some(xdg_surface);
+    sync_client(&mut f.comp, &conn, &mut queue, &mut client);
+    f.manager.reconcile(&mut f.comp.state);
+    // It opened where the pointer is, and the user went back.
+    assert_eq!(output_columns(&f, "secondary").len(), 1);
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_b)));
+    assert_eq!(f.manager.strip_offset(), offset);
+
+    toplevel.set_app_id("org.tuna.Big".to_owned());
+    surface.commit();
+    sync_client(&mut f.comp, &conn, &mut queue, &mut client);
+    f.manager.reconcile(&mut f.comp.state);
+    assert!(output_columns(&f, "secondary").is_empty());
+    assert_eq!(f.manager.strip_offset(), offset);
+}
+
+#[test]
+fn layout_events_see_the_columns_of_every_output() {
+    let mut f = two_output_windows();
+    let c = f.id_c;
+    move_right(&mut f, c);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+    let mut events = tuna_compositor::layout_events::LayoutEvents::default();
+    let mut observe = |f: &mut ThreeFixture| {
+        f.manager.reconcile(&mut f.comp.state);
+        events.observe(f.manager.layout_snapshot())
+    };
+    assert_eq!(observe(&mut f), []);
+    assert!(f.manager.focus(&mut f.comp.state, Some(c)));
+    assert_eq!(observe(&mut f), [LayoutEvent::ColumnFocused]);
+}
+
+#[test]
+fn a_fullscreen_request_for_another_output_moves_the_column_there() {
+    let mut f = two_output_windows();
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    let (a, b, c) = (f.id_a, f.id_b, f.id_c);
+    assert!(f.manager.focus(&mut f.comp.state, Some(b)));
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, I_KEYCODE]);
+    assert_eq!(output_columns(&f, "tuna-0"), [vec![a], vec![b, c]]);
+
+    let secondary = Rectangle::new((1280, 0).into(), (1024, 768).into());
+    // A member of a shared column, then a lone one.
+    for (id, first) in [(b, true), (a, false)] {
+        let (conn, queue, client) = if first {
+            (&f.conn_b, &mut f.queue_b, &mut f.client_b)
+        } else {
+            (&f.conn_a, &mut f.queue_a, &mut f.client_a)
+        };
+        sync_client(&mut f.comp, conn, queue, client);
+        let top = client.toplevel.as_ref().unwrap().clone();
+        top.set_fullscreen(client.wl_outputs.first());
+        sync_client(&mut f.comp, conn, queue, client);
+        f.manager.reconcile(&mut f.comp.state);
+        assert_eq!(f.manager.geometry(id), Some(secondary));
+        assert!(output_columns(&f, "secondary").contains(&vec![id]));
+
+        top.unset_fullscreen();
+        let (conn, queue, client) = if first {
+            (&f.conn_b, &mut f.queue_b, &mut f.client_b)
+        } else {
+            (&f.conn_a, &mut f.queue_a, &mut f.client_a)
+        };
+        sync_client(&mut f.comp, conn, queue, client);
+        f.manager.reconcile(&mut f.comp.state);
+        assert!(output_columns(&f, "secondary").contains(&vec![id]));
+        assert!(f.manager.geometry(id).unwrap().loc.x >= 1280);
+    }
+    assert_eq!(output_columns(&f, "tuna-0"), [[c]]);
+    assert_eq!(output_columns(&f, "secondary"), [[b], [a]]);
+
+    // A window opened under the pointer joins that output's strip.
+    f.manager
+        .pointer_motion(&mut f.comp.state, (1700.0, 300.0).into(), 20);
+    let (conn, mut queue, mut client) = connect(&mut f.comp);
+    map_toplevel(&mut f.comp, &conn, &mut queue, &mut client, "delta");
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(output_columns(&f, "tuna-0"), [[c]]);
+    assert_eq!(output_columns(&f, "secondary").len(), 3);
+}
+
+/// Fractions of the view are of the strip's own output: the swipe speed of
+/// the active one, and the hover limit of the one under the pointer.
+#[test]
+fn fractions_of_the_view_use_the_strips_own_output() {
+    let mut f = two_output_windows();
+    let (a, b, c) = (f.id_a, f.id_b, f.id_c);
+    move_right(&mut f, b);
+    move_right(&mut f, c);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    // Two columns wider than half of the secondary, so that it scrolls.
+    for id in [b, c] {
+        assert!(f.manager.focus(&mut f.comp.state, Some(id)));
+        chord3(&mut f, &[SUPER_LEFT_KEYCODE, R_KEYCODE]);
+    }
+    let needed = f.manager.strip_offset();
+    assert!(needed > 0.0);
+    f.manager
+        .set_strip_border(&mut f.comp.state, strip_border(8));
+    assert_eq!(f.manager.strip_touch_units(&f.comp.state), 1200.0 / 1024.0);
+    f.manager
+        .set_strip_border(&mut f.comp.state, strip_border(0));
+
+    assert!(f.manager.focus(&mut f.comp.state, Some(b)));
+    let needed = needed - f.manager.strip_offset();
+    assert!(f.manager.focus(&mut f.comp.state, Some(a)));
+    f.manager.set_focus_policy(policy(FocusMode::Sloppy));
+    // Within reach on a 1280 px view, not on a 1024 px one.
+    f.manager.set_strip_hover_max_scroll(needed / 1150.0);
+    let over_c = f.manager.geometry(c).unwrap().loc + Point::from((20, 100));
+    assert!(over_c.x < 2304, "{over_c:?}");
+    f.manager
+        .pointer_motion(&mut f.comp.state, over_c.to_f64(), 20);
+    assert_eq!(f.manager.model().focused(), Some(a));
 }
