@@ -1,34 +1,30 @@
-"""V-LOCK-SMARTCARD-MISSING on the marlin-vm lifecycle boot (#366, P-LK-02).
+"""V-LOCK-SMARTCARD-UNCONFIGURED on the marlin-vm lifecycle boot (#366, P-LK-02).
 
-The finding this gate records: the smart card cannot unlock the image as it
-ships. GDM's Arch PAM file for `gdm-smartcard` (data/pam-arch in GDM 51) runs
-pam_pkcs11.so, not sssd's pam_sss.so, and no Arch package installs
-pam_pkcs11.so. The gate writes down the installed service (path, owner, sha256,
-lines, the modules that are not installed) and proves that the lock screen
-fails closed on it, with nothing emulated and nothing replaced:
+The source-built image carries tunaOS's gdm-smartcard service (tunaOS#6149):
+/etc/pam.d/gdm-smartcard runs sssd's pam_sss.so with require_cert_auth. No
+sssd is configured here, and the gate proves the lock screen fails closed on
+it, with nothing emulated and no PAM file changed:
 
 - with `enable-smartcard-authentication` on for the gate alone, Super+L locks,
   Escape lifts the curtain, and the keyboard chooses Smartcard in Login Options;
-- GDM's reauthentication channel runs the service, and its root session worker
-  logs that pam_pkcs11.so cannot be loaded;
+- GDM's reauthentication channel runs the service, and pam_sss sends its own
+  "insert the card" message (with no sssd socket it logs nothing);
 - the smart card ends unauthenticated and unavailable without a question, the
   prompt goes back to the password by itself and does not try the card again,
   and the session stays locked;
 - the account password then unlocks.
 
-It proves no smart-card unlock. When the installed service gains a module that
-exists (pam_sss.so, or pam_pkcs11.so itself), this gate fails and the unlock
-proof with a real sssd and an emulated card takes its place.
+It proves no smart-card unlock: that needs a configured sssd and an emulated
+card (#3132).
 """
 import json
 import os
 import re
 import time
 
-GATE = "V-LOCK-SMARTCARD-MISSING"
+GATE = "V-LOCK-SMARTCARD-UNCONFIGURED"
 SERVICE = "gdm-smartcard"
-WORKER = "/usr/lib/gdm-session-worker"
-MODULE = "pam_pkcs11.so"
+PAM_FILE = "/etc/pam.d/gdm-smartcard"
 CONVERSATION = "tuna-compositor: lock conversation "
 BACKEND = "tuna-compositor: lock verification backend "
 SELECTED = "tuna-shell-gtk: lock auth select service="
@@ -96,14 +92,17 @@ def judge(report):
     start = report["start"]
     if start is None:
         return ["the installed smart-card service was never recorded"]
-    for key, shape in (("pam_service", "/.+"), ("pam_service_sha256", "[0-9a-f]{64}"),
-                       ("pam_service_owner", r"\S+ \S+")):
+    for key, shape in (("pam_service", "/.+"), ("pam_service_sha256", "[0-9a-f]{64}")):
         if type(start[key]) is not str or not re.fullmatch(shape, start[key]):
             return [f"the installed PAM service file was not recorded: {key} {start[key]!r}"]
-    if ["auth", MODULE] not in start["pam_modules"] or MODULE not in start["missing_modules"]:
-        return [f"the installed {SERVICE} no longer runs a {MODULE} that is not installed (it runs "
-                f"{start['pam_modules']}, missing {start['missing_modules']}): the finding this gate records is "
-                "out of date and the smart-card unlock can be proven in its place"]
+    if (start["pam_service"] != PAM_FILE or start["pam_modules"][0] != ["auth", "pam_sss.so"]
+            or not any(re.fullmatch(r"auth\s+requisite\s+pam_sss\.so\s.*\brequire_cert_auth\b.*", line)
+                       for line in start["pam_service_lines"])):
+        return [f"the installed {SERVICE} is not tunaOS's: {start['pam_service']} runs {start['pam_modules']}"]
+    if start["missing_modules"] != []:
+        return [f"{SERVICE} names modules that are not installed: {start['missing_modules']}"]
+    if start["sssd_configured"] is not False or start["sssd_active"] is not False:
+        return ["sssd is configured or running, so this run does not show the unconfigured denial"]
     if start["enabled"] is not True:
         return ["smart-card authentication was not turned on for the gate"]
     steps = {step: [value for value in report["samples"] if value["step"] == step] for step in STEPS}
@@ -138,9 +137,8 @@ def judge(report):
     if back_to_password(rows) is None:
         found.append("the password was not asked for again after the smart card")
 
-    loads = report["loads"]
-    if not loads or any(row["uid"] != 0 or row["exe"] != WORKER or row["module"] != MODULE for row in loads):
-        found.append(f"GDM's root session worker did not log that {MODULE} cannot be loaded: {loads}")
+    if not events(rows, "smartcard", "info"):
+        found.append("pam_sss said nothing: the smart-card conversation had no message")
     if [row["step"] for row in report["inputs"] if row["sent"] == "password"] != ["password"]:
         found.append(f"the password was not typed exactly once, for the final unlock: {report['inputs']}")
     if report["stop"] is None or report["stop"]["restored"] is not True:
@@ -158,7 +156,7 @@ def run(qmp, agent, evidence, record, serial_mark, records_since, answer_passwor
     conversation begun after `mark`, and returns the request it answered or
     None; `password_unlock()` types the password from the clock.
     """
-    report = {"start": None, "samples": [], "inputs": [], "trace": [], "loads": [], "stop": None, "error": None,
+    report = {"start": None, "samples": [], "inputs": [], "trace": [], "stop": None, "error": None,
               "recovery": []}
     begun, marks = time.monotonic(), []
 
@@ -255,10 +253,6 @@ def run(qmp, agent, evidence, record, serial_mark, records_since, answer_passwor
         report["error"] = f"{type(caught).__name__}: {caught}"
     finally:
         try:
-            report["loads"] = guest("smartcard-loads")["loads"]
-        except CAUGHT as caught:
-            report["error"] = report["error"] or f"{type(caught).__name__}: {caught}"
-        try:
             report["stop"] = guest("smartcard-stop")
         except CAUGHT as caught:
             report["stop"] = {"restored": False, "errors": [f"{type(caught).__name__}: {caught}"]}
@@ -268,11 +262,9 @@ def run(qmp, agent, evidence, record, serial_mark, records_since, answer_passwor
     if found:
         record(GATE, False, "; ".join(found)[:900])
     else:
-        start = report["start"]
         record(GATE, True,
-               f"finding, not a smart-card unlock: {start['pam_service']} of {start['pam_service_owner']} runs "
-               f"{MODULE}, which is not installed, and not pam_sss.so. Smartcard chosen by keyboard in Login Options "
-               "ran it in GDM's session worker, ended unavailable without a question and went back to the password; "
+               f"not a smart-card unlock: with no sssd configured, pam_sss in {PAM_FILE} denied the card chosen by "
+               "keyboard in Login Options; it ended unavailable without a question and went back to the password; "
                "the session stayed locked until the password unlocked it (lifecycle/lock-smartcard.json)")
 
     # Whatever the verdict, the tour goes on from an unlocked session.

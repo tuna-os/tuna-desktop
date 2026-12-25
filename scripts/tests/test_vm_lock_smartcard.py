@@ -1,4 +1,4 @@
-"""V-LOCK-SMARTCARD-MISSING's judgement, its drive against a scripted session,
+"""V-LOCK-SMARTCARD-UNCONFIGURED's judgement, its drive against a scripted session,
 and the guest operations around the installed smart-card service; no VM."""
 import ast
 import copy
@@ -23,17 +23,17 @@ LANE = ROOT / "scripts/tuna-vm-lane"
 FAST = {"LOCK_TIMEOUT": 0.05, "QUESTION_TIMEOUT": 0.05, "KEY_PAUSE": 0, "SELECT_TIMEOUT": 0.05, "RETURN_TIMEOUT": 0.05,
         "HOLD": 0.03, "MIN_HOLD": 0.02, "UNLOCK_TIMEOUT": 0.05, "RECOVER_TIMEOUT": 0.1, "WAKE_INTERVAL": 0.01,
         "POLL": 0.002}
-OWNER = "gdm 51.1.1-1.1"
-START = {"pam_service": "/usr/lib/pam.d/gdm-smartcard", "pam_service_owner": OWNER, "pam_service_sha256": "a5" * 32,
-         "pam_modules": [["auth", "pam_faillock.so"], ["auth", "pam_pkcs11.so"]], "missing_modules": ["pam_pkcs11.so"],
-         "enabled": True}
-LOAD = {"module": "pam_pkcs11.so", "uid": 0, "pid": 4100, "exe": "/usr/lib/gdm-session-worker"}
+START = {"pam_service": "/etc/pam.d/gdm-smartcard", "pam_service_sha256": "a5" * 32,
+         "pam_service_lines": ["auth requisite pam_sss.so require_cert_auth allow_missing_name",
+                               "auth required pam_env.so"],
+         "pam_modules": [["auth", "pam_sss.so"], ["auth", "pam_env.so"]], "missing_modules": [],
+         "sssd_configured": False, "sssd_active": False, "enabled": True}
 CHOOSE = [("shift", "tab"), ("shift", "tab"), ("spc",), ("tab",), ("tab",), ("tab",), ("tab",), ("spc",)]
 
 
 class Session:
-    """A lock screen whose smart-card service has no module, plus the faults
-    the gate must catch."""
+    """A lock screen whose smart-card service runs pam_sss with no sssd
+    configured, plus the faults the gate must catch."""
 
     def __init__(self, fault=None):
         self.fault = fault
@@ -64,6 +64,8 @@ class Session:
         self.say("retired", "password", retired=True, authenticated=False, canceled=True)
         for _ in range(2 if self.fault == "loops" else 1):
             self.begin("smartcard")
+            if self.fault != "no-message":
+                self.say("info", "smartcard", sequence=1)
             if self.fault == "asks-pin":
                 self.say("query", "smartcard", sequence=1, secret=True)
             if self.fault == "card-unlocks":
@@ -126,12 +128,12 @@ class Session:
             if self.fault == "start-fails":
                 return {"fixture_error": "RuntimeError: GDM's gdm-smartcard PAM service is not installed"}
             self.enabled = True
-            return START | {"has-sss": {"pam_modules": [["auth", "pam_sss.so"]], "missing_modules": []},
-                            "has-pkcs11": {"missing_modules": []}}.get(self.fault, {})
-        if action == "smartcard-loads":
-            if self.fault == "journal-fails":
-                return {"fixture_error": "journalctl exited 1: no"}
-            return {"loads": {"no-load-record": [], "wrong-principal": [LOAD | {"uid": 1000}]}.get(self.fault, [LOAD])}
+            return START | {
+                "vendor-service": {"pam_service": "/usr/lib/pam.d/gdm-smartcard"},
+                "not-pam-sss": {"pam_modules": [["auth", "pam_pkcs11.so"]]},
+                "no-require-cert": {"pam_service_lines": ["auth requisite pam_sss.so"]},
+                "missing-module": {"missing_modules": ["pam_sss.so"]},
+                "configured": {"sssd_configured": True}, "running": {"sssd_active": True}}.get(self.fault, {})
         assert action == "smartcard-stop", action
         self.enabled = False
         if self.fault == "stop-times-out":
@@ -162,29 +164,28 @@ class Drive(unittest.TestCase):
         self.assertFalse(session.locked or session.enabled, "the tour goes on unlocked, the setting restored")
         return session, written, error
 
-    def test_the_missing_module_leaves_the_password(self):
+    def test_unconfigured_sssd_denies_and_leaves_the_password(self):
         session = Session()
         records, written, error = drive(session)
         self.assertEqual([row[:2] for row in records], [(gate.GATE, True)], records)
         self.assertIsNone(error)
         self.assertIn("not a smart-card unlock", records[0][2])
-        self.assertIn(OWNER, records[0][2])
         self.assertEqual(session.keyed, [("meta_l", "l"), ("esc",), *CHOOSE])
         self.assertEqual(session.passwords, ["question"])
-        self.assertEqual(written["loads"], [LOAD])
         self.assertNotIn("tuna\"", json.dumps(written["inputs"]), "the password itself is never written")
 
     def test_each_fault_fails_and_the_tour_goes_on(self):
         for fault, text in (
-                ("has-sss", "out of date"), ("has-pkcs11", "out of date"),
+                ("vendor-service", "not tunaOS's"), ("not-pam-sss", "not tunaOS's"),
+                ("no-require-cert", "not tunaOS's"), ("missing-module", "not installed"),
+                ("configured", "sssd is configured"), ("running", "sssd is configured"),
                 ("never-locks", "did not lock"), ("never-asks", "never asked for the password"),
                 ("misses-the-card", "did not choose Smartcard"), ("private-helper", "GDM's channel did not run"),
                 ("asks-pin", "asked a question"), ("card-unlocks", "did not stay locked"),
                 ("authenticates", "unauthenticated"), ("cancelled", "uncancelled"),
                 ("loops", "began 2 times"), ("silent", "did not go back to the password"),
                 ("stays-on-card", "did not go back to the password"),
-                ("no-load-record", "did not log"), ("wrong-principal", "did not log"),
-                ("journal-fails", "journalctl exited 1"), ("start-fails", "is not installed"),
+                ("no-message", "pam_sss said nothing"), ("start-fails", "is not installed"),
                 ("password-refused", "the password did not unlock"), ("no-question", "the password did not unlock")):
             with self.subTest(fault):
                 _, _, error = self.fails(fault, text)
@@ -222,12 +223,12 @@ class Problems(unittest.TestCase):
         for step in gate.STEPS:
             samples = [value for value in self.report["samples"] if value["step"] != step]
             self.assertIn(step, "; ".join(gate.problems(self.report | {"samples": samples})))
-        for key in ("start", "samples", "inputs", "trace", "loads", "stop"):
+        for key in ("start", "samples", "inputs", "trace", "stop"):
             for value in (None, {}, "x", []):
                 with self.subTest(key=key, value=value):
                     self.assertTrue(gate.problems(self.report | {key: value}))
             self.assertTrue(gate.problems({name: self.report[name] for name in self.report if name != key}))
-        for key, value in (("pam_service_sha256", "a5" * 31), ("pam_service_owner", "gdm"), ("pam_service", ""),
+        for key, value in (("pam_service_sha256", "a5" * 31), ("pam_service", ""), ("sssd_configured", None),
                            ("enabled", "true"), ("enabled", False)):
             with self.subTest(key=key, value=value):
                 self.assertTrue(gate.problems(self.report | {"start": self.report["start"] | {key: value}}))
@@ -272,8 +273,8 @@ class Lane(unittest.TestCase):
 class Guest(unittest.TestCase):
     """The guest operations on real files, with dconf and the journal scripted."""
 
-    NAMES = ("smartcard_missing_modules", "smartcard_start", "smartcard_loads", "smartcard_stop")
-    TEXT = "#%PAM-1.0\n\nauth required pam_pkcs11.so wait_for_card card_only\nauth required pam_env.so\n"
+    NAMES = ("smartcard_missing_modules", "smartcard_start", "smartcard_stop")
+    TEXT = "#%PAM-1.0\n\nauth requisite pam_sss.so require_cert_auth\nauth required pam_env.so\n"
 
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -282,26 +283,20 @@ class Guest(unittest.TestCase):
         self.state, self.service = root / "state.json", root / "gdm-smartcard"
         self.service.write_text(self.TEXT)
         (root / "pam_env.so").write_text("")
-        self.value, self.calls, self.journal, self.stuck = "", [], [], False
+        self.value, self.calls, self.stuck, self.active = "", [], False, "inactive"
         body = [node for node in ast.parse(GUEST.read_text()).body
                 if isinstance(node, ast.FunctionDef) and node.name in self.NAMES]
         self.assertEqual(len(body), len(self.NAMES))
         self.scope = {
-            "pathlib": SimpleNamespace(Path=self.path), "json": json, "hashlib": hashlib, "re": re,
-            "time": SimpleNamespace(time=lambda: 1700.9), "subprocess": subprocess, "call": self.call,
+            "pathlib": pathlib, "json": json, "hashlib": hashlib, "re": re,
+            "subprocess": subprocess, "call": self.call,
             "SMARTCARD_SERVICE": "gdm-smartcard", "SMARTCARD_KEY": "/key", "SMARTCARD_STATE": self.state,
-            "PAM_MODULE_DIR": root, "SMARTCARD_WORKER": "/usr/lib/gdm-session-worker",
+            "PAM_MODULE_DIR": root, "SSSD_CONFIG": root / "sssd",
             "pam_service_file": lambda _name: self.service,
-            "pam_stack_modules": lambda _name: [("auth", "pam_pkcs11.so"), ("auth", "pam_env.so")]}
+            "pam_stack_modules": lambda _name: [("auth", "pam_sss.so"), ("auth", "pam_env.so")]}
         exec(compile(ast.Module(body=body, type_ignores=[]), str(GUEST), "exec"), self.scope)
 
-    def path(self, *parts):
-        if parts == ("/usr/share/tuna-vm/shipped-packages.txt",):
-            (self.root / "shipped").write_text("gdm 51.1-1\nlibsss 2-1\n")
-            return self.root / "shipped"
-        return pathlib.Path(*parts)
-
-    def call(self, *args, user=False):
+    def call(self, *args, user=False, check=True):
         self.calls.append(args)
         if args[0] == "dconf":
             self.assertTrue(user)
@@ -312,10 +307,8 @@ class Guest(unittest.TestCase):
             return self.value
         if args[0] == "gsettings":
             return self.value or "false"
-        if args[0] == "journalctl":
-            self.assertIn("--since=@1700", args)
-            return "\n".join(map(json.dumps, self.journal))
-        return {("pacman", "-Qqo", str(self.service)): "gdm", ("pacman", "-Q", "gdm"): OWNER}[args]
+        self.assertEqual(args, ("systemctl", "is-active", "sssd.service"))
+        return self.active
 
     def test_the_installed_service_is_recorded_and_the_setting_restored(self):
         for before in ("", "false", "true"):
@@ -324,9 +317,8 @@ class Guest(unittest.TestCase):
                 started = self.scope["smartcard_start"]()
                 self.assertEqual(started["pam_service_sha256"], hashlib.sha256(self.TEXT.encode()).hexdigest())
                 self.assertEqual(started["pam_service_lines"], self.TEXT.splitlines()[2:])
-                self.assertEqual((started["pam_service_owner"], started["missing_modules"], started["enabled"],
-                                  started["sssd_shipped"], started["pam_sss_installed"]),
-                                 (OWNER, ["pam_pkcs11.so"], True, False, False))
+                self.assertEqual((started["missing_modules"], started["enabled"], started["sssd_configured"],
+                                  started["sssd_active"]), (["pam_sss.so"], True, False, False))
                 with self.assertRaisesRegex(RuntimeError, "already on"):
                     self.scope["smartcard_start"]()
                 for _ in range(2):
@@ -339,7 +331,6 @@ class Guest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "is not installed"):
             self.scope["smartcard_start"]()
         self.assertEqual(self.calls, [])
-        self.assertEqual(self.scope["smartcard_loads"](), {"loads": []})
         self.assertTrue(self.scope["smartcard_stop"]()["restored"])
 
     def test_a_setting_that_stays_on_is_reported(self):
@@ -349,14 +340,12 @@ class Guest(unittest.TestCase):
         self.assertFalse(stopped["restored"])
         self.assertIn("'true'", stopped["errors"][0])
 
-    def test_only_the_services_own_missing_modules_are_loads(self):
-        row = {"_UID": "0", "_PID": "4100", "_EXE": "/usr/lib/gdm-session-worker"}
-        self.journal = [row | {"MESSAGE": text} for text in (
-            "PAM unable to dlopen(/usr/lib/security/pam_pkcs11.so): cannot open shared object file",
-            "PAM unable to dlopen(/usr/lib/security/pam_other.so): cannot open shared object file",
-            "PAM adding faulty module: /usr/lib/security/pam_pkcs11.so", [80, 255], None)]
-        self.scope["smartcard_start"]()
-        self.assertEqual(self.scope["smartcard_loads"](), {"loads": [LOAD]})
+    def test_a_configured_or_running_sssd_is_recorded(self):
+        (self.root / "sssd/conf.d").mkdir(parents=True)
+        (self.root / "sssd/conf.d/card.conf").write_text("")
+        self.active = "active"
+        started = self.scope["smartcard_start"]()
+        self.assertEqual((started["sssd_configured"], started["sssd_active"]), (True, True))
 
 
 if __name__ == "__main__":

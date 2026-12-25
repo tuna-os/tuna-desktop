@@ -495,15 +495,14 @@ idle or sleep lock), origin loss or unlock cancels the conversation.
   mock stopped, the real service still masked) leaves the session locked and
   the password unlocks; the returned mock is verified against on the next
   lock. That is not a USB reader unplugged.
-- `scripts/tuna-vm-lane` V-LOCK-SMARTCARD-MISSING (marlin-vm, KVM, CI only,
-  source-built image; `scripts/lib/vm_lock_smartcard.py`): the `gdm-smartcard`
-  service of the GDM installed in the VM is GDM's Arch file, which runs
-  `pam_pkcs11.so` and not `pam_sss.so`, and no Arch package installs
-  `pam_pkcs11.so`. The gate records that and proves the lock fails closed on
-  it, with nothing emulated: Smartcard chosen by keyboard in Login Options runs
-  in GDM's worker, ends unavailable without a question and is not tried again,
-  the session stays locked and the password unlocks. It proves no smart-card
-  unlock.
+- `scripts/tuna-vm-lane` V-LOCK-SMARTCARD-UNCONFIGURED (marlin-vm, KVM, CI
+  only, source-built image; `scripts/lib/vm_lock_smartcard.py`): the image
+  carries tunaOS's `/etc/pam.d/gdm-smartcard` (tunaOS#6149: `pam_sss.so` with
+  `require_cert_auth`) and no sssd is configured. The gate proves the lock fails
+  closed on it, with nothing emulated: Smartcard chosen by keyboard in Login
+  Options runs in GDM's worker, ends unavailable without a question and is not
+  tried again, the session stays locked and the password unlocks. It proves no
+  smart-card unlock.
 - `scripts/tuna-vm-lane` V-LOCK-KEYRING (marlin-vm, KVM, CI only;
   `scripts/lib/vm_lock_keyring.py`): the login keyring with the real
   GDM, `pam_gnome_keyring.so` and `gnome-keyring-daemon`. It runs on the
@@ -619,8 +618,8 @@ idle or sleep lock), origin loss or unlock cancels the conversation.
   PIN stays locked, the second certificate's PIN unlocks. A keypad, a card put
   in or pulled and the setting off are not driven there.
 
-Not covered: smart-card unlock on an installed image (the installed
-`gdm-smartcard` cannot run, V-LOCK-SMARTCARD-MISSING), real readers and the
+Not covered: smart-card unlock on an installed image with a configured sssd
+and a card (#3132), real readers and the
 real fprintd daemon, real smart cards, sssd and PIN pads, a choice list from a
 real GDM, web login through a real GDM, sssd or identity provider, a passkey
 through a real GDM and sssd or with a real FIDO2 key, SSSD's smart card

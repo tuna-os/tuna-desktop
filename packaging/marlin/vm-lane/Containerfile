@@ -5,12 +5,17 @@
 # tuna-flavor GDM steps (tunaos.toml [desktops.tuna] after_install, run in that
 # order), vendored byte-for-byte in tunaos/ from tuna-os/tunaOS
 # d98ed1e09b61635a2a9b115ce559944e42f97d74, except tuna-greeter.sh, which
-# comes from the tunaOS change that replaces tuna-gdm-theme.sh (#1164):
+# comes from the tunaOS change that replaces tuna-gdm-theme.sh (#1164), and
+# tuna-gdm-smartcard.sh with tuna-sssd.sysusers, from tuna-os/tunaOS
+# ddc672f3e00d58fb2d441212237bf61d66e35118 (tunaOS#6149):
 #
 #   - tuna-greeter.sh: the Tuna login screen in place of GNOME Shell's
 #     greeter: the package's gnome-login.session.conf copied over GDM's
 #     drop-in of that name in /etc, so GDM's greeter session starts
 #     tuna-greeter.service (tuna-compositor --greeter) and no gnome-shell;
+#   - tuna-gdm-smartcard.sh: GDM's gdm-smartcard PAM service through sssd's
+#     pam_sss.so, with sssd, opensc, pcsclite, ccid and pcscd.socket; no sssd
+#     is configured, so the service denies;
 #   - tuna-gdm-default-session.sh: [daemon] FallbackSession=tuna, with
 #     explicit empty [User] Session= in global AccountsService templates
 #     only for installed GDM 51+ with that fallback capability; legacy GDM
@@ -165,7 +170,9 @@ COPY --chown=0:0 --chmod=0755 packaging/marlin/vm-lane/tuna-vm-admin-policy /tmp
 RUN mkdir -p /usr/share/tuna-vm \
     && pacman -Q tuna-desktop > /usr/share/tuna-vm/shipped-package.txt \
     && pacman -Q > /usr/share/tuna-vm/shipped-packages.txt \
-    && pacman -Syu --needed --noconfirm qemu-guest-agent python python-gobject python-evdev python-cairo grim wtype wayland-utils libei gdb libnotify usbguard fprintd \
+    && install -Dm0644 /tmp/tunaos/tuna-sssd.sysusers /usr/lib/sysusers.d/00-tunaos-sssd.conf \
+    && systemd-sysusers 00-tunaos-sssd.conf \
+    && pacman -Syu --needed --noconfirm qemu-guest-agent python python-gobject python-evdev python-cairo grim wtype wayland-utils libei gdb libnotify usbguard fprintd sssd opensc pcsclite ccid \
     && /usr/libexec/tuna-image-kernels vm \
     && test "$(pacman -Q tuna-desktop)" = "$(cat /usr/share/tuna-vm/shipped-package.txt)" \
     && test "$(vercmp "$(pacman -Q orca | cut -d' ' -f2)" 51)" -ge 0 \
@@ -174,6 +181,7 @@ RUN mkdir -p /usr/share/tuna-vm \
     && sed -i -E 's/^Name=Tuna Desktop \(preview\)$/Name=Tuna Desktop/' /usr/share/wayland-sessions/tuna.desktop \
     && grep -qx 'Name=Tuna Desktop' /usr/share/wayland-sessions/tuna.desktop \
     && bash /tmp/tunaos/tuna-greeter.sh \
+    && bash /tmp/tunaos/tuna-gdm-smartcard.sh \
     && bash /tmp/tunaos/tuna-gdm-default-session.sh \
     && bash /tmp/tunaos/tuna-hide-other-sessions.sh \
     && rm -rf /tmp/tunaos \

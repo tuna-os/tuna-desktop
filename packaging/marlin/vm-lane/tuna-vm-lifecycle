@@ -860,14 +860,15 @@ FPRINT_MOCK_UNIT = "tuna-vm-fprintd-mock.service"
 # Root's alone: the mock's control socket and call log.
 FPRINT_DIR = pathlib.Path("/run/tuna-vm-fprintd")
 FPRINT_LOG_ENTRIES = 200
-# V-LOCK-SMARTCARD-MISSING (#366): the installed smart-card service, recorded
-# as it is. smartcard-start turns GNOME's setting on for the fixture user and
-# smartcard-stop puts back what was there; no PAM file or package changes.
+# V-LOCK-SMARTCARD-UNCONFIGURED (#366): the installed smart-card service,
+# recorded as it is, and whether sssd is configured. smartcard-start turns
+# GNOME's setting on for the fixture user and smartcard-stop puts back what was
+# there; no PAM file or package changes.
 SMARTCARD_SERVICE = "gdm-smartcard"
 SMARTCARD_KEY = "/org/gnome/login-screen/enable-smartcard-authentication"
 SMARTCARD_STATE = pathlib.Path("/run/tuna-vm-smartcard.json")
 PAM_MODULE_DIR = pathlib.Path("/usr/lib/security")
-SMARTCARD_WORKER = "/usr/lib/gdm-session-worker"
+SSSD_CONFIG = pathlib.Path("/etc/sssd")
 # V-LOCK-KEYRING (#366): the login keyring as the installed gdm-password
 # service, pam_gnome_keyring.so and gnome-keyring-daemon leave it. The gate
 # adds one test item, which keyring-stop deletes; no PAM file or package
@@ -1726,45 +1727,19 @@ def smartcard_start():
         raise RuntimeError(f"GDM's {SMARTCARD_SERVICE} PAM service is not installed")
     if SMARTCARD_STATE.exists():
         raise RuntimeError("the smart-card setting is already on for the gate")
-    try:
-        owner = call("pacman", "-Qqo", str(service))
-    except subprocess.CalledProcessError as error:
-        raise RuntimeError(f"no installed package owns {service}: {error.stderr}") from error
-    shipped = pathlib.Path("/usr/share/tuna-vm/shipped-packages.txt").read_text().splitlines()
     text = service.read_text()
-    result = {"pam_service": str(service), "pam_service_owner": call("pacman", "-Q", owner),
-              "pam_service_sha256": hashlib.sha256(text.encode()).hexdigest(),
+    configs = [SSSD_CONFIG / "sssd.conf", *SSSD_CONFIG.glob("conf.d/*.conf")]
+    result = {"pam_service": str(service), "pam_service_sha256": hashlib.sha256(text.encode()).hexdigest(),
               "pam_service_lines": [line for line in map(str.strip, text.splitlines())
                                     if line and not line.startswith("#")],
               "pam_modules": pam_stack_modules(SMARTCARD_SERVICE), "missing_modules": smartcard_missing_modules(),
-              "pam_sss_installed": (PAM_MODULE_DIR / "pam_sss.so").is_file(),
-              "sssd_shipped": any(line.split(" ")[0] == "sssd" for line in shipped)}
+              "sssd_configured": any(path.is_file() for path in configs),
+              "sssd_active": call("systemctl", "is-active", "sssd.service", check=False) == "active"}
     # The user's own value, empty when only the schema's default applies.
-    SMARTCARD_STATE.write_text(json.dumps({"value": call("dconf", "read", SMARTCARD_KEY, user=True),
-                                           "since": time.time()}))
+    SMARTCARD_STATE.write_text(json.dumps({"value": call("dconf", "read", SMARTCARD_KEY, user=True)}))
     call("dconf", "write", SMARTCARD_KEY, "true", user=True)
     enabled = call("gsettings", "get", "org.gnome.login-screen", "enable-smartcard-authentication", user=True)
     return result | {"enabled": enabled == "true"}
-
-
-def smartcard_loads():
-    """GDM's session worker's own records, since smartcard-start, of a module
-    of the smart-card service it could not load (libpam's "unable to dlopen").
-    uid and exe are journald's trusted fields."""
-    if not SMARTCARD_STATE.exists():
-        return {"loads": []}
-    since, missing = json.loads(SMARTCARD_STATE.read_text())["since"], smartcard_missing_modules()
-    lines = call("journalctl", "--boot", "--quiet", "--no-pager", "--output=json", f"--since=@{int(since)}",
-                 "--output-fields=MESSAGE,_UID,_EXE,_PID", f"_EXE={SMARTCARD_WORKER}").splitlines()
-    loads = []
-    for row in map(json.loads, lines):
-        # journald gives a message that is not UTF-8 as a list of bytes.
-        text = row.get("MESSAGE")
-        found = re.search(r"unable to dlopen\((\S+)\)", text) if type(text) is str else None
-        if found and pathlib.Path(found[1]).name in missing:
-            loads.append({"module": pathlib.Path(found[1]).name, "uid": int(row["_UID"]),
-                          "pid": int(row["_PID"]), "exe": row["_EXE"]})
-    return {"loads": loads[:20]}
 
 
 def smartcard_stop():
@@ -2556,7 +2531,7 @@ def await_fixture(predicate, timeout, what):
 
 
 def fixture_action(action, *arguments):
-    """One V-USB-PROTECTION, V-LOCK-FPRINT, V-LOCK-SMARTCARD-MISSING,
+    """One V-USB-PROTECTION, V-LOCK-FPRINT, V-LOCK-SMARTCARD-UNCONFIGURED,
     V-LOCK-KEYRING, V-LOCK-USER-SWITCH, V-LOCK-SECOND-USER, V-RETENTION, V-PRIVACY-PERSIST or V-DATETIME-PERSIST
     operation. A failed command reports itself and its
     stderr, which the guest agent's exit status alone would lose; none of
@@ -2575,8 +2550,7 @@ FIXTURE_ACTIONS = {"usbguard-start": usbguard_start, "usbguard-observe": usbguar
                    "fprint-start": fprint_start, "fprint-state": fprint_state, "fprint-press": fprint_press,
                    "fprint-enrolled": fprint_enrolled, "fprint-stop": fprint_stop,
                    "fprint-vanish": fprint_vanish, "fprint-gone": fprint_gone, "fprint-return": fprint_return,
-                   "smartcard-start": smartcard_start, "smartcard-loads": smartcard_loads,
-                   "smartcard-stop": smartcard_stop,
+                   "smartcard-start": smartcard_start, "smartcard-stop": smartcard_stop,
                    "keyring-start": keyring_start, "keyring-state": keyring_state, "keyring-store": keyring_store,
                    "keyring-lock": lambda: keyring_client("lock"), "keyring-read": keyring_read,
                    # V-LOCK-FPRINT's own cleanup: it stores no item, so keyring-stop leaves it alone.

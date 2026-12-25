@@ -1045,13 +1045,17 @@ class FixtureLoginSession(unittest.TestCase):
 
     def test_current_build_runs_tunaos_tuna_flavor_gdm_steps_in_manifest_order(self):
         containerfile = self.fixture("Containerfile")
-        steps = ["tuna-greeter.sh", "tuna-gdm-default-session.sh", "tuna-hide-other-sessions.sh"]
+        steps = ["tuna-greeter.sh", "tuna-gdm-smartcard.sh", "tuna-gdm-default-session.sh", "tuna-hide-other-sessions.sh"]
         positions = [containerfile.index(f"bash /tmp/tunaos/{step}") for step in steps]
         self.assertEqual(positions, sorted(positions))
         self.assertLess(containerfile.index("Name=Tuna Desktop/'"), positions[0])
         self.assertLess(positions[-1], containerfile.index("> /usr/share/tuna-vm/shipped-payload.sha256"))
         self.assertEqual(sorted(p.name for p in (Path(__file__).resolve().parents[2]
-                                                 / "packaging/marlin/vm-lane/tunaos").iterdir()), sorted(steps))
+                                                 / "packaging/marlin/vm-lane/tunaos").iterdir()),
+                         sorted(steps + ["tuna-sssd.sysusers"]))
+        # sssd's pinned gid exists before the package creates the user.
+        self.assertLess(containerfile.index("systemd-sysusers 00-tunaos-sssd.conf"),
+                        containerfile.index(" sssd opensc pcsclite ccid"))
 
     def test_tunaos_steps_use_installed_gdm_for_global_template_policy(self):
         source = Path(__file__).resolve().parents[2] / "packaging/marlin/vm-lane/tunaos"
