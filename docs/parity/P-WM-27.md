@@ -72,6 +72,8 @@
 - cargo:mosaic_events_report_a_drag_once_it_is_dropped
 - cargo:mosaic_events_report_a_touch_drag_but_not_a_cancelled_one
 - cargo:mosaic_events_leave_out_dialogs_minimizing_and_keyboard_moves
+- cargo:mosaic_events_leave_out_a_click_that_jitters
+- cargo:mosaic_events_leave_out_dragging_a_floated_window
 - cargo:mosaic_events_report_leaving_mosaic_once_and_nothing_in_scroll_mode
 - cargo:mosaic_events_leave_out_what_happens_while_locked
 - cargo:a_mosaic_event_is_one_byte_that_never_changes

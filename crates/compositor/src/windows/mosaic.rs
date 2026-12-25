@@ -1157,9 +1157,10 @@ impl WindowManager {
         })
     }
 
-    /// Note that the user let go of window `id`, dragged by pointer or touch.
+    /// Note that the user let go of window `id`, dragged by pointer or touch:
+    /// one Mosaic would tile, not a dialog or a window floated above it.
     pub(super) fn note_mosaic_drop(&mut self, id: u64) {
-        if self.mosaic_active() && !self.is_launcher(id) && self.transient_parent(id).is_none() {
+        if self.mosaic_floated(id) == Some(false) {
             self.mosaic.drops = self.mosaic.drops.wrapping_add(1);
         }
     }

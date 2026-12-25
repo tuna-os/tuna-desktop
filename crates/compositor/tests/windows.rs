@@ -25719,6 +25719,47 @@ fn mosaic_events_leave_out_dialogs_minimizing_and_keyboard_moves() {
 }
 
 #[test]
+fn mosaic_events_leave_out_a_click_that_jitters() {
+    let mut o = MosaicObserved::new();
+    o.f.manager.set_touch_capability(&mut o.f.comp.state, true);
+    let jitter = Point::from((0.5, 0.0));
+    while o.f.manager.step_mosaic(1.0 / 60.0) {}
+    let from = o.f.manager.geometry(o.f.id_a).unwrap().loc + Point::from((20, 20));
+    let a = o.f.id_a;
+    mosaic_hold_from(&mut o.f, a, from.to_f64(), from.to_f64() + jitter);
+    mosaic_let_go(&mut o.f);
+    assert_eq!(o.tick(), [], "pointer");
+
+    let from = o.f.manager.geometry(o.f.id_a).unwrap().loc + Point::from((20, 20));
+    press(&mut o.f.manager, &mut o.f.comp, SUPER_LEFT_KEYCODE);
+    o.f.manager
+        .touch_down(&mut o.f.comp.state, 0, from.to_f64(), 20);
+    assert!(o.f.manager.grab_active());
+    o.f.manager
+        .touch_motion(&mut o.f.comp.state, 0, from.to_f64() + jitter, 21);
+    o.f.manager.touch_up(&mut o.f.comp.state, 0, 22);
+    release(&mut o.f.manager, &mut o.f.comp, SUPER_LEFT_KEYCODE);
+    assert_eq!(o.tick(), [], "touch");
+}
+
+#[test]
+fn mosaic_events_leave_out_dragging_a_floated_window() {
+    let mut o = MosaicObserved::new();
+    let (a, b) = (o.f.id_a, o.f.id_b);
+    assert!(o.f.manager.window_action(
+        &mut o.f.comp.state,
+        a,
+        tuna_shell_control::WindowAction::ToggleMosaicFloat
+    ));
+    assert_eq!(o.f.manager.mosaic_floated(a), Some(true));
+    assert_eq!(o.tick(), []);
+    let to = mosaic_centre(&o.f, b);
+    mosaic_hold(&mut o.f, a, to);
+    mosaic_let_go(&mut o.f);
+    assert_eq!(o.tick(), []);
+}
+
+#[test]
 fn mosaic_events_report_leaving_mosaic_once_and_nothing_in_scroll_mode() {
     let mut o = MosaicObserved::new();
     assert!(o.f.manager.set_scroll(&mut o.f.comp.state, true));
