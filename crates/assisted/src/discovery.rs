@@ -31,6 +31,14 @@ impl Subnet {
         Self { address, prefix }
     }
 
+    pub(crate) fn address(&self) -> IpAddr {
+        self.address
+    }
+
+    pub(crate) fn prefix(&self) -> u8 {
+        self.prefix
+    }
+
     /// A prefix of 0, or one too long for the address, contains nothing.
     fn contains(&self, other: IpAddr) -> bool {
         let (own, other, width) = match (self.address, other) {

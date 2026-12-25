@@ -7475,11 +7475,15 @@ dependencies = [
  "iroh",
  "iroh-mdns-address-lookup",
  "n0-future",
+ "netdev",
  "p2panda-core",
+ "serde",
  "sha2 0.11.3",
  "swarm-discovery",
  "tokio",
  "tuna-assist",
+ "zbus",
+ "zeroize",
 ]
 
 [[package]]
