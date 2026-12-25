@@ -481,13 +481,6 @@ mod tests {
                 .any(|r| r.path.as_bytes() == path.as_os_str().as_bytes() && r.write == write)
         };
 
-        let power = load("org.tuna.extensions.PowerStatus");
-        let needs = power.sandbox.as_ref().unwrap();
-        assert!(needs.fs_read.is_empty());
-        assert!(needs.fs_write.is_empty());
-        assert!(needs.net_connect.is_empty());
-        assert!(plan(&power, &lookup).ports.is_empty());
-
         let syncthing = load("org.tuna.extensions.Syncthing");
         assert!(syncthing.sandbox.is_some());
         let p = plan(&syncthing, &lookup);
@@ -498,7 +491,11 @@ mod tests {
         assert!(!grants(&p, &home.join(".config/syncthing"), false));
 
         // Their settings; the rest goes over D-Bus.
-        for id in ["org.tuna.extensions.Valent", "org.tuna.extensions.BudsLink"] {
+        for id in [
+            "org.tuna.extensions.PowerStatus",
+            "org.tuna.extensions.Valent",
+            "org.tuna.extensions.BudsLink",
+        ] {
             let m = load(id);
             assert!(m.sandbox.is_some(), "{id} declares [sandbox]");
             let p = plan(&m, &lookup);
