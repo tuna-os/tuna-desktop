@@ -300,15 +300,14 @@ pub fn accessible_name(name: &str, count: i64) -> String {
     }
 }
 
-/// Who is told the app whose entry changed.
-type Told = Rc<dyn Fn(&str)>;
+type Changed = Rc<dyn Fn(&str)>;
 
 /// The shell's launcher entries.
 #[derive(Default)]
 struct Entries {
     model: RefCell<Model>,
     /// Told the app whose shown entry changed.
-    changed: RefCell<Option<Told>>,
+    changed: RefCell<Option<Changed>>,
     /// The (sender, path) pairs already asked with `Query`.
     queried: RefCell<HashSet<(String, String)>>,
     attached: Cell<bool>,
