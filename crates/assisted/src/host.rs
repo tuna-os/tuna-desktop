@@ -69,6 +69,9 @@ struct Shared<S> {
     over: watch::Sender<bool>,
     /// The winner's connection is kept open, as a session.
     keep: bool,
+    /// The subnets the endpoint is bound on, if it was bound on any: a session
+    /// ends when a path leaves them.
+    local: Option<Vec<Subnet>>,
 }
 
 impl<S> Shared<S> {
@@ -103,7 +106,7 @@ impl<S: IdentitySigner + 'static> PairingHost<S> {
         bind: Option<SocketAddr>,
     ) -> Result<Self, HostError> {
         let endpoint = wire::endpoint(bind, vec![PAIRING_ALPN.to_vec()]);
-        Self::with(invitation, signer, endpoint).await
+        Self::with(invitation, signer, endpoint, None).await
     }
 
     /// Opens an endpoint for `invitation` that listens on the addresses of
@@ -114,13 +117,14 @@ impl<S: IdentitySigner + 'static> PairingHost<S> {
         subnets: &[Subnet],
     ) -> Result<Self, HostError> {
         let endpoint = wire::endpoint_on(subnets, vec![PAIRING_ALPN.to_vec()]);
-        Self::with(invitation, signer, endpoint).await
+        Self::with(invitation, signer, endpoint, Some(subnets.to_vec())).await
     }
 
     async fn with(
         invitation: Invitation,
         signer: S,
         endpoint: impl Future<Output = Result<Endpoint, RunError>>,
+        local: Option<Vec<Subnet>>,
     ) -> Result<Self, HostError> {
         if invitation.host() != signer.identity() {
             return Err(HostError::WrongIdentity);
@@ -135,6 +139,7 @@ impl<S: IdentitySigner + 'static> PairingHost<S> {
                 events: send,
                 over: watch::Sender::new(false),
                 keep: false,
+                local,
             },
             events,
             announcer: None,
@@ -185,14 +190,25 @@ impl<S: IdentitySigner + 'static> PairingHost<S> {
     /// [`run`](Self::run) on [`SESSION_ALPN`] instead of pairing's: the
     /// helper's connection stays open as a [`Session`] (ADR 0028, step 1).
     pub async fn run_session(
+        self,
+        timing: Timing,
+        report: impl FnMut(HostEvent) + Send,
+    ) -> Result<(Paired, Session), HostError> {
+        self.run_session_until(pending(), timing, report).await
+    }
+
+    /// [`run_session`](Self::run_session), cancelling the invitation when
+    /// `stop` resolves, as [`run_until`](Self::run_until) does.
+    pub(crate) async fn run_session_until(
         mut self,
+        stop: impl Future<Output = ()> + Send,
         timing: Timing,
         report: impl FnMut(HostEvent) + Send,
     ) -> Result<(Paired, Session), HostError> {
         self.shared.keep = true;
         // Before the first connection is accepted, so none pairs without one.
         self.shared.endpoint.set_alpns(vec![SESSION_ALPN.to_vec()]);
-        let (paired, session) = self.serve_until(pending(), timing, report).await?;
+        let (paired, session) = self.serve_until(stop, timing, report).await?;
         // There is always one for a host that keeps it.
         let lost = || HostError::Endpoint(RunError::Connection("no session".into()));
         Ok((paired, session.ok_or_else(lost)?))
@@ -279,7 +295,9 @@ impl<S: IdentitySigner + 'static> PairingHost<S> {
                     if let Ok(Some((paired, link))) = run {
                         // At once: the helper's silence limit is running, and
                         // the runs still to be refused may take longer.
-                        let session = link.map(|link: Link| Session::start(Role::Host, link, timing));
+                        let session = link.map(|link: Link| {
+                            Session::start(Role::Host, link, timing, shared.local.clone())
+                        });
                         break Ok((paired, session));
                     }
                 }

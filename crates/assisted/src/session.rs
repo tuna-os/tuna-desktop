@@ -1,21 +1,31 @@
 //! The connection of a pairing, kept open as a session (ADR 0028, step 1).
 //!
 //! It carries only control messages, each one byte in pairing's framing: no
-//! frame, input, clipboard or file. Nothing here captures anything, and
-//! nothing else in this crate uses it yet.
+//! frame, input, clipboard or file. Nothing here captures anything.
+//! `org.tunaos.Assist1` holds one for each pairing it makes (step 2).
 //!
 //! An ending is told to the peer as the code the connection is closed with, so
 //! it needs no message of its own and a blocked stream cannot hold it up.
+//!
+//! A session given the local subnets of its endpoint ends when a path of the
+//! connection has a remote address outside them. It sees the addresses iroh
+//! reports ([`Connection::paths_stream`]): those paths had when they were
+//! opened. A peer that moves an open path to another address (QUIC connection
+//! migration, which only the host's side accepts) is **not** seen (ADR 0028,
+//! "Threats").
 
 use std::collections::VecDeque;
+use std::future::pending;
 use std::time::Duration;
 
 use iroh::endpoint::{Connection, ConnectionError, RecvStream, SendStream, VarInt};
-use iroh::Endpoint;
-use tokio::sync::{mpsc, watch};
+use iroh::{Endpoint, TransportAddr};
+use n0_future::StreamExt;
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::{interval, sleep, sleep_until, timeout, Instant, MissedTickBehavior};
 use tuna_assist::{PairingError, Role};
 
+use crate::discovery::Subnet;
 use crate::wire::{self, RunError};
 
 /// The ALPN of a pairing whose connection stays open.
@@ -80,6 +90,8 @@ pub enum Cause {
     Flood,
     /// The connection broke, and the peer gave no reason.
     Lost,
+    /// A path of the connection left the local subnets.
+    OffSubnet,
 }
 
 impl Cause {
@@ -91,6 +103,7 @@ impl Cause {
             Self::Lifetime => 3,
             Self::Protocol => 4,
             Self::Flood => 5,
+            Self::OffSubnet => 6,
         }
     }
 
@@ -101,6 +114,7 @@ impl Cause {
             Self::Lifetime,
             Self::Protocol,
             Self::Flood,
+            Self::OffSubnet,
         ]
         .into_iter()
         .find(|cause| code == VarInt::from_u32(cause.code()))
@@ -146,16 +160,24 @@ pub struct Session {
     stop: watch::Sender<bool>,
     events: mpsc::UnboundedReceiver<SessionEvent>,
     ended: Option<SessionEnd>,
+    started: Instant,
 }
 
 impl Session {
-    pub(crate) fn start(role: Role, link: Link, timing: Timing) -> Self {
+    /// `local` are the subnets the endpoint is bound on: a path outside them
+    /// ends the session. With none, no path is checked.
+    pub(crate) fn start(
+        role: Role,
+        link: Link,
+        timing: Timing,
+        local: Option<Vec<Subnet>>,
+    ) -> Self {
         let (notices, queued) = mpsc::unbounded_channel();
         let (stop, stopped) = watch::channel(false);
         let (report, events) = mpsc::unbounded_channel();
         let endpoint = link.endpoint.clone();
         let connection = link.connection.clone();
-        tokio::spawn(drive(role, link, timing, queued, stopped, report));
+        tokio::spawn(drive(role, link, timing, local, queued, stopped, report));
         Self {
             role,
             endpoint,
@@ -164,6 +186,7 @@ impl Session {
             stop,
             events,
             ended: None,
+            started: Instant::now(),
         }
     }
 
@@ -192,6 +215,18 @@ impl Session {
         self.notices.send(message).is_ok()
     }
 
+    /// When it started: at the claim, or at the helper's receipt of it.
+    pub(crate) fn started(&self) -> Instant {
+        self.started
+    }
+
+    /// Returns once the session is over and its connection and endpoint are
+    /// closed. It does not end it. Events not yet read are dropped.
+    pub(crate) async fn closed(mut self) {
+        // The task drops its sender last.
+        while self.events.recv().await.is_some() {}
+    }
+
     /// Ends the session. [`event`](Self::event) reports it.
     pub fn end(&self) {
         self.stop.send_replace(true);
@@ -213,6 +248,7 @@ async fn drive(
     role: Role,
     link: Link,
     timing: Timing,
+    local: Option<Vec<Subnet>>,
     mut queued: mpsc::UnboundedReceiver<u8>,
     mut stopped: watch::Receiver<bool>,
     report: mpsc::UnboundedSender<SessionEvent>,
@@ -224,6 +260,8 @@ async fn drive(
         mut recv,
     } = link;
     let (heard, last_alive) = watch::channel(Instant::now());
+    // Nothing is written until the paths have been looked at once.
+    let (checked, check) = oneshot::channel();
     let end = tokio::select! {
         biased;
         closed = connection.closed() => closed_by(closed),
@@ -231,13 +269,19 @@ async fn drive(
         _ = stopped.wait_for(|stop| *stop) => SessionEnd::Here(Cause::Stopped),
         () = sleep(timing.lifetime) => SessionEnd::Here(Cause::Lifetime),
         () = silence(last_alive, timing.silence) => SessionEnd::Here(Cause::Silence),
+        () = leaves(&connection, local.as_deref(), checked) => SessionEnd::Here(Cause::OffSubnet),
         cause = read(role, &mut recv, &heard, &report) => match connection.close_reason() {
             // The stream broke because the connection did.
             Some(closed) => closed_by(closed),
             None => cause,
         },
         // A write that blocks holds up only this branch.
-        () = write(&mut send, &mut queued, timing.alive) => match connection.close_reason() {
+        () = async {
+            match check.await {
+                Ok(()) => write(&mut send, &mut queued, timing.alive).await,
+                Err(_) => pending().await,
+            }
+        } => match connection.close_reason() {
             Some(closed) => closed_by(closed),
             None => SessionEnd::Here(Cause::Lost),
         },
@@ -263,6 +307,46 @@ async fn drive(
         let _ = report.send(SessionEvent::Ended(end));
     }
     endpoint.close().await;
+}
+
+/// Whether a path to `remote` stays on one of the `local` subnets. A relay
+/// or any other kind of address does not.
+fn on_local(remote: &TransportAddr, local: &[Subnet]) -> bool {
+    match remote {
+        TransportAddr::Ip(address) => {
+            let ip = address.ip().to_canonical();
+            local.iter().any(|subnet| subnet.contains(ip))
+        }
+        _ => false,
+    }
+}
+
+/// Returns once any open path, selected or not, is outside `local`. Says on
+/// `checked` when there is first a path and none is. It never returns with no
+/// subnets to check against.
+async fn leaves(connection: &Connection, local: Option<&[Subnet]>, checked: oneshot::Sender<()>) {
+    let Some(local) = local else {
+        let _ = checked.send(());
+        return pending().await;
+    };
+    let mut checked = Some(checked);
+    // A snapshot now, then one at each path opened, closed or selected.
+    let mut changes = connection.paths_stream();
+    while let Some(paths) = changes.next().await {
+        if paths
+            .iter()
+            .any(|path| !on_local(path.remote_addr(), local))
+        {
+            return;
+        }
+        if !paths.is_empty() {
+            if let Some(checked) = checked.take() {
+                let _ = checked.send(());
+            }
+        }
+    }
+    // The connection closed: another branch says why.
+    pending().await
 }
 
 fn closed_by(error: ConnectionError) -> SessionEnd {
@@ -361,8 +445,9 @@ async fn refuse_others(endpoint: &Endpoint) {
 mod tests {
     use std::net::{Ipv4Addr, SocketAddr};
 
-    use iroh::endpoint::{ConnectOptions, QuicTransportConfig, VarInt};
-    use iroh::{EndpointAddr, TransportAddr};
+    use iroh::endpoint::{ConnectOptions, ConnectionError, QuicTransportConfig, VarInt};
+    use iroh::EndpointAddr;
+    use tokio::net::UdpSocket;
     use tokio::time::timeout;
 
     use tuna_assist::MAX_MESSAGE_LEN;
@@ -393,6 +478,16 @@ mod tests {
     /// A session of `role` with such a peer, which reads no more than `window`
     /// bytes.
     async fn linked(role: Role, timing: Timing, window: u32) -> (Session, Peer) {
+        linked_on(role, timing, window, None).await
+    }
+
+    /// [`linked`], the session checking its paths against `local`.
+    async fn linked_on(
+        role: Role,
+        timing: Timing,
+        window: u32,
+        local: Option<Vec<Subnet>>,
+    ) -> (Session, Peer) {
         let loopback = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
         let server = wire::endpoint(Some(loopback), vec![SESSION_ALPN.to_vec()])
             .await
@@ -431,6 +526,7 @@ mod tests {
                 recv: accepted.2,
             },
             timing,
+            local,
         );
         let peer = Peer {
             _endpoint: client,
@@ -537,6 +633,152 @@ mod tests {
         assert_eq!(ended(&mut session).await, SessionEnd::Here(Cause::Stopped));
         assert!(began.elapsed() < Duration::from_millis(500));
         closes(&session, &peer).await;
+    }
+
+    fn only(last: u8) -> Vec<Subnet> {
+        vec![Subnet::new(Ipv4Addr::new(127, 0, 0, last).into(), 32)]
+    }
+
+    #[test]
+    fn only_an_ip_address_on_a_local_subnet_is_local() {
+        let local = [
+            Subnet::new(Ipv4Addr::new(192, 168, 1, 2).into(), 24),
+            Subnet::new("fd00::2".parse().unwrap(), 64),
+        ];
+        let ip = |text: &str| TransportAddr::Ip(text.parse().unwrap());
+        for near in ["192.168.1.9:1", "[fd00::9]:1", "[::ffff:192.168.1.9]:1"] {
+            assert!(on_local(&ip(near), &local), "{near}");
+        }
+        for far in [
+            "192.168.2.9:1",
+            "192.168.1.255:1",
+            "203.0.113.9:1",
+            "127.0.0.1:1",
+            "[fd01::9]:1",
+        ] {
+            assert!(!on_local(&ip(far), &local), "{far}");
+        }
+        assert!(!on_local(&ip("192.168.1.9:1"), &[]));
+        let relay = TransportAddr::Relay("https://relay.example.org".parse().unwrap());
+        assert!(!on_local(&relay, &local));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_path_outside_the_local_subnets_ends_it() {
+        // The peer is on 127.0.0.1.
+        let (mut session, peer) =
+            linked_on(Role::Host, Timing::default(), 1 << 16, Some(only(2))).await;
+        assert_eq!(
+            ended(&mut session).await,
+            SessionEnd::Here(Cause::OffSubnet)
+        );
+        closes(&session, &peer).await;
+        let ConnectionError::ApplicationClosed(close) = peer.connection.closed().await else {
+            panic!("the peer was not told");
+        };
+        assert_eq!(Cause::of(close.error_code), Cause::OffSubnet);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_path_on_a_local_subnet_keeps_it() {
+        let (session, mut peer) = linked_on(Role::Host, QUICK, 1 << 16, Some(only(1))).await;
+        // It writes only once its paths have been looked at.
+        let mut heard = peer._recv;
+        let message = timeout(WAIT, wire::read(&mut heard)).await.unwrap();
+        assert_eq!(message.unwrap(), [ALIVE]);
+        wire::write(&mut peer.send, &[ALIVE]).await.unwrap();
+        assert!(session.connection.close_reason().is_none());
+    }
+
+    /// Datagrams from a client to `server`, sent on from a socket that
+    /// `moved` switches from 127.0.0.1 to 127.0.0.2.
+    async fn forwarder(
+        server: SocketAddr,
+        moved: watch::Receiver<bool>,
+    ) -> (SocketAddr, mpsc::UnboundedReceiver<()>) {
+        let front = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let near = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let far = UdpSocket::bind((Ipv4Addr::new(127, 0, 0, 2), 0))
+            .await
+            .unwrap();
+        let address = front.local_addr().unwrap();
+        let (reached, far_heard) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            let mut client = None;
+            let (mut a, mut b, mut c) = ([0; 2048], [0; 2048], [0; 2048]);
+            loop {
+                tokio::select! {
+                    Ok((n, from)) = front.recv_from(&mut a) => {
+                        client = Some(from);
+                        let out = if *moved.borrow() { &far } else { &near };
+                        let _ = out.send_to(&a[..n], server).await;
+                    }
+                    Ok((n, _)) = near.recv_from(&mut b) => if let Some(to) = client {
+                        let _ = front.send_to(&b[..n], to).await;
+                    },
+                    Ok((n, _)) = far.recv_from(&mut c) => if let Some(to) = client {
+                        let _ = reached.send(());
+                        let _ = front.send_to(&c[..n], to).await;
+                    },
+                }
+            }
+        });
+        (address, far_heard)
+    }
+
+    /// The limit of the path check, as ADR 0028 states it: iroh 1.7.0 keeps
+    /// the address a path was opened with. If this fails after an update of
+    /// iroh or noq, the check may now see a migration: update the ADR.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_migrated_path_is_not_seen_by_the_path_check() {
+        let loopback = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+        let server = wire::endpoint(Some(loopback), vec![SESSION_ALPN.to_vec()])
+            .await
+            .unwrap();
+        let client = wire::endpoint(Some(loopback), Vec::new()).await.unwrap();
+        let (move_it, moved) = watch::channel(false);
+        let (address, mut far_heard) = forwarder(server.bound_sockets()[0], moved).await;
+        let address = EndpointAddr::from_parts(server.id(), [TransportAddr::Ip(address)]);
+        let dial = async {
+            let connection = client.connect(address, SESSION_ALPN).await.unwrap();
+            let (mut send, recv) = connection.open_bi().await.unwrap();
+            wire::write(&mut send, &[ALIVE]).await.unwrap();
+            (connection, send, recv)
+        };
+        let accept = async {
+            let connection = server.accept().await.unwrap().await.unwrap();
+            let (send, mut recv) = connection.accept_bi().await.unwrap();
+            wire::read(&mut recv).await.unwrap();
+            (connection, send, recv)
+        };
+        let ((connection, send, recv), accepted) = tokio::join!(dial, accept);
+        let host = Link {
+            endpoint: server,
+            connection: accepted.0,
+            send: accepted.1,
+            recv: accepted.2,
+        };
+        let mut host = Session::start(Role::Host, host, QUICK, Some(only(1)));
+        let helper = Link {
+            endpoint: client,
+            connection,
+            send,
+            recv,
+        };
+        let mut helper = Session::start(Role::Helper, helper, QUICK, None);
+        tokio::time::sleep(Duration::from_millis(500)).await;
+
+        move_it.send_replace(true);
+        // The host now answers 127.0.0.2, outside its one subnet.
+        timeout(WAIT, far_heard.recv()).await.unwrap().unwrap();
+        for session in [&mut host, &mut helper] {
+            let early = timeout(Duration::from_secs(2), session.event()).await;
+            assert!(
+                early.is_err(),
+                "the path check saw the migration: {early:?}"
+            );
+        }
+        assert!(far_heard.len() > 3, "traffic still goes to the new address");
     }
 
     #[tokio::test(flavor = "multi_thread")]

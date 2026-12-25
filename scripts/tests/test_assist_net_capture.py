@@ -110,6 +110,19 @@ class Capture(unittest.TestCase):
     def test_the_expected_traffic_passes(self):
         self.assertEqual(capture.analyze(good(), CONFIG), [])
 
+    def test_the_traffic_of_a_session_is_counted_each_way_within_its_time(self):
+        packets = [
+            (10.0, udp(HOST, HELPER, (4000, 40000))),
+            (11.0, udp(HELPER, HOST, (40000, 4000))),
+            (12.0, udp(HELPER, HOST, (40000, 4000))),
+            (12.0, mdns(HELPER, query())),
+            (12.0, udp(HOST, RELAY, (4000, 443))),
+            (12.0, arp(HOST, HELPER)),
+            (30.0, udp(HOST, HELPER, (4000, 40000))),
+        ]
+        self.assertEqual(capture.between(packets, HOST, HELPER, 9.0, 20.0), (1, 2))
+        self.assertEqual(capture.between(packets, HOST, HELPER, 13.0, 20.0), (0, 0))
+
     def test_a_relay_is_refused(self):
         self.refused("gateway", (4.0, udp(HOST, RELAY, (4000, 443))))
         self.refused("gateway", (4.0, ipv4(HELPER, RELAY, 6, struct.pack("!HH", 40000, 443) + bytes(16))))

@@ -2393,8 +2393,8 @@ jobs:
             cat "$RUNNER_TEMP"/assist/*.log
             exit 1
           fi
-      # The session channel of ADR 0028 step 1 (#1825), on loopback. Nothing
-      # calls it yet.
+      # The session channel of ADR 0028 step 1 (#1825) and step 2's path check,
+      # on loopback.
       - name: Verify the attended-help session channel
         if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
         env:
@@ -2407,8 +2407,12 @@ jobs:
             session::tests::an_unknown_over_long_or_wrong_direction_message_ends_it \
             session::tests::more_than_twenty_messages_in_a_second_end_it \
             session::tests::a_blocked_write_delays_neither_silence_nor_the_end \
-            session::tests::the_peers_end_message_ends_it > "$RUNNER_TEMP/assist/session.log" 2>&1 \
-            && grep -q '^test result: ok. 6 passed' "$RUNNER_TEMP/assist/session.log" \
+            session::tests::the_peers_end_message_ends_it \
+            session::tests::only_an_ip_address_on_a_local_subnet_is_local \
+            session::tests::a_path_outside_the_local_subnets_ends_it \
+            session::tests::a_path_on_a_local_subnet_keeps_it \
+            session::tests::a_migrated_path_is_not_seen_by_the_path_check > "$RUNNER_TEMP/assist/session.log" 2>&1 \
+            && grep -q '^test result: ok. 10 passed' "$RUNNER_TEMP/assist/session.log" \
             && cargo test --locked -p tuna-assisted --test contract -- --exact \
             both_sides_stay_connected_after_pairing_and_hear_each_other \
             an_end_or_a_dropped_session_reaches_the_other_side \
@@ -2419,16 +2423,46 @@ jobs:
             message_one_sent_as_early_data_is_not_read_on_the_session_alpn > "$RUNNER_TEMP/assist/session-pairing.log" 2>&1 \
             && grep -q '^test result: ok. 7 passed' "$RUNNER_TEMP/assist/session-pairing.log"; then
             cat "$RUNNER_TEMP"/assist/session.log "$RUNNER_TEMP"/assist/session-pairing.log
-            printf '%s\n' 'G-ASSIST-SESSION pass Over loopback, both sides stay connected after pairing on the session ALPN; each end reason reaches the other side; silence ends it within two seconds, as do the lifetime, an unknown, over-long or wrong-direction message and more than 20 messages in a second; a second helper is refused, a losing one gets the refusal and early data is not read' >> "$RUNNER_TEMP/assist/assertions.txt"
+            printf '%s\n' 'G-ASSIST-SESSION pass Over loopback, both sides stay connected after pairing on the session ALPN; each end reason reaches the other side; silence ends it within two seconds, as do the lifetime, an unknown, over-long or wrong-direction message and more than 20 messages in a second; a second helper is refused, a losing one gets the refusal and early data is not read; a session whose path has an address outside the local subnets ends, and one whose open path migrates there is not seen to' >> "$RUNNER_TEMP/assist/assertions.txt"
           else
             cat "$RUNNER_TEMP"/assist/session*.log
+            exit 1
+          fi
+      # org.tunaos.Assist1 holds the session (#1825, ADR 0028 step 2), on a
+      # private bus and loopback.
+      - name: Verify the attended-help service holds the session
+        if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
+        run: |
+          mkdir -p "$RUNNER_TEMP/assist"
+          if cargo test --locked -p tuna-assisted --lib -- --exact \
+            service::tests::only_the_caller_that_invited_may_answer_and_end_the_session \
+            service::tests::end_without_a_session_fails \
+            service::tests::a_refusal_ends_the_session_on_the_other_side \
+            service::tests::no_answer_ends_the_session_and_the_lookup_does_not_put_it_off \
+            service::tests::an_allowed_session_outlasts_the_answer_timeout \
+            service::tests::a_host_caller_that_leaves_the_bus_ends_its_session \
+            service::tests::the_service_stopping_ends_the_hosts_session \
+            service::tests::the_helpers_end_is_told_to_the_host \
+            service::tests::only_the_helper_that_paired_may_end_its_session \
+            service::tests::stopping_the_search_ends_the_helpers_session \
+            service::tests::a_helper_that_leaves_the_bus_ends_its_session \
+            service::tests::the_service_stopping_ends_the_helpers_session \
+            service::tests::the_hosts_end_is_told_to_the_helper > "$RUNNER_TEMP/assist/service-session.log" 2>&1 \
+            && grep -q '^test result: ok. 13 passed' "$RUNNER_TEMP/assist/service-session.log"; then
+            cat "$RUNNER_TEMP/assist/service-session.log"
+            printf '%s\n' 'G-ASSIST-SERVICE-SESSION pass On a private bus, org.tunaos.Assist1 holds the session of a pairing on both sides: only the caller that invited may allow or refuse, only a session owner may end it, and a refusal, no answer in time, caller loss, the service stopping and the peer ending it each end it on the other side and tell only the caller that remains why' >> "$RUNNER_TEMP/assist/assertions.txt"
+          else
+            cat "$RUNNER_TEMP/assist/service-session.log"
             exit 1
           fi
       # The same pairing by two built tuna-assisted binaries on an isolated
       # network with a packet capture (#1825, ADR 0023 step 3c-i). Root makes
       # the namespaces; on a runner pod, whose root has no NET_ADMIN, the proof
       # returns to the runner's user and makes a user namespace. Neither has a
-      # link to the runner's network. Then the hostile cases: a peer that offers
+      # link to the runner's network. The session is held, then a link is cut
+      # (ADR 0028 step 2). Then the hostile cases: a peer that offers
       # canary addresses to iroh's NAT traversal before it proves the code.
       - name: Verify attended-help pairing on an isolated network
         if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
@@ -2444,6 +2478,7 @@ jobs:
             --bin-dir "$CARGO_TARGET_DIR/debug" --artifacts "$RUNNER_TEMP/assist/net"
           {
             printf '%s\n' 'G-ASSIST-NET-PAIR pass Two built tuna-assisted binaries in their own network namespaces pair with the right code over a bridge, and each side gets the identity key of the other'
+            printf '%s\n' 'G-ASSIST-NET-SESSION pass Two built tuna-assisted binaries hold the session of their pairing on that network, both end it within two seconds of a cut link, and the capture holds nothing sent off the subnet while it lasted; no path migration was tried'
             printf '%s\n' 'G-ASSIST-NET-WRONG-CODE pass On that network a wrong code does not pair and the invitation still waits'
             printf '%s\n' 'G-ASSIST-NET-NO-EGRESS pass The capture of the isolated network holds no relay, unicast DNS or gateway traffic'
             printf '%s\n' 'G-ASSIST-NET-RECORDS pass The mDNS records of the host carry only the invitation identifier, its endpoint key and its addresses: no user name, host name, Matrix ID or identity key'
