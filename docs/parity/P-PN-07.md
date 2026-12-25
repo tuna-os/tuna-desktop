@@ -4,7 +4,7 @@
 
 **Status:** partial
 
-**Owner:** Deliberate (#3057): the dialog also offers Online Accounts and AI agent setup, opens without gnome-tour (Take Tour then starts the Scrolling tour), stays as an ordinary window after an offer is opened (returning after the Scrolling tour), and stays off a live medium. The dialog shows the OS logo named by os-release `LOGO` (hidden when the icon theme lacks it) instead of GNOME's `gnome-shell-start.svg` illustration, which Tuna does not bundle; owner: shell. Not shown to root, where GNOME shows a privileged-user notice instead (not implemented).
+**Owner:** Deliberate (#3057): the dialog also offers Online Accounts and AI agent setup, opens without gnome-tour (Take Tour then starts the Scrolling tour), stays as an ordinary window after an offer is opened (returning after the Scrolling tour), drops the agent offer once an agent is chosen, and stays off a live medium. The dialog shows the OS logo named by os-release `LOGO` (hidden when the icon theme lacks it) instead of GNOME's `gnome-shell-start.svg` illustration, which Tuna does not bundle; owner: shell. Not shown to root, where GNOME shows a privileged-user notice instead (not implemented).
 
 **Tests:**
 
@@ -18,6 +18,7 @@
 - cargo:dialog_is_due_until_the_shell_has_shown_it
 - cargo:welcome_offers_only_what_is_present
 - cargo:welcome_offers_an_agent_only_when_none_is_chosen
+- cargo:welcome_drops_the_agent_offer_once_one_is_chosen
 - cargo:welcome_stays_off_a_live_medium
 - cargo:a_welcome_dialog_set_aside_is_an_ordinary_window
 - cargo:os_name_follows_os_info

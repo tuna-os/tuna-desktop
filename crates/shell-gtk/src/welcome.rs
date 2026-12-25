@@ -13,7 +13,8 @@
 //! dialog aside as an ordinary window, so what opens is usable over it and
 //! the others stay reachable until it is closed (Skip, Escape). The
 //! Scrolling tour takes the dialog off screen and it returns afterwards. It
-//! handles no credentials and chooses no agent.
+//! handles no credentials and chooses no agent, and drops the agent offer
+//! once one is chosen.
 
 use std::cmp::Ordering;
 use std::ffi::OsString;
@@ -225,20 +226,33 @@ pub fn tour_entry() -> Option<AppEntry> {
         .and_then(|path| tuna_shell_host::apps::handler_entry_from_file(&path))
 }
 
-/// `org.tuna.shell default-agent`, when the schema has it.
-fn default_agent() -> Option<String> {
+/// `org.tuna.shell`'s settings, when the schema has `default-agent`.
+fn agent_settings() -> Option<gio::Settings> {
     gio::SettingsSchemaSource::default()?
         .lookup(tuna_agent::SCHEMA, true)
         .filter(|schema| schema.has_key(tuna_agent::KEY))?;
-    let settings = gio::Settings::new(tuna_agent::SCHEMA);
-    Some(settings.string(tuna_agent::KEY).to_string())
+    Some(gio::Settings::new(tuna_agent::SCHEMA))
+}
+
+/// Call `show` with whether the agent offer still applies (`default-agent`
+/// empty): now, and on each change of the key while `settings` lives.
+fn follow_default_agent(settings: &gio::Settings, show: impl Fn(bool) + 'static) {
+    let empty = |settings: &gio::Settings| settings.string(tuna_agent::KEY).is_empty();
+    let show = Rc::new(show);
+    let changed = show.clone();
+    settings.connect_changed(Some(tuna_agent::KEY), move |settings, _| {
+        changed(empty(settings));
+    });
+    // Read after connecting: GSettings only reports keys read since.
+    show(empty(settings));
 }
 
 /// The offers this session can make.
 fn session_offers(scrolling_tour: bool) -> Vec<Offer> {
     let path = crate::default_agent::launch_path();
     let on_path = |program| tuna_agent::find_on_path(program, path.as_deref()).is_some();
-    let default_agent = default_agent();
+    let default_agent =
+        agent_settings().map(|settings| settings.string(tuna_agent::KEY).to_string());
     offers(Presence {
         gnome_tour: tour_entry().is_some(),
         scrolling_tour,
@@ -281,7 +295,7 @@ impl Actions {
 
 /// `main.js` `_handleShowWelcomeScreen`: on a due session, record the
 /// shell's version and open the dialog with what there is to offer.
-/// `hide_overview` is the Take Tour button's `Main.overview.hide()`.
+/// `hide_overview` is an offer button's `Main.overview.hide()`.
 pub fn handle_startup(
     app: &gtk::Application,
     settings: Option<&gio::Settings>,
@@ -309,12 +323,10 @@ pub fn handle_startup(
     }
     // Open first, as GNOME does: the key is written whether or not the
     // dialog could open.
-    let offers = session_offers(scrolling_tour.is_some());
-    if !offers.is_empty() {
+    if !session_offers(scrolling_tour.is_some()).is_empty() {
         WelcomeDialog {
             app: app.clone(),
             title: title(&os_name(&os_release(), shell_version)),
-            offers,
             actions: Actions {
                 hide_overview,
                 scrolling_tour,
@@ -342,7 +354,6 @@ pub fn is_up(app: &gtk::Application) -> bool {
 struct WelcomeDialog {
     app: gtk::Application,
     title: String,
-    offers: Vec<Offer>,
     actions: Actions,
 }
 
@@ -411,8 +422,18 @@ impl WelcomeDialog {
             button
         };
         let mut first = None;
-        for &offer in &self.offers {
+        // Read on each presentation: what is present, and whether an agent
+        // is still to be chosen, can change while the dialog is away.
+        for offer in session_offers(self.actions.scrolling_tour.is_some()) {
             let offered = button(offer.label());
+            if let Some(settings) = agent_settings().filter(|_| offer == Offer::Agent) {
+                let offered = offered.clone();
+                follow_default_agent(&settings, move |show| offered.set_visible(show));
+                // Watched for as long as the window is.
+                window.connect_destroy(move |_| {
+                    let _watched = &settings;
+                });
+            }
             let (dialog, window) = (self.clone(), window.clone());
             offered.connect_clicked(move |_| {
                 (dialog.actions.hide_overview)();
@@ -577,6 +598,47 @@ mod tests {
             placement(true),
             Some((Layer::Overlay, KeyboardMode::Exclusive))
         );
+    }
+
+    #[test]
+    fn welcome_drops_the_agent_offer_once_one_is_chosen() {
+        let dir = tempfile::tempdir().unwrap();
+        let xml = include_str!("../../../share/glib-2.0/schemas/org.tuna.shell.gschema.xml");
+        std::fs::write(dir.path().join("org.tuna.shell.gschema.xml"), xml).unwrap();
+        let status = std::process::Command::new("glib-compile-schemas")
+            .arg(dir.path())
+            .status();
+        if !status.is_ok_and(|s| s.success()) {
+            eprintln!("skipped: no glib-compile-schemas");
+            return;
+        }
+        let source = gio::SettingsSchemaSource::from_directory(dir.path(), None, false).unwrap();
+        let schema = source.lookup(tuna_agent::SCHEMA, false).unwrap();
+        // A context of the test's own, to deliver the change signals on.
+        let context = glib::MainContext::new();
+        context
+            .with_thread_default(|| {
+                let backend = gio::memory_settings_backend_new();
+                let settings = gio::Settings::new_full(&schema, Some(&backend), None);
+                let shown = Rc::new(std::cell::Cell::new(None));
+                let seen = shown.clone();
+                follow_default_agent(&settings, move |show| seen.set(Some(show)));
+                let after = |agent: &str| {
+                    settings.set_string(tuna_agent::KEY, agent).unwrap();
+                    while context.iteration(false) {}
+                    shown.get()
+                };
+                assert_eq!(shown.get(), Some(true));
+                assert_eq!(after("omp"), Some(false));
+                assert_eq!(after(""), Some(true));
+                // Chosen between the offers being read and the dialog opening.
+                after("omp");
+                let late = Rc::new(std::cell::Cell::new(None));
+                let seen = late.clone();
+                follow_default_agent(&settings, move |show| seen.set(Some(show)));
+                assert_eq!(late.get(), Some(false));
+            })
+            .unwrap();
     }
 
     #[test]

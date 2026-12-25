@@ -19,8 +19,9 @@
 #                      other offers still there
 #   G-WELCOME-OFFERS   the accounts offer opens Settings > Online Accounts,
 #                      whose window a pointer click reaches; the agent offer
-#                      runs `agents --setup`; no agent is chosen, and Skip
-#                      closes the dialog
+#                      runs `agents --setup`; the welcome chooses no agent;
+#                      choosing one takes the agent offer off the open
+#                      window; Skip closes the dialog
 #   G-WELCOME-NO-TOUR  without gnome-tour the dialog still opens, records
 #                      the version, and Take Tour starts the Scrolling tour;
 #                      the dialog is off screen for the tour and then back
@@ -62,11 +63,11 @@ welcome_dump() {
     "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-welcome-$1.json" 20 ${2:+--press "$2"}
 }
 
-# Wait until the accessibility tree has (true) or lacks (false) the accounts
-# offer, which the dialog shows both modal and set aside.
+# Wait until the accessibility tree has (true) or lacks (false) an offer: by
+# default the accounts one, which the dialog shows both modal and set aside.
 welcome_offered() {
     a11y_until "$ARTIFACTS/a11y-welcome-offered.json" \
-        "any(.[]; .name == \"Connect Your Accounts\" and .showing) == $1" 10
+        "any(.[]; .name == \"${2:-Connect Your Accounts}\" and .showing) == $1" 10
 }
 
 # Wait for the offer stub NAME to have been run with exactly ARGS.
@@ -162,12 +163,20 @@ welcome_proof() {
         fail G-WELCOME-OFFERS "agents --setup was not run"
     [ "$(gsettings get org.tuna.shell default-agent)" = "''" ] ||
         fail G-WELCOME-OFFERS "the welcome chose an agent"
+    # As `agents --setup` would: the open window drops the offer.
+    welcome_offered true "Set Up an AI Agent" ||
+        fail G-WELCOME-OFFERS "the agent offer left before an agent was chosen"
+    tuna_gsettings_set org.tuna.shell default-agent "'omp'"
+    welcome_offered false "Set Up an AI Agent" ||
+        fail G-WELCOME-OFFERS "an agent is chosen and still offered"
+    welcome_offered true || fail G-WELCOME-OFFERS "the other offers went with the agent's"
+    tuna_gsettings_reset org.tuna.shell default-agent
     welcome_dump skip "Skip" || fail G-WELCOME-OFFERS "could not press Skip"
     welcome_offered false || fail G-WELCOME-OFFERS "Skip did not close the dialog"
     kill "$(cat "$ARTIFACTS/settings-window.pid")" 2>/dev/null || true
     cstate "all(.windows[]; .app_id != \"tuna-welcome-settings\")" "Settings stub closed" ||
         fail G-WELCOME-OFFERS "the Settings stub did not close"
-    pass G-WELCOME-OFFERS "after one offer the others stay: Settings opens at online-accounts, its window takes a pointer click, Agents runs with --setup, default-agent stays empty, and Skip closes the dialog"
+    pass G-WELCOME-OFFERS "after one offer the others stay: Settings opens at online-accounts, its window takes a pointer click, Agents runs with --setup, the welcome leaves default-agent empty, choosing an agent drops its offer, and Skip closes the dialog"
 
     # No gnome-tour: the Scrolling tour takes its place.
     rm -f "$tour_marker" "$ARTIFACTS/tour-share/applications/org.gnome.Tour.desktop"
