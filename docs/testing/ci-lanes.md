@@ -64,6 +64,10 @@ The `portal-security`, `remote-security`, `niri-parity`, `blur-parity` and
 artifact, and runs even when an earlier one failed. An edit to that job
 selects all five. The selection:
 
+`check-scripts` runs its slowest suites at the same time, one per CPU, with
+`scripts/ci-side-by-side`. A suite listed there must not share fixed paths or
+ports with another one; each one's output is its own log group.
+
 - `ci.yml`, `.github/actions/ci-tool/`, `scripts/ci-*`, `Cargo.toml`,
   `Cargo.lock`, `third-party/` (excluding `*.md`) or `scripts/tuna-nested`:
   every lane, `gtk-shell-smoke` included.

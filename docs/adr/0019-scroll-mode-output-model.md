@@ -329,7 +329,9 @@ assertion in ledger row P-WM-17 and updates `docs/niri-parity.md`.
      a window choose the output. An unplug moves columns to the primary.
      The active strip is the focused window's, else the primary's.
    - Implemented so far: the view per strip (offset, drawn position and
-     animation), still on the primary's strips only. The rest remains.
+     animation), and `strip_output`: ownership is stored, and the strip
+     code is told which strip it means, but every column is still the
+     primary's. The rest remains.
    - Acceptance test: `each_output_keeps_its_own_strip_and_offset`.
      Scrolling one strip leaves the other alone. Switching workspace leaves
      the secondary's alone while `workspaces-only-on-primary` is on, and
@@ -400,10 +402,13 @@ Slice 2 is implemented:
   `crates/compositor/tests/windows.rs`.
 - `H-SCROLL-CLIP` in `scripts/tuna-hotplug-stress`.
 
-Of slice 3, only the view per strip is implemented:
-`each_workspace_strip_keeps_its_own_drawn_view` in
-`crates/compositor/tests/windows.rs`. The rest of slice 3 and slices 4 to 8
-are not implemented, so no test or proof covers them yet. What
+Of slice 3, only the view per strip and stored column ownership are
+implemented: `each_workspace_strip_keeps_its_own_drawn_view` and
+`strip_columns_keep_one_owner_and_follow_the_primary` in
+`crates/compositor/tests/windows.rs`. Every column is still the primary's, and
+the client drag-and-drop edge scroll and the view size that swipe and drift
+speeds scale by are still measured from the primary. The rest of slice 3 and
+slices 4 to 8 are not implemented, so no test or proof covers them yet. What
 the decision started from:
 
 - The code before slice 1, as named above. The two inherited problems were reproduced

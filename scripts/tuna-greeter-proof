@@ -333,7 +333,7 @@ fail() {
     FAILED_GATE="$1"
     echo "$1 fail $2" >>"$ASSERTIONS"
     echo "tuna-greeter-proof: $1 FAIL: $2" >&2
-    tail -40 "$LOG" >&2 2>/dev/null || true
+    grep -v '^\[' "$LOG" 2>/dev/null | tail -40 >&2 || true
     exit 1
 }
 
@@ -356,6 +356,11 @@ stop_pid() {
     for _ in $(seq 1 50); do kill -0 "$1" 2>/dev/null || break; sleep 0.1; done
     kill -9 "$1" 2>/dev/null || true
     wait "$1" 2>/dev/null || true
+}
+
+# The wire trace carries what was typed, as keycodes and text: not kept.
+strip_typed_wire() {
+    sed -i -E '/(wl_keyboard|zwp_text_input[a-z0-9_]*)[#@][0-9]+\./d' "$LOG"
 }
 
 finish() {
@@ -385,6 +390,7 @@ finish() {
     owned_pids
     cp "$ARTIFACTS/owned-pids.txt" "$ARTIFACTS/leftover-pids.txt"
     rm -rf "$RUN_PRIV"
+    strip_typed_wire
     leftover="$(tr '\n' ' ' <"$ARTIFACTS/leftover-pids.txt")"
     if [ -n "$leftover" ]; then
         echo "CLEANUP fail processes outlived the proof: $leftover" >>"$ASSERTIONS"
@@ -881,7 +887,9 @@ start_login_screen() {
     [ -n "$WID" ] || fail "$CURRENT_GATE" "no nested window"
     xdotool windowfocus --sync "$WID"
 }
-start_login_screen "tuna-greeter-$$" NOTIFY_SOCKET="$RUN_PRIV/notify"
+# WAYLAND_DEBUG records, in $LOG, whether a hover's wl_pointer.motion reached
+# the greeter and whether its wl_surface.frame was answered (#3083).
+start_login_screen "tuna-greeter-$$" NOTIFY_SOCKET="$RUN_PRIV/notify" WAYLAND_DEBUG=client
 
 # --- helpers of the chrome gates (F) and G-GREETER-ORCA -------------------
 gs() { gsettings "$@" 2>>"$ARTIFACTS/gsettings.err"; }
@@ -1643,12 +1651,14 @@ hover_seen() {
     tail -n "+$((m + 1))" "$LOG" | grep -E '^tuna-greeter: greeter a11y (hover|tooltip)' |
         sed 's/^tuna-greeter: greeter a11y //' | sort | uniq -c | tr -s ' \n' ' '
 }
+# Pointer motions on the greeter's wire since the hover began.
+wire_motions() { tail -n "+$((m + 1))" "$LOG" | grep -cE 'wl_pointer[#@][0-9]+\.motion\('; }
 xdotool mousemove --window "$WID" $((ax + aw / 2 - 2)) $((ay + ah / 2))
 sleep 0.2
 xdotool mousemove --window "$WID" $((ax + aw / 2)) $((ay + ah / 2))
 # GTK waits 500 ms of hover, then a loaded host takes its time to map it.
 cstate "($tip_count) == 1" 20 ||
-    fail G-GREETER-TOOLTIP-CLOSE "the tooltip surface never mapped: $(jq -c '[.layers[] | {namespace, popups: [.popups[].rect]}]' "$CSTATE"); pointer $(jq -c '[.pointer_position, .pointer_focus]' "$CSTATE"); the greeter saw:$(hover_seen)"
+    fail G-GREETER-TOOLTIP-CLOSE "the tooltip surface never mapped: $(jq -c '[.layers[] | {namespace, popups: [.popups[].rect]}]' "$CSTATE"); pointer $(jq -c '[.pointer_position, .pointer_focus]' "$CSTATE"); the greeter saw:$(hover_seen); wl_pointer.motion received: $(wire_motions)"
 twait "$m" "greeter a11y tooltip query" 5 >/dev/null ||
     fail G-GREETER-TOOLTIP-CLOSE "the tooltip mapped with no traced query; the greeter saw:$(hover_seen)"
 tip_shot F-tip-shown 100 $((80 * 14 + 1)) || fail G-GREETER-TOOLTIP-CLOSE "no tooltip appeared below the button ($tip_px pixels changed)"
@@ -2838,6 +2848,7 @@ pass G-GREETER-ACCESS-DENIED "OpenSession AccessDenied exited non-zero ($denied_
 
 # --- Z: hygiene ---------------------------------------------------------
 CURRENT_GATE=G-GREETER-HYGIENE
+strip_typed_wire
 if grep -rlF -e "$ADA_PASSWORD" -e "$GRACE_PASSWORD" -e "$KATHERINE_PASSWORD" -e "$WRONG_PASSWORD" \
     -e "$DOROTHY_PASSWORD" -e "$DOROTHY_CODE" -e "$MARY_PASSWORD" -e "$ANNIE_PASSWORD" \
     -e "$HEDY_PASSWORD" -e "$JOAN_PASSWORD" -e "$CARD_PIN" -e "$PASSKEY_PIN" \

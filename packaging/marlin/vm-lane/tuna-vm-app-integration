@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CI-only root probes for V-PICKER, V-INTROSPECT (-PICK and -X11 included), V-XWAYLAND, V-X11-*, V-GLOBAL-SHORTCUTS, V-SWITCH-MONITOR, V-PICKER-FLATPAK, V-PICKER-TEARDOWN, V-CAPTURE-LOCK, V-CAPTURE-SCREENSHOT, V-REMOTE-LOCK, V-REMOVABLE-MEDIA, V-MOUNT-HANDLER, V-ENCRYPTED-MEDIA, V-IME, V-SHORTCUT-INHIBIT, V-VIEWPORTER and V-PROTOCOL-CLIENTS (reached through tuna-vm-lifecycle).
+"""CI-only root probes for V-PICKER, V-INTROSPECT (-PICK and -X11 included), V-XWAYLAND, V-X11-*, V-GLOBAL-SHORTCUTS, V-SWITCH-MONITOR, V-PICKER-FLATPAK, V-PICKER-TEARDOWN, V-CAPTURE-LOCK, V-CAPTURE-SCREENSHOT, V-CAPTURE-PICK-COLOR, V-REMOTE-LOCK, V-REMOVABLE-MEDIA, V-MOUNT-HANDLER, V-ENCRYPTED-MEDIA, V-IME, V-SHORTCUT-INHIBIT, V-VIEWPORTER and V-PROTOCOL-CLIENTS (reached through tuna-vm-lifecycle).
 
 Every action prints one JSON object. Clients run as the fixture session's
 own user with the session's real Wayland/X11 displays and session bus; this
@@ -1381,15 +1381,20 @@ def screenshot_request_path(key):
     return RUNTIME / f"tuna-vm-screenshot-request-{key}.json"
 
 
-def screenshot_request_worker(key):
-    """Session user (V-CAPTURE-SCREENSHOT): an ordinary app asking
-    org.freedesktop.portal.Screenshot for an interactive screenshot. It
-    publishes the request's handle, then the response code and URI, and
-    lives until SIGTERM."""
+def screenshot_outputs_dir():
+    """Where the compositor puts its pictures of the screen for the shell."""
+    return pathlib.Path("/run/user", str(OWNER.pw_uid), "tuna-screenshot-outputs")
+
+
+def screenshot_request_worker(key, method="Screenshot"):
+    """Session user (V-CAPTURE-SCREENSHOT, V-CAPTURE-PICK-COLOR): an ordinary
+    app asking org.freedesktop.portal.Screenshot for an interactive screenshot,
+    or for a color (`PickColor`). It publishes the request's handle, then the
+    response code and URI or color, and lives until SIGTERM."""
     from gi.repository import Gio, GLib
     signal.alarm(300)
     path = screenshot_request_path(nonce(key))
-    state = {"pid": os.getpid(), "handle": None, "response": None, "uri": None, "error": None}
+    state = {"pid": os.getpid(), "handle": None, "response": None, "uri": None, "color": None, "error": None}
     stopping, responses = [], {}
     signal.signal(signal.SIGTERM, lambda *_: stopping.append(True))
 
@@ -1408,17 +1413,19 @@ def screenshot_request_worker(key):
                              None, Gio.DBusSignalFlags.NONE,
                              lambda _c, _s, request, _i, _n, params, _d: responses.update({request: params.unpack()}),
                              None)
+        options = {"handle_token": GLib.Variant("s", f"tuna{key}")}
+        if method == "Screenshot":
+            options["interactive"] = GLib.Variant("b", True)
         handle, = bus.call_sync(
             "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop", "org.freedesktop.portal.Screenshot",
-            "Screenshot", GLib.Variant("(sa{sv})", ("", {"handle_token": GLib.Variant("s", f"tuna{key}"),
-                                                         "interactive": GLib.Variant("b", True)})),
+            method, GLib.Variant("(sa{sv})", ("", options)),
             None, Gio.DBusCallFlags.NONE, 30000, None).unpack()
         publish(handle=handle)
         while not stopping:
             GLib.MainContext.default().iteration(False)
             if state["response"] is None and handle in responses:
                 code, results = responses[handle]
-                publish(response=code, uri=results.get("uri"))
+                publish(response=code, uri=results.get("uri"), color=results.get("color"))
             time.sleep(0.05)
     except (GLib.Error, KeyError, ValueError, OSError) as error:
         publish(error=f"{type(error).__name__}: {error}"[:400])
@@ -1480,12 +1487,16 @@ def screenshot_request(action, *args):
         if len(shells) != 1:
             raise RuntimeError(f"expected one shell, found {len(shells)}")
         return json.loads(as_user(sys.executable, DESKTOP_GATES, "--a11y-dump-all", str(shells[0]), timeout=40).stdout)
+    if action == "outputs":
+        directory = screenshot_outputs_dir()
+        return {"names": sorted(path.name for path in directory.iterdir()) if directory.exists() else []}
     key = nonce(args[0])
     path = screenshot_request_path(key)
-    if action == "start":
+    if action in ("start", "pick"):
         if path.exists():
             raise RuntimeError("screenshot caller already exists")
-        spawn_user(sys.executable, __file__, "--screenshot-app", key)
+        flag = "--screenshot-app" if action == "start" else "--pick-color-app"
+        spawn_user(sys.executable, __file__, flag, key)
 
         def asked():
             if path.exists():
@@ -2512,6 +2523,9 @@ def main():
         return
     if len(sys.argv) == 3 and sys.argv[1] == "--screenshot-app":
         screenshot_request_worker(sys.argv[2])
+        return
+    if len(sys.argv) == 3 and sys.argv[1] == "--pick-color-app":
+        screenshot_request_worker(sys.argv[2], "PickColor")
         return
     if len(sys.argv) == 4 and sys.argv[1] == "--shot-window":
         shot_window_worker(sys.argv[2], sys.argv[3])
