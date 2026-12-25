@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CI-only root probes for V-PICKER, V-INTROSPECT (-PICK and -X11 included), V-XWAYLAND, V-X11-*, V-GLOBAL-SHORTCUTS, V-SWITCH-MONITOR, V-PICKER-FLATPAK, V-PICKER-TEARDOWN, V-CAPTURE-LOCK, V-REMOTE-LOCK, V-REMOVABLE-MEDIA, V-MOUNT-HANDLER, V-ENCRYPTED-MEDIA, V-IME, V-SHORTCUT-INHIBIT, V-VIEWPORTER and V-PROTOCOL-CLIENTS (reached through tuna-vm-lifecycle).
+"""CI-only root probes for V-PICKER, V-INTROSPECT (-PICK and -X11 included), V-XWAYLAND, V-X11-*, V-GLOBAL-SHORTCUTS, V-SWITCH-MONITOR, V-PICKER-FLATPAK, V-PICKER-TEARDOWN, V-CAPTURE-LOCK, V-CAPTURE-SCREENSHOT, V-REMOTE-LOCK, V-REMOVABLE-MEDIA, V-MOUNT-HANDLER, V-ENCRYPTED-MEDIA, V-IME, V-SHORTCUT-INHIBIT, V-VIEWPORTER and V-PROTOCOL-CLIENTS (reached through tuna-vm-lifecycle).
 
 Every action prints one JSON object. Clients run as the fixture session's
 own user with the session's real Wayland/X11 displays and session bus; this
@@ -21,6 +21,7 @@ import signal
 import subprocess
 import sys
 import time
+import urllib.parse
 
 OWNER = pwd.getpwnam("tuna-test")
 RUNTIME = pathlib.Path(f"/run/user/{OWNER.pw_uid}")
@@ -1286,6 +1287,126 @@ def screencast(action, *args):
     raise ValueError("unknown screencast action")
 
 
+def screenshot_request_path(key):
+    return RUNTIME / f"tuna-vm-screenshot-request-{key}.json"
+
+
+def screenshot_request_worker(key):
+    """Session user (V-CAPTURE-SCREENSHOT): an ordinary app asking
+    org.freedesktop.portal.Screenshot for an interactive screenshot. It
+    publishes the request's handle, then the response code and URI, and
+    lives until SIGTERM."""
+    from gi.repository import Gio, GLib
+    signal.alarm(300)
+    path = screenshot_request_path(nonce(key))
+    state = {"pid": os.getpid(), "handle": None, "response": None, "uri": None, "error": None}
+    stopping, responses = [], {}
+    signal.signal(signal.SIGTERM, lambda *_: stopping.append(True))
+
+    def publish(**changes):
+        state.update(changes)
+        temporary = path.with_suffix(".tmp")
+        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "w") as stream:
+            json.dump(state, stream)
+        temporary.replace(path)
+
+    publish()
+    try:
+        bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        bus.signal_subscribe("org.freedesktop.portal.Desktop", "org.freedesktop.portal.Request", "Response", None,
+                             None, Gio.DBusSignalFlags.NONE,
+                             lambda _c, _s, request, _i, _n, params, _d: responses.update({request: params.unpack()}),
+                             None)
+        handle, = bus.call_sync(
+            "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop", "org.freedesktop.portal.Screenshot",
+            "Screenshot", GLib.Variant("(sa{sv})", ("", {"handle_token": GLib.Variant("s", f"tuna{key}"),
+                                                         "interactive": GLib.Variant("b", True)})),
+            None, Gio.DBusCallFlags.NONE, 30000, None).unpack()
+        publish(handle=handle)
+        while not stopping:
+            GLib.MainContext.default().iteration(False)
+            if state["response"] is None and handle in responses:
+                code, results = responses[handle]
+                publish(response=code, uri=results.get("uri"))
+            time.sleep(0.05)
+    except (GLib.Error, KeyError, ValueError, OSError) as error:
+        publish(error=f"{type(error).__name__}: {error}"[:400])
+        while not stopping:
+            time.sleep(0.05)
+
+
+def screenshot_colors(path):
+    """Size of a PNG and how many distinct colours it has, up to 16."""
+    import gi
+    gi.require_version("Gdk", "4.0")
+    from gi.repository import Gdk
+    texture = Gdk.Texture.new_from_filename(path)
+    width, height = texture.get_width(), texture.get_height()
+    downloader = Gdk.TextureDownloader.new(texture)
+    downloader.set_format(Gdk.MemoryFormat.R8G8B8A8)
+    data, stride = downloader.download_bytes()
+    pixels, colors = data.get_data(), set()
+    for y in range(height):
+        row = pixels[y * stride:y * stride + width * 4]
+        colors.update(memoryview(row).cast("I").tolist())
+        if len(colors) >= 16:
+            break
+    return {"size": [width, height], "colors": min(len(colors), 16)}
+
+
+def screenshot_request(action, *args):
+    if action == "tree":
+        # The screenshot UI is the shell's own window.
+        shells = []
+        for proc in pathlib.Path("/proc").iterdir():
+            try:
+                if (proc.name.isdigit() and proc.stat().st_uid == OWNER.pw_uid
+                        and pathlib.Path(os.readlink(proc / "exe")).name == "tuna-shell-gtk"):
+                    shells.append(int(proc.name))
+            except (FileNotFoundError, PermissionError, ProcessLookupError, OSError):
+                continue
+        if len(shells) != 1:
+            raise RuntimeError(f"expected one shell, found {len(shells)}")
+        return json.loads(as_user(sys.executable, DESKTOP_GATES, "--a11y-dump-all", str(shells[0]), timeout=40).stdout)
+    key = nonce(args[0])
+    path = screenshot_request_path(key)
+    if action == "start":
+        if path.exists():
+            raise RuntimeError("screenshot caller already exists")
+        spawn_user(sys.executable, __file__, "--screenshot-app", key)
+
+        def asked():
+            if path.exists():
+                state = owned_json(path)
+                return state if state["handle"] or state["error"] else None
+        return wait_for(asked, 40, "the screenshot caller did not ask")
+    client = owned_json(path)
+    if action == "state":
+        client_pid(client["pid"], "tuna-vm-app-integration")
+        return client
+    if action == "picture":
+        # The returned picture, decoded as the session user, then removed.
+        uri = urllib.parse.urlparse(client["uri"] or "")
+        picture_path = pathlib.Path(urllib.parse.unquote(uri.path))
+        if (uri.scheme != "file" or uri.netloc or picture_path.parent != screenshots_dir()
+                or not SCREENSHOT.fullmatch(picture_path.name)):
+            raise RuntimeError(f"not a saved screenshot: {client['uri']}")
+        info = picture_path.lstat()
+        if info.st_uid != OWNER.pw_uid or picture_path.is_symlink():
+            raise RuntimeError("the screenshot is not the session user's own file")
+        result = json.loads(as_user(sys.executable, __file__, "--screenshot-colors", str(picture_path)).stdout)
+        picture_path.unlink()
+        return {"name": picture_path.name, **result}
+    if action == "stop":
+        if pathlib.Path(f"/proc/{client['pid']}").exists():
+            os.kill(client_pid(client["pid"], "tuna-vm-app-integration"), signal.SIGTERM)
+        wait_for(lambda: not pathlib.Path(f"/proc/{client['pid']}").exists(), 15, "the screenshot caller did not exit")
+        path.unlink()
+        return {"stopped": client["pid"]}
+    raise ValueError("unknown screenshot request action")
+
+
 def service_boundary(*mode):
     """V-SERVICE-BOUNDARY: the session user's ordinary app (not the compositor,
     not a portal) tries typed bootstrap, capture, remote input, the connection
@@ -2277,6 +2398,12 @@ def main():
     if len(sys.argv) == 4 and sys.argv[1] == "--screencast-app" and sys.argv[3] == "notify":
         screencast_worker(sys.argv[2], remote="notify")
         return
+    if len(sys.argv) == 3 and sys.argv[1] == "--screenshot-app":
+        screenshot_request_worker(sys.argv[2])
+        return
+    if len(sys.argv) == 3 and sys.argv[1] == "--screenshot-colors":
+        print(json.dumps(screenshot_colors(sys.argv[2])))
+        return
     if len(sys.argv) == 2 and sys.argv[1] == "user-remote-owners":
         print(json.dumps(user_owners(REMOTE_SERVICES)))
         return
@@ -2330,6 +2457,8 @@ def main():
         result = x11_app(action.removeprefix("app-x11-app-"), sys.argv[2], sys.argv[3])
     elif action.startswith("app-screencast-"):
         result = screencast(action.removeprefix("app-screencast-"), *sys.argv[2:3])
+    elif action.startswith("app-screenshot-request-"):
+        result = screenshot_request(action.removeprefix("app-screenshot-request-"), *sys.argv[2:3])
     elif action.startswith("app-screenshots-"):
         result = screenshots(action.removeprefix("app-screenshots-"), *sys.argv[2:3])
     elif action == "app-rotate":
