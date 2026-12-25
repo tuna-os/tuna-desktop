@@ -16,7 +16,7 @@ SCRIPT = Path(__file__).resolve().parents[1] / "tuna-overview-thumbnails-referen
 IMAGE = "image sha256:synthetic\ngnome-shell-synthetic\n"
 REFERENCE, RAW = "OVERVIEW-THUMBNAILS-REFERENCE ", "OVERVIEW-THUMBNAILS-RAW "
 TITLE = "GNOME 51 overview thumbnails"
-TIMES = [0, 50, 100, 150, 200, 250, 300]
+TIMES = [0, 50, 100, 150, 200, 250, 300, 350, 400, 450]
 
 
 def synthetic_capture():
@@ -34,7 +34,7 @@ def synthetic_capture():
                     "thumbnails": [thumbnail(i, moved if i == gone else 0) for i in present]}
 
         kept = ids if name == "thumbnail-add" else [i for i in ids if i != gone]
-        samples = [{"t_ms": t, "png": f"{name}-{t}.png", **record(t / 300, ids if t < 300 else kept)}
+        samples = [{"t_ms": t, "png": f"{name}-{t}.png", **record(min(t / 400, 1), ids if t < 400 else kept)}
                    for t in TIMES]
         return {
             "name": name,
@@ -108,12 +108,12 @@ class OverviewThumbnailsReference(unittest.TestCase):
         self.assertEqual(list(directions), ["thumbnail-add", "thumbnail-collapse"])
         collapse = directions["thumbnail-collapse"]
         self.assertEqual(collapse["t_ms"], TIMES)
-        self.assertEqual(collapse["n_workspaces"], [4] * 6 + [3])
+        self.assertEqual(collapse["n_workspaces"], [4] * 8 + [3] * 2)
         self.assertEqual(collapse["strip"]["rect"][0], [400.1235, 20.1235, 64.0, 40.0])
         # One list per thumbnail and value; null once GNOME destroyed it.
         gone = next(t for t in collapse["thumbnails"] if t["id"] == 2)
-        self.assertEqual(gone["slide_position"][3], 0.5)
-        self.assertIsNone(gone["rect"][6])
+        self.assertEqual(gone["slide_position"][4], 0.5)
+        self.assertIsNone(gone["rect"][8])
         self.assertEqual(len(collapse["settled"]["thumbnails"]), 3)
 
         last = done.stdout.splitlines()[-1]
@@ -169,6 +169,12 @@ class OverviewThumbnailsReference(unittest.TestCase):
                 ("thumbnail-collapse: missing settled", lambda d: d[1].update(settled=None)),
                 ("thumbnail-collapse: settled with 4 thumbnails",
                  lambda d: d[1]["settled"].update(thumbnails=d[1]["samples"][0]["thumbnails"])),
+                ("thumbnail-add: the slide-position transition ends after the last sample",
+                 lambda d: d[0]["transitions"][0].update(since_ms=400)),
+                ("thumbnail-add: the last sample differs from settled",
+                 lambda d: d[0]["samples"][-1]["thumbnails"][-1].update(slide_position=0.25)),
+                ("thumbnail-collapse: the last sample differs from settled",
+                 lambda d: d[1]["samples"][-1].update(thumbnails=d[1]["samples"][0]["thumbnails"])),
                 ("capture is malformed", lambda d: d[1].pop("samples"))):
             with self.subTest(message=message):
                 capture = synthetic_capture()

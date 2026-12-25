@@ -1,14 +1,16 @@
 // tests/gnome-reference/overview-thumbnails.js run against a fake GNOME whose
 // thumbnail steps follow one another as workspaceThumbnail.js's do: each is
-// issued from a later once the one before it completes. Its durations are
-// made up. Usage: node tuna-overview-thumbnails-tests.mjs SCRIPT OUT
+// issued from a later once the one before it completes. Each step takes 200 ms,
+// as SLIDE_ANIMATION_TIME and RESCALE_ANIMATION_TIME in 51.0.
+// Usage: node tuna-overview-thumbnails-tests.mjs SCRIPT OUT
 import assert from 'node:assert/strict';
 import {readFileSync, writeFileSync} from 'node:fs';
 
 const source = readFileSync(process.argv[2], 'utf8')
     .replace(/^import .*;$/gm, '').replace(/^export /gm, '');
 const out = process.argv[3];
-const DURATION = 120;
+const DURATION = 200;
+const TIMES = [0, 50, 100, 150, 200, 250, 300, 350, 400, 450];
 
 // `animate: false`: GNOME changes the thumbnails without any transition.
 function load({animate = true} = {}) {
@@ -216,18 +218,22 @@ assert.deepEqual(steps(add),
     [['collapse-fraction', 0, DURATION, 'EASE_OUT_QUAD'], ['slide-position', DURATION, DURATION, 'EASE_OUT_QUAD']]);
 assert.deepEqual(steps(collapse),
     [['slide-position', 0, DURATION, 'EASE_OUT_QUAD'], ['collapse-fraction', DURATION, DURATION, 'EASE_OUT_QUAD']]);
-assert.deepEqual(add.samples.map(s => s.t_ms), [0, 50, 100, 150, 200, 250, 300]);
+assert.deepEqual(add.samples.map(s => s.t_ms), TIMES);
 const last = (d, field) => d.samples.map(s => s.thumbnails.at(-1)[field]);
-const ramp = [0, 50, 100, 150, 200, 250, 300].map(t => Math.min(t, DURATION) / DURATION);
-const later = [0, 50, 100, 150, 200, 250, 300].map(t => Math.min(Math.max(t - DURATION, 0), DURATION) / DURATION);
+const ramp = TIMES.map(t => Math.min(t, DURATION) / DURATION);
+const later = TIMES.map(t => Math.min(Math.max(t - DURATION, 0), DURATION) / DURATION);
 const close = (got, want) => got.forEach((v, i) => assert(Math.abs(v - want[i]) < 1e-9, `${got} != ${want}`));
 close(last(add, 'collapse_fraction'), ramp.map(p => 1 - p));
 close(last(add, 'slide_position'), later.map(p => 1 - p));
 assert.equal(add.settled.thumbnails.length, 4);
 // The emptied workspace is the second; its thumbnail goes once collapsed.
-assert.deepEqual(collapse.samples.map(s => s.thumbnails.length), [4, 4, 4, 4, 4, 3, 3]);
-close(collapse.samples.slice(0, 5).map(s => s.thumbnails[1].slide_position), ramp.slice(0, 5));
+assert.deepEqual(collapse.samples.map(s => s.thumbnails.length), [4, 4, 4, 4, 4, 4, 4, 4, 3, 3]);
+close(collapse.samples.slice(0, 8).map(s => s.thumbnails[1].slide_position), ramp.slice(0, 8));
+close(collapse.samples.slice(0, 8).map(s => s.thumbnails[1].collapse_fraction), later.slice(0, 8));
 assert.equal(collapse.settled.thumbnails.length, 3);
+// The last sample shows each chain finished.
+assert.equal(add.samples.at(-1).thumbnails.at(-1).slide_position, 0);
+assert.equal(collapse.samples.at(-1).thumbnails.length, 3);
 assert.deepEqual(add.samples[0].strip, {visible: true, opacity: 255, paint_opacity: 255, rect: [1, 2, 3, 4]});
 // A thumbnail keeps its id, so it can be followed across samples.
 assert.equal(new Set(add.samples.map(s => s.thumbnails.map(t => t.id).join())).size, 1);

@@ -42,7 +42,9 @@ Gio._promisify(Shell.Screenshot.prototype, 'screenshot');
 
 const OUT = GLib.getenv('GREF_OUT') ?? '/out';
 // scripts/tuna-overview-thumbnails-reference expects these times and names.
-const TIMES = [0, 50, 100, 150, 200, 250, 300];
+// Each direction chains two 200 ms eases (workspaceThumbnail.js:
+// SLIDE_ANIMATION_TIME, RESCALE_ANIMATION_TIME), so the times run past 400 ms.
+const TIMES = [0, 50, 100, 150, 200, 250, 300, 350, 400, 450];
 // What GNOME eases on a thumbnail as it is added or removed.
 const THUMBNAIL_PROPERTIES = ['slide-position', 'collapse-fraction'];
 const EASE_PARAMS = new Set(['duration', 'mode', 'delay', 'repeatCount',

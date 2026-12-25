@@ -10,9 +10,9 @@ added and one collapsed) the reference keeps the transitions GNOME ran and, as
 one list per value with an entry per sample time, the number of workspaces, the
 strip and each thumbnail, by its id; a thumbnail GNOME did not have is null. A
 capture that failed, lacks a direction, sample, frame or field, has a direction
-without a slide-position and a collapse-fraction transition, or one whose
-thumbnails never move is rejected, so a partial capture cannot become the
-measured reference.
+without a slide-position and a collapse-fraction transition, one whose
+thumbnails never move, or one not finished by the last sample is rejected, so a
+partial capture cannot become the measured reference.
 
 --publish also prints the reference as one compact JSON line, the last line of
 stdout, prefixed OVERVIEW-THUMBNAILS-REFERENCE, and appends it to the step
@@ -32,7 +32,7 @@ from pathlib import Path
 
 root = Path(__file__).resolve().parent.parent
 SCRIPT = root / "tests/gnome-reference/overview-thumbnails.js"
-TIMES = [0, 50, 100, 150, 200, 250, 300]
+TIMES = [0, 50, 100, 150, 200, 250, 300, 350, 400, 450]
 PROPERTIES = ("slide-position", "collapse-fraction")
 # Direction: how many thumbnails it settles with, from the script's three.
 DIRECTIONS = {"thumbnail-add": 4, "thumbnail-collapse": 3}
@@ -122,6 +122,9 @@ def distil_direction(direction, directory):
     for prop in PROPERTIES:
         if not any(t["property"] == prop for t in transitions):
             fail(f"{name}: GNOME ran no {prop} transition")
+    for t in transitions:
+        if t["property"] in PROPERTIES and t["since_ms"] + t["delay_ms"] + t["duration_ms"] > TIMES[-1]:
+            fail(f"{name}: the {t['property']} transition ends after the last sample")
 
     sampled = [s.get("t_ms") for s in direction["samples"]]
     if sampled != TIMES:
@@ -137,6 +140,12 @@ def distil_direction(direction, directory):
     settled = distil_record(f"{name} settled", direction["settled"], directory)
     if len(settled["thumbnails"]) != DIRECTIONS[name]:
         fail(f"{name}: settled with {len(settled['thumbnails'])} thumbnails, expected {DIRECTIONS[name]}")
+
+    def state(record):
+        return [(t["id"], *(t[k.replace("-", "_")] for k in PROPERTIES)) for t in record["thumbnails"]]
+
+    if state(samples[-1]) != state(settled):
+        fail(f"{name}: the last sample differs from settled")
     return {"name": name, "transitions": transitions, "t_ms": TIMES, **values, "settled": settled}
 
 
