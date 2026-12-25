@@ -184,7 +184,13 @@ def reset(name, compositor, shell, card, out, locked):
         before = shot("before")
         if said in log.read_text():
             raise RuntimeError("the reset came before the picture")
-        wait("recovery", lambda: said in log.read_text(), 60)
+
+        def recovered():
+            # The compositor learns of a reset as it draws, and here nothing else has it do so.
+            lit()
+            return said in log.read_text()
+
+        wait("recovery", recovered, 60)
         frames = state()["rendered_frames"]
         lit()
         wait("frame after the reset", lambda: state()["rendered_frames"] > frames)
