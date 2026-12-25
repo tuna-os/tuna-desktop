@@ -12,6 +12,7 @@
 - proof:G-PANEL-TRANSITION
 - proof:G-OV-APPGRID
 - proof:G-SEARCH-FADE
+- proof:G-GRID-SLIDE
 - proof:G-DASH-MOTION
 - proof:G-DASH-PIN-DND
 - proof:G-DASH-DRAG-FADE
@@ -19,7 +20,6 @@
 - proof:G-SWIPE-GNOME51
 - cargo:opening_and_closing_match_the_gnome_51_capture
 - cargo:the_app_grid_swap_matches_the_gnome_51_capture
-- cargo:grid_animation::tests::show_apps_slides_the_grid_like_the_gnome_51_capture
 - cargo:search_fades_match_the_gnome_51_capture
 - cargo:neighbouring_cards_carry_their_windows_through_the_transition
 - cargo:a_swipe_matches_the_gnome_51_capture
@@ -28,6 +28,9 @@
 - cargo:hover_grows_over_200_ms_out_quad
 - cargo:drags_shrink_then_snap_back_or_revert_like_gnome
 - cargo:search_fades_the_workspaces_over_250_ms
+- cargo:grid_slide::tests::the_app_grid_slide_matches_the_gnome_51_capture
+- cargo:grid_slide::tests::a_reversed_app_grid_slide_starts_from_the_drawn_offset
+- cargo:grid_slide::tests::reduced_motion_and_off_do_not_slide_the_app_grid_and_slow_down_scales
 - cargo:search_fade::tests::the_search_fades_match_the_gnome_51_capture
 - cargo:search_fade::tests::a_reversed_search_fade_starts_from_the_drawn_opacity
 - cargo:search_fade::tests::reduced_motion_keeps_the_search_fade_off_is_instant_and_slow_down_scales
@@ -88,11 +91,11 @@ G-SEARCH-FADE traces both fades and their settle on the frozen proof clock, with
 The capture clears its search on the window picker, where the app display is not visible, so the grid's fade back in follows `overviewControls.js` `_onSearchChanged` (gnome-shell 51.0), not a measured frame.
 GNOME 51 shows a session's first search without a fade (its search controller starts opaque); Tuna fades every search in.
 
-On Show Apps and back the GTK shell slides the app grid as GNOME slides its app display: at full opacity from the monitor's bottom edge to its rest (y=800 to y=232 on 1280x800) and back over 250 ms ease-out-sine on `crate::anim_clock`, scaled by the slow-down factor, a reversal continuing from the drawn offset and opacity.
+On Show Apps and back the GTK shell slides the app grid as GNOME slides its app display (`crates/shell-gtk/src/grid_slide.rs`, `overviewControls.js` `_getAppDisplayBoxForState`): at full opacity from the monitor's bottom edge to its rest (y=800 to y=232 on 1280x800, 568 px) and back over 250 ms ease-out-sine on `crate::anim_clock`, scaled by the slow-down factor, a reversal continuing from the drawn offset and opacity.
 Reduced Motion does not slide and keeps the 400 ms fade (100 ms late in); animations off is instant.
 The grid's surface reaches the monitor's bottom so the slide is not clipped, and takes input only above the dash.
-`show_apps_slides_the_grid_like_the_gnome_51_capture` holds the offset to the capture within 2 px, both ways; it does not compare pixels.
-G-OV-APPGRID traces start, progress, settle and the way back on the frozen proof clock, with Reduced Motion and animations off.
+`the_app_grid_slide_matches_the_gnome_51_capture` holds the offset to the capture at every sampled time, both ways, within 2 px; it does not compare pixels.
+G-OV-APPGRID and G-GRID-SLIDE trace the slide on the frozen proof clock, with Reduced Motion and animations off.
 A swipe holds the grid on the same travel.
 
 Window previews inside the card during the picker/app-grid swap are not sampled by the capture;

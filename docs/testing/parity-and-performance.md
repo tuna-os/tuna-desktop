@@ -196,7 +196,7 @@ GTK shell's search fades are paired too:
 `the_search_fades_match_the_gnome_51_capture` holds the results'
 opacity (search shown and cleared) and the app display's (search shown) within
 one byte level, and `G-SEARCH-FADE` samples the running shell.
-`show_apps_slides_the_grid_like_the_gnome_51_capture` holds the app display's
+`the_app_grid_slide_matches_the_gnome_51_capture` holds the app display's
 slide on Show Apps and back within 2 px, and `G-OV-APPGRID` samples the running
 shell ([P-AN-07](../parity/P-AN-07.md)).
 

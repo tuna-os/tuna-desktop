@@ -1059,7 +1059,7 @@ pub struct OverviewUi {
     grid_fade: Rc<crate::grid_animation::Slot>,
     /// Show Apps' slide of the grid, apart from its fades so that a search
     /// typed or cleared mid-slide leaves it running.
-    grid_slider: Rc<crate::grid_animation::Slot>,
+    grid_slide: Rc<crate::grid_slide::GridSlide>,
     /// Whether the running slide also draws the opacity (a reversal from a
     /// part-faded grid); a search fade takes it over.
     slide_fades: Rc<Cell<bool>>,
@@ -1396,7 +1396,7 @@ impl OverviewUi {
             ),
             apps_shown: Cell::new(false),
             grid_fade: Rc::new(crate::grid_animation::Slot::default()),
-            grid_slider: Rc::new(crate::grid_animation::Slot::default()),
+            grid_slide: Rc::default(),
             slide_fades: Rc::default(),
             swipe_settle: Cell::new(None),
             keynav: Cell::new(Keynav::Search),
@@ -1990,15 +1990,15 @@ impl OverviewUi {
         content.set_can_focus(false);
         self.slide_fades.set(false);
         let grid = self.grid.downgrade();
-        let slider = self.grid_slider.clone();
+        let slide = self.grid_slide.clone();
         self.grid_search_fade.start(
             &self.grid,
             content.opacity(),
             false,
             grid_opacity(&self.grid),
             move || {
+                slide.finish();
                 if let Some(grid) = grid.upgrade() {
-                    slider.stop();
                     grid.set_visible(false);
                     reset_grid_content(&grid);
                 }
@@ -2023,7 +2023,7 @@ impl OverviewUi {
         content.set_can_target(true);
         content.set_can_focus(true);
         self.slide_fades.set(false);
-        if !self.grid_slider.running() {
+        if !self.grid_slide.running() {
             set_grid_slide(&content, 0.0);
         }
         self.grid.set_visible(true);
@@ -3805,7 +3805,7 @@ impl OverviewUi {
         if height > 0.0 {
             height
         } else {
-            grid_travel(primary_monitor_size().1)
+            crate::grid_slide::travel(primary_monitor_size().1, self.grid.margin(Edge::Top))
         }
     }
 
@@ -3824,7 +3824,7 @@ impl OverviewUi {
         }
         if self.grid.is_visible() {
             self.grid_fade.stop();
-            self.grid_slider.stop();
+            self.grid_slide.stop();
             self.grid_search_fade.stop();
             content.set_can_focus(true);
             content.set_opacity(shown);
@@ -3996,7 +3996,7 @@ impl OverviewUi {
                 me.dash_drag_fade.set(&me.dash, false);
             }
             me.grid_fade.stop();
-            me.grid_slider.stop();
+            me.grid_slide.stop();
             me.grid_search_fade.stop();
             me.results_fade.stop();
             me.apps_shown.set(false);
@@ -4166,7 +4166,7 @@ impl OverviewUi {
         use crate::grid_animation as anim;
         let policy = anim::motion();
         if policy.allows_motion() && (shown || self.grid.is_mapped()) {
-            self.slide_grid(shown, policy);
+            self.slide_grid(shown);
             return;
         }
         let timing = if shown {
@@ -4190,9 +4190,9 @@ impl OverviewUi {
     }
 
     /// The grid rises from below the monitor to its place, or goes back,
-    /// at full opacity, from wherever it is drawn.
-    fn slide_grid(&self, shown: bool, policy: crate::grid_animation::Motion) {
-        use crate::grid_animation as anim;
+    /// at full opacity, from wherever it is drawn
+    /// ([`crate::grid_slide`]).
+    fn slide_grid(&self, shown: bool) {
         self.apps_shown.set(shown);
         self.reset_keynav();
         let Some(content) = self.grid.child() else {
@@ -4200,7 +4200,7 @@ impl OverviewUi {
             return;
         };
         self.grid_fade.stop();
-        self.grid_slider.stop();
+        self.grid_slide.stop();
         self.grid_search_fade.stop();
         let height = self.grid_height();
         let (from, from_dy) = if self.grid.is_visible() {
@@ -4215,43 +4215,23 @@ impl OverviewUi {
         content.set_can_focus(true);
         content.set_can_target(shown);
         if shown {
+            // Visible first: the slide needs frames to run on.
             self.grid.set_visible(true);
         }
-        let name = if shown {
-            "grid-slide-in"
-        } else {
-            "grid-slide-out"
-        };
-        let step = {
-            let grid = self.grid.downgrade();
-            let fades = self.slide_fades.clone();
-            let traced = Cell::new(f64::NAN);
-            move |elapsed: f64| {
-                let Some(content) = grid.upgrade().and_then(|grid| grid.child()) else {
-                    return;
-                };
-                let dy = anim::grid_slide_at(from_dy, to_dy, elapsed, policy);
+        // The grid's content, not this one: a rebuild mid-slide swaps it.
+        let grid = self.grid.downgrade();
+        let fades = self.slide_fades.clone();
+        let apply = move |dy, t| {
+            if let Some(content) = grid.upgrade().and_then(|grid| grid.child()) {
                 set_grid_slide(&content, dy);
                 if fades.get() {
-                    let t = anim::GRID_SLIDE.at(elapsed, policy);
-                    content.set_opacity(anim::lerp(from, 1.0, t));
-                }
-                if traced.replace(dy) != dy {
-                    anim::trace(
-                        name,
-                        format_args!(
-                            "frame left={:.4} opacity={:.3}",
-                            dy / height,
-                            content.opacity()
-                        ),
-                    );
+                    content.set_opacity(crate::grid_animation::lerp(from, 1.0, t));
                 }
             }
         };
         let grid = self.grid.downgrade();
-        let total = anim::GRID_SLIDE.end_ms(policy);
-        self.grid_slider
-            .start_clocked(&self.grid, name, total, step, move || {
+        self.grid_slide
+            .start(&self.grid, from_dy, to_dy, apply, move || {
                 let Some(grid) = grid.upgrade() else {
                     return;
                 };
@@ -4260,7 +4240,7 @@ impl OverviewUi {
                     reset_grid_content(&grid);
                 }
                 if let Some(content) = grid.child() {
-                    anim::trace(
+                    crate::grid_animation::trace(
                         "grid-slide-rest",
                         format_args!(
                             "shown={shown} opacity={:.3} dy={:.1}",
@@ -4308,8 +4288,9 @@ impl OverviewUi {
         self.ease_grid_slide(shown, name, total, false, at);
     }
 
-    /// `ease_grid`, the grid also settling from where a swipe left it
-    /// (`slide`: hidden is below the monitor) or back to its place.
+    /// `ease_grid`; with `slide` (a swipe's release) the fade's curve also
+    /// takes the grid from where the fingers left it to below the monitor
+    /// (hidden) or its place.
     fn ease_grid_slide(
         &self,
         shown: bool,
@@ -4332,10 +4313,10 @@ impl OverviewUi {
             0.0
         };
         let to = if shown { 1.0 } else { 0.0 };
-        self.grid_slider.stop();
-        // Reduced Motion's fade does not slide: whatever a slide left
-        // drawn goes home at once.
-        if !slide && !crate::grid_animation::motion().allows_motion() {
+        self.grid_slide.stop();
+        // A fade does not slide: whatever a slide left drawn goes home at
+        // once.
+        if !slide {
             set_grid_slide(&content, 0.0);
         }
         let from_dy = grid_slide(&content);
@@ -4357,7 +4338,9 @@ impl OverviewUi {
                 if let Some(content) = grid.upgrade().and_then(|grid| grid.child()) {
                     let t = at(elapsed);
                     content.set_opacity(crate::grid_animation::lerp(from, to, t));
-                    set_grid_slide(&content, crate::grid_animation::lerp(from_dy, to_dy, t));
+                    if slide {
+                        set_grid_slide(&content, crate::grid_animation::lerp(from_dy, to_dy, t));
+                    }
                 }
             }
         };
@@ -5652,13 +5635,6 @@ fn app_grid_margin(monitor_height: i32) -> i32 {
 
 /// The room the app grid leaves under itself for the dash.
 const GRID_BOTTOM: i32 = 127;
-
-/// From the app grid's resting top to the monitor's bottom edge.
-pub(crate) fn grid_travel(monitor_height: i32) -> f64 {
-    f64::from(
-        monitor_height - tuna_shell_control::PANEL_HEIGHT as i32 - app_grid_margin(monitor_height),
-    )
-}
 
 /// The content-wide dash (#503): its surface is as wide as its tiles, up
 /// to the monitor's width, rather than spanning the monitor.

@@ -265,3 +265,100 @@ window.tuna-switcher .item-box.selected {
   background-color: rgba(255, 255, 255, 0.3);
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.4);
 }
+
+/* The window menu, as the panel menus above. */
+window.tuna-window-menu .popup-menu-content {
+  background-color: #1a1a1a;
+  border-color: rgba(255, 255, 255, 0.5);
+  box-shadow: none;
+}
+window.tuna-window-menu button.popup-menu-item:hover:not(:disabled),
+window.tuna-window-menu button.popup-menu-item:focus {
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.4);
+}
+window.tuna-window-menu .popup-separator-menu-item-separator {
+  background-color: rgba(255, 255, 255, 0.5);
+}
+
+/* %osd_panel (_screenshot.scss extends it), as the switchers above. */
+window.tuna-screenshot-ui .screenshot-ui-panel,
+window.tuna-strip-minimap .strip-minimap {
+  background-color: #000000;
+  border-color: rgba(255, 255, 255, 0.4);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.4);
+}
+/* Not checked against upstream: GNOME's monitor labels are accent fills
+   with no High Contrast rule, and Tuna's are not. %osd_panel's black and
+   2px outline. */
+window.tuna-monitor-label .osd-monitor-label {
+  background-color: #000000;
+  box-shadow: inset 0 0 0 2px rgba(255, 255, 255, 0.4);
+}
+/* The minimap is Tuna's own, so none of this is from upstream: the
+   documented 40% inset on each column, white around the selected one and
+   the part in view. */
+window.tuna-strip-minimap .strip-minimap-column {
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.4);
+}
+window.tuna-strip-minimap .strip-minimap-column.selected {
+  box-shadow: inset 0 0 0 2px #ffffff;
+}
+window.tuna-strip-minimap .strip-minimap-view {
+  border-color: #ffffff;
+}
+
+/* The pad OSD's controls (draw_hc_inset); the backdrop over the monitor
+   stays as it is. Its menus are drawn like the panel's. */
+window.tuna-pad-osd button:not(:disabled),
+window.tuna-pad-osd entry {
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.4);
+}
+/* Their items, outlined only on hover or focus, not at rest like the
+   controls. */
+window.tuna-pad-osd popover button:not(:hover):not(:focus) {
+  box-shadow: none;
+}
+window.tuna-pad-osd popover > contents {
+  background-color: #1a1a1a;
+  color: #ffffff;
+  border-color: rgba(255, 255, 255, 0.5);
+  box-shadow: none;
+}
+
+/* The screenshot UI (_screenshot.scss). The switch and its buttons are
+   inset as there, except that a disabled button, which GNOME insets too,
+   is left bare here. The other buttons are flat, outlined when hovered or
+   chosen, which was not checked against upstream. */
+window.tuna-screenshot-ui .screenshot-ui-shot-cast-container,
+window.tuna-screenshot-ui button.screenshot-ui-shot-cast-button:not(:disabled),
+window.tuna-screenshot-ui button.screenshot-ui-type-button:hover,
+window.tuna-screenshot-ui button.screenshot-ui-type-button:checked,
+window.tuna-screenshot-ui button.screenshot-ui-show-pointer-button:hover,
+window.tuna-screenshot-ui button.screenshot-ui-show-pointer-button:checked {
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.4);
+}
+/* .window-close's 2px $hc_inset_color border. */
+window.tuna-screenshot-ui button.screenshot-ui-close-button {
+  box-shadow: inset 0 0 0 2px rgba(255, 255, 255, 0.4), 0 2px 4px 0 rgba(0, 0, 0, 0.2);
+}
+/* A window not chosen or hovered has no edge upstream; this one is not
+   checked against it. */
+window.tuna-screenshot-ui button.screenshot-ui-window-selector-window:not(:checked):not(:hover) {
+  border-color: rgba(255, 255, 255, 0.4);
+}
+
+/* The keyboard focus on these surfaces, as in the panel menus. */
+window.tuna-window-menu button:focus:focus-visible,
+window.tuna-pad-osd button:focus:focus-visible,
+window.tuna-screenshot-ui button:focus:focus-visible {
+  outline: 2px solid mix(@accent_bg_color, #ffffff, 0.4);
+  outline-offset: -2px;
+}
+/* Inside the capture button's own white ring. */
+window.tuna-screenshot-ui button.screenshot-ui-capture-button:focus:focus-visible {
+  outline-offset: -6px;
+}
+/* On the accent border of the chosen window: $accent_borders_color. */
+window.tuna-screenshot-ui button.screenshot-ui-window-selector-window:checked:focus:focus-visible {
+  outline-color: mix(@accent_bg_color, #ffffff, 0.7);
+}
