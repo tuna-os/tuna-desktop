@@ -672,7 +672,8 @@ class GuestAgent:
                         diagnostic = speech_failure_diagnostic(status.get("out-data", ""))
                         if diagnostic is not None:
                             raise RuntimeError(f"guest lifecycle {action} failed: {json.dumps(diagnostic)}")
-                    if action in {"orca-shell-focus", "orca-disks-focus"} and not status.get("out-truncated"):
+                    if (action in {"orca-shell-focus", "orca-disks-focus", "orca-unlock-focus"}
+                            and not status.get("out-truncated")):
                         diagnostic = focus_failure_diagnostic(status.get("out-data", ""))
                         if diagnostic is not None:
                             raise RuntimeError(f"guest lifecycle {action} failed (exit={status.get('exitcode')}): {json.dumps(diagnostic)}")
