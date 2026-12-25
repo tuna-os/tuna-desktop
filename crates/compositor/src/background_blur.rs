@@ -731,6 +731,7 @@ pub(crate) fn quad_rects(
             let (x1, y1) = (x(r.loc.x + r.size.w), y(r.loc.y + r.size.h));
             Rectangle::new((x0, y0).into(), (x1 - x0, y1 - y0).into()).intersection(drawn)
         })
+        .filter(|rect| !rect.is_empty())
         .collect()
 }
 
@@ -1790,6 +1791,16 @@ mod tests {
             styled,
             tree: tree.iter().map(|&id| id.clone()).collect(),
         }
+    }
+
+    /// #3144: a clone clipped to nothing blurs nothing, wherever its
+    /// empty rectangle lies.
+    #[test]
+    fn a_fully_clipped_clone_blurs_nothing() {
+        let region = [Rectangle::<i32, Logical>::from_size((100, 100).into())];
+        let quad = Rectangle::new((0.0, 0.0).into(), (100.0, 100.0).into());
+        let drawn = Rectangle::new((50, 50).into(), (0, 0).into());
+        assert!(quad_rects(&region, quad, drawn, 1.0, 1.0).is_empty());
     }
 
     fn targets(

@@ -37,7 +37,7 @@ use smithay::backend::renderer::{
     utils::Buffer,
 };
 use smithay::reexports::wayland_server::{protocol::wl_surface::WlSurface, Resource as _};
-use smithay::utils::Rectangle;
+use smithay::utils::{Physical, Rectangle};
 use smithay::wayland::compositor::{with_surface_tree_downward, TraversalAction};
 
 use super::async_flip::Flip;
@@ -249,12 +249,7 @@ impl SceneView<'_> {
     /// frame, and its place in the scene.
     fn candidate(&self) -> Result<(usize, &ScaledSurface), Fallback> {
         let frame = Rectangle::from_size(self.signature.size.into());
-        let found = self
-            .elements
-            .iter()
-            .enumerate()
-            .find(|(_, e)| e.geometry(self.scale.into()).overlaps(frame))
-            .ok_or(Fallback::NotFullscreen)?;
+        let found = topmost_in(self.elements, self.scale, frame).ok_or(Fallback::NotFullscreen)?;
         if self.colors.manages(found.1.id()) {
             return Err(Fallback::ColorManaged);
         }
@@ -279,6 +274,19 @@ impl SceneView<'_> {
         }
         found
     }
+}
+
+/// The topmost of `elements` (front to back) that shows in `frame`, and
+/// its place among them.
+fn topmost_in<E: Element>(
+    elements: &[E],
+    scale: f64,
+    frame: Rectangle<i32, Physical>,
+) -> Option<(usize, &E)> {
+    elements.iter().enumerate().find(|(_, e)| {
+        let geometry = e.geometry(scale.into());
+        !geometry.is_empty() && geometry.overlaps(frame)
+    })
 }
 
 /// One output's direct scanout.
@@ -544,6 +552,15 @@ mod tests {
             Color32F::new(alpha, 0.0, 0.0, alpha),
             Kind::Unspecified,
         )
+    }
+
+    /// #3144: an element clipped to nothing is not what the output shows.
+    #[test]
+    fn a_fully_clipped_element_is_no_scanout_candidate() {
+        let frame = Rectangle::from_size(SIZE.into());
+        let scene = [element(100, 0, 1.0), element(0, SIZE.0, 1.0)];
+        let found = topmost_in(&scene, 1.0, frame).map(|(index, _)| index);
+        assert_eq!(found, Some(1));
     }
 
     /// A frame of a wallpaper pass, a scene pass (front to back) and a pass

@@ -58,6 +58,13 @@ impl Occlusion {
         geometry: PhysicalRect,
         opaque: impl IntoIterator<Item = PhysicalRect>,
     ) -> Vec<PhysicalRect> {
+        // An element clipped to nothing keeps a place, which Smithay's
+        // overlap test counts as inside whatever surrounds it (#3144).
+        if geometry.is_empty() {
+            self.shown = false;
+            self.culled += 1;
+            return Vec::new();
+        }
         let clipped = self
             .damage
             .iter()
@@ -462,6 +469,17 @@ mod tests {
         );
         assert!(below.iter().any(|r| r.contains((200, 200))));
         assert!(!below.iter().any(|r| r.contains((120, 120))));
+    }
+
+    /// #3144: an element clipped to nothing keeps a place inside the
+    /// output; it is culled, so its window gets no full-rate callbacks.
+    #[test]
+    fn a_fully_clipped_element_is_culled() {
+        let mut occlusion = Occlusion::new(full(), &[full()]);
+        let visible = occlusion.visit(rect(100, 100, 0, 0), std::iter::empty());
+        assert!(visible.is_empty());
+        assert!(!occlusion.shown());
+        assert_eq!((occlusion.rendered(), occlusion.culled()), (0, 1));
     }
 
     #[test]

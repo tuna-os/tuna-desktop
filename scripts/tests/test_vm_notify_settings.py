@@ -364,6 +364,28 @@ class Rows(unittest.TestCase):
         self.assertIs(gate.switch_row(nodes, banners), nodes[4])
         self.assertIsNone(gate.switch_row(nodes, gate.SWITCHES["enable"]))
 
+    def test_a_row_that_is_itself_a_switch_is_one_switch(self):
+        # GNOME Settings 51.0 exposes AdwSwitchRow as a switch that holds its
+        # labels and a second, nested switch, in a list that has no label.
+        def node(role, name, depth):
+            return {"role": role, "name": name, "depth": depth, "description": ""}
+
+        def row(title, subtitle):
+            return [node("switch", title, 2), node("panel", "", 3), node("panel", "", 4), node("label", title, 5),
+                    *([node("label", subtitle, 5)] if subtitle else []),
+                    node("panel", "", 4), node("switch", title, 5)]
+
+        rows = [row("Notifications", gate.SWITCHES["enable"]),
+                row("Sound", gate.SWITCHES["enable-sound-alerts"]),
+                row(gate.DND_LABEL, None)]
+        nodes = [node("list", "", 1), *rows[0], *rows[1], *rows[2]]
+        for label, wanted in zip((gate.SWITCHES["enable"], gate.SWITCHES["enable-sound-alerts"], gate.DND_LABEL),
+                                 rows):
+            self.assertIs(gate.switch_row(nodes, label), wanted[0])
+        self.assertIsNone(gate.switch_row(nodes, gate.SWITCHES["force-expanded"]))
+        with self.assertRaisesRegex(gate.GateError, "2 switches are called"):
+            gate.switch_row(nodes + rows[0], gate.SWITCHES["enable"])
+
 
 class Guest(app_tests.Guest):
     """gates-notify-panel on real files; V-NOTIFY-APP's cases run again on the
