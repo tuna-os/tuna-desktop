@@ -1400,9 +1400,9 @@ pub struct Runtime {
     /// `org.tuna.shell.wm layout-mode` as last read or written: the layout
     /// follows the key only when the key itself changes (#1492).
     layout_setting: Option<crate::windows::LayoutMode>,
-    /// A keyboard switch being written, and when: reads that still carry
-    /// the old value are stale until the write lands (bounded).
-    layout_written: Option<(crate::windows::LayoutMode, Instant)>,
+    /// The last keyboard switch's write: a read taken before it ran is
+    /// stale ([`crate::wm_preferences::RawLayout::predates`]).
+    layout_written: u64,
     /// `open-window-position` as last read, and the last Super+Shift+W
     /// write with when it was made (the write's grace window).
     position_setting: Option<crate::windows::OpenWindowPosition>,
@@ -2403,7 +2403,7 @@ impl Runtime {
             wm_preferences: crate::wm_preferences::Reader::new(&wake),
             wm_preferences_status: None,
             layout_setting: None,
-            layout_written: None,
+            layout_written: 0,
             position_setting: None,
             position_written: None,
             centering_setting: None,
@@ -10035,12 +10035,11 @@ impl Runtime {
         // Super+Shift+T switches are written back so the choice persists.
         for mode in self.manager.take_mode_writes() {
             self.layout_setting = Some(mode);
-            self.layout_written = Some((mode, now));
             if mode == crate::windows::LayoutMode::Scrolling {
                 self.wm_preferences
                     .write_previous_layout_mode(self.manager.previous_layout_mode());
             }
-            self.wm_preferences.write_layout_mode(mode);
+            self.layout_written = self.wm_preferences.write_layout_mode(mode);
         }
         // Super+Shift+W cycles are written back the same way.
         for position in self.manager.take_position_writes() {
@@ -10081,10 +10080,7 @@ impl Runtime {
     /// mode, and written whenever scroll mode starts.
     fn follow_layout_mode(&mut self, raw: &crate::wm_preferences::RawLayout, now: Instant) {
         use crate::windows::LayoutMode;
-        let (apply, written) =
-            follow_written_key(raw.mode, self.layout_setting, self.layout_written, now);
-        self.layout_written = written;
-        if !apply {
+        if raw.predates(self.layout_written) || self.layout_setting == Some(raw.mode) {
             return;
         }
         let login = self.layout_setting.replace(raw.mode).is_none();
@@ -12920,10 +12916,11 @@ fn tile_elements(
 }
 
 /// Whether a read key the keyboard also writes (`open-window-position`,
-/// `center-focused-column`, `layout-mode`) changes the manager's value,
+/// `center-focused-column`) changes the manager's value,
 /// and the pending-write record to keep. A key still showing the pre-write
-/// value inside [`STRIP_WRITE_GRACE`] of a Super+Shift+W, +C or +T write
-/// is stale and must not undo it.
+/// value inside [`STRIP_WRITE_GRACE`] of a Super+Shift+W or +C write
+/// is stale and must not undo it. `layout-mode` needs no window: see
+/// [`crate::wm_preferences::RawLayout::predates`].
 fn follow_written_key<T: Copy + PartialEq>(
     key: T,
     setting: Option<T>,

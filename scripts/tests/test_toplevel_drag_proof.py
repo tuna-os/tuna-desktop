@@ -40,6 +40,21 @@ class ToplevelDragProofTests(unittest.TestCase):
         self.assertFalse(at({"pointer_position": [850.0, 973.0]}, 850, 550))
         self.assertTrue(at({"pointer_position": [850.0, 550.0]}, 850, 550))
 
+    def test_the_tab_leaves_a_column_by_its_side_and_a_floating_window_below(self):
+        points = HELPER["tear_points"]
+        self.assertEqual(points([200, 100, 800, 600], 110, 18, False)[-1], (335, 778))
+        column = points([12, 40, 940, 1148], 110, 18, True)
+        self.assertEqual(column[-1], (1012, 614))
+        self.assertTrue(all(y < 1188 for _, y in column))
+        self.assertEqual(points([12, 40, 1896, 1148], 110, 18, True)[-1][0], 1880)
+
+    def test_a_dropped_column_is_left_of_the_other_at_its_height(self):
+        first = HELPER["dropped_first"]
+        self.assertTrue(first([12, 40, 940, 1148], [964, 40, 940, 1148]))
+        self.assertFalse(first([964, 40, 940, 1148], [12, 40, 940, 1148]))
+        # Still floating where the pointer left it.
+        self.assertFalse(first([12, 300, 800, 600], [964, 40, 940, 1148]))
+
     def test_the_browser_keeps_its_sandbox_unless_asked(self):
         required = ["--browser", "/b", "--compositor-pid", "1", "--state", "/s", "--artifacts", "/a",
                     "--input-display", ":9", "--wayland-display", "w", "--source-revision", "0" * 40,

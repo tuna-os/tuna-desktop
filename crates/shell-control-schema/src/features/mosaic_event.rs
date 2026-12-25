@@ -17,7 +17,8 @@ pub enum MosaicEvent {
     /// A window did not fit: it became the floating transient, or moves to a
     /// workspace of its own where `overflow` is `new-workspace`.
     WindowOverflowed,
-    /// The user's pointer or touch drag of a window ended.
+    /// The user's pointer or touch drag of a window ended, or a keyboard
+    /// swap changed two windows' places.
     WindowDropped,
     /// The session left Mosaic.
     LayoutLeft,

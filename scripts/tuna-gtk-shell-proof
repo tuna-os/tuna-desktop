@@ -1089,6 +1089,10 @@
 #                    nothing; the tour taken from the card has Super+Return
 #                    until it ends; the shortcuts overlay's button starts the
 #                    tour by keyboard (#2015)
+#   G-MOSAIC-TOUR-END default keys alone take the Mosaic tour from the
+#                    shortcuts overlay through all 5 steps; its end closes
+#                    every practice window, restores Windowed and leaves the
+#                    user's windows where they were (#2015)
 #   G-SCROLL-WS-NAME the panel shows the active workspace's GNOME
 #                    workspace-names entry after Activities, in scroll
 #                    mode only, and follows a workspace switch (#2006)
