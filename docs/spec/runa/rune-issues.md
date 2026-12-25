@@ -1,10 +1,10 @@
 # Reports to Rune
 
-Drafts for [Rune](https://github.com/anomalyco/rune)'s issues
-([#2565](https://github.com/tuna-os/tuna-desktop/issues/2565)). **Neither is posted yet.** Both
-hold for Rune `fe9b5cfd5` (2026-12-23). Put the links here and in the issue once they are posted.
+What was reported to [Rune](https://github.com/anomalyco/rune)
+([#2565](https://github.com/tuna-os/tuna-desktop/issues/2565)), as drafted here. Both hold for Rune
+`fe9b5cfd5` (2026-12-23), and both were open on 2026-12-25.
 
-## Popup menus from a layer-shell surface (not posted)
+## Popup menus from a layer-shell surface ([12027](https://github.com/anomalyco/rune/issues/12027))
 
 **Title:** Linux: popup menus can't open from a layer-shell surface
 
@@ -20,7 +20,7 @@ the popup is on the accessibility bus and works without a pointer. It comes with
 example, `cargo run -p rune --example panel_menu`. Since Rune takes no pull requests, take from it
 whatever is useful. We'd be glad to have this in Rune in any form.
 
-## Text in SVG icons is left out (not posted)
+## Text in SVG icons is left out ([12029](https://github.com/anomalyco/rune/issues/12029))
 
 **Title:** `svg_rgba` and themed icons silently drop `<text>`, so some icons are empty
 

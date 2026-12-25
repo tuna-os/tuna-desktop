@@ -12,4 +12,4 @@ Specs for the shell on Rune, a proof of concept. Why: [RFC 0001](../../rfc/0001-
 - [prompts.md](prompts.md): passwords and permission for other programs, and what they have to
   guarantee
 - [gpu.md](gpu.md): measuring on a real GPU, here and in CI
-- [rune-issues.md](rune-issues.md): drafts of the reports to Rune, not yet posted
+- [rune-issues.md](rune-issues.md): the reports to Rune, with their links
