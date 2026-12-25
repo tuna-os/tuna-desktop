@@ -32,6 +32,8 @@
 - proof:G-CLOUDDRIVE-ACCOUNT-LIVE
 - proof:G-CLOUDDRIVE-SERVICE
 - proof:G-CLOUDDRIVE-HELD
+- proof:G-CLOUDDRIVE-CLOSED-UNSYNCED
+- cargo:unsynced_files_are_counted_after_the_running_transfer
 - cargo:held_files_are_listed_and_upload_once_accepted_over_the_bus
 - cargo:a_refused_acceptance_of_held_files_uploads_nothing_over_the_bus
 - proof:G-CLOUDDRIVE-SEARCH
