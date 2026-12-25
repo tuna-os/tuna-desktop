@@ -2062,4 +2062,13 @@ mod tests {
         assert_eq!(fallback_default_session(&["sway", "plasma"], "gnome"), None);
         assert_eq!(fallback_default_session(&[], "gnome"), None);
     }
+
+    /// glib-build-tools registers the manifest as a build-script input, so one
+    /// the script has just written makes the next cargo command rebuild (#3190).
+    #[test]
+    fn greeter_resource_manifest_leaves_the_build_fresh() {
+        let path = std::path::Path::new(env!("OUT_DIR")).join("icons.gresource.xml");
+        let modified = std::fs::metadata(path).unwrap().modified().unwrap();
+        assert_eq!(modified, std::time::UNIX_EPOCH);
+    }
 }
