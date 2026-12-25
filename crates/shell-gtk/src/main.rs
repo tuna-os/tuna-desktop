@@ -647,6 +647,8 @@ fn attach_control() -> Option<ControlClient> {
 
 struct Shell {
     control: Option<ControlClient>,
+    /// Switch User… between its lock request and the lock.
+    switch_wait: Rc<user_switch::LockWait>,
     pills: Rc<ws_dots::Indicator>,
     pill_state: Vec<bool>,
 }
@@ -2311,27 +2313,24 @@ fn quick_settings_popover(
                 return;
             }
             // Lock first (`Main.screenShield.lock(false)`, which declines
-            // while `disable-lock-screen` is set), then go to the login
-            // screen. A lock that cannot be requested keeps this session.
-            if lockdown::read().entry_visibility().lock_screen {
-                let requested = shell.borrow_mut().control.as_mut().map(|c| c.lock());
-                match requested {
-                    Some(Ok(_)) => {}
-                    Some(Err(e)) => {
-                        eprintln!("tuna-shell-gtk: switch user: lock failed: {e}; not switching");
-                        return;
-                    }
-                    None => {
-                        eprintln!(
-                            "tuna-shell-gtk: switch user: no compositor to lock; not switching"
-                        );
-                        return;
-                    }
-                }
-            } else {
+            // while `disable-lock-screen` is set). The compositor's locked
+            // state then brings the login screen (`LockWait::confirmed`);
+            // without it this session stays.
+            if !lockdown::read().entry_visibility().lock_screen {
                 eprintln!("tuna-shell-gtk: switch user: screen lock is locked down, not locking");
+                user_switch::goto_login_session();
+                return;
             }
-            user_switch::goto_login_session();
+            let mut shell = shell.borrow_mut();
+            match shell.control.as_mut().map(|c| c.lock()) {
+                Some(Ok(request)) => shell.switch_wait.start(request),
+                Some(Err(e)) => {
+                    eprintln!("tuna-shell-gtk: switch user: lock failed: {e}; not switching");
+                }
+                None => {
+                    eprintln!("tuna-shell-gtk: switch user: no compositor to lock; not switching");
+                }
+            }
         });
     }
     let power_menu = power_menu_box.revealer.clone();
@@ -3457,6 +3456,7 @@ fn build(app: &adw::Application) {
     pills.add_css_class("ws-pills");
     let shell = Rc::new(RefCell::new(Shell {
         control: attach_control(),
+        switch_wait: Rc::default(),
         pills: ws_dots::Indicator::new(pills.clone()),
         pill_state: Vec::new(),
     }));
@@ -6006,6 +6006,7 @@ fn build(app: &adw::Application) {
                     .as_ref()
                     .is_some_and(|c| c.lock_screen_shown());
                 let auth_generation = shell.control.as_ref().map(|c| c.connection_generation());
+                let switch_wait = shell.switch_wait.clone();
                 let authoritative_lock = shell
                     .control
                     .as_ref()
@@ -6147,6 +6148,9 @@ fn build(app: &adw::Application) {
                     lock_ui.sync(locked);
                     polkit_agent.set_locked(locked);
                     lock_ui.resume_verification();
+                    if switch_wait.confirmed(locked) {
+                        user_switch::goto_login_session();
+                    }
                 }
                 // GNOME runs automount and autorun only in the `user`
                 // session mode, never under the lock screen.
@@ -6318,6 +6322,7 @@ fn build(app: &adw::Application) {
                         locked,
                     );
                     lock_ui.command_result(id, applied);
+                    switch_wait.answered(id, applied);
                     pad_osd_service.command_result(id, applied);
                     // The compositor installs a grab table before it answers.
                     gnome_shell.command_result(id, applied);
