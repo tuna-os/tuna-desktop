@@ -16,6 +16,7 @@
 - proof:G-DASH-MOTION
 - proof:G-DASH-PIN-DND
 - proof:G-DASH-DRAG-FADE
+- proof:G-OVERVIEW-HOVER-FADE
 - proof:G-SWIPE-PROGRESS
 - proof:G-SWIPE-GNOME51
 - cargo:opening_and_closing_match_the_gnome_51_capture
@@ -29,6 +30,10 @@
 - cargo:swipe_release_projects_velocity_like_gnome
 - cargo:the_app_grid_swap_morphs_out_sine_over_250_ms
 - cargo:hover_grows_over_200_ms_out_quad
+- cargo:hover_matches_the_gnome_51_capture
+- cargo:preview_chrome::tests::the_hover_overlay_matches_the_gnome_51_capture
+- cargo:preview_chrome::tests::a_reversed_hover_overlay_fade_starts_from_the_drawn_opacity
+- cargo:preview_chrome::tests::the_hover_overlay_fade_keeps_reduced_motion_off_and_slow_down
 - cargo:drags_shrink_then_snap_back_or_revert_like_gnome
 - cargo:search_fades_the_workspaces_over_250_ms
 - cargo:grid_slide::tests::the_app_grid_slide_matches_the_gnome_51_capture
@@ -115,4 +120,17 @@ A swipe holds the grid on the same travel.
 
 Window previews inside the card during the picker/app-grid swap are not sampled by the capture;
 Tuna blends them straight between their two rests.
-Paired GNOME 51 captures of hover, thumbnails, drag, dash and panel transitions remain missing for the capture lane ([#499](https://github.com/tuna-os/tuna-desktop/issues/499))
+Window preview hover is captured on GNOME 51.2 (`scripts/tuna-gnome-reference --overview-hover-panel`, run 51723243515, image `877c4c7aea615b0beadfcf0c0e106c26ef240f555bc0555f2c46b4772fd67b4b`):
+the window scales from 1 to 1.0164 (5 px a side on a 608x456 preview) and back, and the title and close button fade in and out, all 200 ms ease-out-quad with no delay.
+`hover_matches_the_gnome_51_capture` holds the compositor's growth, from GNOME's resting rectangle, to the captured window rectangle and scale at every sampled time, both ways;
+`the_hover_overlay_matches_the_gnome_51_capture` holds the GTK shell's overlay opacity (`crates/shell-gtk/src/preview_chrome.rs`) within one byte level.
+The capture's values are written into those two tests; no reference file is committed.
+Neither compares pixels.
+The fades keep under Reduced Motion, land at once with animations off, scale with the slow-down factor and reverse from the drawn opacity;
+G-OVERVIEW-HOVER-FADE traces both on real time with a real pointer.
+Differences from GNOME that remain:
+Tuna starts the leave at once, where GNOME first waits out its 750 ms overlay idle timeout (`WINDOW_OVERLAY_IDLE_HIDE_TIMEOUT`, not sampled by the capture);
+GNOME's title and close button move with the growing window (3 px and 5 px in the capture), while Tuna draws them at the settled place for the whole fade.
+
+Paired GNOME 51 captures of thumbnails, drag, dash and panel transitions remain missing for the capture lane ([#499](https://github.com/tuna-os/tuna-desktop/issues/499)).
+The panel cannot be sampled this way: GNOME fades its background with a CSS transition whose timeline a script cannot reach (`tests/gnome-reference/overview-hover-panel.js`).
