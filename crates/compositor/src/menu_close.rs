@@ -14,8 +14,9 @@
 //! close is fade-only, a rise of `-arrow-rise` (6 px) and a shrink to 96%
 //! about the menu's top centre. A menu standing above its button (the
 //! login screen's bottom row, a popup above its key) has its arrow at the
-//! bottom: it drops 6 px and shrinks about its bottom centre. The ghost is
-//! never an input target.
+//! bottom: it drops 6 px and shrinks about its bottom centre. The
+//! keyboard's extended-key popup drops 10 px ([`rise`]). The ghost is never
+//! an input target.
 //!
 //! `PopupMenu.close` animates FULL by default; `PopupMenuManager` closes
 //! the old menu fade-only when another menu takes over, which here is a
@@ -55,6 +56,19 @@ pub const MENU_MS: f64 = 150.0;
 pub const RISE: f64 = 6.0;
 /// `BoxPointer.close` shrinks the menu to 96%.
 pub const SCALE: f64 = 0.96;
+/// `-arrow-rise` of the extended-key popup's BoxPointer.
+pub const SUBKEYS_RISE: f64 = tuna_shell_control::SUBKEYS_RISE;
+pub use tuna_shell_control::SUBKEYS_OFFSET;
+
+/// How far a closing menu of `kind` rises, told by its positioner's offset.
+pub fn rise(kind: MenuKind, offset: Point<i32, Logical>) -> f64 {
+    if kind == MenuKind::NoGrab && offset == Point::from(SUBKEYS_OFFSET) {
+        SUBKEYS_RISE
+    } else {
+        RISE
+    }
+}
+
 /// Retained copies are bounded like window destroy effects.
 const MAX_GHOSTS: usize = 8;
 /// How far apart (real time) a `CloseMenuUnanimated` and the popup going
@@ -115,14 +129,19 @@ pub struct Frame {
 /// `BoxPointer.close` at linear `progress`: all properties ease out quad
 /// from rest; `motion` is `useMotion && animate & SLIDE`.
 pub fn frame(progress: f64, motion: bool, side: Side) -> Frame {
+    frame_rising(progress, motion, side, RISE)
+}
+
+/// [`frame`] for a menu whose arrow rises `rise` pixels.
+pub fn frame_rising(progress: f64, motion: bool, side: Side, rise: f64) -> Frame {
     let p = progress.clamp(0.0, 1.0);
     let e = 1.0 - (1.0 - p).powi(2);
     Frame {
         alpha: 1.0 - e,
         dy: match side {
             _ if !motion => 0.0,
-            Side::Below => -RISE * e,
-            Side::Above => RISE * e,
+            Side::Below => -rise * e,
+            Side::Above => rise * e,
         },
         scale: if motion { 1.0 - (1.0 - SCALE) * e } else { 1.0 },
     }
@@ -169,6 +188,7 @@ struct Retained {
     anchor: Option<Rectangle<i32, Logical>>,
     rect: Rectangle<i32, Logical>,
     side: Side,
+    rise: f64,
     pivot: (f64, f64),
     scale: f64,
     elements: Vec<WaylandSurfaceRenderElement<GlesRenderer>>,
@@ -182,6 +202,7 @@ pub struct Ghost {
     anchor: Option<Rectangle<i32, Logical>>,
     rect: RectF,
     side: Side,
+    rise: f64,
     pivot: (f64, f64),
     snapshot: Snapshot,
     motion: bool,
@@ -217,7 +238,7 @@ impl MenuClose {
     }
 
     fn ghost_frame(&self, ghost: &Ghost) -> Frame {
-        frame(self.progress(ghost), ghost.motion, ghost.side)
+        frame_rising(self.progress(ghost), ghost.motion, ghost.side, ghost.rise)
     }
 
     /// Closing menus of the layer `parent`, bottom to top.
@@ -422,6 +443,7 @@ impl MenuClose {
                                 anchor,
                                 rect,
                                 side,
+                                rise: rise(kind, crate::popup::positioner_offset(&popup)),
                                 pivot,
                                 scale,
                                 elements,
@@ -474,6 +496,7 @@ impl MenuClose {
                 anchor: old.anchor,
                 rect: old.rect.to_f64(),
                 side: old.side,
+                rise: old.rise,
                 pivot: old.pivot,
                 snapshot: Snapshot {
                     texture,
@@ -613,11 +636,10 @@ mod tests {
         }
     }
 
-    /// The on-screen keyboard's extended-key popup gnome-shell 51.2 closed
-    /// (`tests/gnome-reference/message-motion.js`). GNOME drops it 10 px
-    /// where [`RISE`] is 6 (P-AN-09), so the travel is compared as a share.
+    /// The extended-key popup gnome-shell 51.2 closed
+    /// (`tests/gnome-reference/message-motion.js`), dropping toward its key.
     #[test]
-    fn a_keyboard_popup_closes_as_in_the_gnome_51_capture() {
+    fn an_extended_key_popup_closes_as_in_the_gnome_51_capture() {
         let reference: serde_json::Value = serde_json::from_str(include_str!(
             "../../../tests/gnome-reference/message-motion-reference.json"
         ))
@@ -644,29 +666,38 @@ mod tests {
                 "scale-y"
             ]
         );
-
         let samples = gnome["samples"].as_array().unwrap();
         let times: Vec<_> = samples
             .iter()
             .map(|s| s["t_ms"].as_f64().unwrap())
             .collect();
         assert_eq!(times, [0.0, 50.0, 75.0, 100.0, 150.0]);
-        let value = |v: &serde_json::Value| v.as_f64().unwrap();
-        let rise = value(&samples[4]["popup"]["translation"][1]);
-        assert_eq!(rise, 10.0);
         for (sample, ms) in samples.iter().zip(times) {
             let popup = &sample["popup"];
-            let f = frame(ms / MENU_MS, true, Side::Above);
+            let near = |what: &str, tuna: f64, gnome: f64, tolerance: f64| {
+                assert!(
+                    (tuna - gnome).abs() <= tolerance,
+                    "{ms} ms: {what} {tuna}, GNOME {gnome}"
+                );
+            };
+            let f = frame_rising(ms / MENU_MS, true, Side::Above, SUBKEYS_RISE);
+            let number = |v: &serde_json::Value| v.as_f64().unwrap();
             // GNOME keeps opacity as a whole number up to 255.
-            let opacity = value(&popup["opacity"]) / 255.0;
-            assert!((f.alpha - opacity).abs() <= 0.005, "{ms} ms: {}", f.alpha);
-            for axis in 0..2 {
-                let scale = value(&popup["scale"][axis]);
-                assert!((f.scale - scale).abs() <= 1e-4, "{ms} ms: {}", f.scale);
-            }
-            let share = value(&popup["translation"][1]) / rise;
-            assert!((f.dy / RISE - share).abs() <= 1e-4, "{ms} ms: {}", f.dy);
+            near("alpha", f.alpha, number(&popup["opacity"]) / 255.0, 0.005);
+            near("scale x", f.scale, number(&popup["scale"][0]), 0.001);
+            near("scale y", f.scale, number(&popup["scale"][1]), 0.001);
+            near("dx", 0.0, number(&popup["translation"][0]), 0.001);
+            near("dy", f.dy, number(&popup["translation"][1]), 0.001);
         }
+    }
+
+    #[test]
+    fn only_the_extended_key_popup_rises_ten_pixels() {
+        let marked = Point::from(SUBKEYS_OFFSET);
+        assert_eq!(rise(MenuKind::NoGrab, marked), SUBKEYS_RISE);
+        // The language popup and every grabbed menu keep the panel's rise.
+        assert_eq!(rise(MenuKind::NoGrab, Point::from((0, 0))), RISE);
+        assert_eq!(rise(MenuKind::Grabbed, marked), RISE);
     }
 
     #[test]

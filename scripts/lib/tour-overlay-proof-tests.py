@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """A failed `tour_from_overlay` (the Scrolling tour gate) says why (#2980).
 
-Runs the proof's own function with the session stubbed out: the overlay
-never shows, and the failure must tell whether Super+? reached the shell,
+Runs the proof's own function with the session stubbed out: the overlay or
+its button never shows, and the failure must tell whether Super+? reached the shell,
 whether the overlay logged that it opened, and what the dump held, and
 keep the screen.
 """
@@ -31,7 +31,7 @@ fail() { echo "no evidence kept: $1: $2"; exit 1; }
 """
 
 
-def failure(on_key, showing):
+def failure(on_key, showing, mapped=True):
     with tempfile.TemporaryDirectory() as tmp:
         tmp = pathlib.Path(tmp)
         # An earlier opening does not count for this press.
@@ -43,7 +43,14 @@ def failure(on_key, showing):
             json.dumps([{"name": name, "showing": True} for name in showing])
         )
         run = subprocess.run(
-            ["sh", "-c", STUBS + FUNCTION + "tour_from_overlay", "sh", str(tmp)],
+            [
+                "sh",
+                "-c",
+                f"{STUBS}cstate() {{ {'true' if mapped else 'false'}; }}\n"
+                f"{FUNCTION}tour_from_overlay",
+                "sh",
+                str(tmp),
+            ],
             capture_output=True,
             text=True,
             timeout=60,
@@ -53,15 +60,11 @@ def failure(on_key, showing):
 
 class TourFromOverlayFailure(unittest.TestCase):
     def test_a_key_that_never_reached_the_shell(self):
-        code, out = failure("", ["Top Bar"])
+        code, out = failure("", ["Top Bar"], mapped=False)
         self.assertEqual(code, 1)
         self.assertIn(
-            "G-SCROLL-TOUR: the shortcuts overlay does not show Take the Scrolling Tour",
-            out,
-        )
-        self.assertIn(
-            "key lines 0, open lines 0, Keyboard Shortcuts showing false, "
-            "button showing false",
+            "G-SCROLL-TOUR: Super+? did not open the shortcuts overlay "
+            "(since Super+?: key lines 0, open lines 0)",
             out,
         )
 

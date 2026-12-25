@@ -182,6 +182,26 @@ pub fn anchor_rect(popup: &PopupKind) -> Option<Rectangle<i32, Logical>> {
     })
 }
 
+/// The offset an xdg popup's positioner asked for.
+pub fn positioner_offset(popup: &PopupKind) -> Point<i32, Logical> {
+    let PopupKind::Xdg(popup) = popup else {
+        return Point::default();
+    };
+    with_states(popup.wl_surface(), |states| {
+        states
+            .data_map
+            .get::<XdgPopupSurfaceData>()
+            .map(|data| {
+                data.lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .current
+                    .positioner
+                    .offset
+            })
+            .unwrap_or_default()
+    })
+}
+
 /// Whether an xdg popup stands above what it hangs off (a menu of a button
 /// at the bottom of the screen, flipped there or asked for there).
 ///

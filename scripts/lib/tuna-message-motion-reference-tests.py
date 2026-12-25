@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""scripts/tuna-message-motion-reference on synthetic captures.
+"""scripts/tuna-message-motion-reference on synthetic captures, and the committed reference.
 
 The captures are made up here to exercise the distiller. They are NOT GNOME output
 and must never be used as a reference.
 """
+import hashlib
 import json
 import os
 import subprocess
@@ -13,6 +14,7 @@ import unittest
 from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parents[1] / "tuna-message-motion-reference"
+GNOME = SCRIPT.parents[1] / "tests/gnome-reference"
 IMAGE = "image sha256:synthetic\ngnome-shell-synthetic\n"
 REFERENCE, RAW = "MESSAGE-MOTION-REFERENCE ", "MESSAGE-MOTION-RAW "
 TITLE = "GNOME 51 message list and keyboard popup"
@@ -199,6 +201,18 @@ class MessageMotionReference(unittest.TestCase):
         self.assert_rejected(synthetic_capture(), "frame message-key-popup-close-0150.png is missing",
                              missing="message-key-popup-close-0150.png")
         self.assert_rejected(synthetic_capture(), "image.txt has no image identity", image="\n")
+
+    def test_the_committed_reference_is_a_whole_capture_by_the_current_script(self):
+        reference = json.loads((GNOME / "message-motion-reference.json").read_text())
+        self.assertEqual(list(reference["families"]), FAMILIES)
+        zoom, expand, pop = [0, 25, 50, 75, 100], [0, 50, 100, 150, 200], [0, 50, 75, 100, 150]
+        self.assertEqual({name: [s["t_ms"] for s in family["samples"]]
+                          for name, family in reference["families"].items()},
+                         dict(zip(FAMILIES, [zoom, zoom, expand, expand, pop, pop])))
+        self.assertRegex(reference["gnome"]["gnome_shell"], r"^51\.")
+        # A changed capture script needs a new capture.
+        self.assertEqual(reference["gnome"]["message_motion_js_sha256"],
+                         hashlib.sha256((GNOME / "message-motion.js").read_bytes()).hexdigest())
 
 
 if __name__ == "__main__":

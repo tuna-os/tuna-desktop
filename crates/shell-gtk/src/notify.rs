@@ -1062,7 +1062,7 @@ impl NotifyUi {
     // Tests use an in-memory center and ordinary GTK window. Production
     // always retains the layer-shell surface, persisted notification store
     // and GNOME's notification policy.
-    fn build(
+    pub(crate) fn build(
         app: &gtk::Application,
         center: Arc<Mutex<NotificationCenter>>,
         layered: bool,
@@ -2171,7 +2171,7 @@ impl NotifyUi {
         );
     }
 
-    fn refresh(self: &Rc<Self>) {
+    pub(crate) fn refresh(self: &Rc<Self>) {
         self.refresh_list();
         self.sync_banner();
         self.watch_policy();
@@ -2583,7 +2583,8 @@ impl NotifyUi {
                     let (me, id, weak) = (self.clone(), n.id, item.downgrade());
                     close.connect_clicked(move |_| {
                         if let Some(item) = weak.upgrade() {
-                            me.remove_item(&item, vec![id]);
+                            let leave = crate::transient::message_removed_with_group;
+                            me.remove_item(&item, vec![id], leave);
                         }
                     });
                     self.add_item(&item, !listed.contains(&n.id));
@@ -2600,7 +2601,9 @@ impl NotifyUi {
                     let ids: Vec<u64> = members.iter().map(|n| n.id).collect();
                     close.connect_clicked(move |_| {
                         if let Some(item) = weak.upgrade() {
-                            me.remove_item(&item, ids.clone());
+                            me.remove_item(&item, ids.clone(), |t| {
+                                crate::transient::message(t, false)
+                            });
                         }
                     });
                     // A group is new when none of its cards were listed.
@@ -2691,7 +2694,12 @@ impl NotifyUi {
     /// the notification and only its message lingers: a list rebuilt or
     /// closed meanwhile takes the item, and its animation, with it. Like
     /// `add_item`, animate only an item on screen.
-    fn remove_item(self: &Rc<Self>, item: &crate::transient::MotionBin, ids: Vec<u64>) {
+    fn remove_item(
+        self: &Rc<Self>,
+        item: &crate::transient::MotionBin,
+        ids: Vec<u64>,
+        leave: fn(f64) -> crate::transient::Frame,
+    ) {
         if !item.is_mapped() {
             self.remove(&ids);
             return;
@@ -2714,7 +2722,7 @@ impl NotifyUi {
         item.animate(
             &crate::transient::Player::new("message"),
             crate::transient::MESSAGE_MS,
-            |_, t| crate::transient::message(t, false),
+            move |_, t| leave(t),
             move || {
                 me.sync_notification_placeholder();
                 me.sync_history();
@@ -3205,7 +3213,7 @@ impl NotifyUi {
             let (me, id, weak) = (self.clone(), n.id, item.downgrade());
             close.connect_clicked(move |_| {
                 if let Some(item) = weak.upgrade() {
-                    me.remove_item(&item, vec![id]);
+                    me.remove_item(&item, vec![id], |t| crate::transient::message(t, false));
                 }
             });
             group.append(&item);

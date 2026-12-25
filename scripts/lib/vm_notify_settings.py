@@ -248,13 +248,19 @@ def problems(report):
 class Panel(Banners):
     """The fixtures, and stock Settings on its Notifications panel."""
 
+    # The nodes of the last tree read from Settings, kept in a failed run's
+    # report: the gate's error alone does not say what Settings showed.
+    settings_nodes = None
+
     def tree(self):
         """Settings' tree and the scene, waiting while Settings is not on the
         accessibility bus yet. Any other error is raised at once."""
         deadline = time.monotonic() + REGISTER_TIMEOUT
         while True:
             try:
-                return self.fixture("tree")
+                tree = self.fixture("tree")
+                self.settings_nodes = tree["nodes"]
+                return tree
             except RuntimeError as error:
                 if UNREGISTERED not in str(error):
                     raise
@@ -486,6 +492,7 @@ def run(qmp, agent, evidence, record, password_unlock):
         panel.prove_lock()
     except failures as caught:
         report["error"] = f"{type(caught).__name__}: {caught}"
+        report["failed_tree"] = panel.settings_nodes
     finally:
         if panel.opened:
             qmp.keys("esc")

@@ -26,7 +26,7 @@
 //! compositor opens [`NAMESPACE`] on the current monitor (the pointer's,
 //! else the focused window's).
 //!
-//! Footer buttons start the Scrolling and Mosaic tours (#2015). It is an action, not
+//! Footer buttons start the whole tour, or Scrolling's or Mosaic's (#2015). It is an action, not
 //! a shortcut, so it is not an [`Entry`] and stays up through any search.
 
 use std::cell::{Cell, RefCell};
@@ -716,6 +716,8 @@ pub fn entries(sources: &Sources) -> Vec<Entry> {
     };
     if let Some(key) = sources.overlay_key.as_deref().filter(|k| !k.is_empty()) {
         let mut entry = Entry::new(Category::Overview, "Show the overview");
+        // GNOME 51's default names both Super keys, which is no keysym.
+        let key = if key == "Super" { "Super_L" } else { key };
         entry.accels.push(key.to_owned());
         entry.popular = true;
         add(entry);
@@ -809,7 +811,8 @@ pub fn visible<'a>(all: &'a [Entry], category: Category, query: &str) -> Vec<&'a
 
 /// The footer's tour controls, in the order shown. Scrolling's is last, so
 /// one Shift+Tab from the search entry reaches it.
-const TOURS: [(Layout, &str, &str); 2] = [
+const TOURS: [(Layout, &str, &str); 3] = [
+    (Layout::Windowed, layout_mode::WHOLE_TOUR_TITLE, "Tuna Tour"),
     (
         Layout::Mosaic,
         layout_mode::MOSAIC_TOUR_TITLE,
@@ -1427,7 +1430,7 @@ pub struct ShortcutsOverlay {
     held: Cell<u32>,
     /// The footer with the tours' controls, hidden until [`Self::set_tour`].
     footer: gtk::Box,
-    take_tour: [(Layout, gtk::Button); 2],
+    take_tour: [(Layout, gtk::Button); 3],
     /// Starts a layout's tour.
     tour: RefCell<Option<StartTour>>,
     /// A tour was asked for, and starts once the overlay is gone.
@@ -1582,7 +1585,7 @@ impl ShortcutsOverlay {
             footer_row.append(&button);
             (layout, button)
         });
-        // Both at the end of the row.
+        // All at the end of the row.
         take_tour[0].1.set_hexpand(true);
         footer.append(&footer_row);
         card.append(&footer);
@@ -1768,6 +1771,14 @@ impl ShortcutsOverlay {
         })
     }
 
+    /// The card, taken out of the layer window for a test's own window.
+    #[cfg(test)]
+    pub(crate) fn take_content(&self) -> gtk::Widget {
+        let content = self.window.child().expect("the card");
+        self.window.set_child(None::<&gtk::Widget>);
+        content
+    }
+
     /// Offer the layout tours in the footer; `start` starts one. Not called
     /// where they cannot run, so the controls stay hidden.
     pub fn set_tour(&self, start: impl Fn(Layout) + 'static) {
@@ -1812,7 +1823,7 @@ impl ShortcutsOverlay {
         self.fade.hide();
     }
 
-    fn reload(&self) {
+    pub(crate) fn reload(&self) {
         *self.entries.borrow_mut() = entries(&self.watched.read());
         self.render();
     }
@@ -2814,7 +2825,7 @@ mod gtk_layout_tests {
         assert!(failures.is_empty(), "{}", failures.join("\n"));
         ui.window.set_child(Some(&content));
         // Shift+Tab from the search entry goes to Scrolling's button, then
-        // Mosaic's: the proofs' keyboard route.
+        // Mosaic's and the whole tour's: the proofs' keyboard route.
         ui.open();
         assert!(pump_until(|| ui.take_tour[0].1.is_mapped()));
         for (_, tour) in ui.take_tour.iter().rev() {
