@@ -10,7 +10,7 @@
 //! can come and go while it runs: [`accounts::follow`](crate::accounts::follow)
 //! adds and removes them.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::io;
 use std::pin::pin;
@@ -27,6 +27,7 @@ use zbus::Connection;
 use crate::conditions::Watch;
 use crate::drive::{Asked, Drive, DriveError, Event, ItemState, Overall, ShareRequest, Sink};
 use crate::engine::{Access, EngineError, ListedShare, Recipient, Share, ShareKind, Version};
+use crate::mount::Mounted;
 use crate::pause::{Conditions, Pause, Reason};
 use crate::schedule::{Alarm, Quiet, Schedule, Woken};
 
@@ -48,16 +49,29 @@ pub const INTERFACE: &str = "org.tuna.CloudDrive1";
 pub struct Folder {
     name: String,
     root: String,
-    drive: Drive,
+    /// Of a drive whose root is a mount, for as long as the drive is open.
+    mounted: Mutex<Option<Mounted>>,
+    drive: Arc<Drive>,
     /// That of the account, if the drive is of one.
     location: Option<location::Location>,
 }
 
 impl Folder {
     pub fn new(name: impl Into<String>, drive: Drive) -> Self {
+        Self::shared(name, Arc::new(drive), None)
+    }
+
+    /// As [`new`](Self::new), for a drive that [`mounted`](crate::mount) has
+    /// at its root, if that is given.
+    pub(crate) fn shared(
+        name: impl Into<String>,
+        drive: Arc<Drive>,
+        mounted: Option<Mounted>,
+    ) -> Self {
         Self {
             name: name.into(),
             root: drive.root().to_string_lossy().into_owned(),
+            mounted: Mutex::new(mounted),
             drive,
             location: None,
         }
@@ -219,12 +233,10 @@ pub(crate) struct Served {
     recents: Arc<search::Turn>,
     /// Set once the folder is removed.
     closed: Gone,
-    /// The last field, so that the drive is gone before it tells.
-    _released: Released,
 }
 
 impl Served {
-    fn new(folder: Folder, released: Option<Box<dyn Fn() + Send + Sync>>) -> Arc<Self> {
+    fn new(folder: Folder) -> Arc<Self> {
         Arc::new(Self {
             folder,
             signals: Mutex::new(true),
@@ -232,7 +244,6 @@ impl Served {
             searches: Arc::default(),
             recents: Arc::default(),
             closed: Gone::default(),
-            _released: Released(released),
         })
     }
 }
@@ -261,17 +272,6 @@ impl Gone {
             Poll::Pending
         })
         .await;
-    }
-}
-
-/// Calls its function when dropped.
-struct Released(Option<Box<dyn Fn() + Send + Sync>>);
-
-impl Drop for Released {
-    fn drop(&mut self) {
-        if let Some(released) = &self.0 {
-            released();
-        }
     }
 }
 
@@ -328,12 +328,14 @@ struct Shared {
     removable: Mutex<BTreeMap<String, Arc<removal::Removable>>>,
     /// Which share request may ask the person.
     confirmations: confirm::Confirmations,
+    /// The roots that are mount points, which may not be removed.
+    mounted: Mutex<BTreeSet<String>>,
 }
 
 impl Shared {
     fn new(folders: Vec<Folder>, confirmation: Confirmation) -> Self {
         let entries = folders.into_iter().map(|folder| Entry {
-            served: Served::new(folder, None),
+            served: Served::new(folder),
             alarm: None,
         });
         let state = State {
@@ -346,6 +348,7 @@ impl Shared {
             signalled_reason: Mutex::default(),
             removable: Mutex::default(),
             confirmations: confirm::Confirmations::new(confirmation),
+            mounted: Mutex::default(),
         };
         *lock(&shared.signalled) = shared.overall();
         shared
@@ -525,7 +528,8 @@ impl Service {
         folder: Folder,
         released: impl Fn() + Send + Sync + 'static,
     ) -> io::Result<Arc<Served>> {
-        let served = Served::new(folder, Some(Box::new(released)));
+        folder.drive.when_gone(released);
+        let served = Served::new(folder);
         {
             let mut state = lock(&self.shared.state);
             served.folder.drive.set_paused(state.paused());
@@ -557,6 +561,8 @@ impl Service {
             served.folder.drive.set_paused(true);
         }
         served.closed.set();
+        // The drive is closed: its mount goes with it.
+        drop(lock(&served.folder.mounted).take());
         {
             let mut signals = lock(&served.signals);
             *signals = false;
@@ -599,6 +605,12 @@ impl Service {
     pub(crate) fn offer_removal(&self, id: &str, served: Arc<Served>, take: removal::Take) {
         let removable = removal::Removable::new(served, take);
         lock(&self.shared.removable).insert(id.to_owned(), Arc::new(removable));
+    }
+
+    /// `RemoveFolder` of the folder at `root` fails from now on: it is a
+    /// mount point, and its files are elsewhere.
+    pub(crate) fn refuse_removal(&self, root: String) {
+        lock(&self.shared.mounted).insert(root);
     }
 
     /// The account `id` is back: its folder may not be removed any more. Waits

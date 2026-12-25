@@ -28,7 +28,7 @@ const IDENTITY_INTERFACE: &str = "org.tuna.Shell.Identity1";
 const PROMPTER: &str = "org.tuna.Shell.SharePrompter";
 const PROMPTER_PATH: &str = "/org/tuna/Shell/SharePrompter";
 const PROMPTER_INTERFACE: &str = "org.tuna.Shell.SharePrompter1";
-const PROMPTER_BUSY: &str = "org.tuna.Shell.SharePrompter.Error.Busy";
+const PROMPTER_BUSY: &str = "org.tuna.Shell.SharePrompter1.Error.Busy";
 const BUS: &str = "org.freedesktop.DBus";
 
 /// How long the shell has to answer; it closes its dialog after 2 minutes.

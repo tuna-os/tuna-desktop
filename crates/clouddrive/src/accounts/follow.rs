@@ -101,16 +101,48 @@ pub async fn follow_with_trash(
     settle: Duration,
     trash: Trash,
 ) -> zbus::Result<Following> {
+    start(connection, home, state, settle, trash, None).await
+}
+
+/// [`follow`], with placeholders, as
+/// [`open_with_placeholders`](super::open_with_placeholders) has them.
+pub async fn follow_with_placeholders(
+    connection: &Connection,
+    home: &Path,
+    state: &Path,
+    settle: Duration,
+    data: &Path,
+) -> zbus::Result<Following> {
+    let data = Some(data.to_owned());
+    start(connection, home, state, settle, Arc::new(gio_trash), data).await
+}
+
+async fn start(
+    connection: &Connection,
+    home: &Path,
+    state: &Path,
+    settle: Duration,
+    trash: Trash,
+    data: Option<PathBuf>,
+) -> zbus::Result<Following> {
     let service = Service::on(connection).await?;
     // Before the first listing, so that no change between the two is lost.
     let signals = Signals::subscribe(connection).await?;
     let alarm = Arc::<Alarm>::default();
     let following = Following(alarm.clone());
+    // Also of accounts that are gone, which are never opened. A damaged file
+    // names none, and nothing is opened then.
+    if let Ok(names) = Names::read(home, state) {
+        for root in names.mounted_roots() {
+            service.refuse_removal(root);
+        }
+    }
     let follower = Follower {
         connection: connection.clone(),
         service,
         home: home.to_owned(),
         state: state.to_owned(),
+        data,
         settle,
         alarm,
         signals,
@@ -251,6 +283,8 @@ struct Follower {
     service: Service,
     home: PathBuf,
     state: PathBuf,
+    /// Of the content folders, with placeholders.
+    data: Option<PathBuf>,
     settle: Duration,
     alarm: Arc<Alarm>,
     signals: Signals,
@@ -383,6 +417,7 @@ impl Follower {
     /// `None` if the folder of the account is missing: that needs no password.
     fn ask(&self, account: &Usable) -> Option<Asking> {
         let names = Names::read(&self.home, &self.state).ok()?;
+        names.mountable(&account.id, self.data.as_deref()).ok()?;
         names.existing(&account.id).ok()?;
         let (connection, path) = (self.connection.clone(), account.path.clone());
         Some(Asking {
@@ -399,7 +434,10 @@ impl Follower {
     ) -> Option<(Open, Arc<AtomicBool>)> {
         let _names = self.names.lock().unwrap_or_else(PoisonError::into_inner);
         let mut names = Names::read(&self.home, &self.state).ok()?;
-        let folder = open_drive(account, password, &mut names).ok()?;
+        let folder = open_drive(account, password, &mut names, self.data.as_deref()).ok()?;
+        for root in names.mounted_roots() {
+            self.service.refuse_removal(root);
+        }
         let released = Arc::<AtomicBool>::default();
         let (tell, alarm) = (released.clone(), self.alarm.clone());
         let served = self.service.add(folder, move || {

@@ -12,13 +12,15 @@ use rustix::fs::OFlags;
 /// Below the state home of the user.
 const STATE_FOLDER: &str = "tuna-clouddrive";
 
-/// Where the process works. Both are absolute.
+/// Where the process works. All are absolute.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Folders {
     /// The drives are here.
     pub home: PathBuf,
     /// For [`prepare_state`].
     pub state: PathBuf,
+    /// Has the content folders of the drives that are mounted.
+    pub data: PathBuf,
 }
 
 impl Folders {
@@ -32,9 +34,11 @@ impl Folders {
         };
         let home = absolute("HOME")?;
         let state_home = absolute("XDG_STATE_HOME").unwrap_or_else(|| home.join(".local/state"));
+        let data_home = absolute("XDG_DATA_HOME").unwrap_or_else(|| home.join(".local/share"));
         Some(Self {
             home,
             state: state_home.join(STATE_FOLDER),
+            data: data_home.join(STATE_FOLDER),
         })
     }
 }
@@ -75,6 +79,7 @@ mod tests {
         Folders::from_environment(|name| match name {
             "HOME" => home.map(OsString::from),
             "XDG_STATE_HOME" => state_home.map(OsString::from),
+            "XDG_DATA_HOME" => None,
             _ => panic!("{name}"),
         })
     }
@@ -89,6 +94,7 @@ mod tests {
             Some(Folders {
                 home: "/home/a".into(),
                 state: state.into(),
+                data: "/home/a/.local/share/tuna-clouddrive".into(),
             })
         };
         let usual = "/home/a/.local/state/tuna-clouddrive";

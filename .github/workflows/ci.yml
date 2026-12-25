@@ -2408,8 +2408,8 @@ jobs:
             cat "$RUNNER_TEMP"/assist/*.log
             exit 1
           fi
-      # The session channel of ADR 0028 step 1 (#1825), on loopback. Nothing
-      # calls it yet.
+      # The session channel of ADR 0028 step 1 (#1825) and step 2's path check,
+      # on loopback.
       - name: Verify the attended-help session channel
         if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
         env:
@@ -2422,8 +2422,12 @@ jobs:
             session::tests::an_unknown_over_long_or_wrong_direction_message_ends_it \
             session::tests::more_than_twenty_messages_in_a_second_end_it \
             session::tests::a_blocked_write_delays_neither_silence_nor_the_end \
-            session::tests::the_peers_end_message_ends_it > "$RUNNER_TEMP/assist/session.log" 2>&1 \
-            && grep -q '^test result: ok. 6 passed' "$RUNNER_TEMP/assist/session.log" \
+            session::tests::the_peers_end_message_ends_it \
+            session::tests::only_an_ip_address_on_a_local_subnet_is_local \
+            session::tests::a_path_outside_the_local_subnets_ends_it \
+            session::tests::a_path_on_a_local_subnet_keeps_it \
+            session::tests::a_migrated_path_is_not_seen_by_the_path_check > "$RUNNER_TEMP/assist/session.log" 2>&1 \
+            && grep -q '^test result: ok. 10 passed' "$RUNNER_TEMP/assist/session.log" \
             && cargo test --locked -p tuna-assisted --test contract -- --exact \
             both_sides_stay_connected_after_pairing_and_hear_each_other \
             an_end_or_a_dropped_session_reaches_the_other_side \
@@ -2434,16 +2438,53 @@ jobs:
             message_one_sent_as_early_data_is_not_read_on_the_session_alpn > "$RUNNER_TEMP/assist/session-pairing.log" 2>&1 \
             && grep -q '^test result: ok. 7 passed' "$RUNNER_TEMP/assist/session-pairing.log"; then
             cat "$RUNNER_TEMP"/assist/session.log "$RUNNER_TEMP"/assist/session-pairing.log
-            printf '%s\n' 'G-ASSIST-SESSION pass Over loopback, both sides stay connected after pairing on the session ALPN; each end reason reaches the other side; silence ends it within two seconds, as do the lifetime, an unknown, over-long or wrong-direction message and more than 20 messages in a second; a second helper is refused, a losing one gets the refusal and early data is not read' >> "$RUNNER_TEMP/assist/assertions.txt"
+            printf '%s\n' 'G-ASSIST-SESSION pass Over loopback, both sides stay connected after pairing on the session ALPN; each end reason reaches the other side; silence ends it within two seconds, as do the lifetime, an unknown, over-long or wrong-direction message and more than 20 messages in a second; a second helper is refused, a losing one gets the refusal and early data is not read; a session whose path has an address outside the local subnets ends, and one whose open path migrates there is not seen to' >> "$RUNNER_TEMP/assist/assertions.txt"
           else
             cat "$RUNNER_TEMP"/assist/session*.log
+            exit 1
+          fi
+      # org.tunaos.Assist1 holds the session (#1825, ADR 0028 step 2), on a
+      # private bus and loopback.
+      - name: Verify the attended-help service holds the session
+        if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
+        run: |
+          mkdir -p "$RUNNER_TEMP/assist"
+          if cargo test --locked -p tuna-assisted --lib -- --exact \
+            service::tests::only_the_caller_that_invited_may_answer_and_end_the_session \
+            service::tests::end_without_a_session_fails \
+            service::tests::a_refusal_ends_the_session_on_the_other_side \
+            service::tests::no_answer_ends_the_session_and_the_lookup_does_not_put_it_off \
+            service::tests::an_allowed_session_outlasts_the_answer_timeout \
+            service::tests::a_host_caller_that_leaves_the_bus_ends_its_session \
+            service::tests::the_service_stopping_ends_the_hosts_session \
+            service::tests::the_helpers_end_is_told_to_the_host \
+            service::tests::only_the_helper_that_paired_may_end_its_session \
+            service::tests::stopping_the_search_ends_the_helpers_session \
+            service::tests::a_helper_that_leaves_the_bus_ends_its_session \
+            service::tests::the_service_stopping_ends_the_helpers_session \
+            service::tests::the_hosts_end_is_told_to_the_helper \
+            service::tests::the_installed_service_has_the_adrs_answer_time_and_session_timing \
+            service::tests::both_sides_give_their_sessions_the_services_timing \
+            service::tests::the_hosts_session_ends_on_a_path_outside_the_subnets_it_is_bound_on \
+            service::tests::the_helpers_session_checks_the_subnets_it_is_bound_on \
+            service::tests::every_way_a_session_ends_has_its_documented_reason \
+            service::tests::the_peer_ending_it_does_not_wait_for_the_hosts_lookup \
+            service::tests::the_peer_ending_it_does_not_wait_for_the_helpers_lookup > "$RUNNER_TEMP/assist/service-session.log" 2>&1 \
+            && grep -q '^test result: ok. 20 passed' "$RUNNER_TEMP/assist/service-session.log"; then
+            cat "$RUNNER_TEMP/assist/service-session.log"
+            printf '%s\n' 'G-ASSIST-SERVICE-SESSION pass On a private bus, org.tunaos.Assist1 holds the session of a pairing on both sides: only the caller that invited may allow or refuse, only a session owner may end it, and a refusal, no answer in time, caller loss, the service stopping and the peer ending it each end it on the other side and tell only the caller that remains why, without waiting for the Matrix ID lookup; both sides give their sessions the shipped 60 s answer time and timing and the subnets they are bound on, and a host session ends on a path outside them' >> "$RUNNER_TEMP/assist/assertions.txt"
+          else
+            cat "$RUNNER_TEMP/assist/service-session.log"
             exit 1
           fi
       # The same pairing by two built tuna-assisted binaries on an isolated
       # network with a packet capture (#1825, ADR 0023 step 3c-i). Root makes
       # the namespaces; on a runner pod, whose root has no NET_ADMIN, the proof
       # returns to the runner's user and makes a user namespace. Neither has a
-      # link to the runner's network. Then the hostile cases: a peer that offers
+      # link to the runner's network. The session is held, then a link is cut
+      # (ADR 0028 step 2). Then the hostile cases: a peer that offers
       # canary addresses to iroh's NAT traversal before it proves the code.
       - name: Verify attended-help pairing on an isolated network
         if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
@@ -2459,6 +2500,7 @@ jobs:
             --bin-dir "$CARGO_TARGET_DIR/debug" --artifacts "$RUNNER_TEMP/assist/net"
           {
             printf '%s\n' 'G-ASSIST-NET-PAIR pass Two built tuna-assisted binaries in their own network namespaces pair with the right code over a bridge, and each side gets the identity key of the other'
+            printf '%s\n' 'G-ASSIST-NET-SESSION pass Two built tuna-assisted binaries hold the session of their pairing on that network, both end it within two seconds of a cut link, and the capture holds nothing sent off the subnet while it lasted; no path migration was tried'
             printf '%s\n' 'G-ASSIST-NET-WRONG-CODE pass On that network a wrong code does not pair and the invitation still waits'
             printf '%s\n' 'G-ASSIST-NET-NO-EGRESS pass The capture of the isolated network holds no relay, unicast DNS or gateway traffic'
             printf '%s\n' 'G-ASSIST-NET-RECORDS pass The mDNS records of the host carry only the invitation identifier, its endpoint key and its addresses: no user name, host name, Matrix ID or identity key'
@@ -2559,7 +2601,7 @@ jobs:
       - *desktop-ubuntu-archive
       - name: Install fusermount3
         run: |
-          scripts/ci-apt-get update && scripts/ci-apt-get install -y fuse3
+          scripts/ci-apt-get update && scripts/ci-apt-get install -y fuse3 dbus
           test -c /dev/fuse || { echo "::error::/dev/fuse is missing"; exit 1; }
           command -v fusermount3
       # The workspace lint leaves out this test target, which needs a feature.
@@ -2569,9 +2611,12 @@ jobs:
           mkdir -p "$RUNNER_TEMP/clouddrive-mount"
           log="$RUNNER_TEMP/clouddrive-mount/mount.log"
           if timeout 900 cargo test --locked -p tuna-clouddrive --features mount-tests --test mount > "$log" 2>&1 \
-            && grep -q '^test result: ok. 6 passed' "$log"; then
+            && grep -q '^test result: ok. 7 passed' "$log" \
+            && timeout 600 cargo test --locked -p tuna-clouddrive --test accounts --test follow a_mounted_folder >> "$log" 2>&1 \
+            && grep -q '^test a_mounted_folder_without_the_option_opens_no_drive \.\.\. ok$' "$log" \
+            && grep -q '^test a_mounted_folder_cannot_be_removed \.\.\. ok$' "$log"; then
             cat "$log"
-            printf '%s\n' 'G-CLOUDDRIVE-MOUNT pass A read-only FUSE mount of a drive lists and stats without a download, downloads a whole file to open it, fails that offline without creating anything, refuses every change, leaves web-only items out and never shows an unknown size as 0' > "$RUNNER_TEMP/clouddrive-mount/assertions.txt"
+            printf '%s\n' 'G-CLOUDDRIVE-MOUNT pass A read-only FUSE mount of a drive lists and stats without a download, downloads a whole file to open it, fails that offline without creating anything, refuses every change, leaves web-only items out and never shows an unknown size as 0; with --placeholders a new account folder is mounted and mounted again after a restart, and a mounted folder opens no drive without the option and cannot be removed' > "$RUNNER_TEMP/clouddrive-mount/assertions.txt"
           else
             cat "$log"
             exit 1
@@ -3035,6 +3080,22 @@ jobs:
           if [ "$status" -ne 0 ]; then exit "$status"; fi
           grep -qF '1 passed; 0 failed' "$out/output.txt"
           grep -o -m1 'NOTIFY-LINK-A11Y pass .*' "$out/output.txt" >"$out/assertions.txt"
+      # The share confirmation dialog (ADR 0020, #3175) on real GTK widgets:
+      # what confirms it, what cancels it and what it refuses to show.
+      - name: Prove the share confirmation dialog's rules
+        if: matrix.shard == 1
+        timeout-minutes: 5
+        run: |
+          out=gtk-shell-artifacts/share-prompt-dialog
+          mkdir -p "$out"
+          cargo test --locked -p tuna-shell-gtk --bin tuna-shell-gtk --no-run
+          status=0
+          env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET dbus-run-session -- xvfb-run -a env GDK_BACKEND=x11 TUNA_REQUIRE_DISPLAY=1 TUNA_REQUIRE_SHARE_PROMPT=1 cargo test --locked -p tuna-shell-gtk --bin tuna-shell-gtk share_prompter::tests::share_prompter_dialog_on_real_widgets -- --exact --test-threads=1 --nocapture >"$out/output.txt" 2>&1 || status=$?
+          cat "$out/output.txt"
+          if [ "$status" -ne 0 ]; then exit "$status"; fi
+          grep -qF '1 passed; 0 failed' "$out/output.txt"
+          grep -qF 'SHARE-PROMPT-DIALOG ran' "$out/output.txt"
+          printf '%s\n' 'G-CLOUDDRIVE-SHARE-PROMPT-DIALOG pass On real GTK widgets the share confirmation dialog focuses Cancel, Escape and closing it answer no, only a key or pointer press that began a second after it had focus confirms, dated by the event and not by when it was handled, a very long id is refused and an unanswered dialog times out' >"$out/assertions.txt"
       # The brightness row without a system bus (#2247): hidden without a
       # backlight, shown and following one with it, on real GTK widgets.
       - name: Prove the brightness row without a system bus
@@ -6151,6 +6212,7 @@ jobs:
             --assertions ledger-in/gtk-shell/qs-dim/assertions.txt \
             --assertions ledger-in/gtk-shell/notify-stack/assertions.txt \
             --assertions ledger-in/gtk-shell/notify-link/assertions.txt \
+            --assertions ledger-in/gtk-shell/share-prompt-dialog/assertions.txt \
             --assertions ledger-in/journey/greeter/assertions.txt \
             --assertions ledger-in/gtk-shell/welcome/assertions.txt \
             --assertions ledger-in/orca-speech/assertions.txt \

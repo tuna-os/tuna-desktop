@@ -631,15 +631,17 @@ name B, and its first column must start at B's left edge once the view
 offset is undone. It turns the mode off again, makes A primary and unplugs
 C and B.
 
-`H-SCROLL-CLIP` plugs B to the right of the primary A, turns scroll mode on
-and focuses the first column with Super+Home, then clicks on B where a column
-of A overflows: that column must not take the focus. It turns the mode off
-again and unplugs B.
+`H-SCROLL-CLIP` turns scroll mode on with A alone, so that every column is
+A's and overflows it, and then plugs B to the right of A: a window on B when
+the mode goes on would start in B's own strip. It focuses the first column
+with Super+Home, then clicks on B where a column of A overflows: that column
+must not take the focus. It turns the mode off again and unplugs B.
 
-`H-SCROLL-OUTPUTS` plugs B to the right of the primary A, turns
-`workspaces-only-on-primary` off and scroll mode on: each client's column must
-be in its own output's strip, and in A's once B is unplugged. It then turns
-both back.
+`H-SCROLL-OUTPUTS` plugs B to the right of the primary A and turns scroll mode
+on: each client's column must be in its own output's strip, and after a
+workspace switch B's must be unchanged. It then turns
+`workspaces-only-on-primary` off, checks each column again, and checks that
+both are in A's once B is unplugged. It then turns both back.
 
 Last, with A, B and C in a row, `H-TABLET-CYCLE` (P-IN-05) rests the pen of
 an emulated Wacom Intuos Pro M (`scripts/lib/tuna-uinput-tablet.py

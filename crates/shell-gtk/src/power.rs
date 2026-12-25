@@ -870,7 +870,7 @@ fn follow_account(
 /// This process's logind session id (loginManager.js
 /// `getCurrentSessionProxy`): `XDG_SESSION_ID`, else the session of
 /// this PID.
-async fn own_session_id(system: &gio::DBusConnection) -> Option<String> {
+pub(crate) async fn own_session_id(system: &gio::DBusConnection) -> Option<String> {
     if let Some(id) = std::env::var("XDG_SESSION_ID")
         .ok()
         .filter(|id| !id.is_empty())

@@ -4288,10 +4288,15 @@ mod auth_transport_ui_tests {
         assert!(soon(&|| focused(&window, &shown)));
 
         // The end-session confirmation goes over it, and gives the focus
-        // back.
+        // back. The lock screen asks it only for what it offers.
+        calls.restart.set(true);
         power.open_restart(60);
-        let confirm = ui.screens.borrow()[0].card_cancel.clone();
-        assert!(confirm.is_focus());
+        let (confirm_card, cancel) = {
+            let screens = ui.screens.borrow();
+            (screens[0].card.clone(), screens[0].card_cancel.clone())
+        };
+        assert!(confirm_card.is_visible(), "no confirmation over the dialog");
+        assert!(cancel.is_focus(), "the confirmation opens on Cancel");
         assert!(press(&window, Key::a));
         assert!(press(&window, Key::Escape));
         assert_eq!(power.open_state().0, None);

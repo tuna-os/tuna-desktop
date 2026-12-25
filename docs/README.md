@@ -355,7 +355,7 @@ format. Architecture decisions are recorded there, not in other documents.
 - [0028](adr/0028-remote-assistance-consent-and-view-only.md) — remote help
   consent and view-only: a prompt that names the helper, then the ScreenCast
   portal, and frames over the paired connection. Accepted on the maintainer's
-  behalf; only the session channel library is built.
+  behalf; only the session channel and the service that holds it are built.
 
 Design proposals, not yet decisions:
 

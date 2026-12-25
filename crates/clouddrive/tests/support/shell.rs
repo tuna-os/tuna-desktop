@@ -139,7 +139,7 @@ fn serve(address: &str, name: &'static str, seen: &Arc<Mutex<Seen>>) -> Connecti
                             seen.confirms.push(values);
                             seen.answers.pop_front().unwrap_or(Answer::No)
                         };
-                        let error = "org.tuna.Shell.SharePrompter.Error";
+                        let error = "org.tuna.Shell.SharePrompter1.Error";
                         match answer {
                             Answer::Yes => own.reply(&header, &true).await.unwrap(),
                             Answer::No => own.reply(&header, &false).await.unwrap(),

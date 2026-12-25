@@ -1358,6 +1358,12 @@ window.tuna-end-session.tuna-welcome-aside {
   background-color: rgba(121, 160, 208, 0.12);
 }
 
+/* The label over each value of a share confirmation (ADR 0020). */
+.tuna-share-prompt .share-prompt-field {
+  font-size: 0.818em;
+  opacity: 0.7;
+}
+
 /* The mount dialogs keep the card's spacing in margins: GTK's AT-SPI
    extents leave out every ancestor's padding, which put the buttons of
    V-ENCRYPTED-MEDIA and V-MOUNT-HANDLER, and of a screen reader, about
