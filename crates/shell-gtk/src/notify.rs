@@ -1062,7 +1062,7 @@ impl NotifyUi {
     // Tests use an in-memory center and ordinary GTK window. Production
     // always retains the layer-shell surface, persisted notification store
     // and GNOME's notification policy.
-    fn build(
+    pub(crate) fn build(
         app: &gtk::Application,
         center: Arc<Mutex<NotificationCenter>>,
         layered: bool,
@@ -2171,7 +2171,7 @@ impl NotifyUi {
         );
     }
 
-    fn refresh(self: &Rc<Self>) {
+    pub(crate) fn refresh(self: &Rc<Self>) {
         self.refresh_list();
         self.sync_banner();
         self.watch_policy();

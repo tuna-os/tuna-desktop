@@ -96,6 +96,8 @@ pub(crate) fn test_dispatch_guard() -> TestDispatchGuard {
     }
 }
 
+#[cfg(test)]
+mod a11y_text_tests;
 mod accessibility;
 mod anim_clock;
 mod app_favorites;

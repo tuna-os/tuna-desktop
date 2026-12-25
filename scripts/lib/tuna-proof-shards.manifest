@@ -30,6 +30,7 @@ gtk-shell	assertions.txt	G-A11Y-SECONDARY
 gtk-shell	assertions.txt	G-A11Y-SHORTCUTS
 gtk-shell	assertions.txt	G-A11Y-SLOW
 gtk-shell	assertions.txt	G-A11Y-STICKY
+gtk-shell	assertions.txt	G-A11Y-TEXT-SIZE
 gtk-shell	assertions.txt	G-ACCEL
 gtk-shell	assertions.txt	G-ACCENT-COLOR
 gtk-shell	assertions.txt	G-ACCENT-COLOR-RESTART
@@ -883,6 +884,8 @@ gtk-shell	shake/assertions.txt	G-SHAKE-REDUCED
 gtk-shell	shake/assertions.txt	G-SHELL-CAIRO
 gtk-shell	shake/assertions.txt	G-SHELL-STABLE
 gtk-shell	shortcuts-layout/assertions.txt	SHORTCUTS-LAYOUT
+gtk-shell	scrollbars/assertions.txt	SCROLLBARS
+gtk-shell	text-scale/assertions.txt	TEXT-SCALE
 gtk-shell	shortcuts-overlay/assertions.txt	G-SHELL-CAIRO
 gtk-shell	shortcuts-overlay/assertions.txt	G-SHORTCUTS-OVERLAY
 gtk-shell	slow-portal/assertions.txt	P-NO-PORTAL

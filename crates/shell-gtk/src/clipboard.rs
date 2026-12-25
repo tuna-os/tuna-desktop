@@ -528,6 +528,11 @@ impl Clipboard {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn popover(&self) -> &gtk::Popover {
+        &self.popover
+    }
+
     /// The compositor's `ClipboardHistory`.
     pub fn update(self: &Rc<Self>, current: Option<ClipItem>, items: Vec<ClipItem>) {
         let prev_current = self.state.borrow().0.clone();
