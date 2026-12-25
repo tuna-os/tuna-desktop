@@ -1,0 +1,177 @@
+#!/usr/bin/env bash
+# Screen time, its limits, bedtime and break reminders, in a headless session.
+#
+# Usage: runa/wellbeing GTK_BIN_DIR RUNA_BINARY
+#
+# The clock of the screen time is a file. Breaks go by the real clock. Takes a minute.
+set -euo pipefail
+[ $# = 2 ] || { sed -n '4p' "$0" | cut -c3-; exit 2; }
+root=$(cd "$(dirname "$0")/.." && pwd)
+dir=$(mktemp -d)
+mkdir -p "$dir/bin" "$dir/share/glib-2.0/schemas"
+ln -s "$(realpath "$1")/tuna-compositor" "$dir/bin/tuna-compositor"
+ln -s "$(realpath "$2")" "$dir/bin/tuna-shell-gtk"
+name=runa-wellbeing-$$
+for python in python3 python3.12 python3.13 python3.14 /usr/bin/python3; do
+    "$python" -c 'import gi' 2>/dev/null && break
+done
+agent() { local cmd=$1; shift; "$python" "$root/scripts/tuna-agent" "$cmd" --name "$name" "$@"; }
+stop() {
+    agent stop >/dev/null 2>&1 || true
+    rm -r "$dir"
+}
+trap stop EXIT
+
+fail() { echo "FAIL: $1" >&2; agent snapshot >&2; agent logs --lines 60 >&2; exit 1; }
+# within SECONDS WHAT COMMAND...
+within() {
+    local end=$((SECONDS + $1)) what=$2; shift 2
+    until "$@" >/dev/null 2>&1; do
+        [ $SECONDS -lt $end ] || fail "$what"
+        sleep 0.2
+    done
+    echo "ok: $what"
+}
+check() { within 10 "$@"; }
+# The commands write all they have to say before they are searched, or `pipefail` sees them fail.
+has() { local text; text=$("${@:2}" 2>&1 || true); [[ $text == *"$1"* ]]; }
+shows() { has "$1" agent snapshot; }
+hides() { ! shows "$1"; }
+set_() { agent run gsettings set "$@"; }
+
+# Older distributions don't have the settings yet.
+installed() { gsettings list-schemas | grep -x "$1" >/dev/null; }
+installed org.gnome.desktop.screen-time-limits && installed org.gnome.desktop.break-reminders ||
+    cp "$root/tests/settings/gnome51-wellbeing.gschema.xml" "$dir/share/glib-2.0/schemas"
+installed org.gnome.desktop.bedtime ||
+    cp "$root/tests/settings/gnome52-bedtime.gschema.xml" "$dir/share/glib-2.0/schemas"
+glib-compile-schemas "$dir/share/glib-2.0/schemas"
+export XDG_DATA_DIRS="$dir/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+export TUNA_WELLBEING_CLOCK=$dir/clock
+agent start --bin-dir "$dir/bin" >/dev/null
+session=$(agent status | "$python" -c "import json, sys; print(json.load(sys.stdin)['dir'])")
+
+# Screen time.
+limits=org.gnome.desktop.screen-time-limits
+history=$session/home/.local/share/gnome-shell/session-active-history.json
+noon=$(date -d 12:00 +%s)
+at() { echo "$1" >"$dir/clock.new"; mv "$dir/clock.new" "$dir/clock"; }
+# What the compositor does to the colours, and how bright it all is.
+effect() {
+    "$python" -c "import json, sys
+e = json.load(open(sys.argv[1]))['wellbeing_effects']
+sys.exit(abs(e[sys.argv[2]] - float(sys.argv[3])) > 0.01)" "$session/state.json" "$1" "$2"
+}
+unharmed() {
+    agent logs --problems | grep -q "no crashes" || { agent logs --problems >&2; fail "a clean log"; }
+    echo "ok: nothing crashed"
+}
+gray() {
+    agent screenshot "$dir/shot.png" >/dev/null
+    "$python" -c "import sys
+from PIL import Image
+picture = Image.open(sys.argv[1]).convert('RGB')
+sys.exit(any(max(p) - min(p) > 3 for _, p in picture.getcolors(1 << 24)))" "$dir/shot.png"
+}
+coloured() { ! gray; }
+[ "$(stat -c %a "$history")" = 600 ] || fail "only the user may read the history"
+echo "ok: the history is there, for the user only"
+set_ "$limits" history-enabled false
+check "it goes when it isn't wanted" [ ! -e "$history" ]
+at "$noon"
+set_ "$limits" history-enabled true
+check "and starts anew" grep -q "\"wallTimeSecs\": *$noon" "$history"
+set_ "$limits" daily-limit-seconds 1200
+set_ "$limits" daily-limit-enabled true
+at $((noon + 600))
+check "ten minutes before the limit there is a warning" shows "Screen Time Limit in 10 Minutes"
+coloured || fail "there is still colour"
+echo "ok: there is still colour"
+at $((noon + 1200))
+check "the limit is reached" shows "Screen Time Limit Reached"
+check "which takes the place of the warning" hides "Screen Time Limit in 10 Minutes"
+check "the screen fades to gray" effect desaturation 1
+check "all of it" gray
+set_ "$limits" grayscale false
+check "unless the user wants colour" effect desaturation 0
+set_ "$limits" grayscale true
+check "or not" effect desaturation 1
+set_ "$limits" daily-limit-enabled false
+check "without a limit there is colour" effect desaturation 0
+agent click "Date and Time" >/dev/null
+check "the list opens" shows 'button "Next month"'
+hides "Screen Time Limit" || fail "and no notification"
+echo "ok: and no notification"
+agent key Escape >/dev/null
+set_ org.gnome.desktop.bedtime bedtime-enabled true
+at "$(date -d 21:50 +%s)"
+check "bedtime is near" shows "Bedtime in 10 Minutes"
+at "$(date -d 22:00 +%s)"
+check "it is time for bed" shows "Time for bed"
+check "in gray" effect desaturation 1
+at "$(date -d 'tomorrow 03:00' +%s)"
+check "the next day has colour" effect desaturation 0
+check "and says nothing of it" hides "Time for bed"
+set_ org.gnome.desktop.bedtime bedtime-enabled false
+
+# Breaks.
+breaks=org.gnome.desktop.break-reminders
+eyes=$breaks.eyesight
+locked() { has '"locked": true' agent status; }
+# due SECONDS: the next break is then, from now on.
+due() {
+    set_ $breaks selected-breaks "[]"
+    set_ $eyes interval-seconds "$1"
+    set_ $breaks selected-breaks "['eyesight']"
+}
+# The pointer moves meanwhile: who does nothing for ten seconds has a break already.
+x=600
+used() {
+    x=$((1240 - x))
+    agent hover $x,500 >/dev/null
+    "$@"
+}
+# press BUTTON, on the banner.
+press() {
+    agent click button:Expand >/dev/null
+    check "its banner has $1" shows "button \"$1\""
+    agent click "button:$1" >/dev/null
+}
+set_ $eyes duration-seconds 25
+set_ $eyes notify-upcoming true
+set_ $eyes countdown true
+set_ $eyes delay-seconds 600
+due 40
+check "a break is announced" shows "Eyesight Break Soon"
+check "with a countdown" shows '"Break in '
+for _ in {1..15}; do
+    shows '"Break in ' || fail "which stays up"
+    sleep 0.1
+done
+echo "ok: which stays up"
+press Skip
+check "which takes it away" hides "Eyesight Break Soon"
+due 10
+within 20 "the time has come" used shows "Time for an Eyesight Break"
+hides '"Break in ' || fail "without the countdown"
+echo "ok: without the countdown"
+press Take
+check "the screen darkens" effect brightness 0.6
+within 20 "whoever stops is in the break" shows "Eyesight Break in Progress"
+within 25 "it ends" has "wellbeing: break complete sound" agent logs --lines 400
+check "it is bright again" effect brightness 1
+check "and the notification is gone" hides "Eyesight Break in Progress"
+due 10
+within 20 "the next one is due" used shows "Time for an Eyesight Break"
+press Delay
+check "it can wait" hides "Time for an Eyesight Break"
+set_ $breaks selected-breaks "[]"
+
+# Last, as it locks.
+set_ $eyes lock-screen true
+due 10
+within 20 "a break is due" used shows "Time for an Eyesight Break"
+press Take
+check "it locks, where that is wanted" locked
+
+unharmed

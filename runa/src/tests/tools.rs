@@ -216,7 +216,7 @@ fn a_recording_shows_its_time_and_ends_with_a_press() {
         "{read}"
     );
     let mut sent = bar.click("stop-recording");
-    sent.retain(|cmd| !matches!(cmd, Cmd::ActivitiesAt(_)));
+    sent.retain(|cmd| !matches!(cmd, Cmd::ActivitiesAt(..)));
     assert_eq!(sent, [Cmd::StopRecording]);
 }
 
@@ -387,6 +387,7 @@ fn tray_item() -> TrayItem {
         ..Default::default()
     };
     TrayItem {
+        identity: Default::default(),
         id: 9,
         name: "Chat".into(),
         label: String::new(),
@@ -410,6 +411,7 @@ fn the_top_bar_shows_programs_and_who_watches() {
             icon: "camera-web-symbolic".into(),
             label: "Camera in use".into(),
             alert: true,
+            tone: Default::default(),
         }],
         ..session()
     };

@@ -75,6 +75,7 @@ fn menu(
         unfolded: None,
         editing: false,
         tray: None,
+        ext: Default::default(),
         clip: Default::default(),
         shown: true,
         keyboard: true,
@@ -108,7 +109,7 @@ fn arrows_walk_the_top_bar() {
     assert_eq!(bar.presented_focus_key(), Some("access"));
     focus(&mut bar, "activities");
     while let Ok(sent) = sent.try_recv() {
-        assert!(matches!(sent, Cmd::ActivitiesAt(_)), "{sent:?}");
+        assert!(matches!(sent, Cmd::ActivitiesAt(..)), "{sent:?}");
     }
     press(&mut bar, Key::Text(" ".into()));
     assert_eq!(sent.try_recv(), Ok(Cmd::ToggleOverview));

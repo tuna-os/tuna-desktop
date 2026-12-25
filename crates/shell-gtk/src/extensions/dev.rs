@@ -22,6 +22,8 @@ use tuna_extension::discovery::{self, Installed, Origin};
 use tuna_extension::manifest::Manifest;
 use tuna_extension::protocol::Event;
 
+use super::host::SHELL;
+
 const BINARY_ID: &str = "org.tuna.extensions.Development";
 
 pub(super) fn directory() -> io::Result<PathBuf> {
@@ -207,7 +209,7 @@ impl Lease {
 
     /// Notify an accepted client of a spawn failure without ending the lease.
     pub(super) fn report_failure(&self, reason: &str) {
-        const PREFIX: &[u8] = b"tuna-shell-gtk: ";
+        const PREFIX: &[u8] = concat!(env!("CARGO_PKG_NAME"), ": ").as_bytes();
         let reason = bounded_reason(reason);
         let mut bytes = [0; PREFIX.len() + transport::MAX_REFUSAL_BYTES + 1];
         bytes[..PREFIX.len()].copy_from_slice(PREFIX);
@@ -237,9 +239,9 @@ impl Lease {
         // One send, so the extension's own stderr cannot split the lines.
         let _ = self.send(
             format!(
-                "tuna-shell-gtk: {id} started with extension API {api}\n\
-                 tuna-shell-gtk: capabilities: {granted}\n\
-                 tuna-shell-gtk: features: {features}\n"
+                "{SHELL}: {id} started with extension API {api}\n\
+                 {SHELL}: capabilities: {granted}\n\
+                 {SHELL}: features: {features}\n"
             )
             .as_bytes(),
         );

@@ -435,6 +435,8 @@ OWNED = [
     # Its opt-in wiring into the session: G-EXTENSION-BROKER-SHELL.
     ("crates/compositor/src/extension_broker.rs", ["gtk-shell"]),
     ("crates/shell-gtk/src/extensions/remote.rs", ["gtk-shell"]),
+    # What both shells do with extensions; G-EXTENSIONS and the ports' gates.
+    ("crates/shell-gtk/src/extensions/host.rs", ["gtk-shell"]),
     ("crates/extension/src/bin/hello.rs", ["gtk-shell"]),
     # What read-system-status tells extensions: G-SYSTEM-STATUS.
     ("crates/extension/src/system_status.rs", ["gtk-shell"]),

@@ -53,20 +53,22 @@ begin() {
     check "the screen is recorded" encoding
 }
 
-# The newest file is whole: its first and last picture can be decoded, and the red button is in both.
+# The newest file is whole: it can be decoded to its end, and the red button is in its first and last
+# picture. It is read from the start for both: ffmpeg can't seek in a file of GStreamer 1.28, whose
+# muxer puts the only cue a millisecond before the keyframe.
 whole() {
     local file size at red green
     file=$(newest)
     size=$(ffprobe -v error -select_streams v -show_entries stream=width,height -of csv=p=0 "$file")
     [ "$size" = "${1:-1280,800}" ] || fail "a recording of $size"
-    for at in "-i" "-sseof -1 -i"; do
-        # shellcheck disable=SC2086
-        ffmpeg -v error -y $at "$file" -update 1 ${at:+$([ "$at" = -i ] && echo -frames:v 1)} \
-            "$bins/frame.png" </dev/null || fail "a picture of the recording"
+    for at in first last; do
+        # shellcheck disable=SC2046
+        ffmpeg -v error -y -xerror -i "$file" -update 1 $([ "$at" = last ] || echo -frames:v 1) \
+            "$bins/frame.png" </dev/null || fail "the $at picture of the recording"
         read -r red green _ < <(ffmpeg -v error -i "$bins/frame.png" -f rawvideo \
             -vf crop=60:16:1162:8,scale=1:1:flags=area,format=rgb24 - | od -An -tu1)
         [ "$red" -gt $((green + 80)) ] || fail "a recording with the red button from the start ($red $green)"
-        [ -z "${KEEP:-}" ] || cp "$bins/frame.png" "$KEEP-$(files)-$([ "$at" = -i ] && echo first || echo last).png"
+        [ -z "${KEEP:-}" ] || cp "$bins/frame.png" "$KEEP-$(files)-$at.png"
     done
     echo "ok: the red button is in its first and last picture"
 }
