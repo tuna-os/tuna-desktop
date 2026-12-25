@@ -3456,7 +3456,7 @@ FOCUS_OPERATIONS = {"arguments", "imports", "process-identity", "atspi-timeout",
                     "tree-state-flags", "tree-public-control", "accounts-service"}
 
 
-def shell_navigation_focus(kind, original_pid=None, original_ticks=None, controlled=False):
+def shell_navigation_focus(kind, original_pid=None, original_ticks=None, controlled=False, unlock_prompt=False):
     # Every zone names its fixed stage on failure; the host forwards the
     # typed stage instead of an opaque exit code. The helper keeps its own
     # shape and gains the stage like every other zone.
@@ -3464,7 +3464,7 @@ def shell_navigation_focus(kind, original_pid=None, original_ticks=None, control
     try:
         actual = orca_observation()
         state = json.loads(STATE.read_text())
-        if state["locked"] or not actual["ready"] or actual["state"] != "active":
+        if state["locked"] is not unlock_prompt or not actual["ready"] or actual["state"] != "active":
             raise RuntimeError("public navigation requires an unlocked original genuine reader")
         executable = "tuna-shell-gtk" if kind == "shell" else "gnome-disks"
         candidates = [p for p in inventory()["processes"] if p["executable"] == executable and p["uid"] == OWNER.pw_uid]
@@ -3473,7 +3473,7 @@ def shell_navigation_focus(kind, original_pid=None, original_ticks=None, control
         if len(candidates) != 1:
             raise RuntimeError("one original navigation application principal is required")
         process = candidates[0]
-        diagnostic_args = ("controlled-overview",) if controlled else ()
+        diagnostic_args = ("controlled-overview",) if controlled else ("unlock-prompt",) if unlock_prompt else ()
         focus_stage = "helper"
         try:
             raw = call("/usr/libexec/tuna-vm-shell-focus", str(process["pid"]), str(process["start_ticks"]),
@@ -3504,7 +3504,7 @@ def shell_navigation_focus(kind, original_pid=None, original_ticks=None, control
         if any(actual[k] != after.get(k) for k in ("pid", "uid", "start_ticks", "owner", "bus_pid", "bus_uid", "version")) or not after["ready"]:
             raise RuntimeError("original genuine reader changed during navigation observation")
         state = json.loads(STATE.read_text())
-        if state["locked"]:
+        if state["locked"] is not unlock_prompt:
             raise RuntimeError("public navigation observation crossed lock")
         result = {"orca": after, "focus": receipt, "overview_open": state["overview_open"], "focused_window": state["focused"]}
         if kind == "disks":
@@ -4925,6 +4925,10 @@ print(json.dumps(result))
                              and actor["caller_pid"] != before["pid"]),
                   "actor": actor,
                   "manager_pid": compositor["pid"], "before": before["keyboard"], "after": after["keyboard"]}
+    elif action == "orca-unlock-focus":
+        if len(sys.argv) != 2:
+            raise ValueError("unlock prompt focus takes no arguments")
+        result = shell_navigation_focus("shell", unlock_prompt=True)
     elif action in {"orca-shell-focus", "orca-disks-focus"}:
         try:
             if action == "orca-shell-focus" and len(sys.argv) != 2:

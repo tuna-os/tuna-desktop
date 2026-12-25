@@ -52,11 +52,13 @@ class TourFromOverlay(unittest.TestCase):
         """What the gate fails with when the button is never read."""
         script = f"""
 ARTIFACTS=/nonexistent
+LOG=/dev/null
+log_mark() {{ echo 0; }}
 xdotool() {{ :; }}
 scrot() {{ echo "scrot $*" >&2; }}
 cstate() {{ {"true" if mapped else "false"}; }}
 a11y_until() {{ false; }}
-fail() {{ echo "$1: $2"; exit 1; }}
+notify_fail() {{ echo "$1: $2"; exit 1; }}
 {function("tour_from_overlay", PARTS[3])}
 tour_from_overlay
 """
@@ -67,11 +69,13 @@ tour_from_overlay
 
     def test_an_overlay_that_never_opens(self):
         self.assertEqual(self.failure(mapped=False),
-                         "G-SCROLL-TOUR: Super+? did not open the shortcuts overlay")
+                         "G-SCROLL-TOUR: Super+? did not open the shortcuts overlay "
+                         "(since Super+?: key lines 0, open lines 0)")
 
     def test_an_open_overlay_without_the_button(self):
         self.assertEqual(self.failure(mapped=True),
-                         "G-SCROLL-TOUR: the shortcuts overlay does not show Take the Scrolling Tour")
+                         "G-SCROLL-TOUR: the shortcuts overlay does not show Take the Scrolling Tour "
+                         "(since Super+?: key lines 0, open lines 0, Keyboard Shortcuts showing , button showing )")
 
 
 class CastPointer(unittest.TestCase):

@@ -39,8 +39,9 @@ talks to a storage service sits behind a Rust trait and can be replaced.
   conflict copy is signalled and uploaded by the next sync, unless it is held
   (below).
 - Disabling an account must never discard unsynced local changes without
-  asking. So far nothing is discarded at all: the files stay where they are,
-  and the service only says how many were left unsynced (Accounts, below).
+  asking. Nothing is discarded by itself: the files stay where they are, and
+  the folder goes to the Trash only on request, with unsynced files only if
+  the caller lists them (Accounts, below).
 - Remote names are untrusted. Absolute paths, `..`, empty components and NUL
   are rejected, and no symlink below the root is followed.
 
@@ -50,6 +51,8 @@ interface `org.tuna.CloudDrive1`. Paths are absolute local paths in UTF-8.
 | Member | Signature | Meaning |
 | --- | --- | --- |
 | `ListFolders` | `() → a(ss)` | Each drive's name and local root |
+| `ListLocations` | `() → as` | The GVfs URI of each drive's account, ending in `/` (GVFS locations, below) |
+| `GetLocationWebUrl` | `s → s` | `GetWebUrl` of the file at a GVfs URI below one of them |
 | `GetState` | `s → s` | `online-only`, `syncing`, `synced`, `web-only` or `error` of a file; `folder` for a folder of the last listing that is not on disk |
 | `Pin` | `s → ()` | Sync the file now and keep it on this device |
 | `FreeUpSpace` | `s → ()` | Drop the pin and the local content |
@@ -62,6 +65,8 @@ interface `org.tuna.CloudDrive1`. Paths are absolute local paths in UTF-8.
 | `SetPaused` | `b → ()` | Pause or resume syncing on all drives |
 | `ListHeld` | `s → as` | The held files (Held local files, below) of the folder with this root, sorted, as its last completed sync found them; empty before one |
 | `AcceptLocalFiles` | `sas → ()` | Lift the hold of the folder with this root, if the paths are exactly what `ListHeld` returns now, in any order |
+| `ListUnsynced` | `s → as` | The files not known to be on the server, sorted, of the folder with this root, closed for a removed or switched-off account (Accounts, below) |
+| `RemoveFolder` | `sas → ()` | Move that folder to the Trash, if the paths are exactly what `ListUnsynced` returns now, in any order |
 | `HeldFilesChanged` (signal) | `s` | `ListHeld` of the folder with this root would now return something else than before |
 | `UnsyncedCounted` (signal) | `sx` | The folder with this root was closed because its account was removed or has Files switched off; how many of its files are not known to be on the server, or -1 if that cannot be told (Accounts, below) |
 | `GetPauseReason` | `() → s` | `user`, `metered` or `power-saver`, or empty if not paused |
@@ -72,10 +77,13 @@ interface `org.tuna.CloudDrive1`. Paths are absolute local paths in UTF-8.
 
 Errors are `org.tuna.CloudDrive.Error.` followed by `InvalidPath`, `NotFound`,
 `UnsyncedChanges`, `NoWebUrl`, `NoVersions`, `NoSharing`, `WebOnly`, `Offline`,
-`HeldChanged` or `Failed`. `ListHeld` and `AcceptLocalFiles` take a root that `ListFolders`
+`HeldChanged`, `UnsyncedChanged` or `Failed`. `ListHeld` and `AcceptLocalFiles` take a root that `ListFolders`
 returns; any other, such as that of a closed drive, is `InvalidPath`.
 `HeldChanged` is for `AcceptLocalFiles` alone: no sync has completed yet, or the
-paths are not the held files. `Pin`,
+paths are not the held files. `ListUnsynced` and `RemoveFolder` take only the
+root of a folder that can be removed; any other is `InvalidPath`.
+`UnsyncedChanged` is for `RemoveFolder` alone: the paths are not the unsynced
+files, and nothing was moved. `Pin`,
 `FreeUpSpace`, `GetWebUrl`, `ListVersions`, `RestoreVersion` and `ListShares`
 take files, not folders (`ListShares` has one exception, under Share). A file
 changed on one side and waiting for a sync is `syncing`.
@@ -317,6 +325,26 @@ at all.
   - A drive closed for another reason (the account needs attention or accepts
     any certificate, its address or user name changed) signals nothing, and
     neither does a restart of GOA or the end of the service.
+- *Removing the folder.* A folder that was closed as under *Left unsynced* can
+  be moved to the Trash with `RemoveFolder`. Nothing does so on its own.
+  - Only those folders can: not one of an open drive, not one closed for another
+    reason, and no other path. The list of them is in memory, so a restart of
+    the service forgets it. So does the end of following.
+  - The unsynced files are those that `UnsyncedCounted` counts. `ListUnsynced`
+    gives them, and `RemoveFolder` takes that list back and compares it with a
+    new one, after the drive's running operation. A difference is
+    `UnsyncedChanged`. If they cannot be told (the cases of -1), both calls are
+    `Failed`.
+  - The folder is moved by `gio trash`, which renames or fails. There is no
+    permanent delete and no copy. If it fails, the call is `Failed`, and the
+    folder, store and remembered name stay. So does a damaged `folders.json`.
+  - After the move the drive's store is deleted and the name forgotten, so the
+    account gets a new, empty drive when it is enabled again, and nothing is
+    deleted on the server. The removal does not call the engine. If forgetting
+    fails, the call is `Failed` although the folder is in the Trash, and the
+    account is skipped as its folder is missing, or gets a new one.
+  - As soon as a listing has the account with Files on, its folder cannot be
+    removed any more. Its new drive waits for a removal that is under way.
 - *Changes.* `follow` subscribes to GOA's signals, then lists the accounts. A signal
   that an object, a property or the owner of GOA's name changed only leads to a new
   listing, half a second later for all signals up to then. What it says about an
@@ -344,7 +372,13 @@ at all.
 - Limits:
   - Nothing asks what to do with unsynced changes when an account is disabled or
     removed. The shell tells their number (Shell integration, below), and they stay
-    on disk.
+    on disk. Nothing calls `RemoveFolder` yet.
+  - The list to remove a folder with does not show what the scan leaves out
+    (symlinks, special and temporary files) or empty folders, which go to the
+    Trash with it. So does a file saved between the comparison and the move.
+    All of it can be restored from the Trash, until that is emptied.
+  - A folder that can be removed keeps its drive, and so the app password, in
+    memory until it is removed, the account is back or the service ends.
   - Nothing is signalled for an account that changed while the service was not
     running, or whose drive was already closed, for example because it needed
     attention, when it was removed. The signal is sent once and not kept.
@@ -405,8 +439,35 @@ link.
   host, no user name or password, and no whitespace or control characters is
   returned. Anything else is `Failed`, and the address is not in the error or
   logged.
-- GVFS locations are not covered yet: the method takes local paths below a
-  cloud folder.
+- The method takes local paths below a cloud folder. A GVFS location has
+  `GetLocationWebUrl` instead.
+
+**GVFS locations (#3089).** A location is mapped only if the service knows the
+drive of the same account and the same item. The service maps it at the time of
+the call, against the drives open then, so a caller keeps no mapping that an
+account change could turn to another account.
+
+| GVFS location | Mapped |
+| --- | --- |
+| Nextcloud: `davs://` below the address of an account in GOA with its user (`dav://` for a loopback address) | Yes: the path below the address is the path in the account's drive |
+| The same files at another address, such as `remote.php/dav/files/<user id>` when GOA gives `remote.php/webdav` | No: it would need the user id, and the address is not the account's own |
+| A mount without a user in the URI, or with another user, server, port or scheme | No: it may be another account |
+| Nextcloud accounts without a drive: Files switched off, needing attention, accepting any certificate or otherwise skipped | No |
+| Other WebDAV servers, public link mounts | No: there is no account for them |
+| `google-drive://`, `onedrive://` | No: there is no engine for the provider |
+| `smb://`, `sftp://`, `ftp://` and all other schemes | No: there is no engine or account |
+
+- The URI's path is decoded one part at a time. A part that is empty, `.`, `..`,
+  holds an encoded slash or is not UTF-8 is refused, as are a query, a
+  fragment, a password, a backslash and whitespace. A refused or unmapped URI
+  is `InvalidPath`, and is not in the error or logged.
+- `ListLocations` tells the server's address and the user name to any program
+  that may call the service. GOA already tells them to such a program.
+- Only the address of the file's page is offered. Nothing creates, changes or
+  removes a share.
+- Limits: the Files plugin does not use these methods yet, so Files offers
+  nothing on a GVFS location. Tested only against the mock remote and the
+  stand-in for GOA, **not against a real GVfs mount**.
 
 **Web-only items (#1979).** Native Google Docs, Sheets and Slides have no bytes.
 The engine says which items are like that; the core knows no provider's types.
@@ -1111,6 +1172,8 @@ open call, not a file on disk.
 **Next slices**, in order:
 
 1. The choice to remove the folder of an account that was disabled or removed.
+   The service part is done (`ListUnsynced`, `RemoveFolder`). Next is the shell
+   dialog that lists the unsynced files and asks for a clear yes.
 2. A file watch that wakes the timer, so that a local change syncs soon.
 3. Placeholders on disk, and the document portal.
 4. Emblems and conflict notifications in Files.
@@ -1197,7 +1260,7 @@ For the service itself:
 - `crates/clouddrive/tests/contract.rs`: the interface on a private bus.
   CI records it as `G-CLOUDDRIVE-PLACEHOLDER`, `G-CLOUDDRIVE-PIN`,
   `G-CLOUDDRIVE-CONFLICT`, `G-CLOUDDRIVE-RESTART`, `G-CLOUDDRIVE-NEWFILE`,
-  `G-CLOUDDRIVE-WEB-URL`, `G-CLOUDDRIVE-VERSIONS`, `G-CLOUDDRIVE-SHARES`,
+  `G-CLOUDDRIVE-WEB-URL`, `G-CLOUDDRIVE-GVFS-URL`, `G-CLOUDDRIVE-VERSIONS`, `G-CLOUDDRIVE-SHARES`,
   `G-CLOUDDRIVE-WEB-ONLY`, `G-CLOUDDRIVE-WEB-OPEN`,
   `G-CLOUDDRIVE-FILES-MENU`, `G-CLOUDDRIVE-FILES-VERSIONS`,
   `G-CLOUDDRIVE-FILES-SHARES`, `G-CLOUDDRIVE-FILES-SEND`, `G-CLOUDDRIVE-WEBDAV`,

@@ -117,6 +117,15 @@
         diagnosis. Compass reads the same key on Tuna.
       </description>
     </key>
+    <key name="agent-offer-pending" type="b">
+      <default>false</default>
+      <summary>The welcome's agent offer is still to be made</summary>
+      <description>
+        Set by the welcome dialog when Flatpak's preinstall lists Agents but
+        it is not installed yet; cleared when the offer is made, or once
+        default-agent is set.
+      </description>
+    </key>
   </schema>
   <schema id="org.tuna.shell.wm" path="/org/tuna/shell/wm/">
     <key name="layout-mode" enum="org.tuna.shell.LayoutMode">

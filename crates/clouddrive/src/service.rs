@@ -10,6 +10,7 @@
 //! can come and go while it runs: [`accounts::follow`](crate::accounts::follow)
 //! adds and removes them.
 
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::io;
 use std::pin::pin;
@@ -27,8 +28,12 @@ use crate::engine::{Access, EngineError, Share, ShareKind, Version};
 use crate::pause::{Conditions, Pause, Reason};
 use crate::schedule::{Alarm, Schedule, Woken};
 
+mod location;
 mod recent;
+mod removal;
 mod search;
+
+pub(crate) use removal::Take;
 
 pub const NAME: &str = "org.tuna.CloudDrive";
 pub const PATH: &str = "/org/tuna/CloudDrive";
@@ -39,6 +44,8 @@ pub struct Folder {
     name: String,
     root: String,
     drive: Drive,
+    /// That of the account, if the drive is of one.
+    location: Option<location::Location>,
 }
 
 impl Folder {
@@ -47,7 +54,16 @@ impl Folder {
             name: name.into(),
             root: drive.root().to_string_lossy().into_owned(),
             drive,
+            location: None,
         }
+    }
+
+    /// The drive is of the account of `user` at the collection `address`, an
+    /// `https` address without a user, so its GVfs location maps to it.
+    #[must_use]
+    pub fn with_location(mut self, address: &str, user: &str) -> Self {
+        self.location = location::Location::new(address, user);
+        self
     }
 
     pub fn name(&self) -> &str {
@@ -79,6 +95,7 @@ pub enum Error {
     WebOnly(String),
     Offline(String),
     HeldChanged(String),
+    UnsyncedChanged(String),
     Failed(String),
 }
 
@@ -244,6 +261,8 @@ struct Shared {
     signalled: Mutex<Status>,
     /// The same for the reason of the pause. At first there is none.
     signalled_reason: Mutex<Option<Reason>>,
+    /// The closed folders that may be removed, by account ID. In memory only.
+    removable: Mutex<BTreeMap<String, Arc<removal::Removable>>>,
 }
 
 impl Shared {
@@ -260,6 +279,7 @@ impl Shared {
             state: Mutex::new(state),
             signalled: Mutex::new((Overall::UpToDate, 0)),
             signalled_reason: Mutex::default(),
+            removable: Mutex::default(),
         };
         *lock(&shared.signalled) = shared.overall();
         shared
@@ -310,6 +330,14 @@ impl Shared {
         lock(&self.state).entries.iter().find_map(|entry| {
             let relative = entry.served.folder.relative(path)?;
             Some((entry.served.clone(), relative.to_owned()))
+        })
+    }
+
+    /// The drive and the path in it of a GVfs URI.
+    fn locate(&self, uri: &str) -> Option<(Arc<Served>, String)> {
+        lock(&self.state).entries.iter().find_map(|entry| {
+            let relative = entry.served.folder.location.as_ref()?.relative(uri)?;
+            Some((entry.served.clone(), relative))
         })
     }
 
@@ -498,6 +526,29 @@ impl Service {
         }
     }
 
+    /// Lets `RemoveFolder` remove the folder of the account `id`, which was
+    /// closed because the account is gone. Keeps the drive until the folder
+    /// is removed or [kept](Self::keep).
+    pub(crate) fn offer_removal(&self, id: &str, served: Arc<Served>, take: removal::Take) {
+        let removable = removal::Removable::new(served, take);
+        lock(&self.shared.removable).insert(id.to_owned(), Arc::new(removable));
+    }
+
+    /// The account `id` is back: its folder may not be removed any more. Waits
+    /// for a move that has begun, not for a transfer.
+    pub(crate) fn keep(&self, id: &str) {
+        let removable = lock(&self.shared.removable).remove(id);
+        if let Some(removable) = removable {
+            removable.revoke();
+        }
+    }
+
+    /// As [`keep`](Self::keep), for all accounts.
+    pub(crate) fn keep_all(&self) {
+        let all = std::mem::take(&mut *lock(&self.shared.removable));
+        all.values().for_each(|removable| removable.revoke());
+    }
+
     /// Starts the thread that syncs a drive, until the alarm is stopped.
     fn start_worker(&self, served: &Arc<Served>, schedule: Schedule) -> io::Result<Arc<Alarm>> {
         let alarm = Arc::<Alarm>::default();
@@ -521,10 +572,21 @@ impl CloudDrive {
         emitter: SignalEmitter<'_>,
         work: impl FnOnce(&Drive, &str, Sink) -> Result<R, DriveError> + Send + 'static,
     ) -> Result<R, Error> {
+        self.on_found(move |shared| shared.find(&path), emitter, work)
+            .await
+    }
+
+    /// As `on_drive`, for the drive and path that `find` gives.
+    async fn on_found<R: Send + 'static>(
+        &self,
+        find: impl FnOnce(&Shared) -> Option<(Arc<Served>, String)> + Send + 'static,
+        emitter: SignalEmitter<'_>,
+        work: impl FnOnce(&Drive, &str, Sink) -> Result<R, DriveError> + Send + 'static,
+    ) -> Result<R, Error> {
         let shared = self.0.clone();
         let emitter = emitter.into_owned();
         let result = blocking::unblock(move || {
-            let (served, relative) = shared.find(&path).ok_or(DriveError::InvalidPath)?;
+            let (served, relative) = find(&shared).ok_or(DriveError::InvalidPath)?;
             shared.signalling(&served, &emitter, |drive, sink| {
                 work(drive, &relative, sink)
             })
@@ -554,6 +616,27 @@ impl CloudDrive {
         folders
             .map(|folder| (folder.name.clone(), folder.root.clone()))
             .collect()
+    }
+
+    /// The GVfs URI of each drive's account, ending in `/`.
+    async fn list_locations(&self) -> Vec<String> {
+        let state = lock(&self.0.state);
+        let folders = state.entries.iter().map(|entry| &entry.served.folder);
+        folders
+            .filter_map(|folder| Some(folder.location.as_ref()?.uri()))
+            .collect()
+    }
+
+    /// `GetWebUrl` of the file at a GVfs URI below one of `ListLocations`. Any
+    /// other URI is `InvalidPath`.
+    async fn get_location_web_url(
+        &self,
+        uri: String,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+    ) -> Result<String, Error> {
+        let find = move |shared: &Shared| shared.locate(&uri);
+        self.on_found(find, emitter, |drive, path, _| drive.web_url(path))
+            .await
     }
 
     /// The files of the folder `root` that are held because they may belong to
@@ -589,6 +672,22 @@ impl CloudDrive {
             Ok::<_, DriveError>(())
         });
         Ok(result.await?)
+    }
+
+    /// The files of the folder `root` that are not known to be on the server,
+    /// sorted. Only for a folder that `RemoveFolder` can remove.
+    async fn list_unsynced(&self, root: String) -> Result<Vec<String>, Error> {
+        let shared = self.0.clone();
+        blocking::unblock(move || removal::list(&shared, &root)).await
+    }
+
+    /// Moves the folder `root`, closed because its account was removed or has
+    /// Files switched off, to the Trash. `unsynced` must be what
+    /// `ListUnsynced` returns, so that nobody trashes files that are only here
+    /// without having been told which.
+    async fn remove_folder(&self, root: String, unsynced: Vec<String>) -> Result<(), Error> {
+        let shared = self.0.clone();
+        blocking::unblock(move || removal::remove(&shared, &root, unsynced)).await
     }
 
     /// The files of the open drives that were modified last, the newest first,

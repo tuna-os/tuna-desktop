@@ -26,7 +26,7 @@ use crate::tree::RelPath;
 use crate::webdav::{checked_address, WebDav};
 
 mod follow;
-pub use follow::{follow, Following, SETTLE};
+pub use follow::{follow, follow_with_trash, Following, Trash, SETTLE};
 
 const BUS_NAME: &str = "org.gnome.OnlineAccounts";
 const MANAGER_PATH: &str = "/org/gnome/OnlineAccounts";
@@ -304,9 +304,15 @@ fn open_drive(
         None => names.make_folder(id).map_err(|_| Reason::Local)?,
     };
     let (root, identity) = (names.home.join(&name), account.identity());
-    let store = names.state.join(format!("drive-{id}.json"));
+    let store = names.state.join(store_name(id));
     let drive = Drive::with_store(&root, Arc::new(engine), &store, &identity);
-    Ok(Folder::new(name, drive.map_err(|_| Reason::Local)?))
+    let folder = Folder::new(name, drive.map_err(|_| Reason::Local)?);
+    Ok(folder.with_location(account.address.as_str(), &account.user))
+}
+
+/// The file in the state folder with the store of the account's drive.
+fn store_name(id: &str) -> String {
+    format!("drive-{id}.json")
 }
 
 /// It becomes part of a file name.
@@ -429,6 +435,18 @@ impl Names {
             return Err(error);
         }
         Ok(name)
+    }
+
+    /// Drops the store of the account's drive and forgets its folder, so that
+    /// the account gets a new one. In this order: a kept name without a folder
+    /// opens nothing, but a kept store would be trusted for a new folder.
+    fn forget(&mut self, id: &str) -> io::Result<()> {
+        match std::fs::remove_file(self.state.join(store_name(id))) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+            _ => {}
+        }
+        self.folders.remove(id);
+        self.save()
     }
 
     fn save(&self) -> io::Result<()> {

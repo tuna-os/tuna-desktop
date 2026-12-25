@@ -253,9 +253,11 @@ requires.
             `org.tunaos.Identity1`. Its gate is `G-ASSIST-SERVICE`.
           - **3b-ii-b** (built): the helper side: browse, choose and pair. Its
             gate is `G-ASSIST-SERVICE-HELPER`.
-        - **3c**: installation and the capture proof on an isolated network:
-          two instances pair, a wrong code does not, and no relay is
-          contacted.
+        - **3c-i** (built): the capture proof on an isolated network, with
+          nothing installed: two instances pair, a wrong code does not, and no
+          relay is contacted. Its gate is `G-ASSIST-NET-*`.
+        - **3c-ii**: installation. The check of NAT traversal against a
+          malicious peer is still open and is required first.
 2. **Consent and view-only.** The host asks for consent, the portal
    grants ScreenCast only, and the helper sees the screen through the
    existing stack. Lock and Stop revoke it. The gate extends the

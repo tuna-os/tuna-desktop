@@ -3835,16 +3835,24 @@ tour_gone "Super+Shift+T" "$tour_count"
 # From the shortcuts overlay, by keyboard alone: Shift+Tab goes from the
 # search entry round to the footer's button.
 tour_from_overlay() {
+    overlay_mark="$(log_mark)"
     xdotool key super+question
     # Apart from the button (#3084): a key that opened nothing is another fault.
     cstate 'any(.layers[]; .namespace == "tuna-shortcuts")' "shortcuts overlay for the tour" || {
         scrot -o "$ARTIFACTS/24o-scroll-tour-shortcuts.png" >/dev/null || true
-        fail G-SCROLL-TOUR "Super+? did not open the shortcuts overlay"
+        # Which step was lost (#2980): the key or the opening.
+        overlay_keys="$(tail -c +"$((overlay_mark + 1))" "$LOG" | grep -c 'show-keyboard-shortcuts key' || true)"
+        overlay_opens="$(tail -c +"$((overlay_mark + 1))" "$LOG" | grep -c 'keyboard shortcuts overlay open' || true)"
+        notify_fail G-SCROLL-TOUR "Super+? did not open the shortcuts overlay (since Super+?: key lines $overlay_keys, open lines $overlay_opens)"
     }
     a11y_until "$ARTIFACTS/a11y-scroll-tour-shortcuts.json" \
         'any(.[]; .showing and .name == "Keyboard Shortcuts") and any(.[]; .showing and .name == "Take the Scrolling Tour")' || {
         scrot -o "$ARTIFACTS/24o-scroll-tour-shortcuts.png" >/dev/null || true
-        fail G-SCROLL-TOUR "the shortcuts overlay does not show Take the Scrolling Tour"
+        overlay_keys="$(tail -c +"$((overlay_mark + 1))" "$LOG" | grep -c 'show-keyboard-shortcuts key' || true)"
+        overlay_opens="$(tail -c +"$((overlay_mark + 1))" "$LOG" | grep -c 'keyboard shortcuts overlay open' || true)"
+        overlay_title="$(jq 'any(.[]; .showing and .name == "Keyboard Shortcuts")' "$ARTIFACTS/a11y-scroll-tour-shortcuts.json" || true)"
+        overlay_button="$(jq 'any(.[]; .showing and .name == "Take the Scrolling Tour")' "$ARTIFACTS/a11y-scroll-tour-shortcuts.json" || true)"
+        notify_fail G-SCROLL-TOUR "the shortcuts overlay does not show Take the Scrolling Tour (since Super+?: key lines $overlay_keys, open lines $overlay_opens, Keyboard Shortcuts showing $overlay_title, button showing $overlay_button)"
     }
     xdotool key shift+Tab
     a11y_until "$ARTIFACTS/a11y-scroll-tour-shortcuts-focus.json" \
