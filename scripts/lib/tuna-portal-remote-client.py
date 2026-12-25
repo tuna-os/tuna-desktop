@@ -259,6 +259,20 @@ elif mode == 'modifiers':
         if {'CapsLockState', 'NumLockState'} & set(properties):
             raise RuntimeError('GetAll gave a foreign caller the lock state')
     print('remote lock state: foreign reads denied', flush=True)
+    # R-REMOTE-KEYMAP: nor set the session's keymap or read it.
+    for path in paths:
+        for interface_name, method, args in (
+                ('org.gnome.Mutter.RemoteDesktop.Session', 'SetKeymap', GLib.Variant('(a{sv})', ({},))),
+                ('org.freedesktop.DBus.Properties', 'Get',
+                 GLib.Variant('(ss)', ('org.gnome.Mutter.RemoteDesktop.Session', 'CurrentKeymap')))):
+            try:
+                mutter(path, interface_name, method, args)
+            except GLib.Error as error:
+                remote = Gio.DBusError.get_remote_error(error)
+                if remote != 'org.freedesktop.DBus.Error.AccessDenied':
+                    raise RuntimeError(method + ' refused with ' + str(remote) + ', not AccessDenied')
+            else: raise RuntimeError('a foreign caller reached the keymap with ' + method)
+    print('remote keymap: foreign SetKeymap and CurrentKeymap denied', flush=True)
     reply, fds = bus.call_with_unix_fd_list_sync('org.freedesktop.portal.Desktop', '/org/freedesktop/portal/desktop',
         interface, 'ConnectToEIS', GLib.Variant('(oa{sv})', (session, {})), None,
         Gio.DBusCallFlags.NONE, 30000, None, None)

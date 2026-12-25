@@ -22,6 +22,7 @@ use smithay::wayland::seat::WaylandFocus;
 use smithay::wayland::tablet_manager::{TabletDescriptor, TabletPadDescriptor};
 use tuna_compositor::focus_policy::{FocusMode, FocusPolicy};
 use tuna_compositor::layer::OVERVIEW_NAMESPACE;
+use tuna_compositor::mutter::remote_keymap::{KeymapChange, KeymapError};
 use tuna_compositor::strip_swipe::SwipeTuning;
 use tuna_compositor::tablet::TabletEvent;
 use tuna_compositor::window_rules::WindowRules;
@@ -7313,6 +7314,40 @@ fn another_workspaces_strip_is_laid_out_at_its_own_view() {
     assert_eq!(overview, vec![(1, -616), (1, 16), (1, 648)]);
 }
 
+/// ADR 0019: each strip owns its drawn view and animation. Switching
+/// workspace must not slide one strip's view in from another's offset, and
+/// a strip left mid-animation still settles.
+#[test]
+fn each_workspace_strip_keeps_its_own_drawn_view() {
+    let mut f = three_windows();
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_c)));
+    while f.manager.step_strip_view(1.0 / 60.0) {}
+    let first = f.manager.strip_offset();
+    assert_ne!(first, 0.0);
+
+    // Workspace 1 is the empty one after the windows.
+    assert!(f.manager.switch_relative(&mut f.comp.state, 1));
+    assert_eq!(f.manager.strip_offset(), 0.0);
+    assert_eq!(f.manager.strip_view(), 0.0, "workspace 0's view slid in");
+
+    // Back again, then leave while the view is still on its way.
+    assert!(f.manager.switch_relative(&mut f.comp.state, -1));
+    assert_eq!(f.manager.strip_view(), first);
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+    f.manager.step_strip_view(1.0 / 60.0);
+    f.manager.step_strip_view(1.0 / 60.0);
+    assert_ne!(f.manager.strip_view(), f.manager.strip_offset());
+    assert!(f.manager.switch_relative(&mut f.comp.state, 1));
+    assert_eq!(f.manager.strip_view(), 0.0);
+    assert!(
+        f.manager.strip_animating(),
+        "a hidden strip is still moving"
+    );
+    while f.manager.step_strip_view(1.0 / 60.0) {}
+    assert!(!f.manager.strip_animating());
+}
+
 #[test]
 fn scroll_view_offset_is_restored_per_workspace() {
     let mut f = three_windows();
@@ -9075,14 +9110,112 @@ fn strip_columns_are_paced_by_the_strips_output() {
     assert!(at.x < 1280, "{at:?}");
 }
 
-/// Maximizing a column that lies on the neighbouring output keeps it on the
-/// strip's output, which it is on (ADR 0019 slice 2).
+/// Maximizing a floating dialog of a column that lies on the neighbouring
+/// output keeps it on the strip's output, which it is on (ADR 0019 slice 2).
 #[test]
-fn strip_columns_maximize_on_the_strips_output() {
+fn strip_column_dialogs_maximize_on_the_strips_output() {
     let mut f = strip_overflowing_right((1024, 768));
-    assert!(f.manager.set_maximized(&mut f.comp.state, f.id_c, true));
-    let maximized = f.manager.geometry(f.id_c).unwrap();
+    let qh = f.queue_c.handle();
+    let surface = f
+        .client_c
+        .compositor
+        .as_ref()
+        .unwrap()
+        .create_surface(&qh, ());
+    let base = f.client_c.xdg_base.as_ref().unwrap();
+    let xdg = base.get_xdg_surface(&surface, &qh, ());
+    let top = xdg.get_toplevel(&qh, ());
+    top.set_title("dialog".into());
+    top.set_parent(f.client_c.toplevel.as_ref());
+    surface.commit();
+    sync_three(&mut f);
+    f.manager.reconcile(&mut f.comp.state);
+    let dialog = f
+        .manager
+        .model()
+        .windows()
+        .find(|window| window.title == "dialog")
+        .unwrap()
+        .id;
+    assert_eq!(
+        f.manager.window_layout(dialog),
+        Some(WindowLayout::Floating)
+    );
+    // Back to the strip's start, the parent on the secondary again.
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+    f.manager.reconcile(&mut f.comp.state);
+    assert!(!f.manager.step_strip_view(0.0));
+    let column = f.manager.geometry(f.id_c).unwrap();
+    assert!(column.loc.x >= 1280, "{column:?}");
+    let at = f.manager.geometry(dialog).unwrap();
+    assert!(f
+        .manager
+        .move_window(dialog, column.loc.x - at.loc.x, column.loc.y - at.loc.y));
+    assert!(f.manager.geometry(dialog).unwrap().loc.x >= 1280);
+
+    assert!(f.manager.set_maximized(&mut f.comp.state, dialog, true));
+    let maximized = f.manager.geometry(dialog).unwrap();
     assert!(maximized.loc.x + maximized.size.w <= 1280, "{maximized:?}");
+}
+
+/// The visual bell of a column is cut to the strip's output, and a column
+/// lying wholly past it flashes nowhere (ADR 0019 slice 2).
+#[test]
+fn strip_column_bell_flashes_stay_off_the_neighbouring_output() {
+    let f = strip_overflowing_right((1024, 768));
+    let column = f.manager.geometry(f.id_c).unwrap();
+    assert_eq!(f.manager.flash_rect(f.id_c, column), None);
+    let crossing = Rectangle::new((1180, 100).into(), (300, 200).into());
+    assert_eq!(
+        f.manager.flash_rect(f.id_c, crossing),
+        Some(Rectangle::new((1180, 100).into(), (100, 200).into()))
+    );
+    // A window off the strip is not cut.
+    assert_eq!(f.manager.flash_rect(f.id_b, column), Some(column));
+}
+
+/// The app of `id` asks to activate it with a token that may not take
+/// focus, so it demands attention instead.
+fn demand_attention(f: &mut ThreeFixture, id: u64) {
+    use smithay::wayland::xdg_activation::{
+        XdgActivationHandler, XdgActivationToken, XdgActivationTokenData,
+    };
+    let surface = f.manager.surface_of(id).unwrap();
+    let token = XdgActivationToken::from(format!("refused-{id}"));
+    f.comp
+        .state
+        .token_created(token.clone(), XdgActivationTokenData::default());
+    f.comp
+        .state
+        .request_activation(token, XdgActivationTokenData::default(), surface);
+    f.manager.reconcile(&mut f.comp.state);
+}
+
+/// A column lying on the neighbouring output obscures no window there, and
+/// is itself obscured, showing nowhere (ADR 0019 slice 2).
+#[test]
+fn strip_columns_obscure_only_what_they_show_on() {
+    use tuna_shell_control::WindowAction;
+    let mut f = strip_overflowing_right((1024, 768));
+    let column = f.manager.geometry(f.id_c).unwrap();
+    let floating = f.manager.geometry(f.id_b).unwrap();
+    assert!(f.manager.move_window(
+        f.id_b,
+        column.loc.x + 10 - floating.loc.x,
+        column.loc.y + 10 - floating.loc.y
+    ));
+    for id in [f.id_b, f.id_c] {
+        assert!(f
+            .manager
+            .window_action(&mut f.comp.state, id, WindowAction::Raise));
+    }
+    assert_eq!(f.manager.stacking_order().last(), Some(&f.id_c));
+
+    let (id_b, id_c) = (f.id_b, f.id_c);
+    demand_attention(&mut f, id_b);
+    assert!(!f.manager.demands_attention(id_b), "nothing covers it");
+    demand_attention(&mut f, id_c);
+    assert!(f.manager.demands_attention(id_c), "it shows nowhere");
 }
 
 /// The close dialog of a column lying on the neighbouring output belongs
@@ -10477,6 +10610,189 @@ fn keymap_reload_keeps_num_lock_and_the_active_layout() {
     // Num Lock off again, through the same locked-modifier path.
     f.manager.set_num_lock(&mut f.comp.state, false);
     assert_eq!(f.manager.keyboard_num_lock(), Some(false));
+}
+
+/// A RemoteDesktop session's keymap as grd sends it: a full XKB text keymap.
+fn xkb_text(layout: &str) -> String {
+    use smithay::input::keyboard::xkb;
+    let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
+    xkb::Keymap::new_from_names(
+        &context,
+        "",
+        "",
+        layout,
+        "",
+        None,
+        xkb::KEYMAP_COMPILE_NO_FLAGS,
+    )
+    .unwrap()
+    .get_as_string(xkb::KEYMAP_FORMAT_TEXT_V1)
+}
+
+fn remote_set(layout: &str, index: u32, lock: bool) -> KeymapChange {
+    KeymapChange::Set {
+        keymap: xkb_text(layout),
+        layout: index,
+        lock,
+    }
+}
+
+fn layout_name(f: &mut Fixture) -> String {
+    f.manager.active_layout_name(&mut f.comp.state).unwrap()
+}
+
+fn user_sources(f: &mut Fixture, layout: &str) {
+    let settings = tuna_shell_control::InputSettings {
+        xkb_layout: layout.into(),
+        ..Default::default()
+    };
+    f.manager
+        .apply_keyboard_settings(&mut f.comp.state, &settings);
+}
+
+/// mutter 51 `SetKeymap`, `SetKeymapLayoutIndex` and the reset, on the seat.
+#[test]
+fn a_remote_keymap_is_set_indexed_and_reset() {
+    let mut f = two_windows();
+    user_sources(&mut f, "us,de");
+    f.manager.set_input_source(&mut f.comp.state, 1);
+    f.manager.set_num_lock(&mut f.comp.state, true);
+    let generation = f.manager.keymap_generation();
+    assert_eq!(f.manager.remote_keymap_session(), None);
+    assert_eq!(
+        f.manager
+            .change_remote_keymap(&mut f.comp.state, 1, KeymapChange::Layout(0)),
+        Err(KeymapError::NotCurrent),
+        "no keymap set yet"
+    );
+
+    f.manager
+        .change_remote_keymap(&mut f.comp.state, 1, remote_set("fr,es", 1, false))
+        .unwrap();
+    assert_eq!(f.manager.remote_keymap_session(), Some(1));
+    assert!(f.manager.keymap_generation() > generation);
+    assert_eq!(layout_name(&mut f), "Spanish");
+    assert_eq!(f.manager.keyboard_num_lock(), Some(true));
+    assert_eq!(f.manager.take_input_source_change(&mut f.comp.state), None);
+
+    for (session, index, error) in [
+        (2, 0, KeymapError::NotCurrent),
+        (1, 2, KeymapError::LayoutRange),
+    ] {
+        assert_eq!(
+            f.manager
+                .change_remote_keymap(&mut f.comp.state, session, KeymapChange::Layout(index)),
+            Err(error)
+        );
+        assert_eq!(layout_name(&mut f), "Spanish");
+    }
+    f.manager
+        .change_remote_keymap(&mut f.comp.state, 1, KeymapChange::Layout(0))
+        .unwrap();
+    assert_eq!(layout_name(&mut f), "French");
+
+    f.manager
+        .change_remote_keymap(&mut f.comp.state, 1, KeymapChange::Reset)
+        .unwrap();
+    assert_eq!(f.manager.remote_keymap_session(), None);
+    assert_eq!(layout_name(&mut f), "German", "the user's source returns");
+    assert_eq!(f.manager.keyboard_num_lock(), Some(true));
+    assert_eq!(f.manager.take_input_source_change(&mut f.comp.state), None);
+}
+
+/// Session end and lock release only the named session's keymap, or any.
+#[test]
+fn releasing_a_remote_keymap_restores_the_users() {
+    let mut f = two_windows();
+    let before = layout_name(&mut f);
+    f.manager
+        .change_remote_keymap(&mut f.comp.state, 1, remote_set("fr", 0, true))
+        .unwrap();
+    assert!(!f.manager.release_remote_keymap(&mut f.comp.state, Some(2)));
+    assert_eq!(layout_name(&mut f), "French");
+    assert!(f.manager.release_remote_keymap(&mut f.comp.state, Some(1)));
+    assert_eq!(layout_name(&mut f), before, "no settings: as before");
+
+    user_sources(&mut f, "de");
+    f.manager
+        .change_remote_keymap(&mut f.comp.state, 1, remote_set("fr", 0, false))
+        .unwrap();
+    assert!(f.manager.release_remote_keymap(&mut f.comp.state, None));
+    assert_eq!(layout_name(&mut f), "German");
+    assert!(!f.manager.release_remote_keymap(&mut f.comp.state, None));
+}
+
+/// Settings xkb refuses cannot leave a remote keymap behind.
+#[test]
+fn releasing_restores_the_earlier_keymap_when_the_settings_do_not_compile() {
+    let mut f = two_windows();
+    let before = layout_name(&mut f);
+    f.manager
+        .change_remote_keymap(&mut f.comp.state, 1, remote_set("fr", 0, true))
+        .unwrap();
+    user_sources(&mut f, "no-such-layout");
+    assert!(f.manager.release_remote_keymap(&mut f.comp.state, None));
+    assert_eq!(layout_name(&mut f), before);
+}
+
+/// `lock-keymap` holds the seat against other sessions, settings and layout
+/// switching; releasing it applies the latest settings.
+#[test]
+fn a_locked_remote_keymap_outlasts_local_changes_until_released() {
+    let mut f = two_windows();
+    user_sources(&mut f, "us,de");
+    f.manager
+        .change_remote_keymap(&mut f.comp.state, 1, remote_set("fr,es", 0, true))
+        .unwrap();
+    for change in [remote_set("de", 0, false), KeymapChange::Reset] {
+        assert_eq!(
+            f.manager.change_remote_keymap(&mut f.comp.state, 2, change),
+            Err(KeymapError::LockedByOther)
+        );
+    }
+    user_sources(&mut f, "us,ru");
+    f.manager.switch_input_source(&mut f.comp.state, false);
+    assert!(!f.manager.input_source_differs(&mut f.comp.state, 1));
+    f.manager.set_input_source(&mut f.comp.state, 1);
+    assert_eq!(layout_name(&mut f), "French");
+    assert_eq!(f.manager.remote_keymap_session(), Some(1));
+
+    f.manager
+        .change_remote_keymap(&mut f.comp.state, 1, KeymapChange::Reset)
+        .unwrap();
+    assert_eq!(
+        layout_name(&mut f),
+        "Russian",
+        "the new sources, at the source chosen while locked"
+    );
+}
+
+/// Without `lock-keymap` the user takes the keymap back, by settings or by
+/// switching the input source; the shell naming its current one does not.
+#[test]
+fn local_changes_replace_an_unlocked_remote_keymap() {
+    let mut f = two_windows();
+    user_sources(&mut f, "us,de");
+    let set = |f: &mut Fixture| {
+        f.manager
+            .change_remote_keymap(&mut f.comp.state, 1, remote_set("fr", 0, false))
+            .unwrap();
+    };
+    set(&mut f);
+    f.manager.set_input_source(&mut f.comp.state, 0);
+    assert_eq!(layout_name(&mut f), "French");
+    f.manager.set_input_source(&mut f.comp.state, 1);
+    assert_eq!(layout_name(&mut f), "German");
+    assert_eq!(f.manager.remote_keymap_session(), None);
+
+    set(&mut f);
+    f.manager.switch_input_source(&mut f.comp.state, false);
+    assert_eq!(layout_name(&mut f), "English (US)");
+
+    set(&mut f);
+    user_sources(&mut f, "de");
+    assert_eq!(layout_name(&mut f), "German");
+    assert_eq!(f.manager.remote_keymap_session(), None);
 }
 
 wayland_client::delegate_noop!(Client: ignore XdgWmDialogV1);
@@ -13713,6 +14029,25 @@ fn strip_edge_preview_is_only_for_fully_off_screen_columns_in_the_strip() {
     chord3(&mut f, &chord);
     // Outside scroll mode there is no strip.
     assert!(f.manager.set_scroll(&mut f.comp.state, false));
+    assert_eq!(edge_preview_at(&mut f, (1279.0, 400.0)), None);
+}
+
+/// A column lying on a neighbouring output is not shown there, so it has
+/// its edge preview; one still partly on the strip's output has none.
+#[test]
+fn strip_edge_preview_shows_a_column_clipped_at_a_neighbouring_output() {
+    let mut f = edge_preview_strip();
+    f.comp.state.add_output("secondary", None, 1024, 768);
+    f.comp.state.set_output_location("secondary", (1280, 0));
+    f.manager.reapply_derived_layouts(&mut f.comp.state);
+    while f.manager.step_strip_view(1.0 / 60.0) {}
+    let c = f.id_c;
+    assert_eq!(rects3(&f)[2].loc.x, 1280);
+    assert_eq!(
+        edge_preview_at(&mut f, (1279.0, 400.0)),
+        Some((c, (1188, 345, 92, 110)))
+    );
+    assert!(f.manager.scroll_strip_view(&mut f.comp.state, 100.0));
     assert_eq!(edge_preview_at(&mut f, (1279.0, 400.0)), None);
 }
 

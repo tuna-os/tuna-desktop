@@ -65,7 +65,7 @@ impl Hover {
             thumbnail: layout
                 .thumbnails
                 .iter()
-                .find(|t| t.rect.to_f64().contains(pos))
+                .find(|t| t.targetable() && t.rect.to_f64().contains(pos))
                 .map(|t| t.workspace),
             window: layout
                 .previews
@@ -517,6 +517,7 @@ mod tests {
             active: false,
             alpha: 1.0,
             settled: (100, 60).into(),
+            leaving: false,
         };
         layout.thumbnails.push(thumb);
         // A miniature inside the strip, and a card preview below it.
@@ -526,5 +527,9 @@ mod tests {
         assert_eq!(at(20, 20).window, None);
         assert_eq!(at(20, 20).thumbnail, Some(0));
         assert_eq!(at(20, 250).window, Some(2));
+        // A faded-out thumbnail is not hovered.
+        layout.thumbnails[0].alpha = 0.0;
+        let faded = Hover::in_overview(&layout, (20.0, 20.0).into(), false);
+        assert_eq!(faded.thumbnail, None);
     }
 }

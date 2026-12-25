@@ -352,6 +352,7 @@ gtk-shell	assertions.txt	G-SCROLL-TABS
 gtk-shell	assertions.txt	G-SCROLL-TOP-BAR
 gtk-shell	assertions.txt	G-SCROLL-TOUR
 gtk-shell	assertions.txt	G-SCROLL-TOUR-OFFER
+gtk-shell	assertions.txt	G-SCROLL-TOUR-POINTER
 gtk-shell	assertions.txt	G-SCROLL-VERTICAL-SLIDE
 gtk-shell	assertions.txt	G-SCROLL-WHEEL
 gtk-shell	assertions.txt	G-SCROLL-WINDOWED-FULLSCREEN
@@ -414,6 +415,7 @@ gtk-shell	assertions.txt	G-TRANSIENT-OFF
 gtk-shell	assertions.txt	G-TRANSIENT-OPEN-CLOCK
 gtk-shell	assertions.txt	G-TRANSIENT-OSD-CLOCK
 gtk-shell	assertions.txt	G-TRANSIENT-OSD-LEVEL-CLOCK
+gtk-shell	assertions.txt	G-TRANSIENT-POPUP-SUBMENU-CLOCK
 gtk-shell	assertions.txt	G-TRANSIENT-SETTLE
 gtk-shell	assertions.txt	G-TRAY
 gtk-shell	assertions.txt	G-TRAY-AYATANA
@@ -1337,6 +1339,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-TABS
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-TOP-BAR
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-TOUR
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-TOUR-OFFER
+tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-TOUR-POINTER
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-VERTICAL-SLIDE
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-WHEEL
 tuna-deb-installed-proof	controls/assertions.txt	G-SCROLL-WINDOWED-FULLSCREEN
@@ -1397,6 +1400,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-TRANSIENT-OFF
 tuna-deb-installed-proof	controls/assertions.txt	G-TRANSIENT-OPEN-CLOCK
 tuna-deb-installed-proof	controls/assertions.txt	G-TRANSIENT-OSD-CLOCK
 tuna-deb-installed-proof	controls/assertions.txt	G-TRANSIENT-OSD-LEVEL-CLOCK
+tuna-deb-installed-proof	controls/assertions.txt	G-TRANSIENT-POPUP-SUBMENU-CLOCK
 tuna-deb-installed-proof	controls/assertions.txt	G-TRANSIENT-SETTLE
 tuna-deb-installed-proof	controls/assertions.txt	G-TRAY
 tuna-deb-installed-proof	controls/assertions.txt	G-TRAY-AYATANA

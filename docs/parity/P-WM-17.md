@@ -9,6 +9,7 @@
 **Tests:**
 
 - cargo:scroll_view_offset_is_restored_per_workspace
+- cargo:each_workspace_strip_keeps_its_own_drawn_view
 - proof:G-SCROLL-WORKSPACE-VIEW
 - proof:G-SCROLL-VERTICAL-SLIDE
 - proof:G-SCROLL-SWIPE
@@ -31,7 +32,10 @@
 - cargo:strip_columns_take_no_placement_room_on_the_neighbouring_output
 - cargo:strip_columns_do_not_reach_the_neighbouring_outputs_panel_or_cover_it
 - cargo:strip_columns_are_paced_by_the_strips_output
-- cargo:strip_columns_maximize_on_the_strips_output
+- cargo:strip_column_dialogs_maximize_on_the_strips_output
+- cargo:strip_column_bell_flashes_stay_off_the_neighbouring_output
+- cargo:strip_columns_obscure_only_what_they_show_on
+- cargo:strip_edge_preview_shows_a_column_clipped_at_a_neighbouring_output
 - cargo:strip_close_dialogs_belong_to_the_strips_output
 - cargo:a_vertical_swipe_takes_niris_300_units_and_a_sideways_one_gnomes_400
 - cargo:a_swipes_release_uses_the_distance_of_its_axis
@@ -46,6 +50,7 @@
 
 Scroll mode stores strip offsets per workspace, restores them when switching back, and keeps each offset with its workspace when insertion shifts indices.
 The desktop proof runs the workspace-view regression.
+Each strip also has its own drawn position and animation, so a switch does not slide one workspace's view in from another's, and a strip left mid-animation settles (part of `docs/adr/0019-scroll-mode-output-model.md` slice 3).
 Key, wheel and vertical-swipe switches slide vertically by the output's height plus a tenth; a sideways workspace swipe keeps GNOME's sideways slide (`docs/adr/0016-scroll-mode-vertical-workspaces.md`).
 A vertical desktop swipe takes niri's 300 touchpad units per workspace, a sideways one GNOME's 400.
 The strip, its edge preview included, is on the primary output wherever that output is, and its view moves with the columns to a new primary (`docs/adr/0019-scroll-mode-output-model.md` slice 1). H-SCROLL-ORIGIN shows it on three vkms connectors with B primary to the right of A. A strip column and its dialogs are drawn and take input only on the primary, and do not count as windows of the output their rectangle reaches (slice 2); H-SCROLL-CLIP shows that a click there does not focus them. Other outputs have no strip of their own yet.

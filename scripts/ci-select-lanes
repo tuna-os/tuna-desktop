@@ -290,6 +290,9 @@ CODE_OWNED = [
     ("crates/compositor/src/mutter/remote_eis.rs", ["remote-security"]),
     # R-REMOTE-LOCKSTATE: the lock state a foreign caller may not read.
     ("crates/compositor/src/mutter/remote_desktop.rs", ["remote-security"]),
+    # R-REMOTE-KEYMAP: the session keymap members, on the bus and the seat.
+    ("crates/compositor/src/mutter/remote_keymap.rs", ["remote-security"]),
+    ("crates/compositor/src/windows/remote_keymap.rs", ["remote-security"]),
     ("crates/compositor/src/runtime/display.rs", ["hotplug"]),
     ("crates/shell-gtk/src/lock.rs", ["hotplug"]),
     # Touchpad gestures (P-IN-02) through real libinput: only
