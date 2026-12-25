@@ -4600,6 +4600,12 @@ read -r sp_x sp_y sp_way <<EOF2
 $(sp_edge)
 EOF2
 [ -n "$sp_way" ] || mtp_fail "neither side edge of the widened window is on screen"
+# The compositor's own resize cursor shows beside a full-width column.
+sp_cursor=e-resize
+[ "$sp_way" = 1 ] || sp_cursor=w-resize
+xdotool mousemove --window "$WID" "$sp_x" "$sp_y"
+cstate ".cursor.source == \"grab\" and .cursor.name == \"$sp_cursor\"" "resize cursor beside the column" ||
+    mtp_fail "no $sp_cursor cursor at $sp_x,$sp_y beside the column: $(jq -c .cursor "$CSTATE"); under the pointer there: $(sp_under "$sp_x" "$sp_y")"
 drag "$sp_x" "$sp_y" $((sp_x - sp_way * 200)) "$sp_y"
 cstate ".focused_rect[2] < $sp_width" "column narrowed by its edge" || {
     sp_side=right

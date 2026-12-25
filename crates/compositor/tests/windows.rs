@@ -14162,6 +14162,9 @@ fn full_width_strip_column_is_resized_by_the_gap_beside_it() {
         let to = (x + sign * 200.0, 416.0);
         f.manager
             .pointer_motion(&mut f.comp.state, to.into(), time + 2);
+        // The column is no longer full width: the cursor is the grab's.
+        assert!(!f.manager.is_maximized(a));
+        assert!(f.manager.hover_cursor(&f.comp.state).is_some(), "at {x}");
         left_button(&mut f, false, time + 3);
         assert_eq!(width(&f), 1048, "dragged from {x}");
         assert!(!f.manager.is_maximized(a));
@@ -14310,7 +14313,6 @@ fn a_blocked_parent_is_not_resized_by_the_gap_beside_it() {
     f.manager.step_strip_view(0.0);
     // Focus elsewhere, so that the press has to bring the dialog forward.
     assert!(f.manager.focus(&mut f.comp.state, Some(b)));
-    assert!(f.manager.focus(&mut f.comp.state, Some(child)));
     f.manager.step_strip_view(0.0);
     let frame = f.manager.geometry(a).unwrap();
     assert_eq!(frame.size.w, 1248);
@@ -14323,6 +14325,7 @@ fn a_blocked_parent_is_not_resized_by_the_gap_beside_it() {
     assert!(!f.manager.grab_active());
     f.manager
         .pointer_motion(&mut f.comp.state, (x - 200.0, y).into(), 10_002);
+    assert!(pointer_enters(&mut f, a), "the press is consumed");
     left_button(&mut f, false, 10_003);
     assert_eq!(width_of(&f, a), 1248);
     assert_eq!(f.manager.model().focused(), Some(child));
@@ -14354,30 +14357,108 @@ fn a_press_in_the_gap_beside_a_full_width_column_pings_its_client() {
     assert_eq!(f.client_a.pings.len(), pings + 1);
 }
 
-/// A window of one size has no resize border, and no resize cursor.
-#[test]
-fn a_fixed_size_full_width_column_has_no_border_in_the_gap() {
+/// With the button still down, move onto window `id`: whether the pointer
+/// enters it. A press the compositor left to the seat, on no surface, holds
+/// the pointer off every surface until the release.
+fn pointer_enters(f: &mut ThreeFixture, id: u64) -> bool {
+    let frame = f.manager.geometry(id).unwrap();
+    let at = (
+        // Clear of a dialog in the window's middle.
+        f64::from(frame.loc.x + 50),
+        f64::from(frame.loc.y + frame.size.h / 2),
+    );
+    f.manager
+        .pointer_motion(&mut f.comp.state, at.into(), 10_002);
+    f.comp.state.pointer_focused()
+}
+
+/// `strip3` with A full width and, per axis, the only size it accepts.
+/// Returns A's frame.
+fn fixed_full_column(
+    fixed_width: bool,
+    fixed_height: bool,
+) -> (ThreeFixture, Rectangle<i32, Logical>) {
     let mut f = strip3();
     let a = f.id_a;
     full_width(&mut f, &[a]);
     let frame = f.manager.geometry(a).unwrap();
+    let w = if fixed_width { frame.size.w } else { 0 };
+    let h = if fixed_height { frame.size.h } else { 0 };
     let toplevel = f.client_a.toplevel.as_ref().unwrap();
-    toplevel.set_min_size(frame.size.w, frame.size.h);
-    toplevel.set_max_size(frame.size.w, frame.size.h);
+    toplevel.set_min_size(w, h);
+    toplevel.set_max_size(w, h);
     f.client_a.surface.as_ref().unwrap().commit();
     sync_three(&mut f);
     f.manager.reconcile(&mut f.comp.state);
+    assert!(f.manager.focus(&mut f.comp.state, Some(a)));
     f.manager.step_strip_view(0.0);
     let frame = f.manager.geometry(a).unwrap();
-    let at = (
-        f64::from(frame.loc.x + frame.size.w + 3),
-        f64::from(frame.loc.y + 100),
-    );
+    (f, frame)
+}
+
+/// The cursor at `at`, and whether a press there starts a resize; one that
+/// does not is left to the seat.
+fn border_at(
+    f: &mut ThreeFixture,
+    at: (i32, i32),
+) -> (Option<smithay::input::pointer::CursorIcon>, bool) {
+    let at = (f64::from(at.0), f64::from(at.1));
     f.manager
         .pointer_motion(&mut f.comp.state, at.into(), 10_000);
-    assert_eq!(f.manager.hover_cursor(&f.comp.state), None);
-    left_button(&mut f, true, 10_001);
-    assert!(!f.manager.grab_active());
+    let cursor = f.manager.hover_cursor(&f.comp.state);
+    left_button(f, true, 10_001);
+    let resizing = f.manager.grab_active();
+    if !resizing {
+        let a = f.id_a;
+        assert!(!pointer_enters(f, a), "left to the seat at {at:?}");
+    }
+    left_button(f, false, 10_003);
+    (cursor, resizing)
+}
+
+/// A window of one size has no resize border on that side, and no resize
+/// cursor; the other side keeps its own.
+#[test]
+fn a_fixed_size_full_width_column_has_no_border_in_the_gap() {
+    use smithay::input::pointer::CursorIcon;
+    for (fixed_width, fixed_height) in [(true, true), (true, false), (false, true)] {
+        let (mut f, frame) = fixed_full_column(fixed_width, fixed_height);
+        let right = (frame.loc.x + frame.size.w + 3, frame.loc.y + 100);
+        let below = (frame.loc.x + 300, frame.loc.y + frame.size.h + 3);
+        let case = (fixed_width, fixed_height);
+        let expected = (!fixed_width).then_some(CursorIcon::EResize);
+        assert_eq!(
+            border_at(&mut f, right),
+            (expected, expected.is_some()),
+            "right of {case:?}"
+        );
+        let expected = (!fixed_height).then_some(CursorIcon::SResize);
+        assert_eq!(
+            border_at(&mut f, below),
+            (expected, expected.is_some()),
+            "below {case:?}"
+        );
+    }
+}
+
+/// The cursor shows the edges a drag would move: the top of the topmost tile
+/// does not, and nothing does while shortcuts are locked.
+#[test]
+fn the_gap_cursor_shows_only_what_a_drag_would_move() {
+    use smithay::input::pointer::CursorIcon;
+    let (mut f, frame) = fixed_full_column(false, false);
+    let hover = |f: &mut ThreeFixture, x: i32, y: i32| {
+        let at = (f64::from(x), f64::from(y));
+        f.manager
+            .pointer_motion(&mut f.comp.state, at.into(), 10_000);
+        f.manager.hover_cursor(&f.comp.state)
+    };
+    let (x, y) = (frame.loc.x + 300, frame.loc.y - 3);
+    assert_eq!(hover(&mut f, x, y), None);
+    let corner = frame.loc.x + frame.size.w + 3;
+    assert_eq!(hover(&mut f, corner, y), Some(CursorIcon::EResize));
+    f.comp.state.set_shortcut_inhibition_locked(true);
+    assert_eq!(hover(&mut f, corner, y), None);
 }
 
 /// Three half-width columns, the view at the strip's start: A and B are
