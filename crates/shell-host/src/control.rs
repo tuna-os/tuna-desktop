@@ -4173,7 +4173,11 @@ mod tests {
         let mut client = ControlClient::connect(&path).unwrap();
         let (mut peer, _) = listener.accept().unwrap();
         hello_from(&mut peer, &mut client, 97);
-        drop(peer);
+        // A child forked by a parallel test holds a copy until it execs.
+        let _inherited = peer.try_clone().unwrap();
+        // Not just a drop: that leaves the connection open while a copy of
+        // the socket lives.
+        peer.shutdown(std::net::Shutdown::Both).unwrap();
 
         assert!(matches!(
             client.focus_strip_column(1),
@@ -5117,7 +5121,11 @@ mod feature_tests {
         assert_eq!(waiting(&mut peer), [ours()]);
         assert_eq!(client.peer_supports::<Level>(), Some(true));
 
-        drop(peer);
+        // A child forked by a parallel test holds a copy until it execs.
+        let _inherited = peer.try_clone().unwrap();
+        // Not just a drop: that leaves the connection open while a copy of
+        // the socket lives.
+        peer.shutdown(std::net::Shutdown::Both).unwrap();
         // Chosen for the old peer: not replayed to the new one.
         assert!(matches!(
             client.send_feature(&Level(5)),
@@ -5133,7 +5141,7 @@ mod feature_tests {
         assert_eq!(waiting(&mut peer), []);
 
         // And back to a current one: our list goes out again.
-        drop(peer);
+        peer.shutdown(std::net::Shutdown::Both).unwrap();
         assert!(client.poll().is_err());
         let (mut peer, _) = listener.accept().unwrap();
         write(&mut peer, &hello(CURRENT_VERSION.minor));
