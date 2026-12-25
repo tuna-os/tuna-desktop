@@ -120,6 +120,8 @@ install -Dpm0644 share/gnome-control-center/keybindings/50-tuna-shell.xml %{buil
 # The Extensions window, its ports, manifests, schemas and icons (docs/extensions.md).
 install -Dpm0644 share/applications/org.tuna.Extensions.desktop %{buildroot}%{_datadir}/applications/org.tuna.Extensions.desktop
 install -Dpm0644 share/applications/org.tuna.CloudDrive.desktop %{buildroot}%{_datadir}/applications/org.tuna.CloudDrive.desktop
+install -Dpm0644 share/applications/org.tuna.CloudDrive.Open.desktop %{buildroot}%{_datadir}/applications/org.tuna.CloudDrive.Open.desktop
+install -Dpm0644 share/mime/packages/org.tuna.CloudDrive.xml %{buildroot}%{_datadir}/mime/packages/org.tuna.CloudDrive.xml
 install -Dpm0644 share/gnome-shell/search-providers/org.tuna.Extensions.search-provider.ini %{buildroot}%{_datadir}/gnome-shell/search-providers/org.tuna.Extensions.search-provider.ini
 install -Dpm0644 share/gnome-shell/search-providers/org.tuna.CloudDrive.search-provider.ini %{buildroot}%{_datadir}/gnome-shell/search-providers/org.tuna.CloudDrive.search-provider.ini
 install -Dpm0644 share/dbus-1/services/org.tuna.Extensions.service %{buildroot}%{_datadir}/dbus-1/services/org.tuna.Extensions.service
@@ -183,6 +185,8 @@ glib-compile-schemas %{_datadir}/glib-2.0/schemas &>/dev/null || :
 %{_userunitdir}/tuna-initial-setup.service
 %{_datadir}/applications/org.tuna.Extensions.desktop
 %{_datadir}/applications/org.tuna.CloudDrive.desktop
+%{_datadir}/applications/org.tuna.CloudDrive.Open.desktop
+%{_datadir}/mime/packages/org.tuna.CloudDrive.xml
 %{_datadir}/gnome-shell/search-providers/org.tuna.Extensions.search-provider.ini
 %{_datadir}/gnome-shell/search-providers/org.tuna.CloudDrive.search-provider.ini
 %{_datadir}/dbus-1/services/org.tuna.Extensions.service

@@ -930,7 +930,8 @@ jobs:
           grep -Fxq 'identity service: packaged D-Bus activation OK (WhoAmI answers NoAccount)' "$RUNNER_TEMP/identity-deb/clean-install.log"
           printf '%s\n' 'G-IDENTITY-DEB pass On a clean Ubuntu 26.04 install of the .deb, the packaged D-Bus activation file starts tuna-identityd, and WhoAmI answers NoAccount without Online Accounts' > "$RUNNER_TEMP/identity-deb/assertions.txt"
           grep -Fxq 'cloud drive service: installed, not enabled' "$RUNNER_TEMP/identity-deb/clean-install.log"
-          printf '%s\n' 'G-CLOUDDRIVE-DEB pass On a clean Ubuntu 26.04 install of the .deb, tuna-clouddrive and its user unit are installed, and nothing enables or starts the service' >> "$RUNNER_TEMP/identity-deb/assertions.txt"
+          grep -Fxq 'cloud drive opener: installed' "$RUNNER_TEMP/identity-deb/clean-install.log"
+          printf '%s\n' 'G-CLOUDDRIVE-DEB pass On a clean Ubuntu 26.04 install of the .deb, tuna-clouddrive, its user unit, and the MIME type and desktop entry that open web-only items are installed, and nothing enables or starts the service' >> "$RUNNER_TEMP/identity-deb/assertions.txt"
       # The cloud drive's Files plugin as the .deb installs it, on a stand-in
       # bus (#1979). After the step above, which starts the assertions file.
       - name: Test the packaged Nautilus cloud drive plugin
@@ -2003,6 +2004,8 @@ jobs:
             the_versions_of_a_file_are_listed_without_a_download_over_the_bus \
             a_web_only_item_opens_in_the_browser_and_is_never_downloaded_over_the_bus \
             the_files_menu_opens_and_copies_the_web_address_over_the_bus \
+            a_stand_in_opens_in_the_browser_over_the_bus \
+            a_stand_in_that_cannot_be_opened_is_told_without_naming_it_over_the_bus \
             the_files_menu_lists_and_restores_versions_over_the_bus \
             the_files_menu_lists_shares_over_the_bus \
             the_files_menu_sends_a_file_into_a_drive_over_the_bus \
@@ -2024,7 +2027,7 @@ jobs:
             a_webdav_version_is_restored_over_the_bus \
             held_files_are_listed_and_upload_once_accepted_over_the_bus \
             a_refused_acceptance_of_held_files_uploads_nothing_over_the_bus > "$RUNNER_TEMP/clouddrive/test.log" 2>&1 \
-            && grep -q '^test result: ok. 30 passed' "$RUNNER_TEMP/clouddrive/test.log"; then
+            && grep -q '^test result: ok. 32 passed' "$RUNNER_TEMP/clouddrive/test.log"; then
             cat "$RUNNER_TEMP/clouddrive/test.log"
             printf '%s\n' 'G-CLOUDDRIVE-PLACEHOLDER pass A listed cloud item is online-only over D-Bus and has no local content' > "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-PIN pass Pin keeps content readable offline; free up space drops it, but never unsynced changes' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
@@ -2034,7 +2037,8 @@ jobs:
             printf '%s\n' 'G-CLOUDDRIVE-WEB-URL pass GetWebUrl returns the web address of an online-only item without downloading it, and names each refusal' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-VERSIONS pass ListVersions returns the earlier versions of an online-only item, newest first, without downloading it, and names each refusal' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-SHARES pass ListShares returns the shares of a file on a WebDAV test server shaped like Nextcloud with one GET and without a link or token, downloads nothing, and names each refusal' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
-            printf '%s\n' 'G-CLOUDDRIVE-WEB-ONLY pass An item without bytes is web-only, has a web address, and Pin refuses it without creating a file' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+            printf '%s\n' 'G-CLOUDDRIVE-WEB-ONLY pass An item without bytes is web-only, has a web address, and Pin refuses it without downloading it; only its stand-in is on disk' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+            printf '%s\n' 'G-CLOUDDRIVE-WEB-OPEN pass tuna-clouddrive open gives the web address of a web-only item, named by its stand-in file, to gio open without a download, and on failure shows a fixed notification' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-FILES-MENU pass The Files plugin offers Open in Browser and Copy Link only below a cloud folder, and both get the web address without a download' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-FILES-VERSIONS pass The Files plugin lists the versions of a file and, once confirmed, restores one, and a file with unsynced changes is refused and left as it was' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-FILES-SHARES pass The Files plugin gets the shares of a file over D-Bus without a download, says that others may still have access also when the list is empty, and names a file that cannot be shared' >> "$RUNNER_TEMP/clouddrive/assertions.txt"

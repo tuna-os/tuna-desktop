@@ -176,7 +176,8 @@ store or a rejected one, holds new local files.
   - Proved only against a stand-in service (`G-CLOUD-DRIVES-HELD`, the
     `cloud_drives_*` tests), and users see nothing until something starts the
     service.
-- A drive that starts with an empty folder holds nothing. If the core cannot
+- A drive that starts with an empty folder, or one with only stand-ins of
+  web-only items (below), holds nothing. If the core cannot
   tell whether the folder is empty, the drive does not open.
 
 **Stored records.** `Drive::with_store` keeps what must survive a restart in
@@ -400,6 +401,41 @@ The engine says which items are like that; the core knows no provider's types.
   the pin it had before. `FreeUpSpace` drops such an old pin.
 - The store does not hold the kind: the next listing tells it again.
 
+*Stand-ins.* So that Files has something to open, a listing puts a small file
+beside each web-only item, at `<name>.tuna-web`. The item's own path stays as
+above.
+
+- It holds one fixed line, with no address, account or token. It is written to a
+  temporary file and renamed into place without replacing anything, so no
+  symlink is followed. None is made if anything local has the name, the remote
+  has a file or folder of it, or the name would be too long.
+- A file with that suffix that holds exactly that line is a stand-in: it is never
+  uploaded or made into a conflict copy, and it is not on the remote, so neither
+  Recent nor search lists it. With any other content it is an ordinary file.
+  So is a file of the remote that itself holds the line, once it is synced.
+- It is removed only while it still holds the line, after a complete listing in
+  which its item is gone or no longer web-only, or the remote has the stand-in's
+  name. A listing that fails, or that a folder vanished from, removes none.
+- `GetState` of a stand-in is `web-only` and `GetWebUrl` gives the item's
+  address, so Open in Browser and Copy Link work on it. `Pin` and `FreeUpSpace`
+  fail with `WebOnly`.
+- A folder that holds only stand-ins, and folders of them, counts as empty, so it
+  does not make a drive without a store hold local files.
+
+*Opening by default.* `share/mime/packages/org.tuna.CloudDrive.xml` names
+`*.tuna-web` as `application/x-tuna-web-item`, and the hidden entry
+`org.tuna.CloudDrive.Open.desktop` handles it with `tuna-clouddrive open %f`.
+That asks the running service for `GetWebUrl`, without starting one, and gives
+the `https` address to `gio open` as one argument, without a shell. On failure it
+exits non-zero and shows one notification with a fixed text, without the path,
+the address or the error. The .deb, Arch and Fedora packages install both files.
+
+- Limits: the only real engine (WebDAV) reports no web-only items yet, so no
+  stand-in appears for a real account. This has **not been tried in a running
+  Nautilus**. Version History and Sharing on a stand-in find no file. A folder
+  made for a stand-in stays after it is removed. A copy of a stand-in under
+  another name in the drive is removed by the next complete listing.
+
 **Files menu (#1979).** `share/nautilus-python/extensions/tuna-clouddrive.py`, a
 nautilus-python plugin, adds Open in Browser, Copy Link, Version History and
 Sharing to Files, and Send to Cloud Drive for local files. The first two use
@@ -549,12 +585,10 @@ and `RestoreVersion` restores one.
 
 Later slices of #1979:
 
-1. Opening a web-only item in the browser by default. This needs placeholders on
-   disk: so far the core only refuses to download it.
-2. Share: creating, changing and removing shares (Share, below). Listing them
+1. Share: creating, changing and removing shares (Share, below). Listing them
    is done. The rest changes who can see a file, so it needs its own security
    review.
-3. A Send to target that other apps can use through a share portal. Files can
+2. A Send to target that other apps can use through a share portal. Files can
    now send into a drive folder. This repository has no share portal; other apps
    can save into the drive folder with their file chooser.
 
@@ -909,7 +943,7 @@ For the service itself:
   CI records it as `G-CLOUDDRIVE-PLACEHOLDER`, `G-CLOUDDRIVE-PIN`,
   `G-CLOUDDRIVE-CONFLICT`, `G-CLOUDDRIVE-RESTART`, `G-CLOUDDRIVE-NEWFILE`,
   `G-CLOUDDRIVE-WEB-URL`, `G-CLOUDDRIVE-VERSIONS`, `G-CLOUDDRIVE-SHARES`,
-  `G-CLOUDDRIVE-WEB-ONLY`,
+  `G-CLOUDDRIVE-WEB-ONLY`, `G-CLOUDDRIVE-WEB-OPEN`,
   `G-CLOUDDRIVE-FILES-MENU`, `G-CLOUDDRIVE-FILES-VERSIONS`,
   `G-CLOUDDRIVE-FILES-SHARES`, `G-CLOUDDRIVE-FILES-SEND`, `G-CLOUDDRIVE-WEBDAV`,
   `G-CLOUDDRIVE-WEBDAV-VERSIONS`, `G-CLOUDDRIVE-RESTORE`,

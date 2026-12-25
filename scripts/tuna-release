@@ -102,6 +102,11 @@ install -Dm0644 share/gnome-shell/search-providers/org.tuna.Extensions.search-pr
 # starts the service.
 install -Dm0644 share/applications/org.tuna.CloudDrive.desktop \
     "$STAGE/usr/share/applications/org.tuna.CloudDrive.desktop"
+# The opener of a cloud drive's web-only items, and their MIME type (#1979).
+install -Dm0644 share/applications/org.tuna.CloudDrive.Open.desktop \
+    "$STAGE/usr/share/applications/org.tuna.CloudDrive.Open.desktop"
+install -Dm0644 share/mime/packages/org.tuna.CloudDrive.xml \
+    "$STAGE/usr/share/mime/packages/org.tuna.CloudDrive.xml"
 install -Dm0644 share/gnome-shell/search-providers/org.tuna.CloudDrive.search-provider.ini \
     "$STAGE/usr/share/gnome-shell/search-providers/org.tuna.CloudDrive.search-provider.ini"
 install -Dm0644 share/dbus-1/services/org.tuna.Extensions.service \

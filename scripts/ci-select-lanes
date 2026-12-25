@@ -825,6 +825,11 @@ OWNED = [
     ("share/gnome-shell/search-providers/org.tuna.CloudDrive.search-provider.ini",
      ["journey", "arch-package", "desktop-proofs"]),
     ("share/applications/org.tuna.CloudDrive.desktop", ["journey", "arch-package", "desktop-proofs"]),
+    # The opener of web-only items and their MIME type (#1979): packaged the
+    # same way; journey's clean install checks them (G-CLOUDDRIVE-DEB).
+    ("share/applications/org.tuna.CloudDrive.Open.desktop",
+     ["journey", "arch-package", "desktop-proofs"]),
+    ("share/mime/packages/org.tuna.CloudDrive.xml", ["journey", "arch-package", "desktop-proofs"]),
     # The attended-help invitation library (#1825): its contract test records
     # G-ASSIST-* there, and nothing installs it.
     ("crates/assist/*", ["desktop-proofs"]),
