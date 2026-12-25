@@ -47,6 +47,9 @@ back. After every step it gates on the compositor state
              of A streams (meta-stream-monitor.c on_monitors_changed)
   H-SCROLL-ORIGIN  in scroll mode, with B primary to the right of A, the
              strip starts on B (ADR 0019 slice 1)
+  H-SCROLL-CLIP  in scroll mode, with B beside the primary A, a click on B
+             where a column of A overflows does not focus that column
+             (ADR 0019 slice 2)
   H-TABLET-CYCLE  the stylus switch-monitor action of an emulated external
              tablet (uinput, ADR 0008) maps it to A, B, C, then the span of
              them all, and round again, the pen landing where each mapping
@@ -919,6 +922,76 @@ def run(args):
             plug(1, {0}, f"scroll origin: unplug {B}")
             return f"with {B} primary at x={rect[0]}, right of {A}, the strip's first column started at x={x}"
 
+        def scroll_clip():
+            """H-SCROLL-CLIP: a strip column scrolled past the primary's edge
+            takes no click on the output beside it (ADR 0019 slice 2). A and
+            B connected, A primary; A alone again at the end."""
+            plug(1, {0, 1}, f"scroll clip: plug {B}")
+            wa = max_scale(A)[1]
+            apply([(A, 0, 1.0, True), (B, wa, 1.0, False)])
+            check(f"scroll clip: {B} right of primary {A}", [A, B],
+                  (f"{B} at x={wa}", lambda: outputs().get(B, {}).get("rect", [None])[0] == wa))
+            toggle = "chord KEY_LEFTMETA KEY_LEFTSHIFT KEY_T"
+
+            def seen():
+                """What a failure needs to be diagnosed from the log."""
+                snapshot = state()
+                windows = {w["id"]: (w.get("app_id"), w.get("layout"), w["rect"])
+                           for w in snapshot.get("windows", [])}
+                return (f"outputs {({n: o['rect'] for n, o in outputs().items()})}; windows {windows}; "
+                        f"focused {snapshot.get('focused')}; pointer {snapshot.get('pointer_position')}; "
+                        f"strips {snapshot.get('strips')}")
+
+            def overflowing():
+                """(id, a point on B inside it) of a column there, once the
+                first column has the focus."""
+                snapshot = state()
+                first = next((strip["columns"][0] for strip in snapshot.get("strips", [])
+                              if strip["workspace"] == snapshot.get("active_workspace") and strip["columns"]), [])
+                if snapshot.get("focused") not in first:
+                    return None
+                bx, by, bw, bh = outputs()[B]["rect"]
+                for w in snapshot.get("windows", []):
+                    x, y, width, height = w["rect"]
+                    left, right = max(x, bx), min(x + width, bx + bw)
+                    top, bottom = max(y, by), min(y + height, by + bh)
+                    if (w["layout"] == "Strip" and w["id"] not in first
+                            and right - left > 40 and bottom - top > 40):
+                        return w["id"], ((left + right) // 2, (top + bottom) // 2)
+                return None
+
+            send(toggle)
+            try:
+                try:
+                    wait_for("H-SCROLL-CLIP: scroll mode", lambda: state().get("session_mode") == "scroll")
+                    # The view at the first column, so that the last overflows.
+                    send("chord KEY_LEFTMETA KEY_HOME")
+                    column, (px, py) = wait_for(f"H-SCROLL-CLIP: a column of {A} reaching onto {B}", overflowing)
+
+                    def on_point():
+                        pos = state().get("pointer_position")
+                        if not pos:
+                            return False
+                        dx, dy = px - pos[0], py - pos[1]
+                        if abs(dx) < 10 and abs(dy) < 10:
+                            return True
+                        send(f"move {max(-60, min(60, int(dx / 3)))} {max(-60, min(60, int(dy / 3)))}")
+                        return False
+                    wait_for(f"H-SCROLL-CLIP: the pointer over the column on {B}", on_point, 30)
+                    send("press")
+                    send("release")
+                    time.sleep(1)
+                    after = state().get("focused")
+                    if after == column:
+                        raise RuntimeError(f"a click on {B} at {px},{py} focused column {column}")
+                except RuntimeError as error:
+                    raise RuntimeError(f"{error}; {seen()}") from None
+            finally:
+                send(toggle)
+                wait_for("H-SCROLL-CLIP: scroll mode off", lambda: state().get("session_mode") == "gnome")
+            plug(1, {0}, f"scroll clip: unplug {B}")
+            return f"a click on {B} at {px},{py}, over column {column} of {A}, left focus on {after}"
+
         def start_tablet():
             """The emulated tablet, its pen resting on it with its settings read."""
             nonlocal tablet
@@ -1057,6 +1130,10 @@ def run(args):
             assertions["H-SCROLL-ORIGIN"] = [True, scroll_origin()]
         except RuntimeError as error:
             assertions["H-SCROLL-ORIGIN"] = [False, str(error)]
+        try:
+            assertions["H-SCROLL-CLIP"] = [True, scroll_clip()]
+        except RuntimeError as error:
+            assertions["H-SCROLL-CLIP"] = [False, str(error)]
         # Every connector unplugged at once, then plugged back (Mutter's
         # meta_window_update_for_monitors_changed without, then with,
         # logical monitors). The linear arrangement first, so the replug
@@ -1218,6 +1295,10 @@ def run(args):
         }, indent=2))
     if not assertions or not all(value[0] for value in assertions.values()):
         failures = [f"{name}: {value[1]}" for name, value in assertions.items() if not value[0]]
+        # Each failing H-* as a GitHub annotation, readable without the log.
+        for failure in failures:
+            print("::error::" + failure.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A"),
+                  flush=True)
         detail = "; ".join(failures) if failures else "no assertions were recorded"
         raise SystemExit(f"tuna-hotplug-stress: hotplug gate failed: {detail}; evidence: "
                          f"{out / 'assertions.txt'}, {out / 'report.json'}, {out / 'compositor.log'}")

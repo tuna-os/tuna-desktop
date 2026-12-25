@@ -8,8 +8,10 @@ Shared by its three marlin-vm gates:
   V-MULTITASKING-SETTINGS-APPS-EDGES
                          the page's App Switching and Window Resize controls, worked by
                          real keys (vm_app_integration.py runs it); this module judges them
-  V-WORKSPACES-PERSIST   the three workspace keys keep their values over V-RESTART's real
-                         reboot, and the next session's compositor applies them
+  V-WORKSPACES-PERSIST   the three workspace keys and edge-tiling keep their values over
+                         V-RESTART's real reboot and the next session's compositor applies
+                         them; app switching's current-workspace-only is checked as a
+                         stored value only
 
 What a session applies is read from the compositor's own snapshot, never from
 gsettings: GNOME's defaults for these keys are per-desktop overrides, which a
@@ -31,6 +33,10 @@ ALL_APPS, CURRENT_APPS = "Include apps from all workspaces", "Include apps from 
 PAGE = ("Hot Corner", EDGE_TILING, DYNAMIC, FIXED, COUNT, PRIMARY_ONLY, ALL_DISPLAYS, ALL_APPS, CURRENT_APPS)
 
 # The login to a compositor that has the shell's settings, and a key to it.
+# The keys wm-multitasking sets; the other two go through wm-apps-edges.
+WORKSPACE_KEYS = ("num-workspaces", "dynamic-workspaces", "workspaces-only-on-primary")
+STORED_KEYS = ("edge-tiling", "current-workspace-only")
+
 APPLY_TIMEOUT = 30
 POLL = 0.5
 
@@ -109,34 +115,55 @@ def value_problems(observed, values):
     scene = observed["scene"]
     problems = [f"the compositor applies {name} {value}, not {values[name]}"
                 for name, value in applied_values(scene).items() if value != values[name]]
+    if "edge-tiling" in values:
+        tiling = str(scene["multitasking"]["edge_tiling"]).lower()
+        if tiling != values["edge-tiling"]:
+            problems.append(f"the compositor applies edge-tiling {tiling}, not {values['edge-tiling']}")
     count = len(scene["workspaces"] or [])
     if values["dynamic-workspaces"] == "false" and str(count) != values["num-workspaces"]:
         problems.append(f"{count} workspaces, not the fixed {values['num-workspaces']}")
     return problems
 
 
-def persist_target(original):
+def stored_problems(observed, stored):
+    """How what dconf stores of the STORED_KEYS differs from `stored`."""
+    found = observed.get("apps_edges") or {}
+    return [f"dconf stores {name} {found.get(name)!r}, not {stored[name]!r}"
+            for name in STORED_KEYS if found.get(name) != stored[name]]
+
+
+def persist_target(original, stored):
     """Fixed workspaces, with a count and a per-output choice the session does
-    not have. When its workspaces are fixed already, those two still differ."""
+    not have. When its workspaces are fixed already, those two still differ.
+    Edge tiling is the opposite of what is applied, app switching of what is
+    stored (unset is its default, false)."""
     return {"num-workspaces": "5" if original["num-workspaces"] == "3" else "3", "dynamic-workspaces": "false",
-            "workspaces-only-on-primary": "false" if original["workspaces-only-on-primary"] == "true" else "true"}
+            "workspaces-only-on-primary": "false" if original["workspaces-only-on-primary"] == "true" else "true",
+            "edge-tiling": "false" if original["edge-tiling"] == "true" else "true",
+            "current-workspace-only": "false" if stored["current-workspace-only"] == "true" else "true"}
 
 
 def persist_problems(report):
     """What the recorded run fails of V-WORKSPACES-PERSIST; [] when it holds."""
     found = []
+    chosen = report["target"]
+
+    def missed(observed):
+        return value_problems(observed, chosen) + stored_problems(observed, chosen)
     if report["stored"] is None:
         found.append("the settings were never set before the restart")
     else:
-        found += [f"before the restart: {problem}" for problem in value_problems(report["stored"], report["target"])]
+        found += [f"before the restart: {problem}" for problem in missed(report["stored"])]
     if report["restarted"] is None:
         found.append("the session after the restart was never observed")
     else:
         boots = [(value or {}).get("boot_id") for value in (report["stored"], report["restarted"])]
         if not all(boots) or boots[0] == boots[1]:
             found.append(f"the boot ID did not change: {boots}")
-        found += [f"after the restart: {problem}" for problem in value_problems(report["restarted"], report["target"])]
-    if report["original"] is None or report["restored"] is None or value_problems(report["restored"], report["original"]):
+        found += [f"after the restart: {problem}" for problem in missed(report["restarted"])]
+    if (report["original"] is None or report["restored"] is None
+            or value_problems(report["restored"], report["original"])
+            or stored_problems(report["restored"], report["original_stored"])):
         found.append("the original settings were not restored")
     return found
 
@@ -148,19 +175,20 @@ class MultitaskingPersist:
 
     def __init__(self, evidence, record):
         self.evidence, self.record, self.recorded = evidence, record, False
-        self.report = {"original": None, "target": None, "stored": None, "restarted": None, "restored": None,
-                       "errors": []}
+        self.report = {"original": None, "original_stored": None, "target": None, "stored": None,
+                       "restarted": None, "restored": None, "errors": []}
 
     @staticmethod
-    def _ask(agent, *arguments):
-        result = agent.run("wm-multitasking", *arguments)
+    def _ask(agent, *arguments, action="wm-multitasking"):
+        result = agent.run(action, *arguments)
         if "gates_error" in result:
-            raise RuntimeError(f"wm-multitasking {arguments[0]}: {result['gates_error']}")
+            raise RuntimeError(f"{action} {arguments[0]}: {result['gates_error']}")
         return result
 
     def _observe(self, agent, values):
-        """The session once its compositor applies `values`, or at the deadline.
-        Just after a login its state file may not be there yet."""
+        """The session once its compositor applies `values`, or at the deadline,
+        with what dconf then stores. Just after a login its state file may not
+        be there yet."""
         deadline = time.monotonic() + APPLY_TIMEOUT
         while True:
             try:
@@ -170,7 +198,7 @@ class MultitaskingPersist:
                     raise
             else:
                 if not value_problems(observed, values) or time.monotonic() >= deadline:
-                    return observed
+                    return {**observed, "apps_edges": self._ask(agent, "get", action="wm-apps-edges")}
             time.sleep(POLL)
 
     def _attempt(self, step, agent):
@@ -181,11 +209,14 @@ class MultitaskingPersist:
             self.report["errors"].append(f"{type(caught).__name__}: {caught}")
             return False
 
-    def _set(self, agent, values):
+    def _set(self, agent, values, stored):
+        """Set the workspace keys of `values` and the dconf values `stored`."""
         refused = []
-        for name, value in values.items():  # every key, whatever one of them does
+        writes = [("wm-multitasking", name, values[name]) for name in WORKSPACE_KEYS]
+        writes += [("wm-apps-edges", name, stored[name]) for name in STORED_KEYS]
+        for action, name, value in writes:  # every key, whatever one of them does
             try:
-                self._ask(agent, "set", name, value)
+                self._ask(agent, "set", name, value, action=action)
             except (OSError, RuntimeError, ValueError) as error:
                 refused.append(error)
         if refused:
@@ -193,15 +224,18 @@ class MultitaskingPersist:
         return self._observe(agent, values)
 
     def _store(self, agent):
-        self.report["original"] = applied_values(self._ask(agent, "observe")["scene"])
-        self.report["target"] = persist_target(self.report["original"])
-        self.report["stored"] = self._set(agent, self.report["target"])
+        scene = self._ask(agent, "observe")["scene"]
+        stored = self._ask(agent, "get", action="wm-apps-edges")
+        original = {**applied_values(scene), "edge-tiling": str(scene["multitasking"]["edge_tiling"]).lower()}
+        target = persist_target(original, stored)
+        self.report.update(original=original, original_stored=stored, target=target)
+        self.report["stored"] = self._set(agent, target, target)
 
     def _check(self, agent):
         self.report["restarted"] = self._observe(agent, self.report["target"])
 
     def _restore(self, agent):
-        self.report["restored"] = self._set(agent, self.report["original"])
+        self.report["restored"] = self._set(agent, self.report["original"], self.report["original_stored"])
 
     def before(self, agent):
         if not self._attempt(self._store, agent) and self.report["original"] is not None:
@@ -230,5 +264,8 @@ class MultitaskingPersist:
                         f"after V-RESTART's reboot ({self.report['stored']['boot_id']} -> "
                         f"{self.report['restarted']['boot_id']}) the next session's compositor again has "
                         f"{target['num-workspaces']} fixed workspaces and workspaces-only-on-primary "
-                        f"{target['workspaces-only-on-primary']}, set in place of {self.report['original']}, which are "
-                        "restored (lifecycle/workspaces-persist.json)")
+                        f"{target['workspaces-only-on-primary']} and edge-tiling {target['edge-tiling']}, and dconf "
+                        f"still stores that and app switching's current-workspace-only "
+                        f"{target['current-workspace-only']} (stored value only: the switcher's behaviour is not "
+                        f"checked). Set in place of {self.report['original']} (dconf {self.report['original_stored']}), "
+                        "which are restored (lifecycle/workspaces-persist.json)")

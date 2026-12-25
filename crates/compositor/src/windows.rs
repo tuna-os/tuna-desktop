@@ -1431,7 +1431,7 @@ pub struct WindowManager {
     /// while no output is connected.
     strip_primary: String,
     /// Where that output is, as of the same refresh.
-    strip_origin: Point<i32, Logical>,
+    strip_output_rect: Rectangle<i32, Logical>,
     /// Where the strip view is drawn right now: chases `strip_offset`
     /// on niri's view-movement spring, stepped once per frame by
     /// [`step_strip_view`](Self::step_strip_view). Only render
@@ -1701,6 +1701,9 @@ impl WindowManager {
         if self.workspace_policy.only_on_primary {
             return None;
         }
+        if self.on_strip(id) {
+            return self.workspace_outputs.iter().find(|o| o.primary).copied();
+        }
         let g = self.windows.get(&id)?.geometry;
         crate::workspace_policy::output_of(
             (g.loc.x, g.loc.y, g.size.w, g.size.h),
@@ -1743,6 +1746,104 @@ impl WindowManager {
             .collect()
     }
 
+    /// The rectangle window `id` is drawn in, if it is cut to one: a strip
+    /// column and its dialogs to the strip's output, any other window to
+    /// its output while a per-monitor slide runs.
+    pub fn window_clip(&self, id: u64) -> Option<Rectangle<i32, Logical>> {
+        self.strip_clip(id).or_else(|| self.slide_output_rect(id))
+    }
+
+    /// Whether `id` is a strip column or a dialog of one. Such a window is
+    /// on the strip's output wherever its rectangle is (ADR 0019).
+    pub(crate) fn on_strip(&self, id: u64) -> bool {
+        let column = |id| {
+            matches!(
+                self.window_layout(id),
+                Some(WindowLayout::Strip | WindowLayout::StripFullscreen)
+            )
+        };
+        self.mode == SessionMode::Scroll
+            && (column(id)
+                || self
+                    .application_window(id)
+                    .is_some_and(|root| root != id && column(root)))
+    }
+
+    /// The strip's output, for a window [`on_strip`](Self::on_strip) to be
+    /// drawn and take input in. A column being moved under the pointer is
+    /// shown wherever the pointer takes it.
+    fn strip_clip(&self, id: u64) -> Option<Rectangle<i32, Logical>> {
+        let moved = matches!(
+            self.grab,
+            Some(PointerGrab::StripMove { owner, .. })
+                if self.application_window(id) == Some(owner.id)
+        );
+        (!moved && !self.strip_output_rect.is_empty() && self.on_strip(id))
+            .then_some(self.strip_output_rect)
+    }
+
+    /// What of `rect` window `id` shows in: a strip column or its dialog
+    /// only the part on the strip's output, `None` when none of it is.
+    fn shown_in(&self, id: u64, rect: Rectangle<i32, Logical>) -> Option<Rectangle<i32, Logical>> {
+        match self.strip_clip(id) {
+            Some(clip) => rect.intersection(clip),
+            None => Some(rect),
+        }
+    }
+
+    /// The output of `outputs` window `id`, at `rect`, is on: the strip's
+    /// for a column or its dialog, else the one `rect` overlaps most.
+    fn output_on<'a>(
+        &self,
+        id: u64,
+        rect: Rectangle<i32, Logical>,
+        outputs: &'a [(String, Rectangle<i32, Logical>)],
+    ) -> Option<&'a (String, Rectangle<i32, Logical>)> {
+        match self.strip_home_output(id) {
+            Some(home) => outputs.iter().find(|(name, _)| *name == home),
+            None => Self::output_of(rect, outputs),
+        }
+    }
+
+    /// The visible windows, each with the rectangle whose output gives it
+    /// its surface scale and frame pacing: the strip's output for a column
+    /// or its dialog, wherever it is scrolled.
+    pub fn scale_targets(&self) -> Vec<(Window, Rectangle<i32, Logical>)> {
+        self.visible_entries()
+            .into_iter()
+            .map(|(id, window, geometry)| (window, self.scale_rect(id, geometry)))
+            .collect()
+    }
+
+    /// The rectangle whose output gives window `id`, at `geometry`, its
+    /// scale.
+    pub(crate) fn scale_rect(
+        &self,
+        id: u64,
+        geometry: Rectangle<i32, Logical>,
+    ) -> Rectangle<i32, Logical> {
+        if self.on_strip(id) && !self.strip_output_rect.is_empty() {
+            self.strip_output_rect
+        } else {
+            geometry
+        }
+    }
+
+    /// Whether window `id` takes input at `pos`, as far as its
+    /// [`strip_clip`](Self::strip_clip) goes: not on another output.
+    fn inside_strip_clip(&self, id: u64, pos: Point<f64, Logical>) -> bool {
+        self.strip_clip(id).is_none_or(|clip| {
+            contains(clip, pos)
+                || !self.workspace_outputs.iter().any(|o| {
+                    !o.primary
+                        && contains(
+                            Rectangle::new((o.x, o.y).into(), (o.width, o.height).into()),
+                            pos,
+                        )
+                })
+        })
+    }
+
     /// Logical output rectangle to clip `id` to while a per-monitor slide is
     /// active (`workspaces-only-on-primary` false; `workspaceAnimation.js:17-24,201-212`).
     pub fn slide_output_rect(&self, id: u64) -> Option<Rectangle<i32, Logical>> {
@@ -1761,6 +1862,7 @@ impl WindowManager {
         self.windows.get(&id).is_some_and(|window| {
             window.sticky
                 || (self.workspace_policy.only_on_primary
+                    && !self.on_strip(id)
                     && crate::workspace_policy::on_secondary(
                         (
                             window.geometry.loc.x,
@@ -1998,7 +2100,7 @@ impl WindowManager {
             mode: SessionMode::Gnome,
             strip_offsets: HashMap::new(),
             strip_primary: String::new(),
-            strip_origin: Point::default(),
+            strip_output_rect: Rectangle::default(),
             strip_shown: 0.0,
             animations_enabled: true,
             column_animations: HashMap::new(),
@@ -2293,7 +2395,7 @@ impl WindowManager {
                             self.window_layout(self.strip_anchor(*id)),
                             Some(WindowLayout::Strip | WindowLayout::StripFullscreen)
                         ) {
-                        self.strip_origin
+                        self.strip_output_rect.loc
                     } else {
                         Point::default()
                     },
@@ -3190,10 +3292,11 @@ impl WindowManager {
             .iter()
             .filter(|(_, window)| window.surface.wl_surface().is_some_and(|s| *s == root))
             .any(|(id, window)| {
-                Self::output_of(window.geometry, outputs).is_some_and(|(output, rect)| {
-                    output == name
-                        && (self.is_fullscreen(*id) || window.geometry.contains_rect(*rect))
-                })
+                self.output_on(*id, window.geometry, outputs)
+                    .is_some_and(|(output, rect)| {
+                        output == name
+                            && (self.is_fullscreen(*id) || window.geometry.contains_rect(*rect))
+                    })
             })
     }
 
@@ -3786,6 +3889,7 @@ impl WindowManager {
                     WindowLayout::Fullscreen | WindowLayout::StripFullscreen
                 )
             }) && geometry.to_f64().contains(pos)
+                && self.inside_strip_clip(*id, pos)
         })
     }
 
@@ -3807,7 +3911,12 @@ impl WindowManager {
                 if decided.contains(&name.as_str()) {
                     continue;
                 }
-                let covers = rect
+                let strip = self.strip_clip(*id);
+                if strip.is_some() && *name != self.strip_primary {
+                    continue;
+                }
+                let covers = strip
+                    .unwrap_or(*rect)
                     .intersection(*geometry)
                     .is_some_and(|overlap| overlap.size.w > 0 && overlap.size.h > 0);
                 if !covers {
@@ -3850,7 +3959,9 @@ impl WindowManager {
         self.presented_entries().iter().any(|(id, _, frame)| {
             !self.is_launcher(*id)
                 && self.lifecycle_kind(*id).is_some()
-                && reaches_panel(panel, *frame)
+                && self
+                    .shown_in(*id, *frame)
+                    .is_some_and(|shown| reaches_panel(panel, shown))
         })
     }
 
@@ -3916,6 +4027,9 @@ impl WindowManager {
             if self.is_launcher(id) || self.lifecycle_kind(id).is_none() {
                 continue;
             }
+            let Some(frame) = self.shown_in(id, frame) else {
+                continue;
+            };
             let layout = self.windows.get(&id).map(|window| window.layout);
             let fullscreen = self.is_fullscreen(id);
             if fullscreen && frame.overlaps(output) {
@@ -3984,6 +4098,12 @@ impl WindowManager {
         // Popups (#88): drop dead trees, and once the last grabbed popup
         // is gone hand keyboard focus back to the focused window.
         state.popups.cleanup();
+        state.strip_popup_parents = self
+            .windows
+            .iter()
+            .filter(|(id, _)| self.on_strip(**id))
+            .filter_map(|(_, w)| w.surface.wl_surface().map(|s| s.into_owned()))
+            .collect();
         state.window_origins = self
             .visible_windows()
             .into_iter()
@@ -4814,6 +4934,11 @@ impl WindowManager {
                     .window(**id)
                     .is_some_and(|m| m.workspace == active)
                     && (centered || self.transient_parent(**id).is_none())
+            })
+            // A strip window takes no room off the strip's output.
+            .filter(|id| {
+                self.strip_clip(**id)
+                    .is_none_or(|clip| clip.contains(work.loc))
             })
             .filter_map(|id| self.windows.get(id))
             .filter(|w| !w.unplaced && !w.minimized && work.contains(w.geometry.loc))
@@ -7141,7 +7266,7 @@ impl WindowManager {
             .presented_entries()
             .into_iter()
             .filter(|(other, _, _)| *other != id)
-            .map(|(other, _, geometry)| self.shifted(other, geometry))
+            .filter_map(|(other, _, geometry)| self.shown_in(other, self.shifted(other, geometry)))
             .collect();
         crate::edge_resistance::EdgeData::new(&outputs, &struts, &windows)
     }
@@ -7889,10 +8014,20 @@ impl WindowManager {
     /// window popups in stacking order, then layer-surface popups (the
     /// layers they hang off paint above windows).
     pub fn placed_popups(&self, state: &State) -> Vec<crate::popup::PlacedPopup> {
+        self.placed_popups_where(state, |_| true)
+    }
+
+    /// [`Self::placed_popups`] with only the popups of the windows `keep`
+    /// accepts.
+    fn placed_popups_where(
+        &self,
+        state: &State,
+        keep: impl Fn(u64) -> bool,
+    ) -> Vec<crate::popup::PlacedPopup> {
         let mut out = Vec::new();
         for (id, window, geometry) in self.presented_entries() {
             // A miniature is drawn without its popups.
-            if self.mosaic_stash(id).is_some() {
+            if self.mosaic_stash(id).is_some() || !keep(id) {
                 continue;
             }
             let geometry = self.drawn(id, geometry);
@@ -7912,7 +8047,7 @@ impl WindowManager {
         state: &State,
         pos: Point<f64, Logical>,
     ) -> Option<crate::popup::PlacedPopup> {
-        let placed = self.placed_popups(state);
+        let placed = self.placed_popups_where(state, |id| self.inside_strip_clip(id, pos));
         crate::popup::popup_at(&placed, pos).cloned()
     }
 
@@ -8002,6 +8137,7 @@ impl WindowManager {
             !self.toplevel_dragged(*id)
                 && lifted != Some(self.strip_anchor(*id))
                 && !hidden.contains(id)
+                && self.inside_strip_clip(*id, pos)
                 && self.model.window(*id).is_some_and(|entry| {
                     (entry.workspace == active || self.on_all_workspaces(*id))
                         && self.windows.get(id).is_some_and(|w| !w.minimized)
@@ -10445,6 +10581,7 @@ impl WindowManager {
         let Some(geometry) = self.geometry(id) else {
             return false;
         };
+        let shown = self.shown_in(id, geometry);
         let hidden = self.hidden_by_minimize();
         let active = self.model.active_workspace();
         let position = self.stacking.iter().position(|w| *w == id);
@@ -10458,7 +10595,9 @@ impl WindowManager {
                             .is_some_and(|entry| entry.workspace == active))
                     && self
                         .geometry(*above)
-                        .is_some_and(|rect| rect.overlaps(geometry))
+                        .and_then(|rect| self.shown_in(*above, rect))
+                        .zip(shown)
+                        .is_some_and(|(rect, shown)| rect.overlaps(shown))
             })
         });
         if obscured {
@@ -10475,7 +10614,9 @@ impl WindowManager {
     fn window_work_area(&self, state: &State, id: u64) -> Option<Rectangle<i32, Logical>> {
         let window = self.windows.get(&id)?;
         let outputs = state.output_slices();
-        let output = Self::output_of(floating_rect(window), &outputs).map(|(_, rect)| *rect);
+        let output = self
+            .output_on(id, floating_rect(window), &outputs)
+            .map(|(_, rect)| *rect);
         Some(Self::placement_work_area(state, output))
     }
 
@@ -11959,7 +12100,7 @@ impl WindowManager {
     /// Follow a change of primary output: the views go with the columns.
     fn refresh_strip_primary(&mut self, state: &State) {
         if let Some(primary) = Self::primary_rect(state) {
-            self.strip_origin = primary.loc;
+            self.strip_output_rect = primary;
         }
         let Some(name) = state.primary_output_name() else {
             return;
@@ -14667,7 +14808,9 @@ impl WindowManager {
                 side,
             ),
             WindowLayout::Fullscreen => match self.windows.get(&id) {
-                Some(window) => Self::fullscreen_area(state, floating_rect(window)),
+                Some(window) => Self::primary_rect(state)
+                    .filter(|_| self.on_strip(id))
+                    .unwrap_or_else(|| Self::fullscreen_area(state, floating_rect(window))),
                 None => return false,
             },
             // A column is on the primary wherever the view has scrolled
@@ -14731,12 +14874,21 @@ impl WindowManager {
     /// another monitor (`preferred_logical_monitor`).
     fn note_preferred_output(&mut self, state: &State, id: u64) {
         let outputs = state.output_slices();
+        let strip = self.strip_home_output(id);
         let Some(window) = self.windows.get_mut(&id) else {
             return;
         };
-        if let Some((name, _)) = Self::output_of(window.geometry, &outputs) {
-            window.preferred_output = Some(name.clone());
+        let name = strip
+            .or_else(|| Self::output_of(window.geometry, &outputs).map(|(name, _)| name.clone()));
+        if name.is_some() {
+            window.preferred_output = name;
         }
+    }
+
+    /// The strip's output for a column or its dialog, which is on it
+    /// wherever its rectangle is.
+    fn strip_home_output(&self, id: u64) -> Option<String> {
+        (self.on_strip(id) && !self.strip_primary.is_empty()).then(|| self.strip_primary.clone())
     }
 
     /// The output a window last placed or moved by the user preferred
@@ -14823,12 +14975,14 @@ impl WindowManager {
         let mut ids: Vec<u64> = self.windows.keys().copied().collect();
         ids.sort_unstable();
         for id in ids {
+            let strip = self.strip_home_output(id);
             let Some(window) = self.windows.get_mut(&id) else {
                 continue;
             };
             if window.preferred_output.is_none() {
-                window.preferred_output =
-                    Self::output_of(window.geometry, before).map(|(name, _)| name.clone());
+                window.preferred_output = strip.or_else(|| {
+                    Self::output_of(window.geometry, before).map(|(name, _)| name.clone())
+                });
             }
             let preferred = window.preferred_output.clone();
             let mut shifted = false;
@@ -17864,16 +18018,23 @@ impl WindowManager {
                 let start = |index: i64| (index * span / count) as i32;
                 for (index, id) in (0..).zip(members) {
                     let height = start(index + 1) - start(index) - TAB_INDICATOR_SPACING;
+                    let mut rect = Rectangle::new(
+                        (
+                            shown.loc.x.saturating_sub(margin + width),
+                            shown.loc.y.saturating_add(start(index)),
+                        )
+                            .into(),
+                        (width, height.max(1)).into(),
+                    );
+                    if let Some(clip) = self.strip_clip(id) {
+                        let Some(inside) = rect.intersection(clip).filter(|r| !r.is_empty()) else {
+                            continue;
+                        };
+                        rect = inside;
+                    }
                     tabs.push(TabIndicator {
                         id,
-                        rect: Rectangle::new(
-                            (
-                                shown.loc.x.saturating_sub(margin + width),
-                                shown.loc.y.saturating_add(start(index)),
-                            )
-                                .into(),
-                            (width, height.max(1)).into(),
-                        ),
+                        rect,
                         active: id == active,
                         alpha,
                     });

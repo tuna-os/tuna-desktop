@@ -630,6 +630,11 @@ name B, and its first column must start at B's left edge once the view
 offset is undone. It turns the mode off again, makes A primary and unplugs
 C and B.
 
+`H-SCROLL-CLIP` plugs B to the right of the primary A, turns scroll mode on
+and focuses the first column with Super+Home, then clicks on B where a column
+of A overflows: that column must not take the focus. It turns the mode off
+again and unplugs B.
+
 Last, with A, B and C in a row, `H-TABLET-CYCLE` (P-IN-05) rests the pen of
 an emulated Wacom Intuos Pro M (`scripts/lib/tuna-uinput-tablet.py
 intuos-pro-m`) on the desktop and presses its upper button, which a private

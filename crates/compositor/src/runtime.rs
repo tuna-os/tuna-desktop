@@ -5731,7 +5731,9 @@ impl Runtime {
                 primary: e.primary,
             })
             .collect();
-        let slots = crate::screenshot::selector_slots(&outputs, &windows);
+        let slots = crate::screenshot::selector_slots_with_primary(&outputs, &windows, |id| {
+            self.manager.on_strip(id)
+        });
         let mut shots = Vec::new();
         for (output, id, rect) in slots {
             let title = self
@@ -5890,7 +5892,10 @@ impl Runtime {
         let scale = match &self.backend {
             Backend::Winit(_) => self.scale,
             #[cfg(feature = "drm")]
-            Backend::Drm(_) => self.state.scale_for(geometry).fractional_scale(),
+            Backend::Drm(_) => self
+                .state
+                .scale_for(self.manager.scale_rect(id, geometry))
+                .fractional_scale(),
         };
         let px = |v: i32| ((f64::from(v) * scale).round() as i32).max(1);
         Some(((px(geometry.size.w), px(geometry.size.h)), scale))
@@ -12552,15 +12557,11 @@ fn blur_behind(
     surface: &crate::background_effect::Blurred,
     index: usize,
     element: &PreviewElement,
-    quad: Rectangle<f64, smithay::utils::Physical>,
     scale: f64,
     look: Option<crate::wallpaper::StillLook>,
 ) -> crate::background_blur::Behind {
     use smithay::backend::renderer::element::Element;
-    let sx = quad.size.w / f64::from(surface.size.w);
-    let sy = quad.size.h / f64::from(surface.size.h);
-    let drawn = element.geometry(scale.into());
-    let rects = crate::background_blur::quad_rects(&surface.rects, quad, drawn, sx, sy);
+    let (rects, sx, sy) = element.blur_placement(&surface.rects, surface.size, scale.into());
     let (radius, brightness, effects) = match (surface.styled, surface.style) {
         (true, Some(style)) => (style.radius, style.brightness, style.effects),
         _ => (
@@ -12599,8 +12600,7 @@ fn clone_blurs(
         .into_iter()
         .filter_map(|(index, under, surface)| {
             let element = &clones[index];
-            let quad = element.exact(scale.into());
-            let behind = blur_behind(surface, under, element, quad, scale, None);
+            let behind = blur_behind(surface, under, element, scale, None);
             (!behind.rects.is_empty()).then_some(behind)
         })
         .collect()
@@ -12661,12 +12661,11 @@ impl Scene {
             )
             .unwrap_or(index);
             // Logical surface pixels to frame pixels, rescaling included.
-            let geometry = element.geometry(scale.into());
             let look = surface
                 .style
                 .filter(|_| surface.still)
                 .and_then(|style| style.still_look(scale));
-            let behind = blur_behind(surface, under, element, geometry.to_f64(), scale, look);
+            let behind = blur_behind(surface, under, element, scale, look);
             let Some(mark) = behind.mark() else {
                 continue;
             };
@@ -13151,7 +13150,10 @@ fn focus_ring_elements(
     let border = manager
         .strip_selected()
         .map_or(0, |id| manager.strip_border_width(id));
-    elements.extend(match manager.focus_indicator() {
+    let clip = manager
+        .strip_selected()
+        .and_then(|id| slide_clip(manager.window_clip(id), view));
+    let mark = match manager.focus_indicator() {
         crate::windows::FocusIndicator::PaperWm => match manager.selection_rect() {
             Some(rect) => selection_elements(
                 grown(rect, border),
@@ -13164,8 +13166,37 @@ fn focus_ring_elements(
         },
         crate::windows::FocusIndicator::Ring => niri_ring_elements(manager, state, border, view),
         crate::windows::FocusIndicator::None => Vec::new(),
-    });
+    };
+    elements.extend(clip_solids(mark, clip));
     elements
+}
+
+/// `elements` cut to `clip`, dropping those entirely outside it.
+fn clip_solids(
+    elements: Vec<smithay::backend::renderer::element::solid::SolidColorRenderElement>,
+    clip: Option<Rectangle<i32, smithay::utils::Physical>>,
+) -> Vec<smithay::backend::renderer::element::solid::SolidColorRenderElement> {
+    use smithay::backend::renderer::element::solid::SolidColorRenderElement;
+    use smithay::backend::renderer::element::Element;
+    let Some(clip) = clip else {
+        return elements;
+    };
+    elements
+        .into_iter()
+        .filter_map(|element| {
+            let inside = element
+                .geometry(1.0.into())
+                .intersection(clip)
+                .filter(|inside| !inside.is_empty())?;
+            Some(SolidColorRenderElement::new(
+                element.id().clone(),
+                inside,
+                element.current_commit(),
+                element.color(),
+                element.kind(),
+            ))
+        })
+        .collect()
 }
 
 /// `rect` with `by` more on every side.
@@ -13193,7 +13224,10 @@ fn border_elements(
         .filter(|(id, ..)| !excluded.contains(id))
         .flat_map(|(id, rect, alpha)| {
             let look = manager.strip_border_look(state, id);
-            ring_elements(RingOwner::Border(id), rect, width, look, alpha, view)
+            clip_solids(
+                ring_elements(RingOwner::Border(id), rect, width, look, alpha, view),
+                slide_clip(manager.window_clip(id), view),
+            )
         })
         .collect()
 }
@@ -14211,7 +14245,7 @@ fn scene_elements(
     // Size-change snapshots with the bottom-to-top index they sit at.
     let mut snapshots = Vec::new();
     for (id, window, geometry) in manager.render_entries() {
-        let clip = slide_clip(manager.slide_output_rect(id), view);
+        let clip = slide_clip(manager.window_clip(id), view);
         for ghost in manager
             .window_lifecycle()
             .ghosts()
@@ -15317,7 +15351,7 @@ fn send_surface_scales(state: &State, manager: &WindowManager) {
             |_, _, _| true,
         );
     };
-    for (window, geometry) in manager.visible_windows() {
+    for (window, geometry) in manager.scale_targets() {
         if let Some(surface) = window.wl_surface() {
             send(&surface, state.scale_for(geometry));
         }
