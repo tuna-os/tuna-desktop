@@ -721,8 +721,9 @@ engine. Every request there has the header `OCS-APIRequest: true`.
   public link). The first is the default.
 - *Access.* View is read (`permissions` 1). Edit of a file adds update (3).
   Nothing grants the right to share on (16).
-- *Removing.* It takes access away, but not copies already made. It needs the id
-  of the share, which `ListShares` does not give.
+- *Removing.* It removes one share, which takes away neither copies already made
+  nor access given another way. It needs the id of the share, which `ListShares`
+  does not give.
 
 Security rules, for every slice:
 
@@ -783,6 +784,13 @@ confirmation, and no other member or signal does.
   another server (6, which `ListShares` gives as `person`), a mail or a chat
   room, is `UnsupportedShare`: the dialog cannot say who it is for. The person
   uses the server's own page.
+- Changes and removals also take only a share that the account made (`uid_owner`)
+  or one of a file that the account owns (`uid_file_owner`), both compared with
+  the account's user id, which can differ from the name used to sign in. Any
+  other is `UnsupportedShare`, without a dialog, as is every one if the user id
+  cannot be learned. Nextcloud answers the `DELETE` of a group share by a member
+  of the group who is neither by removing only that member's own access: the
+  group keeps the share, and the answer is a success.
 - New errors: `Declined`, `Busy`, `NoConfirmation`, `Changed`,
   `UnsupportedShare` and `CheckShare`. `CheckShare` means a request may have
   reached the server and what the server holds is not known to be what was
@@ -882,6 +890,12 @@ change access, remove access), with:
   that it has none, and when it was made, to the second. If another link of the
   file has the same label, creator and time, as the dialog would show them, the
   request is `UnsupportedShare`;
+- for a change or a removal, in fixed text, that those named may still have
+  access, or edit access, another way: another share, a shared folder, or a link
+  or share they made. For a removal of a share with a person or a group, also
+  that public links they made through it may be removed with it, and that what
+  they shared on may stay. The server does both, and the service cannot tell in
+  advance which are affected;
 - the access, "can view" or "can edit"; for a change, both before and after. A
   share with a person or group that also lets them share the file on says so;
 - that the program asking is unknown, so to confirm only what they just asked
@@ -931,7 +945,8 @@ with a look-alike. The shell keeps the same pause itself, so restarting the
 service does not end it.
 
 *After a yes.* Just before sending, the service reads the file's id, that it is
-still a file, and the share again. Before a `POST` it also lists all the
+still a file, and the share again, and applies the rules for which shares it
+takes again. Before a `POST` it also lists all the
 account's shares (`GET shares` without a path) and keeps their ids. If it cannot read or list these, it sends
 nothing: `Offline` or `Failed`. If the file, or anything the dialog showed of
 the share or the recipient, is different, it sends nothing and the call is
@@ -1034,6 +1049,15 @@ compositor and a stand-in prompter:
 - a share id of another file, or one that is not digits, is refused without a
   dialog; `ListShareIds` gives no link or token; the sharee search has `lookup`
   off;
+- a group share of another person's file that a third person made, with the
+  account in the group, is refused without a dialog and sends no `DELETE` or
+  `PUT`; so is any other share that the account did not make of a file it does
+  not own, and every share when the user id cannot be learned. A share it made,
+  or one of its own file, is accepted, also with a sign-in name that differs from
+  the user id;
+- the dialog of a change or removal says that access may remain another way, and
+  that of a removal for a person or group also what happens to what they shared
+  on;
 - a file replaced by another or by a folder after the yes sends nothing, and one
   replaced after the last read gets its new share removed;
 - a removal is confirmed by the share's id, also when the file was renamed;
@@ -1445,13 +1469,17 @@ and must meet the conditions below. It does not change the status of ADR 0010.
   ([`flatpak-run-dbus.c`](https://github.com/flatpak/flatpak/blob/main/common/flatpak-run-dbus.c))
   and Nextcloud's
   [`ShareAPIController.php`](https://github.com/nextcloud/server/blob/master/apps/files_sharing/lib/Controller/ShareAPIController.php),
-  both read from their main branches on the review date, not from a pinned or
+  with what removing a share does in its
+  [share manager](https://github.com/nextcloud/server/blob/master/lib/private/Share20/Manager.php)
+  and
+  [share provider](https://github.com/nextcloud/server/blob/master/lib/private/Share20/DefaultShareProvider.php),
+  all read from their main branches on the review date, not from a pinned or
   shipped version.
 
 **Not covered:** any share-changing code (there is none); any run against a real
-Nextcloud, Flatpak, GOA or session; Nextcloud's share manager, which applies link
-password and expiry rules; Flatpak portals' remote-desktop permissions; other
-sandboxes than Flatpak.
+Nextcloud, Flatpak, GOA or session; Nextcloud's link password and expiry rules;
+team folders and other share providers than the default one; Flatpak portals'
+remote-desktop permissions; other sandboxes than Flatpak.
 
 ### Accepted: native programs of the same user
 
@@ -1484,6 +1512,8 @@ whole session bus or with GOA counts as a native program.
 | 13 | A file replaced between the last read and the `POST` is shared until the check removes it, and the server may already have notified the recipient | Accepted: the API has no condition to send. A public link is not offered |
 | 14 | A service that exits after sending leaves the checks, a removal or `Warn` undone | Accepted as the stated limit: a link nobody was given stays visible in Sharing |
 | 15 | A program may repeat dialogs after each pause | Accepted: nothing is shared without a yes |
+| 16 | A member of a group who neither made its share nor owns the file could confirm "remove access: group", and Nextcloud would remove only the member's own access | Fixed: only shares the account made or of its own files are changed or removed |
+| 17 | Removing a share with a person or a group also deletes public links made through it, and keeps what they shared with people or groups, which the dialog did not say | Fixed: said in the dialog. Accepted: the service cannot tell which are affected |
 
 No change was needed for these:
 
@@ -1525,6 +1555,9 @@ be met, the code must refuse the change.
 4. Against a real Nextcloud, with its version recorded: each kind of share at
    view and edit, a server that enforces a link password and one that enforces
    expiry, the answer for a removed share id, and `uid_owner` with a sign-in name
-   that differs from the user id. Any difference from the design ends in no
+   that differs from the user id. Also a group share that someone else made of
+   someone else's file, with the account in the group (no `DELETE` is sent and
+   the account keeps its access), and the removal of a share whose recipient made
+   a public link and a further share. Any difference from the design ends in no
    share, a removed share or `CheckShare`, never in success.
 5. Its own security review of the code.
