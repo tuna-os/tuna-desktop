@@ -56,6 +56,20 @@ class Reports(unittest.TestCase):
         self.assertEqual(saved, "bar is 100.0% off, 3.0% allowed\n")
         self.assertEqual(errors, "parity: bar is 100.0% off, 3.0% allowed\n")
 
+    def test_scale_2_has_limits_of_its_own_for_the_elements_named_there(self):
+        (self.dir / "parity-2x.tsv").write_text("# why\nbar\t100.0\n")
+        elements = (("bar", "other", 3.0), ("dash", "other", 3.0))
+        with mock.patch.object(parity, "RUNA", self.dir):
+            _, _, saved = self.run_parity(*elements, options=("--score-only", "--check", "--scale", "2"))
+            self.assertEqual([line.split()[0] for line in saved.splitlines()], ["dash"])
+            _, _, saved = self.run_parity(*elements)
+            self.assertEqual([line.split()[0] for line in saved.splitlines()], ["bar", "dash"])
+
+    def test_the_scale_2_limits_name_elements_of_parity_tsv(self):
+        names = {name for name, *_ in parity.elements()}
+        self.assertLessEqual(set(parity.limits_at_scale(2)), names)
+        self.assertEqual(parity.limits_at_scale(1), {})
+
     def test_the_file_is_empty_without_failures(self):
         (self.out / "failures.txt").write_text("from an earlier run\n")
         status, errors, saved = self.run_parity(("dash", "same", 0.0))
