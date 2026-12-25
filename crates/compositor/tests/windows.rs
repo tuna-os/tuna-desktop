@@ -11369,6 +11369,12 @@ fn strip_drawn_geometry(
 /// Drive the actual compositor modifier/button route, without a private grab API.
 fn start_strip_drag(f: &mut ThreeFixture, id: u64) -> Point<f64, Logical> {
     assert!(f.manager.focus(&mut f.comp.state, Some(id)));
+    press_strip_drag(f, id)
+}
+
+/// [`start_strip_drag`] on a window as it is drawn, without focusing it
+/// first: for one already on screen.
+fn press_strip_drag(f: &mut ThreeFixture, id: u64) -> Point<f64, Logical> {
     f.manager.set_motion_allowed(false);
     // Runtime runs this actual frame phase after reconciliation/focus and
     // before subsequent input. Retarget columns before sampling the actor.
@@ -14936,27 +14942,70 @@ fn strip_move_leaves_layout_and_the_edge_scroll_stops_at_its_end() {
     assert_eq!((rects3(&f), f.manager.strip_offset()), (before, start));
 }
 
-/// Why the Scrolling tour has a column fill the screen before its slide step
-/// (#3266): a held window leaves the strip, and two half-width columns fit
-/// the screen, so there is nothing to slide. With one of them full width
-/// they overflow.
+/// The Scrolling tour's slide step with the pointer alone (#3266). A held
+/// window leaves the strip, and two half-width columns fit the screen, so
+/// there is nothing to slide. A column widened by its edge, with a neighbour
+/// still showing, makes the rest overflow once that neighbour is held.
 #[test]
 fn strip_move_edge_scroll_needs_the_other_columns_to_overflow() {
-    for full in [false, true] {
+    use wayland_protocols::xdg::shell::client::xdg_toplevel::ResizeEdge;
+    // How far A's right edge is dragged, and whether B's title bar is
+    // clicked before it is dragged.
+    for (wider, click) in [(0, false), (284, false), (284, true)] {
         let mut f = leaving_strip();
-        if full {
-            f.manager.focus(&mut f.comp.state, Some(f.id_c));
-            chord3(&mut f, &[SUPER_LEFT_KEYCODE, F_KEYCODE]);
+        f.manager.focus(&mut f.comp.state, Some(f.id_a));
+        let (id_a, id_b) = (f.id_a, f.id_b);
+        if wider > 0 {
+            let pos = client_resize(&mut f, id_a, (100, 300), ResizeEdge::Right);
+            let to = (pos.x + f64::from(wider), pos.y).into();
+            let time = f.press_time;
+            f.manager.pointer_motion(&mut f.comp.state, to, time + 10);
+            f.manager
+                .pointer_button(&mut f.comp.state, BTN_LEFT, false, time + 20);
         }
-        let id_a = f.id_a;
-        let pos = start_strip_drag(&mut f, id_a);
+        assert_eq!(width_of(&f, id_a), 616 + wider);
+        // B's title bar shows without any focus change to bring it there.
+        let b = f.manager.geometry(id_b).unwrap();
+        assert!(b.loc.x + 90 < 1280, "B's title bar is off screen: {b:?}");
+        if click {
+            let at = (f64::from(b.loc.x + 90), f64::from(b.loc.y + 25)).into();
+            f.manager.pointer_motion(&mut f.comp.state, at, 30_000);
+            for pressed in [true, false] {
+                f.manager
+                    .pointer_button(&mut f.comp.state, BTN_LEFT, pressed, 30_000);
+            }
+            f.manager.step_strip_view(0.0);
+            assert_eq!(f.manager.model().focused(), Some(id_b));
+        }
+        let pos = press_strip_drag(&mut f, id_b);
         let start = f.manager.strip_offset();
-        strip_drag_to(&mut f, (1279.0, pos.y).into());
+        // The view can still slide right from its start, and else back left.
+        let edge = if start > 0.0 { 0.0 } else { 1279.0 };
+        strip_drag_to(&mut f, (edge, pos.y).into());
         for _ in 0..50 {
             f.manager.step_strip_view_with_pointer_dt(0.0, 0.02);
         }
-        assert_eq!(f.manager.strip_offset() > start, full, "full: {full}");
+        let slid = f.manager.strip_offset() != start;
+        assert_eq!(slid, wider > 0, "wider: {wider}, click: {click}");
         strip_drag_escape(&mut f);
+    }
+}
+
+/// A full-width column puts every other window off screen, so it is no way
+/// to do that step: there is no other title bar to drag (#3266).
+#[test]
+fn strip_full_width_column_leaves_no_other_window_on_screen() {
+    let mut f = leaving_strip();
+    for id in [f.id_a, f.id_b, f.id_c] {
+        f.manager.focus(&mut f.comp.state, Some(id));
+        chord3(&mut f, &[SUPER_LEFT_KEYCODE, F_KEYCODE]);
+        assert_eq!(width_of(&f, id), 1248);
+        for other in [f.id_a, f.id_b, f.id_c] {
+            let g = f.manager.geometry(other).unwrap();
+            let shows = g.loc.x < 1280 && g.loc.x + g.size.w > 0;
+            assert_eq!(shows, other == id, "{other}: {g:?}");
+        }
+        chord3(&mut f, &[SUPER_LEFT_KEYCODE, F_KEYCODE]);
     }
 }
 

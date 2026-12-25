@@ -333,9 +333,10 @@ const SCROLLING: [Step; 12] = [
             "Slide the view right without moving focus",
         ],
         // A held window leaves the strip, and the rest must overflow for
-        // the view to have anywhere to slide (#3266).
-        pointer: "double-click a window's side edge to make it fill the screen, \
-                  then drag another window's title bar to the left or right edge of the screen",
+        // the view to have anywhere to slide. A window that fills the screen
+        // would leave no other title bar to hold (#3266).
+        pointer: "drag a window's side edge to make it wider, with another window still showing, \
+                  then drag that other window's title bar to the left or right edge of the screen",
         done: Reported::Scrolling(Event::ViewMoved),
     },
     Step {
@@ -2735,8 +2736,8 @@ mod tests {
             prompt(Event::ViewMoved),
             "Slide the view along the strip: Super+[ or Super+]; \
              or swipe sideways with three fingers; \
-             or double-click a window's side edge to make it fill the screen, \
-             then drag another window's title bar to the left or right edge of the screen"
+             or drag a window's side edge to make it wider, with another window still showing, \
+             then drag that other window's title bar to the left or right edge of the screen"
         );
         assert_eq!(
             prompt(Event::OverviewOpened),

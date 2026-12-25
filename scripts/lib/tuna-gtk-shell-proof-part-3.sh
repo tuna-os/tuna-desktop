@@ -4633,26 +4633,40 @@ cstate "$SP_PAIR | .[0] != .[1]" "window dragged out of the column" ||
 
 sp_step 8 "Slide the view along the strip"
 # A held window leaves the strip, and two half-width columns fit the screen:
-# as the card says, first make one window fill it, so that the others overflow
-# with any other held.
+# as the card says, first widen one window by its edge, so that the others
+# overflow with any other held, but not so far that no other shows.
 sp_wide="$(jq .focused "$CSTATE")"
-read -r sp_x sp_y sp_way <<EOF2
-$(sp_edge)
+# "x y to-x": the focused window's side edge, and where to drag it to leave the
+# window 380px short of the screen's width. The side with the room for that.
+sp_to="$(jq -er --argjson w "$WIDTH" '.focused_rect as $r | ($w - 380 - $r[2]) as $more
+    | [[$r[0] + $r[2] + 3, $r[0] + $r[2] + 3 + $more], [$r[0] - 3, $r[0] - 3 - $more]]
+    | map(select(all(.[]; . >= 4 and . <= $w - 4))) | .[0] // empty
+    | "\(.[0]) \($r[1] + $r[3] / 2 | floor) \(.[1])"' "$CSTATE")" ||
+    mtp_fail "no side edge of window $sp_wide has room to widen it: $(jq -c '{focused_rect, strip_offset}' "$CSTATE")"
+read -r sp_x sp_y sp_to <<EOF2
+$sp_to
 EOF2
-[ -n "$sp_way" ] || mtp_fail "neither side edge of window $sp_wide is on screen"
-# Past the time in which the drag's press would make this a double click.
+# Past the time in which the last drag's press would make this a double click.
 sleep 1
-xdotool mousemove --window "$WID" "$sp_x" "$sp_y" sleep 0.3 \
-    mousedown 1 sleep 0.15 mouseup 1 sleep 0.08 mousedown 1 sleep 0.15 mouseup 1
-cstate ".focused_rect[2] >= $((WIDTH - 100))" "a window filled the screen" ||
-    mtp_fail "double-clicking the edge of window $sp_wide did not make it fill the screen"
+drag "$sp_x" "$sp_y" "$sp_to" "$sp_y"
+cstate ".focused_rect[2] >= $((WIDTH - 480)) and .focused_rect[2] <= $((WIDTH - 280))" "a column widened by its edge" ||
+    mtp_fail "dragging the edge of window $sp_wide from $sp_x to $sp_to did not widen it: $(jq -c '{focused_rect, strip_offset}' "$CSTATE")"
 sleep 1
+# The windows as they are, for a failure to hold any.
+sp_row() { jq -c "{strip_offset, windows: [${SP_ROW}[] | {id, rect}]}" "$CSTATE"; }
+sp_shows=""
+for sp_id in $(sp_ids); do
+    [ "$sp_id" = "$sp_wide" ] || ! sp_title "$sp_id" >/dev/null || sp_shows="$sp_id"
+done
+[ -n "$sp_shows" ] || mtp_fail "widening window $sp_wide left no other title bar on screen: $(sp_row)"
 sp_held=""
 sp_tries=""
 for sp_id in $(sp_ids); do
     [ "$sp_id" != "$sp_wide" ] || continue
-    sp_focus "$sp_id" || continue
-    sp_point="$(sp_title "$sp_id")" || continue
+    if ! { sp_focus "$sp_id" && sp_point="$(sp_title "$sp_id")"; }; then
+        sp_tries="${sp_tries:+$sp_tries; }window $sp_id not held: no click on its title bar focused it, $(sp_row)"
+        continue
+    fi
     # The edge the view can still slide to.
     sp_x=$((WIDTH - 2))
     sp_before="$(jq .strip_offset "$CSTATE")"
@@ -4672,7 +4686,7 @@ for sp_id in $(sp_ids); do
     sleep 1.5
     [ -z "$sp_held" ] || break
 done
-[ -n "$sp_held" ] || mtp_fail "holding a title bar at the screen's edge did not slide the view: ${sp_tries:-no title bar could be held}"
+[ -n "$sp_held" ] || mtp_fail "holding a title bar at the screen's edge did not slide the view: $sp_tries"
 
 sp_step 9 "Switch to another workspace"
 sp_overview true
@@ -4730,7 +4744,7 @@ cstate "([.windows[] | select(.id as \$id | $tour_ids | index(\$id)) | {id, work
     mtp_fail "the whole tour moved a user window: $tour_places then $(jq -c '[.windows[] | {id, workspace, rect}]' "$CSTATE")"
 mtp_apps_remove
 tuna_gsettings_reset org.tuna.shell.wm last-selected-layout-mode
-pass G-SCROLL-TOUR-POINTER "from the Window Layout menu, with the pointer alone, all 12 steps of the Scrolling tour go on in turn: an app clicked in the overview, a column clicked, a title bar dragged to a gap, an edge double-clicked and dragged, a window dragged into a column and out again, a window made to fill the screen by its edge and another's title bar held at the screen's edge, a workspace clicked and a window dragged to one in the overview, Activities and Windowed in Quick Settings; the end closes the card and every practice window and leaves the user's windows where they were"
+pass G-SCROLL-TOUR-POINTER "from the Window Layout menu, with the pointer alone, all 12 steps of the Scrolling tour go on in turn: an app clicked in the overview, a column clicked, a title bar dragged to a gap, an edge double-clicked and dragged, a window dragged into a column and out again, a window widened by its edge and another's title bar held at the screen's edge, a workspace clicked and a window dragged to one in the overview, Activities and Windowed in Quick Settings; the end closes the card and every practice window and leaves the user's windows where they were"
 sleep 1
 
 # Scroll mode's workspace name (#2006): GNOME's workspace-names, by
