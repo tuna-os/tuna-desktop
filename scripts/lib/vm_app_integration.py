@@ -1,7 +1,7 @@
 """Host side of the marlin-vm app-integration boot (V-PICKER, V-INTROSPECT,
 V-XWAYLAND, V-X11-RESIZE/DIALOG/CLIPBOARD/CAPTURE, V-MULTI-OUTPUT, V-GLOBAL-SHORTCUTS, V-SWITCH-MONITOR,
 V-SCALE-MIXED, V-BACKGROUND-OUTPUTS, V-BACKGROUND-STOCK, V-PICKER-OUTPUTS, V-PICKER-FLATPAK, V-PICKER-TEARDOWN, V-CAPTURE-LOCK,
-V-CAPTURE-SCREENSHOT, V-WORKSPACES-SETTINGS, V-MULTITASKING-SETTINGS-APPS-EDGES, V-REMOTE-LOCK, V-REMOVABLE-MEDIA,
+V-CAPTURE-SCREENSHOT, V-CAPTURE-PICK-COLOR, V-WORKSPACES-SETTINGS, V-MULTITASKING-SETTINGS-APPS-EDGES, V-REMOTE-LOCK, V-REMOVABLE-MEDIA,
 V-MOUNT-HANDLER, V-ENCRYPTED-MEDIA, V-IME,
 V-SHORTCUT-INHIBIT, V-VIEWPORTER, V-PROTOCOL-CLIENTS).
 
@@ -35,7 +35,7 @@ from vm_multitasking import (ALL_APPS, ALL_DISPLAYS, APPS_EDGES_GATE, COUNT, CUR
                              FIXED, PAGE, PRIMARY_ONLY, SETTINGS_GATE, applied_values, edge_drop_problems,
                              switcher_items, switcher_problems,
                              in_silent_control, page_focus, value_problems)
-from tuna_portal_area import check_area
+from tuna_portal_area import check_area, check_color
 from vm_shell_gates import SETTINGS_APP_ID
 from vm_wm_gates import MODAL_PARENT_COLOR, fixed_workspace_problems
 
@@ -162,6 +162,11 @@ SHOT_TITLES = {"target": "Tuna VM shot target", "front": "Tuna VM shot front"}
 SHOT_HALVES = ((255, 0, 255), (0, 255, 0))
 SELECTION_LABEL = re.compile(r"Selected area at x (\d+), y (\d+), width (\d+), height (\d+)")
 CORNER_GRAB = 16
+
+# V-CAPTURE-PICK-COLOR: its cases in order. The color picker has the screenshot
+# UI's layer namespace. How far, per channel, the two picked points must differ.
+PICK_COLOR_CASES = ("pick", "escape", "lock-closes", "locked")
+PICK_APART = 48
 
 # V-REMOTE-LOCK: the same four cases for two RemoteDesktop grants, one used by
 # Notify* and one by EIS; the switch in GNOME's consent dialog; the evdev keys
@@ -770,9 +775,19 @@ def window_screenshot_problems(answer, picture, size):
             if (problem := colour_problem(image, point, colour))]
 
 
+def no_color_problems(answer, expected=None):
+    """A color request that must give the app nothing."""
+    problems = []
+    if answer["response"] == 0 or (expected is not None and answer["response"] != expected):
+        problems.append(f"the request answered {answer['response']}")
+    if answer.get("color") is not None:
+        problems.append(f"the request returned the color {answer['color']}")
+    return problems
+
+
 def capture_problems(cases, names=CAPTURE_CASES):
-    """V-CAPTURE-LOCK's, V-REMOTE-LOCK's and V-CAPTURE-SCREENSHOT's verdict:
-    every case ran and passed."""
+    """V-CAPTURE-LOCK's, V-REMOTE-LOCK's, V-CAPTURE-SCREENSHOT's and
+    V-CAPTURE-PICK-COLOR's verdict: every case ran and passed."""
     rows = {row["case"]: row for row in cases}
     problems = []
     for case in names:
@@ -2645,17 +2660,17 @@ class Lane:
             raise AppError(f"the screenshot caller failed: {state['error']}")
         return state
 
-    def screenshot_ask(self, shared, detail):
+    def screenshot_ask(self, shared, detail, action="start"):
         """A new request; `shared["before"]` is the pictures saved until now."""
         key = secrets.token_hex(8)
         shared["before"] = self.screenshot_files()
         shared.setdefault("pictures", shared["before"])
         shared["clients"].append(key)
-        detail["request"] = self.app("app-screenshot-request-start", key)
+        detail["request"] = self.app(f"app-screenshot-request-{action}", key)
         return key
 
-    def screenshot_open(self, shared, detail):
-        key = self.screenshot_ask(shared, detail)
+    def screenshot_open(self, shared, detail, action="start"):
+        key = self.screenshot_ask(shared, detail, action)
 
         def mapped():
             state = self.screenshot_state(key)
@@ -2737,6 +2752,96 @@ class Lane:
         shown.append(self.screenshot_mapped())
         if any(shown):
             problems.append("a locked session showed the screenshot UI")
+        return problems
+
+    # ---- V-CAPTURE-PICK-COLOR -------------------------------------------
+    def run_capture_pick_color(self):
+        """An ordinary app's PickColor request through the installed portal,
+        answered in the shell's color picker with real input
+        (docs/portal-screenshot-consent.md, "Color picking")."""
+        return self.run_lock_cases("capture-pick-color", PICK_COLOR_CASES, (
+            self.pick_color_click, self.pick_color_escape, self.pick_color_lock_closes, self.pick_color_locked),
+            cleanup_with=self.screenshot_cleanup)
+
+    def pick_color_unanswered(self, key):
+        """The app learns nothing before the user decides."""
+        start = time.monotonic()
+        while time.monotonic() - start < WATCH_SECONDS:
+            answer = self.screenshot_state(key)
+            if answer["response"] is not None:
+                raise AppError(f"the request answered {answer['response']} before any input")
+            time.sleep(0.25)
+
+    def pick_color_left(self):
+        """Pictures of the screen that outlived their request."""
+        left = self.app("app-screenshot-request-outputs")["names"]
+        return [f"pictures of the screen were left behind: {left}"] if left else []
+
+    def pick_color_refused(self, shared, key, detail, expected=None):
+        answer = self.screenshot_answer(key, detail)
+        self.screenshot_end(key, shared)
+        return no_color_problems(answer, expected) + self.pick_color_left()
+
+    def pick_color_click(self, shared, detail):
+        """A real click in each half of a two-color window."""
+        x, y, width, height = self.shot_window_start("target", shared)["rect"]
+        stage = stage_extents(self.app("app-scene"))
+        scale = self.screenshot_scale()
+        picks = detail["picks"] = []
+        for index, point in enumerate(((x + width // 4, y + height // 2), (x + width * 3 // 4, y + height // 2))):
+            # The pointer is not part of the color: away from both points.
+            self.tablet_move(x + width // 2, y + height - 20, stage)
+            time.sleep(0.5)
+            screen = read_ppm(self.head_frame(0, f"capture-pick-color-{index}-screen.ppm"))
+            seen = list(ppm_pixel(*screen, *(round(value * scale) for value in point)))
+            key = self.screenshot_open(shared, detail, "pick")
+            self.tablet_move(*point, stage)
+            self.pick_color_unanswered(key)
+            self.tablet_click(*point, stage)
+            answer = self.screenshot_answer(key, detail)
+            picks.append({"point": list(point), "screen": seen, "color": answer.get("color")})
+            if answer["response"] != 0 or answer.get("color") is None:
+                return [f"PickColor answered {answer['response']} with color {answer.get('color')}"]
+            check_color(answer["color"], seen)
+            wait_for(lambda: not self.screenshot_mapped(), 10, "the color picker stayed open after the click")
+            self.screenshot_end(key, shared)
+            if problems := self.pick_color_left():
+                return problems
+        self.shot_window_stop("target", shared)
+        if max(abs(a - b) for a, b in zip(picks[0]["screen"], picks[1]["screen"])) < PICK_APART:
+            return [f"the two points look alike: {picks}"]
+        return []
+
+    def pick_color_escape(self, shared, detail):
+        key = self.screenshot_open(shared, detail, "pick")
+        self.pick_color_unanswered(key)
+        self.screenshot_escape_ui()
+        return self.pick_color_refused(shared, key, detail, 1)
+
+    def pick_color_lock_closes(self, shared, detail):
+        key = self.screenshot_open(shared, detail, "pick")
+        self.pick_color_unanswered(key)
+        shared["locked"] = True
+        self.app("lock-session")
+        wait_for(lambda: self.app("app-scene").get("locked") is True, 15, "session never locked")
+        wait_for(lambda: not self.screenshot_mapped(), 15, "the lock left the color picker open")
+        return self.pick_color_refused(shared, key, detail, 1)
+
+    def pick_color_locked(self, shared, detail):
+        # Still locked by the case before.
+        if self.app("app-scene").get("locked") is not True:
+            return ["the session is not locked"]
+        key = self.screenshot_ask(shared, detail, "pick")
+        shown = []
+
+        def answered():
+            shown.append(self.screenshot_mapped())
+            return self.screenshot_state(key)["response"] is not None
+        wait_for(answered, 20, "the locked request was never answered")
+        problems = self.pick_color_refused(shared, key, detail)
+        shown.append(self.screenshot_mapped())
+        if any(shown):
+            problems.append("a locked session showed the color picker")
         return problems
 
     # ---- V-REMOTE-LOCK --------------------------------------------------
@@ -4908,7 +5013,7 @@ X11_APP_GATES = {
 GATES = ("V-XWAYLAND", *X11_APP_GATES, "V-PICKER", "V-PICKER-LOCKED", "V-INTROSPECT-SCREEN", "V-MULTI-OUTPUT",
          "V-INTROSPECT-SANDBOX", "V-INTROSPECT-TRANSIENT", "V-INTROSPECT-PICK", "V-INTROSPECT-X11",
          "V-SERVICE-BOUNDARY", "V-PICKER-FLATPAK", "V-PICKER-TEARDOWN", "V-CAPTURE-LOCK", "V-CAPTURE-SCREENSHOT",
-         "V-REMOTE-LOCK",
+         "V-CAPTURE-PICK-COLOR", "V-REMOTE-LOCK",
          "V-GLOBAL-SHORTCUTS",
          "V-SWITCH-MONITOR", "V-SCALE-MIXED", "V-BACKGROUND-OUTPUTS", "V-BACKGROUND-STOCK",
          "V-PICKER-OUTPUTS", SETTINGS_GATE, APPS_EDGES_GATE, "V-REMOVABLE-MEDIA", "V-MOUNT-HANDLER", "V-ENCRYPTED-MEDIA", "V-IME",
@@ -5137,6 +5242,14 @@ def run(qmp, connect, out, record, display_bus):
                "window and Return give that window's picture at its own size; loginctl lock-session closes the open "
                "UI without a picture, and a request while locked shows no UI and returns nothing "
                "(app-integration/capture-screenshot.json)")
+        pick_color = lane.run_capture_pick_color()
+        record("V-CAPTURE-PICK-COLOR", not pick_color,
+               "; ".join(pick_color)[:900] if pick_color else
+               "an ordinary app's PickColor request through the installed portal opens the shell's color picker: "
+               "nothing is answered before a real click, which at two differing points returns the color the screen "
+               "had there before the picker opened; real Escape answers 1 without a color; loginctl lock-session "
+               "closes the open picker without one, and a request while locked shows none and returns nothing; no "
+               "picture of the screen is left behind (app-integration/capture-pick-color.json)")
         remote = lane.run_remote_lock()
         record("V-REMOTE-LOCK", not remote,
                "; ".join(remote)[:900] if remote else

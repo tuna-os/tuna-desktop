@@ -1042,6 +1042,13 @@ class Selection(unittest.TestCase):
                 with self.subTest(path=path, run=run):
                     self.assertIn("desktop-proofs", pr(path, run=run))
 
+    def test_the_nextcloud_share_probe_runs_only_desktop_proofs(self):
+        # #3176: G-CLOUDDRIVE-NEXTCLOUD-SHARES runs in desktop-proofs.
+        for run in range(len(m.ROTATION)):
+            with self.subTest(run=run):
+                lanes = pr("scripts/tuna-nextcloud-share-probe", run=run)
+                self.assertCountEqual(lanes, pr("scripts/tuna-identity-live-proof", run=run))
+
     def test_clouddrive_runs_the_lanes_that_prove_its_contract_and_package(self):
         # #1977: G-CLOUDDRIVE-* run in desktop-proofs; the packages ship the
         # binary and its user unit, which journey and arch-package check
@@ -1396,6 +1403,10 @@ class Selection(unittest.TestCase):
             for run in range(len(m.ROTATION)):
                 with self.subTest(path=path, run=run):
                     self.assertIn("portal-security", pr(path, run=run))
+        # V-CAPTURE-PICK-COLOR (#590) picks on the booted image.
+        for run in range(len(m.ROTATION)):
+            with self.subTest(run=run):
+                self.assertIn("marlin-vm", pr("crates/shell-gtk/src/color_picker.rs", run=run))
         # V-CAPTURE-SCREENSHOT compares its area picture with the same check.
         for run in range(len(m.ROTATION)):
             with self.subTest(run=run):
