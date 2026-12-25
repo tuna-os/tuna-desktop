@@ -20,9 +20,9 @@
 #                   brightness, printer and break-reminder pollers.
 # The per-thread counts are kept in DIR/threads.txt, so a regression names
 # its thread. D-ANIMATIONS-SOFTWARE then holds Introspect's
-# AnimationsEnabled false in that session and true in one started with
-# TUNA_FORCE_ANIMATIONS=1. Needs root (sudo) for seatd and the card's ACL;
-# vkms must be loaded (tuna-drm-smoke does). The line "<ID> pass|fail <detail>" is
+# AnimationsEnabled false and the shell's own policy off in that session,
+# and both on in one started with TUNA_FORCE_ANIMATIONS=1. Needs root (sudo)
+# for seatd and the card's ACL; vkms must be loaded. "<ID> pass|fail <detail>" is
 # appended to FILE (default DIR/assertions.txt), which the parity ledger
 # reads with drm-smoke's. Exits nonzero on failure.
 set -eu
@@ -167,6 +167,15 @@ animations_enabled() {
     done
     printf '%s\n' "$reply"
 }
+# The motion level the shell last said it animates by, once it has.
+shell_motion() {
+    end=$(($(date +%s) + 30))
+    until level="$(sed -n 's/^tuna-shell-gtk: motion=//p' "$LOG" | tail -n 1)" && [ -n "$level" ]; do
+        [ "$(date +%s)" -le "$end" ] || return 1
+        sleep 0.5
+    done
+    printf '%s\n' "$level"
+}
 start_session
 
 end=$(($(date +%s) + 60))
@@ -230,6 +239,9 @@ fi
 default_reply="$(animations_enabled)" || fail D-ANIMATIONS-SOFTWARE "AnimationsEnabled could not be read"
 [ "$default_reply" = "(<false>,)" ] ||
     fail D-ANIMATIONS-SOFTWARE "the default software-rendered session reports AnimationsEnabled $default_reply"
+default_motion="$(shell_motion)" || fail D-ANIMATIONS-SOFTWARE "the shell reported no motion policy"
+[ "$default_motion" = off ] ||
+    fail D-ANIMATIONS-SOFTWARE "the default software-rendered session's shell animates at $default_motion"
 kill "$COMP_PID"
 wait "$COMP_PID" 2>/dev/null || true
 COMP_PID=""
@@ -244,5 +256,8 @@ done
 forced_reply="$(animations_enabled)" || fail D-ANIMATIONS-SOFTWARE "AnimationsEnabled could not be read when forced"
 [ "$forced_reply" = "(<true>,)" ] ||
     fail D-ANIMATIONS-SOFTWARE "TUNA_FORCE_ANIMATIONS=1 reports AnimationsEnabled $forced_reply"
-pass D-ANIMATIONS-SOFTWARE "software-rendered DRM session: AnimationsEnabled false by default, true with TUNA_FORCE_ANIMATIONS=1"
+forced_motion="$(shell_motion)" || fail D-ANIMATIONS-SOFTWARE "the forced session's shell reported no motion policy"
+[ "$forced_motion" = full ] ||
+    fail D-ANIMATIONS-SOFTWARE "TUNA_FORCE_ANIMATIONS=1 leaves the shell animating at $forced_motion"
+pass D-ANIMATIONS-SOFTWARE "software-rendered DRM session: AnimationsEnabled false and shell motion off by default, true and full with TUNA_FORCE_ANIMATIONS=1"
 pass D-IDLE-WAKEUPS "after ${SETTLE} s settled, ${SECONDS_MEASURED} s idle: tuna-compositor $compositor_rate wakeups/s (budget $COMPOSITOR_BUDGET), tuna-shell-gtk $shell_rate wakeups/s (budget $SHELL_BUDGET), all threads"

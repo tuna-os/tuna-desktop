@@ -2722,9 +2722,11 @@ impl Runtime {
             runtime.overview_motion.snap(true);
         }
         // The defaults in force until a shell sends settings follow it too.
-        let motion = runtime.input_settings.motion.effective(inhibit_animations);
-        runtime.input_settings.motion = motion;
-        runtime.apply_motion(motion);
+        if inhibit_animations {
+            let motion = runtime.input_settings.motion.effective(true);
+            runtime.input_settings.motion = motion;
+            runtime.apply_motion(motion);
+        }
         Ok((runtime, event_loop))
     }
 

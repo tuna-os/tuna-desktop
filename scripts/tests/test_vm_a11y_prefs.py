@@ -54,7 +54,7 @@ class Session:
     overview ignores reduced-motion and Tuna's snaps at `reduce`. `broken`
     names the one thing that goes wrong, `capture` how long a screendump
     takes, `software` a session without hardware rendering, where GNOME
-    inhibits animations and Tuna does not."""
+    inhibits animations and Tuna's are forced on."""
     BAR = {"start": (0, 0, 62, 32), "centre": (570, 0, 140, 32), "a11y": (1150, 0, 40, 32), "end": (1190, 0, 90, 32)}
 
     def __init__(self, profile="gnome", broken=None, capture=0.03, software=False):
@@ -670,6 +670,13 @@ class Wiring(unittest.TestCase):
                              r"--gnome native-reference-in/gnome/a11y-prefs/member\.json\s+"
                              r"--tuna native-reference-in/tuna/a11y-prefs/member\.json\s+"
                              r"--out native-reference-context\n")
+
+    def test_the_reference_fixture_forces_tunas_animations(self):
+        # Both members render in software, where Tuna too would turn its
+        # animations off and the pair would FAIL on motion (#1542).
+        image = (GUEST.parent / "Containerfile.reference").read_text()
+        self.assertRegex(image, r"echo TUNA_FORCE_ANIMATIONS=1 \\\n\s+"
+                                r"> /usr/lib/environment\.d/90-tuna-vm-reference\.conf")
 
     def test_the_ledger_row_stays_partial_and_cites_no_pair_run(self):
         row = (ROOT / "docs" / "parity" / "P-A11Y-05.md").read_text()
