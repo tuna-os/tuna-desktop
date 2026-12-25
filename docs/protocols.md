@@ -547,9 +547,18 @@ dialog, when Mutter 51 would grant it (`meta-xwayland-grab-keyboard.c`,
 - A grab is decided once, with the rules then in force: at the request,
   or when its X11 window is first known. Later rule changes do not affect it.
 
-As in Mutter, `xwayland-allow-grabs` only adds a focus lock for
-override-redirect windows. Tuna Desktop does not show override-redirect
-X11 windows, so it does not read that key.
+`xwayland-allow-grabs` (default false, read live) adds Mutter's focus lock
+for override-redirect windows, which otherwise never take the keyboard
+([`meta_xwayland_grab_should_lock_focus`](https://gitlab.gnome.org/GNOME/mutter/-/blob/51.0/src/wayland/meta-xwayland-grab-keyboard.c)):
+
+- With the key true, a granted grab on an override-redirect window holds
+  keyboard focus on it. The focused window does not change and may change
+  underneath; it gets the keyboard back afterwards.
+- The lock ends when the grab is released, the window unmaps or closes,
+  Xwayland exits or Super+Escape is pressed. The lock screen, the overview,
+  shell dialogs and menus, application popup grabs and the "not responding"
+  dialog also end it, and keep their keys.
+- With the key false, or for a denied window, the window takes no focus.
 
 ## GNOME D-Bus interfaces
 
