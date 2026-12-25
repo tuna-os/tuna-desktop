@@ -154,6 +154,17 @@ impl<T: 'static> Surface<T> {
         }
     }
 
+    /// Where something is drawn now, also when it can't be pressed.
+    pub fn drawn(&self, key: &str) -> Option<[f32; 4]> {
+        let mut all = self.runtime.elements().into_iter();
+        let found = all.find(|e| {
+            e.key
+                .as_deref()
+                .is_some_and(|k| k.rsplit('/').next() == Some(key))
+        });
+        found.map(|e| e.rect)
+    }
+
     pub fn click(&mut self, key: &str) -> Vec<Cmd> {
         assert!(self.runtime.find(key).is_some(), "there is no {key:?}");
         self.runtime.click(key);

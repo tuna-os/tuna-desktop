@@ -513,7 +513,7 @@ fn a_submenu_unfolds_below_its_row() {
     menu.runtime.update(|m, _| m.tray = Some(9));
     menu.settle();
     // How far down the row after the submenu is.
-    let quit = |menu: &Surface<MenuState>| menu.runtime.find("row-3").expect("it is there").rect[1];
+    let quit = |menu: &Surface<MenuState>| menu.drawn("row-3").expect("it is there")[1];
     let closed = quit(&menu);
     let toggle = |menu: &mut Surface<MenuState>, to: Option<&str>| {
         let to = to.map(str::to_owned);

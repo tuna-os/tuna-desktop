@@ -568,16 +568,15 @@ pub fn dash_view(d: &Dash, cx: &mut Cx<Dash>) -> El {
             true => bar.h(height).scroll(ScrollSpec::default()),
             false => bar.w(width).scroll_x().scroll_x_wheel(true),
         };
-    } else if d.places.moving() && dock.is_none_or(|d| !d.prefs.extended) {
-        // It is as long as what is in it, in the middle of its surface.
-        let line = if look.vertical() { col() } else { row() };
-        bar = line
-            .size(width, height)
-            .items_center()
-            .justify_center()
-            .child(bar);
     } else {
-        bar = bar.size(width, height);
+        // While apps come and go it is as long as what is in it, in the middle of its surface.
+        let own = d.places.moving() && dock.is_none_or(|d| !d.prefs.extended);
+        let line = if look.vertical() { col() } else { row() };
+        let line = line.size(width, height).items_center().justify_center();
+        let placed = if own { bar } else { bar.size(width, height) };
+        bar = line
+            .frame_motion(Anim::INSTANT)
+            .child(placed.frame_motion(Anim::INSTANT));
     }
     // GNOME's rises from below the screen.
     let away = if dock.is_some() {
@@ -585,7 +584,16 @@ pub fn dash_view(d: &Dash, cx: &mut Cx<Dash>) -> El {
     } else {
         l.at[3] + dash::MARGIN
     };
-    let bar = el().size(width, height).child(bar);
+    // In the middle of the surface it has: that gets shorter a little after what is in it.
+    let line = match look.vertical() {
+        true => col().h_full().pl(x),
+        false => row().w_full().pt(y),
+    };
+    let bar = line.justify_center().child(
+        el().size(width, height)
+            .frame_motion(Anim::INSTANT)
+            .child(bar),
+    );
     let bar = shell::starting(bar, d.here, away, dock.is_none());
     let Some(dock) = dock else {
         return bar;
@@ -595,7 +603,7 @@ pub fn dash_view(d: &Dash, cx: &mut Cx<Dash>) -> El {
         .h_full()
         .key("dock")
         .on_hover_change(|d: &mut Dash, on, _| d.cmds.send(Cmd::Dock(dock::Do::Over(on))))
-        .child(bar.absolute(x, y));
+        .child(bar);
     if dock.prefs.scroll == Scroll::SwitchWorkspace {
         page = page.on_wheel(|d: &mut Dash, w, tx| d.wheel(None, w, tx));
     }

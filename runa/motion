@@ -458,6 +458,8 @@ class Check:
     def tray(self):
         self.session.launch([self.python, str(ROOT / "scripts/lib/tuna-tray-item-stub.py"),
                              str(self.files / "tray"), "submenu"])
+        # As in GNOME, there is no tray before somebody asks for one.
+        self.setting("org.tuna.shell.tray", "enabled", "true")
         probe = "Tuna Desktop Tray Probe"
         self.wait("the program is in the tray", lambda: self.finds(probe))
         self.press(probe)
@@ -485,7 +487,7 @@ class Check:
             lit = [ground(p) for _, p in between]
             # Its ground stays in the middle of the screen all the way.
             middles = {round((l[0] + l[-1]) / 2) for l in lit if l}
-            assert middles and max(middles) - min(middles) <= 2, f"the dash isn't in the middle: {middles}"
+            assert middles and max(middles) - min(middles) <= 2, f"the dash isn't in the middle: {[(l[0], l[-1]) for l in lit]}"
 
     def messages(self):
         def send(app, title):

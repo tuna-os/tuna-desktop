@@ -385,6 +385,7 @@ fn a_menu_is_used_with_the_keyboard_and_the_pointer() {
         ],
         at: Anchor {
             icon: [600.0, 700.0, 76.0, 76.0],
+            what: crate::zoom::What::Tile(96.0),
             side: app_menu::Side::Above,
             keyboard: true,
         },
@@ -592,6 +593,7 @@ fn the_surface_of_a_menu_goes_by_its_app() {
         rows: Vec::new(),
         at: Anchor {
             icon: [0.0; 4],
+            what: crate::zoom::What::Tile(96.0),
             side: app_menu::Side::Beside,
             keyboard: true,
         },
@@ -753,7 +755,7 @@ fn apps_make_room_in_the_dash_and_close_the_gap() {
         dash.runtime.frame(0.0);
         assert!(dash.runtime.frame(0.05), "nothing moves");
     };
-    let at = |dash: &Surface<Dash>, key: &str| dash.runtime.find(key).map(|e| e.rect[0]);
+    let at = |dash: &Surface<Dash>, key: &str| dash.drawn(key).map(|rect| rect[0]);
     // How far Show Apps is from the first one: it doesn't matter where the surface is.
     let long =
         |dash: &Surface<Dash>, first| at(dash, "show-apps").unwrap() - at(dash, first).unwrap();
@@ -771,9 +773,9 @@ fn apps_make_room_in_the_dash_and_close_the_gap() {
     let whole = long(&dash, "dash-calc");
     set(&mut dash, with(&["editor"]));
     let between = long(&dash, "dash-calc");
-    assert!(dash.runtime.find("dash-calc").is_some());
+    assert!(dash.drawn("dash-calc").is_some());
     rest(&mut dash);
-    assert!(dash.runtime.find("dash-calc").is_none());
+    assert!(dash.drawn("dash-calc").is_none());
     assert_eq!(long(&dash, "dash-editor"), two);
     let part = |between: f32| (between - two) / (whole - two);
     // Ease-out-quad is at 44% after a quarter of the time.

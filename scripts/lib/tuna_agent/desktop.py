@@ -101,7 +101,7 @@ class Desktop:
         placed, taken = {}, set()
         tops = [top for app in root.children for top in app.children
                 if "showing" in top.states and top.extents]
-        shell = {app.key for app in root.children if app.name.startswith("tuna-shell")}
+        shell = {app.key for app in root.children if app.name.startswith(("tuna-shell", "runa-tuna"))}
         # Active windows first, so of two alike the focused one gets the focused rect.
         for top in sorted(tops, key=lambda t: "active" not in t.states):
             size = list(top.extents[2:])

@@ -395,6 +395,8 @@ pub fn poll(d: &mut Dash, _: f64, tx: &mut Tx) -> bool {
     let done = d.places.done(tx);
     if done && let Some(own) = &d.own {
         own.resize(d.size());
+        // What is in it stays where it is on the screen, so it doesn't slide in the new surface.
+        tx.instant();
     }
     done
 }

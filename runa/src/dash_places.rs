@@ -144,12 +144,12 @@ mod tests {
             assert_eq!((seen(p).as_str(), p.more()), ("aBcd", 1));
             // Another one, and one after it, while that is under way.
             p.follow(all("ae"), true, tx);
-            assert_eq!(seen(p), "aBCD(e)");
+            assert_eq!(seen(p), "a(e)BCD");
             p.come(tx);
-            assert_eq!(seen(p), "aBCDe");
+            assert_eq!(seen(p), "aeBCD");
             // One is back.
             assert!(p.follow(all("abe"), true, tx));
-            assert_eq!(seen(p), "a(b)CDe");
+            assert_eq!(seen(p), "a(b)eCD");
             assert!(p.moving() && !p.done(tx));
         });
     }
