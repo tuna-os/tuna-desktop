@@ -43,11 +43,10 @@ set_key() { agent run gsettings set "$@" >/dev/null; }
 is_set() { [ "$(agent run gsettings get "$1" "$2")" = "$3" ]; }
 press() { agent run xdotool "$@" >/dev/null; }
 # `xdotool key F8` taps Alt around the press, so the key is tapped by its keycode.
-# shellcheck disable=SC2016 # the inner shell expands $DISPLAY
 super_f8() {
     press keydown super
     sleep 0.3
-    agent run sh -c 'exec "$0" "$1" "$DISPLAY" ffc5' "$python" "$root/scripts/lib/xkeycode-tap.py" >/dev/null
+    agent run sh -c "exec \"\$0\" \"\$1\" \"\$DISPLAY\" ffc5" "$python" "$root/scripts/lib/xkeycode-tap.py" >/dev/null
     press keyup super
 }
 # has EXPRESSION: of `s`, what the compositor says of itself.

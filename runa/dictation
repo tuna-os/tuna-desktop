@@ -50,8 +50,7 @@ recorder() { [ "$(tail -n 1 "$work/recorder")" = "$1" ]; }
 typed() { [ "$(cat "$work/typed")" = "$1" ]; }
 asked() { [ "$(wc -l <"$work/asked")" = "$1" ]; }
 # `xdotool key F9` taps Alt around the press, so the key is tapped by its keycode.
-# shellcheck disable=SC2016 # the inner shell expands them
-f9() { agent run sh -c 'exec "$0" "$1" "$DISPLAY" ffc6' "$python" "$root/scripts/lib/xkeycode-tap.py" >/dev/null; }
+f9() { agent run sh -c "exec \"\$0\" \"\$1\" \"\$DISPLAY\" ffc6" "$python" "$root/scripts/lib/xkeycode-tap.py" >/dev/null; }
 shot() { [ -z "${SHOTS:-}" ] || agent screenshot "$SHOTS/$1.png" >/dev/null; }
 
 # As pw-record: a WAV file, complete once it is interrupted.
