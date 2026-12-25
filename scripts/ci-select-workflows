@@ -81,6 +81,8 @@ WORKFLOWS = {
         "scripts/lib/corral_qemu_disk.go", "scripts/lib/vm_firstboot_diagnosis.py", "scripts/lib/vm_release.py",
         ".github/workflows/session-restore-journey.yml",
     ],
+    "runa": ["runa/**", "crates/**", "Cargo.lock", "scripts/lib/runa-parity-tests.py",
+             ".github/workflows/runa-gpu.yml"],
 }
 
 # Editing this selector runs every workflow, so a change to what selects

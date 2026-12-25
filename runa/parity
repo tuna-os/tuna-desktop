@@ -8,7 +8,7 @@ own shell in GNOME Shell's place: both shells run under the same compositor, on
 the same wallpaper, settings, apps and windows, through the same input, at the
 same time. Each element in runa/parity.tsv is then cut out of both and scored by
 scripts/lib/tuna-parity-compare.py, which writes the pairs with their difference
-to DIR/compare.
+to DIR/compare. DIR/failures.txt says what went wrong, and is empty if nothing did.
 
 GTK_BIN_DIR holds tuna-compositor and tuna-shell-gtk. --check fails when a crop
 is further off than runa/parity.tsv allows.
@@ -55,6 +55,15 @@ SETTINGS = (
     ("org.gnome.shell", "favorite-apps",
      "['org.gnome.Nautilus.desktop', 'org.gnome.TextEditor.desktop', 'org.gnome.Calculator.desktop']"),
 )
+# Not set, but without it neither shell has a Night Light button, and those after it move.
+NIGHT_LIGHT = ("org.gnome.settings-daemon.plugins.color", "night-light-enabled")
+
+
+def missing_settings():
+    """The settings this needs that aren't installed. `gsettings set` would fail unnoticed."""
+    keys = [setting[:2] for setting in SETTINGS] + [NIGHT_LIGHT]
+    return [" ".join(key) for key in keys
+            if subprocess.run(["gsettings", "range", *key], capture_output=True).returncode]
 
 
 def python_with_gtk():
@@ -788,7 +797,7 @@ time.sleep(60)
                 if abs(picture.getpixel((x - 48, y)) - picture.getpixel((60, y))) > 8:
                     break
             else:
-                raise SystemExit(f"parity: {self.name}: there is no folder in the grid")
+                raise RuntimeError("there is no folder in the grid")
         file.unlink()
         return x, y
 
@@ -855,6 +864,14 @@ def cut(out, name, state, crops):
             shot.crop((x, y, x + w, y + h)).save(out / "crops" / side / f"{name}.png")
 
 
+def report_failures(out, failures):
+    """Says what went wrong on stderr and in failures.txt, which CI keeps with the pairs."""
+    (out / "failures.txt").write_text("".join(f"{failure}\n" for failure in failures))
+    for failure in failures:
+        print(f"parity: {failure}", file=sys.stderr)
+    return bool(failures)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("gtk", type=Path)
@@ -877,16 +894,23 @@ def main():
         (bins / name).symlink_to(target.resolve(strict=True))
 
     failures = []
-    python = python_with_gtk()
+    if not args.score_only:
+        failures = [f"{key} is not installed, so the shells cannot be compared"
+                    for key in missing_settings()]
+        if failures:
+            return report_failures(out, failures)
+        python = python_with_gtk()
 
     def capture(name, directory):
         try:
             with Capture(name, directory, out, python, welcome=args.welcome) as c:
-                if args.welcome:
-                    c.shot("83-welcome", 3)
-                else:
-                    c.states()
-            failures.extend(c.failures)
+                try:
+                    if args.welcome:
+                        c.shot("83-welcome", 3)
+                    else:
+                        c.states()
+                finally:
+                    failures.extend(c.failures)
         except Exception as error:  # reported below: the other side goes on
             failures.append(f"{name}: {error}")
 
@@ -899,14 +923,18 @@ def main():
             side.join()
 
     if args.welcome:
-        for failure in failures:
-            print(f"parity: {failure}", file=sys.stderr)
-        return bool(failures)
+        return report_failures(out, failures)
     if not args.score_only:
         # The welcome isn't for root. This is another user for the programs in there.
         other = [] if os.getuid() else ["unshare", "--user", "--map-user=1000", "--map-group=1000", "--"]
         again = [sys.executable, __file__, str(args.gtk), str(args.runa), "--out", str(out), "--welcome"]
-        if subprocess.run([*other, *again], check=False).returncode:
+        saved = out / "failures.txt"
+        saved.unlink(missing_ok=True)
+        status = subprocess.run([*other, *again], check=False).returncode
+        # This process writes the file again at the end, so it takes over the other's lines.
+        if saved.exists():
+            failures.extend(saved.read_text().splitlines())
+        if status:
             failures.append("there are no pictures of the welcome")
 
     names, limits = [], []
@@ -918,19 +946,20 @@ def main():
             continue
         names.append(name)
         limits.append(most)
-    report = subprocess.run(
+    compared = subprocess.run(
         [sys.executable, str(ROOT / "scripts/lib/tuna-parity-compare.py"), str(out / "crops/gtk"),
          str(out / "crops/runa"), str(out / "compare"), *names],
-        capture_output=True, text=True, check=True).stdout if names else ""
+        capture_output=True, text=True) if names else None
+    report = compared.stdout if compared else ""
+    if compared and compared.returncode:
+        failures.append(f"the comparison failed: {compared.stderr.strip()}")
     print(report, end="")
     (out / "report.txt").write_text(report)
     for line, name, most in zip(report.splitlines()[1:], names, limits):
         off = float(line.split()[-1])
         if args.check and off > most:
             failures.append(f"{name} is {off}% off, {most}% allowed")
-    for failure in failures:
-        print(f"parity: {failure}", file=sys.stderr)
-    return bool(failures)
+    return report_failures(out, failures)
 
 
 if __name__ == "__main__":

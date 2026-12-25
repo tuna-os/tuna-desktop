@@ -14,6 +14,13 @@ runa/parity GTK_BIN_DIR RUNA_BINARY --out DIR --check   # fails over a limit
 runa/parity GTK_BIN_DIR RUNA_BINARY --out DIR --score-only  # only compares again
 ```
 
+`DIR/failures.txt` has a line for everything that went wrong: a state that didn't come, an
+exception, and with `--check` an exceeded limit (`dash is 1.2% off, 0.8% allowed`). They go to
+stderr too. The file is empty when nothing did, and any line makes `runa/parity` fail.
+
+It doesn't start without the settings' schemas it needs. One is Night Light's, from
+gnome-settings-daemon: its button moves the others in quick settings.
+
 ![The GTK shell on the left, Runa on the right](parity.png)
 
 *The GTK shell on the left, Runa on the right: overview, app grid, calendar and a hovered window.*
@@ -29,7 +36,7 @@ Share of visibly different pixels, at 1280×800 and scale 1, drawn with Mesa's s
 | calendar-menu | 2.2 | 1.2 | 2.2 |
 | month | 4.0 | 1.1 | 2.7 |
 | no-notifications | 0.9 | 0.6 | 1.1 |
-| quick-settings-off | 12.7 | 3.4 | 7.5 |
+| quick-settings-off | 12.7 | 3.8 | 5.0 |
 | system-button | 0.2 | 0.2 | 0.8 |
 | overview | 0.1 | 0.1 | 0.6 |
 | search-entry | 2.2 | 2.1 | 3.4 |
@@ -93,7 +100,8 @@ What is left:
 - **What programs find** has a wider button for the app, so that its name fits.
 - **Week numbers** are GNOME's small ones in a box. The GTK shell writes them as plain text.
 - **The editor of quick settings** shows no scroll bar at rest.
-- **Quick settings** lack some of the GTK shell's buttons, so they are compared one row apart.
+- **Quick settings** have Dark Style before Night Light, which the GTK shell has after it, so Do Not
+  Disturb is compared.
 
 Not compared: blur, which needs a newer GTK than the comparison was made with, scale 2, light style, high contrast, hovering and pressing (other than previews),
 and anything in motion.

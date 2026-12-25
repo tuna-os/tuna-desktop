@@ -65,8 +65,11 @@ class Selection(unittest.TestCase):
         self.assertEqual(m.select(["README.md"]), ["ratchet"])
 
     def test_paths_pick_their_workflow(self):
-        self.assertEqual(m.select(["crates/compositor/src/lib.rs"]), ["ratchet", "coverage"])
-        self.assertEqual(m.select(["crates/shell-control-schema/src/lib.rs"]), ["ratchet", "coverage", "fuzz"])
+        self.assertEqual(m.select(["crates/compositor/src/lib.rs"]), ["ratchet", "coverage", "runa"])
+        self.assertEqual(m.select(["crates/shell-control-schema/src/lib.rs"]),
+                         ["ratchet", "coverage", "fuzz", "runa"])
+        self.assertEqual(m.select(["runa/src/main.rs"]), ["ratchet", "runa"])
+        self.assertEqual(m.select(["scripts/lib/runa-parity-tests.py"]), ["ratchet", "runa"])
         self.assertEqual(m.select(["docs/visual-capture-matrix.md"]), ["ratchet", "visual-capture"])
         self.assertEqual(m.select(["site/index.html"]), ["ratchet", "site"])
         self.assertEqual(m.select(["scripts/tuna-vm-perf"]), ["ratchet", "perf-baseline", "corral-tools"])
@@ -182,15 +185,6 @@ class WorkflowSync(unittest.TestCase):
                 # filter is allowed, and it asserts nothing.
                 on = triggers(yaml.safe_load(path.read_text())) or {}
                 self.assertEqual(set(on["pull_request"]), {"paths"})
-                continue
-            if path.name == "runa-gpu.yml":
-                # This workflow exists for the Runa proof of concept: it runs
-                # Runa's session scripts on pull requests into that branch
-                # (#2564). Only a path filter that covers Runa is allowed.
-                # Reconsider this exception before Runa goes to main.
-                on = triggers(yaml.safe_load(path.read_text())) or {}
-                self.assertEqual(set(on["pull_request"]), {"paths"})
-                self.assertIn("runa/**", on["pull_request"]["paths"])
                 continue
             with self.subTest(workflow=path.name):
                 on = triggers(yaml.safe_load(path.read_text())) or {}

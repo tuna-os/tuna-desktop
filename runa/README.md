@@ -80,7 +80,8 @@ runa/card target/release runa/target/release/runa-tuna    # on a virtual card (C
 `lock-monitors` `cargo build --example lock-says` in `runa`.
 
 `parity` runs both shells side by side, takes the same screenshots of each and compares them. It
-takes about a minute and needs `tuna-shell-gtk` built too. See
+takes about a minute and needs `tuna-shell-gtk` built too. `scripts/lib/runa-parity-tests.py` tests
+what it reports. See
 [parity.md](../docs/spec/runa/parity.md) and [gpu.md](../docs/spec/runa/gpu.md).
 
 ## Where things are
