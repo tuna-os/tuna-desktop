@@ -26,6 +26,10 @@
 #                    both open a dialog that lists them; Not Now and Escape
 #                    send nothing; Upload sends one AcceptLocalFiles with
 #                    exactly those paths, and the item goes away
+#   G-CLOUD-DRIVES-UNSYNCED  with no folder listed and no tile, a count of 0
+#                    shows nothing; a count of 2 shows a notification naming
+#                    the folder; -1 for the same folder replaces it, and it
+#                    stays after the service leaves the bus
 # The notification gate finds, expands and clicks its banners with
 # tuna-gtk-notifications-proof.sh's gn_* helpers, whose dumps are named
 # a11y-gtk-notify-cloud-<step>.json. The tile's gates run with banners off:
@@ -335,6 +339,50 @@ cloud_drives_held_gate() {
     pass G-CLOUD-DRIVES-HELD "(emulated service) held files show a banner and a menu item that names the drive; real clicks on Review and the item open a dialog listing the paths; Not Now and Escape send nothing; Upload makes tuna-shell-gtk call AcceptLocalFiles once with exactly those paths, and the item goes away"
 }
 
+# cd_unsynced ROOT FILES: the stand-in signals what was left unsynced.
+cd_unsynced() {
+    gdbus call --session --dest org.tuna.CloudDrive --object-path /org/tuna/CloudDrive \
+        --method org.tuna.Proof.Fixture.Unsynced "$1" "int64 $2" >/dev/null ||
+        fail G-CLOUD-DRIVES-UNSYNCED "could not signal a count of $2"
+}
+
+cloud_drives_unsynced_gate() {
+    cd_count="2 Files in Proof Drive #1 100% Are Not Synced"
+    cd_unknown="Could Not Check Proof Drive #1 100% for Unsynced Files"
+    tuna_gsettings_set org.gnome.desktop.notifications show-banners true
+    xdotool mousemove --window "$WID" $((WIDTH / 3)) $((HEIGHT / 2))
+    # The stand-in lists no folder, as once the last drive is gone.
+    cd_start G-CLOUD-DRIVES-UNSYNCED "$ARTIFACTS/clouddrive-unsynced-stub.log"
+
+    cd_unsynced "$cd_root" 0
+    sleep 1
+    gn_dump cloud-unsynced-none G-CLOUD-DRIVES-UNSYNCED
+    jq -e 'any(.[]; .showing and (.name | endswith("Not Synced") or endswith("Unsynced Files"))) | not' \
+        "$ARTIFACTS/a11y-gtk-notify-cloud-unsynced-none.json" >/dev/null ||
+        fail G-CLOUD-DRIVES-UNSYNCED "a count of 0 showed a notification"
+
+    cd_unsynced "$cd_root" 2
+    gn_wait_banner G-CLOUD-DRIVES-UNSYNCED cloud-unsynced "$cd_count"
+    showing "$ARTIFACTS/a11y-gtk-notify-cloud-unsynced.json" "They stay in the folder on this device." ||
+        fail G-CLOUD-DRIVES-UNSYNCED "the banner does not say that the files stay"
+    ak_frame cloud-13-unsynced
+    cd_open_list cloud-list-unsynced
+    ak_until cloud-list-unsynced "$(cd_only "$cd_count")" ||
+        fail G-CLOUD-DRIVES-UNSYNCED "the date menu does not list the count once"
+    cd_close_list cloud-list-unsynced-closed
+
+    cd_unsynced "$cd_root" -1
+    gn_wait_banner G-CLOUD-DRIVES-UNSYNCED cloud-unknown "$cd_unknown"
+    ak_frame cloud-14-unsynced-unknown
+    cd_stop
+    sleep 1
+    cd_open_list cloud-list-unknown
+    ak_until cloud-list-unknown "$(cd_only "$cd_unknown") and (any(.[]; .showing and .name == \"$cd_count\") | not)" ||
+        fail G-CLOUD-DRIVES-UNSYNCED "the newer notification did not replace the count and stay without the service"
+    cd_clear_list cloud-list-unknown-cleared
+    pass G-CLOUD-DRIVES-UNSYNCED "(emulated service) with no folder listed, a count of 0 shows nothing; a count of 2 shows a banner that names the folder and says the files stay; -1 for the same folder replaces it, and that stays after the service leaves the bus"
+}
+
 cloud_drives_gates() {
     # A name that must be escaped in a URI.
     cd_root="$ARTIFACTS/Proof Drive #1 100%"
@@ -435,4 +483,5 @@ cloud_drives_gates() {
 
     cloud_drives_notify_gate
     cloud_drives_held_gate
+    cloud_drives_unsynced_gate
 }

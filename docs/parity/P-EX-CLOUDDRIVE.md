@@ -45,6 +45,7 @@
 - proof:G-QS-CLOUD-DRIVES-ABSENT
 - proof:G-CLOUD-DRIVES-NOTIFY
 - proof:G-CLOUD-DRIVES-HELD
+- proof:G-CLOUD-DRIVES-UNSYNCED
 - cargo:a_listed_item_is_an_online_only_placeholder_until_it_is_opened
 - cargo:a_pinned_item_is_readable_offline_and_follows_the_remote
 - cargo:free_up_space_drops_only_synced_content
@@ -287,6 +288,9 @@
 - cargo:cloud_drives_held_paths_show_relative_to_the_root_on_one_line
 - cargo:cloud_drives_upload_sends_exactly_the_listed_paths
 - cargo:cloud_drives_held_files_are_told_once_per_list
+- cargo:cloud_drives_unsynced_tells_only_a_count_or_a_failed_check
+- cargo:cloud_drives_unsynced_text_says_the_files_stay_here
+- cargo:cloud_drives_unsynced_names_the_folder_as_one_line_of_plain_text
 - cargo:a_cloud_search_returns_matching_files_labelled_with_the_drive
 - cargo:the_drives_take_turns_and_each_is_capped
 - cargo:xml_and_wildcard_characters_in_a_cloud_search_stay_literal
@@ -324,6 +328,6 @@ The service also serves the shell's search interface (`org.gnome.Shell.SearchPro
 The contract can list the shares of a file (`ListShares`), which the WebDAV engine reads from Nextcloud's OCS Share API. It is read-only: nothing creates, changes or removes a share. It is tested only against stand-ins, **not against a real Nextcloud**. The Files plugin's Sharing shows the list in a read-only dialog, which says that only shares of the file itself are listed, so others may still have access (`G-CLOUDDRIVE-FILES-SHARES`, `the_files_menu_lists_shares_over_the_bus`, and `scripts/tests/test_nautilus_clouddrive.py`). Its functions are tested against the service; the dialog has not been tested inside a running Nautilus.
 The Files plugin's Send to Cloud Drive copies local files into a chosen folder of a drive without replacing any, and the next sync uploads them (`G-CLOUDDRIVE-FILES-SEND`, `the_files_menu_sends_a_file_into_a_drive_over_the_bus`, and `scripts/tests/test_nautilus_clouddrive.py`). The folder chooser has not been tested inside a running Nautilus. No share portal offers a cloud folder to other apps.
 
-The contract also gives the overall status and can pause syncing. The shell's Cloud Drives tile (`crates/shell-gtk/src/cloud_drives.rs`, [#1978](https://github.com/tuna-os/tuna-desktop/issues/1978)) shows it, pauses and resumes, and opens a drive's folder. The shell also shows a notification for conflicts, whose Show Conflict selects both versions in the file manager, and one when syncing fails. All of it is proved in the nested shell against a stand-in for the service (`scripts/tuna-gtk-shell-proof --cloud-drives-only`), and users see none of it yet, because nothing starts the service yet.
-Apart from the "Cloud Drives" app entry, nothing is user-visible by default: the packages ship the service and the Files plugin, but nothing starts the service, and there is no question about unsynced changes when an account is switched off, no OneDrive or Google Drive engine, FUSE placeholders, emblems, Sign in again or Flatpak portal journey.
+The contract also gives the overall status and can pause syncing. The shell's Cloud Drives tile (`crates/shell-gtk/src/cloud_drives.rs`, [#1978](https://github.com/tuna-os/tuna-desktop/issues/1978)) shows it, pauses and resumes, and opens a drive's folder. The shell also shows a notification for conflicts, whose Show Conflict selects both versions in the file manager, one when syncing fails, and one that tells what was left unsynced in the folder of an account that was switched off or removed (`G-CLOUD-DRIVES-UNSYNCED`, `cloud_drives_unsynced_*`). All of it is proved in the nested shell against a stand-in for the service (`scripts/tuna-gtk-shell-proof --cloud-drives-only`), and users see none of it yet, because nothing starts the service yet.
+Apart from the "Cloud Drives" app entry, nothing is user-visible by default: the packages ship the service and the Files plugin, but nothing starts the service, and switching an account off only tells what was left unsynced, without a choice to remove its folder, and there is no OneDrive or Google Drive engine, FUSE placeholders, emblems, Sign in again or Flatpak portal journey.
 Contract, data-safety rules and open questions: [ADR 0020](../adr/0020-cloud-drive-service.md).
