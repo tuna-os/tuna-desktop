@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use support::webdav::{
     dav_root, entry, file_entry, multistatus, ocs, respond, status, DavServer, ACCOUNT_COLLECTION,
-    COLLECTION, DAV_ROOT, PASSWORD, SHARES, USER, VERSIONS,
+    COLLECTION, DAV_ROOT, PASSWORD, SHAREES, SHARES, USER, VERSIONS,
 };
 use tuna_clouddrive::drive::{Drive, DriveError, Event, ItemState, SyncReport};
 use tuna_clouddrive::engine::{
@@ -1533,4 +1533,144 @@ fn malformed_webdav_shares_fail_the_whole_list() {
     }
     let result = listed(status("503 Service Unavailable"));
     assert!(matches!(result, Err(EngineError::Offline)), "{result:?}");
+}
+
+/// A drive at the account's address over a server with `a.txt` and a folder.
+fn searching(sharees: &[(u32, &str, &str, bool)]) -> (tempfile::TempDir, DavServer, Drive) {
+    let dir = tempfile::tempdir().unwrap();
+    let server = DavServer::with(&[("a.txt", "one"), ("docs/b.txt", "two")]);
+    server.set_sharees(sharees);
+    let drive = Drive::new(dir.path(), Arc::new(server.account_engine())).unwrap();
+    drive.refresh(&|_| {}).unwrap();
+    (dir, server, drive)
+}
+
+fn found(drive: &Drive) -> Result<Vec<(ShareKind, String, String)>, DriveError> {
+    let found = drive.recipients("a.txt", "s3")?.into_iter();
+    Ok(found.map(|r| (r.kind, r.id, r.name)).collect())
+}
+
+#[test]
+fn a_recipient_search_sends_one_get_with_exactly_these_parameters() {
+    let (_dir, server, drive) = searching(&[]);
+    let before = server.requests().len();
+    assert!(drive.recipients("a.txt", "a b&c=+é").unwrap().is_empty());
+    let expected = format!(
+        "GET {SHAREES}?search=a%20b%26c%3D%2B%C3%A9&itemType=file\
+         &shareType%5B%5D=0&shareType%5B%5D=1&lookup=false&perPage=20"
+    );
+    assert_eq!(server.requests().split_off(before), [expected]);
+}
+
+#[test]
+fn a_recipient_search_needs_two_characters_and_a_file() {
+    let (_dir, server, drive) = searching(&[(0, "bob", "Bob", true)]);
+    let before = server.requests().len();
+    for query in ["", "a", "é"] {
+        let error = drive.recipients("a.txt", query).unwrap_err();
+        assert!(matches!(error, DriveError::BadQuery), "{error:?}");
+    }
+    for path in ["docs", "missing"] {
+        let error = drive.recipients(path, "bo").unwrap_err();
+        assert!(matches!(error, DriveError::NotFound), "{error:?}");
+    }
+    let error = drive.recipients("../a.txt", "bo").unwrap_err();
+    assert!(matches!(error, DriveError::InvalidPath), "{error:?}");
+    assert_eq!(server.requests().len(), before);
+    assert_eq!(drive.recipients("a.txt", "éé").unwrap().len(), 1);
+}
+
+#[test]
+fn a_recipient_search_does_not_count_what_the_server_or_the_eye_drops() {
+    let (_dir, server, drive) = searching(&[]);
+    let before = server.requests().len();
+    // Nextcloud trims the query before it searches, NUL included.
+    let padded = [
+        "  ", "a ", " a", "\t\n", "\u{a0}a", "a\0", "\0\0", "bo\0", "a\tb",
+    ];
+    let unseen = ["a\u{200b}", "\u{200b}\u{200b}", "a\u{fe0f}", "a \u{feff}"];
+    for query in padded.into_iter().chain(unseen) {
+        let result = drive.recipients("a.txt", query);
+        assert!(matches!(result, Err(DriveError::BadQuery)), "{query:?}");
+    }
+    assert_eq!(server.requests().len(), before);
+    // What is around a long enough query is not sent.
+    drive.recipients("a.txt", " bo\n").unwrap();
+    let sent = server.requests().split_off(before);
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert!(sent[0].contains("?search=bo&"), "{sent:?}");
+}
+
+#[test]
+fn a_recipient_search_gives_at_most_20_people_and_groups() {
+    let ids: Vec<String> = (0..30).map(|n| format!("user{n}")).collect();
+    let mut sharees: Vec<(u32, &str, &str, bool)> = ids
+        .iter()
+        .map(|id| (0, id.as_str(), "Somebody", false))
+        .collect();
+    // A repeat, other kinds, and exact matches, which come first.
+    sharees.extend([
+        (0, "user0", "Somebody", false),
+        (4, "mail@example.test", "Mail", false),
+        (6, "far@elsewhere", "Far", true),
+        (0, "staff", "A person", true),
+        (1, "staff", "A group", true),
+    ]);
+    let (_dir, _server, drive) = searching(&sharees);
+    let found = found(&drive).unwrap();
+    assert_eq!(found.len(), 20);
+    let row = |kind, id: &str, name: &str| (kind, id.to_owned(), name.to_owned());
+    assert_eq!(found[0], row(ShareKind::Person, "staff", "A person"));
+    assert_eq!(found[1], row(ShareKind::Group, "staff", "A group"));
+    assert_eq!(found[2], row(ShareKind::Person, "user0", "Somebody"));
+    assert_eq!(found[3], row(ShareKind::Person, "user1", "Somebody"));
+}
+
+#[test]
+fn a_recipient_with_an_unusable_id_or_name_fails_the_search() {
+    let long = "x".repeat(1025);
+    let longest = "x".repeat(1024);
+    let refused = [
+        ("", "Name"),
+        (long.as_str(), "Name"),
+        ("s3cret&#10;", "Name"),
+        ("s3cret&#x2028;", "Name"),
+        ("s3cret&#x200B;", "Name"),
+        ("s3cret&#xAD;", "Name"),
+        ("s3cret&#x3164;", "Name"),
+        ("s3cret&#xE0041;", "Name"),
+        ("id", long.as_str()),
+        ("id", "s3cret&#9;"),
+        ("id", "s3cret&#x2029;"),
+    ];
+    for (id, name) in refused {
+        let (_dir, _server, drive) = searching(&[(0, id, name, false)]);
+        let error = found(&drive).unwrap_err();
+        assert!(matches!(error, DriveError::Engine(_)), "{error:?}");
+        assert!(!format!("{error}").contains("s3"), "{error}");
+    }
+    // The longest, and invisible characters in a name, which a dialog marks.
+    for (id, name) in [(longest.as_str(), longest.as_str()), ("id", "a&#x200B;b")] {
+        let (_dir, _server, drive) = searching(&[(0, id, name, false)]);
+        assert_eq!(found(&drive).unwrap().len(), 1);
+    }
+}
+
+#[test]
+fn a_refused_or_impossible_recipient_search_is_told_apart() {
+    let (_dir, server, drive) = searching(&[]);
+    server.answer(|_| Some(status("429 Too Many Requests")));
+    let error = drive.recipients("a.txt", "s3cret").unwrap_err();
+    assert!(
+        matches!(error, DriveError::Engine(EngineError::Other(_))),
+        "{error:?}"
+    );
+    assert!(!format!("{error:?}").contains("s3cret"), "{error:?}");
+    // Without the sharing app.
+    server.answer(|_| Some(ocs("404 Not Found", 998, "")));
+    let error = drive.recipients("a.txt", "bo").unwrap_err();
+    assert!(matches!(error, DriveError::NoSharing), "{error:?}");
+    server.answer(|_| Some(ocs("200 OK", 200, "<users/>")));
+    let error = drive.recipients("a.txt", "bo").unwrap_err();
+    assert!(matches!(error, DriveError::Engine(_)), "{error:?}");
 }
