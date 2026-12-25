@@ -1354,6 +1354,8 @@ pub struct Runtime {
     cast_outputs: crate::mutter::Outputs,
     /// The keymap EIS connections read (`publish_keymap`).
     remote_keymap: crate::mutter::Keymap,
+    /// The xkb state EIS connections report (`publish_modifiers`).
+    remote_modifiers: crate::mutter::Modifiers,
     /// Orientation lock plus the latest accelerometer sample (#345).
     orientation: crate::orientation::OrientationPolicy,
     /// Flags shared with the Mutter D-Bus thread (managed property,
@@ -1857,6 +1859,7 @@ impl Runtime {
                         // Lock keys pressed in this dispatch light their
                         // LEDs now, and a keyboard it added takes them.
                         rt.sync_keyboard_leds();
+                        rt.publish_modifiers();
                         // Touch mode follows hotplug and the tablet-mode
                         // switch; Mutter's managed panel follows it.
                         rt.sync_orientation_seat();
@@ -2478,6 +2481,7 @@ impl Runtime {
             capture_hdr: Default::default(),
             cast_outputs,
             remote_keymap: Default::default(),
+            remote_modifiers: Default::default(),
             orientation: Default::default(),
             orientation_share,
             power_save: Default::default(),
@@ -7374,7 +7378,8 @@ impl Runtime {
             }
             crate::mutter::ToLoop::RemoteKeymap { reply } => {
                 self.publish_keymap();
-                let _ = reply.send(self.remote_keymap.clone());
+                self.publish_modifiers();
+                let _ = reply.send((self.remote_keymap.clone(), self.remote_modifiers.clone()));
             }
             crate::mutter::ToLoop::StartCast {
                 session_id,
@@ -7936,6 +7941,21 @@ impl Runtime {
             if **current != *keymap {
                 *current = keymap.into();
             }
+        }
+    }
+
+    /// Keep the xkb state live EIS connections report current. Nothing
+    /// typed at the lock screen reaches them.
+    fn publish_modifiers(&mut self) {
+        if self.is_locked() {
+            return;
+        }
+        let Some(keyboard) = self.state.seat.get_keyboard() else {
+            return;
+        };
+        let latest = keyboard.modifier_state().serialized;
+        if let Ok(mut current) = self.remote_modifiers.lock() {
+            *current = latest;
         }
     }
 
@@ -8848,6 +8868,7 @@ impl Runtime {
         // Every other XKB state change (Num Lock restored, virtual and
         // on-screen keyboards, a new keymap) reaches the keyboard LEDs.
         self.sync_keyboard_leds();
+        self.publish_modifiers();
         // GNOME's idle and lock settings, from the shell (#63).
         if let Some(ms) = outcome.idle_timeout {
             self.lock.set_timeout(if ms == 0 { u64::MAX } else { ms });
