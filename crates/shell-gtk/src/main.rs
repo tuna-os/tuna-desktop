@@ -165,6 +165,7 @@ mod layout_mode;
 mod layout_tour;
 mod layout_tour_window;
 mod live_apps;
+mod live_settings;
 mod location;
 mod lock;
 mod lock_curtain;
@@ -4510,12 +4511,13 @@ fn build(app: &adw::Application) {
                 }
             })
         };
-        apply();
-        for settings in [app_settings, window_settings].into_iter().flatten() {
-            let apply = apply.clone();
-            settings.connect_changed(Some("current-workspace-only"), move |_, _| apply());
-            std::mem::forget(settings);
-        }
+        let watched = [app_settings, window_settings];
+        live_settings::watch_and_apply(
+            watched.iter().flatten(),
+            Some("current-workspace-only"),
+            apply,
+        );
+        watched.into_iter().flatten().for_each(std::mem::forget);
     }
     // GNOME's WindowTracker: a window belongs to the desktop entry its
     // app id or its sandbox names, shown in the grid or not; a window no
@@ -5604,16 +5606,14 @@ fn build(app: &adw::Application) {
                 input_sources.sync();
             })
         };
-        send();
-        for settings in all
-            .iter()
-            .chain(std::iter::once(&*color_filter))
-            .chain(std::iter::once(&*pointer))
-            .flatten()
-        {
-            let send = send.clone();
-            settings.connect_changed(None, move |_, _| send());
-        }
+        live_settings::watch_and_apply(
+            all.iter()
+                .chain(std::iter::once(&*color_filter))
+                .chain(std::iter::once(&*pointer))
+                .flatten(),
+            None,
+            send,
+        );
         std::mem::forget(all);
         std::mem::forget(color_filter);
         std::mem::forget(pointer);
