@@ -157,10 +157,10 @@ Two things to keep in mind:
   affordable; see [ci-runners.md](../ci-runners.md#what-a-merge-group-runs).
   A regression only the full battery catches shows on `main` after the
   merge, not in the queue.
-- Only `ci` reports on a merge group. The workflows `ci` calls on a pull
-  request (below) run on pull requests and on `main` only; requiring one of
-  them from the queue without adding `merge_group` holds every queued pull
-  request forever.
+- Only `ci` and `actions-security` report on a merge group. The workflows
+  `ci` calls on a pull request (below), except `ratchet`, run on pull
+  requests and on `main` only; requiring one of them from the queue without
+  running it on `merge_group` holds every queued pull request forever.
 
 `WorkflowSync.test_the_merge_queue_gets_its_required_check` in
 `scripts/lib/ci-select-lanes-tests.py` fails if the trigger is removed.
@@ -173,7 +173,6 @@ A pull request starts one workflow run, `ci`, and its `proof-lanes` check
 
 | `ci` job | Workflow | Runs when the change touches |
 |---|---|---|
-| `actions-security` | `actions-security.yml` | anything under `.github/`, `action.yml` files |
 | `ratchet` | `ratchet.yml` | every pull request and merge group |
 | `coverage` | `measured-coverage.yml` | `crates/`, `Cargo.*`, the coverage scripts and floors |
 | `visual-capture` | `visual-capture.yml` | the capture scripts, `docs/visual-capture-*` |
@@ -195,8 +194,12 @@ A called workflow's checks appear under the caller's job name, for example
 `ci / coverage / measured-coverage`. Inside it `github.workflow` is the
 caller's name (`ci`), so its `concurrency` group uses a literal prefix, and
 the caller job grants every permission the called jobs declare.
-`scripts/lib/ci-select-workflows-tests.py` checks both, and that no other
-workflow triggers on `pull_request`.
+`scripts/lib/ci-select-workflows-tests.py` checks both, and which workflows
+trigger on `pull_request`.
+
+`actions-security.yml` is not called by `ci`. It triggers itself on every
+pull request and merge group, with no paths filter, because the organization
+ruleset requires its checks by their exact names, `lockfile` and `zizmor`.
 
 ## Before opening a PR
 
