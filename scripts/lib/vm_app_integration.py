@@ -4105,8 +4105,10 @@ class Lane:
                                "the other app's window did not close")
 
     def app_switcher(self, current_only, record):
-        """Alt held after Tab, until the app switcher lists what it should."""
-        self.key("alt", True)
+        """Super held after Tab, until the app switcher lists what it should.
+        Not Alt+Tab: the image binds that to switch-windows, the window
+        switcher, which follows its own current-workspace-only key."""
+        self.key("meta_l", True)
         try:
             self.qmp.keys("tab")
             deadline = time.monotonic() + 20
@@ -4122,11 +4124,11 @@ class Lane:
             try:
                 self.qmp.keys("esc")
             finally:
-                self.key("alt", False)
+                self.key("meta_l", False)
 
     def app_switching(self, evidence):
         """Settings on the first workspace, another app on the second: each
-        choice on the page, then what Alt+Tab lists."""
+        choice on the page, then what Super+Tab lists."""
         other = self.start_other()
         self.qmp.keys("meta_l", "shift", "pgdn")
         self.multitasking_wait(
@@ -4142,8 +4144,9 @@ class Lane:
             self.focus_row(title)
             self.qmp.keys("ret")
             self.focus_settings()
-            self.app_switcher(title == CURRENT_APPS, record)
+            # Read first, so the evidence of a failed switcher has it.
             record["stored"] = self.app("wm-apps-edges", "get")["current-workspace-only"]
+            self.app_switcher(title == CURRENT_APPS, record)
         self.stop_other(other)
 
     def drag_to_edge(self, ident, tiling, record):
@@ -5200,7 +5203,7 @@ def run(qmp, connect, out, record, display_bus):
         apps_edges = lane.run_apps_edges_settings()
         record(APPS_EDGES_GATE, not apps_edges,
                "; ".join(apps_edges)[:900] if apps_edges else
-               "keys in stock GNOME Settings' Multitasking page: with another app on the second workspace Alt+Tab "
+               "keys in stock GNOME Settings' Multitasking page: with another app on the second workspace Super+Tab "
                "lists it for apps from all workspaces and not for the current one only; a title bar dragged to the "
                "left edge with Window Resize off shows no preview and drops floating, with it on tiles on the left "
                "half; the settings are restored (app-integration/multitasking-apps-edges.json)")

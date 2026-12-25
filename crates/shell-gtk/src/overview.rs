@@ -3588,6 +3588,12 @@ impl OverviewUi {
         }
     }
 
+    /// Whether the open overview shows the app grid.
+    pub fn shows_apps(ui: &Rc<RefCell<Self>>) -> bool {
+        let me = ui.borrow();
+        me.open && me.apps_shown.get()
+    }
+
     /// GNOME's toggle-application-view: the app grid, or out of the
     /// overview when the grid already shows.
     pub fn toggle_apps(ui: &Rc<RefCell<Self>>) {

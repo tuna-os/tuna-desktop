@@ -47,6 +47,9 @@ pub struct MosaicEvents {
     /// Each window's fit, kept while its workspace is out of view or the
     /// window is out of the arrangement, so it is not told twice.
     fits: BTreeMap<u64, Fit>,
+    /// The windows there when Mosaic was turned on. One first opened in
+    /// Scrolling has yet to be placed, but it did not open now.
+    before: BTreeSet<u64>,
 }
 
 impl MosaicEvents {
@@ -70,6 +73,7 @@ impl MosaicEvents {
             let tiled = now.tiled.iter().map(|id| (*id, Fit::Tiled));
             let overflowed = now.overflowed.iter().map(|id| (*id, Fit::Overflowed));
             self.fits = tiled.chain(overflowed).collect();
+            self.before.clone_from(&now.windows);
             self.last = Some(now);
             return Vec::new();
         };
@@ -88,7 +92,9 @@ impl MosaicEvents {
         let mut opened = false;
         for id in now.arranged.difference(&last.arranged) {
             // Not one back from being minimized, floated or maximized.
-            if !last.windows.contains(id) || last.opening.contains(id) {
+            if !self.before.contains(id)
+                && (!last.windows.contains(id) || last.opening.contains(id))
+            {
                 opened = true;
                 self.fits.entry(*id).or_insert(Fit::New);
             }
@@ -167,6 +173,18 @@ mod tests {
             &[E::WindowOpened, E::WindowOverflowed],
         );
         check(&mut events, layout(&[1], &[2]), &[]);
+    }
+
+    #[test]
+    fn a_window_from_before_mosaic_did_not_open() {
+        // Opened in Scrolling, so not yet placed as a floating window.
+        let unplaced = with(Snapshot::default(), |s| {
+            s.windows.insert(1);
+            s.opening.insert(1);
+        });
+        let mut events = after(unplaced);
+        check(&mut events, layout(&[1], &[]), &[]);
+        check(&mut events, layout(&[1, 2], &[]), &[E::WindowOpened]);
     }
 
     #[test]

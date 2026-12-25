@@ -262,6 +262,14 @@ fn leader_exit_code(code: Option<i32>, signal: Option<i32>) -> u8 {
     }
 }
 
+/// What the leader logs once the compositor is gone. A compositor killed
+/// outright, or one that calls `exit`, writes nothing itself, and the leader's
+/// own exit code reaches no log.
+#[cfg(target_os = "linux")]
+fn compositor_ended(status: std::process::ExitStatus) -> String {
+    format!("tuna-session: the compositor ended: {status}")
+}
+
 /// The leader's half: run this binary again as the compositor's process,
 /// told which scope to enter, and stay in logind's scope until it exits, as
 /// gnome-session's leader stays for gnome-shell. Logind ends the session by
@@ -319,6 +327,7 @@ fn lead(extra: &[OsString], unit: &str, session: &str) -> Option<ExitCode> {
             }
         }
     };
+    eprintln!("{}", compositor_ended(status));
     Some(ExitCode::from(leader_exit_code(
         status.code(),
         status.signal(),
@@ -416,6 +425,19 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_leader_says_how_the_compositor_ended() {
+        use std::os::unix::process::ExitStatusExt;
+        let ended = |raw| compositor_ended(std::process::ExitStatus::from_raw(raw));
+        // Wait statuses: the signal in the low bits, an exit code above them.
+        assert!(ended(libc::SIGKILL).starts_with("tuna-session: the compositor ended: signal: 9"));
+        assert_eq!(
+            ended(3 << 8),
+            "tuna-session: the compositor ended: exit status: 3"
+        );
+    }
 
     #[test]
     fn the_session_names_gnome_after_tuna() {
