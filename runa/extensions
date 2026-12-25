@@ -214,7 +214,7 @@ sock=$dir/ts/sock
 "$python" "$root/scripts/lib/tuna-tailscale-mock.py" "$sock" "$dir/ts" >"$dir/ts.out" 2>&1 &
 children+=($!)
 check "the stand-in for Tailscale is there" grep -q listening "$dir/ts.out"
-port Tailscale tuna-ext-tailscale "TUNA_TAILSCALE_SOCKET='$sock'"
+port Tailscale tuna-ext-tailscale "TUNA_TAILSCALE_SOCKET='$sock' USER='$(id -un)'"
 enable "['org.tuna.extensions.Tailscale']"
 check "Tailscale is among the system's icons" shows Tailscale
 hides "Tailscale exit node" || fail "there is no exit node yet"
@@ -225,6 +225,8 @@ agent click menu:System >/dev/null
 check "the toggle is in quick settings" shows "Tailscale Menu"
 agent click "Tailscale Menu" >/dev/null
 check "with its menu" shows "Devices"
+agent click "Accept Routes" >/dev/null
+check "a choice in it reaches Tailscale" jq -e .RouteAll "$dir/ts/prefs.json"
 [ -z "${SHOTS:-}" ] || agent screenshot "$SHOTS/tailscale.png" >/dev/null
 escape
 printf 'hello' >"$dir/ts/inbox/note.txt"
