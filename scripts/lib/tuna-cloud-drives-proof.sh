@@ -497,11 +497,52 @@ cloud_drives_remove_gate() {
     pass G-CLOUD-DRIVES-REMOVE "(emulated service) after its banner timed out, the listed card's Remove Folder still opens the dialog; a real click on Remove Folder opens a dialog listing the unsynced files; Cancel and Escape send no RemoveFolder; after the list changed, Move to Trash removes nothing and Review Again lists anew; then tuna-shell-gtk sends exactly the listed paths once, which leaves no notification"
 }
 
+# The share prompter (ADR 0020) refuses callers that are not the installed
+# service: one that does not own org.tuna.CloudDrive (gdbus), and the
+# stand-in, which owns it but is another executable.
+cloud_drives_share_prompt_gate() {
+    local gate=G-CLOUDDRIVE-SHARE-PROMPT-REFUSED member reply
+    local denied="org.freedesktop.DBus.Error.AccessDenied"
+    local values="{'operation': <'share'>, 'recipient-kind': <'public-link'>, 'file-name': <'plan.odt'>, 'path': <'plan.odt'>, 'drive': <'Proof Drive'>, 'host': <'cloud.example'>, 'new-access': <'view'>}"
+    cd_start "$gate" "$ARTIFACTS/clouddrive-share-prompt-stub.log"
+    for member in Confirm Cancel ShowLink Warn; do
+        case "$member" in
+            Confirm) set -- "$values" ;;
+            Cancel) set -- ;;
+            ShowLink) set -- https://cloud.example/s/proof ;;
+            Warn) set -- "{'file-name': <'plan.odt'>}" ;;
+        esac
+        if reply="$(gdbus call --session --timeout 10 --dest org.tuna.Shell.SharePrompter \
+            --object-path /org/tuna/Shell/SharePrompter \
+            --method "org.tuna.Shell.SharePrompter1.$member" "$@" 2>&1)"; then
+            fail "$gate" "$member answered a caller without the service's name: $reply"
+        fi
+        case "$reply" in
+            *"$denied"*) ;;
+            *) fail "$gate" "$member from gdbus was not refused as denied: $reply" ;;
+        esac
+        reply="$(gdbus call --session --timeout 15 --dest org.tuna.CloudDrive \
+            --object-path /org/tuna/CloudDrive \
+            --method org.tuna.Proof.Fixture.CallPrompter "$member")" ||
+            fail "$gate" "the stand-in could not call $member"
+        [ "$reply" = "('$denied',)" ] ||
+            fail "$gate" "$member from the stand-in was not refused as denied: $reply"
+    done
+    ak_dump cloud-share-refused || fail "$gate" "could not read the shell's accessible tree"
+    jq -e 'any(.[]; .showing and (.name == "Share" or .name == "Anyone with the link")) | not' \
+        "$ARTIFACTS/a11y-ak-cloud-share-refused.json" >/dev/null ||
+        fail "$gate" "a refused call showed a dialog"
+    cd_stop
+    pass "$gate" "Confirm, Cancel, ShowLink and Warn of org.tuna.Shell.SharePrompter1 are each refused as AccessDenied to gdbus and to a stand-in that owns org.tuna.CloudDrive but is not the installed service, and no dialog shows"
+}
+
 cloud_drives_gates() {
     # A name that must be escaped in a URI.
     cd_root="$ARTIFACTS/Proof Drive #1 100%"
     mkdir -p "$cd_root"
     tuna_gsettings_set org.gnome.desktop.notifications show-banners false
+
+    cloud_drives_share_prompt_gate
 
     # G-QS-CLOUD-DRIVES-ABSENT, before the service and without a folder.
     ak_open_qs cloud-no-service G-QS-CLOUD-DRIVES-ABSENT

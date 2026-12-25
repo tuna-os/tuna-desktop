@@ -765,17 +765,25 @@ itself. A sandboxed app must not be given this bus name.
 text below. Of it, these are implemented: `ListShareIds`, `FindRecipients`, the
 three `Request…` members as far as their arguments and the rules that refuse
 without a dialog, the compositor's `org.tuna.Shell.Identity`, the shell's logic
-(`crates/shell-host/src/share_prompt.rs`) and the shell's check of its caller
-(`share_prompt/caller.rs`). That logic is when a dialog may show and count as a
-yes, the checks of a request, the dialog's content as data, the link offer's
-state and the delay. Nothing calls the logic, the check or the identity interface
-yet. Nothing serves `org.tuna.Shell.SharePrompter1`, and there is no dialog or
-link offer on screen. **Confirmation and sending are not implemented**: the
-service has no client of the compositor or a prompter, so a request that passes
-the rules is always `NoConfirmation`, and it sends only reading requests. Also
-missing in the service are the busy and pause rules, the checks after a yes and
-after sending, and public links. Code that creates, changes or removes a share
-needs its own security review, and must meet the review's
+(`crates/shell-host/src/share_prompt.rs`), the shell's check of its caller
+(`share_prompt/caller.rs`) and, in the GTK shell, `Confirm` and `Cancel` with
+their dialog (`crates/shell-gtk/src/share_prompter.rs`). `ShowLink` and `Warn`
+pass the caller check and then fail as not supported: there is no link offer and
+no warning on screen. Nothing in the service calls the prompter or the identity
+interface yet. **Confirmation and sending are not implemented**: the service has
+no client of the compositor or a prompter, so a request that passes the rules is
+always `NoConfirmation`, and it sends only reading requests. Also missing in the
+service are the busy and pause rules, the checks after a yes and after sending,
+and public links. Limits of the dialog as it is: the accept path is tested only
+with stand-ins, not in a nested shell; a press is dated by its event's time,
+which the compositor's DRM backend takes from `CLOCK_MONOTONIC`, so input
+stamped otherwise, as by the on-screen keyboard or a nested compositor, confirms
+nothing; there is no test yet for the second [condition](#conditions)
+(accessibility through `xdg-dbus-proxy`, XTEST); a dialog that does not fit on
+the smallest screen is refused rather than scrolled; and being covered by a
+surface that does not take the keyboard focus does not restart the delay.
+Code that creates, changes or removes a share needs its own security review, and
+must meet the review's
 [conditions](#conditions), before it merges.
 
 *Requests.* The service has these members. None of them answers a
@@ -848,8 +856,10 @@ confirmation, and no other member or signal does.
 
 *The path to the person.* The shell, not the service, shows the dialog. It can
 draw above every client and knows whether the session is locked; a window of the
-service could be covered or imitated. The shell would serve
-`org.tuna.Shell.SharePrompter1` under the name `org.tuna.Shell.SharePrompter`:
+service could be covered or imitated. The shell serves (`Confirm` and
+`Cancel` so far)
+`org.tuna.Shell.SharePrompter1` at `/org/tuna/Shell/SharePrompter` under the
+name `org.tuna.Shell.SharePrompter`:
 
 | Member | Signature | Meaning |
 | --- | --- | --- |
@@ -1501,22 +1511,22 @@ open call, not a file on disk.
    above).
 2. Done: a file watch that wakes the timer, so that a local change syncs soon
    (When a sync runs, above).
-3. Placeholders on disk, and the document portal. Designed; only 3a-1 and
-   3a-2a are done, of the sub-slices 3a to 3g under
-   [Placeholders on disk](#placeholders-on-disk). A read-only mount exists in
-   the library and nothing in the service uses it.
+3. Placeholders on disk, and the document portal. Designed; only 3a-1, 3a-2a
+   and 3a-2b are done, of the sub-slices 3a to 3g under
+   [Placeholders on disk](#placeholders-on-disk). The service mounts new drive
+   folders read-only, and only with `--placeholders`.
 4. Emblems and conflict notifications in Files.
 5. OneDrive and Google Drive. rclone is still the candidate, and its open
    questions below come first.
 
 ## Placeholders on disk
 
-**Decided; only sub-slices 3a-1 and 3a-2a are implemented.** This is the design
+**Decided; only sub-slices 3a-1, 3a-2a and 3a-2b are implemented.** This is the design
 of next slice 3. Of what follows, only the public root and content folder apart,
-size and time in listings, the catalogue in memory and a read-only mount of them
-exist. The mount is in the library
-([`mount`](../../crates/clouddrive/src/mount.rs)) and nothing in the service
-uses it: today a placeholder is not on disk for anyone. Where it says
+size and time in listings, the catalogue in memory, a read-only mount of them
+([`mount`](../../crates/clouddrive/src/mount.rs)) and the service's use of it for
+new folders under `--placeholders` exist. The packaged unit does not pass that
+option, so by default a placeholder is not on disk for anyone. Where it says
 *unverified*, it is a reading of source or documentation, or an expectation,
 that nobody has tried.
 
@@ -1526,6 +1536,20 @@ cases of [Operations](#operations) too. It shows no extended attributes, and a
 download does not set the content file's time to the remote one. The core does
 not yet leave open files alone (3d). A process waiting for a download cannot
 interrupt it.
+
+3a-2b differs from the design below, or does not yet have it, in this:
+
+- `folders.json` records a layout only for `mounted` accounts, and is then
+  version 2; an account without one has a real folder. `entering` and `leaving`
+  refuse the whole file, as an unknown version does.
+- Nothing leaves the `mounted` state. Without the option, the account has an
+  empty folder and no drive; its files stay in the content folder.
+- Nothing unmounts when the process ends, and no dead mount is detached. After
+  the service stops or crashes, the account has no drive until
+  `fusermount3 -u` of its folder, or a reboot.
+- A failure is told on stderr only. There is no notification.
+- A new folder whose content folder is not empty, left from before, stays a
+  real folder.
 
 ### Mechanism
 
@@ -1875,7 +1899,7 @@ work and a missing `/dev/fuse` fails the job.
 | --- | --- | --- | --- |
 | 3a-1 (done) | Public root and content folder apart; size and time in listings; a catalogue in memory, without web-only items. No mount. Mock remote and WebDAV test server | `crates/clouddrive/tests/catalogue.rs`, `the_content_folder_is_watched_and_not_the_public_root` | `G-CLOUDDRIVE-CATALOGUE-CORE` |
 | 3a-2a (done) | Read-only mount of the catalogue as a library feature, `open` downloads; the CI job with `/dev/fuse`. Mock remote. The service does not use it | `mount_listing_and_stat_download_nothing`, `mount_open_downloads_the_whole_file`, `mount_open_offline_fails_and_creates_nothing`, `mount_refuses_writes`, `mount_leaves_web_only_items_out`, `mount_stat_of_an_unknown_size_fails` | `G-CLOUDDRIVE-MOUNT` |
-| 3a-2b | `--placeholders`, which mounts only a newly made, empty drive folder; the layout record, by which a `mounted` folder is mounted again and never taken for a real one | `a_mounted_folder_without_the_option_opens_no_drive`, `a_mounted_folder_cannot_be_removed` | `G-CLOUDDRIVE-MOUNT` |
+| 3a-2b (done) | `--placeholders`, which mounts only a newly made, empty drive folder; the layout record, by which a `mounted` folder is mounted again and never taken for a real one | `a_mounted_folder_without_the_option_opens_no_drive`, `a_mounted_folder_cannot_be_removed` | `G-CLOUDDRIVE-MOUNT` |
 | 3b | Stored catalogue and stable inode numbers | `catalogue_lists_offline_after_a_restart`, `inode_numbers_survive_a_restart_and_a_download`, `lost_catalogue_keeps_local_files` | `G-CLOUDDRIVE-MOUNT-CATALOGUE` |
 | 3c | Download limit, background readers, `.nomedia` | `opens_beyond_the_download_limit_fail`, `pin_is_not_limited`, `a_thumbnailer_open_downloads_nothing` | `G-CLOUDDRIVE-MOUNT-LIMIT` |
 | 3d | Writes, truncate, replace, delete and rename of files and folders as above; open files are left alone; `.xdp-*` left out | `mount_write_uploads`, `mount_replace_of_an_online_only_file_keeps_both`, `mount_delete_and_rename_change_nothing_remote`, `sync_leaves_an_open_file_alone`, `mount_refuses_to_remove_or_rename_a_server_folder`, `a_new_file_at_a_freed_name_takes_its_base`, `stand_ins_act_as_in_a_real_folder`, `portal_temporary_files_are_not_uploaded` | `G-CLOUDDRIVE-MOUNT-WRITE` |

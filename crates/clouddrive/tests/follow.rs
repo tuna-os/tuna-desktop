@@ -691,6 +691,32 @@ fn removal_moves_unsynced_files_only_as_listed() {
 }
 
 #[test]
+fn a_mounted_folder_cannot_be_removed() {
+    use std::os::unix::fs::PermissionsExt;
+    let machine = Machine::new();
+    let root_folder = machine.home.join("Nextcloud");
+    std::fs::create_dir(&root_folder).unwrap();
+    std::fs::set_permissions(&root_folder, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let names = r#"{"version":2,"folders":{"a":"Nextcloud"},"layouts":{"a":{"layout":"mounted","inode":1}}}"#;
+    std::fs::write(machine.state.join("folders.json"), names).unwrap();
+    let server = DavServer::with(&[]);
+    let goa = machine.goa(&[Account::nextcloud("a", &server)]);
+    let _running = machine.run(FAST, SHORT);
+    let root = machine.root("Nextcloud");
+    wait_until("the refusal", || {
+        machine
+            .remove_folder(&root, &[])
+            .is_err_and(|error| error.starts_with("org.tuna.CloudDrive.Error.Failed:"))
+    });
+    goa.remove("a");
+    give_it_time();
+    refused(machine.remove_folder(&root, &[]), "Failed");
+    assert_eq!(machine.folders(), [""; 0]);
+    assert!(Path::new(&root).is_dir());
+    assert_eq!(machine.stored(), (names.to_owned(), false));
+}
+
+#[test]
 fn removal_is_refused_if_the_unsynced_files_cannot_be_told() {
     use std::os::unix::ffi::OsStrExt;
     let (machine, _server, goa, _running) = with_folder(&[]);
