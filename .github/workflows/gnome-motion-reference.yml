@@ -8,13 +8,15 @@ name: gnome-motion-reference
 # wallpaper crossfade and hot-corner ripples (--desktop-motion, P-AN-10, #1455),
 # the panel menu, OSD, notification banner and modal dialog
 # (--transient-motion, P-AN-09, #501), the quick-settings submenu and Alt+Tab
-# (--popup-motion, P-AN-09, #501) and the lock curtain and screen transition
+# (--popup-motion, P-AN-09, #501), the message list, notification card and
+# keyboard popup (--message-motion, P-AN-09, #2994) and the lock curtain and screen transition
 # (--shield-motion, P-AN-10, #1455), and uploads each output directory. The
-# last steps validate the workspace, swipe, desktop, transient, popup and
-# shield captures with scripts/tuna-workspace-motion-reference,
+# last steps validate the workspace, swipe, desktop, transient, popup, message
+# and shield captures with scripts/tuna-workspace-motion-reference,
 # scripts/tuna-swipe-motion-reference, scripts/tuna-desktop-motion-reference,
-# scripts/tuna-transient-motion-reference, scripts/tuna-popup-motion-reference
-# and scripts/tuna-shield-motion-reference and print the distilled references
+# scripts/tuna-transient-motion-reference, scripts/tuna-popup-motion-reference,
+# scripts/tuna-message-motion-reference and
+# scripts/tuna-shield-motion-reference and print the distilled references
 # in the job log, ready to commit; a rejected capture fails the job.
 # Manual, and gates no pull request.
 on:
@@ -80,7 +82,7 @@ jobs:
           name: gnome-reference-overview-motion
           path: gnome-reference-overview-motion
           if-no-files-found: warn
-      # These four come after the other recordings and are bounded, so they
+      # These five come after the other recordings and are bounded, so they
       # cannot cost them the job.
       - name: Record GNOME 51 desktop transitions
         id: desktop-motion
@@ -115,6 +117,17 @@ jobs:
           name: gnome-reference-popup-motion
           path: gnome-reference-popup-motion
           if-no-files-found: warn
+      - name: Record GNOME 51 message list and keyboard popup
+        id: message-motion
+        if: always()
+        timeout-minutes: 15
+        run: PODMAN="sudo -n podman" scripts/tuna-gnome-reference --message-motion --out "$PWD/gnome-reference-message-motion"
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: gnome-reference-message-motion
+          path: gnome-reference-message-motion
+          if-no-files-found: warn
       - name: Record GNOME 51 lock curtain and screen transition
         id: shield-motion
         if: always()
@@ -128,7 +141,8 @@ jobs:
           if-no-files-found: warn
       # After the recordings, so the references (or a rejected capture's raw
       # measurements) are near the end of the job log.
-      # The desktop transitions, transient surfaces, popups and lock curtain come first:
+      # The desktop transitions, transient surfaces, popups, messages and lock
+      # curtain come first:
       # their references are also in job notices and the step summary. These run after
       # a failed recording too, to print what it measured.
       - name: Distil and publish the GNOME 51 desktop transitions
@@ -140,6 +154,9 @@ jobs:
       - name: Distil and publish the GNOME 51 quick-settings submenu and Alt+Tab
         if: always() && steps.popup-motion.outcome != 'skipped'
         run: scripts/tuna-popup-motion-reference --capture "$PWD/gnome-reference-popup-motion" --out "$RUNNER_TEMP/popup-motion-reference.json" --publish
+      - name: Distil and publish the GNOME 51 message list and keyboard popup
+        if: always() && steps.message-motion.outcome != 'skipped'
+        run: scripts/tuna-message-motion-reference --capture "$PWD/gnome-reference-message-motion" --out "$RUNNER_TEMP/message-motion-reference.json" --publish
       - name: Distil and publish the GNOME 51 lock curtain and screen transition
         if: always() && steps.shield-motion.outcome != 'skipped'
         run: scripts/tuna-shield-motion-reference --capture "$PWD/gnome-reference-shield-motion" --out "$RUNNER_TEMP/shield-motion-reference.json" --publish

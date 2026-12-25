@@ -8,7 +8,8 @@
 //! rules out a recycled one before the shared discovery reads anything.
 //!
 //! This identity describes a window and authorizes nothing. It feeds only
-//! the window snapshot (Introspect and the shell's `WindowSandboxes`). It is
+//! the window snapshot (Introspect and the shell's `WindowSandboxes`) and,
+//! as the PID alone, `PointerLocator`'s answer to the screen reader. It is
 //! apart from `State::authenticated_client_pid` and
 //! `State::authenticated_sandboxed_app_id` on purpose: those come from a
 //! kernel pin of the connecting peer, this one does not, and it must not
@@ -80,6 +81,17 @@ fn pin_client(
     Some(Arc::new(credentials))
 }
 
+/// Ask the X server for `surface`'s client and pin it. Two XRes round
+/// trips.
+pub(super) fn pinned_client(
+    surface: &X11Surface,
+    xwayland: Option<u32>,
+) -> Option<Arc<ConnectionCredentials>> {
+    note_first_seen(surface);
+    let FirstSeen(first_seen) = *surface.user_data().get::<FirstSeen>()?;
+    pin_client(first_seen, xwayland, || surface.get_client_pid().ok())
+}
+
 /// One X11 window's pinned client and what discovery found about it.
 #[derive(Debug)]
 pub(super) struct X11Identity {
@@ -91,9 +103,7 @@ impl X11Identity {
     /// Ask the X server for `surface`'s client and start the bounded
     /// background discovery. Two XRes round trips, so once per map only.
     pub(super) fn of(surface: &X11Surface, xwayland: Option<u32>) -> Option<Self> {
-        note_first_seen(surface);
-        let FirstSeen(first_seen) = *surface.user_data().get::<FirstSeen>()?;
-        let credentials = pin_client(first_seen, xwayland, || surface.get_client_pid().ok())?;
+        let credentials = pinned_client(surface, xwayland)?;
         Some(Self {
             sandboxed_app_id: crate::sandbox_identity::discover_async(credentials.clone()),
             credentials,
@@ -106,7 +116,7 @@ impl X11Identity {
         self.sandboxed_app_id.get()?.clone()
     }
 
-    #[cfg(test)]
+    /// The pinned PID, while that process lives.
     pub(super) fn pinned_pid(&self) -> Option<u32> {
         crate::capture_security::pinned_process_id(&self.credentials)
     }
@@ -255,7 +265,7 @@ pub(super) mod tests {
     }
 
     /// Map a window that claims to be `class` of process 1.
-    fn map_claiming(x: &impl Connection, class: &str) -> u32 {
+    fn map_claiming(x: &impl Connection, class: &str, override_redirect: bool) -> u32 {
         let screen = &x.setup().roots[0];
         let window = x.generate_id().unwrap();
         x.create_window(
@@ -269,7 +279,7 @@ pub(super) mod tests {
             0,
             WindowClass::INPUT_OUTPUT,
             screen.root_visual,
-            &CreateWindowAux::new(),
+            &CreateWindowAux::new().override_redirect(u32::from(override_redirect)),
         )
         .unwrap();
         let pid = x.intern_atom(false, b"_NET_WM_PID").unwrap();
@@ -296,7 +306,7 @@ pub(super) mod tests {
     fn x11_window_identity_is_the_process_the_x_server_names() {
         if let Ok(display) = std::env::var(CLIENT_DISPLAY) {
             let (x, _) = x11rb::connect(Some(&display)).unwrap();
-            map_claiming(&x, "org.example.Forged");
+            map_claiming(&x, "org.example.Forged", false);
             std::thread::sleep(std::time::Duration::from_secs(60));
             return;
         }
@@ -327,7 +337,7 @@ pub(super) mod tests {
         let id = id.unwrap();
         assert_eq!(manager.x11.pinned_pid(id), Some(client.pid()));
         // The compositor's own process is no application.
-        let own = map_claiming(&session.x, "org.example.Own");
+        let own = map_claiming(&session.x, "org.example.Own", false);
         session.until("the compositor's own window", |session| {
             manager.reconcile(&mut session.state);
             manager.x11.contains(own)
@@ -343,5 +353,58 @@ pub(super) mod tests {
             !manager.x11.has_id(id)
         });
         assert!(!manager.x11.has_identity(id));
+    }
+
+    const POINTER_DISPLAY: &str = "TUNA_TEST_X11_POINTER_CLIENT";
+
+    /// `PointerLocator`'s PID, on a real Xwayland, for a managed and an
+    /// override-redirect window whose `_NET_WM_PID` says 1.
+    #[test]
+    fn x11_pointer_locator_pid_is_the_x_servers_not_net_wm_pid() {
+        if let Ok(display) = std::env::var(POINTER_DISPLAY) {
+            let (x, _) = x11rb::connect(Some(&display)).unwrap();
+            map_claiming(&x, "org.example.Managed", false);
+            map_claiming(&x, "org.example.Menu", true);
+            std::thread::sleep(std::time::Duration::from_secs(60));
+            return;
+        }
+        let mut session = Session::start();
+        let mut manager = WindowManager::new(&mut session.state);
+        manager.set_xwayland_pid(session.server_pid);
+        let client = Client(
+            Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "windows::x11_identity::tests::x11_pointer_locator_pid_is_the_x_servers_not_net_wm_pid",
+                ])
+                .env(POINTER_DISPLAY, &session.display_name)
+                .stdout(Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        let mut surfaces = None;
+        session.until("both windows' surfaces", |session| {
+            manager.reconcile(&mut session.state);
+            let managed = manager
+                .windows
+                .values()
+                .filter_map(|window| window.surface.x11_surface())
+                .find(|x11| x11.class() == "org.example.Managed");
+            let menu = manager
+                .x11_unmanaged
+                .iter()
+                .find(|x11| x11.class() == "org.example.Menu");
+            surfaces = managed.zip(menu).and_then(|(managed, menu)| {
+                assert_eq!(managed.pid(), Some(1), "the client's claim");
+                Some([managed.wl_surface()?, menu.wl_surface()?])
+            });
+            surfaces.is_some()
+        });
+        for surface in surfaces.unwrap() {
+            assert_eq!(
+                manager.surface_pid(&session.state, &surface),
+                Some(client.pid())
+            );
+        }
     }
 }

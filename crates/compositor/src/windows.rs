@@ -8111,32 +8111,35 @@ impl WindowManager {
         }
     }
 
-    /// The surface under the pointer as `PointerLocator` reports it: the
-    /// seat pointer's focus, as Mutter's current surface is, with the
-    /// surface-local point truncated to whole pixels
-    /// (`meta_compositor_query_pointer_a11y`). While `locked`, only the
-    /// lock surface is described.
+    /// The surface under the pointer as `PointerLocator` reports it, with
+    /// the surface-local point truncated to whole pixels
+    /// (`meta_compositor_query_pointer_a11y`). That is Mutter's current
+    /// surface, which a held button or a drag does not pin, so it is
+    /// picked here rather than read from the seat's focus. While `locked`,
+    /// only the lock surface holding the focus is described.
     pub fn pointer_under(&self, state: &State, locked: bool) -> Under {
-        let Some(surface) = self
-            .pointer
-            .as_ref()
-            .and_then(|pointer| pointer.current_focus())
-            .filter(|surface| surface.alive())
-        else {
-            return Under::Desktop;
-        };
-        let local = if locked {
-            let lock_surface = state
-                .output_entries()
-                .iter()
-                .any(|(name, ..)| state.lock_surface_for(name).as_ref() == Some(&surface));
-            lock_surface.then(|| self.pointer_pos - state.lock_surface_origin(&surface))
+        let pos = self.pointer_pos;
+        let under = if locked {
+            self.pointer
+                .as_ref()
+                .and_then(|pointer| pointer.current_focus())
+                .filter(|surface| {
+                    state
+                        .output_entries()
+                        .iter()
+                        .any(|(name, ..)| state.lock_surface_for(name).as_ref() == Some(surface))
+                })
+                .map(|surface| {
+                    let origin = state.lock_surface_origin(&surface);
+                    (surface, origin)
+                })
         } else {
-            self.pointer_local
+            self.pointer_pick(state, pos).0
         };
-        let Some(local) = local else {
+        let Some((surface, origin)) = under.filter(|(surface, _)| surface.alive()) else {
             return Under::Desktop;
         };
+        let local = pos - origin;
         Under::Client {
             pid: self.surface_pid(state, &surface),
             x: local.x.trunc(),
@@ -8144,18 +8147,24 @@ impl WindowManager {
         }
     }
 
-    /// The process behind `surface`: the X11 window's `_NET_WM_PID`, else
-    /// the Wayland client's pinned peer.
+    /// The process behind `surface`: an X11 window's client as the X server
+    /// named it at map (see [`x11_identity`]), else the Wayland client's
+    /// pinned peer. Xwayland's own connection has no pinned peer, so an X11
+    /// surface is never reported as Xwayland.
     fn surface_pid(&self, state: &State, surface: &WlSurface) -> Option<u32> {
         #[cfg(feature = "xwayland")]
-        if let Some(x11) = self
-            .windows
-            .values()
-            .filter_map(|window| window.surface.x11_surface())
-            .chain(&self.x11_unmanaged)
-            .find(|x11| x11.wl_surface().as_ref() == Some(surface))
         {
-            return x11.pid();
+            let carries = |x11: &X11Surface| x11.wl_surface().as_ref() == Some(surface);
+            if let Some((id, _)) = self
+                .windows
+                .iter()
+                .find(|(_, window)| window.surface.x11_surface().is_some_and(carries))
+            {
+                return self.x11.pinned_pid(*id);
+            }
+            if let Some(x11) = self.x11_unmanaged.iter().find(|x11| carries(x11)) {
+                return self.x11.unmanaged_pid(x11.window_id());
+            }
         }
         state.authenticated_client_pid(surface)
     }

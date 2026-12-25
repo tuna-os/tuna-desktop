@@ -2540,13 +2540,38 @@ def _report_only(self, name, filename, body):
     return _report(name, passed, detail, lambda value: self.save(filename, value))
 
 
+def restart_conclusion(facts):
+    """What became of the stored choice, from the card name and the stored
+    value read before the replugged card could touch it. WirePlumber is blamed
+    only when the card was read running another profile."""
+    before, card = facts.get("card_before_reboot"), facts.get("card")
+    if card is not None and before is not None and card != before:
+        return f"the card name is {card!r}, not {before!r} as before the reboot"
+    if "stored_before_plug" not in facts:
+        return "the stored entry could not be read before the plug"
+    stored = facts["stored_before_plug"]
+    if stored != facts["chosen"]:
+        found = "missing" if stored is None else repr(stored)
+        return f"the stored entry was already {found} before the plug"
+    right = "the stored entry was right before the plug and"
+    if "card" not in facts:
+        return f"{right} the card could not be read"
+    if card is None:
+        return f"{right} the card was not in PipeWire when last read"
+    if facts.get("active") is None:
+        return f"{right} no active profile was read from the card"
+    if facts["active"] == facts["chosen"]:
+        return f"{right} the card ran the chosen profile, so the failure is something else"
+    return f"{right} WirePlumber did not apply it"
+
+
 def run_sound_profile_restart(qmp, agent, out):
     """V-SOUND-PROFILE-RESTART, in the session logged in after the guest's
     reboot: the replugged card returns to the profile chosen in Settings.
     Pass or fail, sound-profile-restart.json says whether the choice was not
     stored, was lost over the reboot or was not applied to the card.
     Never raises, as the blocking power gates share this session."""
-    evidence, key = Path(out, "shell-gates"), uuid.uuid4().hex
+    evidence, key, facts = Path(out, "shell-gates"), uuid.uuid4().hex, {}
     attempt = ShellGates.attempt
 
     def guest(action, *args):
@@ -2554,6 +2579,16 @@ def run_sound_profile_restart(qmp, agent, out):
         if "gates_error" in value:
             raise GateError(value["gates_error"])
         return value
+
+    def short(value):
+        return None if value is None else str(value)[:200]
+
+    def note(reading):
+        """The result file's facts from a reading of the card."""
+        if "card" in reading:
+            card = reading["card"] or {}
+            facts.update(card=short(card.get("name")), active=short((card.get("active") or {}).get("name")),
+                         stored=short(reading.get("stored")))
 
     def came_back(chosen, readings):
         deadline = time.monotonic() + 15
@@ -2563,7 +2598,9 @@ def run_sound_profile_restart(qmp, agent, out):
             except Exception:
                 # A card without an output, or none: what is there explains it.
                 readings["after"] = attempt(lambda: guest("read"))
+                note(readings["after"])
                 raise
+            note(now)
             card = now["card"]
             active = ((card or {}).get("active") or {}).get("name")
             if active == chosen:
@@ -2586,13 +2623,30 @@ def run_sound_profile_restart(qmp, agent, out):
         readings = {"before_reboot": {"card": name, "chosen": chosen, "stored": changed["stored"]},
                     # Before the card is back, as WirePlumber may store another profile for it then.
                     "login": attempt(lambda: guest("stored", name))}
+        login = readings["login"]
+        facts.update(card_before_reboot=name, chosen=chosen)
+        if "stored" in login:
+            facts["stored_before_plug"] = short(login["stored"])
+        else:
+            facts["stored_error"] = short(login.get("error"))
         try:
             qmp.cmd("device_add", **PROFILE_CARD)
+            failed = False
             try:
                 return came_back(chosen, readings)
+            except Exception as error:
+                failed = True
+                # First, because annotations cut a long detail at its end.
+                raise GateError(f"{restart_conclusion(facts)}; {error}") from error
             finally:
                 # Before the card is unplugged, which the services log too.
-                readings["diagnosis"] = {"journal": attempt(lambda: guest("boot-journal"))}
+                journal = attempt(lambda: guest("boot-journal"))
+                readings["diagnosis"] = {"journal": journal}
+                if failed:
+                    if isinstance(journal.get("lines"), list):
+                        facts["journal"] = [str(line)[:200] for line in journal["lines"][-15:]]
+                    else:
+                        facts["journal_error"] = short(journal.get("error"))
                 qmp.cmd("device_del", id=PROFILE_CARD["id"])
                 readings["released"] = guest("release")
         finally:
@@ -2603,7 +2657,7 @@ def run_sound_profile_restart(qmp, agent, out):
     except Exception as error:  # noqa: BLE001 - report-only: the detail says what happened
         passed, detail = False, f"{type(error).__name__}: {error}"
     return _report("V-SOUND-PROFILE-RESTART", passed, detail, lambda value: (
-        evidence / "sound-profile-restart-result.json").write_text(json.dumps(value, indent=2)))
+        evidence / "sound-profile-restart-result.json").write_text(json.dumps({**value, **facts}, indent=2)))
 
 
 ShellGates.report_only = _report_only

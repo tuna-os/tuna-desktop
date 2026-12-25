@@ -8,6 +8,9 @@
 // off again. GNOME hides the overlay only after an idle timeout
 // (WINDOW_OVERLAY_IDLE_HIDE_TIMEOUT, 750 ms in the source): that wait is not
 // sampled, and time 0 of hover-leave is when GNOME issues the transitions.
+// Where the virtual pointer starts no transition within a bounded wait, the
+// preview's own showOverlay(true) or hideOverlay(true) starts it instead; each
+// direction records which in `input`.
 //
 // The panel's background is not captured. _panel.scss gives #panel a CSS
 // transition-duration, and no ease() runs it: st_widget_recompute_style starts
@@ -17,8 +20,8 @@
 //
 // Sources relied on, gnome-shell tag 51.0:
 //   js/ui/windowPreview.js: a Clutter.MotionController calls _onEnter and
-//     _onLeave; showOverlay and hideOverlay ease the title, the close button
-//     and window_container; _adjustOverlayOffsets follows its scale.
+//     _onLeave; showOverlay(animate) and hideOverlay(animate) ease the title,
+//     the close button and window_container; _adjustOverlayOffsets follows its scale.
 //   data/theme/gnome-shell-sass/widgets/_panel.scss: $panel_transition_duration.
 //   src/st/st-widget.c: st_widget_recompute_style, transition_animation.
 //   src/st/st-theme-node-transition.c: st_theme_node_transition_new.
@@ -123,10 +126,14 @@ async function release() {
 // ---- Input and records -----------------------------------------------------
 let pointer = null;
 
-function move(x, y) {
+async function move(x, y) {
     pointer ??= global.stage.context.get_backend().get_default_seat()
         .create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
-    pointer.notify_absolute_motion(GLib.get_monotonic_time(), x, y);
+    // Two motions, so there is one even if the pointer is already there.
+    for (const nudge of [1, 0]) {
+        pointer.notify_absolute_motion(GLib.get_monotonic_time(), x + nudge, y + nudge);
+        await Scripting.sleep(20);
+    }
 }
 
 function findPreviews(actor, found = []) {
@@ -164,21 +171,59 @@ async function screenshot(name) {
     return `${name}.png`;
 }
 
-async function waitFor(what, condition) {
-    for (let i = 0; i < 100; i++) {
-        if (condition())
-            return;
+async function poll(condition, tries) {
+    for (let i = 0; i < tries && !condition(); i++)
         await Scripting.sleep(50);
-    }
-    throw new Error(`timed out waiting for ${what}`);
+    return condition();
+}
+
+async function waitFor(what, condition) {
+    if (!await poll(condition, 100))
+        throw new Error(`timed out waiting for ${what}`);
+}
+
+// What explains a hover that started no transition.
+function diagnose(preview) {
+    const [x, y] = global.get_pointer();
+    const picked = global.stage.get_actor_at_pos(Clutter.PickMode.REACTIVE, x, y);
+    const overlay = actor => ({visible: actor.visible, opacity: actor.opacity});
+    return {
+        pointer: [x, y],
+        picked: picked?.constructor.$gtype.name ?? null,
+        picked_in_preview: !!picked && (picked === preview || preview.contains(picked)),
+        overlay_enabled: preview.overlayEnabled,
+        overlay_shown: preview._overlayShown,
+        title: overlay(preview._title),
+        close_button: overlay(preview._closeButton),
+        animations_enabled: St.Settings.get().enable_animations,
+    };
+}
+
+// Move the pointer to `target`; where GNOME then starts nothing, call the
+// preview's `method` as its hover handlers do.
+async function hover(name, preview, target, method, result) {
+    const started = () => armed.held.length > 0;
+    await move(...target);
+    // 3 s: hover-leave first waits out GNOME's 750 ms idle timeout.
+    if (await poll(started, 60))
+        return;
+    result.input = 'signal';
+    const fail = what => {
+        result.diagnostics = diagnose(preview);
+        throw new Error(`${what}; ${JSON.stringify(result.diagnostics)}`);
+    };
+    if (typeof preview[method] !== 'function')
+        fail(`${name}: the preview has no ${method} method`);
+    preview[method](true);
+    if (!started())
+        fail(`timed out waiting for ${name}: a transition`);
 }
 
 // Fills `result` as it goes, so a failure leaves what was measured.
-async function sample(name, preview, trigger, result) {
-    Object.assign(result, {name, transitions: [], samples: [], settled: null});
+async function sample(name, preview, target, method, result) {
+    Object.assign(result, {name, input: 'pointer', transitions: [], samples: [], settled: null});
     armed = {held: [], ms: 0};
-    trigger();
-    await waitFor(`${name}: a transition`, () => armed.held.length > 0);
+    await hover(name, preview, target, method, result);
     await Scripting.sleep(150); // companions GNOME issues a moment later
     armed.held = armed.held.filter(attached);
     const {held} = armed;
@@ -223,7 +268,7 @@ export async function run() {
         // GNOME opens the overview at startup, with its own animation.
         Main.overview.hide();
         await Scripting.sleep(2000);
-        move(...AWAY);
+        await move(...AWAY);
         await Scripting.createTestWindow({width: 640, height: 480});
         await Scripting.waitTestWindows();
         await Scripting.sleep(1000);
@@ -239,14 +284,14 @@ export async function run() {
             throw new Error('the preview overlay is shown before the pointer is on it');
         const [x, y] = preview.window_container.get_transformed_position();
         const [width, height] = preview.window_container.get_transformed_size();
-        for (const [name, target] of [
-            ['hover-enter', [x + width / 2, y + height / 2]],
-            ['hover-leave', AWAY],
+        for (const [name, target, method] of [
+            ['hover-enter', [x + width / 2, y + height / 2], 'showOverlay'],
+            ['hover-leave', AWAY, 'hideOverlay'],
         ]) {
             enter(name);
             const result = {};
             reference.directions.push(result);
-            await sample(name, preview, () => move(...target), result);
+            await sample(name, preview, target, method, result);
         }
         save();
         print('GREF overview hover panel done');
