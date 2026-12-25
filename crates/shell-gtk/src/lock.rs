@@ -106,7 +106,9 @@ impl Host for AuthPort {
 
 fn trace(line: &str) {
     if std::env::var_os("TUNA_LOCK_TRACE").is_some() {
-        eprintln!("tuna-shell-gtk: {line}");
+        // In one piece: the compositor writes to the same log.
+        let line = format!("tuna-shell-gtk: {line}\n");
+        let _ = std::io::Write::write_all(&mut std::io::stderr(), line.as_bytes());
     }
 }
 

@@ -140,6 +140,61 @@ agent key Return >/dev/null
 chosen() { grep -q "clicked 2" "$bins/tray"; }
 check "Enter chooses there" chosen
 
+# A pinned app, from the menu of its icon.
+pins() { agent run gsettings get org.gnome.shell favorite-apps | grep -qF -- "$1"; }
+menu_in_dash() {
+    agent key super >/dev/null
+    check "the dash has the app" shows 'button "Calculator"'
+    agent click "Calculator" --button right >/dev/null
+}
+menu_in_dash
+check "its menu unpins it" shows 'menu item "Unpin"'
+agent click "Unpin" >/dev/null
+check "which the setting has" pins '@as []'
+agent key super+a >/dev/null
+sleep 1
+agent click "Calculator" --button right >/dev/null
+check "the menu in the app grid pins it" shows 'menu item "Pin to Dash"'
+agent click "Pin to Dash" >/dev/null
+check "which the setting has too" pins "['org.gnome.Calculator.desktop']"
+agent key super+a >/dev/null
+check "the app grid closes" hides 'text box "Search"'
+
+# A change of the displays, as Settings asks for it.
+displays() {
+    agent run gdbus call --session --dest org.gnome.Mutter.DisplayConfig \
+        --object-path /org/gnome/Mutter/DisplayConfig --method "org.gnome.Mutter.DisplayConfig.$@"
+}
+scale() {
+    local serial
+    serial=$(displays GetCurrentState | sed -n 's/^(uint32 \([0-9]*\),.*/\1/p')
+    displays ApplyMonitorsConfig "$serial" 2 \
+        "[(0, 0, $1, uint32 0, true, [('tuna-0', '1280x800@60.000', @a{sv} {})])]" "@a{sv} {}" >/dev/null
+}
+scaled() { displays GetCurrentState | grep -qF "[(0, 0, $1, "; }
+question='Keep these display settings?'
+scale 1.25
+check "a change of the displays is there at once" scaled 1.25
+check "and has to be confirmed" shows "$question"
+agent key Escape >/dev/null
+check "Escape takes it back" scaled 1.0
+check "and the question goes" hides "$question"
+scale 1.25
+check "another one" shows "$question"
+sleep 18
+check "goes back by itself" scaled 1.0
+check "with its question" hides "$question"
+scale 1.25
+check "a third one" shows "$question"
+agent key Return >/dev/null
+check "is kept with Enter" hides "$question"
+scaled 1.25 || fail "it is still there"
+echo "ok: and stays"
+scale 1.0
+check "back to the first" shows "$question"
+agent key Return >/dev/null
+check "which is kept too" hides "$question"
+
 looks() { agent snapshot | grep -F 'menu "System"' | grep -q Thunderbolt; }
 rests() { ! looks; }
 rests || fail "a Thunderbolt indicator without a device"

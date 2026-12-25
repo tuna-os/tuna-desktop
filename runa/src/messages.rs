@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use gio::prelude::*;
 use tuna_shell_host::intake::INLINE_REPLY;
+use tuna_shell_host::notification_policy::SourcePolicy;
 use tuna_shell_host::notifications::{Notification, NotificationCenter, Urgency};
 
 use crate::mpris::{Mpris, media_visible};
@@ -28,16 +29,22 @@ const ASK_AGAIN: Duration = Duration::from_millis(500);
 const SOURCE: u32 = 16;
 const PICTURE: u32 = 48;
 
-/// A notification as it is drawn. Its app's own name and icon come before what the sender says.
-pub fn notice(n: &Notification, center: &NotificationCenter, pictures: &Rc<Pictures>) -> Notice {
+/// The name and the icon of who sent it. Its app's own come before what the sender says.
+pub fn source(n: &Notification) -> (String, String) {
     let entry = n.desktop_entry();
     let app = (!entry.is_empty())
         .then(|| notify::desktop_app(entry))
         .flatten();
-    let (app, icon) = match &app {
+    match &app {
         Some(app) => (app.name.clone(), app.icon.clone().unwrap_or_default()),
         None => (n.app().to_owned(), n.icon().to_owned()),
-    };
+    }
+}
+
+/// A notification as it is drawn.
+pub fn notice(n: &Notification, center: &NotificationCenter, pictures: &Rc<Pictures>) -> Notice {
+    let entry = n.desktop_entry();
+    let (app, icon) = source(n);
     let thread = match (n.thread(), n.gtk()) {
         (Some(thread), _) => Some(format!("{}\n{}", thread.category, thread.id)),
         (None, Some(gtk)) => gtk.thread_prefix().map(|id| format!("\n\n{id}")),
@@ -86,8 +93,17 @@ pub fn next_banner(center: &NotificationCenter, up: Option<u64>) -> Option<&Noti
 
 /// The media players that the message list shows.
 pub fn players(mpris: &Rc<Mpris>, pictures: &Rc<Pictures>) -> Vec<Player> {
+    players_where(mpris, pictures, |policy| media_visible(policy, false))
+}
+
+/// Those whose app's settings allow it.
+pub fn players_where(
+    mpris: &Rc<Mpris>,
+    pictures: &Rc<Pictures>,
+    may: impl Fn(&SourcePolicy) -> bool,
+) -> Vec<Player> {
     let all = mpris.players().into_iter();
-    let shown = all.filter(|p| media_visible(&p.policy, false));
+    let shown = all.filter(|p| may(&p.policy));
     shown
         .map(|p| {
             let p = p.entry;

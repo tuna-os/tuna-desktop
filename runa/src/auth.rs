@@ -5,7 +5,9 @@
 
 use std::cell::RefCell;
 
-use tuna_auth_prompt::{AuthMachine, Effect, Host, LOCK_STALL_RESET_MS, MessageKind};
+use tuna_auth_prompt::{
+    AuthMachine, Effect, Host, LOCK_STALL_RESET_MS, MessageKind, SMARTCARD_CLOCK_HINT,
+};
 use tuna_shell_control::{AuthEvent, AuthService};
 use tuna_shell_host::control::ControlClient;
 
@@ -41,17 +43,35 @@ impl Host for Port<'_> {
         self.0.borrow_mut().unlock(password).ok()
     }
     fn fingerprint_enabled(&self) -> bool {
-        use gio::prelude::*;
-        let key = "enable-fingerprint-authentication";
-        tuna_shell_control::gsettings::settings("org.gnome.login-screen")
-            .filter(|s| has(s, key))
-            .is_none_or(|s| s.boolean(key))
+        enabled("enable-fingerprint-authentication").unwrap_or(true)
+    }
+    fn smartcard_enabled(&self) -> bool {
+        enabled("enable-smartcard-authentication").unwrap_or(false)
+    }
+    fn web_login_enabled(&self) -> bool {
+        enabled("enable-switchable-authentication").unwrap_or(false)
     }
     fn wiggle_ms(&self) -> u64 {
         WIGGLE_MS
     }
     fn stall_reset_ms(&self) -> Option<u64> {
         Some(LOCK_STALL_RESET_MS)
+    }
+}
+
+/// A setting of the login screen, which the lock screen follows too.
+fn enabled(key: &str) -> Option<bool> {
+    use gio::prelude::*;
+    let settings = tuna_shell_control::gsettings::settings("org.gnome.login-screen");
+    settings.filter(|s| has(s, key)).map(|s| s.boolean(key))
+}
+
+/// Says what the questions do, without what is asked or answered, to who tries them.
+fn trace(line: &str) {
+    if std::env::var_os("TUNA_LOCK_TRACE").is_some() {
+        // In one piece: the compositor writes to the same log.
+        let line = format!("runa-tuna: {line}\n");
+        let _ = std::io::Write::write_all(&mut std::io::stderr(), line.as_bytes());
     }
 }
 
@@ -87,6 +107,7 @@ impl Auth {
             self.view.prompt = false;
             self.machine.stop(&Port(RefCell::new(control)));
         }
+        self.view.ways = self.machine.mechanisms(&Port(RefCell::new(control)));
         self.follow()
     }
 
@@ -97,10 +118,12 @@ impl Auth {
             match effect {
                 Effect::Timer { token, ms } => timers.push((token, ms)),
                 Effect::ClearEntry => view.clears += 1,
-                Effect::WiggleEntry | Effect::WiggleMessage => view.wiggles += 1,
+                Effect::WiggleEntry => view.wiggles += 1,
+                Effect::WiggleMessage => view.shakes += 1,
                 Effect::ShowPrompt => view.prompt = true,
                 // The message is a live region, and the field takes the keys while it is open.
-                Effect::Announce(_) | Effect::Focus | Effect::Trace(_) => {}
+                Effect::Announce(_) | Effect::Focus => {}
+                Effect::Trace(line) => trace(&line),
                 // Not on a lock screen, where one can always try again.
                 Effect::GiveUp => {}
             }
@@ -114,6 +137,18 @@ impl Auth {
             .message
             .map(|(text, kind)| (text, kind == MessageKind::Error));
         view.ask = now.ask;
+        view.loading = now.loading;
+        view.fingerprint = now.background_fingerprint && view.prompt;
+        view.way = self.machine.selected();
+        // The way back to the clock chooses the password again, but as in GNOME the hint stays
+        // until the next question.
+        if self.machine.verifying() {
+            view.hint_text = matches!(
+                view.way,
+                AuthService::Smartcard | AuthService::SssdSmartcard
+            )
+            .then_some(SMARTCARD_CLOCK_HINT);
+        }
         timers
     }
 
@@ -143,7 +178,7 @@ impl Auth {
         use Cmd::*;
         matches!(
             cmd,
-            ShowPrompt(_) | PromptTyped(_) | Choose(_) | ClosePrompt
+            ShowPrompt(_) | PromptTyped(_) | Choose(_) | UseWay(_) | ClosePrompt | ShowClock
         )
     }
 
@@ -158,8 +193,10 @@ impl Auth {
                 Cmd::ShowPrompt(typing) => m.show_prompt(host, typing && !limited),
                 Cmd::PromptTyped(some) => m.text_changed(some),
                 Cmd::Choose(key) if !limited => m.choose(host, key),
+                Cmd::UseWay(way) if !limited => _ = m.select(host, way),
                 // Behind the shield no question shows that one could go back to.
                 Cmd::ClosePrompt => return m.cancel(host) || limited,
+                Cmd::ShowClock => return !m.succeeded(),
                 _ => {}
             }
             false
@@ -214,6 +251,14 @@ impl Auth {
     pub fn result(&mut self, control: &mut ControlClient, id: u64, applied: bool) -> Timers {
         self.drive(control, |m, host| {
             m.result(host, id, applied);
+            false
+        })
+    }
+
+    /// A smart card came or went, and whether one is in now.
+    pub fn smartcard(&mut self, control: &mut ControlClient, inserted: bool) -> Timers {
+        self.drive(control, |m, host| {
+            m.smartcard_changed(host, inserted);
             false
         })
     }

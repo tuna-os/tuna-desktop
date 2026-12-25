@@ -233,12 +233,18 @@ class Capture:
             self.key("super")
             self.overview(True)
 
-    def shot(self, state, settle=1.2, still=True):
+    def shot(self, state, settle=1.2, still=True, after=None):
         """A picture after `settle` seconds, and once nothing moves. What animates takes its time on
-        a slow computer; what goes away by itself isn't waited for."""
+        a slow computer; what goes away by itself isn't waited for. It has to be another one than
+        that of the state `after` which it comes: what changes the whole screen may not have begun."""
         time.sleep(settle)
         file = self.out / f"{state}.png"
         self.run("scrot", "-o", str(file))
+        before = after and (self.out / f"{after}.png").read_bytes()
+        until = time.monotonic() + 10
+        while file.read_bytes() == before and time.monotonic() < until:
+            time.sleep(0.5)
+            self.run("scrot", "-o", str(file))
         until = time.monotonic() + 4
         while still and time.monotonic() < until:
             before = file.read_bytes()
@@ -571,12 +577,15 @@ time.sleep(60)
         tray.wait()
         self.run("gsettings", "reset", "org.tuna.shell.tray", "enabled")
         time.sleep(1)
+        self.shot("39-before-a-screenshot", 0)
         self.key("Print")
-        self.shot("40-screenshot-area", 3)
+        if not self.layer("tuna-screenshot-ui"):
+            self.failures.append(f"{self.name}: no tool for screenshots")
+        self.shot("40-screenshot-area", 3, after="39-before-a-screenshot")
         self.key("w")
-        self.shot("41-screenshot-window")
+        self.shot("41-screenshot-window", after="40-screenshot-area")
         self.key("s", "v")
-        self.shot("65-record")
+        self.shot("65-record", after="41-screenshot-window")
         self.key("Escape")
         time.sleep(0.8)
         self.run("gdbus", "call", "--session", "--dest", "org.gnome.Shell.AudioDeviceSelection",

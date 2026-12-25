@@ -14,8 +14,18 @@ is unlocked. Runa draws the screen and passes on what is typed:
 | Where | What |
 |---|---|
 | `runa/src/lock.rs` | The clock, the question, and one `ext-session-lock-v1` surface for each monitor, through Rune's client |
+| `lock_options.rs` | Login Options, and the steps that aren't typed: a list, a button, web login |
+| `lock_notices.rs` | Notifications and players: only what the settings let everybody see gets there |
+| `lock_bar.rs` | The battery, the network and the like, the menus of the bar, and the question before a restart |
+| `lock_swipe.rs` | Pulling the clock away, and back |
+| `lock_keys.rs` | The on-screen keyboard of the lock screen |
 | `runa/src/auth.rs` | The questions, answers and messages, on the session thread: the crate `tuna-auth-prompt`, which the GTK shell and the login screen use too |
 | `runa/src/shield.rs` | What is in the place of the question once the time a parent allows is up, and a parent's approval of more |
+
+The rules are the GTK shell's own files where it has them apart from its widgets
+(`lock_curtain_rules.rs`, `end_session.rs`, `tuna-osk`, `tuna-auth-prompt`). Nothing can open over a
+lock surface, so menus and dialogs are drawn in it. What isn't shown is not in its tree: it takes no
+clicks, no keys, and no screen reader finds it.
 
 The field is Rune's `SecretInput`, except for a question whose answer may be seen. It starts empty
 when that changes, so that nothing typed masked is shown. An answer is moved out of the field, which
@@ -32,9 +42,14 @@ about its type.
 | 2. Only the process the compositor started can lock or unlock | The compositor; unchanged, and not tried with Runa |
 | 3. The password is never logged, never in `Session`, never in the accessibility tree | `runa/locks`, `tests.rs` |
 | 4. Every monitor is covered, also one that is plugged in while locked | `runa/lock-monitors`, under sway, and `lock.rs`'s tests. Not tried with Tuna's own compositor, which has one monitor when it is a window. Past eight, one stays blank |
-| 5. It works with a screen reader, the on-screen keyboard and other keyboard layouts | Names and roles are there. `runa/methods` types a password with another layout, and with an [input method](prompts.md#input-methods) that is not to get it. Orca was not tried, and the on-screen keyboard does not come here |
+| 5. It works with a screen reader, the on-screen keyboard and other keyboard layouts | Names and roles are there. `runa/methods` types a password with another layout, and with an [input method](prompts.md#input-methods) that is not to get it. Orca was not tried, and `runa/lock-parts` types the password on the on-screen keyboard |
 | 6. While the time a parent allows is up, nothing unlocks: no password leaves the lock screen, and the compositor would refuse the right one | `runa/parent`; `auth.rs`'s and `tests.rs`'s tests; for the compositor, `auth_owner_runtime.rs` |
+| 7. Only what the settings allow shows of notifications and players | `runa/lock-parts` switches each setting while locked. The session thread takes `NotificationCenter::lock_screen` and nothing else, and a notification prints as redacted |
+| 8. Without the password one can only do what the settings allow: suspend, use a player that shows, change the layout or an accessibility switch, and restart or power off with `restart-enabled` | `may_while_locked` in `core.rs` names what may happen, and checks what ends the session or reaches a player again when it is chosen; everything else waits; `runa/lock-parts` takes the permission away while the question is up |
 
+`runa/lock-options` goes through every other way to log in, each right, wrong and cancelled: a second
+step, a fingerprint, a smart card with its list, web login, a passkey. They are the GTK shell's cases
+(`scripts/tuna-lock-auth-proof`), with its stand-ins for GDM, SSSD, fprintd and the card.
 `runa/locks` runs a session with a password of its own (libpam-wrapper) and tries a wrong
 password, none, shortcuts, a shell that is stopped or killed, and the right one, with an app behind
 the lock that would see what is typed.
@@ -54,7 +69,8 @@ GNOME's settings decide, and Runa passes them on as the GTK shell does, with the
 - An administrator's `disable-lock-screen`: then nothing locks and the button is gone.
   `disable-log-out` does the same for logging out, restarting and powering off. Both are followed
   while the session runs. `disable-user-switching` takes [Switch User…](surfaces.md#leaving) out of
-  the power menu
+  the power menu and "Log in as another user" from under the question. That button stops the question
+  and asks logind or GDM for the login screen. It neither locks nor unlocks
 
 `runa/policy` checks these. The compositor locks on the lock key itself, whichever program has it.
 
@@ -83,13 +99,39 @@ so that the GTK shell can take over (`runa/src/guard.rs`). A locked session show
 there a lock screen counts as well. Before that did, one crash while locked used up all restarts in
 under two minutes, and no password could unlock the session.
 
+## What is on it
+
+- **Login Options**, with more than one way to log in, beside "Log in as another user". Another way
+  gets nothing of what was typed for the last. Beside the question it says that a finger does it too.
+- **Notifications** of each app, by `show-in-lock-screen`, the app's own `enable` and
+  `show-in-lock-screen`, and with their text only by `details-in-lock-screen`; critical ones say
+  nothing more. Clicking one only brings the question, as a click beside it. A new one lights a dark
+  screen, unless `show-banners` is off. They push the clock up as far as GNOME does, then scroll.
+- **Players** that may show there, with Previous, Play and Next.
+- **The bar** with the accessibility menu, the keyboard layout, network, airplane mode, volume, what
+  records the screen or uses the microphone or camera,
+  battery and the power button, which has Suspend, and Restart… and Power Off… by `restart-enabled`
+  and `disable-log-out`.
+- **The clock** goes with a key, a click, the wheel, a touchpad or a finger, and comes back the same
+  way. The question under it is a picture until the clock is gone. The hint is another one for
+  touch screens and for smart cards.
+- **Caps Lock** warns under a masked field.
+- **The on-screen keyboard**, with its setting or on a touch screen. The lock screen draws it and it
+  edits the lock screen's field directly: the compositor and IBus hear of nothing, and there are no
+  suggestions, no emoji.
+
+Where it differs from the GTK shell:
+
+- The question to restart or log out that a program opened before the lock only shows on the lock
+  screen where one may end the session from there. Its countdown waits until it can be seen.
+- That question names neither the apps that are open nor who else is signed in.
+- The hint comes four seconds after the clock, however the pointer moves.
+- The bar has no names of networks.
+- A touchpad pulls with two fingers, not with three: layer surfaces get no gestures of three.
+
 ## Not there
 
-- The restart and power off menu (the icon is only a picture), Login Options, switching users
-- Notifications and media controls, the battery, the Caps Lock warning
-- Swiping the clock away, the hint for touch screens, the on-screen keyboard
-- Web login. A list to choose from is drawn but was never tried, as smart cards and fingerprints
-  weren't
+- Texts that GNOME doesn't have are in English
 
 ## To decide
 
