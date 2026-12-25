@@ -85,6 +85,23 @@ class Encrypted(Media):
     def __init__(self, lane, scratch):
         super().__init__(lane, scratch)
         self.passphrase = secrets.token_hex(6)
+        self.clicked = []
+
+    def run_case(self, name, body, **values):
+        """A failed case also keeps the clicks it made, and the dialog's tree
+        and the frame from before the cleanup."""
+        def witnessed(case):
+            self.clicked = case["clicked"] = []
+            try:
+                body(case)
+            except Exception:  # run_case records it
+                case["failed"] = self.banner(DIALOG)
+                try:
+                    self.lane.frame(f"encrypted-media-{name}-failure.png")
+                except (OSError, RuntimeError) as error:
+                    case["frame_error"] = str(error)
+                raise
+        return super().run_case(name, witnessed, **values)
 
     def image(self, label, content):
         image = super().image(label, content)
@@ -125,8 +142,9 @@ class Encrypted(Media):
         tree = self.banner(DIALOG)
         if not tree:
             raise MediaError(f"the shell's dialog could not be read for its {name} button")
-        self.lane.tablet_click(*node_point(tree["nodes"], name, tree["scene"], DIALOG),
-                               tree["scene"]["outputs"][0]["rect"][2:])
+        point = node_point(tree["nodes"], name, tree["scene"], DIALOG)
+        self.clicked.append([name, list(point)])
+        self.lane.tablet_click(*point, tree["scene"]["outputs"][0]["rect"][2:])
 
     def enter(self, passphrase):
         """Real keys into the focused entry, then a real click on Unlock."""

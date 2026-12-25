@@ -899,6 +899,7 @@ OWNED = [
     ("scripts/lib/drm_touchpad_fling.py", ["drm-smoke"]),
     # The screenshot UI's per-monitor screen selectors: the two-output leg's
     # D-SCREENSHOT-KEYS-MULTI proves them, the GTK shell proof its keys.
+    # D-SCREENSHOT-WINDOWS-MULTI proves the per-monitor window selectors.
     ("crates/shell-gtk/src/screenshot_ui.rs", [*CORE, "drm-smoke", "portal-security"]),
     ("crates/shell-gtk/src/screenshot_screens.rs", [*CORE, "drm-smoke"]),
     ("scripts/lib/colord-startup.sh", ["drm-smoke"]),

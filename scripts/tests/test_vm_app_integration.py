@@ -4113,11 +4113,14 @@ class PublishedNightly(unittest.TestCase):
 
 class RemoteGuest(CaptureGuest):
     """CaptureGuest for a RemoteDesktop caller: GNOME's dialog has the "Allow
-    Remote Interaction" row and Share; a granted caller injects by Notify* and
-    by EIS into the focused window, until the lock ends the grant."""
+    Remote Interaction" row and Share; each of two granted callers, one by
+    Notify* and one by EIS, injects into the focused window until the lock ends
+    its grant. A fault that starts "notify:" or "eis:" breaks that caller."""
     def __init__(self, clock, fault=None):
         super().__init__(clock, fault)
         self.allowed, self.typed, self.focused_window = False, [], False
+        self.locked_at = None
+        self.open_at_request = []  # the callers still open at each request
 
     def nodes(self):
         if not self.asking:
@@ -4150,9 +4153,13 @@ class RemoteGuest(CaptureGuest):
 
     def reply(self, response):
         value = self.clients[self.asking]
-        value.update(response=response, devices=(1 if self.fault == 'keyboard only' else 3) if response == 0 else None)
-        if response == 0 and self.fault != 'no eis':
-            value['eis'] = 'resumed'
+        short = self.fault in ('keyboard only', f"{value['route']}: keyboard only")
+        value.update(response=response, devices=(1 if short else 3) if response == 0 else None)
+        if response == 0:
+            if self.fault != f"{value['route']}: never ready":
+                value['stage'] = 'injecting'
+            if value['route'] == 'eis' and self.fault != 'no eis':
+                value['eis'] = 'resumed'
         self.asking = None
 
     def click(self, x, y):
@@ -4166,26 +4173,29 @@ class RemoteGuest(CaptureGuest):
         dead = value['closed_at'] is not None or value['eis_disconnected_at'] is not None
         # A locked session hands the window nothing, whatever a route still accepts.
         lives = not self.locked and (not dead or (self.fault == 'input after unlock' and self.unlocked_again))
-        if lives and self.fault != 'no delivery':
-            self.typed += [30] if self.fault == 'eis not delivered' else [30, 48]
-            self.clicks += 1 if self.fault == 'eis not delivered' else 2
+        eis = value['route'] == 'eis'
+        if lives and self.fault not in ('no delivery', f"{value['route']}: not delivered"):
+            self.typed.append(48 if eis else 30)
+            self.clicks += 1
         notify = dict.fromkeys(app.NOTIFY_CALLS, app.DBUS_ERROR + 'AccessDenied' if dead else None)
-        attempt = {'notify': notify, 'eis': 'dead' if dead else 'sent', 'fd': 'hangup' if dead else 'open'}
+        attempt = {'eis': 'dead' if dead else 'sent', 'fd': 'hangup' if dead else 'open'} if eis else \
+            {'notify': notify}
         if self.locked or self.unlocked_again:  # one route, or part of one, left standing
             when, _, fault = (self.fault or '').partition(': ')
             if when == ('after' if self.unlocked_again else 'locked'):
                 if fault == 'notify accepted':
-                    attempt['notify'] = dict.fromkeys(notify)
+                    attempt.update({} if eis else {'notify': dict.fromkeys(notify)})
+                elif eis:
+                    if fault == 'eis sends':
+                        attempt['eis'] = 'sent'
+                    elif fault == 'socket open':
+                        attempt['fd'] = 'open'
                 elif fault == 'pointer accepted':
                     attempt['notify'] = {call: None if 'Pointer' in call else error for call, error in notify.items()}
                 elif fault == 'portal gone':
                     attempt['notify'] = dict.fromkeys(notify, app.DBUS_ERROR + 'ServiceUnknown')
                 elif fault == 'no notify answer':
                     attempt['notify'] = {}
-                elif fault == 'eis sends':
-                    attempt['eis'] = 'sent'
-                elif fault == 'socket open':
-                    attempt['fd'] = 'open'
         value['attempts'].append(attempt)
         return attempt
 
@@ -4196,20 +4206,30 @@ class RemoteGuest(CaptureGuest):
             if self.fault == 'unpackaged':
                 rows['provider']['package'] = None
             return rows
-        if action == 'app-screencast-remote':
+        if action in ('app-screencast-remote', 'app-screencast-notify'):
             self.started += 1
             self.consumer = args[0]
+            self.open_at_request.append([value['route'] for value in self.clients.values()])
             self.clients[args[0]] = {'response': None, 'devices': None, 'error': None, 'stage': 'Start', 'eis': None,
-                                     'closed_at': None, 'eis_disconnected_at': None, 'attempts': []}
+                                     'closed_at': None, 'eis_disconnected_at': None, 'attempts': [],
+                                     'route': 'eis' if action.endswith('remote') else 'notify'}
             self.asking, self.focus, self.allowed, self.dialog_focused = args[0], None, False, False
             self.focused_window = False
-            if self.fault == 'silent grant' and self.started > 1:
+            if self.fault == 'silent grant' and self.started > 2:
                 self.allowed = True
                 self.reply(0)
             return {}
         if action == 'app-screencast-state':
             value = self.clients[args[0]]
             value['now'] = self.clock.monotonic()
+            route = value['route']
+            if value['attempts'] and not self.locked_at:  # ended before any lock
+                if self.fault == f'{route}: closed early':
+                    value['closed_at'] = value['now']
+                elif self.fault == f'{route}: disconnected early':
+                    value['eis_disconnected_at'] = value['now']
+            if self.fault == f'{route}: late Closed' and self.locked_at and value['now'] >= self.locked_at + 5:
+                value['closed_at'] = value['closed_at'] or value['now']
             return copy.deepcopy(value)
         if action == 'app-screencast-inject':
             return self.inject(self.clients[args[0]])
@@ -4218,9 +4238,10 @@ class RemoteGuest(CaptureGuest):
         if action == 'lock-session':
             self.locked, self.locked_at = True, self.clock.monotonic()
             for value in self.clients.values():
-                if self.fault not in ('no Closed', 'nothing revoked'):
+                if self.fault not in ('no Closed', 'nothing revoked', f"{value['route']}: no Closed",
+                                      f"{value['route']}: late Closed"):
                     value['closed_at'] = self.clock.monotonic()
-                if self.fault not in ('no disconnect', 'nothing revoked'):
+                if value['route'] == 'eis' and self.fault not in ('no disconnect', 'nothing revoked'):
                     value['eis_disconnected_at'] = self.clock.monotonic()
             return {}
         return super().run(action, *args, timeout=timeout)
@@ -4249,7 +4270,17 @@ class RemoteLock(unittest.TestCase):
         self.assertIn('closed_after', evidence['lock-revokes'])
         self.assertIn('eis_disconnected_after', evidence['lock-revokes'])
         self.assertEqual(evidence['asks-again']['answer']['response'], 1)
+        # The Notify* caller, then the EIS caller beside it, then, with both
+        # ended, the one that asks again.
+        self.assertEqual(guest.open_at_request, [[], ['notify'], []])
         self.assertEqual((guest.clients, guest.open, guest.asking, guest.locked), ({}, [], None, False))
+
+    def test_closed_is_timed_by_the_later_of_the_two_sessions(self):
+        for late in ('notify', 'eis'):
+            with self.subTest(late):
+                failures, evidence, _ = self.play(f'{late}: late Closed')
+                self.assertEqual(failures, [])
+                self.assertGreaterEqual(evidence['lock-revokes']['closed_after'], 5)
 
     def test_each_broken_contract_fails_its_case_and_leaves_nothing_behind(self):
         for fault, case, message in (
@@ -4258,7 +4289,16 @@ class RemoteLock(unittest.TestCase):
                 ('keyboard only', 'granted', 'devices 1'),
                 ('no eis', 'granted', 'EIS devices never resumed'),
                 ('no delivery', 'granted', 'did not reach the window'),
-                ('eis not delivered', 'granted', 'did not reach the window'),
+                ('eis: not delivered', 'granted', 'did not reach the window'),
+                ('notify: not delivered', 'granted', 'did not reach the window'),
+                ('notify: keyboard only', 'granted', 'devices 1'),
+                ('eis: keyboard only', 'granted', 'devices 1'),
+                ('notify: never ready', 'granted', 'the Notify caller never got ready'),
+                ('notify: closed early', 'granted', 'already ended'),
+                ('eis: closed early', 'granted', 'already ended'),
+                ('eis: disconnected early', 'granted', 'already ended'),
+                ('notify: no Closed', 'lock-revokes', 'no portal Closed 15 s'),
+                ('eis: no Closed', 'lock-revokes', 'no portal Closed 15 s'),
                 ('never locks', 'lock-revokes', 'never locked'),
                 ('nothing revoked', 'lock-revokes', 'no portal Closed or EIS disconnect'),
                 ('no Closed', 'lock-revokes', 'no portal Closed 15 s'),
@@ -4290,8 +4330,8 @@ class RemoteLock(unittest.TestCase):
                 self.assertIn(f'remote-lock-{case}-failure.png', guest.frames)
                 self.assertEqual((guest.clients, guest.open, guest.asking, guest.locked), ({}, [], None, False))
 
-    def guest_caller(self):
-        """Run the guest's RemoteDesktop caller against a stub portal and a
+    def guest_caller(self, remote):
+        """Run a guest RemoteDesktop caller against a stub portal and a
         stand-in EIS client, with one injection before and one after the lock."""
         calls, handlers, dead = [], {}, []
         failure = type('Error', (Exception,), {})
@@ -4304,8 +4344,13 @@ class RemoteLock(unittest.TestCase):
 
             def call_sync(self, _name, target, interface, method, arguments, *_rest):
                 calls.append((method, interface.rsplit('.', 1)[1], arguments))
-                if method.startswith('Notify') and dead:
-                    raise failure('Invalid session')
+                if method.startswith('Notify'):
+                    # xdg-desktop-portal remote-desktop.c check_notify: a session
+                    # that called ConnectToEIS may not call Notify*.
+                    if any(call[0] == 'ConnectToEIS' for call in calls):
+                        raise failure('Session is not allowed to call Notify')
+                    if dead:
+                        raise failure('Invalid session')
                 return mock.Mock(unpack=lambda: ('/request/' + method,))
 
             def call_with_unix_fd_list_sync(self, _name, _path, interface, method, *_rest):
@@ -4321,7 +4366,7 @@ class RemoteLock(unittest.TestCase):
             state = json.loads(path.read_text())
             if state['error']:
                 handlers['term']()
-            elif state['eis'] is None:
+            elif state['stage'] != 'injecting':
                 if calls[-1][0] in answers:
                     emit('Response', answers[calls[-1][0]])
             elif not state['attempts']:
@@ -4330,7 +4375,8 @@ class RemoteLock(unittest.TestCase):
                 dead.append(True)
                 emit('Closed')
                 lock.touch()
-            elif state['eis_disconnected_at'] and len(state['attempts']) == 1:
+            elif (state['eis_disconnected_at'] or remote == 'notify' and state['closed_at']) \
+                    and len(state['attempts']) == 1:
                 handlers['inject']()
             elif len(state['attempts']) == 2:
                 handlers['term']()
@@ -4368,27 +4414,36 @@ class RemoteLock(unittest.TestCase):
             client.chmod(0o755)
             probe.update(RUNTIME=Path(runtime), REMOTE_CLIENT=str(client))
             path = probe['screencast_path']('0' * 16)
-            probe['screencast_worker']('0' * 16, remote=True)
+            probe['screencast_worker']('0' * 16, remote=remote)
             return calls, json.loads(path.read_text())
 
-    def test_the_caller_asks_for_keyboard_and_pointer_and_injects_both_ways(self):
-        calls, state = self.guest_caller()
+    def test_the_eis_caller_asks_for_keyboard_and_pointer_and_injects_through_eis(self):
+        calls, state = self.guest_caller(True)
         self.assertIsNone(state['error'])
         self.assertEqual([call[:2] for call in calls][:4],
                          [('CreateSession', 'RemoteDesktop'), ('SelectDevices', 'RemoteDesktop'),
                           ('Start', 'RemoteDesktop'), ('ConnectToEIS', 'RemoteDesktop')])
         self.assertEqual(calls[1][2][1]['types'], 3)
+        self.assertEqual([call for call in calls if call[0].startswith('Notify')], [])
+        self.assertEqual(calls[-1][:2], ('Close', 'Session'))
+        self.assertEqual((state['response'], state['devices']), (0, 3))
+        self.assertEqual(state['attempts'], [{'eis': 'sent', 'fd': 'open'}, {'eis': 'dead', 'fd': 'hangup'}])
+        self.assertIsNotNone(state['closed_at'])
+        self.assertIsNotNone(state['eis_disconnected_at'])
+
+    def test_the_notify_caller_never_connects_to_eis(self):
+        calls, state = self.guest_caller('notify')
+        self.assertIsNone(state['error'])
+        self.assertNotIn('ConnectToEIS', [call[0] for call in calls])
+        self.assertEqual(calls[1][2][1]['types'], 3)
         notify = [(call[0], call[2][-2:]) for call in calls if call[0].startswith('Notify')]
         self.assertEqual(notify[:4], [('NotifyKeyboardKeycode', (30, 1)), ('NotifyKeyboardKeycode', (30, 0)),
                                       ('NotifyPointerButton', (0x110, 1)), ('NotifyPointerButton', (0x110, 0))])
         self.assertEqual(calls[-1][:2], ('Close', 'Session'))
-        self.assertEqual((state['response'], state['devices']), (0, 3))
         self.assertEqual(state['attempts'], [
-            {'notify': dict.fromkeys(app.NOTIFY_CALLS), 'eis': 'sent', 'fd': 'open'},
-            {'notify': dict.fromkeys(app.NOTIFY_CALLS, app.DBUS_ERROR + 'AccessDenied'), 'eis': 'dead',
-             'fd': 'hangup'}])
+            {'notify': dict.fromkeys(app.NOTIFY_CALLS)},
+            {'notify': dict.fromkeys(app.NOTIFY_CALLS, app.DBUS_ERROR + 'AccessDenied')}])
         self.assertIsNotNone(state['closed_at'])
-        self.assertIsNotNone(state['eis_disconnected_at'])
 
 if __name__ == '__main__':
     unittest.main()
