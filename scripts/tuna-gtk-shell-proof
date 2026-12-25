@@ -2461,7 +2461,8 @@ tuna_gsettings_reset org.gnome.desktop.calendar show-weekdate
 tuna_gsettings_set org.gnome.settings-daemon.plugins.color night-light-enabled false
 # GNOME's welcome dialog (#1196) opens on a fresh session; every other
 # slice starts as if it had been shown, and --welcome-only starts fresh
-# with gnome-tour (a stub that records its launch) installed.
+# with everything it offers (#3057) installed, as stubs that record their
+# launch: gnome-tour, Settings, Agents, omp and flatpak.
 if [ "$WELCOME_ONLY" = 1 ]; then
     tour_share="$ARTIFACTS/tour-share"
     mkdir -p "$tour_share/applications"
@@ -2477,6 +2478,26 @@ Name=Tour
 Exec=$tour_share/gnome-tour-stub
 NoDisplay=true
 DESKTOP
+    cat >"$tour_share/applications/org.tunaos.Agents.desktop" <<DESKTOP
+[Desktop Entry]
+Type=Application
+Name=Agents
+Exec=true
+NoDisplay=true
+DESKTOP
+    mkdir -p "$tour_share/bin"
+    for stub in gnome-control-center flatpak omp; do
+        cat >"$tour_share/bin/$stub" <<STUB
+#!/bin/sh
+# The shell runs flatpak for its own update checks; record only Agents.
+case "$stub \$*" in flatpak\ *org.tunaos.Agents* | gnome-control-center\ * | omp\ *) ;; *) exit 0 ;; esac
+echo "\$*" >>"$ARTIFACTS/$stub-launched"
+STUB
+        chmod +x "$tour_share/bin/$stub"
+    done
+    PATH="$tour_share/bin:$PATH"
+    export PATH
+    tuna_gsettings_reset org.tuna.shell default-agent
     XDG_DATA_DIRS="$tour_share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
     export XDG_DATA_DIRS
     tuna_gsettings_reset org.gnome.shell welcome-dialog-last-shown-version
