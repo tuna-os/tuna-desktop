@@ -12,6 +12,7 @@ fails doesn't end the run; the exit status is 1 when one did.
 import base64
 import importlib.machinery
 import importlib.util
+import io
 import json
 import os
 import pathlib
@@ -163,6 +164,18 @@ def unlock(password=None):
     until("the password unlocks", lambda: not guest.locked(), 25)
 
 
+def show(name):
+    """What there is to see of a failure, in the log too: that is all some who look into it can get."""
+    said = guest.words()
+    (out / f"failed-{name}.txt").write_text(said, encoding="utf-8")
+    print("   a screen reader gets:", *[" | ".join(line.split("\t")) for line in said.splitlines()[-60:]], sep="\n   ")
+    print(guest.sh("journalctl -b --no-pager -o short-monotonic | grep -vE 'audit|virtio_gpu' | tail -60 | cut -c1-300"))
+    small = io.BytesIO()
+    image = Image.open(out / f"failed-{name}.png")
+    image.resize((image.width // 2, image.height // 2)).save(small, "JPEG", quality=55)
+    print(f"PICTURE {name} {base64.b64encode(small.getvalue()).decode()}", flush=True)
+
+
 def step(name, does):
     began = time.monotonic()
     print(f"== {name}", flush=True)
@@ -175,7 +188,7 @@ def step(name, does):
     try:
         picture(("ok-" if ok else "failed-") + name)
         if not ok:
-            (out / f"failed-{name}.txt").write_text(guest.words(), encoding="utf-8")
+            show(name)
             guest.sh("systemctl stop 'runa-vm-*'; true")
             qmp.keys("esc")
             if guest.locked():
@@ -197,8 +210,9 @@ def login():
     until("it is drawn", lambda: drawn(picture("greeter")), 90, 2)
     time.sleep(5)
     enter(first=True)
+    until("programs tell a screen reader what they show", lambda: attempt_step(lambda: guest.user(
+        "busctl --user set-property org.a11y.Bus /org/a11y/bus org.a11y.Status IsEnabled b true")), 30, 1)
     until("Runa draws the desktop", lambda: guest.shows("Activities"), 90, 2)
-    guest.user("busctl --user set-property org.a11y.Bus /org/a11y/bus org.a11y.Status IsEnabled b true")
     guest.user("gsettings set org.gnome.shell welcome-dialog-last-shown-version 999; "
                "gsettings set org.gnome.desktop.session idle-delay 0")
     qmp.keys("esc")
