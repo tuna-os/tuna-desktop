@@ -68,7 +68,7 @@ class MenuClick(unittest.TestCase):
         function = re.search(r"^mtp_menu_click\(\) \{\n.*?^\}\n",
                              PART.read_text(), re.M | re.S).group(0)
         with tempfile.TemporaryDirectory() as tmp:
-            (Path(tmp) / "a11y-mosaic-tour-pointer-menu.json").write_text(
+            (Path(tmp) / "a11y-G-MOSAIC-TOUR-POINTER-menu.json").write_text(
                 json.dumps(tree))
             (Path(tmp) / "state.json").write_text(json.dumps(
                 {"layers": [{"namespace": "tuna-panel",
@@ -76,6 +76,7 @@ class MenuClick(unittest.TestCase):
             script = f"""
 set -eu
 ARTIFACTS={tmp} CSTATE={tmp}/state.json ROOT={ROOT} PY=true WID=1
+mtp_gate=G-MOSAIC-TOUR-POINTER
 a11y_until() {{ :; }}
 sleep() {{ :; }}
 mtp_fail() {{ echo "$1" >&2; exit 1; }}
