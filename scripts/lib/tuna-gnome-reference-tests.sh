@@ -1449,11 +1449,16 @@ if grep -E '^[[:space:]]*::' "$TMP/orca-complete.stdout" | grep -v '^::notice ti
     exit 1
 fi
 [ "$(grep -c '^::notice title=' "$TMP/orca-complete.stdout")" = 10 ] # GitHub shows ten a step
+# A comma or colon ends a workflow command's property, cutting the title short.
+if grep '^::notice ' "$TMP/orca-complete.stdout" | sed 's/^::notice title=//; s/::.*//' | grep '[,:]'; then
+    echo 'a notice title holds a property separator' >&2
+    exit 1
+fi
 grep -Fxq '::notice title=GNOME 51 Orca group switcher::=== group-switcher%0A  | fake group-switcher%0A=== group-switcher-overview%0A  | fake group-switcher-overview' \
     "$TMP/orca-complete.stdout"
 grep -Fxq '::notice title=GNOME 51 Orca notification::=== notify%0A  | fake notify%0A=== notify-focus%0A  | fake notify-focus%0A=== notify-close%0A  | fake notify-close' \
     "$TMP/orca-complete.stdout"
-grep -Fxq '::notice title=GNOME 51 Orca run dialog, log out and lock screen::=== run-dialog%0A  | fake run-dialog%0A=== run-dialog-close%0A  | fake run-dialog-close%0A=== logout-dialog%0A  | fake logout-dialog%0A=== logout-tab%0A  | fake logout-tab%0A=== logout-tab-2%0A  | fake logout-tab-2%0A=== logout-close%0A  | fake logout-close%0A=== lock%0A  | fake lock%0A=== lock-prompt%0A  | fake lock-prompt%0A=== lock-type%0A  | fake lock-type%0A=== lock-leave%0A  | fake lock-leave' \
+grep -Fxq '::notice title=GNOME 51 Orca run and log out dialogs and lock screen::=== run-dialog%0A  | fake run-dialog%0A=== run-dialog-close%0A  | fake run-dialog-close%0A=== logout-dialog%0A  | fake logout-dialog%0A=== logout-tab%0A  | fake logout-tab%0A=== logout-tab-2%0A  | fake logout-tab-2%0A=== logout-close%0A  | fake logout-close%0A=== lock%0A  | fake lock%0A=== lock-prompt%0A  | fake lock-prompt%0A=== lock-type%0A  | fake lock-type%0A=== lock-leave%0A  | fake lock-leave' \
     "$TMP/orca-complete.stdout"
 grep -Fxq '::notice title=GNOME 51 Orca calendar::=== calendar%0A  | 100%25 fake%0A  | ::error::fake speech%0A=== calendar-tab%0A  | fake calendar-tab%0A=== calendar-tab-2%0A  | fake calendar-tab-2%0A=== calendar-tab-3%0A  | fake calendar-tab-3%0A=== calendar-tab-4%0A  | fake calendar-tab-4%0A=== calendar-tab-5%0A  | fake calendar-tab-5%0A=== calendar-day%0A  | fake calendar-day%0A=== calendar-arrow%0A  | fake calendar-arrow%0A=== calendar-close%0A  | fake calendar-close' \
     "$TMP/orca-complete.stdout"

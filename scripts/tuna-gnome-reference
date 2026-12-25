@@ -403,7 +403,7 @@ publish_orca_report() {
         report_part grid qs <<<"$shown" | notice "app grid tiles"
         report_part qs notify <<<"$shown" | notice "quick settings and switcher"
         report_part notify run-dialog <<<"$shown" | notice notification
-        report_part run-dialog "" <<<"$shown" | notice "run dialog, log out and lock screen"
+        report_part run-dialog "" <<<"$shown" | notice "run and log out dialogs and lock screen"
     fi
     return "$status"
 }
