@@ -277,7 +277,7 @@ jobs:
         run: |
           chmod +x bin/tuna-compositor bin/tuna-shell-gtk bin/runa-tuna
           vulkaninfo --summary
-          /usr/bin/python3 runa/gpu bin bin/runa-tuna --scales "$SCALES" --out gpu-report
+          /usr/bin/python3 runa/gpu bin bin/runa-tuna --pacing --scales "$SCALES" --out gpu-report
       - if: always()
         run: if [ -f gpu-report/report.md ]; then cat gpu-report/report.md >>"$GITHUB_STEP_SUMMARY"; fi
       - if: always()

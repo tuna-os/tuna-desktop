@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Measure Runa and Tuna Desktop's GTK shell on a real GPU.
 
-Usage: runa/gpu GTK_BIN_DIR RUNA_BINARY [--out DIR] [--scales 1,2] [--allow-software]
+Usage: runa/gpu GTK_BIN_DIR RUNA_BINARY [--out DIR] [--scales 1,2] [--pacing] [--allow-software]
 
 The other checks draw with the CPU, under Xvfb. Here tuna-agent's X server is an
 Xwayland inside a headless sway on the GPU, so the compositor and both shells use
@@ -193,10 +193,21 @@ def turns(log):
     return {"asked_after": middle(answers), "drawn_after": middle(draws)}
 
 
-def frames(name, compositor, shell, scale):
+def sample(log):
+    """What the shell and the compositor say to each other about the surface that draws most, in one motion."""
+    surfaces = [m.group(2) for m in FRAME.finditer(log) if m.group(3) == "attach"]
+    if not surfaces:
+        return ""
+    most = max(set(surfaces), key=surfaces.count)
+    said = re.compile(rf"wl_surface[#@]{most}\.|wl_callback[#@]\d+\.done|syncobj|fifo|wl_buffer[#@]\d+\.release|presentation")
+    lines = [line[:150] for line in log.splitlines() if said.search(line)]
+    return "\n".join(lines[len(lines) // 2:][:90])
+
+
+def frames(name, compositor, shell, scale, settings=""):
     with tempfile.TemporaryDirectory() as folder:
         log = Path(folder) / "frames"
-        told = f"export WAYLAND_DEBUG=client\nexec 2>{shlex.quote(str(log))}"
+        told = f"{settings}\nexport WAYLAND_DEBUG=client\nexec 2>{shlex.quote(str(log))}"
         with started(name, compositor, shell, scale, told) as session:
             time.sleep(5)
             for _ in range(2 * ROUNDS):
@@ -212,7 +223,7 @@ def frames(name, compositor, shell, scale):
     slots = [0] * 11
     for a in apart:
         slots[min(int(a / 5), 10)] += 1
-    return {**turns(text), "slots": slots, "count": len(apart), "median": round(apart[len(apart) // 2], 1),
+    return {**turns(text), "sample": sample(text), "slots": slots, "count": len(apart), "median": round(apart[len(apart) // 2], 1),
             "p95": round(apart[len(apart) * 95 // 100], 1),
             "late": round(100 * sum(a > LATE for a in apart) / len(apart), 1)}
 
@@ -315,6 +326,7 @@ def main():
     parser.add_argument("runa", type=Path)
     parser.add_argument("--out", type=Path, default=Path(__file__).resolve().parent / "target/gpu")
     parser.add_argument("--scales", default="1,2")
+    parser.add_argument("--pacing", action="store_true", help="print how each way to present paces the frames")
     parser.add_argument("--allow-software", action="store_true")
     args = parser.parse_args()
     devices = list(vulkan_devices())
@@ -339,9 +351,23 @@ def main():
             if not args.allow_software and result["shell_driver"] in ("software", "lavapipe"):
                 if name == "runa":
                     failures.append(f"runa at {scale} drew with the CPU")
+    for result in results:
+        result["frames"].pop("sample")
     (out / "report.json").write_text(json.dumps({"devices": devices, "results": results}, indent=1))
     (out / "report.md").write_text(table(devices, results))
     print(table(devices, results))
+    if args.pacing:
+        for mode in ("", "fifo", "immediate"):
+            for name, shell in shells.items():
+                if name == "gtk" and mode:
+                    continue
+                try:
+                    found = frames(name, compositor, shell, 1.0, f"export RUNE_PRESENT_MODE={mode}" if mode else "")
+                except Exception as error:
+                    print(f"{name} {mode}: {error!r}")
+                    continue
+                said = found.pop("sample")
+                print(f"## {name} {mode or 'as it is'}: {found}\n{said if mode != 'immediate' else ''}")
     for failure in failures:
         print(f"gpu: {failure}", file=sys.stderr)
     return bool(failures)
