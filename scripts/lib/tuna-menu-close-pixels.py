@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Check the date menu's close and open, and the OSD's fade, in rendered pixels
-(G-TRANSIENT-CLOSE-CLOCK, G-TRANSIENT-OPEN-CLOCK, G-TRANSIENT-OSD-CLOCK).
+"""Check the date menu's close and open, and the OSD's fade and level, in rendered
+pixels (G-TRANSIENT-CLOSE-CLOCK, G-TRANSIENT-OPEN-CLOCK, G-TRANSIENT-OSD-CLOCK,
+G-TRANSIENT-OSD-LEVEL-CLOCK).
 
 GNOME 51's `BoxPointer.close` is, 75 ms in, a quarter opaque, 4.5 px higher
 and 97% of its size about its top centre. `check` predicts that frame from
@@ -17,6 +18,10 @@ frame the same way from the closed menu's background and the 150 ms frame.
 GNOME 51's OSD fades out over 100 ms ease-out quad, so 50 ms in it is a
 quarter opaque, with no rise or scale. `check-osd` predicts that frame the
 same way from the full OSD and the background 100 ms in.
+
+GNOME 51's visible OSD eases its level bar over 100 ms ease-out quad, so 50 ms
+in the filled edge has moved 75% of the way. `check-level` measures that edge
+between Tuna's own frames at 0 and 100 ms.
 
 `grab` takes a screenshot once the screen has repainted and holds still: the
 compositor's state can be published before its frame is on screen.
@@ -83,6 +88,15 @@ OSD_WRONG = {
     "half opacity": (0.5, 0.0, 1.0),
     "not drawn": (0.0, 0.0, 1.0),
 }
+
+
+# The OSD's level bar: the least width its filled edge must move, and the most
+# its rows may span. At 50 ms the edge is at this share of the way, within
+# LEVEL_SLACK pixels (linear 0.5 is a quarter of the way short).
+LEVEL_CURVE = 0.75
+LEVEL_MIN_MOVE, LEVEL_MAX_HEIGHT, LEVEL_SLACK = 60, 12, 5.0
+# Pixels allowed to change outside the bar between the level frames.
+LEVEL_STILL_PIXELS = 20
 
 
 class Mismatch(Exception):
@@ -267,13 +281,66 @@ def check_osd(before, full, middle, gone, top):
     return report
 
 
+def filled_width(start, frame, end, box):
+    """How far `frame`'s fill has moved from `start`'s toward `end`'s in the
+    bar `box`: the columns more than half filled, which must run unbroken
+    from the left."""
+    a, f, b = (image.crop(box).convert("L") for image in (start, frame, end))
+    width, height = a.size
+    pa, pf, pb = (image.tobytes() for image in (a, f, b))
+    filled = []
+    for x in range(width):
+        column = range(x, width * height, width)
+        full = sum(pb[i] - pa[i] for i in column)
+        filled.append(full > 0 and sum(pf[i] - pa[i] for i in column) > full / 2)
+    edge = sum(filled)
+    if not all(filled[:edge]):
+        raise Mismatch(
+            f"the 50 ms level edge is broken: {edge} filled columns are not "
+            f"one run from the start")
+    return edge
+
+
+def check_level(start, middle, end, top):
+    """The level ease's measured edge, or `Mismatch` naming what is wrong."""
+    start, middle, end = (
+        below(image.convert("RGB"), top) for image in (start, middle, end))
+    box = changed(start, end, MENU_LEVEL).getbbox()
+    if (box is None or box[2] - box[0] < LEVEL_MIN_MOVE
+            or box[3] - box[1] > LEVEL_MAX_HEIGHT):
+        raise Mismatch(
+            f"the 0 and 100 ms frames differ by no level bar moving at least "
+            f"{LEVEL_MIN_MOVE} px (did the OSD start to hide?): {box}")
+    if ImageStat.Stat(end.crop(box).convert("L")).mean[0] <= ImageStat.Stat(
+            start.crop(box).convert("L")).mean[0]:
+        raise Mismatch(f"the level did not rise between 0 and 100 ms: {box}")
+    for ms, frame in ((50, middle), (100, end)):
+        outside = changed(start, frame, MENU_LEVEL)
+        outside.paste(0, (box[0] - 1, box[1] - 1, box[2] + 1, box[3] + 1))
+        if count(outside) > LEVEL_STILL_PIXELS:
+            raise Mismatch(
+                f"the {ms} ms frame changed outside the level bar (did the OSD "
+                f"start to hide?): {count(outside)} pixels in {outside.getbbox()}")
+    total = filled_width(start, end, end, box)
+    edge = filled_width(start, middle, end, box)
+    expected = LEVEL_CURVE * total
+    summary = (f"level bar {(box[0], box[1] + top, box[2], box[3] + top)}; "
+               f"50 ms level edge {edge} px of {total} from the start "
+               f"(GNOME {expected:.1f} +- {LEVEL_SLACK}, linear {total / 2:.1f})")
+    if abs(edge - expected) > LEVEL_SLACK:
+        raise Mismatch(f"the 50 ms level edge is off GNOME's curve. {summary}")
+    return {"share": edge / total, "summary": summary}
+
+
 def scrot(path):
     subprocess.run(["scrot", "-o", str(path)], check=True, stdout=subprocess.DEVNULL)
 
 
-def grab(out, top, after=None, shoot=scrot, timeout=10.0, pause=0.2):
+def grab(out, top, after=None, shoot=scrot, timeout=10.0, pause=0.2,
+         min_changed=MATCH_PIXELS):
     """Save to `out` the first screenshot that matches the next one and, given
-    the `after` frame, differs from it below the top bar."""
+    the `after` frame, differs from it below the top bar in more than
+    `min_changed` pixels."""
     first, second = f"{out}.first.png", f"{out}.second.png"
 
     def load(path):
@@ -291,7 +358,7 @@ def grab(out, top, after=None, shoot=scrot, timeout=10.0, pause=0.2):
         a, b = load(first), load(second)
         moving = count(changed(a, b, GRAB_LEVEL))
         repainted = None if previous is None else count(changed(previous, b, GRAB_LEVEL))
-        if moving <= MATCH_PIXELS and (repainted is None or repainted > MATCH_PIXELS):
+        if moving <= MATCH_PIXELS and (repainted is None or repainted > min_changed):
             os.replace(second, out)
             os.remove(first)
             return
@@ -307,6 +374,7 @@ def main():
     shot = commands.add_parser("grab")
     shot.add_argument("out")
     shot.add_argument("--after")
+    shot.add_argument("--min-changed", type=int, default=MATCH_PIXELS)
     compare = commands.add_parser("check")
     for name in ("before", "menu", "middle", "gone"):
         compare.add_argument(name)
@@ -316,13 +384,20 @@ def main():
     fading = commands.add_parser("check-osd")
     for name in ("before", "full", "middle", "gone"):
         fading.add_argument(name)
-    for command in (shot, compare, opening, fading):
+    easing = commands.add_parser("check-level")
+    for name in ("start", "middle", "end"):
+        easing.add_argument(name)
+    for command in (shot, compare, opening, fading, easing):
         command.add_argument("--top", type=int, required=True,
                              help="height of the top bar, left out")
     args = parser.parse_args()
     try:
         if args.command == "grab":
-            grab(args.out, args.top, after=args.after)
+            grab(args.out, args.top, after=args.after,
+                 min_changed=args.min_changed)
+        elif args.command == "check-level":
+            images = [Image.open(p) for p in (args.start, args.middle, args.end)]
+            print(check_level(*images, args.top)["summary"])
         elif args.command == "check-open":
             images = [Image.open(p) for p in (args.closed, args.middle, args.rest)]
             print(check_open(*images, args.top)["summary"])
