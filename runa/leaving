@@ -197,6 +197,8 @@ check "until it won't" shows "$warning"
 battery State '<uint32 1>'
 check "unless it charges" hides "$warning"
 battery State '<uint32 2>'
+check "and warns again" shows "$warning"
+sleep 1  # the card grows
 agent click "$updates" >/dev/null
 check "without the updates it doesn't matter" hides "$warning"
 check "the title is the usual one" hides 'Install Updates & Restart'
@@ -212,6 +214,33 @@ echo "ok: but not checked"
 agent click 'button:Restart' >/dev/null
 check "a restart without them" did '^Reboot'
 check "calls them off" told "Cancel,"
+# Alt offers the boot menu instead.
+alt() { agent run xdotool "key$1" Alt_L; }
+asks 'Restart…'
+check "a restart is offered" shows 'button "Restart"'
+hides 'Boot Options' || fail "the boot menu only with Alt"
+alt down
+check "Alt offers the boot menu" shows 'button "Boot Options"'
+hides 'button "Restart"' || fail "in the place of the restart"
+echo "ok: in the place of the restart"
+alt up
+check "letting go brings the restart back" shows 'button "Restart"'
+alt down
+check "Alt once more" shows 'button "Boot Options"'
+sleep 1
+agent click 'button:Boot Options' >/dev/null
+alt up
+boots() { grep -A1 '^SetRebootToBootLoaderMenu 60000000' "$work/power" | grep -q '^Reboot'; }
+check "logind shows the menu and restarts" boots
+check "without the updates" told "Cancel,Cancel,"
+echo Cancel >"$work/software"
+asks 'Power Off…'
+alt down
+sleep 1
+hides 'Boot Options' || fail "powering off has none"
+echo "ok: powering off has none"
+alt up
+agent key Escape >/dev/null
 asks 'Power Off…'
 check "powering off offers them too" shows "$updates"
 agent click "$updates" >/dev/null
@@ -219,7 +248,7 @@ check "and says so" shows '"Install Updates & Power Off"'
 agent click 'button:Power Off' >/dev/null
 check "gnome-software is to power off after them" told "Cancel,SetAction shutdown,"
 restarts() { [ "$(grep -c '^Reboot' "$work/power")" = "$1" ]; }
-check "which takes a restart" restarts 2
+check "which takes a restart" restarts 3
 ! did '^PowerOff' || fail "rather than going off now"
 echo "ok: rather than going off now"
 echo scheduled >"$work/updates"

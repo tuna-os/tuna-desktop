@@ -107,6 +107,7 @@ mod tests {
             session,
             cmds,
             shown: true,
+            alt: false,
         };
         let mut ui = Surface::new(make, view, (1280.0, 800.0), session);
         let focus = |_: &mut Popup, tx: &mut Tx| tx.focus_when_shown(TOUR, true);

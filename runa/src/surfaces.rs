@@ -420,6 +420,7 @@ pub fn run() {
         session: Arc::default(),
         cmds: cmds.clone(),
         shown: false,
+        alt: false,
     };
     // Everywhere, as the previews are given in the screen's coordinates.
     let previews = Shown::new(
@@ -537,10 +538,12 @@ pub fn run() {
                 ..regions()
             })
     }
-    let dialog = Moving::new(
-        app.overlay(over(END_SESSION_NAMESPACE, dialogs::dialog), popup()),
-        shell::FADE,
-    );
+    let dialog = {
+        let mut spec = over(END_SESSION_NAMESPACE, dialogs::dialog)
+            .on_focus(|p: &mut Popup, on, _| p.alt &= on);
+        spec.runtime.on_mods = Some(|p, mods, _| p.alt = mods.alt);
+        Moving::new(app.overlay(spec, popup()), shell::FADE)
+    };
     let aid = Moving::new(
         app.overlay(over(KBD_A11Y_NAMESPACE, keyboard_aids::view), popup()),
         shell::FADE,

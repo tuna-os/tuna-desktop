@@ -7,12 +7,13 @@ use adw::shell;
 use rune::*;
 
 use crate::direction;
+use crate::end_session::BOOT_OPTIONS;
 use crate::notices::Icon;
 use crate::popups::Popup;
 use crate::removal::Answer;
 use crate::session::{Cmd, Cmds, Dialog, Ending, Same, Session, Stuck, WindowMenu};
 use crate::uninstall::text;
-use crate::words::{ptr, tr};
+use crate::words::{ptr, ptrs, tr};
 
 /// The width GNOME gives dialogs, without their padding.
 const WIDTH: f32 = 352.0;
@@ -133,6 +134,7 @@ fn card<S: Answers>(
     dialog: &Dialog,
     (under, more): (Vec<El>, Vec<El>),
     width: f32,
+    boot_menu: bool,
 ) -> El {
     let text = shell::modal_text(&dialog.body, shell::body());
     let mut card = direction::read(shell::modal_card(&dialog.title, width))
@@ -162,8 +164,14 @@ fn card<S: Answers>(
     }
     card = card.children(more);
     let buttons = dialog.buttons.iter().enumerate().map(|(i, (label, cmd))| {
-        let cmd = cmd.clone();
-        let key = format!("answer-{i}");
+        // The boot menu takes the place of the button to restart.
+        let (label, cmd, key) = match cmd {
+            Cmd::EndSession(Some(_)) if boot_menu => {
+                let label = ptrs("button", BOOT_OPTIONS);
+                (label, Cmd::BootOptions, "boot-options".to_owned())
+            }
+            _ => (*label, cmd.clone(), format!("answer-{i}")),
+        };
         let button = match cmd {
             Cmd::Remove(Answer::Uninstall) => shell::modal_destructive(&key, label),
             _ => shell::modal_button(&key, label),
@@ -210,7 +218,9 @@ pub fn asking(p: &Popup, dialog: Option<&Dialog>, own: bool, cx: &mut Cx<Popup>)
         (None, Some(more)) => (ending(more), WIDTH),
         (None, None) => (Default::default(), WIDTH),
     };
-    let card = card::<Popup>(&p.session, dialog, more, width);
+    let ending = p.session.ending.as_ref().filter(|_| own && p.alt);
+    let boot_menu = ending.is_some_and(|e| e.boot_menu);
+    let card = card::<Popup>(&p.session, dialog, more, width, boot_menu);
     over((w, h), shell::modal_shade(w, h), card)
 }
 
@@ -227,7 +237,13 @@ pub fn stuck(p: &Warning, cx: &mut Cx<Warning>) -> El {
     over(
         (w, h),
         shade,
-        card::<Warning>(&p.session, &stuck.dialog, Default::default(), STUCK_WIDTH),
+        card::<Warning>(
+            &p.session,
+            &stuck.dialog,
+            Default::default(),
+            STUCK_WIDTH,
+            false,
+        ),
     )
 }
 

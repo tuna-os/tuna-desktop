@@ -55,7 +55,7 @@ use crate::pad_osd::Pads;
 use crate::parts::{Part, Parts};
 use crate::permits::Permits;
 use crate::pictures::Pictures;
-use crate::power::{self, EndSession, People, Wanted};
+use crate::power::{self, Choice, EndSession, People, Wanted};
 use crate::programs::{self, Asked, Programs};
 use crate::prompts::Prompts;
 use crate::recording::{Area, Recording};
@@ -939,7 +939,9 @@ fn follow_lockdown(c: &mut Core) {
     c.session.switch_user = c.switch_user.offered(may_switch_user(c), c.session.locked);
     let denied = |(w, _): &mut (Wanted, u32)| !end_session::action_allowed(w.content.action, !kept);
     if let Some((wanted, _)) = c.ending.take_if(denied) {
-        c.end_session.iter().for_each(|e| e.answer(&wanted, false));
+        c.end_session
+            .iter()
+            .for_each(|e| e.answer(&wanted, Choice::No));
     }
 }
 
@@ -2423,8 +2425,19 @@ fn execute(core: &Shared, cmd: Cmd) {
             // The button may be of a dialog that is gone.
             let fits = |(w, _): &mut (Wanted, u32)| answer.is_none_or(|a| a == w.content.action);
             if let Some((wanted, _)) = c.ending.take_if(fits) {
-                let yes = answer.is_some();
-                c.end_session.iter().for_each(|e| e.answer(&wanted, yes));
+                let answer = match answer {
+                    Some(_) => Choice::Yes,
+                    None => Choice::No,
+                };
+                let served = c.end_session.iter();
+                served.for_each(|e| e.answer(&wanted, answer));
+            }
+            Ok(())
+        }
+        (Cmd::BootOptions, _) => {
+            if let Some((wanted, _)) = c.ending.take_if(|(w, _)| w.boot_menu) {
+                let served = c.end_session.iter();
+                served.for_each(|e| e.answer(&wanted, Choice::BootMenu));
             }
             Ok(())
         }
@@ -2651,6 +2664,7 @@ fn show_dialogs(c: &mut Core) {
             low_battery: wanted
                 .content
                 .battery_warning(c.battery_low, wanted.checked()),
+            boot_menu: wanted.boot_menu,
             people: people.map(|(name, file)| (name, picture(file))).collect(),
         };
         (dialog, more)
@@ -3238,6 +3252,18 @@ fn end_session(core: &Shared, wanted: Option<Wanted>) {
         let seconds = w.seconds;
         (w, seconds)
     });
+    let restarts = |(w, _): &(Wanted, u32)| w.content.action == PowerAction::Restart;
+    if c.ending.as_ref().is_some_and(restarts) {
+        let core = core.clone();
+        glib::spawn_future_local(async move {
+            let boot_menu = power::has_boot_menu().await;
+            // Whatever dialog is there by now: the computer is the same.
+            if let Some((wanted, _)) = core.borrow_mut().ending.as_mut().filter(|e| restarts(e)) {
+                wanted.boot_menu = boot_menu;
+            }
+            refresh(&core);
+        });
+    }
     if c.ending.is_some() {
         let (core, own) = (core.clone(), Rc::downgrade(&served));
         served.count_down(move || {
@@ -3255,7 +3281,7 @@ fn end_session(core: &Shared, wanted: Option<Wanted>) {
             if !going && let Some(served) = own.upgrade() {
                 served.forget();
                 if let Some(wanted) = done {
-                    served.answer(&wanted, true);
+                    served.answer(&wanted, Choice::Yes);
                 }
             }
             refresh(&core);
