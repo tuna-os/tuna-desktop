@@ -1751,6 +1751,19 @@ impl WindowManager {
         self.strip_clip(id).or_else(|| self.slide_output_rect(id))
     }
 
+    /// What of `rect`, window `id`'s visual bell flash, is drawn: `None`
+    /// when [`window_clip`](Self::window_clip) leaves nothing.
+    pub fn flash_rect(
+        &self,
+        id: u64,
+        rect: Rectangle<i32, Logical>,
+    ) -> Option<Rectangle<i32, Logical>> {
+        match self.window_clip(id) {
+            Some(clip) => rect.intersection(clip),
+            None => Some(rect),
+        }
+    }
+
     /// Whether `id` is a strip column or a dialog of one. Such a window is
     /// on the strip's output wherever its rectangle is (ADR 0019).
     pub(crate) fn on_strip(&self, id: u64) -> bool {

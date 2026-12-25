@@ -9075,14 +9075,112 @@ fn strip_columns_are_paced_by_the_strips_output() {
     assert!(at.x < 1280, "{at:?}");
 }
 
-/// Maximizing a column that lies on the neighbouring output keeps it on the
-/// strip's output, which it is on (ADR 0019 slice 2).
+/// Maximizing a floating dialog of a column that lies on the neighbouring
+/// output keeps it on the strip's output, which it is on (ADR 0019 slice 2).
 #[test]
-fn strip_columns_maximize_on_the_strips_output() {
+fn strip_column_dialogs_maximize_on_the_strips_output() {
     let mut f = strip_overflowing_right((1024, 768));
-    assert!(f.manager.set_maximized(&mut f.comp.state, f.id_c, true));
-    let maximized = f.manager.geometry(f.id_c).unwrap();
+    let qh = f.queue_c.handle();
+    let surface = f
+        .client_c
+        .compositor
+        .as_ref()
+        .unwrap()
+        .create_surface(&qh, ());
+    let base = f.client_c.xdg_base.as_ref().unwrap();
+    let xdg = base.get_xdg_surface(&surface, &qh, ());
+    let top = xdg.get_toplevel(&qh, ());
+    top.set_title("dialog".into());
+    top.set_parent(f.client_c.toplevel.as_ref());
+    surface.commit();
+    sync_three(&mut f);
+    f.manager.reconcile(&mut f.comp.state);
+    let dialog = f
+        .manager
+        .model()
+        .windows()
+        .find(|window| window.title == "dialog")
+        .unwrap()
+        .id;
+    assert_eq!(
+        f.manager.window_layout(dialog),
+        Some(WindowLayout::Floating)
+    );
+    // Back to the strip's start, the parent on the secondary again.
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+    f.manager.reconcile(&mut f.comp.state);
+    assert!(!f.manager.step_strip_view(0.0));
+    let column = f.manager.geometry(f.id_c).unwrap();
+    assert!(column.loc.x >= 1280, "{column:?}");
+    let at = f.manager.geometry(dialog).unwrap();
+    assert!(f
+        .manager
+        .move_window(dialog, column.loc.x - at.loc.x, column.loc.y - at.loc.y));
+    assert!(f.manager.geometry(dialog).unwrap().loc.x >= 1280);
+
+    assert!(f.manager.set_maximized(&mut f.comp.state, dialog, true));
+    let maximized = f.manager.geometry(dialog).unwrap();
     assert!(maximized.loc.x + maximized.size.w <= 1280, "{maximized:?}");
+}
+
+/// The visual bell of a column is cut to the strip's output, and a column
+/// lying wholly past it flashes nowhere (ADR 0019 slice 2).
+#[test]
+fn strip_column_bell_flashes_stay_off_the_neighbouring_output() {
+    let f = strip_overflowing_right((1024, 768));
+    let column = f.manager.geometry(f.id_c).unwrap();
+    assert_eq!(f.manager.flash_rect(f.id_c, column), None);
+    let crossing = Rectangle::new((1180, 100).into(), (300, 200).into());
+    assert_eq!(
+        f.manager.flash_rect(f.id_c, crossing),
+        Some(Rectangle::new((1180, 100).into(), (100, 200).into()))
+    );
+    // A window off the strip is not cut.
+    assert_eq!(f.manager.flash_rect(f.id_b, column), Some(column));
+}
+
+/// The app of `id` asks to activate it with a token that may not take
+/// focus, so it demands attention instead.
+fn demand_attention(f: &mut ThreeFixture, id: u64) {
+    use smithay::wayland::xdg_activation::{
+        XdgActivationHandler, XdgActivationToken, XdgActivationTokenData,
+    };
+    let surface = f.manager.surface_of(id).unwrap();
+    let token = XdgActivationToken::from(format!("refused-{id}"));
+    f.comp
+        .state
+        .token_created(token.clone(), XdgActivationTokenData::default());
+    f.comp
+        .state
+        .request_activation(token, XdgActivationTokenData::default(), surface);
+    f.manager.reconcile(&mut f.comp.state);
+}
+
+/// A column lying on the neighbouring output obscures no window there, and
+/// is itself obscured, showing nowhere (ADR 0019 slice 2).
+#[test]
+fn strip_columns_obscure_only_what_they_show_on() {
+    use tuna_shell_control::WindowAction;
+    let mut f = strip_overflowing_right((1024, 768));
+    let column = f.manager.geometry(f.id_c).unwrap();
+    let floating = f.manager.geometry(f.id_b).unwrap();
+    assert!(f.manager.move_window(
+        f.id_b,
+        column.loc.x + 10 - floating.loc.x,
+        column.loc.y + 10 - floating.loc.y
+    ));
+    for id in [f.id_b, f.id_c] {
+        assert!(f
+            .manager
+            .window_action(&mut f.comp.state, id, WindowAction::Raise));
+    }
+    assert_eq!(f.manager.stacking_order().last(), Some(&f.id_c));
+
+    let (id_b, id_c) = (f.id_b, f.id_c);
+    demand_attention(&mut f, id_b);
+    assert!(!f.manager.demands_attention(id_b), "nothing covers it");
+    demand_attention(&mut f, id_c);
+    assert!(f.manager.demands_attention(id_c), "it shows nowhere");
 }
 
 /// The close dialog of a column lying on the neighbouring output belongs
@@ -13713,6 +13811,25 @@ fn strip_edge_preview_is_only_for_fully_off_screen_columns_in_the_strip() {
     chord3(&mut f, &chord);
     // Outside scroll mode there is no strip.
     assert!(f.manager.set_scroll(&mut f.comp.state, false));
+    assert_eq!(edge_preview_at(&mut f, (1279.0, 400.0)), None);
+}
+
+/// A column lying on a neighbouring output is not shown there, so it has
+/// its edge preview; one still partly on the strip's output has none.
+#[test]
+fn strip_edge_preview_shows_a_column_clipped_at_a_neighbouring_output() {
+    let mut f = edge_preview_strip();
+    f.comp.state.add_output("secondary", None, 1024, 768);
+    f.comp.state.set_output_location("secondary", (1280, 0));
+    f.manager.reapply_derived_layouts(&mut f.comp.state);
+    while f.manager.step_strip_view(1.0 / 60.0) {}
+    let c = f.id_c;
+    assert_eq!(rects3(&f)[2].loc.x, 1280);
+    assert_eq!(
+        edge_preview_at(&mut f, (1279.0, 400.0)),
+        Some((c, (1188, 345, 92, 110)))
+    );
+    assert!(f.manager.scroll_strip_view(&mut f.comp.state, 100.0));
     assert_eq!(edge_preview_at(&mut f, (1279.0, 400.0)), None);
 }
 
