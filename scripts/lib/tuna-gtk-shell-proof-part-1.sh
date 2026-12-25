@@ -6323,6 +6323,25 @@ menu_close_grab() {
         "$ARTIFACTS/menu-close-$1.png" --top 32 ${2:+--after "$ARTIFACTS/menu-close-$2.png"} ||
         fail G-TRANSIENT-CLOSE-CLOCK "no settled screenshot of the menu close ($1)"
 }
+# Both pixel checks predict the 75 ms frame by moving the background with the
+# menu, which holds only over a flat one, and earlier gates leave windows
+# with text behind the date menu (#3112): cover them with a plain window.
+menu_backdrop_up() {
+    printf '{"generation": 1, "request": "maximize"}' >"$ARTIFACTS/menu-backdrop.json"
+    WAYLAND_DISPLAY="$SOCKET_NAME" TUNA_TEST_SOLID_BACKGROUND=1 TUNA_TEST_NO_HEADER=1 \
+        TUNA_TEST_APP_ID=tuna-test-backdrop TUNA_TEST_REQUESTS="$ARTIFACTS/menu-backdrop.json" \
+        "$PY" "$ROOT/scripts/lib/tuna-test-window.py" " " "#3584e4" \
+        >"$ARTIFACTS/window-menu-backdrop.log" 2>&1 &
+    menu_backdrop_pid=$!
+    cstate ".focused_app_id == \"tuna-test-backdrop\" and any(.windows[]; .app_id == \"tuna-test-backdrop\" and .rect == [0, 32, $WIDTH, $((HEIGHT - 32))])" "maximized menu backdrop" ||
+        fail G-TRANSIENT-CLOSE-CLOCK "no maximized plain window to check the menu's pixels over"
+}
+menu_backdrop_down() {
+    kill "$menu_backdrop_pid"
+    cstate 'all(.windows[]; .app_id != "tuna-test-backdrop")' "menu backdrop closed" ||
+        fail G-TRANSIENT-OPEN-CLOCK "the menu backdrop window did not close"
+}
+menu_backdrop_up
 # The pointer goes where open_calendar clicks, so no hover differs later.
 xdotool mousemove --window "$WID" $((WIDTH / 2)) 16
 menu_close_grab before
@@ -6453,4 +6472,5 @@ real_clock
 xdotool key Escape
 cstate '.menu_close.retained == 0 and (.menu_close.closing | length) == 0' "date menu closed again" 5 ||
     fail G-TRANSIENT-OPEN-CLOCK "the date menu did not close after the open check"
+menu_backdrop_down
 pass G-TRANSIENT-OPEN-CLOCK "the date menu's rendered pixels 75 ms into BoxPointer.open on the proof clock are three quarters of its 150 ms frame's difference from the closed screen, 1.5px up and 99% about its top centre"
