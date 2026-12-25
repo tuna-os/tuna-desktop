@@ -40,7 +40,8 @@ class Session:
         self.enrolled, self.counts, self.actions = True, {}, []
         self.passwords, self.keyed, self.serial = [], [], 0
         self.power_save_mode = 3 if fault == "dark" else 0
-        self.gone = self.returned = False
+        self.gone = self.returned = self.spent = self.unlocked_by_password = False
+        self.tries, self.max_tries = 0, 3
 
     # The machine's keyboard.
     def keys(self, *keys):
@@ -58,6 +59,10 @@ class Session:
 
     def begin(self):
         if self.gone:
+            return
+        self.tries = 0
+        after = self.spent and self.unlocked_by_password
+        if after and self.fault == "no-offer-after":
             return
         if self.fault != "never-asks":
             self.count("ListEnrolledFingers")
@@ -81,6 +86,9 @@ class Session:
         if self.curtain or self.fault == "no-question":
             return None
         if not (self.fault == "password-refused" or (self.gone and self.fault == "vanish-password-refused")):
+            if self.spent and self.fault == "exhausted-password-refused":
+                return 7
+            self.unlocked_by_password = self.spent
             self.unlock()
         return 7
 
@@ -104,7 +112,7 @@ class Session:
             if self.fault == "start-fails":
                 return {"fixture_error": "RuntimeError: /usr/lib/security/pam_fprintd.so is not installed"}
             self.running = True
-            return {"package": "fprintd 1.94.5-1", "shipped": False, "pam_service": "/usr/lib/pam.d/gdm-fingerprint",
+            return {"max_tries": self.max_tries, "package": "fprintd 1.94.5-1", "shipped": False, "pam_service": "/usr/lib/pam.d/gdm-fingerprint",
                     "pam_service_sha256": "a5" * 32, "pam_service_owner": OWNER}
         if action == "fprint-stop":
             self.running = self.claimed = self.verifying = False
@@ -129,7 +137,12 @@ class Session:
             self.gone, self.returned, self.counts = False, True, {}
         if action == "fprint-press":
             if not self.verifying:
-                return {"fixture_error": "RuntimeError: NotVerifying"}
+                if self.spent and self.fault == "exhausted-match-unlocks":
+                    self.unlock()
+                if self.spent and self.fault == "reclaims-after-exhaustion":
+                    self.begin()
+                return {"fixture_error": "RuntimeError: the fprintd mock refused Press: "
+                                         "net.reactivated.Fprint.Test.Error.NotVerifying"}
             if arguments == ("verify-match",):
                 if not (self.fault == "match-stays-locked"
                         or (self.returned and self.fault == "return-stays-locked")):
@@ -139,7 +152,14 @@ class Session:
             elif self.fault == "gives-up":
                 self.verifying = False
             else:
-                self.count("VerifyStart")
+                self.tries += 1
+                if self.tries < self.max_tries or self.fault == "never-exhausts":
+                    self.count("VerifyStart")
+                else:
+                    self.spent = True
+                    self.claimed = self.verifying = False
+                    if self.fault == "exhaustion-unlocks":
+                        self.unlock()
         elif action == "fprint-enrolled":
             self.enrolled = arguments == ("true",)
         else:
@@ -185,12 +205,13 @@ class Drive(unittest.TestCase):
         # Every lock by Super+L, every curtain by Escape alone; one password
         # after fprintd vanished and one for the control, each for the
         # question of its own lock's conversation.
-        self.assertEqual(session.keyed, [("meta_l", "l"), ("esc",)] * 4)
-        self.assertEqual(session.passwords, [("question", 200), ("question", 400)])
+        self.assertEqual(session.keyed, [("meta_l", "l"), ("esc",)] * 6)
+        self.assertEqual(session.passwords, [("question", 200), ("question", 400), ("question", 600)])
         self.assertLess(session.actions.index("fprint-vanish"), session.actions.index("fprint-return"))
-        self.assertEqual(session.counts["Claim"], 1)
+        self.assertEqual(session.counts["Claim"], 3)
         self.assertEqual({value["step"] for value in written["samples"]} - set(gate.STEPS),
-                         {"lock", "vanish-lock", "return-lock", "no-prints-lock", "no-prints-asked"})
+                         {"lock", "vanish-lock", "return-lock", "max-lock", "max-retry", "again-lock",
+                          "no-prints-lock", "no-prints-asked"})
         self.assertEqual(written["log"], [{"kind": "call", "member": "Claim"}])
         self.assertEqual(gate.problems(written | {"samples": []})[0][:14], "never observed")
 
@@ -234,6 +255,33 @@ class Drive(unittest.TestCase):
         for fault in ("compositor-restarts", "shell-restarts"):
             with self.subTest(fault):
                 self.fails(fault, "did not stay the same process")
+
+    def test_an_exhausted_reader_must_not_unlock(self):
+        for fault in ("exhaustion-unlocks", "exhausted-match-unlocks"):
+            with self.subTest(fault):
+                self.fails(fault, "did not stay locked after the last finger")
+
+    def test_a_reader_claimed_again_in_the_exhausted_lock_fails(self):
+        self.fails("reclaims-after-exhaustion", "claimed or verified again after the last finger")
+
+    def test_a_pam_fprintd_that_never_gives_up_fails(self):
+        self.fails("never-exhausts", "was not released after 3 fingers")
+
+    def test_no_password_unlock_after_exhaustion_fails(self):
+        self.fails("exhausted-password-refused", "the password did not unlock the session after the last finger")
+
+    def test_a_next_lock_without_the_offer_fails(self):
+        self.fails("no-offer-after", "the next lock did not offer fingerprint again")
+
+    def test_the_fingers_sent_follow_the_installed_max_tries(self):
+        for tries in (2, 5):
+            with self.subTest(tries):
+                session = Session()
+                session.max_tries = tries
+                ok, detail, written, _ = self.drive(session)
+                self.assertTrue(ok, detail)
+                sent = [row["sent"] for row in written["inputs"] if row["step"].startswith("max-")]
+                self.assertEqual(sent.count("verify-no-match"), tries)
 
     def test_a_reader_that_stays_claimed_after_the_unlock_fails(self):
         self.fails("keeps-claim", "still claimed")
@@ -314,7 +362,16 @@ class Problems(unittest.TestCase):
                 ("vanish-password", {"locked": True}, "after fprintd vanished"),
                 ("vanished", {"processes": {"compositor": [900], "shell": []}}, "the same process"),
                 ("return-claimed", {"claimed": False}, "no new verification began"),
-                ("return-match", {"claimed": True}, "after fprintd returned")):
+                ("return-match", {"claimed": True}, "after fprintd returned"),
+                ("max-claimed", {"claimant": None}, "before the fingers ran out"),
+                ("released", {"claimed": True}, "was not released after 3 fingers"),
+                ("exhausted", {"locked": False}, "did not stay locked after the last finger"),
+                ("exhausted-match", {"locked": False}, "did not stay locked after the last finger"),
+                ("exhausted-match", {"claims": 9}, "claimed or verified again"),
+                ("exhausted-password", {"verify_starts": 9}, "claimed or verified again"),
+                ("exhausted-password", {"locked": True}, "after the last finger that does not match"),
+                ("again-claimed", {"claimed": False}, "did not offer fingerprint again"),
+                ("again-match", {"locked": True}, "did not offer fingerprint again")):
             with self.subTest(step=step, changes=changes):
                 self.assertIn(text, self.broken(step, **changes))
 
@@ -324,6 +381,18 @@ class Problems(unittest.TestCase):
     def test_a_password_typed_before_the_control_fails(self):
         self.report["inputs"].insert(2, {"step": "claimed", "sent": "password"})
         self.assertIn("a password was typed outside", "; ".join(gate.problems(self.report)))
+
+    def test_an_unknown_max_tries_or_an_unrecorded_late_finger_never_passes(self):
+        for value in (None, 0, -1, "3", True):
+            report = self.report | {"start": self.report["start"] | {"max_tries": value}}
+            self.assertIn("max-tries", "; ".join(gate.problems(report)), value)
+        report = copy.deepcopy(self.report)
+        report["inputs"] = [row for row in report["inputs"] if row["step"] != "exhausted-match"]
+        self.assertIn("no matching finger was tried", "; ".join(gate.problems(report)))
+        report = copy.deepcopy(self.report)
+        [row for row in report["inputs"] if row["step"] == "max-finger"].pop()
+        report["inputs"].remove(next(row for row in report["inputs"] if row["step"] == "max-finger"))
+        self.assertIn("fingers that do not match", "; ".join(gate.problems(report)))
 
     def test_missing_and_malformed_observations_never_pass(self):
         for step in gate.STEPS:
@@ -394,7 +463,8 @@ class Guest(unittest.TestCase):
 
     NAMES = ("fprint_control", "fprint_claimant", "fprint_log", "fprint_state", "fprint_start", "fprint_press",
              "fprint_enrolled", "fprint_stop", "await_fixture", "fprint_serve", "fprint_processes",
-             "fprint_gone", "fprint_vanish", "fprint_return")
+             "fprint_gone", "fprint_vanish", "fprint_return",
+             "fprint_max_tries")
 
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -485,6 +555,7 @@ class Guest(unittest.TestCase):
                          (False, str(self.service), None, True), "libfprint is not fprintd")
         self.assertEqual((started["pam_service_sha256"], started["pam_service_owner"]),
                          (hashlib.sha256(b"auth required pam_fprintd.so\n").hexdigest(), OWNER))
+        self.assertEqual(started["max_tries"], 3)
         self.assertLess(self.calls.index(("pacman", "-Q", "gdm")),
                         self.calls.index(("systemctl", "mask", "--runtime", "fprintd.service")))
         self.assertEqual([row["member"] for row in started["log"]], ["Claim"])
@@ -515,6 +586,16 @@ class Guest(unittest.TestCase):
         self.assertEqual((returned["locked"], returned["processes"]["shell"], self.active), (True, [901], True))
         self.assertEqual(sum(args[0] == "systemd-run" for args in self.calls), 2)
         self.assertEqual(self.scope["fprint_stop"](), {"restored": True, "errors": []})
+
+    def test_max_tries_comes_from_the_installed_service_and_what_it_includes(self):
+        self.assertEqual(self.scope["fprint_max_tries"]("gdm-fingerprint"), 3)
+        for text, tries in (("auth required pam_fprintd.so max-tries=5 timeout=9\n", 5),
+                            ("# pam_fprintd.so max-tries=9\n-auth [success=done] pam_fprintd.so max-tries=1\n", 1),
+                            ("auth substack inner\n", 7)):
+            self.service.write_text(text)
+            (self.root / "inner").write_text("auth required /usr/lib/security/pam_fprintd.so max-tries=7\n")
+            self.scope["pam_service_file"] = lambda name: self.service if name == "gdm-fingerprint" else self.root / name
+            self.assertEqual(self.scope["fprint_max_tries"]("gdm-fingerprint"), tries, text)
 
     def test_only_known_fingers_and_enrolments_are_sent(self):
         for action, value in (("fprint_press", "verify-disconnected"), ("fprint_enrolled", "yes")):
