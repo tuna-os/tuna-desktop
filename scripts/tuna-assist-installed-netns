@@ -1,0 +1,29 @@
+#!/bin/sh
+# Runs COMMAND in a new network namespace whose one link is a veth pair with a
+# private address, so that two tuna-assisted services find each other over mDNS
+# and nothing reaches the machine's own network (G-ASSIST-INSTALLED-SIGN,
+# #1825). Run it as root. Under sudo, COMMAND runs as the user who called it.
+# desktop-proofs uses it as cargo's test runner.
+#
+#   sudo scripts/tuna-assist-installed-netns COMMAND [ARGUMENT...]
+set -eu
+if [ "${1:-}" != --inside ]; then
+  exec unshare --net -- "$0" --inside "$@"
+fi
+shift
+# Never change the links of a namespace that has any of its own.
+if [ "$(ip -o link show | wc -l)" -ne 1 ]; then
+  echo "$0: --inside is for this script's own use" >&2
+  exit 2
+fi
+ip link set lo up
+ip link add lan0 type veth peer name lan1
+ip addr add 10.232.0.2/24 brd + dev lan0
+ip link set lan0 up
+ip link set lan1 up
+# For multicast.
+ip route add default dev lan0
+if [ -n "${SUDO_UID:-}" ]; then
+  exec setpriv --reuid="$SUDO_UID" --regid="${SUDO_GID:?}" --clear-groups -- "$@"
+fi
+exec "$@"

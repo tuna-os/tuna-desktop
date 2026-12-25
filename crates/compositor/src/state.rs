@@ -927,6 +927,16 @@ pub fn system_millis() -> u64 {
         .unwrap_or(0)
 }
 
+/// Milliseconds of this process that no set clock and no suspend changes,
+/// for how long something has run.
+pub fn monotonic_millis() -> u64 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START
+        .get_or_init(std::time::Instant::now)
+        .elapsed()
+        .as_millis() as u64
+}
+
 impl TokenPolicy {
     /// Default token lifetime: 30 s (ADR 0002).
     pub const MAX_AGE_MS: u64 = 30_000;

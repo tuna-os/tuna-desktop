@@ -115,6 +115,10 @@ impl RestartPolicy {
 /// so a bug that keeps asking cannot respawn it without backoff forever.
 pub const REQUESTED_RESTART_MIN_UPTIME_MS: u64 = 10_000;
 
+/// A shell that ran this long before it exited gets the whole restart
+/// budget back.
+pub const HEALTHY_UPTIME_MS: u64 = 10 * 60 * 1000;
+
 impl Default for RestartPolicy {
     fn default() -> Self {
         Self::new(5, 250, 5_000)
@@ -236,6 +240,15 @@ impl Supervisor {
                 Ok(None) => return Ok(ChildEvent::Running),
                 Ok(Some(status)) => {
                     self.child = None;
+                    // The budget is for a shell that can't run, not for a
+                    // few crashes in a long session: spent while locked,
+                    // it would leave nobody a way to unlock.
+                    if self
+                        .spawned_ms
+                        .is_some_and(|spawned| now_ms.saturating_sub(spawned) >= HEALTHY_UPTIME_MS)
+                    {
+                        self.restarts_used = 0;
+                    }
                     let code = status.code();
                     self.last_exit = Some(code);
                     self.requested = code == Some(tuna_shell_control::SHELL_RESTART_EXIT_CODE)
@@ -736,6 +749,25 @@ mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
+    }
+
+    #[test]
+    fn a_long_healthy_run_gives_the_restart_budget_back() {
+        let mut supervisor = Supervisor::new(RestartPolicy::new(1, 0, 0));
+        supervisor.poll(&mut false_cmd, 0).unwrap();
+        reap(&mut supervisor, &mut false_cmd, 1);
+        supervisor.poll(&mut false_cmd, 1).unwrap();
+        assert_eq!(supervisor.restarts_used(), 1);
+        let later = 1 + HEALTHY_UPTIME_MS;
+        reap(&mut supervisor, &mut false_cmd, later);
+        assert_eq!(supervisor.restarts_used(), 0);
+        supervisor.poll(&mut false_cmd, later).unwrap();
+        // It ends at once this time, and the budget is spent.
+        reap(&mut supervisor, &mut false_cmd, later + 1);
+        assert!(matches!(
+            supervisor.poll(&mut false_cmd, later + 1),
+            Err(SuperviseError::BudgetExhausted)
+        ));
     }
 
     #[test]

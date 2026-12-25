@@ -2832,7 +2832,10 @@ impl Runtime {
     /// Apply the compositor-thread half of a coalesced logind update.
     /// The monitor invalidates auth epochs before waking this thread.
     fn on_sleep_update(&mut self, lock: bool, wake: bool) {
-        if lock {
+        // Administrative lockdown (#357): sleep locks as little as idling
+        // does where the lock screen is disabled.
+        let lock_allowed = self.control.lock_screen_allowed();
+        if lock && lock_allowed {
             self.engage_lock();
         }
         if wake {
@@ -2842,7 +2845,9 @@ impl Runtime {
             }
             self.transitions.wake_up_screen();
             // Lock is compositor-owned even if the supervised shell died.
-            self.engage_lock();
+            if lock_allowed {
+                self.engage_lock();
+            }
             #[cfg(feature = "drm")]
             {
                 let leased = self.leased_crtcs();
@@ -3438,16 +3443,8 @@ impl Runtime {
                             return false;
                         };
                         let code = keycode.saturating_add(8).into();
-                        // SAFETY: the state is borrowed only while the XKB
-                        // mutex is held; no state reference escapes this call.
-                        let layout = smithay::input::keyboard::Layout(unsafe {
-                            xkb.state().key_get_layout(code)
-                        });
-                        self.cursor.locate.matches_keysym(
-                            xkb.raw_syms_for_key_in_layout(code, layout)
-                                .iter()
-                                .map(|symbol| symbol.raw()),
-                        )
+                        let (raw, _) = crate::windows::key_syms(&xkb, code);
+                        self.cursor.locate.matches_keysym(raw)
                     })
                 })
             } else {
@@ -3499,10 +3496,7 @@ impl Runtime {
             self.dnd_escape_held = false;
             // Only the lock screen hears input; with none up (shell
             // gone), nothing does.
-            let surface = self
-                .state
-                .primary_output_name()
-                .and_then(|name| self.state.lock_surface_for(&name));
+            let surface = self.state.lock_input_surface();
             if let Some(surface) = surface {
                 self.manager.lock_input(&mut self.state, &surface, input);
             } else {
@@ -3708,6 +3702,13 @@ impl Runtime {
                 self.control
                     .queue_message(tuna_shell_control::Message::WorkspacePopup { index, count });
             }
+            return;
+        }
+        // The overlay takes the keys, but not the one that locks: without a
+        // shell the session would stay open behind whoever pressed it.
+        if self.manager.lock_key_pressed(&mut self.state, &input) {
+            self.manager.discard_key_input(&mut self.state, &input);
+            self.lock_for_shortcut();
             return;
         }
         self.manager.discard_key_input(&mut self.state, &input);
@@ -9074,6 +9075,11 @@ impl Runtime {
         // The parental limit, before anything below can unlock (#1637).
         if let Some(locked) = outcome.parental_lock {
             self.parental_locked = locked;
+            // The lockdown key is the user's own to set, so it can't keep a
+            // session open whose time is up.
+            if locked && !self.is_locked() {
+                self.engage_lock();
+            }
         }
         // Adopt a control-command lock (manual lock set path): the hub
         // flag flipped without the idle machine, so mirror it locally,
@@ -9097,6 +9103,7 @@ impl Runtime {
                 pid,
                 self.shell.child_pid(),
                 self.control.lock_screen_allowed(),
+                self.is_locked(),
             );
             match verdict {
                 LockVerdict::Approved => {
@@ -9226,7 +9233,7 @@ impl Runtime {
         self.manager.set_overview_open(self.control.overview_open());
         // Reap and restart the supervised lock UI even while locked.
         // Supervision is nonblocking and cannot clear the lock flag.
-        let shell_status = self.shell.poll(crate::state::system_millis());
+        let shell_status = self.shell.poll(crate::state::monotonic_millis());
         self.shell_retry_ms = match shell_status {
             ShellStatus::Waiting { delay_ms } => Some(delay_ms),
             _ => None,
@@ -9242,13 +9249,11 @@ impl Runtime {
             if !self.overlay.visible {
                 self.overlay.show(Vec::new());
             }
+            self.state.resize_lock_surfaces();
             // Keyboard focus belongs to the lock screen from the moment
             // the session locks, not from the first key: an application
             // behind the lock must not go on believing it is focused.
-            let lock_surface = self
-                .state
-                .primary_output_name()
-                .and_then(|name| self.state.lock_surface_for(&name));
+            let lock_surface = self.state.lock_input_surface();
             self.manager
                 .hold_lock_focus(&mut self.state, lock_surface.as_ref());
         } else {
@@ -9670,10 +9675,7 @@ impl Runtime {
             return;
         }
         if self.is_locked() {
-            let surface = self
-                .state
-                .primary_output_name()
-                .and_then(|name| self.state.lock_surface_for(&name));
+            let surface = self.state.lock_input_surface();
             let hotplug = event.time().is_none();
             match surface {
                 Some(surface) => self

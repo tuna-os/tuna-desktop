@@ -268,6 +268,7 @@ use gtk4 as gtk;
 use gtk4::prelude::*;
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use libadwaita as adw;
+use tuna_shell_agents::location::{Choice, LocationAgent, ACC_NONE};
 use tuna_shell_control::gsettings::TOUCHSCREEN_SCHEMA;
 use tuna_shell_host::control::{ControlClient, ControlError, Handled};
 
@@ -2758,12 +2759,31 @@ fn quick_settings_popover(
     // settings, so there is no tile: Settings (and the proof) writes
     // the switch, the agent honors it. First-use consent is the
     // overlay dialog (unknown apps prompt, the answer is saved).
-    let location_agent = location::LocationAgent::new();
-    location_agent.set_indicator(icons.location);
+    let location_agent = LocationAgent::new();
+    let location_icon = icons.location;
+    location_agent.set_indicator(move |icon| {
+        location_icon.set_visible(icon.is_some());
+        if icon.is_some() {
+            location_icon.set_icon_name(icon);
+        }
+    });
     {
         let prompt = location::LocationPrompt::new(app.upcast_ref());
-        location_agent.on_prompt(move |app_id, req, respond| {
-            prompt.show(app_id, req, respond);
+        let agent = Rc::downgrade(&location_agent);
+        location_agent.on_question(move |question| {
+            let agent = agent.clone();
+            let request = question.request;
+            let respond = move |level| {
+                let choice = if level == ACC_NONE {
+                    Choice::Deny
+                } else {
+                    Choice::Allow
+                };
+                if let Some(agent) = agent.upgrade() {
+                    agent.answer(request, choice);
+                }
+            };
+            prompt.show(question.app_id, question.level, Rc::new(respond));
         });
     }
     grid.add("wifi", "Connectivity", "Wi-Fi", &wifi, Some(&wifi_menu_ui));
@@ -6195,6 +6215,7 @@ fn build(app: &adw::Application) {
                 lock_ui.sync_connection_generation(auth_generation);
                 if let Some(locked) = authoritative_lock {
                     lock_ui.sync(locked);
+                    polkit_agent.set_limited(lock_ui.parental_limit());
                     polkit_agent.set_locked(locked);
                     lock_ui.resume_verification();
                     if switch_wait.confirmed(locked) {
@@ -6532,7 +6553,7 @@ fn build(app: &adw::Application) {
                     clipboard_ui.update(current, items);
                 }
                 for (id, text) in clipboard_reveals {
-                    clipboard_ui.revealed(id, text.0);
+                    clipboard_ui.revealed(id, text.into_text());
                 }
                 // The clipboard history's settings, sent again on each
                 // connection (#1556).

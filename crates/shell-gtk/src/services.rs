@@ -18,6 +18,7 @@
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 use gio::prelude::*;
 use gtk4 as gtk;
@@ -199,47 +200,45 @@ impl Remote {
     }
 }
 
-/// Call `f(true)` when `name` gains an owner and `f(false)` when it
-/// loses one, starting with the current state.
-pub fn watch_name(conn: &gio::DBusConnection, name: &str, f: impl Fn(bool) + 'static) {
-    let f = Rc::new(f);
-    let sub = {
-        let f = f.clone();
-        conn.subscribe_to_signal(
-            Some("org.freedesktop.DBus"),
-            Some("org.freedesktop.DBus"),
-            Some("NameOwnerChanged"),
-            Some("/org/freedesktop/DBus"),
-            Some(name),
-            gio::DBusSignalFlags::NONE,
-            move |signal| {
-                let new_owner = signal.parameters.try_child_value(2);
-                f(new_owner
-                    .as_ref()
-                    .and_then(|v| v.str())
-                    .is_some_and(|s| !s.is_empty()));
-            },
-        )
-    };
-    std::mem::forget(sub);
-    conn.call(
-        Some("org.freedesktop.DBus"),
-        "/org/freedesktop/DBus",
-        "org.freedesktop.DBus",
-        "NameHasOwner",
-        Some(&(name,).to_variant()),
-        Some(glib::VariantTy::new("(b)").expect("valid type")),
-        gio::DBusCallFlags::NONE,
-        CALL_TIMEOUT_MS,
-        None::<&gio::Cancellable>,
-        move |reply| {
-            let owned = reply
-                .ok()
-                .and_then(|v| v.child_value(0).get::<bool>())
-                .unwrap_or(false);
-            f(owned);
-        },
+pub use tuna_shell_agents::watch_name;
+
+/// A connection to the session bus that nothing else in this program uses. The bus lets a sandboxed
+/// app call every object behind a name it may talk to, whichever name the object is for, so what
+/// asks for passwords stays away from the names that apps are given.
+pub fn private_session_bus() -> Result<gio::DBusConnection, glib::Error> {
+    let none = gio::Cancellable::NONE;
+    let address = gio::dbus_address_get_for_bus_sync(gio::BusType::Session, none)?;
+    let flags = gio::DBusConnectionFlags::AUTHENTICATION_CLIENT
+        | gio::DBusConnectionFlags::MESSAGE_BUS_CONNECTION;
+    gio::DBusConnection::for_address_sync(&address, flags, None, none)
+}
+
+/// `g_bus_own_name_on_connection`, which gives the name up before the connection closes: GLib then
+/// calls the lost handler with a NULL connection, which gio unwraps.
+pub fn own_name(
+    conn: &gio::DBusConnection,
+    name: &str,
+    flags: gio::BusNameOwnerFlags,
+    acquired: impl Fn() + 'static,
+    lost: impl Fn() + 'static,
+) {
+    let owner = Arc::new(Mutex::new(None));
+    let closing = owner.clone();
+    conn.connect_closed(move |_, _, _| {
+        if let Some(id) = closing.lock().ok().and_then(|mut id| id.take()) {
+            gio::bus_unown_name(id);
+        }
+    });
+    let id = gio::bus_own_name_on_connection(
+        conn,
+        name,
+        flags,
+        move |_, _| acquired(),
+        move |_, _| lost(),
     );
+    if let Ok(mut owner) = owner.lock() {
+        *owner = Some(id);
+    };
 }
 
 /// Where [`bus_watch_name`] watches: a bus GLib connects to, or a
@@ -357,7 +356,7 @@ pub struct Widgets {
     pub wwan_menu: Rc<crate::wwan::WwanMenu>,
     /// The location agent: the GeoClue2 agent behind the panel's
     /// in-use indicator (the switch lives in Settings).
-    pub location_agent: Rc<crate::location::LocationAgent>,
+    pub location_agent: Rc<tuna_shell_agents::location::LocationAgent>,
     pub power_mode: Tile,
     pub power_saver: Rc<PowerSaver>,
     /// The Power Mode menu: its header icon and one item per profile
