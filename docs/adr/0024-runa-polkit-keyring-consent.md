@@ -2,7 +2,7 @@
 
 - Status: Accepted as the design (#2568); revisable by a maintainer and by a security review. The
   ruling was made by hive-lite, the delegated decision agent, on the maintainer's behalf. A first
-  version is built on the Runa branch. The owner's security review of it is done (2026-12-24,
+  version is built on the Runa branch. The owner's security review of it is done (2026-12-25,
   [#2642](https://github.com/tuna-os/tuna-desktop/issues/2642)): all five dialogs stay, and real
   login sessions and real credentials are not approved
   ([outcome](#security-review-outcome)). That Runa goes on, which the text below leaves to #2569,
@@ -30,7 +30,7 @@ gcr `f54fba9` and its 3.41 branch, NetworkManager `main`, and Rune at the revisi
 
 ## Security review outcome
 
-The review is the owner's, dated 2026-12-24, and recorded in
+The review is the owner's, dated 2026-12-25, and recorded in
 [#2642](https://github.com/tuna-os/tuna-desktop/issues/2642). It covers these revisions:
 
 | Repository | Revision |
