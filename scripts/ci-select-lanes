@@ -541,6 +541,10 @@ OWNED = [
     ("scripts/lib/tuna-overview-thumbnails-reference-tests.py", ["desktop-proofs"]),
     ("scripts/lib/tuna-overview-thumbnails-tests.mjs", ["desktop-proofs"]),
     ("tests/gnome-reference/overview-thumbnails.js", ["desktop-proofs"]),
+    ("scripts/tuna-overview-drag-reference", ["desktop-proofs"]),
+    ("scripts/lib/tuna-overview-drag-reference-tests.py", ["desktop-proofs"]),
+    ("scripts/lib/tuna-overview-drag-tests.mjs", ["desktop-proofs"]),
+    ("tests/gnome-reference/overview-drag.js", ["desktop-proofs"]),
     ("scripts/tuna-overview-hover-panel-reference", ["desktop-proofs"]),
     ("scripts/lib/tuna-overview-hover-panel-reference-tests.py", ["desktop-proofs"]),
     ("scripts/lib/tuna-overview-hover-panel-tests.mjs", ["desktop-proofs"]),
@@ -850,12 +854,18 @@ OWNED = [
      ["journey", "arch-package", "desktop-proofs"]),
     ("share/mime/packages/org.tuna.CloudDrive.xml", ["journey", "arch-package", "desktop-proofs"]),
     # The attended-help invitation library (#1825): its contract test records
-    # G-ASSIST-* there, and nothing installs it.
-    ("crates/assist/*", ["desktop-proofs"]),
+    # G-ASSIST-* there, and it is linked into tuna-assisted below.
+    ("crates/assist/*", ["journey", "arch-package", "desktop-proofs"]),
     # Its LAN transport, discovery and service (#1825, ADR 0023 steps 3a and
-    # 3b): G-ASSIST-LAN-* and G-ASSIST-SERVICE* there, and nothing installs it
-    # either.
-    ("crates/assisted/*", ["desktop-proofs"]),
+    # 3b): G-ASSIST-LAN-* and G-ASSIST-SERVICE* in desktop-proofs. The
+    # packages build and install it (step 3c-ii): journey checks the .deb
+    # (G-ASSIST-INSTALL) and arch-package the Arch package.
+    ("crates/assisted/*", ["journey", "arch-package", "desktop-proofs"]),
+    ("share/systemd/user/tuna-assisted.service", ["journey", "arch-package"]),
+    ("share/dbus-1/services/org.tunaos.Assist1.service", ["journey", "arch-package"]),
+    # The installed-package check those lanes and fedora-package run.
+    ("scripts/check-assist-install", ["journey", "arch-package", "fedora-package"]),
+    ("scripts/lib/check-assist-install-tests.py", ["journey"]),
     # Their proof on an isolated network (step 3c-i, G-ASSIST-NET-*), its
     # capture rules and the rules' tests.
     ("scripts/tuna-assist-net-proof", ["desktop-proofs"]),
@@ -1173,6 +1183,7 @@ NO_LANE = [
     "tests/gnome-reference/shield-motion.js",
     "tests/gnome-reference/overview-transitions.js",
     "tests/gnome-reference/overview-thumbnails.js",
+    "tests/gnome-reference/overview-drag.js",
     "tests/gnome-reference/overview-hover-panel.js",
     ".github/workflows/gnome-motion-reference.yml",
 ]

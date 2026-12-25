@@ -1,0 +1,209 @@
+// tests/gnome-reference/overview-drag.js run against a fake GNOME with a made-up
+// drag: NOT GNOME output. Its transitions move only when seeked or released.
+// Usage: node tuna-overview-drag-tests.mjs SCRIPT OUT
+import assert from 'node:assert/strict';
+import {readFileSync, writeFileSync} from 'node:fs';
+
+const source = readFileSync(process.argv[2], 'utf8')
+    .replace(/^import .*;$/gm, '').replace(/^export /gm, '');
+const out = process.argv[3];
+const TIMES = [0, 50, 100, 125, 150, 200, 250, 300];
+
+// `drags` false: the preview never reacts to the pressed pointer.
+function load({drags = true} = {}) {
+    const stdout = [];
+    const buttons = [];
+    let saved = null;
+
+    class Transition {
+        constructor(target, name, to, duration, mode, onComplete) {
+            const key = name.replaceAll('-', '_');
+            Object.assign(this, {target, name, key, to, duration, mode, onComplete,
+                from: target[key], elapsed: 0, paused: false});
+        }
+        pause() { this.paused = true; }
+        get_duration() { return this.duration; }
+        get_delay() { return 0; }
+        get_progress_mode() { return this.mode; }
+        advance(ms) {
+            assert(this.paused && ms >= 0 && ms <= this.duration, `seeked to ${ms}`);
+            this.elapsed = ms;
+        }
+        emit(signal, ms) {
+            assert.deepEqual([signal, ms], ['new-frame', this.elapsed]);
+            this.target[this.key] = this.from + (this.to - this.from) * ms / this.duration;
+        }
+        start() {
+            this.target[this.key] = this.to;
+            this.target.transitions.delete(this.name);
+            this.onComplete?.();
+        }
+    }
+    class Actor {
+        static $gtype = {name: 'FakeActor'};
+        transitions = new Map();
+        visible = true;
+        opacity = 255;
+        x = 100;
+        y = 200;
+        scale_x = 1;
+        scale_y = 1;
+        children = [];
+        get_children() { return this.children; }
+        get_transition(name) { return this.transitions.get(name) ?? null; }
+        get_paint_opacity() { return this.opacity; }
+        get_transformed_position() { return [this.x, this.y]; }
+        get_transformed_size() { return [400 * this.scale_x, 300 * this.scale_y]; }
+        ease({duration, mode, onStopped, ...props}) {
+            const names = Object.keys(props);
+            for (const name of names.map(n => n.replaceAll('_', '-'))) {
+                this.transitions.set(name, new Transition(this, name, props[name.replaceAll('-', '_')],
+                    duration, mode, name === names[0] ? onStopped : null));
+            }
+        }
+        ease_property() {}
+    }
+
+    const dash = new Actor();
+    const strip = new Actor();
+    class Preview extends Actor {
+        static $gtype = {name: 'Fake_WindowPreview'};
+        inDrag = false;
+        window_container = new Actor();
+    }
+    const preview = new Preview();
+    const stage = new Actor();
+    stage.children = [preview];
+    const windows = [];
+    const listeners = new Map();
+
+    let at = [0, 0];
+    let pressedAt = null;
+    const device = {
+        notify_absolute_motion(_time, x, y) {
+            at = [x, y];
+            if (!drags || !pressedAt || preview.inDrag || Math.hypot(x - pressedAt[0], y - pressedAt[1]) < 8)
+                return;
+            preview.inDrag = true;
+            preview.opacity = 100;
+            preview.ease({scale_x: 0.5, scale_y: 0.5, duration: 250, mode: 3});
+            dash.ease({opacity: 128, duration: 125, mode: 3});
+        },
+        notify_button(_time, _button, state) {
+            buttons.push(state);
+            if (state === 1) {
+                pressedAt = at;
+                return;
+            }
+            pressedAt = null;
+            if (!preview.inDrag)
+                return;
+            listeners.get('window-drag-cancelled')?.();
+            dash.ease({opacity: 255, duration: 125, mode: 2});
+            preview.ease({x: 100, scale_x: 1, scale_y: 1, opacity: 255, duration: 250, mode: 3,
+                onStopped: () => (preview.inDrag = false)});
+        },
+    };
+    stage.context = {get_backend: () => ({get_default_seat: () => ({create_virtual_device: () => device})})};
+    Object.assign(stage, {
+        connect: (_name, callback) => setImmediate(callback),
+        disconnect() {},
+        queue_redraw() {},
+    });
+
+    const controls = {_stateAdjustment: {value: 1}, _thumbnailsBox: strip, dash};
+    const fakes = {
+        Clutter: {
+            Actor, AnimationMode: {EASE_IN_QUAD: 2, EASE_OUT_QUAD: 3}, InputDeviceType: {POINTER_DEVICE: 0},
+            BUTTON_PRIMARY: 1, ButtonState: {RELEASED: 0, PRESSED: 1},
+        },
+        St: {Adjustment: class { ease() {} }},
+        Gio: {
+            _promisify() {},
+            FileCreateFlags: {NONE: 0},
+            File: {new_for_path: path => ({replace: () => ({path, close() {}})})},
+            SubprocessFlags: {NONE: 0},
+            SubprocessLauncher: class {
+                setenv() {}
+                spawnv() {
+                    let workspace = 0;
+                    const window = {
+                        get_title: () => 'Lifecycle normal',
+                        get_workspace: () => ({index: () => workspace}),
+                        change_workspace_by_index: index => (workspace = index),
+                    };
+                    windows.push(window);
+                    preview.metaWindow ??= window;
+                    return {get_if_exited: () => true};
+                }
+            },
+            Settings: class { set_boolean() {} },
+        },
+        GLib: {
+            getenv: name => name === 'GREF_OUT' ? out : null,
+            get_tmp_dir: () => out,
+            get_monotonic_time: () => 0,
+            file_set_contents: (path, text) => {
+                writeFileSync(path, text);
+                if (path === `${out}/overview-drag.json`)
+                    saved = JSON.parse(text);
+            },
+        },
+        Shell: {Screenshot: class {
+            async screenshot(_cursor, stream) { writeFileSync(stream.path, 'fake frame'); }
+        }},
+        Config: {PACKAGE_VERSION: 'fake, not GNOME output'},
+        Main: {overview: {
+            visible: false, animationInProgress: false, _overview: {controls},
+            connect: (name, callback) => listeners.set(name, callback) && name,
+            disconnect: name => listeners.delete(name),
+            hide() { this.visible = false; },
+            show() { this.visible = true; },
+        }},
+        Scripting: {disableHelperAutoExit: async () => {}, sleep: async () => {}},
+        global: {
+            stage,
+            get_current_time: () => 0,
+            get_window_actors: () => windows.map(w => ({meta_window: w})),
+            workspace_manager: {
+                n_workspaces: 3,
+                get_active_workspace_index: () => 0,
+                get_workspace_by_index: () => ({activate() {}}),
+            },
+        },
+        print: line => stdout.push(line),
+        printerr() {},
+    };
+    const script = new Function(...Object.keys(fakes),
+        `"use strict";\n${source}\nreturn {run};`)(...Object.values(fakes));
+    return {script, stdout, buttons, saved: () => saved};
+}
+
+// A drag that never starts fails, says where, and lets the button go.
+const still = load({drags: false});
+await assert.rejects(still.script.run(), /drag-begin: a transition of the dragged preview/);
+assert.equal(still.saved().stage, 'drag-begin');
+assert.match(still.saved().error, /dragged preview/);
+assert.deepEqual(still.buttons, [1, 0]);
+assert(!still.stdout.includes('GREF overview drag done'));
+
+const fake = load();
+await fake.script.run();
+assert.equal(fake.stdout.at(-1), 'GREF overview drag done');
+assert.deepEqual(fake.buttons, [1, 0]);
+const [begin, cancel] = fake.saved().directions;
+assert.deepEqual([begin.name, begin.in_drag, begin.cancelled], ['drag-begin', true, false]);
+assert.deepEqual([cancel.name, cancel.cancelled], ['drag-cancel', true]);
+const held = d => d.transitions.map(t => `${t.part} ${t.property} ${t.duration_ms} ${t.mode}`).sort();
+assert.deepEqual(held(begin), ['dash opacity 125 EASE_OUT_QUAD',
+    'drag_actor scale-x 250 EASE_OUT_QUAD', 'drag_actor scale-y 250 EASE_OUT_QUAD']);
+assert(held(cancel).includes('dash opacity 125 EASE_IN_QUAD'));
+assert(held(cancel).includes('drag_actor opacity 250 EASE_OUT_QUAD'));
+assert.deepEqual(begin.samples.map(s => s.t_ms), TIMES);
+assert.deepEqual(begin.samples.map(s => s.dash.opacity),
+    TIMES.map(t => 255 - 127 * Math.min(t, 125) / 125));
+assert.deepEqual(begin.samples.map(s => s.drag_actor.rect[2]),
+    TIMES.map(t => 400 * (1 - 0.5 * Math.min(t, 250) / 250)));
+assert.equal(cancel.samples.at(-1).drag_actor.opacity, 255);
+assert.equal(cancel.settled.dash.opacity, 255);
+assert.deepEqual(Object.keys(begin.settled), ['png', 'drag_actor', 'source_preview', 'dash', 'strip']);

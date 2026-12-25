@@ -203,6 +203,18 @@ case "$1" in
                     done
                     exit 1
                 fi
+                if [ "$TUNA_GREF_TEST_MODE" = overview-drag ]; then
+                    printf 'script %s\nGREF overview drag done\n' "$(printf '%s\n' "$@" | grep '^GREF_SCRIPT=')"
+                    exit 0
+                fi
+                if [ "$TUNA_GREF_TEST_MODE" = overview-drag-error ]; then
+                    for arg in "$@"; do
+                        case "$arg" in
+                            *:/out:Z) printf '{"stage":"drag-begin","error":"fake drag boom"}\n' >"${arg%:/out:Z}/overview-drag.json" ;;
+                        esac
+                    done
+                    exit 1
+                fi
                 if [ "$TUNA_GREF_TEST_MODE" = overview-hover-panel ]; then
                     printf 'script %s\nGREF overview hover panel done\n' "$(printf '%s\n' "$@" | grep '^GREF_SCRIPT=')"
                     exit 0
@@ -889,6 +901,29 @@ node "$ROOT/scripts/lib/tuna-overview-thumbnails-tests.mjs" \
 echo 'image fake' >"$TMP/fake-thumbnails/image.txt"
 "$ROOT/scripts/tuna-overview-thumbnails-reference" --capture "$TMP/fake-thumbnails" \
     --out "$TMP/fake-thumbnails/reference.json" >/dev/null
+
+# --overview-drag likewise.
+mkdir -p "$TMP/overview-drag"
+TUNA_GREF_TEST_MODE=overview-drag TUNA_GREF_TEST_DIR="$TMP/overview-drag" \
+    PODMAN="$TMP/podman" "$ROOT/scripts/tuna-gnome-reference" \
+        --overview-drag --out "$TMP/out-overview-drag" >"$TMP/overview-drag.stdout"
+grep -Fxq 'script GREF_SCRIPT=overview-drag.js' "$TMP/out-overview-drag/gnome-shell.log"
+check_failure_log swipe-motion 'GREF swipe motion done' --overview-drag
+grep -Fq "capture incomplete (no 'GREF overview drag done')" "$TMP/swipe-motion.stderr"
+check_failure_log overview-drag-error \
+    'overview-drag.json: stage=drag-begin error=fake drag boom' --overview-drag
+check_annotation overview-drag-error 'overview-drag.js stage=drag-begin: fake drag boom'
+[ "$(grep -c 'overview-drag\.js' "$ROOT/tests/gnome-reference/run.sh")" = 2 ]
+grep -Fq -- '# --overview-drag runs overview-drag.js' "$TMP/help"
+
+# overview-drag.js itself, against a fake GNOME; the record it saves must
+# satisfy the distiller.
+mkdir "$TMP/fake-drag"
+node "$ROOT/scripts/lib/tuna-overview-drag-tests.mjs" \
+    "$ROOT/tests/gnome-reference/overview-drag.js" "$TMP/fake-drag"
+echo 'image fake' >"$TMP/fake-drag/image.txt"
+"$ROOT/scripts/tuna-overview-drag-reference" --capture "$TMP/fake-drag" \
+    --out "$TMP/fake-drag/reference.json" >/dev/null
 
 # --overview-hover-panel likewise.
 mkdir -p "$TMP/overview-hover-panel"
@@ -1905,6 +1940,7 @@ python3 "$ROOT/scripts/lib/tuna-message-motion-reference-tests.py"
 python3 "$ROOT/scripts/lib/tuna-shield-motion-reference-tests.py"
 python3 "$ROOT/scripts/lib/tuna-overview-transitions-reference-tests.py"
 python3 "$ROOT/scripts/lib/tuna-overview-thumbnails-reference-tests.py"
+python3 "$ROOT/scripts/lib/tuna-overview-drag-reference-tests.py"
 python3 "$ROOT/scripts/lib/tuna-overview-hover-panel-reference-tests.py"
 python3 "$ROOT/scripts/lib/tuna-pointer-a11y-reference-tests.py"
 python3 "$ROOT/scripts/lib/tuna-ibus-candidates-reference-tests.py"
