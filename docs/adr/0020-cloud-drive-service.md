@@ -754,14 +754,14 @@ itself. A sandboxed app must not be given this bus name.
 **Confirming a share change (#3088).** A design that **passed two
 [security reviews](#security-review) with required changes**, which are in the
 text below. Of it, only `ListShareIds`, which changes nothing, the compositor's
-`org.tuna.Shell.Identity` and the shell's logic
-(`crates/shell-host/src/share_prompt.rs`) are implemented. That logic is when a
+`org.tuna.Shell.Identity`, the shell's logic
+(`crates/shell-host/src/share_prompt.rs`) and the shell's check of its caller
+(`share_prompt/caller.rs`) are implemented. That logic is when a
 dialog may show and count as a yes, the checks of a request, the dialog's content
-as data, the link offer's state and the delay; nothing calls it or the identity
-interface yet. Nothing serves `org.tuna.Shell.SharePrompter1`, and there is no
-dialog on screen, caller check or `DeclareBusName` wiring in the shell. Code that
-creates, changes or removes a
-share needs its own security review, and must meet the review's
+as data, the link offer's state and the delay. Nothing calls the logic, the check
+or the identity interface yet. Nothing serves `org.tuna.Shell.SharePrompter1`,
+and there is no dialog or link offer on screen. Code that creates, changes or
+removes a share needs its own security review, and must meet the review's
 [conditions](#conditions), before it merges.
 
 *Requests.* The service would get these members. None of them answers a
