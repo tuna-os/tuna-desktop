@@ -139,6 +139,7 @@ G-MOSAIC-TOUR-POINTER starts it from the Window Layout menu and takes all 5 step
 The shell has the steps (`crates/shell-gtk/src/layout_tour.rs`) and shows them on a card (`crates/shell-gtk/src/layout_tour_window.rs`) that the Window Layout menu opens.
 G-SCROLL-TOUR-POINTER starts the Scrolling tour from the Window Layout menu and takes all 12 steps with the pointer alone, sending no key, then checks the end as above.
 A view slid by holding a dragged title bar at the screen's edge is reported while it is held, since the drop can put the view back or move the column.
+A held window leaves the strip, so the view slides only if the other columns overflow; two half-width columns do not, and the card therefore says to make one window fill the screen first (`strip_move_edge_scroll_needs_the_other_columns_to_overflow`).
 The row stays partial because its proofs run nested, not on the installed Marlin desktop.
 A workspace switched back to in scroll mode focuses the column it was left on, which step 10 relies on.
 G-SCROLL-TOUR in the gtk-shell lane starts it, finds its practice windows on another workspace, takes its first two steps (the first with Super+Return on a practice window), and leaves it with Skip and with Super+Shift+T, after which the practice windows are gone and the user's workspace and focus are back.

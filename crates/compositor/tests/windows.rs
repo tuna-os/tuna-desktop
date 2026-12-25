@@ -14923,6 +14923,30 @@ fn strip_move_leaves_layout_and_the_edge_scroll_stops_at_its_end() {
     assert_eq!((rects3(&f), f.manager.strip_offset()), (before, start));
 }
 
+/// Why the Scrolling tour has a column fill the screen before its slide step
+/// (#3266): a held window leaves the strip, and two half-width columns fit
+/// the screen, so there is nothing to slide. With one of them full width
+/// they overflow.
+#[test]
+fn strip_move_edge_scroll_needs_the_other_columns_to_overflow() {
+    for full in [false, true] {
+        let mut f = leaving_strip();
+        if full {
+            f.manager.focus(&mut f.comp.state, Some(f.id_c));
+            chord3(&mut f, &[SUPER_LEFT_KEYCODE, F_KEYCODE]);
+        }
+        let id_a = f.id_a;
+        let pos = start_strip_drag(&mut f, id_a);
+        let start = f.manager.strip_offset();
+        strip_drag_to(&mut f, (1279.0, pos.y).into());
+        for _ in 0..50 {
+            f.manager.step_strip_view_with_pointer_dt(0.0, 0.02);
+        }
+        assert_eq!(f.manager.strip_offset() > start, full, "full: {full}");
+        strip_drag_escape(&mut f);
+    }
+}
+
 /// The held window closing leaves the others closed up.
 #[test]
 fn strip_move_leaves_layout_consistent_when_the_window_closes() {

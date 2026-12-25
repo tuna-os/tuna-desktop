@@ -4632,12 +4632,30 @@ cstate "$SP_PAIR | .[0] != .[1]" "window dragged out of the column" ||
     mtp_fail "dragging its title bar to a gap did not take the window out of the column"
 
 sp_step 8 "Slide the view along the strip"
+# A held window leaves the strip, and two half-width columns fit the screen:
+# as the card says, first make one window fill it, so that the others overflow
+# with any other held.
+sp_wide="$(jq .focused "$CSTATE")"
+read -r sp_x sp_y sp_way <<EOF2
+$(sp_edge)
+EOF2
+[ -n "$sp_way" ] || mtp_fail "neither side edge of window $sp_wide is on screen"
+# Past the time in which the drag's press would make this a double click.
+sleep 1
+xdotool mousemove --window "$WID" "$sp_x" "$sp_y" sleep 0.3 \
+    mousedown 1 sleep 0.15 mouseup 1 sleep 0.08 mousedown 1 sleep 0.15 mouseup 1
+cstate ".focused_rect[2] >= $((WIDTH - 100))" "a window filled the screen" ||
+    mtp_fail "double-clicking the edge of window $sp_wide did not make it fill the screen"
+sleep 1
 sp_held=""
+sp_tries=""
 for sp_id in $(sp_ids); do
+    [ "$sp_id" != "$sp_wide" ] || continue
     sp_focus "$sp_id" || continue
     sp_point="$(sp_title "$sp_id")" || continue
     # The edge the view can still slide to.
     sp_x=$((WIDTH - 2))
+    sp_before="$(jq .strip_offset "$CSTATE")"
     jq -e '.strip_offset > 0' "$CSTATE" >/dev/null && sp_x=1
     xdotool mousemove --window "$WID" "${sp_point% *}" "${sp_point#* }"
     sleep 0.3
@@ -4649,11 +4667,12 @@ for sp_id in $(sp_ids); do
     done
     # Held there until the card goes on.
     ! a11y_until "$ARTIFACTS/a11y-scroll-tour-pointer-slid.json" 'any(.[]; .showing and .name == "Step 9 of 12")' || sp_held=1
+    sp_tries="${sp_tries:+$sp_tries; }window $sp_id held with the pointer at $sp_x,$((HEIGHT / 2)), strip_offset $sp_before then $(jq .strip_offset "$CSTATE")"
     xdotool mouseup 1
     sleep 1.5
     [ -z "$sp_held" ] || break
 done
-[ -n "$sp_held" ] || mtp_fail "holding a title bar at the screen's edge did not slide the view"
+[ -n "$sp_held" ] || mtp_fail "holding a title bar at the screen's edge did not slide the view: ${sp_tries:-no title bar could be held}"
 
 sp_step 9 "Switch to another workspace"
 sp_overview true
@@ -4711,7 +4730,7 @@ cstate "([.windows[] | select(.id as \$id | $tour_ids | index(\$id)) | {id, work
     mtp_fail "the whole tour moved a user window: $tour_places then $(jq -c '[.windows[] | {id, workspace, rect}]' "$CSTATE")"
 mtp_apps_remove
 tuna_gsettings_reset org.tuna.shell.wm last-selected-layout-mode
-pass G-SCROLL-TOUR-POINTER "from the Window Layout menu, with the pointer alone, all 12 steps of the Scrolling tour go on in turn: an app clicked in the overview, a column clicked, a title bar dragged to a gap, an edge double-clicked and dragged, a window dragged into a column and out again, a title bar held at the screen's edge, a workspace clicked and a window dragged to one in the overview, Activities and Windowed in Quick Settings; the end closes the card and every practice window and leaves the user's windows where they were"
+pass G-SCROLL-TOUR-POINTER "from the Window Layout menu, with the pointer alone, all 12 steps of the Scrolling tour go on in turn: an app clicked in the overview, a column clicked, a title bar dragged to a gap, an edge double-clicked and dragged, a window dragged into a column and out again, a window made to fill the screen by its edge and another's title bar held at the screen's edge, a workspace clicked and a window dragged to one in the overview, Activities and Windowed in Quick Settings; the end closes the card and every practice window and leaves the user's windows where they were"
 sleep 1
 
 # Scroll mode's workspace name (#2006): GNOME's workspace-names, by
