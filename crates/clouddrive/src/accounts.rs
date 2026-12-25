@@ -306,7 +306,8 @@ fn open_drive(
     let (root, identity) = (names.home.join(&name), account.identity());
     let store = names.state.join(format!("drive-{id}.json"));
     let drive = Drive::with_store(&root, Arc::new(engine), &store, &identity);
-    Ok(Folder::new(name, drive.map_err(|_| Reason::Local)?))
+    let folder = Folder::new(name, drive.map_err(|_| Reason::Local)?);
+    Ok(folder.with_location(account.address.as_str(), &account.user))
 }
 
 /// It becomes part of a file name.

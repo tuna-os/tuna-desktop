@@ -98,7 +98,10 @@ impl<E: Engine + 'static> Session<E> {
     fn serve(&mut self, drive: Drive) {
         // Served before the connection is built: an object added afterwards
         // could miss the first call.
-        let folder = Folder::new("Mock Drive", drive);
+        self.serve_folder(Folder::new("Mock Drive", drive));
+    }
+
+    fn serve_folder(&mut self, folder: Folder) {
         let builder = service::serve(connect(&self.bus.address), vec![folder]);
         self.server = Some(zbus::block_on(builder.build()).unwrap());
     }
@@ -334,6 +337,71 @@ fn a_web_address_is_returned_without_a_download_over_the_bus() {
     refused("/etc/passwd".to_owned(), "InvalidPath");
     session.remote.set_offline(true);
     refused(session.path("docs/a.txt"), "Offline");
+}
+
+#[test]
+fn a_gvfs_location_of_the_account_has_the_web_address_over_the_bus() {
+    let mut session = Session::start(&[("docs/a b.txt", "one"), ("c.txt", "two")]);
+    let url = "https://drive.example/file/d/1/view";
+    session.remote.set_web_url("docs/a b.txt", url);
+    let locations = |session: &Session| session.call::<_, Vec<String>>("ListLocations", &());
+    // A drive without an account has none.
+    assert_eq!(locations(&session).unwrap(), [""; 0]);
+
+    session.stop();
+    let address = "https://cloud.example/remote.php/webdav";
+    let drive = session.open_drive();
+    drive.refresh(&|_| {}).unwrap();
+    let folder = Folder::new("Mock Drive", drive);
+    session.serve_folder(folder.with_location(address, "ada@example.com"));
+    let base = "davs://ada%40example.com@cloud.example/remote.php/webdav/";
+    assert_eq!(locations(&session).unwrap(), [base]);
+
+    let web_url = |uri: &str| session.call::<_, String>("GetLocationWebUrl", &(uri,));
+    assert_eq!(web_url(&format!("{base}docs/a%20b.txt")).unwrap(), url);
+    // The same location, written another way.
+    let other = "davs://ada%40example.com@CLOUD.example:443/remote.php/webdav/docs/a%20b.txt";
+    assert_eq!(web_url(other).unwrap(), url);
+    assert_eq!(session.state("docs/a b.txt"), "online-only");
+    assert!(!std::path::Path::new(&session.path("docs/a b.txt")).exists());
+
+    let refused = |uri: &str, name: &str| {
+        let error = web_url(uri).unwrap_err();
+        let expected = format!("org.tuna.CloudDrive.Error.{name}: ");
+        assert!(error.starts_with(&expected), "{uri}: {error}");
+        assert!(!error.contains("ada"), "{error}");
+    };
+    refused(&format!("{base}c.txt"), "NoWebUrl");
+    refused(&format!("{base}missing"), "NotFound");
+    let user = "ada%40example.com";
+    let file = "cloud.example/remote.php/webdav/c.txt";
+    for uri in [
+        // Another account, server, protocol or part of the server.
+        format!("davs://bob@{file}"),
+        format!("davs://{file}"),
+        format!("davs://{user}:secret@{file}"),
+        format!("davs://{user}@other.example/remote.php/webdav/c.txt"),
+        format!("davs://{user}@cloud.example:8443/remote.php/webdav/c.txt"),
+        format!("dav://{user}@{file}"),
+        format!("davs://{user}@cloud.example/remote.php/webdav2/c.txt"),
+        format!("davs://{user}@cloud.example/remote.php/dav/files/ada/c.txt"),
+        // Not one plain file below the location.
+        base.to_owned(),
+        format!("{base}docs/"),
+        format!("{base}docs/../c.txt"),
+        format!("{base}docs/%2E%2e/c.txt"),
+        format!("{base}docs%2Fa%20b.txt"),
+        format!("{base}docs\\c.txt"),
+        format!("{base}c.txt?x=1"),
+        format!("{base}c.txt#x"),
+        format!("{base}%FF"),
+        // Providers without an engine.
+        "google-drive://ada@gmail.com/abc".to_owned(),
+        "onedrive://ada@example.com/c.txt".to_owned(),
+        "smb://cloud.example/share/c.txt".to_owned(),
+    ] {
+        refused(&uri, "InvalidPath");
+    }
 }
 
 #[test]
