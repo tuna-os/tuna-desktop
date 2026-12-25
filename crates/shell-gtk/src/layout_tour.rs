@@ -374,6 +374,11 @@ impl Tour {
         })
     }
 
+    /// Whether the current step is done by `event`.
+    fn waits_for(&self, event: Reported) -> bool {
+        self.left.first().is_some_and(|step| step.done == event)
+    }
+
     /// Take a compositor event: true when the tour went on to its next step
     /// or ended. It goes on when the event is what the current step waits
     /// for. Leaving the layout ends it at any step: the rest cannot be done.
@@ -554,6 +559,12 @@ impl Practice {
             .collect()
     }
 
+    /// Whether `desktop` lists a window the user opened: one that was not
+    /// there before and is not of the two the tour starts with.
+    fn lists_users_window(&self, desktop: &Desktop) -> bool {
+        desktop.windows.iter().any(|w| !self.before.contains(&w.id))
+    }
+
     /// How to get the user back to where they were; `None` when that
     /// workspace is gone.
     fn way_back(&self, desktop: &Desktop) -> Option<Request> {
@@ -588,6 +599,9 @@ struct Running {
     tour: Tour,
     /// The layout to go back to, when the tour turned its own on.
     before: Option<Layout>,
+    /// A window was reported open with none of the user's listed: a
+    /// practice window's late report, or one sent ahead of the list.
+    opened: bool,
 }
 
 /// Runs a layout's tour, or the Scrolling offer: at most one of the two, with
@@ -640,6 +654,37 @@ impl Guide {
         self.desktop.replace(desktop);
         self.advance_practice();
         self.go_back();
+        self.take_held_opening();
+    }
+
+    /// Whether a window reported open can be the user's: always with no
+    /// practice windows. The report names no window, and those of the
+    /// practice windows can come at any time.
+    fn may_be_users(&self) -> bool {
+        self.practice
+            .borrow()
+            .as_ref()
+            .is_none_or(|practice| practice.lists_users_window(&self.desktop.borrow()))
+    }
+
+    /// Take the report held back once the user's window is listed.
+    fn take_held_opening(&self) {
+        let held = self
+            .running
+            .borrow()
+            .as_ref()
+            .filter(|running| running.opened)
+            .map(|running| running.tour.layout);
+        let Some(layout) = held.filter(|_| self.may_be_users()) else {
+            return;
+        };
+        if let Some(running) = self.running.borrow_mut().as_mut() {
+            running.opened = false;
+        }
+        match layout {
+            Layout::Mosaic => self.handle(MosaicEvent::WindowOpened),
+            Layout::Windowed | Layout::Scrolling => self.handle(Event::WindowOpened),
+        };
     }
 
     /// The compositor answered a command.
@@ -770,6 +815,8 @@ impl Guide {
                     if new.len() < PRACTICE_TITLES.len() {
                         return;
                     }
+                    // Not the user's either, however late one is reported.
+                    practice.before.extend(&new);
                     practice.windows = new;
                     // Already active: the command only marks the time.
                     Request::Focus(desktop.active)
@@ -841,7 +888,11 @@ impl Guide {
             .as_ref()
             .and_then(|running| running.before)
             .or_else(|| (now != layout).then_some(now));
-        let mut next = Some(Running { tour, before });
+        let mut next = Some(Running {
+            tour,
+            before,
+            opened: false,
+        });
         // One that replaces a tour is in place before the setting changes,
         // so that its handlers leave the practice windows alone.
         if self.running.borrow().is_some() {
@@ -906,10 +957,20 @@ impl Guide {
         if preparing && !event.left(layout) {
             return false;
         }
+        let opening = matches!(
+            event,
+            Reported::Scrolling(Event::WindowOpened) | Reported::Mosaic(MosaicEvent::WindowOpened)
+        );
+        let unlisted = opening && !self.may_be_users();
         let mut running = self.running.borrow_mut();
-        let Some(tour) = running.as_mut().map(|running| &mut running.tour) else {
+        let Some(running_tour) = running.as_mut() else {
             return false;
         };
+        if unlisted {
+            running_tour.opened |= running_tour.tour.waits_for(event);
+            return false;
+        }
+        let tour = &mut running_tour.tour;
         let moved = tour.handle(event);
         if tour.finished() {
             *running = None;
@@ -1509,8 +1570,54 @@ mod tests {
         guide.command_result(1, true);
         ignored();
         guide.command_result(2, false);
+        guide.observe(opened_desktop());
         assert!(guide.handle(Event::WindowOpened), "the user's own");
         assert_eq!(guide.step(), Some((2, 12)));
+    }
+
+    /// `practising_desktop()` with a window the user opened there.
+    fn opened_desktop() -> Desktop {
+        let mut desktop = practising_desktop();
+        desktop.windows.push(window(9, 1, false));
+        desktop
+    }
+
+    #[test]
+    fn a_practice_windows_late_event_completes_no_step() {
+        let _guard = crate::test_dispatch_guard();
+        let fixture = wm_fixture();
+        for (layout, opened) in [
+            (Layout::Mosaic, Reported::from(MosaicEvent::WindowOpened)),
+            (Layout::Scrolling, Event::WindowOpened.into()),
+        ] {
+            let (guide, _) = practising(&fixture, Layout::Windowed);
+            guide.start(layout);
+            // Listed and settled, then reported open: each of the two, late.
+            assert!(!guide.handle(opened), "{layout:?}");
+            guide.observe(practising_desktop());
+            assert!(!guide.handle(opened), "{layout:?}");
+            assert_eq!(guide.step().map(|step| step.0), Some(1), "{layout:?}");
+            guide.skip();
+        }
+    }
+
+    #[test]
+    fn the_users_window_completes_step_1_listed_before_or_after_its_event() {
+        let _guard = crate::test_dispatch_guard();
+        let fixture = wm_fixture();
+        let (guide, _) = practising(&fixture, Layout::Windowed);
+        guide.observe(opened_desktop());
+        assert_eq!(guide.step(), Some((1, 12)), "not without its event");
+        assert!(guide.handle(Event::WindowOpened));
+        assert_eq!(guide.step(), Some((2, 12)));
+        guide.skip();
+        // The compositor sends a tick's events before its window list.
+        let (guide, _) = practising(&fixture, Layout::Windowed);
+        assert!(!guide.handle(Event::WindowOpened));
+        guide.observe(opened_desktop());
+        assert_eq!(guide.step(), Some((2, 12)));
+        guide.observe(opened_desktop());
+        assert_eq!(guide.step(), Some((2, 12)), "once");
     }
 
     #[test]
@@ -1525,6 +1632,7 @@ mod tests {
         assert_eq!(take(&asked), [], "once");
 
         let (guide, asked) = practising(&fixture, Layout::Windowed);
+        guide.observe(opened_desktop());
         for step in &SCROLLING {
             assert!(guide.handle(step.done), "{:?}", step.done);
         }
@@ -1606,7 +1714,7 @@ mod tests {
         let fixture = wm_fixture();
         let (guide, asked) = practising(&fixture, Layout::Mosaic);
         // The user is back on their own workspace and starts over.
-        let mut home = practising_desktop();
+        let mut home = opened_desktop();
         home.active = 0;
         guide.observe(home);
         assert!(guide.handle(Event::WindowOpened));
@@ -1627,7 +1735,6 @@ mod tests {
         let (guide, asked) = practising(&fixture, Layout::Windowed);
         assert!(guide.new_window(), "no desktop file opens another");
         assert_eq!(take(&asked), [Request::OpenAnother]);
-        assert!(guide.handle(Event::WindowOpened));
         // The third window is one of the tour's too.
         let mut three = practising_desktop();
         three.windows[3].focused = false;
@@ -1635,6 +1742,7 @@ mod tests {
         third.title = "Practice Window 3".into();
         three.windows.push(third);
         guide.observe(three.clone());
+        assert!(guide.handle(Event::WindowOpened), "asked for by the user");
         assert!(guide.new_window());
         assert_eq!(take(&asked), [Request::OpenAnother]);
         // The user's own window opens its app's, as ever.
@@ -1702,9 +1810,11 @@ mod tests {
         let mut again = practising_desktop();
         again.windows[2].id = 5;
         again.windows[3].id = 6;
-        guide.observe(again);
+        guide.observe(again.clone());
         assert_eq!(take(&asked), [Request::Focus(1)], "the barrier");
         guide.command_result(3, false);
+        again.windows.push(window(9, 1, false));
+        guide.observe(again.clone());
         assert!(guide.handle(Event::WindowOpened));
         // The way back is still to where the user first was.
         guide.skip();
