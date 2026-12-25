@@ -171,8 +171,11 @@ an app's menu doesn't zoom, and submenus of the tray open without motion.
   settings editor says its new place. The GTK shell says neither.
 - High contrast has the colours of GNOME Shell's own high contrast style, which the GTK shell
   doesn't have. The compositor still draws the overview's background in the usual colour.
-- Text follows `text-scaling-factor` and the family and size of `font-name`, and what holds it
-  grows. The weight and slant of `font-name` aren't followed, which the GTK shell does.
+- Text follows `text-scaling-factor` and `font-name`, and what holds it grows. The weight is for
+  ordinary text: titles keep theirs, as in the GTK shell. A font lighter than regular shows only
+  where the family is one variable font, as Adwaita Sans: Rune finds no light one among several files.
+- Icons come from `icon-theme` and the themes it inherits, then from Adwaita (`icon_theme.rs`), and
+  change with the setting. `runa/looks` checks that and the font in a session.
 - Without `enable-animations` nothing moves. With `reduced-motion` things that come and go only fade,
   within 180 ms at most, which is Rune's limit. Both are `adw::shell::Look`, follow the settings at
   once, and are heeded in one place, `shell/motion.rs` of rune-adwaita.
@@ -290,10 +293,6 @@ use, and never while the screen is locked (`runa/src/ibus_properties.rs`). The G
 of its own for it; Runa puts it in the input source menu, as GNOME does. A menu in a submenu is a
 part of the submenu.
 
-## Right to left
-
-The user's locale says the direction, as in GTK (`runa/src/direction.rs`), and the compositor hears
-of it for the hot corner and workspaces. The top bar, its menus, banners, the on-screen display, the
 ## Word suggestions
 
 As with GNOME 51, the row over the keys of the on-screen keyboard has the candidates of the input
@@ -311,6 +310,10 @@ engine knows what the field is for by then and leaves passwords out itself. Neit
 that its app doesn't call secret: GTK 4.14 says nothing of a plain entry that hides its text.
 `runa/suggestions` types passwords and PINs beside an engine that takes everything.
 
+## Right to left
+
+The user's locale says the direction, as in GTK (`runa/src/direction.rs`), and the compositor hears
+of it for the hot corner and workspaces. The top bar, its menus, banners, the on-screen display, the
 window menu, dialogs and the list of shortcuts are mirrored, with the icons that point somewhere. So
 are the app grid with its pages, its folders and where an app is dropped, the dash, search, the
 window switcher, and the menus of extensions, of the clipboard and of apps with a status icon.

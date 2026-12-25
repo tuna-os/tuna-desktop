@@ -188,6 +188,10 @@ jobs:
         if: '!cancelled()'
         env: *programs
         run: runa/monitors bin/runa-tuna bin/examples/lock-says
+      - name: Fonts, icons and colours of the settings
+        if: '!cancelled()'
+        env: *programs
+        run: runa/looks bin bin/runa-tuna
       - name: From right to left
         if: '!cancelled()'
         env: *programs

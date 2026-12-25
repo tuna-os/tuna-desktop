@@ -424,6 +424,8 @@ pub struct Session {
     pub glass: adw::shell::Glass,
     /// The fonts to look for, best first.
     pub fonts: String,
+    /// Another number once symbolic icons are to be drawn again, for there is another theme.
+    pub icons: u64,
     /// The switches of the accessibility menu, and whether the top bar has its button.
     pub access: Vec<Access>,
     pub access_shown: bool,

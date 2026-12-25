@@ -3552,6 +3552,8 @@ fn watch_apps(core: &Shared) {
             let _ = found.send_blocking((provider, entries, classes, shown, no_icon));
         });
     };
+    // The theme comes first, for the icons are its.
+    let theme = crate::icon_theme::follow(load.clone());
     load();
     // `AppInfoMonitor` says it once, and then waits for GIO's own list to be read again.
     let later = Rc::new(Cell::new(false));
@@ -3578,7 +3580,7 @@ fn watch_apps(core: &Shared) {
         .collect();
     let core = core.clone();
     glib::spawn_future_local(async move {
-        let _keep = monitors;
+        let _keep = (monitors, theme);
         while let Ok((provider, entries, classes, shown, no_icon)) = list.recv().await {
             let c = &mut *core.borrow_mut();
             c.launcher.set_apps(entries.clone(), classes);
