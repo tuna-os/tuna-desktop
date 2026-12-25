@@ -37,6 +37,7 @@
 - proof:G-CLOUDDRIVE-SHELL-IDENTITY
 - proof:G-CLOUDDRIVE-WATCH
 - proof:G-CLOUDDRIVE-CATALOGUE-CORE
+- proof:G-CLOUDDRIVE-MOUNT
 - cargo:a_saved_file_is_uploaded_long_before_the_timer
 - cargo:files_in_new_and_moved_in_folders_are_uploaded
 - cargo:a_change_does_not_end_a_pause
@@ -395,7 +396,7 @@ The Files plugin's Send to Cloud Drive copies local files into a chosen folder o
 
 The contract also gives the overall status and can pause syncing. The shell's Cloud Drives tile (`crates/shell-gtk/src/cloud_drives.rs`, [#1978](https://github.com/tuna-os/tuna-desktop/issues/1978)) shows it, pauses and resumes, and opens a drive's folder. The shell also shows a notification for conflicts, whose Show Conflict selects both versions in the file manager, one when syncing fails, and one that tells what was left unsynced in the folder of an account that was switched off or removed (`G-CLOUD-DRIVES-UNSYNCED`, `cloud_drives_unsynced_*`). All of it is proved in the nested shell against a stand-in for the service (`scripts/tuna-gtk-shell-proof --cloud-drives-only`), and users see none of it yet, because nothing starts the service yet.
 Apart from the "Cloud Drives" app entry, nothing is user-visible by default: the packages ship the service and the Files plugin, but nothing starts the service, and switching an account off only tells what was left unsynced and offers to remove its folder, and there is no OneDrive or Google Drive engine, FUSE placeholders, emblems, Sign in again or Flatpak portal journey.
-Placeholders are not on disk: the FUSE mount that will provide them is only designed ([ADR 0020](../adr/0020-cloud-drive-service.md#placeholders-on-disk)).
-What it needs from the core exists (`G-CLOUDDRIVE-CATALOGUE-CORE`): listings give size and modification time, a drive can keep its files in a content folder apart from its public root, and a catalogue in memory gives each listed item an inode number. The service uses one folder for both and nothing reads the catalogue yet. A content folder replaced while the service is stopped is not detected; that needs the layout record.
+Placeholders are not on disk for anyone: a read-only FUSE mount exists in the library (`crates/clouddrive/src/mount.rs`, `G-CLOUDDRIVE-MOUNT`, against the mock remote) and nothing in the service uses it ([ADR 0020](../adr/0020-cloud-drive-service.md#placeholders-on-disk)).
+What it needs from the core exists (`G-CLOUDDRIVE-CATALOGUE-CORE`): listings give size and modification time, a drive can keep its files in a content folder apart from its public root, and a catalogue in memory gives each listed item an inode number. The service uses one folder for both, and only the unused mount reads the catalogue. A content folder replaced while the service is stopped is not detected; that needs the layout record.
 For a later share confirmation ([#3088](https://github.com/tuna-os/tuna-desktop/issues/3088)), the compositor serves `org.tuna.Shell.Identity1.ListShellNames`: the session-bus names the supervised shell declared. It takes the name only on the DRM backend outside greeter mode, and it cannot be replaced (`G-CLOUDDRIVE-SHELL-IDENTITY`, `shell_identity_dbus::tests`, `shell_identity_runtime`). The DRM case is tested only on a private bus, not in a hardware session, and nothing calls the interface yet.
 Contract, data-safety rules and open questions: [ADR 0020](../adr/0020-cloud-drive-service.md).

@@ -1623,7 +1623,8 @@ jobs:
     # scroll-mode strip (tuna-scroll-proof) share one build
     # (target/ci-grid/fixed) and run even when an earlier proof failed. Each
     # keeps its own step, assertions and artifact; any failing proof fails
-    # the job. The lane's other job, grid-cancel-comparison below, needs
+    # the job. The lane's other jobs are clouddrive-mount (a hosted runner,
+    # for FUSE) and grid-cancel-comparison below, which needs
     # check's result; nothing here does.
     # These proofs run on Ubuntu's stock GTK; only the comparison needs the
     # patched one (gtk4-atspi-root).
@@ -2525,6 +2526,49 @@ jobs:
         with:
           name: scroll-proof-shots
           path: ${{ runner.temp }}/scroll-proof-artifacts/
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
+
+  # The read-only mount of a drive (#1977, ADR 0020, sub-slice 3a-2a) makes
+  # real FUSE mounts, so it runs on a hosted runner, not in the container
+  # fleet. Part of the desktop-proofs lane.
+  clouddrive-mount:
+    runs-on: ubuntu-24.04
+    needs: [select-lanes]
+    if: ${{ !cancelled() && needs.select-lanes.result == 'success' && contains(fromJSON(needs.select-lanes.outputs.lanes), 'desktop-proofs') }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - run: rustup toolchain install --no-self-update
+      - *desktop-ubuntu-archive
+      - name: Install fusermount3
+        run: |
+          scripts/ci-apt-get update && scripts/ci-apt-get install -y fuse3
+          test -c /dev/fuse || { echo "::error::/dev/fuse is missing"; exit 1; }
+          command -v fusermount3
+      # The workspace lint leaves out this test target, which needs a feature.
+      - run: cargo clippy --locked -p tuna-clouddrive --features mount-tests --test mount -- -D warnings
+      - name: Verify the read-only cloud drive mount
+        run: |
+          mkdir -p "$RUNNER_TEMP/clouddrive-mount"
+          log="$RUNNER_TEMP/clouddrive-mount/mount.log"
+          if timeout 900 cargo test --locked -p tuna-clouddrive --features mount-tests --test mount > "$log" 2>&1 \
+            && grep -q '^test result: ok. 6 passed' "$log"; then
+            cat "$log"
+            printf '%s\n' 'G-CLOUDDRIVE-MOUNT pass A read-only FUSE mount of a drive lists and stats without a download, downloads a whole file to open it, fails that offline without creating anything, refuses every change, leaves web-only items out and never shows an unknown size as 0' > "$RUNNER_TEMP/clouddrive-mount/assertions.txt"
+          else
+            cat "$log"
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: clouddrive-mount
+          path: ${{ runner.temp }}/clouddrive-mount/
           retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
 
   grid-cancel-comparison:
@@ -5841,7 +5885,7 @@ jobs:
     # app-integration assertions it reads.
     # Artifact and Python only; routed with &runner-24 (see select-lanes).
     runs-on: *runner-24
-    needs: [select-lanes, check, journey, desktop-proofs, grid-cancel-comparison, gtk-shell, orca-speech, drm-smoke, colour-native, hotplug, marlin-vm, package-proofs, native-core-apps]
+    needs: [select-lanes, check, journey, desktop-proofs, clouddrive-mount, grid-cancel-comparison, gtk-shell, orca-speech, drm-smoke, colour-native, hotplug, marlin-vm, package-proofs, native-core-apps]
     # Every producer must have passed, as before. The native Core join is
     # skipped only when its consumer was not selected (select-lanes'
     # core_apps); selected, it must have passed like the others. The explicit
@@ -5851,6 +5895,7 @@ jobs:
       && needs.select-lanes.result == 'success'
       && needs.check.result == 'success'
       && needs.journey.result == 'success' && needs.desktop-proofs.result == 'success'
+      && needs.clouddrive-mount.result == 'success'
       && needs.grid-cancel-comparison.result == 'success' && needs.gtk-shell.result == 'success'
       && needs.orca-speech.result == 'success' && needs.drm-smoke.result == 'success'
       && needs.colour-native.result == 'success' && needs.hotplug.result == 'success'
@@ -5895,6 +5940,10 @@ jobs:
         with:
           name: clouddrive
           path: ledger-in/clouddrive
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: clouddrive-mount
+          path: ledger-in/clouddrive-mount
       - uses: actions/download-artifact@v8.0.2
         with:
           name: assist
@@ -6016,6 +6065,7 @@ jobs:
             --assertions ledger-in/corner-tiling/assertions.txt \
             --assertions ledger-in/mosaic-outputs/assertions.txt \
             --assertions ledger-in/clouddrive/assertions.txt \
+            --assertions ledger-in/clouddrive-mount/assertions.txt \
             --assertions ledger-in/assist/assertions.txt \
             --assertions ledger-in/scroll-client-dnd/assertions.txt \
             --assertions ledger-in/agent-proof/assertions.txt \
@@ -6260,7 +6310,7 @@ jobs:
     # superseded run (cancel-in-progress) needs no gate. Routed with
     # &runner-light (see select-lanes).
     if: ${{ !cancelled() }}
-    needs: [gate, select-lanes, check, check-scripts, check-lint, journey-package, journey-shard, journey, drm-smoke, colour-native, hotplug, desktop-proofs, grid-cancel-comparison, gtk-shell-shard, gtk-shell, gtk-shell-smoke, orca-speech, package-proofs, arch-package, nix-package, fedora-package, aur-package, marlin-image, gdm51-native-package, marlin-vm, native-reference-context, parity-ledger, docs-shots, core-apps-image, core-apps-leg, native-core-apps, ratchet, coverage, visual-capture, site, vm-release, perf-baseline, stress, fuzz, bench, corral-tools]
+    needs: [gate, select-lanes, check, check-scripts, check-lint, journey-package, journey-shard, journey, drm-smoke, colour-native, hotplug, desktop-proofs, clouddrive-mount, grid-cancel-comparison, gtk-shell-shard, gtk-shell, gtk-shell-smoke, orca-speech, package-proofs, arch-package, nix-package, fedora-package, aur-package, marlin-image, gdm51-native-package, marlin-vm, native-reference-context, parity-ledger, docs-shots, core-apps-image, core-apps-leg, native-core-apps, ratchet, coverage, visual-capture, site, vm-release, perf-baseline, stress, fuzz, bench, corral-tools]
     runs-on: *runner-light
     steps:
       - env:
