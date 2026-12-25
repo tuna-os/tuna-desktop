@@ -186,6 +186,7 @@ class Run(unittest.TestCase):
                     run_picker_flatpak=lambda lane: ['OpenFile accept: no grant'],
                     run_picker_teardown=lambda lane: ['x11 caller-exit: unmeasured'],
                     run_capture_lock=lambda lane: ['lock-revokes: failed'],
+                    run_capture_screenshot=lambda lane: ['escape: failed'],
                     run_remote_lock=lambda lane: ['stays-revoked: failed'],
                     run_shortcuts=lambda lane: [],
                     run_switch_monitor=lambda lane: ['Mirror never applied'],
@@ -201,9 +202,10 @@ class Run(unittest.TestCase):
             app.run(guest, lambda: guest, out, lambda gate, ok, desc: recorded.append((gate, ok, desc)), 'unused')
         self.assertEqual([gate for gate, _, _ in recorded], list(app.GATES))
         self.assertIn(('V-INTROSPECT-X11', False, 'no X11 window'), recorded)
-        self.assertEqual(recorded[-18], ('V-PICKER-FLATPAK', False, 'OpenFile accept: no grant'))
-        self.assertEqual(recorded[-17], ('V-PICKER-TEARDOWN', False, 'x11 caller-exit: unmeasured'))
-        self.assertEqual(recorded[-16], ('V-CAPTURE-LOCK', False, 'lock-revokes: failed'))
+        self.assertEqual(recorded[-19], ('V-PICKER-FLATPAK', False, 'OpenFile accept: no grant'))
+        self.assertEqual(recorded[-18], ('V-PICKER-TEARDOWN', False, 'x11 caller-exit: unmeasured'))
+        self.assertEqual(recorded[-17], ('V-CAPTURE-LOCK', False, 'lock-revokes: failed'))
+        self.assertEqual(recorded[-16], ('V-CAPTURE-SCREENSHOT', False, 'escape: failed'))
         self.assertEqual(recorded[-15], ('V-REMOTE-LOCK', False, 'stays-revoked: failed'))
         self.assertEqual(recorded[-14][0:2], ('V-GLOBAL-SHORTCUTS', True))
         self.assertEqual(recorded[-13], ('V-SWITCH-MONITOR', False, 'Mirror never applied'))
@@ -4245,6 +4247,187 @@ class RemoteGuest(CaptureGuest):
                     value['eis_disconnected_at'] = self.clock.monotonic()
             return {}
         return super().run(action, *args, timeout=timeout)
+
+
+class ScreenshotGuest:
+    """The portal's interactive Screenshot request and the shell's screenshot
+    UI: its S and C keys pick the mode, Return captures, Escape and a lock
+    close it. `fault` breaks one contract."""
+    OUTPUT = [1280, 800]
+
+    def __init__(self, fault=None):
+        self.fault, self.locked, self.mapped, self.mode = fault, False, False, 'Selection'
+        self.clients, self.files, self.frames, self.waiting = {}, {'Screenshot From old.png'}, [], None
+        self.lost_keys = 1 if fault == 'lost key' else 0
+
+    def answer(self, code, save=False):
+        uri = None
+        if save:
+            self.files.add('Screenshot From new.png')
+            uri = 'file:///home/tuna-test/Pictures/Screenshots/Screenshot%20From%20new.png'
+        if self.waiting in self.clients:
+            self.clients[self.waiting].update(response=code, uri=uri)
+        self.waiting = None
+
+    def keys(self, *codes):
+        if self.lost_keys:
+            self.lost_keys -= 1
+            return
+        if not self.mapped:
+            return
+        (key,) = codes
+        if key == 'esc' and self.fault != 'ignores escape':
+            self.mapped = False
+            if self.fault == 'uri after escape':
+                self.answer(0, save=True)
+            elif self.fault != 'never answers':
+                self.answer(2)
+        elif key in ('s', 'c') and self.fault != 'mode stuck':
+            self.mode = {'s': 'Selection', 'c': 'Screen'}[key]
+        elif key == 'ret':
+            self.mapped = False
+            self.answer(2 if self.fault == 'capture fails' else 0, save=self.fault != 'capture fails')
+
+    def frame(self, path):
+        self.frames.append(Path(path).name)
+
+    def run(self, action, *args, timeout=60):
+        if action == 'app-scene':
+            layers = [{'namespace': app.SCREENSHOT_UI, 'rect': [0, 0, 1280, 800]}] if self.mapped else []
+            return {'layers': layers, 'locked': self.locked}
+        if action == 'app-display':
+            return {'monitors': [dict(FIRST)], 'logical': [logical(0, 0, ['Virtual-1'], True)]}
+        if action == 'app-screenshots-list':
+            return {'names': sorted(self.files)}
+        if action == 'app-screenshots-take':
+            self.files.remove(args[0])
+            return {}
+        if action == 'app-screenshot-request-start':
+            client = self.clients[args[0]] = {'handle': '/request', 'response': None, 'uri': None, 'error': None}
+            self.waiting = args[0]
+            if self.locked:
+                self.mapped = self.fault == 'ui while locked'
+                if self.fault == 'picture while locked':
+                    self.answer(0, save=True)
+                else:
+                    self.answer(2)
+            elif self.fault == 'never maps':
+                pass
+            elif self.fault == 'no consent':
+                self.answer(0, save=True)
+            else:
+                self.mapped = True
+            return dict(client)
+        if action == 'app-screenshot-request-state':
+            return dict(self.clients[args[0]])
+        if action == 'app-screenshot-request-tree':
+            return {'nodes': [{'name': name, 'checked': name == self.mode} for name in ('Selection', 'Screen')]}
+        if action == 'app-screenshot-request-picture':
+            self.files.discard('Screenshot From new.png')
+            return {'name': 'Screenshot From new.png',
+                    'size': [640, 400] if self.fault == 'wrong size' else self.OUTPUT,
+                    'colors': 1 if self.fault == 'flat picture' else 16}
+        if action == 'app-screenshot-request-stop':
+            del self.clients[args[0]]
+            return {}
+        if action == 'lock-session':
+            self.locked = self.fault != 'never locks'
+            if self.locked and self.fault != 'ui survives lock':
+                self.mapped = False
+                if self.fault == 'uri after lock':
+                    self.answer(0, save=True)
+                else:
+                    self.answer(2)
+            return {}
+        if action == 'unlock-session':
+            self.locked = False
+            return {}
+        raise AssertionError(action)
+
+    def close(self):
+        pass
+
+
+class CaptureScreenshot(unittest.TestCase):
+    """V-CAPTURE-SCREENSHOT: the interactive Screenshot request on the image."""
+    SOURCE = Path(__file__).resolve().parents[2] / 'packaging/marlin/vm-lane/tuna-vm-app-integration'
+
+    def play(self, fault=None):
+        clock = Clock()
+        guest = ScreenshotGuest(fault)
+        with tempfile.TemporaryDirectory() as out, mock.patch.object(app, 'time', clock):
+            lane = app.Lane(guest, lambda: guest, out, None, 'unix:path=/unused')
+            failures = lane.run_capture_screenshot()
+            lane.close()
+            evidence = json.loads((Path(out) / 'app-integration/capture-screenshot.json').read_text())
+        return failures, evidence, guest
+
+    def assert_clean(self, guest):
+        self.assertEqual((guest.clients, guest.locked, guest.mapped), ({}, False, False))
+        self.assertEqual(guest.files, {'Screenshot From old.png'})
+
+    def test_the_request_follows_the_user(self):
+        for fault in (None, 'lost key'):
+            with self.subTest(fault):
+                failures, evidence, guest = self.play(fault)
+                self.assertEqual(failures, [])
+                self.assertEqual([(row['case'], row['result']) for row in evidence['cases']],
+                                 [(case, 'passed') for case in app.SCREENSHOT_CASES])
+                self.assertEqual(evidence['screen']['picture']['size'], [1280, 800])
+                self.assertEqual(guest.frames, [])
+                self.assert_clean(guest)
+
+    def test_each_broken_contract_fails_its_case_and_leaves_nothing_behind(self):
+        for fault, case, message in (
+                ('never maps', 'escape', 'never mapped'),
+                ('no consent', 'escape', 'before the screenshot UI mapped'),
+                ('uri after escape', 'escape', 'returned the URI'),
+                ('never answers', 'escape', 'never answered'),
+                ('mode stuck', 'screen', 'the Screen mode was never chosen'),
+                ('wrong size', 'screen', 'the picture is [640, 400], the output [1280, 800]'),
+                ('flat picture', 'screen', 'single flat colour'),
+                ('capture fails', 'screen', 'Capture answered 2'),
+                ('never locks', 'lock-closes', 'never locked'),
+                ('ui survives lock', 'lock-closes', 'left the screenshot UI open'),
+                ('uri after lock', 'lock-closes', 'returned the URI'),
+                ('ui while locked', 'locked', 'showed the screenshot UI'),
+                ('picture while locked', 'locked', 'new pictures were saved')):
+            with self.subTest(fault):
+                failures, evidence, guest = self.play(fault)
+                rows = {row['case']: row for row in evidence['cases']}
+                self.assertEqual(rows[case]['result'], 'failed', rows)
+                self.assertIn(message, rows[case]['reason'])
+                self.assertIn(f'{case}: failed', '; '.join(failures))
+                self.assertIn(f'capture-screenshot-{case}-failure.png', guest.frames)
+                if fault != 'ui while locked':
+                    self.assert_clean(guest)
+
+    def test_a_ui_that_ignores_escape_is_reported_by_the_cleanup(self):
+        failures, evidence, _ = self.play('ignores escape')
+        self.assertIn('never closed on Escape', evidence['cases'][0]['reason'])
+        self.assertIn('cleanup: the screenshot UI never closed on Escape', '; '.join(failures))
+
+    # The guest's side.
+    def test_only_a_saved_screenshot_is_read_and_removed(self):
+        probe = CaptureLock.probe(self)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            probe['RUNTIME'], probe['screenshots_dir'] = root, lambda: root
+            probe['as_user'] = mock.Mock(return_value=mock.Mock(stdout='{"size": [4, 4], "colors": 2}'))
+            state = probe['screenshot_request_path']('0' * 16)
+            shot = root / 'Screenshot From 2026-12-25 10-00-00.png'
+            shot.write_bytes(b'png')
+            for uri in (None, 'https://example.org/a.png', (root / 'other.png').as_uri(),
+                        (root.parent / shot.name).as_uri()):
+                state.write_text(json.dumps({'pid': os.getpid(), 'uri': uri}))
+                state.chmod(0o600)
+                with self.subTest(uri), self.assertRaisesRegex(RuntimeError, 'not a saved screenshot'):
+                    probe['screenshot_request']('picture', '0' * 16)
+            self.assertTrue(shot.exists())
+            state.write_text(json.dumps({'pid': os.getpid(), 'uri': shot.as_uri()}))
+            self.assertEqual(probe['screenshot_request']('picture', '0' * 16),
+                             {'name': shot.name, 'size': [4, 4], 'colors': 2})
+            self.assertFalse(shot.exists())
 
 
 class RemoteLock(unittest.TestCase):
