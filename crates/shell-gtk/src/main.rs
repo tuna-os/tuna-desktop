@@ -140,6 +140,7 @@ mod dash_motion;
 mod default_agent;
 mod display_change;
 mod dock;
+mod dock_outputs;
 mod dock_previews;
 mod end_session;
 mod events;
