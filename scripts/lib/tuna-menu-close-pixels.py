@@ -36,15 +36,17 @@ MENU_LEVEL = 8
 # The smallest menu (the date menu is larger) and its least changed area.
 MIN_WIDTH, MIN_HEIGHT, MIN_PIXELS = 200, 150, 20000
 MARGIN = 16
-# The 75 ms frame: mean error in levels of 255 over the menu's region, and,
-# over the pixels that tell a wrong close apart, its error as a share of that
-# wrong close's. Half means nearer GNOME's frame than the wrong one.
+# The middle frame (75 ms, or the OSD's 50 ms): mean error in levels of 255
+# over the menu's or OSD's region, and, over the pixels that tell a wrong frame
+# apart, its error as a share of that wrong frame's. Half means nearer GNOME's
+# frame than the wrong one.
 MAX_MEAN, MAX_RATIO = 2.0, 0.5
 TELLS_APART, MIN_TELLING = 4, 100
 # A flat background: at most this share of the region further than this from
 # its median colour.
 FLAT_LEVEL, MAX_UNFLAT_SHARE = 16, 0.05
-# The 150 ms frame against the one from before the menu opened.
+# The last frame (150 ms, or the OSD's 100 ms) against the one from before the
+# menu (or OSD) opened.
 MAX_LEFT_MEAN, MAX_LEFT_SHARE = 1.0, 0.01
 # Two grabs match with at most this many changed pixels (a blinking caret).
 MATCH_PIXELS = 100
@@ -145,7 +147,7 @@ def menu_region(menu, background, frames, what="menu",
     return box, region
 
 
-def require_flat(background, region):
+def require_flat(background, region, what="menu"):
     """Reject a background the predicted frame would be wrong over."""
     under = background.crop(region)
     median = tuple(ImageStat.Stat(under).median)
@@ -153,22 +155,22 @@ def require_flat(background, region):
         under.width * under.height)
     if share > MAX_UNFLAT_SHARE:
         raise Mismatch(
-            f"the background behind the menu is not flat: {share:.1%} of pixels "
+            f"the background behind the {what} is not flat: {share:.1%} of pixels "
             f"differ from {median} (max {MAX_UNFLAT_SHARE:.0%}), so no frame "
             f"can be predicted over it")
 
 
 def match(menu, background, middle, box, region, curve, wrong_curves,
           max_mean, max_ratio, ms=75):
-    """The 75 ms frame `middle` against the `curve` (alpha, dy, scale) of the
+    """The `ms` frame `middle` against the `curve` (alpha, dy, scale) of the
     menu over its background: mean error, error ratios, what fails and the
     text of the measured errors."""
     pivot = ((box[0] + box[2]) / 2, box[1])
     expected = predict(menu, background, pivot, region, *curve)
     measured = [channel.crop(region).tobytes() for channel in middle.split()]
     mean = sum(
-        abs(m - e) for ms, es in zip(measured, expected)
-        for m, e in zip(ms, es)) / (3 * len(measured[0]))
+        abs(m - e) for got, es in zip(measured, expected)
+        for m, e in zip(got, es)) / (3 * len(measured[0]))
     ratios = {}
     failures = []
     details = []
@@ -177,11 +179,11 @@ def match(menu, background, middle, box, region, curve, wrong_curves,
     for name, other in wrong_curves.items():
         wrong = predict(menu, background, pivot, region, *other)
         ours = theirs = telling = 0
-        for ms, es, ws in zip(zip(*measured), zip(*expected), zip(*wrong)):
+        for got, es, ws in zip(zip(*measured), zip(*expected), zip(*wrong)):
             if max(abs(e - w) for e, w in zip(es, ws)) > TELLS_APART:
                 telling += 1
-                ours += sum(abs(m - e) for m, e in zip(ms, es))
-                theirs += sum(abs(m - w) for m, w in zip(ms, ws))
+                ours += sum(abs(m - e) for m, e in zip(got, es))
+                theirs += sum(abs(m - w) for m, w in zip(got, ws))
         if telling < MIN_TELLING:
             failures.append(f"cannot tell {name} apart ({telling} pixels)")
             continue
@@ -254,7 +256,7 @@ def check_osd(before, full, middle, gone, top):
         below(image.convert("RGB"), top) for image in (before, full, middle, gone))
     box, region = menu_region(full, gone, "full and 100 ms", "OSD", OSD_SIZE)
     report, summary = require_gone(before, gone, box, region, top, 100, "OSD")
-    require_flat(gone, region)
+    require_flat(gone, region, "OSD")
     report["mean"], report["ratios"], failures, errors = match(
         full, gone, middle, box, region, OSD_CURVE, OSD_WRONG,
         MAX_MEAN, MAX_RATIO, ms=50)

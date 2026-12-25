@@ -155,7 +155,7 @@ class Check(unittest.TestCase):
                      closed, "--top", str(TOP)],
                     capture_output=True, text=True, check=False)
                 self.assertEqual(run.returncode, status, run.stderr)
-                self.assertIn("mean error", run.stdout + run.stderr)
+                self.assertIn("75 ms mean error", run.stdout + run.stderr)
 
 
 def drawn(alpha=1.0, dy=0.0, scale=1.0):
@@ -232,7 +232,7 @@ class CheckOpen(unittest.TestCase):
                      rest, "--top", str(TOP)],
                     capture_output=True, text=True, check=False)
                 self.assertEqual(run.returncode, status, run.stderr)
-                self.assertIn("mean error", run.stdout + run.stderr)
+                self.assertIn("75 ms mean error", run.stdout + run.stderr)
 
 
 # The volume OSD's pill near the bottom of the screen.
@@ -291,7 +291,8 @@ class CheckOsd(unittest.TestCase):
         self.rejects("OSD-sized", full=flat())
 
     def test_names_a_background_that_is_not_flat(self):
-        with self.assertRaisesRegex(MOD.Mismatch, "background .* is not flat"):
+        with self.assertRaisesRegex(MOD.Mismatch,
+                                    "background behind the OSD is not flat"):
             MOD.check_osd(windows(), osd(under=windows), osd(0.25, windows),
                           windows(), TOP)
 
@@ -309,7 +310,7 @@ class CheckOsd(unittest.TestCase):
                      middle, gone, "--top", str(TOP)],
                     capture_output=True, text=True, check=False)
                 self.assertEqual(run.returncode, status, run.stderr)
-                self.assertIn("mean error", run.stdout + run.stderr)
+                self.assertIn("50 ms mean error", run.stdout + run.stderr)
 
 
 class Grab(unittest.TestCase):
