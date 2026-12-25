@@ -1396,6 +1396,10 @@ class Selection(unittest.TestCase):
             for run in range(len(m.ROTATION)):
                 with self.subTest(path=path, run=run):
                     self.assertIn("portal-security", pr(path, run=run))
+        # V-CAPTURE-PICK-COLOR (#590) picks on the booted image.
+        for run in range(len(m.ROTATION)):
+            with self.subTest(run=run):
+                self.assertIn("marlin-vm", pr("crates/shell-gtk/src/color_picker.rs", run=run))
         # V-CAPTURE-SCREENSHOT compares its area picture with the same check.
         for run in range(len(m.ROTATION)):
             with self.subTest(run=run):
