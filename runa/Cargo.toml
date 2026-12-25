@@ -63,6 +63,8 @@ zeroize = "1"
 # Only to check that what is typed can't be serialised.
 serde = "1"
 tempfile = "3"
+# A pointer for headless sway, in examples/lock-says.rs.
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 
 [patch."https://github.com/anomalyco/rune"]
 rune = { path = ".deps/rune/crates/rune" }

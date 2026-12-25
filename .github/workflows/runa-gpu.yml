@@ -200,6 +200,10 @@ jobs:
         if: '!cancelled()'
         env: *programs
         run: runa/monitors bin/runa-tuna bin/examples/lock-says
+      - name: Docks on several monitors
+        if: '!cancelled()'
+        env: *programs
+        run: runa/docks bin/runa-tuna bin/examples/lock-says
       - name: Fonts, icons and colours of the settings
         if: '!cancelled()'
         env: *programs
