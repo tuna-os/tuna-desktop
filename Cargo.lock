@@ -7755,6 +7755,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "tuna-shell-agents"
+version = "0.1.0"
+dependencies = [
+ "aes",
+ "cbc",
+ "gio",
+ "glib",
+ "hkdf",
+ "num-bigint 0.5.1",
+ "rustix 1.1.7",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "zeroize",
+]
+
+[[package]]
 name = "tuna-shell-control"
 version = "0.1.0"
 dependencies = [
@@ -7769,27 +7786,22 @@ dependencies = [
 name = "tuna-shell-gtk"
 version = "0.1.0"
 dependencies = [
- "aes",
  "async-channel",
- "cbc",
  "gio",
  "glib",
  "glib-build-tools",
  "gtk4",
  "gtk4-layer-shell",
  "gtk4-session-lock",
- "hkdf",
  "jiff",
  "libadwaita",
  "libc",
  "libgweather",
- "num-bigint 0.5.1",
  "pipewire",
  "resvg",
  "roxmltree",
  "rustix 1.1.7",
  "serde_json",
- "sha2 0.11.3",
  "signal-hook",
  "svgtypes",
  "tempfile",
@@ -7803,6 +7815,7 @@ dependencies = [
  "tuna-magnifier",
  "tuna-osk",
  "tuna-output",
+ "tuna-shell-agents",
  "tuna-shell-control",
  "tuna-shell-host",
  "unicode-segmentation",

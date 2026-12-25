@@ -1,6 +1,6 @@
 #!/usr/bin/python3
 """Tests for keyring_sx_aes.py, and the generator of the Rust module's
-known-answer vectors (crates/shell-gtk/src/keyring_exchange_vectors.json).
+known-answer vectors (crates/shell-agents/src/keyring_exchange_vectors.json).
 
     keyring-sx-aes-tests.py                  run the tests
     keyring-sx-aes-tests.py --write-vectors  regenerate the vectors file
@@ -22,7 +22,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import keyring_sx_aes as sx  # noqa: E402
 
 VECTORS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "crates",
-                       "shell-gtk", "src", "keyring_exchange_vectors.json")
+                       "shell-agents", "src", "keyring_exchange_vectors.json")
 PRIVATE_A = bytes(range(0x01, 0x21))
 PRIVATE_B = bytes(range(0xA0, 0xC0))
 IV = bytes(range(0x10, 0x20))
