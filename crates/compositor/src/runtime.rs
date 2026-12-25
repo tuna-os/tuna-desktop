@@ -1315,6 +1315,7 @@ pub struct Runtime {
     dnd_escape_held: bool,
     /// A client's drag through the overview (#1189).
     dnd_overview: crate::dnd_overview::DndOverview,
+    typed_ahead: crate::typed_ahead::TypedAhead,
     /// PipeWire, connected on the first screen cast (#61).
     pipewire: Option<crate::screencast::PipeWire>,
     /// Running screen casts.
@@ -2425,6 +2426,7 @@ impl Runtime {
             touch: touch::RuntimeTouch::default(),
             dnd_escape_held: false,
             dnd_overview: Default::default(),
+            typed_ahead: Default::default(),
             orca: crate::orca::Reader::new(&socket_name, a11y_keyboard.clone()),
             a11y_keyboard,
             pipewire: None,
@@ -3574,6 +3576,9 @@ impl Runtime {
                         }
                     }
                 }
+            }
+            if self.types_ahead(&input) {
+                return;
             }
             self.manager.on_input(&mut self.state, input);
             for backward in self.manager.take_input_source_switches() {
@@ -4835,6 +4840,44 @@ impl Runtime {
                 self.manager.switch_to_workspace(&mut self.state, last);
             }
             self.manager.switch_relative(&mut self.state, 1);
+        }
+    }
+
+    /// Whether a key waits for the search entry of an overview that opens
+    /// ([`crate::typed_ahead`]).
+    fn types_ahead(&mut self, input: &ManagerInput) -> bool {
+        let ManagerInput::Key {
+            keycode,
+            pressed,
+            time,
+        } = *input
+        else {
+            return false;
+        };
+        self.deliver_typed_ahead();
+        let chord = self.state.seat.get_keyboard().is_some_and(|keyboard| {
+            let held = keyboard.modifier_state();
+            held.ctrl || held.alt || held.logo
+        });
+        self.typed_ahead.take((keycode, pressed, time), chord)
+    }
+
+    /// Hand over what was typed while the overview opened once its surface
+    /// has the keyboard.
+    fn deliver_typed_ahead(&mut self) {
+        let open = self.control.overview_open() && !self.is_locked();
+        let ready = open
+            && self
+                .state
+                .overview_keyboard_surface()
+                .is_some_and(|surface| self.state.keyboard_focus_root() == Some(surface));
+        for (keycode, pressed, time) in self.typed_ahead.follow(open, ready, Instant::now()) {
+            let key = ManagerInput::Key {
+                keycode,
+                pressed,
+                time,
+            };
+            self.manager.on_input(&mut self.state, key);
         }
     }
 
@@ -8143,6 +8186,7 @@ impl Runtime {
             );
         }
         self.manager.reconcile(&mut self.state);
+        self.deliver_typed_ahead();
         // Not under an overview drag, whose drop targets are workspaces.
         if self.overview_drag.is_none()
             && self

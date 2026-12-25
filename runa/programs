@@ -4,7 +4,7 @@
 # Usage: runa/programs GTK_BIN_DIR RUNA_BINARY
 #
 # The GTK shell's proof G-ACCEL with the same stand-in for GNOME's settings daemon, the keys for
-# the app grid and the list of shortcuts, who may ask the shell for what, a count on an app's icon,
+# the app grid and the list of shortcuts, a search typed at once, who may ask the shell for what, a count on an app's icon,
 # a submenu in the tray and a Thunderbolt device. Takes a minute.
 set -euo pipefail
 [ $# = 2 ] || { sed -n '4p' "$0" | cut -c3-; exit 2; }
@@ -50,6 +50,13 @@ export DBUS_SYSTEM_BUS_ADDRESS
 
 agent start --bin-dir "$bins" >/dev/null
 check "the bar has its buttons" shows 'button "Activities"'
+
+# The first search of a session, typed at once. The entry isn't there yet for the first letters.
+agent run xdotool key super type --delay 20 Abcdef >/dev/null
+check "a search gets all that is typed" shows ': "Abcdef"'
+agent key Escape >/dev/null
+agent key Escape >/dev/null
+check "and is over" hides 'text box "Search"'
 
 version() { ask org.freedesktop.DBus.Properties.Get org.gnome.Shell ShellVersion | grep -q "'51"; }
 check "anybody can read the shell's version" version
