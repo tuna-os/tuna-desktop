@@ -31,6 +31,8 @@ PINNED_PLATFORM = 'sha256:104870f1a05fa0a75649ee4ed9952027b29ab12e53af83931ae69e
 BASE_REPOSITORY = 'ghcr.io/tuna-os/marlin'
 CERTIFICATE_SUBJECT = 'https://github.com/tuna-os/tunaOS/.github/workflows/reusable-build-image.yml@refs/heads/main'
 CERTIFICATE_ISSUER = 'https://token.actions.githubusercontent.com'
+# The one cosign release the workflows may install (#366).
+COSIGN_VERSION = 'v3.1.6'
 BASE_FILES = ('index.json', 'platform-cosign.json', 'platform-verification.json')
 FILE_CHUNK_BYTES = 262144
 
@@ -863,7 +865,7 @@ def validate_platform_verification(cosign_bytes, verification_bytes, platform_di
             'actual successful cosign invocation with exact certificate subject/issuer is missing')
     require(isinstance(tool.get('sha256'), str) and re.fullmatch('[0-9a-f]{64}', tool['sha256']) is not None
             and isinstance(tool.get('version'), str)
-            and re.search(r'(?m)^GitVersion:\s+v3\.1\.6\s*$', tool['version']) is not None,
+            and re.search(r'(?m)^GitVersion:\s+' + re.escape(COSIGN_VERSION) + r'\s*$', tool['version']) is not None,
             'verification does not retain the actual pinned native cosign tool')
     require(type(witness.get('begin_host_monotonic_ns')) is int
             and type(witness.get('end_host_monotonic_ns')) is int
