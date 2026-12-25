@@ -579,6 +579,8 @@ time.sleep(60)
         time.sleep(1)
         self.shot("39-before-a-screenshot", 0)
         self.key("Print")
+        if not self.layer("tuna-screenshot-ui"):
+            self.failures.append(f"{self.name}: no tool for screenshots")
         self.shot("40-screenshot-area", 3, after="39-before-a-screenshot")
         self.key("w")
         self.shot("41-screenshot-window", after="40-screenshot-area")

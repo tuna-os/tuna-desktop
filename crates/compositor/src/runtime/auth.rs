@@ -544,7 +544,9 @@ impl Runtime {
         if let (Some(doc), serde_json::Value::Object(extra)) = (doc.as_object_mut(), extra) {
             doc.extend(extra);
         }
-        eprintln!("tuna-compositor: lock conversation {doc}");
+        // In one piece: the shell writes to the same log.
+        let line = format!("tuna-compositor: lock conversation {doc}\n");
+        let _ = std::io::Write::write_all(&mut std::io::stderr(), line.as_bytes());
     }
 
     /// Relay one step; a lost origin cancels that conversation.
