@@ -137,14 +137,14 @@ class Check:
         self.go(x)
         self.up()
 
-    def at(self, name):
-        """The middle of the button of this name that can be seen, or None."""
-        found = self.desktop.find("button", name)
+    def at(self, name, role="button"):
+        """The middle of what can be seen with this name, or None."""
+        found = self.desktop.find(role, name)
         points = [self.desktop.point(node) for node in found]
         return next((p for p in points if p), None)
 
-    def there(self, name):
-        return self.wait(f"{name} is there", lambda: self.at(name), say=False)
+    def there(self, name, role="button"):
+        return self.wait(f"{name} is there", lambda: self.at(name, role), say=False)
 
     def order(self, *names):
         """Whether these are beside each other in this order."""
@@ -198,7 +198,7 @@ class Check:
         self.wait("a finger that rests opens the menu",
                   lambda: self.desktop.find("menu item", "Pin to Dash"))
         self.up()
-        self.tap(self.desktop.point(self.desktop.find("menu item", "Pin to Dash")[0]))
+        self.tap(self.there("Pin to Dash", "menu item"))
         self.wait("a tap there pins the app", lambda: "runa-touch-20" in self.session.run(
             ["gsettings", "get", "org.gnome.shell", "favorite-apps"]).stdout)
         time.sleep(0.6)
@@ -237,7 +237,7 @@ class Check:
 
     def others(self):
         """What else fingers press: the bar, and the keys on the screen."""
-        system = self.desktop.point(self.desktop.find("menu", "System")[0])
+        system = self.there("System", "menu")
         self.tap(system)
         self.wait("a tap opens quick settings", lambda: self.desktop.find("button", "Lock Screen"))
         time.sleep(0.6)
@@ -248,11 +248,13 @@ class Check:
         app = self.files / "field.py"
         app.write_text(FIELD)
         self.desktop.open(sys.executable, str(app))
-        self.tap(self.desktop.point(self.desktop.find("text box", "Text")[0]))
+        self.there("Text", "text box")
+        time.sleep(0.6)
+        self.tap(self.at("Text", "text box"))
         self.wait("a tap in a text field brings the keyboard", lambda: self.at("Hide Keyboard"))
         time.sleep(0.8)
         for key in "ab":
-            self.tap(self.at(key))
+            self.tap(self.there(key))
             time.sleep(0.3)
         self.wait("its keys type", lambda: any(
             'text box "Text"' in line and ': "ab"' in line
