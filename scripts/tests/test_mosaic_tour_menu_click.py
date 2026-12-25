@@ -2,9 +2,10 @@
 """Where G-MOSAIC-TOUR-POINTER clicks in Quick Settings (#3164).
 
 GTK reports a widget's bounds to AT-SPI without its ancestors' CSS padding
-and border, so under the popover everything reads up and left of where it is
-drawn. The bounds below are a live session's (1280x800); the screen places
-are read from its screenshot. Runs the gate's own function with the pointer
+and border in some builds, so under the popover everything reads up and left
+of where it is drawn; CI's build counts it. The bounds below are sessions'
+(1280x800), a live one and CI's; the screen places are read from their
+screenshots. Runs the gate's own function with the pointer
 stubbed. Needs bash and jq.
 """
 import json
@@ -63,29 +64,55 @@ def opened():
     ])
 
 
+def ci_closed():
+    """CI's GTK (run 51811473740) does count the popover's padding."""
+    return [
+        node(1, [0, 0, 1280, 34], "Top Bar", "frame"),
+        node(4, [1176, 0, 104, 34], "System", "button"),
+        node(5, [1176, 0, 426, 372]),
+        node(6, [1207, 29, 402, 348]),
+        node(7, [1207, 29, 364, 310], role="scroll pane"),
+        node(11, [1395, 291, 176, 48]),
+        node(11, [1207, 291, 176, 48]),
+        node(13, [1347, 291, 36, 48], "Window Layout Menu", "toggle button"),
+    ]
+
+
 class MenuClick(unittest.TestCase):
-    def click(self, tree, popup, name):
-        function = re.search(r"^mtp_menu_click\(\) \{\n.*?^\}\n",
-                             PART.read_text(), re.M | re.S).group(0)
+    def run_click(self, tree, popup, name, then="", log=""):
+        functions = "".join(
+            re.search(rf"^{f}\(\) \{{\n.*?^\}}\n", PART.read_text(),
+                      re.M | re.S).group(0)
+            for f in ("mtp_fail", "mtp_popups", "mtp_recorded_click",
+                      "mtp_menu_click"))
         with tempfile.TemporaryDirectory() as tmp:
             (Path(tmp) / "a11y-G-MOSAIC-TOUR-POINTER-menu.json").write_text(
                 json.dumps(tree))
             (Path(tmp) / "state.json").write_text(json.dumps(
                 {"layers": [{"namespace": "tuna-panel",
                              "popups": [{"rect": popup}]}]}))
+            (Path(tmp) / "log").write_text("")
             script = f"""
 set -eu
-ARTIFACTS={tmp} CSTATE={tmp}/state.json ROOT={ROOT} PY=true WID=1
+ARTIFACTS={tmp} CSTATE={tmp}/state.json LOG={tmp}/log ROOT={ROOT} PY=true WID=1
 mtp_gate=G-MOSAIC-TOUR-POINTER
 a11y_until() {{ :; }}
 sleep() {{ :; }}
-mtp_fail() {{ echo "$1" >&2; exit 1; }}
-xdotool() {{ echo "$*"; }}
-{function}
+scrot() {{ :; }}
+fail() {{ echo "$1 FAIL: $2" >&2; exit 1; }}
+xdotool() {{
+    echo "$*"
+    case "$*" in *"click 1") printf '%s' '{log}' >>"$LOG" ;; esac
+}}
+{functions}
 mtp_menu_click "{name}"
+{then}
 """
-            done = subprocess.run(["bash", "-c", script], capture_output=True,
+            return subprocess.run(["bash", "-c", script], capture_output=True,
                                   text=True, check=False)
+
+    def click(self, tree, popup, name):
+        done = self.run_click(tree, popup, name)
         self.assertEqual(done.returncode, 0, done.stderr)
         x, y = re.search(r"mousemove --window 1 (\d+) (\d+) click 1",
                          done.stdout).groups()
@@ -109,6 +136,30 @@ mtp_menu_click "{name}"
         self.assert_near(
             self.click(opened(), OPEN_POPUP, "Take the Mosaic Tour"),
             (1073, 479))
+
+    def test_padding_gtk_already_counted_is_not_added_again(self):
+        # The button was drawn at x 1031..1067, y 321..369.
+        self.assert_near(
+            self.click(ci_closed(), [866, 34, 414, 360], "Window Layout Menu"),
+            (1049, 345))
+
+    def test_failure_after_a_click_says_what_it_was_aimed_at(self):
+        done = self.run_click(closed(1060), POPUP, "Window Layout Menu",
+                              then='mtp_fail "no tour item"')
+        self.assertEqual(done.returncode, 1, done.stderr)
+        for part in ('on "Window Layout Menu": point 1237 191',
+                     "popups before [[866,32,414,208]]",
+                     'not observed): toggle button "Window Layout Menu"',
+                     "no press reached the popover",
+                     "G-MOSAIC-TOUR-POINTER FAIL: no tour item"):
+            self.assertIn(part, done.stderr)
+
+    def test_failure_shows_the_shells_trace_of_the_press(self):
+        trace = "tuna-shell-gtk: qs-trace: press at 1 2 on GtkImage"
+        done = self.run_click(closed(1060), POPUP, "Window Layout Menu",
+                              then='mtp_fail "no tour item"', log=trace)
+        self.assertIn(trace, done.stderr)
+        self.assertNotIn("no press reached", done.stderr)
 
 
 if __name__ == "__main__":

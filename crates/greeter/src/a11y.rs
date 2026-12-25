@@ -428,6 +428,14 @@ fn follow_motion() {
                 tuna_shell_control::gsettings::motion_policy(interface.as_ref(), a11y.as_ref());
             crate::trace(&format!("greeter a11y motion={}", policy.level.as_str()));
             boxpointer::set_motion(policy);
+            // GTK's own transitions follow only the settings, not a
+            // compositor that inhibits animations.
+            let inhibit = tuna_shell_control::motion::INHIBIT_ANIMATIONS_ENV;
+            if std::env::var(inhibit).is_ok_and(|value| value == "1") {
+                if let Some(gtk_settings) = gtk::Settings::default() {
+                    gtk_settings.set_gtk_enable_animations(false);
+                }
+            }
         }
     };
     apply();
@@ -638,6 +646,34 @@ mod tests {
         assert_eq!(grabs[0].flags, wire::GRAB_IGNORE_AUTOREPEAT);
         assert_eq!(grabs[1].accelerator.keysym, 0xffc9, "F12");
         assert_eq!(grabs[1].accelerator.mods, wire::MOD_CTRL | wire::MOD_SHIFT);
+    }
+
+    /// The only greeter test that starts GTK or writes the environment.
+    #[test]
+    fn the_login_screen_turns_gtk_transitions_off_only_while_inhibited() {
+        if gtk::init().is_err() {
+            assert!(
+                std::env::var_os("TUNA_REQUIRE_DISPLAY").is_none(),
+                "TUNA_REQUIRE_DISPLAY is set and GTK did not start"
+            );
+            return;
+        }
+        let gtk_settings = gtk::Settings::default().unwrap();
+        let inhibit = tuna_shell_control::motion::INHIBIT_ANIMATIONS_ENV;
+        for (value, animates) in [(None, true), (Some("0"), true), (Some("1"), false)] {
+            match value {
+                Some(value) => std::env::set_var(inhibit, value),
+                None => std::env::remove_var(inhibit),
+            }
+            gtk_settings.set_gtk_enable_animations(true);
+            follow_motion();
+            assert_eq!(
+                gtk_settings.is_gtk_enable_animations(),
+                animates,
+                "{value:?}"
+            );
+        }
+        std::env::remove_var(inhibit);
     }
 
     #[test]

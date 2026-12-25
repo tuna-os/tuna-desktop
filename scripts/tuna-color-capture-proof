@@ -69,6 +69,9 @@ import sys
 import tempfile
 import time
 
+# A software-rendered DRM session draws no animations unless forced (#1542).
+os.environ.setdefault("TUNA_FORCE_ANIMATIONS", "1")
+
 # All descendants belong to this private proof. Preserve failures and bounded
 # debugger diagnostics, never raw process memory dumps in guest artifacts.
 resource.setrlimit(resource.RLIMIT_CORE, (0, 0))

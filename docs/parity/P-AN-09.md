@@ -179,9 +179,14 @@ GNOME menu open: pass: menu (259, 36, 1021, 541); 75 ms mean error 1.021 (max 3.
 GNOME menu close: pass: menu (259, 36, 1021, 541); 150 ms against before it opened: mean error 0.000 (max 1.0), 0.00% of pixels changed (max 1%); 75 ms mean error 0.525 (max 2.0); error ratios (max 0.5): full opacity 0.010 (361041 px, mean error 0.60 vs 60.37), half opacity 0.030 (356919 px, mean error 0.61 vs 20.40), not drawn 0.030 (356919 px, mean error 0.61 vs 20.26), no rise 0.148 (25572 px, mean error 2.37 vs 15.99), no scale 0.079 (49540 px, mean error 1.33 vs 16.84)
 ```
 
-Unmeasured: no Tuna frame is compared with GNOME's in pixels;
+GNOME 51's frames from `gnome-motion-reference.yml` run 51817522380 on `main`, which succeeded, pass both too: `check-gnome` on that run's artifact printed the same two lines.
+
+The date menu's open and close are thus compared with GNOME's in pixels indirectly: both shells' frames are held to the same predicted-curve checks, and no Tuna frame is diffed directly against a GNOME frame.
+A direct diff, and checks on GNOME's frames for other surfaces, are scoped out because themes, fonts and contents differ; those surfaces keep the value, timing and Tuna-pixel checks they have.
+Separate pixel proof of the rise of panel menus other than the date menu is scoped out too: they share its code path (`MenuPopover::play_open` in `crates/shell-gtk/src/transient.rs`), and trace timings and unit frames prove it.
+
+Not compared, or different:
 the card's reversal mid-way, the drawn position of a zooming message and the keyboard's language popup (its values come from the 51.0 source and are tested) have no GNOME comparison, and the other surfaces not named as paired above are scoped out of GNOME capture, as the table above lists;
-the rise of every panel menu but the date menu is proven by trace timings and unit frames;
 the menu dim is a CSS filter on the toggles with the panel's colours changed beside it, where GNOME's effect darkens the whole menu but the submenu, and only its amount and curve are compared with the capture;
 by `style.css`, Tuna filters what carries `.qs-dimmable` (the toggles, the system button row, the volume, microphone and brightness rows and the toggle editor) and swaps the menu's background and border colours, and does not dim the rest GNOME does, such as the menu's shadow and the scrollbar of a panel tall enough to scroll: this area difference is recorded, not fixed;
-GTK snaps that CSS transition under Reduced Motion ([#3021](https://github.com/tuna-os/tuna-desktop/issues/3021)).
+GTK snaps that CSS transition under Reduced Motion: a known difference, not fixed.

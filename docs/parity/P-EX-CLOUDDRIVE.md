@@ -17,6 +17,8 @@
 - proof:G-CLOUDDRIVE-GVFS-URL
 - proof:G-CLOUDDRIVE-VERSIONS
 - proof:G-CLOUDDRIVE-SHARES
+- proof:G-CLOUDDRIVE-SHARE-IDS
+- cargo:a_share_with_an_unusable_id_or_name_fails_the_list_of_share_ids
 - proof:G-CLOUDDRIVE-WEB-ONLY
 - proof:G-CLOUDDRIVE-WEB-OPEN
 - proof:G-CLOUDDRIVE-FILES-MENU
@@ -340,6 +342,24 @@
 - cargo:share_prompt_pauses_after_every_way_of_closing
 - cargo:share_prompt_takes_cancel_only_from_the_dialogs_caller
 - cargo:share_prompt_pauses_long_after_three_dialogs_without_a_yes
+- cargo:share_prompt_delay_counts_only_on_screen_with_focus
+- cargo:share_prompt_allows_one_link_offer_after_a_confirmed_public_link
+- cargo:share_prompt_allows_no_link_offer_without_that_confirmation
+- cargo:share_prompt_takes_only_an_https_address_without_a_user
+- cargo:share_prompt_is_busy_while_a_link_offer_is_open_for_two_minutes
+- cargo:share_prompt_hides_the_link_offer_and_holds_warnings_while_locked
+- cargo:share_prompt_refuses_missing_unknown_and_wrongly_typed_fields
+- cargo:share_prompt_refuses_control_characters_and_long_names
+- cargo:share_prompt_shows_invisible_characters_and_refuses_them_in_ids
+- cargo:share_prompt_takes_only_an_ascii_host
+- cargo:share_prompt_shows_who_and_what_access_in_the_shells_words
+- cargo:share_prompt_words_a_removal_as_the_end_of_one_share
+- cargo:share_prompt_links_only_what_the_open_dialog_asked_for
+- cargo:share_prompt_refuses_an_invalid_request_without_busy_or_a_dialog
+- cargo:share_prompt_refuses_empty_values_but_a_link_label
+- cargo:share_prompt_tells_links_apart_by_label_and_time_to_the_second
+- cargo:share_prompt_writes_each_dialog_line_for_line
+- cargo:share_prompt_warns_in_the_shells_words
 
 **Evidence:**
 
@@ -358,7 +378,7 @@ The contract lists the files held because they may belong to another account (`L
 Items without bytes, such as native Google Docs, are web-only: the core never downloads them as an empty file. A listing puts a small stand-in, `<name>.tuna-web`, beside each, which Files opens in the browser through `tuna-clouddrive open` (`G-CLOUDDRIVE-WEB-OPEN`, with a fake `gio`). The only real engine, WebDAV, reports no web-only items yet, and this has **not been tried in a running Nautilus**.
 The service also serves the shell's search interface (`org.gnome.Shell.SearchProvider2`, [#1978](https://github.com/tuna-os/tuna-desktop/issues/1978)): a search by name, for all the words typed, on the Nextcloud drives that are open, whose results open in the browser. A request that has not been sent when a drive is removed is not sent. It is tested only against the WebDAV test server and stand-ins for GOA and the desktop portal, **not against a real Nextcloud**. The packages install the provider `.ini` and a "Cloud Drives" desktop file, which is visible in the app grid (a provider with a hidden app is ignored, as in GNOME) and opens the Online Accounts settings. Results appear only when a person has started the service by hand. There is no cloud content in Recent.
 The contract can list the shares of a file (`ListShares`), which the WebDAV engine reads from Nextcloud's OCS Share API. It is read-only: nothing creates, changes or removes a share. The listing is tested only against stand-ins, **not against a real Nextcloud**. The server answers that ADR 0020 rests share changes on are measured against a real Nextcloud 35.0.4 (`G-CLOUDDRIVE-NEXTCLOUD-SHARES`), without any code of the service. The Files plugin's Sharing shows the list in a read-only dialog, which says that only shares of the file itself are listed, so others may still have access (`G-CLOUDDRIVE-FILES-SHARES`, `the_files_menu_lists_shares_over_the_bus`, and `scripts/tests/test_nautilus_clouddrive.py`). Its functions are tested against the service; the dialog has not been tested inside a running Nautilus.
-For changing shares (ADR 0020, [#3175](https://github.com/tuna-os/tuna-desktop/issues/3175)), only the shell's rules for when a confirmation dialog may show and count as a yes exist (`crates/shell-host/src/share_prompt.rs`, `share_prompt_*`). Nothing calls them: there is no D-Bus prompter, dialog or link offer.
+For changing shares (ADR 0020, [#3175](https://github.com/tuna-os/tuna-desktop/issues/3175)), only the shell prompter's logic exists (`crates/shell-host/src/share_prompt.rs` and `crates/shell-host/src/share_prompt/`, `share_prompt_*`): the dialog and pause rules, the fail-closed checks of a request, the dialog's content as data, the link offer's state and the 1 second delay. Nothing serves or calls it: there is no D-Bus prompter, caller check, dialog or link offer on screen, and no nested-shell proof.
 The Files plugin's Send to Cloud Drive copies local files into a chosen folder of a drive without replacing any, and the next sync uploads them (`G-CLOUDDRIVE-FILES-SEND`, `the_files_menu_sends_a_file_into_a_drive_over_the_bus`, and `scripts/tests/test_nautilus_clouddrive.py`). The folder chooser has not been tested inside a running Nautilus. No share portal offers a cloud folder to other apps.
 
 The contract also gives the overall status and can pause syncing. The shell's Cloud Drives tile (`crates/shell-gtk/src/cloud_drives.rs`, [#1978](https://github.com/tuna-os/tuna-desktop/issues/1978)) shows it, pauses and resumes, and opens a drive's folder. The shell also shows a notification for conflicts, whose Show Conflict selects both versions in the file manager, one when syncing fails, and one that tells what was left unsynced in the folder of an account that was switched off or removed (`G-CLOUD-DRIVES-UNSYNCED`, `cloud_drives_unsynced_*`). All of it is proved in the nested shell against a stand-in for the service (`scripts/tuna-gtk-shell-proof --cloud-drives-only`), and users see none of it yet, because nothing starts the service yet.

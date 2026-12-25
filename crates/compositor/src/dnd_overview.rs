@@ -512,6 +512,7 @@ mod tests {
         };
         let mut layout = OverviewLayout::default();
         let thumb = WorkspaceCard {
+            key: None,
             workspace: 0,
             rect: rect(0, 0, 100, 60),
             active: false,

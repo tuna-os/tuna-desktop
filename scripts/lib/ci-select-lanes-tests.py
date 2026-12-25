@@ -57,6 +57,14 @@ def pr(*changed, run=0, size=2):
 
 
 class Selection(unittest.TestCase):
+    def test_the_animation_policys_files_run_their_drm_gate(self):
+        # D-ANIMATIONS-SOFTWARE (#1542), whatever the rotation picked.
+        for path in ("crates/shell-control-schema/src/motion.rs",
+                     "crates/shell-control-schema/src/gsettings.rs",
+                     "crates/shell-gtk/src/motion.rs"):
+            for run in range(8):
+                self.assertIn("drm-smoke", pr(path, run=run), path)
+
     def test_main_schedule_and_dispatch_run_every_lane_but_the_queue_smoke(self):
         # Their full gtk-shell job proves every gate the smoke does.
         battery = [lane for lane in m.LANES if lane != "gtk-shell-smoke"]
@@ -1105,6 +1113,11 @@ class Selection(unittest.TestCase):
                 with self.subTest(path=path, run=run):
                     self.assertIn('desktop-proofs', pr(path, run=run))
                     self.assertNotIn('gtk-shell', pr(path, run=run))
+
+    def test_the_installed_services_network_runs_the_lane_that_uses_it(self):
+        # #1825: G-ASSIST-INSTALLED-SIGN runs in desktop-proofs; its test is
+        # in crates/identityd/tests, which selects that lane too.
+        self.assertEqual(pr("scripts/tuna-assist-installed-netns"), ["desktop-proofs"])
 
     def test_installing_tuna_assisted_runs_the_lanes_that_check_the_packages(self):
         # #1825, ADR 0023 step 3c-ii: the .deb's gate is G-ASSIST-INSTALL in

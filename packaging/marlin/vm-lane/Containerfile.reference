@@ -2,6 +2,8 @@
 # Both members install the same current source package and fixture dependencies;
 # only the fixture account's saved session differs. Stock GNOME/GDM bytes and
 # every original package version must survive unchanged. This is not shipped.
+# The pair compares motion, which Tuna turns off in a software-rendered guest
+# unless TUNA_FORCE_ANIMATIONS is set; GNOME does not read it.
 ARG BASE_IMAGE=ghcr.io/tuna-os/marlin@sha256:104870f1a05fa0a75649ee4ed9952027b29ab12e53af83931ae69e8636e44c3f
 FROM ${BASE_IMAGE}
 SHELL ["/bin/bash", "-euxo", "pipefail", "-c"]
@@ -50,6 +52,9 @@ RUN case "$REFERENCE_SESSION" in gnome|tuna) ;; *) exit 1 ;; esac \
     && printf 'd /var/home/tuna-test 0700 tuna-test tuna-test -\nd /var/lib/AccountsService/users 0700 root root -\nf+ /var/lib/AccountsService/users/tuna-test 0600 root root - [User]\\nSystemAccount=false\\nSession=%s\\n' "$REFERENCE_SESSION" \
        > /usr/lib/tmpfiles.d/tuna-vm-reference.conf \
     && printf '%s\n' "$REFERENCE_SESSION" > /usr/share/tuna-vm/reference-session.txt \
+    && mkdir -p /usr/lib/environment.d \
+    && echo TUNA_FORCE_ANIMATIONS=1 \
+       > /usr/lib/environment.d/90-tuna-vm-reference.conf \
     && systemctl mask serial-getty@ttyS0.service \
     && systemctl add-wants multi-user.target qemu-guest-agent.service \
     && rm /tmp/tuna.pkg.tar.zst /tmp/tuna-package-info

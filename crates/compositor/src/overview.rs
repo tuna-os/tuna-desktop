@@ -106,6 +106,10 @@ pub struct WorkspaceCard {
     /// Workspace id (for GNOME's trailing empty workspace, one past the
     /// last; switching to it creates it).
     pub workspace: u32,
+    /// The workspace's [`WorkspaceKeys`](crate::layout_events::WorkspaceKeys)
+    /// key, on the thumbnails the strip is followed by; `None` if not
+    /// looked up.
+    pub key: Option<u64>,
     /// Where the card sits on the output.
     pub rect: Rectangle<i32, Logical>,
     /// Whether this is the active (center) card.
@@ -418,12 +422,13 @@ pub fn drag_preview_shrinking(
         return;
     };
     let mut p = layout.previews.remove(index);
-    let (w, h) = (f64::from(p.rect.size.w), f64::from(p.rect.size.h));
+    // From the unrounded rectangle, as GNOME fits and grabs the actor.
+    let (w, h) = (p.exact.size.w, p.exact.size.h);
     let fit = (WINDOW_DND_SIZE / w.max(h).max(1.0)).min(1.0);
     let k = 1.0 + (fit - 1.0) * shrink.clamp(0.0, 1.0);
     let (fx, fy) = (
-        (start.x - f64::from(p.rect.loc.x)) / w.max(1.0),
-        (start.y - f64::from(p.rect.loc.y)) / h.max(1.0),
+        (start.x - p.exact.loc.x) / w.max(1.0),
+        (start.y - p.exact.loc.y) / h.max(1.0),
     );
     let (nw, nh) = ((w * k).round(), (h * k).round());
     p.rect = Rectangle::new(
@@ -434,7 +439,7 @@ pub fn drag_preview_shrinking(
             .into(),
         (nw as i32, nh as i32).into(),
     );
-    let (ew, eh) = (p.exact.size.w * k, p.exact.size.h * k);
+    let (ew, eh) = (w * k, h * k);
     p.exact = Rectangle::new((pos.x - fx * ew, pos.y - fy * eh).into(), (ew, eh).into());
     p.scale *= k;
     p.alpha = DRAGGING_WINDOW_OPACITY;
@@ -848,8 +853,10 @@ fn windows_on(layout: &OverviewLayout, card: &WorkspaceCard) -> Vec<Preview> {
 
 /// The slots that take the drawn strip `from` to `to`'s, in strip order.
 /// `running` is each of `from`'s thumbnails' slot when a change was still
-/// under way, with its `slide` and `collapse` as drawn. Dynamic workspaces are renumbered as they empty, so a
-/// thumbnail is followed by the windows on it, then by its number.
+/// under way, with its `slide` and `collapse` as drawn. Dynamic workspaces
+/// are renumbered as they empty, so a thumbnail is followed by its
+/// workspace's key; without keys, by the windows on it, then by its number.
+/// Two empty ones can also pair: the trailing one may get a new key.
 fn strip_slots(
     from: &OverviewLayout,
     to: &OverviewLayout,
@@ -870,22 +877,29 @@ fn strip_slots(
         .iter()
         .map(|c| windows_on(to, c).iter().map(|p| p.id).collect())
         .collect();
-    // (shared windows, same number, to, from), best pairs first.
+    // (same key, shared windows, same number, to, from), best pairs first.
     let mut pairs = Vec::new();
     for (t, card) in to.thumbnails.iter().enumerate() {
         for (f, old) in from.thumbnails.iter().enumerate() {
-            let shared = wanted[t].iter().filter(|id| held[f].contains(id)).count();
-            let same = card.workspace == old.workspace;
+            let keys = card.key.zip(old.key);
+            let keyed = keys.is_some_and(|(new, old)| new == old);
+            // Keys that differ are two workspaces, whatever moved between.
+            let shared = match keys {
+                None => wanted[t].iter().filter(|id| held[f].contains(id)).count(),
+                Some(_) => 0,
+            };
+            let same = keys.is_none() && card.workspace == old.workspace;
             // A leaving thumbnail is gone: it is not revived.
-            if !state(f).2 && (shared > 0 || same || (wanted[t].is_empty() && held[f].is_empty())) {
-                pairs.push((shared, same, t, f));
+            let empty = wanted[t].is_empty() && held[f].is_empty();
+            if !state(f).2 && (keyed || shared > 0 || same || empty) {
+                pairs.push((keyed, shared, same, t, f));
             }
         }
     }
     pairs.sort_by_key(|&pair| std::cmp::Reverse(pair));
     let mut source = vec![None; to.thumbnails.len()];
     let mut taken = vec![false; from.thumbnails.len()];
-    for (_, _, t, f) in pairs {
+    for (.., t, f) in pairs {
         if source[t].is_none() && !taken[f] {
             source[t] = Some(f);
             taken[f] = true;
@@ -1029,6 +1043,14 @@ fn draw_strip(scene: &mut OverviewLayout, to: &OverviewLayout, slots: &[StripSlo
             })
             .collect()
     };
+    // A leaving thumbnail draws no window that one of `to`'s shows: it
+    // moved there, or came back since.
+    let shown: Vec<u64> = to
+        .thumbnails
+        .iter()
+        .flat_map(|t| windows_on(to, t))
+        .map(|p| p.id)
+        .collect();
     let mut previews = Vec::new();
     for ((slot, (slide, _)), at) in slots.iter().zip(states).zip(places) {
         // A leaving card's own place may be a scaled one: only the strip's
@@ -1054,7 +1076,13 @@ fn draw_strip(scene: &mut OverviewLayout, to: &OverviewLayout, slots: &[StripSlo
         if alpha <= 0.0 {
             continue;
         }
-        let windows = live.map_or_else(|| slot.windows.clone(), |t| windows_on(to, t));
+        let windows = live.map_or_else(
+            || {
+                let kept = slot.windows.iter().filter(|p| !shown.contains(&p.id));
+                kept.copied().collect()
+            },
+            |t| windows_on(to, t),
+        );
         let old = card.rect.to_f64();
         let (kx, ky) = (
             f64::from(rect.size.w) / old.size.w.max(1.0),
@@ -2976,6 +3004,7 @@ pub fn layout_directed(
         let rect = card_rect(output, work_top, offset, shift, axis);
         let scale = f64::from(rect.size.w) / f64::from(output.size.w.max(1));
         out.cards.push(WorkspaceCard {
+            key: None,
             workspace,
             rect,
             active: false,
@@ -3006,6 +3035,7 @@ pub fn layout_directed(
     out.cards.insert(
         0,
         WorkspaceCard {
+            key: None,
             workspace: active,
             rect: active_card,
             active: true,
@@ -3132,6 +3162,7 @@ fn thumbnails(
             (w, h).into(),
         );
         out.thumbnails.push(WorkspaceCard {
+            key: None,
             workspace,
             rect,
             active: workspace == active,
@@ -3472,6 +3503,7 @@ pub fn app_grid_layout_directed(
             (sw as i32, sh as i32).into(),
         );
         let card = WorkspaceCard {
+            key: None,
             workspace,
             rect,
             active: is_active,
@@ -5631,6 +5663,139 @@ mod tests {
         }
     }
 
+    /// The strip's change when the windows of `before` end up as `after`,
+    /// keyed as the window manager keys them across the renumbering
+    /// `remap`.
+    fn renumbering(
+        before: &[(u64, u32)],
+        after: &[(u64, u32)],
+        remap: &[(u32, u32)],
+    ) -> (OverviewLayout, OverviewLayout, Vec<StripSlot>) {
+        let mut keys = crate::layout_events::WorkspaceKeys::default();
+        let mut scene = |windows: &[(u64, u32)]| {
+            let workspaces: Vec<u32> = (0..=windows.iter().map(|w| w.1).max().unwrap()).collect();
+            let windows: Vec<_> = windows
+                .iter()
+                .map(|&(id, ws)| win(id, ws, 320, 182, 640, 420))
+                .collect();
+            let row = Arrangement::default();
+            let active = *workspaces.last().unwrap();
+            let mut layout =
+                layout_directed(output(), 32, &workspaces, active, &windows, true, row);
+            for card in &mut layout.thumbnails {
+                card.key = Some(keys.key(card.workspace));
+            }
+            keys.remap(remap);
+            layout
+        };
+        let (from, to) = (scene(before), scene(after));
+        let slots = strip_slots(&from, &to, &[]);
+        (from, to, slots)
+    }
+
+    #[test]
+    fn a_window_moved_off_a_removed_workspace_is_drawn_once() {
+        let (_, to, slots) = renumbering(
+            &[(1, 0), (2, 1), (3, 1), (4, 2)],
+            &[(1, 0), (2, 0), (3, 0), (4, 1)],
+            &[(1, 0), (2, 1)],
+        );
+        assert_eq!(slots.iter().filter(|s| s.leaving).count(), 1);
+        let mut scene = OverviewLayout::default();
+        draw_strip(&mut scene, &to, &slots, 0.0);
+        let mut drawn: Vec<_> = miniatures(&scene).iter().map(|m| m.0).collect();
+        drawn.sort_unstable();
+        assert_eq!(drawn, [1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn the_emptied_workspaces_thumbnail_leaves_on_a_shared_window_tie() {
+        // Window 1 moves to the second workspace and the first goes, or
+        // window 2 moves to the first and the second goes: the same
+        // windows end up on the same number either way.
+        for (remap, emptied) in [([(1, 0), (2, 1)], 0), ([(0, 0), (2, 1)], 1)] {
+            let (from, _, slots) =
+                renumbering(&[(1, 0), (2, 1), (3, 2)], &[(1, 0), (2, 0), (3, 1)], &remap);
+            let leaving: Vec<_> = slots
+                .iter()
+                .filter(|s| s.leaving)
+                .map(|s| s.card.key)
+                .collect();
+            assert_eq!(leaving, [from.thumbnails[emptied].key], "{remap:?}");
+        }
+    }
+
+    #[test]
+    fn a_key_match_outranks_more_shared_windows() {
+        // Windows 2 and 3 join window 1 and their workspace goes: more of
+        // them than were there before.
+        let (from, _, slots) = renumbering(
+            &[(1, 0), (2, 1), (3, 1), (4, 2)],
+            &[(1, 0), (2, 0), (3, 0), (4, 1)],
+            &[(0, 0), (2, 1)],
+        );
+        let leaving: Vec<_> = slots
+            .iter()
+            .filter(|s| s.leaving)
+            .map(|s| s.card.key)
+            .collect();
+        assert_eq!(leaving, [from.thumbnails[1].key]);
+    }
+
+    #[test]
+    fn an_inserted_workspaces_thumbnail_grows_in() {
+        // The active workspace's only window is dropped on the placeholder
+        // before the third workspace; the emptied one stays.
+        let (_, _, slots) = renumbering(
+            &[(1, 0), (2, 1), (3, 2)],
+            &[(2, 1), (1, 2), (3, 3)],
+            &[(0, 0), (1, 1), (2, 3)],
+        );
+        let new: Vec<_> = slots
+            .iter()
+            .filter(|s| s.collapse == 1.0)
+            .map(|s| s.card.workspace)
+            .collect();
+        assert_eq!(new, [2]);
+        assert!(slots.iter().all(|s| !s.leaving));
+    }
+
+    #[test]
+    fn a_thumbnail_does_not_follow_its_window_to_another_workspace() {
+        // The second workspace's only window is dropped on the placeholder
+        // before the first: that workspace goes and a new one comes.
+        let (from, _, slots) = renumbering(
+            &[(1, 0), (2, 1), (3, 2)],
+            &[(2, 0), (1, 1), (3, 2)],
+            &[(0, 1), (2, 2)],
+        );
+        let leaving: Vec<_> = slots
+            .iter()
+            .filter(|s| s.leaving)
+            .map(|s| s.card.key)
+            .collect();
+        assert_eq!(leaving, [from.thumbnails[1].key]);
+        let new: Vec<_> = slots
+            .iter()
+            .filter(|s| !s.leaving && s.collapse == 1.0)
+            .map(|s| s.card.workspace)
+            .collect();
+        assert_eq!(new, [0]);
+    }
+
+    #[test]
+    fn a_window_back_during_a_removal_is_drawn_once() {
+        // Window 2 goes (minimized) with its workspace, then is back on the
+        // first one while that thumbnail is still leaving.
+        let remap = [(0, 0), (2, 1)];
+        let (_, _, slots) = renumbering(&[(1, 0), (2, 1), (3, 2)], &[(1, 0), (3, 1)], &remap);
+        let (back, ..) = renumbering(&[(1, 0), (2, 0), (3, 1)], &[(1, 0)], &[]);
+        let mut scene = OverviewLayout::default();
+        draw_strip(&mut scene, &back, &slots, 0.0);
+        let copies = miniatures(&scene).iter().filter(|m| m.0 == 2).count();
+        assert_eq!(copies, 1);
+    }
+
     #[test]
     fn a_faded_out_thumbnail_takes_no_drop() {
         let mut scene = thumbnail_scene(1, Arrangement::default());
@@ -5755,12 +5920,24 @@ mod tests {
 
     #[test]
     fn a_second_strip_change_keeps_the_leaving_windows_opacity() {
-        let (mut motion, to) = removing(50.0);
+        // The second workspace goes with its window closed: one that moved
+        // is drawn on its new thumbnail only.
+        let row = Arrangement::default();
+        let from = thumbnail_scene(1, row);
+        let windows = thumbnail_fixture()[2].1;
+        let to = layout_directed(output(), 32, &[0, 1], 0, &windows[..2], true, row);
+        let mut motion = OverviewMotion::default();
+        opened(&mut motion);
+        motion.step_scene(0.0, &from, cues(false, false), None, AWAY);
+        motion.step_scene(0.0, &to, cues(false, false), None, AWAY);
+        motion.step_scene(50.0, &to, cues(false, false), None, AWAY);
         let before = miniatures(&drawn(&motion, &to));
         assert!(before.iter().any(|m| m.2 < 1.0), "{before:?}");
-        let back = thumbnail_scene(1, Arrangement::default());
-        motion.step_scene(0.0, &back, cues(false, false), None, AWAY);
-        let after = miniatures(&drawn(&motion, &back));
+        let new = win(4, 2, 320, 182, 640, 420);
+        let windows = [windows[0], windows[1], new];
+        let next = layout_directed(output(), 32, &[0, 1, 2], 0, &windows, true, row);
+        motion.step_scene(0.0, &next, cues(false, false), None, AWAY);
+        let after = miniatures(&drawn(&motion, &next));
         // The row itself moves, as GNOME's does when its count changes.
         for (id, rect, alpha) in before.iter().filter(|m| m.2 < 1.0) {
             assert!(
@@ -6222,6 +6399,107 @@ mod tests {
             assert_eq!(motion.hovered(), None, "{motion_policy:?}");
             // One more frame tells the shell, even with the shrink snapped.
             assert!(motion.animating(), "{motion_policy:?}");
+        }
+    }
+
+    /// GNOME 51.2's window drag (run 51813661867, artifact
+    /// gnome51-overview-drag, `scripts/tuna-gnome-reference
+    /// --overview-drag`): the dragged preview's rectangle and opacity at
+    /// 0, 50, 100, 125, 150, 200, 250 and 300 ms, shrinking as the drag
+    /// begins and gliding home when dropped on nothing. Its transitions
+    /// are 250 ms `EASE_OUT_QUAD` with no delay. The preview under test
+    /// takes GNOME's resting rectangle, grabbed at its center, and
+    /// GNOME's pointer.
+    ///
+    /// As the drag begins GNOME places the preview from its scale's
+    /// `new-frame` handler, so in the capture its position trails its
+    /// size by one sample; Tuna places both together. Each GNOME position
+    /// is therefore held to where Tuna drew the sample before.
+    #[test]
+    fn the_window_drag_matches_the_gnome_51_capture() {
+        const TIMES: [f64; 8] = [0.0, 50.0, 100.0, 125.0, 150.0, 200.0, 250.0, 300.0];
+        const REST: [f64; 4] = [195.0, 256.3984, 428.5, 299.9531];
+        const BEGIN: [[f64; 4]; 8] = [
+            [255.0, 316.3984, 428.5, 299.9531],
+            [255.0, 316.3984, 366.3984, 256.4805],
+            [286.0859, 338.1367, 318.1016, 222.6719],
+            [310.2656, 355.043, 299.125, 209.3906],
+            [319.7617, 361.6875, 283.6016, 198.5195],
+            [327.5352, 367.1211, 262.8984, 184.0312],
+            [337.8984, 374.3672, 256.0, 179.1992],
+            [341.3516, 376.7852, 256.0, 179.1992],
+        ];
+        const CANCEL: [[f64; 4]; 8] = [
+            [-108.1484, 610.3867, 256.0, 179.1992],
+            [0.9844, 482.9492, 318.1016, 222.6719],
+            [85.8672, 383.832, 366.3984, 256.4805],
+            [119.2109, 344.8945, 385.375, 269.7617],
+            [146.4961, 313.0352, 400.8984, 280.6328],
+            [182.875, 270.5586, 421.5977, 295.1211],
+            [195.0, 256.3984, 428.5, 299.9492],
+            [195.0, 256.3984, 428.5, 299.9492],
+        ];
+        const CANCEL_OPACITY: [f64; 8] = [100.0, 155.0, 199.0, 216.0, 230.0, 248.0, 255.0, 255.0];
+        assert_eq!((DRAG_SCALE_MS, SNAP_BACK_MS), (250.0, 250.0));
+        let windows = [win(1, 0, 320, 182, 640, 448)];
+        let mut base = layout(output(), 32, &[0], 0, &windows);
+        let [x, y, w, h] = REST;
+        base.previews[0].rect = Rectangle::new((195, 256).into(), (429, 300).into());
+        base.previews[0].exact = Rectangle::new((x, y).into(), (w, h).into());
+        let start = Point::from((x + w / 2.0, y + h / 2.0));
+        let held = Point::from((start.x + 60.0, start.y + 60.0));
+        let away = Point::from((20.0, 700.0));
+        let drag = Some((1, start));
+        // The capture rounds to 4 decimals, and Clutter computes in floats.
+        let near = |ours: f64, gnome: f64, what: &str| {
+            assert!(
+                (ours - gnome).abs() <= 0.15,
+                "{what}: {ours}, GNOME {gnome}"
+            );
+        };
+        let drawn = |scene: &OverviewLayout| {
+            let p = *scene.previews.iter().find(|p| p.id == 1).unwrap();
+            let r = p.exact;
+            (
+                [r.loc.x, r.loc.y, r.size.w, r.size.h],
+                (f64::from(p.alpha) * 255.0).floor(),
+            )
+        };
+
+        let mut motion = OverviewMotion::default();
+        opened(&mut motion);
+        motion.step_scene(0.0, &base, cues(false, false), None, start);
+        motion.drag_begin(FULL);
+        let (mut at, mut before) = (0.0, None);
+        for (t, gnome) in TIMES.into_iter().zip(BEGIN) {
+            motion.step_scene(t - at, &base, cues(false, false), drag, held);
+            at = t;
+            let (rect, opacity) = drawn(&motion.scene(&base, drag, held, output(), 32, &windows));
+            let placed: [f64; 4] = before.unwrap_or(rect);
+            let what = format!("drag-begin {t} ms {rect:?}");
+            near(placed[0], gnome[0], &what);
+            near(placed[1], gnome[1], &what);
+            near(rect[2], gnome[2], &what);
+            near(rect[3], gnome[3], &what);
+            assert_eq!(opacity, 100.0, "{what}");
+            before = Some(rect);
+        }
+
+        motion.step_scene(0.0, &base, cues(false, false), drag, away);
+        motion.drag_snap_back(FULL);
+        let mut at = 0.0;
+        for ((t, gnome), alpha) in TIMES.into_iter().zip(CANCEL).zip(CANCEL_OPACITY) {
+            motion.step_scene(t - at, &base, cues(false, false), None, away);
+            at = t;
+            let (rect, opacity) = drawn(&motion.scene(&base, None, away, output(), 32, &windows));
+            let what = format!("drag-cancel {t} ms {rect:?}");
+            for (ours, gnome) in rect.into_iter().zip(gnome) {
+                near(ours, gnome, &what);
+            }
+            assert!(
+                (opacity - alpha).abs() <= 1.0,
+                "{what}: opacity {opacity}, GNOME {alpha}"
+            );
         }
     }
 

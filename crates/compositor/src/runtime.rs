@@ -1333,6 +1333,10 @@ pub struct Runtime {
     scale: f64,
     /// GNOME's input settings as last applied (#60).
     input_settings: tuna_shell_control::InputSettings,
+    /// A hardware session rendering in software draws no animations, as
+    /// GNOME Shell. Decided at launch; it outlives settings updates and
+    /// GPU recovery, and `input_settings.motion` already follows it.
+    inhibit_animations: bool,
     wellbeing_effects: crate::wellbeing_effects::Effects,
     /// GNOME's keyboard accessibility aids, ahead of everything else (#350).
     input_aids: aids::RuntimeAids,
@@ -2138,8 +2142,8 @@ impl Runtime {
         // it a GL context of its own made only to read GL_RENDERER, which
         // would keep Mesa, LLVM and llvmpipe's threads in the shell for
         // good (#503). On a GPU nothing is set and GSK chooses as before.
-        {
-            use tuna_shell_control::gl;
+        let inhibit_animations = {
+            use tuna_shell_control::{gl, motion};
             let gl_renderer = match &mut backend {
                 Backend::Winit(winit) => gl_renderer_name(winit.renderer()),
                 #[cfg(feature = "drm")]
@@ -2153,7 +2157,28 @@ impl Runtime {
                 );
                 shell.set_env(gl::GSK_RENDERER_ENV, gsk);
             }
-        }
+            // Nested sessions keep their host's animations.
+            let software_hardware_session = match &backend {
+                Backend::Winit(_) => false,
+                #[cfg(feature = "drm")]
+                Backend::Drm(_) => gl_renderer.as_deref().is_some_and(gl::is_software_renderer),
+            };
+            let force = std::env::var(motion::FORCE_ANIMATIONS_ENV).ok();
+            let inhibit = motion::inhibits_animations(software_hardware_session, force.as_deref());
+            if inhibit {
+                eprintln!(
+                    "tuna-compositor: software rendering: animations are off ({}=1 forces them)",
+                    motion::FORCE_ANIMATIONS_ENV
+                );
+            }
+            // Always set, so a value inherited from an outer session
+            // never reaches this session's shell.
+            shell.set_env(
+                motion::INHIBIT_ANIMATIONS_ENV,
+                if inhibit { "1" } else { "0" },
+            );
+            inhibit
+        };
 
         // org.gnome.Mutter.ScreenCast and DisplayConfig (#61): screen
         // sharing through the stock GNOME portal.
@@ -2510,6 +2535,7 @@ impl Runtime {
             animation_clock: crate::animation_clock::AnimationClock::real(),
             scale: clamp_scale(session.scale),
             input_settings: Default::default(),
+            inhibit_animations,
             wellbeing_effects: Default::default(),
             input_aids: aids::RuntimeAids::default(),
             motion_queue: crate::motion_coalesce::MotionCoalescer::new(),
@@ -2695,6 +2721,12 @@ impl Runtime {
             runtime.control.set_overview(true);
             runtime.overview_motion.snap(true);
         }
+        // The defaults in force until a shell sends settings follow it too.
+        if inhibit_animations {
+            let motion = runtime.input_settings.motion.effective(true);
+            runtime.input_settings.motion = motion;
+            runtime.apply_motion(motion);
+        }
         Ok((runtime, event_loop))
     }
 
@@ -2832,7 +2864,10 @@ impl Runtime {
     /// Apply the compositor-thread half of a coalesced logind update.
     /// The monitor invalidates auth epochs before waking this thread.
     fn on_sleep_update(&mut self, lock: bool, wake: bool) {
-        if lock {
+        // Administrative lockdown (#357): sleep locks as little as idling
+        // does where the lock screen is disabled.
+        let lock_allowed = self.control.lock_screen_allowed();
+        if lock && lock_allowed {
             self.engage_lock();
         }
         if wake {
@@ -2842,7 +2877,9 @@ impl Runtime {
             }
             self.transitions.wake_up_screen();
             // Lock is compositor-owned even if the supervised shell died.
-            self.engage_lock();
+            if lock_allowed {
+                self.engage_lock();
+            }
             #[cfg(feature = "drm")]
             {
                 let leased = self.leased_crtcs();
@@ -3438,16 +3475,8 @@ impl Runtime {
                             return false;
                         };
                         let code = keycode.saturating_add(8).into();
-                        // SAFETY: the state is borrowed only while the XKB
-                        // mutex is held; no state reference escapes this call.
-                        let layout = smithay::input::keyboard::Layout(unsafe {
-                            xkb.state().key_get_layout(code)
-                        });
-                        self.cursor.locate.matches_keysym(
-                            xkb.raw_syms_for_key_in_layout(code, layout)
-                                .iter()
-                                .map(|symbol| symbol.raw()),
-                        )
+                        let (raw, _) = crate::windows::key_syms(&xkb, code);
+                        self.cursor.locate.matches_keysym(raw)
                     })
                 })
             } else {
@@ -3499,10 +3528,7 @@ impl Runtime {
             self.dnd_escape_held = false;
             // Only the lock screen hears input; with none up (shell
             // gone), nothing does.
-            let surface = self
-                .state
-                .primary_output_name()
-                .and_then(|name| self.state.lock_surface_for(&name));
+            let surface = self.state.lock_input_surface();
             if let Some(surface) = surface {
                 self.manager.lock_input(&mut self.state, &surface, input);
             } else {
@@ -3708,6 +3734,13 @@ impl Runtime {
                 self.control
                     .queue_message(tuna_shell_control::Message::WorkspacePopup { index, count });
             }
+            return;
+        }
+        // The overlay takes the keys, but not the one that locks: without a
+        // shell the session would stay open behind whoever pressed it.
+        if self.manager.lock_key_pressed(&mut self.state, &input) {
+            self.manager.discard_key_input(&mut self.state, &input);
+            self.lock_for_shortcut();
             return;
         }
         self.manager.discard_key_input(&mut self.state, &input);
@@ -4833,7 +4866,11 @@ impl Runtime {
         self.overview_motion
             .step_progress(dt, cues.open, cues.motion);
         if self.overview_motion.progress() > 0.0 {
-            let base = self.overview_base();
+            let mut base = self.overview_base();
+            // The strip follows its thumbnails through renumbering.
+            for card in &mut base.thumbnails {
+                card.key = Some(self.manager.workspace_key(card.workspace));
+            }
             self.overview_motion.step_scene(
                 dt,
                 &base,
@@ -7736,8 +7773,8 @@ impl Runtime {
 
     /// Apply GNOME's input settings (#60): the seat's keymap and key
     /// repeat, libinput pointer devices (hardware), the hot corner.
-    fn apply_input_settings(&mut self, settings: tuna_shell_control::InputSettings) {
-        self.wellbeing_effects.motion(settings.motion);
+    fn apply_input_settings(&mut self, mut settings: tuna_shell_control::InputSettings) {
+        settings.motion = settings.motion.effective(self.inhibit_animations);
         // Tuna's colour-vision filter (#1643): drawn with the wellbeing
         // transforms, so screenshots and casts carry it as they do GNOME's
         // stage colour effects.
@@ -7769,17 +7806,7 @@ impl Runtime {
         self.cursor.set_locate_pointer(settings.locate_pointer);
         self.cursor.shake.set_enabled(settings.shake_to_find);
         self.cursor.locate.set_key(&settings.locate_pointer_key);
-        // Introspect's AnimationsEnabled is GNOME's enable-animations
-        // (St): reduced motion keeps it true, as in GNOME 51.
-        self.introspect
-            .publish_animations_enabled(settings.motion.animations_enabled());
-        self.manager
-            .set_motion_allowed(settings.motion.allows_motion());
-        self.transitions.set_policy(settings.motion);
-        self.wallpaper.set_policy(settings.motion);
-        if !settings.motion.allows_motion() {
-            self.overview_motion.snap(self.control.overview_open());
-        }
+        self.apply_motion(settings.motion);
         #[cfg(feature = "drm")]
         if let Backend::Drm(drm) = &mut self.backend {
             drm.apply_input_settings(&settings);
@@ -7787,10 +7814,25 @@ impl Runtime {
         // Orientation lock (#345): tracking stops (the sensor thread
         // releases its claim, as mutter does); the rotation stays.
         self.set_orientation_lock(settings.orientation_lock);
-        if let Some(saver) = &self.login_screen_saver {
-            saver.set_motion(settings.motion);
-        }
         self.input_settings = settings;
+    }
+
+    /// Hand the effective motion policy to everything that animates.
+    fn apply_motion(&mut self, motion: tuna_shell_control::motion::MotionPolicy) {
+        self.wellbeing_effects.motion(motion);
+        // Introspect's AnimationsEnabled is GNOME's enable-animations
+        // (St): reduced motion keeps it true, as in GNOME 51.
+        self.introspect
+            .publish_animations_enabled(motion.animations_enabled());
+        self.manager.set_motion_allowed(motion.allows_motion());
+        self.transitions.set_policy(motion);
+        self.wallpaper.set_policy(motion);
+        if !motion.allows_motion() {
+            self.overview_motion.snap(self.control.overview_open());
+        }
+        if let Some(saver) = &self.login_screen_saver {
+            saver.set_motion(motion);
+        }
     }
 
     /// Each output's current picture (`None`: the nested window), for
@@ -9074,6 +9116,11 @@ impl Runtime {
         // The parental limit, before anything below can unlock (#1637).
         if let Some(locked) = outcome.parental_lock {
             self.parental_locked = locked;
+            // The lockdown key is the user's own to set, so it can't keep a
+            // session open whose time is up.
+            if locked && !self.is_locked() {
+                self.engage_lock();
+            }
         }
         // Adopt a control-command lock (manual lock set path): the hub
         // flag flipped without the idle machine, so mirror it locally,
@@ -9097,6 +9144,7 @@ impl Runtime {
                 pid,
                 self.shell.child_pid(),
                 self.control.lock_screen_allowed(),
+                self.is_locked(),
             );
             match verdict {
                 LockVerdict::Approved => {
@@ -9226,7 +9274,7 @@ impl Runtime {
         self.manager.set_overview_open(self.control.overview_open());
         // Reap and restart the supervised lock UI even while locked.
         // Supervision is nonblocking and cannot clear the lock flag.
-        let shell_status = self.shell.poll(crate::state::system_millis());
+        let shell_status = self.shell.poll(crate::state::monotonic_millis());
         self.shell_retry_ms = match shell_status {
             ShellStatus::Waiting { delay_ms } => Some(delay_ms),
             _ => None,
@@ -9242,13 +9290,11 @@ impl Runtime {
             if !self.overlay.visible {
                 self.overlay.show(Vec::new());
             }
+            self.state.resize_lock_surfaces();
             // Keyboard focus belongs to the lock screen from the moment
             // the session locks, not from the first key: an application
             // behind the lock must not go on believing it is focused.
-            let lock_surface = self
-                .state
-                .primary_output_name()
-                .and_then(|name| self.state.lock_surface_for(&name));
+            let lock_surface = self.state.lock_input_surface();
             self.manager
                 .hold_lock_focus(&mut self.state, lock_surface.as_ref());
         } else {
@@ -9670,10 +9716,7 @@ impl Runtime {
             return;
         }
         if self.is_locked() {
-            let surface = self
-                .state
-                .primary_output_name()
-                .and_then(|name| self.state.lock_surface_for(&name));
+            let surface = self.state.lock_input_surface();
             let hotplug = event.time().is_none();
             match surface {
                 Some(surface) => self

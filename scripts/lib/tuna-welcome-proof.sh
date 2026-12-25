@@ -98,6 +98,17 @@ tuna_tour_at() {
         fail "$1" "there is not one tour card at '$2'"
 }
 
+# Scrolling is on with its practice windows. A failure says which of the two
+# is missing, and whether the card meant to open any (#3214).
+tuna_tour_scrolling() {
+    cstate '.session_mode == "scroll" and (.windows | length) >= 2' "Scrolling part" && return 0
+    tour_saw="layout-mode $(gsettings get org.tuna.shell.wm layout-mode)"
+    tour_saw="$tour_saw, $(jq -r '"session_mode \(.session_mode), active workspace \(.active_workspace)"' "$CSTATE")"
+    tour_saw="$tour_saw, windows $(jq -c '[.windows[] | {id, app_id, workspace}]' "$CSTATE")"
+    tour_saw="$tour_saw, card: $(jq -r '[.[] | select(.showing) | .name | select(test("practice windows|open windows"))] | join(" ")' "$ARTIFACTS/a11y-tuna-tour.json")"
+    notify_fail G-TUNA-TOUR "the Scrolling part did not turn Scrolling on and open its practice windows: $tour_saw"
+}
+
 # The tour Take Tour just started, at its first step.
 tuna_tour_proof() {
     tour_layout="$(gsettings get org.tuna.shell.wm layout-mode)"
@@ -123,8 +134,7 @@ tuna_tour_proof() {
         fail G-TUNA-TOUR "Super+S did not open Quick Settings"
     xdotool key super+s
     tuna_tour_at G-TUNA-TOUR "Part 2 of 3: Scrolling, step 1 of 12" "Open a window: Super+Enter"
-    cstate '.session_mode == "scroll" and (.windows | length) >= 2' "Scrolling part" ||
-        fail G-TUNA-TOUR "the Scrolling part did not turn Scrolling on and open its practice windows"
+    tuna_tour_scrolling
     tuna_tour_windows="$(jq '.windows | length' "$CSTATE")"
     xdotool key super+Return
     tuna_tour_at G-TUNA-TOUR "Part 2 of 3: Scrolling, step 2 of 12" "Focus the column"

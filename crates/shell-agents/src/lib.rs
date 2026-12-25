@@ -5,6 +5,9 @@
 
 mod keyring_exchange;
 pub mod keyring_prompter;
+pub mod location;
 mod secret;
+mod watch;
 
 pub use secret::Secret;
+pub use watch::watch_name;

@@ -60,6 +60,7 @@ interface `org.tuna.CloudDrive1`. Paths are absolute local paths in UTF-8.
 | `ListVersions` | `s → a(sxt)` | The file's earlier versions, newest first: opaque id, modified in Unix seconds, size in bytes |
 | `RestoreVersion` | `ss → ()` | Make the earlier version with this id the file's content |
 | `ListShares` | `s → a(sss)` | The file's shares (Share, below): kind (`person`, `group`, `public-link` or `other`), access (`view` or `edit`), recipient's name or empty |
+| `ListShareIds` | `s → a(ssssssx)` | The file's shares with their ids (Share, below) |
 | `ListRecent` | `() → a(sx)` | The files modified last on the open drives (Recent, below): path, modified in Unix seconds |
 | `GetStatus` | `() → su` | The state over all drives, and how many files are syncing or waiting for a sync |
 | `SetPaused` | `b → ()` | Pause or resume syncing on all drives |
@@ -84,7 +85,7 @@ paths are not the held files. `ListUnsynced` and `RemoveFolder` take only the
 root of a folder that can be removed; any other is `InvalidPath`.
 `UnsyncedChanged` is for `RemoveFolder` alone: the paths are not the unsynced
 files, and nothing was moved. `Pin`,
-`FreeUpSpace`, `GetWebUrl`, `ListVersions`, `RestoreVersion` and `ListShares`
+`FreeUpSpace`, `GetWebUrl`, `ListVersions`, `RestoreVersion`, `ListShareIds` and `ListShares`
 take files, not folders (`ListShares` has one exception, under Share). A file
 changed on one side and waiting for a sync is `syncing`.
 
@@ -698,7 +699,7 @@ Later slices of #1979:
    now send into a drive folder. This repository has no share portal; other apps
    can save into the drive folder with their file chooser.
 
-**Share (#1979).** Only listing is implemented. **Creating, changing and
+**Share (#1979).** Only listing is implemented (`ListShares` and `ListShareIds`). **Creating, changing and
 removing shares are not implemented**. The design of their confirmation passed
 two [security reviews](#security-review) with required changes; the code needs
 its own. The design is for Nextcloud's OCS Share API, at
@@ -725,7 +726,7 @@ engine. Every request there has the header `OCS-APIRequest: true`.
   Nothing grants the right to share on (16).
 - *Removing.* It removes one share, which takes away neither copies already made
   nor access given another way. It needs the id of the share, which `ListShares`
-  does not give.
+  does not give; `ListShareIds` does.
 
 Security rules, for every slice:
 
@@ -752,10 +753,14 @@ itself. A sandboxed app must not be given this bus name.
 
 **Confirming a share change (#3088).** A design that **passed two
 [security reviews](#security-review) with required changes**, which are in the
-text below. Only the compositor's `org.tuna.Shell.Identity` and the shell's rules
-for when a dialog may show and count as a yes
-(`crates/shell-host/src/share_prompt.rs`) are implemented; nothing calls either
-yet. Code that creates, changes or removes a
+text below. Of it, only `ListShareIds`, which changes nothing, the compositor's
+`org.tuna.Shell.Identity` and the shell's logic
+(`crates/shell-host/src/share_prompt.rs`) are implemented. That logic is when a
+dialog may show and count as a yes, the checks of a request, the dialog's content
+as data, the link offer's state and the delay; nothing calls it or the identity
+interface yet. Nothing serves `org.tuna.Shell.SharePrompter1`, and there is no
+dialog on screen, caller check or `DeclareBusName` wiring in the shell. Code that
+creates, changes or removes a
 share needs its own security review, and must meet the review's
 [conditions](#conditions), before it merges.
 
@@ -822,6 +827,23 @@ service could be covered or imitated. The shell would serve
 | `Cancel` | `() → ()` | Close the open dialog; `Confirm` returns `false` |
 | `ShowLink` | `s → ()` | Offer to copy a new public link, naming its file and drive; returns once the offer is shown. Fails while the session is locked |
 | `Warn` | `a{sv} → ()` | Say, in fixed text with the file's name, that the person must check its shares on the server. While the session is locked, accepted and held until unlock |
+
+The keys of `Confirm`, each required where listed and unknown elsewhere. `Warn`
+takes only `file-name`.
+
+| Key | Type | Value | Where |
+| --- | --- | --- | --- |
+| `operation` | `s` | `share`, `change` or `remove` | Always |
+| `recipient-kind` | `s` | `person`, `group` or `public-link` | Always |
+| `file-name`, `path`, `drive` | `s` | The file's name, its path in the drive and the drive's name | Always |
+| `host` | `s` | The server's host name in ASCII, with any port | Always |
+| `recipient-name`, `recipient-id` | `s` | Display name and server id | `person`, `group` |
+| `new-access` | `s` | `view` or `edit`: the access asked for | `share`, `change` |
+| `access` | `s` | `view` or `edit`: the share's access now | `change`, `remove` |
+| `creator-name`, `creator-id` | `s` | Who made the share | `change`, `remove` |
+| `can-share-on` | `b` | The share also lets them share the file on | `change`, `remove` of a `person` or `group` share |
+| `link-label` | `s` | The link's label, empty if none | `change`, `remove` of a `public-link` |
+| `created` | `x` | When the link was made, Unix seconds | `change`, `remove` of a `public-link` |
 
 - **`Confirm` fails closed.** The shell refuses a request with a missing, unknown
   or wrongly typed field, with an error other than `Busy` and without a dialog.
@@ -1180,6 +1202,12 @@ presses the button, and a compositor on the headless backend not taking the name
   call.
 - It gives no link, token, recipient id or share id.
 - It tells recipients' names to any program that may call the service.
+- `ListShareIds` takes the same path and gives, for each share, (id, kind,
+  access, name, label, creator's display name, creation time). It sends the same
+  `GET`. An id that is not 1 to 20 ASCII digits, a missing creator or creation
+  time, or a name or label over 1024 bytes or with a control character or line
+  or paragraph separator fails the whole call. Showing invisible characters as
+  `�` is left to the dialog.
 - The WebDAV engine sends one `GET`, to an address made of the account's own and
   the file's path below the user's files, for both forms of the account's address
   (`remote.php/webdav` and `remote.php/dav/files/<user id>`).

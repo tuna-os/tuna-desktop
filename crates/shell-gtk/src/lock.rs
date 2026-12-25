@@ -1186,6 +1186,10 @@ impl LockUi {
         *self.request_extension.borrow_mut() = Some(request);
     }
 
+    pub fn parental_limit(&self) -> bool {
+        self.parental_limit.get()
+    }
+
     /// Show the parental shield in the prompt's place on every monitor while
     /// the parental limit is reached, and give the prompt back after.
     ///
@@ -4216,7 +4220,8 @@ mod auth_transport_ui_tests {
             (s.curtain.clone(), s.entry.clone(), s.input.clone())
         };
 
-        // Locked: another action waits, unseen.
+        // Locked with the time up: another action waits, unseen.
+        agent.set_limited(true);
         agent.set_locked(true);
         let first = begin("org.tuna.proof", "first");
         let second = begin("org.tuna.proof", "second");

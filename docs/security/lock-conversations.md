@@ -500,8 +500,9 @@ idle or sleep lock), origin loss or unlock cancels the conversation.
   carries tunaOS's `/etc/pam.d/gdm-smartcard` (tunaOS#6149: `pam_sss.so` with
   `require_cert_auth`) and no sssd is configured. The gate proves the lock fails
   closed on it, with nothing emulated: Smartcard chosen by keyboard in Login
-  Options runs in GDM's worker, ends unavailable without a question and is not
-  tried again, the session stays locked and the password unlocks. It proves no
+  Options runs in GDM's worker, where `pam_sss` asks to insert a card; what is
+  typed there unlocks nothing, the card ends unavailable and is not tried
+  again, the session stays locked and the password unlocks. It proves no
   smart-card unlock.
 - `scripts/tuna-vm-lane` V-LOCK-KEYRING (marlin-vm, KVM, CI only;
   `scripts/lib/vm_lock_keyring.py`): the login keyring with the real

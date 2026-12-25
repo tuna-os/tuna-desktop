@@ -915,7 +915,7 @@ impl Runtime {
         sequence: u32,
         answer: Secret,
     ) {
-        let answer = AnswerText::new(answer.0);
+        let answer = AnswerText::new(answer.into_text());
         if matches!(
             service,
             AuthService::WebLogin | AuthService::Passkey | AuthService::SssdSmartcard
