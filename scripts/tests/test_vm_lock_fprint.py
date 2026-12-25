@@ -96,6 +96,26 @@ class Session:
         self.passwords.append(("clock", None))
         self.unlock()
 
+    def keyring(self):
+        """The login keyring as `keyring-state` reads it."""
+        unlocked = not self.locked and self.counts.get("Claim", 0) > 0
+        row = {"daemon": {"name": ":1.20", "pid": 1500, "uid": 1000, "start_ticks": 77,
+                          "executable": "/usr/bin/gnome-keyring-daemon"},
+               "exists": True, "locked": False, "prompt": False}
+        if unlocked and self.fault == "keyring-locks":
+            row["locked"] = True
+        elif self.fault == "keyring-missing":
+            row |= {"exists": False, "locked": None}
+        elif self.fault == "keyring-unowned":
+            row |= {"daemon": None, "exists": False, "locked": None}
+        elif unlocked and self.fault == "keyring-daemon-restarts":
+            row["daemon"] |= {"pid": 1600, "start_ticks": 99}
+        elif unlocked and self.fault == "keyring-prompts":
+            row["prompt"] = True
+        elif self.fault == "keyring-unreadable":
+            return {"fixture_error": "CalledProcessError: busctl"}
+        return row
+
     def claimant(self):
         if not self.claimed:
             return None
@@ -122,6 +142,8 @@ class Session:
             return {"restored": restored, "errors": [] if restored else ["fprintd.service is still masked"]}
         if not self.running:
             return {"fixture_error": "FileNotFoundError: control"}
+        if action == "keyring-state":
+            return self.keyring()
         processes = {"compositor": [900], "shell": [901]}
         if action == "fprint-vanish":
             self.gone, self.claimed, self.verifying = True, False, False
@@ -214,6 +236,28 @@ class Drive(unittest.TestCase):
                           "no-prints-lock", "no-prints-asked"})
         self.assertEqual(written["log"], [{"kind": "call", "member": "Claim"}])
         self.assertEqual(gate.problems(written | {"samples": []})[0][:14], "never observed")
+
+    def test_the_login_keyring_is_watched_around_the_first_finger(self):
+        session = Session()
+        ok, detail, written, _ = self.drive(session)
+        self.assertTrue(ok, detail)
+        self.assertIn("login keyring", detail)
+        steps = [row["step"] for row in written["keyring"]]
+        self.assertEqual(steps[:2], ["before", "locked"])
+        self.assertEqual(set(steps[2:]), {"unlocked"})
+        press = [index for index, action in enumerate(session.actions) if action == "fprint-press"][1]
+        self.assertEqual(session.actions[press - 1], "keyring-state", "recorded while locked, before the match")
+        self.assertNotIn("keyring-lock", session.actions)
+
+    def test_a_keyring_that_a_fingerprint_unlock_does_not_leave_open_fails(self):
+        for fault, text in (("keyring-locks", "the login keyring was locked"),
+                            ("keyring-missing", "the login collection did not exist"),
+                            ("keyring-unowned", "no process owned the secrets service"),
+                            ("keyring-daemon-restarts", "the same secrets daemon"),
+                            ("keyring-prompts", "a keyring prompt"),
+                            ("keyring-unreadable", "keyring-state: CalledProcessError")):
+            with self.subTest(fault):
+                self.fails(fault, text)
 
     def test_a_wrong_claimant_fails(self):
         for fault in ("compositor-claims", "helper-claims", "module-not-mapped", "claimant-gone"):
@@ -399,7 +443,20 @@ class Problems(unittest.TestCase):
             report = copy.deepcopy(self.report)
             report["samples"] = [value for value in report["samples"] if value["step"] != step]
             self.assertIn("never observed: " + step, "; ".join(gate.problems(report)))
-        for key in ("start", "samples", "inputs", "stop"):
+        for step in ("before", "locked", "unlocked"):
+            report = copy.deepcopy(self.report)
+            report["keyring"] = [row for row in report["keyring"] if row["step"] != step]
+            self.assertIn("login keyring never observed: " + step, "; ".join(gate.problems(report)))
+        for key, value in (("daemon", None), ("daemon", {}), ("exists", None), ("locked", None), ("prompt", None)):
+            report = copy.deepcopy(self.report)
+            report["keyring"][-1]["keyring"][key] = value
+            self.assertTrue(gate.problems(report), (key, value))
+            del report["keyring"][-1]["keyring"][key]
+            self.assertIn("malformed", "; ".join(gate.problems(report)), key)
+        report = copy.deepcopy(self.report)
+        report["keyring"] = report["keyring"][:3]
+        self.assertIn("not watched", "; ".join(gate.problems(report)))
+        for key in ("start", "samples", "inputs", "stop", "keyring"):
             for value in (None, {}, "x"):
                 with self.subTest(key=key, value=value):
                     self.assertTrue(gate.problems(self.report | {key: value}))
