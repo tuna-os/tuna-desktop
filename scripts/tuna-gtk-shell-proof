@@ -1113,6 +1113,9 @@
 #   G-SCROLL-WORKSPACE-SWIPE-FINGERS workspace-swipe-fingers switches
 #                    workspaces with four-finger up and down swipes, or
 #                    none, and the overview keeps the rest, live (#2028)
+#   G-SCROLL-VERTICAL-SLIDE a workspace switch slides vertically in scroll
+#                    mode, and sideways in windowed and mosaic, sampled
+#                    on the frozen clock (#1669, ADR 0016)
 #   G-SCROLL-FULL-CENTER Super+F toggles the focused column's full width
 #                    and Super+C centers it (niri Mod+F / Mod+C)
 #   G-SCROLL-KEYBINDINGS org.tuna.shell.strip.keybindings rebinds and
