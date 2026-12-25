@@ -304,12 +304,16 @@ print(*{'id': ids, 'serial': {info[i]['props']['object.serial'] for i in ids}, '
     set_ $privacy disable-camera false
     [ "$(id proof-camera)" = "$camera" ] || fail "the camera is still there"
     echo "ok: the camera is still there"
-    # GStreamer's stand-in stalls now and then for who comes second, with or without the switch.
-    for again in proof-again proof-again-2 proof-again-3; do
+    # GStreamer's stand-in stalls now and then for who comes second, with or without the switch. Then
+    # another one takes its place.
+    for again in proof-again proof-again-2 proof-again-3 proof-again-4; do
         check "and works again with the switch" watches $again proof-camera
-        sleep 2
-        ! sees $again || break
+        for _ in $(seq 25); do ! sees $again || break 2; sleep 0.2; done
         agent run pw-cli destroy "$(id $again)" >/dev/null
+        agent run pw-cli destroy "$(id proof-camera)" >/dev/null
+        check "without the camera" gone proof-camera
+        source proof-camera ,device.api=v4l2
+        check "with another one" there proof-camera
     done
     check "pictures and all" sees $again
 else
