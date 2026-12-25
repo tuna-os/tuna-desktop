@@ -109,9 +109,57 @@ What is left:
 - **Quick settings** have Dark Style before Night Light, which the GTK shell has after it, so Do Not
   Disturb is compared.
 
-Scale 2 is captured and reported, but not yet held to limits: the limits were measured at scale 1.
-CI's Runa workflow keeps the pairs as `runa-parity-2x`. It is the same 1280×800 logical desktop on a
-2560×1600 screen. `--score-only` needs the `--scale` of its screenshots.
+## Scale 2
+
+`--scale 2` is the same 1280×800 logical desktop on a 2560×1600 screen. CI's Runa workflow holds it
+to limits too and keeps the pairs as `runa-parity-2x`. The limits are those of `runa/parity.tsv`,
+except for the elements in `runa/parity-2x.tsv`. `--score-only` needs the `--scale` of its
+screenshots.
+
+Four elements have a limit of their own. Runa's text in `month` and `days-beside-week-numbers` is
+one physical pixel higher than the GTK shell's; the rest of the difference is at the edges of the
+letters. `calendar-menu` and `no-notifications` are within their scale 1 limits, but with too little
+to spare for text that moves between runs; `calendar-menu` also holds the whole of `month`.
+
+| Element | % off | Scale 1 limit | Scale 2 limit |
+|---|---|---|---|
+| calendar-menu | 1.4 | 1.4 | 2.3 |
+| month | 2.7 | 1.6 | 4.0 |
+| no-notifications | 0.8 | 1.0 | 1.5 |
+| days-beside-week-numbers | 2.9 | 1.9 | 4.3 |
+
+Measured in CI run 51709523915, % of visibly different pixels:
+
+| Element | % off | Element | % off | Element | % off |
+|---|---|---|---|---|---|
+| top-bar | 1.2 | events-and-clocks | 2.8 | battery-gauge | 1.0 |
+| calendar-menu | 1.4 | menu-with-displays | 1.3 | battery-pill | 1.3 |
+| month | 2.7 | window-menu | 0.4 | window-switcher | 0.0 |
+| no-notifications | 0.8 | run-a-command | 1.1 | windows-of-an-app | 0.8 |
+| quick-settings-off | 2.5 | log-out | 1.9 | parts | 0.7 |
+| system-button | 0.3 | lock | 0.1 | parts-in-the-overview | 0.8 |
+| overview | 0.1 | lock-question | 0.2 | dock | 0.1 |
+| search-entry | 2.0 | input-source | 1.5 | dock-extended | 0.0 |
+| dash | 0.0 | input-switcher | 2.0 | dock-floating | 0.1 |
+| search-results | 1.2 | on-screen-keyboard | 0.5 | days-beside-week-numbers | 2.9 |
+| app-grid | 1.9 | polkit | 2.2 | own-quick-settings | 2.1 |
+| desktop-windows | 0.0 | polkit-wrong | 2.6 | quick-settings-editor | 5.4 |
+| switcher | 1.8 | keyring | 4.9 | window-ready | 2.9 |
+| overview-windows | 0.1 | app-menu | 5.1 | network-login | 2.4 |
+| overview-hover | 0.1 | app-grid-page | 0.9 | drive | 2.7 |
+| workspace-popup | 0.2 | search-provider | 2.9 | welcome | 3.4 |
+| osd-volume | 0.0 | folder | 0.2 | font | 4.1 |
+| osd-label | 3.3 | tray-icon | 2.3 | clipboard | 6.0 |
+| osd-overdrive | 0.0 | tray-menu | 11.1 | store-pages | 2.5 |
+| osd-label-level | 2.5 | screenshot-area | 0.1 | uninstall | 4.5 |
+| monitor-label | 0.1 | screenshot-window | 0.0 | screen-time-limit | 3.8 |
+| banner | 4.1 | screenshot-record | 0.3 | screen-time-gray | 0.2 |
+| message-in-menu | 5.3 | dash-marks | 1.1 | break | 5.2 |
+| banner-open | 1.8 | audio-device | 3.3 | extension-toggle | 2.4 |
+| message-stack | 2.4 | click-type | 0.3 | extension-search | 4.0 |
+| player | 2.6 | click-type-menu | 3.5 | extension-menu | 4.9 |
+| message-group | 1.9 | sticky-keys | 4.0 |  |  |
+
 
 Not compared: blur, which needs a newer GTK than the comparison was made with, light style, high contrast, hovering and pressing (other than previews),
 and anything in motion.
@@ -122,5 +170,5 @@ and anything in motion.
 2. Read the exact size, colour or font from `crates/shell-gtk/src/style.css`. Don't guess it from
    the picture.
 3. Change `adw::shell` in rune-adwaita, not `runa/`.
-4. Run it again and lower the limit in `runa/parity.tsv`. Limits only go down. They are 1.3 times
+4. Run it again and lower the limit in `runa/parity.tsv`, and in `runa/parity-2x.tsv` if the element is there. Limits only go down. They are 1.3 times
    the measured value plus half a point, as text moves a little between runs.

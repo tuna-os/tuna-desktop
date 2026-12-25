@@ -13,7 +13,7 @@ to DIR/compare. DIR/failures.txt says what went wrong, and is empty if nothing d
 
 GTK_BIN_DIR holds tuna-compositor and tuna-shell-gtk. --check fails when a crop
 is further off than runa/parity.tsv allows. The desktop is 1280x800 logical pixels at any
---scale; the limits were measured at scale 1.
+--scale; at scale 2, runa/parity-2x.tsv replaces the limits of the elements it names.
 """
 import argparse
 import contextlib
@@ -1023,6 +1023,15 @@ def elements():
             yield name, state, {"gtk": gtk, "runa": gtk if runa == "=" else runa}, float(most)
 
 
+def limits_at_scale(scale):
+    """The limits that replace parity.tsv's at this scale: parity-2x.tsv's at scale 2."""
+    if scale != 2:
+        return {}
+    lines = (RUNA / "parity-2x.tsv").read_text().splitlines()
+    return {name: float(most) for name, most in
+            (line.split("\t") for line in lines if line and not line.startswith("#"))}
+
+
 def cut(out, name, state, crops, scale=1):
     """Saves the element from both screenshots under its own name."""
     for side, crop in crops.items():
@@ -1108,7 +1117,7 @@ def main():
         if status:
             failures.append("there are no pictures of the welcome")
 
-    names, limits = [], []
+    names, limits, own = [], [], limits_at_scale(args.scale)
     for name, state, crops, most in elements():
         try:
             cut(out, name, state, crops, args.scale)
@@ -1116,7 +1125,7 @@ def main():
             failures.append(f"{name}: {error}")
             continue
         names.append(name)
-        limits.append(most)
+        limits.append(own.get(name, most))
     compared = subprocess.run(
         [sys.executable, str(ROOT / "scripts/lib/tuna-parity-compare.py"), str(out / "crops/gtk"),
          str(out / "crops/runa"), str(out / "compare"), *names],
