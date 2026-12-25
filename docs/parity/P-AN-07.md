@@ -80,6 +80,8 @@
 - cargo:dash_motion::tests::labels_fade_in_over_150_ms_and_out_over_100_ms_from_where_they_stand
 - cargo:dash_motion::tests::the_slow_down_factor_stretches_dash_motion
 - cargo:dash_motion::tests::a_window_drag_dims_the_dash_to_128_over_125_ms_and_restores_it
+- cargo:the_window_drag_dash_fade_matches_the_gnome_51_capture
+- cargo:the_window_drag_matches_the_gnome_51_capture
 - cargo:overview_window_drag_follows_window_attention_and_round_trips
 - cargo:overview_window_drag_reaches_the_shell_without_moving_the_revision
 - cargo:panel_fade::tests::panel_fades_between_black_and_transparent_over_250_ms_out_quad
@@ -108,7 +110,7 @@ an app re-added while animating out zooms back in where GNOME's `_redisplay` let
 a redisplay during the overview's own open/close animation still animates (GNOME checks `animationInProgress`).
 Not implemented: `_adjustIconSize` (the overview dash does not adapt its default 64 px icons to available space; Dash to Dock can choose a size, but changes are not animated).
 Dash drag-and-drop placeholders are implemented in `overview.rs`: the row inserts one at the computed slot, animates it in and out with `DashItem`, and removes it when the drag leaves or ends. G-DASH-PIN-DND exercises real app pinning, favorite reordering, and unpinning and checks the placeholder slot. It does not compare the placeholder's intermediate frames with GNOME 51; that visual qualification remains open.
-The window-drag dash fade follows `dash.js` `_onWindowDragBegin`/`_onWindowDragEnd`: wire 0.67 `OverviewWindowDrag` (the compositor's press-past-threshold drag state) dims the dash to opacity 128 and back over 125 ms ease-out-quad (a fade, so Reduced Motion keeps it; animations off lands at once), verified by G-DASH-DRAG-FADE on the frozen proof clock with pixel and trace checks across full motion, Reduced Motion and animations off.
+The window-drag dash fade follows `dash.js` `_onWindowDragBegin`/`_onWindowDragEnd`: wire 0.67 `OverviewWindowDrag` (the compositor's press-past-threshold drag state) dims the dash to opacity 128 and back over 125 ms, dimming ease-out-quad (a fade, so Reduced Motion keeps it; animations off lands at once), the restore ease-in-quad as GNOME's, verified by G-DASH-DRAG-FADE on the frozen proof clock with pixel and trace checks across full motion, Reduced Motion and animations off.
 The open and close of the overview are measured on GNOME 51.2 at fixed delays: transition durations and easing, and the workspace card's rectangle, corner clip radius and `box-shadow` (`tests/gnome-reference/overview-motion-reference.json`, taken with `scripts/tuna-gnome-reference --overview-motion`, [#1748](https://github.com/tuna-os/tuna-desktop/issues/1748));
 `opening_and_closing_match_the_gnome_51_capture` holds Tuna to that capture at every sampled delay, both ways: duration, easing and the measured card, which is the neighbouring workspace's, within 2.25 px (the settled card is itself 1.4 px off).
 A neighbouring card starts one workspace pitch from the active one at 0.94 of the whole work area and shrinks with it, opaque, its windows in place on it (workspacesView.js `_updateWorkspacesState`, `vfunc_allocate`); G-SWIPE-PROGRESS checks it at a held half swipe.
@@ -177,7 +179,12 @@ Right-to-left mirrors the row;
 a column (scroll mode, which GNOME does not have) uses the same two steps and stays centered.
 Not compared: pixels, the strip's own rectangle (the compositor draws no strip), the miniature windows, the workspace cards and window previews (which keep their 200 ms ease), the strip appearing or going (200 ms), a change that also switches the active workspace (the strip keeps its two steps, the rest takes 250 ms) and adding and removing at once.
 
-A capture mode for the window drag and its dash fade exists (`scripts/tuna-gnome-reference --overview-drag`, workflow mode `overview-drag`), but no reference has been taken or compared yet.
-gnome-shell 51.0 `dash.js` `_onWindowDragEnd` restores the dash with ease-in-quad, where Tuna uses ease-out-quad; that comparison is open too.
-Paired GNOME 51 captures of drag, dash and panel transitions remain missing for the capture lane ([#499](https://github.com/tuna-os/tuna-desktop/issues/499)).
+The window drag and its dash fade are captured on GNOME 51.2 (`scripts/tuna-gnome-reference --overview-drag`, run 51813661867, image `0027cb1d8eafe6f93e72f28034f61eec7a627641ba7a89c31f34cb485ae9a3b8`), at 0 to 300 ms as a preview starts to be dragged and as it is dropped on nothing.
+`the_window_drag_matches_the_gnome_51_capture` holds the compositor's shrink and snap-back (250 ms ease-out-quad, no delay), from GNOME's resting rectangle and pointer, to the captured rectangle within 0.15 px and the opacity within one byte level.
+The compositor now fits and grabs the dragged preview from its unrounded rectangle, not the whole-pixel one, which was up to 0.4 px off.
+As a drag begins GNOME places the preview from its scale's `new-frame` handler, so in the capture its position trails its size by one sample; Tuna places both together, and the test holds each GNOME position to where Tuna drew the sample before.
+`the_window_drag_dash_fade_matches_the_gnome_51_capture` holds the GTK shell's dash opacity to the capture within one byte level, both ways; the restore was ease-out-quad and is now ease-in-quad, as GNOME's.
+The capture's values are written into those two tests; no reference file is committed.
+Neither test compares pixels, and the 750 ms revert of an accepted drop that changes nothing is not sampled.
+Paired GNOME 51 captures of the dash's other transitions and of the panel remain missing for the capture lane ([#499](https://github.com/tuna-os/tuna-desktop/issues/499)).
 The panel cannot be sampled this way: GNOME fades its background with a CSS transition whose timeline a script cannot reach (`tests/gnome-reference/overview-hover-panel.js`).

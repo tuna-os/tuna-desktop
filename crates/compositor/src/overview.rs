@@ -418,12 +418,13 @@ pub fn drag_preview_shrinking(
         return;
     };
     let mut p = layout.previews.remove(index);
-    let (w, h) = (f64::from(p.rect.size.w), f64::from(p.rect.size.h));
+    // From the unrounded rectangle, as GNOME fits and grabs the actor.
+    let (w, h) = (p.exact.size.w, p.exact.size.h);
     let fit = (WINDOW_DND_SIZE / w.max(h).max(1.0)).min(1.0);
     let k = 1.0 + (fit - 1.0) * shrink.clamp(0.0, 1.0);
     let (fx, fy) = (
-        (start.x - f64::from(p.rect.loc.x)) / w.max(1.0),
-        (start.y - f64::from(p.rect.loc.y)) / h.max(1.0),
+        (start.x - p.exact.loc.x) / w.max(1.0),
+        (start.y - p.exact.loc.y) / h.max(1.0),
     );
     let (nw, nh) = ((w * k).round(), (h * k).round());
     p.rect = Rectangle::new(
@@ -434,7 +435,7 @@ pub fn drag_preview_shrinking(
             .into(),
         (nw as i32, nh as i32).into(),
     );
-    let (ew, eh) = (p.exact.size.w * k, p.exact.size.h * k);
+    let (ew, eh) = (w * k, h * k);
     p.exact = Rectangle::new((pos.x - fx * ew, pos.y - fy * eh).into(), (ew, eh).into());
     p.scale *= k;
     p.alpha = DRAGGING_WINDOW_OPACITY;
@@ -6222,6 +6223,107 @@ mod tests {
             assert_eq!(motion.hovered(), None, "{motion_policy:?}");
             // One more frame tells the shell, even with the shrink snapped.
             assert!(motion.animating(), "{motion_policy:?}");
+        }
+    }
+
+    /// GNOME 51.2's window drag (run 51813661867, artifact
+    /// gnome51-overview-drag, `scripts/tuna-gnome-reference
+    /// --overview-drag`): the dragged preview's rectangle and opacity at
+    /// 0, 50, 100, 125, 150, 200, 250 and 300 ms, shrinking as the drag
+    /// begins and gliding home when dropped on nothing. Its transitions
+    /// are 250 ms `EASE_OUT_QUAD` with no delay. The preview under test
+    /// takes GNOME's resting rectangle, grabbed at its center, and
+    /// GNOME's pointer.
+    ///
+    /// As the drag begins GNOME places the preview from its scale's
+    /// `new-frame` handler, so in the capture its position trails its
+    /// size by one sample; Tuna places both together. Each GNOME position
+    /// is therefore held to where Tuna drew the sample before.
+    #[test]
+    fn the_window_drag_matches_the_gnome_51_capture() {
+        const TIMES: [f64; 8] = [0.0, 50.0, 100.0, 125.0, 150.0, 200.0, 250.0, 300.0];
+        const REST: [f64; 4] = [195.0, 256.3984, 428.5, 299.9531];
+        const BEGIN: [[f64; 4]; 8] = [
+            [255.0, 316.3984, 428.5, 299.9531],
+            [255.0, 316.3984, 366.3984, 256.4805],
+            [286.0859, 338.1367, 318.1016, 222.6719],
+            [310.2656, 355.043, 299.125, 209.3906],
+            [319.7617, 361.6875, 283.6016, 198.5195],
+            [327.5352, 367.1211, 262.8984, 184.0312],
+            [337.8984, 374.3672, 256.0, 179.1992],
+            [341.3516, 376.7852, 256.0, 179.1992],
+        ];
+        const CANCEL: [[f64; 4]; 8] = [
+            [-108.1484, 610.3867, 256.0, 179.1992],
+            [0.9844, 482.9492, 318.1016, 222.6719],
+            [85.8672, 383.832, 366.3984, 256.4805],
+            [119.2109, 344.8945, 385.375, 269.7617],
+            [146.4961, 313.0352, 400.8984, 280.6328],
+            [182.875, 270.5586, 421.5977, 295.1211],
+            [195.0, 256.3984, 428.5, 299.9492],
+            [195.0, 256.3984, 428.5, 299.9492],
+        ];
+        const CANCEL_OPACITY: [f64; 8] = [100.0, 155.0, 199.0, 216.0, 230.0, 248.0, 255.0, 255.0];
+        assert_eq!((DRAG_SCALE_MS, SNAP_BACK_MS), (250.0, 250.0));
+        let windows = [win(1, 0, 320, 182, 640, 448)];
+        let mut base = layout(output(), 32, &[0], 0, &windows);
+        let [x, y, w, h] = REST;
+        base.previews[0].rect = Rectangle::new((195, 256).into(), (429, 300).into());
+        base.previews[0].exact = Rectangle::new((x, y).into(), (w, h).into());
+        let start = Point::from((x + w / 2.0, y + h / 2.0));
+        let held = Point::from((start.x + 60.0, start.y + 60.0));
+        let away = Point::from((20.0, 700.0));
+        let drag = Some((1, start));
+        // The capture rounds to 4 decimals, and Clutter computes in floats.
+        let near = |ours: f64, gnome: f64, what: &str| {
+            assert!(
+                (ours - gnome).abs() <= 0.15,
+                "{what}: {ours}, GNOME {gnome}"
+            );
+        };
+        let drawn = |scene: &OverviewLayout| {
+            let p = *scene.previews.iter().find(|p| p.id == 1).unwrap();
+            let r = p.exact;
+            (
+                [r.loc.x, r.loc.y, r.size.w, r.size.h],
+                (f64::from(p.alpha) * 255.0).floor(),
+            )
+        };
+
+        let mut motion = OverviewMotion::default();
+        opened(&mut motion);
+        motion.step_scene(0.0, &base, cues(false, false), None, start);
+        motion.drag_begin(FULL);
+        let (mut at, mut before) = (0.0, None);
+        for (t, gnome) in TIMES.into_iter().zip(BEGIN) {
+            motion.step_scene(t - at, &base, cues(false, false), drag, held);
+            at = t;
+            let (rect, opacity) = drawn(&motion.scene(&base, drag, held, output(), 32, &windows));
+            let placed: [f64; 4] = before.unwrap_or(rect);
+            let what = format!("drag-begin {t} ms {rect:?}");
+            near(placed[0], gnome[0], &what);
+            near(placed[1], gnome[1], &what);
+            near(rect[2], gnome[2], &what);
+            near(rect[3], gnome[3], &what);
+            assert_eq!(opacity, 100.0, "{what}");
+            before = Some(rect);
+        }
+
+        motion.step_scene(0.0, &base, cues(false, false), drag, away);
+        motion.drag_snap_back(FULL);
+        let mut at = 0.0;
+        for ((t, gnome), alpha) in TIMES.into_iter().zip(CANCEL).zip(CANCEL_OPACITY) {
+            motion.step_scene(t - at, &base, cues(false, false), None, away);
+            at = t;
+            let (rect, opacity) = drawn(&motion.scene(&base, None, away, output(), 32, &windows));
+            let what = format!("drag-cancel {t} ms {rect:?}");
+            for (ours, gnome) in rect.into_iter().zip(gnome) {
+                near(ours, gnome, &what);
+            }
+            assert!(
+                (opacity - alpha).abs() <= 1.0,
+                "{what}: opacity {opacity}, GNOME {alpha}"
+            );
         }
     }
 
