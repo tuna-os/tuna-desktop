@@ -411,6 +411,7 @@ gtk-shell	assertions.txt	G-TRANSIENT-MESSAGE-CLOCK
 gtk-shell	assertions.txt	G-TRANSIENT-MODAL-CLOCK
 gtk-shell	assertions.txt	G-TRANSIENT-OFF
 gtk-shell	assertions.txt	G-TRANSIENT-OPEN-CLOCK
+gtk-shell	assertions.txt	G-TRANSIENT-OSD-CLOCK
 gtk-shell	assertions.txt	G-TRANSIENT-SETTLE
 gtk-shell	assertions.txt	G-TRAY
 gtk-shell	assertions.txt	G-TRAY-AYATANA
@@ -1391,6 +1392,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-TRANSIENT-MESSAGE-CLOCK
 tuna-deb-installed-proof	controls/assertions.txt	G-TRANSIENT-MODAL-CLOCK
 tuna-deb-installed-proof	controls/assertions.txt	G-TRANSIENT-OFF
 tuna-deb-installed-proof	controls/assertions.txt	G-TRANSIENT-OPEN-CLOCK
+tuna-deb-installed-proof	controls/assertions.txt	G-TRANSIENT-OSD-CLOCK
 tuna-deb-installed-proof	controls/assertions.txt	G-TRANSIENT-SETTLE
 tuna-deb-installed-proof	controls/assertions.txt	G-TRAY
 tuna-deb-installed-proof	controls/assertions.txt	G-TRAY-AYATANA

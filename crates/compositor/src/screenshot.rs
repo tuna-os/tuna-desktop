@@ -133,9 +133,21 @@ pub fn selector_slots(
     outputs: &[OutputBounds],
     windows: &[(u64, Rectangle<i32, Logical>)],
 ) -> Vec<(usize, u64, Rectangle<i32, Logical>)> {
+    selector_slots_with_primary(outputs, windows, |_| false)
+}
+
+/// [`selector_slots`], with the windows `on_primary` names on the primary
+/// wherever their rectangles are: scroll mode's columns and their dialogs.
+pub(crate) fn selector_slots_with_primary(
+    outputs: &[OutputBounds],
+    windows: &[(u64, Rectangle<i32, Logical>)],
+    on_primary: impl Fn(u64) -> bool,
+) -> Vec<(usize, u64, Rectangle<i32, Logical>)> {
     let mut members = vec![Vec::new(); outputs.len()];
     for &(id, geo) in windows {
-        let Some(output) = output_of((geo.loc.x, geo.loc.y, geo.size.w, geo.size.h), outputs)
+        let primary = outputs.iter().find(|o| o.primary && on_primary(id));
+        let Some(output) =
+            primary.or_else(|| output_of((geo.loc.x, geo.loc.y, geo.size.w, geo.size.h), outputs))
         else {
             continue;
         };
@@ -755,6 +767,22 @@ pub fn save_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> std::io::R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_column_past_the_primary_stays_in_the_primarys_selector() {
+        let output = |x, primary| OutputBounds {
+            x,
+            y: 0,
+            width: 1280,
+            height: 800,
+            primary,
+        };
+        let outputs = [output(0, true), output(1280, false)];
+        let windows = [(7, Rectangle::new((1400, 48).into(), (600, 700).into()))];
+        assert_eq!(selector_slots(&outputs, &windows)[0].0, 1);
+        let slots = selector_slots_with_primary(&outputs, &windows, |id| id == 7);
+        assert_eq!(slots[0].0, 0, "{slots:?}");
+    }
 
     #[test]
     fn paths_follow_gnome() {

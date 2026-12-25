@@ -288,6 +288,8 @@ CODE_OWNED = [
     # R-EIS-TOUCH, R-EIS-REFRESH, R-EIS-MODIFIERS: the EIS sender a genuine
     # portal client drives.
     ("crates/compositor/src/mutter/remote_eis.rs", ["remote-security"]),
+    # R-REMOTE-LOCKSTATE: the lock state a foreign caller may not read.
+    ("crates/compositor/src/mutter/remote_desktop.rs", ["remote-security"]),
     ("crates/compositor/src/runtime/display.rs", ["hotplug"]),
     ("crates/shell-gtk/src/lock.rs", ["hotplug"]),
     # Touchpad gestures (P-IN-02) through real libinput: only
@@ -475,10 +477,10 @@ OWNED = [
     ("crates/extension/tests/broker.rs", ["gtk-shell"]),
     # GNOME 51 reference capture diagnostics, its workspace-motion,
     # workspace-swipe, swipe-motion, desktop-motion, transient-motion,
-    # popup-motion, message-motion, shield-motion, overview-transitions, pointer-a11y, ibus-candidates, close-dialog and
+    # popup-motion, message-motion, shield-motion, overview-transitions, overview-thumbnails, pointer-a11y, ibus-candidates, close-dialog and
     # keyring-prompt scripts and the workspace-motion, swipe-motion,
     # desktop-motion, transient-motion, popup-motion, message-motion, shield-motion,
-    # overview-transitions, pointer-a11y and ibus-candidates distillers are tested without the container in
+    # overview-transitions, overview-thumbnails, pointer-a11y and ibus-candidates distillers are tested without the container in
     # desktop-proofs.
     ("scripts/tuna-gnome-reference", ["desktop-proofs"]),
     ("scripts/lib/tuna-gnome-reference-tests.sh", ["desktop-proofs"]),
@@ -532,6 +534,10 @@ OWNED = [
     ("scripts/tuna-overview-transitions-reference", ["desktop-proofs"]),
     ("scripts/lib/tuna-overview-transitions-reference-tests.py", ["desktop-proofs"]),
     ("tests/gnome-reference/overview-transitions.js", ["desktop-proofs"]),
+    ("scripts/tuna-overview-thumbnails-reference", ["desktop-proofs"]),
+    ("scripts/lib/tuna-overview-thumbnails-reference-tests.py", ["desktop-proofs"]),
+    ("scripts/lib/tuna-overview-thumbnails-tests.mjs", ["desktop-proofs"]),
+    ("tests/gnome-reference/overview-thumbnails.js", ["desktop-proofs"]),
     ("scripts/tuna-overview-hover-panel-reference", ["desktop-proofs"]),
     ("scripts/lib/tuna-overview-hover-panel-reference-tests.py", ["desktop-proofs"]),
     ("scripts/lib/tuna-overview-hover-panel-tests.mjs", ["desktop-proofs"]),
@@ -1161,6 +1167,7 @@ NO_LANE = [
     "tests/gnome-reference/message-motion.js",
     "tests/gnome-reference/shield-motion.js",
     "tests/gnome-reference/overview-transitions.js",
+    "tests/gnome-reference/overview-thumbnails.js",
     "tests/gnome-reference/overview-hover-panel.js",
     ".github/workflows/gnome-motion-reference.yml",
 ]

@@ -130,6 +130,10 @@ class Selection(unittest.TestCase):
                      "scripts/tuna-overview-transitions-reference",
                      "scripts/lib/tuna-overview-transitions-reference-tests.py",
                      "tests/gnome-reference/overview-transitions.js",
+                     "scripts/tuna-overview-thumbnails-reference",
+                     "scripts/lib/tuna-overview-thumbnails-reference-tests.py",
+                     "scripts/lib/tuna-overview-thumbnails-tests.mjs",
+                     "tests/gnome-reference/overview-thumbnails.js",
                      "scripts/tuna-overview-hover-panel-reference",
                      "scripts/lib/tuna-overview-hover-panel-reference-tests.py",
                      "scripts/lib/tuna-overview-hover-panel-tests.mjs",
@@ -681,6 +685,12 @@ class Selection(unittest.TestCase):
         for run in range(len(m.ROTATION)):
             with self.subTest(run=run):
                 lanes = pr("crates/compositor/src/mutter/remote_eis.rs", run=run)
+                self.assertTrue({"remote-security", "hotplug", "arch-package"} <= set(lanes))
+        # R-REMOTE-LOCKSTATE (#590): only remote-security asks a live portal
+        # session for its lock state.
+        for run in range(len(m.ROTATION)):
+            with self.subTest(run=run):
+                lanes = pr("crates/compositor/src/mutter/remote_desktop.rs", run=run)
                 self.assertTrue({"remote-security", "hotplug", "arch-package"} <= set(lanes))
         # V-STOCK-SOUND-* (#1733, #2365, #2441): only portal-security drives
         # stock Settings' Sound panel; the sources keep the lanes they had.

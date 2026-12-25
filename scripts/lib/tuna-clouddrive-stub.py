@@ -8,9 +8,12 @@ Owns org.tuna.CloudDrive on the session bus and serves, from
 org.tuna.CloudDrive1 (docs/adr/0020-cloud-drive-service.md), the members
 the shell uses: ListFolders, GetStatus, GetPauseReason, SetPaused,
 PauseReasonChanged, StatusChanged, ConflictCreated, ListHeld,
-AcceptLocalFiles, HeldFilesChanged and UnsyncedCounted. It starts up to
-date, without a folder and with nothing held. AcceptLocalFiles releases the
-held files if the paths are those listed, and fails with HeldChanged if not. SetPaused changes the state and the reason:
+AcceptLocalFiles, HeldFilesChanged, UnsyncedCounted, ListUnsynced and
+RemoveFolder. It starts up to date, without a folder and with nothing held.
+AcceptLocalFiles releases the held files if the paths are those listed, and
+fails with HeldChanged if not. RemoveFolder, which removes nothing, succeeds
+if the paths are those ListUnsynced gives, and fails with UnsyncedChanged if
+not. SetPaused changes the state and the reason:
 "user" for true, none for false. As the real service does,
 PauseReasonChanged and StatusChanged are sent only for a change, in that
 order. Also owns org.freedesktop.FileManager1, whose ShowItems
@@ -21,8 +24,9 @@ comm=COMM" (the caller's process, from the bus).
 org.tuna.Proof.Fixture.Set(STATE, FILES, FOLDERS) sets all of it the way
 the service would on its own, but not the pause reason, which
 SetPauseReason(REASON) sets alone. Conflict(FILE, COPY) sends
-ConflictCreated, Hold(ROOT, PATHS) sets the held files of a folder, and
-Unsynced(ROOT, FILES) sends UnsyncedCounted. All are logged as "fixture".
+ConflictCreated, Hold(ROOT, PATHS) sets the held files of a folder,
+Unsynced(ROOT, FILES) sends UnsyncedCounted, and SetUnsynced(ROOT, PATHS)
+sets what ListUnsynced gives. All are logged as "fixture".
 """
 import sys
 import time
@@ -52,6 +56,12 @@ XML = """
     <method name="AcceptLocalFiles">
       <arg type="s" direction="in"/><arg type="as" direction="in"/>
     </method>
+    <method name="ListUnsynced">
+      <arg type="s" direction="in"/><arg type="as" direction="out"/>
+    </method>
+    <method name="RemoveFolder">
+      <arg type="s" direction="in"/><arg type="as" direction="in"/>
+    </method>
     <signal name="HeldFilesChanged"><arg type="s"/></signal>
     <signal name="UnsyncedCounted"><arg type="s"/><arg type="x"/></signal>
     <signal name="PauseReasonChanged"><arg type="s"/></signal>
@@ -70,6 +80,9 @@ XML = """
     <method name="Unsynced">
       <arg type="s" direction="in"/><arg type="x" direction="in"/>
     </method>
+    <method name="SetUnsynced">
+      <arg type="s" direction="in"/><arg type="as" direction="in"/>
+    </method>
     <method name="Conflict">
       <arg type="s" direction="in"/><arg type="s" direction="in"/>
     </method>
@@ -83,7 +96,8 @@ XML = """
 """
 NODE = Gio.DBusNodeInfo.new_for_xml(XML)
 
-service = {"status": ("up-to-date", 0), "reason": "", "folders": [], "held": {}}
+service = {"status": ("up-to-date", 0), "reason": "", "folders": [], "held": {},
+           "unsynced": {}}
 session = Gio.bus_get_sync(Gio.BusType.SESSION, None)
 
 
@@ -148,6 +162,17 @@ def cloud_call(c, sender, path, iface, method, params, invocation):
             return
         set_held(root, [])
         invocation.return_value(None)
+    elif method == "ListUnsynced":
+        unsynced = service["unsynced"].get(params.unpack()[0], [])
+        invocation.return_value(GLib.Variant("(as)", (unsynced,)))
+    elif method == "RemoveFolder":
+        root, paths = params.unpack()
+        if sorted(paths) != sorted(service["unsynced"].get(root, [])):
+            invocation.return_dbus_error(
+                "org.tuna.CloudDrive.Error.UnsyncedChanged",
+                "these are not the files that are not synced")
+            return
+        invocation.return_value(None)
     else:
         paused = params.unpack()[0]
         files = service["status"][1]
@@ -160,6 +185,9 @@ def fixture_call(c, sender, path, iface, method, params, invocation):
     log(f"fixture {params.print_(False)}")
     if method == "Hold":
         set_held(*params.unpack())
+    elif method == "SetUnsynced":
+        root, paths = params.unpack()
+        service["unsynced"][root] = paths
     elif method == "Conflict":
         session.emit_signal(None, PATH, CLOUD, "ConflictCreated", params)
     elif method == "Unsynced":

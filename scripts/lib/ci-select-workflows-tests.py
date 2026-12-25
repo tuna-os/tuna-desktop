@@ -270,9 +270,16 @@ class AssistNetPool(unittest.TestCase):
         self.assertEqual(self.job["runs-on"], "tuna-ci-24.04")
         self.assertEqual(
             self.job["if"],
-            "${{ vars.CI_RUNNERS != 'hosted' && (github.event_name != 'pull_request' || "
+            "${{ (vars.CI_RUNNERS != 'hosted' || (github.event_name == 'workflow_dispatch' && "
+            "inputs.ignore_hosted_switch)) && (github.event_name != 'pull_request' || "
             "github.event.pull_request.head.repo.full_name == github.repository) }}")
         self.assertIn("timeout-minutes", self.job)
+
+    def test_a_dispatch_ignores_the_hosted_switch_only_on_request(self):
+        inputs = triggers(self.workflow)["workflow_dispatch"]["inputs"]
+        self.assertEqual(set(inputs), {"ignore_hosted_switch"})
+        self.assertEqual(inputs["ignore_hosted_switch"]["type"], "boolean")
+        self.assertIs(inputs["ignore_hosted_switch"]["default"], False)
 
     def test_it_runs_the_proof_as_desktop_proofs_does(self):
         lane = self.step(load("ci.yml")["jobs"]["desktop-proofs"])
