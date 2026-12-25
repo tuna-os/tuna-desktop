@@ -2,7 +2,7 @@
 
 **Behavior:** Keyboard input-source policy (per-window sources, MRU), remembered Num Lock and custom shortcuts
 
-**Status:** partial
+**Status:** pass
 
 **Owner:** —
 
@@ -90,7 +90,7 @@ The G-GSD-CUSTOM gates make GNOME Settings' writes; V-STOCK-CUSTOM-SHORTCUTS dri
 As in GNOME Shell, Settings inhibits the shell's shortcuts without a prompt while it reads a chord (`crates/shell-gtk/src/shortcut_consent.rs`).
 As GNOME does (keyboard.js `_ibusSetContentType`), the shell drops the IBus sources while a password field has the focus: the most recent XKB source is current, IBus's engine is `xkb:us::eng`, the panel and the switcher list the XKB sources only and `mru-sources` is not saved;
 the next field, or none, brings the sources, their order and the window's own source back, and with IBus sources only nothing changes (G-INPUT-SOURCE-IBUS-PASSWORD).
-Two installed-image gates exist for what is left (`scripts/lib/vm_custom_shortcuts.py`).
-V-CUSTOM-SHORTCUTS is written to add a shortcut in the image's GNOME Settings with real keys, press it before and after a real reboot and login with the image's gsd-media-keys, and remove it in Settings; Edit, conflicts, the lock screen and an absent gsd-media-keys are proven in the nested sessions above, not on the installed image.
-V-NUMLOCK-PERSIST is written to turn a remembered Num Lock on with a real key before the same reboot and to read it on in the next session's compositor.
-Open: V-CUSTOM-SHORTCUTS and V-NUMLOCK-PERSIST have not yet run on the installed image (proof lanes run on main), and the row moves to `pass` once a main `marlin-vm` run records both as pass ([#346](https://github.com/tuna-os/tuna-desktop/issues/346))
+Two installed-image gates (`scripts/lib/vm_custom_shortcuts.py`) passed in the `marlin-vm` job of [ci run 51658806339](https://github.com/tuna-os/tuna-desktop/actions/runs/51658806339) (push to main at `9d58e7ff9`), on the lifecycle boot; the job succeeded, while the run as a whole concluded failure because of other lanes.
+The image was source-built from that commit (image `sha256:2a8597862570ac84c147654895694aa106eb179bec3a1538b8c4b6e2d8c68c11`, base index `sha256:38827ac84874f19f27026552c21e6239a6e0fde5f3fc4c1f978f4a06ed35638f`, platform `sha256:aa34e0470c5ca74aa20e2d88064988fbf980073072014172245e3c3284998e6c`), with package `tuna-desktop 1.0.0beta.3-1` (archive `sha256:f9d8e12206338008fa051751fd951b3464c396834a0d3b0909083a9c00887834`).
+V-CUSTOM-SHORTCUTS proved that a shortcut added in the image's GNOME Settings with real keys runs nothing before Add, runs its command once per press with the image's gsd-media-keys both before and after a real reboot and login, and after Remove in Settings leaves `custom-keybindings` and runs nothing; Edit, conflicts, the lock screen and an absent gsd-media-keys are proven in the nested sessions above, not on the installed image.
+V-NUMLOCK-PERSIST proved that a remembered Num Lock turned on with a real key before the same reboot is on in the next session's compositor.
