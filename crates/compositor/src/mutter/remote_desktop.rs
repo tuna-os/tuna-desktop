@@ -526,7 +526,7 @@ impl RemoteSession {
             self.to_loop
                 .send(ToLoop::RemoteKeymap { reply })
                 .map_err(|_| fdo::Error::Failed("compositor gone".into()))?;
-            let keymap = answer
+            let (keymap, modifiers) = answer
                 .recv_timeout(std::time::Duration::from_secs(2))
                 .map_err(|_| fdo::Error::Failed("keyboard unavailable".into()))?;
             self.authority.unlocked()?;
@@ -535,6 +535,7 @@ impl RemoteSession {
                 self.grant.clone(),
                 types,
                 keymap,
+                modifiers,
                 self.outputs.clone(),
                 self.to_loop.clone(),
             )

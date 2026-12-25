@@ -273,7 +273,7 @@ class SimulatedWorld:
         self.quirk = quirk
         self.desktop, self.screensaver = dict(self.DESKTOP), dict(self.SCREENSAVER)
         self.faded = self.rows_open = self.card = False
-        self.reboot_asked = False
+        self.reboot_asked = self.suspended = self.escape_lost = False
         self.pointer = (0, 0)
         self.serial_path = Path(serial_path)
         self.serial_path.write_text("")
@@ -344,7 +344,9 @@ class SimulatedWorld:
         elif names == ("esc",) and self.card:
             self.card = False
         elif names == ("esc",) and self.rows_open:
-            self.rows_open = self.quirk == "rows-stay"
+            # "rows-stay" loses one Escape, so the cleanup can still unlock.
+            self.rows_open = self.quirk == "rows-stay" and not self.escape_lost
+            self.escape_lost = True
         elif names == ("esc",):
             if self.locked:
                 self.curtain_up = False
@@ -390,7 +392,14 @@ class SimulatedWorld:
         return tuple(round((a + (b - a) * at) * dim) for a, b in zip(first, second))
 
     def power_shown(self):
-        return self.locked and (self.screensaver["restart-enabled"] == "true" or self.quirk == "power-at-default")
+        return self.locked
+
+    def power_rows(self):
+        offered = self.screensaver["restart-enabled"] == "true" or self.quirk == "restart-at-default"
+        names = [] if self.quirk == "no-suspend" else ["Suspend"]
+        names += ["Restart…", "Power Off…"] if offered else []
+        x, y, w, h = self.ROWS
+        return [(name, [x, y + i * h, w, h]) for i, name in enumerate(names)]
 
     def lock_nodes(self):
         def node(name, role, extents):
@@ -399,8 +408,7 @@ class SimulatedWorld:
         if self.power_shown():
             nodes.append(node("Power", "toggle button", self.POWER))
             if self.rows_open:
-                x, y, w, h = self.ROWS
-                nodes += [node("Restart…", "button", self.ROWS), node("Power Off…", "button", [x, y + h, w, h])]
+                nodes += [node(name, "button", rect) for name, rect in self.power_rows()]
         if self.card:
             nodes += [node("The system will restart automatically in 59 seconds", "label", [400, 400, 480, 20]),
                       node("Cancel", "button", self.CANCEL)]
@@ -418,9 +426,12 @@ class SimulatedWorld:
             self.rows_open = not self.rows_open
             return True
         if self.rows_open:
-            if on(self.ROWS):
-                self.reboot_asked = True
-                self.card = self.quirk != "late-card"
+            for name, rect in self.power_rows():
+                if on(rect) and name == "Suspend":
+                    self.suspended = True
+                elif on(rect):
+                    self.reboot_asked = True
+                    self.card = self.quirk != "late-card"
             self.rows_open = False
             return True
         return False
@@ -570,9 +581,11 @@ class LockScreenKeys(unittest.TestCase):
         (ok, text), world = self.power()
         self.assertTrue(ok, text)
         self.assertTrue(world.reboot_asked)
+        self.assertFalse(world.suspended, "the gate pressed Suspend on the VM")
 
     def test_wrong_power_menus_fail(self):
-        for quirk, message in (("power-at-default", "restart-enabled at its default"),
+        for quirk, message in (("restart-at-default", "restart-enabled at its default"),
+                               ("no-suspend", "restart-enabled at its default"),
                                ("rows-stay", "Escape left"),
                                ("cancel-ignored", "Cancel left"),
                                ("late-card", "no confirmation")):
