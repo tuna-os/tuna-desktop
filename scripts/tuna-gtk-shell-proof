@@ -1072,6 +1072,10 @@
 #   G-MOSAIC-TOUR    the same menu starts the Mosaic tour on two practice
 #                    windows; Super+Return takes its first step, and Skip
 #                    goes back to Windowed and the user's window (#2015)
+#   G-MOSAIC-TOUR-OFFER the first switch to Mosaic offers its tour on such a
+#                    card; Skip is remembered and the next switch offers
+#                    nothing; the shortcuts overlay's button starts the tour
+#                    by keyboard (#2015)
 #   G-SCROLL-WS-NAME the panel shows the active workspace's GNOME
 #                    workspace-names entry after Activities, in scroll
 #                    mode only, and follows a workspace switch (#2006)
@@ -2416,9 +2420,11 @@ if ! gsettings range org.tuna.shell.wm scrolling-tour-offer >/dev/null 2>&1; the
     GSETTINGS_SCHEMA_DIR="$ARTIFACTS/schemas"
     export GSETTINGS_SCHEMA_DIR
 fi
-# Many gates turn Scrolling on: the once-only offer of its tour (#2015)
-# counts as answered, and G-SCROLL-TOUR-OFFER asks for it itself.
+# Many gates turn Scrolling or Mosaic on: the once-only offers of their tours
+# (#2015) count as answered, and the *-TOUR-OFFER gates ask for them
+# themselves.
 tuna_gsettings_set org.tuna.shell.wm scrolling-tour-offer skip
+tuna_gsettings_set org.tuna.shell.wm mosaic-tour-offer skip
 if ! gsettings range org.gnome.desktop.calendar week-start-day >/dev/null 2>&1; then
     mkdir -p "$ARTIFACTS/schemas"
     cp "$ROOT/tests/settings/gnome51-calendar.gschema.xml" "$ARTIFACTS/schemas/"
@@ -2461,7 +2467,8 @@ tuna_gsettings_reset org.gnome.desktop.calendar show-weekdate
 tuna_gsettings_set org.gnome.settings-daemon.plugins.color night-light-enabled false
 # GNOME's welcome dialog (#1196) opens on a fresh session; every other
 # slice starts as if it had been shown, and --welcome-only starts fresh
-# with gnome-tour (a stub that records its launch) installed.
+# with everything it offers (#3057) installed, as stubs that record their
+# launch: gnome-tour, Settings, Agents, omp and flatpak.
 if [ "$WELCOME_ONLY" = 1 ]; then
     tour_share="$ARTIFACTS/tour-share"
     mkdir -p "$tour_share/applications"
@@ -2477,6 +2484,26 @@ Name=Tour
 Exec=$tour_share/gnome-tour-stub
 NoDisplay=true
 DESKTOP
+    cat >"$tour_share/applications/org.tunaos.Agents.desktop" <<DESKTOP
+[Desktop Entry]
+Type=Application
+Name=Agents
+Exec=true
+NoDisplay=true
+DESKTOP
+    mkdir -p "$tour_share/bin"
+    for stub in gnome-control-center flatpak omp; do
+        cat >"$tour_share/bin/$stub" <<STUB
+#!/bin/sh
+# The shell runs flatpak for its own update checks; record only Agents.
+case "$stub \$*" in flatpak\ *org.tunaos.Agents* | gnome-control-center\ * | omp\ *) ;; *) exit 0 ;; esac
+echo "\$*" >>"$ARTIFACTS/$stub-launched"
+STUB
+        chmod +x "$tour_share/bin/$stub"
+    done
+    PATH="$tour_share/bin:$PATH"
+    export PATH
+    tuna_gsettings_reset org.tuna.shell default-agent
     XDG_DATA_DIRS="$tour_share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
     export XDG_DATA_DIRS
     tuna_gsettings_reset org.gnome.shell welcome-dialog-last-shown-version

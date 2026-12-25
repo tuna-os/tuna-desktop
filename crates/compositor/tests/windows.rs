@@ -3647,6 +3647,22 @@ fn the_welcome_dialog_holds_the_keyboard_over_the_startup_overview() {
     }
 }
 
+/// After one of its offers is opened the welcome dialog waits on the
+/// desktop, under windows and no longer modal (#3057): Escape is the
+/// overview's again.
+#[test]
+fn a_welcome_dialog_set_aside_is_not_modal() {
+    let mut f = two_windows();
+    f.manager.set_overview_open(true);
+    let _aside = shell_layer(
+        &mut f.comp,
+        WELCOME_NAMESPACE,
+        KeyboardInteractivity::OnDemand,
+    );
+    f.manager.reconcile(&mut f.comp.state);
+    assert!(!f.comp.state.welcome_dialog_open());
+}
+
 /// GNOME's app folder dialog takes Escape and the overview stays: the folder
 /// has the keyboard while it is open, and only then.
 #[test]
