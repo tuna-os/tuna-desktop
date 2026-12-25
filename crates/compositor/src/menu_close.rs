@@ -1,6 +1,7 @@
 //! GNOME 51's panel menu close (`boxpointer.js` `BoxPointer.close`, tag
 //! 51.0) for the GTK shell's panel popovers, its on-screen keyboard's
-//! popups and the login screen's menus (`tuna-greeter`, in greeter mode).
+//! popups, and the login screen's menus and keyboard popups
+//! (`tuna-greeter`, in greeter mode).
 //!
 //! GTK hides a popover at once: its `closed` signal, visibility, focus and
 //! accessible state all change in the same main-loop turn, and an outside
