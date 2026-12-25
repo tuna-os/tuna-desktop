@@ -172,6 +172,13 @@ impl<T: 'static> Surface<T> {
     }
 
     pub fn commands(&self) -> Vec<Cmd> {
+        let all = self.all_commands().into_iter();
+        // The top bar says it by itself, whatever is pressed.
+        all.filter(|c| !matches!(c, Cmd::ActivitiesAt(..)))
+            .collect()
+    }
+
+    pub fn all_commands(&self) -> Vec<Cmd> {
         std::iter::from_fn(|| self.sent.try_recv().ok()).collect()
     }
 
@@ -208,6 +215,7 @@ pub fn menu(view: fn(&MenuState, &mut Cx<MenuState>) -> El, s: Session) -> Surfa
         unfolded: None,
         editing: false,
         tray: None,
+        ext: Default::default(),
         clip: Default::default(),
         shown: true,
         keyboard: false,
@@ -287,8 +295,8 @@ fn the_panel_opens_the_overview() {
         Some(640.0)
     );
     // Whatever its place, the compositor hears of it.
-    let sent = panel.commands();
-    let [Cmd::ActivitiesAt((0, wide))] = sent[..] else {
+    let sent = panel.all_commands();
+    let [Cmd::ActivitiesAt(0, wide)] = sent[..] else {
         panic!("{sent:?}")
     };
     let at = |x| panel.runtime.find(x).expect("it is there");

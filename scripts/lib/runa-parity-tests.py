@@ -70,7 +70,7 @@ class Reports(unittest.TestCase):
 
     def test_missed_waits_and_exceptions_are_in_the_file(self):
         class Capture:
-            def __init__(self, name, *_, welcome=False):
+            def __init__(self, name, *_, welcome=False, scale=1):
                 self.name, self.failures = name, [f"{name}: locked"]
 
             def __enter__(self):
@@ -158,6 +158,8 @@ class Reports(unittest.TestCase):
         real = parity.Capture
 
         class Capture:
+            scale = 2
+
             def __init__(self, name, _, out, *__, **___):
                 self.name, self.out, self.failures = name, out, []
 
@@ -171,7 +173,7 @@ class Reports(unittest.TestCase):
                 pass
 
             def shot(self, state, *_):
-                Image.new("RGB", (1280, 800), "black").save(self.out / f"{state}.png")
+                Image.new("RGB", (2560, 1600), "black").save(self.out / f"{state}.png")
 
             def states(self):
                 real.folder(self)
@@ -193,6 +195,60 @@ class Reports(unittest.TestCase):
         self.assertTrue(status)
         self.assertIn("org.example key is not installed", saved)
         self.assertIn(saved.strip(), errors)
+
+
+class Scale(unittest.TestCase):
+    """Points and crops are logical; the pointer and the screenshots are in physical pixels."""
+
+    def test_the_pointer_goes_to_the_same_logical_place(self):
+        self.assertEqual(parity.physical((640, 16), 1), (640, 16))
+        self.assertEqual(parity.physical((640, 16), 2), (1280, 32))
+
+    def test_crops_cover_the_same_logical_place(self):
+        with tempfile.TemporaryDirectory() as directory:
+            out = Path(directory)
+            (out / "gtk").mkdir()
+            shot = Image.new("RGB", (40, 20), "black")
+            shot.paste((255, 255, 255), (4, 2, 24, 12))
+            shot.save(out / "gtk/state.png")
+            parity.cut(out, "element", "state", {"gtk": "2,1,10,5"}, 2)
+            with Image.open(out / "crops/gtk/element.png") as crop:
+                self.assertEqual((crop.size, crop.getextrema()), ((20, 10), ((255, 255),) * 3))
+
+    def test_the_welcome_pass_keeps_the_scale(self):
+        ran = []
+
+        def run(argv, **_):
+            ran.append(argv)
+            return mock.Mock(returncode=0, stdout="")
+
+        class Capture:
+            def __init__(self, *_, scale, **__):
+                self.failures = [] if scale == 2 else [f"scale is {scale}"]
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                pass
+
+            def states(self):
+                pass
+
+        with tempfile.TemporaryDirectory() as directory:
+            out = Path(directory)
+            for binary in ("tuna-compositor", "runa-tuna"):
+                (out / binary).touch()
+            argv = ["parity", directory, str(out / "runa-tuna"), "--out", str(out / "out"), "--scale", "2"]
+            with mock.patch.object(parity, "Capture", Capture), \
+                    mock.patch.object(parity, "elements", list), \
+                    mock.patch.object(parity, "missing_settings", list), \
+                    mock.patch.object(parity, "python_with_gtk", lambda: "python3"), \
+                    mock.patch.object(parity.subprocess, "run", run), \
+                    mock.patch.object(sys, "argv", argv):
+                self.assertFalse(parity.main())
+        welcome = next(argv for argv in ran if "--welcome" in argv)
+        self.assertEqual(welcome[welcome.index("--scale") + 1], "2.0")
 
 
 class Settings(unittest.TestCase):

@@ -16,11 +16,13 @@ use std::time::{Duration, Instant};
 
 use rune::Pixels;
 use rune::image::{ImageLimits, raster_rgba_contain, svg_rgba};
+use tuna_extension::tray::TrayIdentity;
 use tuna_shell_host::watcher::{
     Change, ItemInfo, ItemMethods, MenuNode, Toggle, WatcherBus, split_service,
 };
 
 use crate::session::Same;
+use crate::tray_identity::read_identity;
 
 /// More programs than this in the tray are left out.
 const MOST_ITEMS: usize = 32;
@@ -57,6 +59,8 @@ pub struct TrayItem {
     pub menu: Vec<TrayRow>,
     /// A double click does something.
     pub activates: bool,
+    /// For the extensions that stand for a program in the tray.
+    pub identity: TrayIdentity,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -144,6 +148,8 @@ struct Known {
     /// What the picture was made of.
     look: Look,
     icon: Picture,
+    /// What it calls itself, and its processes.
+    owner: (String, Vec<String>),
 }
 
 #[derive(Clone, Default, PartialEq)]
@@ -158,6 +164,8 @@ struct Items {
     known: HashMap<String, Known>,
     last: Vec<TrayItem>,
     next: u64,
+    /// To ask who an item belongs to.
+    session: Option<gio::DBusConnection>,
 }
 
 impl Items {
@@ -250,8 +258,10 @@ impl Items {
     }
 
     fn item(&mut self, bus: &WatcherBus, service: &str, info: &ItemInfo) -> TrayItem {
+        let session = &self.session;
         let known = self.known.entry(service.to_owned()).or_insert_with(|| {
             self.next += 1;
+            let owner = session.as_ref().map(|bus| read_identity(bus, service));
             Known {
                 id: self.next,
                 methods: bus.item_methods(service),
@@ -261,6 +271,7 @@ impl Items {
                 rows: Vec::new(),
                 look: Look::default(),
                 icon: Picture::default(),
+                owner: owner.unwrap_or_default(),
             }
         });
         if known.menu_path != info.menu_path || known.stale {
@@ -293,6 +304,11 @@ impl Items {
             icon: known.icon.clone(),
             menu: known.rows.clone(),
             activates: known.methods.activate,
+            identity: TrayIdentity {
+                id: known.owner.0.clone(),
+                title: info.title.clone(),
+                processes: known.owner.1.clone(),
+            },
         }
     }
 }
@@ -304,7 +320,10 @@ fn work(
     lists: &async_channel::Sender<Vec<TrayItem>>,
 ) {
     let mut bus = WatcherBus::new();
-    let mut items = Items::default();
+    let mut items = Items {
+        session: gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE).ok(),
+        ..Items::default()
+    };
     let (mut connected, mut watching, mut stale) = (false, false, true);
     loop {
         if !connected && bus.ensure() {

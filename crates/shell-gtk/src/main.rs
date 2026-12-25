@@ -265,6 +265,7 @@ mod thunderbolt;
 mod thunderbolt_indicator;
 mod transient;
 mod tray;
+mod tray_identity;
 mod tray_switch;
 mod uninstall;
 mod updates;
@@ -4605,7 +4606,6 @@ fn build(app: &adw::Application) {
             Rc::new(RefCell::new(Vec::new()));
         let break_push = break_queue.clone();
         let parental_controls = wellbeing::start(
-            app.upcast_ref(),
             wellbeing::ShellHooks {
                 post_notice: Rc::new(
                     move |title: String, body: String, urgent: bool, replaces: Option<u64>| {
@@ -4697,6 +4697,8 @@ fn build(app: &adw::Application) {
             },
             break_queue,
         );
+        let stop = parental_controls.shutdown;
+        app.connect_shutdown(move |_| stop());
         lock_ui.set_extension_request(parental_controls.request_extension);
         parental_controls.session_limits_enabled
     };
