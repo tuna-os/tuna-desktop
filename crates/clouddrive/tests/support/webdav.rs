@@ -26,6 +26,9 @@ pub const VERSIONS: &str = "/cloud/remote.php/dav/versions/alice-id/versions";
 /// Where Nextcloud has its sharing API.
 pub const SHARES: &str = "/cloud/ocs/v2.php/apps/files_sharing/api/v1/shares";
 
+/// Where Nextcloud searches for people and groups to share with.
+pub const SHAREES: &str = "/cloud/ocs/v2.php/apps/files_sharing/api/v1/sharees";
+
 /// One request, before its body is read.
 pub struct Received {
     pub method: String,
@@ -68,6 +71,9 @@ struct State {
     times: BTreeMap<String, String>,
     /// The shares of each path, as XML elements. `None` without the sharing app.
     shares: Option<BTreeMap<String, String>>,
+    /// What every search for recipients answers, as XML. `None` without the
+    /// sharing app.
+    sharees: Option<String>,
     log: Vec<Received>,
     rule: Option<Rule>,
 }
@@ -270,6 +276,32 @@ impl DavServer {
         all.insert(path.to_owned(), elements);
     }
 
+    /// Turns the sharee search on. Whatever is searched, it finds these: the
+    /// share type, id, display name and whether it matches exactly. As XML, in
+    /// the shape `tuna-nextcloud-share-probe` checks on a real server.
+    pub fn set_sharees(&self, sharees: &[(u32, &str, &str, bool)]) {
+        let list = |name: &str, group: bool, exact: bool| {
+            let elements: String = sharees
+                .iter()
+                .filter(|found| (found.0 == 1) == group && found.3 == exact)
+                .map(|(kind, id, label, _)| {
+                    format!(
+                        "<element><label>{label}</label><value><shareType>{kind}</shareType>\
+                         <shareWith>{id}</shareWith></value></element>"
+                    )
+                })
+                .collect();
+            format!("<{name}>{elements}</{name}>")
+        };
+        self.lock().sharees = Some(format!(
+            "<exact>{}{}</exact>{}{}",
+            list("users", false, true),
+            list("groups", true, true),
+            list("users", false, false),
+            list("groups", true, false),
+        ));
+    }
+
     /// What the version with this id holds, so that it can be restored.
     pub fn set_version_content(&self, id: &str, content: &str) {
         self.lock().contents.insert(id.to_owned(), content.into());
@@ -421,7 +453,21 @@ fn shares(request: &Received, query: &str, state: &State) -> Vec<u8> {
     ocs("200 OK", 200, shares.get(path).map_or("", String::as_str))
 }
 
+/// The answer of the sharee search.
+fn sharees(request: &Received, state: &State) -> Vec<u8> {
+    if request.method != "GET" || request.header("ocs-apirequest") != Some("true") {
+        return status("403 Forbidden");
+    }
+    match &state.sharees {
+        Some(found) => ocs("200 OK", 200, found),
+        None => ocs("404 Not Found", 998, ""),
+    }
+}
+
 fn handle(request: &Received, body: Vec<u8>, state: &mut State) -> Vec<u8> {
+    if request.target.starts_with(SHAREES) {
+        return sharees(request, state);
+    }
     if let Some(query) = request.target.strip_prefix(SHARES) {
         return shares(request, query, state);
     }

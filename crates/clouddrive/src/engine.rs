@@ -94,6 +94,18 @@ pub struct Share {
     pub name: Option<String>,
 }
 
+/// A person or group of the server that a file could be shared with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Recipient {
+    /// [`ShareKind::Person`] or [`ShareKind::Group`].
+    pub kind: ShareKind,
+    /// The server's id for it. Private and untrusted, as is the name: the
+    /// drive checks both.
+    pub id: String,
+    /// Its name for people to read.
+    pub name: String,
+}
+
 /// A share with what tells it apart from others, for changing or removing it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ListedShare {
@@ -200,6 +212,12 @@ pub trait Engine: Send + Sync {
 
     /// As [`shares`](Self::shares), with each share's id.
     fn listed_shares(&self, _path: &str) -> Result<Option<Vec<ListedShare>>, EngineError> {
+        Ok(None)
+    }
+
+    /// People and groups of the server that match `query`, those that match
+    /// exactly first, or `None` if the service offers no sharing. Read-only.
+    fn find_recipients(&self, _query: &str) -> Result<Option<Vec<Recipient>>, EngineError> {
         Ok(None)
     }
 
