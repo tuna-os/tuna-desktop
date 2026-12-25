@@ -58,6 +58,7 @@ mod shared {
     pub mod layout_mode;
     pub mod layout_tour;
     pub mod location;
+    pub mod lock_curtain_rules;
     pub mod logic;
     pub mod magnifier_sync;
     pub mod monitor_switch_rules;
@@ -116,15 +117,15 @@ use shared::{
     caffeine, captive_portal, client_grants, clipboard_rules, cloud_state, compass_windows,
     consent, default_agent, end_session, events, extensions, folders, gradia, hotplug_sniffer,
     i18n, ibus_lookup, idle_lock, input_aid_rules, introspect_forward, kbd_backlight, keybindings,
-    keyring_exchange, launcher_entries, layout_mode, layout_tour, location, logic, magnifier_sync,
-    monitor_switch_rules, mpris, network_secrets, pad_diagram, pad_osd_dbus, printers, privacy,
-    privacy_enforcer, privacy_portal, providers, quick_layout, remote_access_rules,
-    removable_media, rfkill, run_completion, screencast_recorder, screensaver, screenshot_rules,
-    screenshot_screens, screenshot_selection, shell_callers, shell_dbus, shortcut_consent,
-    shortcuts_overlay, sound_feedback, store, strip_focus_mode, strip_minimap_layout,
-    strip_position, strip_view, switcheroo, thunderbolt, tray_identity, tray_switch, uninstall,
-    updates, user_switch, weather, welcome_rules, wellbeing, window_attention, workspace_names,
-    wwan,
+    keyring_exchange, launcher_entries, layout_mode, layout_tour, location, lock_curtain_rules,
+    logic, magnifier_sync, monitor_switch_rules, mpris, network_secrets, pad_diagram, pad_osd_dbus,
+    printers, privacy, privacy_enforcer, privacy_portal, providers, quick_layout,
+    remote_access_rules, removable_media, rfkill, run_completion, screencast_recorder, screensaver,
+    screenshot_rules, screenshot_screens, screenshot_selection, shell_callers, shell_dbus,
+    shortcut_consent, shortcuts_overlay, sound_feedback, store, strip_focus_mode,
+    strip_minimap_layout, strip_position, strip_view, switcheroo, thunderbolt, tray_identity,
+    tray_switch, uninstall, updates, user_switch, weather, welcome_rules, wellbeing,
+    window_attention, workspace_names, wwan,
 };
 mod a11y;
 #[cfg(test)]
@@ -210,6 +211,13 @@ mod layout_guide;
 mod light;
 mod live_apps;
 mod lock;
+mod lock_bar;
+mod lock_keys;
+mod lock_notices;
+mod lock_options;
+mod lock_swipe;
+#[cfg(test)]
+mod lock_tests;
 /// What `screencast_recorder`, and the tests of `user_switch`, ask of the GTK
 /// shell's `lockdown.rs`.
 mod lockdown {

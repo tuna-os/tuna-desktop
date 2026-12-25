@@ -361,10 +361,10 @@ pub fn over(at: Rect4, size: (f32, f32)) -> PopupPlacement {
 }
 
 /// x, y, width and height on the surface.
-type Rect4 = [f32; 4];
+pub type Rect4 = [f32; 4];
 
 /// A key as it looks, over nothing: plain, for something else than a character, or on.
-fn cap(key: String, name: &str, special: bool, on: bool, accent: Color) -> El {
+pub fn cap(key: String, name: &str, special: bool, on: bool, accent: Color) -> El {
     let (rest, hover, press) = match (on, special) {
         (true, _) => (accent, accent, accent),
         (_, true) => (0x333333, 0x3e3e3e, 0x494949).srgb(),
@@ -401,11 +401,11 @@ impl Three for (u32, u32, u32) {
     }
 }
 
-fn letter(text: &str) -> El {
+pub fn letter(text: &str) -> El {
     shell::line(text, shell::type_scale(1.455, 700.0)).a11y_hidden()
 }
 
-fn accent(s: &Session) -> Color {
+pub fn accent(s: &Session) -> Color {
     hex(s.accent).unwrap_or(Color::srgb(0x3584e4))
 }
 
@@ -426,7 +426,7 @@ fn line(n: i32, count: i32, size: f32) -> f32 {
 }
 
 /// The keys of a level with their places: `KeyContainer`'s grid.
-fn level(keys: &Keyboard, size: (f32, f32)) -> Vec<(KeyRef, Rect4)> {
+pub fn level(keys: &Keyboard, size: (f32, f32)) -> Vec<(KeyRef, Rect4)> {
     let (placed, ratio) = place(keys.level(), keys.emoji_visible());
     let [x, y, width, height] = fit(ratio, size);
     let end = |at: f64, size: f64| cell(at) + cells(size);
@@ -524,7 +524,7 @@ fn letters(k: &Osk, keys: &Keyboard, size: (f32, f32)) -> El {
 }
 
 /// The face of a key.
-fn one(keys: &Keyboard, key: &Key, id: String, accent: Color) -> El {
+pub fn one(keys: &Keyboard, key: &Key, id: String, accent: Color) -> El {
     let latched = is_shift_key(key) && keys.latched();
     let modifier =
         key.action == Some(Action::Modifier) && key.keyval.is_some_and(|k| keys.modifier_active(k));

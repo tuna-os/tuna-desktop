@@ -8,7 +8,7 @@ use std::time::Duration;
 use jiff::civil::Date;
 use rune::Pixels;
 use tuna_auth_prompt::{Ask as Pick, DEFAULT_QUESTION};
-use tuna_shell_control::{DwellClick, PreviewInfo, Secret, WindowAction};
+use tuna_shell_control::{AuthService, DwellClick, PreviewInfo, Secret, WindowAction};
 use tuna_shell_host::fuzzy;
 
 use crate::audio_selection_service::Device;
@@ -23,6 +23,7 @@ use crate::input::{InputState, Request};
 use crate::keynav::Place;
 use crate::launcher::{Do, View};
 use crate::launcher_entries::{Entry as Marks, app_key};
+use crate::lock_notices::LockNotice;
 use crate::lock_notifications::MediaAction;
 use crate::monitors;
 use crate::network_agent::WifiSecret;
@@ -183,6 +184,8 @@ pub struct LockView {
     pub name: String,
     /// Says how to go on, once nobody has done anything for a while.
     pub hint: bool,
+    /// What it says then, if the way chosen last has words of its own.
+    pub hint_text: Option<&'static str>,
     /// What is asked for, such as "Password".
     pub question: String,
     /// The answer isn't to be seen.
@@ -195,11 +198,31 @@ pub struct LockView {
     pub message: Option<(String, bool)>,
     /// Asked by other means than typing.
     pub ask: Option<Pick>,
+    /// Web login waits for its outcome: only Cancel does something.
+    pub loading: bool,
+    /// The ways to answer, and the one in use. One alone is no choice.
+    pub ways: Vec<AuthService>,
+    pub way: AuthService,
+    /// The fingerprint reader listens beside the question.
+    pub fingerprint: bool,
     /// Another user can log in beside this one.
     pub other_user: bool,
+    /// The user's picture.
+    pub picture: Icon,
+    /// What the settings let everybody see.
+    pub notices: Vec<LockNotice>,
+    pub players: Vec<Player>,
+    /// What the power button offers here.
+    pub power: Vec<PowerAction>,
+    /// The question before the computer goes off.
+    pub ending: Option<Dialog>,
+    /// Somebody uses a screen that is touched.
+    pub touch: bool,
     /// Counts how often what was typed had to go, and answers were wrong.
     pub clears: u32,
     pub wiggles: u32,
+    /// How often the message is to be shaken.
+    pub shakes: u32,
 }
 
 impl Default for LockView {
@@ -210,13 +233,25 @@ impl Default for LockView {
             date: String::new(),
             name: String::new(),
             hint: false,
+            hint_text: None,
             question: DEFAULT_QUESTION.into(),
             secret: true,
             open: true,
             back: false,
             message: None,
             ask: None,
+            loading: false,
+            ways: Vec::new(),
+            way: AuthService::Password,
+            fingerprint: false,
             other_user: false,
+            picture: Icon::Missing,
+            notices: Vec::new(),
+            players: Vec::new(),
+            power: Vec::new(),
+            ending: None,
+            touch: false,
+            shakes: 0,
             clears: 0,
             wiggles: 0,
         }
@@ -770,7 +805,11 @@ pub enum Cmd {
     PromptTyped(bool),
     /// Picks something the lock screen offers.
     Choose(String),
+    /// Answers in another way.
+    UseWay(AuthService),
     ClosePrompt,
+    /// Goes back to the clock, whatever is asked.
+    ShowClock,
     /// Cancels a [`Prompt`].
     Refuse(u64),
     /// Answers a question for permission.

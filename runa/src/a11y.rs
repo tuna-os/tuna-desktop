@@ -201,6 +201,15 @@ pub fn name<T: 'static>(surface: &OverlayHandle<T>, name: &'static str) {
     surface.update(move |_, tx| tx.set_title(name));
 }
 
+/// The switches' names, whether they are on and whether they can be changed, in their order.
+pub fn switches(s: &Session) -> impl Iterator<Item = (usize, String, Access)> {
+    let access = s.access.iter().copied().enumerate();
+    SWITCHES
+        .iter()
+        .zip(access)
+        .map(|((label, ..), (i, a))| (i, tr(label), a))
+}
+
 const WIDTH: f32 = 280.0;
 const PADDING: f32 = 6.0;
 
@@ -214,10 +223,9 @@ pub fn menu_size(s: &Session) -> (f32, f32) {
 /// GNOME's accessibility menu.
 pub fn menu(m: &MenuState, cx: &mut Cx<MenuState>) -> El {
     shell::focus_ring(cx);
-    let access = m.session.access.iter().enumerate();
-    let rows = SWITCHES.iter().zip(access).map(|((label, ..), (i, a))| {
+    let rows = switches(&m.session).map(|(i, label, a)| {
         let on = a.on();
-        let row = shell::window_menu_row(&format!("access-{i}"), &tr(label), a.can_change(), on)
+        let row = shell::window_menu_row(&format!("access-{i}"), &label, a.can_change(), on)
             .role("menuitemcheckbox")
             .checked(on)
             .on_press(move |m: &mut MenuState| m.cmds.send(Cmd::FlipAccess(i)));

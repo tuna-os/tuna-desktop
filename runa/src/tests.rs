@@ -192,13 +192,13 @@ impl<T: 'static> Surface<T> {
         std::iter::from_fn(|| self.sent.try_recv().ok()).collect()
     }
 
-    fn answers(&self) -> Vec<Typed> {
+    pub(crate) fn answers(&self) -> Vec<Typed> {
         let answers = std::iter::from_fn(|| self.answers.try_recv().ok());
         answers.map(Typed::from).collect()
     }
 
     /// What a click answers, without a command.
-    fn click_to_answer(&mut self, key: &str) -> Vec<Typed> {
+    pub(crate) fn click_to_answer(&mut self, key: &str) -> Vec<Typed> {
         assert_eq!(self.click(key), []);
         self.answers()
     }
@@ -807,7 +807,7 @@ pub(crate) fn locked(lock: LockView) -> Session {
     }
 }
 
-fn asked() -> LockView {
+pub(crate) fn asked() -> LockView {
     LockView {
         prompt: true,
         ..Default::default()
@@ -820,7 +820,9 @@ pub(crate) fn lock_screen(view: LockView) -> Surface<LockScreen> {
         screen.set(session);
         screen
     };
-    Surface::new(make, lock::view, (1280.0, 800.0), locked(view))
+    let mut surface = Surface::new(make, lock::view, (1280.0, 800.0), locked(view));
+    surface.runtime.on_key = Some(lock::key);
+    surface
 }
 
 impl Surface<LockScreen> {
@@ -842,8 +844,13 @@ impl Surface<LockScreen> {
         self.settle();
     }
 
+    /// Whether something gets the keys.
     pub(crate) fn follow(&mut self, view: LockView) -> bool {
-        let focus = self.runtime.state.set(Arc::new(locked(view)));
+        self.turn(locked(view)).is_some()
+    }
+
+    pub(crate) fn turn(&mut self, s: Session) -> Option<&'static str> {
+        let focus = self.runtime.state.set(Arc::new(s));
         self.redraw();
         focus
     }
