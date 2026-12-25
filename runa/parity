@@ -25,6 +25,7 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 from pathlib import Path
 
 RUNA = Path(__file__).resolve().parent
@@ -232,9 +233,19 @@ class Capture:
             self.key("super")
             self.overview(True)
 
-    def shot(self, state, settle=1.2):
+    def shot(self, state, settle=1.2, still=True):
+        """A picture after `settle` seconds, and once nothing moves. What animates takes its time on
+        a slow computer; what goes away by itself isn't waited for."""
         time.sleep(settle)
-        self.run("scrot", "-o", str(self.out / f"{state}.png"))
+        file = self.out / f"{state}.png"
+        self.run("scrot", "-o", str(file))
+        until = time.monotonic() + 4
+        while still and time.monotonic() < until:
+            before = file.read_bytes()
+            time.sleep(0.3)
+            self.run("scrot", "-o", str(file))
+            if file.read_bytes() == before:
+                break
         (self.out / f"{state}.json").write_text(json.dumps(self.session.state(), indent=1))
 
     def states(self):
@@ -289,7 +300,7 @@ class Capture:
         self.overview(False)
         time.sleep(0.6)
         self.key("super+Page_Down")
-        self.shot("15-workspace-popup", 0.45)
+        self.shot("15-workspace-popup", 0.45, still=False)
         time.sleep(1)
         self.key("super+Page_Up")
         time.sleep(1.5)
@@ -642,7 +653,7 @@ time.sleep(60)
         self.key("super+Page_Down")
         time.sleep(0.4)
         self.key("super+Page_Down")
-        self.shot("104-workspaces-in-a-column", 0.3)
+        self.shot("104-workspaces-in-a-column", 0.3, still=False)
         time.sleep(1)
         self.key("super+Page_Up")
         time.sleep(1.5)
@@ -989,8 +1000,10 @@ time.sleep(60)
         time.sleep(0.5)
 
     def layer(self, namespace):
-        layer = next((l for l in self.session.state()["layers"] if l["namespace"] == namespace), None)
-        return layer and layer["rect"]
+        def find():
+            layers = self.session.state()["layers"]
+            return next((l["rect"] for l in layers if l["namespace"] == namespace), None)
+        return wait_for(find, 8)
 
     def layer_right_end(self, namespace):
         """The middle of a dash's last item, Show Apps."""
@@ -1068,6 +1081,7 @@ def main():
                 finally:
                     failures.extend(c.failures)
         except Exception as error:  # reported below: the other side goes on
+            traceback.print_exc()
             failures.append(f"{name}: {error}")
 
     sides = [threading.Thread(target=capture, args=side)
