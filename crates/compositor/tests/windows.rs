@@ -122,6 +122,8 @@ struct Client {
     toplevel: Option<XdgToplevel>,
     keyboard: Option<WlKeyboard>,
     pointer: Option<WlPointer>,
+    /// Every `wl_output` global, for requests that name an output.
+    wl_outputs: Vec<wayland_client::protocol::wl_output::WlOutput>,
     /// Bound by the tests that need it, once the seat has touch.
     touch: Option<wayland_client::protocol::wl_touch::WlTouch>,
     /// `wl_touch` downs, motions and ups ('d', 'm', 'u') with their slot.
@@ -233,6 +235,9 @@ impl Dispatch<WlRegistry, ()> for Client {
         } = event
         {
             match interface.as_str() {
+                "wl_output" => {
+                    state.wl_outputs.push(registry.bind(name, 1, qh, ()));
+                }
                 "wl_compositor" => {
                     state.compositor =
                         Some(registry.bind::<WlCompositor, _, _>(name, version.min(6), qh, ()));
@@ -437,6 +442,7 @@ impl Dispatch<XdgPopup, ()> for Client {
 }
 
 wayland_client::delegate_noop!(Client: ignore XdgPositioner);
+wayland_client::delegate_noop!(Client: ignore wayland_client::protocol::wl_output::WlOutput);
 
 impl Dispatch<XdgToplevel, ()> for Client {
     fn event(
@@ -27377,4 +27383,738 @@ fn mosaic_events_leave_out_what_happens_while_locked() {
     assert_eq!(o.tick(), []);
     o.locked = false;
     assert_eq!(o.tick(), []);
+}
+
+/// ADR 0019 slice 3: with `workspaces-only-on-primary` off every output has
+/// a strip of its own, with its own view. Unplugging a secondary and turning
+/// the setting on gather its columns on the primary, and lose none.
+#[test]
+fn each_output_keeps_its_own_strip_and_offset() {
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(false);
+    f.comp.state.add_output("secondary", None, 1024, 768);
+    f.comp.state.set_output_location("secondary", (1280, 0));
+    let policy = |only_on_primary| tuna_shell_control::WorkspacePolicy {
+        only_on_primary,
+        ..Default::default()
+    };
+    f.manager
+        .apply_workspace_policy(&mut f.comp.state, policy(false));
+    let (conn_d, mut queue_d, mut client_d) = connect(&mut f.comp);
+    map_toplevel(&mut f.comp, &conn_d, &mut queue_d, &mut client_d, "delta");
+    f.manager.reconcile(&mut f.comp.state);
+    let id_d = f
+        .manager
+        .model()
+        .windows()
+        .find(|w| w.title == "delta")
+        .unwrap()
+        .id;
+    for id in [f.id_c, id_d] {
+        assert!(f.manager.window_action(
+            &mut f.comp.state,
+            id,
+            tuna_shell_control::WindowAction::MoveToMonitor {
+                direction: tuna_shell_control::Direction::Right,
+            },
+        ));
+    }
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    f.manager.reconcile(&mut f.comp.state);
+
+    // Each output's columns on the active workspace, and its offset.
+    let strip = |f: &ThreeFixture, output: &str| -> (Vec<u64>, f64) {
+        let active = f.manager.model().active_workspace();
+        let strips = f.manager.strips_summary();
+        let Some(strip) = strips
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["output"] == output && s["workspace"] == active)
+        else {
+            return (Vec::new(), 0.0);
+        };
+        let ids = strip["columns"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|column| column.as_array().unwrap())
+            .map(|id| id.as_u64().unwrap())
+            .collect();
+        (ids, strip["offset"].as_f64().unwrap())
+    };
+    let (a, b, c) = (f.id_a, f.id_b, f.id_c);
+    assert_eq!(strip(&f, "tuna-0").0, [a, b]);
+    assert_eq!(strip(&f, "secondary").0, [c, id_d]);
+
+    // A drag released over another output goes back where it was.
+    let pos = start_strip_drag(&mut f, a);
+    f.manager
+        .pointer_motion(&mut f.comp.state, (1800.0, pos.y + 300.0).into(), 12);
+    f.manager
+        .pointer_button(&mut f.comp.state, BTN_LEFT, false, 13);
+    release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    assert!(!f.manager.grab_active());
+    assert_eq!(strip(&f, "tuna-0").0, [a, b]);
+    assert_eq!(strip(&f, "secondary").0, [c, id_d]);
+    f.manager.set_motion_allowed(false);
+
+    // Full-width columns overflow both strips.
+    for id in [a, b, c, id_d] {
+        assert!(f.manager.focus(&mut f.comp.state, Some(id)));
+        chord3(&mut f, &[SUPER_LEFT_KEYCODE, F_KEYCODE]);
+    }
+    let primary = strip(&f, "tuna-0").1;
+    let secondary = strip(&f, "secondary").1;
+    assert!(primary > 0.0 && secondary > 0.0, "{primary} {secondary}");
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, HOME_KEYCODE]);
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(strip(&f, "secondary").1, 0.0);
+    assert_eq!(f.manager.strip_offset(), 0.0, "the focused strip");
+    assert_eq!(strip(&f, "tuna-0").1, primary);
+    assert!(f.manager.geometry(c).unwrap().loc.x >= 1280);
+
+    let home = f.manager.model().active_workspace();
+    assert!(f.manager.switch_relative(&mut f.comp.state, 1));
+    f.manager.reconcile(&mut f.comp.state);
+    assert!(f.manager.switch_workspace(&mut f.comp.state, home));
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(strip(&f, "tuna-0").1, primary);
+    assert_eq!(strip(&f, "secondary").1, 0.0);
+
+    f.manager
+        .apply_workspace_policy(&mut f.comp.state, policy(true));
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(strip(&f, "tuna-0").0, [a, b, c, id_d]);
+    assert!(strip(&f, "secondary").0.is_empty());
+    f.manager
+        .apply_workspace_policy(&mut f.comp.state, policy(false));
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(strip(&f, "tuna-0").0, [a, b]);
+    assert_eq!(strip(&f, "secondary").0, [c, id_d]);
+
+    assert!(f.comp.state.remove_output("secondary"));
+    f.manager.reapply_derived_layouts(&mut f.comp.state);
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(strip(&f, "tuna-0").0, [a, b, c, id_d]);
+    assert!(f.manager.geometry(c).unwrap().size.w < 1280);
+}
+
+/// Three windows, a 1024x768 `secondary` to the right of the 1280 px
+/// primary, and `workspaces-only-on-primary` off.
+fn two_output_windows() -> ThreeFixture {
+    use smithay::output::{Mode, Output, PhysicalProperties, Subpixel};
+    let mut f = three_windows();
+    f.manager.set_motion_allowed(false);
+    let output = Output::new(
+        "secondary".into(),
+        PhysicalProperties {
+            size: (0, 0).into(),
+            subpixel: Subpixel::Unknown,
+            make: "Tuna Desktop".into(),
+            model: "Test".into(),
+        },
+    );
+    output.change_current_state(
+        Some(Mode {
+            size: (1024, 768).into(),
+            refresh: 60_000,
+        }),
+        None,
+        None,
+        Some((1280, 0).into()),
+    );
+    output.create_global::<tuna_compositor::State>(&f.comp.display.handle());
+    f.comp
+        .state
+        .add_output("secondary", Some(output), 1024, 768);
+    f.comp.state.set_output_location("secondary", (1280, 0));
+    f.manager.apply_workspace_policy(
+        &mut f.comp.state,
+        tuna_shell_control::WorkspacePolicy {
+            only_on_primary: false,
+            ..Default::default()
+        },
+    );
+    f
+}
+
+/// The windows of each column of `output`'s strip on the active workspace.
+fn output_columns(f: &ThreeFixture, output: &str) -> Vec<Vec<u64>> {
+    let active = f.manager.model().active_workspace();
+    f.manager
+        .strips_summary()
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["output"] == output && s["workspace"] == active)
+        .map(|strip| serde_json::from_value(strip["columns"].clone()).unwrap())
+        .unwrap_or_default()
+}
+
+fn move_right(f: &mut ThreeFixture, id: u64) {
+    assert!(f.manager.window_action(
+        &mut f.comp.state,
+        id,
+        tuna_shell_control::WindowAction::MoveToMonitor {
+            direction: tuna_shell_control::Direction::Right,
+        },
+    ));
+}
+
+#[test]
+fn held_drift_stops_at_the_ends_of_a_secondary_strip() {
+    let mut f = two_output_windows();
+    let ids = [f.id_a, f.id_b, f.id_c];
+    for id in ids {
+        move_right(&mut f, id);
+    }
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    assert_eq!(output_columns(&f, "secondary").len(), 3);
+    for id in ids {
+        assert!(f.manager.focus(&mut f.comp.state, Some(id)));
+        chord3(&mut f, &[SUPER_LEFT_KEYCODE, F_KEYCODE]);
+    }
+    let end = f.manager.strip_offset();
+    assert!(end > 0.0);
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+    f.manager.set_motion_allowed(true);
+    while f.manager.step_strip_view(1.0 / 60.0) {}
+    assert_eq!(f.manager.strip_offset(), 0.0);
+    for (keycode, due) in [(RIGHT_BRACE_KEYCODE, end), (LEFT_BRACE_KEYCODE, 0.0)] {
+        hold_drift(&mut f, keycode);
+        drift_frames(&mut f, 400);
+        release(&mut f.manager, &mut f.comp, keycode);
+        release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+        while f.manager.step_strip_view(1.0 / 60.0) {}
+        assert_offset(&f, due);
+    }
+}
+
+#[test]
+fn a_floating_window_dropped_on_another_output_joins_that_strip() {
+    const BTN_RIGHT: u32 = BTN_LEFT + 1;
+    let mut f = two_output_windows();
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    let a = f.id_a;
+    assert!(f.manager.toggle_strip_float(&mut f.comp.state, a));
+    let drag = |f: &mut ThreeFixture, to: (f64, f64), into_strip: bool| {
+        let rect = f.manager.geometry(a).unwrap();
+        let from = (f64::from(rect.loc.x + 60), f64::from(rect.loc.y + 25));
+        assert!(f.manager.focus(&mut f.comp.state, Some(a)));
+        f.manager.pointer_motion(&mut f.comp.state, from.into(), 10);
+        press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+        f.manager
+            .pointer_button(&mut f.comp.state, BTN_LEFT, true, 11);
+        f.manager.pointer_motion(&mut f.comp.state, to.into(), 12);
+        if into_strip {
+            f.manager
+                .pointer_button(&mut f.comp.state, BTN_RIGHT, true, 13);
+            f.manager
+                .pointer_button(&mut f.comp.state, BTN_RIGHT, false, 14);
+        }
+        f.manager
+            .pointer_button(&mut f.comp.state, BTN_LEFT, false, 15);
+        release(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+        assert!(!f.manager.grab_active());
+        f.manager.reconcile(&mut f.comp.state);
+    };
+    drag(&mut f, (1700.0, 300.0), false);
+    assert_eq!(f.manager.strip_floated(a), Some(true));
+    assert!(f.manager.geometry(a).unwrap().loc.x >= 1280);
+    drag(&mut f, (1800.0, 400.0), true);
+    assert_eq!(f.manager.strip_floated(a), Some(false));
+    assert_eq!(output_columns(&f, "secondary"), [[a]]);
+    assert_eq!(output_columns(&f, "tuna-0"), [[f.id_b], [f.id_c]]);
+}
+
+#[test]
+fn a_late_float_restores_the_view_of_the_strip_it_opened_in() {
+    let mut f = two_output_windows();
+    let value = gio::glib::Variant::parse(
+        Some(gio::glib::VariantTy::new("aa{sv}").unwrap()),
+        "[{'app-id': <'org.tuna.Big'>, 'open-floating': <true>}]",
+    )
+    .unwrap();
+    f.manager
+        .set_window_rules(WindowRules::from_raw(&value.get::<Vec<_>>().unwrap()).0);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    for id in [f.id_c, f.id_b] {
+        assert!(f.manager.focus(&mut f.comp.state, Some(id)));
+    }
+    let offset = f.manager.strip_offset();
+    assert!(offset > 0.0);
+    f.manager
+        .pointer_motion(&mut f.comp.state, (1700.0, 300.0).into(), 10);
+
+    let (conn, mut queue, mut client) = connect(&mut f.comp);
+    let qh = queue.handle();
+    let surface = client.compositor.as_ref().unwrap().create_surface(&qh, ());
+    let base = client.xdg_base.as_ref().unwrap();
+    let xdg_surface = base.get_xdg_surface(&surface, &qh, ());
+    let toplevel = xdg_surface.get_toplevel(&qh, ());
+    client.xdg_surface = Some(xdg_surface);
+    sync_client(&mut f.comp, &conn, &mut queue, &mut client);
+    f.manager.reconcile(&mut f.comp.state);
+    // It opened where the pointer is, and the user went back.
+    assert_eq!(output_columns(&f, "secondary").len(), 1);
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_b)));
+    assert_eq!(f.manager.strip_offset(), offset);
+
+    toplevel.set_app_id("org.tuna.Big".to_owned());
+    surface.commit();
+    sync_client(&mut f.comp, &conn, &mut queue, &mut client);
+    f.manager.reconcile(&mut f.comp.state);
+    assert!(output_columns(&f, "secondary").is_empty());
+    assert_eq!(f.manager.strip_offset(), offset);
+}
+
+#[test]
+fn layout_events_see_the_columns_of_every_output() {
+    let mut f = two_output_windows();
+    let c = f.id_c;
+    move_right(&mut f, c);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+    let mut events = tuna_compositor::layout_events::LayoutEvents::default();
+    let mut observe = |f: &mut ThreeFixture| {
+        f.manager.reconcile(&mut f.comp.state);
+        events.observe(f.manager.layout_snapshot())
+    };
+    assert_eq!(observe(&mut f), []);
+    assert!(f.manager.focus(&mut f.comp.state, Some(c)));
+    assert_eq!(observe(&mut f), [LayoutEvent::ColumnFocused]);
+}
+
+#[test]
+fn a_fullscreen_request_for_another_output_moves_the_column_there() {
+    let mut f = two_output_windows();
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    let (a, b, c) = (f.id_a, f.id_b, f.id_c);
+    assert!(f.manager.focus(&mut f.comp.state, Some(b)));
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, I_KEYCODE]);
+    assert_eq!(output_columns(&f, "tuna-0"), [vec![a], vec![b, c]]);
+
+    let secondary = Rectangle::new((1280, 0).into(), (1024, 768).into());
+    // A member of a shared column, then a lone one.
+    for (id, first) in [(b, true), (a, false)] {
+        let (conn, queue, client) = if first {
+            (&f.conn_b, &mut f.queue_b, &mut f.client_b)
+        } else {
+            (&f.conn_a, &mut f.queue_a, &mut f.client_a)
+        };
+        sync_client(&mut f.comp, conn, queue, client);
+        let top = client.toplevel.as_ref().unwrap().clone();
+        top.set_fullscreen(client.wl_outputs.first());
+        sync_client(&mut f.comp, conn, queue, client);
+        f.manager.reconcile(&mut f.comp.state);
+        assert_eq!(f.manager.geometry(id), Some(secondary));
+        assert!(output_columns(&f, "secondary").contains(&vec![id]));
+
+        top.unset_fullscreen();
+        let (conn, queue, client) = if first {
+            (&f.conn_b, &mut f.queue_b, &mut f.client_b)
+        } else {
+            (&f.conn_a, &mut f.queue_a, &mut f.client_a)
+        };
+        sync_client(&mut f.comp, conn, queue, client);
+        f.manager.reconcile(&mut f.comp.state);
+        assert!(output_columns(&f, "secondary").contains(&vec![id]));
+        assert!(f.manager.geometry(id).unwrap().loc.x >= 1280);
+    }
+    assert_eq!(output_columns(&f, "tuna-0"), [[c]]);
+    assert_eq!(output_columns(&f, "secondary"), [[b], [a]]);
+
+    // A window opened under the pointer joins that output's strip.
+    f.manager
+        .pointer_motion(&mut f.comp.state, (1700.0, 300.0).into(), 20);
+    let (conn, mut queue, mut client) = connect(&mut f.comp);
+    map_toplevel(&mut f.comp, &conn, &mut queue, &mut client, "delta");
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(output_columns(&f, "tuna-0"), [[c]]);
+    assert_eq!(output_columns(&f, "secondary").len(), 3);
+}
+
+/// Fractions of the view are of the strip's own output: the swipe speed of
+/// the active one, and the hover limit of the one under the pointer.
+#[test]
+fn fractions_of_the_view_use_the_strips_own_output() {
+    let mut f = two_output_windows();
+    let (a, b, c) = (f.id_a, f.id_b, f.id_c);
+    move_right(&mut f, b);
+    move_right(&mut f, c);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    // Two columns wider than half of the secondary, so that it scrolls.
+    for id in [b, c] {
+        assert!(f.manager.focus(&mut f.comp.state, Some(id)));
+        chord3(&mut f, &[SUPER_LEFT_KEYCODE, R_KEYCODE]);
+    }
+    let needed = f.manager.strip_offset();
+    assert!(needed > 0.0);
+    f.manager
+        .set_strip_border(&mut f.comp.state, strip_border(8));
+    assert_eq!(f.manager.strip_touch_units(&f.comp.state), 1200.0 / 1024.0);
+    f.manager
+        .set_strip_border(&mut f.comp.state, strip_border(0));
+
+    assert!(f.manager.focus(&mut f.comp.state, Some(b)));
+    let needed = needed - f.manager.strip_offset();
+    assert!(f.manager.focus(&mut f.comp.state, Some(a)));
+    f.manager.set_focus_policy(policy(FocusMode::Sloppy));
+    // Within reach on a 1280 px view, not on a 1024 px one.
+    f.manager.set_strip_hover_max_scroll(needed / 1150.0);
+    let over_c = f.manager.geometry(c).unwrap().loc + Point::from((20, 100));
+    assert!(over_c.x < 2304, "{over_c:?}");
+    f.manager
+        .pointer_motion(&mut f.comp.state, over_c.to_f64(), 20);
+    assert_eq!(f.manager.model().focused(), Some(a));
+}
+
+/// Full-width columns on both outputs: alpha and delta on the primary, beta
+/// and gamma on the secondary. Returns delta's id and its client.
+fn two_overflowing_strips() -> (ThreeFixture, u64, (Connection, EventQueue<Client>, Client)) {
+    let mut f = two_output_windows();
+    let (b, c) = (f.id_b, f.id_c);
+    move_right(&mut f, b);
+    move_right(&mut f, c);
+    let (conn, mut queue, mut client) = connect(&mut f.comp);
+    map_toplevel(&mut f.comp, &conn, &mut queue, &mut client, "delta");
+    f.manager.reconcile(&mut f.comp.state);
+    let d = f
+        .manager
+        .model()
+        .windows()
+        .find(|w| w.title == "delta")
+        .unwrap()
+        .id;
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    assert_eq!(output_columns(&f, "tuna-0"), [[f.id_a], [d]]);
+    assert_eq!(output_columns(&f, "secondary"), [[f.id_b], [f.id_c]]);
+    for id in [f.id_a, d, f.id_b, f.id_c] {
+        assert!(f.manager.focus(&mut f.comp.state, Some(id)));
+        chord3(&mut f, &[SUPER_LEFT_KEYCODE, F_KEYCODE]);
+    }
+    (f, d, (conn, queue, client))
+}
+
+/// The view offset of `output`'s strip on the active workspace.
+fn output_offset(f: &ThreeFixture, output: &str) -> f64 {
+    let active = f.manager.model().active_workspace();
+    f.manager
+        .strips_summary()
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["output"] == output && s["workspace"] == active)
+        .and_then(|strip| strip["offset"].as_f64())
+        .unwrap()
+}
+
+/// Draw enough frames for edge scrolling to start and reach the strip's end.
+fn edge_frames(f: &mut ThreeFixture) {
+    for _ in 0..200 {
+        f.manager.step_strip_view_with_pointer_dt(0.0, 0.05);
+    }
+}
+
+#[test]
+fn a_client_drag_scrolls_only_the_strip_of_the_output_it_is_over() {
+    let (mut f, d, _client) = two_overflowing_strips();
+    assert!(f.manager.focus(&mut f.comp.state, Some(d)));
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_c)));
+    let primary = output_offset(&f, "tuna-0");
+    let secondary = output_offset(&f, "secondary");
+    assert!(primary > 0.0 && secondary > 0.0, "{primary} {secondary}");
+    let drag = |f: &mut ThreeFixture, x: f64| {
+        f.manager
+            .pointer_motion(&mut f.comp.state, (x, 400.0).into(), 20);
+        f.manager.set_client_dnd_edge(&f.comp.state, true);
+        edge_frames(f);
+    };
+    // The middle of the primary is at no edge of either strip.
+    drag(&mut f, 600.0);
+    assert_eq!(output_offset(&f, "secondary"), secondary);
+    assert_eq!(output_offset(&f, "tuna-0"), primary);
+    // The primary's left edge scrolls the primary's, focused or not.
+    drag(&mut f, 2.0);
+    assert_eq!(output_offset(&f, "tuna-0"), 0.0);
+    assert_eq!(output_offset(&f, "secondary"), secondary);
+}
+
+#[test]
+fn a_strip_move_over_another_output_scrolls_no_strip() {
+    let (mut f, d, _client) = two_overflowing_strips();
+    let a = f.id_a;
+    // Alpha, the first column: there is room to scroll toward the right.
+    assert!(f.manager.focus(&mut f.comp.state, Some(d)));
+    assert!(f.manager.focus(&mut f.comp.state, Some(a)));
+    let primary = output_offset(&f, "tuna-0");
+    let secondary = output_offset(&f, "secondary");
+    let pos = start_strip_drag(&mut f, a);
+    f.manager
+        .pointer_motion(&mut f.comp.state, (1800.0, pos.y + 300.0).into(), 12);
+    edge_frames(&mut f);
+    assert_eq!(output_offset(&f, "tuna-0"), primary);
+    assert_eq!(output_offset(&f, "secondary"), secondary);
+}
+
+#[test]
+fn a_swipe_ends_when_another_outputs_strip_gets_the_focus() {
+    let (mut f, d, _client) = two_overflowing_strips();
+    assert!(f.manager.focus(&mut f.comp.state, Some(d)));
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_b)));
+    let primary = output_offset(&f, "tuna-0");
+    assert!(primary > 0.0);
+    assert_eq!(output_offset(&f, "secondary"), 0.0);
+    assert!(f
+        .manager
+        .strip_swipe_begin(&mut f.comp.state, 1000, SwipeTuning::default()));
+    assert!(f.manager.focus(&mut f.comp.state, Some(d)));
+    f.manager.strip_swipe_update(&mut f.comp.state, 10.0, 1010);
+    assert_eq!(output_offset(&f, "tuna-0"), primary);
+    f.manager.strip_swipe_end(&mut f.comp.state, 1020);
+    assert!(!f.manager.strip_swiping());
+    assert_eq!(output_offset(&f, "tuna-0"), primary);
+    assert_eq!(output_offset(&f, "secondary"), 0.0);
+    assert_eq!(f.manager.model().focused(), Some(d));
+}
+
+#[test]
+fn a_finger_scrolls_the_strip_of_the_window_it_is_on() {
+    let (mut f, d, _client) = two_overflowing_strips();
+    f.manager.set_touch_capability(&mut f.comp.state, true);
+    assert!(f.manager.focus(&mut f.comp.state, Some(d)));
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_b)));
+    let primary = output_offset(&f, "tuna-0");
+    press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    f.manager
+        .touch_down(&mut f.comp.state, 0, (1700.0, 300.0).into(), 1000);
+    // The focus moves to the primary before the finger does.
+    assert!(f.manager.focus(&mut f.comp.state, Some(d)));
+    strip_touch_move(&mut f, 1500.0, 300.0, 1010);
+    assert!(output_offset(&f, "secondary") > 0.0);
+    assert_eq!(output_offset(&f, "tuna-0"), primary);
+}
+
+#[test]
+fn the_primarys_edge_preview_stays_with_the_focus_on_another_output() {
+    let mut f = two_output_windows();
+    let (conn, mut queue, mut client) = connect(&mut f.comp);
+    map_toplevel(&mut f.comp, &conn, &mut queue, &mut client, "delta");
+    f.manager.reconcile(&mut f.comp.state);
+    let d = f
+        .manager
+        .model()
+        .windows()
+        .find(|w| w.title == "delta")
+        .unwrap()
+        .id;
+    move_right(&mut f, d);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+    f.manager.step_strip_view(0.0);
+    let shown = edge_preview_at(&mut f, (1279.0, 400.0));
+    assert_eq!(shown.map(|preview| preview.0), Some(f.id_c));
+    assert!(f.manager.focus(&mut f.comp.state, Some(d)));
+    f.manager.step_strip_view(0.0);
+    assert_eq!(edge_preview_at(&mut f, (1279.0, 400.0)), shown);
+}
+
+/// A cancelled move puts its own strip back at once, though the focus is
+/// on another output's strip by then.
+#[test]
+fn a_cancelled_strip_move_leaves_its_strip_drawn_where_it_was() {
+    let (mut f, d, _client) = two_overflowing_strips();
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_b)));
+    assert!(f.manager.focus(&mut f.comp.state, Some(d)));
+    f.manager.set_motion_allowed(true);
+    while f.manager.step_strip_view(1.0 / 60.0) {}
+    let offset = f.manager.strip_offset();
+    let pos = start_strip_drag(&mut f, d);
+    f.manager
+        .pointer_motion(&mut f.comp.state, (2.0, pos.y + 300.0).into(), 12);
+    edge_frames(&mut f);
+    assert!(f.manager.strip_offset() < offset);
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_b)));
+    assert!(f.manager.cancel_strip_pointer(&mut f.comp.state));
+    assert_eq!(output_offset(&f, "tuna-0"), offset);
+    assert_eq!(
+        strip_drawn_geometry(&f.manager, d),
+        f.manager.geometry(d),
+        "drawn where it is, with no spring back"
+    );
+}
+
+#[test]
+fn a_cancelled_finger_scroll_gives_its_own_strip_its_view_back() {
+    let (mut f, d, _client) = two_overflowing_strips();
+    f.manager.set_touch_capability(&mut f.comp.state, true);
+    assert!(f.manager.focus(&mut f.comp.state, Some(d)));
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_b)));
+    press(&mut f.manager, &mut f.comp, SUPER_LEFT_KEYCODE);
+    f.manager
+        .touch_down(&mut f.comp.state, 0, (1700.0, 300.0).into(), 1000);
+    strip_touch_move(&mut f, 1500.0, 300.0, 1010);
+    assert!(output_offset(&f, "secondary") > 0.0);
+    assert!(f.manager.focus(&mut f.comp.state, Some(d)));
+    f.manager.cancel_touch(&mut f.comp.state);
+    assert_eq!(output_offset(&f, "secondary"), 0.0);
+}
+
+/// Whether window `id` lies wholly within the width of an output.
+fn inside(f: &ThreeFixture, id: u64, x: i32, width: i32) -> bool {
+    let rect = f.manager.geometry(id).unwrap();
+    rect.loc.x >= x && rect.loc.x + rect.size.w <= x + width
+}
+
+/// Focus each window in turn and make its column full width.
+fn full_width(f: &mut ThreeFixture, ids: &[u64]) {
+    for id in ids {
+        assert!(f.manager.focus(&mut f.comp.state, Some(*id)));
+        chord3(f, &[SUPER_LEFT_KEYCODE, F_KEYCODE]);
+    }
+}
+
+/// Run `change` while another workspace is shown, then come back.
+fn while_away(f: &mut ThreeFixture, change: impl FnOnce(&mut ThreeFixture)) {
+    let home = f.manager.model().active_workspace();
+    assert!(f.manager.switch_relative(&mut f.comp.state, 1));
+    f.manager.reconcile(&mut f.comp.state);
+    change(f);
+    f.manager.reconcile(&mut f.comp.state);
+    assert!(f.manager.switch_workspace(&mut f.comp.state, home));
+    f.manager.reconcile(&mut f.comp.state);
+}
+
+fn set_only_on_primary(f: &mut ThreeFixture, only_on_primary: bool) {
+    f.manager.apply_workspace_policy(
+        &mut f.comp.state,
+        tuna_shell_control::WorkspacePolicy {
+            only_on_primary,
+            ..Default::default()
+        },
+    );
+}
+
+/// Columns gathered on the primary while their workspace is away leave the
+/// focused one in view on return.
+#[test]
+fn columns_gathered_from_another_workspace_keep_the_focus_in_view() {
+    for unplug in [true, false] {
+        let mut f = two_output_windows();
+        let (a, b, c) = (f.id_a, f.id_b, f.id_c);
+        move_right(&mut f, b);
+        move_right(&mut f, c);
+        assert!(f.manager.set_scroll(&mut f.comp.state, true));
+        full_width(&mut f, &[a, b, c]);
+        while_away(&mut f, |f| {
+            if unplug {
+                assert!(f.comp.state.remove_output("secondary"));
+                f.manager.reapply_derived_layouts(&mut f.comp.state);
+            } else {
+                set_only_on_primary(f, true);
+            }
+        });
+        assert_eq!(output_columns(&f, "tuna-0"), [[a], [b], [c]]);
+        assert_eq!(f.manager.model().focused(), Some(c));
+        assert!(inside(&f, c, 0, 1280), "unplug {unplug}");
+    }
+}
+
+/// Turning the setting off takes columns out of the primary's strip: what is
+/// left of another workspace's still shows the focused one.
+#[test]
+fn columns_given_back_from_another_workspace_keep_the_focus_in_view() {
+    let mut f = two_output_windows();
+    let (a, b, c) = (f.id_a, f.id_b, f.id_c);
+    move_right(&mut f, a);
+    set_only_on_primary(&mut f, true);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    full_width(&mut f, &[a, b, c]);
+    assert!(f.manager.focus(&mut f.comp.state, Some(b)));
+    while_away(&mut f, |f| set_only_on_primary(f, false));
+    assert_eq!(output_columns(&f, "tuna-0"), [[b], [c]]);
+    assert!(inside(&f, b, 0, 1280));
+}
+
+/// Unplugging the primary hands its views to the output that takes over, not
+/// that output's own empty ones, and they still show the focused column on a
+/// narrower screen. Repeated, as the views are kept in a hash map.
+#[test]
+fn unplugging_the_primary_keeps_its_views() {
+    for round in 0..8 {
+        for focus in [1, 2] {
+            let mut f = two_output_windows();
+            let ids = [f.id_a, f.id_b, f.id_c];
+            assert!(f.manager.set_scroll(&mut f.comp.state, true));
+            full_width(&mut f, &ids);
+            assert!(f.manager.focus(&mut f.comp.state, Some(ids[focus])));
+            while_away(&mut f, |f| {
+                assert!(f.comp.state.remove_output("tuna-0"));
+                f.manager.reapply_derived_layouts(&mut f.comp.state);
+            });
+            assert!(f.manager.strip_offset() > 0.0, "round {round}");
+            assert!(
+                inside(&f, ids[focus], 1280, 1024),
+                "round {round}, column {focus}: {:?}",
+                f.manager.geometry(ids[focus])
+            );
+        }
+    }
+}
+
+/// A column a fullscreen request sent to another output is still in view
+/// when it leaves fullscreen.
+#[test]
+fn a_column_leaving_fullscreen_on_another_output_stays_in_view() {
+    for away in [false, true] {
+        let mut f = two_output_windows();
+        let (a, b, c) = (f.id_a, f.id_b, f.id_c);
+        move_right(&mut f, b);
+        move_right(&mut f, c);
+        assert!(f.manager.set_scroll(&mut f.comp.state, true));
+        full_width(&mut f, &[a, b, c]);
+        assert!(f.manager.focus(&mut f.comp.state, Some(b)));
+        assert!(f.manager.focus(&mut f.comp.state, Some(a)));
+        assert_eq!(output_offset(&f, "secondary"), 0.0);
+        let request = |f: &mut ThreeFixture| {
+            sync_client(&mut f.comp, &f.conn_a, &mut f.queue_a, &mut f.client_a);
+            let top = f.client_a.toplevel.as_ref().unwrap().clone();
+            // `wl_outputs` holds only the secondary's global.
+            top.set_fullscreen(f.client_a.wl_outputs.first());
+            sync_client(&mut f.comp, &f.conn_a, &mut f.queue_a, &mut f.client_a);
+            f.manager.reconcile(&mut f.comp.state);
+            top.unset_fullscreen();
+            sync_client(&mut f.comp, &f.conn_a, &mut f.queue_a, &mut f.client_a);
+        };
+        if away {
+            while_away(&mut f, request);
+        } else {
+            request(&mut f);
+            f.manager.reconcile(&mut f.comp.state);
+        }
+        assert_eq!(output_columns(&f, "secondary"), [[b], [c], [a]]);
+        assert_eq!(f.manager.model().focused(), Some(a), "away {away}");
+        assert!(inside(&f, a, 1280, 1024), "away {away}");
+    }
+}
+
+/// The strip a fullscreen request takes a column from still shows its
+/// focused column, also on a workspace that is away.
+#[test]
+fn a_strip_that_loses_a_column_to_fullscreen_keeps_the_focus_in_view() {
+    let mut f = two_output_windows();
+    let (a, b, c) = (f.id_a, f.id_b, f.id_c);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    full_width(&mut f, &[a, b, c]);
+    assert!(f.manager.focus(&mut f.comp.state, Some(b)));
+    while_away(&mut f, |f| {
+        sync_client(&mut f.comp, &f.conn_a, &mut f.queue_a, &mut f.client_a);
+        let top = f.client_a.toplevel.as_ref().unwrap().clone();
+        top.set_fullscreen(f.client_a.wl_outputs.first());
+        sync_client(&mut f.comp, &f.conn_a, &mut f.queue_a, &mut f.client_a);
+    });
+    assert_eq!(output_columns(&f, "tuna-0"), [[b], [c]]);
+    assert_eq!(f.manager.model().focused(), Some(b));
+    assert!(inside(&f, b, 0, 1280));
 }
