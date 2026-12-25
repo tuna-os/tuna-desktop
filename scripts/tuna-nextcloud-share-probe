@@ -98,12 +98,23 @@ def facts(found, *keys):
     return tuple(found[k] for k in keys) if isinstance(found, dict) else found
 
 
+def protection(found):
+    """(has a password, expiry) of a share; only a link has a password."""
+    if not isinstance(found, dict):
+        return found
+    return found.get("password") is not None, found["expiration"]
+
+
 def change_and_remove(who, label, share_id, permissions, want):
+    before = protection(read(who, share_id))
     status, _, _ = ocs(who, "PUT", f"{SHARES}/{share_id}", {"permissions": permissions})
     check(f"{label}: change to {permissions}", status, 200)
-    check(f"{label}: after the change", facts(read(who, share_id), "permissions"), (want,))
+    found = read(who, share_id)
+    check(f"{label}: after the change", facts(found, "permissions"), (want,))
+    check(f"{label}: password and expiry unchanged", protection(found), before)
     check(f"{label}: remove", ocs(who, "DELETE", f"{SHARES}/{share_id}")[0], 200)
     check(f"{label}: removed id", read(who, share_id), GONE)
+    check(f"{label}: removing it again", ocs(who, "DELETE", f"{SHARES}/{share_id}")[:2], GONE)
 
 
 def kinds(group, other):
@@ -117,11 +128,13 @@ def kinds(group, other):
             path = upload(owner, f"{label}{permissions}.txt")
             status, _, made = share(owner, path, kind, permissions, recipient)
             check(f"{name}: create", status, 200)
+            found = read(owner, made["id"])
+            check(f"{name}: no password or expiry", protection(found), (False, None))
             check(f"{name}: as read back",
-                  facts(read(owner, made["id"]), "share_type", "share_with", "permissions", "file_source",
-                        "uid_owner", "uid_file_owner", "can_edit", "can_delete", "expiration"),
+                  facts(found, "share_type", "share_with", "permissions", "file_source",
+                        "uid_owner", "uid_file_owner", "can_edit", "can_delete"),
                   (kind, recipient, permissions | added, made["file_source"],
-                   owner[0], owner[0], True, True, None))
+                   owner[0], owner[0], True, True))
             change_and_remove(owner, name, made["id"], 4 - permissions, (4 - permissions) | added)
     check("an id that never existed", read(owner, 999999999), GONE)
     check("removing it", ocs(owner, "DELETE", f"{SHARES}/999999999")[:2], GONE)
@@ -152,9 +165,11 @@ def third_persons_group_share(group, member):
     check("its member sees",
           facts(read(member, made["id"]), "uid_owner", "uid_file_owner", "can_edit", "can_delete"),
           (middle[0], owner[0], False, False))
+    member_file = f"/remote.php/dav/files/{member[0]}/group.txt"
+    check("the member's file before", request(member, "GET", member_file)[0], 200)
     check("its member's DELETE answers", ocs(member, "DELETE", f"{SHARES}/{made['id']}")[0], 200)
     check("the member then sees", read(member, made["id"]), GONE)
-    check("the member's file", request(member, "GET", f"/remote.php/dav/files/{member[0]}/group.txt")[0], 404)
+    check("the member's file", request(member, "GET", member_file)[0], 404)
     check("the group share stays", facts(read(middle, made["id"]), "share_with"), (group,))
 
 
@@ -167,7 +182,10 @@ def reshared_removal(group, member, other):
         _, _, outer = share(owner, path, kind, 19, inner[0] if kind == PERSON else group)
         _, _, link = share(inner, path, LINK, 1)
         _, _, further = share(inner, path, PERSON, 1, other[0])
-        check(f"{label} share: the further share is the recipient's", further["uid_owner"], inner[0])
+        check(f"{label} share: the recipient's public link before",
+              facts(read(owner, link["id"]), "share_type", "uid_owner"), (LINK, inner[0]))
+        check(f"{label} share: the further share before",
+              facts(read(owner, further["id"]), "share_with", "uid_owner"), (other[0], inner[0]))
         check(f"{label} share: remove", ocs(owner, "DELETE", f"{SHARES}/{outer['id']}")[0], 200)
         check(f"{label} share: the recipient's public link", read(owner, link["id"]), GONE)
         check(f"{label} share: the further share stays, now the owner's",
@@ -210,13 +228,21 @@ def link_policies(other):
                 # share_with of a protected link is not empty.
                 check(f"{label}: share_with of a protected link", made["share_with"], "redacted")
             check(f"{label}: create at {permissions}", status, 200)
-            if not password:
-                check(f"{label}: the server adds an expiry", expiry_in_days(read(owner, made["id"])) in (6, 7, 8), True)
+            found = read(owner, made["id"])
+            check(f"{label}: has a password at {permissions}", protection(found)[0], bool(password))
+            if "default_expire_date" in policy:
+                check(f"{label}: the server adds an expiry", expiry_in_days(found) in (6, 7, 8), True)
+            else:
+                check(f"{label}: no expiry", protection(found)[1], None)
             change_and_remove(owner, f"{label}: new link at {permissions}", made["id"],
                               4 - permissions, (4 - permissions) | 16)
         status, _, person = share(owner, upload(owner, f"{slug}-person.txt"), PERSON, 1, other[0])
-        check(f"{label}: a person share is unaffected", (status, person["expiration"]), (200, None))
+        check(f"{label}: a person share is unaffected",
+              (status,) + facts(person, "permissions") + protection(person), (200, 1, False, None))
+        change_and_remove(owner, f"{label}: person share", person["id"], 3, 3)
         # A link from before the policy can still be widened, and gets neither.
+        check(f"{label}: the older link before",
+              facts(read(owner, older["id"]), "permissions", "expiration", "password"), (17, None, None))
         status, _, _ = ocs(owner, "PUT", f"{SHARES}/{older['id']}", {"permissions": 3})
         check(f"{label}: an older link changed to edit",
               (status,) + facts(read(owner, older["id"]), "permissions", "expiration", "password"),
