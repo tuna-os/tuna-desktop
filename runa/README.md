@@ -98,8 +98,8 @@ Rune has no releases, and Runa gets it with rune-adwaita's patches, so the two m
 4. If a patch no longer applies, fix it in rune-adwaita: apply it to the new Rune with
    `git apply --3way` or `--reject`, resolve the conflicts, write the patch again from `git diff`
    and commit that there. If Rune now does what a patch added, delete the patch. Then go back to
-   step 1 with the new rune-adwaita revision. Don't edit `runa/.deps`: the next move of a pin
-   overwrites it.
+   step 1 with the new rune-adwaita revision. Don't edit the checkouts in `.deps/`: the next move of a pin
+   overwrites them.
 5. Refresh `runa/Cargo.lock`: `cd runa && cargo update -p rune -p rune-adwaita -p tuna-settings`.
 6. Run `cd runa && cargo test`, then `runa/parity` as under [Check it](#check-it).
 
