@@ -6315,6 +6315,17 @@ menu_ghost() {
 menu_drawn() {
     cstate '.menu_close.retained == 1 and (.menu_close.closing | length) == 0' "menu drawn" 10
 }
+# The same close in rendered pixels, below the 32 px top bar (its button
+# highlight and clock are no part of the close). A grab waits for the screen
+# to repaint and hold still, without moving the proof clock.
+menu_close_grab() {
+    "$PY" "$ROOT/scripts/lib/tuna-menu-close-pixels.py" grab \
+        "$ARTIFACTS/menu-close-$1.png" --top 32 ${2:+--after "$ARTIFACTS/menu-close-$2.png"} ||
+        fail G-TRANSIENT-CLOSE-CLOCK "no settled screenshot of the menu close ($1)"
+}
+# The pointer goes where open_calendar clicks, so no hover differs later.
+xdotool mousemove --window "$WID" $((WIDTH / 2)) 16
+menu_close_grab before
 open_calendar
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-menu-close-open.json" 20 ||
     fail G-TRANSIENT-CLOSE-CLOCK "a11y dump failed"
@@ -6328,6 +6339,7 @@ menu_drawn ||
 xdotool key Escape
 cstate "$(menu_ghost '.elapsed_ms == 0 and .duration_ms == 150 and .frame.alpha == 1 and .frame.dy == 0 and .frame.scale == 1 and .motion and (.fade_only | not)')" "frozen menu close" 5 ||
     fail G-TRANSIENT-CLOSE-CLOCK "Escape did not start a frozen 150 ms BoxPointer close"
+menu_close_grab 0ms before
 "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-menu-close-frozen.json" 20 ||
     fail G-TRANSIENT-CLOSE-CLOCK "a11y dump failed"
 hidden "$ARTIFACTS/a11y-menu-close-frozen.json" "Previous month" ||
@@ -6347,9 +6359,15 @@ menu_close_expected="$(jq -er '.families["panel-menu-close"].samples
 cstate "$(menu_ghost ".elapsed_ms == 75 and $menu_close_expected")" "menu close at GNOME's 75 ms frame" ||
     fail G-TRANSIENT-CLOSE-CLOCK "the menu was not where GNOME 51 drew it 75 ms in: $menu_close_expected"
 snapshot_state "$CSTATE" "$ARTIFACTS/menu-close-75ms.json"
+menu_close_grab 75ms 0ms
 anim_clock 150
 cstate '(.menu_close.closing | length) == 0 and .menu_close.history[-1].outcome == "started"' "menu close at 150 ms" ||
     fail G-TRANSIENT-CLOSE-CLOCK "the menu close had not finished 150 ms in"
+menu_close_grab 150ms 75ms
+"$PY" "$ROOT/scripts/lib/tuna-menu-close-pixels.py" check \
+    "$ARTIFACTS/menu-close-before.png" "$ARTIFACTS/menu-close-0ms.png" \
+    "$ARTIFACTS/menu-close-75ms.png" "$ARTIFACTS/menu-close-150ms.png" --top 32 ||
+    fail G-TRANSIENT-CLOSE-CLOCK "the rendered menu close was not GNOME's curve at 75 ms (errors above)"
 # Opening again replaces a close under way (BoxPointer.open). The menu
 # opens on the proof clock now (Player runs on anim_clock), so step the
 # clock a full MENU_MS past the reopen or the open never leaves t=0 and
@@ -6406,4 +6424,4 @@ cstate '.menu_close.retained == 0 and (.menu_close.closing | length) == 0 and .m
     fail G-TRANSIENT-CLOSE-CLOCK "hiding the Accessibility button under its menu drew BoxPointer's close (GNOME closes it unanimated)"
 tuna_gsettings_reset org.gnome.desktop.a11y always-show-universal-access-status
 real_clock
-pass G-TRANSIENT-CLOSE-CLOCK "panel menus close logically at once (accessible tree, one outside click) while the compositor draws BoxPointer's 150 ms out-quad fade, 6px rise and 96% shrink, sampled at 0/75/150 ms and matching the gnome-shell 51.2 capture at 75 ms; reopening replaces the close; a button hidden under its menu closes it unanimated"
+pass G-TRANSIENT-CLOSE-CLOCK "panel menus close logically at once (accessible tree, one outside click) while the compositor draws BoxPointer's 150 ms out-quad fade, 6px rise and 96% shrink, sampled at 0/75/150 ms and matching the gnome-shell 51.2 capture at 75 ms, where the date menu's rendered pixels are that curve too; reopening replaces the close; a button hidden under its menu closes it unanimated"
