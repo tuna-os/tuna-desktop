@@ -660,19 +660,20 @@ fn high_contrast_restyles_shell_surfaces_and_back() {
     // The contents' place in the popover's surface. The popover keeps the
     // surface it mapped with, so a shadow that goes takes its room with it
     // and every control in the menu moves (G-A11Y-HIGH-CONTRAST).
-    let menu_place = || {
+    let place = |contents: &gtk::Widget, popover: &gtk::Popover| {
         settle();
-        let place = menu.compute_bounds(&popover).expect("allocated");
+        let place = contents.compute_bounds(popover).expect("allocated");
         [place.x(), place.y(), place.width(), place.height()]
     };
-    let place_off = menu_place();
+    let menu_places = || [place(&menu, &popover), place(&pad_menu, &pad_popover)];
+    let places_off = menu_places();
     let line_off = separator();
     let (text_off, dash_line_off) = (text_look(), dash_separator());
     let (off, icons_off) = (look(), icons_look());
     a11y.set_boolean("high-contrast", true).unwrap();
     let (on, icons_on) = (look(), icons_look());
     let line_on = separator();
-    assert_eq!(place_off, menu_place(), "the menu stays where it was");
+    assert_eq!(places_off, menu_places(), "the menus stay where they were");
     let (text_on, dash_line_on) = (text_look(), dash_separator());
     let pad_text_on = pad_text();
     a11y.set_boolean("high-contrast", false).unwrap();
