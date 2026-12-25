@@ -318,7 +318,8 @@ def picker_provider_kill(pid, start_ticks):
     # The descriptor pins the process before its identity is checked.
     try:
         process = os.pidfd_open(wanted[0])
-    except ProcessLookupError as error:
+    # ENOENT: the number now belongs to a thread of another process.
+    except (ProcessLookupError, FileNotFoundError) as error:
         raise RuntimeError("the file chooser provider changed: it exited") from error
     try:
         provider = picker_provider()["provider"]

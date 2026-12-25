@@ -1824,6 +1824,10 @@ class PickerTeardown(unittest.TestCase):
         for pid, ticks in ((victim.pid, 8), (victim.pid + 1, 7)):
             with self.assertRaisesRegex(RuntimeError, 'changed'):
                 probe['picker_provider_kill'](str(pid), str(ticks))
+        # Gone, or its number now names a thread of another process.
+        for error in (ProcessLookupError, FileNotFoundError):
+            with mock.patch('os.pidfd_open', side_effect=error), self.assertRaisesRegex(RuntimeError, 'changed'):
+                probe['picker_provider_kill'](str(victim.pid), '7')
         with self.assertRaises(ValueError):
             probe['picker_provider_kill']('-1', '7')
         self.assertIsNone(victim.poll())
