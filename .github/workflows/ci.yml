@@ -5233,6 +5233,10 @@ jobs:
             gate: V-SOUND-PROFILE
           - report: settings-users
             gate: V-SETTINGS-USERS
+          - report: settings-region
+            gate: V-SETTINGS-REGION
+          - report: settings-printer-add
+            gate: V-SETTINGS-PRINTER-ADD
           - report: settings-network
             gate: V-SETTINGS-NETWORK
           - report: sound-profile-restart
