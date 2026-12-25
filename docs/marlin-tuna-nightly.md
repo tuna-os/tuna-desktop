@@ -77,7 +77,13 @@ reaches the journal through GDM's own `gdm-wayland-session` stream. An
 initial/autologin session is rejected.
 
 Each of five pristine snapshot boots waits for GDM's actual non-root
-gnome-shell greeter in its active `gdm-launch-environment` session and
+greeter in its active `gdm-launch-environment` session. Which greeter is
+expected comes from the image: when its payload hashes include
+`/usr/bin/tuna-greeter` (tunaOS#6203), the boot also requires
+`V-GREETER-TUNA`, the return to the greeter after logout and reboot must be
+Tuna's, and `V-LOCK-USER-SWITCH` runs; an older image keeps GNOME Shell's
+greeter. This applies once the harness that qualifies the image (its release
+tag, or `published-harness`) contains it. Each boot then
 checks the sessions GDM offers (`V-GREETER-LIST`), computed as GDM 51.1
 `libgdm/gdm-sessions.c` does: entries with `NoDisplay`, `Hidden` or a
 missing `TryExec` program are dropped and one entry per name is kept. The
