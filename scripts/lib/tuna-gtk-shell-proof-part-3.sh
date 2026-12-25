@@ -3969,6 +3969,52 @@ tuna_gsettings_reset org.tuna.shell.wm last-selected-layout-mode
 pass G-SCROLL-TOUR-OFFER "the first switch to Scrolling offers its tour on one card without taking focus, whose note follows the workspaces; Skip is remembered, leaves Scrolling on, and the next switch offers nothing"
 sleep 1
 
+# The Mosaic tour (#2015), started from the same menu. Super+Return, which
+# is scroll mode's key, opens its windows while it runs.
+tuna_gsettings_reset org.tuna.shell.wm mosaic-tour-offer
+tour_count="$(jq '.windows | length' "$CSTATE")"
+tour_window="$(jq -r .focused "$CSTATE")"
+tour_ws="$(jq -r .active_workspace "$CSTATE")"
+tour_ids="$(jq -c '[.windows[].id]' "$CSTATE")"
+xdotool mousemove --window "$WID" $((WIDTH - 50)) 16 click 1
+sleep 2
+for tour_item in "Window Layout Menu" "Take the Mosaic Tour"; do
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-mosaic-tour.json" 20 --press "$tour_item" ||
+        fail G-MOSAIC-TOUR "could not press $tour_item"
+done
+cstate ".mosaic.active and .active_workspace != $tour_ws and
+    ([.layers[] | select(.namespace == \"tuna-layout-tour\")] | length) == 1 and
+    (.active_workspace as \$there | [.windows[] | select(.id as \$id | $tour_ids | index(\$id) | not)] as \$new |
+        (\$new | length) == 2 and all(\$new[]; .workspace == \$there) and
+        (.focused as \$focused | any(\$new[]; .id == \$focused)))" "Mosaic tour started" ||
+    fail G-MOSAIC-TOUR "the menu item did not turn Mosaic on, show one card and open two practice windows on an empty workspace"
+a11y_until "$ARTIFACTS/a11y-mosaic-tour-1.json" \
+    'any(.[]; .showing and .name == "Mosaic Tour") and any(.[]; .showing and .name == "Step 1 of 5") and
+        any(.[]; .showing and (.name | startswith("Open a window and watch the windows arrange: Super+Enter"))) and
+        any(.[]; .showing and (.role | test("button")) and .name == "Skip the Mosaic Tour") and
+        any(.[]; .showing and .name == "Practice Window 1") and any(.[]; .showing and .name == "Practice Window 2")' ||
+    fail G-MOSAIC-TOUR "the card does not show the Mosaic tour's first step and Skip beside the practice windows"
+[ "$(gsettings get org.tuna.shell.wm mosaic-tour-offer)" = "'tour'" ] ||
+    fail G-MOSAIC-TOUR "starting the tour was not remembered: $(gsettings get org.tuna.shell.wm mosaic-tour-offer)"
+scrot -o "$ARTIFACTS/24o-mosaic-tour.png" >/dev/null
+xdotool key super+Return
+cstate "(.windows | length) == $((tour_count + 3))" "third practice window in Mosaic" ||
+    fail G-MOSAIC-TOUR "Super+Return on a practice window opened no window"
+a11y_until "$ARTIFACTS/a11y-mosaic-tour-2.json" \
+    'any(.[]; .showing and .name == "Step 2 of 5") and any(.[]; .showing and (.name | startswith("Close a window")))' ||
+    fail G-MOSAIC-TOUR "opening a window did not move the card to step 2"
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-mosaic-tour.json" 20 --press "Skip the Mosaic Tour" ||
+    fail G-MOSAIC-TOUR "could not press Skip"
+cstate '(.mosaic.active | not) and .session_mode == "gnome" and all(.layers[]; .namespace != "tuna-layout-tour")' "Mosaic tour closed" ||
+    fail G-MOSAIC-TOUR "Skip did not close the card and leave Mosaic"
+layout_key windowed || fail G-MOSAIC-TOUR "Skip did not set the layout back to Windowed"
+cstate "(.windows | length) == $tour_count and .active_workspace == $tour_ws and .focused == $tour_window" "back after the Mosaic tour" ||
+    fail G-MOSAIC-TOUR "Skip did not close the practice windows and go back to window $tour_window on workspace $tour_ws"
+tuna_gsettings_reset org.tuna.shell.wm mosaic-tour-offer
+tuna_gsettings_reset org.tuna.shell.wm last-selected-layout-mode
+pass G-MOSAIC-TOUR "Take the Mosaic Tour turns Mosaic on and opens two practice windows on an empty workspace, with one card; Super+Return opens a third and moves the card to step 2; Skip closes the practice windows and goes back to Windowed and to the user's workspace and window"
+sleep 1
+
 # Scroll mode's workspace name (#2006): GNOME's workspace-names, by
 # position, shown after Activities for the active workspace in scroll mode
 # only. The names start at the current workspace's position.

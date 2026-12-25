@@ -386,8 +386,9 @@ struct Drained {
     monitor_switch: Option<(bool, bool, Option<tuna_shell_control::MonitorSwitchConfig>)>,
     /// What the resize popup shows, when it changed: `Some(None)` hides it.
     resize_popup: Option<Option<tuna_shell_control::ResizePopup>>,
-    /// What the user did in scroll mode, in order, for its tour (#2015).
-    layout_events: Vec<layout_tour::Event>,
+    /// What the user did in scroll mode or Mosaic, in order, for the
+    /// layout's tour (#2015).
+    layout_events: Vec<layout_tour::Reported>,
 }
 
 /// `org.tuna.shell.clipboard` as the compositor takes it: enabled, max
@@ -2663,7 +2664,15 @@ fn quick_settings_popover(
         let (popover, layout_tour) = (popover.clone(), layout_tour.clone());
         move |_| {
             popover.popdown();
-            layout_tour.start();
+            layout_tour.start(layout_mode::Layout::Scrolling);
+        }
+    });
+    let (take_mosaic_tour, _) = layout_menu_ui.item(None, layout_mode::MOSAIC_TOUR_TITLE);
+    take_mosaic_tour.connect_clicked({
+        let (popover, layout_tour) = (popover.clone(), layout_tour.clone());
+        move |_| {
+            popover.popdown();
+            layout_tour.start(layout_mode::Layout::Mosaic);
         }
     });
     let (layout_settings, _) = layout_menu_ui.item(None, layout_mode::SETTINGS_TITLE);
@@ -4495,6 +4504,10 @@ fn build(app: &adw::Application) {
             })
         };
         apply();
+        layout_tour.connect_mosaic_tour({
+            let apply = apply.clone();
+            move || apply()
+        });
         for settings in [app_settings, window_settings].into_iter().flatten() {
             let apply = apply.clone();
             settings.connect_changed(Some("current-workspace-only"), move |_, _| apply());
@@ -4823,7 +4836,7 @@ fn build(app: &adw::Application) {
     let shortcuts_overlay = shortcuts_overlay::ShortcutsOverlay::new(app.upcast_ref());
     if layout_tour.available() {
         let layout_tour = layout_tour.clone();
-        shortcuts_overlay.set_tour(move || layout_tour.start());
+        shortcuts_overlay.set_tour(move || layout_tour.start(layout_mode::Layout::Scrolling));
     }
 
     // GNOME's on-screen keyboard (#349): typed through the compositor,
@@ -5383,6 +5396,7 @@ fn build(app: &adw::Application) {
             let shell = shell.clone();
             let gsd_media_keys = gsd_media_keys.clone();
             let clipboard_keys_settings = clipboard_settings.clone();
+            let layout_tour = layout_tour.clone();
             Rc::new(move || {
                 // The switcher's chords go to the compositor, which holds
                 // the popup open while their modifiers are held.
@@ -5406,7 +5420,8 @@ fn build(app: &adw::Application) {
                 let mut list = list;
                 list.extend(shortcuts_overlay::own_bindings(shortcuts_settings.as_ref()));
                 let scrolling = layout_settings.as_ref().is_some_and(layout_mode::scrolling);
-                keybindings::add_scroll_bindings(&mut list, scrolling);
+                // The Mosaic tour's steps open windows with the same key.
+                keybindings::add_scroll_bindings(&mut list, scrolling || layout_tour.mosaic_tour());
                 keybindings::resolve_layout_actions(&mut list, scrolling);
                 let accels: Vec<(String, u32, u32)> = list
                     .iter()
