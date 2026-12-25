@@ -98,6 +98,13 @@ def matching(nodes, name, role=None):
             and (role is None or n.get_role_name() == role)]
 
 
+def submenu_settles(text):
+    """How many popup submenus the shell's transient trace shows settled."""
+    return sum(bool(re.fullmatch(
+        r"tuna-shell-gtk: transient popup-submenu settled after \d+ ms of 250 ms", line))
+        for line in text.splitlines())
+
+
 class Transient(Exception):
     """This read says nothing about the tree (a node or the application was
     disposed under the walk); the caller reads again. A press is Transient
@@ -531,7 +538,16 @@ def run(pid, log_path, output, expected_shell, engine_pid, phase_file=None, gtk_
     press("Proof Radio B")
     wait(lambda: heard("tuna-ibus-test-engine: property activated proof-radio-a 0 engine=tuna-test")
          and heard("tuna-ibus-test-engine: property activated proof-radio-b 1 engine=tuna-test"))
+    # The submenu opens with PopupSubMenu's motion. Count first, as earlier
+    # menus logged the same line, and wait before the action: activating an
+    # item can rebuild or close the menu and cancel the animation.
+    settled = submenu_settles(gtk_log.read_text())
     press("Proof Submenu")
+    try:
+        wait(lambda: submenu_settles(gtk_log.read_text()) > settled)
+    except RuntimeError as error:
+        raise RuntimeError("IBus property submenu motion missing: no new 'transient popup-submenu "
+                           "settled after <n> ms of 250 ms' line in the shell log") from error
     press("Proof Action")
     wait(lambda: heard("tuna-ibus-test-engine: property activated proof-action 0 engine=tuna-test"))
 
@@ -610,5 +626,5 @@ if __name__ == "__main__":
         print(json.dumps(atspi_child(int(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5] or None)))
         sys.exit(0)
     run(int(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3]), Path(sys.argv[4]), int(sys.argv[5]),
-        Path(sys.argv[6]) if len(sys.argv) > 6 else None,
+        Path(sys.argv[6]) if len(sys.argv) > 6 and sys.argv[6] else None,
         Path(sys.argv[7]) if len(sys.argv) > 7 else None)

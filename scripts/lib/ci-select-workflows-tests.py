@@ -187,6 +187,10 @@ class WorkflowSync(unittest.TestCase):
                 on = triggers(yaml.safe_load(path.read_text())) or {}
                 self.assertEqual(set(on["pull_request"]), {"paths"})
                 continue
+            if path.name == "assist-net-pool.yml":
+                # The pool measurement of the attended-help network proof
+                # (#3114); AssistNetPool holds it to its own file.
+                continue
             with self.subTest(workflow=path.name):
                 on = triggers(yaml.safe_load(path.read_text())) or {}
                 if isinstance(on, (str, list)):
@@ -239,6 +243,43 @@ class WorkflowSync(unittest.TestCase):
                 for entry in entries:
                     self.assertIn(entry, deps)
         self.assertEqual(set(locked_workflows), expected_keys)
+
+
+class AssistNetPool(unittest.TestCase):
+    """assist-net-pool.yml measures the attended-help network proof on a
+    karnataka pod without a label (#3114)."""
+
+    STEP = "Verify attended-help pairing on an isolated network"
+
+    def setUp(self):
+        self.workflow = load("assist-net-pool.yml")
+        self.job, = self.workflow["jobs"].values()
+
+    def step(self, job):
+        return next(step for step in job["steps"] if step.get("name") == self.STEP)
+
+    def test_only_its_own_file_triggers_it_on_a_pull_request(self):
+        on = triggers(self.workflow)
+        self.assertEqual(set(on), {"pull_request", "workflow_dispatch"})
+        self.assertEqual(on["pull_request"], {"paths": [".github/workflows/assist-net-pool.yml"]})
+
+    def test_it_runs_on_the_pool_with_the_gtk_shell_safeguards(self):
+        self.assertEqual(self.workflow["permissions"], {"contents": "read"})
+        self.assertNotIn("permissions", self.job)
+        self.assertNotIn("secrets.", (ROOT / ".github/workflows/assist-net-pool.yml").read_text())
+        self.assertEqual(self.job["runs-on"], "tuna-ci-24.04")
+        self.assertEqual(
+            self.job["if"],
+            "${{ vars.CI_RUNNERS != 'hosted' && (github.event_name != 'pull_request' || "
+            "github.event.pull_request.head.repo.full_name == github.repository) }}")
+        self.assertIn("timeout-minutes", self.job)
+
+    def test_it_runs_the_proof_as_desktop_proofs_does(self):
+        lane = self.step(load("ci.yml")["jobs"]["desktop-proofs"])
+        # Without the ledger's assertion lines: this job feeds no ledger.
+        commands = lane["run"].split("\n{\n")[0].strip()
+        self.assertEqual(self.step(self.job)["run"].strip(), commands)
+        self.assertEqual(self.step(self.job)["env"], lane["env"])
 
 
 class PinnedRust(unittest.TestCase):

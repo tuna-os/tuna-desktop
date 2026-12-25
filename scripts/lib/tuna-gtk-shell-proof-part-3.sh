@@ -2006,10 +2006,10 @@ ROW
     env -u DISPLAY -u IBUS_ADDRESS -u WAYLAND_SOCKET WAYLAND_DISPLAY="$SOCKET_NAME" \
         TUNA_PROOF_SOURCE_SHA="$(git -C "$ROOT" rev-parse HEAD)" timeout --kill-after=2s 40s "$PY" "$ROOT/scripts/lib/tuna-ibus-properties-proof.py" \
         "$property_shell_pid" "$ENGINE_LOG" "$ARTIFACTS/ibus-properties-receipt.json" \
-        "$privacy_expected_shell" "${IME_PIDS%% *}" \
+        "$privacy_expected_shell" "${IME_PIDS%% *}" "" "$LOG" \
         >"$ARTIFACTS/ibus-properties-proof.log" 2>&1 || fail G-IME-PROPERTIES "live properties proof failed"
     scrot "$ARTIFACTS/24p-ime-properties.png" >/dev/null
-    pass G-IME-PROPERTIES "real daemon toggle/radio/submenu/action traffic; hidden/disabled and forged-peer denials"
+    pass G-IME-PROPERTIES "real daemon toggle/radio/submenu/action traffic; the submenu's 250 ms motion settles; hidden/disabled and forged-peer denials"
     # Separate lifecycle proof: preserve the original 40s property gate above.
     # Two real nested lock cycles use the existing private PAM fixture. No
     # password enters the observer, phase file, trace, or receipt.
@@ -3835,24 +3835,31 @@ tour_gone "Super+Shift+T" "$tour_count"
 # From the shortcuts overlay, by keyboard alone: Shift+Tab goes from the
 # search entry round to the footer's button.
 tour_from_overlay() {
+    # A failure keeps where Super+? got to (#3084): the compositor's grab, the
+    # shell's binding, the overlay.
+    tour_overlay_fail() {
+        scrot -o "$ARTIFACTS/24o-scroll-tour-shortcuts.png" >/dev/null || true
+        grep -E 'accelerator|keybindings:|show-keyboard-shortcuts key|shortcuts overlay|session mode now' "$LOG" |
+            tail -40 >"$ARTIFACTS/scroll-tour-overlay-keys.log" || true
+        cat "$ARTIFACTS/scroll-tour-overlay-keys.log" >&2
+        notify_fail G-SCROLL-TOUR "$1"
+    }
     overlay_mark="$(log_mark)"
     xdotool key super+question
     # Apart from the button (#3084): a key that opened nothing is another fault.
     cstate 'any(.layers[]; .namespace == "tuna-shortcuts")' "shortcuts overlay for the tour" || {
-        scrot -o "$ARTIFACTS/24o-scroll-tour-shortcuts.png" >/dev/null || true
         # Which step was lost (#2980): the key or the opening.
         overlay_keys="$(tail -c +"$((overlay_mark + 1))" "$LOG" | grep -c 'show-keyboard-shortcuts key' || true)"
         overlay_opens="$(tail -c +"$((overlay_mark + 1))" "$LOG" | grep -c 'keyboard shortcuts overlay open' || true)"
-        notify_fail G-SCROLL-TOUR "Super+? did not open the shortcuts overlay (since Super+?: key lines $overlay_keys, open lines $overlay_opens)"
+        tour_overlay_fail "Super+? did not open the shortcuts overlay (since Super+?: key lines $overlay_keys, open lines $overlay_opens)"
     }
     a11y_until "$ARTIFACTS/a11y-scroll-tour-shortcuts.json" \
         'any(.[]; .showing and .name == "Keyboard Shortcuts") and any(.[]; .showing and .name == "Take the Scrolling Tour")' || {
-        scrot -o "$ARTIFACTS/24o-scroll-tour-shortcuts.png" >/dev/null || true
         overlay_keys="$(tail -c +"$((overlay_mark + 1))" "$LOG" | grep -c 'show-keyboard-shortcuts key' || true)"
         overlay_opens="$(tail -c +"$((overlay_mark + 1))" "$LOG" | grep -c 'keyboard shortcuts overlay open' || true)"
         overlay_title="$(jq 'any(.[]; .showing and .name == "Keyboard Shortcuts")' "$ARTIFACTS/a11y-scroll-tour-shortcuts.json" || true)"
         overlay_button="$(jq 'any(.[]; .showing and .name == "Take the Scrolling Tour")' "$ARTIFACTS/a11y-scroll-tour-shortcuts.json" || true)"
-        notify_fail G-SCROLL-TOUR "the shortcuts overlay does not show Take the Scrolling Tour (since Super+?: key lines $overlay_keys, open lines $overlay_opens, Keyboard Shortcuts showing $overlay_title, button showing $overlay_button)"
+        tour_overlay_fail "the shortcuts overlay does not show Take the Scrolling Tour (since Super+?: key lines $overlay_keys, open lines $overlay_opens, Keyboard Shortcuts showing $overlay_title, button showing $overlay_button)"
     }
     xdotool key shift+Tab
     a11y_until "$ARTIFACTS/a11y-scroll-tour-shortcuts-focus.json" \

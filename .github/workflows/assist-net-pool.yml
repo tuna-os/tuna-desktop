@@ -1,0 +1,59 @@
+name: assist-net-pool
+
+# Runs the attended-help network proof on a karnataka pod, without the
+# `self-hosted` label (#3114, docs/ci-runners.md). Feeds no ledger.
+on:
+  pull_request:
+    paths:
+      - .github/workflows/assist-net-pool.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: assist-net-pool-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  assist-net-pool:
+    # The gtk-shell job's safeguards: no fork pull requests, and
+    # CI_RUNNERS=hosted keeps everything off the pool.
+    if: ${{ vars.CI_RUNNERS != 'hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    runs-on: tuna-ci-24.04
+    timeout-minutes: 45
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install --no-self-update
+      - name: Use the Ubuntu archive for GTK dependencies
+        run: |
+          for source in /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
+            if [[ -f "$source" ]]; then
+              sudo sed -i 's|https\?://azure.archive.ubuntu.com/ubuntu|https://archive.ubuntu.com/ubuntu|g' "$source"
+            fi
+          done
+      # tuna-assisted links no system library.
+      - run: scripts/ci-apt-get update && scripts/ci-apt-get install -y --no-install-recommends build-essential pkg-config
+      - name: Verify attended-help pairing on an isolated network
+        timeout-minutes: 15
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
+        run: |
+          mkdir -p "$RUNNER_TEMP/assist/net"
+          scripts/ci-apt-get install -y tcpdump dbus-daemon iproute2
+          python3 scripts/tests/test_assist_net_capture.py
+          cargo build --locked -p tuna-assisted --bins --examples
+          sudo /usr/bin/python3 -B scripts/tuna-assist-net-proof \
+            --bin-dir "$CARGO_TARGET_DIR/debug" --artifacts "$RUNNER_TEMP/assist/net"
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: assist-net-pool
+          path: ${{ runner.temp }}/assist/
+          retention-days: 14

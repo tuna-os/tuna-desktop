@@ -62,6 +62,13 @@ runner agent until it died, in every hosted attempt, before any proof ran.
 The pool is the documented home of the full `-x` check, so the job goes
 there unconditionally; the matrix below still describes every other lane.
 
+The `assist-net-pool` workflow runs the isolated-network attended-help proof
+(`scripts/tuna-assist-net-proof`) on `tuna-ci-24.04` with no label, to show
+that it passes on a runner pod before `desktop-proofs` moves there
+([#3114](https://github.com/tuna-os/tuna-desktop/issues/3114)). It has the same
+safeguards, runs on dispatch and on pull requests that change its own file,
+and feeds no ledger.
+
 | Pull request | `CI_RUNNERS` unset | `CI_RUNNERS=karnataka` |
 | --- | --- | --- |
 | Ready for review, human author | GitHub-hosted | self-hosted |

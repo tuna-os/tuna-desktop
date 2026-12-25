@@ -1,0 +1,5 @@
+# The proof session's settings are in memory, so each run would look like a
+# first login and the shell would open GNOME's welcome dialog. It is modal and
+# takes the clicks meant for the Nautilus file picker (#2922).
+[org.gnome.shell]
+welcome-dialog-last-shown-version='99999'
