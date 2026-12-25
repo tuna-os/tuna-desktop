@@ -1032,6 +1032,129 @@ class PublicOrcaNavigation(unittest.TestCase):
                    {"kind": "speech", "text": "run a commander"}]
         self.assertEqual(lane.public_speech_tokens(entries), ["run a command"])
 
+    def test_public_speech_tokens_keep_only_the_fixed_logout_dialog_words(self):
+        entries = [{"kind": "speech", "text": "Log Out Private Name"},
+                   {"kind": "speech", "text": "Cancel button"},
+                   {"kind": "speech", "text": "You will be logged out; cancelled"}]
+        self.assertEqual(lane.public_speech_tokens(entries), ["cancel", "log out"])
+        self.assertEqual(lane.public_speech_tokens(entries[2:]), [])
+
+    def test_focus_receipt_names_the_logout_dialog_buttons_by_fixed_labels(self):
+        module = self.focus_module()
+        for label in ("Cancel", "Log Out"):
+            self.assertEqual(module.public_node(label, "push button", True, True, False),
+                             {"label": label, "role": "push button", "focused": True, "active": False})
+        self.assertIsNone(module.public_node("Log Out Private Name", "push button", True, True, False))
+
+    def test_end_session_layer_action_reports_only_that_layer(self):
+        file = Path(__file__).resolve().parents[2] / "packaging/marlin/vm-lane/tuna-vm-lifecycle"
+        tree = ast.parse(file.read_text())
+        helper = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "end_session_layer")
+        for layers, showing in ((["tuna-panel"], False), (["tuna-panel", "tuna-shell-end-session"], True),
+                                ([], False), (None, None)):
+            state = {} if layers is None else {"layers": [{"namespace": name} for name in layers]}
+            scope = {"json": json, "STATE": SimpleNamespace(read_text=lambda: json.dumps(state))}
+            exec(compile(ast.Module(body=[helper], type_ignores=[]), str(file), "exec"), scope)
+            if showing is None:
+                with self.assertRaises(KeyError):
+                    scope["end_session_layer"]()
+            else:
+                self.assertEqual(scope["end_session_layer"](), {"showing": showing})
+
+    def logout_gate(self, speech_fails=None, stuck=False, restarted=False):
+        file = Path(__file__).resolve().parents[1] / "tuna-vm-lane"
+        tree = ast.parse(file.read_text())
+        names = ("public_focus", "running_session", "open_logout_dialog", "focus_logout_confirm",
+                 "close_logout_dialog")
+        helpers = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name in names]
+        gate = next(n for n in ast.walk(tree) if isinstance(n, ast.Try) and n.finalbody
+                    and ast.unparse(n.finalbody[0]) == "close_logout_dialog()")
+        parent = next(n for n in ast.walk(tree) if isinstance(n, ast.Try) and gate in n.body)
+        start = next(i for i, n in enumerate(parent.body)
+                     if ast.unparse(n).startswith("logout_session = "))
+        end = next(i for i, n in enumerate(parent.body)
+                   if ast.unparse(n).startswith("record('V-ORCA-SHELL-LOGOUT'"))
+        events, clock, shown = [], iter(range(1000)), {"focus": None, "inventories": 0}
+        def keys(*chord):
+            events.append(chord)
+            if chord == ("ret",):
+                shown["focus"] = "Cancel"
+            elif chord == ("tab",):
+                shown["focus"] = "Log Out"
+            elif chord == ("esc",) and not stuck:
+                shown["focus"] = None
+        def run(action, *arguments):
+            if action == "inventory":
+                shown["inventories"] += 1
+                ticks = 2 if restarted and shown["inventories"] > 1 else 1
+                return {"session": {"Id": "3"}, "processes": [
+                    {"executable": "tuna-shell-gtk", "pid": 9, "start_ticks": ticks}]}
+            if action == "end-session-layer":
+                return {"showing": shown["focus"] is not None}
+            if action == "orca-read":
+                return "reader"
+            controls = [] if shown["focus"] is None else [
+                {"label": label, "role": "push button", "focused": label == shown["focus"]}
+                for label in ("Cancel", "Log Out")]
+            return {"orca": "reader", "focus": {"principal": "shell", "atspi_owner": ":1.2",
+                                               "public_controls": controls}}
+        def public_capture(label, expected, action, *also):
+            events.append((label, expected, *also))
+            action()
+            if label == speech_fails:
+                raise RuntimeError("no speech")
+        def open_row(qmp, agent, row, press=True):
+            events.append(("row", row, press))
+        scope = {"public_capture": public_capture, "agent": SimpleNamespace(run=run),
+                 "qmp": SimpleNamespace(keys=keys), "open_power_menu_row": open_row,
+                 "shell_control": lane.shell_control, "END_SESSION_CASES": lane.END_SESSION_CASES,
+                 "time": SimpleNamespace(monotonic=lambda: next(clock),
+                                         sleep=lambda seconds: events.append(("sleep", seconds))),
+                 "navigation": [], "same_reader": lambda actual: actual == "reader",
+                 "shell_identity": "shell", "shell_owner": ":1.2",
+                 "restore_input": lambda: events.append("restore"),
+                 "record": lambda name, ok, detail: events.append((name, ok))}
+        code = compile(ast.Module(body=helpers + parent.body[start:end + 1], type_ignores=[]),
+                       str(file), "exec")
+        return events, lambda: exec(code, scope)
+
+    def test_logout_gate_settles_the_row_then_opens_reads_and_cancels(self):
+        events, execute = self.logout_gate()
+        execute()
+        self.assertEqual(events, [
+            ("row", "Log Out…", False), ("sleep", 2),
+            ("orca-logout-dialog", "log out", "cancel"), ("ret",),
+            ("orca-logout-confirm", "log out"), ("tab",), ("esc",),
+            "restore", ("V-ORCA-SHELL-LOGOUT", True)])
+
+    def test_logout_gate_escapes_after_either_failed_capture_without_confirming(self):
+        for capture in ("orca-logout-dialog", "orca-logout-confirm"):
+            events, execute = self.logout_gate(speech_fails=capture)
+            with self.subTest(capture=capture):
+                with self.assertRaisesRegex(RuntimeError, "no speech"):
+                    execute()
+                self.assertEqual(events[-1], ("esc",))
+                self.assertEqual(events.count(("ret",)), 1)
+
+    def test_logout_gate_fails_when_the_dialog_stays_or_the_shell_restarts(self):
+        for arguments, message in (({"stuck": True}, "did not close"), ({"restarted": True}, "disturbed")):
+            events, execute = self.logout_gate(**arguments)
+            with self.subTest(message=message):
+                with self.assertRaisesRegex(RuntimeError, message):
+                    execute()
+                self.assertNotIn(("V-ORCA-SHELL-LOGOUT", True), events)
+
+    def test_power_menu_row_can_be_focused_without_pressing_it(self):
+        for press, expected in ((False, [("meta_l", "s"), ("ret",)]),
+                                (True, [("meta_l", "s"), ("ret",), ("ret",)])):
+            keys = []
+            controls = [{"label": label, "role": "push button", "focused": True}
+                        for label in ("Power Off Menu", *lane.END_SESSION_ROWS)]
+            agent = SimpleNamespace(run=lambda action: {"public_controls": controls})
+            lane.open_power_menu_row(SimpleNamespace(keys=lambda *chord: keys.append(chord)),
+                                     agent, "Log Out…", press=press)
+            self.assertEqual(keys, expected)
+
     def test_focus_receipt_names_the_run_dialog_entry_by_its_fixed_title(self):
         module = self.focus_module()
         self.assertEqual(module.public_node("Run a Command", "text", True, True, False),
