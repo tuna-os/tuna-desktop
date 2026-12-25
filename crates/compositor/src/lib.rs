@@ -205,6 +205,7 @@ pub mod session_manager;
 pub mod session_services;
 pub mod session_system_inhibitor;
 pub mod shake;
+mod shell_turn;
 pub mod size_change;
 #[cfg(feature = "drm")]
 pub mod sleep;
@@ -286,6 +287,8 @@ pub struct State {
     /// Surface commits applied so far, whatever applied them: a client
     /// request, or a refresh cycle releasing a held-back one.
     pub(crate) commit_count: u64,
+    /// Who of the shell was just asked for a frame.
+    pub(crate) shell_turn: shell_turn::ShellTurn,
     pub(crate) window_icons: window_icons::WindowIcons,
     compositor_state: CompositorState,
     shm_state: ShmState,
@@ -1064,6 +1067,7 @@ impl CompositorHandler for State {
         crate::grid_trace::commit(self, surface, false);
         self.pointer_scene_dirty = true;
         self.commit_count = self.commit_count.wrapping_add(1);
+        self.shell_turn.committed(surface);
         on_commit_buffer_handler::<State>(surface);
         crate::color_management::damage_changed(surface);
         self.check_color_representation_tree(surface);
@@ -1654,6 +1658,7 @@ impl State {
             window_origins: std::collections::HashMap::new(),
             pointer_scene_dirty: true,
             commit_count: 0,
+            shell_turn: Default::default(),
             initial_outputs: std::collections::HashMap::new(),
             outputs: Vec::new(),
             retired_output_globals: Vec::new(),

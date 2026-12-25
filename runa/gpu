@@ -219,12 +219,15 @@ def slow(log):
         waits.sort()
         lines.append(f"{len(waits)} waits for the shell, {[waits[len(waits) * p // 100] for p in (10, 50, 90)]} us; "
                      f"{sum(phase == 'held' for phase, _, _ in said)} held")
+    turns = sorted(end[1] - begin[1] for begin, end in zip(said, said[1:]) if end[0] == "shell_turn_end")
+    if turns:
+        lines.append(f"the shell's turns: {len(turns)}, {[turns[len(turns) * p // 100] for p in (50, 90, 98)]} us")
     if late:
         middle = late[len(late) // 2]
-        start = max(middle - 130, 0)
+        start = max(middle - 260, 0)
         # A stage that takes no time says nothing.
         for (_, then, _), (phase, at, more) in zip(said[start:middle + 60], said[start + 1:middle + 60]):
-            if at - then > 300 or phase in ("acquire", "held", "render_end", "nested_submit_end", "nested_repaint_skipped"):
+            if at - then > 300 or phase in ("acquire", "held", "shell_turn_end", "render_end", "nested_submit_end"):
                 lines.append(f"{(at - said[start][1]) / 1000:8.1f} +{(at - then) / 1000:.1f} {phase} {more}")
     return "\n".join(lines)
 
