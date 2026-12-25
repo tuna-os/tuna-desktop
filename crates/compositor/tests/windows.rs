@@ -13665,6 +13665,78 @@ fn strip_double_click_on_a_side_edge_toggles_full_width() {
     }
 }
 
+/// Press at `from`, move to `to` and release, as a hand on the gap beside a
+/// window does: no client asks for a resize.
+fn drag_bare(f: &mut ThreeFixture, from: (i32, i32), to: (i32, i32), time: u32) {
+    let at = |(x, y): (i32, i32)| (f64::from(x), f64::from(y)).into();
+    // The view where it was scrolled to, not on its way there.
+    f.manager.set_motion_allowed(false);
+    assert!(!f.manager.step_strip_view(0.0));
+    f.manager.pointer_motion(&mut f.comp.state, at(from), time);
+    f.manager
+        .pointer_button(&mut f.comp.state, BTN_LEFT, true, time);
+    f.manager
+        .pointer_motion(&mut f.comp.state, at(to), time + 10);
+    f.manager
+        .pointer_button(&mut f.comp.state, BTN_LEFT, false, time + 20);
+    assert!(!f.manager.grab_active(), "the release ends any resize");
+}
+
+/// A full-width column is told it is maximized, and a maximized GTK window
+/// never asks for a resize (#2015, the tour's step 5 after its step 4): the
+/// compositor resizes from a press in the gap beside the column itself.
+#[test]
+fn strip_gap_beside_a_full_width_column_drags_and_double_clicks() {
+    let mut f = strip3();
+    let id_a = f.id_a;
+    f.manager.focus(&mut f.comp.state, Some(id_a));
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, F_KEYCODE]);
+    let full = f.manager.geometry(id_a).unwrap();
+    assert_eq!(full.size.w, 1248);
+    let (left, right, y) = (full.loc.x, full.loc.x + full.size.w, full.loc.y + 100);
+
+    // The right edge narrows the column, which ends its maximized state.
+    drag_bare(&mut f, (right + 3, y), (right - 197, y), 10_000);
+    assert_eq!(width_of(&f, id_a), 1048);
+    assert!(!f.manager.is_maximized(id_a));
+
+    // So does the left edge.
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, F_KEYCODE]);
+    drag_bare(&mut f, (left - 3, y), (left + 97, y), 20_000);
+    assert_eq!(width_of(&f, id_a), 1148);
+
+    // A double click there gives a full column its width back, too.
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, F_KEYCODE]);
+    drag_bare(&mut f, (right + 3, y), (right + 3, y), 30_000);
+    assert_eq!(width_of(&f, id_a), 1248, "one click changes nothing");
+    drag_bare(&mut f, (right + 3, y), (right + 3, y), 30_200);
+    assert_eq!(width_of(&f, id_a), 1148);
+
+    // Beside a column that is not full width the gap is only the gap: its
+    // window has resize handles of its own.
+    let narrow = f.manager.geometry(id_a).unwrap();
+    let x = narrow.loc.x + narrow.size.w + 3;
+    drag_bare(&mut f, (x, y), (x - 200, y), 40_000);
+    assert_eq!(width_of(&f, id_a), 1148);
+}
+
+/// The other edges of a maximized window are just as dead to its client:
+/// a tile's height in a full-width column is dragged from the gap too.
+#[test]
+fn strip_gap_below_a_tile_of_a_full_width_column_drags_its_height() {
+    let mut f = strip3();
+    let id_a = f.id_a;
+    f.manager.focus(&mut f.comp.state, Some(id_a));
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, I_KEYCODE]);
+    chord3(&mut f, &[SUPER_LEFT_KEYCODE, F_KEYCODE]);
+    let top = f.manager.geometry(id_a).unwrap();
+    assert_eq!((top.size.w, top.size.h), (1248, 360));
+    let (x, y) = (top.loc.x + 100, top.loc.y + top.size.h + 3);
+    drag_bare(&mut f, (x, y), (x, y + 80), 10_000);
+    assert_eq!(f.manager.geometry(id_a).unwrap().size.h, 440);
+    assert_eq!(width_of(&f, id_a), 1248);
+}
+
 /// niri: a double click on a top or bottom resize edge resets the height,
 /// as Super+Ctrl+R; on a corner it toggles the full width too.
 #[test]
