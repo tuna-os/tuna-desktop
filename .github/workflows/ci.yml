@@ -1533,6 +1533,7 @@ jobs:
       - run: python3 -m py_compile scripts/tuna-hotplug-stress scripts/tuna-dock-monitors-proof scripts/lib/tuna_process_metrics.py scripts/lib/tuna_display_state_watch.py scripts/lib/tuna_tablet_cycle.py scripts/lib/tuna-uinput-tablet.py
       - run: python3 scripts/tests/test_display_state_watch.py
       - run: python3 scripts/tests/test_tablet_cycle.py
+      - run: python3 scripts/tests/test_dock_monitors_welcome.py
       - run: scripts/ci-install-vkms
       - run: cargo build -p tuna-compositor -p tuna-wallpaper-svg -p tuna-shell-gtk
       # D-TOPLEVEL-DRAG-MONITOR's client (tuna-dock-monitors-proof).
