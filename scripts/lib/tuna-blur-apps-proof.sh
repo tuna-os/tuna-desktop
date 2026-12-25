@@ -403,22 +403,6 @@ blur_apps_gates() {
     tuna_gsettings_set org.tuna.shell.blur-my-shell.applications pipeline pipeline_missing
     blur_apps_tint apps-missing grey ||
         fail G-BLUR-APPS-PIPELINE "red is $blur_apps_red over green behind the window with a pipeline that does not exist (want pipeline_default's grey)"
-    # `reach` alone changes, live: it widens the 32 px lens to 200 px,
-    # which bends the left edge much further.
-    tuna_gsettings_set org.tuna.shell.blur-my-shell pipelines \
-        "$(blur_apps_glass 1.0 2.0 ", 'fresnel_angle': <-90.0>, 'fresnel_width': <6.0>, 'reach': <200>")"
-    blur_apps_reached=0
-    for _ in 1 2 3 4 5; do
-        sleep 1
-        blur_apps_steps glass-reach >/dev/null ||
-            fail G-BLUR-APPS-REFRACTION "could not sample the glass-reach frame"
-        blur_apps_seen="$(blur_apps_bend glass-lit glass-reach)" ||
-            fail G-BLUR-APPS-REFRACTION "could not compare the glass-lit and glass-reach frames"
-        blur_apps_reached=${blur_apps_seen%% *}
-        "$PY" -c 'import sys; sys.exit(0 if float(sys.argv[1]) > 10 else 1)' "$blur_apps_reached" && break
-    done
-    "$PY" -c 'import sys; sys.exit(0 if float(sys.argv[1]) > 10 else 1)' "$blur_apps_reached" ||
-        fail G-BLUR-APPS-REFRACTION "reach 200 changed the window's left edge by $blur_apps_reached (want > 10)"
     for key in pipeline pipeline-auto-mode; do
         tuna_gsettings_reset org.tuna.shell.blur-my-shell.applications "$key"
     done
@@ -468,6 +452,22 @@ blur_apps_gates() {
     "$PY" -c 'import sys; e, c = map(float, sys.argv[1:]); sys.exit(0 if e > 3 and c < 4 else 1)' \
         "$blur_apps_lit" "$blur_apps_lit_centre" ||
         fail G-BLUR-APPS-REFRACTION "lighting from the left changed the window's left edge by $blur_apps_lit (want > 3) and its centre by $blur_apps_lit_centre (want < 4)"
+    # `reach` alone changes, live: it widens the 32 px lens to 200 px,
+    # which bends the left edge much further.
+    tuna_gsettings_set org.tuna.shell.blur-my-shell pipelines \
+        "$(blur_apps_glass 1.0 2.0 ", 'fresnel_angle': <-90.0>, 'fresnel_width': <6.0>, 'reach': <200>")"
+    blur_apps_reached=0
+    for _ in 1 2 3 4 5; do
+        sleep 1
+        blur_apps_steps glass-reach >/dev/null ||
+            fail G-BLUR-APPS-REFRACTION "could not sample the glass-reach frame"
+        blur_apps_seen="$(blur_apps_bend glass-lit glass-reach)" ||
+            fail G-BLUR-APPS-REFRACTION "could not compare the glass-lit and glass-reach frames"
+        blur_apps_reached=${blur_apps_seen%% *}
+        "$PY" -c 'import sys; sys.exit(0 if float(sys.argv[1]) > 10 else 1)' "$blur_apps_reached" && break
+    done
+    "$PY" -c 'import sys; sys.exit(0 if float(sys.argv[1]) > 10 else 1)' "$blur_apps_reached" ||
+        fail G-BLUR-APPS-REFRACTION "reach 200 changed the window's left edge by $blur_apps_reached (want > 10)"
     for key in pipeline pipeline-auto-mode; do
         tuna_gsettings_reset org.tuna.shell.blur-my-shell.applications "$key"
     done

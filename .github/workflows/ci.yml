@@ -670,6 +670,8 @@ jobs:
       - run: python3 scripts/lib/tray-absence-proof-tests.py
       - run: python3 scripts/lib/proof-session-tz-tests.py
       - run: python3 scripts/lib/ledger-tests.py
+      # A proof step compares only frames an earlier step saved (#1946).
+      - run: python3 scripts/lib/tuna-blur-apps-proof-tests.py
       - run: python3 scripts/lib/tuna-beta-plan-tests.py
       - run: python3 scripts/lib/ci-select-lanes-tests.py
       - run: python3 scripts/lib/ci-select-workflows-tests.py

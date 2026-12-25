@@ -362,6 +362,14 @@ lock-pipeline and lock-off):
   blur-resize-popups false` removes the region and leaves the popup showing,
   flat and opaque. Its judge is unit-tested by
   `scripts/lib/tuna-shell-blur-tests.py`.
+- G-SHELL-BLUR-SWITCHER: with `switch-windows` bound to Control+Tab (GNOME
+  binds it to no key) and Control held over a maximized striped window,
+  `tuna-shell-switcher` commits a blur region and
+  `tuna-shell-switcher-icons` none. The stripes in the list's side padding
+  are smooth (mean step under 16) with 4.5:1 for white text, those beside
+  it sharp (over 128). `popup blur-switchers false` removes the region and
+  leaves the list showing, flat and opaque. Its judge is unit-tested by
+  `scripts/lib/tuna-shell-blur-tests.py`.
 - G-SHELL-BLUR-STATIC: with `panel-opaque-near-windows` false and the root
   `sigma` at 30, a maximized all-white window
   (`tests/blur-reference/blur-client.py solid`) under the bar. With `panel

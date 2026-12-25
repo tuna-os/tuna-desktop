@@ -41,6 +41,8 @@
 - proof:G-SHELL-BLUR-DIALOG
 - proof:G-SHELL-BLUR-SCREENSHOT
 - proof:G-SHELL-BLUR-RESIZE
+- proof:G-SHELL-BLUR-SWITCHER
+- cargo:the_switcher_rule_blurs_the_window_list_but_not_its_icons
 - proof:G-SHELL-BLUR-STATIC
 - cargo:the_static_blur_keys_match_the_extension
 - cargo:a_static_blur_change_asks_for_a_sync
@@ -155,7 +157,7 @@
 **Evidence:**
 
 `org.tuna.shell.blur` (`crates/shell-gtk/src/blur.rs`);
-the blur-parity lane's G-SHELL-BLUR-* gates cover it in GTK 4.24, pop-ups' regions included (the date menu, banners, the screen behind modal dialogs, the resize popup and the on-screen keyboard; IBus candidates by unit tests only), and the screenshot UI's panel by its pixels, as GTK blurs the frozen screen inside that window;
+the blur-parity lane's G-SHELL-BLUR-* gates cover it in GTK 4.24, pop-ups' regions included (the date menu, banners, the screen behind modal dialogs, the resize popup, the on-screen keyboard and the window switcher; IBus candidates by unit tests only), and the screenshot UI's panel by its pixels, as GTK blurs the frozen screen inside that window;
 the mapping from Blur my Shell's keys is in `docs/dock-and-blur.md`.
 Per-app blur behind translucent windows (Blueshell, Ghostty) follows the extension's `applications` keys at its dconf path (`SetBlurWindows`, control 0.71).
 Its `applications` `blur-on-overview` key (off by default, as in the extension) keeps that blur in the windows' overview previews, live, with the applications pipeline (the `overview_window_blur` control feature; G-BLUR-APPS-OVERVIEW checks the preview's pixels). Alt+Tab thumbnails do not show the whole-window blur.
@@ -176,4 +178,4 @@ Wave is not drawn, by decision: its default animation repaints continuously (`do
 The refraction's lighting (`gloss`, `fresnel_*`, `specular_strength`, `edge_shadow`, `edge_glow`, `shadow`) is drawn in a band along the edge (the `refraction_lighting` control feature; `cargo:refraction_lighting_lights_the_rim_and_leaves_the_centre`), and the same gate changes `fresnel_angle` and `fresnel_width` live.
 The refraction's `refraction_style`, `rim_width`, `reach` and `texture_repeat` are drawn too (the `refraction_shape` control feature; `cargo:refraction_shape_changes_the_lens_and_the_neutral_shape_does_not`), and the same gate changes `reach` live.
 The Extensions app (`tuna-extensions`, #1573) turns the blur on and edits its parts, sigma, brightness and app lists under Built-in Features, writing the same keys.
-Not yet: the window switcher's full-screen vignette.
+The window switcher's list is blurred with `blur-switchers`, like the other switcher lists; the app icons' surface over its window images stays unpainted (`cargo:the_switcher_rule_blurs_the_window_list_but_not_its_icons`; G-SHELL-BLUR-SWITCHER). Blur my Shell has no separate switcher vignette to draw.
