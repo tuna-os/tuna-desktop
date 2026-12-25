@@ -155,6 +155,7 @@ fail() {{ echo "$1: $2"; exit 1; }}
 pass() {{ echo "$1 pass"; }}
 pc_glide() {{ :; }}
 pc_log_wait() {{ :; }}
+cstate() {{ :; }}
 xdotool() {{ printf '%s' '{shell_says}' >>"$LOG"; }}
 pc_hover_fade 4
 """
@@ -167,6 +168,24 @@ pc_hover_fade 4
         self.assertEqual(self.leave("null"), early % ("null", 0))
         self.assertEqual(self.leave(4, "grid-anim preview-overlay out start\\n"), early % (4, 1))
         self.assertEqual(self.leave(4), "G-OVERVIEW-HOVER-FADE pass")
+
+
+class TextSizeRead(unittest.TestCase):
+    """G-A11Y-TEXT-SIZE compares the hint's bounds, taken with $(...) (#3146)."""
+
+    def test_the_bounds_are_all_the_function_prints(self):
+        with tempfile.TemporaryDirectory() as td:
+            dump = Path(td) / "python"
+            dump.write_text("""#!/bin/sh
+echo "tuna-a11y-dump: 32 nodes from tuna-shell-gtk"
+echo '[{"name": "Press ESC to close", "showing": true, "bounds": [464, 420, 352, 15]}]' >"$3"
+""")
+            dump.chmod(0o755)
+            script = f"PY={dump} ROOT={ROOT} ARTIFACTS={td} text_shell=1\n"
+            script += function("a11y_text_size_read", ROOT / "scripts/lib/tuna-a11y-focus-proof.sh")
+            script += 'printf %s "$(a11y_text_size_read before)"'
+            run = subprocess.run(["sh", "-euc", script], capture_output=True, text=True, timeout=30)
+            self.assertEqual(run.stdout, "352 15", run.stderr)
 
 
 class FailureEvidence(unittest.TestCase):

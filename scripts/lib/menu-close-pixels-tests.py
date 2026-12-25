@@ -3,6 +3,7 @@
 G-TRANSIENT-OPEN-CLOCK, G-TRANSIENT-OSD-CLOCK,
 G-TRANSIENT-OSD-LEVEL-CLOCK)."""
 import importlib.util
+import json
 import subprocess
 import sys
 import tempfile
@@ -234,6 +235,68 @@ class CheckOpen(unittest.TestCase):
                     capture_output=True, text=True, check=False)
                 self.assertEqual(run.returncode, status, run.stderr)
                 self.assertIn("75 ms mean error", run.stdout + run.stderr)
+
+
+class CheckGnome(unittest.TestCase):
+    """GNOME 51's own capture held to the open and close checks."""
+
+    FRAMES = {
+        "panel-menu-open": {0: background, 75: lambda: drawn(**OPEN), 150: drawn},
+        "panel-menu-close": {0: frame, 75: lambda: frame(**CLOSE), 150: background},
+    }
+
+    def run_on(self, replace=None, missing=None, rest_y=TOP):
+        with tempfile.TemporaryDirectory() as directory:
+            families = {}
+            for name, frames in self.FRAMES.items():
+                samples = []
+                for ms, draw in frames.items():
+                    png = f"transient-{name}-{ms:04d}.png"
+                    if png != missing:
+                        (replace or {}).get(png, draw)().save(Path(directory, png))
+                    samples.append({"t_ms": ms, "png": png, "actors": {
+                        "menu": {"position": [263, rest_y]}}})
+                families[name] = {"samples": samples}
+            Path(directory, "transient-motion.json").write_text(
+                json.dumps({"families": families}))
+            return subprocess.run(
+                [sys.executable, str(HELPER), "check-gnome", directory],
+                capture_output=True, text=True, check=False)
+
+    def assert_numbers(self, output):
+        for check in ("open", "close"):
+            self.assertRegex(
+                output, f"GNOME menu {check}: .*75 ms mean error .*error ratios")
+
+    def test_passes_a_matching_capture(self):
+        run = self.run_on()
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assert_numbers(run.stdout)
+
+    def test_runs_both_checks_and_reports_the_numbers_of_a_wrong_opacity(self):
+        run = self.run_on({
+            "transient-panel-menu-open-0075.png":
+                lambda: drawn(**{**OPEN, "alpha": 0.5})})
+        self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
+        self.assertIn("as near half opacity", run.stdout)
+        self.assert_numbers(run.stdout)
+
+    def test_names_a_missing_frame_and_still_runs_the_other_check(self):
+        run = self.run_on(missing="transient-panel-menu-open-0075.png")
+        self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
+        self.assertRegex(run.stdout, "GNOME menu open: .*missing frame "
+                         "transient-panel-menu-open-0075.png")
+        self.assertRegex(run.stdout, "GNOME menu close: .*75 ms mean error")
+        self.assertNotIn("Traceback", run.stderr)
+
+    def test_fails_clearly_without_a_capture(self):
+        with tempfile.TemporaryDirectory() as directory:
+            run = subprocess.run(
+                [sys.executable, str(HELPER), "check-gnome", directory],
+                capture_output=True, text=True, check=False)
+        self.assertEqual(run.returncode, 1)
+        self.assertIn("transient-motion.json", run.stderr)
+        self.assertNotIn("Traceback", run.stderr)
 
 
 # The volume OSD's pill near the bottom of the screen.

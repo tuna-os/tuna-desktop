@@ -39,6 +39,9 @@ for path in \
     usr/bin/tuna-greeter \
     usr/bin/tuna-identityd \
     usr/bin/tuna-clouddrive \
+    usr/bin/tuna-assisted \
+    usr/lib/systemd/user/tuna-assisted.service \
+    usr/share/dbus-1/services/org.tunaos.Assist1.service \
     usr/lib/systemd/user/tuna-clouddrive.service \
     usr/share/applications/org.tuna.CloudDrive.desktop \
     usr/share/applications/org.tuna.CloudDrive.Open.desktop \
@@ -116,6 +119,11 @@ grep -Fxq 'Name=org.tunaos.Identity1' "$IDENTITY_ACTIVATION" \
     || fail "org.tunaos.Identity1.service does not activate org.tunaos.Identity1"
 grep -Fxq 'SystemdService=tuna-identityd.service' "$IDENTITY_ACTIVATION" \
     || fail "org.tunaos.Identity1.service does not start tuna-identityd.service"
+# The attended help service (#1825, ADR 0023): the activation file and unit
+# name the packaged binary, and nothing enables it. The extracted files belong
+# to the user running this check; the archive's ownership was checked above.
+python3 "$ROOT/scripts/check-assist-install" --root "$DIR" --owner "$(id -u)" >/dev/null \
+    || fail "attended-help service install check failed"
 # The cloud drive service (#1977, ADR 0020) ships, and nothing enables or
 # starts it: no D-Bus activation file, wants entry or alias, no unit or drop-in
 # that depends on or triggers it, no timer, socket or path unit of its name, and
@@ -138,7 +146,7 @@ STARTED="$(grep -rIlE '^[[:space:]]*(Wants|Requires|BindsTo|Upholds|OnFailure|On
 ACTIVATION="$(grep -rlE '^(Name=org[.]tuna[.]CloudDrive|SystemdService=tuna-clouddrive[.]service)[[:space:]]*$' \
     "$DIR/usr/share/dbus-1" || true)"
 [ -z "$ACTIVATION" ] || fail "the package must not activate org.tuna.CloudDrive over D-Bus"
-for bin in tuna-compositor tuna-session tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter tuna-identityd tuna-clouddrive; do
+for bin in tuna-compositor tuna-session tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter tuna-identityd tuna-clouddrive tuna-assisted; do
     [ -f "$DIR/usr/bin/$bin" ] && [ ! -L "$DIR/usr/bin/$bin" ] && [ -x "$DIR/usr/bin/$bin" ] || fail "invalid executable $bin"
     (ulimit -f 8; timeout 10 "$DIR/usr/bin/$bin" --version) >"$DIR/version-output" || fail "$bin version command failed"
     printf '%s\n' "$bin $SEMVER" >"$DIR/version-expected"

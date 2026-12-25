@@ -351,6 +351,16 @@ What the artifact shows about Tuna:
   whose panel, dash and overview blur Tuna draws. Whether the blur is what
   made the overview dearer than on 2026-12-05 is not established.
 - The artifact does not name the tuna-desktop commit in the image.
+- A live blur of a bar or dock samples twice the radius past it, too short an
+  area to be downscaled, and both passes covered all of it. They now cover only
+  what is read, with the same pixels. On a 2-core llvmpipe host a 1920x32 bar
+  at radius 60 fell from about 130 to 30 ms a frame, and a 220x84 dock from 39
+  to 11 ms. Not yet measured on the bench VM.
+- The bar's static blur may not have been in use: the journal reports no
+  `static blur:`. Why is not established.
+- Full runs now repeat Tuna's overview cycles with the shell blur off
+  (`org.tuna.shell.blur enabled`, and Blur my Shell where the user's own
+  extension list has it) and print them as `CONTROL`, outside the budget.
 
 The latest VM results are in the job summary of the most recent
 [bench-vs-gnome run](https://github.com/tuna-os/tuna-desktop/actions/workflows/bench-vs-gnome.yml);

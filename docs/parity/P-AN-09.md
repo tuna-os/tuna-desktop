@@ -66,6 +66,7 @@
 - proof:G-TRANSIENT-OSD-CLOCK
 - proof:G-TRANSIENT-OSD-LEVEL-CLOCK
 - proof:G-NM-WIRED
+- proof:G-TRANSIENT-POPUP-SUBMENU-CLOCK
 - proof:G-IME-PROPERTIES
 - cargo:transient::tests::ease_out_expo_matches_clutter
 - cargo:transient::tests::popup_submenus_grow_and_turn_their_arrow_over_250_ms_out_expo
@@ -102,6 +103,7 @@ a panel button hidden under its open menu closes it unanimated as `PanelMenu.But
 The window menu opens with BoxPointer's fade alone and closes with its full close over 150 ms (`windowMenu.js:239`, `crates/shell-gtk/src/window_menu.rs`, G-TRANSIENT-SETTLE).
 Popup submenus (wired adapters' `NMSectionItem`, IBus property menus) open and close as `PopupSubMenu` (`popupMenu.js:1265-1342`): height and arrow (0→90°, −90° right to left) ease out expo over 250 ms from where they stand, no animation when the menu must scroll, Left closes back to the item, the item carries the expanded state and a labelled group holds item and rows;
 GNOME animates the height under Reduced Motion too, so only animations off lands it (`crates/shell-gtk/src/transient.rs` `PopupSubmenu`, actual-GTK X11 test in CI; G-NM-WIRED opens a second adapter's submenu and G-TRANSIENT-SETTLE checks `popup-submenu:250`, `message:100` and `message-group:200`).
+G-TRANSIENT-POPUP-SUBMENU-CLOCK samples the wired adapter's submenu in the running shell under the Tuna compositor: it expands and collapses it on the proof clock and requires traced extent 0, 0.75 and 1 with the arrow at 0, 67.5 and 90° at 0, 50 and 250 ms, the reverse on close, and no settle before 250 ms. It reads the values the shell traces for each frame, not rendered pixels. IBus property submenus use the same widget, but their frames are not sampled.
 G-IME-PROPERTIES opens an IBus property submenu and checks from the shell's trace that its open settles over 250 ms (X11 GTK, timing only, no frames or pixels).
 Quick-settings submenus grow then fade over 400 ms, each 200 ms step ease-out cubic (closing: fade, then shrink), their height rounded up to whole pixels; the menu dims to 60% over 400 ms ease-out quad and starts to undim as the submenu starts to close; every menu in the panel dims it (the toggles', power, sound output and input, brightness), and closing one leaves it dimmed under another that is open (actual-GTK `QS-DIM` test);
 Reduced Motion keeps only the fades and animations off lands them at once (`crates/shell-gtk/src/transient.rs`, G-TRANSIENT-SETTLE, G-TRANSIENT-OFF).
@@ -148,7 +150,7 @@ Transient surfaces within this row's behavior that are not paired with a capture
 | Notification group expand and collapse | Scoped out by decision: Tuna's own 200 ms ease-out quad height, checked against neither GNOME source nor a capture | `group_animation::tests::notification_groups_expand_and_collapse_with_200_ms_ease_out_quad`, G-TRANSIENT-MESSAGE-CLOCK (Tuna's own curve); no comparison with GNOME |
 | Updated banner shown again | Own motion, from GNOME source | `_updateShowingNotification`; `transient::tests::an_updated_banner_pops_again_from_where_it_stands` |
 | Alt+Tab thumbnail strip scroll | Own motion, from GNOME source | `altTab.js` `POPUP_SCROLL_TIME`; `switcher::tests::fades_follow_the_motion_policy` (duration and motion policy) |
-| Popup submenus built as `PopupSubmenu` (wired adapters, IBus properties) | Own motion, from GNOME source | `popupMenu.js:1265-1342`; `transient::tests::popup_submenus_grow_and_turn_their_arrow_over_250_ms_out_expo` |
+| Popup submenus built as `PopupSubmenu` (wired adapters, IBus properties) | Own motion, from GNOME source | `popupMenu.js:1265-1342`; `transient::tests::popup_submenus_grow_and_turn_their_arrow_over_250_ms_out_expo`; G-TRANSIENT-POPUP-SUBMENU-CLOCK (wired adapter only, traced values) |
 | Login screen's and initial setup's quick settings' Power Off submenu | Differs, not fixed: `GtkRevealer`'s default slide (`crates/greeter/src/power.rs`), not the quick-settings submenu's grow then fade, and no menu dim | no comparison |
 | Tray menus' submenus | Differs, not fixed: `GtkRevealer` slide down (`crates/shell-gtk/src/tray.rs`), not `PopupSubmenu`'s height and arrow motion | no comparison |
 | Clipboard indicator menu's page switch | Tuna extension's own `GtkStack` slide, crossfade under Reduced Motion (`crates/shell-gtk/src/clipboard.rs`) | no comparison |
@@ -170,10 +172,11 @@ Transient surfaces within this row's behavior that are not paired with a capture
 | App (xdg) popovers | GNOME applies no transition | `meta-wayland-xdg-shell.c`, `windowManager.js` (above) |
 | Banner sliding out | Deliberate difference (captured, not paired) | above |
 
+`tuna-menu-close-pixels.py check-gnome` holds GNOME 51's own date-menu frames to the same open and close checks, with the same tolerances, over a solid wallpaper that `tests/gnome-reference/run.sh` sets for `--transient-motion`; `gnome-motion-reference.yml` runs it and prints the errors. It has not yet been measured on real GNOME frames.
+
 Unmeasured: no Tuna frame is compared with GNOME's in pixels;
 the card's reversal mid-way, the drawn position of a zooming message and the keyboard's language popup (its values come from the 51.0 source and are tested) have no GNOME comparison, and the other surfaces not named as paired above are scoped out of GNOME capture, as the table above lists;
 the rise of every panel menu but the date menu is proven by trace timings and unit frames;
-popup submenu frames are proven under X11 GTK only;
 the menu dim is a CSS filter on the toggles with the panel's colours changed beside it, where GNOME's effect darkens the whole menu but the submenu, and only its amount and curve are compared with the capture;
 by `style.css`, Tuna filters what carries `.qs-dimmable` (the toggles, the system button row, the volume, microphone and brightness rows and the toggle editor) and swaps the menu's background and border colours, and does not dim the rest GNOME does, such as the menu's shadow and the scrollbar of a panel tall enough to scroll: this area difference is recorded, not fixed;
 GTK snaps that CSS transition under Reduced Motion ([#3021](https://github.com/tuna-os/tuna-desktop/issues/3021)).

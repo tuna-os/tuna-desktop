@@ -74,7 +74,33 @@ def digests(bench_dir):
     return found
 
 
-def summary(figures, flips, images):
+def blur_off_line(br, runs):
+    """The Tuna-only blur-off control beside the budgeted overview figures
+    (medians over the runs it applied in, both sides); None for runs without
+    it."""
+    controls = [run["controls"]["overview_blur_off"] for run in runs.get(TUNA, [])
+                if "overview_blur_off" in run.get("controls", {})]
+    if not controls:
+        return None
+    head = "CONTROL overview blur off (tuna, not budgeted):"
+    valid = [run for run in runs.get(TUNA, [])
+             if run.get("controls", {}).get("overview_blur_off", {}).get("applied")]
+    count = f"{len(valid)}/{len(controls)}"
+    if not valid:
+        return f"{head} no valid run ({count})"
+
+    def figure(off_path, on_path, digits):
+        off = br.stat(br.get(run["controls"]["overview_blur_off"], off_path) for run in valid)
+        on = median(br, {TUNA: valid}, TUNA, on_path)
+        show = lambda v: "n/a" if v is None else format(v, f".{digits}f")
+        return f"{show(off and off['median'])} (blur on {show(on)})"
+
+    cpu = figure(("desktop", "cpu_s"), ("phase:overview", "desktop", "cpu_s"), 2)
+    flips = figure(("workload", "flips_total"), ("phase:overview", "workload", "flips_total"), 0)
+    return f"{head} cpu_s={cpu} flips={flips} runs={count}"
+
+
+def summary(figures, flips, images, version=None):
     """One compact line with every figure, so a log tail still carries them."""
     keys = {"idle CPU-s": "idle_cpu", "idle wakeups/s": "idle_wake",
             "overview CPU-s": "overview_cpu", "app grid CPU-s": "appgrid_cpu"}
@@ -89,6 +115,8 @@ def summary(figures, flips, images):
     for label in ("gnome", "tuna"):
         if label in images:
             parts.append(f"image_{label}={images[label]}")
+    if version:
+        parts.append(f"tuna_version={version}")
     return "SUMMARY (tuna/gnome=ratio) " + " ".join(parts)
 
 
@@ -126,7 +154,11 @@ def main(argv=None):
     flips = {label: median(br, runs, v, FLIPS) for v, label in ((GNOME, "gnome"), (TUNA, "tuna"))}
     for line in top_lines(runs):
         print(line)
-    print(summary(figures, flips, digests(argv[0])))
+    version = next((r["meta"]["tuna_version"] for r in runs[TUNA] if r.get("meta", {}).get("tuna_version")), None)
+    print(summary(figures, flips, digests(argv[0]), version))
+    control = blur_off_line(br, runs)
+    if control:
+        print(control)
     if absent:
         print(f"parity: metric missing: {', '.join(absent)}", file=sys.stderr)
         return 2

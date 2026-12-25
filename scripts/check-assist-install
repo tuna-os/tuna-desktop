@@ -1,0 +1,164 @@
+#!/usr/bin/env python3
+"""check-assist-install — how a package installed tuna-assisted (#1825).
+
+Usage:
+  scripts/check-assist-install [--root DIR] [--owner UID] [--activate]
+
+Checks an installed system (or the tree at --root): /usr/bin/tuna-assisted is
+a regular file of root that group and others cannot write, the D-Bus
+activation file and the systemd user unit name it, and nothing enables or
+starts it. --activate (installed system only; needs dbus-run-session and
+gdbus) then calls org.tunaos.Assist1 on a private session bus, and requires
+that the installed binary owns it and holds no UDP socket, so nothing is
+announced without a request.
+"""
+import argparse
+import os
+import re
+import signal
+import stat
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+NAME = 'tuna-assisted'
+BUS_NAME = 'org.tunaos.Assist1'
+BINARY = f'usr/bin/{NAME}'
+UNIT = f'usr/lib/systemd/user/{NAME}.service'
+ACTIVATION = f'usr/share/dbus-1/services/{BUS_NAME}.service'
+INSTALLED = 'attended-help service: installed, not enabled'
+ACTIVATED = f'attended-help service: D-Bus activation OK ({BUS_NAME} owned, no UDP socket)'
+STARTS = re.compile(r'^\s*(Wants|Requires|BindsTo|Upholds|OnFailure|OnSuccess|Unit)\s*=(.*\s)?'
+                    r'tuna-assisted\.service(\s|$)', re.M)
+
+
+def fail(reason):
+    sys.exit(f'check-assist-install: {reason}')
+
+
+def text_of(path):
+    if path.is_symlink() or not path.is_file():
+        fail(f'{path} is missing or not a regular file')
+    return path.read_text(errors='replace')
+
+
+def require(path, lines):
+    """Each key of `lines` is set exactly once, to its value."""
+    have = [line.strip() for line in text_of(path).splitlines()]
+    for key, value in lines.items():
+        if [line for line in have if line.startswith(f'{key}=')] != [f'{key}={value}']:
+            fail(f'{path} must set {key}={value} once')
+
+
+def entries(top):
+    for directory, directories, files in os.walk(top):
+        for name in directories + files:
+            yield Path(directory, name)
+
+
+def check_files(root, owner):
+    binary = root / BINARY
+    try:
+        info = binary.lstat()
+    except FileNotFoundError:
+        fail(f'{binary} is missing')
+    if not stat.S_ISREG(info.st_mode):
+        fail(f'{binary} is not a regular file')
+    if info.st_uid != owner:
+        fail(f'{binary} is not owned by user {owner}')
+    if info.st_mode & 0o022 or not info.st_mode & 0o111:
+        fail(f'{binary} has mode {stat.S_IMODE(info.st_mode):o}')
+    require(root / ACTIVATION, {'Name': BUS_NAME, 'Exec': f'/{BINARY}', 'SystemdService': f'{NAME}.service'})
+    require(root / UNIT, {'Type': 'dbus', 'BusName': BUS_NAME, 'ExecStart': f'/{BINARY}'})
+    if re.search(r'^\s*\[Install\]', text_of(root / UNIT), re.M):
+        fail(f'{root / UNIT} has an [Install] section')
+    for path in (entry for top in ('etc', 'usr/lib', 'usr/share') for entry in entries(root / top)):
+        parent = path.parent.name
+        if (path.name == f'{NAME}.service' and parent.endswith(('.wants', '.requires', '.upholds'))
+                or path.name in (f'{NAME}.timer', f'{NAME}.socket', f'{NAME}.path')
+                or path.is_symlink() and os.path.basename(os.readlink(path)) == f'{NAME}.service'):
+            fail(f'{path} enables or triggers {NAME}')
+        if path.is_symlink() or not path.is_file():
+            continue
+        relative = path.relative_to(root).as_posix()
+        if relative.startswith(('etc/systemd/', 'usr/lib/systemd/', 'usr/share/systemd/',
+                                'usr/share/tuna-desktop/')) and STARTS.search(path.read_text(errors='replace')):
+            fail(f'{path} starts {NAME}')
+        if relative.startswith('etc/xdg/autostart/') and NAME in path.read_text(errors='replace'):
+            fail(f'{path} starts {NAME} at login')
+        if (relative.startswith('usr/share/dbus-1/') and relative != ACTIVATION
+                and re.search(rf'^Name={re.escape(BUS_NAME)}\s*$', path.read_text(errors='replace'), re.M)):
+            fail(f'{path} also activates {BUS_NAME}')
+
+
+def udp_sockets(pid):
+    """The inodes of the UDP sockets process `pid` holds."""
+    held = set()
+    for descriptor in Path(f'/proc/{pid}/fd').iterdir():
+        try:
+            target = os.readlink(descriptor)
+        except FileNotFoundError:
+            continue
+        if target.startswith('socket:['):
+            held.add(target[len('socket:['):-1])
+    udp = set()
+    for table in ('udp', 'udp6'):
+        path = Path(f'/proc/{pid}/net/{table}')
+        if path.exists():
+            udp.update(line.split()[9] for line in path.read_text().splitlines()[1:])
+    return held & udp
+
+
+def gdbus(*arguments):
+    result = subprocess.run(['gdbus', *arguments], stdin=subprocess.DEVNULL, capture_output=True,
+                            text=True, timeout=30)
+    if result.returncode:
+        fail(f'gdbus {" ".join(arguments)}: {result.stderr.strip()}')
+    return result.stdout
+
+
+def on_private_bus():
+    """Runs on the private bus: activate the service and look at its process."""
+    methods = gdbus('introspect', '--session', '--dest', BUS_NAME, '--object-path', '/org/tunaos/Assist1')
+    reply = gdbus('call', '--session', '--dest', 'org.freedesktop.DBus', '--object-path',
+                  '/org/freedesktop/DBus', '--method', 'org.freedesktop.DBus.GetConnectionUnixProcessID', BUS_NAME)
+    pid = int(re.fullmatch(r'\(uint32 (\d+),\)\s*', reply)[1])
+    try:
+        if 'StartBrowsing(' not in methods:
+            fail(f'{BUS_NAME} lacks its methods')
+        if os.readlink(f'/proc/{pid}/exe') != f'/{BINARY}':
+            fail(f'{BUS_NAME} is not owned by /{BINARY}')
+        # Time for a service that announced by itself to open its socket.
+        time.sleep(2)
+        if udp_sockets(pid):
+            fail(f'{NAME} holds a UDP socket without a request')
+    finally:
+        os.kill(pid, signal.SIGKILL)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('--root', type=Path, default=Path('/'))
+    parser.add_argument('--owner', type=int, default=0)
+    parser.add_argument('--activate', action='store_true')
+    parser.add_argument('--on-private-bus', action='store_true', help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    if args.on_private_bus:
+        on_private_bus()
+        return
+    if args.activate and args.root != Path('/'):
+        fail('--activate needs an installed system')
+    check_files(args.root, args.owner)
+    print(INSTALLED, flush=True)
+    if args.activate:
+        # The activated service inherits these descriptors: bound the call.
+        status = subprocess.run(['dbus-run-session', '--', sys.executable, '-I', os.path.abspath(__file__),
+                                 '--on-private-bus'], stdin=subprocess.DEVNULL, timeout=90).returncode
+        if status:
+            fail(f'D-Bus activation failed (exit status {status})')
+        print(ACTIVATED)
+
+
+if __name__ == '__main__':
+    main()

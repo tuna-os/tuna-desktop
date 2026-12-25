@@ -519,6 +519,7 @@ jobs:
       # shellchecks each scripts/lib/*.sh without a bash shebang as sh (#2293).
       - run: python3 scripts/tests/test_sh_syntax.py
       - run: python3 scripts/tests/test_proof_shard_helpers.py
+      - run: python3 scripts/tests/test_mosaic_tour_menu_click.py
       # G-SEARCH-PROVIDER-SETTINGS's second stub identity and order check (#365).
       - run: python3 scripts/tests/test_search_provider_settings.py
       # The screensaver fixture adds only GNOME 51's `restart-enabled`
@@ -914,6 +915,7 @@ jobs:
       - run: python3 scripts/lib/installed-deb-proof-tests.py
       - run: python3 scripts/lib/release-deb-ownership-tests.py
       - run: python3 scripts/lib/deb-clean-install-tests.py
+      - run: python3 scripts/lib/check-assist-install-tests.py
       - run: python3 scripts/lib/transition-package-policy-tests.py
       - run: python3 scripts/lib/legacy-upgrade-evidence-tests.py
       - run: scripts/tuna-release --allow-dirty --out package-artifacts && scripts/check-release-package package-artifacts/*.deb
@@ -930,7 +932,9 @@ jobs:
       # Its last check starts tuna-identityd from the packaged D-Bus
       # activation file (P-EX-IDENTITY, #1547). The gate is recorded only
       # when the whole check passed and printed that check's line. The cloud
-      # drive service's gate (P-EX-CLOUDDRIVE, #1977) is recorded the same way.
+      # drive service's gate (P-EX-CLOUDDRIVE, #1977) is recorded the same way,
+      # and so is the attended help service's (P-EX-ASSIST, #1825), which
+      # scripts/check-assist-install prints.
       - name: Install the package on a clean Ubuntu image
         run: |
           set -o pipefail
@@ -941,6 +945,9 @@ jobs:
           grep -Fxq 'cloud drive service: installed, not enabled' "$RUNNER_TEMP/identity-deb/clean-install.log"
           grep -Fxq 'cloud drive opener: installed' "$RUNNER_TEMP/identity-deb/clean-install.log"
           printf '%s\n' 'G-CLOUDDRIVE-DEB pass On a clean Ubuntu 26.04 install of the .deb, tuna-clouddrive, its user unit, and the MIME type and desktop entry that open web-only items are installed, and nothing enables or starts the service' >> "$RUNNER_TEMP/identity-deb/assertions.txt"
+          grep -Fxq 'attended-help service: installed, not enabled' "$RUNNER_TEMP/identity-deb/clean-install.log"
+          grep -Fxq 'attended-help service: D-Bus activation OK (org.tunaos.Assist1 owned, no UDP socket)' "$RUNNER_TEMP/identity-deb/clean-install.log"
+          printf '%s\n' 'G-ASSIST-INSTALL pass On a clean Ubuntu 26.04 install of the .deb, /usr/bin/tuna-assisted is a root-owned file that group and others cannot write, its activation file and user unit name it, nothing enables it, and D-Bus activation on a private bus gives it org.tunaos.Assist1 with no UDP socket open' >> "$RUNNER_TEMP/identity-deb/assertions.txt"
       # The cloud drive's Files plugin as the .deb installs it, on a stand-in
       # bus (#1979). After the step above, which starts the assertions file.
       - name: Test the packaged Nautilus cloud drive plugin
@@ -1605,6 +1612,7 @@ jobs:
           node --input-type=module --check < tests/gnome-reference/shield-motion.js
           node --input-type=module --check < tests/gnome-reference/overview-transitions.js
           node --input-type=module --check < tests/gnome-reference/overview-thumbnails.js
+          node --input-type=module --check < tests/gnome-reference/overview-drag.js
           node --input-type=module --check < tests/gnome-reference/close-dialog.js
           node --input-type=module --check < tests/gnome-reference/pointer-a11y.js
           node --input-type=module --check < tests/gnome-reference/ibus-candidates.js
@@ -1905,9 +1913,9 @@ jobs:
               client_resize::strip_window_rule_floating_leaves_a_window_the_user_toggled > "$RUNNER_TEMP/scroll-layout-settings/window-rules.log" 2>&1 \
             && grep -q '^test result: ok. 26 passed' "$RUNNER_TEMP/scroll-layout-settings/window-rules.log" \
             && cargo test --locked -p tuna-compositor --test windows layout_events_ > "$RUNNER_TEMP/scroll-layout-settings/tour-events.log" 2>&1 \
-            && grep -q '^test result: ok. 20 passed' "$RUNNER_TEMP/scroll-layout-settings/tour-events.log" \
+            && grep -Eq '^test result: ok\. (2[0-9]|[3-9][0-9]) passed' "$RUNNER_TEMP/scroll-layout-settings/tour-events.log" \
             && cargo test --locked -p tuna-compositor --test windows mosaic_events_ > "$RUNNER_TEMP/scroll-layout-settings/mosaic-tour-events.log" 2>&1 \
-            && grep -q '^test result: ok. 15 passed' "$RUNNER_TEMP/scroll-layout-settings/mosaic-tour-events.log" \
+            && grep -Eq '^test result: ok\. (1[6-9]|[2-9][0-9]) passed' "$RUNNER_TEMP/scroll-layout-settings/mosaic-tour-events.log" \
             && cargo test --locked -p tuna-compositor --lib strip_dbus::tests:: > "$RUNNER_TEMP/scroll-layout-settings/strip-dbus.log" 2>&1 \
             && grep -Eq '^test result: ok\. [1-9][0-9]* passed' "$RUNNER_TEMP/scroll-layout-settings/strip-dbus.log" \
             && cargo test --locked -p tuna-compositor --lib wm_preferences::tests::strip_scripting_is_off_by_default_and_followed_live -- --exact > "$RUNNER_TEMP/scroll-layout-settings/strip-scripting.log" 2>&1 \
@@ -4046,6 +4054,9 @@ jobs:
           pacman -U --noconfirm "$pkg"
           for bin in tuna-compositor tuna-session tuna-shell-gtk tuna-ibus-bridge tuna-wallpaper-svg tuna-x11-frames tuna-greeter; do "$bin" --version; done
           test -f /usr/share/wayland-sessions/tuna.desktop
+          # The attended help service (#1825): root-owned, not enabled, and
+          # started by its packaged activation file without announcing.
+          timeout --kill-after=5 120 python3 -I scripts/check-assist-install --activate </dev/null
           # The first call starts the Accounts portal from its packaged
           # activation file (#1548). A process that activation leaves
           # behind inherits these descriptors, and would hold a pipe or the
@@ -4269,6 +4280,9 @@ jobs:
           mkdir -p /usr/lib/x86_64-linux-gnu
           ln -sf /usr/lib64/libpam_wrapper.so /usr/lib/x86_64-linux-gnu/libpam_wrapper.so
           ln -sfn /usr/lib64/pam_wrapper /usr/lib/x86_64-linux-gnu/pam_wrapper
+      # The attended help service (#1825), as the .deb's and Arch's lanes check it.
+      - name: Check the installed attended help service
+        run: timeout --kill-after=5 120 python3 -I scripts/check-assist-install --activate </dev/null
       - name: Session, bar, app windows, overview, lock and unlock on the installed RPM
         timeout-minutes: 20
         env:

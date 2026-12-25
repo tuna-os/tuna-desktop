@@ -35,6 +35,7 @@ mod remote_bus_tests;
 pub mod remote_clipboard;
 pub(crate) mod remote_desktop;
 mod remote_eis;
+pub mod remote_keymap;
 #[cfg(test)]
 mod service_channel_tests;
 pub use remote_desktop::Input as RemoteInput;
@@ -211,6 +212,13 @@ pub enum ToLoop {
     },
     RemoteKeymap {
         reply: std::sync::mpsc::Sender<(Keymap, Modifiers)>,
+    },
+    /// A RemoteDesktop session's `SetKeymap` or `SetKeymapLayoutIndex`.
+    SetRemoteKeymap {
+        session_id: u64,
+        grant: Arc<AtomicBool>,
+        change: remote_keymap::KeymapChange,
+        reply: std::sync::mpsc::Sender<Result<(), remote_keymap::KeymapError>>,
     },
     /// A RemoteDesktop session's clipboard request (mutter's
     /// MetaClipboardSession); the loop owns the seat's selection.
@@ -2222,7 +2230,7 @@ pub(crate) fn start(
                     .lock()
                     .map(|s| s.values().cloned().collect())
                     .unwrap_or_default();
-                remote_desktop::publish_lock_changes(
+                remote_desktop::publish_keyboard_changes(
                     &conn, &grants, &keyboard, &authority, &signals,
                 );
                 let snapshot = sessions.lock().map(|s| s.clone()).unwrap_or_default();

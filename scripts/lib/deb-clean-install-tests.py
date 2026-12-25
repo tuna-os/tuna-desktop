@@ -204,7 +204,7 @@ sys.exit(int(os.environ['ENGINE_FAILURE']))
 
     def test_greeter_ships_beside_the_compositor_and_inactive(self):
         body, _ = self.greeter_checks()
-        self.assertIn('tuna-x11-frames tuna-greeter tuna-identityd tuna-clouddrive; do', body)
+        self.assertIn('tuna-x11-frames tuna-greeter tuna-identityd tuna-clouddrive tuna-assisted; do', body)
         self.assertIn('/usr/lib/systemd/user/tuna-greeter.service \\\n'
                       '    /usr/share/tuna-desktop/greeter/gnome-login.session.conf', body)
         result = self.run_greeter_checks()
@@ -232,7 +232,8 @@ sys.exit(int(os.environ['ENGINE_FAILURE']))
         result = self.run_check()
         self.assertEqual(result.returncode, 0, result.stderr)
         body = json.loads(self.log.read_text())[-1]
-        probe = body[body.index('# The identity service starts from its packaged activation file'):]
+        probe = body[body.index('# The identity service starts from its packaged activation file'):
+                     body.index('# The attended help service')]
         fixture = Path(tempfile.mkdtemp(dir=self.root))
         log = fixture / 'calls'
         for name, code in (('apt-get', installed), ('dbus-run-session', status)):

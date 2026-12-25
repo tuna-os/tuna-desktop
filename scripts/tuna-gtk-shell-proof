@@ -924,6 +924,10 @@
 #                  50 ms in on the proof clock, and gone at 100 ms (#3021)
 #   G-TRANSIENT-OSD-LEVEL-CLOCK the visible OSD's level ease in rendered
 #                  pixels, its edge 75% of the way 50 ms in (#3021)
+#   G-TRANSIENT-POPUP-SUBMENU-CLOCK the wired adapter's popup submenu in
+#                  the running shell, expanded and collapsed on the proof
+#                  clock: traced height and arrow ease out expo over
+#                  250 ms (#3021)
 #   A11Y-GOLDEN    the panel, calendar, quick settings and overview
 #                  accessible trees match tests/a11y/ (#71)
 #   G-FOCUS-RING   real Ctrl+Alt+Tab and Tab light GNOME 51's focus fill
@@ -1733,6 +1737,19 @@ _anim_clock_sync() {
         sleep 0.2
     done
     return 0
+}
+# Wait up to ${3:-5} s for a line matching $2 in the log from line $1 on.
+wait_log() {
+    wl_from=$1
+    wl_pattern=$2
+    wl_end=$(($(date +%s) + ${3:-5}))
+    while [ "$(date +%s)" -le "$wl_end" ]; do
+        if sed -n "${wl_from},\$p" "$LOG" | grep -Eq "$wl_pattern"; then
+            return 0
+        fi
+        sleep 0.05
+    done
+    return 1
 }
 real_clock() {
     rm -f "$TUNA_ANIMATION_CLOCK"
