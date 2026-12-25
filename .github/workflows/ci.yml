@@ -402,13 +402,6 @@ jobs:
           # Colour output proof must render/read real EGL pixels, never
           # silently pass by skipping missing emulated GPU support.
           TUNA_REQUIRE_COLOR_GL: "1"
-      # Every listed test just passed: the parity-ledger job resolves
-      # the ledger's cargo:<name> references against this list. Directly after
-      # the tests: later, cargo has to link the test programs again (55 s).
-      - &check-test-list
-        run: cargo test --workspace -q -- --list --format terse > test-list.txt
-      # The proofs below select a test with `--workspace --test`, not `-p`: `-p`
-      # resolves other dependency features and builds the compositor again (75 s).
       - name: Prove private PAM helper conversations and retirement
         id: private-pam-helper-proof
         run: |
@@ -416,7 +409,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/private-pam-helper-proof"
           git rev-parse HEAD > "$RUNNER_TEMP/private-pam-helper-proof/source.txt"
           sha256sum crates/compositor/src/pam_helper.rs crates/compositor/src/main.rs crates/compositor/tests/pam_helper.rs crates/compositor/tests/fixtures/pam_conversation.c > "$RUNNER_TEMP/private-pam-helper-proof/source-sha256.txt"
-          cargo test --locked --workspace --test pam_helper -- --exact private_pam_helper_actual_binary_conversation_and_retirement --nocapture 2>&1 | tee "$RUNNER_TEMP/private-pam-helper-proof/test.log"
+          cargo test --locked -p tuna-compositor --test pam_helper -- --exact private_pam_helper_actual_binary_conversation_and_retirement --nocapture 2>&1 | tee "$RUNNER_TEMP/private-pam-helper-proof/test.log"
           grep -Eq '^test result: ok\. 1 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/private-pam-helper-proof/test.log"
           grep -Eq '^private PAM helper executable sha256: [a-f0-9]{64}$' "$RUNNER_TEMP/private-pam-helper-proof/test.log"
         env:
@@ -438,31 +431,35 @@ jobs:
       # client's lock is refused, the shell's engages the lock, and real
       # host input reaches only the lock surface (or nothing without one).
       - name: Session lock runtime proof
-        run: env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET xvfb-run -a cargo test --locked --workspace --test session_lock_runtime -- --exact actual_runtime_grants_only_the_shell_lock_and_input_reaches_only_its_curtain --nocapture
+        run: env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET xvfb-run -a cargo test --locked -p tuna-compositor --test session_lock_runtime -- --exact actual_runtime_grants_only_the_shell_lock_and_input_reaches_only_its_curtain --nocapture
         env:
           TUNA_REQUIRE_SESSION_LOCK_RUNTIME: "1"
       # A revoked remote grant's touch contact in the actual runtime loop
       # (#2922): the client gets wl_touch.cancel while it still has its
       # wl_touch, and the loop wakes itself to retire the capability.
       - name: Remote touch retirement runtime proof
-        run: env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET xvfb-run -a cargo test --locked --workspace --test remote_touch_runtime
+        run: env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET xvfb-run -a cargo test --locked -p tuna-compositor --test remote_touch_runtime
         env:
           TUNA_REQUIRE_REMOTE_TOUCH_RUNTIME: "1"
       # A real click on a text field that clipboard reads just gave focus
       # back to (#1288): the nested runtime and its supervised input method
       # keep the field focused, and the focus trace names who dropped it.
       - name: Text-input focus runtime proof
-        run: env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET xvfb-run -a cargo test --locked --workspace --test text_input_focus -- --exact a_real_click_on_the_focused_field_after_clipboard_reads_keeps_focus_in_the_actual_runtime --nocapture
+        run: env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET xvfb-run -a cargo test --locked -p tuna-compositor --test text_input_focus -- --exact a_real_click_on_the_focused_field_after_clipboard_reads_keeps_focus_in_the_actual_runtime --nocapture
         env:
           TUNA_REQUIRE_TEXT_INPUT_RUNTIME: "1"
       # The keyboard brings its own icons to a process without the shell's
       # (the greeter): every key icon resolves on a real display.
       - name: On-screen keyboard icons on a display
-        run: env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET xvfb-run -a env GDK_BACKEND=x11 TUNA_REQUIRE_DISPLAY=1 cargo test --locked --workspace --test icons
+        run: env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET xvfb-run -a env GDK_BACKEND=x11 TUNA_REQUIRE_DISPLAY=1 cargo test --locked -p tuna-osk --test icons
       # The login screen's menus fade, rise and grow as GNOME's BoxPointer
       # on a real display (#501).
       - name: Login screen menu motion on a display
-        run: env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET xvfb-run -a env GDK_BACKEND=x11 TUNA_REQUIRE_DISPLAY=1 cargo test --locked --workspace --test boxpointer
+        run: env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET xvfb-run -a env GDK_BACKEND=x11 TUNA_REQUIRE_DISPLAY=1 cargo test --locked -p tuna-osk --test boxpointer
+      # Every listed test just passed: the parity-ledger job resolves
+      # the ledger's cargo:<name> references against this list.
+      - &check-test-list
+        run: cargo test --workspace -q -- --list --format terse > test-list.txt
       - id: test-strategy
         run: scripts/tuna-test-strategy --test-list test-list.txt --report test-strategy-report.md
       - run: python3 scripts/lib/victory-signal-tests.py
