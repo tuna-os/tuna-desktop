@@ -18,6 +18,8 @@ use gtk4::{self as gtk, gio, glib};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use tuna_auth_prompt::secret_buffer;
 
+use crate::network_secrets::Secret;
+
 /// `REMEMBER_MOUNT_PASSWORD_KEY` in `org.gnome.shell`.
 const REMEMBER_KEY: &str = "remember-mount-password";
 /// GNOME's Disks, offered for keyfile volumes.
@@ -92,11 +94,11 @@ pub fn parse_pim(text: &str) -> Option<u32> {
 }
 
 /// The password dialog's answer (`response` signal).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug)]
 pub enum PasswordResponse {
     Cancel,
     Unlock {
-        password: String,
+        password: Secret,
         remember: bool,
         hidden_volume: bool,
         system_volume: bool,
@@ -437,7 +439,7 @@ impl PasswordDialog {
         }
         self.spinner.start();
         self.respond(PasswordResponse::Unlock {
-            password: secret_buffer::typed(&self.password).to_string(),
+            password: Secret::new(secret_buffer::typed(&self.password).to_string()),
             remember,
             hidden_volume: self.hidden_volume.as_ref().is_some_and(|c| c.is_active()),
             system_volume: self.system_volume.as_ref().is_some_and(|c| c.is_active()),
@@ -726,7 +728,7 @@ impl ShellMountOperation {
                 } else {
                     gio::PasswordSave::Never
                 });
-                op.set_password(Some(&password));
+                op.set_password(Some(password.expose()));
                 op.set_is_tcrypt_hidden_volume(hidden_volume);
                 op.set_is_tcrypt_system_volume(system_volume);
                 op.set_pim(pim);
