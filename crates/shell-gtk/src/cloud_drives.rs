@@ -1546,6 +1546,42 @@ impl Dialog {
     }
 }
 
+/// The held-files question for `files` files, with no service behind it.
+#[cfg(test)]
+pub fn held_preview(app: &gtk::Application, files: usize) -> Box<dyn std::any::Any> {
+    let root = PathBuf::from("/home/alex/Cloud/Work");
+    let paths = preview_paths(&root, files);
+    let review = Review {
+        name: "Alexandra’s Work Documents".to_owned(),
+        root,
+        paths,
+    };
+    let dialog = held_dialog(app, &review, |_| {});
+    dialog.open();
+    Box::new(dialog)
+}
+
+/// The Remove Folder question for `files` unsynced files, likewise.
+#[cfg(test)]
+pub fn removal_preview(app: &gtk::Application, files: usize) -> Box<dyn std::any::Any> {
+    let root = PathBuf::from("/home/alex/Cloud/Alexandra’s Work Documents");
+    let removal = Removal {
+        paths: preview_paths(&root, files),
+        root: root.to_string_lossy().into_owned(),
+    };
+    let dialog = removal_dialog(app, &removal, |_| {});
+    dialog.open();
+    Box::new(dialog)
+}
+
+#[cfg(test)]
+fn preview_paths(root: &Path, files: usize) -> Vec<String> {
+    let folder = root.join("Holiday photographs and family videos");
+    (0..files)
+        .map(|i| format!("{}/Picture {i}.jpg", folder.display()))
+        .collect()
+}
+
 /// Asks whether to upload a drive's held files.
 fn held_dialog(app: &gtk::Application, review: &Review, answer: impl Fn(bool) + 'static) -> Dialog {
     let question = Question {

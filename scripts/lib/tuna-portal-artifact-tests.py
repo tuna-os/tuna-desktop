@@ -624,6 +624,28 @@ class SoundStageTests(unittest.TestCase):
                            for call in ast.walk(node))]
         self.assertEqual(callers, ['surround'])
 
+class WelcomeOverrideTests(unittest.TestCase):
+    """The memory-backed portal session is never a first login: GNOME's welcome
+    card is modal and takes the Nautilus file click (#2922)."""
+    IMAGE = Path(__file__).resolve().parents[2] / 'tests/portal-reference'
+    NAME = '99_tuna-portal-proof.gschema.override'
+
+    def test_image_defaults_the_welcome_dialog_to_shown(self):
+        with tempfile.TemporaryDirectory() as directory:
+            Path(directory, 'org.gnome.shell.gschema.xml').write_text(
+                '<schemalist><schema id="org.gnome.shell" path="/org/gnome/shell/">'
+                '<key name="welcome-dialog-last-shown-version" type="s"><default>\'\'</default></key>'
+                '</schema></schemalist>')
+            Path(directory, self.NAME).write_text((self.IMAGE / self.NAME).read_text())
+            subprocess.run(['glib-compile-schemas', '--strict', directory], check=True)
+            env = dict(os.environ, GSETTINGS_SCHEMA_DIR=directory, XDG_DATA_DIRS=directory,
+                       XDG_DATA_HOME=directory, GSETTINGS_BACKEND='memory')
+            shown = subprocess.check_output(
+                ['gsettings', 'get', 'org.gnome.shell', 'welcome-dialog-last-shown-version'], env=env, text=True)
+            self.assertEqual(shown.strip(), "'99999'")
+        self.assertIn(f'COPY {self.NAME} /usr/share/glib-2.0/schemas/',
+                      (self.IMAGE / 'Containerfile').read_text())
+
 
 if __name__ == '__main__':
     unittest.main()

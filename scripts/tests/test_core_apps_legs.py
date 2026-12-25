@@ -1095,7 +1095,8 @@ class Workflow(unittest.TestCase):
         rows = job['strategy']['matrix']['include']
         # A promoted gate writes no result file: its row would report MISSING.
         self.assertEqual([row['gate'] for row in rows],
-                         ['V-SOUND-PROFILE', 'V-SETTINGS-USERS', 'V-SETTINGS-NETWORK', 'V-SOUND-PROFILE-RESTART'])
+                         ['V-SOUND-PROFILE', 'V-SETTINGS-USERS', 'V-SETTINGS-REGION', 'V-SETTINGS-PRINTER-ADD',
+                          'V-SETTINGS-NETWORK', 'V-SOUND-PROFILE-RESTART'])
         self.assertEqual(rows, [{'report': gate.removeprefix('V-').lower(), 'gate': gate}
                                 for gate in vm_shell_gates.REPORT_ONLY_GATES])
         step = self.step(job, 'Report gate result')

@@ -142,6 +142,13 @@ impl DisplayChange {
         ui
     }
 
+    /// The dialog on screen with its countdown standing still.
+    #[cfg(test)]
+    pub(crate) fn preview(&self, seconds: u32) {
+        self.description.set_label(&countdown_text(seconds));
+        self.fade.present();
+    }
+
     /// Show (or restart) the dialog with a fresh `timeout_secs` countdown.
     pub fn show(self: &Rc<Self>, timeout_secs: u32) {
         self.close();

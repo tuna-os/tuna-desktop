@@ -260,9 +260,11 @@ fn run_command(app: &adw::Application) -> Surface {
     window("Run a Command", "tuna-run-dialog", vec![Box::new(ui)])
 }
 
-fn end_session(app: &adw::Application) -> Surface {
+/// Restart's dialog, listing `count` busy applications and other users.
+fn end_session(app: &adw::Application, count: usize) -> Surface {
     let ui = power::PowerUi::new(app.upcast_ref(), Rc::new(|| {}));
     ui.open_restart(60);
+    ui.list_preview(count);
     window("end-session dialog", "tuna-end-session", vec![Box::new(ui)])
 }
 
@@ -274,6 +276,222 @@ fn uninstall(app: &adw::Application) -> Surface {
         Some(Rc::new(|_| {})),
     );
     window("uninstall dialog", "tuna-app-remove", Vec::new())
+}
+
+fn polkit_prompt(app: &adw::Application) -> Surface {
+    let ui = polkit::PolkitAgent::new(app.upcast_ref());
+    ui.preview(
+        "Authentication is required to install, remove or update software packages \
+         on this computer, including the ones shared with every other user",
+        "Alexandra Featherstonehaugh-Worthington",
+        "Sorry, that didn’t work. Please try again.",
+    );
+    window("polkit dialog", "tuna-polkit", vec![Box::new(ui)])
+}
+
+fn keyring_prompt(app: &adw::Application) -> Surface {
+    let ui = keyring_dialog::KeyringDialog::new(app.upcast_ref(), Rc::new(|_| {}));
+    ui.show(&keyring_prompter::View {
+        kind: keyring_prompter::Kind::Password,
+        props: keyring_prompter::Props {
+            message: "Choose password for new keyring".to_owned(),
+            description: "An application wants to create a new keyring called \
+                          “Work accounts and certificates”. Choose the password \
+                          you want to use for it."
+                .to_owned(),
+            warning: "Passwords do not match".to_owned(),
+            choice_label: "Automatically unlock this keyring whenever I’m logged in".to_owned(),
+            cancel_label: "Cancel".to_owned(),
+            continue_label: "Continue".to_owned(),
+            password_new: true,
+            ..Default::default()
+        },
+    });
+    window("keyring prompt", "tuna-keyring-prompt", vec![Box::new(ui)])
+}
+
+fn network_prompt(app: &adw::Application) -> Surface {
+    let ui = network_agent::NetworkAgent::preview(
+        app.upcast_ref(),
+        &network_agent::wifi_message("Conference Centre Guest Network 5 GHz"),
+        vec![network_secrets::Field {
+            key: Some("psk".to_owned()),
+            label: "Password".to_owned(),
+            value: Default::default(),
+            password: true,
+            validator: None,
+        }],
+    );
+    window("network prompt", "tuna-network-agent", vec![Box::new(ui)])
+}
+
+fn mount_password(app: &adw::Application) -> Surface {
+    let ui = mount_operation::PasswordDialog::new(
+        app.upcast_ref(),
+        "Authentication Required\nEnter a passphrase to unlock the volume \
+         “Holiday photographs and family videos”",
+        gio::AskPasswordFlags::TCRYPT | gio::AskPasswordFlags::SAVING_SUPPORTED,
+    );
+    ui.open();
+    window("mount password", "tuna-mount-operation", vec![Box::new(ui)])
+}
+
+/// The busy-volume question, listing `count` applications.
+fn mount_processes(app: &adw::Application, count: usize) -> Surface {
+    let apps: Vec<tuna_shell_host::apps::AppEntry> = (0..count)
+        .map(|i| tuna_shell_host::apps::AppEntry {
+            app_id: format!("org.example.App{i}.desktop"),
+            name: format!("Photograph Library and Video Editor {i}"),
+            generic_name: None,
+            keywords: Vec::new(),
+            argv: Vec::new(),
+            icon: None,
+            categories: Vec::new(),
+            new_window: Default::default(),
+            terminal: false,
+            startup_wm_class: None,
+        })
+        .collect();
+    let ui = mount_operation::QuestionDialog::open(
+        app.upcast_ref(),
+        "Volume is busy\nOne or more applications are keeping the volume busy",
+        &apps,
+        &["Cancel".to_owned(), "Unmount Anyway".to_owned()],
+        Rc::new(|_| {}),
+    );
+    window(
+        "mount processes",
+        "tuna-mount-operation",
+        vec![Box::new(ui)],
+    )
+}
+
+fn close_prompt(app: &adw::Application) -> Surface {
+    let ui = close_dialog::CloseDialogs::new(app.upcast_ref(), Rc::new(|_, _| {}));
+    let request = tuna_shell_host::control::CloseDialogRequest {
+        window: 1,
+        app_id: None,
+        x: 0,
+        y: 0,
+        width: 1000,
+        height: 700,
+        connector: None,
+    };
+    ui.apply(vec![close_dialog::Update::Show(request)], |_| {
+        "Photograph Library and Video Editor".to_owned()
+    });
+    window("close dialog", "tuna-close-dialog", vec![Box::new(ui)])
+}
+
+fn audio_devices(app: &adw::Application) -> Surface {
+    use audio_selection::Device;
+    let ui = audio_selection::preview(
+        app.upcast_ref(),
+        &[Device::Headphones, Device::Headset, Device::Microphone],
+    );
+    window("audio devices", "tuna-audio-device-selection", vec![ui])
+}
+
+/// An application with a long name and no desktop entry.
+const LONG_APP: &str = "org.example.PhotographLibraryAndVideoEditor";
+
+fn clipboard_access(app: &adw::Application) -> Surface {
+    let ui = clipboard_consent::Consent::new(app.upcast_ref(), None, Rc::new(|_, _| {}));
+    ui.sync(Some((1, LONG_APP.to_owned())));
+    window("clipboard consent", "tuna-end-session", vec![Box::new(ui)])
+}
+
+fn windows_access(app: &adw::Application) -> Surface {
+    let ui = windows_consent::Consent::new(app.upcast_ref(), None);
+    ui.prompt(LONG_APP);
+    window("windows consent", "tuna-end-session", vec![Box::new(ui)])
+}
+
+fn location_access(app: &adw::Application) -> Surface {
+    let ui = location::LocationPrompt::new(app.upcast_ref());
+    ui.show(LONG_APP.to_owned(), 8, Rc::new(|_| {}));
+    window("location consent", "tuna-end-session", vec![Box::new(ui)])
+}
+
+fn shortcut_access(app: &adw::Application) -> Surface {
+    let ui = shortcut_consent::Consent::new(app.upcast_ref(), Rc::new(|_, _| {}));
+    ui.sync(Some((1, LONG_APP.to_owned())));
+    window("shortcut consent", "tuna-end-session", vec![Box::new(ui)])
+}
+
+fn display_change_prompt(app: &adw::Application) -> Surface {
+    let ui = display_change::DisplayChange::new(app.upcast_ref(), Rc::new(|_| {}));
+    ui.preview(20);
+    window("display change", "tuna-end-session", vec![Box::new(ui)])
+}
+
+fn keyboard_aid(app: &adw::Application) -> Surface {
+    let ui = kbd_a11y::KbdA11yDialog::new(app.upcast_ref());
+    ui.ask(tuna_shell_control::KeyboardAid::StickyKeys, false);
+    window(
+        "keyboard accessibility",
+        "tuna-end-session",
+        vec![Box::new(ui)],
+    )
+}
+
+fn held_files(app: &adw::Application, count: usize) -> Surface {
+    let ui = cloud_drives::held_preview(app.upcast_ref(), count);
+    window("held files", "tuna-mount-operation", vec![ui])
+}
+
+fn remove_folder(app: &adw::Application, count: usize) -> Surface {
+    let ui = cloud_drives::removal_preview(app.upcast_ref(), count);
+    window("remove folder", "tuna-mount-operation", vec![ui])
+}
+
+fn welcome_prompt(app: &adw::Application) -> Surface {
+    welcome::preview(
+        app.upcast_ref(),
+        "Bluefin LTS Developer Experience (Version 10.20261225)",
+    );
+    window("welcome dialog", "tuna-end-session", Vec::new())
+}
+
+fn tour_offer(app: &adw::Application) -> Surface {
+    let ui = layout_tour_window::LayoutTourWindow::new(app.upcast_ref());
+    ui.preview_offer(layout_mode::Layout::Mosaic);
+    window("layout tour offer", "tuna-layout-tour", vec![Box::new(ui)])
+}
+
+fn tour_step(app: &adw::Application) -> Surface {
+    let ui = layout_tour_window::LayoutTourWindow::new(app.upcast_ref());
+    ui.preview_step(
+        (1, 3),
+        (2, 6),
+        "Drag a window to the left or right edge of the screen to fill that half of it",
+    );
+    window("layout tour step", "tuna-layout-tour", vec![Box::new(ui)])
+}
+
+/// A dialog's or tour's card is no larger than the screen.
+fn fits(surface: &Surface, failures: &mut Vec<String>) {
+    let mut widgets = Vec::new();
+    descendants(&surface.root, &mut widgets);
+    for card in widgets
+        .iter()
+        .filter(|w| w.has_css_class("modal-dialog") || w.has_css_class("layout-tour"))
+    {
+        // With its padding and border, which `width()` leaves out and
+        // `measure` counts.
+        let width = card
+            .compute_bounds(&surface.root)
+            .expect("in the surface")
+            .width()
+            .ceil() as i32;
+        let (_, height, _, _) = card.measure(gtk::Orientation::Vertical, width);
+        if width == 0 || width > SCREEN.0 || height > SCREEN.1 {
+            failures.push(format!(
+                "{}: the card is {width}x{height} on a {}x{} screen",
+                surface.name, SCREEN.0, SCREEN.1
+            ));
+        }
+    }
 }
 
 /// One mapped label: its text's size, and whether it is ellipsized.
@@ -353,14 +571,32 @@ fn actual_gtk_dialog_and_menu_text_follows_the_text_scale() {
         return;
     }
     let app = app("org.tuna.TextScaleProof");
-    let builders: [&dyn Fn() -> Surface; 7] = [
+    let builders: [&dyn Fn() -> Surface; 25] = [
         &|| run_command(&app),
-        &|| end_session(&app),
+        &|| end_session(&app, 2),
         &|| uninstall(&app),
         &|| quick_settings(&app),
         &|| date_menu(&app, 2),
         &|| clipboard_menu(3),
         &|| shortcuts(&app, SCREEN),
+        &|| polkit_prompt(&app),
+        &|| keyring_prompt(&app),
+        &|| network_prompt(&app),
+        &|| mount_password(&app),
+        &|| mount_processes(&app, 3),
+        &|| close_prompt(&app),
+        &|| audio_devices(&app),
+        &|| clipboard_access(&app),
+        &|| windows_access(&app),
+        &|| location_access(&app),
+        &|| shortcut_access(&app),
+        &|| display_change_prompt(&app),
+        &|| keyboard_aid(&app),
+        &|| held_files(&app, 3),
+        &|| remove_folder(&app, 3),
+        &|| welcome_prompt(&app),
+        &|| tour_offer(&app),
+        &|| tour_step(&app),
     ];
     let mut failures = Vec::new();
     for build in builders {
@@ -371,6 +607,7 @@ fn actual_gtk_dialog_and_menu_text_follows_the_text_scale() {
         assert!(!before.is_empty(), "{}: no text", surface.name);
         set_scale(1.5);
         let large = measure(&surface, 1.5, &mut failures);
+        fits(&surface, &mut failures);
         set_scale(1.0);
         let after = measure(&surface, 1.0, &mut failures);
         let shown: Vec<&str> = before.iter().map(|t| t.text.as_str()).collect();
@@ -401,7 +638,7 @@ fn actual_gtk_dialog_and_menu_text_follows_the_text_scale() {
         close(surface);
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
-    println!("TEXT-SCALE pass Run a Command, end-session and uninstall dialogs, quick settings, date menu, clipboard history and shortcuts overlay: text grows at 1.5 unclipped and returns on reset");
+    println!("TEXT-SCALE pass Run a Command, end-session, uninstall, polkit, keyring, network, mount password and processes, close, audio device, clipboard, windows, location and shortcut consent, display change, keyboard accessibility, held files, remove folder and welcome dialogs, the layout tour offer and step cards, quick settings, date menu, clipboard history and shortcuts overlay: text grows at 1.5 unclipped, dialog and tour cards fit 1920x1080, and the text returns on reset");
 }
 
 /// The overlay's card in a window of `size`, standing in for its layer.
@@ -465,10 +702,14 @@ fn actual_gtk_scrollbars_follow_overlay_scrolling() {
     }
     let app = app("org.tuna.ScrollbarProof");
     let settings = gtk::Settings::default().expect("GTK settings");
-    let builders: [&dyn Fn() -> Surface; 4] = [
+    let builders: [&dyn Fn() -> Surface; 8] = [
         &|| date_menu(&app, 24),
         &|| clipboard_menu(40),
         &|| shortcuts(&app, (1024, 500)),
+        &|| mount_processes(&app, 24),
+        &|| end_session(&app, 8),
+        &|| held_files(&app, 40),
+        &|| remove_folder(&app, 40),
         &|| {
             let surface = quick_settings(&app);
             // A short monitor, as the menu's own show handler caps it.
@@ -501,5 +742,5 @@ fn actual_gtk_scrollbars_follow_overlay_scrolling() {
     }
     settings.set_gtk_overlay_scrolling(true);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
-    println!("SCROLLBARS pass date menu notifications, clipboard history, shortcuts overlay and quick settings show a bar beside overflowing content with overlay scrolling off");
+    println!("SCROLLBARS pass date menu notifications, clipboard history, shortcuts overlay and quick settings, and the mount processes, end-session applications and users held files and remove folder lists, show a bar beside overflowing content with overlay scrolling off");
 }

@@ -628,6 +628,17 @@ def users_reading(real_name=""):
     return {"user_name": "tuna-test", "real_name": real_name}
 
 
+def node(role, name, depth, extents=(0, 0, 0, 0)):
+    return {"role": role, "name": name, "depth": depth, "checked": False, "focused": False, "extents": list(extents)}
+
+
+# Settings' Region page, its Formats chooser and its printers panel as the
+# settings probe recorded them (ci run 51728625142), trimmed.
+FORMATS_ROW_EXTENTS, GERMANY_EXTENTS, SELECT_EXTENTS = [333, 231, 558, 54], [129, 294, 133, 18], [800, 10, 60, 34]
+UNLOCK_EXTENTS, ADD_PRINTER_EXTENTS = [869, 46, 30, 34], [533, 460, 159, 44]
+REGION_NAMES = {"": "United States", "de_DE.UTF-8": "Germany"}
+
+
 class SettingsNetwork(unittest.TestCase):
     def test_the_switch_is_the_one_in_the_wired_group_whatever_its_name(self):
         for title in ("Connected", "another title"):
@@ -757,6 +768,83 @@ class World:
         self.real_name, self.users_saved, self.entry, self.entry_focused = "", None, "", False
         self.power_menu = self.end_session = self.auth_dialog = self.logged_out = False
         self.log_outs = []
+        # org.gnome.system.locale region, Settings' Formats chooser and its printers panel.
+        self.region, self.region_saved, self.chooser, self.picked, self.row_clicks = "", None, False, "", 0
+        self.unlocked, self.add_dialog, self.password, self.printer_clicks = False, False, "", []
+
+    def region_probe(self, sub):
+        if sub == "start":
+            self.region_saved = self.region
+        elif sub == "release":
+            saved, self.region_saved = self.region_saved, None
+            if saved is None:
+                return {"released": True, "restored": None}
+            self.close_settings()
+            if "region-not-restored" not in self.quirks:
+                self.region = saved
+            return {"released": True, "restored": {"region": self.region}}
+        elif sub == "settings":
+            self.open_settings("region")
+            self.chooser, self.picked = False, self.region
+            return {"pid": 900}
+        else:
+            assert sub == "read", sub
+        return {"region": self.region, "locale1": ["LANG=en_US.UTF-8"], "formats_locale": None}
+
+    def printers_probe(self, sub):
+        if sub == "release":
+            self.close_settings()
+            return {"released": True}
+        if sub == "settings":
+            self.open_settings("printers")
+            return {"pid": 900}
+        if sub == "journal":
+            return {"lines": ["polkit: x"]}
+        assert sub == "start", sub
+        return {"since": 1}
+
+    def click_formats(self):
+        self.row_clicks += 1
+        dead = "region-dead-row" in self.quirks or ("region-click-lost" in self.quirks and self.row_clicks == 1)
+        self.chooser = not dead
+
+    def click_germany(self):
+        self.picked = "de_DE.UTF-8"
+
+    def click_select(self):
+        self.chooser = False
+        if "region-select-ignored" not in self.quirks:
+            self.region = self.picked
+
+    def click_unlock(self):
+        self.printer_clicks.append("unlock")
+        self.auth_dialog, self.password = "printers-no-polkit" not in self.quirks, ""
+
+    def click_add_printer(self):
+        self.printer_clicks.append("add")
+        self.add_dialog = self.unlocked
+
+    def region_targets(self):
+        if self.chooser:
+            return [(GERMANY_EXTENTS, self.click_germany), (SELECT_EXTENTS, self.click_select)]
+        return [(FORMATS_ROW_EXTENTS, self.click_formats)]
+
+    def region_nodes(self):
+        shown = REGION_NAMES[self.region]
+        nodes = [node("button", "Formats", 21, FORMATS_ROW_EXTENTS), node("label", "Formats", 24),
+                 node("label", shown, 24)]
+        if self.chooser:
+            nodes += [node("dialog", "Formats", 3, [0, 0, 900, 600]), node("list item", "", 23),
+                      node("label", "Germany (German)", 25, GERMANY_EXTENTS), node("button", "Select", 17, SELECT_EXTENTS)]
+        return nodes
+
+    def printers_nodes(self):
+        nodes = [node("grouping", "Printers", 9), node("button", "Add Printer\u2026", 20, ADD_PRINTER_EXTENTS)]
+        if not self.unlocked:
+            nodes.append(node("button", "Unlock\u2026", 18, UNLOCK_EXTENTS))
+        if self.add_dialog:
+            nodes += [node("dialog", "A name nothing records", 3), node("entry", "Another one", 9)]
+        return nodes
 
     def appearance(self, sub, key=None, value=None):
         if sub == "set":
@@ -874,6 +962,10 @@ class World:
     def settings_nodes(self):
         """Stock Settings' panel. Sound: Tab reaches Configuration, whose list opens on the active profile."""
         self.land_arrows()
+        if self.panel == "region":
+            return self.region_nodes()
+        if self.panel == "printers":
+            return self.printers_nodes()
         if self.panel == "users":
             return [{"role": "list item", "name": "Name Name", "depth": 22, "focused": False, "extents": [0, 0, 0, 0]},
                     {"role": "text", "name": "Name", "depth": 25, "focused": self.entry_focused,
@@ -1220,6 +1312,8 @@ class World:
             else:
                 self.overview, self.prev_focus = True, self.focused
             return
+        if self.auth_dialog and self.panel == "printers" and names != ("esc",):
+            return self.password_key(names)
         if self.auth_dialog or self.end_session:
             if names == ("esc",):
                 self.auth_dialog = self.end_session = False
@@ -1283,6 +1377,15 @@ class World:
             if inside(point, grown):
                 return ident
         return None
+
+    def password_key(self, names):
+        if names == ("ctrl", "a"):
+            self.password = ""
+        elif names == ("ret",):
+            if self.password == "tuna" and "printers-bad-password" not in self.quirks:
+                self.auth_dialog, self.unlocked = False, True
+        else:
+            self.password += names[-1]
 
     def press(self):
         self.down = True
@@ -1358,6 +1461,11 @@ class World:
         if self.panel == "network" and self.focused == 90:
             (left, top), (x, y, w, h) = self.windows[90]["rect"][:2], SWITCH_EXTENTS
             rows.append(([left + x, top + y, w, h], self.click_switch))
+        if self.panel in ("region", "printers") and self.focused == 90 and not self.auth_dialog:
+            left, top = self.windows[90]["rect"][:2]
+            wanted = self.region_targets() if self.panel == "region" else [
+                (UNLOCK_EXTENTS, self.click_unlock), (ADD_PRINTER_EXTENTS, self.click_add_printer)]
+            rows += [([left + x, top + y, w, h], action) for (x, y, w, h), action in wanted]
         if self.panel == "users" and self.focused == 90:
             (left, top), (x, y, w, h) = self.windows[90]["rect"][:2], NAME_EXTENTS
             rows.append(([left + x, top + y, w, h], self.click_name))
@@ -1590,6 +1698,7 @@ class World:
                 add("Top Bar", "button", row, focused=POWER_ROWS[self.ui_focus] == row)
         if self.auth_dialog:
             add("Authentication Required", "label", "Authentication Required")
+            add("Authentication Required", "text", "Password")
         if self.end_session:
             name = "tuna-test" if "users-shell-stale" in self.quirks else self.shown_name()
             add("End Session", "label", f"Log Out {name}")
@@ -1789,6 +1898,12 @@ class FakeAgent:
         if action == "gates-users":
             assert args[1] and timeout >= 60
             return w.users(args[0])
+        if action == "gates-region":
+            assert args[1] and timeout >= 60
+            return w.region_probe(args[0])
+        if action == "gates-printers":
+            assert args[1] and timeout >= 60
+            return w.printers_probe(args[0])
         if action == "gates-touchpad":
             assert timeout >= 60
             return w.touchpad(*args)
@@ -2481,6 +2596,73 @@ class EndToEnd(unittest.TestCase):
         self.assertIs(result["passed"], False)
         self.assertIn("the original name was not restored", result["detail"])
 
+    def settings_outcome(self, report, *quirks, region=""):
+        """A report-only Settings gate's result, evidence and dumps; the blocking gates all pass."""
+        world, clock, records = World(quirks), Clock(), {}
+        world.region = region
+        with tempfile.TemporaryDirectory() as out, mock.patch("time.sleep", clock.sleep), \
+                mock.patch("time.monotonic", clock.monotonic):
+            agent = FakeAgent(world)
+            shell.run(FakeQmp(world), agent, out, lambda name, ok, detail: records.__setitem__(name, ok),
+                      lambda _path: accent(world))
+            result, evidence = (json.loads(Path(out, "shell-gates", name).read_text())
+                                for name in (f"{report}-result.json", f"{report}.json"))
+            dumps = {path.name: json.loads(path.read_text())
+                     for path in Path(out, "shell-gates").glob(f"{report}-*tree.json")}
+        self.assertEqual(records, dict.fromkeys(shell.GATES, True))
+        self.assertFalse(world.auth_dialog, "the prompt is cancelled")
+        self.assertNotIn(90, world.windows, "Settings is closed")
+        order = [(action, *args[:1]) for action, args in agent.calls]
+        self.assertLess(order.index((f"gates-{report.split('-')[1].replace('printer', 'printers')}", "release")),
+                        order.index(("gates-network", "start")), "Network stays last")
+        return world, result, evidence, dumps
+
+    def test_settings_region_picks_a_format_and_restores_it(self):
+        self.assertIn("V-SETTINGS-REGION", shell.REPORT_ONLY_GATES)
+        self.assertNotIn("V-SETTINGS-REGION", shell.GATES)
+        for quirks, clicks in (((), 1), (("region-click-lost",), 2)):
+            with self.subTest(quirks):
+                world, result, evidence, _ = self.settings_outcome("settings-region", *quirks)
+                self.assertIs(result["passed"], True, result)
+                self.assertIn("next login", result["detail"])
+                self.assertEqual(evidence["chosen"]["region"], "de_DE.UTF-8")
+                self.assertIn("Germany", evidence["page"])
+                self.assertEqual((world.region, world.row_clicks), ("", clicks))
+
+    def test_settings_region_names_each_breakage_and_restores_the_format(self):
+        for quirk, message in (("region-dead-row", "never opened after 3 clicks"),
+                               ("region-select-ignored", "region stayed ''"),
+                               ("region-not-restored", "was not restored")):
+            with self.subTest(quirk):
+                world, result, _, dumps = self.settings_outcome("settings-region", quirk)
+                self.assertIs(result["passed"], False)
+                self.assertIn(message, result["detail"])
+                if quirk != "region-not-restored":
+                    self.assertEqual(world.region, "")
+                    self.assertTrue(dumps["settings-region-tree.json"]["settings"]["nodes"])
+
+    def test_settings_printer_add_unlocks_then_dumps_the_unrecorded_dialog(self):
+        self.assertIn("V-SETTINGS-PRINTER-ADD", shell.REPORT_ONLY_GATES)
+        self.assertNotIn("V-SETTINGS-PRINTER-ADD", shell.GATES)
+        world, result, evidence, dumps = self.settings_outcome("settings-printer-add")
+        self.assertIs(result["passed"], False, "the add step is not written")
+        self.assertIn("add step is still to do", result["detail"])
+        self.assertTrue(evidence["unlocked"])
+        self.assertEqual(world.printer_clicks, ["unlock", "add"])
+        names = [n["name"] for n in dumps["settings-printer-add-tree.json"]["settings"]["nodes"]]
+        self.assertIn("A name nothing records", names)
+        self.assertIn("entry Another one", evidence["diagnosis"]["tree"]["lines"])
+
+    def test_settings_printer_add_names_a_failed_unlock(self):
+        for quirk, message in (("printers-no-polkit", "showed no Authentication Required"),
+                               ("printers-bad-password", "stayed up after the password")):
+            with self.subTest(quirk):
+                world, result, evidence, dumps = self.settings_outcome("settings-printer-add", quirk)
+                self.assertIn(message, result["detail"])
+                self.assertNotIn("unlocked", evidence)
+                self.assertEqual(world.printer_clicks, ["unlock"])
+                self.assertIn("settings-printer-add-tree.json", dumps)
+
     def test_every_report_only_verdict_is_kept_for_the_end_of_the_lane(self):
         shell.VERDICTS.clear()
         self.addCleanup(shell.VERDICTS.clear)
@@ -2490,7 +2672,8 @@ class EndToEnd(unittest.TestCase):
         verdicts = {gate: (passed, detail) for gate, passed, detail in shell.report_only_verdicts()}
         self.assertEqual(tuple(verdicts), shell.REPORT_ONLY_GATES)
         self.assertEqual({gate: passed for gate, (passed, _) in verdicts.items()},
-                         {"V-SOUND-PROFILE": False, "V-SETTINGS-USERS": True, "V-SETTINGS-NETWORK": True,
+                         {"V-SOUND-PROFILE": False, "V-SETTINGS-USERS": True, "V-SETTINGS-REGION": True,
+                          "V-SETTINGS-PRINTER-ADD": False, "V-SETTINGS-NETWORK": True,
                           "V-SOUND-PROFILE-RESTART": False})
         self.assertIn("active profile", verdicts["V-SOUND-PROFILE"][1])
         self.assertEqual(verdicts["V-SOUND-PROFILE-RESTART"][1], "not reached")
@@ -2589,6 +2772,20 @@ class Guest(unittest.TestCase):
         self.assertTrue(re.fullmatch(text, "Tuna VM Gates first banner 0123abcd"))
         self.assertIsNone(re.fullmatch(text, "-u critical"))
         self.assertIsNone(re.fullmatch(text, "x" * 80))
+
+    def test_the_region_release_resets_an_unset_format_and_sets_a_chosen_one(self):
+        for saved_region, call in (("", ("reset", "org.gnome.system.locale", "region")),
+                                   ("fr_FR.UTF-8", ("set", "org.gnome.system.locale", "region", "fr_FR.UTF-8"))):
+            with self.subTest(saved_region), tempfile.TemporaryDirectory() as directory:
+                saved, calls = Path(directory, "saved.json"), []
+                saved.write_text(json.dumps({"region": saved_region, "formats_locale": None}))
+                scope = guest_scope("region", region_saved=lambda _key: saved, nm_system_bus=lambda: None,
+                                    close_unit_settings=lambda _key: None,
+                                    call_user=lambda *argv: calls.append(argv),
+                                    region_reading=lambda _bus: {"region": saved_region, "formats_locale": None})
+                self.assertEqual(scope["region"]("release", "k")["restored"]["region"], saved_region)
+                self.assertEqual(calls, [("gsettings", *call)])
+                self.assertFalse(saved.exists())
 
     def test_every_shell_gate_is_defaulted_by_the_lane(self):
         lane = (ROOT / "scripts" / "tuna-vm-lane").read_text()
