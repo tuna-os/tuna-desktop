@@ -146,7 +146,7 @@ class SettleTests(unittest.TestCase):
 
 
 # Stands in for podman: every step but the background-effect capture and the
-# two browsers' toplevel drags succeeds.
+# three toplevel drags (two browsers, and Chromium in scroll mode) succeeds.
 PODMAN_STUB = """#!/usr/bin/env bash
 case " $* " in
     *" /bref/run-gnome.sh "*) echo 'GREF blur done' ;;
@@ -165,6 +165,13 @@ case " $* " in
             printf '%s' "$STUB_FIREFOX" >"$STUB_OUT/toplevel-drag-firefox/manifest.json"
         fi
         exit "$STUB_FIREFOX_EXIT" ;;
+    *" /bref/run-toplevel-drag.sh "*" scroll "*)
+        echo 'stub scroll log'
+        if [ -n "$STUB_SCROLL" ]; then
+            mkdir -p "$STUB_OUT/toplevel-drag-scroll"
+            printf '%s' "$STUB_SCROLL" >"$STUB_OUT/toplevel-drag-scroll/manifest.json"
+        fi
+        exit "$STUB_SCROLL_EXIT" ;;
     *" /bref/run-toplevel-drag.sh "*)
         echo "$*" >"$STUB_OUT/drag-argv"
         echo 'stub drag log'
@@ -196,7 +203,8 @@ class LaneTests(unittest.TestCase):
     """scripts/tuna-blur-parity fails when the lifetime capture or the
     browser toplevel drag does."""
 
-    def lane(self, exit_code, result, drag_exit=0, drag=DRAGGED, firefox_exit=0, firefox=FIREFOXED):
+    def lane(self, exit_code, result, drag_exit=0, drag=DRAGGED, firefox_exit=0, firefox=FIREFOXED,
+             scroll_exit=0, scroll=DRAGGED):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             stub, out = root / "podman", root / "out"
@@ -211,6 +219,8 @@ class LaneTests(unittest.TestCase):
                 env={**os.environ, "PODMAN": str(stub), "STUB_OUT": str(out), "STUB_EXIT": str(exit_code),
                      "STUB_RESULT": "" if result is None else json.dumps(result),
                      "STUB_DRAG_EXIT": str(drag_exit), "STUB_DRAG": "" if drag is None else json.dumps(drag),
+                     "STUB_SCROLL_EXIT": str(scroll_exit),
+                     "STUB_SCROLL": "" if scroll is None else json.dumps(scroll),
                      "STUB_FIREFOX_EXIT": str(firefox_exit),
                      "STUB_FIREFOX": "" if firefox is None else json.dumps(firefox)},
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60, check=False)
@@ -220,9 +230,10 @@ class LaneTests(unittest.TestCase):
             assertions = (out / "assertions.txt").read_text().splitlines()
             self.drag = [line for line in assertions if line.startswith("G-TOPLEVEL-DRAG-BROWSER ")]
             self.firefox = [line for line in assertions if line.startswith("G-TOPLEVEL-DRAG-FIREFOX ")]
+            self.scroll = [line for line in assertions if line.startswith("G-TOPLEVEL-DRAG-SCROLL ")]
             self.firefox_argv = (out / "firefox-argv").read_text().split()
             return (run.returncode, self.output[-1],
-                    [line for line in assertions if line not in self.drag + self.firefox],
+                    [line for line in assertions if line not in self.drag + self.scroll + self.firefox],
                     (out / "background-effect-status.txt").read_text())
 
     def test_passing_capture_passes_the_lane(self):
@@ -263,6 +274,20 @@ class LaneTests(unittest.TestCase):
         self.assertIn("tuna-blur-parity: browser toplevel drag: passed", self.output)
         # The proof names the checkout it ran from.
         self.assertEqual(self.drag_argv[-2:], [REVISION, "/out/toplevel-drag-source-status.txt"])
+
+    def test_the_scroll_mode_drag_is_its_own_gate(self):
+        code, _, _, _ = self.lane(0, PASSED)
+        self.assertEqual(code, 0, self.output)
+        self.assertEqual(len(self.scroll), 1)
+        self.assertTrue(self.scroll[0].startswith("G-TOPLEVEL-DRAG-SCROLL pass "), self.scroll)
+
+        stuck = "AssertionError('not a column where it was dropped')"
+        code, last, _, _ = self.lane(
+            0, PASSED, scroll_exit=1, scroll={**DRAGGED, "result": "fail", "error": stuck})
+        self.assertEqual(code, 1, last)
+        self.assertEqual(last, f"tuna-blur-parity: scroll-mode toplevel drag: failed (exit 1): {stuck}")
+        self.assertTrue(self.scroll[0].startswith(f"G-TOPLEVEL-DRAG-SCROLL fail {stuck}"), self.scroll)
+        self.assertTrue(self.drag[0].startswith("G-TOPLEVEL-DRAG-BROWSER pass "), self.drag)
 
     def test_a_passing_firefox_drag_records_its_trace_counts(self):
         code, _, _, _ = self.lane(0, PASSED)

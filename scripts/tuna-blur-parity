@@ -21,17 +21,20 @@
 #   G-BACKGROUND-EFFECT-LIFETIME  blur is absent before the commit, present
 #       while the effect object lives and gone after destroy; a capture that
 #       fails or is unsupported fails the run (OUT/background-effect-status.txt)
-# and tests/blur-reference/run-toplevel-drag.sh, once per browser, in the same
+# and tests/blur-reference/run-toplevel-drag.sh, once per browser and once in
+# scroll mode, in the same
 # image because it holds the only Chromium and Firefox beside the packaged
 # compositor:
 #   G-TOPLEVEL-DRAG-BROWSER  real Chromium tears a tab off through
 #       xdg_toplevel_drag_v1, drops, reattaches and cancels it, and exits
 #       mid-drag (scripts/tuna-toplevel-drag-proof; OUT/toplevel-drag)
+#   G-TOPLEVEL-DRAG-SCROLL  the same Chromium journey in scroll mode: the drop
+#       makes the tab a column there (OUT/toplevel-drag-scroll)
 #   G-TOPLEVEL-DRAG-FIREFOX  real Firefox tears a tab off into a second window
 #       and reattaches it; after Escape and after exiting mid-drag, pointer and
 #       keyboard work (scripts/tuna-toplevel-drag-firefox-proof;
 #       OUT/toplevel-drag-firefox)
-# These last three run whatever the others' outcome, and each adds one line.
+# These last four run whatever the others' outcome, and each adds one line.
 # PODMAN overrides the podman command.
 set -eu
 ROOT="$(cd -- "$(dirname -- "$0")/.." && pwd)"
@@ -42,7 +45,7 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --candidate) CANDIDATE="$2"; shift 2 ;;
         --out) OUT="$2"; shift 2 ;;
-        --help|-h) sed -n '2,30p' "$0"; exit 0 ;;
+        --help|-h) sed -n '2,32p' "$0"; exit 0 ;;
         *) echo "tuna-blur-parity: unknown argument $1" >&2; exit 2 ;;
     esac
 done
@@ -57,7 +60,8 @@ mkdir -p "$OUT"
 OUT="$(cd "$OUT" && pwd)"
 [ ! -e "$OUT/assertions.txt" ] || { echo 'tuna-blur-parity: use a fresh output directory' >&2; exit 2; }
 [ ! -e "$OUT/background-effect" ] && [ ! -e "$OUT/background-effect-client-build" ] &&
-    [ ! -e "$OUT/toplevel-drag" ] && [ ! -e "$OUT/toplevel-drag-firefox" ] ||
+    [ ! -e "$OUT/toplevel-drag" ] && [ ! -e "$OUT/toplevel-drag-firefox" ] &&
+        [ ! -e "$OUT/toplevel-drag-scroll" ] ||
     { echo 'tuna-blur-parity: use a fresh output directory' >&2; exit 2; }
 PODMAN="${PODMAN:-podman}"
 # PODMAN may carry a wrapper such as sudo: split it into words once (as
@@ -117,6 +121,13 @@ run timeout --kill-after=10 480 /bref/run-toplevel-drag.sh \
     "$SOURCE_REVISION" /out/toplevel-drag-source-status.txt >"$OUT/toplevel-drag.log" 2>&1 || drag_status=$?
 if [ "$drag_status" -ne 0 ]; then
     tail -n 90 "$OUT/toplevel-drag.log" >&2
+fi
+scroll_status=0
+run timeout --kill-after=10 480 /bref/run-toplevel-drag.sh \
+    "$SOURCE_REVISION" /out/toplevel-drag-source-status.txt scroll \
+    >"$OUT/toplevel-drag-scroll.log" 2>&1 || scroll_status=$?
+if [ "$scroll_status" -ne 0 ]; then
+    tail -n 90 "$OUT/toplevel-drag-scroll.log" >&2
 fi
 firefox_status=0
 run timeout --kill-after=10 480 /bref/run-toplevel-drag.sh \
@@ -225,6 +236,8 @@ PY
 }
 drag_reason="$(drag_check chromium "$OUT/toplevel-drag/manifest.json" "$OUT/toplevel-drag.log" \
     "$drag_status")" || [ "$drag_status" -ne 0 ] || drag_status=1
+scroll_reason="$(drag_check chromium "$OUT/toplevel-drag-scroll/manifest.json" "$OUT/toplevel-drag-scroll.log" \
+    "$scroll_status")" || [ "$scroll_status" -ne 0 ] || scroll_status=1
 firefox_reason="$(drag_check firefox "$OUT/toplevel-drag-firefox/manifest.json" "$OUT/toplevel-drag-firefox.log" \
     "$firefox_status")" || [ "$firefox_status" -ne 0 ] || firefox_status=1
 if [ "$drag_status" -eq 0 ]; then
@@ -232,6 +245,12 @@ if [ "$drag_status" -eq 0 ]; then
 else
     status=1
     printf 'G-TOPLEVEL-DRAG-BROWSER fail %s\n' "$drag_reason" >>"$OUT/assertions.txt"
+fi
+if [ "$scroll_status" -eq 0 ]; then
+    printf '%s\n' 'G-TOPLEVEL-DRAG-SCROLL pass in scroll mode, real Chromium on the nested packaged compositor tears a tab off through xdg_toplevel_drag_v1, which follows the pointer, joins the strip as a column where dropped and reattaches; Escape brings the column back and the owner exiting releases the drag' >>"$OUT/assertions.txt"
+else
+    status=1
+    printf 'G-TOPLEVEL-DRAG-SCROLL fail %s\n' "$scroll_reason" >>"$OUT/assertions.txt"
 fi
 if [ "$firefox_status" -eq 0 ]; then
     printf 'G-TOPLEVEL-DRAG-FIREFOX pass real Firefox, a Wayland client of the nested packaged compositor, drags a tab out into a second window that stays mapped and drags it back onto the first tab strip; after an Escape-ended drag and after exiting mid-drag, pointer and keyboard work (%s)\n' "$firefox_reason" >>"$OUT/assertions.txt"
@@ -251,6 +270,11 @@ outcomes() {
         echo 'passed tuna-blur-parity: Firefox toplevel drag: passed'
     else
         echo "failed tuna-blur-parity: Firefox toplevel drag: failed (exit $firefox_status): $firefox_reason"
+    fi
+    if [ "$scroll_status" -eq 0 ]; then
+        echo 'passed tuna-blur-parity: scroll-mode toplevel drag: passed'
+    else
+        echo "failed tuna-blur-parity: scroll-mode toplevel drag: failed (exit $scroll_status): $scroll_reason"
     fi
     if [ "$drag_status" -eq 0 ]; then
         echo 'passed tuna-blur-parity: browser toplevel drag: passed'

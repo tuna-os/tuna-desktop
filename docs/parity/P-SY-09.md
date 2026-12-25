@@ -4,7 +4,7 @@
 
 **Status:** partial
 
-**Owner:** Remaining: explicit sync on a physical GPU (emulated virgl timeline syncobjs and feedback are proven by V-SYNCOBJ without virtio QMP surface capture; physical GPU drivers remain hardware-only), direct scanout of a fullscreen client and its dmabuf scanout tranche are off by default (`TUNA_DIRECT_SCANOUT=1`) and unmeasured on a GPU, as is the cursor plane (#1045; the tool for both, D-SCANOUT-COST and D-CURSOR-COST, is proven on vkms only, and the [GPU run](../testing/nested-proofs.md#measuring-direct-scanout-on-a-physical-gpu) remains), async page flips on a physical GPU (`TUNA_TEARING_CONTROL=1`, beyond GNOME 51; vkms has none; #2660); the colour protocols are tracked under P-DS-03. DRM lease: leasing a real VR headset (`non-desktop`) is hardware-only and unqualified; per-GPU lease devices on multi-GPU systems are not implemented (Tuna Desktop drives one DRM device). Text-input v2 never sends action, language or preedit_hint (Mutter sends no language and no reachable action; preedit hints need IBus attributes input-method-v2 lacks). Toplevel drag: no move in scroll mode, and Chromium and Firefox tab detach proven nested only, not on native hardware
+**Owner:** Remaining: explicit sync on a physical GPU (emulated virgl timeline syncobjs and feedback are proven by V-SYNCOBJ without virtio QMP surface capture; physical GPU drivers remain hardware-only), direct scanout of a fullscreen client and its dmabuf scanout tranche are off by default (`TUNA_DIRECT_SCANOUT=1`) and unmeasured on a GPU, as is the cursor plane (#1045; the tool for both, D-SCANOUT-COST and D-CURSOR-COST, is proven on vkms only, and the [GPU run](../testing/nested-proofs.md#measuring-direct-scanout-on-a-physical-gpu) remains), async page flips on a physical GPU (`TUNA_TEARING_CONTROL=1`, beyond GNOME 51; vkms has none; #2660); the colour protocols are tracked under P-DS-03. DRM lease: leasing a real VR headset (`non-desktop`) is hardware-only and unqualified; per-GPU lease devices on multi-GPU systems are not implemented (Tuna Desktop drives one DRM device). Text-input v2 never sends action, language or preedit_hint (Mutter sends no language and no reachable action; preedit hints need IBus attributes input-method-v2 lacks). Toplevel drag: Chromium and Firefox tab detach proven nested only, not on native hardware. Hardware-only and not needed for v1 ([maintainer, #364](https://github.com/tuna-os/tuna-desktop/issues/364#issuecomment-8060770958)): explicit sync on a physical GPU, direct scanout (#1045), async page flips (#2660), leasing a real headset and multiple GPUs
 
 **Tests:**
 
@@ -91,12 +91,29 @@
 - cargo:toplevel_drag_escape_after_remaximizing_a_tile_tiles_it_where_it_was
 - cargo:toplevel_drag_escape_maximizes_a_window_still_shaken_from_a_tile
 - cargo:toplevel_drag_end_notes_the_output_the_window_is_left_on
+- cargo:toplevel_drag_in_scroll_mode_follows_a_detached_window_and_drops_it_into_the_strip
+- cargo:toplevel_drag_in_scroll_mode_moves_a_shown_column
+- cargo:toplevel_drag_in_scroll_mode_escape_returns_the_column_and_view
+- cargo:toplevel_drag_in_scroll_mode_moves_a_floating_layer_window_like_gnome
+- cargo:toplevel_drag_in_scroll_mode_ends_cleanly_when_its_source_or_toplevel_goes
+- cargo:toplevel_drag_in_scroll_mode_lets_go_on_a_workspace_or_mode_change
+- cargo:toplevel_drag_in_scroll_mode_keeps_the_window_at_the_pointer_while_the_edge_scrolls
+- cargo:toplevel_drag_in_scroll_mode_passes_over_the_dialogs_of_the_lifted_window
+- cargo:toplevel_drag_in_scroll_mode_leaves_a_dialog_on_its_parent
+- cargo:toplevel_drag_in_scroll_mode_keeps_hold_while_a_workspace_empties
+- cargo:toplevel_drag_in_scroll_mode_follows_the_finger_of_a_touch_drag
+- cargo:toplevel_drag_in_scroll_mode_drops_a_detached_window_where_the_finger_lifts
+- cargo:toplevel_drag_moves_a_floating_window_with_the_finger
+- cargo:toplevel_drag_tiles_a_window_dropped_at_the_edge_by_a_finger
+- cargo:toplevel_drag_in_scroll_mode_returns_the_column_when_the_touch_is_cancelled
+- cargo:toplevel_drag_does_not_tile_a_window_when_the_touch_is_cancelled_at_the_edge
 - proof:G-TOPLEVEL-DRAG
 - proof:G-TOPLEVEL-DRAG-SHAKE
 - proof:D-TOPLEVEL-DRAG-MONITOR
 - proof:D-TOPLEVEL-DRAG-REMAXIMIZE
 - proof:G-TOPLEVEL-DRAG-BROWSER
 - proof:G-TOPLEVEL-DRAG-FIREFOX
+- proof:G-TOPLEVEL-DRAG-SCROLL
 - cargo:explicit_sync_is_advertised_only_with_timeline_syncobj
 - cargo:explicit_sync_needs_every_capability_mutter_checks
 - cargo:explicit_sync_commit_checks_follow_mutters_order
@@ -202,11 +219,13 @@ Headless real-X11-client tests cover off, allowed, denied, unmap, destroy, Super
 in the nested session G-XWAYLAND-GRAB-LOCK has an override-redirect X11 window's grab get no real key with the key false, and a key and a Super tap with it true, until Super+Escape.
 A real Xwayland and X11 client exercise it in the check job;
 in the nested session G-XWAYLAND-GRAB has an X11 remote-viewer's `XGrabKeyboard` take a real Super tap with the overview shut until Super+Escape, while XTerm's grab is refused and Super opens the overview.
-Toplevel drag is proven by headless real-client tests and in the nested session by G-TOPLEVEL-DRAG (a real pointer drag: a toplevel attached unmapped shows at the pointer less its offset and follows it; a release over nothing sends `dnd_drop_performed` then `cancelled` and leaves it where it fell);
+Toplevel drag is proven by headless real-client tests (touch drags included: the window follows the finger, not the mouse, and a cancelled touch drops nothing: it ends as Escape does) and in the nested session by G-TOPLEVEL-DRAG (a real pointer drag: a toplevel attached unmapped shows at the pointer less its offset and follows it; a release over nothing sends `dnd_drop_performed` then `cancelled` and leaves it where it fell);
 G-TOPLEVEL-DRAG-SHAKE does the same with a shown, maximized window: as Mutter's `update_move` it keeps its layout and rectangle until 48 px of vertical travel (a tiled one 48 px on either axis), then floats with the pointer at the same proportion of its frame and stays where dropped; Escape, a drop or the drag's end before that leaves the layout alone, and a window restored, re-tiled or maximized by its client or a shortcut during the drag keeps its attach point and returns to its first layout on Escape (headless tests);
 D-TOPLEVEL-DRAG-MONITOR (hotplug lane, `scripts/tuna-dock-monitors-proof`) drags such a window between two DRM outputs, which are vkms, with a uinput mouse: still maximized, it moves to the output the pointer enters near the top, and 48 px further down floats and is dropped there;
 D-TOPLEVEL-DRAG-REMAXIMIZE, with `edge-tiling` off, shakes it loose on its own output, then has it maximized again on the other as the pointer enters near the top, and does the same with one tiled by Super+Left (Mutter 51.0 `update_move`, `shaken_loose`);
 G-TOPLEVEL-DRAG-BROWSER (blur-parity lane, `scripts/tuna-toplevel-drag-proof`) is a nested Chromium proof on the packaged compositor: Fedora's Chromium, driven by pointer and keyboard input alone, detaches a tab through `get_xdg_toplevel_drag` and `attach`, the window follows the pointer and stays where dropped, the tab reattaches over the original strip, Escape cancels, and the browser exiting mid-drag releases the grab;
+Scroll mode, which Mutter has no counterpart for, drags a floating-layer window the same way; a strip window leaves the layout, follows the pointer and joins the strip where dropped, and Escape brings it back to its column and view (headless tests). Launchers, dialogs on their parent and fullscreen columns stay put.
+G-TOPLEVEL-DRAG-SCROLL (same lane, the same script with `--scroll`) runs the Chromium journey in scroll mode, entered with a real Super+Shift+T: the torn-off tab follows the pointer and becomes a column at the drop position, reattaches, comes back on Escape and releases on browser exit;
 G-TOPLEVEL-DRAG-FIREFOX (same lane, `scripts/tuna-toplevel-drag-firefox-proof`) is a nested Firefox proof: Fedora's Firefox, a Wayland client driven by pointer and keyboard input alone, drags a tab out into a second window that stays mapped and drags it back onto the first tab strip; after an Escape-ended drag and after exiting mid-drag, clicks and keys work. It uses a plain `wl_data_device` drag (no `xdg_toplevel_drag` request is required; the observed counts are recorded), so no window follows the pointer, and Firefox 162.0.2 tears the tab off on Escape too (recorded, not asserted, and not compared with GNOME);
 native hardware remains unproven;
 D-DIRECT-SCANOUT (drm-smoke, vkms) has the kernel's primary plane read a fullscreen client's own dmabuf with `TUNA_DIRECT_SCANOUT=1` (`crates/compositor/src/drm/direct_scanout.rs`), and the compositor's buffer once the window leaves fullscreen;
