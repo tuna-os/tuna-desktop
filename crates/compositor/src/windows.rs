@@ -104,6 +104,7 @@ use smithay::{
 use wayland_protocols::xdg::shell::server::xdg_toplevel;
 
 use crate::{
+    a11y_keyboard::Under,
     popup::SurfacePlacement,
     state::{StateModel, WindowUpdate},
     window_rules::WindowRules,
@@ -1736,7 +1737,8 @@ impl WindowManager {
     }
 
     /// Output scale/mode changes alter logical workareas independently of client
-    /// requests. Preserve fitting windows that were fully visible, once per change.
+    /// requests. Preserve fitting windows that were fully visible, and title
+    /// bars that were visible, once per change.
     /// Output changes the runtime reports to
     /// [`relocate_for_monitors_changed`](Self::relocate_for_monitors_changed)
     /// are handled there, which takes over this baseline: this pass catches
@@ -8079,6 +8081,55 @@ impl WindowManager {
         }
     }
 
+    /// The surface under the pointer as `PointerLocator` reports it: the
+    /// seat pointer's focus, as Mutter's current surface is, with the
+    /// surface-local point truncated to whole pixels
+    /// (`meta_compositor_query_pointer_a11y`). While `locked`, only the
+    /// lock surface is described.
+    pub fn pointer_under(&self, state: &State, locked: bool) -> Under {
+        let Some(surface) = self
+            .pointer
+            .as_ref()
+            .and_then(|pointer| pointer.current_focus())
+            .filter(|surface| surface.alive())
+        else {
+            return Under::Desktop;
+        };
+        let local = if locked {
+            let lock_surface = state
+                .output_entries()
+                .iter()
+                .any(|(name, ..)| state.lock_surface_for(name).as_ref() == Some(&surface));
+            lock_surface.then(|| self.pointer_pos - state.lock_surface_origin(&surface))
+        } else {
+            self.pointer_local
+        };
+        let Some(local) = local else {
+            return Under::Desktop;
+        };
+        Under::Client {
+            pid: self.surface_pid(state, &surface),
+            x: local.x.trunc(),
+            y: local.y.trunc(),
+        }
+    }
+
+    /// The process behind `surface`: the X11 window's `_NET_WM_PID`, else
+    /// the Wayland client's pinned peer.
+    fn surface_pid(&self, state: &State, surface: &WlSurface) -> Option<u32> {
+        #[cfg(feature = "xwayland")]
+        if let Some(x11) = self
+            .windows
+            .values()
+            .filter_map(|window| window.surface.x11_surface())
+            .chain(&self.x11_unmanaged)
+            .find(|x11| x11.wl_surface().as_ref() == Some(surface))
+        {
+            return x11.pid();
+        }
+        state.authenticated_client_pid(surface)
+    }
+
     /// The surface the pointer at `pos` belongs to, with its origin, and
     /// the window crossing it means (`None`: no crossing to report).
     /// Popups paint over everything they hang off, so they win first;
@@ -10564,6 +10615,18 @@ impl WindowManager {
     /// Replace the switcher's chords (the shell's GNOME keybindings).
     pub fn set_switcher_keys(&mut self, keys: Vec<tuna_shell_control::SwitcherKey>) {
         self.switcher.set_keys(keys);
+    }
+
+    /// The keys that lock the session: keysym and `MOD_*` bits. A press
+    /// that fires a grab of one is for [`Self::take_lock_pressed`] and not
+    /// for the shell.
+    pub fn set_lock_keys(&mut self, keys: Vec<(u32, u32)>) {
+        self.accelerators.set_lock_keys(keys);
+    }
+
+    /// Whether a key that locks the session was pressed since the last call.
+    pub fn take_lock_pressed(&mut self) -> bool {
+        self.accelerators.take_lock_pressed()
     }
 
     /// Accelerators fired since the last call: `(action, time, mode)`.
@@ -14489,7 +14552,18 @@ impl WindowManager {
             if new_rect == old_rect {
                 return None;
             }
-            let (moved, constrained) = move_between_outputs(shown, free, *old_rect, *new_rect);
+            let (moved, mut constrained) = move_between_outputs(shown, free, *old_rect, *new_rect);
+            if new_name == old_name {
+                // The output stayed and changed its scale or mode.
+                if let Some((x, y, _, _)) = crate::output_constraints::keep_visible_on_same_output(
+                    rect_tuple(shown),
+                    floating_workarea((old_rect.loc.x, old_rect.loc.y), old_rect.size),
+                    rect_tuple(constrained),
+                    floating_workarea((new_rect.loc.x, new_rect.loc.y), new_rect.size),
+                ) {
+                    constrained.loc = (x, y).into();
+                }
+            }
             Some((new_name, moved, constrained))
         };
         let mut moved = 0;

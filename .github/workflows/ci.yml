@@ -516,6 +516,8 @@ jobs:
       # The screensaver fixture adds only GNOME 51's `restart-enabled`
       # (G-LOCK-POWER-MENU, #365).
       - run: python3 scripts/tests/test_screensaver_schema.py
+      # R-EIS-TOUCH's GTK client records its touches (#2922).
+      - run: python3 scripts/tests/test_remote_input_window.py
       # gtk-shell lints each of these just before its proof, which merges do not wait for.
       - run: shellcheck -x scripts/tuna-lock-auth-proof scripts/tuna-magnifier-proof scripts/tuna-osk-proof scripts/tuna-greeter-proof
       # The locked wayland-protocols XML stager's integrity checks (#1744).
@@ -588,6 +590,7 @@ jobs:
       - run: python3 scripts/tests/test_vm_notify_lock.py
       - run: python3 scripts/tests/test_vm_notify_app.py
       - run: python3 scripts/tests/test_vm_notify_persist.py
+      - run: python3 scripts/tests/test_vm_notify_sound.py
       - run: python3 scripts/tests/test_vm_usb_protection.py
       - run: python3 scripts/tests/test_vm_lock_fprint.py
       - run: python3 scripts/tests/test_vm_lock_smartcard.py
@@ -1251,8 +1254,8 @@ jobs:
       - run: /usr/bin/python3 scripts/tuna-scroll-parity-proof --artifacts drm-smoke-artifacts/scroll-parity --assertions drm-smoke-artifacts/assertions.txt
       # D-MIRROR-DISABLE, D-LAYOUT-KEEP, D-WORKSPACES-PRIMARY,
       # D-WORKSPACE-SLIDE-MULTI, D-SWIPE-MULTI, D-SWIPE-RTL, D-SCALE-MIXED,
-      # D-SCREENSHOT-KEYS-MULTI, D-MAGNIFIER-MULTI, D-LID-DOCKED,
-      # D-A11Y-DWELL-OUTPUT:
+      # D-SCREENSHOT-KEYS-MULTI, D-SCREENSHOT-WINDOWS-MULTI,
+      # D-MAGNIFIER-MULTI, D-LID-DOCKED, D-A11Y-DWELL-OUTPUT:
       # two connectors of a vkms configfs device; the lines join drm-smoke's
       # assertions.txt, the parity ledger's input.
       - run: scripts/tuna-drm-dual --artifacts drm-smoke-artifacts/dual --assertions drm-smoke-artifacts/assertions.txt
@@ -1678,6 +1681,23 @@ jobs:
           name: agent-proof
           path: ${{ runner.temp }}/agent-proof/
           retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
+      # Every password prompt of the shell in live sessions, on stand-in
+      # services and a pam_wrapper stack.
+      - name: Password prompts in live sessions
+        if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
+        timeout-minutes: 15
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/ci-grid/fixed
+        run: |
+          cargo build --locked -p tuna-compositor -p tuna-shell-gtk
+          /usr/bin/python3 scripts/tuna-prompt-entries-proof --bin-dir "$CARGO_TARGET_DIR/debug" \
+            --artifacts "$RUNNER_TEMP/prompt-entries"
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: prompt-entries
+          path: ${{ runner.temp }}/prompt-entries/
+          retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
       # A sandboxed app against the Accounts portal (P-EX-ACCOUNTS, #1548),
       # on a private bus without a display. bubblewrap makes the sandbox;
       # flatpak brings the AppArmor profile that may create user namespaces,
@@ -1975,6 +1995,8 @@ jobs:
             the_files_menu_lists_and_restores_versions_over_the_bus \
             a_webdav_drive_syncs_over_the_bus \
             the_versions_of_a_webdav_file_are_listed_over_the_bus \
+            the_shares_of_a_webdav_file_are_listed_over_the_bus \
+            a_refused_listing_of_shares_is_named_over_the_bus \
             the_overall_status_and_pause_are_served_over_the_bus \
             a_scheduled_sync_runs_without_a_call_over_the_bus \
             syncing_pauses_by_itself_on_a_metered_connection_and_in_power_saver_mode_over_the_bus \
@@ -1989,7 +2011,7 @@ jobs:
             a_webdav_version_is_restored_over_the_bus \
             held_files_are_listed_and_upload_once_accepted_over_the_bus \
             a_refused_acceptance_of_held_files_uploads_nothing_over_the_bus > "$RUNNER_TEMP/clouddrive/test.log" 2>&1 \
-            && grep -q '^test result: ok. 26 passed' "$RUNNER_TEMP/clouddrive/test.log"; then
+            && grep -q '^test result: ok. 28 passed' "$RUNNER_TEMP/clouddrive/test.log"; then
             cat "$RUNNER_TEMP/clouddrive/test.log"
             printf '%s\n' 'G-CLOUDDRIVE-PLACEHOLDER pass A listed cloud item is online-only over D-Bus and has no local content' > "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-PIN pass Pin keeps content readable offline; free up space drops it, but never unsynced changes' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
@@ -1998,6 +2020,7 @@ jobs:
             printf '%s\n' 'G-CLOUDDRIVE-NEWFILE pass A new file saved in the drive folder is uploaded by a sync and is synced over D-Bus' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-WEB-URL pass GetWebUrl returns the web address of an online-only item without downloading it, and names each refusal' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-VERSIONS pass ListVersions returns the earlier versions of an online-only item, newest first, without downloading it, and names each refusal' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
+            printf '%s\n' 'G-CLOUDDRIVE-SHARES pass ListShares returns the shares of a file on a WebDAV test server shaped like Nextcloud with one GET and without a link or token, downloads nothing, and names each refusal' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-WEB-ONLY pass An item without bytes is web-only, has a web address, and Pin refuses it without creating a file' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-FILES-MENU pass The Files plugin offers Open in Browser and Copy Link only below a cloud folder, and both get the web address without a download' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
             printf '%s\n' 'G-CLOUDDRIVE-FILES-VERSIONS pass The Files plugin lists the versions of a file and, once confirmed, restores one, and a file with unsynced changes is refused and left as it was' >> "$RUNNER_TEMP/clouddrive/assertions.txt"
@@ -2092,8 +2115,9 @@ jobs:
             cat "$RUNNER_TEMP/assist/test.log"
             exit 1
           fi
-      # LAN pairing over that handshake (#1825, ADR 0023 step 3a): a library
-      # on loopback. It proves nothing about what reaches a network.
+      # LAN pairing over that handshake and mDNS discovery (#1825, ADR 0023
+      # steps 3a and 3b-i): a library on loopback, with no multicast. It proves
+      # nothing about what reaches a network.
       - name: Verify attended-help pairing over the LAN transport
         if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
         env:
@@ -2117,17 +2141,33 @@ jobs:
             a_host_with_no_local_address_is_not_listed \
             the_label_comes_from_the_invitation_and_the_endpoint_key \
             one_identifier_with_two_endpoint_keys_is_warned_about_and_not_chosen \
-            a_full_list_still_warns_about_a_second_endpoint_key > "$RUNNER_TEMP/assist/discovery.log" 2>&1 \
-            && grep -q '^test result: ok. 7 passed' "$RUNNER_TEMP/assist/discovery.log"; then
-            cat "$RUNNER_TEMP/assist/lan.log" "$RUNNER_TEMP/assist/discovery.log"
+            a_full_list_still_warns_about_a_second_endpoint_key \
+            a_discovery_event_lists_updates_and_removes_a_host \
+            malformed_or_over_long_user_data_is_not_listed \
+            a_copied_identifier_stays_warned_about_while_a_copy_is_announced \
+            a_host_heard_beyond_the_cap_still_counts_and_moves_up > "$RUNNER_TEMP/assist/discovery.log" 2>&1 \
+            && grep -q '^test result: ok. 11 passed' "$RUNNER_TEMP/assist/discovery.log" \
+            && cargo test --locked -p tuna-assisted --lib -- --exact \
+            mdns::tests::the_invitation_identifier_is_announced_as_hex_and_read_strictly \
+            mdns::tests::both_sides_use_our_service_name_and_only_the_host_advertises \
+            mdns::tests::an_announcement_holds_the_identifier_and_addresses_and_ends_when_dropped \
+            host::tests::announcing_stops_when_the_invitation_is_claimed \
+            host::tests::announcing_stops_when_the_attempts_are_spent \
+            host::tests::announcing_stops_when_the_invitation_expires \
+            host::tests::a_cancelled_invitation_is_never_announced \
+            host::tests::announcing_stops_when_the_host_is_dropped > "$RUNNER_TEMP/assist/announce.log" 2>&1 \
+            && grep -q '^test result: ok. 8 passed' "$RUNNER_TEMP/assist/announce.log"; then
+            cat "$RUNNER_TEMP"/assist/lan.log "$RUNNER_TEMP"/assist/discovery.log "$RUNNER_TEMP"/assist/announce.log
             printf '%s\n' 'G-ASSIST-LAN-PAIR pass Over loopback with direct addresses, two endpoints pair and each gets the identity key of the other' >> "$RUNNER_TEMP/assist/assertions.txt"
             printf '%s\n' 'G-ASSIST-LAN-WRONG-CODE pass A wrong code does not pair and spends an attempt, and five end the invitation' >> "$RUNNER_TEMP/assist/assertions.txt"
             printf '%s\n' 'G-ASSIST-LAN-EARLY-DATA pass Message 1 sent as early data on a handshake that cannot complete is not read, and starts no run' >> "$RUNNER_TEMP/assist/assertions.txt"
             printf '%s\n' 'G-ASSIST-LAN-LIMITS pass An over-long message is refused from its length, a stalled run times out, a third concurrent run and a fifth silent connection are refused' >> "$RUNNER_TEMP/assist/assertions.txt"
             printf '%s\n' 'G-ASSIST-LAN-KEYS pass Each run has a new helper endpoint key, and each invitation a new host endpoint key' >> "$RUNNER_TEMP/assist/assertions.txt"
             printf '%s\n' 'G-ASSIST-LAN-FILTER pass Relay URLs and addresses outside the local subnets are dropped, the host list is capped, and a second endpoint key for one invitation is warned about' >> "$RUNNER_TEMP/assist/assertions.txt"
+            printf '%s\n' 'G-ASSIST-LAN-ANNOUNCE pass A host publishes its invitation identifier and addresses under our service name, and stops when the invitation stops waiting; no multicast is used' >> "$RUNNER_TEMP/assist/assertions.txt"
+            printf '%s\n' 'G-ASSIST-LAN-DISCOVERY pass Discovery events add, update and remove listed hosts, malformed identifiers are ignored, and a copied identifier stays warned about' >> "$RUNNER_TEMP/assist/assertions.txt"
           else
-            cat "$RUNNER_TEMP"/assist/lan.log "$RUNNER_TEMP"/assist/discovery.log
+            cat "$RUNNER_TEMP"/assist/*.log
             exit 1
           fi
       - uses: actions/upload-artifact@v7.0.2
@@ -3344,7 +3384,7 @@ jobs:
           PY
       # Each proof's marker line is its assertions.txt ("<ID> pass <desc>"):
       # the parity ledger reads lock-idle-frames' (#1122).
-      - name: Prove real GTK OSD fade-out, panel menu close/switch (#501), lock curtain (#502), a settled lock screen's idle frame clock (#1122), the lock screen's end-session card (#365) and polkit dialog (#1637), the busy-volume prompt (#361), remote access indicator (#1162 F2), quick-settings dimming (#1615), the end-session dialog's other users (#1210), the close dialog's scale-in (#2498) and scale-out (#2623), the keyring dialog's entries (#2673), the background menu's rows (#1184), the IBus candidate popup's rows (#592) and the shortcuts card's fit (#2245)
+      - name: Prove real GTK OSD fade-out, panel menu close/switch (#501), lock curtain (#502), a settled lock screen's idle frame clock (#1122), the lock screen's end-session card (#365) and polkit dialog (#1637), the busy-volume prompt (#361), remote access indicator (#1162 F2), quick-settings dimming (#1615), the end-session dialog's other users (#1210), the close dialog's scale-in (#2498) and scale-out (#2623), the keyring dialog's entries (#2673), a reopened quick-settings submenu and a notification card expanding (#501), the background menu's rows (#1184), the IBus candidate popup's rows (#592) and the shortcuts card's fit (#2245)
         run: |
           /usr/bin/python3 - <<'PY'
           import hashlib, json, os, pathlib, signal, subprocess
@@ -3362,6 +3402,8 @@ jobs:
               ('close-dialog-scale-out', 'TUNA_REQUIRE_CLOSE_DIALOG_GTK=1', 'close_dialog::tests::actual_gtk_card_fades_and_scales_out_unless_animations_are_off', 'CLOSE-DIALOG-SCALE-OUT pass ', 'actual GTK dialog, style sheet, frame clock and timers under private X11 (#2623); that the compositor gives a hiding dialog no input is tested in crates/compositor/tests/windows.rs'),
               ('keyring-dialog-entries', 'TUNA_REQUIRE_KEYRING_DIALOG_GTK=1', 'keyring_dialog::tests::actual_gtk_entries_show_what_gnomes_do', 'KEYRING-DIALOG-ENTRIES pass ', 'actual GTK keyring dialog and style sheet under private X11 (#2673); the dialog of the running shell is proven by G-KEYRING-PROMPTER'),
               ('popup-submenu', 'TUNA_REQUIRE_MENU_MOTION=1', 'transient::gtk_menu_tests::actual_gtk_popup_submenus_ease_open_and_closed', 'POPUP-SUBMENU pass ', 'actual GTK widgets, frame clock and GLib timers under private X11 (PopupSubMenu height and arrow, #501); the NetworkManager and IBus menus holding them are not driven by a proof'),
+              ('submenu-reopen', 'TUNA_REQUIRE_SUBMENU_REOPEN=1', 'transient::gtk_menu_tests::actual_gtk_quick_submenus_reopen_from_where_they_stand', 'SUBMENU-REOPEN pass ', 'actual GTK quick-settings submenu, frame clock and GLib timers under private X11 (QuickToggleMenu reopened while closing, #501); no proof reverses one in the running shell'),
+              ('card-expand', 'TUNA_REQUIRE_CARD_EXPAND=1', 'notify::gtk_action_lifecycle_tests::actual_gtk_cards_expand_and_collapse_with_motion', 'CARD-EXPAND pass ', 'actual GTK message-list cards under private X11 (Message.expand/unexpand, #501); that the running shell plays it is checked by G-TRANSIENT-SETTLE, and it is not paired with a GNOME capture'),
               ('background-menu-rows', 'TUNA_REQUIRE_BACKGROUND_MENU=1', 'background_menu::tests::actual_gtk_background_menu_lists_gnomes_rows_and_opens_their_panels', 'BACKGROUND-MENU pass ', 'actual GTK popup rows and buttons under private X11 (#1184); the compositor gestures, the layer surface and the real click are proven by G-BACKGROUND-MENU'),
               ('ibus-candidate-rows', 'TUNA_REQUIRE_IBUS_CANDIDATES_GTK=1', 'ibus_panel::tests::actual_gtk_candidate_rows_are_laid_out_like_gnome_51s', 'IBUS-CANDIDATE-ROWS pass ', 'actual GTK candidate popup and style sheet under private X11 (#592); the popup of the running shell is proven by G-IME-CANDIDATES'),
               ('lock-curtain', 'TUNA_REQUIRE_LOCK_CURTAIN=1', 'lock_curtain::gtk_curtain_tests::actual_gtk_curtain_pages_follow_progress_and_policy', 'LOCK-CURTAIN pass ', 'actual GTK widget allocation, focus and frame clock under private X11; the session-lock surface, real input and frozen-clock frames are proven by G-LOCK-CURTAIN-CLOCK, G-LOCK-CURTAIN-POLICY and G-LOCK-CURTAIN-DRAG'),
@@ -3372,6 +3414,7 @@ jobs:
               ('lock-power-card', 'TUNA_REQUIRE_LOCK_POWER_CARD=1', 'lock::auth_transport_ui_tests::actual_gtk_power_card_is_modal_and_follows_the_lock', 'LOCK-POWER-CARD pass ', 'actual GTK lock window and end-session dialog with their production controllers and timers under private X11 (#365); the session-lock surface, real input and the PAM unlock are proven by G-LOCK-POWER-MENU and G-LOCK-POWER-UNLOCK'),
               ('lock-polkit', 'TUNA_REQUIRE_LOCK_POLKIT=1', 'lock::auth_transport_ui_tests::actual_gtk_polkit_dialog_on_the_lock_screen', 'LOCK-POLKIT pass ', 'actual GTK lock windows and polkit agent under private X11, asked over a private D-Bus connection with a stand-in helper (#1637); the session-lock surface, real input and the PAM unlock are proven by G-POLKIT-LOCKED'),
               ('mount-processes', 'TUNA_REQUIRE_MOUNT_DIALOG=1', 'mount_operation::tests::actual_gtk_processes_card_updates_in_place', 'MOUNT-PROCESSES pass ', 'actual GTK busy-volume card under private X11 (#361); the dialog of the running shell, its keys and its D-Bus answers are proven by G-MOUNT-HANDLER'),
+              ('mount-buttons', 'TUNA_REQUIRE_MOUNT_DIALOG=1', 'mount_operation::tests::actual_gtk_mount_dialog_buttons_are_hit_by_their_accessible_extents', 'MOUNT-BUTTON-EXTENTS pass ', 'actual GTK mount dialog card and style sheet under private X11 (#361): where AT-SPI bounds put a click on each button; the real clicks are V-ENCRYPTED-MEDIA and V-MOUNT-HANDLER'),
               ('qs-dim', 'TUNA_REQUIRE_QS_DIM=1', 'qs_grid_tests::actual_gtk_every_grid_toggle_dims_under_any_open_menu', 'QS-DIM pass ', 'actual GTK quick-settings grid, toggles and menus under private X11 (#1615); the drawn dimming of the real panel is proven by G-QS-DIM-ALL'),
               ('end-session-users', 'TUNA_REQUIRE_END_SESSION_UI=1', 'power::tests::actual_gtk_other_users_show_before_accountsservice_answers', 'END-SESSION-USERS-PROMPT pass ', 'actual GTK end-session dialog widgets under private X11 with logind and AccountsService stand-ins on a private bus (#1210); the dialog of the running shell is proven by G-END-SESSION-USERS and G-END-SESSION-ACCOUNT-LIVE'),
               ('end-session-dialog-name', 'TUNA_REQUIRE_END_SESSION_UI=1', 'power::tests::actual_gtk_other_users_show_before_accountsservice_answers', 'END-SESSION-DIALOG-NAME pass ', 'actual GTK end-session card role and relations under private X11 (#352); what Orca says of the running shell is proven by G-ORCA-SPEECH-DIALOG'),
@@ -5509,6 +5552,10 @@ jobs:
           path: ledger-in/agent-proof
       - uses: actions/download-artifact@v8.0.2
         with:
+          name: prompt-entries
+          path: ledger-in/prompt-entries
+      - uses: actions/download-artifact@v8.0.2
+        with:
           name: accounts-portal
           path: ledger-in/accounts-portal
       - uses: actions/download-artifact@v8.0.2
@@ -5615,6 +5662,7 @@ jobs:
             --assertions ledger-in/assist/assertions.txt \
             --assertions ledger-in/scroll-client-dnd/assertions.txt \
             --assertions ledger-in/agent-proof/assertions.txt \
+            --assertions ledger-in/prompt-entries/assertions.txt \
             --assertions ledger-in/accounts-portal/assertions.txt \
             --assertions ledger-in/accounts-flatpak/assertions.txt \
             --assertions ledger-in/identity/assertions.txt \
@@ -5674,6 +5722,7 @@ jobs:
             --assertions ledger-in/gtk-shell/lock-idle-frames/assertions.txt \
             --assertions ledger-in/gtk-shell/lock-polkit/assertions.txt \
             --assertions ledger-in/gtk-shell/mount-processes/assertions.txt \
+            --assertions ledger-in/gtk-shell/mount-buttons/assertions.txt \
             --assertions ledger-in/gtk-shell/lock-power-card/assertions.txt \
             --assertions ledger-in/gtk-shell/close-dialog-scale-in/assertions.txt \
             --assertions ledger-in/gtk-shell/close-dialog-scale-out/assertions.txt \

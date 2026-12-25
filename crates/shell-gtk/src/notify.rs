@@ -27,6 +27,8 @@
 //! timeout re-armed after every update, and a banner waiting for an away
 //! user wakes on the IdleMonitor's user-active watch.
 
+#[cfg(test)]
+use crate::card_expand::EXPANDED_LINES;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -720,10 +722,6 @@ type GtkActivated = Rc<dyn Fn(&str, bool)>;
 /// Sets a card expanded or not; the second argument animates it.
 type Expander = Rc<dyn Fn(bool, bool)>;
 
-/// How many body lines an expanded message shows (messageList.js
-/// `DEFAULT_EXPAND_LINES`).
-const EXPANDED_LINES: i32 = 6;
-
 /// A notification card's widgets.
 struct Card {
     widget: gtk::Box,
@@ -825,7 +823,7 @@ fn card(n: &Notification) -> Card {
         body.set_wrap(true);
         body.set_wrap_mode(gtk::pango::WrapMode::WordChar);
         body.set_max_width_chars(48);
-        content.append(&body);
+        content.append(&crate::transient::MotionBin::wrapped(&body));
         body
     });
     match image {
@@ -884,7 +882,11 @@ fn collapsible(
     if let Some(body) = &card.body {
         body.set_ellipsize(gtk::pango::EllipsizeMode::End);
     }
-    let expand = gtk::Button::from_icon_name("notification-expand-symbolic");
+    let arrow = crate::transient::MotionBin::new(&gtk::Image::from_icon_name(
+        "notification-expand-symbolic",
+    ));
+    let expand = gtk::Button::builder().child(&arrow).build();
+    expand.add_css_class("image-button");
     expand.add_css_class("message-expand-button");
     expand.set_valign(gtk::Align::Center);
     expand.update_property(&[gtk::accessible::Property::Label("Expand")]);
@@ -892,15 +894,23 @@ fn collapsible(
     if let Some(header) = card.close.parent() {
         expand.insert_before(&header, Some(&card.close));
     }
+    // The body eases its height inside the bin that clips it.
+    let body_bin = card
+        .body
+        .as_ref()
+        .and_then(|b| b.parent().and_downcast::<crate::transient::MotionBin>());
     // GNOME's action bin scales in under the body as it expands.
-    let revealer = actions.map(|area| {
-        let revealer = gtk::Revealer::builder()
-            .transition_type(gtk::RevealerTransitionType::SlideDown)
-            .child(area)
-            .build();
-        card.widget.append(&revealer);
-        revealer.downgrade()
+    let action_bin = actions.map(|area| {
+        let bin = crate::transient::MotionBin::new(area);
+        card.widget.append(&bin);
+        bin
     });
+    let has_actions = action_bin.is_some();
+    let expansion = crate::card_expand::CardExpansion::new(
+        card.body.as_ref().zip(body_bin.as_ref()),
+        action_bin.as_ref(),
+        &arrow,
+    );
     let (widget, button, body) = (
         card.widget.downgrade(),
         expand.downgrade(),
@@ -915,36 +925,27 @@ fn collapsible(
         } else {
             widget.remove_css_class("expanded");
         }
-        let body = body.as_ref().and_then(|b| b.upgrade());
-        if let Some(body) = &body {
-            // LabelExpanderLayout: one line, or up to six.
-            body.set_lines(if on { EXPANDED_LINES } else { 1 });
-        }
-        let actions = revealer.as_ref().and_then(|r| r.upgrade());
-        if let Some(actions) = &actions {
-            let ms = if animate && crate::transient::motion_allowed() {
-                crate::transient::BANNER_MS as u32
-            } else {
-                0
-            };
-            actions.set_transition_duration(ms);
-            actions.set_reveal_child(on);
-        }
         expand.update_state(&[gtk::accessible::State::Expanded(Some(on))]);
         // `_updateExpandButton`: shown while there is more to see (an
         // ellipsized body or actions) or it is expanded; it keeps its
         // place either way. The body's layout is known once laid out, on
-        // the next frame.
-        let has_actions = actions.is_some();
-        expand.add_tick_callback(move |expand, _| {
-            if body.as_ref().is_some_and(|b| b.width() == 0) {
-                return glib::ControlFlow::Continue;
-            }
-            let ellipsized = body.as_ref().is_some_and(|b| b.layout().is_ellipsized());
-            let can = has_actions || on || ellipsized;
-            expand.set_opacity(if can { 1.0 } else { 0.0 });
-            expand.set_focusable(keyboard && can);
-            glib::ControlFlow::Break
+        // the next frame, and a collapsing one only once it has shrunk.
+        let (body, expand) = (body.clone(), expand.downgrade());
+        expansion.set(on, animate, move || {
+            let Some(expand) = expand.upgrade() else {
+                return;
+            };
+            let body = body.and_then(|b| b.upgrade());
+            expand.add_tick_callback(move |expand, _| {
+                if body.as_ref().is_some_and(|b| b.width() == 0) {
+                    return glib::ControlFlow::Continue;
+                }
+                let ellipsized = body.as_ref().is_some_and(|b| b.layout().is_ellipsized());
+                let can = has_actions || on || ellipsized;
+                expand.set_opacity(if can { 1.0 } else { 0.0 });
+                expand.set_focusable(keyboard && can);
+                glib::ControlFlow::Break
+            });
         });
         changed(on);
     });
@@ -4654,6 +4655,153 @@ mod gtk_action_lifecycle_tests {
             urgency,
             ..Default::default()
         }
+    }
+
+    /// A card's expand and collapse (`Message.expand`/`unexpand`): the
+    /// body's height and the action area ease and the button turns, a
+    /// reversal carries on from what is drawn, and Reduced Motion or
+    /// animations off land at once. The gtk-shell job runs this under
+    /// private Xvfb/D-Bus with `TUNA_REQUIRE_CARD_EXPAND=1`; else it skips.
+    #[test]
+    fn actual_gtk_cards_expand_and_collapse_with_motion() {
+        use crate::transient::MotionBin;
+        use tuna_shell_control::{MotionLevel, MotionPolicy};
+        if std::env::var("TUNA_REQUIRE_CARD_EXPAND").as_deref() != Ok("1") {
+            eprintln!("skipping actual_gtk_cards_expand_and_collapse_with_motion: needs TUNA_REQUIRE_CARD_EXPAND=1");
+            return;
+        }
+        assert!(std::env::var_os("WAYLAND_DISPLAY").is_none());
+        gtk::init().expect("actual GTK display required");
+        crate::motion::set(MotionPolicy::default());
+        let app = gtk::Application::builder()
+            .application_id("org.tuna.CardExpandProof")
+            .flags(gio::ApplicationFlags::NON_UNIQUE)
+            .build();
+        app.register(gio::Cancellable::NONE).unwrap();
+        let center = Arc::new(Mutex::new(NotificationCenter::new()));
+        let ui = NotifyUi::build(&app, center.clone(), false);
+        ui.set_banner_blocked(true);
+        let window = gtk::Window::builder()
+            .application(&app)
+            .default_width(380)
+            .default_height(600)
+            .child(&ui.pane)
+            .build();
+        window.present();
+        let long = "A body that runs on past one line of the list. ".repeat(12);
+        // The body alone first: without actions nothing else can ease.
+        let alone = center
+            .lock()
+            .unwrap()
+            .deliver(tuna_shell_host::notifications::Incoming {
+                actions: Vec::new(),
+                ..sent("Long", &long, Urgency::Normal)
+            });
+        ui.refresh();
+        let list = ui.list.clone().upcast::<gtk::Widget>();
+        wait_for("the card is laid out", || {
+            ui.list.is_mapped() && body_label(&list).height() > 0
+        });
+        let card = card_titled(&list, "Long").expect("the card");
+        let expand = button(&list, "expand");
+        wait_for("there is more to see", || expand.opacity() > 0.0);
+        run_for(300);
+        let collapsed = card.height();
+        let started = Instant::now();
+        expand.emit_clicked();
+        let mut heights = Vec::new();
+        while started.elapsed() < Duration::from_millis(600) {
+            glib::MainContext::default().iteration(false);
+            heights.push(card.height());
+        }
+        let expanded = card.height();
+        assert!(expanded > collapsed, "{collapsed} {expanded}");
+        assert!(
+            heights.iter().any(|&h| h > collapsed && h < expanded),
+            "the card jumped from {collapsed} to {expanded}"
+        );
+        // Then a card with actions under its body.
+        ui.remove(&[alone]);
+        wait_for("the list empties", || ui.empty.is_mapped());
+        center
+            .lock()
+            .unwrap()
+            .deliver(sent("Long", &long, Urgency::Normal));
+        ui.refresh();
+        wait_for("the second card is laid out", || {
+            card_titled(&list, "Long").is_some_and(|card| card.height() > 0)
+        });
+        let card = card_titled(&list, "Long").expect("the card");
+        let expand = button(&list, "expand");
+        wait_for("there is more to see", || expand.opacity() > 0.0);
+        run_for(300);
+        let collapsed = card.height();
+        expand.emit_clicked();
+        wait_for("expanded", || {
+            card.height() > collapsed
+                && expand
+                    .child()
+                    .and_downcast::<MotionBin>()
+                    .is_some_and(|a| a.rotation() == 180.0)
+        });
+        run_for(100);
+        let body = body_label(&list);
+        let bin = body.parent().and_downcast::<MotionBin>().expect("body bin");
+        let arrow = expand.child().and_downcast::<MotionBin>().expect("arrow");
+        let open = button(&list, "Open");
+        let actions = open
+            .ancestor(MotionBin::static_type())
+            .and_downcast::<MotionBin>()
+            .expect("action bin");
+        assert_eq!(arrow.rotation(), 180.0);
+        assert_eq!(body.lines(), EXPANDED_LINES);
+        assert!(open.is_mapped());
+
+        // Collapsing keeps the expanded lines until it ends.
+        expand.emit_clicked();
+        assert_eq!(body.lines(), EXPANDED_LINES);
+        assert!(!card.has_css_class("expanded"));
+        wait_for("part way shut", || {
+            let angle = arrow.rotation();
+            angle > 0.0 && angle < 180.0 && bin.frame().extent < 0.9
+        });
+        assert_eq!(body.lines(), EXPANDED_LINES);
+        assert_eq!(expand.opacity(), 1.0, "the button stays while it shrinks");
+        // Reversed mid-way: on from the drawn height and angle.
+        let (extent, angle) = (bin.frame().extent, arrow.rotation());
+        expand.emit_clicked();
+        assert!(card.has_css_class("expanded"));
+        assert!((bin.frame().extent - extent).abs() < 0.01, "height jumped");
+        assert!((arrow.rotation() - angle).abs() < 1e-6, "angle jumped");
+        wait_for("open again", || {
+            arrow.rotation() == 180.0 && bin.frame().extent == 1.0
+        });
+        assert!(open.is_mapped() && body.lines() == EXPANDED_LINES);
+        expand.emit_clicked();
+        wait_for("collapsed", || {
+            body.lines() == 1 && !open.is_mapped() && arrow.rotation() == 0.0
+        });
+        wait_for("its collapsed height", || card.height() == collapsed);
+        wait_for("and it can expand again", || expand.opacity() == 1.0);
+
+        // Reduced Motion and animations off land at once.
+        for level in [MotionLevel::FadeOnly, MotionLevel::Off] {
+            crate::motion::set(MotionPolicy::new(level, 1.0));
+            expand.emit_clicked();
+            assert_eq!(arrow.rotation(), 180.0, "{level:?}");
+            assert_eq!(bin.frame().extent, 1.0, "{level:?}");
+            assert_eq!(actions.frame().extent, 1.0, "{level:?}");
+            assert_eq!(body.lines(), EXPANDED_LINES);
+            expand.emit_clicked();
+            assert_eq!(arrow.rotation(), 0.0, "{level:?}");
+            assert_eq!(body.lines(), 1, "{level:?}");
+            wait_for("actions hidden", || !open.is_mapped());
+        }
+        crate::motion::set(MotionPolicy::default());
+        ui.clear.emit_clicked();
+        window.close();
+        ui.banner_window.close();
+        println!("CARD-EXPAND pass actual GTK message cards ease body height and actions and turn the expand button over 200 ms, keep their lines while shrinking, reverse from the drawn frame, land under Reduced Motion and with animations off");
     }
 
     /// The pointer coming onto a shown banner gives it the keyboard, and

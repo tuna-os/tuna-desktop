@@ -69,6 +69,10 @@ read these secrets because it is the user's own trusted screen reader,
 exactly as in Mutter; they are not broadcast to other bus listeners, logged,
 or delivered to session surfaces.
 
+`org.freedesktop.a11y.PointerLocator` (mouse review) admits the same owner.
+While locked, `QueryPointer` describes the lock surface or nothing, never a
+session window beneath it.
+
 ### Unlock focus and held-key quarantine (#939)
 
 The authoritative compositor unlock transition calls
@@ -181,9 +185,13 @@ The colours are GNOME 51's ([`_high-contrast-colors.scss`](https://github.com/GN
 
 The switchers' lists (app, window, input source, Ctrl-Alt-Tab, thumbnails and the monitor switcher), the OSD, the resize popup and the workspace switcher popup turn black inside a 2px outline at 40% white, GNOME's `%osd_panel` ([`_common.scss`](https://github.com/GNOME/gnome-shell/blob/51.0/data/theme/gnome-shell-sass/_common.scss)). GNOME draws it as a border; Tuna colours its existing 1px border and adds 1px of inset, so nothing resizes. The selected switcher item goes from 20% to 30% white with a 1px inset ([`_switcher-popup.scss`](https://github.com/GNOME/gnome-shell/blob/51.0/data/theme/gnome-shell-sass/widgets/_switcher-popup.scss)). The list drawn over the window previews stays unpainted, apart from its selected tile.
 
-Covered: the top bar's hover, focus and open states; every panel menu, with quick settings, its toggles and their menus, and the date menu with its cards; notification banners and list cards; and the modal dialogs of the end-session style (Run a Command and polkit among them), audio device selection and the close dialog; the switchers, the OSD, the resize popup and the workspace switcher popup.
+The window menu is drawn like the panel menus: `#1a1a1a` with a 50% white edge and separators, a 1px inset on a hovered or focused row, and disabled rows left dim. The screenshot UI's panel and the scrolling minimap are `%osd_panel`, and the screenshot UI's photo/video switch and close button take the insets of [`_screenshot.scss`](https://github.com/GNOME/gnome-shell/blob/51.0/data/theme/gnome-shell-sass/widgets/_screenshot.scss) and [`_window-picker.scss`](https://github.com/GNOME/gnome-shell/blob/51.0/data/theme/gnome-shell-sass/widgets/_window-picker.scss), except that a disabled photo or video button, which GNOME insets too, is left bare. Its flat buttons gain the 1px inset when hovered or chosen, and its focused controls the accent ring. The pad OSD's buttons and entry are inset and its menus drawn like the panel's, their items outlined only when hovered or focused; its backdrop over the monitor does not change.
 
-Not covered yet: the lock screen, the overview and dash, the on-screen keyboard, the window menu, the other OSD-style surfaces (monitor labels, pad OSD, scrolling minimap and tour) and the screenshot UI. The login screen has its own style ([greeter.md](greeter.md)).
+These values were not checked against upstream, which has no High Contrast rule for them or no such widget: monitor labels (GNOME draws an accent fill; Tuna's dark label turns black inside 2px at 40% white), the minimap's columns and view frame (white around the selected column and the part in view), the screenshot UI's flat buttons, and the edge on window tiles that are neither chosen nor hovered.
+
+Covered: the top bar's hover, focus and open states; every panel menu, with quick settings, its toggles and their menus, and the date menu with its cards; notification banners and list cards; and the modal dialogs of the end-session style (Run a Command and polkit among them), audio device selection and the close dialog; the switchers, the OSD, the resize popup and the workspace switcher popup; the window menu, monitor labels, pad OSD, scrolling minimap and screenshot UI.
+
+Not covered yet: the lock screen, the overview and dash, the on-screen keyboard and the tour. The login screen has its own style ([greeter.md](greeter.md)).
 
 Differences from GNOME 51:
 
@@ -191,7 +199,7 @@ Differences from GNOME 51:
 - Weekday headings, today's date and Bluetooth device states are full white, where GNOME keeps 50%. Stacked notification cards get an outline.
 - Accent-filled controls keep their normal fill. GNOME mixes 13% white into it, which lowers the contrast of the white text on it.
 
-Tests: `high_contrast_rules_follow_the_key_live`, `high_contrast_rules_load_at_start_up` and `high_contrast_stays_off_without_the_schema_or_its_key` cover the switch. `high_contrast_restyles_shell_surfaces_and_back` (`crates/shell-gtk/tests/high_contrast.rs`) runs under Xvfb: the file parses without errors, and the drawn pixels of a panel button, a menu, a toggle, a card, a banner, a dialog, the selected switcher tile, the five switcher lists and the OSD-style popups change and return while their sizes stay, and the list over the window previews stays unpainted. The popups are built from their CSS classes, not by the shell's own switcher code.
+Tests: `high_contrast_rules_follow_the_key_live`, `high_contrast_rules_load_at_start_up` and `high_contrast_stays_off_without_the_schema_or_its_key` cover the switch. `high_contrast_restyles_shell_surfaces_and_back` (`crates/shell-gtk/tests/high_contrast.rs`) runs under Xvfb: the file parses without errors, and the drawn pixels of a panel button, a menu, a toggle, a card, a banner, a dialog, the selected switcher tile, the five switcher lists and the OSD-style popups change and return while their sizes stay, and the list over the window previews stays unpainted. It does the same for the window menu and its rows and separator, a monitor label, the pad OSD's button and backdrop, the minimap and the screenshot UI's panel, controls and window tiles, in their hovered, chosen, disabled and focused states. All are built from their CSS classes, not by the shell's own code. It also covers the pad OSD's entry and a menu in a popover, whose items have no outline at rest. These surfaces have no shell capture.
 
 **G-A11Y-HIGH-CONTRAST** runs in the nested shell, in the full journey and with `--a11y-focus-only`, not in the installed-package run. A real click opens quick settings and Alt+F2 opens Run a Command. For each, the gate takes a frame with the key off, on and off again without a shell restart. Inside the accessible tree's rectangles, the Settings and Lock Screen buttons must gain an outline on a darker menu, the dialog's hint must gain contrast on a darker card, and both must return to their first look (`scripts/lib/tuna-high-contrast-check.py`). Only those rectangles are read, so the clock does not count. The other covered surfaces rest on the stylesheet and the tests above.
 

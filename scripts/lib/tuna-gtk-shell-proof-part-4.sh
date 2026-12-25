@@ -338,9 +338,28 @@ until "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11
     showing "$ARTIFACTS/a11y-msg-empty.json" "No Notifications" || [ "$(date +%s)" -gt "$end" ]; do sleep 0.1; done
 showing "$ARTIFACTS/a11y-msg-empty.json" "No Notifications" ||
     { real_clock; fail G-TRANSIENT-MESSAGE-CLOCK "list did not empty after close zoom-out"; }
+# A card expands in the running shell (#501), on the real clock and before
+# Reduced Motion, which would land it at once; G-TRANSIENT-SETTLE below
+# requires its 200 ms to have played.
+real_clock || fail G-TRANSIENT-MESSAGE-CLOCK "could not resume real clock"
+card_mark=$(($(wc -l < "$LOG") + 1))
+notify "Card Expand" "$(printf 'A body that runs on past one line. %.0s' 1 2 3 4 5 6 7 8)" ||
+    fail G-TRANSIENT-SETTLE "Notify for the card expand failed"
+wait_log "$card_mark" '^tuna-shell-gtk: transient message settled after [0-9]* ms of 100 ms$' 5 ||
+    fail G-TRANSIENT-SETTLE "the card to expand did not arrive"
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-msg-expand.json" 20 --press "Expand" ||
+    fail G-TRANSIENT-SETTLE "could not expand the notification card"
+wait_log "$card_mark" '^tuna-shell-gtk: transient card-expand settled after [0-9]* ms of 200 ms$' 5 ||
+    fail G-TRANSIENT-SETTLE "the card did not expand over 200 ms"
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-msg-expand-clear.json" 20 --press "Clear" ||
+    fail G-TRANSIENT-SETTLE "could not clear the expanded card"
+end=$(($(date +%s) + 5))
+until "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-msg-expand-empty.json" 5 >/dev/null 2>&1 &&
+    showing "$ARTIFACTS/a11y-msg-expand-empty.json" "No Notifications" || [ "$(date +%s)" -gt "$end" ]; do sleep 0.1; done
+showing "$ARTIFACTS/a11y-msg-expand-empty.json" "No Notifications" ||
+    fail G-TRANSIENT-SETTLE "list did not empty after the card expand"
 # Reduced Motion keeps item fades and drops zoom/group height motion.
 tuna_gsettings_set org.gnome.desktop.a11y.interface reduced-motion 'reduce'
-real_clock || fail G-TRANSIENT-MESSAGE-CLOCK "could not resume real clock"
 cstate '.motion_policy == "fade-only"' "reduced message policy" 5 ||
     fail G-TRANSIENT-MESSAGE-CLOCK "reduced motion did not apply"
 anim_clock 0
@@ -2465,7 +2484,7 @@ sound_alerts_proof
 # banners, the panel menus, the quick-settings submenus, the popup
 # submenus, the modals, the message list items/groups and the window
 # menu (BoxPointer fade in, full close; windowMenu.js:239).
-for spec in osd:100 osd-level:100 banner:200 menu:150 submenu:400 popup-submenu:250 modal:100 window-menu:150 message:100 message-group:200; do
+for spec in osd:100 osd-level:100 banner:200 menu:150 submenu:400 popup-submenu:250 modal:100 window-menu:150 message:100 message-group:200 card-expand:200; do
     name="${spec%%:*}"
     grep -q "tuna-shell-gtk: transient $name settled after [0-9]* ms of ${spec#*:} ms" "$LOG" ||
         fail G-TRANSIENT-SETTLE "no $name animation settled over ${spec#*:} ms"
@@ -2473,7 +2492,7 @@ done
 # Panel menus open as BoxPointer does: rising 6px and growing from 96%.
 grep -q "tuna-shell-gtk: transient menu open motion=true rise=6 scale=0.96" "$LOG" ||
     fail G-TRANSIENT-SETTLE "no panel menu opened with BoxPointer's 6px rise and 96% growth"
-pass G-TRANSIENT-SETTLE "OSD, banners, panel menus (fade, rise and growth), quick-settings submenus, popup submenus, modals, message list items/groups and the window menu animate over GNOME's durations and settle"
+pass G-TRANSIENT-SETTLE "OSD, banners, panel menus (fade, rise and growth), quick-settings submenus, popup submenus, modals, message list items/groups, expanding cards and the window menu animate over GNOME's durations and settle"
 
 # Part 1 wrote the dumps A11Y-GOLDEN checks: run alone, it checks them.
 [ -n "$PROOF_SHARD" ] || a11y_golden_gate

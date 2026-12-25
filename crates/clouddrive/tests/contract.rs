@@ -2,7 +2,7 @@
 //! tests, over the WebDAV engine and a test server (G-CLOUDDRIVE-WEBDAV,
 //! G-CLOUDDRIVE-PLACEHOLDER, G-CLOUDDRIVE-PIN, G-CLOUDDRIVE-CONFLICT,
 //! G-CLOUDDRIVE-RESTART, G-CLOUDDRIVE-NEWFILE, G-CLOUDDRIVE-WEB-URL,
-//! G-CLOUDDRIVE-VERSIONS, G-CLOUDDRIVE-WEBDAV-VERSIONS,
+//! G-CLOUDDRIVE-VERSIONS, G-CLOUDDRIVE-WEBDAV-VERSIONS, G-CLOUDDRIVE-SHARES,
 //! G-CLOUDDRIVE-RESTORE, G-CLOUDDRIVE-WEBDAV-RESTORE,
 //! G-CLOUDDRIVE-WEB-ONLY, G-CLOUDDRIVE-FILES-MENU, G-CLOUDDRIVE-STATUS,
 //! G-CLOUDDRIVE-FILES-VERSIONS,
@@ -29,7 +29,7 @@ use support::webdav::DavServer;
 use support::{give_it_time, wait_until, MockRemote, FAST, ONCE};
 use tuna_clouddrive::accounts;
 use tuna_clouddrive::drive::Drive;
-use tuna_clouddrive::engine::Engine;
+use tuna_clouddrive::engine::{Access, Engine, ShareKind};
 use tuna_clouddrive::schedule::Schedule;
 use tuna_clouddrive::service::{self, Folder, Following, Syncing};
 use zbus::Connection;
@@ -528,6 +528,83 @@ fn the_versions_of_a_webdav_file_are_listed_over_the_bus() {
     server.each_request(|request| assert_eq!(request.method, "PROPFIND"));
 }
 
+type Shares = Vec<(String, String, String)>;
+
+fn wire_shares(shares: &[(&str, &str, &str)]) -> Shares {
+    let owned = |&(kind, access, name): &(&str, &str, &str)| {
+        (kind.to_owned(), access.to_owned(), name.to_owned())
+    };
+    shares.iter().map(owned).collect()
+}
+
+#[test]
+fn the_shares_of_a_webdav_file_are_listed_over_the_bus() {
+    let server = DavServer::with(&[("docs/a.txt", "current")]);
+    server.set_shares(
+        "docs/a.txt",
+        &[
+            (0, 19, "Bob"),
+            (1, 1, "Staff"),
+            (3, 1, "s3cret"),
+            (4, 1, ""),
+        ],
+    );
+    let session = Session::over(Arc::new(server.account_engine()));
+    // The drive lists the folder when it opens.
+    let before = server.requests().len();
+
+    let path = session.path("docs/a.txt");
+    let shares: Shares = session.call("ListShares", &(path,)).unwrap();
+    let expected = wire_shares(&[
+        ("person", "edit", "Bob"),
+        ("group", "view", "Staff"),
+        ("public-link", "view", ""),
+        ("other", "view", ""),
+    ]);
+    assert_eq!(shares, expected);
+
+    assert_eq!(session.state("docs/a.txt"), "online-only");
+    assert_eq!(std::fs::read_dir(&session.root).unwrap().count(), 0);
+    let sent = server.requests().split_off(before);
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert!(sent[0].starts_with("GET "), "{sent:?}");
+
+    // The folder has no share, so the server would answer with an empty list.
+    let before = server.requests().len();
+    let error = session
+        .call::<_, Shares>("ListShares", &(session.path("docs"),))
+        .unwrap_err();
+    assert!(
+        error.starts_with("org.tuna.CloudDrive.Error.NotFound: "),
+        "{error}"
+    );
+    assert_eq!(server.requests().len(), before);
+}
+
+#[test]
+fn a_refused_listing_of_shares_is_named_over_the_bus() {
+    let session = Session::start(&[("docs/a.txt", "one"), ("b.txt", "two")]);
+    session.remote.set_shares(
+        "docs/a.txt",
+        &[(ShareKind::Person, Access::View, Some("s3cret\n"))],
+    );
+    let refused = |path: String, name: &str| {
+        let error = session
+            .call::<_, Shares>("ListShares", &(path,))
+            .unwrap_err();
+        let expected = format!("org.tuna.CloudDrive.Error.{name}: ");
+        assert!(error.starts_with(&expected), "{error}");
+        assert!(!error.contains("s3cret"), "{error}");
+    };
+    refused(session.path("docs/a.txt"), "Failed");
+    refused(session.path("b.txt"), "NoSharing");
+    refused(session.path("docs"), "NotFound");
+    refused(session.path("missing"), "NotFound");
+    refused("/etc/passwd".to_owned(), "InvalidPath");
+    session.remote.set_offline(true);
+    refused(session.path("docs/a.txt"), "Offline");
+}
+
 #[test]
 fn a_version_is_restored_over_the_bus() {
     let session = Session::start(&[("a.txt", "two"), ("b.txt", "other"), ("c.gdoc", "x")]);
@@ -612,19 +689,47 @@ impl Session {
 
 const COPY: &str = "a (conflicted copy).txt";
 
+/// The `HeldFilesChanged` signals of the service, from now on.
+fn held_stream<E: Engine + 'static>(session: &Session<E>) -> zbus::MessageStream {
+    let rule = zbus::MatchRule::builder()
+        .msg_type(zbus::message::Type::Signal)
+        .interface("org.tuna.CloudDrive1")
+        .member("HeldFilesChanged")
+        .build()
+        .unwrap();
+    let stream = zbus::MessageStream::for_match_rule(rule, &session.client, None);
+    zbus::block_on(stream).unwrap()
+}
+
+/// The roots of the `HeldFilesChanged` signals not read yet.
+fn held_signals(stream: &mut zbus::MessageStream) -> Vec<String> {
+    let mut seen = Vec::new();
+    while let Some(message) = zbus::block_on(future::poll_once(stream.next())) {
+        let message = message.unwrap().unwrap();
+        seen.push(message.body().deserialize().unwrap());
+    }
+    seen
+}
+
 #[test]
 fn held_files_are_listed_and_upload_once_accepted_over_the_bus() {
     let remote = MockRemote::with(&[("a.txt", "theirs"), ("same.txt", "same")]);
     let local = [("new.txt", "new"), ("a.txt", "mine"), ("same.txt", "same")];
     let session = Session::holding(remote, &local);
+    let mut changed = held_stream(&session);
     // No later sync but the one that accepting asks for.
     let _syncing = session.start_syncing(ONCE);
     let held = [session.path("a.txt"), session.path("new.txt")];
     wait_until("the held files", || session.held() == held);
+    // The first sync tells of them, once.
+    give_it_time();
+    assert_eq!(held_signals(&mut changed), [session.root.as_str()]);
     assert_eq!(session.remote.paths(), ["a.txt", "same.txt"]);
 
     session.accept(&held).unwrap();
     assert!(session.held().is_empty());
+    // Told before the call is answered.
+    assert_eq!(held_signals(&mut changed), [session.root.as_str()]);
     session.wait_for_upload("new.txt", "new");
     let copy = session.path(COPY);
     wait_until("the conflict copy", || Path::new(&copy).exists());
@@ -636,6 +741,8 @@ fn held_files_are_listed_and_upload_once_accepted_over_the_bus() {
     session.set_paused(false);
     session.wait_for_upload(COPY, "mine");
     assert_eq!(session.remote.read("a.txt").unwrap(), "theirs");
+    // Neither the later syncs nor their events changed what is held.
+    assert_eq!(held_signals(&mut changed), Vec::<String>::new());
 }
 
 #[test]
@@ -1586,4 +1693,70 @@ fn the_service_process_pauses_by_itself_if_there_is_a_system_bus() {
     wait_for_folder(&client, &root);
     assert_eq!(reason(), "");
     wait_until("the first sync", || !server.requests().is_empty());
+}
+
+#[test]
+fn the_adr_contract_names_every_member_and_error_of_the_interface() {
+    let adr = include_str!("../../../docs/adr/0020-cloud-drive-service.md");
+    let (_, contract) = adr.split_once("\n**Contract.**").unwrap();
+    let (contract, _) = contract.split_once("\n**Data safety").unwrap();
+
+    let session = Session::start(&[]);
+    let reply = zbus::block_on(session.client.call_method(
+        Some("org.tuna.CloudDrive"),
+        "/org/tuna/CloudDrive",
+        Some("org.freedesktop.DBus.Introspectable"),
+        "Introspect",
+        &(),
+    ))
+    .unwrap();
+    let xml: String = reply.body().deserialize().unwrap();
+    let options = roxmltree::ParsingOptions {
+        allow_dtd: true,
+        ..Default::default()
+    };
+    let document = roxmltree::Document::parse_with_options(&xml, options).unwrap();
+    let interface = document
+        .descendants()
+        .find(|node| node.attribute("name") == Some("org.tuna.CloudDrive1"))
+        .unwrap();
+    for member in interface.children().filter(|node| node.is_element()) {
+        let name = member.attribute("name").unwrap();
+        let types = |direction: Option<&str>| -> String {
+            member
+                .children()
+                .filter(|node| node.has_tag_name("arg"))
+                .filter(|node| direction.is_none() || node.attribute("direction") == direction)
+                .map(|node| node.attribute("type").unwrap())
+                .collect()
+        };
+        let row = match member.tag_name().name() {
+            "signal" => format!("| `{name}` (signal) | `{}` |", types(None)),
+            _ => {
+                let or_unit = |types: String| match types.as_str() {
+                    "" => "()".to_owned(),
+                    _ => types,
+                };
+                let (input, output) = (or_unit(types(Some("in"))), or_unit(types(Some("out"))));
+                format!("| `{name}` | `{input} → {output}` |")
+            }
+        };
+        assert!(contract.contains(&row), "the contract lacks the row {row}");
+    }
+
+    // Errors are not part of introspection, so they are read from the source.
+    let source = include_str!("../src/service.rs");
+    let (_, errors) = source.split_once("pub enum Error {").unwrap();
+    let (errors, _) = errors.split_once('}').unwrap();
+    let (_, listed) = contract.split_once("Errors are").unwrap();
+    let (listed, _) = listed.split_once("`ListHeld`").unwrap();
+    for name in errors
+        .lines()
+        .filter_map(|line| line.trim().strip_suffix("(String),"))
+    {
+        assert!(
+            listed.contains(&format!("`{name}`")),
+            "the contract lacks the error {name}"
+        );
+    }
 }

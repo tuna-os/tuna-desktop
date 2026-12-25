@@ -407,6 +407,7 @@ fn a_changed_address_opens_the_folder_again_and_holds_its_files() {
     machine.wait_for_folders(&["Nextcloud"]);
     machine.write("Nextcloud/a.txt", "one");
     wait_for_upload(&servers[0], "a.txt", "one");
+    let mut held = machine.signals("HeldFilesChanged");
 
     let uri = Account::nextcloud("a", &servers[1]).uri;
     goa.change("a", |account| account.uri = uri);
@@ -418,6 +419,11 @@ fn a_changed_address_opens_the_folder_again_and_holds_its_files() {
     assert_eq!(servers[1].paths(), ["new.txt"]);
     assert_eq!(machine.names("Nextcloud"), ["a.txt"]);
     assert_eq!(asked(&goa), ["a", "a"]);
+    // Told once, however often it syncs, and again when the folder goes.
+    assert_eq!(drain(&mut held), 1);
+    goa.remove("a");
+    machine.wait_for_folders(&[]);
+    wait_until("the end of the held files", || drain(&mut held) == 1);
 }
 
 #[test]

@@ -28,7 +28,7 @@ import xml.etree.ElementTree as ET
 from vm_desktop_gates import (BACKGROUND_KEYS, COLOR_TOLERANCE, MAGENTA, PICTURE_SIZE, REPAINT_SECONDS,
                               SAME_TOLERANCE, near_color, picture_color)
 from vm_multitasking import (ALL_DISPLAYS, COUNT, DYNAMIC, FIXED, PAGE, PRIMARY_ONLY, SETTINGS_GATE, applied_values,
-                             page_focus, value_problems)
+                             in_silent_control, page_focus, value_problems)
 from vm_shell_gates import SETTINGS_APP_ID
 from vm_wm_gates import MODAL_PARENT_COLOR, fixed_workspace_problems
 
@@ -137,10 +137,10 @@ REVOKE_SECONDS, SILENT_SECONDS = 15, 2
 PORTAL_GONE = tuple("org.freedesktop.DBus.Error." + name for name in (
     "Disconnected", "NameHasNoOwner", "NoReply", "NoServer", "ServiceUnknown", "Timeout", "TimedOut"))
 
-# V-REMOTE-LOCK: the same four cases for a RemoteDesktop grant; the switch in
-# GNOME's consent dialog; the evdev keys the caller injects through Notify* and
-# through EIS, and the one the lane types itself; and the installed program
-# behind each identity.
+# V-REMOTE-LOCK: the same four cases for two RemoteDesktop grants, one used by
+# Notify* and one by EIS; the switch in GNOME's consent dialog; the evdev keys
+# the callers inject through Notify* and through EIS, and the one the lane types
+# itself; and the installed program behind each identity.
 REMOTE_CASES = CAPTURE_CASES
 REMOTE_SWITCH = "Allow Remote Interaction"
 INJECTED_KEYS, REAL_KEY = (30, 48), ("c", 46)
@@ -634,10 +634,11 @@ def remote_identity_problems(rows):
 
 
 def route_problems(attempt, when):
-    """Both injection routes of a revoked RemoteDesktop session are dead: the
-    portal itself refused each Notify* call, the EIS client was disconnected
-    and the compositor closed its socket. A locked session hands the test
-    window no input, so this, unlike the window, shows a route left live."""
+    """Both revoked RemoteDesktop sessions' injection routes are dead: the
+    portal itself refused each of one session's Notify* calls, and the other
+    session's EIS client was disconnected and the compositor closed its socket.
+    A locked session hands the test window no input, so this, unlike the window,
+    shows a route left live."""
     problems = []
     live = [call for call in NOTIFY_CALLS
             if not (error := attempt["notify"].get(call)) or not error.startswith("org.freedesktop.")
@@ -2364,10 +2365,11 @@ class Lane:
 
     # ---- V-REMOTE-LOCK --------------------------------------------------
     def run_remote_lock(self):
-        """Locking the session ends a RemoteDesktop grant of keyboard and
-        pointer, and it stays ended. A grant is judged by what a test window
-        receives. A locked session hands that window nothing, so the end of a
-        grant is also judged by what each route answers (route_problems)."""
+        """Locking the session ends RemoteDesktop grants of keyboard and pointer,
+        one used by Notify* and one by EIS, and they stay ended. A grant is judged
+        by what a test window receives. A locked session hands that window
+        nothing, so the end of a grant is also judged by what each route answers
+        (route_problems)."""
         return self.run_lock_cases("remote-lock", REMOTE_CASES, (
             self.remote_granted, self.remote_revoked, self.remote_stays_revoked, self.remote_asks_again))
 
@@ -2398,11 +2400,11 @@ class Lane:
                 return []
             time.sleep(0.5)
 
-    def remote_request(self, shared, detail, name, act):
+    def remote_request(self, shared, detail, name, act, action="app-screencast-remote"):
         """One RemoteDesktop request; `act` answers its consent dialog."""
         client = shared["client"] = secrets.token_hex(8)
         shared["clients"].append(client)
-        self.app("app-screencast-remote", client)
+        self.app(action, client)
 
         def state():
             value = detail["client"] = self.capture_state(shared)
@@ -2431,6 +2433,22 @@ class Lane:
         self.share_focus("Share")
         self.qmp.keys("ret")
 
+    def remote_states(self, shared):
+        """What the Notify* caller and the EIS caller report."""
+        return {route: self.capture_state({"client": shared[route]}) for route in ("notify", "eis")}
+
+    def remote_inject(self, shared):
+        """One injection by each route's own session."""
+        return {**self.app("app-screencast-inject", shared["notify"]),
+                **self.app("app-screencast-inject", shared["eis"])}
+
+    def remote_grant(self, shared, detail, name, action):
+        """One granted session with keyboard and pointer: what was wrong."""
+        answer = self.remote_request(shared, detail, name, self.remote_allow, action)
+        if answer["response"] != 0 or answer["devices"] != 3:
+            return [f"Start answered {answer['response']} with devices {answer['devices']}, not 0 with 3"]
+        return []
+
     def remote_granted(self, shared, detail):
         rows = detail["identity"] = self.app("app-screencast-identity")
         problems = remote_identity_problems(rows)
@@ -2439,12 +2457,20 @@ class Lane:
         shared["window"] = True
         window = self.app("app-scale-start", "wayland", shared["key"])["window"]["id"]
         shared["rect"] = detail["rect"] = self.pick_windows(window)["ordinary"]
-        answer = self.remote_request(shared, detail, "granted", self.remote_allow)
-        if answer["response"] != 0 or answer["devices"] != 3:
-            return [f"Start answered {answer['response']} with devices {answer['devices']}, not 0 with 3"]
+        # Two sessions: the portal refuses Notify* once a session uses EIS.
+        notify = detail["notify_grant"] = {}
+        problems = self.remote_grant(shared, notify, "granted-notify", "app-screencast-notify")
+        if problems:
+            return problems
+        shared["notify"] = shared["client"]
+        wait_for(lambda: self.capture_state(shared)["stage"] == "injecting", 20, "the Notify caller never got ready")
+        problems = self.remote_grant(shared, detail, "granted", "app-screencast-remote")
+        if problems:
+            return problems
+        shared["eis"] = shared["client"]
         wait_for(lambda: self.capture_state(shared)["eis"] == "resumed", 20, "the caller's EIS devices never resumed")
         before = detail["before"] = self.remote_focus_click(shared)
-        detail["attempt"] = self.app("app-screencast-inject", shared["client"])
+        detail["attempt"] = self.remote_inject(shared)
 
         def delivered():
             now = detail["after"] = self.remote_window(shared)
@@ -2455,32 +2481,34 @@ class Lane:
         except AppError:
             return [f"Notify and EIS input did not reach the window: {before} became {detail['after']} "
                     f"({detail['attempt']})"]
-        state = self.capture_state(shared)
-        if state["closed_at"] is not None or state["eis_disconnected_at"] is not None:
+        states = self.remote_states(shared)
+        if any(state["closed_at"] is not None for state in states.values()) \
+                or states["eis"]["eis_disconnected_at"] is not None:
             return ["the unlocked grant was already ended"]
         return []
 
     def remote_revoked(self, shared, detail):
         # Both on the guest's clock, from just before the lock was asked for.
-        asked = self.capture_state(shared)["now"]
+        asked = self.capture_state(shared)["now"]  # the EIS caller's
         shared["locked"] = True
         self.app("lock-session")
         wait_for(lambda: self.app("app-scene").get("locked") is True, 15, "session never locked")
-        ends = {"closed_at": ("closed_after", "portal Closed"),
-                "eis_disconnected_at": ("eis_disconnected_after", "EIS disconnect")}
         deadline = time.monotonic() + REVOKE_SECONDS
         while True:
-            state = detail["after"] = self.capture_state(shared)
-            for seen, (after, _) in ends.items():
-                if state[seen] is not None:
-                    detail[after] = round(state[seen] - asked, 3)
-            missing = [name for after, name in ends.values() if after not in detail]
+            states = detail["after"] = self.remote_states(shared)
+            # Closed counts once both sessions got it, timed by the later one.
+            ends = {"closed_after": ("portal Closed", [state["closed_at"] for state in states.values()]),
+                    "eis_disconnected_after": ("EIS disconnect", [states["eis"]["eis_disconnected_at"]])}
+            for after, (_, seen) in ends.items():
+                if None not in seen:
+                    detail[after] = round(max(seen) - asked, 3)
+            missing = [name for after, (name, _) in ends.items() if after not in detail]
             if not missing or time.monotonic() >= deadline:
                 break
             time.sleep(0.2)
         if missing:
             return [f"the caller got no {' or '.join(missing)} {REVOKE_SECONDS} s after the lock"]
-        detail["attempt"] = self.app("app-screencast-inject", shared["client"])
+        detail["attempt"] = self.remote_inject(shared)
         problems = route_problems(detail["attempt"], "while the session was locked")
         if self.app("app-scene").get("locked") is not True:
             problems.append("the session was not locked throughout")
@@ -2489,7 +2517,7 @@ class Lane:
     def remote_stays_revoked(self, shared, detail):
         self.capture_unlock(shared)
         before = detail["before"] = self.remote_focus_click(shared)
-        detail["attempt"] = self.app("app-screencast-inject", shared["client"])
+        detail["attempt"] = self.remote_inject(shared)
         problems = (route_problems(detail["attempt"], "after the unlock")
                     + self.remote_untouched(shared, before, "after the unlock"))
         if problems:
@@ -3478,9 +3506,11 @@ class Lane:
 
     def focus_row(self, title, control=False):
         """Tab, or Shift+Tab from below it, to the page's row `title`; with
-        `control`, on to the control inside the row."""
+        `control`, on to the control inside the row. The keys and what each was
+        pressed on stay in `focus_trail`, the last dump in `focus_tree`."""
         self.focus_settings()
-        at = role = None
+        at = role = key = None
+        self.focus_trail, self.focus_tree = [], None
         for _ in range(80):
             try:
                 nodes = self.app("wm-settings", "tree", self.settings_key)["nodes"]
@@ -3488,11 +3518,17 @@ class Lane:
                 at, role = None, str(error)
                 time.sleep(0.5)
                 continue
+            previous, self.focus_tree = at, nodes
             at, role = page_focus(nodes)
             if at == title and not (control and role == "list item"):
                 return
-            back = at is not None and PAGE.index(at) > PAGE.index(title)
-            self.qmp.keys(*(("shift", "tab") if back else ("tab",)))
+            if at is None and control and in_silent_control(title, previous, key):
+                return  # step_count checks every arrow key against the compositor
+            if at is not None:
+                key = ("shift", "tab") if PAGE.index(at) > PAGE.index(title) else ("tab",)
+            key = key or ("tab",)  # unmarked focus: keep going the same way
+            self.focus_trail.append({"key": "+".join(key), "title": at, "role": role})
+            self.qmp.keys(*key)
             time.sleep(0.2)
         raise AppError(f"the keyboard never reached {title!r} in GNOME Settings (last on {at!r}, {role!r})")
 
@@ -3609,6 +3645,7 @@ class Lane:
         window on each of two outputs. The restart half is V-WORKSPACES-PERSIST."""
         failures, evidence, original = [], {}, None
         self.settings_key = secrets.token_hex(8)
+        self.focus_trail, self.focus_tree = [], None
         # A QMP error reply and a failed reconnect are plain RuntimeErrors.
         errors = (RuntimeError, KeyError, TypeError, ValueError, IndexError, OSError, StopIteration,
                   subprocess.SubprocessError)
@@ -3618,6 +3655,7 @@ class Lane:
             self.workspaces_settings(second, stage_extents(scene), evidence)
         except errors as error:
             failures.append(f"{type(error).__name__}: {error}")
+            evidence["focus_trail"], evidence["focus_tree"] = self.focus_trail, self.focus_tree
             try:
                 evidence["failure_scene"] = self.multitasking()
                 self.frame("workspaces-settings-failure.png")
@@ -4521,11 +4559,12 @@ def run(qmp, connect, out, record, display_bus):
         remote = lane.run_remote_lock()
         record("V-REMOTE-LOCK", not remote,
                "; ".join(remote)[:900] if remote else
-               "a RemoteDesktop grant of keyboard and pointer, given with real keys in the GNOME consent dialog, "
-               "reaches a test window through Notify* and EIS; loginctl lock-session ends it (portal Closed and EIS "
-               "disconnect), and while locked and after unlock-session the portal refuses every Notify* call and the "
-               "EIS socket is hung up; after the unlock neither route reaches the window, while real input does; a "
-               "new request shows the dialog again and Escape grants nothing "
+               "two RemoteDesktop grants of keyboard and pointer, each given with real keys in the GNOME consent "
+               "dialog, reach a test window, one through Notify* and one through EIS; loginctl lock-session ends both "
+               "(portal Closed to each, EIS disconnect), and while locked and after unlock-session the portal refuses "
+               "every Notify* call and the EIS socket is hung up; after the unlock neither route reaches the window, "
+               "while real input does; with both callers ended, a new request shows the dialog again and Escape "
+               "grants nothing "
                "(app-integration/remote-lock.json)")
         shortcuts = lane.run_shortcuts()
         record("V-GLOBAL-SHORTCUTS", not shortcuts,

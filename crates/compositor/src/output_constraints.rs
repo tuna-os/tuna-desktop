@@ -1,4 +1,5 @@
-//! Preserve fully visible, fitting floating windows across logical workarea changes.
+//! Preserve fully visible, fitting floating windows, and visible title bars,
+//! across logical workarea changes.
 //! Mutter 51 constraints.c retains require_fully_onscreen for non-user changes;
 //! intentional offscreen placement and client minimum-size conflicts are separate.
 
@@ -42,26 +43,92 @@ pub(crate) fn keep_fully_visible(before: Rect, old: Rect, moved: Rect, new: Rect
     (result != moved).then_some(result)
 }
 
-/// Move only when the old rectangle was wholly visible on the same named
-/// output. Never resize a client, migrate a removed output, or undo a user move.
+/// The height of title bar kept inside a workarea.
+const TITLE_BAR: i32 = 32;
+
+/// How much of a title bar's width has to stay inside a workarea to drag
+/// the window back by (Mutter's `constrain_titlebar_visible`).
+fn title_bar_grip(width: i32) -> i32 {
+    (width / 4).clamp(10, 75).min(width)
+}
+
+fn title_bar_visible(area: Rect, window: Rect) -> bool {
+    let (ax, ay, aw, ah) = area;
+    let (x, y, w, h) = window;
+    let grip = i64::from(title_bar_grip(w));
+    w > 0
+        && h > 0
+        && i64::from(x) + i64::from(w) >= i64::from(ax) + grip
+        && i64::from(x) <= i64::from(ax) + i64::from(aw) - grip
+        && y >= ay
+        && i64::from(y) <= i64::from(ay) + i64::from(ah) - i64::from(TITLE_BAR)
+}
+
+/// [`keep_fully_visible`] for an output that stayed and changed its scale or
+/// mode. A window it does not cover, too large or only partly visible, still
+/// keeps a title bar that was visible before: never above `new`, and enough of
+/// it inside to drag. A too tall window that was horizontally inside `old`
+/// and fits `new`'s width also stays horizontally inside.
+pub(crate) fn keep_visible_on_same_output(
+    before: Rect,
+    old: Rect,
+    moved: Rect,
+    new: Rect,
+) -> Option<Rect> {
+    if let Some(inside) = keep_fully_visible(before, old, moved, new) {
+        return Some(inside);
+    }
+    let (x, y, w, h) = moved;
+    let grip = title_bar_grip(w);
+    if !title_bar_visible(old, before) || new.2 < grip || new.3 < TITLE_BAR {
+        return None;
+    }
+    let too_tall = before.3 > old.3 || h > new.3;
+    let inside_x = contains((old.0, before.1, old.2, before.3), before);
+    let (min_x, max_x) = if too_tall && inside_x && w <= new.2 {
+        (new.0, new.0.saturating_add(new.2 - w))
+    } else {
+        (
+            new.0.saturating_sub(w - grip),
+            new.0.saturating_add(new.2 - grip),
+        )
+    };
+    let max_y = new.1.saturating_add(new.3 - TITLE_BAR);
+    let result = (x.clamp(min_x, max_x), y.clamp(new.1, max_y), w, h);
+    (result != moved).then_some(result)
+}
+
+/// Move only when the old title bar was visible on the same named output.
+/// Never resize a client, migrate a removed output, or undo a user move.
 pub(crate) fn reposition(window: Rect, old: Rect, new: Rect) -> Option<Rect> {
     if old == new {
         return None;
     }
-    keep_fully_visible(window, old, window, new)
+    keep_visible_on_same_output(window, old, window, new)
+}
+
+fn overlap(area: Rect, window: Rect) -> i64 {
+    let span = |a: i32, al: i32, b: i32, bl: i32| {
+        let end = (i64::from(a) + i64::from(al)).min(i64::from(b) + i64::from(bl));
+        (end - i64::from(a.max(b))).max(0)
+    };
+    span(area.0, area.2, window.0, window.2) * span(area.1, area.3, window.1, window.3)
 }
 
 /// Output identity is stable across scale changes; output removal has its own
 /// migration path and must not accidentally adopt another output's workarea.
+/// A window belongs to the output that held most of it.
 pub(crate) fn reposition_on_output(
     window: Rect,
     old: &[(String, Rect)],
     new: &[(String, Rect)],
 ) -> Option<Rect> {
-    old.iter().find_map(|(name, previous)| {
-        let (_, current) = new.iter().find(|(candidate, _)| candidate == name)?;
-        reposition(window, *previous, *current)
-    })
+    let (name, previous) = old
+        .iter()
+        .filter(|(_, area)| overlap(*area, window) > 0)
+        .max_by_key(|(_, area)| overlap(*area, window))?;
+    let (_, current) = new.iter().find(|(candidate, _)| candidate == name)?;
+    reposition(window, *previous, *current)
 }
 
 #[cfg(test)]
@@ -124,6 +191,83 @@ mod tests {
                 (0, 32, 1280, 768),
                 (0, 32, 1024, 608)
             ),
+            None
+        );
+    }
+    /// Run 51628235206, `01292-guest-desktop-state.json`: System Monitor at
+    /// (240,56) 800x720 on 1280x800, scaled to 1024x640, was centred at
+    /// (112,-28), its header bar above the output.
+    #[test]
+    fn a_window_taller_than_the_new_workarea_keeps_its_title_bar_on_screen() {
+        assert_eq!(
+            keep_visible_on_same_output(
+                (240, 56, 800, 720),
+                (0, 32, 1280, 768),
+                (112, -28, 800, 720),
+                (0, 32, 1024, 608)
+            ),
+            Some((112, 32, 800, 720))
+        );
+    }
+    const BIG: Rect = (0, 32, 1280, 768);
+    const SMALL: Rect = (0, 32, 1024, 608);
+    const SMALLER: Rect = (0, 32, 853, 501);
+    #[test]
+    fn a_clamped_tall_window_keeps_its_title_bar_across_the_next_change() {
+        assert_eq!(
+            keep_visible_on_same_output((112, 32, 800, 720), SMALL, (26, -84, 800, 720), SMALLER),
+            Some((26, 32, 800, 720))
+        );
+    }
+    #[test]
+    fn a_partly_visible_window_keeps_its_title_bar() {
+        // Hanging off the right edge, then centred above the workarea.
+        assert_eq!(
+            keep_visible_on_same_output((900, 32, 640, 500), BIG, (500, -62, 640, 500), SMALLER),
+            Some((500, 32, 640, 500))
+        );
+        // Too wide for the new workarea, though its height fits.
+        assert_eq!(
+            keep_visible_on_same_output((100, 32, 900, 500), BIG, (30, -62, 900, 500), SMALLER),
+            Some((30, 32, 900, 500))
+        );
+        // Left wholly off the right or bottom edge by a shrink: enough of
+        // the title bar stays to drag it back.
+        assert_eq!(
+            reposition((1100, 100, 400, 300), BIG, SMALL),
+            Some((949, 100, 400, 300))
+        );
+        assert_eq!(
+            reposition((100, 700, 400, 300), BIG, SMALL),
+            Some((100, 608, 400, 300))
+        );
+    }
+    #[test]
+    fn a_tall_window_is_also_kept_horizontally_inside() {
+        assert_eq!(
+            keep_visible_on_same_output((480, 56, 800, 720), BIG, (304, -28, 800, 720), SMALL),
+            Some((224, 32, 800, 720))
+        );
+    }
+    #[test]
+    fn a_title_bar_that_was_already_off_screen_is_left_there() {
+        assert_eq!(
+            keep_visible_on_same_output((100, -40, 800, 720), BIG, (100, -90, 800, 720), SMALL),
+            None
+        );
+    }
+    #[test]
+    fn a_window_straddling_two_outputs_follows_the_one_holding_most_of_it() {
+        let old = vec![
+            ("left".to_owned(), BIG),
+            ("right".to_owned(), (1280, 32, 1280, 768)),
+        ];
+        let new = vec![
+            ("left".to_owned(), SMALL),
+            ("right".to_owned(), (1280, 32, 1280, 768)),
+        ];
+        assert_eq!(
+            reposition_on_output((1180, 100, 640, 420), &old, &new),
             None
         );
     }

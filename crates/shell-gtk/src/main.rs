@@ -118,6 +118,7 @@ mod bt_menu;
 mod caffeine;
 mod calendar;
 mod captive_portal;
+mod card_expand;
 mod cli;
 mod clipboard;
 mod clipboard_consent;
@@ -659,6 +660,10 @@ type SentRefractionSampling = (
     u64,
     tuna_shell_control::features::refraction_sampling::RefractionSampling,
 );
+type SentRefractionLighting = (
+    u64,
+    tuna_shell_control::features::refraction_lighting::RefractionLighting,
+);
 /// The overview blur last sent: connection generation, sigma and
 /// brightness (or off).
 type SentOverviewBlur = (u64, Option<(u32, u32)>);
@@ -786,6 +791,21 @@ impl overview::OverviewActions for ShellActions {
             .iter()
             .find(|w| w.active)
             .map(|w| w.id)
+    }
+
+    fn on_this_workspace(&self, id: u64) -> bool {
+        self.0
+            .borrow()
+            .control
+            .as_ref()
+            .is_some_and(|c| c.model().is_here(id))
+    }
+
+    fn raise_order(&self, windows: Vec<u64>) -> Vec<u64> {
+        match self.0.borrow().control.as_ref() {
+            Some(control) => control.model().raise_order(windows),
+            None => windows,
+        }
     }
 
     fn mru(&self) -> Vec<u64> {
@@ -1336,22 +1356,13 @@ fn calendar_popover(
 }
 
 /// `Shell.App.activate()` for a media player's app (mpris.js `raise`):
-/// raise the app's newest window when it runs, else launch it.
+/// raise the app's window when it runs, else launch it.
 fn activate_app(shell: &RefCell<Shell>, entry: &tuna_shell_host::apps::AppEntry) {
-    let app_id = entry
-        .app_id
-        .strip_suffix(".desktop")
-        .unwrap_or(&entry.app_id);
     let mut shell = shell.borrow_mut();
-    let window = shell.control.as_ref().and_then(|control| {
-        control
-            .model()
-            .windows()
-            .iter()
-            .rev()
-            .find(|w| control.model().window_app(w.id).as_deref() == Some(app_id))
-            .map(|w| w.id)
-    });
+    let window = shell
+        .control
+        .as_ref()
+        .and_then(|control| control.model().app_window(&entry.app_id));
     match (window, shell.control.as_mut()) {
         (Some(id), Some(control)) => {
             let _ = control.activate_window(id);
@@ -2700,6 +2711,7 @@ fn quick_settings_popover(
     let cloud_drives = {
         let popover = popover.clone();
         cloud_drives::CloudDrives::new(
+            app.upcast_ref(),
             cloud_tile.clone(),
             &cloud_menu_ui.section,
             notify.clone(),
@@ -4847,13 +4859,10 @@ fn build(app: &adw::Application) {
                 release_panel_focus(&panel_window, &held);
             }
             if group == Group::Windows {
-                // `focus_default_window`: the focused window keeps the
-                // keyboard; with none, the most recent one takes it.
+                // `focus_default_window`
                 let mut shell = shell.borrow_mut();
                 if let Some(control) = shell.control.as_mut() {
-                    let model = control.model();
-                    let unfocused = !model.windows().iter().any(|w| w.active);
-                    if let Some(id) = model.mru_order().first().copied().filter(|_| unfocused) {
+                    if let Some(id) = control.model().default_window() {
                         let _ = control.activate_window(id);
                     }
                 }
@@ -5005,19 +5014,13 @@ fn build(app: &adw::Application) {
                     }
                     Action::SwitchToApplication(n) => {
                         let Some(entry) = dash_entry(n) else { return };
-                        // Its newest window when it runs, else a launch;
+                        // Its window when it runs, else a launch;
                         // the overview steps aside either way.
-                        let window = shell.borrow().control.as_ref().and_then(|c| {
-                            c.model()
-                                .windows()
-                                .iter()
-                                .rev()
-                                .find(|w| {
-                                    c.model().window_app(w.id).as_deref()
-                                        == Some(entry.app_id.as_str())
-                                })
-                                .map(|w| w.id)
-                        });
+                        let window = shell
+                            .borrow()
+                            .control
+                            .as_ref()
+                            .and_then(|c| c.model().app_window(&entry.app_id));
                         let mut shell = shell.borrow_mut();
                         if let Some(control) = shell.control.as_mut() {
                             match window {
@@ -5831,6 +5834,7 @@ fn build(app: &adw::Application) {
         let blur_parts_sent: Rc<RefCell<Option<SentBlurParts>>> = Rc::default();
         let static_blur_sent: Rc<Cell<Option<SentStaticBlur>>> = Rc::default();
         let refraction_sampling_sent: Rc<Cell<Option<SentRefractionSampling>>> = Rc::default();
+        let refraction_lighting_sent: Rc<Cell<Option<SentRefractionLighting>>> = Rc::default();
         let blur_effects_sent: Rc<Cell<Option<(u64, tuna_shell_control::BlurEffects)>>> =
             Rc::default();
         let overview_blur_sent: Rc<Cell<Option<SentOverviewBlur>>> = Rc::default();
@@ -6377,6 +6381,17 @@ fn build(app: &adw::Application) {
                                 && control.send_feature(&key.1).is_ok()
                             {
                                 refraction_sampling_sent.set(Some(key));
+                            }
+                            // How its refraction lights the glass, the
+                            // same way.
+                            let key = (
+                                control.connection_generation(),
+                                shell_blur.refraction_lighting(),
+                            );
+                            if refraction_lighting_sent.get() != Some(key)
+                                && control.send_feature(&key.1).is_ok()
+                            {
+                                refraction_lighting_sent.set(Some(key));
                             }
                             // Its static blur. A compositor without the
                             // feature is sent nothing and blurs live; one
