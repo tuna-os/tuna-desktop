@@ -2286,8 +2286,10 @@ impl WindowManager {
                     },
                     geometry: window.geometry,
                     origin: if self.mode == SessionMode::Scroll
-                        && self.window_layout(self.strip_anchor(*id)) == Some(WindowLayout::Strip)
-                    {
+                        && matches!(
+                            self.window_layout(self.strip_anchor(*id)),
+                            Some(WindowLayout::Strip | WindowLayout::StripFullscreen)
+                        ) {
                         self.strip_origin
                     } else {
                         Point::default()
@@ -14632,8 +14634,12 @@ impl WindowManager {
                 Some(window) => Self::fullscreen_area(state, floating_rect(window)),
                 None => return false,
             },
+            // A column is on the primary wherever the view has scrolled
+            // it. One left fullscreen after scroll mode keeps its output.
             WindowLayout::StripFullscreen => match self.windows.get(&id) {
-                Some(window) => Self::fullscreen_area(state, window.geometry),
+                Some(window) => Self::primary_rect(state)
+                    .filter(|_| self.mode == SessionMode::Scroll)
+                    .unwrap_or_else(|| Self::fullscreen_area(state, window.geometry)),
                 None => return false,
             },
             // Out of the layout, under the pointer: it stays as it is.

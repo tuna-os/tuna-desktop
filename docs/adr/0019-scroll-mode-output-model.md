@@ -291,6 +291,8 @@ assertion in ledger row P-WM-17 and updates `docs/niri-parity.md`.
      `center_scroll_dialogs`, `strip_pointer_owner`, `strip_pointer_valid`,
      `set_client_dnd_edge`, and the right-hand limit in
      `strip_insert_hint`.
+   - Lay a fullscreen column, too, on the primary's rectangle, so that it
+     follows a change of primary with the others.
    - Add `strips` to the state snapshot: output, workspace, offset and
      column window ids.
    - Acceptance test: `strip_is_laid_out_on_a_primary_away_from_the_origin`.
@@ -372,6 +374,8 @@ Slice 1 is implemented:
   in `crates/compositor/tests/windows.rs`: the overview's thumbnails,
   neighbouring cards and app grid place strip windows and their dialogs from
   the primary's position.
+- `strip_fullscreen_column_follows_the_primary`, in the same file: a
+  fullscreen column is laid out on the primary and moves to a new one.
 
 The overview itself still lays out from the global origin, not from the
 primary's position, and its miniatures of floating windows are measured from

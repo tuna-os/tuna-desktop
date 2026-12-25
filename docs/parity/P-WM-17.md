@@ -16,6 +16,7 @@
 - cargo:strip_is_laid_out_on_a_primary_away_from_the_origin
 - cargo:strip_edge_preview_is_at_the_edges_of_a_primary_away_from_the_origin
 - cargo:overview_miniatures_of_a_strip_away_from_the_origin_stay_in_their_cards
+- cargo:strip_fullscreen_column_follows_the_primary
 - proof:H-SCROLL-ORIGIN
 - cargo:a_vertical_swipe_takes_niris_300_units_and_a_sideways_one_gnomes_400
 - cargo:a_swipes_release_uses_the_distance_of_its_axis

@@ -8687,6 +8687,12 @@ fn strip_is_laid_out_on_a_primary_away_from_the_origin() {
 /// dialogs are measured from the primary, not from the global origin.
 #[test]
 fn overview_miniatures_of_a_strip_away_from_the_origin_stay_in_their_cards() {
+    for fullscreen in [false, true] {
+        check_strip_miniatures_away_from_the_origin(fullscreen);
+    }
+}
+
+fn check_strip_miniatures_away_from_the_origin(fullscreen: bool) {
     use tuna_compositor::overview::{
         app_grid_layout_directed, layout_directed, Arrangement, OverviewLayout,
     };
@@ -8707,6 +8713,11 @@ fn overview_miniatures_of_a_strip_away_from_the_origin_stay_in_their_cards() {
     assert!(f.manager.focus(&mut f.comp.state, Some(f.id_c)));
     assert!(f.manager.move_focused_relative(&mut f.comp.state, 1));
     assert!(f.manager.switch_relative(&mut f.comp.state, -1));
+    // alpha's column covers its output, with its dialog over it.
+    if fullscreen {
+        assert!(f.manager.set_fullscreen(&mut f.comp.state, f.id_a, true));
+        f.manager.reconcile(&mut f.comp.state);
+    }
 
     // The runtime lays the overview out on a primary-sized output at (0, 0).
     let layouts = |manager: &WindowManager| -> Vec<OverviewLayout> {
@@ -8761,6 +8772,32 @@ fn overview_miniatures_of_a_strip_away_from_the_origin_stay_in_their_cards() {
     for (away, origin) in layouts(&f.manager).iter().zip(&at_origin) {
         assert_eq!(away.previews, origin.previews);
     }
+}
+
+/// A fullscreen column is in the strip like any other: it is on the
+/// primary, and moves with the strip to a new one (ADR 0019 slice 1).
+#[test]
+fn strip_fullscreen_column_follows_the_primary() {
+    let mut f = three_windows();
+    f.comp.state.add_output("secondary", None, 1024, 768);
+    f.comp.state.set_output_location("secondary", (1280, 0));
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_a)));
+    // The third column is scrolled off, over the other output.
+    let off = f.manager.geometry(f.id_c).unwrap();
+    assert_eq!(off.loc.x, 1280);
+    assert!(f.manager.set_fullscreen(&mut f.comp.state, f.id_c, true));
+    let primary = Rectangle::new((0, 0).into(), (1280, 800).into());
+    assert_eq!(f.manager.geometry(f.id_c), Some(primary));
+
+    let before = f.comp.state.output_slices();
+    assert!(f.comp.state.set_primary("secondary"));
+    f.manager
+        .relocate_for_monitors_changed(&f.comp.state, &before);
+    f.manager.reapply_derived_layouts(&mut f.comp.state);
+    f.manager.reconcile(&mut f.comp.state);
+    let secondary = Rectangle::new((1280, 0).into(), (1024, 768).into());
+    assert_eq!(f.manager.geometry(f.id_c), Some(secondary));
 }
 
 /// Direct scanout keeps a window's dmabuf hint for as long as this holds
