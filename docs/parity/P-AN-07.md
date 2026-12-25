@@ -177,5 +177,7 @@ Right-to-left mirrors the row;
 a column (scroll mode, which GNOME does not have) uses the same two steps and stays centered.
 Not compared: pixels, the strip's own rectangle (the compositor draws no strip), the miniature windows, the workspace cards and window previews (which keep their 200 ms ease), the strip appearing or going (200 ms), a change that also switches the active workspace (the strip keeps its two steps, the rest takes 250 ms) and adding and removing at once.
 
+A capture mode for the window drag and its dash fade exists (`scripts/tuna-gnome-reference --overview-drag`, workflow mode `overview-drag`), but no reference has been taken or compared yet.
+gnome-shell 51.0 `dash.js` `_onWindowDragEnd` restores the dash with ease-in-quad, where Tuna uses ease-out-quad; that comparison is open too.
 Paired GNOME 51 captures of drag, dash and panel transitions remain missing for the capture lane ([#499](https://github.com/tuna-os/tuna-desktop/issues/499)).
 The panel cannot be sampled this way: GNOME fades its background with a CSS transition whose timeline a script cannot reach (`tests/gnome-reference/overview-hover-panel.js`).

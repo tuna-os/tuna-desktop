@@ -1,6 +1,6 @@
 //! `tuna-assisted`: the session's attended remote help service, which owns
-//! `org.tunaos.Assist1` (ADR 0023, step 3b-ii). Nothing installs or starts
-//! it yet.
+//! `org.tunaos.Assist1` (ADR 0023, step 3b-ii). The packages install it, and
+//! only D-Bus activation starts it.
 
 use std::process::ExitCode;
 

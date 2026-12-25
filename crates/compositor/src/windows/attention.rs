@@ -96,6 +96,8 @@ impl WindowManager {
     /// The obscured test of `meta_window_set_demands_attention`: a window
     /// off the active workspace or minimized is obscured, else one is
     /// when a window above it on the active workspace overlaps its frame.
+    /// Frames count only where they show ([`WindowManager::shown_in`]): a
+    /// window showing nowhere is obscured and covers nothing.
     /// Mutter walks its whole stack there, minimized windows included.
     fn obscured(&self, id: u64) -> bool {
         let active = self.model.active_workspace();
@@ -112,13 +114,16 @@ impl WindowManager {
         if !on_active(id) || self.hidden_by_minimize().contains(&id) {
             return true;
         }
+        let Some(shown) = self.shown_in(id, window.geometry) else {
+            return true;
+        };
         self.stacking
             .iter()
             .rev()
             .take_while(|other| **other != id)
             .filter(|other| on_active(**other))
-            .filter_map(|other| self.windows.get(other))
-            .any(|other| other.geometry.overlaps(window.geometry))
+            .filter_map(|other| self.shown_in(*other, self.windows.get(other)?.geometry))
+            .any(|other| other.overlaps(shown))
     }
 
     /// `meta_window_is_skip_taskbar` as `recalc_features` derives it: a

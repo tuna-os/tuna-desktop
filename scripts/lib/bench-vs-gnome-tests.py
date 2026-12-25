@@ -460,6 +460,133 @@ class Report(unittest.TestCase):
         self.assertLess(out.index("Dakota GNOME"), out.index("Ohio Tuna"))
 
 
+class FakeSession:
+    """gsettings and dconf of a session with both of Tuna's blur sources:
+    org.tuna.shell.blur's `enabled`, and Blur my Shell in an extension list
+    the user set. `user` and `system` are dconf's two layers."""
+
+    TUNA_KEY = "/org/tuna/shell/blur/enabled"
+    LIST_KEY = "/org/gnome/shell/enabled-extensions"
+    BMS = "blur-my-shell@aunetx"
+
+    def __init__(self, user=None, system=None, stuck=(), broken_restore=()):
+        self.user, self.system = dict(user or {}), dict(system or {})
+        self.stuck, self.broken_restore = stuck, broken_restore
+        self.before = dict(self.user)
+        self.writes = []
+        self.blur_in_phase = None
+
+    def __call__(self, ctx, *cmd):
+        if cmd[0] == "dconf":
+            path = cmd[-1]
+            if "-d" in cmd:
+                return self.system.get(path, "")
+            return self.user.get(path, self.system.get(path, ""))
+        verb, schema, key = cmd[1:4]
+        path = "/" + schema.replace(".", "/") + "/" + key
+        if verb == "get":
+            return self.user.get(path, self.system.get(path, "false" if path == self.TUNA_KEY else "@as []"))
+        self.writes.append((verb, path))
+        if path in self.stuck:
+            return ""
+        restoring = any(p == path for _, p in self.writes[:-1])
+        if restoring and path in self.broken_restore:
+            raise RuntimeError("restore failed")
+        if verb == "reset":
+            self.user.pop(path, None)
+        else:
+            self.user[path] = cmd[4]
+        return ""
+
+    def blurred(self):
+        own = self.user.get(self.LIST_KEY, "")
+        by_extension = own != self.system.get(self.LIST_KEY, "") and f"'{self.BMS}'" in own
+        return by_extension or self.user.get(self.TUNA_KEY, self.system.get(self.TUNA_KEY)) == "true"
+
+    def log(self):
+        return f"overview blur: {'Some(OverviewBlur)' if self.blurred() else 'None'}\n"
+
+
+class BlurOffControl(unittest.TestCase):
+    """The blur-off control turns every blur source off and leaves the
+    session's settings as it found them."""
+
+    TUNA_KEY, LIST_KEY = FakeSession.TUNA_KEY, FakeSession.LIST_KEY
+    BOTH = f"['dash-to-dock@micxgx.gmail.com', '{FakeSession.BMS}']"
+
+    def control(self, session, phase_error=None):
+        def phase(ctx, sampler, name):
+            self.assertEqual(name, "overview-noblur")
+            session.blur_in_phase = session.blurred()
+            if phase_error:
+                raise phase_error
+            return {"name": name, "desktop": {"cpu_s": 4.0}}, None
+
+        with mock.patch.object(wl, "in_session", session), mock.patch.object(wl, "run_phase", phase), \
+                mock.patch.object(wl, "compositor_log", session.log), mock.patch.object(wl.time, "sleep"):
+            return wl.overview_blur_off(SimpleNamespace(), None)
+
+    def assert_off_then_restored(self, session):
+        result = self.control(session)
+        self.assertIs(session.blur_in_phase, False)
+        self.assertTrue(result["applied"], result)
+        self.assertEqual(result["desktop"]["cpu_s"], 4.0)
+        self.assertEqual(session.user, session.before)
+
+    def test_blur_from_the_images_tuna_key_is_turned_off(self):
+        session = FakeSession(system={self.TUNA_KEY: "true", self.LIST_KEY: self.BOTH})
+        self.assert_off_then_restored(session)
+        # The image's extension list is not the user's: leave it alone, so
+        # its other extensions do not become user-enabled.
+        self.assertNotIn(self.LIST_KEY, [path for _, path in session.writes])
+
+    def test_blur_from_a_schema_override_alone_is_turned_off(self):
+        # A glib override is in neither dconf layer.
+        session = FakeSession(user={self.TUNA_KEY: "true"})
+        self.assert_off_then_restored(session)
+
+    def test_blur_from_both_of_the_users_settings_is_turned_off(self):
+        session = FakeSession(user={self.TUNA_KEY: "true", self.LIST_KEY: self.BOTH},
+                              system={self.LIST_KEY: "['x']"})
+        self.assert_off_then_restored(session)
+
+    def test_a_value_equal_to_the_system_default_is_reset(self):
+        same = {self.TUNA_KEY: "true", self.LIST_KEY: self.BOTH}
+        session = FakeSession(system=same)
+        self.control(session)
+        self.assertEqual(session.writes[-1], ("reset", self.TUNA_KEY))
+        self.assertEqual(session.user, {})
+
+    def test_settings_are_restored_when_the_phase_fails(self):
+        session = FakeSession(user={self.LIST_KEY: self.BOTH}, system={self.TUNA_KEY: "true"})
+        result = self.control(session, phase_error=RuntimeError("boom"))
+        self.assertIn("boom", result["error"])
+        self.assertEqual(session.user, session.before)
+
+    def test_one_failed_restore_does_not_skip_the_other(self):
+        for broken, restored in ((self.TUNA_KEY, self.LIST_KEY), (self.LIST_KEY, self.TUNA_KEY)):
+            session = FakeSession(user={self.TUNA_KEY: "true", self.LIST_KEY: self.BOTH},
+                                  broken_restore=(broken,))
+            result = self.control(session)
+            self.assertIn("restore failed", result["error"])
+            self.assertEqual(session.user[restored], session.before[restored])
+
+    def test_blur_still_on_is_not_applied(self):
+        session = FakeSession(system={self.TUNA_KEY: "true"}, stuck=(self.TUNA_KEY,))
+        self.assertFalse(self.control(session)["applied"])
+
+
+class Version(unittest.TestCase):
+    def test_a_missing_or_hung_compositor_binary_gives_no_version(self):
+        for error in (FileNotFoundError("tuna-compositor"), subprocess.TimeoutExpired("tuna-compositor", 60)):
+            with mock.patch.object(wl, "run", side_effect=error):
+                self.assertIsNone(wl.compositor_version())
+
+    def test_the_last_word_is_the_version(self):
+        with mock.patch.object(wl, "run", return_value=SimpleNamespace(stdout="tuna-compositor 51.2\n")):
+            self.assertEqual(wl.compositor_version(), "51.2")
+
+
 class Parity(unittest.TestCase):
     def tree(self, d, figures):
         """figures: {label: (idle_cpu, idle_wake, overview_cpu, appgrid_cpu)}"""
@@ -531,6 +658,51 @@ class Parity(unittest.TestCase):
             " | wakeups tuna-ext-tailscale=3000 tuna-compositor=600",
             "TOP idle1 threads: cpu_s tuna-compositor/llvmpipe=1.00 | wakeups tuna-compositor/llvmpipe=90"])
         self.assertEqual(lines.index(top[-1]) + 1, next(i for i, l in enumerate(lines) if l.startswith("SUMMARY")))
+
+    def test_blur_off_control_is_printed_and_never_gates(self):
+        with tempfile.TemporaryDirectory() as d:
+            # The control is far over budget: it must not count.
+            self.tree(d, {"dakota": (1, 2, 10, 2), "ohio": (1, 2, 14, 2)})
+            path = Path(d) / "ohio-1" / "summary.json"
+            j = json.loads(path.read_text())
+            j["meta"] = {"tuna_version": "1.2.3+gabc"}
+            j["controls"] = {"overview_blur_off": {"applied": True, "desktop": {"cpu_s": 90.5},
+                                                   "workload": {"flips_total": 640}}}
+            j["phases"][1]["workload"]["flips_total"] = 770
+            path.write_text(json.dumps(j))
+            r = subprocess.run([sys.executable, str(HERE / "bench_parity.py"), d], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        lines = r.stdout.splitlines()
+        at = next(i for i, l in enumerate(lines) if l.startswith("SUMMARY"))
+        self.assertEqual(lines[at + 1], "CONTROL overview blur off (tuna, not budgeted): cpu_s=90.50"
+                                        " (blur on 14.00) flips=640 (blur on 770) runs=1/1")
+        self.assertIn("tuna_version=1.2.3+gabc", lines[at])
+
+    def test_blur_on_is_taken_from_the_runs_the_control_applied_in(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.tree(d, {"dakota": (1, 2, 10, 2), "ohio": (1, 2, 14, 2)})
+            first = Path(d) / "ohio-1" / "summary.json"
+            j = json.loads(first.read_text())
+            j["controls"] = {"overview_blur_off": {"applied": True, "desktop": {"cpu_s": 9.0}}}
+            first.write_text(json.dumps(j))
+            (Path(d) / "ohio-2").mkdir()
+            j["controls"] = {"overview_blur_off": {"applied": False}}
+            j["phases"][1]["desktop"]["cpu_s"] = 30
+            (Path(d) / "ohio-2" / "summary.json").write_text(json.dumps(j))
+            r = subprocess.run([sys.executable, str(HERE / "bench_parity.py"), d], capture_output=True, text=True)
+        self.assertIn("cpu_s=9.00 (blur on 14.00)", r.stdout)
+        self.assertIn("runs=1/2", r.stdout)
+
+    def test_blur_off_control_that_did_not_apply_gives_no_figures(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.tree(d, {"dakota": (1, 2, 10, 2), "ohio": (1, 2, 10, 2)})
+            path = Path(d) / "ohio-1" / "summary.json"
+            j = json.loads(path.read_text())
+            j["controls"] = {"overview_blur_off": {"applied": False, "desktop": {"cpu_s": 9.0}}}
+            path.write_text(json.dumps(j))
+            r = subprocess.run([sys.executable, str(HERE / "bench_parity.py"), d], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("CONTROL overview blur off (tuna, not budgeted): no valid run (0/1)", r.stdout)
 
     def test_missing(self):
         self.assertEqual(self.run_parity({"dakota": (1, 2, 10, 2)}).returncode, 2)

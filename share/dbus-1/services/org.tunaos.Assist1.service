@@ -1,0 +1,6 @@
+# Attended remote help pairing (#1825, ADR 0023): a client's first call
+# starts tuna-assisted through its systemd user unit.
+[D-BUS Service]
+Name=org.tunaos.Assist1
+Exec=/usr/bin/tuna-assisted
+SystemdService=tuna-assisted.service
