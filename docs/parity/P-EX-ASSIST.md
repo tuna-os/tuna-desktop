@@ -22,6 +22,7 @@
 - proof:G-ASSIST-LAN-FILTER
 - proof:G-ASSIST-LAN-ANNOUNCE
 - proof:G-ASSIST-LAN-DISCOVERY
+- proof:G-ASSIST-SESSION
 - proof:G-ASSIST-SERVICE
 - proof:G-ASSIST-SERVICE-HELPER
 - proof:G-ASSIST-NET-PAIR
@@ -178,4 +179,5 @@ It also has mDNS discovery (step 3b-i): a host can announce its waiting invitati
 In the hostile cases a test-only peer offers canary addresses for NAT traversal before it proves the code. The built host and helper probe those on their local subnet and send nothing to those off it; controls without the subnet binding do probe off it ([what is measured](../adr/0023-remote-assistance-pairing-handshake.md#limits-of-step-3a)).
 The proof does not cover IPv6, replies to a spoofed or routed source address, or a signature from the real daemon.
 Nothing is user-visible: there is no app, consent dialog or screen sharing yet. Consent stays with the portal.
-Decisions and rules: [ADR 0022](../adr/0022-attended-remote-assistance.md) and [ADR 0023](../adr/0023-remote-assistance-pairing-handshake.md). Later slices: [design](../design/remote-assist.md#delivery-slices). Consent and view-only are proposed, not built: [ADR 0028](../adr/0028-remote-assistance-consent-and-view-only.md).
+Decisions and rules: [ADR 0022](../adr/0022-attended-remote-assistance.md) and [ADR 0023](../adr/0023-remote-assistance-pairing-handshake.md). Later slices: [design](../design/remote-assist.md#delivery-slices). Consent and view-only: [ADR 0028](../adr/0028-remote-assistance-consent-and-view-only.md), accepted by an agent's ruling on the maintainer's behalf, not an independent audit by a person. Only its step 1 is built.
+The session channel (`G-ASSIST-SESSION`) is a library in `crates/assisted` that the service does not call: after pairing on its own ALPN, both sides keep the connection and exchange only control messages, with no capture and no frame. Its tests use loopback, so they show neither network behaviour nor what a path off the local subnets can send.

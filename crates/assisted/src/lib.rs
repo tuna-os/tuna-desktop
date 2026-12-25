@@ -8,6 +8,10 @@
 //! connection, with no relay or port mapper. The only address lookup is mDNS,
 //! on the host; the helper's endpoint has none.
 //!
+//! [`PairingHost::run_session`] and [`pair_session`] keep the connection open
+//! as a [`Session`] (ADR 0028, step 1). Nothing in the service or the binary
+//! calls them.
+//!
 //! This library holds no identity key: the
 //! caller gives an [`IdentitySigner`]. The `tuna-assisted` binary [serves]
 //! both sides as `org.tunaos.Assist1` (the helper browses, chooses and pairs)
@@ -34,15 +38,17 @@ mod host;
 mod interfaces;
 mod mdns;
 mod service;
+mod session;
 mod signer;
 mod wire;
 
 pub use discovery::{
     label, local_addresses, FoundHost, HostList, Subnet, MAX_ADDRESSES, MAX_HOSTS,
 };
-pub use helper::pair;
+pub use helper::{pair, pair_session};
 pub use host::{HostError, HostEvent, PairingHost, MAX_UNSTARTED};
 pub use mdns::{LanBrowser, SERVICE_NAME};
 pub use service::{serve, ServeError, BUS_NAME, INTERFACE, OBJECT_PATH};
+pub use session::{Cause, Notice, Session, SessionEnd, SessionEvent, Timing, SESSION_ALPN};
 pub use signer::{IdentitySigner, SignError};
 pub use wire::{RunError, PAIRING_ALPN};

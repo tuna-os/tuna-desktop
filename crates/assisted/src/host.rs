@@ -11,11 +11,13 @@ use tokio::sync::{mpsc, watch, OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinSet;
 use tokio::time::{timeout, timeout_at, Instant as Deadline};
 use tuna_assist::{
-    ClaimError, EndReason, Endpoints, Host, Invitation, Paired, PairingError, State, RUN_LIMIT,
+    ClaimError, EndReason, Endpoints, Host, Invitation, Paired, PairingError, Role, State,
+    RUN_LIMIT,
 };
 
 use crate::discovery::Subnet;
 use crate::mdns;
+use crate::session::{Link, Session, Timing, SESSION_ALPN};
 use crate::signer::IdentitySigner;
 use crate::wire::{self, RunError, PAIRING_ALPN};
 
@@ -65,6 +67,8 @@ struct Shared<S> {
     /// Set once the invitation is claimed or cancelled: the runs still in
     /// progress are to refuse their peers.
     over: watch::Sender<bool>,
+    /// The winner's connection is kept open, as a session.
+    keep: bool,
 }
 
 impl<S> Shared<S> {
@@ -130,6 +134,7 @@ impl<S: IdentitySigner + 'static> PairingHost<S> {
                 signer,
                 events: send,
                 over: watch::Sender::new(false),
+                keep: false,
             },
             events,
             announcer: None,
@@ -177,14 +182,41 @@ impl<S: IdentitySigner + 'static> PairingHost<S> {
         self.run_until(pending(), report).await
     }
 
+    /// [`run`](Self::run) on [`SESSION_ALPN`] instead of pairing's: the
+    /// helper's connection stays open as a [`Session`] (ADR 0028, step 1).
+    pub async fn run_session(
+        mut self,
+        timing: Timing,
+        report: impl FnMut(HostEvent) + Send,
+    ) -> Result<(Paired, Session), HostError> {
+        self.shared.keep = true;
+        // Before the first connection is accepted, so none pairs without one.
+        self.shared.endpoint.set_alpns(vec![SESSION_ALPN.to_vec()]);
+        let (paired, session) = self.serve_until(pending(), timing, report).await?;
+        // There is always one for a host that keeps it.
+        let lost = || HostError::Endpoint(RunError::Connection("no session".into()));
+        Ok((paired, session.ok_or_else(lost)?))
+    }
+
     /// [`run`](Self::run), cancelling the invitation when `stop` resolves:
     /// helpers in a run are sent the refusal before the endpoint closes. It
     /// does nothing to an invitation already claimed, which is returned.
     pub(crate) async fn run_until(
         self,
         stop: impl Future<Output = ()> + Send,
-        mut report: impl FnMut(HostEvent) + Send,
+        report: impl FnMut(HostEvent) + Send,
     ) -> Result<Paired, HostError> {
+        let served = self.serve_until(stop, Timing::default(), report).await;
+        served.map(|(paired, _)| paired)
+    }
+
+    /// `timing` is that of the session, if one is kept.
+    async fn serve_until(
+        self,
+        stop: impl Future<Output = ()> + Send,
+        timing: Timing,
+        mut report: impl FnMut(HostEvent) + Send,
+    ) -> Result<(Paired, Option<Session>), HostError> {
         let Self {
             shared,
             mut events,
@@ -206,7 +238,7 @@ impl<S: IdentitySigner + 'static> PairingHost<S> {
             }
         }
         let unstarted = Arc::new(Semaphore::new(MAX_UNSTARTED));
-        let mut runs = JoinSet::new();
+        let mut runs: JoinSet<Option<(Paired, Option<Link>)>> = JoinSet::new();
         let mut check = tokio::time::interval(CHECK);
         let mut stop = pin!(stop);
         let mut stopped = false;
@@ -244,8 +276,11 @@ impl<S: IdentitySigner + 'static> PairingHost<S> {
                 }
                 Some(event) = events.recv() => report(event),
                 Some(run) = runs.join_next() => {
-                    if let Ok(Some(paired)) = run {
-                        break Ok(paired);
+                    if let Ok(Some((paired, link))) = run {
+                        // At once: the helper's silence limit is running, and
+                        // the runs still to be refused may take longer.
+                        let session = link.map(|link: Link| Session::start(Role::Host, link, timing));
+                        break Ok((paired, session));
                     }
                 }
                 incoming = shared.endpoint.accept() => {
@@ -276,7 +311,10 @@ impl<S: IdentitySigner + 'static> PairingHost<S> {
         while let Ok(event) = events.try_recv() {
             report(event);
         }
-        shared.endpoint.close().await;
+        // A session closes it when it ends.
+        if !matches!(result, Ok((_, Some(_)))) {
+            shared.endpoint.close().await;
+        }
         result
     }
 }
@@ -286,7 +324,7 @@ async fn serve<S: IdentitySigner>(
     shared: Arc<Shared<S>>,
     incoming: Incoming,
     place: OwnedSemaphorePermit,
-) -> Option<Paired> {
+) -> Option<(Paired, Option<Link>)> {
     match connection(&shared, incoming, place).await {
         Ok(paired) => Some(paired),
         Err(error) => {
@@ -300,7 +338,7 @@ async fn connection<S: IdentitySigner>(
     shared: &Shared<S>,
     incoming: Incoming,
     place: OwnedSemaphorePermit,
-) -> Result<Paired, RunError> {
+) -> Result<(Paired, Option<Link>), RunError> {
     let deadline = Deadline::now() + RUN_LIMIT;
     let timed_out = |_| RunError::Pairing(PairingError::TimedOut);
     let lost = || {
@@ -335,10 +373,22 @@ async fn connection<S: IdentitySigner>(
         () = until_over(&mut over) => Err(lost()),
     };
     match result {
+        Ok((paired, last)) if shared.keep => {
+            // Claimed now. A write that fails or blocks leaves a session that
+            // ends by itself.
+            let _ = timeout(wire::DELIVERY, wire::write(&mut send, &last)).await;
+            let link = Link {
+                endpoint: shared.endpoint.clone(),
+                connection,
+                send,
+                recv,
+            };
+            Ok((paired, Some(link)))
+        }
         Ok((paired, last)) => {
             // Claimed now, whether or not the last message arrives.
             wire::finish(&connection, &mut send, &last).await;
-            Ok(paired)
+            Ok((paired, None))
         }
         Err(error) => {
             if error != RunError::Pairing(PairingError::Refused) {
