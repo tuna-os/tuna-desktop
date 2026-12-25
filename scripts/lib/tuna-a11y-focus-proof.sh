@@ -258,6 +258,53 @@ a11y_high_contrast_proof() {
     pass G-A11Y-HIGH-CONTRAST "high-contrast live outlines quick settings' buttons on a darker menu, raises the Run a Command dialog's text contrast and outlines the overview's dash; off again, all look as before"
 }
 
+# Every exit from G-A11Y-TEXT-SIZE with the key changed goes through here.
+a11y_text_size_fail() {
+    tuna_gsettings_reset org.gnome.desktop.interface text-scaling-factor
+    fail G-A11Y-TEXT-SIZE "$1"
+}
+
+# The height and width the accessible tree gives the open dialog's hint.
+# $1 label of the dump.
+a11y_text_size_read() {
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-focus-text-size-$1.json" 20 \
+        --pid "$text_shell" || return 1
+    jq -er '[.[] | select(.name == "Press ESC to close" and .showing and .bounds != null)][0].bounds
+        | select(. != null) | "\(.[2]) \(.[3])"' "$ARTIFACTS/a11y-focus-text-size-$1.json"
+}
+
+# Large Text reaches an open shell dialog live: the Run a Command dialog,
+# opened with real keys, at text-scaling-factor 1.0, 1.5 and reset.
+a11y_text_size_proof() {
+    tuna_gsettings_reset org.gnome.desktop.interface text-scaling-factor
+    cstate '(.overview_open | not) and (.locked | not)' "desktop for text size" ||
+        fail G-A11Y-TEXT-SIZE "the overview or lock screen was still up"
+    text_shell="$(a11y_shell_pid)" || fail G-A11Y-TEXT-SIZE "expected exactly one owned shell"
+    xdotool key alt+F2
+    a11y_layer "$RUN_DIALOG_LAYER" "" || fail G-A11Y-TEXT-SIZE "Alt+F2 opened no dialog"
+    sleep 1.5
+    text_before="$(a11y_text_size_read before)" || fail G-A11Y-TEXT-SIZE "no hint in the open dialog"
+    tuna_gsettings_set org.gnome.desktop.interface text-scaling-factor 1.5
+    sleep 2
+    text_large="$(a11y_text_size_read large)" || a11y_text_size_fail "no hint at text 1.5"
+    scrot -o "$ARTIFACTS/text-size-large.png" >/dev/null || a11y_text_size_fail "no frame at text 1.5"
+    tuna_gsettings_reset org.gnome.desktop.interface text-scaling-factor
+    sleep 2
+    text_again="$(a11y_text_size_read again)" || fail G-A11Y-TEXT-SIZE "no hint after the reset"
+    # The line is half as high again, give or take hinting: at least a
+    # quarter higher. Its width may be the card's, so it only must not shrink.
+    echo "$text_before $text_large" |
+        awk '{ exit !($3 >= $1 && $4 * 4 >= $2 * 5) }' ||
+        fail G-A11Y-TEXT-SIZE "the open dialog's text did not grow at 1.5 ($text_before then $text_large)"
+    [ "$text_again" = "$text_before" ] ||
+        fail G-A11Y-TEXT-SIZE "the reset did not restore the text ($text_before then $text_again)"
+    xdotool key Escape
+    a11y_layer "$RUN_DIALOG_LAYER" " | not" || fail G-A11Y-TEXT-SIZE "Escape did not close the dialog"
+    [ "$(a11y_shell_pid || true)" = "$text_shell" ] ||
+        fail G-A11Y-TEXT-SIZE "the shell restarted while the text size was switched"
+    pass G-A11Y-TEXT-SIZE "the open Run a Command dialog's text grows live at text-scaling-factor 1.5 ($text_before to $text_large) and returns on reset"
+}
+
 # The accessibility menu across one deliberate shell restart: a row
 # toggled with real keys keeps the indicator up and persists into the
 # restarted shell's menu, which still follows the settings live.

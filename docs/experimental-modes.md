@@ -19,6 +19,16 @@ scrolling until one was used. The shell keeps that layout in
 `scrolling-tour-offer` and `mosaic-tour-offer` remember whether that
 layout's tour was offered, and the answer (#2015).
 
+The *Tuna Tour* teaches both layouts after the desktop itself. *Take Tour* in
+the welcome dialog at first login starts it, and *Take the Tuna Tour* in the
+keyboard shortcuts overlay (Super+?) does at any time. One card goes through
+three parts: the desktop (the overview, all apps, notifications and calendar,
+Quick Settings), then the Scrolling tour, then the Mosaic tour, both described
+below. *Skip This Part* goes on to the next. *End Tour*, or finishing the last
+part, goes back to the layout you started in; switching to another layout
+partway ends the tour there. A layout whose part you reached does not offer
+its tour again.
+
 The first time Scrolling or Mosaic is turned on while the session runs, from
 the menu, the tile, Super+Shift+T or Settings, a small card offers that
 layout's tour: *Take the tour* or *Skip*. Each offer is made once, and not at
