@@ -519,6 +519,7 @@ jobs:
       # shellchecks each scripts/lib/*.sh without a bash shebang as sh (#2293).
       - run: python3 scripts/tests/test_sh_syntax.py
       - run: python3 scripts/tests/test_proof_shard_helpers.py
+      - run: python3 scripts/tests/test_mosaic_tour_menu_click.py
       # G-SEARCH-PROVIDER-SETTINGS's second stub identity and order check (#365).
       - run: python3 scripts/tests/test_search_provider_settings.py
       # The screensaver fixture adds only GNOME 51's `restart-enabled`
@@ -1605,6 +1606,7 @@ jobs:
           node --input-type=module --check < tests/gnome-reference/shield-motion.js
           node --input-type=module --check < tests/gnome-reference/overview-transitions.js
           node --input-type=module --check < tests/gnome-reference/overview-thumbnails.js
+          node --input-type=module --check < tests/gnome-reference/overview-drag.js
           node --input-type=module --check < tests/gnome-reference/close-dialog.js
           node --input-type=module --check < tests/gnome-reference/pointer-a11y.js
           node --input-type=module --check < tests/gnome-reference/ibus-candidates.js
