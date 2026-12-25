@@ -5,13 +5,20 @@ does with them. The other V-NOTIFY-* gates write the keys themselves.
 
 Two fixture apps (the guest probe's gates-notify-panel) notify through the real
 org.freedesktop.Notifications: `plain`, whose page is opened
-in Settings, and `forced`, the control. Each switch is clicked with the pointer
-on GNOME Settings 51.0's own page of the app (cc-app-notifications-page.blp),
+in Settings, and `control`, left at GNOME's defaults. Each switch is clicked
+with the pointer on GNOME Settings 51.0's own page of the app
+(cc-app-notifications-page.blp) or of the panel (cc-notifications-panel.blp),
 and the stored key is read back:
 
 - "Show in notifications list" off takes the app's listed card out of the date
   menu, and its normal and critical notifications show no banner and no card;
 - on again, it banners again;
+- "Sound" off stores enable-sound-alerts=false for the one app, which still
+  banners (V-NOTIFY-SOUND listens to what that key silences);
+- "Show Content" on stores force-expanded: the app's banner opens expanded, the
+  control's collapsed;
+- the panel's "Do Not Disturb" on stores the global show-banners=false: neither
+  app banners, both are listed; off, a banner shows again;
 - "Show notifications above apps" off lists it without a banner;
 - "Show notifications on lock screen" off keeps its name, title and body out of
   the locked shell's accessible tree, while the control's source shows.
@@ -23,12 +30,14 @@ import time
 import vm_notify_app
 from vm_desktop_gates import GateError, widget_point
 from vm_notify_app import (
+    ACTION,
     BANNERS,
     MENU,
     TREE_TIMEOUT,
     TREE_TRIES,
     Banners,
     banner_names,
+    body_height,
     names_shown,
 )
 from vm_notify_lock import FRAME, listed, lit
@@ -36,15 +45,28 @@ from vm_shell_gates import SETTINGS_APP_ID, labels_under
 
 GATE = "V-NOTIFY-SETTINGS"
 # The app whose page Settings writes, and the one left at GNOME's defaults.
-APP, CONTROL = "plain", "forced"
+APP, CONTROL = "plain", "control"
 # The switches of the app's page, each told by its subtitle: two of them are
 # titled "Show Banners". With the key each writes.
 SWITCHES = {"enable": "Show in notifications list",
+            "enable-sound-alerts": "Allow notification sounds from app",
             "show-banners": "Show notifications above apps",
+            "force-expanded": "Include message details in notification banners",
             "show-in-lock-screen": "Show notifications on lock screen"}
+# The panel's own row, without a subtitle: on stores the global
+# show-banners=false.
+DND, DND_LABEL = "do-not-disturb", "Do Not Disturb"
 WORDS = {"first": "Earlier", "kept": "Keptbefore", "control-off": "Keptoff", "off-normal": "Offnormal",
          "off-critical": "Offcritical", "again": "Backagain", "control-quiet": "Keptquiet", "quiet": "Unbannered",
+         "sound": "Soundless", "content": "Opened", "content-control": "Stillfolded", "dnd": "Heldback",
+         "dnd-control": "Heldtoo", "dnd-off": "Released",
          "locked": "Lockhidden", "locked-control": "Lockshown"}
+# Long enough to wrap, so an expanded banner's body is the taller one.
+LONG = ("content", "content-control")
+FILLER = " with words enough to run well past one banner line" * 2
+# How long to look for a banner under Do Not Disturb: one drops in at once and
+# stays four seconds.
+DND_WATCH = 6
 # Sent by the app while its Notifications switch is off, or before.
 DISABLED = ("first", "off-normal", "off-critical")
 WRITE_TIMEOUT = 15
@@ -60,7 +82,8 @@ SETTLE = 0.6
 
 
 def texts(tag):
-    return {name: (f"{word} title {tag}", f"{word} body {tag}") for name, word in WORDS.items()}
+    return {name: (f"{word} title {tag}", f"{word} body {tag}{FILLER if name in LONG else ''}")
+            for name, word in WORDS.items()}
 
 
 def switch_row(nodes, subtitle):
@@ -133,6 +156,41 @@ def watch_problems(report, stage, control, subjects):
     return found
 
 
+def content_problems(report):
+    """The banners after Show Content was switched on, as V-NOTIFY-APP tells an
+    expanded one from a collapsed one."""
+    tree, control, sent = report["trees"].get("content"), report["trees"].get("content-control"), report["texts"]
+    if tree is None or control is None:
+        return ["content: the two banners were never read"]
+    line = body_height(control, sent["content-control"][1])
+    tall = body_height(tree, sent["content"][1])
+    found = []
+    if sent["content-control"][0] not in banner_names(control) or not line:
+        found.append("content: the control app's banner shows no title and body")
+    elif ACTION in banner_names(control):
+        found.append("content: the control app's banner opened expanded")
+    if ACTION not in banner_names(tree) or not tall > line * 1.5:
+        found.append(f"content: the banner did not open expanded (body {tall} px, the control's {line} px)")
+    return found
+
+
+def dnd_problems(report):
+    """Neither app banners under Do Not Disturb, though both notifications
+    arrived, and a banner shows once it is off."""
+    samples, sent = report["watched"].get("dnd"), report["texts"]
+    found = []
+    if not samples:
+        found.append("dnd: the banners were never watched")
+    else:
+        found += [f"dnd: the app showed a banner for the {name} notification" for name in ("dnd", "dnd-control")
+                  if any(sent[name][0] in sample for sample in samples)]
+    found += menu_problems(report, "dnd", (), ("dnd", "dnd-control"))
+    off = report["trees"].get("dnd-off")
+    if off is None or sent["dnd-off"][0] not in banner_names(off):
+        found.append("dnd: switched off again, no banner showed")
+    return found
+
+
 def lock_problems(report):
     tree = report["trees"].get("locked")
     if tree is None:
@@ -154,12 +212,19 @@ def lock_problems(report):
 def problems(report):
     """What the recorded run fails of V-NOTIFY-SETTINGS; [] when it holds."""
     found = []
-    for step, key, value in (("disable", "enable", "false"), ("enable", "enable", "true"),
-                             ("banners-off", "show-banners", "false"),
-                             ("lock-off", "show-in-lock-screen", "false")):
+    # What each step stores for the app and keeps for the control.
+    for step, key, value, kept in (("disable", "enable", "false", "true"), ("enable", "enable", "true", "true"),
+                                   ("sound-off", "enable-sound-alerts", "false", "true"),
+                                   ("content-on", "force-expanded", "true", "false"),
+                                   ("banners-off", "show-banners", "false", "true"),
+                                   ("lock-off", "show-in-lock-screen", "false", "true")):
         stored = report["written"].get(step)
-        if stored is None or stored[APP][key] != value or stored[CONTROL][key] != "true":
+        if stored is None or stored[APP][key] != value or stored[CONTROL][key] != kept:
             found.append(f"{step}: Settings' switch did not store {key}={value} for the one app: {stored}")
+    for step, value in (("dnd-on", "false"), ("dnd-off", "true")):
+        stored = report["written"].get(step)
+        if stored is None or stored["global"]["show-banners"] != value:
+            found.append(f"{step}: Do Not Disturb did not store the global show-banners={value}: {stored}")
     found += menu_problems(report, "before", (), ("first", "kept"))
     found += menu_problems(report, "removed", ("first",), ("kept",))
     found += watch_problems(report, "disabled", "control-off", ("off-normal", "off-critical"))
@@ -167,6 +232,11 @@ def problems(report):
     again = report["trees"].get("again")
     if again is None or report["texts"]["again"][0] not in banner_names(again):
         found.append("switched on again, the app showed no banner")
+    sound = report["trees"].get("sound")
+    if sound is None or report["texts"]["sound"][0] not in banner_names(sound):
+        found.append("with its sound switched off, the app showed no banner")
+    found += content_problems(report)
+    found += dnd_problems(report)
     found += watch_problems(report, "quiet", "control-quiet", ("quiet",))
     found += menu_problems(report, "quiet", (), ("quiet", "control-quiet"))
     found += lock_problems(report)
@@ -226,8 +296,7 @@ class Panel(Banners):
             time.sleep(POLL)
 
     def open_app(self, name):
-        """Open the app's page from the panel's list."""
-        self.fixture("settings")
+        """Open the app's page from the list of the running Settings' panel."""
         self.tree()  # the wait for the bus is not part of bring's deadline
         point, _ = self.bring(lambda nodes: labelled(nodes, name), name, f"the row of {name!r}")
         self.qmp.click(*point)
@@ -237,20 +306,37 @@ class Panel(Banners):
                 raise GateError(f"a click on {name!r} did not open its notification page")
             time.sleep(POLL)
 
-    def toggle(self, step, key, wanted):
-        """Click the app page's switch for `key` and record what is stored."""
-        subtitle = SWITCHES[key]
-        point, node = self.bring(lambda nodes: switch_row(nodes, subtitle), subtitle, f"the {subtitle!r} switch")
-        if node["checked"] is wanted:
-            raise GateError(f"the {subtitle!r} switch already reads {'on' if wanted else 'off'}")
-        self.qmp.click(*point)
-        value, deadline = "true" if wanted else "false", time.monotonic() + WRITE_TIMEOUT
+    def back(self):
+        """Pop the app's page (AdwNavigationView's Alt+Left)."""
+        self.qmp.keys("alt", "left")
+        deadline = time.monotonic() + SWITCH_TIMEOUT
         while True:
-            stored = self.report["written"][step] = self.fixture("observe")["settings"]
-            if stored[APP][key] == value:
+            nodes = self.tree()["nodes"]
+            if switch_row(nodes, SWITCHES["enable"]) is None and switch_row(nodes, DND_LABEL) is not None:
+                return
+            if time.monotonic() > deadline:
+                raise GateError("Alt+Left did not go back to the Notifications panel")
+            time.sleep(POLL)
+
+    def toggle(self, step, key, wanted):
+        """Click the switch for `key`, on the app's page or the panel's Do Not
+        Disturb, and record what is stored."""
+        label = DND_LABEL if key == DND else SWITCHES[key]
+        point, node = self.bring(lambda nodes: switch_row(nodes, label), label, f"the {label!r} switch")
+        if node["checked"] is wanted:
+            raise GateError(f"the {label!r} switch already reads {'on' if wanted else 'off'}")
+        self.qmp.click(*point)
+        # Do Not Disturb is bound inverted to show-banners.
+        name, value = ("show-banners", not wanted) if key == DND else (key, wanted)
+        value, deadline = "true" if value else "false", time.monotonic() + WRITE_TIMEOUT
+        while True:
+            observed = self.fixture("observe")
+            stored = self.report["written"][step] = {**observed["settings"], "global": observed["global"]}
+            row = stored["global" if key == DND else APP]
+            if row[name] == value:
                 break
             if time.monotonic() > deadline:
-                raise GateError(f"a click on the {subtitle!r} switch never stored {key}={value}: {stored[APP]}")
+                raise GateError(f"a click on the {label!r} switch never stored {name}={value}: {row}")
             time.sleep(POLL)
         time.sleep(SETTLE)
 
@@ -299,6 +385,19 @@ class Panel(Banners):
         self.left(text)
         return tree
 
+    def held(self):
+        """Send from both apps under Do Not Disturb and record the banners for
+        longer than one would stay. The date menu then shows both arrived."""
+        self.send(APP, "dnd")
+        self.send(CONTROL, "dnd-control")
+        samples = self.report["watched"]["dnd"] = []
+        deadline = time.monotonic() + DND_WATCH
+        while len(samples) < 2 or time.monotonic() < deadline:
+            samples.append(banner_names(self.dump(BANNERS)))
+            time.sleep(POLL)
+        wanted = {self.report["texts"]["dnd"][0], self.report["texts"]["dnd-control"][0]}
+        self.date_menu("dnd", lambda shown: wanted <= shown)
+
     def prove_panel(self):
         report, sent = self.report, self.report["texts"]
         first, kept = sent["first"][0], sent["kept"][0]
@@ -306,6 +405,8 @@ class Panel(Banners):
         self.shown_then_gone(APP, "first")
         self.shown_then_gone(CONTROL, "kept")
         self.date_menu("before", lambda shown: {first, kept} <= shown)
+        # Once: the probe refuses a second start, and going back keeps it open.
+        self.fixture("settings")
         self.open_app(report["names"][APP])
         self.toggle("disable", "enable", False)
         self.date_menu("removed", lambda shown: first not in shown and kept in shown)
@@ -314,6 +415,18 @@ class Panel(Banners):
         self.date_menu("disabled", lambda shown: control in shown)
         self.toggle("enable", "enable", True)
         report["trees"]["again"] = self.shown_then_gone(APP, "again")
+        self.toggle("sound-off", "enable-sound-alerts", False)
+        report["trees"]["sound"] = self.shown_then_gone(APP, "sound")
+        # While Show Banners is still on: the row is insensitive after.
+        self.toggle("content-on", "force-expanded", True)
+        report["trees"]["content"] = self.shown_then_gone(APP, "content")
+        report["trees"]["content-control"] = self.shown_then_gone(CONTROL, "content-control")
+        self.back()
+        self.toggle("dnd-on", DND, True)
+        self.held()
+        self.toggle("dnd-off", DND, False)
+        report["trees"]["dnd-off"] = self.shown_then_gone(APP, "dnd-off")
+        self.open_app(report["names"][APP])
         self.toggle("banners-off", "show-banners", False)
         self.watched("quiet", "control-quiet", (("quiet", "normal"),))
         wanted = {sent["quiet"][0], sent["control-quiet"][0]}
@@ -397,7 +510,10 @@ def run(qmp, agent, evidence, record, password_unlock):
         record(GATE, True,
                "switches clicked on GNOME Settings' page of an installed app: Notifications off takes its listed card "
                "out of the date menu and its normal and critical notifications give no banner or card; on again, it "
-               "banners; Show Banners off lists it without one; the lock-screen switch off keeps its name and text "
+               "banners; Sound off stores enable-sound-alerts=false and it still banners; Show Content on opens its "
+               "banner expanded, not the control's; the panel's Do Not Disturb holds both apps' banners back, lists "
+               "both, and off banners again; Show Banners off lists it without one; the lock-screen switch off keeps "
+               "its name and text "
                "out of the locked shell's accessible tree while a second app's source shows "
                "(lifecycle/notify-settings.json)")
 
