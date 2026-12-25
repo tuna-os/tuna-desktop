@@ -1333,6 +1333,10 @@ pub struct Runtime {
     scale: f64,
     /// GNOME's input settings as last applied (#60).
     input_settings: tuna_shell_control::InputSettings,
+    /// A hardware session rendering in software draws no animations, as
+    /// GNOME Shell. Decided at launch; it outlives settings updates and
+    /// GPU recovery, and `input_settings.motion` already follows it.
+    inhibit_animations: bool,
     wellbeing_effects: crate::wellbeing_effects::Effects,
     /// GNOME's keyboard accessibility aids, ahead of everything else (#350).
     input_aids: aids::RuntimeAids,
@@ -2138,8 +2142,8 @@ impl Runtime {
         // it a GL context of its own made only to read GL_RENDERER, which
         // would keep Mesa, LLVM and llvmpipe's threads in the shell for
         // good (#503). On a GPU nothing is set and GSK chooses as before.
-        {
-            use tuna_shell_control::gl;
+        let inhibit_animations = {
+            use tuna_shell_control::{gl, motion};
             let gl_renderer = match &mut backend {
                 Backend::Winit(winit) => gl_renderer_name(winit.renderer()),
                 #[cfg(feature = "drm")]
@@ -2153,7 +2157,28 @@ impl Runtime {
                 );
                 shell.set_env(gl::GSK_RENDERER_ENV, gsk);
             }
-        }
+            // Nested sessions keep their host's animations.
+            let software_hardware_session = match &backend {
+                Backend::Winit(_) => false,
+                #[cfg(feature = "drm")]
+                Backend::Drm(_) => gl_renderer.as_deref().is_some_and(gl::is_software_renderer),
+            };
+            let force = std::env::var(motion::FORCE_ANIMATIONS_ENV).ok();
+            let inhibit = motion::inhibits_animations(software_hardware_session, force.as_deref());
+            if inhibit {
+                eprintln!(
+                    "tuna-compositor: software rendering: animations are off ({}=1 forces them)",
+                    motion::FORCE_ANIMATIONS_ENV
+                );
+            }
+            // Always set, so a value inherited from an outer session
+            // never reaches this session's shell.
+            shell.set_env(
+                motion::INHIBIT_ANIMATIONS_ENV,
+                if inhibit { "1" } else { "0" },
+            );
+            inhibit
+        };
 
         // org.gnome.Mutter.ScreenCast and DisplayConfig (#61): screen
         // sharing through the stock GNOME portal.
@@ -2510,6 +2535,7 @@ impl Runtime {
             animation_clock: crate::animation_clock::AnimationClock::real(),
             scale: clamp_scale(session.scale),
             input_settings: Default::default(),
+            inhibit_animations,
             wellbeing_effects: Default::default(),
             input_aids: aids::RuntimeAids::default(),
             motion_queue: crate::motion_coalesce::MotionCoalescer::new(),
@@ -2694,6 +2720,12 @@ impl Runtime {
         if starts_in_overview {
             runtime.control.set_overview(true);
             runtime.overview_motion.snap(true);
+        }
+        // The defaults in force until a shell sends settings follow it too.
+        if inhibit_animations {
+            let motion = runtime.input_settings.motion.effective(true);
+            runtime.input_settings.motion = motion;
+            runtime.apply_motion(motion);
         }
         Ok((runtime, event_loop))
     }
@@ -4834,7 +4866,11 @@ impl Runtime {
         self.overview_motion
             .step_progress(dt, cues.open, cues.motion);
         if self.overview_motion.progress() > 0.0 {
-            let base = self.overview_base();
+            let mut base = self.overview_base();
+            // The strip follows its thumbnails through renumbering.
+            for card in &mut base.thumbnails {
+                card.key = Some(self.manager.workspace_key(card.workspace));
+            }
             self.overview_motion.step_scene(
                 dt,
                 &base,
@@ -7737,8 +7773,8 @@ impl Runtime {
 
     /// Apply GNOME's input settings (#60): the seat's keymap and key
     /// repeat, libinput pointer devices (hardware), the hot corner.
-    fn apply_input_settings(&mut self, settings: tuna_shell_control::InputSettings) {
-        self.wellbeing_effects.motion(settings.motion);
+    fn apply_input_settings(&mut self, mut settings: tuna_shell_control::InputSettings) {
+        settings.motion = settings.motion.effective(self.inhibit_animations);
         // Tuna's colour-vision filter (#1643): drawn with the wellbeing
         // transforms, so screenshots and casts carry it as they do GNOME's
         // stage colour effects.
@@ -7770,17 +7806,7 @@ impl Runtime {
         self.cursor.set_locate_pointer(settings.locate_pointer);
         self.cursor.shake.set_enabled(settings.shake_to_find);
         self.cursor.locate.set_key(&settings.locate_pointer_key);
-        // Introspect's AnimationsEnabled is GNOME's enable-animations
-        // (St): reduced motion keeps it true, as in GNOME 51.
-        self.introspect
-            .publish_animations_enabled(settings.motion.animations_enabled());
-        self.manager
-            .set_motion_allowed(settings.motion.allows_motion());
-        self.transitions.set_policy(settings.motion);
-        self.wallpaper.set_policy(settings.motion);
-        if !settings.motion.allows_motion() {
-            self.overview_motion.snap(self.control.overview_open());
-        }
+        self.apply_motion(settings.motion);
         #[cfg(feature = "drm")]
         if let Backend::Drm(drm) = &mut self.backend {
             drm.apply_input_settings(&settings);
@@ -7788,10 +7814,25 @@ impl Runtime {
         // Orientation lock (#345): tracking stops (the sensor thread
         // releases its claim, as mutter does); the rotation stays.
         self.set_orientation_lock(settings.orientation_lock);
-        if let Some(saver) = &self.login_screen_saver {
-            saver.set_motion(settings.motion);
-        }
         self.input_settings = settings;
+    }
+
+    /// Hand the effective motion policy to everything that animates.
+    fn apply_motion(&mut self, motion: tuna_shell_control::motion::MotionPolicy) {
+        self.wellbeing_effects.motion(motion);
+        // Introspect's AnimationsEnabled is GNOME's enable-animations
+        // (St): reduced motion keeps it true, as in GNOME 51.
+        self.introspect
+            .publish_animations_enabled(motion.animations_enabled());
+        self.manager.set_motion_allowed(motion.allows_motion());
+        self.transitions.set_policy(motion);
+        self.wallpaper.set_policy(motion);
+        if !motion.allows_motion() {
+            self.overview_motion.snap(self.control.overview_open());
+        }
+        if let Some(saver) = &self.login_screen_saver {
+            saver.set_motion(motion);
+        }
     }
 
     /// Each output's current picture (`None`: the nested window), for

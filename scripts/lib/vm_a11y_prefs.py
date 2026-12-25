@@ -578,7 +578,8 @@ def misbehaved(profile, seen):
             # Tuna Desktop's documented behaviour, whatever GNOME's proves to be.
             if profile == "tuna" and later != ([] if timeout == "2" else focused):
                 problems.append(f"focus {timeout} {step} later: {later} lit")
-    # GNOME's animations may be inhibited (`inhibited`); Tuna Desktop has no such case.
+    # GNOME's animations may be inhibited (`inhibited`); Tuna Desktop's may not, as
+    # the fixture forces them on (Containerfile.reference).
     if profile == "tuna":
         problems += [f"motion {motion} animations is {seen['motion', f'{motion} animations']}"
                      for motion in MOTIONS if seen["motion", f"{motion} animations"] is not True]

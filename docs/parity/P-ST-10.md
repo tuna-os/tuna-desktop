@@ -18,6 +18,8 @@
 - proof:G-QS-WWAN-ABSENT
 - proof:G-QS-LOCATION
 - proof:G-QS-LOCATION-ABSENT
+- cargo:a_question_that_cannot_be_shown_is_denied_and_not_saved
+- cargo:a_stale_request_number_is_ignored
 
 **Evidence:**
 
@@ -25,7 +27,7 @@ Printers: the quick-settings Printers tile and menu list the live CUPS queue ove
 with no print server the tile and menu say No Print Service (`crates/shell-gtk/src/printers.rs`, `crates/ipp`, nested proof against a CUPS stub).
 Mobile broadband and location services run against live service shapes in the nested proof: the Mobile Network menu reads modems through NetworkManager `Udi` and ModemManager `Modem3gpp` (operator, signal, APN) and its tile flips `WwanEnabled`;
 the shell's GeoClue2 agent registers, `InUse` drives the panel indicator, and `AuthorizeApp` answers from the permission store under the Settings-owned switch and `max-accuracy-level` ceiling with first-use consent;
-without ModemManager or GeoClue the tile and indicator hide and grants stay gated (`crates/shell-gtk/src/wwan.rs`, `location.rs`).
+without ModemManager or GeoClue the tile and indicator hide and grants stay gated (`crates/shell-gtk/src/wwan.rs`, `crates/shell-agents/src/location.rs`; the consent dialog is `crates/shell-gtk/src/location.rs`).
 Network panel on the source-built Marlin image, report-only: `V-SETTINGS-NETWORK` passed in ci run [51614747092](https://github.com/tuna-os/tuna-desktop/actions/runs/51614747092), switching the wired connection from stock Settings with the shell's Wired tile following. A report-only pass does not qualify the panel.
 Users panel on the same image, report-only: `V-SETTINGS-USERS` passed in ci run [51649809034](https://github.com/tuna-os/tuna-desktop/actions/runs/51649809034); a Full Name changed in stock Settings reached AccountsService and the shell's Log Out dialog, and the original name was restored. A report-only pass does not qualify the panel.
 The Network, Bluetooth, online accounts, users, region and updates panels on Marlin and printer discovery/add through cups-pk-helper remain unqualified ([#1206](https://github.com/tuna-os/tuna-desktop/issues/1206)).

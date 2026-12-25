@@ -396,6 +396,8 @@ pub fn derive_motion(
 /// `org.gnome.desktop.a11y.interface` and GNOME Shell's slow-down
 /// variable. GNOME 51's Reduced Motion is an enum independent of
 /// enable-animations; keys missing from older schema sets are never read.
+/// Off under a compositor that inhibits animations
+/// ([`crate::motion::INHIBIT_ANIMATIONS_ENV`]).
 pub fn motion_policy(
     interface: Option<&gio::Settings>,
     a11y: Option<&gio::Settings>,
@@ -407,7 +409,9 @@ pub fn motion_policy(
         .filter(|s| has(s, "reduced-motion"))
         .map(|s| s.string("reduced-motion"));
     let slowdown = std::env::var(crate::motion::SLOWDOWN_ENV).ok();
-    derive_motion(enable, reduced.as_deref(), slowdown.as_deref())
+    let inhibited =
+        std::env::var(crate::motion::INHIBIT_ANIMATIONS_ENV).is_ok_and(|value| value == "1");
+    derive_motion(enable, reduced.as_deref(), slowdown.as_deref()).effective(inhibited)
 }
 
 #[cfg(test)]

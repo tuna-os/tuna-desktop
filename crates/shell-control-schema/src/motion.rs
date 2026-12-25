@@ -15,6 +15,21 @@ use serde::{Deserialize, Serialize};
 /// The environment variable GNOME Shell reads its slow-down factor from.
 pub const SLOWDOWN_ENV: &str = "GNOME_SHELL_SLOWDOWN_FACTOR";
 
+/// `1` keeps animations on although the hardware session renders in
+/// software, as GNOME Shell's `--force-animations` does.
+pub const FORCE_ANIMATIONS_ENV: &str = "TUNA_FORCE_ANIMATIONS";
+
+/// How the compositor tells its shell that it inhibits animations (`1`)
+/// or not (`0`).
+pub const INHIBIT_ANIMATIONS_ENV: &str = "TUNA_INHIBIT_ANIMATIONS";
+
+/// GNOME Shell's `_shouldEnableAnimations` (`js/ui/main.js`): software
+/// rendering inhibits animations unless they are forced. `force` is
+/// [`FORCE_ANIMATIONS_ENV`].
+pub fn inhibits_animations(software_rendering: bool, force: Option<&str>) -> bool {
+    software_rendering && force != Some("1")
+}
+
 /// How much animation the session allows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum MotionLevel {
@@ -77,6 +92,15 @@ impl MotionPolicy {
             (true, false) => MotionLevel::Full,
         };
         Self::new(level, slowdown)
+    }
+
+    /// The policy to animate by: Off while the session inhibits
+    /// animations ([`inhibits_animations`]), whatever the settings say.
+    pub fn effective(mut self, inhibited: bool) -> Self {
+        if inhibited {
+            self.level = MotionLevel::Off;
+        }
+        self
     }
 
     /// Parse `GNOME_SHELL_SLOWDOWN_FACTOR` as GNOME Shell does: a positive
@@ -181,6 +205,27 @@ mod tests {
         assert_eq!(MotionPolicy::new(MotionLevel::Full, 1e-9).slowdown_milli, 1);
         assert_eq!(MotionPolicy::new(MotionLevel::Full, -1.0).slowdown(), 1.0);
         assert_eq!(MotionPolicy::new(MotionLevel::Full, 2.5).slowdown(), 2.5);
+    }
+
+    #[test]
+    fn software_rendering_inhibits_animations_unless_forced() {
+        assert!(inhibits_animations(true, None));
+        assert!(inhibits_animations(true, Some("0")));
+        assert!(!inhibits_animations(true, Some("1")));
+        assert!(!inhibits_animations(false, None));
+        assert!(!inhibits_animations(false, Some("1")));
+    }
+
+    #[test]
+    fn the_effective_policy_is_off_only_while_inhibited() {
+        for level in [MotionLevel::Full, MotionLevel::FadeOnly, MotionLevel::Off] {
+            let asked = MotionPolicy::new(level, 2.0);
+            assert_eq!(asked.effective(false), asked);
+            assert_eq!(
+                asked.effective(true),
+                MotionPolicy::new(MotionLevel::Off, 2.0)
+            );
+        }
     }
 
     #[test]
