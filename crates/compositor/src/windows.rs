@@ -7619,7 +7619,6 @@ impl WindowManager {
                 || self.model.window(id)?.workspace != active
                 || hidden.contains(&id)
                 || !self.inside_strip_clip(id, pos)
-                || self.modal_blocks(state, id, pos)
             {
                 return None;
             }
@@ -7642,7 +7641,15 @@ impl WindowManager {
             } else if pos.y >= f64::from(frame.loc.y + frame.size.h) {
                 edges |= EDGE_BOTTOM;
             }
-            Some((id, edges))
+            // A client that takes one size only has no border there.
+            let (min, max) = self.size_hints(id);
+            if max.w > 0 && min.w == max.w {
+                edges &= !(EDGE_LEFT | EDGE_RIGHT);
+            }
+            if max.h > 0 && min.h == max.h {
+                edges &= !(EDGE_TOP | EDGE_BOTTOM);
+            }
+            (edges != 0).then_some((id, edges))
         })
     }
 
@@ -7919,6 +7926,21 @@ impl WindowManager {
         }
     }
 
+    /// The cursor the compositor puts up: a grab's, or that of the resize
+    /// border it stands in for around a full-width column, where a drag
+    /// from there would resize it.
+    pub fn hover_cursor(&self, state: &State) -> Option<smithay::input::pointer::CursorIcon> {
+        self.grab_cursor().or_else(|| {
+            let (id, edges) = self.full_column_edge_at(state, self.pointer_pos)?;
+            if self.modal_blocks(state, id, self.pointer_pos) {
+                return None;
+            }
+            self.strip_pointer_owner(state, id, Some(crate::focus_policy::BUTTON_LEFT))?;
+            let edges = self.strip_resize_edges(id, edges)?;
+            Some(crate::cursor::grab_icon(Some(edges)))
+        })
+    }
+
     /// Follow the pointer during a grab. Returns whether a grab ate it.
     fn grab_motion(&mut self, state: &mut State, pos: Point<f64, Logical>) -> bool {
         let Some(grab) = self.grab else {
@@ -7973,7 +7995,9 @@ impl WindowManager {
                     // A press that has not moved leaves a full or preset
                     // width as it is, for a double click to toggle.
                     let unmoved = delta == 0 && current == width_before;
-                    if !unmoved && current.fixed != Some(width) {
+                    // Full width covers the width underneath, which the drag
+                    // may land on exactly.
+                    if !unmoved && (current.full || current.fixed != Some(width)) {
                         self.strip_widths.insert(
                             column,
                             ColumnWidth {
@@ -9194,8 +9218,15 @@ impl WindowManager {
         if pressed && button == crate::focus_policy::BUTTON_LEFT && !strip_owned {
             let pos = self.pointer_pos;
             if let Some((id, edges)) = self.full_column_edge_at(state, pos) {
-                self.apply_focus_raise(state, Some(id), false);
-                self.begin_resize_owned(state, id, edges, pos, Some(button));
+                // As a press on any window's border: check it is alive,
+                // and leave one its modal dialog blocks as it is.
+                self.check_alive(id);
+                if self.modal_blocks(state, id, pos) {
+                    self.apply_focus_raise(state, Some(id), self.focus_policy.raise_on_click);
+                } else {
+                    self.apply_focus_raise(state, Some(id), false);
+                    self.begin_resize_owned(state, id, edges, pos, Some(button));
+                }
                 self.swallowed_button = Some(button);
                 return;
             }

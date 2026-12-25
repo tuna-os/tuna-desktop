@@ -222,6 +222,7 @@ mod search_fade;
 mod search_nav;
 mod services;
 mod settings_probe;
+mod share_prompter;
 mod shell_callers;
 mod shell_dbus;
 mod shortcut_consent;
@@ -4844,6 +4845,9 @@ fn build(app: &adw::Application) {
     // GNOME's keyring system prompter (components/keyring.js): password
     // prompts for gnome-keyring and gcr clients.
     let keyring_prompter = keyring_prompter::start(app.upcast_ref());
+    // The confirmation of a share change (ADR 0020), for the cloud drive
+    // service only.
+    let share_prompter = share_prompter::start(app.upcast_ref());
     // GNOME's captive-portal sign-in through its portal helper (#1042).
     captive_portal::start(notify.clone());
     // GNOME's automount and autorun components (#361); off until the
@@ -6235,6 +6239,8 @@ fn build(app: &adw::Application) {
                 // The keyring's prompts work only in an unlocked session
                 // (keyring.js `enable`/`disable` by session mode).
                 keyring_prompter.sync_lock(authoritative_lock);
+                // Share confirmations too.
+                share_prompter.sync_lock(authoritative_lock);
                 // Active once the curtain has landed, as gnome-shell's
                 // `_lockScreenShown`: gnome-settings-daemon blanks the
                 // screen on ActiveChanged(true), which mid-slide would

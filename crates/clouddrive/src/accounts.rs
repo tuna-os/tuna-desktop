@@ -1,18 +1,23 @@
 //! Drives for the Nextcloud accounts in GNOME Online Accounts (GOA): read once
 //! ([`open`]), or followed while the service runs ([`follow`]).
 //!
+//! With placeholders, a newly made folder is a mount point, and its files are
+//! in a content folder below the data folder (ADR 0020, sub-slice 3a-2b).
+//!
 //! What GOA says is untrusted. The password, address and user name of an
 //! account, and GOA's error texts, are in no error, reason or `Debug` output.
-//! Nothing here logs.
+//! What is written to stderr are fixed texts about mounts.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::OsStr;
 use std::fmt;
-use std::fs::File;
+use std::fs::{File, OpenOptions, Permissions};
 use std::io;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use rustix::fs::OFlags;
 use serde::{Deserialize, Serialize};
 use url::Url;
 use zbus::fdo::{ManagedObjects, ObjectManagerProxy};
@@ -20,13 +25,16 @@ use zbus::{Connection, OwnedObjectPath, OwnedVariant};
 use zeroize::Zeroizing;
 
 use crate::drive::Drive;
+use crate::engine::Engine;
+use crate::mount::{mount, Mounted};
+use crate::process::prepare_state;
 use crate::service::Folder;
 use crate::store;
 use crate::tree::RelPath;
 use crate::webdav::{checked_address, WebDav};
 
 mod follow;
-pub use follow::{follow, follow_with_trash, Following, Trash, SETTLE};
+pub use follow::{follow, follow_with_placeholders, follow_with_trash, Following, Trash, SETTLE};
 
 const BUS_NAME: &str = "org.gnome.OnlineAccounts";
 const MANAGER_PATH: &str = "/org/gnome/OnlineAccounts";
@@ -41,6 +49,9 @@ const FOLDER_NAME: &str = "Nextcloud";
 /// In the state folder. No drive's store has this name.
 const NAMES_FILE: &str = "folders.json";
 const NAMES_VERSION: u32 = 1;
+/// That of a file which records a folder that is not a real one. A service that
+/// knows only [`NAMES_VERSION`] refuses it.
+const LAYOUTS_VERSION: u32 = 2;
 
 /// What [`open`] made of the accounts, each in the order of their object paths.
 #[derive(Default)]
@@ -84,6 +95,9 @@ pub enum Reason {
     NoPassword,
     /// The folder could not be made, or the drive not opened.
     Local,
+    /// The folder is a mount point, and it cannot be mounted: placeholders
+    /// are off, the mount failed, or a folder is not as recorded.
+    NotMounted,
 }
 
 impl fmt::Display for Reason {
@@ -96,6 +110,7 @@ impl fmt::Display for Reason {
             Self::FolderMissing => "the folder of the account is missing",
             Self::NoPassword => "Online Accounts gave no password",
             Self::Local => "the folder could not be opened",
+            Self::NotMounted => "the folder of the account cannot be mounted",
         })
     }
 }
@@ -142,6 +157,26 @@ impl From<io::Error> for Error {
 /// files directly, so this is for the start of the service, and only for one
 /// that does not [`follow`] the accounts.
 pub async fn open(connection: &Connection, home: &Path, state: &Path) -> Result<Accounts, Error> {
+    open_all(connection, home, state, None).await
+}
+
+/// [`open`], with placeholders: a newly made folder is mounted, with its
+/// content folder below `data`, and so is one that was mounted before.
+pub async fn open_with_placeholders(
+    connection: &Connection,
+    home: &Path,
+    state: &Path,
+    data: &Path,
+) -> Result<Accounts, Error> {
+    open_all(connection, home, state, Some(data)).await
+}
+
+async fn open_all(
+    connection: &Connection,
+    home: &Path,
+    state: &Path,
+    data: Option<&Path>,
+) -> Result<Accounts, Error> {
     let mut opened = Accounts::default();
     let accounts = list(connection).await?.unwrap_or_default();
     if accounts.is_empty() {
@@ -150,7 +185,7 @@ pub async fn open(connection: &Connection, home: &Path, state: &Path) -> Result<
     let mut names = Names::read(home, state)?;
     for (path, account) in usable(accounts) {
         let result = match account {
-            Ok(account) => open_account(connection, &account, &mut names).await,
+            Ok(account) => open_account(connection, &account, &mut names, data).await,
             Err(reason) => Err(reason),
         };
         match result {
@@ -281,10 +316,12 @@ async fn open_account(
     connection: &Connection,
     account: &Usable,
     names: &mut Names,
+    data: Option<&Path>,
 ) -> Result<Folder, Reason> {
+    names.mountable(&account.id, data)?;
     names.existing(&account.id)?;
     let password = password(connection, &account.path).await;
-    open_drive(account, password, names)
+    open_drive(account, password, names, data)
 }
 
 /// The last step, with the answer of GOA.
@@ -292,22 +329,91 @@ fn open_drive(
     account: &Usable,
     password: Option<Zeroizing<String>>,
     names: &mut Names,
+    data: Option<&Path>,
 ) -> Result<Folder, Reason> {
     let password = password.ok_or(Reason::NoPassword)?;
     let engine = WebDav::new(account.address.as_str(), &account.user, &password);
     let engine = engine.map_err(|_| Reason::InvalidAddress)?;
     drop(password);
+    let engine: Arc<dyn Engine> = Arc::new(engine);
     // Looked up again: the user may have taken long to unlock the keyring.
     let id = &account.id;
-    let name = match names.existing(id)? {
-        Some(name) => name,
-        None => names.make_folder(id).map_err(|_| Reason::Local)?,
+    names.mountable(id, data)?;
+    let (name, made) = match names.existing(id)? {
+        Some(name) => (name, false),
+        None => (names.make_folder(id).map_err(|_| Reason::Local)?, true),
     };
     let (root, identity) = (names.home.join(&name), account.identity());
     let store = names.state.join(store_name(id));
-    let drive = Drive::with_store(&root, Arc::new(engine), &store, &identity);
-    let folder = Folder::new(name, drive.map_err(|_| Reason::Local)?);
+    let open = |content: &Path| {
+        Drive::with_content_folder(&root, content, engine.clone(), &store, &identity).map(Arc::new)
+    };
+    let (drive, mounted) = match (names.mounted.get(id), data) {
+        // `mountable` checked the folders.
+        (Some(_), Some(data)) => {
+            let drive = content_path(data, id)
+                .canonicalize()
+                .and_then(|content| open(&content));
+            let mounted = drive.and_then(|drive| Ok((mount_at(drive.clone())?, drive)));
+            let (mounted, drive) = mounted.map_err(|_| not_mounted())?;
+            (drive, Some(mounted))
+        }
+        (_, Some(data)) if made => match names.mount_new(id, &root, data, open)? {
+            Some((drive, mounted)) => (drive, Some(mounted)),
+            None => {
+                eprintln!("tuna-clouddrive: cannot mount a new folder, it stays a real one");
+                (open(&root).map_err(|_| Reason::Local)?, None)
+            }
+        },
+        _ => (open(&root).map_err(|_| Reason::Local)?, None),
+    };
+    let folder = Folder::shared(name, drive, mounted);
     Ok(folder.with_location(account.address.as_str(), &account.user))
+}
+
+fn not_mounted() -> Reason {
+    eprintln!("tuna-clouddrive: cannot mount the folder of an account, it is not opened");
+    Reason::NotMounted
+}
+
+/// The content folder of the account `id` below `data`.
+fn content_path(data: &Path, id: &str) -> PathBuf {
+    data.join(id).join("files")
+}
+
+/// Makes the content folder, private up to that of the account.
+fn make_content(data: &Path, id: &str) -> io::Result<PathBuf> {
+    let content = content_path(data, id);
+    for folder in [data, &data.join(id), &content] {
+        prepare_state(folder)?;
+    }
+    content.canonicalize()
+}
+
+/// The folder at `path`, which is not a symlink, if it is empty. Fails for a
+/// dead mount.
+fn empty_folder(path: &Path) -> io::Result<File> {
+    let folder = OpenOptions::new()
+        .read(true)
+        .custom_flags((OFlags::NOFOLLOW | OFlags::DIRECTORY).bits() as i32)
+        .open(path)?;
+    if std::fs::read_dir(path)?.next().is_some() {
+        return Err(io::ErrorKind::DirectoryNotEmpty.into());
+    }
+    Ok(folder)
+}
+
+/// Mounts `drive` at its root, which is 0700 only meanwhile: `fusermount3`
+/// needs to write there, and nothing else is to.
+fn mount_at(drive: Arc<Drive>) -> io::Result<Mounted> {
+    // Opened before the mount, so it stays the folder below it.
+    let below = empty_folder(drive.root())?;
+    below.set_permissions(Permissions::from_mode(0o700))?;
+    let mounted = mount(drive);
+    let closed = below.set_permissions(Permissions::from_mode(0o500));
+    let mounted = mounted?;
+    closed?;
+    Ok(mounted)
 }
 
 /// The file in the state folder with the store of the account's drive.
@@ -356,10 +462,38 @@ async fn password(connection: &Connection, account: &OwnedObjectPath) -> Option<
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Contents<F> {
+struct Contents<F, L> {
     version: u32,
     /// Folder names by account ID.
     folders: F,
+    /// Only in [`LAYOUTS_VERSION`], by account ID. An account that is not here
+    /// has a real folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    layouts: Option<L>,
+}
+
+/// What the folder of an account is. Other states are refused.
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Layout {
+    Folder,
+    Mounted,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Record {
+    layout: Layout,
+    /// That of the folder with the files.
+    inode: u64,
+}
+
+/// What [`NAMES_FILE`] says.
+#[derive(Default)]
+struct Stored {
+    folders: BTreeMap<String, String>,
+    /// The inodes of the content folders of the `mounted` accounts.
+    mounted: BTreeMap<String, u64>,
 }
 
 /// Which folder is whose, as in [`NAMES_FILE`].
@@ -368,20 +502,82 @@ struct Names {
     home: PathBuf,
     state: PathBuf,
     folders: BTreeMap<String, String>,
+    mounted: BTreeMap<String, u64>,
 }
 
 impl Names {
     fn read(home: &Path, state: &Path) -> Result<Self, Error> {
         let home = home.canonicalize()?;
-        let folders = match store::read(&state.join(NAMES_FILE))? {
+        let stored = match store::read(&state.join(NAMES_FILE))? {
             Some(bytes) => parse(&bytes).ok_or(Error::DamagedNames)?,
-            None => BTreeMap::new(),
+            None => Stored::default(),
         };
         Ok(Self {
             home,
             state: state.to_owned(),
-            folders,
+            folders: stored.folders,
+            mounted: stored.mounted,
         })
+    }
+
+    /// The roots that are mount points.
+    fn mounted_roots(&self) -> impl Iterator<Item = String> + '_ {
+        let names = self.mounted.keys().filter_map(|id| self.folders.get(id));
+        names.map(|name| self.home.join(name).to_string_lossy().into_owned())
+    }
+
+    /// Fails if the folder of the account is a mount point that cannot be
+    /// mounted now: without `data`, or if a folder is not as recorded. Changes
+    /// nothing.
+    fn mountable(&self, id: &str, data: Option<&Path>) -> Result<(), Reason> {
+        let Some(&inode) = self.mounted.get(id) else {
+            return Ok(());
+        };
+        let name = self.folders.get(id);
+        let as_recorded = data.zip(name).is_some_and(|(data, name)| {
+            let content = content_path(data, id).symlink_metadata();
+            content.is_ok_and(|found| found.is_dir() && found.ino() == inode)
+                && empty_folder(&self.home.join(name)).is_ok()
+        });
+        if as_recorded {
+            Ok(())
+        } else {
+            Err(not_mounted())
+        }
+    }
+
+    /// Mounts the folder just made at `root`, and records that before. `None`
+    /// if it cannot be: it is then recorded as a real folder, and is one.
+    fn mount_new(
+        &mut self,
+        id: &str,
+        root: &Path,
+        data: &Path,
+        open: impl FnOnce(&Path) -> io::Result<Arc<Drive>>,
+    ) -> Result<Option<(Arc<Drive>, Mounted)>, Reason> {
+        let Ok((content, inode, mode)) = (|| {
+            let content = make_content(data, id)?;
+            let (public, found) = (root.symlink_metadata()?, content.metadata()?);
+            // Later the folder is moved between the two by a rename.
+            if public.dev() != found.dev() || empty_folder(&content).is_err() {
+                return Err(io::Error::from(io::ErrorKind::Unsupported));
+            }
+            Ok((content, found.ino(), public.permissions()))
+        })() else {
+            return Ok(None);
+        };
+        self.mounted.insert(id.to_owned(), inode);
+        if self.save().is_ok() {
+            let drive = open(&content);
+            if let Ok(found) = drive.and_then(|drive| Ok((drive.clone(), mount_at(drive)?))) {
+                return Ok(Some(found));
+            }
+        }
+        // Without this on disk, the folder must not be used as a real one.
+        self.mounted.remove(id);
+        self.save().map_err(|_| Reason::Local)?;
+        std::fs::set_permissions(root, mode).map_err(|_| Reason::Local)?;
+        Ok(None)
     }
 
     /// The folder the account had before, if any, which must still be there.
@@ -426,10 +622,12 @@ impl Names {
             // The save may have failed only after the new file was in place.
             // Then the name is taken, and the folder stays for the next start.
             let stored = store::read(&self.state.join(NAMES_FILE))?;
-            let stored = stored.map_or_else(|| Some(BTreeMap::new()), |bytes| parse(&bytes));
+            let stored = stored.map_or_else(|| Some(Stored::default()), |bytes| parse(&bytes));
             match stored {
-                Some(stored) if !stored.contains_key(id) => std::fs::remove_dir(&path)?,
-                Some(stored) => self.folders = stored,
+                Some(stored) if !stored.folders.contains_key(id) => std::fs::remove_dir(&path)?,
+                Some(stored) => {
+                    (self.folders, self.mounted) = (stored.folders, stored.mounted);
+                }
                 None => {}
             }
             return Err(error);
@@ -446,27 +644,55 @@ impl Names {
             _ => {}
         }
         self.folders.remove(id);
+        self.mounted.remove(id);
         self.save()
     }
 
     fn save(&self) -> io::Result<()> {
+        let layouts: BTreeMap<&String, Record> = self
+            .mounted
+            .iter()
+            .map(|(id, &inode)| {
+                let layout = Layout::Mounted;
+                (id, Record { layout, inode })
+            })
+            .collect();
+        let (version, layouts) = if layouts.is_empty() {
+            (NAMES_VERSION, None)
+        } else {
+            (LAYOUTS_VERSION, Some(layouts))
+        };
         let bytes = serde_json::to_vec(&Contents {
-            version: NAMES_VERSION,
+            version,
             folders: &self.folders,
+            layouts,
         })?;
         store::replace(&self.state, OsStr::new(NAMES_FILE), &bytes)
     }
 }
 
-/// The folder names; `None` unless all of them are valid and different.
-fn parse(bytes: &[u8]) -> Option<BTreeMap<String, String>> {
-    let contents: Contents<BTreeMap<String, String>> = serde_json::from_slice(bytes).ok()?;
+/// The folder names and layouts; `None` unless all of them are valid and the
+/// names different.
+fn parse(bytes: &[u8]) -> Option<Stored> {
+    type Read = Contents<BTreeMap<String, String>, BTreeMap<String, Record>>;
+    let contents: Read = serde_json::from_slice(bytes).ok()?;
     let folders = contents.folders;
+    let version = match contents.layouts {
+        None => NAMES_VERSION,
+        Some(_) => LAYOUTS_VERSION,
+    };
+    let layouts = contents.layouts.unwrap_or_default();
     let different: BTreeSet<&String> = folders.values().collect();
-    let valid = contents.version == NAMES_VERSION
+    let valid = contents.version == version
         && different.len() == folders.len()
+        && layouts.keys().all(|id| folders.contains_key(id))
         && folders
             .iter()
             .all(|(id, name)| is_valid_id(id) && RelPath::child(None, name).is_some());
-    valid.then_some(folders)
+    let mounted = layouts
+        .into_iter()
+        .filter(|(_, record)| matches!(record.layout, Layout::Mounted))
+        .map(|(id, record)| (id, record.inode))
+        .collect();
+    valid.then_some(Stored { folders, mounted })
 }

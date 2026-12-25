@@ -255,7 +255,9 @@ duration, delay, easing, controls state, active workspace card) and
 `search_fades_match_the_gnome_51_capture` (search shown and cleared: duration,
 delay, easing, card rectangle and paint opacity). The `check` job runs both.
 `the_app_grid_card_radius_matches_the_gnome_51_capture` holds the drawn corner
-radius to values measured from that run's frames, written into the test. The
+radius to values measured from that run's frames, written into the test, and
+`app_grid_cards_are_square_over_the_gnome_51_shadow` does the same for the
+card shadow at the picker and grid rests. The
 GTK shell's search fades are paired too:
 `the_search_fades_match_the_gnome_51_capture` holds the results'
 opacity (search shown and cleared) and the app display's (search shown) within

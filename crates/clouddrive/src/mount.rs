@@ -1,5 +1,6 @@
 //! A read-only FUSE file system at a drive's public root (ADR 0020, sub-slice
-//! 3a-2a). Nothing in the service uses it yet.
+//! 3a-2a). The service mounts new drive folders with it under
+//! `--placeholders` (3a-2b).
 //!
 //! A folder shows the entries of the content folder and, where that has none
 //! of the name, those of the catalogue. Looking and listing never ask the
