@@ -9,9 +9,11 @@ const source = readFileSync(process.argv[2], 'utf8')
 const out = process.argv[3];
 const TIMES = [0, 50, 100, 125, 150, 200, 250, 300];
 
-// `drags` false: the preview never reacts to the pressed pointer.
-function load({drags = true} = {}) {
+// `drags` false: the preview never reacts to the pressed pointer. `scales`
+// false: a drag starts but eases nothing on the preview.
+function load({drags = true, scales = true} = {}) {
     const stdout = [];
+    const stderr = [];
     const buttons = [];
     let saved = null;
 
@@ -70,6 +72,7 @@ function load({drags = true} = {}) {
         static $gtype = {name: 'Fake_WindowPreview'};
         inDrag = false;
         window_container = new Actor();
+        contains(actor) { return actor === this || actor === this.window_container; }
     }
     const preview = new Preview();
     const stage = new Actor();
@@ -86,13 +89,17 @@ function load({drags = true} = {}) {
                 return;
             preview.inDrag = true;
             preview.opacity = 100;
-            preview.ease({scale_x: 0.5, scale_y: 0.5, duration: 250, mode: 3});
+            listeners.get('window-drag-begin')?.();
+            if (scales)
+                preview.ease({scale_x: 0.5, scale_y: 0.5, duration: 250, mode: 3});
             dash.ease({opacity: 128, duration: 125, mode: 3});
         },
         notify_button(_time, _button, state) {
             buttons.push(state);
             if (state === 1) {
                 pressedAt = at;
+                if (!drags)
+                    strip.ease({opacity: 200, duration: 100, mode: 3});
                 return;
             }
             pressedAt = null;
@@ -109,12 +116,14 @@ function load({drags = true} = {}) {
         connect: (_name, callback) => setImmediate(callback),
         disconnect() {},
         queue_redraw() {},
+        get_actor_at_pos: () => preview.window_container,
     });
 
     const controls = {_stateAdjustment: {value: 1}, _thumbnailsBox: strip, dash};
     const fakes = {
         Clutter: {
             Actor, AnimationMode: {EASE_IN_QUAD: 2, EASE_OUT_QUAD: 3}, InputDeviceType: {POINTER_DEVICE: 0},
+            PickMode: {REACTIVE: 1},
             BUTTON_PRIMARY: 1, ButtonState: {RELEASED: 0, PRESSED: 1},
         },
         St: {Adjustment: class { ease() {} }},
@@ -164,6 +173,7 @@ function load({drags = true} = {}) {
         global: {
             stage,
             get_current_time: () => 0,
+            get_pointer: () => [...at, 0],
             get_window_actors: () => windows.map(w => ({meta_window: w})),
             workspace_manager: {
                 n_workspaces: 3,
@@ -172,20 +182,39 @@ function load({drags = true} = {}) {
             },
         },
         print: line => stdout.push(line),
-        printerr() {},
+        printerr: line => stderr.push(line),
     };
     const script = new Function(...Object.keys(fakes),
         `"use strict";\n${source}\nreturn {run};`)(...Object.values(fakes));
-    return {script, stdout, buttons, saved: () => saved};
+    return {script, stdout, stderr, buttons, saved: () => saved};
 }
 
 // A drag that never starts fails, says where, and lets the button go.
 const still = load({drags: false});
-await assert.rejects(still.script.run(), /drag-begin: a transition of the dragged preview/);
+await assert.rejects(still.script.run(), /drag-begin: the preview to be dragged/);
 assert.equal(still.saved().stage, 'drag-begin');
-assert.match(still.saved().error, /dragged preview/);
+assert.match(still.saved().error, /to be dragged/);
+// It also says why, in the record and on stderr.
+const why = {
+    in_drag: false,
+    window_drag_begin: false,
+    pointer: [360, 410],
+    under_press: {type: 'FakeActor', in_preview: true},
+    preview: {position: [100, 200], size: [400, 300]},
+    eases: [{type: 'FakeActor', on_preview: false, properties: ['opacity']}],
+};
+assert.deepEqual(still.saved().diagnostics, why);
+assert(still.stderr.includes(`GREF overview drag diagnostics ${JSON.stringify(why)}`));
 assert.deepEqual(still.buttons, [1, 0]);
 assert(!still.stdout.includes('GREF overview drag done'));
+
+// A drag that eases nothing on the preview is still sampled as GNOME ran it.
+const unscaled = load({scales: false});
+await unscaled.script.run();
+assert.deepEqual(unscaled.saved().directions[0].transitions.map(t => `${t.part} ${t.property}`),
+    ['dash opacity']);
+assert.equal(unscaled.saved().directions[0].in_drag, true);
+assert(!('diagnostics' in unscaled.saved()));
 
 const fake = load();
 await fake.script.run();

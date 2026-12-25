@@ -31,6 +31,9 @@ START = {"pam_service": "/etc/pam.d/gdm-smartcard", "pam_service_sha256": "a5" *
 CHOOSE = [("shift", "tab"), ("shift", "tab"), ("spc",), ("tab",), ("tab",), ("tab",), ("tab",), ("spc",)]
 
 
+ASKS = "Please (re)insert (different) Smartcard"
+
+
 class Session:
     """A lock screen whose smart-card service runs pam_sss with no sssd
     configured, plus the faults the gate must catch."""
@@ -41,6 +44,7 @@ class Session:
         self.keyed, self.passwords, self.actions, self.log = [], [], [], []
         self.request, self.power_save_mode = 0, 3 if fault == "dark" else 0
         self.focus, self.rows, self.menu = "entry", False, False
+        self.card_open, self.typed = False, ""
 
     def say(self, event, service, **extra):
         self.log.append("tuna-compositor: lock conversation " + json.dumps(
@@ -60,22 +64,38 @@ class Session:
             self.say("query", "password", sequence=1, secret=True)
 
     def choose_card(self):
+        """The installed pam_sss with no sssd (sssd src/sss_client/pam_sss.c):
+        it asks for a card with a hidden question and ends only once that is
+        answered."""
         self.log.append("tuna-shell-gtk: lock auth select service=smartcard")
         self.say("retired", "password", retired=True, authenticated=False, canceled=True)
-        for _ in range(2 if self.fault == "loops" else 1):
+        self.begin("smartcard")
+        if self.fault != "no-message":
+            self.say("info", "smartcard", sequence=1)
+        if self.fault == "no-card-question":
+            self.end_card()
+            return
+        question = "PIN for Card" if self.fault == "asks-pin" else ASKS
+        for _ in range(2 if self.fault == "asks-twice" else 1):
+            self.say("query", "smartcard", sequence=1, secret=self.fault != "visible-question")
+            self.log.append(f"tuna-shell-gtk: lock auth query service=smartcard step=1 secret=true question={question}")
+        self.card_open = True
+
+    def end_card(self):
+        self.card_open = False
+        if self.fault == "card-unlocks":
+            self.locked = False
+        self.say("retired", "smartcard", retired=True, authenticated=self.fault == "authenticates",
+                 canceled=self.fault == "cancelled")
+        if self.fault != "silent":
+            self.say("unavailable", "smartcard", sent=True)
+        if self.fault == "loops":
             self.begin("smartcard")
-            if self.fault != "no-message":
-                self.say("info", "smartcard", sequence=1)
-            if self.fault == "asks-pin":
-                self.say("query", "smartcard", sequence=1, secret=True)
-            if self.fault == "card-unlocks":
-                self.locked = False
-            self.say("retired", "smartcard", retired=True, authenticated=self.fault == "authenticates",
-                     canceled=self.fault == "cancelled")
-            if self.fault != "silent":
-                self.say("unavailable", "smartcard", sent=True)
         if self.fault != "stays-on-card":
             self.ask_password()
+
+    def type_text(self, text):
+        self.typed += text
 
     # The machine's keyboard.
     def keys(self, *keys):
@@ -87,6 +107,8 @@ class Session:
             self.ask_password()
         elif keys in (("tab",), ("shift", "tab"), ("spc",)):
             self.navigate(keys)
+        elif keys == ("ret",) and self.card_open:
+            self.end_card()
         elif keys == ("ctrl",):
             self.power_save_mode = 0
 
@@ -170,7 +192,9 @@ class Drive(unittest.TestCase):
         self.assertEqual([row[:2] for row in records], [(gate.GATE, True)], records)
         self.assertIsNone(error)
         self.assertIn("not a smart-card unlock", records[0][2])
-        self.assertEqual(session.keyed, [("meta_l", "l"), ("esc",), *CHOOSE])
+        self.assertEqual(session.keyed, [("meta_l", "l"), ("esc",), *CHOOSE, ("ret",)])
+        self.assertEqual(session.typed, gate.NOT_A_PIN)
+        self.assertNotEqual(gate.NOT_A_PIN, "tuna", "the account password never goes to the card")
         self.assertEqual(session.passwords, ["question"])
         self.assertNotIn("tuna\"", json.dumps(written["inputs"]), "the password itself is never written")
 
@@ -181,7 +205,9 @@ class Drive(unittest.TestCase):
                 ("configured", "sssd is configured"), ("running", "sssd is configured"),
                 ("never-locks", "did not lock"), ("never-asks", "never asked for the password"),
                 ("misses-the-card", "did not choose Smartcard"), ("private-helper", "GDM's channel did not run"),
-                ("asks-pin", "asked a question"), ("card-unlocks", "did not stay locked"),
+                ("asks-pin", "asked for something else"), ("asks-twice", "asked for something else"),
+                ("visible-question", "asked for something else"), ("no-card-question", "never asked for a card"),
+                ("card-unlocks", "did not stay locked"),
                 ("authenticates", "unauthenticated"), ("cancelled", "uncancelled"),
                 ("loops", "began 2 times"), ("silent", "did not go back to the password"),
                 ("stays-on-card", "did not go back to the password"),
@@ -234,7 +260,7 @@ class Problems(unittest.TestCase):
                 self.assertTrue(gate.problems(self.report | {"start": self.report["start"] | {key: value}}))
 
     def test_one_unlocked_sample_before_the_password_fails(self):
-        for step in ("asked", "chosen", "back", "hold"):
+        for step in ("asked", "chosen", "card", "back", "hold"):
             report = copy.deepcopy(self.report)
             next(value for value in report["samples"] if value["step"] == step)["locked"] = False
             self.assertIn("did not stay locked", "; ".join(gate.problems(report)))

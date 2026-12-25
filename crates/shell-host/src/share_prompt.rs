@@ -1,8 +1,18 @@
-//! When the shell's share confirmation prompter (ADR 0020, "The path to the
-//! person") may show a dialog, and when its answer is a yes. Nothing serves
-//! `org.tuna.Shell.SharePrompter1` yet.
+//! The logic of the shell's share confirmation prompter (ADR 0020, "The path
+//! to the person"): when it may show a dialog, what the dialog says, when its
+//! answer is a yes, and the link offer. Nothing serves
+//! `org.tuna.Shell.SharePrompter1` or calls this yet, and the caller checks
+//! are left to whatever will.
+
+mod delay;
+mod link;
+mod request;
 
 use std::time::{Duration, Instant};
+
+pub use delay::{ConfirmDelay, CONFIRM_DELAY};
+pub use link::{LinkOffer, ShowLinkError, OFFER_TIMEOUT};
+pub use request::{DialogContent, Invalid, Line, Request, Values, CANCEL};
 
 /// No dialog for this long after any dialog closes.
 pub const PAUSE_AFTER_DIALOG: Duration = Duration::from_secs(10);
@@ -22,23 +32,54 @@ pub enum Refusal {
     Busy,
 }
 
+/// Why `Confirm` did not open a dialog.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ConfirmError {
+    /// An error other than `Busy`.
+    Invalid(Invalid),
+    Refused(Refusal),
+}
+
 /// The prompter's state, in memory only. It starts unavailable (locked).
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct SharePromptGate {
     available: bool,
     /// The unique bus name whose dialog is open, and when it opened.
     dialog: Option<(String, Instant)>,
     unconfirmed: u32,
     paused_until: Option<Instant>,
+    /// The file and drive of the public link the open dialog would make.
+    asked_link: Option<(String, String)>,
+    /// The connection that may call `ShowLink` once, with those names.
+    allowed_link: Option<(String, (String, String))>,
+    offer: Option<LinkOffer>,
+    warnings: Vec<DialogContent>,
 }
 
 impl SharePromptGate {
-    /// Opens a dialog for `caller`, a unique bus name.
-    pub fn open(&mut self, caller: &str, now: Instant) -> Result<(), Refusal> {
+    /// `Confirm` from `caller`, a unique bus name: the dialog to show. Every
+    /// call ends the allowance for a link offer.
+    pub fn confirm(
+        &mut self,
+        caller: &str,
+        values: &Values,
+        now: Instant,
+    ) -> Result<DialogContent, ConfirmError> {
+        self.allowed_link = None;
+        let request = Request::parse(values).map_err(ConfirmError::Invalid)?;
+        self.open(caller, now).map_err(ConfirmError::Refused)?;
+        self.asked_link = request.new_link();
+        Ok(request.content())
+    }
+
+    fn open(&mut self, caller: &str, now: Instant) -> Result<(), Refusal> {
         if !self.available {
             return Err(Refusal::Declined);
         }
-        if self.dialog.is_some() || self.paused_until.is_some_and(|until| now < until) {
+        if self.dialog.is_some()
+            || self.paused_until.is_some_and(|until| now < until)
+            || self.offer.as_ref().is_some_and(|o| now < o.expires)
+        {
             return Err(Refusal::Busy);
         }
         self.dialog = Some((caller.to_owned(), now));
@@ -48,7 +89,8 @@ impl SharePromptGate {
     /// Closes the open dialog, however it ended, and starts the pause.
     /// Returns the reply to `Confirm`.
     pub fn close(&mut self, pressed_confirm: bool, now: Instant) -> bool {
-        let Some((_, opened)) = self.dialog.take() else {
+        let asked_link = self.asked_link.take();
+        let Some((caller, opened)) = self.dialog.take() else {
             return false;
         };
         let confirmed = pressed_confirm && self.available && now < opened + DIALOG_TIMEOUT;
@@ -60,6 +102,9 @@ impl SharePromptGate {
             PAUSE_AFTER_DIALOG
         };
         self.paused_until = Some(now + pause);
+        if confirmed {
+            self.allowed_link = asked_link.map(|names| (caller, names));
+        }
         confirmed
     }
 
@@ -71,6 +116,67 @@ impl SharePromptGate {
             self.close(false, now);
         }
         own
+    }
+
+    /// `caller` left the bus.
+    pub fn caller_left(&mut self, caller: &str, now: Instant) {
+        self.cancel(caller, now);
+        if self.allowed_link.as_ref().is_some_and(|(c, _)| c == caller) {
+            self.allowed_link = None;
+        }
+    }
+
+    /// `ShowLink`: one try for the connection whose public link was just
+    /// confirmed.
+    pub fn show_link(
+        &mut self,
+        caller: &str,
+        address: &str,
+        now: Instant,
+    ) -> Result<(), ShowLinkError> {
+        let Some((_, (file_name, drive))) = self.allowed_link.take_if(|(c, _)| c == caller) else {
+            return Err(ShowLinkError::NotAllowed);
+        };
+        if !self.available {
+            return Err(ShowLinkError::Unavailable);
+        }
+        if !link::is_link_address(address) {
+            return Err(ShowLinkError::Address);
+        }
+        self.offer = Some(LinkOffer {
+            file_name,
+            drive,
+            address: address.to_owned(),
+            expires: now + OFFER_TIMEOUT,
+        });
+        Ok(())
+    }
+
+    /// The offer to draw now. None while locked or inactive, though it stays
+    /// open and its time runs on.
+    pub fn link_offer(&self, now: Instant) -> Option<&LinkOffer> {
+        self.offer
+            .as_ref()
+            .filter(|offer| self.available && now < offer.expires)
+    }
+
+    /// The person copied the link or closed the offer.
+    pub fn close_link_offer(&mut self) {
+        self.offer = None;
+    }
+
+    /// `Warn`: accepted also while locked, and held.
+    pub fn warn(&mut self, values: &Values) -> Result<(), Invalid> {
+        self.warnings.push(Request::warning(values)?);
+        Ok(())
+    }
+
+    /// The warnings to show now; none while locked or inactive.
+    pub fn take_warnings(&mut self) -> Vec<DialogContent> {
+        if !self.available {
+            return Vec::new();
+        }
+        std::mem::take(&mut self.warnings)
     }
 
     /// Whether the session is known to be both unlocked and active. Returns
@@ -123,13 +229,20 @@ mod tests {
     #[test]
     fn share_prompt_pauses_after_every_way_of_closing() {
         let start = Instant::now();
-        for way in ["yes", "no", "cancel", "lock", "timeout"] {
+        for way in ["yes", "no", "cancel", "left", "lock", "timeout"] {
             let mut gate = unlocked(start);
             assert_eq!(gate.open(SERVICE, start), Ok(()));
             assert_eq!(gate.open(":1.8", start), Err(Refusal::Busy), "one dialog");
             let closed = match way {
                 "cancel" => {
                     assert!(gate.cancel(SERVICE, start));
+                    start
+                }
+                "left" => {
+                    gate.caller_left(":1.8", start);
+                    assert!(gate.dialog.is_some(), "another connection left");
+                    gate.caller_left(SERVICE, start);
+                    assert!(!gate.close(true, start), "the dialog closed");
                     start
                 }
                 "lock" => {

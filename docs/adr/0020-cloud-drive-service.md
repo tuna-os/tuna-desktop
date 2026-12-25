@@ -754,9 +754,13 @@ itself. A sandboxed app must not be given this bus name.
 **Confirming a share change (#3088).** A design that **passed two
 [security reviews](#security-review) with required changes**, which are in the
 text below. Of it, only `ListShareIds`, which changes nothing, the compositor's
-`org.tuna.Shell.Identity` and the shell's rules for when a dialog may show and
-count as a yes (`crates/shell-host/src/share_prompt.rs`) are implemented;
-nothing calls the last two yet. Code that creates, changes or removes a
+`org.tuna.Shell.Identity` and the shell's logic
+(`crates/shell-host/src/share_prompt.rs`) are implemented. That logic is when a
+dialog may show and count as a yes, the checks of a request, the dialog's content
+as data, the link offer's state and the delay; nothing calls it or the identity
+interface yet. Nothing serves `org.tuna.Shell.SharePrompter1`, and there is no
+dialog on screen, caller check or `DeclareBusName` wiring in the shell. Code that
+creates, changes or removes a
 share needs its own security review, and must meet the review's
 [conditions](#conditions), before it merges.
 
@@ -823,6 +827,23 @@ service could be covered or imitated. The shell would serve
 | `Cancel` | `() → ()` | Close the open dialog; `Confirm` returns `false` |
 | `ShowLink` | `s → ()` | Offer to copy a new public link, naming its file and drive; returns once the offer is shown. Fails while the session is locked |
 | `Warn` | `a{sv} → ()` | Say, in fixed text with the file's name, that the person must check its shares on the server. While the session is locked, accepted and held until unlock |
+
+The keys of `Confirm`, each required where listed and unknown elsewhere. `Warn`
+takes only `file-name`.
+
+| Key | Type | Value | Where |
+| --- | --- | --- | --- |
+| `operation` | `s` | `share`, `change` or `remove` | Always |
+| `recipient-kind` | `s` | `person`, `group` or `public-link` | Always |
+| `file-name`, `path`, `drive` | `s` | The file's name, its path in the drive and the drive's name | Always |
+| `host` | `s` | The server's host name in ASCII, with any port | Always |
+| `recipient-name`, `recipient-id` | `s` | Display name and server id | `person`, `group` |
+| `new-access` | `s` | `view` or `edit`: the access asked for | `share`, `change` |
+| `access` | `s` | `view` or `edit`: the share's access now | `change`, `remove` |
+| `creator-name`, `creator-id` | `s` | Who made the share | `change`, `remove` |
+| `can-share-on` | `b` | The share also lets them share the file on | `change`, `remove` of a `person` or `group` share |
+| `link-label` | `s` | The link's label, empty if none | `change`, `remove` of a `public-link` |
+| `created` | `x` | When the link was made, Unix seconds | `change`, `remove` of a `public-link` |
 
 - **`Confirm` fails closed.** The shell refuses a request with a missing, unknown
   or wrongly typed field, with an error other than `Busy` and without a dialog.

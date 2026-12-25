@@ -12304,6 +12304,11 @@ impl WindowManager {
         self.strip_views.entry(key).or_default()
     }
 
+    /// `workspace`'s key, the same across renumbering.
+    pub(crate) fn workspace_key(&mut self, workspace: u32) -> u64 {
+        self.workspace_keys.key(workspace)
+    }
+
     fn remap_strip_offsets(&mut self, indices: &[(u32, u32)]) {
         self.workspace_keys.remap(indices);
         let remap: HashMap<u32, u32> = indices.iter().copied().collect();
