@@ -912,6 +912,7 @@ gtk-shell	thunderbolt/assertions.txt	G-THUNDERBOLT-UNAUTHORIZED
 gtk-shell	welcome/assertions.txt	G-SHELL-CAIRO
 gtk-shell	welcome/assertions.txt	G-SHELL-RESTART-IN-PLACE
 gtk-shell	welcome/assertions.txt	G-SHELL-STABLE
+gtk-shell	welcome/assertions.txt	G-TUNA-TOUR
 gtk-shell	welcome/assertions.txt	G-WELCOME-DIALOG
 gtk-shell	welcome/assertions.txt	G-WELCOME-NO-TOUR
 gtk-shell	welcome/assertions.txt	G-WELCOME-OFFERS
