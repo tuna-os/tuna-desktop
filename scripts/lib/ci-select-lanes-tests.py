@@ -471,6 +471,7 @@ class Selection(unittest.TestCase):
         self.assertEqual(pr("scripts/lib/vm_notify_app.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_notify_persist.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_notify_sound.py"), ["arch-package", "marlin-vm"])
+        self.assertEqual(pr("scripts/lib/vm_notify_settings.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_usb_protection.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_removable_media.py"), ["arch-package", "marlin-vm"])
         self.assertEqual(pr("scripts/lib/vm_mount_handler.py"), ["arch-package", "marlin-vm"])

@@ -993,6 +993,7 @@ OWNED = [
     ("scripts/lib/vm_notify_app.py", ["marlin-vm"]),
     ("scripts/lib/vm_notify_persist.py", ["marlin-vm"]),
     ("scripts/lib/vm_notify_sound.py", ["marlin-vm"]),
+    ("scripts/lib/vm_notify_settings.py", ["marlin-vm"]),
     ("scripts/lib/vm_usb_protection.py", ["marlin-vm"]),
     ("scripts/lib/vm_lock_fprint.py", ["marlin-vm"]),
     ("scripts/lib/vm_lock_smartcard.py", ["marlin-vm"]),

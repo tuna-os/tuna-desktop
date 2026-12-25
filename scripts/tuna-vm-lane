@@ -2140,6 +2140,11 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
     from vm_notify_sound import run as prove_notify_sound
     prove_notify_sound(qmp, agent, evidence, record, password_unlock)
 
+    # GNOME Settings' own Notifications switches against the installed shell's
+    # per-app policy (#348, P-NT-03).
+    from vm_notify_settings import run as prove_notify_settings
+    prove_notify_settings(qmp, agent, evidence, record, password_unlock)
+
     # USB protection at lock time with USBGuard sideloaded (#356). Only the
     # source-built layer installs it; the published image must stay as shipped.
     if not published:
@@ -6536,6 +6541,8 @@ def main():
         results.setdefault(NOTIFY_APP_GATE, (False, NotReached("the lifecycle never reached the per-app notifications")))
         from vm_notify_sound import GATE as NOTIFY_SOUND_GATE
         results.setdefault(NOTIFY_SOUND_GATE, (False, NotReached("the lifecycle never reached the notification sounds")))
+        from vm_notify_settings import GATE as NOTIFY_SETTINGS_GATE
+        results.setdefault(NOTIFY_SETTINGS_GATE, (False, NotReached("the lifecycle never reached the Settings notification switches")))
         from vm_notify_persist import GATE as NOTIFY_PERSIST_GATE
         results.setdefault(NOTIFY_PERSIST_GATE, (False, NotReached("the lifecycle never reached the notification restart gate")))
         from vm_background_persist import GATE as BACKGROUND_PERSIST_GATE
