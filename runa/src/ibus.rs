@@ -21,7 +21,7 @@ use crate::ibus_daemon::{
 use crate::ibus_lookup::{
     NAME_FLAGS, PANEL_NAME, PANEL_PATH, Page, XML, ibus_installed, lookup_table,
 };
-use crate::ibus_properties::Engine;
+use crate::ibus_properties::{Engine, Picked};
 use crate::input_source_policy::{Engines, XKB_ENGINE};
 
 const IBUS: &str = "org.freedesktop.IBus";
@@ -29,6 +29,8 @@ const IBUS_PATH: &str = "/org/freedesktop/IBus";
 const DBUS_PATH: &str = "/org/freedesktop/DBus";
 /// How often to look for the bus where nothing says when it comes.
 const RETRY: Duration = Duration::from_secs(2);
+/// How long a text field has to get the keyboard back once the menu is closed.
+const FIELD_COMES_BACK: Duration = Duration::from_millis(500);
 
 /// What an input method shows next to the text.
 #[derive(Clone, Debug, PartialEq)]
@@ -417,6 +419,9 @@ impl Ibus {
             (self.changed)();
         }
         told?;
+        if let Some(row) = self.engine.due() {
+            self.activate(row);
+        }
         // The emoji extension's keys, of which GNOME's panel takes none.
         Ok((method == "ProcessKeyEvent").then(|| (false,).to_variant()))
     }
@@ -461,10 +466,24 @@ impl Ibus {
         if !known {
             return;
         }
-        for (key, state) in self.engine.pick(token) {
-            self.emit("PropertyActivate", Some((key, state).to_variant()));
+        match self.engine.pick(token) {
+            Picked::Tell(rows) => rows.into_iter().for_each(|row| self.activate(row)),
+            Picked::Wait(turn) => {
+                let own = self.own.clone();
+                glib::timeout_add_local_once(FIELD_COMES_BACK, move || {
+                    if let Some(ibus) = own.upgrade()
+                        && let Some(row) = ibus.engine.overdue(turn)
+                    {
+                        ibus.activate(row);
+                    }
+                });
+            }
         }
         (self.changed)();
+    }
+
+    fn activate(&self, row: (String, u32)) {
+        self.emit("PropertyActivate", Some(row.to_variant()));
     }
 
     /// The panel's name is ours on this bus.

@@ -197,6 +197,18 @@ shell translates.
 - The lock screen and the questions for passwords are in English until their
   [security review](prompts.md).
 
+## Dictation
+
+[Dictation](../../dictation.md) is an input method, so the keyboard menu has its state and Start
+dictation, as it has what any input method offers (`runa/src/engine_menu.rs`). An open menu takes the
+keyboard from the text field, and an input method then ends what it does. So Runa tells it of an
+action that was picked only once the field has the keyboard again, or after half a second where there
+is none (`Engine::pick` in `runa/src/ibus_properties.rs`). In the GTK shell the end of the menu ends
+the recording. In both shells, opening the menu while it listens cancels, so only F9 ends a recording
+that is to be written down.
+
+`runa/dictation` types into an app with it, with stand-ins for the recorder and the speech server.
+
 ## Quick settings
 
 `org.tuna.shell.quick-settings` has the user's own toggles, with the rules of the GTK shell
@@ -372,7 +384,8 @@ and `org.tuna.Shell.Extensions`. `host.rs` knows no toolkit. It tells a `View` w
 | A toggle, with a menu | Quick settings, where the user can move and hide it |
 | Results in search | Ahead of other programs', and only for text that starts with its word |
 | Notifications | As those of apps |
-| A mark on the power button | `ext_view::marked` |
+| A mark on the power button, or on the battery where there is one | `ext_view::Mark`: a colour, and a dot or a number; a screen reader says whose it is |
+| To hear whether a restart is due, and how long the computer has been on | With `read-system-status` only; `crates/extension` looks, never the extension |
 | To stand for a program in the tray | That program's icon hides while the extension runs |
 
 A press goes out with the number of what was drawn. If that is gone or can't be pressed by then,
@@ -383,7 +396,18 @@ settings, choosing a row leaves the menu open, as in the GTK shell.
 stand-ins for what they are about, and ones that hang, flood, crash, lie about who they are or send
 what they may not.
 
-Different from the GTK shell, in menus of the top bar: separators have GNOME's height, headings and
+`runa/marks` tries what the system says and its marks: Power Status for an update that waits, each
+colour in pixels, a mark that goes with a crash, and Agent Quota with a stand-in for `ccleft serve`.
+
+Extensions are managed in the window that the GTK shell has too, `tuna-extensions`
+(`org.tuna.Extensions`), which Runa opens and answers over `org.tuna.Shell.Extensions`. It opens from
+the app grid, from search, which also finds each extension by name, from Details in the notification
+about one that was turned off, and from Extensions in Tuna Settings. Tuna Settings can switch them on
+and take permissions back by itself; like the window, it asks before it turns on one that sees what
+is typed in search.
+
+Different from the GTK shell: a number on the power button makes it wider and a dot is at
+its edge, where the GTK shell stretches both to the button's height beside the icon. And in menus of the top bar: separators have GNOME's height, headings and
 second lines are dimmed, and what is chosen has a check mark, all as in quick settings.
 
 An icon can ask for attention with a colour (`tone`), and a screen reader says it. The colours are

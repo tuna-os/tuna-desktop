@@ -247,33 +247,46 @@ fn toggles_of_extensions_can_be_hidden_and_moved() {
     assert!(menu.runtime.find(&format!("extension-{n}")).is_none());
 }
 
-#[test]
-fn a_mark_says_whose_it_is() {
-    let claim = |badge| Claim {
+fn quick_settings(badge: Option<Badge>, battery: Option<Battery>) -> Surface<MenuState> {
+    let power = Some(Claim {
         extension_id: "a".into(),
         extension_name: "Charge Limit".into(),
         enabled_seq: 1,
         tone: Tone::Warning,
         badge,
+    });
+    let extensions = crate::ext::Shown {
+        items: Vec::new(),
+        power,
     };
-    let shown = |battery: Option<Battery>| {
-        let power = Some(claim(Some(Badge::Count(3))));
-        let extensions = crate::ext::Shown {
-            items: Vec::new(),
-            power,
-        };
-        let s = Session {
-            extensions: crate::session::Same::new(extensions),
-            battery,
-            power: vec![crate::session::PowerAction::Suspend],
-            ..session()
-        };
-        open_menu(panel::system_menu, s).read()
+    let s = Session {
+        extensions: crate::session::Same::new(extensions),
+        battery,
+        power: vec![crate::session::PowerAction::Suspend],
+        ..session()
     };
-    for read in [shown(None), shown(Some(Battery::default()))] {
+    open_menu(panel::system_menu, s)
+}
+
+#[test]
+fn a_mark_says_whose_it_is() {
+    for battery in [None, Some(Battery::default())] {
+        let read = quick_settings(Some(Badge::Count(3)), battery).read();
         let marks = read.matches("marked by Charge Limit, count 3").count();
         assert_eq!(marks, 1, "{read}");
     }
+}
+
+#[test]
+fn a_number_has_room_of_its_own() {
+    let lock = |badge| {
+        let menu = quick_settings(badge, None);
+        menu.runtime.find("lock").expect("it is there").0
+    };
+    let plain = lock(None);
+    assert_eq!(lock(Some(Badge::Dot)), plain);
+    assert!(lock(Some(Badge::Count(3))) < plain - 10.0);
+    assert!(lock(Some(Badge::Count(42))) < lock(Some(Badge::Count(3))));
 }
 
 #[test]
