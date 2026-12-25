@@ -2119,9 +2119,10 @@ jobs:
             cat "$RUNNER_TEMP/assist/test.log"
             exit 1
           fi
-      # LAN pairing over that handshake and mDNS discovery (#1825, ADR 0023
-      # steps 3a and 3b-i): a library on loopback, with no multicast. It proves
-      # nothing about what reaches a network.
+      # LAN pairing over that handshake, mDNS discovery and the host side of
+      # tuna-assisted (#1825, ADR 0023 steps 3a to 3b-ii-a), on loopback and a
+      # private bus, with no multicast. It proves nothing about what reaches a
+      # network.
       - name: Verify attended-help pairing over the LAN transport
         if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
         env:
@@ -2160,8 +2161,21 @@ jobs:
             host::tests::announcing_stops_when_the_invitation_expires \
             host::tests::a_cancelled_invitation_is_never_announced \
             host::tests::announcing_stops_when_the_host_is_dropped > "$RUNNER_TEMP/assist/announce.log" 2>&1 \
-            && grep -q '^test result: ok. 8 passed' "$RUNNER_TEMP/assist/announce.log"; then
-            cat "$RUNNER_TEMP"/assist/lan.log "$RUNNER_TEMP"/assist/discovery.log "$RUNNER_TEMP"/assist/announce.log
+            && grep -q '^test result: ok. 8 passed' "$RUNNER_TEMP/assist/announce.log" \
+            && cargo test --locked -p tuna-assisted --lib -- --exact \
+            service::tests::a_helper_pairs_and_only_the_caller_is_told_who \
+            service::tests::an_unverified_matrix_id_is_not_reported \
+            service::tests::start_without_an_account_fails_and_announces_nothing \
+            service::tests::start_without_a_local_address_fails_and_announces_nothing \
+            service::tests::a_second_invitation_is_refused_while_one_waits \
+            service::tests::another_connection_cannot_cancel_or_read_the_invitation \
+            service::tests::a_caller_that_leaves_the_bus_ends_its_invitation \
+            service::tests::the_service_stopping_ends_the_invitation \
+            service::tests::a_signing_failure_claims_nothing \
+            interfaces::tests::only_connected_broadcast_interfaces_that_are_no_tunnel_are_listened_on \
+            interfaces::tests::only_local_network_addresses_are_listened_on > "$RUNNER_TEMP/assist/service.log" 2>&1 \
+            && grep -q '^test result: ok. 11 passed' "$RUNNER_TEMP/assist/service.log"; then
+            cat "$RUNNER_TEMP"/assist/lan.log "$RUNNER_TEMP"/assist/discovery.log "$RUNNER_TEMP"/assist/announce.log "$RUNNER_TEMP"/assist/service.log
             printf '%s\n' 'G-ASSIST-LAN-PAIR pass Over loopback with direct addresses, two endpoints pair and each gets the identity key of the other' >> "$RUNNER_TEMP/assist/assertions.txt"
             printf '%s\n' 'G-ASSIST-LAN-WRONG-CODE pass A wrong code does not pair and spends an attempt, and five end the invitation' >> "$RUNNER_TEMP/assist/assertions.txt"
             printf '%s\n' 'G-ASSIST-LAN-EARLY-DATA pass Message 1 sent as early data on a handshake that cannot complete is not read, and starts no run' >> "$RUNNER_TEMP/assist/assertions.txt"
@@ -2170,6 +2184,7 @@ jobs:
             printf '%s\n' 'G-ASSIST-LAN-FILTER pass Relay URLs and addresses outside the local subnets are dropped, the host list is capped, and a second endpoint key for one invitation is warned about' >> "$RUNNER_TEMP/assist/assertions.txt"
             printf '%s\n' 'G-ASSIST-LAN-ANNOUNCE pass A host publishes its invitation identifier and addresses under our service name, and stops when the invitation stops waiting; no multicast is used' >> "$RUNNER_TEMP/assist/assertions.txt"
             printf '%s\n' 'G-ASSIST-LAN-DISCOVERY pass Discovery events add, update and remove listed hosts, malformed identifiers are ignored, and a copied identifier stays warned about' >> "$RUNNER_TEMP/assist/assertions.txt"
+            printf '%s\n' 'G-ASSIST-SERVICE pass On a private bus with a stand-in identity service and mDNS, org.tunaos.Assist1 invites, pairs over loopback and tells only its caller; it ends when the caller leaves, and listens only on local-network addresses' >> "$RUNNER_TEMP/assist/assertions.txt"
           else
             cat "$RUNNER_TEMP"/assist/*.log
             exit 1

@@ -1,5 +1,6 @@
-//! LAN transport and discovery for the pairing handshake of attended remote
-//! help: ADR 0023, delivery steps 3a and 3b-i (#1825).
+//! The pairing handshake of attended remote help on the LAN: its transport,
+//! discovery and host-side service. ADR 0023, delivery steps 3a, 3b-i and
+//! 3b-ii-a (#1825).
 //!
 //! The person who wants help runs a [`PairingHost`] for one invitation, and may
 //! [announce it on the LAN](PairingHost::announce_on_lan). The helper looks
@@ -8,9 +9,13 @@
 //! connection, with no relay or port mapper. The only address lookup is mDNS,
 //! on the host; the helper's endpoint has none.
 //!
-//! This is a library only. Nothing installs or starts it, and it holds no
-//! identity key: the caller gives an [`IdentitySigner`]. The service that
-//! would is step 3b-ii.
+//! Nothing installs or starts any of it, and it holds no identity key: the
+//! caller gives an [`IdentitySigner`]. The `tuna-assisted` binary [serves]
+//! the host side as `org.tunaos.Assist1` and signs through
+//! `tuna-identityd`. The helper side of the service (browse, choose, pair) is
+//! step 3b-ii-b.
+//!
+//! [serves]: serve
 //!
 //! # What this does not show
 //!
@@ -26,7 +31,9 @@
 mod discovery;
 mod helper;
 mod host;
+mod interfaces;
 mod mdns;
+mod service;
 mod signer;
 mod wire;
 
@@ -36,5 +43,6 @@ pub use discovery::{
 pub use helper::pair;
 pub use host::{HostError, HostEvent, PairingHost, MAX_UNSTARTED};
 pub use mdns::{LanBrowser, SERVICE_NAME};
+pub use service::{serve, ServeError, BUS_NAME, INTERFACE, OBJECT_PATH};
 pub use signer::{IdentitySigner, SignError};
 pub use wire::{RunError, PAIRING_ALPN};
