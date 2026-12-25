@@ -356,6 +356,8 @@ no words. The keys of a real keyboard don't wait, so the first of them can come 
 engine knows what the field is for by then and leaves passwords out itself. Neither can tell a field
 that its app doesn't call secret: GTK 4.14 says nothing of a plain entry that hides its text.
 `runa/suggestions` types passwords and PINs beside an engine that takes everything.
+`runa/methods` checks, with a stand-in engine, that pinyin composes in the overview's search and in a
+field of a GTK app, and that no password goes to it.
 
 ## Right to left
 

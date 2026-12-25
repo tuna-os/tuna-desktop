@@ -6,6 +6,7 @@ use std::time::Instant;
 use rune::edit::{Key, KeyEvent};
 use rune::{Cx, El, Env, Runtime};
 
+use crate::app_icons;
 use crate::dates::Dates;
 use crate::dialogs::{self, Run};
 use crate::keynav::Keys;
@@ -415,6 +416,21 @@ fn typing_searches_and_enter_opens() {
     assert_eq!(search.press(Key::Text("c".into())), finds("c"));
     assert!(search.runtime.find("app-calc").is_some());
     assert_eq!(search.press(Key::Enter), [Cmd::OpenApp("calc".into())]);
+}
+
+/// What an input method composes is searched for when it is committed, not before.
+#[test]
+fn composed_text_searches() {
+    let mut search = search();
+    let preedit = |text: &str| rune::Ime::Preedit(text.into(), None, Vec::new());
+    search.runtime.ime(preedit("ni"));
+    search.settle();
+    assert_eq!(search.commands(), []);
+    search.runtime.ime(preedit(""));
+    search.runtime.ime(rune::Ime::Commit("你".into()));
+    search.settle();
+    assert_eq!(search.commands(), finds("你"));
+    assert!(search.read().contains("你"), "{}", search.read());
 }
 
 #[test]
@@ -1182,4 +1198,73 @@ fn only_what_changed_is_drawn_again() {
     assert_eq!(redraw(&|s| s.apps = Same::new(Vec::new())), Redraw::All);
     // Always, as the lock screen follows more than this.
     assert_eq!(redraw(&|s| s.locked = true), Redraw::All);
+}
+
+#[test]
+fn an_icon_that_comes_out_empty_is_replaced() {
+    let dir = tempfile::tempdir().unwrap();
+    let svg = |file: &str, inside: &str| {
+        let path = dir.path().join(file);
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16">{inside}</svg>"#
+        );
+        std::fs::write(&path, svg).unwrap();
+        path.to_str().unwrap().to_owned()
+    };
+    // As mini.xterm is: Rune draws nothing of it.
+    let text = svg("text.svg", r#"<text x="1" y="12">X</text>"#);
+    let drawn = svg(
+        "drawn.svg",
+        r##"<rect width="16" height="16" fill="#00ff00"/>"##,
+    );
+    let load = |file: &str| adw::icon::picture(file, 16, 1, adw::shell::overview_text());
+    // The theme's icons by name; files are read as the shell reads them.
+    let themed = |name: &str| match name {
+        "mini.xterm" | "xterm-color" => load(&text),
+        "application-x-executable" => load(&drawn),
+        file if file.starts_with('/') => load(file),
+        _ => None,
+    };
+    let png = |data: &str, size: &str, name: &str, side: u32, alpha: u8| {
+        let apps = dir.path().join(data).join("icons/hicolor").join(size);
+        std::fs::create_dir_all(apps.join("apps")).unwrap();
+        let pixels = [255, 0, 0, alpha].repeat((side * side) as usize);
+        let bytes = rune::Pixels::from_rgba(side, side, pixels).to_png();
+        std::fs::write(apps.join(format!("apps/{name}.png")), bytes.unwrap()).unwrap();
+    };
+    let dirs = [dir.path().join("home"), dir.path().join("system")];
+    let shown = |name: &str| {
+        let picture = app_icons::find(name, themed, &dirs).expect("a picture");
+        let rgba = picture.rgba();
+        assert!(rgba.chunks(4).any(|p| p[3] > 0), "{name} is transparent");
+        [rgba[0], rgba[1], rgba[2]]
+    };
+    let (red, green) = ([255, 0, 0], [0, 255, 0]);
+
+    // Without a PNG anywhere: the generic icon.
+    assert_eq!(shown("mini.xterm"), green);
+    assert_eq!(shown("no-such-icon"), green);
+    assert_eq!(shown(&text), green);
+    assert_eq!(shown(&drawn), green);
+
+    // The PNG of the name without `mini.`.
+    png("system", "48x48", "xterm", 48, 255);
+    assert_eq!(shown("mini.xterm"), red);
+
+    // The largest PNG of the same name, in any data directory, passing over empty ones.
+    png("home", "32x32", "xterm-color", 32, 255);
+    png("system", "64x64", "xterm-color", 64, 255);
+    png("system", "128x128", "xterm-color", 128, 0);
+    let sizes = std::cell::RefCell::new(Vec::new());
+    app_icons::find(
+        "xterm-color",
+        |name| {
+            sizes.borrow_mut().push(name.to_owned());
+            themed(name)
+        },
+        &dirs,
+    );
+    assert!(sizes.borrow()[1].contains("128x128"), "{sizes:?}");
+    assert!(sizes.borrow()[2].contains("64x64"), "{sizes:?}");
+    assert_eq!(sizes.borrow().len(), 3, "{sizes:?}");
 }
