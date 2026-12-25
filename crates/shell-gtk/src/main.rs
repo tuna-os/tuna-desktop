@@ -183,6 +183,7 @@ mod live_apps;
 mod location;
 mod lock;
 mod lock_curtain;
+mod lock_curtain_rules;
 mod lock_notifications;
 mod lock_shield;
 mod lock_wiggle;
