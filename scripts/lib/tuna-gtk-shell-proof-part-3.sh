@@ -4513,6 +4513,14 @@ sp_edge() {
         | (if $r[0] + $r[2] + 3 <= $w - 4 then [$r[0] + $r[2] + 3, 1] else [$r[0] - 3, -1] end) as $edge
         | select($edge[0] >= 4) | "\($edge[0]) \($r[1] + $r[3] / 2 | floor) \($edge[1])"' "$CSTATE"
 }
+# What is at $1,$2: the shell's surfaces and the active workspace's windows.
+sp_under() {
+    jq -c --argjson x "$1" --argjson y "$2" '
+        def here: .rect as $r | $x >= $r[0] and $x < $r[0] + $r[2] and $y >= $r[1] and $y < $r[1] + $r[3];
+        .active_workspace as $ws
+        | {layers: [.layers[] | select(here) | .namespace],
+           windows: [.windows[] | select(.workspace == $ws and here) | {id, app_id, rect}]}' "$CSTATE"
+}
 # Activities opens or closes the overview: $1 is true or false.
 sp_overview() {
     jq -e ".overview_open == $1" "$CSTATE" >/dev/null && return 0
@@ -4592,9 +4600,18 @@ read -r sp_x sp_y sp_way <<EOF2
 $(sp_edge)
 EOF2
 [ -n "$sp_way" ] || mtp_fail "neither side edge of the widened window is on screen"
+# The compositor's own resize cursor shows beside a full-width column.
+sp_cursor=e-resize
+[ "$sp_way" = 1 ] || sp_cursor=w-resize
+xdotool mousemove --window "$WID" "$sp_x" "$sp_y"
+cstate ".cursor.source == \"grab\" and .cursor.name == \"$sp_cursor\"" "resize cursor beside the column" ||
+    mtp_fail "no $sp_cursor cursor at $sp_x,$sp_y beside the column: $(jq -c .cursor "$CSTATE"); under the pointer there: $(sp_under "$sp_x" "$sp_y")"
 drag "$sp_x" "$sp_y" $((sp_x - sp_way * 200)) "$sp_y"
-cstate ".focused_rect[2] < $sp_width" "column narrowed by its edge" ||
-    mtp_fail "dragging the window's edge did not narrow it from $sp_width"
+cstate ".focused_rect[2] < $sp_width" "column narrowed by its edge" || {
+    sp_side=right
+    [ "$sp_way" = 1 ] || sp_side=left
+    mtp_fail "dragging the window's $sp_side edge from $sp_x,$sp_y did not narrow it from $sp_width; under the pointer there: $(sp_under "$sp_x" "$sp_y")"
+}
 
 sp_step 6 "Put two windows in one column"
 sp_joined=""
