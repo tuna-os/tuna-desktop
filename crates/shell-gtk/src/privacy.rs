@@ -14,8 +14,10 @@
 //!   explicit restore just unmutes.
 //! - Sound output disabled: every `Audio/Sink` reads muted, same
 //!   re-mute and restore shape.
-//! - Camera disabled: camera-provider `Video/Source` nodes and capture streams
-//!   linked to them are destroyed, existing and newly appearing.
+//! - Camera disabled: every node that a camera-provider `Video/Source` node
+//!   feeds is destroyed, existing and newly appearing. The camera's own node
+//!   stays: WirePlumber makes it once for a device, so the camera would not
+//!   come back with the switch.
 //!   Unlinked capture streams capture nothing and are left alone, so
 //!   a screen-share consumer linking up later is never broken by a
 //!   camera kill-switch.
@@ -39,8 +41,8 @@ pub enum Action {
         /// Target mute state (`false` only on restore).
         muted: bool,
     },
-    /// Destroy a verified bound node: camera devices and
-    /// their capture streams while the camera is disabled.
+    /// Destroy a verified node: what captures from a camera while
+    /// the camera is disabled.
     DestroyNode {
         /// Node id from `pw-dump`.
         node: u64,
@@ -220,6 +222,25 @@ impl Tracker {
             if let Action::SetMute { node, muted: false } = action {
                 self.unsettled_mutes.remove(node);
             }
+        }
+    }
+
+    /// The PipeWire instance and, by id and serial, the nodes this tracker
+    /// muted and has not restored yet.
+    pub fn owned(&self) -> Option<(u32, Vec<(u64, u64)>)> {
+        let serial = |id: &u64| Some((*id, *self.serials.get(id)?));
+        let nodes = self.muted_by_policy.iter().filter_map(serial);
+        Some((self.cookie?, nodes.collect()))
+    }
+
+    /// A tracker that goes on with what [`Self::owned`] said before a restart.
+    /// The next plan drops nodes of another instance or with another serial.
+    pub fn resumed(cookie: u32, nodes: Vec<(u64, u64)>) -> Self {
+        Self {
+            muted_by_policy: nodes.iter().map(|(id, _)| *id).collect(),
+            serials: nodes.into_iter().collect(),
+            cookie: Some(cookie),
+            ..Self::default()
         }
     }
 
@@ -486,6 +507,16 @@ fn run_bound(action: Action, cookie: u32, serial: u64) -> bool {
             *target.borrow_mut() = Some((node, listener));
         })
         .register();
+    let gone = Rc::new(Cell::new(false));
+    let removed = gone.clone();
+    let _removals = registry
+        .add_listener_local()
+        .global_remove(move |global| {
+            if global == id {
+                removed.set(true);
+            }
+        })
+        .register();
     let end = Instant::now() + Duration::from_secs(2);
     // First barrier discovers globals; binds sent from those callbacks need
     // their own second barrier before the Node's authoritative info arrives.
@@ -493,6 +524,7 @@ fn run_bound(action: Action, cookie: u32, serial: u64) -> bool {
         || !roundtrip(&loop_, &core, &failed, end)
         || server_cookie.get() != Some(cookie)
         || !serial_matches(serial, observed.get())
+        || gone.get()
     {
         return false;
     }
@@ -529,11 +561,19 @@ fn run_bound(action: Action, cookie: u32, serial: u64) -> bool {
             ok
         }
         Action::DestroyNode { .. } => {
-            drop(listener);
-            if core.destroy_object(node).is_err() {
+            // Only the registry destroys the node of another client: the core's
+            // `destroy_object` ends this client's own proxy. It goes by id, but
+            // the id is still this node's here, as nothing was heard of its
+            // removal, and the server refuses an id that it gave to a newer
+            // object than this client has heard of (ESTALE).
+            if registry.destroy_global(id).into_result().is_err() {
                 return false;
             }
-            roundtrip(&loop_, &core, &failed, end)
+            let ok = roundtrip(&loop_, &core, &failed, end);
+            drop(listener);
+            drop(node);
+            // The server tells of the removal before it answers the barrier.
+            ok && gone.get()
         }
     }
 }
@@ -1482,13 +1522,22 @@ mod tests {
                 let mut executed = Vec::new();
                 let deadline = Instant::now() + Duration::from_secs(30);
                 while let Some(state) = self.dump() {
-                    let actions = tracker.plan(&state.privacy_scan(policy));
+                    let scan = state.privacy_scan(policy);
+                    let actions = tracker.plan(&scan);
                     if actions.is_empty() || Instant::now() >= deadline {
                         break;
                     }
                     for action in &actions {
                         tracker.dispatched(action);
-                        let ok = run_blocking(action, &self.runtime, &self.address);
+                        let ok = match action {
+                            Action::SetMute { .. } => {
+                                run_blocking(action, &self.runtime, &self.address)
+                            }
+                            // The shell's own way: another tool's would prove nothing of it.
+                            Action::DestroyNode { node } => {
+                                self.native(*action, scan.cookie.unwrap(), scan.serials[node])
+                            }
+                        };
                         tracker.completed(action, ok);
                         if ok {
                             executed.push(*action);
@@ -1497,6 +1546,36 @@ mod tests {
                     std::thread::sleep(Duration::from_millis(200));
                 }
                 executed
+            }
+
+            /// What [`run_bound`](super::super::run_bound) says of an action,
+            /// in a process of its own: it finds PipeWire by the environment.
+            fn native(&self, action: Action, cookie: u32, serial: u64) -> bool {
+                let what = match action {
+                    Action::SetMute { muted: true, .. } => "mute",
+                    Action::SetMute { muted: false, .. } => "unmute",
+                    Action::DestroyNode { .. } => "destroy",
+                };
+                let output = self
+                    .command(std::env::current_exe().unwrap().to_str().unwrap())
+                    .args([
+                        "--exact",
+                        "privacy::tests::live_pw::native_executor_child",
+                        "--ignored",
+                        "--nocapture",
+                    ])
+                    .env("TUNA_NATIVE_NODE", action.node().to_string())
+                    .env("TUNA_NATIVE_SERIAL", serial.to_string())
+                    .env("TUNA_NATIVE_COOKIE", cookie.to_string())
+                    .env("TUNA_NATIVE_ACTION", what)
+                    .output()
+                    .expect("native executor subprocess");
+                let said = String::from_utf8_lossy(&output.stdout);
+                assert!(
+                    output.status.success() && said.contains("1 passed"),
+                    "{said}"
+                );
+                said.contains("native executor: true")
             }
 
             /// Wait up to `timeout` for `condition` on the live
@@ -1562,9 +1641,18 @@ mod tests {
         /// PipeWire configuration: the installed default plus two
         /// virtual null devices, so the harness never depends on
         /// hardware. `None` when no default config is installed.
-        fn virtual_config(dir: &Path) -> Option<PathBuf> {
+        fn virtual_config(dir: &Path, microphone: bool) -> Option<PathBuf> {
             let system = std::fs::read_to_string("/usr/share/pipewire/pipewire.conf").ok()?;
             let objects = r#"context.objects = [
+    # Of the default configuration: without it no video flows.
+    { factory = spa-node-factory
+      args = {
+          factory.name    = support.node.driver
+          node.name       = Dummy-Driver
+          node.group      = pipewire.dummy
+          priority.driver = 20000
+      }
+    }
     { factory = adapter
       args = {
           factory.name     = support.null-audio-sink
@@ -1575,7 +1663,8 @@ mod tests {
           audio.position   = [ FL FR ]
       }
     }
-    { factory = adapter
+"#;
+            let source = r#"    { factory = adapter
       args = {
           factory.name     = support.null-audio-sink
           node.name        = "virt-source"
@@ -1585,8 +1674,8 @@ mod tests {
           audio.position   = [ MONO ]
       }
     }
-]
 "#;
+            let objects = format!("{objects}{}]", if microphone { source } else { "" });
             let mut lines: Vec<&str> = system.lines().collect();
             let start = lines
                 .iter()
@@ -1630,10 +1719,16 @@ mod tests {
             }
         }
 
+        fn harness() -> Option<Harness> {
+            harness_with(true)
+        }
+
         /// Spawn the harness daemons: private bus, headless
         /// PipeWire with virtual devices, headless WirePlumber.
         /// `None` sketches which leg is missing (the caller skips).
-        fn harness() -> Option<Harness> {
+        /// WirePlumber links no video while it waits for the virtual microphone,
+        /// which is never ready.
+        fn harness_with(microphone: bool) -> Option<Harness> {
             for tool in [
                 "dbus-daemon",
                 "pipewire",
@@ -1656,7 +1751,7 @@ mod tests {
                 std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(0o700))
                     .expect("harness runtime dir mode");
             }
-            let Some(config) = virtual_config(dir.path()) else {
+            let Some(config) = virtual_config(dir.path(), microphone) else {
                 eprintln!("SKIP live privacy test: no /usr/share/pipewire/pipewire.conf");
                 return None;
             };
@@ -1693,6 +1788,11 @@ mod tests {
                 eprintln!("SKIP live privacy test: pipewire would not start");
                 return None;
             }
+            // WirePlumber ends when PipeWire doesn't listen yet.
+            let listening = Instant::now() + Duration::from_secs(10);
+            while !runtime.join("pipewire-0").exists() && Instant::now() < listening {
+                std::thread::sleep(Duration::from_millis(20));
+            }
             if !spawn(&mut children, "wireplumber", &[], &address, &runtime) {
                 Harness::kill_all(&mut children);
                 eprintln!("SKIP live privacy test: wireplumber would not start");
@@ -1707,9 +1807,10 @@ mod tests {
             };
             if !harness.wait_for(Duration::from_secs(30), || {
                 !harness.nodes("Audio/Sink", Some("virt-sink")).is_empty()
-                    && !harness
-                        .nodes("Audio/Source", Some("virt-source"))
-                        .is_empty()
+                    && (!microphone
+                        || !harness
+                            .nodes("Audio/Source", Some("virt-source"))
+                            .is_empty())
             }) {
                 eprintln!("SKIP live privacy test: virtual devices never appeared");
                 return None;
@@ -1726,11 +1827,16 @@ mod tests {
             let node = parse("TUNA_NATIVE_NODE");
             let serial = parse("TUNA_NATIVE_SERIAL");
             let cookie = u32::try_from(parse("TUNA_NATIVE_COOKIE")).unwrap();
-            let muted = std::env::var("TUNA_NATIVE_MUTED").unwrap() == "1";
-            let expected = std::env::var("TUNA_NATIVE_EXPECTED").unwrap() == "1";
-            assert_eq!(
-                super::super::run_bound(Action::SetMute { node, muted }, cookie, serial),
-                expected
+            let action = match std::env::var("TUNA_NATIVE_ACTION").unwrap().as_str() {
+                "destroy" => Action::DestroyNode { node },
+                what => Action::SetMute {
+                    node,
+                    muted: what == "mute",
+                },
+            };
+            println!(
+                "native executor: {}",
+                super::super::run_bound(action, cookie, serial)
             );
         }
 
@@ -1747,30 +1853,8 @@ mod tests {
             let node = harness.nodes("Audio/Source", Some("virt-source"))[0];
             let serial = scan.serials[&node];
             let execute = |cookie: u32, serial: u64, muted: bool, expected: bool| {
-                let output = harness
-                    .command(std::env::current_exe().unwrap().to_str().unwrap())
-                    .args([
-                        "--exact",
-                        "privacy::tests::live_pw::native_executor_child",
-                        "--ignored",
-                        "--nocapture",
-                    ])
-                    .env("TUNA_NATIVE_NODE", node.to_string())
-                    .env("TUNA_NATIVE_SERIAL", serial.to_string())
-                    .env("TUNA_NATIVE_COOKIE", cookie.to_string())
-                    .env("TUNA_NATIVE_MUTED", if muted { "1" } else { "0" })
-                    .env("TUNA_NATIVE_EXPECTED", if expected { "1" } else { "0" })
-                    .output()
-                    .expect("native executor subprocess");
-                assert!(
-                    output.status.success(),
-                    "{}",
-                    String::from_utf8_lossy(&output.stdout)
-                );
-                assert!(
-                    String::from_utf8_lossy(&output.stdout).contains("1 passed"),
-                    "child entry must actually run"
-                );
+                let action = Action::SetMute { node, muted };
+                assert_eq!(harness.native(action, cookie, serial), expected);
             };
             assert_eq!(harness.muted("virt-source"), Some(false));
             execute(cookie, serial.wrapping_add(1), true, false);
@@ -1903,108 +1987,89 @@ mod tests {
             assert_eq!(harness.muted("virt-source"), Some(false));
         }
 
+        /// An app that shows the camera is cut off by the shell's own executor,
+        /// also one that comes later, and the camera is there for the next one
+        /// when the switch is turned back.
         #[test]
-        fn live_enforcer_destroys_cameras_existing_and_new() {
-            let Some(mut harness) = harness() else {
+        fn live_enforcer_cuts_apps_off_the_camera_and_keeps_it() {
+            let required = std::env::var_os("TUNA_REQUIRE_NATIVE_PRIVACY").is_some();
+            let Some(mut harness) = harness_with(false) else {
+                assert!(!required, "required private PipeWire harness unavailable");
                 return;
             };
+            const STREAM: &str = "Stream/Input/Video";
+            const WAIT: Duration = Duration::from_secs(30);
             let mut tracker = Tracker::default();
             let allowed = PrivacyPolicy::default();
             let camera_off = PrivacyPolicy {
                 camera_disabled: true,
                 ..PrivacyPolicy::default()
             };
+            // The apps that the camera feeds now.
+            let watching = |harness: &Harness| {
+                let state = harness.dump().expect("complete private graph");
+                state.privacy_scan(&camera_off).destroy
+            };
+            // It gives up when WirePlumber doesn't know the camera yet.
+            let app = |harness: &mut Harness, name: &str| {
+                let seen = (0..10).any(|_| {
+                    assert!(harness.gst(&[
+                        "pipewiresrc",
+                        &format!("stream-properties=props,media.role=Camera,node.name={name}"),
+                        "!",
+                        "videoconvert",
+                        "!",
+                        "fakesink",
+                    ]));
+                    harness.wait_for(Duration::from_secs(3), || !watching(harness).is_empty()) || {
+                        // Its next try is another app.
+                        let app = harness.gst_children.pop().expect("the app");
+                        Harness::kill_all(&mut vec![app]);
+                        false
+                    }
+                });
+                assert!(seen, "{name} sees the camera");
+            };
 
-            // A fake camera device (a real graph node published as
-            // `Video/Source`) survives while allowed.
             assert!(harness.gst(&[
                 "videotestsrc",
-                "pattern=black",
+                "is-live=true",
+                "!",
+                "video/x-raw,format=YUY2,width=320,height=240,framerate=15/1",
                 "!",
                 "pipewiresink",
+                "mode=provide",
                 "stream-properties=props,media.class=Video/Source,device.api=v4l2,node.name=fake-camera",
             ]));
-            assert!(harness.wait_for(Duration::from_secs(30), || {
-                !harness
-                    .nodes("Video/Source", Some("fake-camera"))
-                    .is_empty()
-            }));
+            let camera = |harness: &Harness| harness.nodes("Video/Source", Some("fake-camera"));
+            assert!(harness.wait_for(WAIT, || !camera(&harness).is_empty()));
+            let id = camera(&harness);
+            app(&mut harness, "early");
             assert!(
                 harness.settle(&mut tracker, &allowed).is_empty(),
-                "allowed policy keeps the camera node"
-            );
-            assert!(
-                !harness
-                    .nodes("Video/Source", Some("fake-camera"))
-                    .is_empty(),
-                "camera node survives while allowed"
+                "allowed policy leaves it alone"
             );
 
-            // Disable: the existing camera node is destroyed.
-            let actions = harness.settle(&mut tracker, &camera_off);
-            assert!(
-                actions
-                    .iter()
-                    .any(|action| matches!(action, Action::DestroyNode { .. })),
-                "disabling destroys camera nodes, got {actions:?}"
-            );
-            assert!(
-                harness.wait_for(Duration::from_secs(10), || {
-                    harness
-                        .nodes("Video/Source", Some("fake-camera"))
-                        .is_empty()
-                }),
-                "existing camera node is destroyed while disabled"
-            );
+            // Another node by the same id, or another server, isn't touched.
+            let early = watching(&harness)[0];
+            let scan = harness.dump().unwrap().privacy_scan(&camera_off);
+            let (cookie, serial) = (scan.cookie.unwrap(), scan.serials[&early]);
+            let destroy = Action::DestroyNode { node: early };
+            assert!(!harness.native(destroy, cookie, serial.wrapping_add(1)));
+            assert!(!harness.native(destroy, cookie.wrapping_add(1), serial));
+            assert_eq!(watching(&harness), [early]);
 
-            // A camera opened after the policy lands is destroyed
-            // too: newly opened streams cannot bypass it.
-            assert!(harness.gst(&[
-                "videotestsrc",
-                "pattern=black",
-                "!",
-                "pipewiresink",
-                "stream-properties=props,media.class=Video/Source,device.api=v4l2,node.name=fake-camera-2",
-            ]));
-            assert!(harness.wait_for(Duration::from_secs(30), || {
-                !harness
-                    .nodes("Video/Source", Some("fake-camera-2"))
-                    .is_empty()
-            }));
+            let gone = |harness: &Harness, name| harness.nodes(STREAM, Some(name)).is_empty();
+            assert!(!harness.settle(&mut tracker, &camera_off).is_empty());
+            assert!(gone(&harness, "early"), "the app has lost the camera");
+            app(&mut harness, "late");
             harness.settle(&mut tracker, &camera_off);
-            assert!(
-                harness.wait_for(Duration::from_secs(10), || {
-                    harness
-                        .nodes("Video/Source", Some("fake-camera-2"))
-                        .is_empty()
-                }),
-                "newly opened camera node is destroyed while disabled"
-            );
+            assert!(gone(&harness, "late"), "one that comes later loses it too");
+            assert_eq!(camera(&harness), id, "the camera itself stays");
 
-            // Explicit restore: a fresh camera node survives.
-            harness.settle(&mut tracker, &allowed);
-            assert!(harness.gst(&[
-                "videotestsrc",
-                "pattern=black",
-                "!",
-                "pipewiresink",
-                "stream-properties=props,media.class=Video/Source,device.api=v4l2,node.name=fake-camera-3",
-            ]));
-            assert!(harness.wait_for(Duration::from_secs(30), || {
-                !harness
-                    .nodes("Video/Source", Some("fake-camera-3"))
-                    .is_empty()
-            }));
-            assert!(
-                harness.settle(&mut tracker, &allowed).is_empty(),
-                "restored policy destroys nothing"
-            );
-            assert!(
-                !harness
-                    .nodes("Video/Source", Some("fake-camera-3"))
-                    .is_empty(),
-                "camera node survives after restore"
-            );
+            app(&mut harness, "again");
+            assert!(harness.settle(&mut tracker, &allowed).is_empty());
+            assert!(!gone(&harness, "again"));
         }
     }
 }

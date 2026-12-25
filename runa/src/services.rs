@@ -5,7 +5,7 @@
 //! when it says something changed. What the state means (which networks are
 //! listed, what a click does, which icon shows) is the GTK shell's own code.
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -26,6 +26,7 @@ use crate::logic::{
     self, AccessPoint, BtDevice, WifiNetwork, WifiSecurity, WiredAction, WiredConnection,
     WiredDevice, WiredRow,
 };
+use crate::privacy_enforcer::Enforcer;
 use crate::session::{Cmd, Level, Quick, QuickMenu, QuickRow};
 use crate::shortcuts::Change;
 use crate::sound_feedback::{self, Stream};
@@ -150,6 +151,8 @@ pub struct Services {
     volume: Slide,
     microphone: Slide,
     brightness: Slide,
+    /// The microphone, camera and sound switches of Settings. Set once this exists.
+    privacy: OnceCell<Rc<Enforcer>>,
 }
 
 #[derive(Default)]
@@ -179,6 +182,16 @@ impl Services {
             volume: Slide::default(),
             microphone: Slide::default(),
             brightness: Slide::default(),
+            privacy: OnceCell::new(),
+        });
+        services.privacy.get_or_init(|| {
+            let s = Rc::downgrade(&services);
+            // One session's: PipeWire goes with it.
+            let memory = glib::user_runtime_dir().join("runa-tuna-muted");
+            Enforcer::start(Some(memory), move |policy| match s.upgrade() {
+                Some(s) => s.state.borrow().audio.privacy_scan(policy),
+                None => Default::default(),
+            })
         });
         let s = services.clone();
         s.read_backlight();
@@ -1354,7 +1367,7 @@ async fn follow_pipewire(s: &Rc<Services>, heard: &mut bool) -> Option<()> {
         let new = {
             let state = &mut *s.state.borrow_mut();
             match state.audio.feed(&bytes) {
-                Ok(false) => false,
+                Ok(false) => continue,
                 Ok(true) => {
                     let sound = state.audio.snapshot();
                     sound_feedback::set_sink_running(sound.sink_running);
@@ -1372,6 +1385,7 @@ async fn follow_pipewire(s: &Rc<Services>, heard: &mut bool) -> Option<()> {
                 }
             }
         };
+        s.privacy.get().into_iter().for_each(|p| p.enforce());
         if new {
             // Only once: other programs may be louder, as in GNOME.
             if !*heard && s.state.borrow().sound.sink.is_some() {

@@ -530,6 +530,8 @@ fn run(
     watch_battery(&core);
     #[cfg(not(test))]
     start_screen_time(&core);
+    // It ends with the process.
+    let _ = crate::privacy_portal::start();
     watch_shortcuts(&core);
     join_session_bus(&core);
     tick_clock(&core);

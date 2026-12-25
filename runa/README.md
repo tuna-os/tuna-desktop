@@ -20,8 +20,8 @@ Settings leaves the app grid. `cargo build` makes both programs, with one copy o
 
 ## Run it
 
-It needs Rust 1.99, GLib's headers, `libxkbcommon-x11`, a Vulkan driver (Mesa's lavapipe will do),
-and the Adwaita icons and Adwaita Sans font.
+It needs Rust 1.99, the headers of GLib and PipeWire, libclang, `libxkbcommon-x11`, a Vulkan driver
+(Mesa's lavapipe will do), and the Adwaita icons and Adwaita Sans font.
 
 ```sh
 cargo build -p tuna-compositor         # in the repository's root
@@ -67,7 +67,7 @@ runa/locks target/debug runa/target/debug/runa-tuna       # tries to get past th
 runa/prompts target/debug runa/target/debug/runa-tuna     # passwords and permission
 runa/policy target/debug runa/target/debug/runa-tuna      # when it locks, and what an administrator allows
 runa/leaving target/debug runa/target/debug/runa-tuna     # switching users, and what a restart asks
-runa/wellbeing target/debug runa/target/debug/runa-tuna   # screen time, breaks
+runa/wellbeing target/debug runa/target/debug/runa-tuna   # screen time, breaks, microphone and camera switches
 runa/methods target/debug runa/target/debug/runa-tuna     # passwords beside an input method
 runa/settings target/debug runa/target/debug/runa-tuna    # with Tuna Settings
 runa/fallback target/debug runa/target/debug/runa-tuna    # a computer without Vulkan
