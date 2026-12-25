@@ -58,7 +58,7 @@ Works better than ADR 0018 expected:
   the worst in 5.7%. What's left is mostly the edges of letters.
 - **Menus from the bar.** Rune can't open them, but a patch to it does. It is kept in rune-adwaita.
 - **Accessibility tree.** Everything, open menus included, can be found and pressed by role and
-  name (`runa/accessible`). Orca itself wasn't tried.
+  name (`runa/accessible`), and Orca reads it (`runa/speech`).
 - **Lock screen.** Rune has a client for it. A crash leaves the session locked (`runa/locks`).
 - **On an AMD GPU** (Radeon 8060S, the latest run) it needs about 30% less memory than the GTK shell.
   For the overview it uses about a fifth more CPU time and a little less GPU time, and the compositor
@@ -72,10 +72,9 @@ Still in the way:
   the Rune commit it read). A fix therefore has to come from Rune, not from this repository. The
   pictures compared here were drawn by Mesa's software Vulkan.
 - **Rune has no releases and takes no pull requests.** The popup patch has to be carried.
-- **Icons with text in them are drawn without it**, so XTerm's, which is only text, is blank.
 - **The lock screen and the password dialogs need a security review** before Runa can be anyone's usual session. Ohio offers it before that, as an extra one marked experimental, because the owner asked for it.
 
-Not measured: frame times, Orca, IBus, and GPUs other than AMD's.
+Not measured: GPUs other than AMD's.
 
 ## Alternatives
 

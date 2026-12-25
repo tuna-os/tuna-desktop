@@ -113,7 +113,8 @@ before is back. `runa/methods` checks it with an input method that composes into
   field IBus still hears each key and hands it back, as in GNOME. If it doesn't answer when it is
   told to, it keeps the input method it had
 - As no text input is on, the on-screen keyboard doesn't come by itself over Runa's own password
-  fields
+  fields. The [lock screen](lock-screen.md#what-is-on-it) draws one of its own, which edits its field
+  and sends nothing anywhere
 
 ## Not there
 

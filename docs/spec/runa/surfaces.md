@@ -24,8 +24,8 @@ shortcuts. "Missing" is against `tuna-shell-gtk`.
 | Buttons of a tablet | The picture of its pad with what each button does, and choosing that, from Settings and from the pad (`runa/src/pad_osd.rs`) | Not tried with a tablet |
 | Input source switcher | Super+Space and Shift+Super+Space, with each source's short name | |
 | Input methods | IBus engines as sources, candidates with paging, at the text cursor, what the engine offers in the input source menu and its mode in the top bar | |
-| On-screen keyboard | GNOME's layouts, shift and its lock, more characters, emoji, input sources, the edge swipe; [word suggestions](#word-suggestions), which the GTK shell doesn't have | On the lock screen |
-| Lock screen | Clock, password, messages, one per monitor, [the time a parent allows](#screen-time-and-breaks) | [Security review](lock-screen.md), power menu, login options, notifications |
+| On-screen keyboard | GNOME's layouts, shift and its lock, more characters, emoji, input sources, the edge swipe; [word suggestions](#word-suggestions), which the GTK shell doesn't have; on the [lock screen](lock-screen.md#what-is-on-it) without them | |
+| Lock screen | Clock, password and [the other ways to log in](lock-screen.md#what-is-on-it), messages, notifications, players, the bar with its menus, swiping, the on-screen keyboard, one per monitor, [the time a parent allows](#screen-time-and-breaks), [Log in as another user](#leaving) | [Security review](lock-screen.md) |
 | Passwords and permission | polkit, networks, keyrings, encrypted drives and mounts, location, shortcuts | [Security review](prompts.md), the user's picture |
 
 While IBus runs, characters that the current layout has no key for (accented letters under a key,
@@ -240,8 +240,8 @@ shell translates.
   looks GNOME's up for everybody else.
 - What GNOME has no text for stays in English, such as Printers, Updates, Caffeine, window layouts
   and the editor of quick settings.
-- The lock screen and the questions for passwords are in English until their
-  [security review](prompts.md).
+- The questions for passwords, and the lock screen but for its menus and login options, are in
+  English until their [security review](prompts.md).
 
 ## Dictation
 
@@ -282,6 +282,10 @@ battery may not last for that. Logging out names the user.
 While Alt is held, Boot Options is in the place of Restart, if logind says that the computer can show
 the menu of its boot loader (`CanRebootToBootLoaderMenu`). It is asked for each dialog. The press has
 logind show the menu for a minute at the next start (`SetRebootToBootLoaderMenu`), and then restarts.
+
+The question of the lock screen has the button "Log in as another user" by the same rule, and with
+`user-switch-enabled`. It goes to the login screen, puts the question away and leaves the session
+locked.
 
 The rules, and what is asked of logind, AccountsService, GDM and gnome-software, are the GTK shell's
 files (`user_switch.rs` and `end_session.rs` in `crates/shell-gtk/src`). `runa/leaving` checks all of

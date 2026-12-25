@@ -23,7 +23,7 @@ adw = { package = "rune-adwaita", git = "https://github.com/hanthor/rune-adwaita
 # The settings app, built with the shell as src/bin/tuna-settings.rs.
 tuna-settings = { git = "https://github.com/hanthor/rune-adwaita", rev = "fee4bcd211c7d0fb5a2825c6c03e74eef1cd5a32" }
 tuna-agent = { path = "../crates/agent" }
-tuna-auth-prompt = { path = "../crates/auth-prompt" }
+tuna-auth-prompt = { path = "../crates/auth-prompt", features = ["parts"] }
 tuna-backlight = { path = "../crates/backlight" }
 tuna-background = { path = "../crates/background" }
 tuna-extension = { path = "../crates/extension" }

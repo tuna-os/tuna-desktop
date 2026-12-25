@@ -195,13 +195,13 @@ impl<T: 'static> Surface<T> {
         std::iter::from_fn(|| self.sent.try_recv().ok()).collect()
     }
 
-    fn answers(&self) -> Vec<Typed> {
+    pub(crate) fn answers(&self) -> Vec<Typed> {
         let answers = std::iter::from_fn(|| self.answers.try_recv().ok());
         answers.map(Typed::from).collect()
     }
 
     /// What a click answers, without a command.
-    fn click_to_answer(&mut self, key: &str) -> Vec<Typed> {
+    pub(crate) fn click_to_answer(&mut self, key: &str) -> Vec<Typed> {
         assert_eq!(self.click(key), []);
         self.answers()
     }
@@ -858,7 +858,7 @@ pub(crate) fn locked(lock: LockView) -> Session {
     }
 }
 
-fn asked() -> LockView {
+pub(crate) fn asked() -> LockView {
     LockView {
         prompt: true,
         ..Default::default()
@@ -871,7 +871,9 @@ pub(crate) fn lock_screen(view: LockView) -> Surface<LockScreen> {
         screen.set(session);
         screen
     };
-    Surface::new(make, lock::view, (1280.0, 800.0), locked(view))
+    let mut surface = Surface::new(make, lock::view, (1280.0, 800.0), locked(view));
+    surface.runtime.on_key = Some(lock::key);
+    surface
 }
 
 impl Surface<LockScreen> {
@@ -893,8 +895,13 @@ impl Surface<LockScreen> {
         self.settle();
     }
 
+    /// Whether something gets the keys.
     pub(crate) fn follow(&mut self, view: LockView) -> bool {
-        let focus = self.runtime.state.set(Arc::new(locked(view)));
+        self.turn(locked(view)).is_some()
+    }
+
+    pub(crate) fn turn(&mut self, s: Session) -> Option<String> {
+        let focus = self.runtime.state.set(Arc::new(s));
         self.redraw();
         focus
     }
@@ -902,6 +909,19 @@ impl Surface<LockScreen> {
 
 fn answer(text: &str) -> Vec<Typed> {
     vec![Typed::Unlock(text.into())]
+}
+
+#[test]
+fn another_user_can_log_in_from_the_question() {
+    let alone = lock_screen(asked());
+    assert!(!alone.read().contains("Log in as another user"));
+    let with = LockView {
+        other_user: true,
+        ..asked()
+    };
+    let mut s = lock_screen(with);
+    assert!(s.read().contains("Log in as another user"));
+    assert_eq!(s.click("other-user"), [Cmd::OtherUser]);
 }
 
 #[test]
@@ -1048,12 +1068,12 @@ fn a_parent_answers_over_the_lock_screen() {
     let mut s = lock_screen(asked());
     s.early("hunter2");
     s.commands();
-    assert!(s.follow(over(Some(authentication(3)), asked())));
-    assert_eq!(s.runtime.state.first(), "field-0");
+    let first = s.turn(locked(over(Some(authentication(3)), asked())));
+    assert_eq!(first.as_deref(), Some("field-0"));
     let read = s.read();
     assert!(read.contains("Change the time"), "{read}");
     s.runtime
-        .update(|l, tx| tx.focus_when_shown(l.first(), true));
+        .update(|_, tx| tx.focus_when_shown("field-0", true));
     s.settle();
     s.press(Key::Text("p".into()));
     assert_eq!(s.press_to_answer(Key::Enter), reply(3, &["p"], false));
@@ -1065,8 +1085,12 @@ fn a_parent_answers_over_the_lock_screen() {
     assert!(!s.runtime.state.key(&key, true));
     assert_eq!(s.press(Key::Escape), [Cmd::Refuse(3)]);
     s.press(Key::Text("p".into()));
-    assert!(s.follow(asked()), "the question has the keys again");
-    assert_eq!(s.runtime.state.first(), "answer");
+    let back = s.turn(locked(asked()));
+    assert_eq!(
+        back.as_deref(),
+        Some("answer"),
+        "the question has the keys again"
+    );
     s.commands();
     assert_eq!(s.click_to_answer("submit"), answer("hunter2"));
     // Another one starts empty.

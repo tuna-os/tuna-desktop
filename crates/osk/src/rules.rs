@@ -160,6 +160,28 @@ pub fn keyboard_enabled(setting: bool, touch_auto: bool) -> bool {
     setting || touch_auto
 }
 
+/// An edit of the prompt from its keyboard.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PromptEdit {
+    Insert(String),
+    Backspace,
+    Activate,
+}
+
+/// What a prompt's keyboard does to its prompt: insert committed text,
+/// delete on BackSpace, submit on Enter; every other key (and the
+/// modifiers, which a password ignores) does nothing.
+pub fn prompt_edit(effect: &Effect) -> Option<PromptEdit> {
+    match effect {
+        Effect::Commit { text, .. } => Some(PromptEdit::Insert(text.clone())),
+        Effect::Keyval(KEYVAL_BACKSPACE)
+        | Effect::KeyvalPress(KEYVAL_BACKSPACE)
+        | Effect::ToggleDelete(true) => Some(PromptEdit::Backspace),
+        Effect::Keyval(KEYVAL_RETURN | KEYVAL_KP_ENTER) => Some(PromptEdit::Activate),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -303,5 +325,38 @@ mod tests {
         for local in [Effect::Hide, Effect::LanguageMenu, Effect::ToggleEmoji] {
             assert!(compositor_input(local).is_empty());
         }
+    }
+
+    #[test]
+    fn the_prompt_keyboard_only_edits_its_prompt() {
+        assert_eq!(
+            prompt_edit(&Effect::Commit {
+                text: "a".into(),
+                modifiers: vec![0xffe3],
+            }),
+            Some(PromptEdit::Insert("a".into()))
+        );
+        assert_eq!(
+            prompt_edit(&Effect::Keyval(KEYVAL_BACKSPACE)),
+            Some(PromptEdit::Backspace)
+        );
+        assert_eq!(
+            prompt_edit(&Effect::KeyvalPress(KEYVAL_BACKSPACE)),
+            Some(PromptEdit::Backspace)
+        );
+        assert_eq!(prompt_edit(&Effect::KeyvalRelease(KEYVAL_BACKSPACE)), None);
+        // The delete key: one character when it goes down, none on release.
+        assert_eq!(
+            prompt_edit(&Effect::ToggleDelete(true)),
+            Some(PromptEdit::Backspace)
+        );
+        assert_eq!(prompt_edit(&Effect::ToggleDelete(false)), None);
+        assert_eq!(
+            prompt_edit(&Effect::Keyval(KEYVAL_RETURN)),
+            Some(PromptEdit::Activate)
+        );
+        // Arrows, Tab and the rest never leave the prompt.
+        assert_eq!(prompt_edit(&Effect::Keyval(0xff51)), None);
+        assert_eq!(prompt_edit(&Effect::Keyval(0xff09)), None);
     }
 }
