@@ -618,11 +618,12 @@ popover.keyboard-subkeys > contents {
   background-color: #000000;
   border-color: #171717;
 }
-/* GNOME's language menu is a popup menu, drawn as the panel menus. */
+/* GNOME's language menu is a popup menu, drawn as the panel menus: its
+   shadow too is made clear, not removed, with style.css's extent. */
 popover.osk-language-popup > contents {
   background-color: #1a1a1a;
   border-color: rgba(255, 255, 255, 0.5);
-  box-shadow: none;
+  box-shadow: 0 0 12px 0 transparent;
 }
 popover.osk-language-popup button:hover {
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.4);

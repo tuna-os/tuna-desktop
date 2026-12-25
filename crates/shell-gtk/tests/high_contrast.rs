@@ -803,7 +803,14 @@ fn high_contrast_restyles_shell_surfaces_and_back() {
         let place = contents.compute_bounds(popover).expect("allocated");
         [place.x(), place.y(), place.width(), place.height()]
     };
-    let menu_places = || [place(&menu, &popover), place(&pad_menu, &pad_popover)];
+    let menu_places = || {
+        [
+            place(&menu, &popover),
+            place(&pad_menu, &pad_popover),
+            place(&subkeys_menu, &subkeys),
+            place(&language_menu, &language),
+        ]
+    };
     let places_off = menu_places();
     let line_off = separator();
     let (text_off, dash_line_off) = (text_look(), dash_separator());
@@ -1002,6 +1009,9 @@ fn high_contrast_restyles_shell_surfaces_and_back() {
             }
         }
     }
+    // Their anchors would otherwise be finalised with them still attached.
+    subkeys.unparent();
+    language.unparent();
     for window in windows {
         window.destroy();
     }
