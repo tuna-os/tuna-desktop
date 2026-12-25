@@ -1084,6 +1084,50 @@ fn a_stand_in_goes_when_its_item_goes_or_becomes_a_file() {
 }
 
 #[test]
+fn a_folder_made_for_a_stand_in_does_not_block_a_later_remote_file() {
+    for item in ["docs/a.gdoc", "docs/old/a.gdoc"] {
+        let f = Fixture::new(&[(item, "bytes")]);
+        f.remote.set_web_only(item);
+        f.sync();
+        f.remote.remove(item);
+        f.remote.write("docs", "theirs");
+        f.sync();
+        f.pin("docs").unwrap();
+        assert_eq!(f.read("docs"), "theirs", "{item}");
+    }
+}
+
+#[test]
+fn a_folder_of_stand_ins_goes_with_its_remote_folder() {
+    let f = Fixture::new(&[("docs/old/a.gdoc", "bytes"), ("keep/b.gdoc", "bytes")]);
+    for item in ["docs/old/a.gdoc", "keep/b.gdoc"] {
+        f.remote.set_web_only(item);
+    }
+    f.sync();
+    f.write("keep/mine.txt", "mine");
+    f.remote.remove("docs/old/a.gdoc");
+    f.remote.remove("keep/b.gdoc");
+    f.sync();
+    assert_eq!(f.names(), ["keep"]);
+    assert_eq!(f.read("keep/mine.txt"), "mine");
+}
+
+/// The stand-in may be gone before its folder is: an empty folder where the
+/// remote has a file goes too.
+#[test]
+fn an_empty_folder_in_the_place_of_a_remote_file_is_removed() {
+    let f = Fixture::new(&[("docs/old/a.gdoc", "bytes")]);
+    f.remote.set_web_only("docs/old/a.gdoc");
+    f.sync();
+    fs::remove_file(f.local("docs/old/a.gdoc.tuna-web")).unwrap();
+    f.remote.remove("docs/old/a.gdoc");
+    f.remote.write("docs", "theirs");
+    f.sync();
+    f.pin("docs").unwrap();
+    assert_eq!(f.read("docs"), "theirs");
+}
+
+#[test]
 fn a_stand_in_stays_while_the_listing_fails() {
     let f = web_only();
     f.remote.remove("a.gdoc");

@@ -42,6 +42,8 @@ pub enum ItemState {
     /// The last sync failed for a reason other than being offline, or a local
     /// file is in the place of a web-only item.
     Error,
+    /// A folder of the remote that is not on disk. No file can take its name.
+    Folder,
 }
 
 /// The state of a whole drive. The first that applies is the drive's, and the
@@ -251,6 +253,8 @@ pub struct Drive {
     operation: Mutex<Option<Store>>,
     /// Never held during a transfer, so states can be read meanwhile.
     records: Mutex<Records>,
+    /// The folders of the last listing, none before the first.
+    remote_folders: Mutex<BTreeSet<RelPath>>,
     rejected_store: Option<PathBuf>,
     /// New local files are not uploaded. Changed only by an operation.
     held: AtomicBool,
@@ -318,6 +322,7 @@ impl Drive {
             engine,
             operation: Mutex::default(),
             records: Mutex::default(),
+            remote_folders: Mutex::default(),
             found_held: Mutex::default(),
             rejected_store: None,
             paused: AtomicBool::default(),
@@ -426,6 +431,8 @@ impl Drive {
     }
 
     /// The state of a file, noticing a local change since the last sync.
+    /// [`ItemState::Folder`] for a folder of the last listing with nothing
+    /// local at its path.
     pub fn state(&self, path: &str) -> Result<ItemState, DriveError> {
         let path = parse(path)?;
         if self.stood_for(&path).is_some() {
@@ -435,6 +442,7 @@ impl Drive {
         match (lock(&self.records).get(&path), local) {
             (Some(record), local) => Ok(record.state(local)),
             (None, Ok(Some(_))) => Ok(ItemState::Syncing),
+            (None, Ok(None)) if lock(&self.remote_folders).contains(&path) => Ok(ItemState::Folder),
             (None, Ok(None)) => Err(DriveError::NotFound),
             (None, Err(error)) => Err(error.into()),
         }
@@ -728,8 +736,10 @@ impl Drive {
     }
 
     /// Removes the stand-ins that a listing shows to be out of date, and adds
-    /// those that are missing. Best effort: one that cannot be made or removed
-    /// fails nothing.
+    /// those that are missing. So that no folder made for one is in the way of
+    /// a later file, empty folders go too: those of a removed stand-in that the
+    /// remote no longer has, and any where it has a file. Best effort: what
+    /// cannot be made or removed fails nothing.
     fn place_stand_ins(&self, listing: &Listing, sink: Sink) {
         let taken = |path: &RelPath| listing.files.contains(path) || listing.folders.contains(path);
         if !listing.partial {
@@ -738,9 +748,24 @@ impl Drive {
                     continue;
                 };
                 let wanted = listing.web_only.contains(&item) && !taken(&path);
-                if !wanted && self.is_stand_in(&path) {
-                    let _ = self.remove(&path, &stand_in_digest(), sink);
+                if !wanted
+                    && self.is_stand_in(&path)
+                    && matches!(self.remove(&path, &stand_in_digest(), sink), Ok(true))
+                {
+                    let parents: Vec<_> = path.parents().collect();
+                    // Innermost first, up to the first one that stays.
+                    for folder in parents.iter().rev() {
+                        if listing.folders.contains(folder)
+                            || !self.tree.remove_empty_folders(folder)
+                        {
+                            break;
+                        }
+                    }
                 }
+            }
+            // Also if the stand-in went before the remote folder did.
+            for path in &listing.files {
+                self.tree.remove_empty_folders(path);
             }
         }
         for path in listing.web_only.iter().filter_map(RelPath::stand_in) {
@@ -907,6 +932,7 @@ impl Drive {
         let failed = !matches!(result, Ok(_) | Err(EngineError::Offline));
         self.listing_failed.store(failed, Ordering::Relaxed);
         let listing = result?;
+        lock(&self.remote_folders).clone_from(&listing.folders);
         self.place_stand_ins(&listing, sink);
         Ok(listing)
     }

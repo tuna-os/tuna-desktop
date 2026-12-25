@@ -363,6 +363,35 @@ impl Tree {
         Ok(())
     }
 
+    /// Removes the folder at `path` if it holds nothing but empty folders, so
+    /// that no content can be lost. Says whether it is gone.
+    pub fn remove_empty_folders(&self, path: &RelPath) -> bool {
+        let removed = || -> io::Result<()> {
+            let parent = self.folder(path, false)?;
+            self.remove_empty_below(&parent, path.split().1, 0)
+        };
+        removed().is_ok()
+    }
+
+    fn remove_empty_below(&self, parent: &OwnedFd, name: &str, depth: usize) -> io::Result<()> {
+        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let folder = openat(parent, name, flags, Mode::empty())?;
+        if depth >= MAX_DEPTH || fstat(&folder)?.st_dev != self.device {
+            return Err(io::Error::other("the folder is left alone"));
+        }
+        for entry in Dir::read_from(&folder)? {
+            let entry = entry?;
+            let below = entry.file_name();
+            if !matches!(below.to_bytes(), b"." | b"..") {
+                // Anything but a folder ends this.
+                let below = below.to_str().map_err(io::Error::other)?;
+                self.remove_empty_below(&folder, below, depth + 1)?;
+            }
+        }
+        // Fails if something appeared meanwhile.
+        Ok(unlinkat(parent, name, AtFlags::REMOVEDIR)?)
+    }
+
     /// Finds the regular files below the root, without following a symlink,
     /// opening anything but folders or entering another file system. What
     /// cannot be used is a problem in the result and does not stop the scan;

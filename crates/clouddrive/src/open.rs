@@ -39,6 +39,8 @@ pub async fn open(path: &Path) -> Result<(), NotOpened> {
 }
 
 async fn launch(session: &Connection, path: &Path) -> Option<()> {
+    // The service knows a drive by its resolved, absolute root.
+    let path = path.canonicalize().ok()?;
     let service = Proxy::new(session, service::NAME, service::PATH, service::INTERFACE);
     let url: String = service
         .await

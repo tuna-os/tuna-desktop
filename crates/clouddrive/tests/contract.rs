@@ -438,6 +438,7 @@ fn open_with_fake_gio(session: &Session, path: &str) -> (ExitStatus, String, Opt
     let search = std::env::var("PATH").unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_tuna-clouddrive"))
         .args(["open", path])
+        .current_dir(&session.root)
         .env("PATH", format!("{}:{search}", bin.display()))
         .env("DBUS_SESSION_BUS_ADDRESS", &session.bus.address)
         .output()
@@ -471,6 +472,10 @@ fn a_stand_in_opens_in_the_browser_over_the_bus() {
     assert!(status.success(), "{errors}");
     assert_eq!(opened.unwrap(), format!("open\n{url}\n"));
     assert_eq!(errors, "");
+    // A path relative to the current folder names the same file.
+    let (status, errors, opened) = open_with_fake_gio(&session, "docs/a.gdoc.tuna-web");
+    assert!(status.success(), "{errors}");
+    assert_eq!(opened.unwrap(), format!("open\n{url}\n"));
     // Nothing was downloaded.
     assert_eq!(session.remote.fetches(), 0);
     assert_eq!(
@@ -659,7 +664,7 @@ fn the_files_menu_lists_shares_over_the_bus() {
 
 #[test]
 fn the_files_menu_sends_a_file_into_a_drive_over_the_bus() {
-    let session = Session::start(&[("taken.txt", "theirs")]);
+    let session = Session::start(&[("taken.txt", "theirs"), ("photos/a.jpg", "theirs")]);
     let outside = tempfile::tempdir().unwrap();
     let manifest = env!("CARGO_MANIFEST_DIR");
     let send = |name: &str| {
@@ -693,9 +698,14 @@ fn the_files_menu_sends_a_file_into_a_drive_over_the_bus() {
     let refused = send("taken.txt");
     assert!(refused.contains("already taken"), "{refused}");
     assert_eq!(entries(Path::new(&session.root)), 0);
+    // So is the name of a folder that is only online.
+    assert_eq!(session.state("photos"), "folder");
+    let refused = send("photos");
+    assert!(refused.contains("already taken"), "{refused}");
+    assert_eq!(entries(Path::new(&session.root)), 0);
 
     let said = send("new.txt");
-    assert!(said.contains("will upload at a later sync"), "{said}");
+    assert!(said.contains("uploads at a later sync"), "{said}");
     assert_eq!(session.remote.read("new.txt"), None);
     assert_eq!(entries(Path::new(&session.root)), 1);
 

@@ -50,7 +50,7 @@ interface `org.tuna.CloudDrive1`. Paths are absolute local paths in UTF-8.
 | Member | Signature | Meaning |
 | --- | --- | --- |
 | `ListFolders` | `() → a(ss)` | Each drive's name and local root |
-| `GetState` | `s → s` | `online-only`, `syncing`, `synced`, `web-only` or `error` |
+| `GetState` | `s → s` | `online-only`, `syncing`, `synced`, `web-only` or `error` of a file; `folder` for a folder of the last listing that is not on disk |
 | `Pin` | `s → ()` | Sync the file now and keep it on this device |
 | `FreeUpSpace` | `s → ()` | Drop the pin and the local content |
 | `GetWebUrl` | `s → s` | The `https` address of the file's page on the service |
@@ -421,6 +421,10 @@ above.
   fail with `WebOnly`.
 - A folder that holds only stand-ins, and folders of them, counts as empty, so it
   does not make a drive without a store hold local files.
+- So that a folder made for a stand-in does not block a later file of its name, a
+  complete listing removes empty folders: those a removed stand-in leaves where
+  the remote has no folder any more, and any where the remote has a file. Only a
+  folder with nothing but empty folders in it is removed, whoever made it.
 
 *Opening by default.* `share/mime/packages/org.tuna.CloudDrive.xml` names
 `*.tuna-web` as `application/x-tuna-web-item`, and the hidden entry
@@ -433,7 +437,9 @@ the address or the error. The .deb, Arch and Fedora packages install both files.
 - Limits: the only real engine (WebDAV) reports no web-only items yet, so no
   stand-in appears for a real account. This has **not been tried in a running
   Nautilus**. Version History and Sharing on a stand-in find no file. A folder
-  made for a stand-in stays after it is removed. A copy of a stand-in under
+  made for a stand-in can stay, empty, if the stand-in was removed while the
+  remote still had the folder: a drive that lost its store then holds local
+  files. A copy of a stand-in under
   another name in the drive is removed by the next complete listing.
 
 **Files menu (#1979).** `share/nautilus-python/extensions/tuna-clouddrive.py`, a
@@ -481,12 +487,22 @@ Sharing to Files, and Send to Cloud Drive for local files. The first two use
 - The files are copied in a thread. Each is written to a new `.goutputstream-*`
   file in the folder, which the drive's scan leaves out, and then hard-linked to
   its name, which never replaces a file; the temporary name is removed, also
-  after a failure. A name is taken if there is a local entry, or if `GetState`
-  knows a file there, as a file that is only online has no local entry. If
-  `GetState` fails otherwise, the file is not copied. Sources are only read.
+  after a failure. A name is taken if there is a local entry of any kind, or if
+  `GetState` knows a file or folder there, as what is only online has no local
+  entry. If `GetState` fails otherwise, the file is not copied. What a drive
+  never uploads is not copied either and counts as failed: a stand-in, and a
+  `.goutputstream-*` or `.tuna-clouddrive-*.tmp` file. Sources are only read.
   Nothing is shared.
+- Limit: `GetState` knows what is only online from the listings since the service
+  started. Before the first successful one, as when offline or paused since the
+  start, such a name passes for free. A file copied over an online-only file is
+  then kept as a conflict copy, and one in the place of an online-only folder
+  fails each sync until it is moved. Nothing is lost, but the person was not told
+  that the name was taken.
 - One notification counts the files copied, those whose name is taken and those
-  that failed, and says that the copied ones will upload at a later sync. No file
+  that failed, and says that the copied ones upload at a later sync unless the
+  drive is holding local files: a drive that does uploads new files only after
+  `AcceptLocalFiles`, and the plugin does not ask whether it does. No file
   name or path is in it or in the log.
 - The .deb, Arch and Fedora packages install the plugin, in
   `/usr/share/nautilus-python/extensions/`; nautilus-python stays optional.
