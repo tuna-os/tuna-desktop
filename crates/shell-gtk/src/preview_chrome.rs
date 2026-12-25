@@ -16,7 +16,10 @@ use std::rc::Rc;
 use gtk::prelude::*;
 use gtk4 as gtk;
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
-use tuna_shell_control::{preview_hover_travel, MotionPolicy, PreviewInfo, PREVIEW_HOVER_GROWTH};
+use tuna_shell_control::{
+    preview_hover_growth_of_grown, preview_hover_travel, MotionPolicy, PreviewInfo,
+    PREVIEW_HOVER_GROWTH,
+};
 
 /// `ICON_SIZE`, `ICON_OVERLAP` and `ICON_TITLE_SPACING`.
 const ICON_SIZE: i32 = 64;
@@ -705,13 +708,13 @@ impl PreviewChrome {
             }
             // The published rect of the hovered preview is already grown:
             // the chrome starts from where it rests.
-            let grown = if hovered == Some(p.window) {
-                PREVIEW_HOVER_GROWTH
+            let (gx, gy) = if hovered == Some(p.window) {
+                preview_hover_growth_of_grown(p.width, p.height)
             } else {
-                0
+                (0, 0)
             };
-            let (x, y) = (p.x + grown, p.y + grown);
-            let (width, height) = (p.width - 2 * grown, p.height - 2 * grown);
+            let (x, y) = (p.x + gx, p.y + gy);
+            let (width, height) = (p.width - 2 * gx, p.height - 2 * gy);
             let offsets = self
                 .travel
                 .borrow()
@@ -1193,12 +1196,21 @@ mod tests {
         let published = PreviewInfo {
             window: 1,
             x: 331,
-            y: 151,
+            y: 152,
             width: 618,
-            height: 466,
+            height: 464,
         };
         // Resting at 336,156 608x456: on its corner, 5 px out and 3 up.
         assert_eq!(published.close_button(), (933, 137, 32, 32));
+        // Portrait, resting at 400,100 456x608: 3 px out and 5 up.
+        let published = PreviewInfo {
+            window: 1,
+            x: 396,
+            y: 95,
+            width: 464,
+            height: 618,
+        };
+        assert_eq!(published.close_button(), (843, 79, 32, 32));
     }
 
     fn offsets(dw: i32, dh: i32, icon: i32) -> Offsets {

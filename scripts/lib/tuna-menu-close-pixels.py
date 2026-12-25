@@ -5,7 +5,9 @@
 GNOME 51's `BoxPointer.close` is, 75 ms in, a quarter opaque, 4.5 px higher
 and 97% of its size about its top centre. `check` predicts that frame from
 Tuna's own frames at 0 ms (the menu) and 150 ms (its background) and fails
-unless the rendered 75 ms frame matches. It compares Tuna with Tuna against
+unless the rendered 75 ms frame matches. The prediction moves the background
+with the menu, so it holds only over a flat one, which both checks require
+(#3112). It compares Tuna with Tuna against
 GNOME's curve values, not with GNOME's pixels.
 
 GNOME 51's `BoxPointer.open` is, 75 ms in, three quarters opaque, 1.5 px
@@ -35,6 +37,9 @@ MARGIN = 16
 # wrong close's. Half means nearer GNOME's frame than the wrong one.
 MAX_MEAN, MAX_RATIO = 2.0, 0.5
 TELLS_APART, MIN_TELLING = 4, 100
+# A flat background: at most this share of the region further than this from
+# its median colour.
+FLAT_LEVEL, MAX_UNFLAT_SHARE = 16, 0.05
 # The 150 ms frame against the one from before the menu opened.
 MAX_LEFT_MEAN, MAX_LEFT_SHARE = 1.0, 0.01
 # Two grabs match with at most this many changed pixels (a blinking caret).
@@ -124,6 +129,19 @@ def menu_region(menu, background, frames):
     return box, region
 
 
+def require_flat(background, region):
+    """Reject a background the predicted frame would be wrong over."""
+    under = background.crop(region)
+    median = tuple(ImageStat.Stat(under).median)
+    share = count(changed(under, Image.new("RGB", under.size, median), FLAT_LEVEL)) / (
+        under.width * under.height)
+    if share > MAX_UNFLAT_SHARE:
+        raise Mismatch(
+            f"the background behind the menu is not flat: {share:.1%} of pixels "
+            f"differ from {median} (max {MAX_UNFLAT_SHARE:.0%}), so no frame "
+            f"can be predicted over it")
+
+
 def match(menu, background, middle, box, region, curve, wrong_curves,
           max_mean, max_ratio):
     """The 75 ms frame `middle` against the `curve` (alpha, dy, scale) of the
@@ -181,6 +199,7 @@ def check(before, menu, middle, gone, top):
                f"{left_share:.2%} of pixels changed (max {MAX_LEFT_SHARE:.0%})")
     if left_mean > MAX_LEFT_MEAN or left_share > MAX_LEFT_SHARE:
         raise Mismatch(f"the 150 ms frame still shows a menu; {summary}")
+    require_flat(gone, region)
 
     report["mean"], report["ratios"], failures, errors = match(
         menu, gone, middle, box, region, (ALPHA, DY, SCALE), WRONG,
@@ -197,6 +216,7 @@ def check_open(closed, middle, rest, top):
     closed, middle, rest = (
         below(image.convert("RGB"), top) for image in (closed, middle, rest))
     box, region = menu_region(rest, closed, "closed and 150 ms")
+    require_flat(closed, region)
     report = {"menu": (box[0], box[1] + top, box[2], box[3] + top)}
     report["mean"], report["ratios"], failures, errors = match(
         rest, closed, middle, box, region, (OPEN_ALPHA, OPEN_DY, OPEN_SCALE),
