@@ -966,7 +966,7 @@ def phase_overview(ctx):
         ctx.input.combo("super")
         time.sleep(1.0)
         if i == 0:
-            shot("overview-open")
+            shot("overview-open" if ctx.phase == "overview" else f"{ctx.phase}-open")
         return True
     counts = flips_per_transition(ctx, step)
     return {"cycles": ctx.args.overview_cycles, **flip_stats(counts)}
@@ -1073,9 +1073,50 @@ def ensure_desktop(ctx):
     return overview_active(ctx)
 
 
+def in_session(ctx, *cmd):
+    """The output of a command run in the session through its user manager."""
+    return run(["systemd-run", "--user", "-M", f"{ctx.args.user}@", "--wait", "--pipe", "--quiet",
+                *ctx.apps.setenv, *cmd]).stdout.strip()
+
+
+def compositor_log():
+    return run(["journalctl", "-b", "--no-pager", "-o", "cat", "-g", "tuna-compositor: overview blur:"],
+               check=False).stdout
+
+
+def overview_blur_off(ctx, sampler):
+    """A control for Tuna only, after every budgeted phase: the overview
+    cycles again without Blur my Shell, to show what the blur costs. The
+    enabled extensions are restored afterwards. `applied` says whether the
+    compositor reported the overview blur off. Never fails the benchmark."""
+    key = ("org.gnome.shell", "enabled-extensions")
+    try:
+        enabled = in_session(ctx, "gsettings", "get", *key)
+        # Empty: the user never set the key, so restoring means resetting.
+        user_value = in_session(ctx, "dconf", "read", "/org/gnome/shell/enabled-extensions")
+        without = [u for u in re.findall(r"'([^']*)'", enabled) if u != "blur-my-shell@aunetx"]
+        try:
+            in_session(ctx, "gsettings", "set", *key, "[" + ", ".join(f"'{u}'" for u in without) + "]"
+                       if without else "@as []")
+            time.sleep(5)
+            lines = compositor_log().strip().splitlines()
+            applied = bool(lines) and lines[-1].endswith("overview blur: None")
+            phase, _ = run_phase(ctx, sampler, "overview-noblur")
+        finally:
+            if user_value:
+                in_session(ctx, "gsettings", "set", *key, enabled)
+            else:
+                in_session(ctx, "gsettings", "reset", *key)
+    except Exception as e:  # noqa: BLE001 - a control, not a measurement the run depends on
+        return {"applied": False, "error": str(e)}
+    return {**phase, "applied": applied}
+
+
 PHASE_FN = {"idle1": phase_idle, "overview": phase_overview, "windows": phase_windows,
             "appgrid": phase_appgrid, "typing": phase_typing,
-            "spinner": phase_spinner, "idle2": phase_idle}
+            "spinner": phase_spinner, "idle2": phase_idle,
+            # Not in PHASES: overview_blur_off runs it.
+            "overview-noblur": phase_overview}
 
 
 # --------------------------------------------------------------- summary ---
@@ -1302,6 +1343,10 @@ def main():
             "cpus": os.cpu_count(), "mem_total_mib": mib(meminfo()["MemTotal"]),
             "boot_to_ready_s": round(entered / 1e6, 3),
         }
+        if desktop == "tuna":
+            version = run(["tuna-compositor", "--version"], check=False).stdout.split()
+            if version:
+                summary["meta"]["tuna_version"] = version[-1]
         # libLLVM is mapped whenever Mesa's gallium megadriver loads, iris
         # included, so it does not mean llvmpipe. A hardware GPU shows as its
         # driver's GEM objects (anon_inode:i915.gem, xe, amdgpu...) mapped
@@ -1364,6 +1409,9 @@ def main():
             print(f"{name}: {phase['seconds']}s desktop cpu {phase['desktop']['cpu_s']}s "
                   f"pss {phase['desktop']['pss_mib']} MiB wakeups/s {phase['desktop'].get('wakeups_per_s')}",
                   flush=True)
+        if desktop == "tuna" and "overview" in phases:
+            print("PHASE overview-noblur", flush=True)
+            summary["controls"] = {"overview_blur_off": overview_blur_off(ctx, sampler)}
         sampler.phase = "done"
         ctx.flips.close()
         (args.out / "processes.json").write_text(json.dumps(processes, indent=1))

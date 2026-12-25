@@ -460,6 +460,51 @@ class Report(unittest.TestCase):
         self.assertLess(out.index("Dakota GNOME"), out.index("Ohio Tuna"))
 
 
+class BlurOffControl(unittest.TestCase):
+    """The blur-off control leaves the session's settings as it found them."""
+
+    def control(self, user_value, phase_error=None, log="overview blur: None\n"):
+        calls = []
+        enabled = "['dash-to-dock@micxgx.gmail.com', 'blur-my-shell@aunetx']"
+
+        def session(ctx, *cmd):
+            calls.append(cmd)
+            if cmd[:2] == ("gsettings", "get"):
+                return enabled
+            if cmd[0] == "dconf":
+                return user_value
+            return ""
+
+        def phase(ctx, sampler, name):
+            calls.append(("phase", name))
+            if phase_error:
+                raise phase_error
+            return {"name": name, "desktop": {"cpu_s": 4.0}}, None
+
+        with mock.patch.object(wl, "in_session", session), mock.patch.object(wl, "run_phase", phase), \
+                mock.patch.object(wl, "compositor_log", lambda: log), mock.patch.object(wl.time, "sleep"):
+            return wl.overview_blur_off(SimpleNamespace(), None), calls, enabled
+
+    def test_measures_without_the_extension_then_restores_a_user_value(self):
+        result, calls, enabled = self.control("['x']")
+        sets = [c for c in calls if c[:2] == ("gsettings", "set")]
+        self.assertEqual(sets[0][-1], "['dash-to-dock@micxgx.gmail.com']")
+        self.assertEqual(sets[-1][-1], enabled)
+        self.assertLess(calls.index(sets[0]), calls.index(("phase", "overview-noblur")))
+        self.assertLess(calls.index(("phase", "overview-noblur")), calls.index(sets[-1]))
+        self.assertTrue(result["applied"])
+        self.assertEqual(result["desktop"]["cpu_s"], 4.0)
+
+    def test_an_unset_key_is_reset_even_when_the_phase_fails(self):
+        result, calls, _ = self.control("", phase_error=RuntimeError("boom"))
+        self.assertEqual(calls[-1], ("gsettings", "reset", "org.gnome.shell", "enabled-extensions"))
+        self.assertIn("boom", result["error"])
+
+    def test_blur_still_on_is_not_applied(self):
+        result, _, _ = self.control("['x']", log="overview blur: Some(OverviewBlur { sigma: 30.0 })\n")
+        self.assertFalse(result["applied"])
+
+
 class Parity(unittest.TestCase):
     def tree(self, d, figures):
         """figures: {label: (idle_cpu, idle_wake, overview_cpu, appgrid_cpu)}"""
@@ -531,6 +576,36 @@ class Parity(unittest.TestCase):
             " | wakeups tuna-ext-tailscale=3000 tuna-compositor=600",
             "TOP idle1 threads: cpu_s tuna-compositor/llvmpipe=1.00 | wakeups tuna-compositor/llvmpipe=90"])
         self.assertEqual(lines.index(top[-1]) + 1, next(i for i, l in enumerate(lines) if l.startswith("SUMMARY")))
+
+    def test_blur_off_control_is_printed_and_never_gates(self):
+        with tempfile.TemporaryDirectory() as d:
+            # The control is far over budget: it must not count.
+            self.tree(d, {"dakota": (1, 2, 10, 2), "ohio": (1, 2, 14, 2)})
+            path = Path(d) / "ohio-1" / "summary.json"
+            j = json.loads(path.read_text())
+            j["meta"] = {"tuna_version": "1.2.3+gabc"}
+            j["controls"] = {"overview_blur_off": {"applied": True, "desktop": {"cpu_s": 90.5},
+                                                   "workload": {"flips_total": 640}}}
+            j["phases"][1]["workload"]["flips_total"] = 770
+            path.write_text(json.dumps(j))
+            r = subprocess.run([sys.executable, str(HERE / "bench_parity.py"), d], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        lines = r.stdout.splitlines()
+        at = next(i for i, l in enumerate(lines) if l.startswith("SUMMARY"))
+        self.assertEqual(lines[at + 1], "CONTROL overview blur off (tuna, not budgeted): cpu_s=90.50"
+                                        " (blur on 14.00) flips=640 (blur on 770) runs=1/1")
+        self.assertIn("tuna_version=1.2.3+gabc", lines[at])
+
+    def test_blur_off_control_that_did_not_apply_gives_no_figures(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.tree(d, {"dakota": (1, 2, 10, 2), "ohio": (1, 2, 10, 2)})
+            path = Path(d) / "ohio-1" / "summary.json"
+            j = json.loads(path.read_text())
+            j["controls"] = {"overview_blur_off": {"applied": False, "desktop": {"cpu_s": 9.0}}}
+            path.write_text(json.dumps(j))
+            r = subprocess.run([sys.executable, str(HERE / "bench_parity.py"), d], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("CONTROL overview blur off (tuna, not budgeted): no valid run (0/1)", r.stdout)
 
     def test_missing(self):
         self.assertEqual(self.run_parity({"dakota": (1, 2, 10, 2)}).returncode, 2)
