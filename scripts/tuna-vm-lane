@@ -1545,7 +1545,8 @@ def require_public_speech_window(start, end, before, after, samples):
 
 def public_speech_tokens(entries):
     # Preserve only fixed public fixture labels, never arbitrary presenter text.
-    labels = {"search", "disks", "take screenshot", "volume", "tuna orca notify"}
+    labels = {"search", "disks", "take screenshot", "volume", "tuna orca notify",
+              "run a command"}
     import re
     found = set()
     for entry in entries:
@@ -2479,7 +2480,8 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
                                 or focus["atspi_owner"] != shell_owner):
                             raise RuntimeError("public navigation changed the original reader/shell authority")
                         roles = {"Search": {"entry", "text"}, "Disks": {"push button"},
-                                 "Take Screenshot": {"push button"}, "Volume": {"slider"}}
+                                 "Take Screenshot": {"push button"}, "Volume": {"slider"},
+                                 "Run a Command": {"entry", "text"}}
                         if label is None or any(node["label"] == label and node["role"] in roles[label] and node["focused"]
                                                 for node in focus["public_controls"]):
                             return actual
@@ -2676,6 +2678,30 @@ def run_lifecycle(qmp, agent, out, serial_path, record, strip_image=None, reconn
                     restore_input()
                     record("V-ORCA-SHELL-NOTIFY", True,
                            "real Notify arrival and physical Super+N banner focus: fixed public summary in original Orca presenter with fresh mixed-sink PCM, banner closed and client input restored")
+
+                    # The dialog's entry takes the keyboard and is named by
+                    # its title. No command is typed and Enter is never sent.
+                    def open_run_dialog():
+                        qmp.keys("alt", "f2")
+                        return public_focus("Run a Command")
+
+                    def close_run_dialog():
+                        qmp.keys("esc")
+                        deadline = time.monotonic() + 8
+                        while time.monotonic() < deadline:
+                            controls = public_focus()["focus"]["public_controls"]
+                            if not any(node["label"] == "Run a Command" for node in controls):
+                                return
+                            time.sleep(0.1)
+                        raise RuntimeError("physical Escape did not close the Run a Command dialog")
+
+                    try:
+                        public_capture("orca-run-dialog", "run a command", open_run_dialog)
+                    finally:
+                        close_run_dialog()
+                    restore_input()
+                    record("V-ORCA-SHELL-DIALOG", True,
+                           "physical Alt+F2 focuses the Run a Command entry, its fixed title in the original Orca presenter with fresh mixed-sink PCM; no command typed; Escape closes it and client input restored")
                 finally:
                     with open(os.path.join(evidence, "orca-shell-navigation-observations.json"), "w") as stream:
                         json.dump({"shell": shell_identity, "shell_owner": shell_owner, "observations": navigation}, stream, indent=2)
