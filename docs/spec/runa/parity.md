@@ -92,7 +92,9 @@ What is left:
   difference in the bar, messages, dialogs and labels, and more of it on Ubuntu 26.04, where CI runs,
   than with an older GTK. It takes a setting in Rune to end it.
 - **Labels** in the app grid are cut off a letter or two later.
-- **XTerm's icon** is made of text, which Rune leaves out of icons.
+- **XTerm's icon** is made of text, which Rune leaves out of icons
+  ([report](rune-issues.md)). Runa shows another one in its place: a hicolor PNG, XTerm's own icon
+  or the generic one (`runa/src/app_icons.rs`), so it isn't GNOME's picture.
 - **Menus of apps:** the GTK shell marks the rows of a menu opened with the pointer. The menu of
   hover clicks is compared without its first row for that reason.
 - **The lock screen's clock:** a 1 is as wide as other digits in the GTK shell only, so `lock` is
