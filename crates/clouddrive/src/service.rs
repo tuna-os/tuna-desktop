@@ -23,8 +23,8 @@ use zbus::object_server::SignalEmitter;
 use zbus::Connection;
 
 use crate::conditions::Watch;
-use crate::drive::{Drive, DriveError, Event, ItemState, Overall, Sink};
-use crate::engine::{Access, EngineError, ListedShare, Share, ShareKind, Version};
+use crate::drive::{Drive, DriveError, Event, ItemState, Overall, ShareRequest, Sink};
+use crate::engine::{Access, EngineError, ListedShare, Share, ShareKind, Sharee, Version};
 use crate::pause::{Conditions, Pause, Reason};
 use crate::schedule::{Alarm, Quiet, Schedule, Woken};
 
@@ -96,6 +96,17 @@ pub enum Error {
     Offline(String),
     HeldChanged(String),
     UnsyncedChanged(String),
+    /// The person did not confirm a share change. Not returned yet.
+    Declined(String),
+    /// Another share change is being confirmed. Not returned yet.
+    Busy(String),
+    /// Nobody can be asked to confirm a share change.
+    NoConfirmation(String),
+    /// What was to be confirmed changed. Not returned yet.
+    Changed(String),
+    UnsupportedShare(String),
+    /// The server may hold a share that was not confirmed. Not returned yet.
+    CheckShare(String),
     Failed(String),
 }
 
@@ -104,7 +115,9 @@ impl From<DriveError> for Error {
         let text = error.to_string();
         match error {
             DriveError::InvalidPath => Self::InvalidPath(text),
-            DriveError::NotFound => Self::NotFound(text),
+            DriveError::NotFound | DriveError::NoShare => Self::NotFound(text),
+            DriveError::UnsupportedShare => Self::UnsupportedShare(text),
+            DriveError::InvalidRequest => Self::Failed(text),
             DriveError::Unsynced => Self::UnsyncedChanges(text),
             DriveError::NoWebUrl => Self::NoWebUrl(text),
             DriveError::NoVersions => Self::NoVersions(text),
@@ -162,6 +175,14 @@ fn wire_share(share: Share) -> (String, String, String) {
     };
     let name = share.name.unwrap_or_default();
     (kind.to_owned(), access.to_owned(), name)
+}
+
+fn wire_access(access: &str) -> Result<Access, DriveError> {
+    match access {
+        "view" => Ok(Access::View),
+        "edit" => Ok(Access::Edit),
+        _ => Err(DriveError::InvalidRequest),
+    }
 }
 
 /// The state over all drives, and how many files are syncing or waiting.
@@ -593,6 +614,21 @@ impl CloudDrive {
         });
         Ok(result.await?)
     }
+
+    /// Every `Request…`: refuses what breaks a rule, and the rest too, as
+    /// there is no way yet to ask the person (ADR 0020). Nothing is sent that
+    /// changes a share.
+    async fn without_confirmation(
+        &self,
+        path: String,
+        emitter: SignalEmitter<'_>,
+        request: impl FnOnce(&Drive, &str) -> Result<(), DriveError> + Send + 'static,
+    ) -> Result<(), Error> {
+        self.on_drive(path, emitter, |drive, path, _| request(drive, path))
+            .await?;
+        let text = "nobody can be asked to confirm the share change";
+        Err(Error::NoConfirmation(text.to_owned()))
+    }
 }
 
 async fn emit(emitter: &SignalEmitter<'_>, folder: &Folder, event: Event) -> zbus::Result<()> {
@@ -769,6 +805,84 @@ impl CloudDrive {
             (id, kind, access, name, label, creator, listed.created)
         };
         Ok(shares.into_iter().map(wire).collect())
+    }
+
+    /// People and groups of the file's server that match `query`: (`person` or
+    /// `group`, id, display name). At least 2 characters, at most 20 matches.
+    async fn find_recipients(
+        &self,
+        path: String,
+        query: String,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+    ) -> Result<Vec<(String, String, String)>, Error> {
+        let found = self
+            .on_drive(path, emitter, move |drive, path, _| {
+                drive.find_recipients(path, &query)
+            })
+            .await?;
+        let wire = |sharee: Sharee| {
+            let kind = match sharee.kind {
+                ShareKind::Group => "group",
+                _ => "person",
+            };
+            (kind.to_owned(), sharee.id, sharee.name)
+        };
+        Ok(found.into_iter().map(wire).collect())
+    }
+
+    /// Asks for a new share: `person`, `group` or `public-link`, the
+    /// recipient's id (empty for a link), and `view` or `edit`.
+    async fn request_share(
+        &self,
+        path: String,
+        kind: String,
+        recipient: String,
+        access: String,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+    ) -> Result<(), Error> {
+        self.without_confirmation(path, emitter, move |drive, path| {
+            let kind = match kind.as_str() {
+                "person" => ShareKind::Person,
+                "group" => ShareKind::Group,
+                "public-link" => ShareKind::PublicLink,
+                _ => return Err(DriveError::InvalidRequest),
+            };
+            let request = ShareRequest::Add {
+                kind,
+                recipient: &recipient,
+                access: wire_access(&access)?,
+            };
+            drive.check_share_request(path, request)
+        })
+        .await
+    }
+
+    /// Asks to make the share with this id `view` or `edit`.
+    async fn request_share_change(
+        &self,
+        path: String,
+        id: String,
+        access: String,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+    ) -> Result<(), Error> {
+        self.without_confirmation(path, emitter, move |drive, path| {
+            let access = wire_access(&access)?;
+            drive.check_share_request(path, ShareRequest::Change { id: &id, access })
+        })
+        .await
+    }
+
+    /// Asks to remove the share with this id.
+    async fn request_share_removal(
+        &self,
+        path: String,
+        id: String,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+    ) -> Result<(), Error> {
+        self.without_confirmation(path, emitter, move |drive, path| {
+            drive.check_share_request(path, ShareRequest::Remove { id: &id })
+        })
+        .await
     }
 
     /// Makes an earlier version, by its id from `ListVersions`, the file's

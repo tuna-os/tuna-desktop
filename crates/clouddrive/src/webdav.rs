@@ -25,7 +25,7 @@ use url::{Host, Url};
 
 use crate::engine::{
     Access, Engine, EngineError, ItemKind, ListedShare, RecentFile, RemoteItem, Revision,
-    SearchHit, Share, ShareKind, Version,
+    SearchHit, Share, ShareDetails, ShareKind, Sharee, Version,
 };
 use crate::tree::Exactly;
 
@@ -184,6 +184,9 @@ impl Resource {
         })
     }
 }
+
+/// The components of the DAV entry point, and the user's id.
+type DavUser = (Vec<Vec<u8>>, Vec<u8>);
 
 /// What [`WebDav::history`] found about a file.
 struct History {
@@ -466,6 +469,59 @@ fn listed_share(element: Node) -> Result<ListedShare, EngineError> {
     })
 }
 
+/// As [`listed_share`], with what decides whether it may be changed. A field
+/// that is missing allows nothing.
+fn share_details(element: Node) -> Result<ShareDetails, EngineError> {
+    let text = |name| field(element, name).and_then(|node| node.text());
+    let listed = listed_share(element)?;
+    // `listed_share` has checked that it is a number.
+    let share_type = text("share_type").and_then(|text| text.trim().parse().ok());
+    let share_type = share_type.ok_or_else(|| other("a share has no type"))?;
+    let owned = |name| text(name).map(str::to_owned);
+    Ok(ShareDetails {
+        listed,
+        share_type,
+        owner: owned("uid_owner"),
+        file_owner: owned("uid_file_owner"),
+        // A link has the hash of its password there.
+        recipient: owned("share_with").filter(|_| matches!(share_type, 0 | 1)),
+        file: owned("file_source"),
+        // Nextcloud's XML has `1` for true and nothing for false.
+        can_edit: text("can_edit") == Some("1"),
+        can_delete: text("can_delete") == Some("1"),
+    })
+}
+
+/// The people and groups of this server in the answer of a sharee search,
+/// exact matches first.
+fn found_sharees(data: Node) -> Result<Vec<Sharee>, EngineError> {
+    let malformed = || other("the server's sharee search is malformed");
+    let mut found: Vec<Sharee> = Vec::new();
+    for matches in [field(data, "exact"), Some(data)] {
+        let matches = matches.ok_or_else(malformed)?;
+        for (list, kind, share_type) in [
+            ("users", ShareKind::Person, "0"),
+            ("groups", ShareKind::Group, "1"),
+        ] {
+            let list = field(matches, list).ok_or_else(malformed)?;
+            for element in list.children().filter(Node::is_element) {
+                let value = field(element, "value").ok_or_else(malformed)?;
+                let text = |node, name| field(node, name).and_then(|node| node.text());
+                // Not a person or group of this server.
+                if text(value, "shareType").map(str::trim) != Some(share_type) {
+                    continue;
+                }
+                let id = text(value, "shareWith").unwrap_or_default().to_owned();
+                let name = text(element, "label").unwrap_or_default().to_owned();
+                if !found.iter().any(|old| old.kind == kind && old.id == id) {
+                    found.push(Sharee { kind, id, name });
+                }
+            }
+        }
+    }
+    Ok(found)
+}
+
 /// The decoded path of an `href`.
 fn href_path(href: &str, host: &str) -> Option<Vec<Vec<u8>>> {
     raw_href_path(href, host).map(components)
@@ -735,10 +791,10 @@ impl WebDav {
         Ok(item)
     }
 
-    /// The path of the collection with the versions of a file, if this account is
-    /// a user's files on Nextcloud. The user id is in the address, or the server
-    /// tells it. It is not the name used to sign in, which can differ.
-    fn versions_collection(&self, file_id: &str) -> Result<Option<Vec<Vec<u8>>>, EngineError> {
+    /// The DAV entry point and the user's id, if this account is a user's
+    /// files on Nextcloud. The user id is in the address, or the server tells
+    /// it. It is not the name used to sign in, which can differ.
+    fn dav_user(&self) -> Result<Option<DavUser>, EngineError> {
         let Some(entry) = self.collection.iter().position(|n| n == b"remote.php") else {
             return Ok(None);
         };
@@ -756,6 +812,15 @@ impl WebDav {
                 None => return Ok(None),
             },
             _ => return Ok(None),
+        };
+        Ok(Some((path, user)))
+    }
+
+    /// The path of the collection with the versions of a file, if this account is
+    /// a user's files on Nextcloud.
+    fn versions_collection(&self, file_id: &str) -> Result<Option<Vec<Vec<u8>>>, EngineError> {
+        let Some((mut path, user)) = self.dav_user()? else {
+            return Ok(None);
         };
         path.extend([b"versions".to_vec(), user, b"versions".to_vec()]);
         path.push(file_id.into());
@@ -945,11 +1010,28 @@ impl WebDav {
         };
         let mut file = below.to_vec();
         file.extend(path.split('/').map(|name| name.as_bytes().to_vec()));
+        let api = format!("shares?path={}&reshares=true", encode(&file));
+        self.sharing_get(entry, &api, |data| {
+            data.children()
+                .filter(Node::is_element)
+                .map(parse)
+                .collect()
+        })
+    }
+
+    /// One `GET` of the sharing API, `api` being what follows its `v1/`, and
+    /// `read` the `data` of the answer. `entry` is where `remote.php` is in the
+    /// collection's address. `None` if the server has no such API.
+    fn sharing_get<T>(
+        &self,
+        entry: usize,
+        api: &str,
+        read: impl FnOnce(Node) -> Result<T, EngineError>,
+    ) -> Result<Option<T>, EngineError> {
         let address = format!(
-            "{}{}/ocs/v2.php/apps/files_sharing/api/v1/shares?path={}&reshares=true",
+            "{}{}/ocs/v2.php/apps/files_sharing/api/v1/{api}",
             self.origin,
             encode(&self.collection[..entry]),
-            encode(&file),
         );
         let headers = [("OCS-APIRequest", "true")];
         let response = self.send("GET", &address, &headers, ())?;
@@ -962,17 +1044,12 @@ impl WebDav {
         let document = Document::parse(&body).ok();
         let answer = document.as_ref().and_then(ocs);
         match (status, answer) {
-            (200, Some(("200", data))) => data
-                .children()
-                .filter(Node::is_element)
-                .map(parse)
-                .collect::<Result<_, _>>()
-                .map(Some),
+            (200, Some(("200", data))) => read(data).map(Some),
             // The API's own answer for a path that does not exist. Without
             // the app, or without Nextcloud, the address itself is unknown.
             (404, Some(("404", _))) => Err(EngineError::NotFound),
             (404, _) => Ok(None),
-            _ => Err(other("the server's list of shares is malformed")),
+            _ => Err(other("the server's sharing answer is malformed")),
         }
     }
 
@@ -1148,6 +1225,36 @@ impl Engine for WebDav {
 
     fn listed_shares(&self, path: &str) -> Result<Option<Vec<ListedShare>>, EngineError> {
         self.share_list(path, listed_share)
+    }
+
+    fn share_details(&self, path: &str) -> Result<Option<Vec<ShareDetails>>, EngineError> {
+        self.share_list(path, share_details)
+    }
+
+    /// People (`shareType` 0) and groups (1) only, without the global lookup
+    /// server.
+    fn sharees(&self, query: &str) -> Result<Option<Vec<Sharee>>, EngineError> {
+        let Some(entry) = self.collection.iter().position(|n| n == b"remote.php") else {
+            return Ok(None);
+        };
+        let api = format!(
+            "sharees?search={}&itemType=file&shareType%5B%5D=0&shareType%5B%5D=1&lookup=false&perPage=20",
+            utf8_percent_encode(query, COMPONENT),
+        );
+        self.sharing_get(entry, &api, found_sharees)
+    }
+
+    fn file_id(&self, path: &str) -> Result<Option<String>, EngineError> {
+        Ok(self.file(path)?.numeric_file_id().map(str::to_owned))
+    }
+
+    fn user_id(&self) -> Result<Option<String>, EngineError> {
+        let Some((_, user)) = self.dav_user()? else {
+            return Ok(None);
+        };
+        String::from_utf8(user)
+            .map(Some)
+            .map_err(|_| other("the user id is not UTF-8"))
     }
 
     /// Nextcloud restores a version that is moved into `restore/target`. The

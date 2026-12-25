@@ -97,6 +97,10 @@ fn clear_link_name(share: &mut Share) {
     }
 }
 
+mod share;
+
+pub use share::ShareRequest;
+
 #[derive(Debug)]
 pub enum DriveError {
     /// Not a path below the drive's root.
@@ -117,6 +121,13 @@ pub enum DriveError {
     NoVersions,
     /// The storage service offers no sharing for the file.
     NoSharing,
+    /// The server lists no such share of the file.
+    NoShare,
+    /// A share or recipient that cannot be named to the person, or that the
+    /// account may not change (ADR 0020).
+    UnsupportedShare,
+    /// The arguments of a share request or search make no sense.
+    InvalidRequest,
     /// The item has no bytes and opens only in the browser.
     WebOnly,
     Local(io::Error),
@@ -134,6 +145,9 @@ impl fmt::Display for DriveError {
             Self::NoWebUrl => f.write_str("the file has no web address"),
             Self::NoVersions => f.write_str("the file has no version history"),
             Self::NoSharing => f.write_str("the file cannot be shared"),
+            Self::NoShare => f.write_str("the file has no such share"),
+            Self::UnsupportedShare => f.write_str("this share or recipient is not supported"),
+            Self::InvalidRequest => f.write_str("not a valid share request"),
             Self::WebOnly => EngineError::WebOnly.fmt(f),
             Self::Local(error) => write!(f, "local file: {error}"),
             Self::Engine(error) => error.fmt(f),
@@ -571,36 +585,19 @@ impl Drive {
         for listed in &mut shares {
             clear_link_name(&mut listed.share);
             let id = &listed.id;
-            let usable_id = (1..=MAX_SHARE_ID).contains(&id.len())
-                && id.bytes().all(|byte| byte.is_ascii_digit());
+            let usable_id = share::is_share_id(id);
             let texts = [
                 listed.share.name.as_deref(),
                 listed.label.as_deref(),
                 Some(listed.creator.as_str()),
             ];
-            let usable_texts = texts.into_iter().flatten().all(|text| {
-                text.len() <= MAX_SHARE_NAME
-                    && !text
-                        .contains(|c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
-            });
+            let usable_texts = texts.into_iter().flatten().all(share::is_plain);
             if !usable_id || !usable_texts || listed.creator.is_empty() {
                 // The error repeats none of them.
                 return Err(EngineError::Other("a share has an unusable id or name".into()).into());
             }
         }
         Ok(shares)
-    }
-
-    /// The path of a file whose shares can be asked for.
-    fn shareable(&self, path: &str) -> Result<RelPath, DriveError> {
-        let path = parse(path)?;
-        let folder = lock(&self.records)
-            .keys()
-            .any(|file| file.parents().any(|parent| parent == path));
-        if folder {
-            return Err(DriveError::NotFound);
-        }
-        Ok(path)
     }
 
     /// Makes an earlier version of a file, named by an id from

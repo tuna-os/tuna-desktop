@@ -26,7 +26,7 @@ use futures_lite::{future, StreamExt};
 use support::bus::{call, connect, Bus};
 use support::goa::{Account, Goa};
 use support::system::{self, NetworkManager, OddNetworkManager, OldPowerProfiles, PowerProfiles};
-use support::webdav::DavServer;
+use support::webdav::{status as dav_status, DavServer, DAV_ROOT};
 use support::{give_it_time, wait_until, MockRemote, FAST, ONCE};
 use tuna_clouddrive::accounts;
 use tuna_clouddrive::drive::Drive;
@@ -2262,4 +2262,251 @@ fn the_adr_contract_names_every_member_and_error_of_the_interface() {
             "the contract lacks the error {name}"
         );
     }
+}
+
+type Recipients = Vec<(String, String, String)>;
+
+/// A drive on a WebDAV test server with the file `docs/a.txt`, of id 4711.
+fn sharing_session() -> (DavServer, Session<tuna_clouddrive::webdav::WebDav>) {
+    let server = DavServer::with(&[("docs/a.txt", "current")]);
+    server.set_file_id("4711");
+    server.set_shares("docs/a.txt", &[]);
+    server.set_sharees(&[(0, "bob", "Bob"), (1, "staff", "Staff")]);
+    let session = Session::over(Arc::new(server.account_engine()));
+    (server, session)
+}
+
+fn only_reads(server: &DavServer) {
+    server.each_request(|request| {
+        assert!(
+            matches!(&*request.method, "GET" | "PROPFIND"),
+            "{}",
+            request.method
+        );
+    });
+}
+
+#[track_caller]
+fn refused_as<T: std::fmt::Debug>(result: Result<T, String>, name: &str) {
+    let error = result.unwrap_err();
+    let expected = format!("org.tuna.CloudDrive.Error.{name}: ");
+    assert!(error.starts_with(&expected), "{error}");
+    for secret in ["s3cret", "bob", "Bob", "for 7"] {
+        assert!(!error.contains(secret), "{error}");
+    }
+}
+
+#[test]
+fn recipients_of_a_webdav_file_are_found_over_the_bus() {
+    let (server, session) = sharing_session();
+    let path = session.path("docs/a.txt");
+    let find = |query: &str| session.call::<_, Recipients>("FindRecipients", &(&path, query));
+    let row = |kind: &str, id: &str, name: &str| (kind.to_owned(), id.to_owned(), name.to_owned());
+
+    let before = server.requests().len();
+    refused_as(find("b"), "Failed");
+    refused_as(find("é"), "Failed");
+    assert_eq!(server.requests().len(), before);
+
+    assert_eq!(find("bo").unwrap(), [row("person", "bob", "Bob")]);
+    let asked = server.requests().pop().unwrap();
+    assert!(asked.starts_with("GET /cloud/ocs/v2.php/apps/files_sharing/api/v1/sharees?search=bo&"));
+    assert!(
+        asked.contains("&shareType%5B%5D=0&shareType%5B%5D=1&"),
+        "{asked}"
+    );
+    assert!(asked.contains("&lookup=false"), "{asked}");
+    assert_eq!(find("staff").unwrap(), [row("group", "staff", "Staff")]);
+
+    // At most 20, and only people and groups of this server.
+    let many: Vec<String> = (0..25).map(|n| format!("user{n:02}")).collect();
+    let mut sharees: Vec<(u32, &str, &str)> = many.iter().map(|id| (0, &**id, "Many")).collect();
+    sharees.insert(0, (6, "far@elsewhere", "Many"));
+    server.set_sharees(&sharees);
+    let found = find("many").unwrap();
+    assert_eq!(found.len(), 20);
+    assert!(found.iter().all(|(_, id, _)| id.starts_with("user")));
+
+    // Invisible and reordering characters are shown, not passed on.
+    server.set_sharees(&[(0, "eve", "E\u{202e}v\u{200b}e")]);
+    assert_eq!(
+        find("eve").unwrap(),
+        [row("person", "eve", "E\u{fffd}v\u{fffd}e")]
+    );
+    let long = "x".repeat(1025);
+    for (id, name) in [
+        ("eve", "E&#10;ve"),
+        ("eve", "E\u{2028}ve"),
+        ("eve", "E\u{2029}ve"),
+        ("eve", &*long),
+        ("e\u{200b}ve", "Eve"),
+        ("e&#10;ve", "Eve"),
+        (&*long, "Eve"),
+        ("", "Eve"),
+    ] {
+        server.set_sharees(&[(0, id, name)]);
+        refused_as(find("ve"), "Failed");
+    }
+
+    refused_as(
+        session.call::<_, Recipients>("FindRecipients", &(session.path("docs"), "bo")),
+        "NotFound",
+    );
+    refused_as(
+        session.call::<_, Recipients>("FindRecipients", &("/etc/passwd", "bo")),
+        "InvalidPath",
+    );
+    only_reads(&server);
+}
+
+#[test]
+fn a_valid_share_request_ends_in_no_confirmation_over_the_bus() {
+    let (server, session) = sharing_session();
+    server.set_shares("docs/a.txt", &[(0, 1, "Bob"), (1, 1, "Staff"), (3, 1, "")]);
+    let path = session.path("docs/a.txt");
+    let share = |kind: &str, id: &str, access: &str| {
+        session.call::<_, ()>("RequestShare", &(&path, kind, id, access))
+    };
+    refused_as(share("person", "bob", "view"), "NoConfirmation");
+    refused_as(share("group", "staff", "edit"), "NoConfirmation");
+    refused_as(share("public-link", "", "view"), "NoConfirmation");
+    for id in ["7", "8", "9"] {
+        let change = session.call::<_, ()>("RequestShareChange", &(&path, id, "edit"));
+        refused_as(change, "NoConfirmation");
+        let removal = session.call::<_, ()>("RequestShareRemoval", &(&path, id));
+        refused_as(removal, "NoConfirmation");
+    }
+
+    // The account made it, or owns the file, and need not do both.
+    for other in ["<uid_owner>", "<uid_file_owner>"] {
+        server.set_shares("docs/a.txt", &[(1, 1, "Staff")]);
+        server.edit_shares(
+            "docs/a.txt",
+            &format!("{other}alice-id"),
+            &format!("{other}carol"),
+        );
+        let removal = session.call::<_, ()>("RequestShareRemoval", &(&path, "7"));
+        refused_as(removal, "NoConfirmation");
+    }
+
+    // A synced file is as good as one that is only online.
+    session.pin("docs/a.txt").unwrap();
+    refused_as(share("public-link", "", "edit"), "NoConfirmation");
+    only_reads(&server);
+}
+
+#[test]
+fn share_requests_that_break_a_rule_are_refused_over_the_bus() {
+    let (server, session) = sharing_session();
+    let path = session.path("docs/a.txt");
+    let share = |path: &str, kind: &str, id: &str, access: &str| {
+        session.call::<_, ()>("RequestShare", &(path, kind, id, access))
+    };
+    let change = |id: &str| session.call::<_, ()>("RequestShareChange", &(&path, id, "edit"));
+    let remove = |id: &str| session.call::<_, ()>("RequestShareRemoval", &(&path, id));
+
+    // Arguments, refused without asking the server.
+    let before = server.requests().len();
+    refused_as(share(&path, "other", "bob", "view"), "Failed");
+    refused_as(share(&path, "person", "bob", "share"), "Failed");
+    refused_as(share(&path, "person", "", "view"), "Failed");
+    refused_as(share(&path, "public-link", "bob", "view"), "Failed");
+    refused_as(
+        share(&path, "person", "b\u{200b}ob", "view"),
+        "UnsupportedShare",
+    );
+    refused_as(share(&path, "person", "b\nob", "view"), "UnsupportedShare");
+    refused_as(
+        session.call::<_, ()>("RequestShareChange", &(&path, "7", "none")),
+        "Failed",
+    );
+    for id in ["", "7/..", "-7", "७", "123456789012345678901"] {
+        refused_as(change(id), "NotFound");
+        refused_as(remove(id), "NotFound");
+    }
+    refused_as(
+        share("/etc/passwd", "public-link", "", "view"),
+        "InvalidPath",
+    );
+    assert_eq!(server.requests().len(), before);
+
+    let folder = session.path("docs");
+    refused_as(share(&folder, "public-link", "", "view"), "NotFound");
+    refused_as(
+        session.call::<_, ()>("RequestShareRemoval", &(&folder, "7")),
+        "NotFound",
+    );
+
+    // Recipients that the server does not list as asked.
+    for (kind, id) in [("person", "carol"), ("group", "bob"), ("person", "bo")] {
+        refused_as(share(&path, kind, id, "view"), "UnsupportedShare");
+    }
+
+    // A share that the server does not list, or lists for another file.
+    server.set_shares("docs/a.txt", &[(1, 1, "Staff")]);
+    refused_as(change("8"), "NotFound");
+    server.edit_shares("docs/a.txt", "<file_source>4711", "<file_source>4712");
+    refused_as(change("7"), "NotFound");
+    refused_as(remove("7"), "NotFound");
+
+    for kind in [4, 6, 10] {
+        server.set_shares("docs/a.txt", &[(kind, 1, "Far")]);
+        refused_as(change("7"), "UnsupportedShare");
+        refused_as(remove("7"), "UnsupportedShare");
+    }
+
+    // Neither made by the account nor of a file it owns.
+    server.set_shares("docs/a.txt", &[(1, 1, "Staff")]);
+    server.edit_shares("docs/a.txt", ">alice-id<", ">carol<");
+    refused_as(change("7"), "UnsupportedShare");
+    refused_as(remove("7"), "UnsupportedShare");
+
+    // `can_edit` is for a change and `can_delete` for a removal.
+    for to in ["<can_edit/>", "<can_edit>0</can_edit>", ""] {
+        server.set_shares("docs/a.txt", &[(1, 1, "Staff")]);
+        server.edit_shares("docs/a.txt", "<can_edit>1</can_edit>", to);
+        refused_as(change("7"), "UnsupportedShare");
+        refused_as(remove("7"), "NoConfirmation");
+    }
+    for to in ["<can_delete/>", "<can_delete>0</can_delete>", ""] {
+        server.set_shares("docs/a.txt", &[(1, 1, "Staff")]);
+        server.edit_shares("docs/a.txt", "<can_delete>1</can_delete>", to);
+        refused_as(remove("7"), "UnsupportedShare");
+        refused_as(change("7"), "NoConfirmation");
+    }
+
+    // The account's own user id as the recipient, or none.
+    for to in ["<share_with>alice-id</share_with>", ""] {
+        server.set_shares("docs/a.txt", &[(0, 1, "Alice")]);
+        server.edit_shares("docs/a.txt", "<share_with>s3cret-id</share_with>", to);
+        refused_as(change("7"), "UnsupportedShare");
+        refused_as(remove("7"), "UnsupportedShare");
+    }
+
+    // Links that the dialog could not tell apart.
+    for (first, second) in [("same", "same"), ("x\u{200b}", "x\u{200c}")] {
+        server.set_shares("docs/a.txt", &[(3, 1, ""), (3, 1, "")]);
+        server.edit_shares("docs/a.txt", "for 7", first);
+        server.edit_shares("docs/a.txt", "for 8", second);
+        refused_as(change("7"), "UnsupportedShare");
+        refused_as(remove("8"), "UnsupportedShare");
+    }
+
+    // The user id cannot be learned.
+    server.set_shares("docs/a.txt", &[(1, 1, "Staff")]);
+    server.answer(|request| {
+        (request.method == "PROPFIND" && request.target == DAV_ROOT)
+            .then(|| dav_status("403 Forbidden"))
+    });
+    refused_as(change("7"), "UnsupportedShare");
+    refused_as(remove("7"), "UnsupportedShare");
+    server.answer_normally();
+
+    // Content that is not the server's.
+    session.pin("docs/a.txt").unwrap();
+    std::fs::write(&path, "mine").unwrap();
+    refused_as(share(&path, "public-link", "", "view"), "UnsyncedChanges");
+    refused_as(change("7"), "UnsyncedChanges");
+    refused_as(remove("7"), "UnsyncedChanges");
+    only_reads(&server);
 }

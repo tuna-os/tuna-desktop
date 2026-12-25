@@ -104,6 +104,37 @@ pub struct ListedShare {
     pub created: i64,
 }
 
+/// What decides whether a share may be changed or removed. All of it is
+/// untrusted, and `None` where the server does not say.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShareDetails {
+    pub listed: ListedShare,
+    /// The share type of Nextcloud: `listed.share.kind` does not tell all
+    /// apart.
+    pub share_type: u32,
+    /// The user id of who made the share.
+    pub owner: Option<String>,
+    /// The user id of who owns the file.
+    pub file_owner: Option<String>,
+    /// The id of the person or group it is with. `None` for a link, where the
+    /// server has a secret there.
+    pub recipient: Option<String>,
+    /// The id of the file it is of.
+    pub file: Option<String>,
+    pub can_edit: bool,
+    pub can_delete: bool,
+}
+
+/// A person or group that a file can be shared with. The id and name are
+/// untrusted: the drive checks them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sharee {
+    /// [`ShareKind::Person`] or [`ShareKind::Group`].
+    pub kind: ShareKind,
+    pub id: String,
+    pub name: String,
+}
+
 #[derive(Debug)]
 pub enum EngineError {
     /// The service cannot be reached; trying again later may work.
@@ -195,6 +226,29 @@ pub trait Engine: Send + Sync {
 
     /// As [`shares`](Self::shares), with each share's id.
     fn listed_shares(&self, _path: &str) -> Result<Option<Vec<ListedShare>>, EngineError> {
+        Ok(None)
+    }
+
+    /// As [`listed_shares`](Self::listed_shares), with what decides whether
+    /// each may be changed. Read-only.
+    fn share_details(&self, _path: &str) -> Result<Option<Vec<ShareDetails>>, EngineError> {
+        Ok(None)
+    }
+
+    /// People and groups of this server that match `query`, or `None` if the
+    /// service offers no sharing. Never asks another server. Read-only.
+    fn sharees(&self, _query: &str) -> Result<Option<Vec<Sharee>>, EngineError> {
+        Ok(None)
+    }
+
+    /// The service's own id of a file, or `None` if it has none.
+    fn file_id(&self, _path: &str) -> Result<Option<String>, EngineError> {
+        Ok(None)
+    }
+
+    /// The service's id of the signed-in user, which can differ from the name
+    /// used to sign in, or `None` if it has none.
+    fn user_id(&self) -> Result<Option<String>, EngineError> {
         Ok(None)
     }
 

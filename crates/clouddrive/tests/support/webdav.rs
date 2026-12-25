@@ -25,6 +25,8 @@ pub const VERSIONS: &str = "/cloud/remote.php/dav/versions/alice-id/versions";
 
 /// Where Nextcloud has its sharing API.
 pub const SHARES: &str = "/cloud/ocs/v2.php/apps/files_sharing/api/v1/shares";
+/// Where it has its search for who can be given a share.
+pub const SHAREES: &str = "/cloud/ocs/v2.php/apps/files_sharing/api/v1/sharees";
 
 /// One request, before its body is read.
 pub struct Received {
@@ -50,6 +52,8 @@ type Earlier = (String, String, usize);
 
 #[derive(Default)]
 struct State {
+    /// The share type, id and display name of each.
+    sharees: Vec<(u32, String, String)>,
     /// Content and version.
     files: BTreeMap<String, (Vec<u8>, u64)>,
     folders: BTreeSet<String>,
@@ -243,13 +247,16 @@ impl DavServer {
 
     /// Turns the sharing app on and gives a file or folder these shares: the
     /// share type, permissions and recipient's display name of each. Each also
-    /// has a token, an address and a recipient id, which are secrets.
+    /// has a token, an address and a recipient id, which are secrets. The
+    /// account made each, may change and remove it, and the shares are of the
+    /// [file id](Self::set_file_id) set before.
     pub fn set_shares(&self, path: &str, shares: &[(u32, u32, &str)]) {
         let mut state = self.lock();
         let item = match state.files.contains_key(path) {
             true => "file",
             false => "folder",
         };
+        let file = state.file_id.clone().unwrap_or_default();
         let elements = shares
             .iter()
             .zip(7..)
@@ -261,6 +268,9 @@ impl DavServer {
                  <permissions>{permissions}</permissions><item_type>{item}</item_type>\
                  <share_with>s3cret-id</share_with>\
                  <share_with_displayname>{name}</share_with_displayname>\
+                 <file_source>{file}</file_source>\
+                 <uid_owner>alice-id</uid_owner><uid_file_owner>alice-id</uid_file_owner>\
+                 <can_edit>1</can_edit><can_delete>1</can_delete>\
                  <token>s3cret-token</token>\
                  <url>https://cloud.example/s/s3cret-token</url></element>"
                 )
@@ -268,6 +278,22 @@ impl DavServer {
         let elements = elements.collect();
         let all = state.shares.get_or_insert_with(BTreeMap::new);
         all.insert(path.to_owned(), elements);
+    }
+
+    /// Replaces text in the XML of the shares of a path.
+    pub fn edit_shares(&self, path: &str, from: &str, to: &str) {
+        let mut state = self.lock();
+        let shares = state.shares.as_mut().and_then(|all| all.get_mut(path));
+        let shares = shares.unwrap();
+        assert!(shares.contains(from), "{from}");
+        *shares = shares.replace(from, to);
+    }
+
+    /// Who the sharee search can find: the share type (0 or 1), id and display
+    /// name of each.
+    pub fn set_sharees(&self, sharees: &[(u32, &str, &str)]) {
+        let own = |&(kind, id, name): &(u32, &str, &str)| (kind, id.to_owned(), name.to_owned());
+        self.lock().sharees = sharees.iter().map(own).collect();
     }
 
     /// What the version with this id holds, so that it can be restored.
@@ -421,7 +447,45 @@ fn shares(request: &Received, query: &str, state: &State) -> Vec<u8> {
     ocs("200 OK", 200, shares.get(path).map_or("", String::as_str))
 }
 
+/// The people and groups whose id or name has the searched text.
+fn sharees(request: &Received, query: &str, state: &State) -> Vec<u8> {
+    if request.method != "GET" || request.header("ocs-apirequest") != Some("true") {
+        return status("403 Forbidden");
+    }
+    let search = query
+        .split(['?', '&'])
+        .find_map(|part| part.strip_prefix("search="));
+    let Some(search) = search else {
+        return ocs("400 Bad Request", 400, "");
+    };
+    let search = percent_decode_str(search).decode_utf8().unwrap();
+    let search = search.to_lowercase();
+    let (mut exact, mut users, mut groups) =
+        ([String::new(), String::new()], "".to_owned(), "".to_owned());
+    for (kind, id, name) in &state.sharees {
+        let element = format!(
+            "<element><label>{name}</label><value><shareType>{kind}</shareType>\
+             <shareWith>{id}</shareWith></value></element>"
+        );
+        let group = usize::from(*kind == 1);
+        if id.to_lowercase() == search {
+            exact[group].push_str(&element);
+        } else if id.to_lowercase().contains(&search) || name.to_lowercase().contains(&search) {
+            [&mut users, &mut groups][group].push_str(&element);
+        }
+    }
+    let [exact_users, exact_groups] = exact;
+    let data = format!(
+        "<exact><users>{exact_users}</users><groups>{exact_groups}</groups></exact>\
+         <users>{users}</users><groups>{groups}</groups>"
+    );
+    ocs("200 OK", 200, &data)
+}
+
 fn handle(request: &Received, body: Vec<u8>, state: &mut State) -> Vec<u8> {
+    if let Some(query) = request.target.strip_prefix(SHAREES) {
+        return sharees(request, query, state);
+    }
     if let Some(query) = request.target.strip_prefix(SHARES) {
         return shares(request, query, state);
     }
