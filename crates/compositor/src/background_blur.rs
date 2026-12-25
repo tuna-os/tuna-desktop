@@ -100,6 +100,16 @@ pub struct Refraction {
     /// The magnification of the backdrop about the shape's centre; 1
     /// changes nothing. It needs no lens.
     pub zoom: f32,
+    /// How much the bend gathers at the edge, 0 to 1.
+    pub style: f32,
+    /// The lens's width as a share of `edge_size` (`rim_width` over its
+    /// default).
+    pub rim: f32,
+    /// The least width of the lens, in the units of `edge_size`; 0 keeps
+    /// it at the rim.
+    pub reach: f32,
+    /// Whether lookups outside what was sampled are mirrored, not clamped.
+    pub mirrored: bool,
     /// How the glass is lit, with or without a lens.
     pub lighting: Lighting,
     /// Pixels per logical pixel, for the lighting's widths
@@ -196,6 +206,10 @@ impl Default for Refraction {
             falloff: 2.0,
             fringing: 0.0,
             zoom: 1.0,
+            style: 0.0,
+            rim: 1.0,
+            reach: 0.0,
+            mirrored: false,
             lighting: Lighting::default(),
             scale: 1.0,
         }
@@ -219,6 +233,12 @@ impl Refraction {
         self.moves() || self.lighting.draws()
     }
 
+    /// The lens's width on a shape whose shorter half side is `half`: the
+    /// rim, or `reach` where that is wider. A wider lens bends further.
+    fn band(&self, half: f32) -> f32 {
+        (self.edge_size * self.rim).max(self.reach).min(half)
+    }
+
     /// Take the lighting of the `refraction_lighting` feature.
     pub(crate) fn set_lighting(
         &mut self,
@@ -236,6 +256,18 @@ impl Refraction {
             edge_glow: unit(lighting.edge_glow_milli),
             shadow: unit(lighting.shadow_milli),
         };
+    }
+
+    /// Take the shape of the `refraction_shape` feature.
+    pub(crate) fn set_shape(
+        &mut self,
+        shape: tuna_shell_control::features::refraction_shape::GlassShape,
+    ) {
+        self.style = shape.refraction_style_milli.min(1000) as f32 / 1000.0;
+        // 4800 is the default `rim_width`, 4.8.
+        self.rim = shape.rim_width_milli.clamp(1000, 6500) as f32 / 4800.0;
+        self.reach = shape.reach_milli.min(500_000) as f32 / 1000.0;
+        self.mirrored = shape.mirrored;
     }
 
     /// Take the sampling of the `refraction_sampling` feature.
@@ -307,6 +339,7 @@ impl EffectParams {
     /// logical pixel.
     pub(crate) fn scaled(mut self, scale: f32) -> Self {
         self.refraction.edge_size *= scale;
+        self.refraction.reach *= scale;
         self.refraction.scale *= scale;
         self
     }
@@ -510,6 +543,10 @@ pub(crate) fn glass(region: &[PhysicalRect]) -> Option<Glass> {
     })
 }
 
+/// What a `refraction_style` of 1 multiplies the falloff by, which gathers
+/// the bend at the edge.
+const SHARPNESS: f32 = 4.0;
+
 /// How far the lens moves the lookup of a pixel at `p` from the centre of
 /// a shape of half size `half` with `corner` rounding; mirrors `lens` in
 /// [`COMPOSITE`]. Always inward, most at the edge, and nothing from
@@ -522,6 +559,7 @@ pub(crate) fn lens(
     edge_size: f32,
     strength: f32,
     falloff: f32,
+    style: f32,
 ) -> [f32; 2] {
     let band = edge_size.min(half[0].min(half[1]));
     let q = [p[0].abs() - half[0] + corner, p[1].abs() - half[1] + corner];
@@ -539,7 +577,9 @@ pub(crate) fn lens(
         [0.0, 1.0]
     };
     let slope = 1.0 - (depth / band).clamp(0.0, 1.0);
-    let bend = strength * band * slope.powf(falloff);
+    let soft = slope.powf(falloff);
+    let sharp = slope.powf(falloff * SHARPNESS);
+    let bend = strength * band * (soft + (sharp - soft) * style);
     [
         -normal[0] * p[0].signum() * bend,
         -normal[1] * p[1].signum() * bend,
@@ -867,6 +907,8 @@ struct Programs {
     glass_strength: ffi::types::GLint,
     glass_falloff: ffi::types::GLint,
     glass_fringing: ffi::types::GLint,
+    glass_style: ffi::types::GLint,
+    glass_mirrored: ffi::types::GLint,
     glass_zoom: ffi::types::GLint,
     glass_tint: ffi::types::GLint,
     light_scale: ffi::types::GLint,
@@ -965,6 +1007,8 @@ uniform float glass_band;
 uniform float glass_strength;
 uniform float glass_falloff;
 uniform float glass_fringing;
+uniform float glass_style;
+uniform bool glass_mirrored;
 uniform float glass_zoom;
 uniform vec4 glass_tint;
 uniform float light_scale;
@@ -1028,7 +1072,18 @@ vec2 lens() {
         return vec2(0.0);
     }
     float slope = 1.0 - clamp(depth / glass_band, 0.0, 1.0);
-    return normal * glass_strength * glass_band * pow(slope, glass_falloff);
+    float profile = pow(slope, glass_falloff);
+    if (glass_style > 0.0) {
+        profile = mix(profile, pow(slope, glass_falloff * %SHARPNESS%), glass_style);
+    }
+    return normal * glass_strength * glass_band * profile;
+}
+// A lookup outside what was sampled, mirrored back in or stopped at its edge.
+vec2 within(vec2 at) {
+    if (glass_mirrored) {
+        return 1.0 - abs(mod(at, 2.0) - 1.0);
+    }
+    return clamp(at, 0.0, 1.0);
 }
 // The strength, 1 at the edge to 0 `width` logical px inward, of one of
 // the lighting's bands.
@@ -1078,14 +1133,19 @@ void main() {
     }
     vec2 fringe = bend * 0.25 * glass_fringing;
     uv -= bend;
+    // Mirrored, red and blue spread about the lookup before it is mirrored.
+    vec2 spread_from = uv;
     if (glass_zoom != 1.0 || bend != vec2(0.0)) {
-        uv = clamp(uv, 0.0, 1.0);
+        uv = within(uv);
+    }
+    if (!glass_mirrored) {
+        spread_from = uv;
     }
     vec4 sampled = texture2D(tex, uv);
     if (fringe != vec2(0.0)) {
         // Red bends a little further than green, blue a little less.
-        sampled.r = texture2D(tex, clamp(uv - fringe, 0.0, 1.0)).r;
-        sampled.b = texture2D(tex, clamp(uv + fringe, 0.0, 1.0)).b;
+        sampled.r = texture2D(tex, within(spread_from - fringe)).r;
+        sampled.b = texture2D(tex, within(spread_from + fringe)).b;
     }
     vec4 color_out = sampled * alpha;
     if (color_out.a > 0.0) {
@@ -1124,9 +1184,10 @@ void main() {
 }
 "#;
 
-/// [`COMPOSITE`] with the lighting's widths filled in.
+/// [`COMPOSITE`] with its constants filled in.
 fn composite_source() -> String {
     [
+        ("%SHARPNESS%", SHARPNESS),
         ("%SPECULAR_WIDTH%", SPECULAR_WIDTH),
         ("%EDGE_SHADOW_WIDTH%", EDGE_SHADOW_WIDTH),
         ("%SHADOW_WIDTH%", SHADOW_WIDTH),
@@ -1224,6 +1285,8 @@ unsafe fn programs(gl: &ffi::Gles2) -> Option<Programs> {
         glass_strength: uniform(&composite, c"glass_strength"),
         glass_falloff: uniform(&composite, c"glass_falloff"),
         glass_fringing: uniform(&composite, c"glass_fringing"),
+        glass_style: uniform(&composite, c"glass_style"),
+        glass_mirrored: uniform(&composite, c"glass_mirrored"),
         glass_zoom: uniform(&composite, c"glass_zoom"),
         glass_tint: uniform(&composite, c"glass_tint"),
         light_scale: uniform(&composite, c"light_scale"),
@@ -1578,6 +1641,11 @@ pub(crate) fn draw_behind(
         gl.Uniform1f(programs.glass_strength, strength);
         gl.Uniform1f(programs.glass_falloff, effects.refraction.falloff);
         gl.Uniform1f(programs.glass_fringing, effects.refraction.fringing);
+        gl.Uniform1f(programs.glass_style, effects.refraction.style);
+        gl.Uniform1i(
+            programs.glass_mirrored,
+            i32::from(effects.refraction.mirrored),
+        );
         gl.Uniform1f(
             programs.glass_zoom,
             glass.map_or(1.0, |_| effects.refraction.zoom),
@@ -1629,7 +1697,7 @@ pub(crate) fn draw_behind(
             gl.Uniform1f(programs.glass_corner, glass.corner as f32);
             gl.Uniform1f(
                 programs.glass_band,
-                effects.refraction.edge_size.min(half.0.min(half.1)),
+                effects.refraction.band(half.0.min(half.1)),
             );
         }
         gl.BindTexture(ffi::TEXTURE_2D, horizontal.texture);
@@ -1979,7 +2047,7 @@ mod tests {
     #[test]
     fn the_lens_bends_inward_most_at_the_edge_and_nothing_past_its_band() {
         let (half, corner, edge) = ([100.0, 60.0], 15.0, 32.0);
-        let at = |x: f32, y: f32| lens([x, y], half, corner, edge, 1.0, 2.0);
+        let at = |x: f32, y: f32| lens([x, y], half, corner, edge, 1.0, 2.0, 0.0);
         // The whole band at the very edge, on every side; a quarter of it
         // halfway in; nothing from the band inward.
         assert_eq!(at(100.0, 0.0), [-32.0, 0.0]);
@@ -1987,23 +2055,32 @@ mod tests {
         assert_eq!(at(0.0, 60.0)[1], -32.0);
         assert_eq!(at(0.0, -60.0)[1], 32.0);
         assert_eq!(at(84.0, 0.0), [-8.0, 0.0]);
-        assert_eq!(lens([84.0, 0.0], half, corner, edge, 0.5, 2.0), [-4.0, 0.0]);
+        assert_eq!(
+            lens([84.0, 0.0], half, corner, edge, 0.5, 2.0, 0.0),
+            [-4.0, 0.0]
+        );
         for p in [[68.0, 0.0], [0.0, 28.0], [0.0, 0.0], [60.0, -20.0]] {
             assert_eq!(at(p[0], p[1]), [0.0; 2], "{p:?}");
         }
-        assert_eq!(lens([100.0, 0.0], half, corner, edge, 0.0, 2.0), [0.0; 2]);
+        assert_eq!(
+            lens([100.0, 0.0], half, corner, edge, 0.0, 2.0, 0.0),
+            [0.0; 2]
+        );
         // On a corner's arc it points at the arc's centre.
         let diagonal = 15.0 * std::f32::consts::FRAC_1_SQRT_2;
         let [dx, dy] = at(85.0 + diagonal, 45.0 + diagonal);
         assert!((dx - dy).abs() < 1e-3 && (dx.hypot(dy) - 32.0).abs() < 1e-3);
         // A lens wider than the shape stops at its middle.
-        assert_eq!(lens([0.0, 60.0], half, corner, 500.0, 1.0, 2.0)[1], -60.0);
+        assert_eq!(
+            lens([0.0, 60.0], half, corner, 500.0, 1.0, 2.0, 0.0)[1],
+            -60.0
+        );
         // Everywhere: toward the middle, and never across it.
         for x in -100..=100 {
             for y in -60..=60 {
                 let (x, y) = (x as f32, y as f32);
                 for edge in [1.0, 32.0, 500.0] {
-                    let [dx, dy] = lens([x, y], half, corner, edge, 1.0, 2.0);
+                    let [dx, dy] = lens([x, y], half, corner, edge, 1.0, 2.0, 0.0);
                     assert!(dx * x <= 0.0 && dy * y <= 0.0, "{x},{y}: {dx},{dy}");
                     assert!(
                         dx.abs() <= x.abs() + 0.01 && dy.abs() <= y.abs() + 0.01,
@@ -2018,18 +2095,85 @@ mod tests {
     fn falloff_shapes_how_the_bend_fades_across_the_lens() {
         let (half, edge) = ([100.0, 60.0], 32.0);
         // Halfway in: half the band times a half to the power of `falloff`.
-        let halfway = |falloff| lens([84.0, 0.0], half, 0.0, edge, 1.0, falloff)[0];
+        let halfway = |falloff| lens([84.0, 0.0], half, 0.0, edge, 1.0, falloff, 0.0)[0];
         assert_eq!(halfway(1.0), -16.0);
         assert_eq!(halfway(2.0), -8.0);
         assert_eq!(halfway(4.0), -2.0);
         // Whatever the falloff: all of the band at the edge, none past it.
         for falloff in [0.25, 1.25, 20.0] {
             assert_eq!(
-                lens([100.0, 0.0], half, 0.0, edge, 1.0, falloff),
+                lens([100.0, 0.0], half, 0.0, edge, 1.0, falloff, 0.0),
                 [-32.0, 0.0]
             );
-            assert_eq!(lens([68.0, 0.0], half, 0.0, edge, 1.0, falloff), [0.0; 2]);
+            assert_eq!(
+                lens([68.0, 0.0], half, 0.0, edge, 1.0, falloff, 0.0),
+                [0.0; 2]
+            );
         }
+    }
+
+    #[test]
+    fn rim_width_and_reach_widen_the_lens_and_style_gathers_it_at_the_edge() {
+        use tuna_shell_control::features::refraction_shape::GlassShape;
+        let shaped = |rim_width_milli, reach_milli, scale| {
+            let mut effects = EffectParams::default();
+            effects.refraction.strength = 1.0;
+            effects.refraction.edge_size = 24.0;
+            effects.refraction.set_shape(GlassShape {
+                rim_width_milli,
+                reach_milli,
+                ..GlassShape::NEUTRAL
+            });
+            effects.scaled(scale).refraction
+        };
+        // The default rim is `edge_size`, exactly; others scale it.
+        assert_eq!(shaped(4800, 0, 1.0).band(100.0), 24.0);
+        assert_eq!(shaped(2400, 0, 1.0).band(100.0), 12.0);
+        assert_eq!(shaped(6000, 0, 2.0).band(100.0), 60.0);
+        // `reach` only widens, in logical px, to half the shorter side.
+        assert_eq!(shaped(4800, 10_000, 1.0).band(100.0), 24.0);
+        assert_eq!(shaped(4800, 40_000, 2.0).band(100.0), 80.0);
+        assert_eq!(shaped(6500, 500_000, 1.0).band(100.0), 100.0);
+        assert_eq!(shaped(6500, 0, 1.0).band(20.0), 20.0);
+
+        // Style keeps the edge's bend and the band's end, and takes from
+        // between them.
+        let (half, edge) = ([100.0, 60.0], 32.0);
+        let at = |x, style| lens([x, 0.0], half, 0.0, edge, 1.0, 1.0, style)[0];
+        for style in [0.0, 0.5, 1.0] {
+            assert_eq!(at(100.0, style), -32.0);
+            assert_eq!(at(68.0, style), 0.0);
+        }
+        assert_eq!(at(84.0, 0.0), -16.0);
+        assert_eq!(at(84.0, 0.5), -9.0);
+        assert_eq!(at(84.0, 1.0), -2.0);
+    }
+
+    #[test]
+    fn the_shape_alone_draws_nothing() {
+        use tuna_shell_control::features::refraction_shape::GlassShape;
+        let mut effects = EffectParams::default();
+        effects.refraction.set_shape(GlassShape::NEUTRAL);
+        assert_eq!(effects, EffectParams::default());
+        effects.refraction.set_shape(GlassShape {
+            refraction_style_milli: 1000,
+            rim_width_milli: 6500,
+            reach_milli: 100_000,
+            mirrored: true,
+        });
+        assert!(effects.is_neutral() && !effects.refraction.shaped());
+        // Over-range values are clamped even if validation was skipped.
+        effects.refraction.set_shape(GlassShape {
+            refraction_style_milli: u32::MAX,
+            rim_width_milli: 0,
+            reach_milli: u32::MAX,
+            mirrored: false,
+        });
+        let glass = effects.refraction;
+        assert_eq!(
+            (glass.style, glass.rim, glass.reach),
+            (1.0, 1000.0 / 4800.0, 500.0)
+        );
     }
 
     #[test]
@@ -2448,7 +2592,7 @@ mod tests {
             let half = [region.size.w as f32 / 2.0, region.size.h as f32 / 2.0];
             for (x, i) in row.iter().enumerate() {
                 let p = [x as f32 + 0.5 - half[0], 60.5 - 30.0 - half[1]];
-                let [dx, _] = lens(p, half, 0.0, edge as f32, 1.0, 2.0);
+                let [dx, _] = lens(p, half, 0.0, edge as f32, 1.0, 2.0, 0.0);
                 let at = region.loc.x as f32 + x as f32 + dx;
                 let stripe = |x: f32| if x.rem_euclid(8.0) < 4.0 { 255.0 } else { 0.0 };
                 let (low, part) = (at.floor(), at.fract());
@@ -2548,7 +2692,7 @@ mod tests {
                 let half = [region.size.w as f32 / 2.0, region.size.h as f32 / 2.0];
                 for (x, i) in row.iter().enumerate() {
                     let p = [x as f32 + 0.5 - half[0], 60.5 - 30.0 - half[1]];
-                    let [dx, _] = lens(p, half, 0.0, edge as f32, strength, falloff);
+                    let [dx, _] = lens(p, half, 0.0, edge as f32, strength, falloff, 0.0);
                     for (channel, spread) in [1.0, 0.0, -1.0].into_iter().enumerate() {
                         let at = (region.loc.x as f32 + half[0] + p[0] / zoom - 0.5
                             + dx * (1.0 + 0.25 * fringing * spread))
@@ -2566,6 +2710,148 @@ mod tests {
                         );
                     }
                 }
+            }
+        }
+        // Release the GL context before the surfaceless display drops.
+        drop(renderer);
+    }
+
+    /// `refraction_style`, `rim_width`, `reach` and `texture_repeat` on the
+    /// GPU over sharp stripes: the neutral shape draws the lens as before,
+    /// and each parameter moves the lookups where [`lens`] and the mirror
+    /// say.
+    #[cfg(feature = "drm")]
+    #[test]
+    fn refraction_shape_changes_the_lens_and_the_neutral_shape_does_not() {
+        use smithay::utils::Transform;
+        use tuna_shell_control::features::refraction_shape::GlassShape;
+        let Some(mut renderer) = headless_renderer() else {
+            eprintln!("background blur GL test skipped: no surfaceless EGL");
+            return;
+        };
+        let region = rect(40, 30, 81, 60);
+        let sample = sample_area(&[region], 0.0).unwrap();
+        let lensed = |strength, zoom, shape: Option<GlassShape>| {
+            let mut effects = EffectParams {
+                noise: 0.0,
+                saturation: 1.0,
+                refraction: Refraction {
+                    strength,
+                    edge_size: 16.0,
+                    zoom,
+                    ..Refraction::default()
+                },
+                ..EffectParams::default()
+            };
+            if let Some(shape) = shape {
+                effects.refraction.set_shape(shape);
+            }
+            effects
+        };
+        let neutral = GlassShape::NEUTRAL;
+        let mut frame = |effects, mark| {
+            draw_effects(
+                &mut renderer,
+                (160, 120),
+                Transform::Normal,
+                &[region],
+                None,
+                0.0,
+                1.0,
+                effects,
+                mark,
+            )
+        };
+        let plain = frame(lensed(0.0, 1.0, None), None);
+        let row: Vec<usize> = (0..region.size.w)
+            .map(|x| {
+                let mark = rect(region.loc.x + x, 60, 1, 1);
+                changed(&plain, &frame(lensed(0.0, 1.0, None), Some(mark)))[0]
+            })
+            .collect();
+        for (strength, zoom) in [(1.0, 1.0), (0.0, 0.5), (1.0, 0.5)] {
+            assert_eq!(
+                frame(lensed(strength, zoom, Some(neutral)), None),
+                frame(lensed(strength, zoom, None), None),
+                "{strength} {zoom}: neutral"
+            );
+        }
+        for (strength, zoom, shape) in [
+            (
+                1.0,
+                1.0,
+                GlassShape {
+                    refraction_style_milli: 1000,
+                    ..neutral
+                },
+            ),
+            (
+                1.0,
+                1.0,
+                GlassShape {
+                    rim_width_milli: 6500,
+                    ..neutral
+                },
+            ),
+            (
+                1.0,
+                1.0,
+                GlassShape {
+                    rim_width_milli: 1000,
+                    ..neutral
+                },
+            ),
+            (
+                1.0,
+                1.0,
+                GlassShape {
+                    reach_milli: 28_000,
+                    ..neutral
+                },
+            ),
+            (
+                0.0,
+                0.5,
+                GlassShape {
+                    mirrored: true,
+                    ..neutral
+                },
+            ),
+            (
+                1.0,
+                0.5,
+                GlassShape {
+                    mirrored: true,
+                    ..neutral
+                },
+            ),
+        ] {
+            let label = format!("{strength} {zoom} {shape:?}");
+            let effects = lensed(strength, zoom, Some(shape));
+            let drawn = frame(effects, None);
+            assert_ne!(
+                drawn,
+                frame(lensed(strength, zoom, None), None),
+                "{label}: unchanged"
+            );
+            let glass = effects.refraction;
+            let half = [region.size.w as f32 / 2.0, region.size.h as f32 / 2.0];
+            for (x, i) in row.iter().enumerate() {
+                let p = [x as f32 + 0.5 - half[0], 60.5 - 30.0 - half[1]];
+                let band = glass.band(half[0].min(half[1]));
+                let [dx, _] = lens(p, half, 0.0, band, strength, glass.falloff, glass.style);
+                // In sample pixels, from the sample's left edge.
+                let mut at = region.loc.x as f32 + half[0] + p[0] / zoom + dx - sample.loc.x as f32;
+                let width = sample.size.w as f32;
+                if glass.mirrored {
+                    at = width - (at.rem_euclid(2.0 * width) - width).abs();
+                }
+                let at = sample.loc.x as f32 + (at - 0.5).clamp(0.0, width - 1.0);
+                let stripe = |x: f32| if x.rem_euclid(8.0) < 4.0 { 255.0 } else { 0.0 };
+                let (low, part) = (at.floor(), at.fract());
+                let want = stripe(low) * (1.0 - part) + stripe(low + 1.0) * part;
+                let got = f32::from(drawn[i * 4 + 1]);
+                assert!((got - want).abs() <= 8.0, "{label} x {x}: {got} for {want}");
             }
         }
         // Release the GL context before the surfaceless display drops.

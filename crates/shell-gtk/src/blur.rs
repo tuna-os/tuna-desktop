@@ -1263,6 +1263,25 @@ impl ShellBlur {
         }
     }
 
+    /// How each part's refraction glass is shaped, for the
+    /// `refraction_shape` feature.
+    pub fn refraction_shape(
+        &self,
+    ) -> tuna_shell_control::features::refraction_shape::RefractionShape {
+        let dark = crate::blur_my_shell::dark_style(self.interface.as_ref());
+        let of = |part: Option<&gio::Settings>| {
+            crate::blur_my_shell::part_blur(self.style_settings.as_ref(), part, dark)
+                .map_or_else(Default::default, |pipeline| pipeline.shape)
+        };
+        tuna_shell_control::features::refraction_shape::RefractionShape {
+            panel: of(self.bms.panel.as_ref()),
+            dash_to_dock: of(self.bms.dash.as_ref()),
+            popup: of(self.bms.popup.as_ref()),
+            appfolder: of(self.bms.appfolder.as_ref()),
+            applications: of(self.apps.as_ref()),
+        }
+    }
+
     /// How each part's refraction lights its glass, for the
     /// `refraction_lighting` feature.
     pub fn refraction_lighting(
@@ -2526,6 +2545,18 @@ mod tests {
         let sampling = blur.refraction_sampling();
         assert_eq!(sampling.applications.backdrop_zoom_milli, 2000);
         assert_eq!(sampling.panel.backdrop_zoom_milli, 1000);
+        // So is a `reach`, in the shape.
+        let reaching = glib::Variant::parse(
+            Some(glib::VariantTy::new("a{sa{sv}}").unwrap()),
+            "{'red': {'effects': <[<{'type': <'refraction'>, 'params': <{'reach': <50>}>}>]>}}",
+        )
+        .unwrap();
+        let asked_before = asked.get();
+        root.set_value("pipelines", &reaching).unwrap();
+        dispatch_until(&context, || asked.get() > asked_before);
+        let shape = blur.refraction_shape();
+        assert_eq!(shape.applications.reach_milli, 50_000);
+        assert_eq!(shape.panel.reach_milli, 0);
     }
 
     #[test]

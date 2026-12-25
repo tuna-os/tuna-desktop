@@ -660,6 +660,10 @@ type SentRefractionSampling = (
     u64,
     tuna_shell_control::features::refraction_sampling::RefractionSampling,
 );
+type SentRefractionShape = (
+    u64,
+    tuna_shell_control::features::refraction_shape::RefractionShape,
+);
 type SentRefractionLighting = (
     u64,
     tuna_shell_control::features::refraction_lighting::RefractionLighting,
@@ -5834,6 +5838,7 @@ fn build(app: &adw::Application) {
         let blur_parts_sent: Rc<RefCell<Option<SentBlurParts>>> = Rc::default();
         let static_blur_sent: Rc<Cell<Option<SentStaticBlur>>> = Rc::default();
         let refraction_sampling_sent: Rc<Cell<Option<SentRefractionSampling>>> = Rc::default();
+        let refraction_shape_sent: Rc<Cell<Option<SentRefractionShape>>> = Rc::default();
         let refraction_lighting_sent: Rc<Cell<Option<SentRefractionLighting>>> = Rc::default();
         let blur_effects_sent: Rc<Cell<Option<(u64, tuna_shell_control::BlurEffects)>>> =
             Rc::default();
@@ -6381,6 +6386,17 @@ fn build(app: &adw::Application) {
                                 && control.send_feature(&key.1).is_ok()
                             {
                                 refraction_sampling_sent.set(Some(key));
+                            }
+                            // How its refraction's glass is shaped, the
+                            // same way.
+                            let key = (
+                                control.connection_generation(),
+                                shell_blur.refraction_shape(),
+                            );
+                            if refraction_shape_sent.get() != Some(key)
+                                && control.send_feature(&key.1).is_ok()
+                            {
+                                refraction_shape_sent.set(Some(key));
                             }
                             // How its refraction lights the glass, the
                             // same way.

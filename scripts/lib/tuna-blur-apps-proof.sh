@@ -33,7 +33,8 @@
 #   G-BLUR-APPS-REFRACTION  a pipeline of refraction alone behind the
 #                     window: raising its strength from 0 to 1 live bends
 #                     the stripes along the window's edge, while its centre
-#                     stays as it was, sharp
+#                     stays as it was, sharp; then backdrop_zoom, the
+#                     lighting and `reach` each change pixels, live
 #   G-BLUR-OVERVIEW   the overview's backdrop is the wallpaper blurred
 #                     with the overview's pipeline (sigma 15, brightness
 #                     0.6); Blur my Shell's overview switch or Tuna's
@@ -316,6 +317,22 @@ blur_apps_gates() {
     tuna_gsettings_set org.tuna.shell.blur-my-shell.applications pipeline pipeline_missing
     blur_apps_tint apps-missing grey ||
         fail G-BLUR-APPS-PIPELINE "red is $blur_apps_red over green behind the window with a pipeline that does not exist (want pipeline_default's grey)"
+    # `reach` alone changes, live: it widens the 32 px lens to 200 px,
+    # which bends the left edge much further.
+    tuna_gsettings_set org.tuna.shell.blur-my-shell pipelines \
+        "$(blur_apps_glass 1.0 2.0 ", 'fresnel_angle': <-90.0>, 'fresnel_width': <6.0>, 'reach': <200>")"
+    blur_apps_reached=0
+    for _ in 1 2 3 4 5; do
+        sleep 1
+        blur_apps_steps glass-reach >/dev/null ||
+            fail G-BLUR-APPS-REFRACTION "could not sample the glass-reach frame"
+        blur_apps_seen="$(blur_apps_bend glass-lit glass-reach)" ||
+            fail G-BLUR-APPS-REFRACTION "could not compare the glass-lit and glass-reach frames"
+        blur_apps_reached=${blur_apps_seen%% *}
+        "$PY" -c 'import sys; sys.exit(0 if float(sys.argv[1]) > 10 else 1)' "$blur_apps_reached" && break
+    done
+    "$PY" -c 'import sys; sys.exit(0 if float(sys.argv[1]) > 10 else 1)' "$blur_apps_reached" ||
+        fail G-BLUR-APPS-REFRACTION "reach 200 changed the window's left edge by $blur_apps_reached (want > 10)"
     for key in pipeline pipeline-auto-mode; do
         tuna_gsettings_reset org.tuna.shell.blur-my-shell.applications "$key"
     done
@@ -369,7 +386,7 @@ blur_apps_gates() {
         tuna_gsettings_reset org.tuna.shell.blur-my-shell.applications "$key"
     done
     tuna_gsettings_set org.tuna.shell.blur-my-shell pipelines "$BLUR_PIPELINES"
-    pass G-BLUR-APPS-REFRACTION "raising an applications pipeline's refraction from strength 0 to 1 live bends the stripes along the Blueshell window's left edge (mean difference $blur_apps_bent_edge) and leaves its centre as it was ($blur_apps_bent_centre), sharp (step $blur_apps_bent_step); backdrop_zoom 2, set live, then magnifies the centre (mean difference $blur_apps_zoomed); fresnel_angle -90 with fresnel_width 6 then lights the left edge (mean difference $blur_apps_lit) and not the centre ($blur_apps_lit_centre)"
+    pass G-BLUR-APPS-REFRACTION "raising an applications pipeline's refraction from strength 0 to 1 live bends the stripes along the Blueshell window's left edge (mean difference $blur_apps_bent_edge) and leaves its centre as it was ($blur_apps_bent_centre), sharp (step $blur_apps_bent_step); backdrop_zoom 2, set live, then magnifies the centre (mean difference $blur_apps_zoomed); fresnel_angle -90 with fresnel_width 6 then lights the left edge (mean difference $blur_apps_lit) and not the centre ($blur_apps_lit_centre); reach 200 then changes the left edge (mean difference $blur_apps_reached)"
 
     cstate '.overview_blur.sigma == 15 and (.overview_blur.brightness * 1000 | round) == 600' "overview blur from its pipeline" ||
         fail G-BLUR-OVERVIEW "the overview's backdrop did not take the overview pipeline's sigma 15 and brightness 0.6"

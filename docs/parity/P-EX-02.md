@@ -137,6 +137,14 @@
 - cargo:lighting_needs_no_lens_and_unlit_glass_is_neutral
 - cargo:refraction_lighting_lights_the_rim_and_leaves_the_centre
 - cargo:a_radius_of_zero_copies_what_is_behind_unblurred
+- cargo:a_refractions_shape_has_the_extensions_defaults_and_bounds
+- cargo:refraction_shape_roundtrips_and_is_bounded
+- cargo:a_compositor_without_refraction_shape_is_sent_nothing
+- cargo:the_refraction_shape_of_a_shell_reaches_the_compositor_as_sent
+- cargo:a_parts_glass_takes_its_own_shape
+- cargo:rim_width_and_reach_widen_the_lens_and_style_gathers_it_at_the_edge
+- cargo:the_shape_alone_draws_nothing
+- cargo:refraction_shape_changes_the_lens_and_the_neutral_shape_does_not
 
 **Evidence:**
 
@@ -159,6 +167,6 @@ The bar and the dock show the wallpaper blurred once and cached while Blur my Sh
 In the open overview, over its blurred backdrop, Blur my Shell's `override-overview-component-style` (on) and `style-components` (0 light, 1 dark, 2 transparent, 3 or any other value by `color-scheme`) restyle the search entry, the dash and the app grid's folders in Tuna's own light, dark and transparent looks, each with text at 4.5:1 (a transparent or unblurred dash keeps its own look); high contrast, the override off or a closed overview keep GNOME's (G-SHELL-BLUR-OVERVIEW-STYLE checks the search entry, light, dark and override off).
 Wave is not drawn, by decision: its default animation repaints continuously (`docs/dock-and-blur.md`, Effects), and the rest of its pipeline is drawn without it.
 The refraction's lighting (`gloss`, `fresnel_*`, `specular_strength`, `edge_shadow`, `edge_glow`, `shadow`) is drawn in a band along the edge (the `refraction_lighting` control feature; `cargo:refraction_lighting_lights_the_rim_and_leaves_the_centre`), and the same gate changes `fresnel_angle` and `fresnel_width` live.
+The refraction's `refraction_style`, `rim_width`, `reach` and `texture_repeat` are drawn too (the `refraction_shape` control feature; `cargo:refraction_shape_changes_the_lens_and_the_neutral_shape_does_not`), and the same gate changes `reach` live.
 The Extensions app (`tuna-extensions`, #1573) turns the blur on and edits its parts, sigma, brightness and app lists under Built-in Features, writing the same keys.
-Not yet: refraction's other glass parameters (style, rim width, reach and texture repeat);
-the window switcher's full-screen vignette.
+Not yet: the window switcher's full-screen vignette.
