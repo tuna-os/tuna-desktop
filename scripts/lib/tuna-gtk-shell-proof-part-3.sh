@@ -4585,16 +4585,34 @@ cstate ".focused_rect[2] != $sp_width" "width cycled by double click" ||
     mtp_fail "double-clicking the window's edge did not change its width from $sp_width"
 
 sp_step 5 "Make the column a little wider or narrower"
-# Past the time in which another press would still be a double click.
-sleep 1
-sp_width="$(jq '.focused_rect[2]' "$CSTATE")"
-read -r sp_x sp_y sp_way <<EOF2
+# The window asks for the resize only once it gets the press, so the press is
+# held longer than drag() holds it before it moves, and a drag it misses is
+# tried again.
+sp_narrowed=""
+for sp_i in 1 2 3; do
+    # Past the time in which another press would still be a double click.
+    sleep 1.1
+    sp_width="$(jq '.focused_rect[2]' "$CSTATE")"
+    read -r sp_x sp_y sp_way <<EOF2
 $(sp_edge)
 EOF2
-[ -n "$sp_way" ] || mtp_fail "neither side edge of the widened window is on screen"
-drag "$sp_x" "$sp_y" $((sp_x - sp_way * 200)) "$sp_y"
-cstate ".focused_rect[2] < $sp_width" "column narrowed by its edge" ||
-    mtp_fail "dragging the window's edge did not narrow it from $sp_width"
+    [ -n "$sp_way" ] || mtp_fail "neither side edge of the widened window is on screen"
+    xdotool mousemove --window "$WID" "$sp_x" "$sp_y"
+    sleep 0.3
+    xdotool mousedown 1
+    sleep 0.8
+    for sp_j in $(seq 1 20); do
+        xdotool mousemove --window "$WID" $((sp_x - sp_way * 10 * sp_j)) "$sp_y"
+        sleep 0.03
+    done
+    sleep 0.4
+    xdotool mouseup 1
+    sleep 1.5
+    ! cstate ".focused_rect[2] < $sp_width" "column narrowed by its edge" 5 || sp_narrowed=1
+    [ -z "$sp_narrowed" ] || break
+done
+[ -n "$sp_narrowed" ] ||
+    mtp_fail "dragging the window's edge did not narrow it from $sp_width (pressed at $sp_x,$sp_y)"
 
 sp_step 6 "Put two windows in one column"
 sp_joined=""
