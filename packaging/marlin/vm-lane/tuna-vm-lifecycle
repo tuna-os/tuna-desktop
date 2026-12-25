@@ -3302,6 +3302,37 @@ def fail_speech(error, cleanup, stage=None):
     raise SystemExit(1) from None
 
 
+# The one notification V-ORCA-SHELL-NOTIFY has open, by the server's ID.
+ORCA_NOTIFICATION = pathlib.Path("/run/tuna-vm-orca-notification")
+
+
+def orca_notify():
+    """One public notification through the real service, as the session user.
+    Critical, so the banner waits for Super+N; orca_notify_close retires it."""
+    if inventory()["state"]["locked"]:
+        raise RuntimeError("Orca notification requires an unlocked session")
+    fields = call("busctl", "--user", "call", "org.freedesktop.Notifications",
+                  "/org/freedesktop/Notifications", "org.freedesktop.Notifications", "Notify",
+                  "susssasa{sv}i", "Tuna VM", "0", "", "Tuna Orca Notify", "Public screen reader fixture.",
+                  "0", "1", "urgency", "y", "2", "0", user=True).split()
+    if len(fields) != 2 or fields[0] != "u" or not fields[1].isdigit() or int(fields[1]) == 0:
+        raise RuntimeError("notification service did not return a real ID")
+    ORCA_NOTIFICATION.write_text(fields[1])
+    return {"notification_id": int(fields[1])}
+
+
+def orca_notify_close():
+    try:
+        identity = int(ORCA_NOTIFICATION.read_text())
+    except FileNotFoundError:
+        return {"closed_id": None}
+    call("busctl", "--user", "call", "org.freedesktop.Notifications",
+         "/org/freedesktop/Notifications", "org.freedesktop.Notifications",
+         "CloseNotification", "u", str(identity), user=True)
+    ORCA_NOTIFICATION.unlink()
+    return {"closed_id": identity}
+
+
 def mutate_orca_setting(action):
     schema, key = "org.gnome.desktop.a11y.applications", "screen-reader-enabled"
     if action == "orca-reset":
@@ -4998,6 +5029,10 @@ print(json.dumps(result))
             raise SystemExit(1) from None
     elif action in ("orca-off", "orca-on", "orca-reset"):
         result = mutate_orca_setting(action)
+    elif action in ("orca-notify", "orca-notify-close"):
+        if len(sys.argv) != 2:
+            raise ValueError("Orca notification actions take no arguments")
+        result = orca_notify() if action == "orca-notify" else orca_notify_close()
     elif action in ("audio-amplification-off", "audio-amplification-on",
                     "audio-amplification-high", "audio-amplification-read",
                     "audio-amplification-reset"):
