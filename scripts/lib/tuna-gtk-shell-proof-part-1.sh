@@ -2495,9 +2495,10 @@ xdotool key Escape
 cstate '.overview_open | not' "dash overview closed" || fail G-DASH-MOTION "the overview would not close"
 pass G-DASH-MOTION "dash items zoom and fade in and out over 200 ms ease-out-quad, a leaving item reverses from where it stands, hover labels fade 150/100 ms after 300 ms; Reduced Motion only fades, off is instant"
 
-# GNOME 51's dash dims to opacity 128/255 and back over 125 ms
-# ease-out-quad while a window preview is dragged (`_onWindowDragBegin`/
-# `_onWindowDragEnd`, dash.js; wire 0.67 `OverviewWindowDrag`, #499).
+# GNOME 51's dash dims to opacity 128/255 over 125 ms ease-out-quad while
+# a window preview is dragged and restores ease-in-quad
+# (`_onWindowDragBegin`/`_onWindowDragEnd`, dash.js; wire 0.67
+# `OverviewWindowDrag`, #499).
 motion_policy Full
 xdotool key Super_L
 cstate '.overview_open and .overview_progress == 1' "overview for drag fade" ||
@@ -2545,8 +2546,8 @@ xdotool mouseup 1
 log_wait "$drag_mark" "dash drag-fade restore start from=0.5020 ms=125 motion=full clock=manual" ||
     { real_clock; fail G-DASH-DRAG-FADE "releasing the drag did not start the 125 ms restore"; }
 dash_after 62
-log_wait "$drag_mark" "dash drag-fade frame opacity=0.8735" ||
-    { real_clock; fail G-DASH-DRAG-FADE "62 ms into restore, the dash was not on its ease-out-quad curve"; }
+log_wait "$drag_mark" "dash drag-fade frame opacity=0.6245" ||
+    { real_clock; fail G-DASH-DRAG-FADE "62 ms into restore, the dash was not on its ease-in-quad curve"; }
 dash_after 63
 log_wait "$drag_mark" "dash drag-fade settle opacity=1.0000" ||
     { real_clock; fail G-DASH-DRAG-FADE "125 ms into restore, the dash did not return to full opacity"; }
@@ -2595,7 +2596,7 @@ dash_close "$zeta_pid"
 xdotool key Escape
 cstate '.overview_open | not' "drag-fade overview closed" ||
     fail G-DASH-DRAG-FADE "the overview would not close"
-pass G-DASH-DRAG-FADE "a window preview drag dims the dash to 128/255 and restores it over 125 ms ease-out-quad on the proof clock ($dash_before_px -> $dash_dim_px); Reduced Motion keeps the fade, animations off is instant"
+pass G-DASH-DRAG-FADE "a window preview drag dims the dash to 128/255 over 125 ms ease-out-quad and restores it ease-in-quad on the proof clock ($dash_before_px -> $dash_dim_px); Reduced Motion keeps the fade, animations off is instant"
 
 # GNOME 51 fades search in and out over 250 ms ease-out-quad, and the app
 # grid under it the other way (overviewControls.js `_onSearchChanged`,
