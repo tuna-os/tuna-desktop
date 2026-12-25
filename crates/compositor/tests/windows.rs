@@ -8682,6 +8682,87 @@ fn strip_is_laid_out_on_a_primary_away_from_the_origin() {
     assert_eq!(f.manager.geometry(f.id_a).unwrap().loc.x, 1280 + 16);
 }
 
+/// The overview's miniatures show a strip on a primary away from the
+/// origin as they do one at it (ADR 0019 slice 1): its windows and their
+/// dialogs are measured from the primary, not from the global origin.
+#[test]
+fn overview_miniatures_of_a_strip_away_from_the_origin_stay_in_their_cards() {
+    use tuna_compositor::overview::{
+        app_grid_layout_directed, layout_directed, Arrangement, OverviewLayout,
+    };
+    let mut f = three_windows();
+    let qh = f.queue_a.handle();
+    let compositor = f.client_a.compositor.as_ref().unwrap();
+    let surface = compositor.create_surface(&qh, ());
+    let base = f.client_a.xdg_base.as_ref().unwrap();
+    let xdg = base.get_xdg_surface(&surface, &qh, ());
+    xdg.get_toplevel(&qh, ())
+        .set_parent(f.client_a.toplevel.as_ref());
+    surface.commit();
+    sync_client(&mut f.comp, &f.conn_a, &mut f.queue_a, &mut f.client_a);
+    f.manager.reconcile(&mut f.comp.state);
+    assert_eq!(f.manager.window_ids().count(), 4);
+    assert!(f.manager.set_scroll(&mut f.comp.state, true));
+    // gamma on a second workspace, so that each has a strip.
+    assert!(f.manager.focus(&mut f.comp.state, Some(f.id_c)));
+    assert!(f.manager.move_focused_relative(&mut f.comp.state, 1));
+    assert!(f.manager.switch_relative(&mut f.comp.state, -1));
+
+    // The runtime lays the overview out on a primary-sized output at (0, 0).
+    let layouts = |manager: &WindowManager| -> Vec<OverviewLayout> {
+        let output = Rectangle::new((0, 0).into(), (1280, 800).into());
+        let windows = manager.overview_windows();
+        let workspaces = manager.model().workspaces().to_vec();
+        let mut out = Vec::new();
+        for active in [0, 1] {
+            for rtl in [false, true] {
+                for mode in [SessionMode::Scroll, SessionMode::Gnome] {
+                    let arrangement = Arrangement::of(mode, rtl);
+                    out.push(layout_directed(
+                        output,
+                        32,
+                        &workspaces,
+                        active,
+                        &windows,
+                        true,
+                        arrangement,
+                    ));
+                }
+                out.push(app_grid_layout_directed(
+                    output,
+                    32,
+                    &workspaces,
+                    active,
+                    &windows,
+                    true,
+                    rtl,
+                ));
+            }
+        }
+        out
+    };
+    let at_origin = layouts(&f.manager);
+    for layout in &at_origin {
+        assert!(layout
+            .previews
+            .iter()
+            .any(|p| p.clip.is_some_and(|clip| clip.overlaps(p.rect))));
+    }
+
+    f.comp.state.add_output("secondary", None, 1280, 800);
+    f.comp.state.set_output_location("secondary", (1280, 100));
+    assert!(f.comp.state.set_primary("secondary"));
+    f.manager.reapply_derived_layouts(&mut f.comp.state);
+    // The next tick's reconcile puts the dialog back on its column.
+    f.manager.reconcile(&mut f.comp.state);
+    for window in f.manager.overview_windows() {
+        assert!(window.geometry.loc.x >= 1280, "{window:?}");
+    }
+    for (away, origin) in layouts(&f.manager).iter().zip(&at_origin) {
+        assert_eq!(away.previews, origin.previews);
+    }
+}
+
 /// Direct scanout keeps a window's dmabuf hint for as long as this holds
 /// (#1045), whether or not the window shows.
 #[test]

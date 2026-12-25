@@ -368,11 +368,15 @@ Slice 1 is implemented:
   `strip_edge_preview_is_at_the_edges_of_a_primary_away_from_the_origin` in
   `crates/compositor/tests/windows.rs`.
 - `H-SCROLL-ORIGIN` in `scripts/tuna-hotplug-stress`.
+- `overview_miniatures_of_a_strip_away_from_the_origin_stay_in_their_cards`
+  in `crates/compositor/tests/windows.rs`: the overview's thumbnails,
+  neighbouring cards and app grid place strip windows and their dialogs from
+  the primary's position.
 
-The overview still lays itself out from the global origin, not from the
-primary's position, so on a primary away from the origin its miniatures,
-of strip and floating windows alike, are not in their cards. That is older
-than this ADR and not part of its slices.
+The overview itself still lays out from the global origin, not from the
+primary's position, and its miniatures of floating windows are measured from
+there too, so on a primary away from the origin those are not in their
+cards. That is older than this ADR and not part of its slices.
 
 Slices 2 to 8 are not implemented, so no test or proof covers them yet. What
 the decision started from:

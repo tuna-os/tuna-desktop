@@ -1428,6 +1428,8 @@ pub struct WindowManager {
     /// The primary output's name, which the strip is on; the last one
     /// while no output is connected.
     strip_primary: String,
+    /// Where that output is, as of the same refresh.
+    strip_origin: Point<i32, Logical>,
     /// Where the strip view is drawn right now: chases `strip_offset`
     /// on niri's view-movement spring, stepped once per frame by
     /// [`step_strip_view`](Self::step_strip_view). Only render
@@ -1994,6 +1996,7 @@ impl WindowManager {
             mode: SessionMode::Gnome,
             strip_offsets: HashMap::new(),
             strip_primary: String::new(),
+            strip_origin: Point::default(),
             strip_shown: 0.0,
             animations_enabled: true,
             column_animations: HashMap::new(),
@@ -2282,6 +2285,13 @@ impl WindowManager {
                         entry.workspace
                     },
                     geometry: window.geometry,
+                    origin: if self.mode == SessionMode::Scroll
+                        && self.window_layout(self.strip_anchor(*id)) == Some(WindowLayout::Strip)
+                    {
+                        self.strip_origin
+                    } else {
+                        Point::default()
+                    },
                     drawn,
                     shown,
                     depth: depths.iter().position(|other| other == id)?,
@@ -11917,6 +11927,9 @@ impl WindowManager {
 
     /// Follow a change of primary output: the views go with the columns.
     fn refresh_strip_primary(&mut self, state: &State) {
+        if let Some(primary) = Self::primary_rect(state) {
+            self.strip_origin = primary.loc;
+        }
         let Some(name) = state.primary_output_name() else {
             return;
         };
