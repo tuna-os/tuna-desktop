@@ -265,10 +265,11 @@ a11y_text_size_fail() {
 }
 
 # The height and width the accessible tree gives the open dialog's hint.
-# $1 label of the dump.
+# $1 label of the dump. The dump tool reports its node count on stdout,
+# which must not become part of the size.
 a11y_text_size_read() {
     "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-focus-text-size-$1.json" 20 \
-        --pid "$text_shell" || return 1
+        --pid "$text_shell" >&2 || return 1
     jq -er '[.[] | select(.name == "Press ESC to close" and .showing and .bounds != null)][0].bounds
         | select(. != null) | "\(.[2]) \(.[3])"' "$ARTIFACTS/a11y-focus-text-size-$1.json"
 }

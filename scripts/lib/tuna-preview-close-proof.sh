@@ -49,7 +49,14 @@ pc_hover_fade() {
         '[.previews[] | select(.id == $id)][0].rect // empty | "\(.[0] + .[2] / 2 | floor) \(.[1] + .[3] / 2 | floor)"' "$CSTATE")"
     [ -n "$pc_centre" ] || fail G-OVERVIEW-HOVER-FADE "no preview to hover"
     pc_mark="$(wc -c <"$LOG")"
-    pc_glide "${pc_centre% *}" "${pc_centre#* }"
+    # In one motion: a glide from the bottom edge crosses the preview below,
+    # whose fade in would be read as this one's, and whose fade out then
+    # looks like this preview's overlay going too early.
+    PC_X="${pc_centre% *}"
+    PC_Y="${pc_centre#* }"
+    xdotool mousemove --window "$WID" "$PC_X" "$PC_Y"
+    cstate ".preview_hovered == $1" "preview hovered" ||
+        fail G-OVERVIEW-HOVER-FADE "the pointer on a preview did not hover it"
     { pc_log_wait "$pc_mark" "grid-anim preview-overlay in start from=0.0000 ms=200" &&
         pc_log_wait "$pc_mark" "grid-anim preview-overlay in done"; } ||
         fail G-OVERVIEW-HOVER-FADE "hovering a preview did not fade its overlay in over 200 ms"

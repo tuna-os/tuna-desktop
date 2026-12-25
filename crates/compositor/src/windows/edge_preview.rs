@@ -143,7 +143,7 @@ impl WindowManager {
         {
             return None;
         }
-        let (id, window) = self.edge_preview_target(state, side, screen)?;
+        let (id, window) = self.edge_preview_target(side, screen)?;
         let exact = placement(
             side,
             y,
@@ -164,11 +164,11 @@ impl WindowManager {
     }
 
     /// The window past `side` of the screen and where it is drawn: the one
-    /// its column shows. `None` when a column crosses the edge, being its
-    /// own preview, or when another output shows the column.
+    /// its column shows. `None` when the column crossing the edge still
+    /// shows in part, being its own preview. A column cut off at the edge
+    /// shows nothing on a neighbouring output its rectangle reaches.
     fn edge_preview_target(
         &self,
-        state: &State,
         side: Side,
         screen: Rectangle<i32, Logical>,
     ) -> Option<(u64, Rectangle<i32, Logical>)> {
@@ -190,11 +190,7 @@ impl WindowManager {
                 rect.loc.x.saturating_add(rect.size.w) > screen.loc.x + screen.size.w
             }),
         }?;
-        let shown = state
-            .output_slices()
-            .iter()
-            .any(|(_, output)| output.overlaps(rect));
-        (!shown).then_some((id, rect))
+        self.shown_in(id, rect).is_none().then_some((id, rect))
     }
 
     /// The pointer moved: at an edge it brings up that edge's preview,
