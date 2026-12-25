@@ -1610,6 +1610,11 @@ class AppsEdgesSettings(unittest.TestCase):
                 self.assertEqual(evidence['edge_tiling_on']['after'], [0, 32, 640, 768])
                 self.assertEqual(evidence['edge_tiling_off']['after'][2:], evidence['edge_tiling_off']['before'][2:])
 
+    def test_a_wrong_app_list_names_the_chosen_row_and_the_stored_value(self):
+        failures, _ = self.drive('switcher ignores')
+        self.assertIn("(chose 'Include apps from the current workspace only', "
+                      "stored current-workspace-only '')", '; '.join(failures))
+
     def test_each_missing_behaviour_fails(self):
         for broken, message in (
                 ('settings dead', 'did not reach the compositor'),
