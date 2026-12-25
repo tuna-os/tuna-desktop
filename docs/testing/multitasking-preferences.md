@@ -28,8 +28,9 @@ CI evidence (exact-head, see the PR):
 
 - Two virtual KMS outputs: D-WORKSPACES-PRIMARY (`scripts/tuna-drm-dual`).
 - Source-built Marlin image: V-WORKSPACES-SETTINGS is the gate that works the workspace controls of the GNOME Settings Multitasking page by keys beside a second virtual output ([vm-proofs.md](vm-proofs.md)). It passed in main run [51686116723](https://github.com/tuna-os/tuna-desktop/actions/runs/51686116723) (commit `3c39bebe2c5ddfe87c95846336e2c03de83a55e8`); that run and its marlin-vm-integration job concluded failure on other gates, so this is per-gate evidence. V-WORKSPACES-FIXED and V-WORKSPACES-PERSIST cover the count keys and all three workspace keys over a real restart ([vm-lifecycle.md](../vm-lifecycle.md)).
+- Source-built Marlin image: V-MULTITASKING-SETTINGS-APPS-EDGES works the page's App Switching and Window Resize controls by real keys, with Alt+Tab and real title bar drags ([vm-proofs.md](vm-proofs.md)). Added, not yet shown passing.
 
-Not qualified: physical multiple monitors ([#1049](https://github.com/tuna-os/tuna-desktop/issues/1049)), the published image (beta.4 or later), and a side-by-side GNOME 51 comparison. On the installed image also the Settings page's App Switching and Window Resize (edge tiling) controls (nested G-SWITCHER-WORKSPACE and G-EDGE-TILING-OFF only), restart persistence of those keys, and `center-new-windows` (cargo tests and nested G-CENTER-NEW-WINDOWS only).
+Not qualified: physical multiple monitors ([#1049](https://github.com/tuna-os/tuna-desktop/issues/1049)), the published image (beta.4 or later), and a side-by-side GNOME 51 comparison. On the installed image also the Settings page's App Switching and Window Resize (edge tiling) controls (V-MULTITASKING-SETTINGS-APPS-EDGES is added but not yet shown passing; nested G-SWITCHER-WORKSPACE and G-EDGE-TILING-OFF), restart persistence of those keys, and `center-new-windows` (cargo tests and nested G-CENTER-NEW-WINDOWS only).
 
 GNOME 51 source references:
 

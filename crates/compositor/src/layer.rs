@@ -24,6 +24,7 @@
 
 use smithay::{
     delegate_layer_shell,
+    desktop::PopupManager,
     output::Output,
     reexports::wayland_server::protocol::{wl_output::WlOutput, wl_surface::WlSurface},
     utils::{Logical, Rectangle, Size},
@@ -509,7 +510,12 @@ fn layer_order(layer: Layer) -> u8 {
 }
 
 /// Where a layer surface of `namespace` on `layer` stacks, lowest
-/// first: by layer, and within its layer the top bar above the rest.
+/// first: by layer, and within its layer the dash above the rest and the
+/// top bar above that. GNOME adds its app display to the overview's
+/// controls before the dash (overviewControls.js), so the app grid slides
+/// up from below the monitor behind the dash. Menus draw with their
+/// surface (the grid's, or a search result's), so while a surface
+/// `has_popup` it goes above the dash.
 /// GNOME Shell keeps the panel and its menus above the overview
 /// (layout.js puts the panel box in the chrome over the overview
 /// group), but on the Top layer the overview's surfaces (search, dash,
@@ -517,15 +523,21 @@ fn layer_order(layer: Layer) -> u8 {
 /// not the date menu or quick settings hanging off the bar, were drawn
 /// on top. Popups draw with their parent ([`layer_layout`]'s callers),
 /// so raising the bar raises its menus too.
-fn stack_rank(layer: Layer, namespace: &str) -> (u8, bool) {
-    (layer_order(layer), is_top_bar_namespace(namespace))
+fn stack_rank(layer: Layer, namespace: &str, has_popup: bool) -> (u8, u8) {
+    let within = match namespace {
+        _ if is_top_bar_namespace(namespace) => 3,
+        _ if has_popup => 2,
+        tuna_shell_control::DASH_NAMESPACE => 1,
+        _ => 0,
+    };
+    (layer_order(layer), within)
 }
 
 /// Render placement for mapped layer surfaces: position from the
 /// client anchor, size from the last configured server state.
 /// Surfaces with no configured size yet are skipped. Sorted
-/// background-to-overlay, the top bar last in its layer
-/// ([`stack_rank`]), otherwise in creation order; callers draw windows
+/// background-to-overlay, the dash and then the top bar last in their
+/// layer ([`stack_rank`]), otherwise in creation order; callers draw windows
 /// first, then these, each with its popups. A top bar on an output a
 /// fullscreen window covers is left out ([`State::set_fullscreen_outputs`]),
 /// as is every top bar while hidden ([`State::set_top_bar_hidden`]).
@@ -542,7 +554,8 @@ pub fn layer_layout(state: &State) -> Vec<(WlSurface, (i32, i32), Layer)> {
             .iter()
             .find(|record| &record.surface == surface)
             .map_or("", |record| record.namespace.as_str());
-        stack_rank(*layer, namespace)
+        let has_popup = PopupManager::popups_for_surface(surface).next().is_some();
+        stack_rank(*layer, namespace, has_popup)
     });
     placed
         .into_iter()
@@ -1085,16 +1098,18 @@ mod tests {
             (Layer::Top, tuna_shell_control::DOCK_NAMESPACE),
         ];
         let mut stack = mapped.to_vec();
-        stack.sort_by_key(|(layer, namespace)| stack_rank(*layer, namespace));
+        stack.sort_by_key(|(layer, namespace)| stack_rank(*layer, namespace, false));
         let stack: Vec<&str> = stack.iter().map(|(_, namespace)| *namespace).collect();
         assert_eq!(
             stack,
             [
                 "a-desktop-widget",
                 tuna_shell_control::OVERVIEW_NAMESPACE,
-                tuna_shell_control::DASH_NAMESPACE,
                 tuna_shell_control::APP_GRID_NAMESPACE,
                 tuna_shell_control::DOCK_NAMESPACE,
+                // The app grid slides up from below the monitor behind
+                // the dash, as GNOME adds its app display under the dash.
+                tuna_shell_control::DASH_NAMESPACE,
                 tuna_shell_control::GTK_PANEL_NAMESPACE,
                 // The Overlay layer still covers the bar (the folder
                 // dialog, banners, OSDs, modal dialogs).
@@ -1106,8 +1121,28 @@ mod tests {
             tuna_shell_control::PANEL_NAMESPACE,
             tuna_shell_control::INITIAL_SETUP_PANEL_NAMESPACE,
         ] {
-            assert!(stack_rank(Layer::Top, bar) > stack_rank(Layer::Top, "other"));
-            assert!(stack_rank(Layer::Top, bar) < stack_rank(Layer::Overlay, "other"));
+            assert!(stack_rank(Layer::Top, bar, false) > stack_rank(Layer::Top, "other", false));
+            assert!(
+                stack_rank(Layer::Top, bar, false) < stack_rank(Layer::Overlay, "other", false)
+            );
+        }
+    }
+
+    #[test]
+    fn a_surface_with_an_open_menu_stacks_above_the_dash() {
+        // The menu draws with its surface and may reach the dash (or the
+        // dock): an app's in the grid or on a search result, say.
+        let rank = |namespace, popup| stack_rank(Layer::Top, namespace, popup);
+        let dash = tuna_shell_control::DASH_NAMESPACE;
+        let bar = tuna_shell_control::GTK_PANEL_NAMESPACE;
+        for surface in [
+            tuna_shell_control::APP_GRID_NAMESPACE,
+            tuna_shell_control::OVERVIEW_NAMESPACE,
+            tuna_shell_control::PREVIEW_CHROME_NAMESPACE,
+        ] {
+            assert!(rank(surface, false) < rank(dash, false), "{surface}");
+            assert!(rank(surface, true) > rank(dash, false), "{surface}");
+            assert!(rank(surface, true) < rank(bar, false), "{surface}");
         }
     }
 

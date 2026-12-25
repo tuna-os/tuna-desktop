@@ -16,6 +16,7 @@
 - proof:G-DASH-MOTION
 - proof:G-DASH-PIN-DND
 - proof:G-DASH-DRAG-FADE
+- proof:G-OVERVIEW-HOVER-FADE
 - proof:G-SWIPE-PROGRESS
 - proof:G-SWIPE-GNOME51
 - cargo:opening_and_closing_match_the_gnome_51_capture
@@ -29,11 +30,21 @@
 - cargo:swipe_release_projects_velocity_like_gnome
 - cargo:the_app_grid_swap_morphs_out_sine_over_250_ms
 - cargo:hover_grows_over_200_ms_out_quad
+- cargo:hover_matches_the_gnome_51_capture
+- cargo:preview_chrome::tests::the_hover_overlay_matches_the_gnome_51_capture
+- cargo:preview_chrome::tests::a_reversed_hover_overlay_fade_starts_from_the_drawn_opacity
+- cargo:preview_chrome::tests::the_hover_overlay_fade_keeps_reduced_motion_off_and_slow_down
 - cargo:drags_shrink_then_snap_back_or_revert_like_gnome
 - cargo:search_fades_the_workspaces_over_250_ms
 - cargo:grid_slide::tests::the_app_grid_slide_matches_the_gnome_51_capture
 - cargo:grid_slide::tests::a_reversed_app_grid_slide_starts_from_the_drawn_offset
 - cargo:grid_slide::tests::reduced_motion_and_off_do_not_slide_the_app_grid_and_slow_down_scales
+- cargo:grid_slide::tests::show_apps_slides_at_full_opacity_and_only_fades_without_motion
+- cargo:grid_slide::tests::a_reversal_carries_the_drawn_offset_and_opacity_into_the_slide
+- cargo:grid_slide::tests::the_app_grid_takes_no_input_over_the_dash
+- cargo:layer::tests::the_top_bar_and_its_menus_stack_above_the_overview
+- cargo:grid_slide::tests::a_hide_never_raises_the_opacity
+- cargo:layer::tests::a_surface_with_an_open_menu_stacks_above_the_dash
 - cargo:search_fade::tests::the_search_fades_match_the_gnome_51_capture
 - cargo:search_fade::tests::a_reversed_search_fade_starts_from_the_drawn_opacity
 - cargo:search_fade::tests::reduced_motion_keeps_the_search_fade_off_is_instant_and_slow_down_scales
@@ -91,7 +102,7 @@ Tuna draws the same, for the morph and for a held swipe.
 `search_fades_match_the_gnome_51_capture` holds duration, delay, easing, the card's rectangle and its paint opacity (within one byte level): GNOME paints the workspaces with the search fade twice over, and Tuna now does too, while the thumbnails strip fades once.
 Neither test compares pixels.
 The GTK shell's share of the search fade (`crates/shell-gtk/src/search_fade.rs`, `overviewControls.js` `_onSearchChanged`) fades the search results in as a search starts and out as it is cleared, and the app grid under it the other way, over 250 ms ease-out-quad on `crate::anim_clock`;
-Show Apps itself keeps its own timing.
+Show Apps itself slides the grid (below).
 They are fades, so Reduced Motion keeps them, animations off lands at once and the slow-down factor scales them; a reversal starts from the drawn opacity.
 What fades out takes no pointer input, keyboard selection or Enter, the old result tiles stay until the fade ends and are then dropped, and closing the overview mid-fade restores both.
 `the_search_fades_match_the_gnome_51_capture` holds the results' opacity, both ways, and the app display's fade-out to the capture within one byte level;
@@ -99,13 +110,27 @@ G-SEARCH-FADE traces both fades and their settle on the frozen proof clock, with
 The capture clears its search on the window picker, where the app display is not visible, so the grid's fade back in follows `overviewControls.js` `_onSearchChanged` (gnome-shell 51.0), not a measured frame.
 GNOME 51 shows a session's first search without a fade (its search controller starts opaque); Tuna fades every search in.
 
-Show Apps slides the app grid's content up from below the screen and back down (`crates/shell-gtk/src/grid_slide.rs`, `overviewControls.js` `_getAppDisplayBoxForState`), 250 ms ease-out-sine on `crate::anim_clock`, beside the content's own fade, which keeps its 400 ms timing.
-The travel is from the grid's place to the bottom of the monitor (568 px at 1280x800, GNOME's y=232 to y=800);
-a reversal starts from the drawn offset, the slow-down factor scales it, and Reduced Motion and animations off draw the grid in place.
-The content is clipped at the bottom of the grid's surface, above the dash, where GNOME draws it to the edge of the monitor.
-`the_app_grid_slide_matches_the_gnome_51_capture` holds the offset to the capture at every sampled time, both ways, within 2 px;
-G-GRID-SLIDE traces the slide up on the frozen proof clock, the slide down on real time, and Reduced Motion and animations off.
+On Show Apps and back the GTK shell slides the app grid as GNOME slides its app display (`crates/shell-gtk/src/grid_slide.rs`, `overviewControls.js` `_getAppDisplayBoxForState`): at full opacity from the monitor's bottom edge to its rest (y=800 to y=232 on 1280x800, 568 px) and back over 250 ms ease-out-sine on `crate::anim_clock`, scaled by the slow-down factor, a reversal continuing from the drawn offset and opacity (a part-faded grid comes back to full on the way in and fades out on the way out).
+Reduced Motion does not slide and keeps the 400 ms fade (100 ms late in); animations off is instant.
+The grid's surface reaches the monitor's bottom so the slide is not clipped, and takes input only above the dash.
+The compositor stacks the dash above it, so the grid slides behind the dash; while a surface (the grid, or the search results) has a menu open it goes above the dash, as the menu draws with it.
+`the_app_grid_slide_matches_the_gnome_51_capture` holds the offset to the capture at every sampled time, both ways, within 2 px; it does not compare pixels.
+G-OV-APPGRID and G-GRID-SLIDE trace the slide on the frozen proof clock, with Reduced Motion and animations off.
+A swipe holds the grid on the same travel.
 
 Window previews inside the card during the picker/app-grid swap are not sampled by the capture;
 Tuna blends them straight between their two rests.
-Paired GNOME 51 captures of hover, thumbnails, drag, dash and panel transitions remain missing for the capture lane ([#499](https://github.com/tuna-os/tuna-desktop/issues/499))
+Window preview hover is captured on GNOME 51.2 (`scripts/tuna-gnome-reference --overview-hover-panel`, run 51723243515, image `877c4c7aea615b0beadfcf0c0e106c26ef240f555bc0555f2c46b4772fd67b4b`):
+the window scales from 1 to 1.0164 (5 px a side on a 608x456 preview) and back, and the title and close button fade in and out, all 200 ms ease-out-quad with no delay.
+`hover_matches_the_gnome_51_capture` holds the compositor's growth, from GNOME's resting rectangle, to the captured window rectangle and scale at every sampled time, both ways;
+`the_hover_overlay_matches_the_gnome_51_capture` holds the GTK shell's overlay opacity (`crates/shell-gtk/src/preview_chrome.rs`) within one byte level.
+The capture's values are written into those two tests; no reference file is committed.
+Neither compares pixels.
+The fades keep under Reduced Motion, land at once with animations off, scale with the slow-down factor and reverse from the drawn opacity;
+G-OVERVIEW-HOVER-FADE traces both on real time with a real pointer.
+Differences from GNOME that remain:
+Tuna starts the leave at once, where GNOME first waits out its 750 ms overlay idle timeout (`WINDOW_OVERLAY_IDLE_HIDE_TIMEOUT`, not sampled by the capture);
+GNOME's title and close button move with the growing window (3 px and 5 px in the capture), while Tuna draws them at the settled place for the whole fade.
+
+Paired GNOME 51 captures of thumbnails, drag, dash and panel transitions remain missing for the capture lane ([#499](https://github.com/tuna-os/tuna-desktop/issues/499)).
+The panel cannot be sampled this way: GNOME fades its background with a CSS transition whose timeline a script cannot reach (`tests/gnome-reference/overview-hover-panel.js`).

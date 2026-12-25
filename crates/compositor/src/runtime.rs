@@ -6239,7 +6239,7 @@ impl Runtime {
             );
         }
         install_bell(&mut elements, view, bell, desktop);
-        let decor = decor_for_output(&decor_global, view);
+        let decor = decor_for_output(&decor_global, view, size);
         let previews = preview_elements(
             renderer,
             &mut self.mipmaps,
@@ -9817,6 +9817,9 @@ impl Runtime {
             }
             #[cfg(feature = "xwayland")]
             self.state
+                .set_xwayland_allow_grabs(raw.xwayland_allow_grabs.unwrap_or(false));
+            #[cfg(feature = "xwayland")]
+            self.state
                 .set_xwayland_grab_access_rules(crate::xwayland_grab::AccessRules::new(
                     raw.xwayland_grab_access_rules
                         .as_deref()
@@ -10629,7 +10632,7 @@ impl Runtime {
                     }
                     elements.flashes = screenshot_flash_elements(&flashes, view);
                     install_bell(&mut elements, view, bell, desktop);
-                    let decor = decor_for_output(&decor_global, view);
+                    let decor = decor_for_output(&decor_global, view, size);
                     let previews = preview_elements(
                         renderer,
                         &mut self.mipmaps,
@@ -11163,7 +11166,7 @@ impl Runtime {
                     }
                     elements.flashes = screenshot_flash_elements(&flashes, view);
                     install_bell(&mut elements, view, bell, desktop);
-                    let decor = decor_for_output(&decor_global, view);
+                    let decor = decor_for_output(&decor_global, view, logical);
                     let previews = preview_elements(
                         renderer,
                         &mut self.mipmaps,
@@ -12060,10 +12063,13 @@ fn overview_decor(
         .collect()
 }
 
-/// Global decor in one output's physical pixels.
+/// Global decor in one output's physical pixels: only what reaches its
+/// `size`, so decor moving on another output leaves this frame's signature
+/// alone and repaints nothing here.
 fn decor_for_output(
     decor: &[(Color32F, Vec<Rectangle<i32, Logical>>)],
     view: View,
+    size: smithay::utils::Size<i32, smithay::utils::Physical>,
 ) -> Vec<(Color32F, Vec<Rectangle<i32, smithay::utils::Physical>>)> {
     decor
         .iter()
@@ -12078,6 +12084,7 @@ fn decor_for_output(
                             .physical(f64::from(r.loc.x + r.size.w), f64::from(r.loc.y + r.size.h));
                         Rectangle::from_extremities(top_left, bottom_right)
                     })
+                    .filter(|r| r.overlaps(Rectangle::from_size(size)))
                     .collect(),
             )
         })
@@ -15780,6 +15787,43 @@ fn input_time(input: &ManagerInput) -> u64 {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    /// A slide's gap fill on one output is not part of another's frame: with
+    /// it, the still output's signature changed on every frame of the slide
+    /// and repainted whole (D-WORKSPACE-SLIDE-MULTI, #2980).
+    #[test]
+    fn another_outputs_slide_leaves_this_outputs_decor_alone() {
+        let primary = Rectangle::new((0, 0).into(), (1024, 768).into());
+        let still = View {
+            offset: (1024, 0),
+            scale: 1.0,
+        };
+        let frame = (1024, 768).into();
+        use crate::workspace_slide::Axis;
+        let decor = |pages: Vec<i32>| {
+            let slides = [(primary, Axis::Horizontal, pages)];
+            decor_for_output(&[slide_gap_decor(&slides)], still, frame)
+        };
+        assert_eq!(decor(vec![-200, 924]), decor(vec![-600, 524]));
+        assert!(decor(vec![-600, 524])[0].1.is_empty());
+        let sliding = View {
+            offset: (0, 0),
+            scale: 1.0,
+        };
+        let own = decor_for_output(
+            &[slide_gap_decor(&[(
+                primary,
+                Axis::Horizontal,
+                vec![-600, 524],
+            )])],
+            sliding,
+            frame,
+        );
+        assert_eq!(
+            own[0].1,
+            [Rectangle::new((424, 0).into(), (100, 768).into())]
+        );
+    }
 
     /// Mosaic (#1722): open popups draw above the stash's miniatures, as
     /// input picks them first, and each owner stays with its element.

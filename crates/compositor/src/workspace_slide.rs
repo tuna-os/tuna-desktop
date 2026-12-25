@@ -42,8 +42,12 @@ pub const WORKSPACE_SPACING: i32 = 100;
 /// The gap between workspaces stacked vertically, as a share of the
 /// output's height (niri's `workspace_gap`).
 const VERTICAL_GAP: f64 = 0.1;
-/// `TOUCHPAD_BASE_WIDTH`: finger travel that moves one whole workspace.
+/// `TOUCHPAD_BASE_WIDTH`: finger travel that moves one whole workspace
+/// sideways.
 pub const TOUCHPAD_BASE_WIDTH: f64 = 400.0;
+/// niri's `WORKSPACE_GESTURE_MOVEMENT`: finger travel that moves one whole
+/// workspace in scroll mode's vertical stack (ADR 0016).
+pub const WORKSPACE_GESTURE_MOVEMENT: f64 = 300.0;
 /// `EVENT_HISTORY_THRESHOLD_MS`: the window the release velocity is
 /// measured over.
 const HISTORY_MS: u32 = 150;
@@ -121,6 +125,14 @@ impl Axis {
         match self {
             Axis::Horizontal => width + WORKSPACE_SPACING,
             Axis::Vertical => height + (f64::from(height) * VERTICAL_GAP).round() as i32,
+        }
+    }
+
+    /// Touchpad units of finger travel from one workspace to the next.
+    fn swipe_distance(self) -> f64 {
+        match self {
+            Axis::Horizontal => TOUCHPAD_BASE_WIDTH,
+            Axis::Vertical => WORKSPACE_GESTURE_MOVEMENT,
         }
     }
 
@@ -1083,10 +1095,11 @@ impl WorkspaceSlide {
         self.publish(progress, 0.0);
     }
 
-    /// Fingers moved `dx` px along the motion's axis (left, or up, is
-    /// towards the next workspace).
+    /// Fingers moved `dx` touchpad units along the motion's axis (left, or
+    /// up, is towards the next workspace).
     pub fn update_swipe(&mut self, dx: f64, time: u32) {
         let edge = self.edge_feedback_active();
+        let distance = self.axis.swipe_distance();
         let last = self.strip.len().saturating_sub(1) as f64;
         if let Phase::Following {
             progress,
@@ -1098,7 +1111,7 @@ impl WorkspaceSlide {
         {
             let delta = -dx;
             history.append(time, delta);
-            let moved = *raw + delta / TOUCHPAD_BASE_WIDTH;
+            let moved = *raw + delta / distance;
             if edge {
                 // Only the strip's own ends give: a bound short of them
                 // (one workspace from where the swipe began) stays hard.
@@ -1148,7 +1161,7 @@ impl WorkspaceSlide {
             self.strip.len(),
             velocity,
             cancelled,
-            TOUCHPAD_BASE_WIDTH,
+            self.axis.swipe_distance(),
         );
         let target = self.strip.get(end as usize).copied();
         let duration = scaled(self.policy, ms);
@@ -2050,11 +2063,47 @@ mod tests {
         assert_eq!(slide.value(mid), Some(1.0));
         slide.update_swipe(-100.0, 2010);
         let next = slide.placement(2, mid).unwrap();
-        assert_eq!((next.dx, next.dy), (0, 660));
+        // A third of 300 units: two thirds of 880px to go.
+        assert_eq!((next.dx, next.dy), (0, 587));
         let record = slide.snapshot(mid)["in_flight"]["record"].clone();
         assert_eq!(
             (&record["from"], &record["retargets"]),
             (&1.into(), &0.into())
         );
+    }
+
+    #[test]
+    fn a_vertical_swipe_takes_niris_300_units_and_a_sideways_one_gnomes_400() {
+        let t0 = Duration::from_secs(10);
+        let on = MotionPolicy::default();
+        // Scroll mode's stack, then its sideways swipe, which is also the
+        // only one `windowed` and `mosaic` have.
+        for (path, travel, offset) in [(STACK, 150.0, (0, 440)), (ROW, 200.0, (550, 0))] {
+            let mut slide = WorkspaceSlide::default();
+            slide.observe(0, &[0, 1], path, on, false, t0);
+            slide.begin_swipe(0, &[0, 1], path, on, 1000, t0);
+            slide.update_swipe(-travel, 1010);
+            assert_eq!(slide.value(t0), Some(0.5), "{path:?}");
+            let next = slide.placement(1, t0).unwrap();
+            assert_eq!((next.dx, next.dy), offset, "{path:?}");
+        }
+    }
+
+    #[test]
+    fn a_swipes_release_uses_the_distance_of_its_axis() {
+        let t0 = Duration::from_secs(10);
+        let on = MotionPolicy::default();
+        // Half a workspace at 2 units/ms on each axis: the release keeps
+        // that speed, so it takes as long as the axis's distance is.
+        for (path, travel, time, ms) in [(STACK, 150.0, 75, 225.0), (ROW, 200.0, 100, 300.0)] {
+            let mut slide = WorkspaceSlide::default();
+            slide.observe(0, &[0, 1], path, on, false, t0);
+            slide.begin_swipe(0, &[0, 1], path, on, 1000, t0);
+            slide.update_swipe(-travel, 1000 + time);
+            assert_eq!(slide.end_swipe(false, 1000 + time, t0), Some(1));
+            let record = slide.snapshot(t0)["in_flight"]["record"].clone();
+            assert_eq!(record["velocity"], 2.0, "{path:?}");
+            assert_eq!(record["duration_ms"], ms, "{path:?}");
+        }
     }
 }

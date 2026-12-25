@@ -1270,6 +1270,25 @@ class DwellProbe(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.guest.multitasking(mock.Mock(), "set", "dwell-mode", "window")
 
+    def test_app_switching_and_edge_tiling_are_read_from_dconf_and_put_back(self):
+        base = mock.Mock()
+        base.call_user.side_effect = lambda *command: {"/org/gnome/mutter/edge-tiling": "false"}.get(command[-1], "")
+        stored = self.guest.apps_edges(base, "get")
+        self.assertEqual(stored, {"edge-tiling": "false", "current-workspace-only": ""})
+        base.call_user.assert_any_call("dconf", "read", "/org/gnome/shell/app-switcher/current-workspace-only")
+        for name, value in stored.items():
+            self.guest.apps_edges(base, "set", name, value)
+        base.call_user.assert_any_call("gsettings", "set", "org.gnome.mutter", "edge-tiling", "false")
+        base.call_user.assert_any_call("gsettings", "reset", "org.gnome.shell.app-switcher", "current-workspace-only")
+        base.reset_mock()
+        for args in (("set", "dynamic-workspaces", "true"), ("set", "edge-tiling", "1"), ("set", "edge-tiling"),
+                     ("reset",)):
+            with self.subTest(args), self.assertRaises(ValueError):
+                self.guest.apps_edges(base, *args)
+        base.call_user.assert_not_called()
+        for key in ("tile_preview", "interactive_move_window"):
+            self.assertIn(key, self.guest.SCENE_KEYS)
+
     def test_the_multitasking_observation_is_the_boot_and_what_the_compositor_applies(self):
         with tempfile.TemporaryDirectory() as temp:
             state = Path(temp, "state.json")

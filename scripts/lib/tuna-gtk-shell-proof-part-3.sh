@@ -2892,8 +2892,14 @@ for _ in 1 2 3 4 5; do xdotool key super+Right; sleep 0.2; done
 full_column_from_end ||
     minimap_fail "focus did not return to column $full_column"
 pass G-SCROLL-MINIMAP "while Super is held after a step along the strip, a minimap under the top bar shows the columns with the selected one highlighted; Super's release hides it and focuses that column, Escape hides it and keeps the first"
+# Workspaces are stacked vertically, niri's 300 units apart: 150 units hold
+# the slide half way. The rest of the travel then carries it over.
+swipe_half_way='((.position - .from_slot - 0.5) | . < 0.001 and . > -0.001)'
 strip_swipe begin 0 0 41000
-strip_swipe update 0 -240 41010
+strip_swipe update 0 -150 41010
+cstate ".workspace_slide.in_flight | .following and .axis == \"vertical\" and .target_dx == 0 and .target_dy != 0 and $swipe_half_way" "three fingers half way up" ||
+    fail G-SCROLL-SWIPE "150 units up did not hold the vertical slide half way: $(jq -c '.workspace_slide.in_flight' "$CSTATE")"
+strip_swipe update 0 -90 41020
 strip_swipe end 0 0 41600
 cstate ".active_workspace != $swipe_ws and .session_mode == \"scroll\" and (.overview_open | not)" "three fingers up" ||
     fail G-SCROLL-SWIPE "a three-finger up swipe did not switch workspace in scroll mode"
@@ -2913,11 +2919,12 @@ cstate '.overview_open and .session_mode == "scroll"' "four fingers up" ||
     fail G-SCROLL-SWIPE "a four-finger up swipe did not open the overview in scroll mode"
 xdotool key Escape
 cstate '.overview_open == false' "overview closed after four fingers" || fail G-SCROLL-SWIPE "overview did not close"
-pass G-SCROLL-SWIPE "scroll mode's three-finger swipe moves the strip with niri's snapping and switches workspaces vertically; four fingers open the overview"
+pass G-SCROLL-SWIPE "scroll mode's three-finger swipe moves the strip with niri's snapping and switches workspaces vertically, 300 units each; four fingers open the overview"
 # strip-swipe-fingers (#2028): the sideways swipe that scrolls the strip.
 # With any other count, or 'disabled', GNOME's workspace tracker takes the
-# swipe and the strip stays where it is; held still and lifted under half
-# way, that returns to the same workspace.
+# swipe and the strip stays where it is. That swipe slides sideways, GNOME's
+# 400 units a workspace: 200 hold it half way. Brought back under half way,
+# held still and lifted, it returns to the same workspace.
 strip_fingers_start() {
     tuna_gsettings_set org.tuna.shell.strip strip-swipe-fingers "$1"
     cstate ".strip_swipe_fingers == $2" "strip-swipe-fingers $1" 10 ||
@@ -2929,11 +2936,14 @@ strip_fingers_start() {
 # strip_fingers_still SETTING FINGERS TIME: the swipe leaves the strip alone.
 strip_fingers_still() {
     strip_swipe begin 0 0 "$3" "$2"
-    strip_swipe update -150 0 "$(($3 + 10))"
+    strip_swipe update -200 0 "$(($3 + 10))"
+    cstate ".workspace_slide.in_flight | .following and .axis == \"horizontal\" and .target_dx != 0 and .target_dy == 0 and $swipe_half_way" "$2 fingers half way with $1" ||
+        fail G-SCROLL-SWIPE-FINGERS "200 units sideways with $2 fingers did not hold a sideways slide half way with strip-swipe-fingers $1: $(jq -c '.workspace_slide.in_flight' "$CSTATE")"
     cstate ".touchpad_swipe.active and .touchpad_swipe.fingers == $2 and .touchpad_swipe.orientation == \"horizontal\" and (.strip_swipe | not) and .strip_offset == 0 and .strip_view == 0" "$2 fingers leave the strip with $1" ||
         fail G-SCROLL-SWIPE-FINGERS "a $2-finger sideways swipe scrolled the strip with strip-swipe-fingers $1"
+    strip_swipe update 50 0 "$(($3 + 20))"
     strip_swipe end 0 0 "$(($3 + 600))"
-    cstate "(.touchpad_swipe.active | not) and .strip_offset == 0 and .focused == $swipe_first and .active_workspace == $swipe_ws" "$2 fingers lifted with $1" ||
+    cstate ".workspace_slide.in_flight == null and (.touchpad_swipe.active | not) and .strip_offset == 0 and .focused == $swipe_first and .active_workspace == $swipe_ws" "$2 fingers lifted with $1" ||
         fail G-SCROLL-SWIPE-FINGERS "a $2-finger sideways swipe moved the strip or focus with strip-swipe-fingers $1"
 }
 cstate ".focused == $full_column" "focus back before the finger settings" ||
@@ -2952,6 +2962,8 @@ strip_fingers_still disabled 4 47000
 tuna_gsettings_reset org.tuna.shell.strip strip-swipe-fingers
 cstate '.strip_swipe_fingers == 3' "strip-swipe-fingers default" 10 ||
     fail G-SCROLL-SWIPE-FINGERS "the compositor did not follow the strip-swipe-fingers reset"
+# By default a four-finger sideways swipe is the workspace swipe.
+strip_fingers_still default 4 47300
 strip_swipe begin 0 0 48000
 strip_swipe update -150 0 48010
 strip_swipe update -150 0 48020
@@ -2959,7 +2971,7 @@ strip_swipe end 0 0 48020
 cstate "(.strip_swipe | not) and .focused == $full_column and .strip_offset > 0" "default flick" ||
     fail G-SCROLL-SWIPE-FINGERS "three fingers did not scroll the strip after strip-swipe-fingers was reset"
 strip_whole "column whole after the finger settings" || fail G-SCROLL-SWIPE-FINGERS "the swipe-focused column is not whole"
-pass G-SCROLL-SWIPE-FINGERS "strip-swipe-fingers four scrolls the strip with four fingers and not three, disabled with neither, live; the default is three"
+pass G-SCROLL-SWIPE-FINGERS "strip-swipe-fingers four scrolls the strip with four fingers and not three, disabled with neither, live; the default is three; the other sideways swipes slide sideways, 400 units a workspace"
 # strip-swipe-sensitivity and strip-swipe-friction (#2028). The first
 # column takes the full width meanwhile, so it alone is whole at the
 # strip's start, and the strip is long enough for the longest held swipe.
@@ -3967,6 +3979,52 @@ cstate 'all(.layers[]; .namespace != "tuna-layout-tour")' "no second offer" ||
 tour_offer_scrolling windowed gnome
 tuna_gsettings_reset org.tuna.shell.wm last-selected-layout-mode
 pass G-SCROLL-TOUR-OFFER "the first switch to Scrolling offers its tour on one card without taking focus, whose note follows the workspaces; Skip is remembered, leaves Scrolling on, and the next switch offers nothing"
+sleep 1
+
+# The Mosaic tour (#2015), started from the same menu. Super+Return, which
+# is scroll mode's key, opens its windows while it runs.
+tuna_gsettings_reset org.tuna.shell.wm mosaic-tour-offer
+tour_count="$(jq '.windows | length' "$CSTATE")"
+tour_window="$(jq -r .focused "$CSTATE")"
+tour_ws="$(jq -r .active_workspace "$CSTATE")"
+tour_ids="$(jq -c '[.windows[].id]' "$CSTATE")"
+xdotool mousemove --window "$WID" $((WIDTH - 50)) 16 click 1
+sleep 2
+for tour_item in "Window Layout Menu" "Take the Mosaic Tour"; do
+    "$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-mosaic-tour.json" 20 --press "$tour_item" ||
+        fail G-MOSAIC-TOUR "could not press $tour_item"
+done
+cstate ".mosaic.active and .active_workspace != $tour_ws and
+    ([.layers[] | select(.namespace == \"tuna-layout-tour\")] | length) == 1 and
+    (.active_workspace as \$there | [.windows[] | select(.id as \$id | $tour_ids | index(\$id) | not)] as \$new |
+        (\$new | length) == 2 and all(\$new[]; .workspace == \$there) and
+        (.focused as \$focused | any(\$new[]; .id == \$focused)))" "Mosaic tour started" ||
+    fail G-MOSAIC-TOUR "the menu item did not turn Mosaic on, show one card and open two practice windows on an empty workspace"
+a11y_until "$ARTIFACTS/a11y-mosaic-tour-1.json" \
+    'any(.[]; .showing and .name == "Mosaic Tour") and any(.[]; .showing and .name == "Step 1 of 5") and
+        any(.[]; .showing and (.name | startswith("Open a window and watch the windows arrange: Super+Enter"))) and
+        any(.[]; .showing and (.role | test("button")) and .name == "Skip the Mosaic Tour") and
+        any(.[]; .showing and .name == "Practice Window 1") and any(.[]; .showing and .name == "Practice Window 2")' ||
+    fail G-MOSAIC-TOUR "the card does not show the Mosaic tour's first step and Skip beside the practice windows"
+[ "$(gsettings get org.tuna.shell.wm mosaic-tour-offer)" = "'tour'" ] ||
+    fail G-MOSAIC-TOUR "starting the tour was not remembered: $(gsettings get org.tuna.shell.wm mosaic-tour-offer)"
+scrot -o "$ARTIFACTS/24o-mosaic-tour.png" >/dev/null
+xdotool key super+Return
+cstate "(.windows | length) == $((tour_count + 3))" "third practice window in Mosaic" ||
+    fail G-MOSAIC-TOUR "Super+Return on a practice window opened no window"
+a11y_until "$ARTIFACTS/a11y-mosaic-tour-2.json" \
+    'any(.[]; .showing and .name == "Step 2 of 5") and any(.[]; .showing and (.name | startswith("Close a window")))' ||
+    fail G-MOSAIC-TOUR "opening a window did not move the card to step 2"
+"$PY" "$ROOT/scripts/lib/tuna-a11y-dump.py" tuna-shell-gtk "$ARTIFACTS/a11y-mosaic-tour.json" 20 --press "Skip the Mosaic Tour" ||
+    fail G-MOSAIC-TOUR "could not press Skip"
+cstate '(.mosaic.active | not) and .session_mode == "gnome" and all(.layers[]; .namespace != "tuna-layout-tour")' "Mosaic tour closed" ||
+    fail G-MOSAIC-TOUR "Skip did not close the card and leave Mosaic"
+layout_key windowed || fail G-MOSAIC-TOUR "Skip did not set the layout back to Windowed"
+cstate "(.windows | length) == $tour_count and .active_workspace == $tour_ws and .focused == $tour_window" "back after the Mosaic tour" ||
+    fail G-MOSAIC-TOUR "Skip did not close the practice windows and go back to window $tour_window on workspace $tour_ws"
+tuna_gsettings_reset org.tuna.shell.wm mosaic-tour-offer
+tuna_gsettings_reset org.tuna.shell.wm last-selected-layout-mode
+pass G-MOSAIC-TOUR "Take the Mosaic Tour turns Mosaic on and opens two practice windows on an empty workspace, with one card; Super+Return opens a third and moves the card to step 2; Skip closes the practice windows and goes back to Windowed and to the user's workspace and window"
 sleep 1
 
 # Scroll mode's workspace name (#2006): GNOME's workspace-names, by

@@ -47,6 +47,29 @@ class Agent:
                              "workspaces_only_on_primary": values["workspaces-only-on-primary"] == "true"}}}
 
 
+class AppsEdges(unittest.TestCase):
+    def test_switcher_items_are_the_named_list_items(self):
+        nodes = [{"role": "list item", "name": "Settings"}, {"role": "list item", "name": ""},
+                 {"role": "label", "name": "Settings"}]
+        self.assertEqual(gate.switcher_items(nodes), ["Settings"])
+
+    def test_the_switcher_lists_the_other_workspace_only_when_included(self):
+        self.assertEqual(gate.switcher_problems(["Settings"], True), [])
+        self.assertEqual(gate.switcher_problems(["Settings", "Other"], False), [])
+        for items, current in ((["Settings", "Other"], True), (["Settings"], False), (["Other"], True),
+                               (["Other", "Another"], False), ([], True)):
+            with self.subTest(items=items, current=current):
+                self.assertTrue(gate.switcher_problems(items, current))
+
+    def test_a_drop_on_the_left_edge_tiles_or_floats(self):
+        before = [320, 190, 640, 420]
+        self.assertEqual(gate.edge_drop_problems(before, [0, 32, 640, 768], True, 1280), [])
+        self.assertEqual(gate.edge_drop_problems(before, [-319, 390, 640, 420], False, 1280), [])
+        self.assertTrue(gate.edge_drop_problems(before, [-319, 390, 640, 420], True, 1280))
+        self.assertTrue(gate.edge_drop_problems(before, [0, 32, 640, 768], False, 1280))
+        self.assertTrue(gate.edge_drop_problems(before, before, False, 1280))
+
+
 class Persist(unittest.TestCase):
     def drive(self, fault=None, reached=True, **values):
         agent, records, now = Agent(fault, **values), [], [0.0]

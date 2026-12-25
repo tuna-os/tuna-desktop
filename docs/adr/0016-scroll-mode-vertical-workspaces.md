@@ -1,10 +1,10 @@
 # ADR 0016: Scroll mode stacks workspaces vertically
 
 - Status: Decision items 4 and 5 (the Page_Down/Up binds) accepted and
-  implemented (#2003). The vertical slide (slice 1) is accepted and
-  implemented (#1669), ruled by hive-lite's decider under the maintainer's
-  delegation, and revisable. The 300-unit swipe and per-output strips are
-  proposed (#1669); owner decision pending
+  implemented (#2003). The vertical slide (slice 1) and the 300-unit swipe
+  (slice 2) are accepted and implemented (#1669), ruled by hive-lite's
+  decider under the maintainer's delegation, and revisable. Per-output
+  strips are proposed (#1669); owner decision pending
 - Date: 2026-12-21
 - Owner: project (decision pending)
 - Related: [scroll mode and niri](../niri-parity.md), ledger rows
@@ -214,9 +214,9 @@ unplug. Until then the vertical stack is one shared list. GNOME's
 
 ## Implementation slices
 
-In order, one pull request each, tracked in #1669. Slices 1, 3 and 4 are
-implemented; 2 and 5 remain. Test and assertion names are proposals. Each slice cites its own
-in row P-WM-17 when it lands.
+In order, one pull request each, tracked in #1669. Slices 1 to 4 are
+implemented; 5 remains. Test and assertion names are proposals. Each slice
+cites its own in row P-WM-17 when it lands.
 
 1. **Vertical slide drawing.** Implemented.
    - Acceptance test: a `workspace_slide.rs` unit test finds the next
@@ -229,7 +229,7 @@ in row P-WM-17 when it lands.
    - Lane: `gtk-shell`, `G-SCROLL-VERTICAL-SLIDE`. A switch frozen
      mid-flight in scroll mode reports and draws a vertical offset; the
      same switch in `windowed` and in `mosaic` is horizontal.
-2. **300-unit swipe.**
+2. **300-unit swipe.** Implemented.
    - Acceptance test: 150 units of vertical travel hold the slide halfway
      between two workspaces with `touchpad-swipe` at `niri`. Halfway takes
      200 sideways units, with a horizontal offset and no vertical one, for
@@ -294,6 +294,16 @@ Slice 1, the vertical slide, is implemented:
 - The gtk-shell proof `G-SCROLL-VERTICAL-SLIDE`: the same switch in
   `scrolling`, `windowed` and `mosaic`, sampled half way.
 
+Slice 2, the 300-unit swipe, is implemented:
+
+- Unit tests in `crates/compositor/src/workspace_slide.rs`:
+  `a_vertical_swipe_takes_niris_300_units_and_a_sideways_one_gnomes_400`
+  and `a_swipes_release_uses_the_distance_of_its_axis`. Where a released
+  swipe lands is still GNOME's projection, counted in workspaces; the axis's
+  distance sets how far the fingers moved and how long the release takes.
+- The gtk-shell proofs `G-SCROLL-SWIPE` (vertical) and
+  `G-SCROLL-SWIPE-FINGERS` (sideways).
+
 Items 4 and 5 are covered by the `super_ctrl_page_keys_*`,
 `super_shift_page_*` and `reordering_*` tests in
 `crates/compositor/tests/windows.rs` and by `G-SCROLL-WORKSPACES`. The rest
@@ -313,5 +323,5 @@ started from:
 - Per-workspace offsets: `scroll_view_offset_is_restored_per_workspace` in
   `crates/compositor/tests/windows.rs`, reported as
   `G-SCROLL-WORKSPACE-VIEW`.
-- Open: the owner decision on the rest, then slices 2 and 5 with the tests
-  and proofs they name.
+- Open: the owner decision on per-output strips, then slice 5 with the test
+  and proof it names.
