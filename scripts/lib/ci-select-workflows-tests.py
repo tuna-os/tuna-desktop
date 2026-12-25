@@ -270,7 +270,7 @@ class RunaSession(unittest.TestCase):
     def test_each_check_keeps_its_output_and_fails_as_before(self):
         checks = [step["run"] for step in self.steps
                   if re.search(r"(runa/|runa-parity-tests)", step.get("run", ""))]
-        self.assertEqual(len(checks), 29)
+        self.assertEqual(len(checks), 32)
         for run in checks:
             with tempfile.TemporaryDirectory() as tmp:
                 # The check itself is stood in for by one that fails.
@@ -286,7 +286,7 @@ class RunaSession(unittest.TestCase):
         installed = next(step["run"].split() for step in self.steps
                          if "ci-apt-get install" in step.get("run", ""))
         root = Path(__file__).resolve().parents[2]
-        for script in re.findall(r"runa/[a-z]+", " ".join(s.get("run", "") for s in self.steps)):
+        for script in re.findall(r"runa/[a-z-]+", " ".join(s.get("run", "") for s in self.steps)):
             if "tuna-a11y-dump.py" in (root / script).read_text():
                 self.assertIn("python3-pyatspi", installed, f"{script} imports pyatspi")
 
@@ -323,8 +323,19 @@ class RunaSpeech(unittest.TestCase):
         root = Path(__file__).resolve().parents[2]
         tiles = (root / "runa/src/tiles.rs").read_text()
         group = len(re.findall(r'^    tile\("[^"]+", "[^"]+", CONNECTIVITY\),$', tiles, re.M))
-        expected = re.findall(r'"Bluetooth, \d+ of (\d+)"', (root / "runa/speech").read_text())
-        self.assertEqual(expected, [str(group)] * 2)
+        script = (root / "runa/speech").read_text()
+        steps = re.search(r"^step edit-moves space\n.*?^step edit-close ", script, re.M | re.S).group(0)
+        # Night Light is one of them only where gnome-settings-daemon has its schema.
+        for schema, count in (("org.gnome.settings-daemon.plugins.color", group),
+                              ("org.gnome.desktop.interface", group - 1)):
+            with self.subTest(schema=schema):
+                stubs = (f'gsettings() {{ echo {schema}; }}\n'
+                         'step() { :; }\n'
+                         'said() { echo "$3"; }\n')
+                done = subprocess.run(["sh", "-euc", stubs + steps.rsplit("\n", 1)[0]],
+                                      check=True, capture_output=True, text=True, timeout=30)
+                self.assertEqual(done.stdout.splitlines(),
+                                 [f"Bluetooth, 2 of {count}", f"Bluetooth, 1 of {count}"])
 
     def test_the_reply_banner_keeps_its_buttons_on_ubuntu(self):
         """Ubuntu's AppArmor profile for notify-send denies GetCapabilities: it drops every -A."""

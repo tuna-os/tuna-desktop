@@ -6,6 +6,7 @@
 
 use std::fmt;
 
+use rune::edit::{Key, KeyEvent};
 use rune::*;
 
 use crate::network_secrets::{Field, Secret as NetworkSecret};
@@ -127,6 +128,18 @@ impl Entry {
         match self {
             Self::Secret(e) => e.insert(text),
             Self::Plain(e) => e.insert_user(text),
+        }
+    }
+
+    /// Takes away what is before the caret, or what is selected.
+    pub fn backspace(&mut self) {
+        let key = KeyEvent {
+            key: Key::Backspace,
+            mods: Mods::NONE,
+        };
+        match self {
+            Self::Secret(e) => _ = e.key(&key, None),
+            Self::Plain(e) => _ = e.key(&key, None),
         }
     }
 

@@ -1,5 +1,7 @@
 //! The lock screen: a clock, and under it the question that unlocks the session. One surface for
-//! each monitor, over the wallpaper the compositor blurs.
+//! each monitor, over the wallpaper the compositor blurs. Its other parts are in `lock_bar.rs`,
+//! `lock_keys.rs`, `lock_notices.rs`, `lock_options.rs` and `lock_swipe.rs`. Nothing can open over
+//! a lock surface, so menus and dialogs are drawn in it, and what isn't shown is not in the tree.
 //!
 //! It fails closed. The session stays locked when this program ends, stalls or can't draw, since
 //! the lock is the compositor's; only its word makes [`Locker::set`] take the surfaces away.
@@ -12,28 +14,55 @@ use rune::*;
 use tuna_auth_prompt::Ask;
 
 use crate::guard::{self, Thread};
-use crate::logic;
+use crate::lock_curtain_rules::hint_text;
+use crate::lock_keys::Keys;
+use crate::lock_swipe::Swiping;
+use crate::notices::Icon;
 use crate::prompt::PromptUi;
 use crate::secret::Entry;
 use crate::session::{Answer, Cmd, Cmds, LockView, Session};
-use crate::shield;
+use crate::user_switch::{LABEL, OTHER_USER_LABEL};
+use crate::{a11y, lock_bar, lock_keys, lock_notices, lock_options, lock_swipe, logic, shield};
 
 /// As many monitors as can have a lock screen. Any more stay dark, and locked.
 const MONITORS: usize = 8;
 const WIDTH: f32 = 440.0;
 const TITLE: f32 = 1.818;
+/// How far the buttons in the corners are from the edges.
+pub const EDGE: f32 = 32.0;
 /// How far the clock and the question go when they change places.
 const AWAY: f32 = 200.0;
+/// How high the question is, from the picture to the message.
+const QUESTION: f32 = 363.0;
+
+/// The menus, of which one is open at most.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Menu {
+    /// Other ways to answer.
+    Ways,
+    Power,
+    Access,
+    Input,
+}
 
 /// One monitor's lock screen.
 pub struct LockScreen {
     session: Arc<Session>,
-    cmds: Cmds,
+    pub cmds: Cmds,
     /// What is being typed: masked unless the question says otherwise, wiped when it goes, and in
     /// no log or accessibility tree.
     answer: Entry,
     /// A parent's approval of more time, over all of it.
     pub(crate) approval: PromptUi,
+    pub menu: Option<Menu>,
+    /// Caps Lock is on.
+    caps: bool,
+    pub keys: Keys,
+    pub swipe: Swiping,
+    /// Web login's address.
+    qr: Option<(Pixels, f32)>,
+    /// Finds it again after a while.
+    pub own: Option<OverlayHandle<LockScreen>>,
 }
 
 impl LockScreen {
@@ -43,68 +72,175 @@ impl LockScreen {
             approval: PromptUi::new(cmds.clone()),
             cmds,
             answer: Entry::default(),
+            menu: None,
+            caps: false,
+            keys: Keys::default(),
+            swipe: Swiping::default(),
+            qr: None,
+            own: None,
         }
     }
 
-    /// True when the field is to have the keys.
-    pub fn set(&mut self, session: Arc<Session>) -> bool {
+    /// The key of what is to have the keys now, if that has changed.
+    pub fn set(&mut self, session: Arc<Session>) -> Option<String> {
         let (old, new) = (&self.session.lock, &session.lock);
         let opened = new.prompt && !old.prompt;
+        let turned = new.prompt != old.prompt;
         // What was typed to open the question is the start of the answer.
         if (old.prompt && !new.prompt) || (new.clears != old.clears && !opened) {
             self.answer = Entry::default();
         }
         // Masked until a question says that it needn't be. Nothing goes from one kind of field to
-        // the other.
+        // the other, nor from one way to answer to another.
         let secret = new.secret || !new.prompt;
-        if self.answer.is_secret() != secret {
+        if self.answer.is_secret() != secret || (new.way != old.way && !opened) {
             self.answer = match secret {
                 true => Entry::default(),
                 false => Entry::plain(""),
             };
         }
-        let again = opened || !old.open || new.clears != old.clears;
-        let focus = new.prompt && new.open && (again || shield::gone(old, new));
+        if new.ask != old.ask {
+            self.qr = lock_options::picture(new.ask.as_ref());
+        }
+        let ended = old.ending.is_some() && new.ending.is_none();
+        let asked = new.ending.is_some() && old.ending.is_none();
+        let stepped = !old.open || new.clears != old.clears || new.ask != old.ask;
+        let stepped = stepped || shield::gone(old, new);
+        let focus = match (&new.ask, new.loading) {
+            _ if !new.prompt || new.ending.is_some() => None,
+            (Some(Ask::WebLogin { .. }), true) => (!old.loading).then_some("cancel"),
+            _ if !new.open || !(opened || stepped || ended) => None,
+            (Some(_), _) => Some(lock_options::FIRST),
+            (None, _) => Some("answer"),
+        };
+        let menu = match self.menu {
+            Some(Menu::Ways) => lock_options::any(new),
+            Some(Menu::Power) => !new.power.is_empty(),
+            Some(Menu::Access) => session.access_shown,
+            Some(Menu::Input) => session.input.current().is_some(),
+            None => false,
+        };
+        if !menu || turned || asked || new.approval.is_some() || !session.locked {
+            self.menu = None;
+        }
+        if turned {
+            self.swipe.turned(new.prompt);
+        }
+        let asks = session.locked && new.prompt && new.ask.is_none();
+        let asks = asks && !new.limit && new.approval.is_none();
+        self.keys.follow(&session.input.keyboard, opened, asks);
         self.session = session;
         if !self.session.reveal {
             self.answer.set_revealed(false);
         }
-        shield::follow(self, focus)
-    }
-
-    /// What gets the keys then.
-    pub fn first(&self) -> String {
+        // A parent's approval has the keys before all of it.
+        let wanted = shield::follow(self, focus.is_some());
         match self.approval.shown {
-            true => self.approval.first(),
-            false => "answer".into(),
+            true => wanted.then(|| self.approval.first()),
+            false => focus
+                .filter(|_| wanted && self.menu.is_none())
+                .map(str::to_owned),
         }
-    }
-
-    pub(crate) fn session(&self) -> &Arc<Session> {
-        &self.session
     }
 
     pub(crate) fn send(&self, cmd: Cmd) {
         self.cmds.send(cmd);
     }
 
-    fn view(&self) -> &LockView {
+    pub fn session(&self) -> &Arc<Session> {
+        &self.session
+    }
+
+    pub fn view(&self) -> &LockView {
         &self.session.lock
     }
 
-    fn submit(&mut self) {
-        if self.view().open && !self.view().limit {
+    #[cfg(test)]
+    pub fn set_caps(&mut self, on: bool) {
+        self.caps = on;
+    }
+
+    /// Web login's address as a picture, and how big it is.
+    pub fn qr(&self) -> Option<(&Pixels, f32)> {
+        self.qr.as_ref().map(|(picture, side)| (picture, *side))
+    }
+
+    /// Whether there is a field that takes what is typed.
+    fn asks(&self) -> bool {
+        let v = self.view();
+        v.open && v.prompt && v.ask.is_none() && !shield::up(self)
+    }
+
+    pub fn submit(&mut self) {
+        if self.asks() {
             self.cmds.answer(Answer::Unlock(self.answer.answer()));
         }
     }
 
+    /// Changes what is typed.
+    pub fn edit(&mut self, how: impl FnOnce(&mut Entry)) {
+        if self.asks() {
+            how(&mut self.answer);
+            let some = !self.answer.is_empty();
+            self.cmds.send(Cmd::PromptTyped(some));
+        }
+    }
+
+    pub fn toggle(&mut self, menu: Menu, tx: &mut Tx) {
+        if self.menu == Some(menu) {
+            return self.close(tx);
+        }
+        self.menu = Some(menu);
+        tx.focus_when_shown(
+            match menu {
+                Menu::Ways => "way-0",
+                Menu::Power => "power-0",
+                Menu::Access => "lock-access-0",
+                Menu::Input => "lock-input-0",
+            },
+            true,
+        );
+    }
+
+    /// Closes the menu, and the question has the keys again.
+    pub fn close(&mut self, tx: &mut Tx) {
+        self.menu = None;
+        match self.view().prompt {
+            true => self.focus(tx),
+            false => tx.blur(),
+        }
+    }
+
+    /// Gives the keys to the question.
+    fn focus(&self, tx: &mut Tx) {
+        let first = self.view().ask.as_ref().map(|_| lock_options::FIRST);
+        tx.focus(first.unwrap_or("answer"), false);
+    }
+
     /// Does what a key does that nothing else has taken. `nowhere`: nothing has the keys.
     pub fn key(&mut self, key: &KeyEvent, nowhere: bool) -> bool {
+        if self.approval.shown {
+            return shield::key(self, key, nowhere).unwrap_or(true);
+        }
+        let v = self.view();
+        if v.ending.is_some() {
+            return true;
+        }
+        if self.menu.is_some() {
+            if key.key == Key::Escape {
+                self.menu = None;
+            }
+            return key.key == Key::Escape;
+        }
         if let Some(taken) = shield::key(self, key, nowhere) {
             return taken;
         }
         let v = self.view();
         if !v.prompt {
+            // They change what others type.
+            if matches!(key.key, Key::Modifier { .. } | Key::CapsLock) {
+                return false;
+            }
             let typed = typed(key);
             typed.iter().for_each(|t| self.answer.insert(t));
             self.open(typed.is_some());
@@ -126,7 +262,7 @@ impl LockScreen {
         }
     }
 
-    fn open(&mut self, typing: bool) {
+    pub fn open(&mut self, typing: bool) {
         self.cmds.send(Cmd::ShowPrompt(typing));
     }
 }
@@ -141,12 +277,29 @@ pub(crate) fn typed(key: &KeyEvent) -> Option<&str> {
 
 /// Any key brings up the question, and one that types starts the answer.
 pub fn key(l: &mut LockScreen, key: &KeyEvent, tx: &mut Tx) -> bool {
-    let nowhere = tx.focused().is_none();
+    let (nowhere, menu) = (tx.focused().is_none(), l.menu.is_some());
     let taken = l.key(key, nowhere);
-    if taken && l.view().prompt && !shield::up(l) && typed(key).is_some() {
-        tx.focus("answer", false);
+    if shield::up(l) && !menu {
+        return taken;
+    }
+    if taken && menu {
+        l.close(tx);
+    } else if l.view().prompt && l.view().ending.is_none() && !menu && nowhere {
+        // A click on something else took the keys from the question.
+        if !taken && key.key == Key::Enter {
+            l.submit();
+        }
+        l.keys.typing_elsewhere();
+        l.focus(tx);
+        return true;
     }
     taken
+}
+
+/// Runs every turn of the loop.
+pub fn poll(l: &mut LockScreen, _: f64, tx: &mut Tx) -> bool {
+    let caps = tx.key_modifier_state().caps_lock();
+    std::mem::replace(&mut l.caps, caps) != caps
 }
 
 pub fn view(l: &LockScreen, cx: &mut Cx<LockScreen>) -> El {
@@ -155,52 +308,138 @@ pub fn view(l: &LockScreen, cx: &mut Cx<LockScreen>) -> El {
 
 fn page(l: &LockScreen, cx: &mut Cx<LockScreen>) -> El {
     shell::focus_ring(cx);
+    // What a click does leaves the keys with the question.
+    cx.keyboard_focus_only();
     let (width, height) = cx.window_size();
     let v = l.view();
-    let (clock_top, question_top) = logic::lock_offsets(height as i32);
-    let place = |e: El, top: i32| e.absolute(0.0, top as f32).w(width).items_center();
-    let screen = el().size(width, height).label("Lock Screen").role("group");
-    let power = adw::icon::symbolic("system-shutdown-symbolic", 16.0, shell::tint(1.0));
-    let screen = screen.child(power.absolute(width - 32.0, 8.0));
-    if v.prompt {
-        let question = place(col().child(question(l)), question_top);
-        return screen.child(shell::curtain(question.key("question"), AWAY));
-    }
+    // The keyboard takes its part of the screen.
+    let bottom = height - lock_keys::height(l, (width, height));
+    let (clock_top, question_top) = logic::lock_offsets(bottom as i32);
+    // Both pages, the way the GTK shell and GNOME measure them.
+    let top = (clock_top - logic::LOCK_CLOCK_MARGIN) as f32;
+    let more = lock_options::more(v.ask.as_ref()) * f32::from(u8::from(v.prompt));
+    let taken = question_top as f32 - top + (QUESTION + more) * shell::look().text_scale.max(1.0);
+    let (up, notices) = lock_notices::room(l, bottom, top, taken);
+    let place = |e: El, top: i32| {
+        let top = (top as f32 - up).max(0.0);
+        e.absolute(0.0, top)
+            .w(width)
+            .items_center()
+            .frame_motion(Anim::INSTANT)
+    };
+    let pages = l.swipe.pages(v.prompt);
+    let clock = pages.clock.map(|(there, motion)| {
+        let page = place(col().child(clock(v)), clock_top).key("lock-clock");
+        let page = shell::curtain_at(page, there, true, motion);
+        shell::curtain(page, -AWAY)
+    });
+    let question = pages.question.map(|(there, motion)| {
+        let room = (bottom - question_top as f32 + up - notices).max(0.0);
+        let page = place(col().child(question(l, room)), question_top).key("question");
+        let page = shell::curtain_at(page, there, false, motion);
+        let page = shell::curtain(page, AWAY);
+        match v.prompt {
+            true => page,
+            // Only a picture until the clock is gone.
+            false => page.disabled(true).a11y_hidden(),
+        }
+    });
+    let ground = lock_swipe::ground(l, width, height);
+    let corner = v.prompt.then(|| corner(l, width, bottom)).flatten();
+    let beside = v.prompt.then(|| lock_options::beside(v, bottom)).flatten();
+    let away = l.menu.map(|_| {
+        // A click beside a menu only closes it.
+        el().key("away")
+            .absolute(0.0, 0.0)
+            .size(width, height)
+            .hit()
+            .a11y_hidden()
+            .on_press(|l: &mut LockScreen, tx: &mut Tx| l.close(tx))
+    });
+    let menu = l.menu.and_then(|menu| match menu {
+        Menu::Ways => Some(ways(l, width, bottom)),
+        menu => lock_bar::menu(l, menu, width, bottom),
+    });
+    let ending = v.ending.as_ref();
+    el().size(width, height)
+        .child(ground)
+        .children(clock)
+        .children(question)
+        .children(lock_notices::view(l, width, bottom, notices))
+        .children(beside)
+        .children(corner)
+        .children(lock_keys::view(l, (width, height)))
+        .child(lock_bar::view(l, width))
+        .children(away)
+        .children(menu)
+        .children(ending.map(|dialog| lock_bar::ending(dialog, width, height)))
+}
+
+fn clock(v: &LockView) -> El {
     let time = TextStyle {
         // Digits of one width, so that the clock stays where it is.
         features: "'tnum' 1",
         ..shell::type_scale(6.546, 800.0)
     };
-    let clock = col()
+    let words = hint_text(v.hint_text, v.touch);
+    let hint = shell::line(words, shell::bold())
+        .a11y_hidden()
+        .opacity(if v.hint { 1.0 } else { 0.0 })
+        .opacity_motion(shell::tween(shell::CURTAIN, shell::EASE_OUT_CUBIC));
+    col()
         .items_center()
         .child(shell::line(&*v.time, time))
         .child(shell::line(&*v.date, shell::type_scale(TITLE, 400.0)).mt(29.0))
-        .child(
-            shell::line("Click or press a key", shell::bold())
-                .mt(64.0)
-                .opacity(if v.hint { 1.0 } else { 0.0 }),
-        );
-    // Under the clock, which would be left out of the accessibility tree inside a button.
-    let anywhere = el()
-        .key("anywhere")
-        .absolute(0.0, 0.0)
-        .size(width, height)
-        .role("button")
-        .label("Unlock")
-        .on_press(|l: &mut LockScreen| l.open(false));
-    screen.child(anywhere).child(shell::curtain(
-        place(col().child(clock), clock_top).key("lock-clock"),
-        -AWAY,
-    ))
+        // Said before it shows.
+        .child(row().role("group").label(words).mt(64.0).child(hint))
 }
 
-fn question(l: &LockScreen) -> El {
+/// The buttons in the corner: the login screen for another user, and other ways to answer.
+fn corner(l: &LockScreen, width: f32, bottom: f32) -> Option<El> {
+    let v = l.view();
+    let other = v.other_user.then(|| {
+        shell::lock_button_text("other-user", OTHER_USER_LABEL, LABEL)
+            .on_press(|l: &mut LockScreen| l.cmds.send(Cmd::OtherUser))
+    });
+    let ways = lock_options::any(v).then(|| lock_options::button(l));
+    (other.is_some() || ways.is_some()).then(|| {
+        row()
+            .absolute(0.0, bottom - EDGE - shell::LOCK_BUTTON)
+            .w(width - EDGE)
+            .gap(12.0)
+            .justify_end()
+            .children(other)
+            .children(ways)
+    })
+}
+
+/// The menu over the button in the corner.
+fn ways(l: &LockScreen, width: f32, bottom: f32) -> El {
+    let under = EDGE + shell::LOCK_BUTTON + 12.0;
+    col()
+        .absolute(0.0, 0.0)
+        .size(width - EDGE, bottom - under)
+        .justify_end()
+        .items_end()
+        .child(lock_options::menu(l, bottom - under))
+}
+
+fn question(l: &LockScreen, room: f32) -> El {
     let v = l.view();
     let name = shell::line(&*v.name, shell::type_scale(TITLE, 400.0));
+    let picture = match &v.picture {
+        Icon::Picture(picture) => Some(&**picture),
+        _ => None,
+    };
+    let who = shell::avatar_of(picture, 160.0);
     if v.limit {
-        let name = name.mt(24.0).mb(20.0);
-        let who = col().w(WIDTH).items_center().child(shell::avatar(160.0));
-        return who.child(name).child(shield::view());
+        let who = col()
+            .w(WIDTH)
+            .max_h(room)
+            .scroll(ScrollSpec::default())
+            .items_center()
+            .child(who);
+        return who.child(name.mt(24.0).mb(20.0)).child(shield::view());
     }
     let back = match v.back {
         true => shell::round_button("back", "Back", "go-previous-symbolic")
@@ -209,9 +448,11 @@ fn question(l: &LockScreen) -> El {
     };
     let middle = match &v.ask {
         None => entry(l),
-        Some(ask) => choices(ask),
+        Some(ask) => lock_options::step(l, ask),
     };
+    // What a step changes is in its place at once.
     let line = row()
+        .frame_motion(Anim::INSTANT)
         .w_full()
         .px(10.0)
         .min_h(59.0)
@@ -224,6 +465,9 @@ fn question(l: &LockScreen) -> El {
         Some((text, problem)) => (text.as_str(), *problem),
         None => ("", false),
     };
+    // Only where what is typed can't be seen, and there is a field for it.
+    let caps = l.caps && v.ask.is_none() && l.answer.is_hidden();
+    let caps = caps.then(|| shell::lock_warning("Caps lock is on.").role("status"));
     let message = text(said.to_owned())
         .font(shell::body())
         .color(match problem {
@@ -234,15 +478,20 @@ fn question(l: &LockScreen) -> El {
         .wrap()
         .w_full()
         .min_h(40.0)
-        .mt(27.0)
+        .frame_motion(Anim::INSTANT)
         .role("status");
+    let caps = col().w_full().h(27.0).items_center().pt(4.0).children(caps);
     col()
+        .frame_motion(Anim::INSTANT)
         .w(WIDTH)
+        .max_h(room)
+        .scroll(ScrollSpec::default())
         .items_center()
-        .child(shell::avatar(160.0))
+        .child(who)
         .child(name.mt(24.0).mb(20.0))
         .child(line)
-        .child(message)
+        .child(caps.frame_motion(Anim::INSTANT))
+        .child(shell::wiggling(message, v.shakes))
 }
 
 /// Where a password or another answer is typed.
@@ -277,7 +526,12 @@ fn entry(l: &LockScreen) -> El {
             }
             close
         })
-        .on_submit(|l: &mut LockScreen, _| l.submit());
+        .on_submit(|l: &mut LockScreen, _| l.submit())
+        .on_focus_change(|l: &mut LockScreen, on, _| {
+            if on {
+                l.keys.come_back();
+            }
+        });
     let submit = shell::quick_flat("submit", "Submit", "go-next-symbolic", 6.0)
         .on_press(|l: &mut LockScreen| l.submit());
     let (icon, label) = match hidden {
@@ -292,25 +546,6 @@ fn entry(l: &LockScreen) -> El {
     shell::glass_entry(field, eye.into_iter().chain([submit]))
         .grow(1.0)
         .mx(10.0)
-}
-
-/// A question answered by picking something.
-fn choices(ask: &Ask) -> El {
-    let button = |key: &str, label: &str| {
-        let answer = key.to_owned();
-        shell::modal_button(&format!("choice-{key}"), label)
-            .w_full()
-            .on_press(move |l: &mut LockScreen| l.cmds.send(Cmd::Choose(answer.clone())))
-    };
-    let list = col().grow(1.0).gap(6.0);
-    match ask {
-        Ask::Choices { prompt, choices } => list
-            .child(shell::line(prompt, shell::bold()))
-            .children(choices.iter().map(|c| button(&c.key, &c.title))),
-        Ask::Button { label } => list.child(button("", label)),
-        // Only when it was turned on in the settings of the login screen, which this doesn't read.
-        Ask::WebLogin { .. } => list,
-    }
 }
 
 /// Has the surfaces follow the compositor's lock.
@@ -345,8 +580,13 @@ impl Locker {
                     keys: KeyPolicy::Exclusive,
                     ..Default::default()
                 })
-                .on_key(key);
-            app.overlay(spec, LockScreen::new(cmds.clone()))
+                .on_key(key)
+                .poll(poll);
+            let screen = app.overlay(spec, LockScreen::new(cmds.clone()));
+            a11y::name(&screen, "Lock Screen");
+            let own = screen.clone();
+            screen.update(move |l: &mut LockScreen, _| l.own = Some(own));
+            screen
         };
         let screens: Vec<_> = (0..MONITORS).map(screen).collect();
         let on = vec![None; screens.len()];
@@ -386,11 +626,15 @@ impl Locker {
             let s = s.clone();
             screen.update(move |l: &mut LockScreen, tx| {
                 let turned = l.view().prompt != s.lock.prompt;
-                if l.set(s) {
-                    tx.focus_when_shown(l.first(), false);
+                if let Some(key) = l.set(s) {
+                    tx.focus_when_shown(key, false);
                 }
                 if turned {
                     tx.animated();
+                    if !l.view().prompt {
+                        // Or whatever is left of the page would take the next key.
+                        tx.blur();
+                    }
                 }
             });
         }

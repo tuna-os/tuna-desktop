@@ -77,6 +77,8 @@ pub struct Switcher {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Board {
     pub visible: bool,
+    /// The user wants one, or touches the screen: also where this one doesn't come.
+    pub wanted: bool,
     /// How far a finger has pulled it up from the edge of the screen.
     pub pulled: Option<f64>,
     /// The layout in use, such as `de` or `us+dvorak`.
@@ -770,6 +772,7 @@ impl Input {
             candidates,
             keyboard: Board {
                 visible: self.presence.borrow().visible(),
+                wanted: self.enabled.get(),
                 pulled: self.pulled.get(),
                 group: manager.current_xkb_id(),
                 field: self.field.get(),

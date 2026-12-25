@@ -5,7 +5,12 @@
 use std::rc::Rc;
 use std::time::Duration;
 
-use crate::user_switch::{Availability, goto_login_session, switch_user_visible};
+use gio::prelude::*;
+
+use crate::user_switch::{
+    Availability, KEY_USER_SWITCH_ENABLED, goto_login_session, other_user_visible,
+    screensaver_settings, switch_user_visible,
+};
 
 /// How long the compositor may take to lock.
 pub const PATIENCE: Duration = Duration::from_secs(5);
@@ -14,6 +19,8 @@ pub const PATIENCE: Duration = Duration::from_secs(5);
 pub struct SwitchUser {
     /// `None` in a window on another desktop: what logind says there is about that one.
     known: Option<Rc<Availability>>,
+    /// They allow the button of the lock screen.
+    screensaver: Option<gio::Settings>,
     /// The request to lock that comes first.
     locking: Option<u64>,
 }
@@ -22,12 +29,18 @@ impl SwitchUser {
     /// Follows the users and the seat of a session of its own.
     pub fn start(changed: impl Fn() + 'static) -> Self {
         let known = crate::power::hardware().then(Availability::new);
+        let screensaver = screensaver_settings();
         if let Some(known) = &known {
-            known.connect_changed(Rc::new(changed));
+            let changed = Rc::new(changed);
+            known.connect_changed(changed.clone());
             known.start();
+            if let Some(settings) = &screensaver {
+                settings.connect_changed(None, move |_, _| changed());
+            }
         }
         Self {
             known,
+            screensaver,
             locking: None,
         }
     }
@@ -36,6 +49,16 @@ impl SwitchUser {
     pub fn offered(&self, allowed: bool, locked: bool) -> bool {
         let facts = self.known.as_ref().map(|k| k.facts());
         facts.is_some_and(|facts| switch_user_visible(allowed, &facts, locked))
+    }
+
+    /// Whether the question of the lock screen, when it is up, has a button for another user.
+    pub fn beside_the_question(&self, allowed: bool, up: bool) -> bool {
+        let enabled = self
+            .screensaver
+            .as_ref()
+            .is_none_or(|s| s.boolean(KEY_USER_SWITCH_ENABLED));
+        let facts = self.known.as_ref().map(|k| k.facts());
+        facts.is_some_and(|facts| other_user_visible(allowed, &facts, enabled, up))
     }
 
     /// The session is about to be locked, by this request.

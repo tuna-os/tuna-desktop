@@ -225,9 +225,12 @@ said "Space hides it" edit-hide "not checked"
 step edit-up Tab
 said "a button that moves it" edit-up "Move Bluetooth up" "button."
 step edit-moves space
-said "and says where it went" edit-moves "Bluetooth, 2 of 6"
+# Night Light is there with gnome-settings-daemon.
+tiles=5
+! gsettings list-schemas | grep -qx org.gnome.settings-daemon.plugins.color || tiles=6
+said "and says where it went" edit-moves "Bluetooth, 2 of $tiles"
 step edit-moves-more space
-said "and once more" edit-moves-more "Bluetooth, 1 of 6"
+said "and once more" edit-moves-more "Bluetooth, 1 of $tiles"
 step edit-close Escape
 said "Escape goes back" edit-close "Beta button"
 [ "$(gsettings get $QUICK hidden)" = "['bluetooth']" ] && ok "the toggle is hidden" || bad "it isn't hidden"

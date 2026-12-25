@@ -60,6 +60,7 @@ runa/parity target/debug runa/target/debug/runa-tuna --out target/runa-parity --
 runa/accessible target/debug runa/target/debug/runa-tuna  # by role, name and keyboard
 runa/speech target/debug runa/target/debug/runa-tuna      # what Orca says; needs Orca 50; CI runs it
 runa/programs target/debug runa/target/debug/runa-tuna    # org.gnome.Shell, and keys of other programs
+runa/controls target/debug runa/target/debug/runa-tuna    # quick settings, with stand-ins for their services
 runa/defaults target/debug runa/target/debug/runa-tuna    # with what Ohio switches on for everybody
 runa/effects target/debug runa/target/debug/runa-tuna     # what settings and keys have the compositor do
 runa/aids target/debug runa/target/debug/runa-tuna        # hover click, keyboard aids, sensors, the gauge, an IBus engine
@@ -70,6 +71,8 @@ runa/looks target/debug runa/target/debug/runa-tuna       # fonts, icon theme an
 runa/mirrored target/debug runa/target/debug/runa-tuna    # for languages read from right to left
 runa/suggestions target/debug runa/target/debug/runa-tuna # words over the on-screen keyboard, never of a password
 runa/locks target/debug runa/target/debug/runa-tuna       # tries to get past the lock screen
+runa/lock-options target/debug runa/target/debug/runa-tuna # smart cards, fingerprints, web login: each way to unlock
+runa/lock-parts target/debug runa/target/debug/runa-tuna  # notifications, menus and keyboard of the lock screen
 runa/prompts target/debug runa/target/debug/runa-tuna     # passwords and permission
 runa/policy target/debug runa/target/debug/runa-tuna      # when it locks, and what an administrator allows
 runa/leaving target/debug runa/target/debug/runa-tuna     # switching users, and what a restart asks
@@ -123,6 +126,7 @@ Rune has no releases, and Runa gets it with rune-adwaita's patches, so the two m
 | `src/bin/tuna-settings.rs` | Tuna Settings; the app itself is in rune-adwaita |
 | `src/guard.rs` | Starts the GTK shell where Runa can't draw |
 | `src/panel.rs`, `overview.rs`, `popups.rs`, `dialogs.rs`, `prompt.rs`, `lock.rs` | What is in them |
+| `src/lock_*.rs` | The other parts of the lock screen: its bar, keyboard, notifications, login options and swiping |
 | `src/grid.rs`, `dash.rs`, `sheet.rs`, `results.rs` | More of the overview: the app grid, what the dash does, folders and app menus, what search providers find |
 | `src/launcher.rs` | Pinned apps, folders and the order of the grid, and what menus and drags do with them |
 | `src/drag.rs`, `keynav.rs` | Dragging apps, and the keyboard between the overview's surfaces |

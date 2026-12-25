@@ -11,7 +11,8 @@ script itself: its numbers then say nothing).
 
 For each shell and scale: the time until it is ready, its memory, the CPU and GPU
 time it and the compositor take while idle and for ten openings and closings of
-the overview, and screenshots. DIR gets report.md and report.json. Use release
+the overview, and screenshots. Then, in a session of its own as it costs time, how far
+apart the frames are that the shell hands over while the overview opens and closes. DIR gets report.md and report.json. Use release
 builds. Needs sway, Xwayland, vulkan-tools and what tuna-agent needs.
 """
 import argparse
@@ -19,6 +20,7 @@ import contextlib
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -34,6 +36,10 @@ from tuna_agent.session import Session  # noqa: E402
 SIZE = (1920, 1080)
 IDLE = 10
 ROUNDS = 10
+# Milliseconds: a frame later than this missed its turn at 60 Hz, and after this long a motion is over.
+LATE = 25
+REST = 250
+FRAME = re.compile(r"^\[ *([\d.,]+)\].*-> wl_surface[#@](\d+)\.(attach|commit)\(", re.M)
 TICK = os.sysconf("SC_CLK_TCK")
 
 # tuna-agent takes its programs from one directory, and asks Mesa for software
@@ -64,6 +70,7 @@ wait -n
 """
 PROGRAM = """#!/bin/bash
 unset LIBGL_ALWAYS_SOFTWARE
+{}
 exec {} "$@"
 """
 
@@ -141,17 +148,63 @@ def used(processes, work):
     return cost
 
 
-def measure(name, compositor, shell, scale, out):
+def between(log):
+    """Milliseconds from one frame of a surface to the next in a log of WAYLAND_DEBUG, where they
+    belong to one motion."""
+    last, drawn, found = {}, set(), []
+    for time_, surface, what in FRAME.findall(log):
+        if what == "attach":
+            drawn.add(surface)
+        elif surface in drawn:
+            drawn.discard(surface)
+            now = float(time_.replace(",", "."))
+            if surface in last and now - last[surface] < REST:
+                found.append(now - last[surface])
+            last[surface] = now
+    return found
+
+
+def frames(name, compositor, shell, scale):
+    with tempfile.TemporaryDirectory() as folder:
+        log = Path(folder) / "frames"
+        told = f"export WAYLAND_DEBUG=client\nexec 2>{shlex.quote(str(log))}"
+        with started(name, compositor, shell, scale, told) as session:
+            time.sleep(5)
+            for _ in range(2 * ROUNDS):
+                before = log.stat().st_size
+                session.run(["xdotool", "key", "super"], check=True)
+                time.sleep(1)
+            if log.stat().st_size == before:
+                raise RuntimeError("the shell drew nothing")
+        apart = sorted(between(log.read_text(errors="replace")))
+    if len(apart) < 20:
+        raise RuntimeError(f"only {len(apart)} frames")
+    return {"count": len(apart), "median": round(apart[len(apart) // 2], 1),
+            "p95": round(apart[len(apart) * 95 // 100], 1),
+            "late": round(100 * sum(a > LATE for a in apart) / len(apart), 1)}
+
+
+@contextlib.contextmanager
+def started(name, compositor, shell, scale, before=""):
+    """A session with the shell, whose program runs these lines first."""
     with tempfile.TemporaryDirectory() as bins:
         bins = Path(bins)
-        for program, text in (("Xvfb", XSERVER), ("tuna-compositor", PROGRAM.format(compositor)),
-                              ("tuna-shell-gtk", PROGRAM.format(shell))):
+        for program, text in (("Xvfb", XSERVER), ("tuna-compositor", PROGRAM.format("", compositor)),
+                              ("tuna-shell-gtk", PROGRAM.format(before, shell))):
             (bins / program).write_text(text)
             (bins / program).chmod(0o755)
         with contextlib.suppress(Exception):
             Session.attach(f"gpu-{name}").stop()
-        start = time.monotonic()
         session = Session.start(f"gpu-{name}", SIZE, bins, scale=scale)
+        try:
+            yield session
+        finally:
+            session.stop()
+
+
+def measure(name, compositor, shell, scale, out):
+    start = time.monotonic()
+    with started(name, compositor, shell, scale) as session:
         try:
             result = {"shell": name, "scale": scale, "ready": round(time.monotonic() - start, 2)}
             processes = {"shell": Process(session, shell), "compositor": Process(session, compositor)}
@@ -185,10 +238,8 @@ def measure(name, compositor, shell, scale, out):
                 result[f"{part}_driver"] = process.driver()
             return result
         finally:
-            log = session.dir / "session.log"
             with contextlib.suppress(OSError):
-                shutil.copy(log, out / f"{name}-{scale}x.log")
-            session.stop()
+                shutil.copy(session.dir / "session.log", out / f"{name}-{scale}x.log")
 
 
 def table(devices, results):
@@ -210,6 +261,12 @@ def table(devices, results):
                            for part in ("shell", "compositor"))
         lines.append(f"| {r['shell']} | {r['scale']} | {r['ready']} s | {r['shell_mib']} MiB "
                      f"| {costs} | {r['shell_driver']} |")
+    lines += ["", f"Frames of the shell in {ROUNDS} openings and closings, milliseconds from one to the next. "
+              f"Late is over {LATE} ms.", "",
+              "| Shell | Scale | Frames | Median | 95th percentile | Late |", "|---|---|---|---|---|---|"]
+    for r in results:
+        if f := r.get("frames"):
+            lines.append(f"| {r['shell']} | {r['scale']} | {f['count']} | {f['median']} | {f['p95']} | {f['late']} % |")
     return "\n".join(lines) + "\n"
 
 
@@ -234,6 +291,7 @@ def main():
         for name, shell in shells.items():
             try:
                 result = measure(name, compositor, shell, scale, out)
+                result["frames"] = frames(name, compositor, shell, scale)
             except Exception as error:  # the others still say something
                 traceback.print_exc()
                 failures.append(f"{name} at {scale}: {error!r}")

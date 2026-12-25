@@ -46,6 +46,7 @@ use crate::keynav;
 use crate::launcher::{self, Launcher, Undo};
 use crate::layout_guide::Tour;
 use crate::light::Light;
+use crate::lock_notices;
 use crate::logic::{self, ClockFormat};
 use crate::messages;
 use crate::monitors::Monitors;
@@ -97,6 +98,9 @@ const WORKSPACE_TIMEOUT: Duration = Duration::from_millis(600);
 
 /// How long the lock screen's clock is alone, and until a refused lock is asked for again.
 const HINT: Duration = Duration::from_secs(4);
+
+/// How big the picture of the user is on the lock screen.
+const PORTRAIT: u32 = 160;
 const LOCK_AGAIN: Duration = Duration::from_millis(500);
 
 /// `NotificationClosed` reasons.
@@ -186,7 +190,7 @@ struct Core {
     /// The date menu is open, and shows the notifications in place of a banner.
     list_open: bool,
     /// That, or the session is locked.
-    banner_blocked: bool,
+    banner_blocked: (bool, bool),
     /// The notifications or players have changed since they were last read.
     messages_changed: bool,
     pictures: Rc<Pictures>,
@@ -248,6 +252,13 @@ struct Core {
     /// What the list of all keys is read from.
     listed: Rc<shortcuts_overlay::Watched>,
     auth: Auth,
+    /// The file of the user's picture, and who says when it changes.
+    portrait: Option<String>,
+    account: Option<Rc<end_session::FollowedAccount>>,
+    /// The seat's screen is touched.
+    touch: bool,
+    /// Whether a locked session may be restarted.
+    restart: Option<gio::Settings>,
     hint_timer: Option<glib::SourceId>,
     prompts: Option<Rc<Prompts>>,
     /// The icon that says that something knows where the user is.
@@ -373,7 +384,7 @@ fn run(
         banner_kept: false,
         banners: 0,
         list_open: false,
-        banner_blocked: false,
+        banner_blocked: (false, false),
         messages_changed: true,
         pictures: Rc::default(),
         mpris: None,
@@ -416,6 +427,10 @@ fn run(
         daemon: None,
         listed: Rc::new(shortcuts_overlay::Watched::new()),
         auth: Auth::default(),
+        portrait: None,
+        account: None,
+        touch: false,
+        restart: end_session::restart_settings(),
         hint_timer: None,
         prompts: None,
         located: None,
@@ -458,6 +473,7 @@ fn run(
     follow_tray(&core);
     start_extensions(&core);
 
+    follow_portrait(&core);
     let input = {
         let core = core.clone();
         Input::start(move || {
@@ -478,6 +494,7 @@ fn run(
     }
 
     watch_settings(&core);
+    watch_notices(&core);
     let shell = core.borrow().shell.clone();
     core.borrow_mut().dock = Dock::new(shell, dock_changed(&core));
     read_dock(&core);
@@ -709,6 +726,15 @@ fn follow_lock(core: &Shared) {
         limit: c.auth.limited(),
         // It stays until the agent, which hears of the lock later, says otherwise.
         approval: c.session.lock.approval.take(),
+        other_user: may_switch_other(c),
+        picture: c
+            .pictures
+            .icon(c.portrait.as_deref().unwrap_or_default(), PORTRAIT),
+        notices: std::mem::take(&mut c.session.lock.notices),
+        players: std::mem::take(&mut c.session.lock.players),
+        power: lock_power(c),
+        ending: std::mem::take(&mut c.session.lock.ending),
+        touch: c.touch,
         ..c.auth.view().clone()
     };
     if lock.prompt {
@@ -721,6 +747,27 @@ fn follow_lock(core: &Shared) {
         });
     }
     c.session.lock = lock;
+}
+
+/// What the power button may do on the lock screen: sleep, and what the user and the administrator
+/// allow besides.
+fn lock_power(c: &Core) -> Vec<PowerAction> {
+    let ends = boolean(&c.lockdown, "disable-log-out") != Some(true);
+    let restart = boolean(&c.restart, end_session::KEY_RESTART_ENABLED) == Some(true);
+    let may = |a: &PowerAction| {
+        *a == PowerAction::Suspend || end_session::lock_power_actions_visible(restart, &[*a], ends)
+    };
+    c.power.iter().copied().filter(may).collect()
+}
+
+/// Whether whoever is at a locked screen may ask for this. What they saw may be older than the
+/// lock, or than a setting.
+fn may_while_locked(c: &Core, cmd: &Cmd) -> bool {
+    match cmd {
+        Cmd::Power(action) | Cmd::EndSession(Some(action)) => lock_power(c).contains(action),
+        Cmd::Media(player, _) => c.session.lock.players.iter().any(|p| p.id == *player),
+        _ => true,
+    }
 }
 
 /// Lets something happen to the lock screen's questions, and starts the timers that come of it.
@@ -741,6 +788,47 @@ fn wait_for(core: &Shared, (token, ms): (u64, u64)) {
         authenticate(&core, |auth, control| auth.timeout(control, token));
         refresh(&core);
     });
+}
+
+/// Follows the user's picture.
+fn follow_portrait(core: &Shared) {
+    let core = core.clone();
+    glib::spawn_future_local(async move {
+        let Ok(system) = gio::bus_get_future(gio::BusType::System).await else {
+            return;
+        };
+        let changed = {
+            let core = core.clone();
+            move |account: Option<end_session::Account>| {
+                let core = core.clone();
+                glib::idle_add_local_once(move || {
+                    {
+                        let c = &mut *core.borrow_mut();
+                        c.portrait = account.and_then(|a| a.icon);
+                        // AccountsService keeps the name of the file.
+                        c.portrait.iter().for_each(|file| c.pictures.forget(file));
+                    }
+                    refresh(&core);
+                });
+            }
+        };
+        let user = glib::user_name();
+        let account = end_session::follow_account(&system, &user.to_string_lossy(), changed);
+        core.borrow_mut().account = Some(account);
+    });
+}
+
+/// Hears of smart cards, as long as the shell runs.
+fn follow_smartcards(core: &Shared, bus: &gio::DBusConnection) {
+    let core = core.clone();
+    let watch = tuna_auth_prompt::smartcard::watch(bus, move |_, any| {
+        let core = core.clone();
+        glib::idle_add_local_once(move || {
+            authenticate(&core, |auth, control| auth.smartcard(control, any));
+            refresh(&core);
+        });
+    });
+    std::mem::forget(watch);
 }
 
 /// Lets other programs ask the user something.
@@ -945,6 +1033,11 @@ fn refresh(core: &Shared) {
     }
 }
 
+/// Whether the session is locked, also before the surfaces have heard of it.
+fn locked_now(c: &Core) -> bool {
+    c.session.locked || c.control.as_ref().is_some_and(ControlClient::locked)
+}
+
 /// Whether the session is locked, once the compositor has said so.
 fn locked(c: &Core) -> Option<bool> {
     let control = c.control.as_ref().filter(|c| !c.needs_snapshot());
@@ -966,6 +1059,24 @@ fn follow_lockdown(c: &mut Core) {
             .iter()
             .for_each(|e| e.answer(&wanted, Choice::No));
     }
+}
+
+/// Whether the lock screen has its button for another user now.
+fn may_switch_other(c: &Core) -> bool {
+    let up = c.auth.view().prompt;
+    c.switch_user.beside_the_question(may_switch_user(c), up)
+}
+
+/// Shows the login screen and puts the question away. The session stays locked.
+fn other_user(core: &Shared) {
+    if !may_switch_other(&core.borrow()) {
+        eprintln!("runa-tuna: switch user is not available");
+        return;
+    }
+    switch_user::go();
+    authenticate(core, |auth, control| {
+        auth.execute(control, Cmd::ClosePrompt)
+    });
 }
 
 fn may_switch_user(c: &Core) -> bool {
@@ -1249,7 +1360,9 @@ fn read_messages(core: &Shared, c: &mut Core) {
     let locked = c.session.locked;
     let shown = c.session.banner.as_ref().map(|b| b.id);
     let blocked = locked || c.list_open;
-    c.messages_changed |= std::mem::replace(&mut c.banner_blocked, blocked) != blocked;
+    let now = (locked, c.list_open);
+    let before = std::mem::replace(&mut c.banner_blocked, now);
+    c.messages_changed |= before != now;
     if !std::mem::take(&mut c.messages_changed) {
         return;
     }
@@ -1292,6 +1405,7 @@ fn read_messages(core: &Shared, c: &mut Core) {
     if let Some(mpris) = &c.mpris {
         c.session.players = messages::players(mpris, &c.pictures);
     }
+    read_lock_notices(c, &center, before.0);
     c.pictures.sweep();
 
     let banner = c.session.banner.as_ref().map(|b| b.id);
@@ -1311,6 +1425,28 @@ fn read_messages(core: &Shared, c: &mut Core) {
         if !stays {
             time_banner(core, c.banners);
         }
+    }
+}
+
+/// Reads what the lock screen may show, and has something new there light a dark screen.
+fn read_lock_notices(c: &mut Core, center: &NotificationCenter, was_locked: bool) {
+    let lock = &mut c.session.lock;
+    if !c.session.locked {
+        return;
+    }
+    let notices = lock_notices::read(center, &c.pictures);
+    let wakes = was_locked && lock_notices::wakes(&lock.notices, &notices);
+    lock.notices = notices;
+    if let Some(mpris) = &c.mpris {
+        lock.players = lock_notices::players(mpris, &c.pictures);
+    }
+    if wakes
+        && boolean(&c.notifications, "show-banners") != Some(false)
+        && let Some(control) = c.control.as_mut()
+        && control.wake_up_screen().is_ok()
+    {
+        // GNOME's settings daemon has to know too.
+        c.screensaver.iter().for_each(|s| s.wake_up_screen());
     }
 }
 
@@ -1839,6 +1975,7 @@ fn watch_settings(core: &Shared) {
             &c.lockdown,
             &c.tiles,
             &c.search,
+            &c.restart,
         ]
         .map(Clone::clone)
     };
@@ -1848,6 +1985,18 @@ fn watch_settings(core: &Shared) {
             // Writing a setting signals before `execute` lets go of the core.
             let core = core.clone();
             glib::idle_add_local_once(move || refresh(&core));
+        });
+    }
+}
+
+/// Reads the messages again when the settings for all notifications change.
+fn watch_notices(core: &Shared) {
+    let settings = core.borrow().notifications.clone();
+    let core = core.clone();
+    if let Some(settings) = settings {
+        settings.connect_changed(None, move |_, _| {
+            let core = core.clone();
+            glib::idle_add_local_once(move || refresh_messages(&core));
         });
     }
 }
@@ -2134,6 +2283,7 @@ fn handle(core: &Shared, message: Handled) {
             crate::keyboard_aids::save(switched, enabled);
             core.borrow_mut().aid = Some(switched);
         }
+        Handled::SeatTouchMode(on) => core.borrow_mut().touch = on,
         Handled::DwellClickType(click) => core.borrow_mut().next_click = click,
         Handled::PointerTimeout {
             duration_ms,
@@ -2228,6 +2378,10 @@ fn execute(core: &Shared, cmd: Cmd) {
     if Auth::takes(&cmd) {
         return authenticate(core, |auth, control| auth.execute(control, cmd));
     }
+    if locked_now(&core.borrow()) && !may_while_locked(&core.borrow(), &cmd) {
+        eprintln!("runa-tuna: refused while the session is locked");
+        return;
+    }
     // Their answers come back to the core.
     let prompts = core.borrow().prompts.clone();
     let cmd = match (cmd, prompts) {
@@ -2247,6 +2401,9 @@ fn execute(core: &Shared, cmd: Cmd) {
         let more = core.borrow().more_time.clone();
         let more = more.filter(|_| core.borrow().auth.limited());
         return more.iter().for_each(|more| more());
+    }
+    if let Cmd::OtherUser = cmd {
+        return other_user(core);
     }
     if let Cmd::CompleteRun(line) = cmd {
         return complete(core, line);
@@ -2752,6 +2909,14 @@ fn show_dialogs(c: &mut Core) {
     });
     // The screen may be unusable until the displays are back, and the session is about to end.
     let (ending, more) = ending.filter(|_| displays.is_none()).unzip();
+    // The lock screen shows it where one may end the session from there, without what is open.
+    c.session.lock.ending = ending.clone().filter(|_| {
+        let wanted = c.ending.as_ref().map(|(w, _)| w.content.action);
+        c.session.locked && wanted.is_some_and(|a| lock_power(c).contains(&a))
+    });
+    if let Some(ending) = &mut c.session.lock.ending {
+        ending.busy.clear();
+    }
     c.session.dialog = displays.or(ending);
     c.session.ending = more;
     let prompts = c.prompts.as_ref();
@@ -3290,6 +3455,7 @@ fn join_session_bus(core: &Shared) {
                 watch_daemon(&core, running);
             });
         }
+        follow_smartcards(&core, &bus);
         let offered = power::offered(&bus).await;
         core.borrow_mut().power = offered;
         core.borrow_mut().launcher.connect(&bus);
@@ -3335,7 +3501,10 @@ fn end_session(core: &Shared, wanted: Option<Wanted>) {
         served.count_down(move || {
             let done = {
                 let c = &mut *core.borrow_mut();
+                // Nobody could cancel what doesn't show.
+                let unseen = c.session.locked && c.session.lock.ending.is_none();
                 match &mut c.ending {
+                    Some(_) if unseen => None,
                     Some((_, left)) if *left > 1 => {
                         *left -= 1;
                         None

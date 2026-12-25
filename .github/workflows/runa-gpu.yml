@@ -115,7 +115,7 @@ jobs:
     needs: build
     if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-26.04
-    timeout-minutes: 35
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -125,7 +125,7 @@ jobs:
           pattern: runa-gpu-bin-*
           merge-multiple: true
           path: bin
-      - run: scripts/ci-apt-get update && scripts/ci-apt-get install -y --no-install-recommends xwayland mesa-vulkan-drivers libgl1-mesa-dri xvfb xdotool scrot dbus dbus-x11 dconf-gsettings-backend dconf-service libglib2.0-bin at-spi2-core python3-gi gir1.2-atspi-2.0 python3-pil adwaita-icon-theme gsettings-desktop-schemas libnotify-bin gnome-settings-daemon-common python3-pyatspi gnome-shell-common mutter-common pipewire wireplumber gstreamer1.0-tools gstreamer1.0-pipewire gstreamer1.0-plugins-base gstreamer1.0-plugins-good ffmpeg gnome-calculator gir1.2-gtk-4.0 gir1.2-adw-1 gvfs libpam-wrapper xdg-dbus-proxy jq sway grim locales ibus gir1.2-ibus-1.0 fonts-inter libadwaita-1-0 libgtk-4-1 libgweather-4-0t64 libpipewire-0.3-0t64 libseat1 libinput10 libgbm1 libegl1 libpam0g libxkbcommon-x11-0
+      - run: scripts/ci-apt-get update && scripts/ci-apt-get install -y --no-install-recommends xwayland mesa-vulkan-drivers libgl1-mesa-dri xvfb xdotool scrot dbus dbus-x11 dconf-gsettings-backend dconf-service libglib2.0-bin at-spi2-core python3-gi gir1.2-atspi-2.0 python3-pil adwaita-icon-theme gsettings-desktop-schemas libnotify-bin gnome-settings-daemon-common gnome-shell-common mutter-common pipewire wireplumber gstreamer1.0-tools gstreamer1.0-pipewire gstreamer1.0-plugins-base gstreamer1.0-plugins-good ffmpeg gnome-calculator gir1.2-gtk-4.0 gir1.2-adw-1 gvfs libpam-wrapper xdg-dbus-proxy jq sway grim locales ibus gir1.2-ibus-1.0 fonts-inter libadwaita-1-0 libgtk-4-1 libgweather-4-0t64 libpipewire-0.3-0t64 libseat1 libinput10 libgbm1 libegl1 libpam0g libxkbcommon-x11-0 python3-pyatspi gcc libc6-dev libpam0g-dev libglib2.0-dev pkg-config
       - name: The parity list
         run: |
           mkdir -p session-report; s=0
@@ -160,6 +160,13 @@ jobs:
           mkdir -p session-report; s=0
           runa/programs bin bin/runa-tuna >session-report/programs.log 2>&1 || s=$?
           cat session-report/programs.log; exit "$s"
+      - name: Quick settings and their services
+        if: '!cancelled()'
+        env: *programs
+        run: |
+          mkdir -p session-report; s=0
+          runa/controls bin bin/runa-tuna >session-report/controls.log 2>&1 || s=$?
+          cat session-report/controls.log; exit "$s"
       - name: What it tells by itself
         if: '!cancelled()'
         env: *programs
@@ -210,6 +217,20 @@ jobs:
           mkdir -p session-report; s=0
           runa/locks bin bin/runa-tuna >session-report/locks.log 2>&1 || s=$?
           cat session-report/locks.log; exit "$s"
+      - name: The other ways to unlock
+        if: '!cancelled()'
+        env: *programs
+        run: |
+          mkdir -p session-report; s=0
+          runa/lock-options bin bin/runa-tuna >session-report/lock-options.log 2>&1 || s=$?
+          cat session-report/lock-options.log; exit "$s"
+      - name: Notifications, menus and the keyboard of the lock screen
+        if: '!cancelled()'
+        env: *programs
+        run: |
+          mkdir -p session-report; s=0
+          runa/lock-parts bin bin/runa-tuna >session-report/lock-parts.log 2>&1 || s=$?
+          cat session-report/lock-parts.log; exit "$s"
       - name: Passwords beside an input method
         if: '!cancelled()'
         env: *programs

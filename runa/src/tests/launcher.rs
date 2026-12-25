@@ -359,6 +359,22 @@ fn a_folder_that_closes_gives_the_keyboard_back_to_its_icon() {
 }
 
 #[test]
+fn the_keyboard_is_at_the_folder_again_when_it_closes() {
+    let mut grid = grid(with_folder(12));
+    grid.runtime.update(|_, tx| tx.focus("folder-tools", true));
+    grid.settle();
+    for folder in [Some("tools".to_owned()), None] {
+        let mut s = with_folder(12);
+        s.launcher.folder = folder;
+        grid.runtime.update(|g, _| {
+            g.set(Arc::new(s));
+        });
+        grid.settle();
+        assert_eq!(grid.focused(), "folder-tools");
+    }
+}
+
+#[test]
 fn a_folder_gets_another_name() {
     let mut s = with_folder(3);
     s.launcher.folder = Some("tools".into());

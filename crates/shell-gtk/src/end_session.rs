@@ -342,6 +342,41 @@ pub fn action_allowed(action: Action, logout_allowed: bool) -> bool {
     action == Action::Suspend || logout_allowed
 }
 
+/// `org.gnome.desktop.screensaver restart-enabled`: whether the lock
+/// screen offers Restart… and Power Off… (gnome-shell 51.0
+/// `js/misc/systemActions.js` `_updatePowerOff` / `_updateReboot` gate
+/// both on it while the session is locked).
+pub const KEY_RESTART_ENABLED: &str = "restart-enabled";
+
+/// The screensaver settings when the schema carries `restart-enabled`.
+pub fn restart_settings() -> Option<gio::Settings> {
+    const SCHEMA: &str = "org.gnome.desktop.screensaver";
+    gio::SettingsSchemaSource::default()
+        .and_then(|source| source.lookup(SCHEMA, true))
+        .filter(|schema| schema.has_key(KEY_RESTART_ENABLED))
+        .map(|_| gio::Settings::new(SCHEMA))
+}
+
+/// `restart-enabled` now; false (the schema default) when absent.
+pub fn restart_enabled() -> bool {
+    restart_settings().is_some_and(|s| s.boolean(KEY_RESTART_ENABLED))
+}
+
+/// Whether the locked screen shows its power rows: `restart-enabled`
+/// is on and at least one of Restart / Power Off is offered by this
+/// session (`actions`) and allowed under `disable-log-out`.
+pub fn lock_power_actions_visible(
+    restart_enabled: bool,
+    actions: &[Action],
+    logout_allowed: bool,
+) -> bool {
+    restart_enabled
+        && actions.iter().any(|action| {
+            matches!(action, Action::Restart | Action::PowerOff)
+                && action_allowed(*action, logout_allowed)
+        })
+}
+
 /// One D-Bus call with a 5 s timeout.
 pub async fn call(
     bus: &gio::DBusConnection,
