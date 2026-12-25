@@ -202,7 +202,14 @@ fn shown_path(root: &Path, path: &str) -> String {
     let relative = path.strip_prefix(root).unwrap_or(path);
     let hides = |c: char| {
         c.is_control()
-            || matches!(c, '\u{2028}' | '\u{2029}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+            || matches!(
+                c,
+                '\u{061c}'
+                    | '\u{200e}'
+                    | '\u{200f}'
+                    | '\u{2028}'..='\u{202e}'
+                    | '\u{2066}'..='\u{2069}'
+            )
     };
     relative.to_string_lossy().replace(hides, "\u{fffd}")
 }
@@ -1521,6 +1528,9 @@ mod tests {
         let shown = |path: &str| shown_path(Path::new("/home/me/Work"), path);
         assert_eq!(shown("/home/me/Work/sub/<b> & #1.txt"), "sub/<b> & #1.txt");
         assert_eq!(shown("/home/me/Work/a\nb\u{202e}c"), "a\u{fffd}b\u{fffd}c");
+        for mark in ['\u{061c}', '\u{200e}', '\u{200f}'] {
+            assert_eq!(shown(&format!("/home/me/Work/a{mark}b")), "a\u{fffd}b");
+        }
     }
 
     #[test]

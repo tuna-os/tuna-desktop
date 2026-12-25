@@ -325,7 +325,9 @@ and all three providers passed on `main` in
 
 The same report-only leg asserts `J-SEARCH-COMPOSE-COMPASS` as
 `V-SUITE-SEARCH-COMPASS` (`scripts/lib/vm_suite_search.py`, #2654) with
-FlatPark's Compass. Installed but not enabled, it shows no section. Once it is in
+FlatPark's Compass. Installed but not enabled, it shows no section. The journey
+first grants it the window list, so the shell's modal prompt does not block the
+next search and Compass could list windows if it wanted to. Once it is in
 `enabled`, a search it answers shows exactly one Compass section of at most 3
 rows. None of them holds the title of an open window, which is also the
 clipboard's text, or is labelled as generated, and a search for that title gets no

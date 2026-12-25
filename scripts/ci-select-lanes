@@ -519,7 +519,8 @@ OWNED = [
     ("scripts/lib/tuna-message-motion-tests.mjs", ["desktop-proofs"]),
     ("tests/gnome-reference/message-motion.js", ["desktop-proofs"]),
     # What it measured: the message list's and keyboard popup's motion, which
-    # G-TRANSIENT-MESSAGE-CLOCK and the shell's unit tests hold Tuna to (#2994).
+    # G-TRANSIENT-MESSAGE-CLOCK holds Tuna to; the compositor and shell-gtk
+    # tests that embed it (#2994) run in check, on every pull request.
     ("tests/gnome-reference/message-motion-reference.json", ["desktop-proofs", "gtk-shell"]),
     ("scripts/tuna-shield-motion-reference", ["desktop-proofs"]),
     ("scripts/lib/tuna-shield-motion-reference-tests.py", ["desktop-proofs"]),

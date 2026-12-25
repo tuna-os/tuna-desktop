@@ -140,7 +140,7 @@ image `13a32a18b239`, from workflow run 51555991016. The unit tests of
 compare Tuna Desktop's motion with every sample, except the banner going out,
 and `G-TRANSIENT-CLOSE-CLOCK` compares the running compositor's menu close at
 75 ms. [P-AN-09](../parity/P-AN-09.md) records what differs or is not compared
-([#501](https://github.com/tuna-os/tuna-desktop/issues/501)).
+([#3021](https://github.com/tuna-os/tuna-desktop/issues/3021)).
 
 `scripts/tuna-gnome-reference --popup-motion` scripts the capture of two more
 surfaces (`tests/gnome-reference/popup-motion.js`): a quick-settings submenu
@@ -160,7 +160,7 @@ what Tuna draws, and tests in `switcher.rs` compare the two Alt+Tab fades. They
 pair values and timing, not pixels
 ([P-AN-09](../parity/P-AN-09.md)).
 
-`scripts/tuna-gnome-reference --message-motion` is scripted to capture three
+`scripts/tuna-gnome-reference --message-motion` captures three
 more (`tests/gnome-reference/message-motion.js`): a message added to and removed
 from the date menu's list (0/25/50/75/100 ms), a notification card expanding and
 collapsing (0/50/100/150/200 ms), and the on-screen keyboard's extended-key
@@ -169,9 +169,13 @@ notifications, acknowledged so that no banner covers the list, and expands the
 card and shows the popup with the methods GNOME's expand button and long press
 call, not with pointer input. `scripts/tuna-message-motion-reference` distils
 `message-motion.json` under the same rules, and the `gnome-motion-reference`
-workflow runs both. **It has not been recorded yet**: no reference is committed,
-and no Tuna test compares these surfaces with GNOME
-([#2994](https://github.com/tuna-os/tuna-desktop/issues/2994)).
+workflow runs both. The
+recorded reference is `tests/gnome-reference/message-motion-reference.json`:
+GNOME Shell 51.2 in image `0b8d9a0bebf1` (`gnome-shell-51.2-1.fc45`,
+`mutter-51.2-1.fc45`), from run 51721747047. Tests in `transient.rs`,
+`card_expand.rs` and the compositor's `menu_close.rs` compare it with what Tuna
+computes. The differences Tuna keeps are listed in
+[P-AN-09](../parity/P-AN-09.md).
 
 `scripts/tuna-gnome-reference --ibus-candidates` records GNOME 51's own IBus
 candidate popup under a GTK 4 entry, and `scripts/tuna-ibus-candidates-reference`
@@ -207,8 +211,11 @@ The panel background is not captured: St runs that CSS transition on a timeline
 private to `StWidget`, which a script cannot pause or seek. Where the pointer
 starts no transition, the sampler calls the preview's `showOverlay` or
 `hideOverlay`, and the reference records `input` as `signal`, not `pointer`. The
-first run (51712503001) timed out before any transition; no reference is
-committed yet.
+first run (51712503001) timed out before any transition. Run 51723243515
+(GNOME 51.2) succeeded; its values are written into
+`hover_matches_the_gnome_51_capture` and
+`the_hover_overlay_matches_the_gnome_51_capture`, and no reference file is
+committed.
 
 The committed reference,
 `tests/gnome-reference/overview-transitions-reference.json`, is run 51590356307
@@ -221,9 +228,10 @@ delay, easing, card rectangle and paint opacity). The `check` job runs both. The
 GTK shell's search fades are paired too:
 `the_search_fades_match_the_gnome_51_capture` holds the results'
 opacity (search shown and cleared) and the app display's (search shown) within
-one byte level, and `G-SEARCH-FADE` samples the running shell. The app display's
-slide on Show Apps is not paired; [P-AN-07](../parity/P-AN-07.md) lists that open
-difference with its numbers.
+one byte level, and `G-SEARCH-FADE` samples the running shell.
+`the_app_grid_slide_matches_the_gnome_51_capture` holds the app display's
+slide on Show Apps and back within 2 px, and `G-OV-APPGRID` samples the running
+shell ([P-AN-07](../parity/P-AN-07.md)).
 
 ## Runa against the GTK shell
 
@@ -361,6 +369,14 @@ lock-pipeline and lock-off):
   4.5:1 for white text, those beside it sharp (over 128). `popup
   blur-resize-popups false` removes the region and leaves the popup showing,
   flat and opaque. Its judge is unit-tested by
+  `scripts/lib/tuna-shell-blur-tests.py`.
+- G-SHELL-BLUR-SWITCHER: with `switch-windows` bound to Control+Tab (GNOME
+  binds it to no key) and Control held over a maximized striped window,
+  `tuna-shell-switcher` commits a blur region and
+  `tuna-shell-switcher-icons` none. The stripes in the list's side padding
+  are smooth (mean step under 16) with 4.5:1 for white text, those beside
+  it sharp (over 128). `popup blur-switchers false` removes the region and
+  leaves the list showing, flat and opaque. Its judge is unit-tested by
   `scripts/lib/tuna-shell-blur-tests.py`.
 - G-SHELL-BLUR-STATIC: with `panel-opaque-near-windows` false and the root
   `sigma` at 30, a maximized all-white window

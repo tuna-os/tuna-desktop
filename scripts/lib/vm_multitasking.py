@@ -1,10 +1,13 @@
 """GNOME Settings' Multitasking page on the installed image (#337, P-WM-08).
 
-Shared by its two marlin-vm gates:
+Shared by its three marlin-vm gates:
 
   V-WORKSPACES-SETTINGS  the page's workspace controls, worked by real keys
                          beside a second virtual output (vm_app_integration.py runs it, on the
                          boot that has one); this module reads the page
+  V-MULTITASKING-SETTINGS-APPS-EDGES
+                         the page's App Switching and Window Resize controls, worked by
+                         real keys (vm_app_integration.py runs it); this module judges them
   V-WORKSPACES-PERSIST   the three workspace keys keep their values over V-RESTART's real
                          reboot, and the next session's compositor applies them
 
@@ -18,12 +21,14 @@ import time
 
 SETTINGS_GATE = "V-WORKSPACES-SETTINGS"
 PERSIST_GATE = "V-WORKSPACES-PERSIST"
+APPS_EDGES_GATE = "V-MULTITASKING-SETTINGS-APPS-EDGES"
 
 # Rows of GNOME Settings 51's page (cc-multitasking-panel.blp), top to bottom.
 DYNAMIC, FIXED, COUNT = "Dynamic Workspaces", "Fixed Number of Workspaces", "Number of Workspaces"
 PRIMARY_ONLY, ALL_DISPLAYS = "Workspaces on primary display only", "Workspaces on all displays"
-PAGE = ("Hot Corner", "Window Resize", DYNAMIC, FIXED, COUNT, PRIMARY_ONLY, ALL_DISPLAYS,
-        "Include apps from all workspaces", "Include apps from the current workspace only")
+EDGE_TILING = "Window Resize"
+ALL_APPS, CURRENT_APPS = "Include apps from all workspaces", "Include apps from the current workspace only"
+PAGE = ("Hot Corner", EDGE_TILING, DYNAMIC, FIXED, COUNT, PRIMARY_ONLY, ALL_DISPLAYS, ALL_APPS, CURRENT_APPS)
 
 # The login to a compositor that has the shell's settings, and a key to it.
 APPLY_TIMEOUT = 30
@@ -64,6 +69,31 @@ def in_silent_control(title, previous, key):
     if key == ("tab",):
         return previous in PAGE[max(index - 1, 0):index + 1]
     return key == ("shift", "tab") and previous in PAGE[index + 1:index + 2]
+
+
+def switcher_items(nodes):
+    """The named list items of a dump of the shell's showing nodes: while the
+    app switcher is up, the apps it lists."""
+    return [node["name"] for node in nodes if node["role"] == "list item" and node["name"]]
+
+
+def switcher_problems(items, current_only):
+    """How the switcher's `items` differ from Settings on the active workspace
+    and, unless `current_only`, one other app from the other workspace."""
+    wanted = 1 if current_only else 2
+    if len(items) == wanted and sum("Settings" in name for name in items) == 1:
+        return []
+    return [f"the app switcher lists {items}, not Settings" + ("" if current_only else " and the other app")]
+
+
+def edge_drop_problems(before, after, tiling, width):
+    """How a window dropped on the left screen edge, `before` and `after` the
+    drag, differs from tiled on the left half, or from floating at its size."""
+    if tiling:
+        held = after[0] == 0 and abs(after[2] - width / 2) <= 2 and after[3] > before[3]
+        return [] if held else [f"the window is at {after}, not tiled on the left half of {width}"]
+    held = after[2:] == before[2:] and after[0] < before[0]
+    return [] if held else [f"the window went from {before} to {after}, not dropped floating at its size"]
 
 
 def applied_values(scene):

@@ -6,7 +6,7 @@ Usage: tuna-shell-blur.py OUT
 OUT holds shell-<step>.png and shell-<step>.json for the steps off,
 off-overview, on, overview, near, on-again, parts, parts-menu and off-again
 (run-shell.sh), plus overview-style-light, overview-style-dark, overview-style-off, datemenu, banner, banner-off, dialog, dialog-off,
-screenshot, screenshot-off, resize, resize-off, static-plain, live-plain,
+screenshot, screenshot-off, resize, resize-off, switcher, switcher-off, static-plain, live-plain,
 live-window, static-window, power-saver,
 power-saver-key-off, power-saver-over, osk, osk-off, osk-disabled, lock,
 lock-pipeline, lock-effects, lock-effects-off and lock-off, shell-compositor.log (with the shell's
@@ -55,6 +55,11 @@ Appends to OUT/assertions.txt and writes OUT/shell-report.json:
                       smoothed, while those beside it stay sharp, with white
                       text at 4.5:1; blur-resize-popups false removes the
                       region and leaves the popup showing, opaque
+  G-SHELL-BLUR-SWITCHER the window switcher's list commits a region and the
+                      stripes behind it are smoothed, with white text at
+                      4.5:1, while its icons' surface commits none;
+                      blur-switchers false removes the region and leaves the
+                      list showing, opaque
   G-SHELL-BLUR-STATIC beside a white maximized window the live blur (panel
                       static-blur false) lightens the bar's lowest rows; the
                       static one, the default, leaves them as without the
@@ -133,7 +138,7 @@ TEXT_CONTRAST = 4.5
 EXTRA = ("on-again", "overview-style-light", "overview-style-dark", "overview-style-off",
          "datemenu", "banner", "banner-off", "parts", "parts-menu",
          "dialog", "dialog-off", "screenshot", "screenshot-off",
-         "resize", "resize-off", "static-plain", "live-plain", "live-window", "static-window",
+         "resize", "resize-off", "switcher", "switcher-off", "static-plain", "live-plain", "live-window", "static-window",
          "power-saver", "power-saver-key-off", "power-saver-over", "osk", "osk-off", "osk-disabled",
          "lock", "lock-pipeline", "lock-effects", "lock-effects-off", "lock-off")
 
@@ -306,6 +311,10 @@ def judge_dialog(on_meta, off_meta, on, off):
     return ok, report, text
 
 
+# The switcher list's own #2e2e33 (style.css), as greyscale.
+SWITCHER_GREY = 46
+
+
 # The screenshot UI's panel (crates/shell-gtk/src/screenshot_ui.rs PANEL_W,
 # PANEL_H, PANEL_BOTTOM) and its side padding and corners (style.css).
 SHOT_PANEL_W, SHOT_PANEL_H, SHOT_PANEL_BOTTOM = 329, 168, 59
@@ -423,6 +432,48 @@ def judge_resize(on_meta, off_meta, on, off):
 # through the bar's tint. And how far the static blur's may be from the same
 # rows without the window.
 STATIC_BLEED, STATIC_TOLERANCE = 8, 2
+
+
+def judge_switcher(on_meta, off_meta, on, off):
+    """G-SHELL-BLUR-SWITCHER: (passed, report, text) from the switcher and
+    switcher-off layers and frames. The window images and the icons are in
+    the list's middle, so its 12px side padding tells, between the corners."""
+    layers = [{name: [layer for layer in meta["layers"] if layer["namespace"] == name]
+               for name in ("tuna-shell-switcher", "tuna-shell-switcher-icons")}
+              for meta in (on_meta, off_meta)]
+    shown = [all(len(found) == 1 for found in each.values()) for each in layers]
+    region = regions_of(on_meta, "tuna-shell-switcher")
+    region_off = regions_of(off_meta, "tuna-shell-switcher")
+    icons = [regions_of(meta, "tuna-shell-switcher-icons") for meta in (on_meta, off_meta)]
+    inside, outside = [], []
+    if region:
+        left = min(x for x, _, _, _ in region)
+        right = max(x + w for x, _, w, _ in region)
+        top = min(y for _, y, _, _ in region)
+        height = max(y + h for _, y, _, h in region) - top
+        rows = (top + height // 4, 12, height // 2)
+        inside = [[x, rows[0], rows[1], rows[2]] for x in (left + 1, right - 13)]
+        outside = [[x, rows[0], rows[1], rows[2]] for x in (left - 36, right + 24)]
+    step, grey = region_stats(on, inside)
+    off_step, off_grey = region_stats(off, inside)
+    beside_step, _ = region_stats(on, outside)
+    report = {"shown": shown[0], "shown_when_off": shown[1], "regions": region,
+              "regions_when_off": region_off, "icons_regions": icons, "strips": inside,
+              "strips_beside": outside, "mean_step": step, "median_grey": grey,
+              "off_mean_step": off_step, "off_median_grey": off_grey,
+              "beside_mean_step": beside_step}
+    ok = all(shown) and bool(region) and not region_off and icons == [[], []] \
+        and step is not None and step < SMOOTH \
+        and beside_step is not None and beside_step > SHARP \
+        and off_step is not None and off_step < 1 and abs(off_grey - SWITCHER_GREY) <= 3 \
+        and grey is not None and grey - off_grey >= 8 \
+        and (1.05 / (luminance(grey) + 0.05)) >= TEXT_CONTRAST
+    text = (f"the window switcher's list commits a blur region ({len(region)} rectangles) and its "
+            f"icons' surface none ({icons == [[], []]}), the stripes behind the list are blurred "
+            f"(mean step {round(step or 0, 2)} against {round(beside_step or 0, 2)} beside it), "
+            f"white text keeps {TEXT_CONTRAST}:1 (median grey {grey}), and blur-switchers false "
+            f"removes the region and leaves the list showing ({shown[1]}), opaque (grey {off_grey})")
+    return ok, report, text
 
 
 def judge_static(metas, images, columns):
@@ -774,6 +825,10 @@ def main():
         extra_meta["resize"], extra_meta["resize-off"],
         extra_img["resize"], extra_img["resize-off"])
     verdict("G-SHELL-BLUR-RESIZE", resize_ok, resize_text)
+    switcher_ok, report["switcher"], switcher_text = judge_switcher(
+        extra_meta["switcher"], extra_meta["switcher-off"],
+        extra_img["switcher"], extra_img["switcher-off"])
+    verdict("G-SHELL-BLUR-SWITCHER", switcher_ok, switcher_text)
     static_steps = ("static-plain", "live-plain", "live-window", "static-window")
     static_ok, report["static"], static_text = judge_static(
         [extra_meta[step] for step in static_steps],

@@ -31,6 +31,8 @@ mod toplevel_drag;
 mod unmanaged;
 #[cfg(feature = "xwayland")]
 mod x11;
+#[cfg(all(test, feature = "xwayland"))]
+mod x11_grab_lock_tests;
 #[cfg(feature = "xwayland")]
 pub(crate) mod x11_identity;
 #[cfg(all(test, feature = "xwayland"))]
@@ -1300,6 +1302,8 @@ pub struct WindowManager {
     /// keyboard moved up, and its moves in flight.
     osk_slide: crate::osk::WindowSlide,
     osk_slide_moves: Vec<OskSlideMove>,
+    /// When a retired touch capability goes ([`Self::retire_touch_capability`]).
+    touch_retire_at: Option<std::time::Instant>,
     /// Window focused before it had a surface to focus (an X11 window
     /// mapped before association): the seat follows once it does.
     focus_awaits_surface: Option<u64>,
@@ -1328,6 +1332,10 @@ pub struct WindowManager {
     /// [`unmanaged`]).
     #[cfg(feature = "xwayland")]
     x11_unmanaged: Vec<X11Surface>,
+    /// The override-redirect surface an Xwayland keyboard grab holds the
+    /// keyboard on ([`unmanaged`], `reconcile_x11_grab_lock`).
+    #[cfg(feature = "xwayland")]
+    x11_grab_lock: Option<WlSurface>,
     /// Model ids bottom-to-top; focus raises to the top.
     stacking: Vec<u64>,
     // Explicit activation history is independent of raising transient families.
@@ -1659,6 +1667,10 @@ struct StripDrift {
     first_frame: bool,
 }
 
+/// How long the seat keeps advertising touch after the last remote
+/// touchscreen left.
+pub const TOUCH_RETIRE_GRACE: std::time::Duration = std::time::Duration::from_secs(1);
+
 /// One sliding output: its logical rectangle, the slide's axis and where
 /// its workspaces' wallpapers start along it.
 pub type SlidePages = (
@@ -1924,6 +1936,8 @@ impl WindowManager {
             x11: x11::X11Windows::default(),
             #[cfg(feature = "xwayland")]
             x11_unmanaged: Vec::new(),
+            #[cfg(feature = "xwayland")]
+            x11_grab_lock: None,
             stacking: Vec::new(),
             focus_history: Vec::new(),
             strip_preview: Vec::new(),
@@ -1961,6 +1975,7 @@ impl WindowManager {
             strip_touch: None,
             touch_swallowed: Default::default(),
             touch_cancels: 0,
+            touch_retire_at: None,
             touch_points: HashMap::new(),
             osk_slide: crate::osk::WindowSlide::default(),
             osk_slide_moves: Vec::new(),
@@ -4075,6 +4090,8 @@ impl WindowManager {
         self.reconcile_exclusive_layer(state);
         self.reconcile_close_dialog_focus(state);
         self.reconcile_gone_layer(state);
+        #[cfg(feature = "xwayland")]
+        self.reconcile_x11_grab_lock(state);
         // Transient parents and maps change who minimize hides.
         self.sync_x11_iconic();
         // The shell's ext-foreign-toplevel-list follows the model as it
@@ -6294,11 +6311,19 @@ impl WindowManager {
         // menu, as gnome-shell's modal grab does: its surface losing the
         // keyboard would close it. The grab's end hands it over.
         let locked = self.session_locked || state.shell_menu_open();
+        // A locking Xwayland grab keeps the keyboard (and the clipboard
+        // that follows it) while the focus window changes under it, as
+        // Mutter's grab event handler does.
+        #[cfg(feature = "xwayland")]
+        let grabbed = self.x11_grab_lock_holds(state);
+        #[cfg(not(feature = "xwayland"))]
+        let grabbed = false;
+        let keeps_keyboard = locked || grabbed;
         if let Some(id) = id {
             self.configure(id, true);
             self.activated = Some(id);
             if let (Some(keyboard), Some(window)) = (
-                self.keyboard.clone().filter(|_| !locked),
+                self.keyboard.clone().filter(|_| !keeps_keyboard),
                 self.windows.get(&id),
             ) {
                 // Unassociated X11 windows contribute no surface yet;
@@ -6312,13 +6337,16 @@ impl WindowManager {
                 self.focus_awaits_surface = focus.is_none().then_some(id);
                 keyboard.set_focus(state, focus, serial);
             }
-        } else if let Some(keyboard) = self.keyboard.clone().filter(|_| !locked) {
+        } else if let Some(keyboard) = self.keyboard.clone().filter(|_| !keeps_keyboard) {
             clear_keyboard_focus(state, &keyboard, serial);
         }
         if locked {
             return;
         }
         self.sync_x11_input_focus(id);
+        if grabbed {
+            return;
+        }
         // Clipboard offers follow keyboard focus, with or without a
         // keyboard capability attached.
         let surface = id.and_then(|id| self.keyboard_surface(state, id));
@@ -8938,10 +8966,41 @@ impl WindowManager {
         }
     }
 
+    /// The last remote touchscreen left: drop the capability once
+    /// [`TOUCH_RETIRE_GRACE`] has passed. GTK releases its touch device
+    /// with the capability and then drops a `wl_touch.cancel` or `up` it
+    /// has queued but not processed, leaving that finger down for good.
+    pub fn retire_touch_capability(&mut self, now: std::time::Instant) {
+        self.touch_retire_at = Some(now + TOUCH_RETIRE_GRACE);
+    }
+
+    /// Follow the touchscreens present after an input dispatch. A pending
+    /// retirement keeps its grace period: an unrelated event must not drop
+    /// the capability early. A touchscreen unplugged without one pending
+    /// goes at once.
+    pub fn sync_touch_capability(&mut self, state: &mut State, present: bool) {
+        if present || self.touch_retire_at.is_none() {
+            self.set_touch_capability(state, present);
+        }
+    }
+
+    /// When a retired capability is due, for the loop's timed wake.
+    pub fn touch_retire_deadline(&self) -> Option<std::time::Instant> {
+        self.touch_retire_at
+    }
+
+    /// Drop a retired capability that is due; polled every tick.
+    pub fn retire_due_touch_capability(&mut self, state: &mut State, now: std::time::Instant) {
+        if self.touch_retire_at.is_some_and(|due| now >= due) {
+            self.set_touch_capability(state, false);
+        }
+    }
+
     /// The seat's touch capability follows the touchscreens (Mutter's
     /// `lookup_device_capabilities`): advertised only while one is
     /// present, so toolkits bind `wl_touch` then.
     pub fn set_touch_capability(&mut self, state: &mut State, present: bool) {
+        self.touch_retire_at = None;
         if present == self.touch.is_some() {
             return;
         }
