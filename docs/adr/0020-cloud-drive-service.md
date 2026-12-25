@@ -1183,6 +1183,7 @@ presses the button, and a compositor on the headless backend not taking the name
 **When a sync runs.** `service::start_syncing` makes a service sync its drives by
 itself, on a timer. `serve` alone starts nothing. The timer comes before a file
 watch because a watch cannot see remote changes, so a timer is needed anyway.
+The file watch only brings the next sync forward.
 
 - Each drive has a thread of its own, also one that is added later, so a slow drive
   does not delay another and no sync runs on a D-Bus thread. The first sync runs at
@@ -1196,6 +1197,18 @@ watch because a watch cannot see remote changes, so a timer is needed anyway.
   again every 5 minutes. A sync without failures resets it.
 - While paused no sync starts. The end of a pause resets the delay and starts a
   sync at once. If one is still running, one more follows it.
+- **The file watch.** Each drive has an inotify watch on every folder that a
+  sync enters. A file that is closed after writing, moved in or newly created
+  starts a sync once the drive has had no such event, and no further write, for
+  5 seconds (`Schedule::quiet`). Writing that goes on cannot put the sync off
+  past the timer. Deletions and moves out start none, so what deleting does is
+  unchanged. Before an early sync, one of the files reported must differ from
+  what was last synced, so that what a sync downloads starts no other.
+- The watch may shorten the 5 minutes after a short sync, but not the rest of 20
+  times what the last sync took, the wait after a failed one, or a pause.
+- A folder that cannot be watched, for example at the person's limit of
+  watches, is left to the timer. If the kernel drops events, the drive counts as
+  changed. The watches end with the drive's worker.
 - A sync sends the same signals as a call does.
 - Dropping the handle ends the waits and starts no further sync. A running sync
   finishes; the drop does not wait for it. The threads also end when the
@@ -1203,8 +1216,11 @@ watch because a watch cannot see remote changes, so a timer is needed anyway.
   handle must be dropped before a graceful shutdown.
 - Nothing is logged, as paths, accounts and error texts may be private.
 - Limits:
-  - A local or remote change may wait as long as the delay. Coming back online
-    does not shorten it, and time in suspend may not count.
+  - A remote change may wait as long as the delay, and so may a local one that
+    the watch does not see, such as one made by another machine on a shared file
+    system. Coming back online does not shorten it, and time in suspend may not
+    count.
+  - The file watch has been tried only in tests, not with real applications.
   - One file that always fails slows its whole drive to one sync an hour.
   - A file that an app saves in parts may be uploaded half-written, and again by
     a later sync.
@@ -1350,7 +1366,8 @@ open call, not a file on disk.
    removed. The service has `ListUnsynced` and `RemoveFolder`, and the shell's
    dialog lists the unsynced files and asks for a clear yes (Shell integration,
    above).
-2. A file watch that wakes the timer, so that a local change syncs soon.
+2. Done: a file watch that wakes the timer, so that a local change syncs soon
+   (When a sync runs, above).
 3. Placeholders on disk, and the document portal.
 4. Emblems and conflict notifications in Files.
 5. OneDrive and Google Drive. rclone is still the candidate, and its open
@@ -1399,8 +1416,9 @@ For the WebDAV engine:
 
 For the service itself:
 
-- How long must a file be left alone before a watch starts its sync, so that one
-  saved in parts is not uploaded half-written?
+- Is the watch's quiet period of 5 seconds long enough that a file saved in
+  parts is not uploaded half-written? It has not been tried with real
+  applications.
 - Should deleting a local file delete the remote one, and how is that told
   apart from a lost or unmounted folder?
 

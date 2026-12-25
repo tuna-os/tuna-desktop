@@ -257,7 +257,7 @@ pub struct Scan {
 ///   writing.
 ///
 /// Other hidden files are ordinary files.
-fn left_out(name: &[u8], kind: FileType) -> bool {
+pub(crate) fn left_out(name: &[u8], kind: FileType) -> bool {
     !matches!(kind, FileType::RegularFile | FileType::Directory)
         || name.starts_with(TEMPORARY_PREFIX.as_bytes())
             && name.ends_with(TEMPORARY_SUFFIX.as_bytes())
@@ -475,6 +475,15 @@ impl Tree {
             }
         }
         Ok(())
+    }
+
+    /// The folder at `path` (`None` for the root), if a scan would enter it.
+    pub(crate) fn folder_to_watch(&self, path: Option<&RelPath>) -> io::Result<OwnedFd> {
+        let folder = self.descend(path.map(RelPath::as_str), false)?;
+        if fstat(&folder)?.st_dev != self.device {
+            return Err(io::Error::other("the folder is on another file system"));
+        }
+        Ok(folder)
     }
 
     /// The folder holding `path`.
