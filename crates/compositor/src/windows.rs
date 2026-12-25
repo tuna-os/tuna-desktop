@@ -3727,7 +3727,10 @@ impl WindowManager {
         id: u64,
         mut geometry: Rectangle<i32, Logical>,
     ) -> Rectangle<i32, Logical> {
-        if self.mode == SessionMode::Scroll && self.window_layout(id) == Some(WindowLayout::Strip) {
+        if self.mode == SessionMode::Scroll
+            && self.window_layout(id) == Some(WindowLayout::Strip)
+            && self.toplevel_strip_dragged() != Some(id)
+        {
             if let Some(animation) = self.column_animations.get(&id) {
                 geometry = animation.value();
                 geometry.loc.x = self.strip_drawn_x(id, geometry.loc.x);
@@ -4973,6 +4976,7 @@ impl WindowManager {
             } else if let Some(window) = self.windows.get_mut(&id) {
                 window.unplaced = false;
                 window.awaits_own_size = false;
+                self.start_placed_toplevel_drag(state, id);
             }
         }
     }
@@ -6663,7 +6667,11 @@ impl WindowManager {
             // rises with its dialogs, preserving their relative order.
             // The windows the user floated share the dialogs' layer; a
             // fullscreen column covers it unless one of them is focused.
-            let dragged = self.grab.and_then(Self::strip_grab_owner);
+            let dragged = self
+                .grab
+                .and_then(Self::strip_grab_owner)
+                .map(|owner| owner.id)
+                .or_else(|| self.toplevel_strip_dragged());
             let floating_focused = self
                 .strip_selected()
                 .is_some_and(|id| self.floats_over_strip(id));
@@ -6676,7 +6684,7 @@ impl WindowManager {
                     fullscreen && !floating_focused,
                     !launcher && over,
                     fullscreen && !over,
-                    !launcher && dragged.is_some_and(|owner| self.strip_anchor(*id) == owner.id),
+                    !launcher && dragged == Some(self.strip_anchor(*id)),
                 )
             });
         } else {
@@ -6905,8 +6913,10 @@ impl WindowManager {
     /// floating grabs keep their previous behavior; dead actors are never
     /// reinserted.
     pub fn cancel_strip_pointer(&mut self, state: &mut State) -> bool {
-        // Whatever takes the strip over also ends a held drift.
+        // Whatever takes the strip over also ends a held drift, and lets go
+        // of a column a client drag holds.
         self.strip_drift = None;
+        self.end_strip_toplevel_drag(state, false);
         let touched = self.drop_strip_touch(state);
         let Some(grab) = self.grab else {
             return touched;
@@ -11624,6 +11634,9 @@ impl WindowManager {
     /// (`move-leaves-layout`, or aimed at the floating layer). It is still a member of its column, which
     /// a cancelled move needs back.
     fn strip_left_window(&self) -> Option<u64> {
+        if let Some(id) = self.toplevel_strip_dragged() {
+            return Some(id);
+        }
         match self.grab? {
             PointerGrab::StripMove {
                 owner,
@@ -11868,7 +11881,9 @@ impl WindowManager {
     fn follow_strip_column(&mut self, state: &mut State, id: u64) {
         // Direct manipulation owns the view even if a new modal focus
         // target appears during this same family drag.
-        if self.grab.and_then(Self::strip_grab_owner).is_some() {
+        if self.grab.and_then(Self::strip_grab_owner).is_some()
+            || self.toplevel_strip_dragged().is_some()
+        {
             return;
         }
         if self.mode != SessionMode::Scroll {
@@ -12569,7 +12584,9 @@ impl WindowManager {
         }
         let (target, _) = self.selection_target()?;
         // A dragged window carries its column with the pointer.
-        if matches!(self.grab, Some(PointerGrab::StripMove { .. })) {
+        if matches!(self.grab, Some(PointerGrab::StripMove { .. }))
+            || self.toplevel_strip_dragged().is_some()
+        {
             return self.render_geometry(target);
         }
         let mut rect = self.selection.as_ref()?.value();
@@ -14288,6 +14305,8 @@ impl WindowManager {
     pub fn set_scroll(&mut self, state: &mut State, scroll: bool) -> bool {
         self.refresh_strip_primary(state);
         self.cancel_strip_pointer(state);
+        // A toplevel drag does not carry over into the other mode.
+        self.toplevel_drag = None;
         self.strip_gesture = None;
         // The selection appears on the focused column, never springs in.
         self.selection = None;

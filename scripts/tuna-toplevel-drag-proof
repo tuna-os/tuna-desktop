@@ -9,6 +9,10 @@ Invoke with python3; no build, protocol substitute, CDP-generated input or retry
 of a failed journey is performed. A missing protocol request is a failure even
 if Chromium's fallback can detach tabs. This qualifies nested input/rendering,
 not native DRM, installed packages, GNOME comparison or rootless Xwayland.
+
+With --scroll the same journey runs in scroll mode, entered with a real
+Super+Shift+T: the torn-off window follows the pointer above the strip and
+the drop makes it a column there.
 """
 import argparse
 import hashlib
@@ -36,6 +40,25 @@ def following(before, after, delta, tolerance=2):
 def pointer_at(document, x, y):
     """Whether the state snapshot was taken after a move to (x, y)."""
     return following((x, y), document["pointer_position"], (0, 0), tolerance=1)
+
+
+def tear_points(rect, tab_x, tab_y, scroll):
+    """Pointer path, from a press on the tab, that tears it off."""
+    x, y, width, height = rect
+    if not scroll:
+        # Gradually down and out below the window.
+        return [(x + tab_x + 25, y + tab_y + (height + 60) * step // 5) for step in (1, 2, 3, 4, 5)]
+    # A column is as tall as the screen allows: leave by its right side.
+    start, middle = x + tab_x + 25, y + height // 2
+    out = min(x + width + 60, 1880)
+    return [(start, y + tab_y + height // 4), (start, middle),
+            *((start + (out - start) * step // 3, middle) for step in (1, 2, 3))]
+
+
+def dropped_first(dropped, other):
+    """Whether rect `dropped` is the column left of rect `other` in the strip."""
+    return (dropped[0] + dropped[2] <= other[0] and dropped[1] == other[1]
+            and dropped[3] == other[3])
 
 
 def trace_counts(text):
@@ -69,6 +92,8 @@ def argument_parser():
     parser.add_argument("--tab-y", type=int, default=18)
     parser.add_argument("--browser-no-sandbox", action="store_true",
                         help="pass --no-sandbox to the browser: only for a throwaway container running as root")
+    parser.add_argument("--scroll", action="store_true",
+                        help="run the journey in scroll mode, dropping the tab into the strip")
     return parser
 
 
@@ -255,7 +280,7 @@ def main():
 
     def detach(window, label):
         old = trace()
-        x, y, width, height = window["rect"]
+        x, y, _, _ = window["rect"]
         # A press can land while Chromium's drag controller is still
         # unwinding a previous drag (observed after Escape-cancel: the press
         # activates the tab but no drag starts), so retry the gesture when
@@ -270,9 +295,8 @@ def main():
             # the source window, and the descent must be gradual (teleporting
             # from mid-window to outside leaves the tab docked as an in-strip
             # reorder, so the last in-window motion lands near the bottom edge).
-            for step in (1, 2, 3, 4, 5):
-                dy = (height + 60) * step // 5
-                move(x + args.tab_x + 25, y + args.tab_y + dy)
+            for point in tear_points(window["rect"], args.tab_x, args.tab_y, args.scroll):
+                move(*point)
             start_deadline = time.monotonic() + 3
             while time.monotonic() < start_deadline:
                 if trace()["create"] > old["create"]:
@@ -318,6 +342,10 @@ def main():
         initial = state()
         assert not initial["client_dnd_active"], "caller session already owns a DND grab"
         baseline_ids = {window["id"] for window in initial["windows"]}
+        if args.scroll:
+            assert initial["session_mode"] == "gnome", "caller session is already in scroll mode"
+            input_("key", "super+shift+t")
+            wait(lambda d: d["session_mode"] == "scroll", "00-scroll-mode")
         origin = launch()
         capture("01-initial-tabs")
         origin = settle(origin, "01b-window-settled")
@@ -331,14 +359,24 @@ def main():
         capture("04-follow-second")
         dropped = next(w for w in windows(second) if w["id"] == detached["id"])
         old_drop = trace()["drop"]
+        if args.scroll:
+            # Left of the original column: not where a new window would open.
+            cx, cy, _, height = settle(origin, "04b-drop-position")["rect"]
+            move(cx + 20, cy + height // 2)
         input_("mouseup", 1)
         wait(lambda d: not d["client_dnd_active"], "05-dropped")
         assert trace()["drop"] > old_drop, "browser did not receive dnd_drop_performed"
+        if args.scroll:
+            dropped = settle(detached, "05b-in-the-strip")
+            column = settle(origin, "05c-origin-column")
+            assert dropped_first(dropped["rect"], column["rect"]), "not a column where it was dropped"
         move(1000, 650)
         stable = wait(lambda d: not d["client_dnd_active"], "06-drop-stable")
         assert next(w for w in windows(stable) if w["id"] == detached["id"])["rect"][:2] == dropped["rect"][:2]
+        assert stable["session_mode"] == ("scroll" if args.scroll else "gnome")
         tabs("06-drop-stable")
-        manifest["assertions"].append("real tab detaches, follows pointer while held, and remains at drop")
+        manifest["assertions"].append("real tab detaches, follows pointer while held, and remains at drop"
+                                      + (" as a strip column" if args.scroll else ""))
 
         # Reattach via the real tab strip. The moving toplevel must not
         # intercept the DND target hit-test for the original browser window.
@@ -347,6 +385,9 @@ def main():
         input_("mousedown", 1)
         for dy in (20, 70, 120):
             move(x + args.tab_x, y + args.tab_y + dy)
+        if args.scroll:
+            # Its column left the strip: the original may have moved over.
+            origin = settle(origin, "06b-strip-closed-up")
         ox, oy, _, _ = origin["rect"]
         move(ox + args.tab_x + 160, oy + args.tab_y)
         # Chromium merges the dragged tab on motion over the strip, not on
@@ -360,12 +401,16 @@ def main():
         manifest["assertions"].append("real detached tab reattaches through underlying tab-strip DND target")
 
         origin = windows(reattached)[0]
+        if args.scroll:
+            origin = settle(origin, "08b-one-column")
         detach(origin, "09-cancel-held")
         old_cancel = trace()["cancel"]
         input_("key", "Escape")
         input_("mouseup", 1)
         cancelled = wait(lambda d: len(windows(d)) == 1 and not d["client_dnd_active"], "10-cancelled")
         assert trace()["cancel"] > old_cancel
+        if args.scroll:
+            assert settle(origin, "10b-column-back")["rect"] == origin["rect"], "column did not come back"
         tabs("10-cancelled")
         capture("10-cancelled")
         manifest["assertions"].append("Escape cancels real browser detach without lost tabs or stale grab")

@@ -2,18 +2,21 @@
 # Inside the blur reference container: Fedora's real Chromium or Firefox tears
 # a tab off, drops it, reattaches it, cancels with Escape and exits mid-drag
 # (scripts/tuna-toplevel-drag-proof, or its -firefox- sibling) on the
-# candidate Tuna Desktop compositor, nested on an Xvfb of its own.
+# candidate Tuna Desktop compositor, nested on an Xvfb of its own. With
+# "scroll", Chromium's journey runs in scroll mode.
 #
-# Usage: run-toplevel-drag.sh SOURCE_REVISION SOURCE_STATUS_FILE [firefox]
+# Usage: run-toplevel-drag.sh SOURCE_REVISION SOURCE_STATUS_FILE [firefox|scroll]
 # (the host's checkout: scripts/tuna-blur-parity reads both from git).
-# Everything it writes is OUT/NAME*, NAME being toplevel-drag (Chromium) or
-# toplevel-drag-firefox; the proof's manifest, browser logs and screenshots
+# Everything it writes is OUT/NAME*, NAME being toplevel-drag (Chromium),
+# toplevel-drag-firefox or toplevel-drag-scroll; the proof's manifest, browser logs and screenshots
 # are in OUT/NAME.
 set -euo pipefail
-usage="usage: $0 SOURCE_REVISION SOURCE_STATUS_FILE [firefox]"
+usage="usage: $0 SOURCE_REVISION SOURCE_STATUS_FILE [firefox|scroll]"
+proof=toplevel-drag flags=()
 case "$#:${3:-}" in
     2:) name=toplevel-drag browser=/usr/bin/chromium-browser ;;
-    3:firefox) name=toplevel-drag-firefox browser=/usr/lib64/firefox/firefox ;;
+    3:firefox) name=toplevel-drag-firefox proof=$name browser=/usr/lib64/firefox/firefox ;;
+    3:scroll) name=toplevel-drag-scroll browser=/usr/bin/chromium-browser flags=(--scroll) ;;
     *) echo "$usage" >&2; exit 2 ;;
 esac
 # A session bus of its own.
@@ -162,7 +165,7 @@ done
 # container runs as root, where Chromium's sandbox refuses to start; Firefox
 # runs without its content sandbox too.
 status=0
-timeout --signal=INT --kill-after=60 "$PROOF_TIMEOUT" "$SCRIPTS/tuna-$name-proof" \
+timeout --signal=INT --kill-after=60 "$PROOF_TIMEOUT" "$SCRIPTS/tuna-$proof-proof" "${flags[@]}" \
     --browser "$BROWSER" --browser-no-sandbox \
     --compositor-pid "$compositor_pid" --state "$TUNA_COMPOSITOR_STATE" \
     --artifacts "$OUT/$name" \

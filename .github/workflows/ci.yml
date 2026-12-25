@@ -3856,6 +3856,7 @@ jobs:
       # background-effect capture passed, for eight minutes at most.
       # G-TOPLEVEL-DRAG-FIREFOX does the same journey with Fedora's Firefox,
       # which uses a plain wl_data_device drag, in a run of its own.
+      # G-TOPLEVEL-DRAG-SCROLL runs Chromium's journey again in scroll mode.
       - name: Compare background blur with GNOME 51
         id: blur-parity
         if: ${{ !cancelled() && steps.candidate.outcome == 'success' && contains(fromJSON(needs.select-lanes.outputs.lanes), 'blur-parity') }}
