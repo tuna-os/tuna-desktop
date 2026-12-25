@@ -1434,6 +1434,35 @@ impl PowerUi {
         assert!(self.ask_for(content, seconds, Vec::new(), false));
     }
 
+    /// List `count` busy applications and `count` other users in the open
+    /// dialog, as the manager and logind would.
+    #[cfg(test)]
+    pub fn list_preview(&self, count: usize) {
+        for i in 0..count {
+            let app = tuna_shell_host::apps::AppEntry {
+                app_id: format!("org.example.App{i}.desktop"),
+                name: format!("Photograph Library and Video Editor {i}"),
+                generic_name: None,
+                keywords: Vec::new(),
+                argv: Vec::new(),
+                icon: None,
+                categories: Vec::new(),
+                new_window: Default::default(),
+                terminal: false,
+                startup_wm_class: None,
+            };
+            self.add_application(&app, "Exporting the holiday videos to an external drive");
+            // Titled by user name: no account answers to update it.
+            let _update = self.add_session(OtherSession {
+                user_name: format!("alexandra.featherstonehaugh{i}"),
+                remote: true,
+                kind: "tty".to_owned(),
+            });
+        }
+        self.applications.set_visible(true);
+        self.sessions.set_visible(true);
+    }
+
     /// A D-Bus `Open` as it arrives, before gnome-software has answered.
     #[cfg(test)]
     pub fn open_arrives(&self) {

@@ -2151,6 +2151,8 @@ impl WindowManager {
                 return true;
             };
             self.mosaic_reorder(output, &order, &outputs);
+            // The keyboard's drag and drop: the Mosaic tour takes either.
+            self.mosaic.drops = self.mosaic.drops.wrapping_add(1);
             if let Some(layout) = self.mosaic.outputs.get_mut(output) {
                 // The same tiles in the new order keep their recency ranks:
                 // the layout applied is the one `swapped` checked.

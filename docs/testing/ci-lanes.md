@@ -552,6 +552,14 @@ in the artifact's `toplevel-drag/`. The proof's parsing, geometry and option
 checks run in the `check` job (`scripts/tests/test_toplevel_drag_proof.py`). It
 qualifies nested Chromium, not native hardware.
 
+G-TOPLEVEL-DRAG-SCROLL is the same Chromium journey in scroll mode
+(`run-toplevel-drag.sh ... scroll`, the proof's `--scroll`; artifact
+`toplevel-drag-scroll/`). A real Super+Shift+T enters scroll mode, checked in
+the compositor's state; the tab leaves its column by the side, follows the
+pointer, and dropped over the left of the original column must become the
+column left of it. Reattach, Escape (which brings the column back) and the
+browser exiting mid-drag are checked too.
+
 `scripts/tuna-toplevel-drag-firefox-proof` is its Firefox sibling,
 G-TOPLEVEL-DRAG-FIREFOX, run the same way (`run-toplevel-drag.sh ... firefox`)
 with Fedora's Firefox from the same image, a throwaway profile without

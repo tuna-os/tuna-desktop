@@ -179,6 +179,11 @@ impl Consent {
         if self.settings.is_none() || self.pending.borrow().is_some() {
             return;
         }
+        self.prompt(app_id);
+    }
+
+    /// Put the question about `app_id` on screen.
+    pub(crate) fn prompt(&self, app_id: &str) {
         self.title.set_text(&title(&display_name(app_id)));
         *self.pending.borrow_mut() = Some(app_id.to_owned());
         self.fade.present();

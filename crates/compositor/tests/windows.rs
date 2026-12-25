@@ -26540,6 +26540,39 @@ fn mosaic_events_leave_out_dialogs_minimizing_and_keyboard_moves() {
 }
 
 #[test]
+fn mosaic_events_report_a_keyboard_swap_as_a_drop() {
+    let mut o = MosaicObserved::new();
+    let a = o.f.id_a;
+    assert!(o.f.manager.focus(&mut o.f.comp.state, Some(a)));
+    assert_eq!(o.tick(), []);
+    let chord = |o: &mut MosaicObserved, keys: &[u32]| {
+        let keys = [&[SUPER_LEFT_KEYCODE, CTRL_LEFT_KEYCODE], keys].concat();
+        for key in &keys {
+            press(&mut o.f.manager, &mut o.f.comp, *key);
+        }
+        for key in keys.iter().rev() {
+            release(&mut o.f.manager, &mut o.f.comp, *key);
+        }
+        o.tick()
+    };
+    let left = [SHIFT_LEFT_KEYCODE, ARROW_LEFT_KEYCODE];
+    let right = [SHIFT_LEFT_KEYCODE, ARROW_RIGHT_KEYCODE];
+    // Alpha is at the left edge: no neighbour that way.
+    assert_eq!(chord(&mut o, &left), []);
+    // A focus move drags nothing.
+    assert_eq!(chord(&mut o, &[ARROW_RIGHT_KEYCODE]), []);
+    assert_eq!(chord(&mut o, &[ARROW_LEFT_KEYCODE]), []);
+    // Held under a maximized window, a swap is refused.
+    assert!(o.f.manager.set_maximized(&mut o.f.comp.state, a, true));
+    assert_eq!(o.tick(), []);
+    assert_eq!(chord(&mut o, &right), []);
+    assert!(o.f.manager.set_maximized(&mut o.f.comp.state, a, false));
+    assert_eq!(o.tick(), []);
+    assert_eq!(chord(&mut o, &right), [MosaicEvent::WindowDropped]);
+    assert_eq!(o.tick(), []);
+}
+
+#[test]
 fn mosaic_events_leave_out_a_click_that_jitters() {
     let mut o = MosaicObserved::new();
     o.f.manager.set_touch_capability(&mut o.f.comp.state, true);

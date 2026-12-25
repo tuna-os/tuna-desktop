@@ -3754,6 +3754,88 @@ def users(action, key):
     return {"released": True, "restored": restored}
 
 
+# ---- V-SETTINGS-REGION -----------------------------------------------------
+
+def region_saved(key):
+    return pathlib.Path(f"/run/tuna-vm-region-{key}.json")
+
+
+def system_property(bus, name, path, interface, prop):
+    from gi.repository import Gio, GLib
+    return bus.call_sync(name, path, "org.freedesktop.DBus.Properties", "GetAll", GLib.Variant("(s)", (interface,)),
+                         GLib.VariantType("(a{sv})"), Gio.DBusCallFlags.NONE, 5000, None).unpack()[0].get(prop)
+
+
+def region_reading(bus):
+    """The session user's format choice, and what the system services say of it."""
+    return {"region": call_user("gsettings", "get", "org.gnome.system.locale", "region").strip("'"),
+            "locale1": system_property(bus, "org.freedesktop.locale1", "/org/freedesktop/locale1",
+                                       "org.freedesktop.locale1", "Locale"),
+            "formats_locale": system_property(bus, ACCOUNTS_BUS, accounts_user(bus)[0], f"{ACCOUNTS_BUS}.User",
+                                              "FormatsLocale")}
+
+
+def region(action, key):
+    """V-SETTINGS-REGION: the session user's format, stock Settings on its
+    Region page, and the original format put back. No action sets the format
+    under test: only Settings may, and `release` writes only the saved one."""
+    saved = region_saved(key)
+    if action == "settings":
+        return start_unit_settings(key, "system", "region")
+    if action not in ("read", "start", "release"):
+        raise ValueError("unknown region action")
+    if action == "release" and not saved.exists():
+        return {"released": True, "restored": None}
+    bus = nm_system_bus()
+    if action == "read":
+        return region_reading(bus)
+    if action == "start":
+        if saved.exists():
+            raise RuntimeError("a region case already exists")
+        now = region_reading(bus)
+        saved.write_text(json.dumps(now))
+        return now
+    try:
+        close_unit_settings(key)
+    finally:
+        start = json.loads(saved.read_text())
+        # An empty region is the schema's default: unset it, do not store it.
+        if start["region"]:
+            call_user("gsettings", "set", "org.gnome.system.locale", "region", start["region"])
+        else:
+            call_user("gsettings", "reset", "org.gnome.system.locale", "region")
+        formats = start["formats_locale"]
+        if formats is not None and region_reading(bus)["formats_locale"] != formats:
+            from gi.repository import Gio, GLib
+            bus.call_sync(ACCOUNTS_BUS, accounts_user(bus)[0], f"{ACCOUNTS_BUS}.User", "SetFormatsLocale",
+                          GLib.Variant("(s)", (formats,)), None, Gio.DBusCallFlags.NONE, 10000, None)
+        restored = region_reading(bus)
+        saved.unlink()
+    return {"released": True, "restored": restored}
+
+
+# ---- V-SETTINGS-PRINTER-ADD ------------------------------------------------
+
+def printers(action, key):
+    """V-SETTINGS-PRINTER-ADD: stock Settings on its Printers panel. `journal`
+    only explains a step that failed. No queue is added yet."""
+    saved = pathlib.Path(f"/run/tuna-vm-printers-{key}.json")
+    if action == "start":
+        saved.write_text(json.dumps({"since": int(time.time())}))
+        return {"started": True}
+    if action == "settings":
+        return start_unit_settings(key, "printers")
+    if action == "journal":
+        return {"lines": journal_lines(json.loads(saved.read_text())["since"], "_SYSTEMD_UNIT=cups.service",
+                                       "_SYSTEMD_UNIT=polkit.service", width=320)}
+    if action != "release":
+        raise ValueError("unknown printers action")
+    if saved.exists():
+        close_unit_settings(key)
+        saved.unlink()
+    return {"released": True}
+
+
 # ---- V-TOUCHPAD-SWIPE ------------------------------------------------------
 
 def touchpad_emulator():
@@ -4012,6 +4094,10 @@ def main():
         result = network(args[0], nonce(args[1]))
     elif action == "gates-users":
         result = users(args[0], nonce(args[1]))
+    elif action == "gates-region":
+        result = region(args[0], nonce(args[1]))
+    elif action == "gates-printers":
+        result = printers(args[0], nonce(args[1]))
     elif action == "gates-touchpad":
         result = touchpad(*args)
     elif action == "gates-password-entry":
