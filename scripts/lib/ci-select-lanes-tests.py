@@ -1346,6 +1346,10 @@ class Selection(unittest.TestCase):
             for run in range(len(m.ROTATION)):
                 with self.subTest(path=path, run=run):
                     self.assertIn("portal-security", pr(path, run=run))
+        # V-CAPTURE-SCREENSHOT compares its area picture with the same check.
+        for run in range(len(m.ROTATION)):
+            with self.subTest(run=run):
+                self.assertIn("marlin-vm", pr("scripts/lib/tuna_portal_area.py", run=run))
 
     def test_pointer_aids_run_the_two_output_leg(self):
         # D-A11Y-DWELL-OUTPUT (scripts/tuna-drm-dual, drm-smoke) proves the

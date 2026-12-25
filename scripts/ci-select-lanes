@@ -960,7 +960,7 @@ OWNED = [
     ("scripts/lib/tuna-portal-filechooser-*", ["portal-security"]),
     ("scripts/lib/tuna-portal-interactive-ui.py", ["portal-security"]),
     ("scripts/lib/tuna-portal-pick-color.py", ["portal-security"]),
-    ("scripts/lib/tuna_portal_area.py", ["portal-security"]),
+    ("scripts/lib/tuna_portal_area.py", ["portal-security", "marlin-vm"]),
     ("tests/portal-reference/*", ["portal-security"]),
     ("scripts/tuna-remote-security", ["remote-security"]),
     ("tests/remote-desktop-reference/*", ["remote-security"]),
