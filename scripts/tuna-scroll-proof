@@ -223,9 +223,10 @@ sleep 2
 scrot "$ARTIFACTS/01-float.png" >/dev/null
 echo "tuna-scroll-proof: shot 01-float.png"
 
-# No card offering the Scrolling tour in the frames (#2015). A host without
+# No card offering a layout's tour in the frames (#2015). A host without
 # the schema has no offer to make.
 gsettings set org.tuna.shell.wm scrolling-tour-offer skip 2>/dev/null || true
+gsettings set org.tuna.shell.wm mosaic-tour-offer skip 2>/dev/null || true
 
 # Whole-session toggle into the strip.
 # Submit one physical chord and wait for its observed mode transition. Do not

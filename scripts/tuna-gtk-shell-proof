@@ -1072,6 +1072,10 @@
 #   G-MOSAIC-TOUR    the same menu starts the Mosaic tour on two practice
 #                    windows; Super+Return takes its first step, and Skip
 #                    goes back to Windowed and the user's window (#2015)
+#   G-MOSAIC-TOUR-OFFER the first switch to Mosaic offers its tour on such a
+#                    card; Skip is remembered and the next switch offers
+#                    nothing; the shortcuts overlay's button starts the tour
+#                    by keyboard (#2015)
 #   G-SCROLL-WS-NAME the panel shows the active workspace's GNOME
 #                    workspace-names entry after Activities, in scroll
 #                    mode only, and follows a workspace switch (#2006)
@@ -2416,9 +2420,11 @@ if ! gsettings range org.tuna.shell.wm scrolling-tour-offer >/dev/null 2>&1; the
     GSETTINGS_SCHEMA_DIR="$ARTIFACTS/schemas"
     export GSETTINGS_SCHEMA_DIR
 fi
-# Many gates turn Scrolling on: the once-only offer of its tour (#2015)
-# counts as answered, and G-SCROLL-TOUR-OFFER asks for it itself.
+# Many gates turn Scrolling or Mosaic on: the once-only offers of their tours
+# (#2015) count as answered, and the *-TOUR-OFFER gates ask for them
+# themselves.
 tuna_gsettings_set org.tuna.shell.wm scrolling-tour-offer skip
+tuna_gsettings_set org.tuna.shell.wm mosaic-tour-offer skip
 if ! gsettings range org.gnome.desktop.calendar week-start-day >/dev/null 2>&1; then
     mkdir -p "$ARTIFACTS/schemas"
     cp "$ROOT/tests/settings/gnome51-calendar.gschema.xml" "$ARTIFACTS/schemas/"

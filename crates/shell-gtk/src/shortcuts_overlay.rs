@@ -26,7 +26,7 @@
 //! compositor opens [`NAMESPACE`] on the current monitor (the pointer's,
 //! else the focused window's).
 //!
-//! A footer button starts the Scrolling tour (#2015). It is an action, not
+//! Footer buttons start the Scrolling and Mosaic tours (#2015). It is an action, not
 //! a shortcut, so it is not an [`Entry`] and stays up through any search.
 
 use std::cell::{Cell, RefCell};
@@ -46,7 +46,7 @@ use tuna_shell_control::{
 
 use crate::clipboard;
 use crate::keybindings::{self, Action, Binding, Target};
-use crate::layout_mode;
+use crate::layout_mode::{self, Layout};
 
 /// Tuna's own shell keybindings.
 pub const SCHEMA: &str = "org.tuna.shell.keybindings";
@@ -807,22 +807,44 @@ pub fn visible<'a>(all: &'a [Entry], category: Category, query: &str) -> Vec<&'a
         .collect()
 }
 
-/// Whether the search `query` names the footer's control for the tour.
-fn finds_tour(query: &str) -> bool {
-    let title = layout_mode::TOUR_TITLE.to_lowercase();
+/// The footer's tour controls, in the order shown. Scrolling's is last, so
+/// one Shift+Tab from the search entry reaches it.
+const TOURS: [(Layout, &str, &str); 2] = [
+    (
+        Layout::Mosaic,
+        layout_mode::MOSAIC_TOUR_TITLE,
+        "Mosaic Tour",
+    ),
+    (Layout::Scrolling, layout_mode::TOUR_TITLE, "Scrolling Tour"),
+];
+
+/// The tours whose footer control the search `query` names, as
+/// `(button, heading)`.
+fn finds_tour(query: &str) -> Vec<(&'static str, &'static str)> {
     let query = query.to_lowercase();
-    let mut words = query.split_whitespace().peekable();
-    words.peek().is_some() && words.all(|word| title.contains(word))
+    TOURS
+        .into_iter()
+        .filter(|(_, button, _)| {
+            let button = button.to_lowercase();
+            let mut words = query.split_whitespace().peekable();
+            words.peek().is_some() && words.all(|word| button.contains(word))
+        })
+        .map(|(_, button, heading)| (button, heading))
+        .collect()
 }
 
-/// What a result list with no rows says, as `(title, description)`; `tour`
-/// is whether the footer has the tour's control.
-fn empty_state(query: &str, tour: bool) -> (&'static str, String) {
-    if tour && finds_tour(query) {
-        let description = format!("Choose {} below", layout_mode::TOUR_TITLE);
-        ("Scrolling Tour", description)
-    } else {
-        ("No Results Found", "Try a different search".to_owned())
+/// What a result list with no rows says, as `(title, description)`; `tours`
+/// is whether the footer has the tours' controls.
+fn empty_state(query: &str, tours: bool) -> (&'static str, String) {
+    let found = if tours { finds_tour(query) } else { Vec::new() };
+    match found[..] {
+        [] => ("No Results Found", "Try a different search".to_owned()),
+        [(button, heading)] => (heading, format!("Choose {button} below")),
+        _ => {
+            let buttons: Vec<_> = found.iter().map(|(button, _)| *button).collect();
+            let buttons = buttons.join(" or ");
+            ("Layout Tours", format!("Choose {buttons} below"))
+        }
     }
 }
 
@@ -1384,6 +1406,9 @@ fn mods_from_state(state: gtk::gdk::ModifierType) -> u32 {
     bits
 }
 
+/// Starts a layout's tour.
+type StartTour = Rc<dyn Fn(Layout)>;
+
 /// The overlay.
 pub struct ShortcutsOverlay {
     window: gtk::Window,
@@ -1400,13 +1425,13 @@ pub struct ShortcutsOverlay {
     category: Cell<Category>,
     /// Modifiers physically held in the overlay.
     held: Cell<u32>,
-    /// The footer with the tour's control, hidden until [`Self::set_tour`].
+    /// The footer with the tours' controls, hidden until [`Self::set_tour`].
     footer: gtk::Box,
-    take_tour: gtk::Button,
-    /// Starts the Scrolling tour.
-    tour: RefCell<Option<Rc<dyn Fn()>>>,
-    /// The tour was asked for, and starts once the overlay is gone.
-    tour_due: Cell<bool>,
+    take_tour: [(Layout, gtk::Button); 2],
+    /// Starts a layout's tour.
+    tour: RefCell<Option<StartTour>>,
+    /// A tour was asked for, and starts once the overlay is gone.
+    tour_due: Cell<Option<Layout>>,
 }
 
 impl ShortcutsOverlay {
@@ -1547,13 +1572,18 @@ impl ShortcutsOverlay {
         let footer = gtk::Box::new(gtk::Orientation::Vertical, 0);
         footer.set_visible(false);
         footer.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-        let take_tour = gtk::Button::with_label(layout_mode::TOUR_TITLE);
-        take_tour.update_property(&[gtk::accessible::Property::Label(layout_mode::TOUR_TITLE)]);
-        take_tour.add_css_class("tuna-shortcuts-tour");
-        take_tour.set_halign(gtk::Align::End);
-        let footer_row = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        let footer_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         footer_row.add_css_class("tuna-shortcuts-footer");
-        footer_row.append(&take_tour);
+        let take_tour = TOURS.map(|(layout, title, _)| {
+            let button = gtk::Button::with_label(title);
+            button.update_property(&[gtk::accessible::Property::Label(title)]);
+            button.add_css_class("tuna-shortcuts-tour");
+            button.set_halign(gtk::Align::End);
+            footer_row.append(&button);
+            (layout, button)
+        });
+        // Both at the end of the row.
+        take_tour[0].1.set_hexpand(true);
         footer.append(&footer_row);
         card.append(&footer);
         let fit = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -1589,7 +1619,7 @@ impl ShortcutsOverlay {
             footer,
             take_tour,
             tour: RefCell::default(),
-            tour_due: Cell::new(false),
+            tour_due: Cell::default(),
         });
         ui.connect();
         ui
@@ -1684,11 +1714,11 @@ impl ShortcutsOverlay {
                 glib::Propagation::Stop
             });
         }
-        {
-            let weak = Rc::downgrade(self);
-            self.take_tour.connect_clicked(move |_| {
+        for (layout, button) in &self.take_tour {
+            let (weak, layout) = (Rc::downgrade(self), *layout);
+            button.connect_clicked(move |_| {
                 if let Some(ui) = weak.upgrade() {
-                    ui.tour_due.set(true);
+                    ui.tour_due.set(Some(layout));
                     ui.close();
                 }
             });
@@ -1701,16 +1731,16 @@ impl ShortcutsOverlay {
                 let Some(ui) = weak.upgrade() else {
                     return;
                 };
-                if !ui.tour_due.replace(false) {
+                let Some(layout) = ui.tour_due.take() else {
                     return;
-                }
+                };
                 let Some(start) = ui.tour.borrow().clone() else {
                     return;
                 };
                 let display = gtk::prelude::WidgetExt::display(window);
                 glib::idle_add_local_once(move || {
                     display.sync();
-                    start();
+                    start(layout);
                 });
             });
         }
@@ -1738,9 +1768,9 @@ impl ShortcutsOverlay {
         })
     }
 
-    /// Offer the Scrolling tour in the footer; `start` starts it. Not called
-    /// where the tour cannot run, so the control stays hidden.
-    pub fn set_tour(&self, start: impl Fn() + 'static) {
+    /// Offer the layout tours in the footer; `start` starts one. Not called
+    /// where they cannot run, so the controls stay hidden.
+    pub fn set_tour(&self, start: impl Fn(Layout) + 'static) {
         self.tour.replace(Some(Rc::new(start)));
         self.footer.set_visible(true);
     }
@@ -1761,7 +1791,7 @@ impl ShortcutsOverlay {
     pub fn open(&self) {
         self.search.set_text("");
         self.held.set(0);
-        self.tour_due.set(false);
+        self.tour_due.set(None);
         for (_, toggle) in &self.modifier_caps {
             toggle.set_active(false);
         }
@@ -1939,19 +1969,36 @@ pub(crate) mod tests {
 
     #[test]
     fn searching_for_the_tour_finds_its_control() {
-        for query in ["tour", "Scrolling", " scrolling TOUR ", "take the"] {
-            assert!(finds_tour(query), "{query}");
+        for query in [
+            "tour",
+            "Scrolling",
+            " scrolling TOUR ",
+            "take the",
+            "Mosaic",
+            " mosaic tour ",
+        ] {
+            assert!(!finds_tour(query).is_empty(), "{query}");
         }
         for query in ["", "  ", "terminal", "tour terminal"] {
-            assert!(!finds_tour(query), "{query}");
+            assert!(finds_tour(query).is_empty(), "{query}");
         }
     }
 
     #[test]
     fn a_search_that_finds_only_the_tour_points_to_its_control() {
+        for (query, heading, button) in [
+            ("scrolling", "Scrolling Tour", layout_mode::TOUR_TITLE),
+            ("mosaic", "Mosaic Tour", layout_mode::MOSAIC_TOUR_TITLE),
+        ] {
+            let (title, description) = empty_state(query, true);
+            assert_eq!(title, heading);
+            assert_eq!(description, format!("Choose {button} below"));
+        }
+        // A search that names both points to both.
         let (title, description) = empty_state("tour", true);
-        assert_eq!(title, "Scrolling Tour");
+        assert_eq!(title, "Layout Tours");
         assert!(description.contains(layout_mode::TOUR_TITLE));
+        assert!(description.contains(layout_mode::MOSAIC_TOUR_TITLE));
         // Without the control, and for any other search, nothing was found.
         for (query, tour) in [("tour", false), ("qqq", true)] {
             assert_eq!(empty_state(query, tour).0, "No Results Found", "{query}");
@@ -2667,11 +2714,13 @@ mod gtk_layout_tests {
                     ));
                 }
             }
-            let button = ui.take_tour.compute_bounds(&card).unwrap();
-            if !ui.take_tour.is_mapped() || button.y() + button.height() > at.height() {
-                failures.push(format!(
-                    "{context} {category:?}: the tour's button is cut off at {button:?}"
-                ));
+            for (layout, tour) in &ui.take_tour {
+                let button = tour.compute_bounds(&card).unwrap();
+                if !tour.is_mapped() || button.y() + button.height() > at.height() {
+                    failures.push(format!(
+                        "{context} {category:?}: {layout:?}'s tour button is cut off at {button:?}"
+                    ));
+                }
             }
             let mut widgets = Vec::new();
             descendants(&card, &mut widgets);
@@ -2739,11 +2788,14 @@ mod gtk_layout_tests {
             .build();
         app.register(gio::Cancellable::NONE).unwrap();
         let ui = ShortcutsOverlay::new(&app);
-        let started = Rc::new(Cell::new(false));
+        let started = Rc::new(Cell::new(None));
         ui.set_tour({
             let (started, ui) = (started.clone(), Rc::downgrade(&ui));
             // The overlay is gone by the time the tour starts.
-            move || started.set(ui.upgrade().is_some_and(|ui| !ui.is_open()))
+            move |layout| {
+                let closed = ui.upgrade().is_some_and(|ui| !ui.is_open());
+                started.set(closed.then_some(layout));
+            }
         });
         ui.reload();
         let content = ui.window.child().unwrap();
@@ -2761,11 +2813,26 @@ mod gtk_layout_tests {
         }
         assert!(failures.is_empty(), "{}", failures.join("\n"));
         ui.window.set_child(Some(&content));
+        // Shift+Tab from the search entry goes to Scrolling's button, then
+        // Mosaic's: the proofs' keyboard route.
         ui.open();
-        assert!(pump_until(|| ui.take_tour.is_mapped()));
-        assert!(!started.get());
-        ui.take_tour.emit_clicked();
-        assert!(pump_until(|| started.get()), "the tour did not start");
+        assert!(pump_until(|| ui.take_tour[0].1.is_mapped()));
+        for (_, tour) in ui.take_tour.iter().rev() {
+            ui.window.child_focus(gtk::DirectionType::TabBackward);
+            let focused = gtk::prelude::GtkWindowExt::focus(&ui.window);
+            assert_eq!(focused.as_ref(), Some(tour.upcast_ref()));
+        }
+        ui.close();
+        for (layout, tour) in &ui.take_tour {
+            ui.open();
+            assert!(pump_until(|| tour.is_mapped()));
+            started.set(None);
+            tour.emit_clicked();
+            assert!(
+                pump_until(|| started.get() == Some(*layout)),
+                "{layout:?}'s tour did not start"
+            );
+        }
         println!(
             "SHORTCUTS-LAYOUT pass the shortcuts card, its controls and chords fit 1024x768 and 1280x800 at text scale 1.5 without squeezing a label, and at 1920x1080 the card keeps its full width"
         );

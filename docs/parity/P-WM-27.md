@@ -1,10 +1,10 @@
 # P-WM-27
 
-**Behavior:** Tuna addition beyond GNOME 51: a hands-on tours of scroll mode and Mosaic, whose steps go on when the compositor reports the action done
+**Behavior:** Tuna addition beyond GNOME 51: hands-on tours of scroll mode and Mosaic, whose steps go on when the compositor reports the action done
 
 **Status:** partial
 
-**Owner:** The user takes the tour from the offer made when they first turn Scrolling on, or starts it from the Window Layout menu or the keyboard shortcuts overlay. It practises on two windows of its own on an empty workspace, or on the open windows when no workspace is empty. The Mosaic tour starts from the Window Layout menu. Remaining in #2015: the Mosaic offer, the shortcuts overlay entry for it, a proof that drives the Mosaic tour to its end, a pointer-only completion proof for both tours, and keyboard access to the offer's buttons.
+**Owner:** The user takes a layout's tour from the offer made when they first turn that layout on, or starts it from the Window Layout menu or the keyboard shortcuts overlay. It practises on two windows of its own on an empty workspace, or on the open windows when no workspace is empty. Remaining in #2015: a proof that drives the Mosaic tour to its end, pointer-only completion proofs for both tours, keyboard access to the offer's buttons, and a keyboard way to finish Mosaic's drag step.
 
 **Tests:**
 
@@ -12,6 +12,11 @@
 - proof:G-SCROLL-TOUR-EVENTS
 - proof:G-SCROLL-TOUR-OFFER
 - proof:G-MOSAIC-TOUR
+- proof:G-MOSAIC-TOUR-OFFER
+- cargo:turning_mosaic_on_offers_its_tour_once
+- cargo:both_answers_to_the_mosaic_offer_are_remembered
+- cargo:a_direct_switch_or_a_lock_closes_the_offer_unanswered
+- cargo:a_suppressed_mosaic_offer_is_kept_for_later
 - proof:G-MOSAIC-TOUR-EVENTS
 - cargo:each_mosaic_step_advances_only_on_its_own_event
 - cargo:a_tour_takes_no_event_of_the_other_layout
@@ -110,5 +115,6 @@ G-SCROLL-TOUR in the gtk-shell lane starts it, finds its practice windows on ano
 It then starts the tour from the shortcuts overlay by keyboard, sees the overlay close and the card and practice windows appear, and leaves with Skip.
 Finally it starts the tour there again and takes all 12 steps with default keys alone, checking at each that the card shows the step; after the last, the card and every practice window are gone, also the one moved to another workspace, and no user window has moved.
 Where scroll mode takes a GNOME chord for itself (Super+Shift+Page Up and Down move the whole workspace), the card names the next chord bound to the action.
-The same card offers the tour once, on the first switch to Scrolling; G-SCROLL-TOUR-OFFER turns Scrolling on, finds both buttons, sees the note follow the workspaces, presses Skip and sees no second offer.
+The same card offers each layout's tour once, on the first switch to that layout; G-SCROLL-TOUR-OFFER turns Scrolling on, finds both buttons, sees the note follow the workspaces, presses Skip and sees no second offer.
+G-MOSAIC-TOUR-OFFER does the same for Mosaic, without the workspace check, then starts the Mosaic tour from the shortcuts overlay by keyboard and leaves it with Skip.
 The offer's buttons cannot be reached by keyboard alone, since the card takes the keyboard only when pressed; the menu item and the shortcuts overlay are the keyboard routes to the tour.
