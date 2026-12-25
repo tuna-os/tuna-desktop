@@ -3,7 +3,9 @@
 
 Default observation has no text/value/description queries. The explicit controlled
 overview mode compares only the known five-character fixture query in scratch
-memory; no buffer is retained. The explicit end-session mode adds the power
+memory; no buffer is retained. The explicit unlock-prompt mode is the only one
+that observes a locked session, and only there: it names password entries alone
+and keeps nothing but the fixed Password label. The explicit end-session mode adds the power
 menu and end-session dialog controls. Personalized Log Out labels are compared
 with AccountsService in scratch memory and canonicalized before recording; no
 user name is retained but the second fixture account's two fixed ones. The separate notification-banner mode names only the
@@ -184,7 +186,7 @@ def catalog_receipt(pid, uid, ticks):
 
 
 def observe(pid, ticks, executable, display, controlled=False, end_session=False,
-            notification=False, fixture_control=False):
+            notification=False, fixture_control=False, unlock_prompt=False):
     global FOCUS_OPERATION
     FOCUS_OPERATION = "imports"
     import gi
@@ -193,17 +195,19 @@ def observe(pid, ticks, executable, display, controlled=False, end_session=False
     uid = os.getuid()
     if (type(controlled) is not bool or type(end_session) is not bool or type(notification) is not bool
             or type(fixture_control) is not bool or (fixture_control and not notification)
-            or ((controlled or end_session or notification) and executable != "tuna-shell-gtk")
-            or sum((controlled, end_session, notification)) > 1):
+            or type(unlock_prompt) is not bool
+            or ((controlled or end_session or notification or unlock_prompt) and executable != "tuna-shell-gtk")
+            or sum((controlled, end_session, notification, unlock_prompt)) > 1):
         raise RuntimeError("fixed controlled observation mode required")
     if uid == 0 or executable not in {"tuna-shell-gtk", "gnome-disks"}:
         raise RuntimeError("probe requires the original non-root session principal")
     state = pathlib.Path(f"/run/user/{uid}/tuna-vm-state.json")
-    if json.loads(state.read_text())["locked"]:
+    if json.loads(state.read_text())["locked"] is not unlock_prompt:
         raise RuntimeError("locked accessibility trees are never queried")
     def unlocked():
+        # The mode's one admitted lock state: unlocked, or unlock-prompt's locked.
         snapshot = json.loads(state.read_text())
-        if snapshot["locked"]:
+        if snapshot["locked"] is not unlock_prompt:
             raise RuntimeError("locked accessibility trees are never queried")
         if notification and (snapshot["overview_open"] or any(
                 layer.get("namespace") not in {"tuna-panel", "tuna-shell-banners"}
@@ -348,6 +352,17 @@ def observe(pid, ticks, executable, display, controlled=False, end_session=False
                         raise RuntimeError("notification Close control has no valid accessible path")
                     notification_closes.append({"rect": bounds, "focused": states.contains(Atspi.StateType.FOCUSED),
                                                 "path": path})
+        elif unlock_prompt:
+            if role == "password text":
+                FOCUS_OPERATION = "tree-name"
+                name = accessibility_query(node.get_name)
+                FOCUS_OPERATION = "tree-state-flags"
+                focused = states.contains(Atspi.StateType.FOCUSED)
+                active = states.contains(Atspi.StateType.ACTIVE)
+                FOCUS_OPERATION = "tree-public-control"
+                record = public_node(name, role, showing, focused, active)
+                if record is not None:
+                    nodes.append(record)
         elif role in PUBLIC_ROLES or (end_session and role == "label"):
             FOCUS_OPERATION = "tree-name"
             name = accessibility_query(node.get_name)
@@ -393,7 +408,8 @@ def observe(pid, ticks, executable, display, controlled=False, end_session=False
     FOCUS_OPERATION = "bus-credentials"
     after = credentials()
     FOCUS_OPERATION = "final-principal"
-    if process_identity(pid, uid, ticks, executable, display) != original or json.loads(state.read_text())["locked"]:
+    if (process_identity(pid, uid, ticks, executable, display) != original
+            or json.loads(state.read_text())["locked"] is not unlock_prompt):
         raise RuntimeError("original focus principal changed or session locked")
     result = {"principal": original, "atspi_owner": owner, "credentials_before": before,
             "credentials_after": after, "public_controls": nodes, "visited": visited,
@@ -418,14 +434,16 @@ def observe(pid, ticks, executable, display, controlled=False, end_session=False
 
 if __name__ == "__main__":
     try:
-        modes = {"controlled-overview", "end-session", "notification-banner", "notification-banner-fixture"}
+        modes = {"controlled-overview", "end-session", "notification-banner", "notification-banner-fixture",
+                 "unlock-prompt"}
         if len(sys.argv) not in (5, 6) or (len(sys.argv) == 6 and sys.argv[5] not in modes):
             raise ValueError("fixed observation mode")
         mode = sys.argv[5] if len(sys.argv) == 6 else None
         receipt = observe(int(sys.argv[1]), int(sys.argv[2]), sys.argv[3], sys.argv[4],
                           controlled=mode == "controlled-overview", end_session=mode == "end-session",
                           notification=mode in {"notification-banner", "notification-banner-fixture"},
-                          fixture_control=mode == "notification-banner-fixture")
+                          fixture_control=mode == "notification-banner-fixture",
+                          unlock_prompt=mode == "unlock-prompt")
         FOCUS_OPERATION = "serialization"
         print(json.dumps(receipt))
     except Exception as error:
