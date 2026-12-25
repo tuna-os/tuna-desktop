@@ -352,6 +352,9 @@ format. Architecture decisions are recorded there, not in other documents.
 - [0027](adr/0027-rune-shell.md) — the shell moves to Rune: Runa replaces the
   GTK shell once its password handling, accessibility, coverage and performance
   conditions hold. Decided.
+- [0028](adr/0028-remote-assistance-consent-and-view-only.md) — remote help
+  consent and view-only: a prompt that names the helper, then the ScreenCast
+  portal, and frames over the paired connection. Proposed; nothing built.
 
 Design proposals, not yet decisions:
 
