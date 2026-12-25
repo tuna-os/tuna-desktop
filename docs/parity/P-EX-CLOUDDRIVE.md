@@ -19,6 +19,7 @@
 - proof:G-CLOUDDRIVE-WEB-ONLY
 - proof:G-CLOUDDRIVE-FILES-MENU
 - proof:G-CLOUDDRIVE-FILES-VERSIONS
+- proof:G-CLOUDDRIVE-FILES-SHARES
 - proof:G-CLOUDDRIVE-WEBDAV
 - proof:G-CLOUDDRIVE-WEBDAV-VERSIONS
 - proof:G-CLOUDDRIVE-RESTORE
@@ -145,6 +146,7 @@
 - cargo:the_versions_of_a_file_are_listed_without_a_download_over_the_bus
 - cargo:the_files_menu_opens_and_copies_the_web_address_over_the_bus
 - cargo:the_files_menu_lists_and_restores_versions_over_the_bus
+- cargo:the_files_menu_lists_shares_over_the_bus
 - cargo:a_web_only_item_is_never_downloaded
 - cargo:an_item_that_becomes_web_only_after_the_listing_leaves_no_file
 - cargo:a_pinned_item_that_becomes_web_only_during_a_sync_is_not_a_failure
@@ -315,7 +317,7 @@ The contract can also restore an earlier version (`RestoreVersion`), which refus
 The contract lists the files held because they may belong to another account (`ListHeld`), signals a new list (`HeldFilesChanged`) and lifts the hold for exactly that list (`AcceptLocalFiles`), tested only against the mock remote. The shell asks about them with a menu item, a notification and a dialog whose Upload alone accepts (`G-CLOUD-DRIVES-HELD`, `cloud_drives_*`), proved only against a stand-in service; users see nothing until something starts the service.
 Items without bytes, such as native Google Docs, are web-only: the core never downloads them as an empty file. Opening them in the browser by default still needs placeholders on disk.
 The service also serves the shell's search interface (`org.gnome.Shell.SearchProvider2`, [#1978](https://github.com/tuna-os/tuna-desktop/issues/1978)): a search by name, for all the words typed, on the Nextcloud drives that are open, whose results open in the browser. A request that has not been sent when a drive is removed is not sent. It is tested only against the WebDAV test server and stand-ins for GOA and the desktop portal, **not against a real Nextcloud**. The packages install the provider `.ini` and a "Cloud Drives" desktop file, which is visible in the app grid (a provider with a hidden app is ignored, as in GNOME) and opens the Online Accounts settings. Results appear only when a person has started the service by hand. There is no cloud content in Recent.
-The contract can list the shares of a file (`ListShares`), which the WebDAV engine reads from Nextcloud's OCS Share API. It is read-only: nothing creates, changes or removes a share, and no UI shows them yet. It is tested only against stand-ins, **not against a real Nextcloud**.
+The contract can list the shares of a file (`ListShares`), which the WebDAV engine reads from Nextcloud's OCS Share API. It is read-only: nothing creates, changes or removes a share. It is tested only against stand-ins, **not against a real Nextcloud**. The Files plugin's Sharing shows the list in a read-only dialog, which says that only shares of the file itself are listed, so others may still have access (`G-CLOUDDRIVE-FILES-SHARES`, `the_files_menu_lists_shares_over_the_bus`, and `scripts/tests/test_nautilus_clouddrive.py`). Its functions are tested against the service; the dialog has not been tested inside a running Nautilus.
 
 The contract also gives the overall status and can pause syncing. The shell's Cloud Drives tile (`crates/shell-gtk/src/cloud_drives.rs`, [#1978](https://github.com/tuna-os/tuna-desktop/issues/1978)) shows it, pauses and resumes, and opens a drive's folder. The shell also shows a notification for conflicts, whose Show Conflict selects both versions in the file manager, and one when syncing fails. All of it is proved in the nested shell against a stand-in for the service (`scripts/tuna-gtk-shell-proof --cloud-drives-only`), and users see none of it yet, because nothing starts the service yet.
 Apart from the "Cloud Drives" app entry, nothing is user-visible by default: the packages ship the service and the Files plugin, but nothing starts the service, and there is no question about unsynced changes when an account is switched off, no OneDrive or Google Drive engine, FUSE placeholders, emblems, Sign in again or Flatpak portal journey.

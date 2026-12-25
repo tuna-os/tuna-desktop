@@ -51,6 +51,7 @@ pub enum Curve {
     OutQuad,
     OutCubic,
     OutExpo,
+    OutSine,
 }
 
 impl Curve {
@@ -60,6 +61,7 @@ impl Curve {
             Curve::InQuad => p * p,
             Curve::OutQuad => 1.0 - (1.0 - p).powi(2),
             Curve::OutCubic => 1.0 - (1.0 - p).powi(3),
+            Curve::OutSine => (p * std::f64::consts::FRAC_PI_2).sin(),
             Curve::OutExpo => {
                 if p >= 1.0 {
                     1.0
@@ -147,6 +149,9 @@ pub const LAUNCH_SCALE: f64 = 3.0;
 /// fading in on the switch from the window picker, and out on the way back.
 pub const GRID_FADE_IN: Timing = Timing::new(400.0, Curve::OutQuad, Part::Fade).delayed(100.0);
 pub const GRID_FADE_OUT: Timing = Timing::new(400.0, Curve::OutQuad, Part::Fade);
+/// `SIDE_CONTROLS_ANIMATION_TIME`: the app display sliding up from below
+/// the screen on Show Apps and back, ease-out-sine ([`crate::grid_slide`]).
+pub const GRID_SLIDE: Timing = Timing::new(250.0, Curve::OutSine, Part::Motion);
 /// `PAGE_SWITCH_TIME`: goToPage eases out-cubic over 300 ms from wherever
 /// the pages are drawn, even part of the way there.
 pub const PAGE_SWITCH: Timing = Timing::new(300.0, Curve::OutCubic, Part::Motion);

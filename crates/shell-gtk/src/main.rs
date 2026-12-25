@@ -143,6 +143,7 @@ mod fonts;
 mod gradia;
 mod grid_animation;
 mod grid_pager;
+mod grid_slide;
 mod group_animation;
 mod high_contrast;
 mod hotplug_sniffer;

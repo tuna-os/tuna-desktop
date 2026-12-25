@@ -1,0 +1,230 @@
+//! GNOME 51's app display slide on Show Apps (`overviewControls.js`
+//! `_getAppDisplayBoxForState` and `vfunc_allocate`): the display's box is
+//! blended between below the screen (window picker) and its place (app
+//! grid) along the state adjustment, 250 ms ease-out-sine.
+//!
+//! It is motion, apart from the content's fade: Reduced Motion and
+//! animations off draw the grid in place, the slow-down factor stretches
+//! it. Time comes from [`crate::anim_clock`] so frozen-clock proofs sample
+//! exact delays.
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::time::Duration;
+
+use gtk4 as gtk;
+use gtk4::glib;
+use gtk4::prelude::*;
+
+use crate::grid_animation::{lerp, trace, Motion, GRID_SLIDE};
+
+/// How far below its place the app display rests in the window picker: the
+/// bottom of the monitor, less where the grid's surface starts (below the
+/// bar, `top_margin` further down).
+pub fn travel(monitor_height: i32, top_margin: i32) -> f64 {
+    let top = tuna_shell_control::PANEL_HEIGHT as i32 + top_margin;
+    f64::from((monitor_height - top).max(0))
+}
+
+/// The offset `elapsed_ms` into a slide from `from` to `to`, and whether it
+/// has landed.
+pub fn slide_at(from: f64, to: f64, elapsed_ms: f64, policy: Motion) -> (f64, bool) {
+    // In place rather than at `to`: a hiding grid moved below its surface
+    // at once would leave nothing to fade.
+    if !policy.allows_motion() {
+        return (0.0, true);
+    }
+    (
+        lerp(from, to, GRID_SLIDE.at(elapsed_ms, policy)),
+        elapsed_ms >= GRID_SLIDE.end_ms(policy),
+    )
+}
+
+#[derive(Clone, Copy)]
+struct Run {
+    from: f64,
+    to: f64,
+    start: Duration,
+    policy: Motion,
+}
+
+/// Draws an offset.
+type Apply = Rc<dyn Fn(f64)>;
+
+/// One slide at a time, ticked on a widget's frames until it lands.
+#[derive(Default)]
+pub struct GridSlide {
+    run: Cell<Option<Run>>,
+    apply: RefCell<Option<Apply>>,
+    tick: RefCell<Option<gtk::TickCallbackId>>,
+}
+
+impl GridSlide {
+    /// Slide from `from` to `to`: `apply` draws each offset on `tick_on`'s
+    /// frames. It replaces a running slide. Off screen there are no frames:
+    /// it lands at once.
+    pub fn start(
+        self: &Rc<Self>,
+        tick_on: &impl IsA<gtk::Widget>,
+        from: f64,
+        to: f64,
+        apply: impl Fn(f64) + 'static,
+    ) {
+        self.stop();
+        let policy = crate::motion::current();
+        let way = if to > 0.0 { "out" } else { "in" };
+        if !policy.allows_motion() || !tick_on.is_mapped() {
+            let dy = if policy.allows_motion() { to } else { 0.0 };
+            apply(dy);
+            trace(
+                "grid-slide",
+                format_args!("{way} instant dy={dy:.1} motion={}", policy.level.as_str()),
+            );
+            return;
+        }
+        let run = Run {
+            from,
+            to,
+            start: crate::anim_clock::now(),
+            policy,
+        };
+        trace(
+            "grid-slide",
+            format_args!(
+                "{way} start from={from:.1} to={to:.1} ms={:.0} motion={} clock={}",
+                GRID_SLIDE.end_ms(policy),
+                policy.level.as_str(),
+                if crate::anim_clock::manual() {
+                    "manual"
+                } else {
+                    "real"
+                }
+            ),
+        );
+        apply(from);
+        self.run.set(Some(run));
+        self.apply.replace(Some(Rc::new(apply)));
+        let me = Rc::downgrade(self);
+        let drawn = Cell::new(from);
+        let id = tick_on.add_tick_callback(move |_, _| {
+            let Some(me) = me.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            let (Some(run), Some(apply)) = (me.run.get(), me.apply.borrow().clone()) else {
+                return glib::ControlFlow::Break;
+            };
+            let elapsed = crate::anim_clock::now()
+                .saturating_sub(run.start)
+                .as_secs_f64()
+                * 1000.0;
+            let (dy, landed) = slide_at(run.from, run.to, elapsed, run.policy);
+            if !landed {
+                apply(dy);
+                if drawn.replace(dy) != dy {
+                    trace("grid-slide", format_args!("frame dy={dy:.1}"));
+                }
+                return glib::ControlFlow::Continue;
+            }
+            // Returning Break removes the callback; forget its id.
+            if let Some(id) = me.tick.borrow_mut().take() {
+                std::mem::forget(id);
+            }
+            me.finish();
+            glib::ControlFlow::Break
+        });
+        self.tick.replace(Some(id));
+    }
+
+    /// Land a running slide now.
+    pub fn finish(&self) {
+        let run = self.run.get();
+        let apply = self.apply.borrow().clone();
+        self.stop();
+        if let (Some(run), Some(apply)) = (run, apply) {
+            apply(run.to);
+            trace("grid-slide", format_args!("settle dy={:.1}", run.to));
+        }
+    }
+
+    /// Stop where it is.
+    pub fn stop(&self) {
+        if let Some(tick) = self.tick.borrow_mut().take() {
+            tick.remove();
+        }
+        self.run.set(None);
+        self.apply.replace(None);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tuna_shell_control::gsettings::derive_motion;
+
+    const CAPTURE: &str =
+        include_str!("../../../tests/gnome-reference/overview-transitions-reference.json");
+
+    fn layout_travel() -> f64 {
+        let work = 800 - tuna_shell_control::PANEL_HEIGHT as i32;
+        travel(800, tuna_shell_control::app_grid::grid_top(work))
+    }
+
+    fn follows(direction: &str, from: f64, to: f64) {
+        let capture: serde_json::Value = serde_json::from_str(CAPTURE).unwrap();
+        let gnome = capture["directions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| d["name"] == direction)
+            .unwrap_or_else(|| panic!("no {direction} in the capture"));
+        let rest = gnome["settled"]["app_display"]["rect"][1].as_f64().unwrap();
+        // The place the grid's surface takes: GNOME's shown display.
+        let shown = 800.0 - layout_travel();
+        let times = gnome["t_ms"].as_array().unwrap();
+        for (i, t) in times.iter().enumerate() {
+            let t = t.as_f64().unwrap();
+            // A hidden actor has no rectangle: the show's first sample.
+            let Some(theirs) = gnome["app_display"]["rect"][i][1].as_f64() else {
+                continue;
+            };
+            let ours = shown + slide_at(from, to, t, Motion::default()).0;
+            assert!(
+                (ours - theirs).abs() <= 2.0,
+                "{direction} {t} ms: {ours}, GNOME {theirs}"
+            );
+        }
+        assert!((shown + to - rest).abs() <= 2.0, "{direction} rests {rest}");
+    }
+
+    #[test]
+    fn the_app_grid_slide_matches_the_gnome_51_capture() {
+        let travel = layout_travel();
+        assert_eq!(travel, 568.0);
+        follows("app-grid-show", travel, 0.0);
+        follows("app-grid-hide", 0.0, travel);
+    }
+
+    #[test]
+    fn a_reversed_app_grid_slide_starts_from_the_drawn_offset() {
+        let policy = Motion::default();
+        let (drawn, landed) = slide_at(568.0, 0.0, 100.0, policy);
+        assert!(!landed && drawn > 0.0 && drawn < 568.0, "{drawn}");
+        assert_eq!(slide_at(drawn, 568.0, 0.0, policy), (drawn, false));
+        assert_eq!(slide_at(drawn, 568.0, 250.0, policy), (568.0, true));
+    }
+
+    #[test]
+    fn reduced_motion_and_off_do_not_slide_the_app_grid_and_slow_down_scales() {
+        let reduced = derive_motion(Some(true), Some("reduce"), None);
+        let off = derive_motion(Some(false), None, None);
+        for policy in [reduced, off] {
+            for (from, to) in [(568.0, 0.0), (0.0, 568.0)] {
+                assert_eq!(slide_at(from, to, 0.0, policy), (0.0, true));
+            }
+        }
+        let slow = derive_motion(Some(true), None, Some("2"));
+        let (half, landed) = slide_at(568.0, 0.0, 250.0, slow);
+        assert!(!landed);
+        assert_eq!(half, slide_at(568.0, 0.0, 125.0, Motion::default()).0);
+        assert_eq!(slide_at(568.0, 0.0, 500.0, slow), (0.0, true));
+    }
+}
