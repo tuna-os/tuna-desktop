@@ -5,13 +5,17 @@
 //!
 //! What it writes to stderr are fixed texts: a path, an account or the text of
 //! an error may be private. It installs no logger for the same reason.
+//!
+//! `tuna-clouddrive open <file>` is another program: it asks the running
+//! service for the page of a web-only item and opens it.
 
+use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
 
 use tuna_clouddrive::process::{prepare_state, Folders};
 use tuna_clouddrive::schedule::Schedule;
-use tuna_clouddrive::{accounts, service};
+use tuna_clouddrive::{accounts, open, service};
 use zbus::connection::Builder;
 use zbus::Connection;
 
@@ -81,10 +85,21 @@ fn main() -> ExitCode {
         }
         Some(Some("--help" | "-h")) => {
             println!(
-                "Usage: {NAME} [--version]\n\nServes {} on the session bus.",
+                "Usage: {NAME} [--version]\n       {NAME} open FILE\n\n\
+                 Serves {} on the session bus, or opens the page of a web-only item.",
                 service::NAME
             );
             return ExitCode::SUCCESS;
+        }
+        Some(Some("open")) if std::env::args_os().len() == 3 => {
+            let file = std::env::args_os().nth(2).unwrap_or_default();
+            return match futures_lite::future::block_on(open::open(Path::new(&file))) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(open::NotOpened) => {
+                    eprintln!("{NAME}: cannot open this item");
+                    ExitCode::FAILURE
+                }
+            };
         }
         Some(_) => {
             eprintln!("{NAME}: unknown argument");

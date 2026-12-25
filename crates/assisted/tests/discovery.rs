@@ -49,11 +49,7 @@ fn relay_urls_and_addresses_outside_the_local_subnets_are_dropped() {
     kept.sort_unstable();
     assert_eq!(
         kept,
-        [
-            socket("192.168.1.9:4000"),
-            socket("192.168.1.10:4000"),
-            socket("[fe80::9]:4000"),
-        ]
+        [socket("192.168.1.9:4000"), socket("192.168.1.10:4000"),]
     );
 }
 

@@ -106,6 +106,7 @@ fn wire(state: ItemState) -> &'static str {
         ItemState::Syncing => "syncing",
         ItemState::Synced => "synced",
         ItemState::WebOnly => "web-only",
+        ItemState::Folder => "folder",
         ItemState::Error => "error",
     }
 }
@@ -599,7 +600,8 @@ impl CloudDrive {
         blocking::unblock(move || recent::list(&shared, &remember)).await
     }
 
-    /// `online-only`, `syncing`, `synced`, `web-only` or `error`.
+    /// `online-only`, `syncing`, `synced`, `web-only` or `error` of a file,
+    /// and `folder` for a folder of the remote that is not on disk.
     async fn get_state(
         &self,
         path: String,

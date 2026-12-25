@@ -1,6 +1,5 @@
 //! The pairing handshake of attended remote help on the LAN: its transport,
-//! discovery and host-side service. ADR 0023, delivery steps 3a, 3b-i and
-//! 3b-ii-a (#1825).
+//! discovery and service. ADR 0023, delivery steps 3a and 3b (#1825).
 //!
 //! The person who wants help runs a [`PairingHost`] for one invitation, and may
 //! [announce it on the LAN](PairingHost::announce_on_lan). The helper looks
@@ -11,9 +10,8 @@
 //!
 //! Nothing installs or starts any of it, and it holds no identity key: the
 //! caller gives an [`IdentitySigner`]. The `tuna-assisted` binary [serves]
-//! the host side as `org.tunaos.Assist1` and signs through
-//! `tuna-identityd`. The helper side of the service (browse, choose, pair) is
-//! step 3b-ii-b.
+//! both sides as `org.tunaos.Assist1` (the helper browses, chooses and pairs)
+//! and signs through `tuna-identityd`. Installation is step 3c.
 //!
 //! [serves]: serve
 //!

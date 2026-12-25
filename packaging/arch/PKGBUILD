@@ -175,6 +175,10 @@ package() {
         "$pkgdir/usr/share/gnome-shell/search-providers/org.tuna.Extensions.search-provider.ini"
     install -Dm0644 "$root/share/applications/org.tuna.CloudDrive.desktop" \
         "$pkgdir/usr/share/applications/org.tuna.CloudDrive.desktop"
+    install -Dm0644 "$root/share/applications/org.tuna.CloudDrive.Open.desktop" \
+        "$pkgdir/usr/share/applications/org.tuna.CloudDrive.Open.desktop"
+    install -Dm0644 "$root/share/mime/packages/org.tuna.CloudDrive.xml" \
+        "$pkgdir/usr/share/mime/packages/org.tuna.CloudDrive.xml"
     install -Dm0644 "$root/share/gnome-shell/search-providers/org.tuna.CloudDrive.search-provider.ini" \
         "$pkgdir/usr/share/gnome-shell/search-providers/org.tuna.CloudDrive.search-provider.ini"
     install -Dm0644 "$root/share/dbus-1/services/org.tuna.Extensions.service" \

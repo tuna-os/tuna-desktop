@@ -1,11 +1,16 @@
 #!/usr/bin/env python3
-"""Check the date menu's close in rendered pixels (G-TRANSIENT-CLOSE-CLOCK).
+"""Check the date menu's close and open in rendered pixels
+(G-TRANSIENT-CLOSE-CLOCK, G-TRANSIENT-OPEN-CLOCK).
 
 GNOME 51's `BoxPointer.close` is, 75 ms in, a quarter opaque, 4.5 px higher
 and 97% of its size about its top centre. `check` predicts that frame from
 Tuna's own frames at 0 ms (the menu) and 150 ms (its background) and fails
 unless the rendered 75 ms frame matches. It compares Tuna with Tuna against
 GNOME's curve values, not with GNOME's pixels.
+
+GNOME 51's `BoxPointer.open` is, 75 ms in, three quarters opaque, 1.5 px
+higher and 99% of its size about its top centre. `check-open` predicts that
+frame the same way from the closed menu's background and the 150 ms frame.
 
 `grab` takes a screenshot once the screen has repainted and holds still: the
 compositor's state can be published before its frame is on screen.
@@ -43,6 +48,19 @@ WRONG = {
     "not drawn": (0.0, DY, SCALE),
     "no rise": (ALPHA, 0.0, SCALE),
     "no scale": (ALPHA, DY, 1.0),
+}
+
+
+OPEN_ALPHA, OPEN_DY, OPEN_SCALE = 0.75, -1.5, 0.99
+# GTK draws the open itself, and rasterises the scaled text anew, where the
+# compositor draws the close from the retained frame: looser than the close.
+OPEN_MAX_MEAN, OPEN_MAX_RATIO = 3.0, 0.75
+OPEN_WRONG = {
+    "full opacity": (1.0, OPEN_DY, OPEN_SCALE),
+    "half opacity": (0.5, OPEN_DY, OPEN_SCALE),
+    "not drawn": (0.0, OPEN_DY, OPEN_SCALE),
+    "no rise": (OPEN_ALPHA, 0.0, OPEN_SCALE),
+    "no scale": (OPEN_ALPHA, OPEN_DY, 1.0),
 }
 
 
@@ -91,20 +109,64 @@ def predict(menu, background, pivot, region, alpha, dy, scale):
     return out
 
 
-def check(before, menu, middle, gone, top):
-    """The measured errors, or `Mismatch` naming what is wrong."""
-    before, menu, middle, gone = (
-        below(image.convert("RGB"), top) for image in (before, menu, middle, gone))
-    mask = changed(menu, gone, MENU_LEVEL)
+def menu_region(menu, background, frames):
+    """The menu's bounding box and, around it, the region to compare."""
+    mask = changed(menu, background, MENU_LEVEL)
     box = mask.getbbox()
     pixels = count(mask)
     if (box is None or box[2] - box[0] < MIN_WIDTH or box[3] - box[1] < MIN_HEIGHT
             or pixels < MIN_PIXELS):
         raise Mismatch(
-            f"no menu-sized difference between the 0 and 150 ms frames: "
+            f"no menu-sized difference between the {frames} frames: "
             f"{pixels} pixels in {box}")
     region = (max(box[0] - MARGIN, 0), max(box[1] - MARGIN, 0),
               min(box[2] + MARGIN, menu.width), min(box[3] + MARGIN, menu.height))
+    return box, region
+
+
+def match(menu, background, middle, box, region, curve, wrong_curves,
+          max_mean, max_ratio):
+    """The 75 ms frame `middle` against the `curve` (alpha, dy, scale) of the
+    menu over its background: mean error, error ratios, what fails and the
+    text of the measured errors."""
+    pivot = ((box[0] + box[2]) / 2, box[1])
+    expected = predict(menu, background, pivot, region, *curve)
+    measured = [channel.crop(region).tobytes() for channel in middle.split()]
+    mean = sum(
+        abs(m - e) for ms, es in zip(measured, expected)
+        for m, e in zip(ms, es)) / (3 * len(measured[0]))
+    ratios = {}
+    failures = []
+    details = []
+    if mean > max_mean:
+        failures.append("too far from GNOME's frame")
+    for name, other in wrong_curves.items():
+        wrong = predict(menu, background, pivot, region, *other)
+        ours = theirs = telling = 0
+        for ms, es, ws in zip(zip(*measured), zip(*expected), zip(*wrong)):
+            if max(abs(e - w) for e, w in zip(es, ws)) > TELLS_APART:
+                telling += 1
+                ours += sum(abs(m - e) for m, e in zip(ms, es))
+                theirs += sum(abs(m - w) for m, w in zip(ms, ws))
+        if telling < MIN_TELLING:
+            failures.append(f"cannot tell {name} apart ({telling} pixels)")
+            continue
+        ratio = ours / theirs if theirs else float("inf")
+        ratios[name] = ratio
+        details.append(f"{name} {ratio:.3f} ({telling} px, mean error "
+                       f"{ours / 3 / telling:.2f} vs {theirs / 3 / telling:.2f})")
+        if ratio >= max_ratio:
+            failures.append(f"as near {name}")
+    errors = (f"75 ms mean error {mean:.3f} (max {max_mean}); "
+              f"error ratios (max {max_ratio}): {', '.join(details)}")
+    return mean, ratios, failures, errors
+
+
+def check(before, menu, middle, gone, top):
+    """The close's measured errors, or `Mismatch` naming what is wrong."""
+    before, menu, middle, gone = (
+        below(image.convert("RGB"), top) for image in (before, menu, middle, gone))
+    box, region = menu_region(menu, gone, "0 and 150 ms")
 
     left = ImageStat.Stat(ImageChops.difference(before.crop(region), gone.crop(region)))
     left_mean = sum(left.mean) / 3
@@ -120,38 +182,26 @@ def check(before, menu, middle, gone, top):
     if left_mean > MAX_LEFT_MEAN or left_share > MAX_LEFT_SHARE:
         raise Mismatch(f"the 150 ms frame still shows a menu; {summary}")
 
-    pivot = ((box[0] + box[2]) / 2, box[1])
-    expected = predict(menu, gone, pivot, region, ALPHA, DY, SCALE)
-    measured = [channel.crop(region).tobytes() for channel in middle.split()]
-    errors = [max(abs(m - e) for m, e in zip(ms, es))
-              for ms, es in zip(zip(*measured), zip(*expected))]
-    report["mean"] = sum(
-        abs(m - e) for ms, es in zip(measured, expected)
-        for m, e in zip(ms, es)) / (3 * len(errors))
-    report["ratios"] = {}
-    failures = []
-    details = []
-    if report["mean"] > MAX_MEAN:
-        failures.append("too far from GNOME's frame")
-    for name, (alpha, dy, scale) in WRONG.items():
-        wrong = predict(menu, gone, pivot, region, alpha, dy, scale)
-        ours = theirs = telling = 0
-        for ms, es, ws in zip(zip(*measured), zip(*expected), zip(*wrong)):
-            if max(abs(e - w) for e, w in zip(es, ws)) > TELLS_APART:
-                telling += 1
-                ours += sum(abs(m - e) for m, e in zip(ms, es))
-                theirs += sum(abs(m - w) for m, w in zip(ms, ws))
-        if telling < MIN_TELLING:
-            failures.append(f"cannot tell {name} apart ({telling} pixels)")
-            continue
-        ratio = ours / theirs if theirs else float("inf")
-        report["ratios"][name] = ratio
-        details.append(f"{name} {ratio:.3f} ({telling} px, mean error "
-                       f"{ours / 3 / telling:.2f} vs {theirs / 3 / telling:.2f})")
-        if ratio >= MAX_RATIO:
-            failures.append(f"as near {name}")
-    summary += (f"; 75 ms mean error {report['mean']:.3f} (max {MAX_MEAN}); "
-                f"error ratios (max {MAX_RATIO}): {', '.join(details)}")
+    report["mean"], report["ratios"], failures, errors = match(
+        menu, gone, middle, box, region, (ALPHA, DY, SCALE), WRONG,
+        MAX_MEAN, MAX_RATIO)
+    summary += f"; {errors}"
+    if failures:
+        raise Mismatch(f"the 75 ms frame is {'; '.join(failures)}. {summary}")
+    report["summary"] = summary
+    return report
+
+
+def check_open(closed, middle, rest, top):
+    """The open's measured errors, or `Mismatch` naming what is wrong."""
+    closed, middle, rest = (
+        below(image.convert("RGB"), top) for image in (closed, middle, rest))
+    box, region = menu_region(rest, closed, "closed and 150 ms")
+    report = {"menu": (box[0], box[1] + top, box[2], box[3] + top)}
+    report["mean"], report["ratios"], failures, errors = match(
+        rest, closed, middle, box, region, (OPEN_ALPHA, OPEN_DY, OPEN_SCALE),
+        OPEN_WRONG, OPEN_MAX_MEAN, OPEN_MAX_RATIO)
+    summary = f"menu {report['menu']}; {errors}"
     if failures:
         raise Mismatch(f"the 75 ms frame is {'; '.join(failures)}. {summary}")
     report["summary"] = summary
@@ -201,13 +251,19 @@ def main():
     compare = commands.add_parser("check")
     for name in ("before", "menu", "middle", "gone"):
         compare.add_argument(name)
-    for command in (shot, compare):
+    opening = commands.add_parser("check-open")
+    for name in ("closed", "middle", "rest"):
+        opening.add_argument(name)
+    for command in (shot, compare, opening):
         command.add_argument("--top", type=int, required=True,
                              help="height of the top bar, left out")
     args = parser.parse_args()
     try:
         if args.command == "grab":
             grab(args.out, args.top, after=args.after)
+        elif args.command == "check-open":
+            images = [Image.open(p) for p in (args.closed, args.middle, args.rest)]
+            print(check_open(*images, args.top)["summary"])
         else:
             images = [Image.open(p) for p in
                       (args.before, args.menu, args.middle, args.gone)]

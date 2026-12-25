@@ -15,6 +15,7 @@
 //! - [`accounts::follow`] gives a running service a drive for each Nextcloud
 //!   account in GNOME Online Accounts, and follows their changes.
 //!   [`accounts::open`] reads them only once.
+//! - [`open::open`] opens the stand-in of a web-only item in the browser.
 //! - [`process`] finds and checks the folders of the `tuna-clouddrive` binary
 //!   (`main.rs`), which runs all of this on the session bus.
 //!
@@ -34,6 +35,7 @@ pub mod accounts;
 mod conditions;
 pub mod drive;
 pub mod engine;
+pub mod open;
 mod pause;
 pub mod process;
 pub mod schedule;

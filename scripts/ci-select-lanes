@@ -786,8 +786,8 @@ OWNED = [
     # the installed V-NIGHT-LIGHT.
     ("scripts/lib/tuna-night-light-proof.sh", ["gtk-shell", "journey"]),
     ("scripts/lib/tuna-night-light-pixels.py", ["gtk-shell", "journey", "marlin-vm"]),
-    # G-TRANSIENT-CLOSE-CLOCK's rendered menu close check, run by the GTK
-    # shell proof's part 1.
+    # The rendered menu close and open checks (G-TRANSIENT-CLOSE-CLOCK,
+    # G-TRANSIENT-OPEN-CLOCK), run by the GTK shell proof's part 1.
     ("scripts/lib/tuna-menu-close-pixels.py", ["gtk-shell", "journey"]),
     ("docs/walkthrough*", ["gtk-shell"]),
     ("scripts/tuna-journey", ["journey"]),
@@ -833,12 +833,17 @@ OWNED = [
     ("share/gnome-shell/search-providers/org.tuna.CloudDrive.search-provider.ini",
      ["journey", "arch-package", "desktop-proofs"]),
     ("share/applications/org.tuna.CloudDrive.desktop", ["journey", "arch-package", "desktop-proofs"]),
+    # The opener of web-only items and their MIME type (#1979): packaged the
+    # same way; journey's clean install checks them (G-CLOUDDRIVE-DEB).
+    ("share/applications/org.tuna.CloudDrive.Open.desktop",
+     ["journey", "arch-package", "desktop-proofs"]),
+    ("share/mime/packages/org.tuna.CloudDrive.xml", ["journey", "arch-package", "desktop-proofs"]),
     # The attended-help invitation library (#1825): its contract test records
     # G-ASSIST-* there, and nothing installs it.
     ("crates/assist/*", ["desktop-proofs"]),
-    # Its LAN transport, discovery and host service (#1825, ADR 0023 steps 3a
-    # to 3b-ii-a): G-ASSIST-LAN-* and G-ASSIST-SERVICE there, and nothing
-    # installs it either.
+    # Its LAN transport, discovery and service (#1825, ADR 0023 steps 3a and
+    # 3b): G-ASSIST-LAN-* and G-ASSIST-SERVICE* there, and nothing installs it
+    # either.
     ("crates/assisted/*", ["desktop-proofs"]),
     # The identity service (#1547): the packages build and install it,
     # desktop-proofs runs the built daemon (G-IDENTITY-*), and journey starts
@@ -960,7 +965,7 @@ OWNED = [
     ("scripts/lib/tuna-portal-filechooser-*", ["portal-security"]),
     ("scripts/lib/tuna-portal-interactive-ui.py", ["portal-security"]),
     ("scripts/lib/tuna-portal-pick-color.py", ["portal-security"]),
-    ("scripts/lib/tuna_portal_area.py", ["portal-security"]),
+    ("scripts/lib/tuna_portal_area.py", ["portal-security", "marlin-vm"]),
     ("tests/portal-reference/*", ["portal-security"]),
     ("scripts/tuna-remote-security", ["remote-security"]),
     ("tests/remote-desktop-reference/*", ["remote-security"]),

@@ -92,7 +92,8 @@ fn publish_through(
 /// addresses (requirement 13). [`pair`](crate::pair) gets only those a
 /// [`HostList`] kept.
 pub struct LanBrowser {
-    _lookup: MdnsAddressLookup,
+    /// Listens for as long as it is held. A test's browser has none.
+    _lookup: Option<MdnsAddressLookup>,
     events: Box<dyn Stream<Item = DiscoveryEvent> + Send + Unpin>,
     list: HostList,
 }
@@ -108,10 +109,23 @@ impl LanBrowser {
             .map_err(|error| RunError::Endpoint(error.to_string()))?;
         let events = Box::new(lookup.subscribe().await);
         Ok(Self {
-            _lookup: lookup,
+            _lookup: Some(lookup),
             events,
             list: HostList::new(subnets),
         })
+    }
+
+    /// A browser fed by the test instead of by the mDNS crate.
+    #[cfg(test)]
+    pub(crate) fn with_events(
+        subnets: Vec<Subnet>,
+        events: Box<dyn Stream<Item = DiscoveryEvent> + Send + Unpin>,
+    ) -> Self {
+        Self {
+            _lookup: None,
+            events,
+            list: HostList::new(subnets),
+        }
     }
 
     pub fn hosts(&self) -> &[FoundHost] {

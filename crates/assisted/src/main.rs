@@ -1,5 +1,5 @@
 //! `tuna-assisted`: the session's attended remote help service, which owns
-//! `org.tunaos.Assist1` (ADR 0023, step 3b-ii-a). Nothing installs or starts
+//! `org.tunaos.Assist1` (ADR 0023, step 3b-ii). Nothing installs or starts
 //! it yet.
 
 use std::process::ExitCode;

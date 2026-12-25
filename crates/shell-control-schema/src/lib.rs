@@ -2432,19 +2432,40 @@ pub struct PreviewInfo {
     pub height: i32,
 }
 
-/// The hovered preview's close button (windowPreview.js `.window-close`,
-/// 32px), centred on the preview's top-right corner.
+/// The close button (windowPreview.js `.window-close`, 32px), centred on
+/// the resting preview's top-right corner.
 pub const PREVIEW_CLOSE_SIZE: i32 = 32;
 
+/// How far a hovered preview's published rectangle grows on each side
+/// (windowPreview.js `WINDOW_ACTIVE_SIZE_INC`).
+pub const PREVIEW_HOVER_GROWTH: i32 = 5;
+
+/// How far a preview's chrome has moved `amount` (0..1) into its window's
+/// hover, `(sideways, vertically)`, for a preview resting at
+/// `width`x`height`: windowPreview.js `_adjustOverlayOffsets`. The window
+/// scales so its longer side gains [`PREVIEW_HOVER_GROWTH`] a side, and
+/// the chrome takes the whole pixels of each side's growth.
+pub fn preview_hover_travel(width: i32, height: i32, amount: f64) -> (i32, i32) {
+    let longer = f64::from(width.max(height).max(1));
+    let travel = |side: i32| {
+        (f64::from(side) * (f64::from(PREVIEW_HOVER_GROWTH) * amount) / longer).floor() as i32
+    };
+    (travel(width), travel(height))
+}
+
 impl PreviewInfo {
-    /// Where the shell's preview chrome puts this preview's close button,
-    /// `(x, y, width, height)`. The compositor keeps the preview hovered
+    /// Where the shell's preview chrome settles the close button of this
+    /// preview, published hovered (grown by [`PREVIEW_HOVER_GROWTH`]):
+    /// `(x, y, width, height)`, on the resting top-right corner moved by
+    /// [`preview_hover_travel`]. The compositor keeps the preview hovered
     /// while the pointer is on it, as GNOME's close button is a child of
     /// the preview it closes.
     pub fn close_button(&self) -> (i32, i32, i32, i32) {
+        let grown = PREVIEW_HOVER_GROWTH;
+        let (dw, dh) = preview_hover_travel(self.width - 2 * grown, self.height - 2 * grown, 1.0);
         (
-            self.x + self.width - PREVIEW_CLOSE_SIZE / 2,
-            self.y - PREVIEW_CLOSE_SIZE / 2,
+            self.x + self.width - grown + dw - PREVIEW_CLOSE_SIZE / 2,
+            self.y + grown - dh - PREVIEW_CLOSE_SIZE / 2,
             PREVIEW_CLOSE_SIZE,
             PREVIEW_CLOSE_SIZE,
         )

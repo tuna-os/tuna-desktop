@@ -152,9 +152,11 @@ jobs:
         id: limits
         if: ${{ !cancelled() && inputs.prove_limits }}
         run: |
-          awk 'BEGIN { FS = OFS = "\t" } NF && !/^#/ { $NF = "0" } { print }' runa/parity.tsv > "$RUNNER_TEMP/parity.tsv"
-          cp "$RUNNER_TEMP/parity.tsv" runa/parity.tsv
-          git diff --stat -- runa/parity.tsv
+          for limits in runa/parity.tsv runa/parity-2x.tsv; do
+            awk 'BEGIN { FS = OFS = "\t" } NF && !/^#/ { $NF = "0" } { print }' "$limits" > "$RUNNER_TEMP/limits.tsv"
+            cp "$RUNNER_TEMP/limits.tsv" "$limits"
+          done
+          git diff --stat -- runa/parity.tsv runa/parity-2x.tsv
       - name: Compare with the GTK shell
         id: parity
         if: ${{ !cancelled() && steps.desktop.outcome == 'success' && steps.build.outcome == 'success' && steps.settings.outcome == 'success' && steps.limits.outcome != 'failure' }}
@@ -168,12 +170,12 @@ jobs:
             target/runa-parity
             !target/runa-parity/bin/**
           retention-days: 7
-      # Report only: the limits were measured at scale 1. A capture or crop that fails still fails.
+      # Fails over a limit too: parity.tsv's, but for the elements in runa/parity-2x.tsv.
       - name: Compare with the GTK shell at scale 2
         id: parity-2x
-        if: ${{ !cancelled() && steps.desktop.outcome == 'success' && steps.build.outcome == 'success' && steps.settings.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.desktop.outcome == 'success' && steps.build.outcome == 'success' && steps.settings.outcome == 'success' && steps.limits.outcome != 'failure' }}
         timeout-minutes: 20
-        run: /usr/bin/python3 runa/parity target/debug runa/target/debug/runa-tuna --scale 2 --out target/runa-parity-2x
+        run: /usr/bin/python3 runa/parity target/debug runa/target/debug/runa-tuna --scale 2 --out target/runa-parity-2x --check
       - uses: actions/upload-artifact@v7.0.2
         if: ${{ !cancelled() && steps.parity-2x.outcome != 'skipped' }}
         with:

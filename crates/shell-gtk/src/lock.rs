@@ -3027,29 +3027,48 @@ mod auth_transport_ui_tests {
         assert!(menu.button.is_visible());
         assert!(!menu.list.is_visible());
         // The keyboard alone gets there, which is how V-LOCK-SMARTCARD-MISSING
-        // (scripts/lib/vm_lock_smartcard.py) drives it blind: Shift+Tab from
-        // the entry, Space, Tab three times, whether or not another user may
-        // log in.
+        // (scripts/lib/vm_lock_smartcard.py) drives it blind, on a hardware
+        // session: the Power button shown (Suspend is always offered), at
+        // 1280x800, whether or not another user may log in. GTK orders the
+        // focus by where the widgets are, so the size matters.
         let go = |direction: gtk::DirectionType| {
             window.emit_by_name::<()>("move-focus", &[&direction]);
         };
         let settle = || pump_until(Duration::from_millis(300), || false);
         let card = item(AuthService::Smartcard);
+        let (power, rows) = {
+            let s = &ui.screens.borrow()[0];
+            for (action, row) in &s.power_buttons {
+                row.set_visible(*action == crate::power::Action::Suspend);
+            }
+            (s.power_toggle.clone(), s.power_rows.clone())
+        };
+        power.set_visible(true);
+        window.set_default_size(1280, 800);
+        assert!(pump_until(Duration::from_secs(10), || {
+            (window.width(), window.height()) == (1280, 800)
+        }));
         for another in [true, false] {
             other_user.set_visible(another);
             entry.focus();
             settle();
             go(gtk::DirectionType::TabBackward);
+            assert!(power.is_focus(), "Shift+Tab misses the Power button");
+            go(gtk::DirectionType::TabBackward);
             assert!(menu.button.is_focus(), "Shift+Tab misses Login Options");
             menu.button.emit_by_name::<()>("activate", &[]);
             assert!(pump_until(Duration::from_secs(10), || card.is_mapped()));
             settle();
-            for _ in 0..3 {
+            for _ in 0..4 {
                 go(gtk::DirectionType::TabForward);
+                settle();
             }
             assert!(card.is_focus(), "Tab misses Smartcard");
+            assert!(!rows.is_visible(), "the power rows stayed shut");
             menu.close();
         }
+        other_user.set_visible(false);
+        power.set_visible(false);
         entry.focus();
         menu.button.emit_clicked();
         assert!(menu.list.is_visible());

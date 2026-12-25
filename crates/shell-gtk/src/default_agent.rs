@@ -56,7 +56,7 @@ pub fn terminal_setting() -> Option<TerminalSetting> {
 
 /// The PATH apps launch with: the session's (launch environment) when it
 /// set one, else the shell's.
-fn launch_path() -> Option<OsString> {
+pub(crate) fn launch_path() -> Option<OsString> {
     tuna_shell_host::apps::launch_environment()
         .into_iter()
         .rev()
@@ -150,7 +150,7 @@ fn run(launch: &tuna_agent::Launch) -> Result<(), String> {
     }
 }
 
-fn spawn(argv: &[OsString]) -> std::io::Result<()> {
+pub(crate) fn spawn(argv: &[OsString]) -> std::io::Result<()> {
     let (program, args) = argv
         .split_first()
         .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "empty argv"))?;

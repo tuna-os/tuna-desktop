@@ -4076,6 +4076,8 @@ impl Runtime {
                 crate::windows::SessionMode::Gnome => "gnome",
             },
             "strip_offset": self.manager.strip_offset(),
+            // Each strip's output, workspace, offset and columns (ADR 0019).
+            "strips": self.manager.strips_summary(),
             // What the top bar's position bar is told (#2010).
             "strip_view_position": self.manager.strip_view_position(&self.state),
             // Tabbed columns (`Super+W`): whether the focused column shows

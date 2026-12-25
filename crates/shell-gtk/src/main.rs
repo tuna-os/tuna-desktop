@@ -4506,10 +4506,6 @@ fn build(app: &adw::Application) {
             })
         };
         apply();
-        layout_tour.connect_mosaic_tour({
-            let apply = apply.clone();
-            move || apply()
-        });
         for settings in [app_settings, window_settings].into_iter().flatten() {
             let apply = apply.clone();
             settings.connect_changed(Some("current-workspace-only"), move |_, _| apply());
@@ -4836,9 +4832,14 @@ fn build(app: &adw::Application) {
     let run_dialog = run_dialog::RunDialog::new(app.upcast_ref(), session_limits_enabled);
     // Tuna's Super+? keyboard shortcuts overlay.
     let shortcuts_overlay = shortcuts_overlay::ShortcutsOverlay::new(app.upcast_ref());
+    let scrolling_tour = layout_tour.available().then(|| {
+        let layout_tour = layout_tour.clone();
+        Rc::new(move |ended| layout_tour.start_then(layout_mode::Layout::Scrolling, ended))
+            as welcome::ScrollingTour
+    });
     if layout_tour.available() {
         let layout_tour = layout_tour.clone();
-        shortcuts_overlay.set_tour(move || layout_tour.start(layout_mode::Layout::Scrolling));
+        shortcuts_overlay.set_tour(move |layout| layout_tour.start(layout));
     }
 
     // GNOME's on-screen keyboard (#349): typed through the compositor,
@@ -5502,6 +5503,12 @@ fn build(app: &adw::Application) {
             settings.connect_changed(None, move |_, _| apply());
             std::mem::forget(settings);
         }
+        // The Mosaic tour takes and gives back its key with no setting
+        // changed: it can start and end with Mosaic already on.
+        layout_tour.connect_mosaic_tour({
+            let apply = apply.clone();
+            move || apply()
+        });
         // Scroll mode's own bindings come and go with it, and the up and
         // down workspace keys act only there.
         if let Some(layout) = layout_settings {
@@ -6773,6 +6780,7 @@ fn build(app: &adw::Application) {
                 settings(SHELL_SCHEMA).as_ref(),
                 shell_dbus::SHELL_VERSION,
                 hide_overview,
+                scrolling_tour,
             );
         });
     }

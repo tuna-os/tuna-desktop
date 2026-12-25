@@ -198,6 +198,7 @@ gtk-shell	assertions.txt	G-MEDIA-VOLUME
 gtk-shell	assertions.txt	G-MONITOR-BRIGHTNESS-KEYS
 gtk-shell	assertions.txt	G-MONITOR-TRANSITION
 gtk-shell	assertions.txt	G-MOSAIC-TOUR
+gtk-shell	assertions.txt	G-MOSAIC-TOUR-OFFER
 gtk-shell	assertions.txt	G-MOUNT-HANDLER
 gtk-shell	assertions.txt	G-NIGHT-LIGHT-PIXELS
 gtk-shell	assertions.txt	G-NM-AGENT
@@ -408,6 +409,7 @@ gtk-shell	assertions.txt	G-TRANSIENT-CLOSE-CLOCK
 gtk-shell	assertions.txt	G-TRANSIENT-MESSAGE-CLOCK
 gtk-shell	assertions.txt	G-TRANSIENT-MODAL-CLOCK
 gtk-shell	assertions.txt	G-TRANSIENT-OFF
+gtk-shell	assertions.txt	G-TRANSIENT-OPEN-CLOCK
 gtk-shell	assertions.txt	G-TRANSIENT-SETTLE
 gtk-shell	assertions.txt	G-TRAY
 gtk-shell	assertions.txt	G-TRAY-AYATANA
@@ -522,6 +524,7 @@ gtk-shell	clipboard/assertions.txt	G-SHELL-STABLE
 gtk-shell	close-dialog-scale-in/assertions.txt	CLOSE-DIALOG-SCALE-IN
 gtk-shell	close-dialog-scale-out/assertions.txt	CLOSE-DIALOG-SCALE-OUT
 gtk-shell	cloud-drives/assertions.txt	G-CLOUD-DRIVES-NOTIFY
+gtk-shell	cloud-drives/assertions.txt	G-CLOUD-DRIVES-UNSYNCED
 gtk-shell	cloud-drives/assertions.txt	G-QS-CLOUD-DRIVES
 gtk-shell	cloud-drives/assertions.txt	G-QS-CLOUD-DRIVES-ABSENT
 gtk-shell	cloud-drives/assertions.txt	G-QS-CLOUD-DRIVES-REASON
@@ -1174,6 +1177,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-MEDIA-VOLUME
 tuna-deb-installed-proof	controls/assertions.txt	G-MONITOR-BRIGHTNESS-KEYS
 tuna-deb-installed-proof	controls/assertions.txt	G-MONITOR-TRANSITION
 tuna-deb-installed-proof	controls/assertions.txt	G-MOSAIC-TOUR
+tuna-deb-installed-proof	controls/assertions.txt	G-MOSAIC-TOUR-OFFER
 tuna-deb-installed-proof	controls/assertions.txt	G-MOUNT-HANDLER
 tuna-deb-installed-proof	controls/assertions.txt	G-NIGHT-LIGHT-PIXELS
 tuna-deb-installed-proof	controls/assertions.txt	G-NM-AGENT
@@ -1381,6 +1385,7 @@ tuna-deb-installed-proof	controls/assertions.txt	G-TRANSIENT-CLOSE-CLOCK
 tuna-deb-installed-proof	controls/assertions.txt	G-TRANSIENT-MESSAGE-CLOCK
 tuna-deb-installed-proof	controls/assertions.txt	G-TRANSIENT-MODAL-CLOCK
 tuna-deb-installed-proof	controls/assertions.txt	G-TRANSIENT-OFF
+tuna-deb-installed-proof	controls/assertions.txt	G-TRANSIENT-OPEN-CLOCK
 tuna-deb-installed-proof	controls/assertions.txt	G-TRANSIENT-SETTLE
 tuna-deb-installed-proof	controls/assertions.txt	G-TRAY
 tuna-deb-installed-proof	controls/assertions.txt	G-TRAY-AYATANA
