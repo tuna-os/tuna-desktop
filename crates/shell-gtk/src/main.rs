@@ -4830,6 +4830,11 @@ fn build(app: &adw::Application) {
     let run_dialog = run_dialog::RunDialog::new(app.upcast_ref(), session_limits_enabled);
     // Tuna's Super+? keyboard shortcuts overlay.
     let shortcuts_overlay = shortcuts_overlay::ShortcutsOverlay::new(app.upcast_ref());
+    let scrolling_tour = layout_tour.available().then(|| {
+        let layout_tour = layout_tour.clone();
+        Rc::new(move |ended| layout_tour.start_then(layout_mode::Layout::Scrolling, ended))
+            as welcome::ScrollingTour
+    });
     if layout_tour.available() {
         let layout_tour = layout_tour.clone();
         shortcuts_overlay.set_tour(move |layout| layout_tour.start(layout));
@@ -6773,6 +6778,7 @@ fn build(app: &adw::Application) {
                 settings(SHELL_SCHEMA).as_ref(),
                 shell_dbus::SHELL_VERSION,
                 hide_overview,
+                scrolling_tour,
             );
         });
     }
