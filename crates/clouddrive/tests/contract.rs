@@ -26,7 +26,7 @@ use futures_lite::{future, StreamExt};
 use support::bus::{call, connect, Bus};
 use support::goa::{Account, Goa};
 use support::system::{self, NetworkManager, OddNetworkManager, OldPowerProfiles, PowerProfiles};
-use support::webdav::{status as dav_status, DavServer, DAV_ROOT};
+use support::webdav::{ocs, status as dav_status, DavServer, DAV_ROOT, SHAREES, SHARES};
 use support::{give_it_time, wait_until, MockRemote, FAST, ONCE};
 use tuna_clouddrive::accounts;
 use tuna_clouddrive::drive::Drive;
@@ -2270,6 +2270,7 @@ type Recipients = Vec<(String, String, String)>;
 fn sharing_session() -> (DavServer, Session<tuna_clouddrive::webdav::WebDav>) {
     let server = DavServer::with(&[("docs/a.txt", "current")]);
     server.set_file_id("4711");
+    server.set_folder("hollow");
     server.set_shares("docs/a.txt", &[]);
     server.set_sharees(&[(0, "bob", "Bob"), (1, "staff", "Staff")]);
     let session = Session::over(Arc::new(server.account_engine()));
@@ -2317,6 +2318,20 @@ fn recipients_of_a_webdav_file_are_found_over_the_bus() {
     );
     assert!(asked.contains("&lookup=false"), "{asked}");
     assert_eq!(find("staff").unwrap(), [row("group", "staff", "Staff")]);
+    // The search text cannot add to the address.
+    assert_eq!(find("a&lookup=true").unwrap(), []);
+    let asked = server.requests().pop().unwrap();
+    assert!(asked.contains("?search=a%26lookup%3Dtrue&"), "{asked}");
+
+    // Exact matches come first, each once, and a group may have a person's id.
+    server.set_sharees(&[(0, "bobby", "Bobby"), (0, "bob", "Bob")]);
+    let bobby = row("person", "bobby", "Bobby");
+    assert_eq!(find("bob").unwrap(), [row("person", "bob", "Bob"), bobby]);
+    server.set_sharees(&[(0, "all", "All"), (0, "all", "All"), (1, "all", "All")]);
+    assert_eq!(
+        find("all").unwrap(),
+        [row("person", "all", "All"), row("group", "all", "All")]
+    );
 
     // At most 20, and only people and groups of this server.
     let many: Vec<String> = (0..25).map(|n| format!("user{n:02}")).collect();
@@ -2348,14 +2363,34 @@ fn recipients_of_a_webdav_file_are_found_over_the_bus() {
         refused_as(find("ve"), "Failed");
     }
 
-    refused_as(
-        session.call::<_, Recipients>("FindRecipients", &(session.path("docs"), "bo")),
-        "NotFound",
-    );
+    for folder in ["docs", "hollow"] {
+        let asked = server.requests().len();
+        let path = session.path(folder);
+        refused_as(
+            session.call::<_, Recipients>("FindRecipients", &(path, "bo")),
+            "NotFound",
+        );
+        assert_eq!(server.requests().len(), asked);
+    }
     refused_as(
         session.call::<_, Recipients>("FindRecipients", &("/etc/passwd", "bo")),
         "InvalidPath",
     );
+
+    // An answer that is no search result, or a server without the search.
+    let answers = [
+        (ocs("200 OK", 200, ""), "Failed"),
+        (dav_status("404 Not Found"), "NoSharing"),
+    ];
+    for (answer, error) in answers {
+        server.answer(move |request| {
+            let searched = request.target.starts_with(SHAREES);
+            searched.then(|| answer.clone())
+        });
+        refused_as(find("bo"), error);
+        let share = (&path, "person", "bob", "view");
+        refused_as(session.call::<_, ()>("RequestShare", &share), error);
+    }
     only_reads(&server);
 }
 
@@ -2388,6 +2423,51 @@ fn a_valid_share_request_ends_in_no_confirmation_over_the_bus() {
         let removal = session.call::<_, ()>("RequestShareRemoval", &(&path, "7"));
         refused_as(removal, "NoConfirmation");
     }
+
+    // Only a person's id can be the account's own, and a link is told apart
+    // from a share that is not a link.
+    server.set_shares("docs/a.txt", &[(1, 1, "Staff")]);
+    server.edit_shares("docs/a.txt", ">s3cret-id<", ">alice-id<");
+    let removal = session.call::<_, ()>("RequestShareRemoval", &(&path, "7"));
+    refused_as(removal, "NoConfirmation");
+    server.set_shares("docs/a.txt", &[(3, 1, ""), (1, 1, "Staff")]);
+    server.edit_shares("docs/a.txt", "for 8", "for 7");
+    let removal = session.call::<_, ()>("RequestShareRemoval", &(&path, "7"));
+    refused_as(removal, "NoConfirmation");
+
+    // Links that differ in any one thing that the dialog shows of them.
+    let second = "<id>8</id><share_type>3</share_type>\
+                  <stime>784111777</stime><displayname_owner>Alice</displayname_owner>\
+                  <label>for 8</label>";
+    let same = second.replace("for 8", "for 7");
+    for differs in [
+        second.to_owned(),
+        same.replace("784111777", "784111778"),
+        same.replace(">Alice<", ">Carol<"),
+        // The first of two elements counts.
+        same.replace("<id>8</id>", "<id>8</id><uid_owner>carol</uid_owner>"),
+    ] {
+        server.set_shares("docs/a.txt", &[(3, 1, ""), (3, 1, "")]);
+        server.edit_shares("docs/a.txt", second, &differs);
+        for id in ["7", "8"] {
+            let change = session.call::<_, ()>("RequestShareChange", &(&path, id, "edit"));
+            refused_as(change, "NoConfirmation");
+            let removal = session.call::<_, ()>("RequestShareRemoval", &(&path, id));
+            refused_as(removal, "NoConfirmation");
+        }
+    }
+
+    // A name of 1024 bytes is not too long.
+    server.set_shares("docs/a.txt", &[(1, 1, &"x".repeat(1024))]);
+    let removal = session.call::<_, ()>("RequestShareRemoval", &(&path, "7"));
+    refused_as(removal, "NoConfirmation");
+
+    // The engine does not take what a link has in place of a recipient.
+    server.set_shares("docs/a.txt", &[(3, 1, ""), (1, 1, "Staff")]);
+    let details = server.account_engine().share_details("docs/a.txt");
+    let recipients: Vec<_> = details.unwrap().unwrap();
+    let recipients: Vec<_> = recipients.iter().map(|s| s.recipient.as_deref()).collect();
+    assert_eq!(recipients, [None, Some("s3cret-id")]);
 
     // A synced file is as good as one that is only online.
     session.pin("docs/a.txt").unwrap();
@@ -2430,12 +2510,16 @@ fn share_requests_that_break_a_rule_are_refused_over_the_bus() {
     );
     assert_eq!(server.requests().len(), before);
 
-    let folder = session.path("docs");
-    refused_as(share(&folder, "public-link", "", "view"), "NotFound");
-    refused_as(
-        session.call::<_, ()>("RequestShareRemoval", &(&folder, "7")),
-        "NotFound",
-    );
+    for folder in ["docs", "hollow"] {
+        let folder = session.path(folder);
+        let asked = server.requests().len();
+        refused_as(share(&folder, "public-link", "", "view"), "NotFound");
+        refused_as(
+            session.call::<_, ()>("RequestShareRemoval", &(&folder, "7")),
+            "NotFound",
+        );
+        assert_eq!(server.requests().len(), asked);
+    }
 
     // Recipients that the server does not list as asked.
     for (kind, id) in [("person", "carol"), ("group", "bob"), ("person", "bo")] {
@@ -2483,6 +2567,72 @@ fn share_requests_that_break_a_rule_are_refused_over_the_bus() {
         refused_as(remove("7"), "UnsupportedShare");
     }
 
+    // A share that the server does not say is of this file.
+    server.set_shares("docs/a.txt", &[(1, 1, "Staff")]);
+    server.edit_shares("docs/a.txt", "<file_source>4711</file_source>", "");
+    refused_as(change("7"), "UnsupportedShare");
+    refused_as(remove("7"), "UnsupportedShare");
+
+    // A creator or recipient whose id cannot be shown as it is. The file is
+    // the account's, so the rule of ownership passes.
+    let long = "x".repeat(1025);
+    for id in ["", "al\u{200b}ice", "al&#10;ice", "al\u{2028}ice", &long] {
+        for (kind, from) in [
+            (1, "<uid_owner>alice-id<"),
+            (0, "<share_with>s3cret-id<"),
+            (1, "<share_with>s3cret-id<"),
+        ] {
+            server.set_shares("docs/a.txt", &[(kind, 1, "Staff")]);
+            let to = from.replace("alice-id", id).replace("s3cret-id", id);
+            server.edit_shares("docs/a.txt", from, &to);
+            refused_as(change("7"), "UnsupportedShare");
+            refused_as(remove("7"), "UnsupportedShare");
+        }
+    }
+
+    // An unusable id or name of any share refuses every request, also one
+    // that does not concern that share.
+    let unusable = |from: &str, to: &str| {
+        server.set_shares("docs/a.txt", &[(1, 1, "Staff"), (1, 1, "Other")]);
+        server.edit_shares("docs/a.txt", from, to);
+        refused_as(share(&path, "public-link", "", "view"), "Failed");
+        refused_as(share(&path, "person", "bob", "view"), "Failed");
+        refused_as(change("7"), "Failed");
+        refused_as(remove("7"), "Failed");
+    };
+    for text in ["a&#10;b", "a\u{2028}b", "a\u{2029}b", &long] {
+        unusable(">Other<", &format!(">{text}<"));
+        unusable(">for 8<", &format!(">{text}<"));
+        unusable(
+            "<displayname_owner>Alice</displayname_owner><label>for 8",
+            &format!("<displayname_owner>{text}</displayname_owner><label>for 8"),
+        );
+    }
+    for id in ["8/..", "-8", "123456789012345678901"] {
+        unusable("<id>8<", &format!("<id>{id}<"));
+    }
+
+    // The same for what the sharee search gives.
+    server.set_shares("docs/a.txt", &[]);
+    for (id, name) in [
+        ("bobby", "B&#10;b"),
+        ("bobby", "B\u{2028}b"),
+        ("bobby", &*long),
+        ("b&#10;bob", "Bob"),
+    ] {
+        server.set_sharees(&[(0, "bob", "Bob"), (0, id, name)]);
+        refused_as(share(&path, "person", "bob", "view"), "Failed");
+    }
+
+    // A server without the sharing app.
+    server.set_shares("docs/a.txt", &[(1, 1, "Staff")]);
+    server.answer(|request| {
+        (request.target.starts_with(SHARES)).then(|| dav_status("404 Not Found"))
+    });
+    refused_as(share(&path, "public-link", "", "view"), "NoSharing");
+    refused_as(change("7"), "NoSharing");
+    server.answer_normally();
+
     // Links that the dialog could not tell apart.
     for (first, second) in [("same", "same"), ("x\u{200b}", "x\u{200c}")] {
         server.set_shares("docs/a.txt", &[(3, 1, ""), (3, 1, "")]);
@@ -2508,5 +2658,11 @@ fn share_requests_that_break_a_rule_are_refused_over_the_bus() {
     refused_as(share(&path, "public-link", "", "view"), "UnsyncedChanges");
     refused_as(change("7"), "UnsyncedChanges");
     refused_as(remove("7"), "UnsyncedChanges");
+
+    // The server has a folder where the drive knows a file.
+    std::fs::write(&path, "current").unwrap();
+    server.set_folder("docs/a.txt");
+    refused_as(share(&path, "public-link", "", "view"), "NotFound");
+    refused_as(change("7"), "NotFound");
     only_reads(&server);
 }

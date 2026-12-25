@@ -220,6 +220,14 @@ impl DavServer {
         self.lock().files.keys().cloned().collect()
     }
 
+    /// Makes an empty folder, or puts one where a file is, as another device
+    /// would.
+    pub fn set_folder(&self, path: &str) {
+        let mut state = self.lock();
+        state.files.remove(path);
+        state.folders.insert(path.to_owned());
+    }
+
     pub fn set_extra_entries(&self, entries: &str) {
         self.lock().extra = entries.to_owned();
     }
