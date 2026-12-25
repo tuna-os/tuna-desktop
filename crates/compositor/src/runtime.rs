@@ -6848,9 +6848,9 @@ impl Runtime {
             self.manager
                 .on_input(&mut self.state, ManagerInput::TouchFrame { time });
         }
-        if held.touchscreen {
-            let present = self.has_touchscreen();
-            self.manager.set_touch_capability(&mut self.state, present);
+        if held.touchscreen && !self.has_touchscreen() {
+            self.manager
+                .retire_touch_capability(std::time::Instant::now());
         }
     }
 
@@ -9191,6 +9191,8 @@ impl Runtime {
         crate::grid_trace::stage(&self.state, "xwayland");
         self.stats.shell_restarts = self.shell.restarts_used();
         self.proof_swipe_input();
+        self.manager
+            .retire_due_touch_capability(&mut self.state, std::time::Instant::now());
         self.animation_clock.poll();
         crate::grid_trace::stage(&self.state, "animation_clock");
         // GNOME completes a flashing screenshot reply when its feedback ends.

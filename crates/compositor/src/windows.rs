@@ -1300,6 +1300,8 @@ pub struct WindowManager {
     /// keyboard moved up, and its moves in flight.
     osk_slide: crate::osk::WindowSlide,
     osk_slide_moves: Vec<OskSlideMove>,
+    /// When a retired touch capability goes ([`Self::retire_touch_capability`]).
+    touch_retire_at: Option<std::time::Instant>,
     /// Window focused before it had a surface to focus (an X11 window
     /// mapped before association): the seat follows once it does.
     focus_awaits_surface: Option<u64>,
@@ -1659,6 +1661,10 @@ struct StripDrift {
     first_frame: bool,
 }
 
+/// How long the seat keeps advertising touch after the last remote
+/// touchscreen left.
+pub const TOUCH_RETIRE_GRACE: std::time::Duration = std::time::Duration::from_secs(1);
+
 impl WindowManager {
     /// The output whose own slide moves `id` when workspaces are on every
     /// output; `None` keeps the primary's distance (`workspaces-only-on-primary`).
@@ -1951,6 +1957,7 @@ impl WindowManager {
             strip_touch: None,
             touch_swallowed: Default::default(),
             touch_cancels: 0,
+            touch_retire_at: None,
             touch_points: HashMap::new(),
             osk_slide: crate::osk::WindowSlide::default(),
             osk_slide_moves: Vec::new(),
@@ -8894,10 +8901,26 @@ impl WindowManager {
         }
     }
 
+    /// The last remote touchscreen left: drop the capability once
+    /// [`TOUCH_RETIRE_GRACE`] has passed. GTK releases its touch device
+    /// with the capability and then drops a `wl_touch.cancel` or `up` it
+    /// has queued but not processed, leaving that finger down for good.
+    pub fn retire_touch_capability(&mut self, now: std::time::Instant) {
+        self.touch_retire_at = Some(now + TOUCH_RETIRE_GRACE);
+    }
+
+    /// Drop a retired capability that is due; polled every tick.
+    pub fn retire_due_touch_capability(&mut self, state: &mut State, now: std::time::Instant) {
+        if self.touch_retire_at.is_some_and(|due| now >= due) {
+            self.set_touch_capability(state, false);
+        }
+    }
+
     /// The seat's touch capability follows the touchscreens (Mutter's
     /// `lookup_device_capabilities`): advertised only while one is
     /// present, so toolkits bind `wl_touch` then.
     pub fn set_touch_capability(&mut self, state: &mut State, present: bool) {
+        self.touch_retire_at = None;
         if present == self.touch.is_some() {
             return;
         }
