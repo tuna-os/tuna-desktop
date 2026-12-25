@@ -72,10 +72,16 @@ pub struct Opened {
 
 impl Store {
     /// The store at `file`, whose folder must exist, for the drive at
-    /// `root`, a canonical path. If there is none that can be trusted, a new
+    /// `root`, whose files are in `content`: canonical paths. If there is none that can be trusted, a new
     /// one with `held` is written at once: found out again after a restart,
     /// `held` could be wrong.
-    pub fn open(file: &Path, root: &Path, identity: &str, held: bool) -> io::Result<Opened> {
+    pub fn open(
+        file: &Path,
+        root: &Path,
+        content: &Path,
+        identity: &str,
+        held: bool,
+    ) -> io::Result<Opened> {
         let invalid = |text| io::Error::new(io::ErrorKind::InvalidInput, text);
         let name = file
             .file_name()
@@ -85,7 +91,7 @@ impl Store {
             _ => Path::new(".").canonicalize()?,
         };
         let path = folder.join(name);
-        if path.starts_with(root) {
+        if path.starts_with(root) || path.starts_with(content) {
             return Err(invalid("the store is inside the drive"));
         }
         let mut store = Self {
