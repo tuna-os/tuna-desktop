@@ -2041,8 +2041,8 @@ def notify_lock(action, key, *args, kind="lock"):
         "lock": (NOTIFY_LOCK_ROLES, ("hidden", "off"), TEXT, "[]"),
         "app": (NOTIFY_APP_ROLES, ("off",), NOTIFY_APP_BODY, "['reply', 'Reply']"),
         "persist": (NOTIFY_APP_ROLES, ("off",), NOTIFY_APP_BODY, "['reply', 'Reply']"),
-        # Switched off the lock screen, so its name must not label the app grid.
-        "panel": (NOTIFY_PANEL_ROLES, ("plain",), NOTIFY_APP_BODY, "['reply', 'Reply']"),
+        # Kept off the lock screen, so neither name must label the app grid.
+        "panel": (NOTIFY_PANEL_ROLES, ("plain", "control"), NOTIFY_APP_BODY, "['reply', 'Reply']"),
     }[kind]
     saved = (NOTIFY_PERSIST_DIR if kind == "persist" else NOTIFY_LOCK_RUN) / f"tuna-vm-notify-{kind}-{key}.json"
     ids = {role: f"tuna-vm-gates-{key}-{kind}-{role}" for role in roles}
@@ -2149,9 +2149,9 @@ def notify_lock(action, key, *args, kind="lock"):
             return {"nodes": dump["nodes"], "scene": scene()}
         return {"settings": {role: {name: setting("get", paths[role], name)
                                     for name in ("enable", "enable-sound-alerts", "show-banners", "force-expanded",
-                                                 "show-in-lock-screen")}
+                                                 "show-in-lock-screen", "details-in-lock-screen")}
                              for role in roles},
-                "global": {"show-banners": setting("get", NOTIFY_SCHEMA, "show-banners")}}
+                "global": {name: setting("get", NOTIFY_SCHEMA, name) for name in NOTIFY_LOCK_GLOBALS}}
     if action == "enable" and kind == "app" and len(args) == 2 and args[0] == "plain" and args[1] in ("true", "false"):
         if not saved.exists():
             raise RuntimeError("the lock notification fixtures were not started")

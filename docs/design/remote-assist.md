@@ -198,6 +198,10 @@ separate decision with its own document. It would evaluate PipeWire
 frames encoded with VA-API and sent over an iroh stream, against the
 latency and quality that RDP already gives. We do not start here.
 
+[ADR 0028](../adr/0028-remote-assistance-consent-and-view-only.md) (proposed) is that separate
+decision. It would replace Phase A: a ScreenCast portal stream encoded by `tuna-assisted`, not
+grd's RDP tunnelled over the connection, with a helper prompt before the portal's own.
+
 ### What the helper runs
 
 The helper side should be small and portable: the same `tuna-assisted`
@@ -274,6 +278,8 @@ requires.
    existing stack. Lock and Stop revoke it. The gate extends the
    portal-security lane: a refused grant produces no frames, and Stop
    withdraws the PipeWire node within the existing two-second bound.
+   [ADR 0028](../adr/0028-remote-assistance-consent-and-view-only.md) (proposed, nothing built)
+   details this slice and splits it into delivery steps.
 3. **Control.** The helper gets RemoteDesktop input after the second
    consent. The gate proves key and pointer delivery, and proves that
    view-only delivers none.
