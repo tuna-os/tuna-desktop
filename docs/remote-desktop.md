@@ -84,7 +84,17 @@ absolute pointer or touch capability and no regions; the grant stays, and a
 valid snapshot brings them back. A device the client released stays gone until
 it rebinds. Client rebinding is limited to 32 device generations per connection
 to bound unacknowledged object and outgoing keymap-FD churn; these
-compositor-driven replacements do not count. The keymap change is proven
+compositor-driven replacements do not count.
+
+A keyboard is told the seat's xkb state (`ei_keyboard.modifiers`: depressed,
+locked and latched modifiers and the layout group) right after it is added, and
+again whenever that state changes, as mutter does. This is where
+gnome-remote-desktop takes its Caps Lock and Num Lock state from. These updates
+replace no device and are not coalesced or counted against rebinding. Nothing
+typed at the lock screen is reported. The modifiers are proven through a genuine
+portal only in the remote-security lane's container (R-EIS-MODIFIERS, Caps
+Lock), and the other fields only by unit tests; neither on a booted Marlin image
+or with gnome-remote-desktop. The keymap change is proven
 through a genuine portal only in the remote-security lane's container
 (R-EIS-REFRESH), and output changes only by unit tests; neither on a booted
 Marlin image or with gnome-remote-desktop. The vendored reis 0.7.1 transport additionally fails
