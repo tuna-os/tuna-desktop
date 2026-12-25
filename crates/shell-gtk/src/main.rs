@@ -158,7 +158,6 @@ mod kbd_a11y;
 mod kbd_backlight;
 mod keybindings;
 mod keyring_dialog;
-mod keyring_exchange;
 mod keyring_prompter;
 mod launcher_entry;
 mod layout_mode;

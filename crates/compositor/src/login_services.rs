@@ -48,10 +48,12 @@ pub enum Service {
     ClipboardHistory,
     /// `org.tuna.Shell.Strip` (#2014).
     Strip,
+    /// `org.tuna.Shell.Identity` (#3174), on the DRM backend only.
+    ShellIdentity,
 }
 
 impl Service {
-    pub const ALL: [Service; 16] = [
+    pub const ALL: [Service; 17] = [
         Service::DisplayConfig,
         Service::MutterX11,
         Service::IdleMonitor,
@@ -68,6 +70,7 @@ impl Service {
         Service::IbusBridge,
         Service::ClipboardHistory,
         Service::Strip,
+        Service::ShellIdentity,
     ];
 
     /// The bus name it owns, or the helper's name.
@@ -89,6 +92,7 @@ impl Service {
             Service::IbusBridge => "tuna-ibus-bridge",
             Service::ClipboardHistory => "org.tuna.Shell.ClipboardHistory",
             Service::Strip => crate::strip_dbus::NAME,
+            Service::ShellIdentity => crate::shell_identity_dbus::NAME,
         }
     }
 
@@ -117,6 +121,7 @@ impl Service {
             Service::IbusBridge => Some("the login screen's input sources are XKB layouts"),
             Service::ClipboardHistory => Some("clipboard history is off on the login screen"),
             Service::Strip => Some("the login screen has no windows to script"),
+            Service::ShellIdentity => Some("the login screen changes no shares"),
         }
     }
 }
@@ -174,6 +179,7 @@ mod tests {
             Service::IbusBridge,
             Service::ClipboardHistory,
             Service::Strip,
+            Service::ShellIdentity,
         ] {
             assert!(!refused.runs(true), "{refused:?}");
         }
