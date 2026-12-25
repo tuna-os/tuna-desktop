@@ -150,7 +150,7 @@
 
 Added to v1 by the owner on 2026-11-16 ([ADR 0008](../adr/0008-v1-beta-track-and-release-scope.md) item 6, epic [#1164](https://github.com/tuna-os/tuna-desktop/issues/1164)).
 GNOME 51: gdm's greeter is `gnome-shell --mode=gdm` (`js/gdm/loginDialog.js`, `authPrompt.js`, `util.js` over libgdm's `GdmClient`/`UserVerifier`/`Greeter`), started as `org.gnome.Shell@gdm.service` in `gnome-session@gnome-login.target`.
-Every image still logs in through that GNOME Shell greeter (V-GREETER-LIST, V-GDM-LOGIN).
+Published images log in through that GNOME Shell greeter (V-GREETER-LIST, V-GDM-LOGIN) unless they ship the Tuna one, as `marlin:tuna` does on GDM 49 or newer from tuna-os/tunaos#6203; no published run has shown it yet.
 `tuna-compositor --greeter` with `tuna-greeter` ([greeter.md](../greeter.md)) shares the lock screen's AuthPrompt flow (P-LK-02) and passes `scripts/tuna-greeter-proof` nested only, from the source build (gtk-shell job) and from the installed `.deb`'s own `/usr/bin` binaries (journey job; both runs' gates must pass), against a GDM 51 and AccountsService mock on a private system bus: user list with AccountsService avatars and live add/remove, Not listed?, `gdm-password` with GDM's failure text and `allowed-failures`, the caps-lock warning, session type with GDM's default (Tuna), `StartSessionWhenReady` after `SessionOpened`, reconnecting when GDM closes the channel, greeter supervision and `READY=1`;
 multi-step auth (Back at step 2 resets softly);
 user switching (the logged-in ring, `OpenReauthenticationChannel` and GDM's switch, `AccessDenied` falling back to the greeter's channel);

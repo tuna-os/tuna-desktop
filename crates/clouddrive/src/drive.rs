@@ -675,6 +675,36 @@ impl Drive {
         *lock(&self.found_held) = Some(held);
     }
 
+    /// How many local files have content that is not known to be on the
+    /// remote: those that differ from their base or have none, such as new
+    /// files, conflict copies and held files. Waits for the running operation,
+    /// then asks the engine nothing and changes nothing. `None` if that cannot
+    /// be told: the folder or a file in it cannot be read, or the store was
+    /// [rejected](Self::rejected_store).
+    ///
+    /// What the [scan](Self::sync) leaves out, such as symlinks and temporary
+    /// files, is not counted.
+    pub fn unsynced_files(&self) -> Option<usize> {
+        let _operation = lock(&self.operation);
+        if self.rejected_store.is_some() || !self.tree.is_at(&self.root) {
+            return None;
+        }
+        let scan = self.tree.scan();
+        if !scan.problems.is_empty() {
+            return None;
+        }
+        let mut unsynced = 0;
+        for path in scan.files {
+            // `None`: deleted since the scan.
+            if let Some(local) = self.tree.digest(&path).ok()? {
+                let records = lock(&self.records);
+                let base = records.get(&path).and_then(|record| record.base.as_ref());
+                unsynced += usize::from(base.is_none_or(|base| base.digest != local));
+            }
+        }
+        Some(unsynced)
+    }
+
     /// Whether a file that is not on the remote has content to upload. One
     /// that cannot be read has not: syncing it gives the error.
     fn would_upload(&self, path: &RelPath) -> bool {

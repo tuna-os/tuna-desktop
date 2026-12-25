@@ -1624,6 +1624,8 @@ class ConfirmedPowerGates(unittest.TestCase):
             os.mkdir(os.path.join(out, "lifecycle"))
             serial = os.path.join(out, "serial.log")
             Path(serial).write_text("")
+            # gdm_login saves this; an older published image ships no Tuna greeter.
+            Path(out, "shipped-payload.json").write_text('{"payload_sha256": []}')
             if hang:
                 guest = SettingsPowerGuest(serial, fault, receipt)
                 guest.settings_app.hang = hang

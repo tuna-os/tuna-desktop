@@ -173,8 +173,8 @@
 #                        compositor and sampled at 0/75/150 ms; reopening it
 #                        on the same key replaces the close
 #   G-GREETER-TOOLTIP-CLOSE
-#                        a tooltip on the same layer, flipped above its
-#                        button, is retained as no menu and leaves no close
+#                        a tooltip on the same layer, below its button,
+#                        is retained as no menu and leaves no close
 #   G-GREETER-POWER      quick settings show the battery, the wired
 #                        connection and Suspend/Restart…/Power Off…;
 #                        Suspend and the end-session dialog's Power Off
@@ -1605,8 +1605,8 @@ a11y_menu F-osk-8
 pass G-GREETER-OSK "Screen Keyboard opened the prompt's keyboard (F-4-osk.png): 'dave' tapped on it began gdm-password for dave and 'osk' + Enter reached AnswerQuery (SHA-256 matches)"
 
 CURRENT_GATE=G-GREETER-TOOLTIP-CLOSE
-# The Accessibility button's tooltip: GTK asks for it below, and at the
-# bottom of the screen the compositor flips it above, where a popover stands.
+# The Accessibility button's tooltip: GTK asks for it below, and it opens
+# there, in the margin under the button, clear of the pointer.
 sleep 1
 dump F-tip-0
 read -r ax ay aw ah <<EOF
@@ -1625,20 +1625,20 @@ sleep 0.2
 xdotool mousemove --window "$WID" $((ax + aw / 2)) $((ay + ah / 2))
 sleep 1.5
 shot F-tip-shown
-tip_px="$(pixels_differ F-tip-before F-tip-shown $((ax + aw / 2 - 40)) $((ay - 30)) 80 26)"
-[ "$tip_px" -ge 100 ] || fail G-GREETER-TOOLTIP-CLOSE "no tooltip appeared above the button ($tip_px pixels changed)"
+tip_px="$(pixels_differ F-tip-before F-tip-shown $((ax + aw / 2 - 40)) $((ay + ah)) 80 14)"
+[ "$tip_px" -ge 100 ] || fail G-GREETER-TOOLTIP-CLOSE "no tooltip appeared below the button ($tip_px pixels changed)"
 cstate '.menu_close.retained == 0' 5 ||
     fail G-GREETER-TOOLTIP-CLOSE "the tooltip was retained as a menu: $(jq -c .menu_close "$CSTATE")"
 xdotool mousemove --window "$WID" $((WIDTH / 2)) 100
 sleep 1
 shot F-tip-gone
-tip_left="$(pixels_differ F-tip-before F-tip-gone $((ax + aw / 2 - 40)) $((ay - 30)) 80 26)"
+tip_left="$(pixels_differ F-tip-before F-tip-gone $((ax + aw / 2 - 40)) $((ay + ah)) 80 14)"
 [ "$tip_left" -lt 100 ] || fail G-GREETER-TOOLTIP-CLOSE "the tooltip did not go ($tip_left pixels differ)"
 cstate "(.menu_close.closing | length) == 0 and .menu_close.history == $history" 5 ||
     fail G-GREETER-TOOLTIP-CLOSE "a close was drawn for the tooltip: $(jq -c .menu_close "$CSTATE")"
 rm -f "$TUNA_ANIMATION_CLOCK"
 cstate '.animation_clock_manual | not' 10 || fail G-GREETER-TOOLTIP-CLOSE "real time did not resume"
-pass G-GREETER-TOOLTIP-CLOSE "the Accessibility button's tooltip, flipped above it ($tip_px pixels), was retained as no menu and went without a close"
+pass G-GREETER-TOOLTIP-CLOSE "the Accessibility button's tooltip, below it ($tip_px pixels), was retained as no menu and went without a close"
 
 CURRENT_GATE=G-GREETER-POWER
 dump F-power-0 --press "System"

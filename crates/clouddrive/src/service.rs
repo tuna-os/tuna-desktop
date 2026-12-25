@@ -475,6 +475,28 @@ impl Service {
         self.shared.signal_status(&self.emitter);
     }
 
+    /// Signals [how many files](Drive::unsynced_files) of a removed folder are
+    /// left unsynced. Counts on a thread of its own, after the drive's running
+    /// operation, and keeps the drive until then.
+    pub(crate) fn count_unsynced(&self, served: Arc<Served>) {
+        let emitter = self.emitter.clone();
+        let root = served.folder.root.clone();
+        let spawned = std::thread::Builder::new()
+            .name("clouddrive-count".into())
+            .spawn(move || {
+                let files = served.folder.drive.unsynced_files();
+                let files = files.and_then(|files| i64::try_from(files).ok());
+                let root = &served.folder.root;
+                let signal = CloudDrive::unsynced_counted(&emitter, root, files.unwrap_or(-1));
+                // Fails only when the bus is gone.
+                let _ = zbus::block_on(signal);
+            });
+        if spawned.is_err() {
+            let signal = CloudDrive::unsynced_counted(&self.emitter, &root, -1);
+            let _ = zbus::block_on(signal);
+        }
+    }
+
     /// Starts the thread that syncs a drive, until the alarm is stopped.
     fn start_worker(&self, served: &Arc<Served>, schedule: Schedule) -> io::Result<Arc<Alarm>> {
         let alarm = Arc::<Alarm>::default();
@@ -703,6 +725,16 @@ impl CloudDrive {
     /// than before.
     #[zbus(signal)]
     async fn held_files_changed(emitter: &SignalEmitter<'_>, root: &str) -> zbus::Result<()>;
+
+    /// The folder with this root was closed because its account was removed or
+    /// has Files switched off, and stays on disk. `files` is how many of its
+    /// files are not known to be on the server, or -1 if that cannot be told.
+    #[zbus(signal)]
+    async fn unsynced_counted(
+        emitter: &SignalEmitter<'_>,
+        root: &str,
+        files: i64,
+    ) -> zbus::Result<()>;
 
     #[zbus(signal)]
     async fn item_state_changed(
