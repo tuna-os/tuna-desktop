@@ -28,7 +28,10 @@ class NotifyCallbackContract(unittest.TestCase):
                          'TUNA_REQUIRE_NOTIFY_UI', 'DBUS_SESSION_BUS_ADDRESS',
                          'WAYLAND_DISPLAY', 'WAYLAND_SOCKET'):
             self.assertIn(required, fixture)
-        self.assertNotIn('dispatch_local_action(', fixture)
+        # The fixture presses real buttons to run an action. It may call the
+        # dispatcher itself only to check that a used-up action is refused.
+        refused = fixture.replace('assert!(!ui.dispatch_local_action(', '')
+        self.assertNotIn('dispatch_local_action(', refused)
         self.assertNotIn('drop_notice(', fixture)
         self.assertNotIn('thread::sleep', fixture)
         self.assertIn('fired.get(),\n                0,', fixture)
