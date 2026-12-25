@@ -269,16 +269,41 @@ def sample(log):
     if not surfaces:
         return ""
     most = max(set(surfaces), key=surfaces.count)
-    said = re.compile(rf"wl_surface[#@]{most}\.|wl_callback[#@]\d+\.done|syncobj|fifo|wl_buffer[#@]\d+\.release|presentation")
+    said = re.compile(rf"wl_surface[#@]{most}\.|wl_callback[#@]\d+\.done\([1-9]|_point\(|barrier|wl_buffer[#@]\d+\.release")
     lines = [line[:150] for line in log.splitlines() if said.search(line)]
     return "\n".join(lines[len(lines) // 2:][:90])
 
 
-def frames(name, compositor, shell, scale, settings=""):
+def slow(log):
+    """What the compositor did around frames that took two refreshes, from its own trace."""
+    said = re.findall(r"^.*tuna-grid-compositor: phase=(\w+) monotonic_us=(\d+) ?(.*)$", log, re.M)
+    said = [(phase, int(at), more) for phase, at, more in said]
+    ends = [i for i, (phase, _, _) in enumerate(said) if phase == "nested_submit_end"]
+    late = [i for before, i in zip(ends, ends[1:]) if 28000 < said[i][1] - said[before][1] < 40000]
+    apart = [0] * 11
+    for before, i in zip(ends, ends[1:]):
+        apart[min((said[i][1] - said[before][1]) // 5000, 10)] += 1
+    lines = [f"the compositor's own frames, in steps of 5 ms: {apart}"]
+    waits = [int(re.search(r"us=(\d+)", more)[1]) for phase, _, more in said if phase == "acquire"]
+    if waits:
+        waits.sort()
+        lines.append(f"{len(waits)} waits for the shell, {[waits[len(waits) * p // 100] for p in (10, 50, 90)]} us; "
+                     f"{sum(phase == 'held' for phase, _, _ in said)} held")
+    if late:
+        middle = late[len(late) // 2]
+        start = max(middle - 130, 0)
+        # A stage that takes no time says nothing.
+        for (_, then, _), (phase, at, more) in zip(said[start:middle + 60], said[start + 1:middle + 60]):
+            if at - then > 300 or phase in ("acquire", "held", "render_end", "nested_submit_end", "nested_repaint_skipped"):
+                lines.append(f"{(at - said[start][1]) / 1000:8.1f} +{(at - then) / 1000:.1f} {phase} {more}")
+    return "\n".join(lines)
+
+
+def frames(name, compositor, shell, scale, settings="", trace=False):
     with tempfile.TemporaryDirectory() as folder:
         log = Path(folder) / "frames"
         told = f"{settings}\nexport WAYLAND_DEBUG=client\nexec 2>{shlex.quote(str(log))}"
-        with started(name, compositor, shell, scale, told) as session:
+        with started(name, compositor, shell, scale, told, "export TUNA_GRID_TRACE=1" if trace else "") as session:
             time.sleep(5)
             for _ in range(2 * ROUNDS):
                 before = log.stat().st_size
@@ -286,6 +311,8 @@ def frames(name, compositor, shell, scale, settings=""):
                 time.sleep(1)
             if log.stat().st_size == before:
                 raise RuntimeError("the shell drew nothing")
+            session_log = session.dir / "session.log"
+            traced = slow(session_log.read_text(errors="replace")) if trace else ""
         text = log.read_text(errors="replace")
         apart = sorted(between(text))
     if len(apart) < 20:
@@ -293,17 +320,17 @@ def frames(name, compositor, shell, scale, settings=""):
     slots = [0] * 11
     for a in apart:
         slots[min(int(a / 5), 10)] += 1
-    return {**turns(text), "sample": sample(text), "slots": slots, "count": len(apart), "median": round(apart[len(apart) // 2], 1),
+    return {**turns(text), "sample": sample(text), "slow": traced, "slots": slots, "count": len(apart), "median": round(apart[len(apart) // 2], 1),
             "p95": round(apart[len(apart) * 95 // 100], 1),
             "late": round(100 * sum(a > LATE for a in apart) / len(apart), 1)}
 
 
 @contextlib.contextmanager
-def started(name, compositor, shell, scale, before=""):
-    """A session with the shell, whose program runs these lines first."""
+def started(name, compositor, shell, scale, before="", compositor_before=""):
+    """A session with the shell, whose programs run these lines first."""
     with tempfile.TemporaryDirectory() as bins:
         bins = Path(bins)
-        for program, text in (("Xvfb", XSERVER), ("tuna-compositor", PROGRAM.format("", compositor)),
+        for program, text in (("Xvfb", XSERVER), ("tuna-compositor", PROGRAM.format(compositor_before, compositor)),
                               ("tuna-shell-gtk", PROGRAM.format(before, shell))):
             (bins / program).write_text(text)
             (bins / program).chmod(0o755)
@@ -477,12 +504,12 @@ def main():
                 if name == "gtk" and mode:
                     continue
                 try:
-                    found = frames(name, compositor, shell, 1.0, f"export RUNE_PRESENT_MODE={mode}" if mode else "")
+                    found = frames(name, compositor, shell, 1.0, f"export RUNE_PRESENT_MODE={mode}" if mode else "", trace=not mode)
                 except Exception as error:
                     print(f"{name} {mode}: {error!r}")
                     continue
-                said = found.pop("sample")
-                print(f"## {name} {mode or 'as it is'}: {found}\n{said if mode != 'immediate' else ''}")
+                sampled, traced = found.pop("sample"), found.pop("slow")
+                print(f"## {name} {mode or 'as it is'}: {found}\n{traced}\n{sampled if mode == '' else ''}")
     for failure in failures:
         print(f"gpu: {failure}", file=sys.stderr)
     return bool(failures)

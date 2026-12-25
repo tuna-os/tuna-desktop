@@ -6,6 +6,7 @@ name: Runa on a GPU
 # an ordinary runner. Mesa draws with the CPU, so this finds faults and says nothing about speed.
 # Then, in a session without a display, Runa with Tuna Settings, with a screen reader's eyes, on
 # a computer without Vulkan, with extensions, and its password dialogs, permissions and lock screen.
+# And runa/speech, with Orca itself.
 #
 # By hand: speed, on the GPU of karnataka in tuna-os/cluster. Its runner refuses everything but a
 # dispatch of this file, so a pull request's code never gets there. GitHub needs this file on main
@@ -125,134 +126,324 @@ jobs:
           merge-multiple: true
           path: bin
       - run: scripts/ci-apt-get update && scripts/ci-apt-get install -y --no-install-recommends xwayland mesa-vulkan-drivers libgl1-mesa-dri xvfb xdotool scrot dbus dbus-x11 dconf-gsettings-backend dconf-service libglib2.0-bin at-spi2-core python3-gi gir1.2-atspi-2.0 python3-pil adwaita-icon-theme gsettings-desktop-schemas libnotify-bin gnome-settings-daemon-common gnome-shell-common mutter-common pipewire wireplumber gstreamer1.0-tools gstreamer1.0-pipewire gstreamer1.0-plugins-base gstreamer1.0-plugins-good ffmpeg gnome-calculator gir1.2-gtk-4.0 gir1.2-adw-1 gvfs libpam-wrapper xdg-dbus-proxy jq sway grim locales ibus gir1.2-ibus-1.0 fonts-inter libadwaita-1-0 libgtk-4-1 libgweather-4-0t64 libpipewire-0.3-0t64 libseat1 libinput10 libgbm1 libegl1 libpam0g libxkbcommon-x11-0 python3-pyatspi gcc libc6-dev libpam0g-dev libglib2.0-dev pkg-config
-      - run: /usr/bin/python3 scripts/lib/runa-parity-tests.py
-      - run: /usr/bin/python3 scripts/lib/runa-gpu-tests.py
+      - name: The parity list
+        run: |
+          mkdir -p session-report; s=0
+          /usr/bin/python3 scripts/lib/runa-parity-tests.py >session-report/parity.log 2>&1 || s=$?
+          cat session-report/parity.log; exit "$s"
+      - name: The GPU measurement's statistics
+        if: '!cancelled()'
+        run: |
+          mkdir -p session-report; s=0
+          /usr/bin/python3 scripts/lib/runa-gpu-tests.py >session-report/gpu-tests.log 2>&1 || s=$?
+          cat session-report/gpu-tests.log; exit "$s"
       - run: chmod +x bin/tuna-compositor bin/tuna-shell-gtk bin/tuna-ibus-bridge bin/runa-tuna bin/tuna-settings bin/tuna-ext* bin/tuna-dictation-engine bin/examples/*
       - name: Without Vulkan
         env: &programs
           LD_LIBRARY_PATH: ${{ github.workspace }}/bin
-        run: /usr/bin/python3 runa/fallback bin bin/runa-tuna
+        run: |
+          mkdir -p session-report; s=0
+          /usr/bin/python3 runa/fallback bin bin/runa-tuna >session-report/fallback.log 2>&1 || s=$?
+          cat session-report/fallback.log; exit "$s"
       - name: With Tuna Settings
         if: '!cancelled()'
         env: *programs
-        run: runa/settings bin bin/runa-tuna
+        run: |
+          mkdir -p session-report; s=0
+          runa/settings bin bin/runa-tuna >session-report/settings.log 2>&1 || s=$?
+          cat session-report/settings.log; exit "$s"
       - name: By role, name and keyboard
         if: '!cancelled()'
         env: *programs
-        run: runa/accessible bin bin/runa-tuna
+        run: |
+          mkdir -p session-report; s=0
+          runa/accessible bin bin/runa-tuna >session-report/accessible.log 2>&1 || s=$?
+          cat session-report/accessible.log; exit "$s"
       - name: Asked by other programs
         if: '!cancelled()'
         env: *programs
-        run: runa/programs bin bin/runa-tuna
+        run: |
+          mkdir -p session-report; s=0
+          runa/programs bin bin/runa-tuna >session-report/programs.log 2>&1 || s=$?
+          cat session-report/programs.log; exit "$s"
       - name: Quick settings and their services
         if: '!cancelled()'
         env: *programs
-        run: runa/controls bin bin/runa-tuna
+        run: |
+          mkdir -p session-report; s=0
+          runa/controls bin bin/runa-tuna >session-report/controls.log 2>&1 || s=$?
+          cat session-report/controls.log; exit "$s"
       - name: What it tells by itself
         if: '!cancelled()'
         env: *programs
-        run: runa/notices bin bin/runa-tuna
+        run: |
+          mkdir -p session-report; s=0
+          runa/notices bin bin/runa-tuna >session-report/notices.log 2>&1 || s=$?
+          cat session-report/notices.log; exit "$s"
       - name: Extensions
         if: '!cancelled()'
         env: *programs
-        run: runa/extensions bin bin/runa-tuna bin
+        run: |
+          mkdir -p session-report; s=0
+          runa/extensions bin bin/runa-tuna bin >session-report/extensions.log 2>&1 || s=$?
+          cat session-report/extensions.log; exit "$s"
       - name: What extensions hear and mark, and the window they are managed in
         if: '!cancelled()'
         env: *programs
-        run: runa/marks bin bin/runa-tuna bin
+        run: |
+          mkdir -p session-report; s=0
+          runa/marks bin bin/runa-tuna bin >session-report/marks.log 2>&1 || s=$?
+          cat session-report/marks.log; exit "$s"
       - name: Dictation
         if: '!cancelled()'
         env: *programs
-        run: runa/dictation bin bin/runa-tuna bin/tuna-dictation-engine
+        run: |
+          mkdir -p session-report; s=0
+          runa/dictation bin bin/runa-tuna bin/tuna-dictation-engine >session-report/dictation.log 2>&1 || s=$?
+          cat session-report/dictation.log; exit "$s"
       - name: With an image's defaults
         if: '!cancelled()'
         env: *programs
-        run: runa/defaults bin bin/runa-tuna
+        run: |
+          mkdir -p session-report; s=0
+          runa/defaults bin bin/runa-tuna >session-report/defaults.log 2>&1 || s=$?
+          cat session-report/defaults.log; exit "$s"
       # On release builds too: Rust 1.97 to 1.99 compiled one that granted what the user denied.
       - name: Passwords and permission
         if: '!cancelled()'
         env: *programs
-        run: runa/prompts bin bin/runa-tuna
+        run: |
+          mkdir -p session-report; s=0
+          runa/prompts bin bin/runa-tuna >session-report/prompts.log 2>&1 || s=$?
+          cat session-report/prompts.log; exit "$s"
       - name: Lock screen
         if: '!cancelled()'
         env: *programs
-        run: runa/locks bin bin/runa-tuna
+        run: |
+          mkdir -p session-report; s=0
+          runa/locks bin bin/runa-tuna >session-report/locks.log 2>&1 || s=$?
+          cat session-report/locks.log; exit "$s"
       - name: The other ways to unlock
         if: '!cancelled()'
         env: *programs
-        run: runa/lock-options bin bin/runa-tuna
+        run: |
+          mkdir -p session-report; s=0
+          runa/lock-options bin bin/runa-tuna >session-report/lock-options.log 2>&1 || s=$?
+          cat session-report/lock-options.log; exit "$s"
       - name: Notifications, menus and the keyboard of the lock screen
         if: '!cancelled()'
         env: *programs
-        run: runa/lock-parts bin bin/runa-tuna
+        run: |
+          mkdir -p session-report; s=0
+          runa/lock-parts bin bin/runa-tuna >session-report/lock-parts.log 2>&1 || s=$?
+          cat session-report/lock-parts.log; exit "$s"
       - name: Passwords beside an input method
         if: '!cancelled()'
         env: *programs
-        run: runa/methods bin bin/runa-tuna
+        run: |
+          mkdir -p session-report; s=0
+          runa/methods bin bin/runa-tuna >session-report/methods.log 2>&1 || s=$?
+          cat session-report/methods.log; exit "$s"
       - name: When it locks, and what an administrator allows
         if: '!cancelled()'
         env: *programs
-        run: runa/policy bin bin/runa-tuna
+        run: |
+          mkdir -p session-report; s=0
+          runa/policy bin bin/runa-tuna >session-report/policy.log 2>&1 || s=$?
+          cat session-report/policy.log; exit "$s"
       - name: Switching users, and what a restart asks
         if: '!cancelled()'
         env: *programs
-        run: runa/leaving bin bin/runa-tuna
+        run: |
+          mkdir -p session-report; s=0
+          runa/leaving bin bin/runa-tuna >session-report/leaving.log 2>&1 || s=$?
+          cat session-report/leaving.log; exit "$s"
       - name: Recording the screen
         if: '!cancelled()'
         env: *programs
-        run: runa/recording bin bin/runa-tuna
+        run: |
+          mkdir -p session-report; s=0
+          runa/recording bin bin/runa-tuna >session-report/recording.log 2>&1 || s=$?
+          cat session-report/recording.log; exit "$s"
       - name: Aids of the pointer and keyboard, sensors, and an input method's menu
         if: '!cancelled()'
         env: *programs
-        run: runa/aids bin bin/runa-tuna
+        run: |
+          mkdir -p session-report; s=0
+          runa/aids bin bin/runa-tuna >session-report/aids.log 2>&1 || s=$?
+          cat session-report/aids.log; exit "$s"
       - name: The accessible tree beside GNOME's
         if: '!cancelled()'
         env: *programs
-        run: runa/tree bin bin/runa-tuna
+        run: |
+          mkdir -p session-report; s=0
+          runa/tree bin bin/runa-tuna >session-report/tree.log 2>&1 || s=$?
+          cat session-report/tree.log; exit "$s"
       - name: A monitor unplugged and plugged in again
         if: '!cancelled()'
         env: *programs
-        run: runa/monitors bin/runa-tuna bin/examples/lock-says
+        run: |
+          mkdir -p session-report; s=0
+          runa/monitors bin/runa-tuna bin/examples/lock-says >session-report/monitors.log 2>&1 || s=$?
+          cat session-report/monitors.log; exit "$s"
       - name: Docks on several monitors
         if: '!cancelled()'
         env: *programs
-        run: runa/docks bin/runa-tuna bin/examples/lock-says
+        run: |
+          mkdir -p session-report; s=0
+          runa/docks bin/runa-tuna bin/examples/lock-says >session-report/docks.log 2>&1 || s=$?
+          cat session-report/docks.log; exit "$s"
       - name: Fonts, icons and colours of the settings
         if: '!cancelled()'
         env: *programs
-        run: runa/looks bin bin/runa-tuna
+        run: |
+          mkdir -p session-report; s=0
+          runa/looks bin bin/runa-tuna >session-report/looks.log 2>&1 || s=$?
+          cat session-report/looks.log; exit "$s"
       - name: From right to left
         if: '!cancelled()'
         env: *programs
-        run: runa/mirrored bin bin/runa-tuna
+        run: |
+          mkdir -p session-report; s=0
+          runa/mirrored bin bin/runa-tuna >session-report/mirrored.log 2>&1 || s=$?
+          cat session-report/mirrored.log; exit "$s"
       - name: Words suggested on the on-screen keyboard, and where not
         if: '!cancelled()'
         env: *programs
-        run: runa/suggestions bin bin/runa-tuna
+        run: |
+          mkdir -p session-report; s=0
+          runa/suggestions bin bin/runa-tuna >session-report/suggestions.log 2>&1 || s=$?
+          cat session-report/suggestions.log; exit "$s"
       - name: What settings, keys and clicks do
         if: '!cancelled()'
         env: *programs
-        run: runa/effects bin bin/runa-tuna
+        run: |
+          mkdir -p session-report; s=0
+          runa/effects bin bin/runa-tuna >session-report/effects.log 2>&1 || s=$?
+          cat session-report/effects.log; exit "$s"
       - name: How surfaces move
         if: '!cancelled()'
         env: *programs
-        run: runa/motion bin bin/runa-tuna
+        run: |
+          mkdir -p session-report; s=0
+          runa/motion bin bin/runa-tuna >session-report/motion.log 2>&1 || s=$?
+          cat session-report/motion.log; exit "$s"
       - name: Screen time, breaks, and the microphone and camera switches
         if: '!cancelled()'
         env: *programs
-        run: runa/wellbeing bin bin/runa-tuna
+        run: |
+          mkdir -p session-report; s=0
+          runa/wellbeing bin bin/runa-tuna >session-report/wellbeing.log 2>&1 || s=$?
+          cat session-report/wellbeing.log; exit "$s"
       - name: The time a parent allows
         if: '!cancelled()'
         env: *programs
-        run: runa/parent bin bin/runa-tuna
+        run: |
+          mkdir -p session-report; s=0
+          runa/parent bin bin/runa-tuna >session-report/parent.log 2>&1 || s=$?
+          cat session-report/parent.log; exit "$s"
       - name: The scrolling layout, its tour, and the coding agent's key
         if: '!cancelled()'
         env: *programs
-        run: runa/scrolling bin bin/runa-tuna
+        run: |
+          mkdir -p session-report; s=0
+          runa/scrolling bin bin/runa-tuna >session-report/scrolling.log 2>&1 || s=$?
+          cat session-report/scrolling.log; exit "$s"
       - name: A finger on the app grid
         if: '!cancelled()'
         env: *programs
-        run: runa/touch bin bin/runa-tuna
+        run: |
+          mkdir -p session-report; s=0
+          runa/touch bin bin/runa-tuna >session-report/touch.log 2>&1 || s=$?
+          cat session-report/touch.log; exit "$s"
+      - name: What failed
+        if: failure()
+        run: grep -rH 'FAIL' session-report || true
+      - if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: runa-session-report
+          path: session-report
+          retention-days: 7
+          if-no-files-found: ignore
+
+  # What Orca says of Runa (#2562), with the Orca of ci.yml's orca-speech job: its steps are
+  # held to that job's by scripts/lib/ci-select-workflows-tests.py.
+  speech:
+    needs: build
+    if: github.event_name != 'workflow_dispatch'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          pattern: runa-gpu-bin-*
+          merge-multiple: true
+          path: bin
+      # speech-dispatcher-espeak-ng: see the comment in ci.yml's orca-speech job. python3-yaml:
+      # for the package factory below.
+      - run: scripts/ci-apt-get update && scripts/ci-apt-get install -y --no-install-recommends at-spi2-core xvfb xdotool jq dbus dbus-x11 libglib2.0-bin libglib2.0-dev-bin python3-gi python3-yaml gir1.2-atspi-2.0 gir1.2-gtk-4.0 libnotify-bin speech-dispatcher speech-dispatcher-espeak-ng xwayland mesa-vulkan-drivers libgl1-mesa-dri dconf-gsettings-backend dconf-service adwaita-icon-theme gsettings-desktop-schemas gnome-settings-daemon-common gnome-shell-common mutter-common fonts-inter libadwaita-1-0 libgtk-4-1 libgweather-4-0t64 libpipewire-0.3-0t64 libseat1 libinput10 libgbm1 libegl1 libpam0g libxkbcommon-x11-0
+      - run: command -v glib-compile-schemas
+      - name: Build and install pinned native Orca
+        shell: bash
+        run: |
+          set -euo pipefail
+          factory_commit=9883240df2616f88cfc27974087a829b5eb79a43
+          factory=$(mktemp -d "$RUNNER_TEMP/orca-factory.XXXXXX")
+          artifacts="$GITHUB_WORKSPACE/speech-report"
+          mkdir -p "$artifacts"
+          receipt="$artifacts/native-orca-package.txt"
+          GIT_TERMINAL_PROMPT=0 git -c credential.helper= -c core.askPass= clone --no-checkout \
+            https://github.com/tuna-os/tunaos-packages.git "$factory/source"
+          git -C "$factory/source" checkout --detach "$factory_commit"
+          test "$(git -C "$factory/source" rev-parse HEAD)" = "$factory_commit"
+          source_date_epoch=$(git -C "$factory/source" log -1 --format=%at -- packages/orca)
+          [[ "$source_date_epoch" =~ ^[0-9]+$ ]]
+          printf 'factory_commit=%s\nSOURCE_DATE_EPOCH=%s\n' \
+            "$factory_commit" "$source_date_epoch" > "$receipt"
+          (
+            cd "$factory/source"
+            env CELL_ID=tideforge-orca-ubuntu-amd64 ENGINE=tideforge TARGET=ubuntu \
+              ARCHITECTURE=amd64 FORMAT=deb RECIPE=packages/orca/package.yaml \
+              IMAGE=docker.io/library/ubuntu:26.04 OUT_DIR="$factory/output" \
+              SOURCE_DATE_EPOCH="$source_date_epoch" bash scripts/run-package-factory-cell.sh
+          ) 2>&1 | tee "$artifacts/native-orca-factory.log"
+          shopt -s nullglob
+          debs=("$factory/output/artifacts"/orca_*_all.deb)
+          test "${#debs[@]}" -eq 1
+          deb="${debs[0]}"
+          test "$(dpkg-deb -f "$deb" Package)" = orca
+          test "$(dpkg-deb -f "$deb" Version)" = 50.3-0ubuntu0.1+tuna1
+          test "$(dpkg-deb -f "$deb" Architecture)" = all
+          sha256sum "$deb" >> "$receipt"
+          dpkg-deb -f "$deb" Package Version Architecture >> "$receipt"
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 \
+            -o Acquire::https::Timeout=20 install -y --no-install-recommends "$deb"
+          test "$(dpkg-query -W -f='${Status}' orca)" = 'install ok installed'
+          test "$(dpkg-query -W -f='${Version}' orca)" = 50.3-0ubuntu0.1+tuna1
+          app_script=/usr/lib/python3/dist-packages/orca/scripts/apps/tuna-shell-gtk/script.py
+          test -f "$app_script"
+          ownership=$(dpkg-query -S "$app_script")
+          test "$ownership" = "orca: $app_script"
+          dpkg-query -W -f='${Package} ${Version} ${Architecture} ${Status}\n' orca >> "$receipt"
+          printf '%s\n' "$ownership" >> "$receipt"
+      - run: chmod +x bin/tuna-compositor bin/tuna-shell-gtk bin/tuna-ibus-bridge bin/runa-tuna bin/tuna-settings bin/examples/*
+      - run: runa/speech bin bin/runa-tuna speech-report
+        env:
+          LD_LIBRARY_PATH: ${{ github.workspace }}/bin
+      - if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: runa-speech-report
+          path: |
+            speech-report/*.log
+            speech-report/*.txt
+            speech-report/speechd
+          retention-days: 7
+          if-no-files-found: ignore
 
   gpu:
     needs: build

@@ -49,6 +49,8 @@ hides() { local all; all=$(agent snapshot) && ! grep -qF -- "$1" <<<"$all"; }
 recorder() { [ "$(tail -n 1 "$work/recorder")" = "$1" ]; }
 typed() { [ "$(cat "$work/typed")" = "$1" ]; }
 asked() { [ "$(wc -l <"$work/asked")" = "$1" ]; }
+# `xdotool key F9` taps Alt around the press, so the key is tapped by its keycode.
+f9() { agent run sh -c "exec \"\$0\" \"\$1\" \"\$DISPLAY\" ffc6" "$python" "$root/scripts/lib/xkeycode-tap.py" >/dev/null; }
 shot() { [ -z "${SHOTS:-}" ] || agent screenshot "$SHOTS/$1.png" >/dev/null; }
 
 # As pw-record: a WAV file, complete once it is interrupted.
@@ -138,14 +140,14 @@ sleep 2
 recorder recording || fail "it goes on after the menu closed"
 echo "ok: also after the menu closed"
 shot dictation-listening
-agent key F9 >/dev/null
+f9
 check "F9 ends the recording" recorder stopped
 check "and sends it, once" asked 1
 typed "" || fail "nothing is typed before the answer"
 touch "$work/answer"
 check "what was said is typed into the app" typed "hello from tuna"
 
-agent key F9 >/dev/null
+f9
 check "F9 records too" recorder recording
 agent key Escape >/dev/null
 check "Escape ends that" recorder stopped
@@ -153,7 +155,7 @@ sleep 1
 { asked 1 && typed "hello from tuna"; } || fail "it is thrown away"
 echo "ok: and throws it away"
 
-agent key F9 >/dev/null
+f9
 check "it records again" recorder recording
 open_menu
 check "opening the menu takes the keyboard from the field, which ends it too" recorder stopped
@@ -165,7 +167,7 @@ echo "ok: that isn't sent either"
 
 agent run gsettings set org.tuna.dictation endpoint "http://speech.example/v1"
 before=$(wc -l <"$work/recorder")
-agent key F9 >/dev/null
+f9
 check "a server that isn't this computer is refused, and the user told" shows "off this computer"
 shot dictation-refused
 [ "$(wc -l <"$work/recorder")" = "$before" ] || fail "nothing is recorded for it"
