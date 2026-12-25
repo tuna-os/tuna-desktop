@@ -189,6 +189,7 @@ class Run(unittest.TestCase):
                     run_picker_teardown=lambda lane: ['x11 caller-exit: unmeasured'],
                     run_capture_lock=lambda lane: ['lock-revokes: failed'],
                     run_capture_screenshot=lambda lane: ['escape: failed'],
+                    run_capture_pick_color=lambda lane: ['pick: failed'],
                     run_remote_lock=lambda lane: ['stays-revoked: failed'],
                     run_shortcuts=lambda lane: [],
                     run_switch_monitor=lambda lane: ['Mirror never applied'],
@@ -205,10 +206,11 @@ class Run(unittest.TestCase):
             app.run(guest, lambda: guest, out, lambda gate, ok, desc: recorded.append((gate, ok, desc)), 'unused')
         self.assertEqual([gate for gate, _, _ in recorded], list(app.GATES))
         self.assertIn(('V-INTROSPECT-X11', False, 'no X11 window'), recorded)
-        self.assertEqual(recorded[-20], ('V-PICKER-FLATPAK', False, 'OpenFile accept: no grant'))
-        self.assertEqual(recorded[-19], ('V-PICKER-TEARDOWN', False, 'x11 caller-exit: unmeasured'))
-        self.assertEqual(recorded[-18], ('V-CAPTURE-LOCK', False, 'lock-revokes: failed'))
-        self.assertEqual(recorded[-17], ('V-CAPTURE-SCREENSHOT', False, 'escape: failed'))
+        self.assertEqual(recorded[-21], ('V-PICKER-FLATPAK', False, 'OpenFile accept: no grant'))
+        self.assertEqual(recorded[-20], ('V-PICKER-TEARDOWN', False, 'x11 caller-exit: unmeasured'))
+        self.assertEqual(recorded[-19], ('V-CAPTURE-LOCK', False, 'lock-revokes: failed'))
+        self.assertEqual(recorded[-18], ('V-CAPTURE-SCREENSHOT', False, 'escape: failed'))
+        self.assertEqual(recorded[-17], ('V-CAPTURE-PICK-COLOR', False, 'pick: failed'))
         self.assertEqual(recorded[-16], ('V-REMOTE-LOCK', False, 'stays-revoked: failed'))
         self.assertEqual(recorded[-15][0:2], ('V-GLOBAL-SHORTCUTS', True))
         self.assertEqual(recorded[-14], ('V-SWITCH-MONITOR', False, 'Mirror never applied'))
@@ -4683,6 +4685,133 @@ class CaptureScreenshot(unittest.TestCase):
             probe['screenshot_request']('pixels', '0' * 16)
             self.assertIn('--screenshot-pixels', probe['as_user'].call_args.args)
             self.assertFalse(shot.exists())
+
+
+class ColorPickGuest(ScreenshotGuest):
+    """The portal's PickColor request and the shell's color picker: a click
+    gives the screen's color there, Escape and a lock cancel."""
+
+    def __init__(self, fault=None):
+        super().__init__(fault)
+        self.left, self.asked = [], 0
+
+    def pointer_event(self, events):
+        for event in events:
+            data = event['data']
+            if event['type'] == 'abs':
+                super().pointer_event([event])
+            elif data['down'] and self.mapped:
+                self.mapped = False
+                x, y = self.pointer
+                if self.fault == 'wrong color':
+                    x, y = 5, 5
+                if self.fault == 'leftover picture':
+                    self.left = ['output-0.png']
+                self.pick(0, [channel / 255 for channel in self.screen(x, y)])
+
+    def pick(self, code, color=None):
+        if self.waiting in self.clients:
+            self.clients[self.waiting].update(response=code, color=color)
+        self.waiting = None
+
+    def screen(self, x, y):
+        if self.fault == 'alike points':
+            return (40, 40, 40)
+        return super().screen(x, y)
+
+    def keys(self, *codes):
+        if self.mapped and codes == ('esc',) and self.fault != 'ignores escape':
+            self.mapped = False
+            if self.fault == 'color after escape':
+                self.pick(0, [0, 0, 0])
+            else:
+                self.pick(2 if self.fault == 'escape answers 2' else 1)
+
+    def run(self, action, *args, timeout=60):
+        if action == 'app-screenshot-request-pick':
+            self.asked += 1
+            self.clients[args[0]] = {'handle': '/request', 'response': None, 'color': None, 'error': None}
+            self.waiting = args[0]
+            if self.locked:
+                self.mapped = self.fault == 'picker over the lock screen'
+                self.pick(0, [1, 1, 1]) if self.fault == 'color while locked' else self.pick(2)
+            elif self.fault == 'never maps':
+                pass
+            else:
+                self.mapped = True
+                if self.fault == 'early answer':
+                    self.pick(0, [1, 0, 1])
+            return dict(self.clients[args[0]])
+        if action == 'app-screenshot-request-outputs':
+            return {'names': list(self.left)}
+        if action == 'lock-session':
+            self.locked = self.fault != 'never locks'
+            if self.locked and self.fault != 'picker survives lock':
+                self.mapped = False
+                self.pick(0, [1, 1, 1]) if self.fault == 'color after lock' else self.pick(1)
+            return {}
+        return super().run(action, *args, timeout=timeout)
+
+
+class CapturePickColor(unittest.TestCase):
+    """V-CAPTURE-PICK-COLOR: the portal's color picker on the image."""
+    SOURCE = CaptureScreenshot.SOURCE
+
+    def play(self, fault=None):
+        clock = Clock()
+        guest = ColorPickGuest(fault)
+        with tempfile.TemporaryDirectory() as out, mock.patch.object(app, 'time', clock):
+            lane = app.Lane(guest, lambda: guest, out, None, 'unix:path=/unused')
+            failures = lane.run_capture_pick_color()
+            lane.close()
+            evidence = json.loads((Path(out) / 'app-integration/capture-pick-color.json').read_text())
+        return failures, evidence, guest
+
+    def test_a_click_picks_the_color_under_it(self):
+        failures, evidence, guest = self.play()
+        self.assertEqual(failures, [])
+        self.assertEqual([(row['case'], row['result']) for row in evidence['cases']],
+                         [(case, 'passed') for case in app.PICK_COLOR_CASES])
+        self.assertEqual([pick['screen'] for pick in evidence['pick']['picks']], [[255, 0, 255], [0, 255, 0]])
+        self.assertEqual(guest.asked, 5)
+        self.assertEqual((guest.clients, guest.locked, guest.mapped, guest.windows), ({}, False, False, {}))
+
+    def test_each_broken_contract_fails_its_case_and_leaves_nothing_behind(self):
+        for fault, case, message in (
+                ('never maps', 'pick', 'never mapped'),
+                ('early answer', 'pick', 'before'),
+                ('wrong color', 'pick', 'but the screen has'),
+                ('alike points', 'pick', 'look alike'),
+                ('leftover picture', 'pick', 'left behind'),
+                ('escape answers 2', 'escape', 'answered 2'),
+                ('color after escape', 'escape', 'returned the color'),
+                ('never locks', 'lock-closes', 'never locked'),
+                ('picker survives lock', 'lock-closes', 'left the color picker open'),
+                ('color after lock', 'lock-closes', 'returned the color'),
+                ('picker over the lock screen', 'locked', 'showed the color picker'),
+                ('color while locked', 'locked', 'returned the color')):
+            with self.subTest(fault):
+                failures, evidence, guest = self.play(fault)
+                rows = {row['case']: row for row in evidence['cases']}
+                self.assertEqual(rows[case]['result'], 'failed', rows)
+                self.assertIn(message, rows[case]['reason'])
+                self.assertIn(f'{case}: failed', '; '.join(failures))
+                self.assertIn(f'capture-pick-color-{case}-failure.png', guest.frames)
+                self.assertEqual((guest.clients, guest.locked, guest.windows), ({}, False, {}))
+
+    def test_a_picker_that_ignores_escape_is_reported_by_the_cleanup(self):
+        failures, _, _ = self.play('ignores escape')
+        self.assertIn('cleanup: the screenshot UI never closed on Escape', '; '.join(failures))
+
+    # The guest's side.
+    def test_only_the_pictures_left_in_the_users_runtime_directory_are_listed(self):
+        probe = CaptureLock.probe(self)
+        with tempfile.TemporaryDirectory() as directory:
+            probe['screenshot_outputs_dir'] = lambda: Path(directory) / 'tuna-screenshot-outputs'
+            self.assertEqual(probe['screenshot_request']('outputs'), {'names': []})
+            (Path(directory) / 'tuna-screenshot-outputs').mkdir()
+            (Path(directory) / 'tuna-screenshot-outputs/output-0.png').write_bytes(b'png')
+            self.assertEqual(probe['screenshot_request']('outputs'), {'names': ['output-0.png']})
 
 
 class RemoteLock(unittest.TestCase):

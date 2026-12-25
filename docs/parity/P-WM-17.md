@@ -10,6 +10,8 @@
 
 - cargo:scroll_view_offset_is_restored_per_workspace
 - cargo:each_workspace_strip_keeps_its_own_drawn_view
+- cargo:strip_columns_keep_one_owner_and_follow_the_primary
+- cargo:strip_sticky_column_stays_put_while_another_strip_shows_and_scrolls
 - proof:G-SCROLL-WORKSPACE-VIEW
 - proof:G-SCROLL-VERTICAL-SLIDE
 - proof:G-SCROLL-SWIPE
@@ -53,4 +55,4 @@ The desktop proof runs the workspace-view regression.
 Each strip also has its own drawn position and animation, so a switch does not slide one workspace's view in from another's, and a strip left mid-animation settles (part of `docs/adr/0019-scroll-mode-output-model.md` slice 3).
 Key, wheel and vertical-swipe switches slide vertically by the output's height plus a tenth; a sideways workspace swipe keeps GNOME's sideways slide (`docs/adr/0016-scroll-mode-vertical-workspaces.md`).
 A vertical desktop swipe takes niri's 300 touchpad units per workspace, a sideways one GNOME's 400.
-The strip, its edge preview included, is on the primary output wherever that output is, and its view moves with the columns to a new primary (`docs/adr/0019-scroll-mode-output-model.md` slice 1). H-SCROLL-ORIGIN shows it on three vkms connectors with B primary to the right of A. A strip column and its dialogs are drawn and take input only on the primary, and do not count as windows of the output their rectangle reaches (slice 2); H-SCROLL-CLIP shows that a click there does not focus them. Other outputs have no strip of their own yet.
+The strip, its edge preview included, is on the primary output wherever that output is, and its view moves with the columns to a new primary (`docs/adr/0019-scroll-mode-output-model.md` slice 1). H-SCROLL-ORIGIN shows it on three vkms connectors with B primary to the right of A. A strip column and its dialogs are drawn and take input only on the primary, and do not count as windows of the output their rectangle reaches (slice 2); H-SCROLL-CLIP shows that a click there does not focus them. Each column stores the output that owns it, one for all its members and their dialogs, and it is laid out, clipped and hit-tested from that output; every column is still the primary's, through a change of primary and with every output unplugged (part of slice 3). Other outputs have no strip of their own yet.

@@ -6479,8 +6479,13 @@ cast_differing() {
 # cast_region PICTURE W H X Y OUT: that part of a video's last frame, or of a
 # still picture, raw gray.
 cast_region() {
-    ffmpeg -nostdin -loglevel error -i "$1" -vf "crop=$2:$3:$4:$5,format=gray" -f rawvideo - |
-        tail -c $(($2 * $3)) >"$6"
+    # Every frame to a file, then the last from it: uutils tail (Ubuntu
+    # 26.04) can give more than asked from a pipe. A failed decode leaves a
+    # short crop, which pointer_compare names.
+    : >"$6.all"
+    ffmpeg -nostdin -loglevel error -i "$1" -vf "crop=$2:$3:$4:$5,format=gray" -f rawvideo -y "$6.all" || true
+    tail -c $(($2 * $3)) "$6.all" >"$6"
+    rm -f "$6.all"
 }
 # pointer_toggle GATE on|off TREE: turn Show Pointer so in the open screenshot
 # UI, whose accessible tree TREE holds.

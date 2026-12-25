@@ -22,6 +22,7 @@ import json
 import pathlib
 import subprocess
 import sys
+import struct
 import tempfile
 import threading
 import time
@@ -637,6 +638,9 @@ def node(role, name, depth, extents=(0, 0, 0, 0)):
 FORMATS_ROW_EXTENTS, GERMANY_EXTENTS, SELECT_EXTENTS = [333, 231, 558, 54], [129, 294, 133, 18], [800, 10, 60, 34]
 UNLOCK_EXTENTS, ADD_PRINTER_EXTENTS = [869, 46, 30, 34], [533, 460, 159, 44]
 REGION_NAMES = {"": "United States", "de_DE.UTF-8": "Germany"}
+# The Add Printer dialog as ci run 51782434998 dumped it, trimmed; its own window.
+SEARCH_EXTENTS, PAGE_EXTENTS, ADD_EXTENTS = [0, 432, 456, 34], [0, 46, 480, 386], [382, 0, 85, 34]
+FAKE_ADDRESS, FAKE_QUEUE = "127.0.0.1:8631", "tuna-loopback"
 
 
 class SettingsNetwork(unittest.TestCase):
@@ -771,6 +775,7 @@ class World:
         # org.gnome.system.locale region, Settings' Formats chooser and its printers panel.
         self.region, self.region_saved, self.chooser, self.picked, self.row_clicks = "", None, False, "", 0
         self.unlocked, self.add_dialog, self.password, self.printer_clicks = False, False, "", []
+        self.entry_active, self.address, self.row_selected, self.queues = False, "", False, {}
 
     def region_probe(self, sub):
         if sub == "start":
@@ -794,14 +799,18 @@ class World:
     def printers_probe(self, sub):
         if sub == "release":
             self.close_settings()
-            return {"released": True}
+            if "printers-queue-stuck" not in self.quirks:
+                self.queues = {}
+            return {"released": True, "queues_left": sorted(self.queues)}
         if sub == "settings":
             self.open_settings("printers")
             return {"pid": 900}
         if sub == "journal":
             return {"lines": ["polkit: x"]}
+        if sub == "queue":
+            return {"queues": dict(self.queues)}
         assert sub == "start", sub
-        return {"since": 1}
+        return {"since": 1, "address": FAKE_ADDRESS}
 
     def click_formats(self):
         self.row_clicks += 1
@@ -824,6 +833,35 @@ class World:
         self.printer_clicks.append("add")
         self.add_dialog = self.unlocked
 
+    def found(self):
+        return self.address == FAKE_ADDRESS and "printers-no-device" not in self.quirks
+
+    def click_search(self):
+        self.entry_active = True
+
+    def click_row(self):
+        self.row_selected = self.found()
+
+    def click_add(self):
+        if not self.row_selected:
+            return
+        self.printer_clicks.append("queue")
+        self.add_dialog = self.entry_active = False
+        if "printers-second-prompt" in self.quirks:
+            self.auth_dialog, self.password = True, ""
+        else:
+            self.queue_added()
+
+    def queue_added(self):
+        if "printers-add-fails" not in self.quirks:
+            self.queues = {FAKE_QUEUE: f"ipp://{FAKE_ADDRESS}/printers/{FAKE_QUEUE}"}
+
+    def printers_targets(self):
+        if self.add_dialog:
+            return [(SEARCH_EXTENTS, self.click_search), (PAGE_EXTENTS[:3] + [48], self.click_row),
+                    (ADD_EXTENTS, self.click_add)]
+        return [(UNLOCK_EXTENTS, self.click_unlock), (ADD_PRINTER_EXTENTS, self.click_add_printer)]
+
     def region_targets(self):
         if self.chooser:
             return [(GERMANY_EXTENTS, self.click_germany), (SELECT_EXTENTS, self.click_select)]
@@ -843,7 +881,12 @@ class World:
         if not self.unlocked:
             nodes.append(node("button", "Unlock\u2026", 18, UNLOCK_EXTENTS))
         if self.add_dialog:
-            nodes += [node("dialog", "A name nothing records", 3), node("entry", "Another one", 9)]
+            dialog = [node("frame", "Add Printer", 1, [0, 0, 480, 490]), node("button", "Cancel", 9),
+                      node("button", "Add", 9, ADD_EXTENTS), node("entry", "", 9, SEARCH_EXTENTS)]
+            if not self.found():
+                dialog += [node("grouping", "No Printers Found", 9, PAGE_EXTENTS),
+                           node("label", "No Printers Found", 12)]
+            nodes += [{**n, "toplevel": "Add Printer"} for n in dialog]
         return nodes
 
     def appearance(self, sub, key=None, value=None):
@@ -1079,6 +1122,9 @@ class World:
         return [HDA_OUTPUT] + (["Analog Output \u2013 QEMU USB Audio " + card["description"]] if card else [])
 
     def profile(self, sub, *args):
+        if sub == "tree" and self.panel == "region" and "settings-a11y-late" in self.quirks:
+            self.quirks.discard("settings-a11y-late")
+            return {"gates_error": "RuntimeError: the application's accessibility root is not unique (0 roots)"}
         if sub == "stored":
             assert self.card is None and args == (CARD,), "read before the card is back, by its name"
             if "diagnosis-fails" in self.quirks:
@@ -1314,6 +1360,11 @@ class World:
             return
         if self.auth_dialog and self.panel == "printers" and names != ("esc",):
             return self.password_key(names)
+        if self.entry_active and self.panel == "printers" and self.focused == 90 and names[0] != "meta_l" \
+                and names != ("esc",):
+            keys = {("dot",): ".", ("shift", "semicolon"): ":"}
+            self.address += keys.get(names, names[-1])
+            return
         if self.auth_dialog or self.end_session:
             if names == ("esc",):
                 self.auth_dialog = self.end_session = False
@@ -1383,7 +1434,10 @@ class World:
             self.password = ""
         elif names == ("ret",):
             if self.password == "tuna" and "printers-bad-password" not in self.quirks:
-                self.auth_dialog, self.unlocked = False, True
+                self.auth_dialog = False
+                if self.unlocked:
+                    self.queue_added()
+                self.unlocked = True
         else:
             self.password += names[-1]
 
@@ -1463,8 +1517,7 @@ class World:
             rows.append(([left + x, top + y, w, h], self.click_switch))
         if self.panel in ("region", "printers") and self.focused == 90 and not self.auth_dialog:
             left, top = self.windows[90]["rect"][:2]
-            wanted = self.region_targets() if self.panel == "region" else [
-                (UNLOCK_EXTENTS, self.click_unlock), (ADD_PRINTER_EXTENTS, self.click_add_printer)]
+            wanted = self.region_targets() if self.panel == "region" else self.printers_targets()
             rows += [([left + x, top + y, w, h], action) for (x, y, w, h), action in wanted]
         if self.panel == "users" and self.focused == 90:
             (left, top), (x, y, w, h) = self.windows[90]["rect"][:2], NAME_EXTENTS
@@ -1703,6 +1756,9 @@ class World:
             name = "tuna-test" if "users-shell-stale" in self.quirks else self.shown_name()
             add("End Session", "label", f"Log Out {name}")
             add("End Session", "label", f"{name} will be logged out automatically in 60 seconds")
+        if self.qs and "printers-shell-stale" not in self.quirks:
+            for name in self.queues:
+                add("Top Bar", "label", name)
         if self.sound_menu:
             for name in self.shell_outputs():
                 add("Top Bar", "button", name)
@@ -2641,17 +2697,32 @@ class EndToEnd(unittest.TestCase):
                     self.assertEqual(world.region, "")
                     self.assertTrue(dumps["settings-region-tree.json"]["settings"]["nodes"])
 
-    def test_settings_printer_add_unlocks_then_dumps_the_unrecorded_dialog(self):
+    def test_settings_printer_add_adds_the_loopback_queue_and_removes_it(self):
         self.assertIn("V-SETTINGS-PRINTER-ADD", shell.REPORT_ONLY_GATES)
         self.assertNotIn("V-SETTINGS-PRINTER-ADD", shell.GATES)
-        world, result, evidence, dumps = self.settings_outcome("settings-printer-add")
-        self.assertIs(result["passed"], False, "the add step is not written")
-        self.assertIn("add step is still to do", result["detail"])
-        self.assertTrue(evidence["unlocked"])
-        self.assertEqual(world.printer_clicks, ["unlock", "add"])
-        names = [n["name"] for n in dumps["settings-printer-add-tree.json"]["settings"]["nodes"]]
-        self.assertIn("A name nothing records", names)
-        self.assertIn("entry Another one", evidence["diagnosis"]["tree"]["lines"])
+        for quirks in ((), ("printers-second-prompt",)):
+            with self.subTest(quirks):
+                world, result, evidence, _ = self.settings_outcome("settings-printer-add", *quirks)
+                self.assertIs(result["passed"], True, result)
+                self.assertIn(FAKE_QUEUE, result["detail"])
+                self.assertEqual(world.printer_clicks, ["unlock", "add", "queue"])
+                self.assertEqual(world.address, FAKE_ADDRESS)
+                self.assertEqual(list(evidence["added"]), [FAKE_QUEUE])
+                self.assertEqual(evidence["released"]["queues_left"], [])
+                self.assertEqual(world.queues, {})
+
+    def test_settings_printer_add_names_each_breakage_and_removes_the_queue(self):
+        for quirk, message in (("printers-no-device", "showed no printer"),
+                               ("printers-add-fails", "CUPS has no queue"),
+                               ("printers-shell-stale", "Printers tile never named"),
+                               ("printers-queue-stuck", "was not removed")):
+            with self.subTest(quirk):
+                world, result, evidence, dumps = self.settings_outcome("settings-printer-add", quirk)
+                self.assertIs(result["passed"], False)
+                self.assertIn(message, result["detail"])
+                if quirk != "printers-queue-stuck":
+                    self.assertEqual(world.queues, {})
+                    self.assertIn("settings-printer-add-tree.json", dumps)
 
     def test_settings_printer_add_names_a_failed_unlock(self):
         for quirk, message in (("printers-no-polkit", "showed no Authentication Required"),
@@ -2663,6 +2734,10 @@ class EndToEnd(unittest.TestCase):
                 self.assertEqual(world.printer_clicks, ["unlock"])
                 self.assertIn("settings-printer-add-tree.json", dumps)
 
+    def test_settings_region_waits_for_settings_to_join_the_accessibility_bus(self):
+        world, result, _, _ = self.settings_outcome("settings-region", "settings-a11y-late")
+        self.assertIs(result["passed"], True, result)
+
     def test_every_report_only_verdict_is_kept_for_the_end_of_the_lane(self):
         shell.VERDICTS.clear()
         self.addCleanup(shell.VERDICTS.clear)
@@ -2673,7 +2748,7 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(tuple(verdicts), shell.REPORT_ONLY_GATES)
         self.assertEqual({gate: passed for gate, (passed, _) in verdicts.items()},
                          {"V-SOUND-PROFILE": False, "V-SETTINGS-USERS": True, "V-SETTINGS-REGION": True,
-                          "V-SETTINGS-PRINTER-ADD": False, "V-SETTINGS-NETWORK": True,
+                          "V-SETTINGS-PRINTER-ADD": True, "V-SETTINGS-NETWORK": True,
                           "V-SOUND-PROFILE-RESTART": False})
         self.assertIn("active profile", verdicts["V-SOUND-PROFILE"][1])
         self.assertEqual(verdicts["V-SOUND-PROFILE-RESTART"][1], "not reached")
@@ -2722,6 +2797,13 @@ class EndToEnd(unittest.TestCase):
 
 # ---- the guest probe's new actions -------------------------------------------
 
+def guest_constant(name):
+    """A module-level literal of the guest probe."""
+    tree = ast.parse((ROOT / "packaging" / "marlin" / "vm-lane" / "tuna-vm-desktop-gates").read_text())
+    return next(ast.literal_eval(node.value) for node in tree.body
+                if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", None) == name)
+
+
 def guest_scope(*names, **extra):
     source = ROOT / "packaging" / "marlin" / "vm-lane" / "tuna-vm-desktop-gates"
     tree = ast.parse(source.read_text())
@@ -2730,6 +2812,89 @@ def guest_scope(*names, **extra):
              "SCENE_KEYS": ("layers",), **extra}
     exec(compile(ast.Module(body=body, type_ignores=[]), str(source), "exec"), scope)
     return scope
+
+
+class PrintersGuest(unittest.TestCase):
+    """The guest's printers action itself, with its commands stubbed."""
+
+    def test_release_removes_only_the_loopback_queue_and_stops_the_server(self):
+        source = ROOT / "packaging" / "marlin" / "vm-lane" / "tuna-vm-desktop-gates"
+        loader = importlib.machinery.SourceFileLoader("tuna_vm_guest_printers", str(source))
+        guest = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+        with mock.patch("pwd.getpwnam"):  # the image's tuna-test account
+            loader.exec_module(guest)
+        queues = {"office": "ipp://printer.example/ipp/print"}
+        ran = []
+
+        def command(argv, **_kwargs):
+            ran.append(argv)
+            if argv[0] == "lpadmin":
+                del queues[argv[2]]
+            listed = "".join(f"device for {name}: {uri}\n" for name, uri in queues.items())
+            return mock.Mock(stdout=listed)
+
+        with tempfile.TemporaryDirectory() as directory, \
+                mock.patch.object(guest.pathlib, "Path", lambda path: Path(directory, Path(path).name)), \
+                mock.patch.object(guest.subprocess, "run", command), \
+                mock.patch.object(guest.subprocess, "Popen") as server, \
+                mock.patch("socket.create_connection"), \
+                mock.patch.object(guest, "close_unit_settings"), \
+                mock.patch.object(guest, "fake_cups_pids", lambda _key: [42]), \
+                mock.patch.object(guest, "terminate") as terminate:
+            self.assertEqual(guest.printers("start", "k")["address"], FAKE_ADDRESS)
+            self.assertIn("--fake-cups", server.call_args.args[0])
+            self.assertEqual(guest.printers("queue", "k"), {"queues": {}})
+            queues[FAKE_QUEUE] = f"ipp://{FAKE_ADDRESS}/printers/{FAKE_QUEUE}"
+            self.assertEqual(list(guest.printers("queue", "k")["queues"]), [FAKE_QUEUE])
+            self.assertEqual(guest.printers("release", "k"), {"released": True, "queues_left": []})
+        self.assertEqual(list(queues), ["office"])
+        self.assertIn(["lpadmin", "-x", FAKE_QUEUE], ran)
+        terminate.assert_called_once_with([42], "loopback print server")
+
+
+class FakeCups(unittest.TestCase):
+    """The guest's loopback print server, as CUPS' client library asks it."""
+
+    def setUp(self):
+        import http.client
+        import http.server
+        scope = guest_scope("fake_cups_server", "ipp_attribute", "ipp_reply", http=http, struct=struct,
+                            FAKE_CUPS_PORT=0, FAKE_QUEUE=FAKE_QUEUE, FAKE_PPD=guest_constant("FAKE_PPD"))
+        server = scope["fake_cups_server"]()
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.port = server.server_address[1]
+        self.connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        self.addCleanup(self.connection.close)
+
+    def ask(self, operation):
+        self.connection.request("POST", "/", struct.pack(">BBHI", 2, 0, operation, 7) + b"\x01\x03")
+        body = self.connection.getresponse().read()
+        self.assertEqual(body[:2] + body[4:8] + body[-1:], struct.pack(">BBIB", 2, 0, 7, 3))
+        return struct.unpack(">H", body[2:4])[0], body
+
+    def test_it_lists_one_queue_and_has_no_default(self):
+        uri = f"ipp://127.0.0.1:{self.port}/printers/{FAKE_QUEUE}".encode()
+        for operation in (0x4002, 0x000B):  # CUPS-Get-Printers, Get-Printer-Attributes
+            status, body = self.ask(operation)
+            self.assertEqual(status, 0)
+            self.assertIn(b"printer-uri-supported" + struct.pack(">H", len(uri)) + uri, body)
+            # libcups refuses the whole reply over an enum of 0 ("Bad enum value"), and lists nothing.
+            self.assertNotIn(b"printer-type", body)
+        status, body = self.ask(0x4001)  # CUPS-Get-Default
+        self.assertEqual(status, 0x0406)
+        self.assertNotIn(b"printer-name", body)
+
+    def test_it_serves_the_queues_ppd_and_nothing_else(self):
+        for path, status in ((f"/printers/{FAKE_QUEUE}.ppd", 200), ("/printers/other.ppd", 404)):
+            self.connection.request("GET", path)
+            response = self.connection.getresponse()
+            body = response.read()
+            self.assertEqual(response.status, status)
+            self.assertEqual(body.startswith(b"*PPD-Adobe"), status == 200)
 
 
 class Scripted:
