@@ -2529,7 +2529,7 @@ jobs:
           retention-days: ${{ contains(fromJSON('["pull_request", "merge_group"]'), github.event_name) && 7 || 14 }}
       - name: Bound native privacy executor proof
         if: matrix.shard == 1
-        run: cargo test -p tuna-shell-gtk --bin tuna-shell-gtk privacy::tests::live_pw::live_native_executor_mutes_restores_and_refuses_wrong_identity -- --exact --nocapture
+        run: cargo test -p tuna-shell-gtk --bin tuna-shell-gtk -- --exact --nocapture privacy::tests::live_pw::live_native_executor_mutes_restores_and_refuses_wrong_identity privacy::tests::live_pw::live_enforcer_cuts_apps_off_the_camera_and_keeps_it
         env:
           TUNA_REQUIRE_NATIVE_PRIVACY: "1"
       # Ahead of GNOME (#1723, gnome-shell!4461): the Automatic Screen
