@@ -296,8 +296,7 @@ class Panel(Banners):
             time.sleep(POLL)
 
     def open_app(self, name):
-        """Open the app's page from the panel's list."""
-        self.fixture("settings")
+        """Open the app's page from the list of the running Settings' panel."""
         self.tree()  # the wait for the bus is not part of bring's deadline
         point, _ = self.bring(lambda nodes: labelled(nodes, name), name, f"the row of {name!r}")
         self.qmp.click(*point)
@@ -406,6 +405,8 @@ class Panel(Banners):
         self.shown_then_gone(APP, "first")
         self.shown_then_gone(CONTROL, "kept")
         self.date_menu("before", lambda shown: {first, kept} <= shown)
+        # Once: the probe refuses a second start, and going back keeps it open.
+        self.fixture("settings")
         self.open_app(report["names"][APP])
         self.toggle("disable", "enable", False)
         self.date_menu("removed", lambda shown: first not in shown and kept in shown)

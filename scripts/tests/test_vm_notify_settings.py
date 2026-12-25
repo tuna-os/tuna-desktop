@@ -23,6 +23,7 @@ FAST = {"POLL": 0, "SETTLE": 0, "WRITE_TIMEOUT": 0.05, "SWITCH_TIMEOUT": 0.05, "
 APP_FAST = {"POLL": 0, "SETTLE": 0, "SHOW_TIMEOUT": 0.05, "GONE_TIMEOUT": 0.05, "WATCH": 0.01,
             "MENU_TIMEOUT": 0.05, "RECOVER_TIMEOUT": 0.05}
 WINDOW = [100, 50, 900, 600]
+PROBE = app_tests.load_guest()
 # The probe's error for a tree read before the application is on the bus.
 UNREGISTERED = "RuntimeError: RuntimeError: the application's accessibility root is not unique"
 KEYS = ("enable", "enable-sound-alerts", "show-banners", "force-expanded", "show-in-lock-screen")
@@ -135,9 +136,14 @@ class Session:
                 return {"gates_error": "RuntimeError: no schema"}
             return {"names": {role: self.name(role) for role in self.policy}}
         if operation == "send":
+            _, title, body, _ = rest
+            if not (PROBE.TEXT.fullmatch(title) and PROBE.NOTIFY_APP_BODY.fullmatch(body)):
+                return {"gates_error": "ValueError: invalid lock notification"}
             self.send(*rest)
             return {"id": 1}
         if operation == "settings":
+            if self.settings:  # as the probe's start_settings
+                return {"gates_error": "RuntimeError: Settings is already running"}
             self.settings = True
             return {"pid": 7}
         if operation == "tree":
