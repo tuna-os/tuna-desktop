@@ -541,6 +541,10 @@ OWNED = [
     ("scripts/lib/tuna-overview-thumbnails-reference-tests.py", ["desktop-proofs"]),
     ("scripts/lib/tuna-overview-thumbnails-tests.mjs", ["desktop-proofs"]),
     ("tests/gnome-reference/overview-thumbnails.js", ["desktop-proofs"]),
+    ("scripts/tuna-overview-drag-reference", ["desktop-proofs"]),
+    ("scripts/lib/tuna-overview-drag-reference-tests.py", ["desktop-proofs"]),
+    ("scripts/lib/tuna-overview-drag-tests.mjs", ["desktop-proofs"]),
+    ("tests/gnome-reference/overview-drag.js", ["desktop-proofs"]),
     ("scripts/tuna-overview-hover-panel-reference", ["desktop-proofs"]),
     ("scripts/lib/tuna-overview-hover-panel-reference-tests.py", ["desktop-proofs"]),
     ("scripts/lib/tuna-overview-hover-panel-tests.mjs", ["desktop-proofs"]),
@@ -1171,6 +1175,7 @@ NO_LANE = [
     "tests/gnome-reference/shield-motion.js",
     "tests/gnome-reference/overview-transitions.js",
     "tests/gnome-reference/overview-thumbnails.js",
+    "tests/gnome-reference/overview-drag.js",
     "tests/gnome-reference/overview-hover-panel.js",
     ".github/workflows/gnome-motion-reference.yml",
 ]
