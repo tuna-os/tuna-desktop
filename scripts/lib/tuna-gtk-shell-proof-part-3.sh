@@ -6291,6 +6291,13 @@ pointer_compare() {
         cast_region "$cast_raw.$3" 48 48 48 38 "$cast_raw-at.gray"
         cast_region "$cast_raw.$3" 48 48 48 140 "$cast_raw-plain.gray"
         cast_region "$cast_raw.$3" $((cast_w / 2)) "$cast_h" $((cast_w / 2)) 0 "$cast_raw-away.gray"
+        # A short crop is no picture, not one that looks like the other.
+        for cast_crop in at:2304 plain:2304 away:$((cast_h * (cast_w / 2))); do
+            cast_file="$cast_raw-${cast_crop%:*}.gray"
+            cast_bytes=$(($(wc -c <"$cast_file")))
+            [ "$cast_bytes" -eq "${cast_crop#*:}" ] ||
+                fail "$1" "no picture to compare: $cast_file holds $cast_bytes of ${cast_crop#*:} bytes ($cast_raw.$3 has $(ffprobe -v error -count_frames -select_streams v:0 -show_entries stream=nb_read_frames -of csv=p=0 "$cast_raw.$3") decoded frames)"
+        done
     done
     cast_on_off="$(cast_differing "$2-on-at.gray" "$2-off-at.gray")"
     cast_off_plain="$(cast_differing "$2-off-at.gray" "$2-off-plain.gray")"

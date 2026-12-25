@@ -364,13 +364,35 @@ class Rows(unittest.TestCase):
         self.assertIs(gate.switch_row(nodes, banners), nodes[4])
         self.assertIsNone(gate.switch_row(nodes, gate.SWITCHES["enable"]))
 
+    def test_a_row_that_is_itself_a_switch_is_one_switch(self):
+        # GNOME Settings 51.0 exposes AdwSwitchRow as a switch that holds its
+        # labels and a second, nested switch, in a list that has no label.
+        def node(role, name, depth):
+            return {"role": role, "name": name, "depth": depth, "description": ""}
+
+        def row(title, subtitle):
+            return [node("switch", title, 2), node("panel", "", 3), node("panel", "", 4), node("label", title, 5),
+                    *([node("label", subtitle, 5)] if subtitle else []),
+                    node("panel", "", 4), node("switch", title, 5)]
+
+        rows = [row("Notifications", gate.SWITCHES["enable"]),
+                row("Sound", gate.SWITCHES["enable-sound-alerts"]),
+                row(gate.DND_LABEL, None)]
+        nodes = [node("list", "", 1), *rows[0], *rows[1], *rows[2]]
+        for label, wanted in zip((gate.SWITCHES["enable"], gate.SWITCHES["enable-sound-alerts"], gate.DND_LABEL),
+                                 rows):
+            self.assertIs(gate.switch_row(nodes, label), wanted[0])
+        self.assertIsNone(gate.switch_row(nodes, gate.SWITCHES["force-expanded"]))
+        with self.assertRaisesRegex(gate.GateError, "2 switches are called"):
+            gate.switch_row(nodes + rows[0], gate.SWITCHES["enable"])
+
     def test_an_adw_switch_row_is_one_switch_on_the_real_app_page(self):
         nodes = app_page()
         for subtitle in gate.SWITCHES.values():
             with self.subTest(subtitle):
                 row = next(i for i, node in enumerate(nodes) if node["name"] == subtitle)
-                # The control inside the row, not the row, which is a switch too.
-                wanted = next(node for node in nodes[row:] if node["role"] == "switch")
+                # The row, which is a switch too, not the control inside it.
+                wanted = next(node for node in reversed(nodes[:row]) if node["role"] == "switch")
                 self.assertIs(gate.switch_row(nodes, subtitle), wanted)
 
     def test_a_second_real_row_with_the_same_subtitle_is_ambiguous(self):
