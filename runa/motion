@@ -418,6 +418,7 @@ class Check:
         self.rests("the grid")
         self.grows("an app that starts", lambda: self.press("button:Motion 2"))
         # The window that one was to open never came, so it can still be started.
+        self.wait("the overview is closed", lambda: not self.state()["overview_open"])
         self.key("super+a")
         self.rests("the grid again")
         self.press("button:Motion 1", "--button", "right")
